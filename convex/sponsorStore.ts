@@ -587,9 +587,7 @@ export const passkeyTipAvailable = query({
  * The sponsor's and the practice treasury's readiness rows when both are
  * ready, or null (`passkeyTipAvailable`, `practiceOffer.offer`).
  */
-export async function signerReadinessRows(
-  ctx: QueryCtx
-): Promise<{
+export async function signerReadinessRows(ctx: QueryCtx): Promise<{
   sponsor: Doc<'signerReadiness'>
   practice: Doc<'signerReadiness'>
 } | null> {

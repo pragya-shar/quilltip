@@ -55,6 +55,13 @@ const node = vi.hoisted(() => ({
   },
 }))
 
+/** Passkey registration's switch, as `passkeys.isRegistrationOpen` answers it. */
+const registration = vi.hoisted(() => ({ open: true }))
+vi.mock('../../convex/passkeys', async (importOriginal) => ({
+  ...((await importOriginal()) as object),
+  isRegistrationOpen: () => registration.open,
+}))
+
 vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
   const m = (await importOriginal()) as typeof import('@stellar/stellar-sdk')
   class Server {
@@ -212,7 +219,6 @@ function env(over: Record<string, string | undefined>) {
     PRACTICE_TREASURY_SECRET: treasury.secret(),
     SPONSOR_ENABLED: 'true',
     SETTLEMENT_ENABLED: 'true',
-    PASSKEY_REGISTRATION: 'open',
     ...over,
   }
   for (const [k, v] of Object.entries(base)) vi.stubEnv(k, v ?? '')
@@ -1228,8 +1234,6 @@ describe('the signed-out offer', () => {
   it.each([
     ['grants off', { PRACTICE_GRANTS_ENABLED: 'false' }],
     ['the sponsor off', { SPONSOR_ENABLED: undefined }],
-    ['passkey registration closed', { PASSKEY_REGISTRATION: 'closed' }],
-    ['passkey registration unset', { PASSKEY_REGISTRATION: undefined }],
     ['settlement off', { SETTLEMENT_ENABLED: 'false' }],
     ['settlement unset', { SETTLEMENT_ENABLED: undefined }],
     ['the old Tab setting set', { TAB_PRE_GRANT_WASM: 'a'.repeat(64) }],
@@ -1239,6 +1243,16 @@ describe('the signed-out offer', () => {
     const { t } = await ready()
     for (const [k, v] of Object.entries(over)) vi.stubEnv(k, v ?? '')
     expect(await offer(t)).toEqual(NONE)
+  })
+
+  it('passkey registration closed: none', async () => {
+    const { t } = await ready()
+    registration.open = false
+    try {
+      expect(await offer(t)).toEqual(NONE)
+    } finally {
+      registration.open = true
+    }
   })
 
   it('no practice readiness row, or one not ready: none', async () => {

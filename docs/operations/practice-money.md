@@ -78,7 +78,8 @@ first grant would pass the checks that do not depend on the reader:
 
 - practice money is on and its settings hold (testnet only);
   `SPONSOR_ENABLED` and `SETTLEMENT_ENABLED` are `true`,
-  `PASSKEY_REGISTRATION` is `open`, and `TAB_PRE_GRANT_WASM` is not set;
+  passkey registration is open (`passkeys.isRegistrationOpen`), and
+  `TAB_PRE_GRANT_WASM` is not set;
 - the sponsor's and the practice treasury's readiness rows are both ready
   (what `sponsorStore.passkeyTipAvailable` requires), and the gift is not
   below the Tab's minimum deposit;
