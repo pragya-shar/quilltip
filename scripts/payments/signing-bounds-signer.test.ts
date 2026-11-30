@@ -611,5 +611,56 @@ for (const { kind, keyId } of KINDS) {
       expect(outcome).toMatchObject({ kind: 'stopped', reason: 'wrong_token' })
       expect(calls.prepare).toBe(0)
     })
+
+    it('forgets a voucher whose save failed: a later press never carries it, though the server claims it', async () => {
+      const { server, signer } = await readerWithKey(keyId)
+      let firstPrepared: PreparedTabTip | null = null
+      const common = {
+        newRequestId: () => `req-next-${++n}`,
+        noteSignBase: () => true,
+        renameRequest: () => {},
+        sleep: async () => {},
+      }
+      // Press 1: signed, then its save fails: nothing is sent.
+      const first = await signer.send(entryOf(), keyId, {
+        ...common,
+        prepareTip: async () => {
+          firstPrepared = server.prepare({
+            keyId,
+            writer: WRITER_G,
+            amount: BOUND,
+            articleId: ARTICLE,
+          })
+          return firstPrepared
+        },
+        submitTip: async (args: SubmitTipArgs) => server.submit(args),
+        saveSubmit: () => false,
+      })
+      expect(first).toMatchObject({ kind: 'refused', code: 'NOT_SENT' })
+      // Press 2: the server claims press 1's voucher and prepares a bound
+      // on top of it.
+      const pair = server.pairs.get(`${keyId}|${WRITER_G}`)!
+      pair.leaves = [receiptLeafHex(firstPrepared!.receipt)]
+      pair.cumulative = BigInt(firstPrepared!.receipt.cumulativeAfter)
+      pair.seq = 1
+      await signer.send(entryOf(), keyId, {
+        ...common,
+        prepareTip: async () =>
+          server.prepare({
+            keyId,
+            writer: WRITER_G,
+            amount: BOUND,
+            articleId: ARTICLE,
+          }),
+        submitTip: async (args: SubmitTipArgs) => server.submit(args),
+        saveSubmit: () => true,
+      })
+      const settleable = [...server.accepted.values()].reduce(
+        (m, a) =>
+          BigInt(a.voucher.cumulative) > m ? BigInt(a.voucher.cumulative) : m,
+        BigInt(0)
+      )
+      expect(settleable <= BOUND).toBe(true)
+    })
   })
 }
