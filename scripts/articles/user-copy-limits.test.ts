@@ -22,7 +22,7 @@ type Validator = {
   fields?: Record<string, Validator>
   value?: Validator
 }
-const tables = schema.tables as Record<
+const tables = schema.tables as unknown as Record<
   string,
   { validator: { fields?: Record<string, Validator> } }
 >
