@@ -37,6 +37,9 @@ const fake = vi.hoisted(() => ({
   askedAt: [] as number[],
   /** Questions lost on the way: each never settles. */
   lose: 0,
+  /** While set, each question waits until its answer is let go. */
+  hold: false,
+  held: [] as (() => void)[],
 }))
 
 const answers = vi.hoisted(() => {
@@ -138,13 +141,17 @@ vi.mock('convex/react', () => ({
         fake.lose--
         return new Promise(() => {})
       }
-      return [...requestIds, ...prepareIds.map((p) => `prepare:${p}`)].map(
-        (requestId): RequestAnswer =>
-          (fake.answers.get(requestId) as RequestAnswer | undefined) ?? {
-            requestId,
-            state: 'none',
-          }
-      )
+      const answer = () =>
+        [...requestIds, ...prepareIds.map((p) => `prepare:${p}`)].map(
+          (requestId): RequestAnswer =>
+            (fake.answers.get(requestId) as RequestAnswer | undefined) ?? {
+              requestId,
+              state: 'none',
+            }
+        )
+      if (fake.hold)
+        return new Promise((resolve) => fake.held.push(() => resolve(answer())))
+      return answer()
     }
   },
 }))
@@ -205,6 +212,8 @@ function start() {
   fake.mode = 'hang'
   fake.askedAt = []
   fake.lose = 0
+  fake.hold = false
+  fake.held = []
   detach = paymentsStore.attachShell()
   tokenNames(`${fake.user}|session-${fake.user}`)
   paymentsStore.setAuth('signed-in')
@@ -326,5 +335,75 @@ describe('a view whose question about its tip was lost', () => {
     )
     for (let i = 0; i < 40; i++) await tick(1_000)
     expect(show().phase).toBe('sent')
+  }, 60000)
+
+  for (const order of ['newer first', 'older first'] as const) {
+    it(`two questions out at once, answered ${order}: one Sent, one removal`, async () => {
+      await pressAndLoseTheAnswer(0)
+      // Every question now waits; the press's first answers came already.
+      await tick(1_000)
+      fake.hold = true
+      fake.held = []
+      await tick(10_000)
+      expect(fake.held.length).toBe(1)
+      acceptedElsewhere()
+      // The new listing asks at once, while the older question is out.
+      await act(async () => root!.render(h(PaymentsEngine)))
+      await tick(100)
+      expect(fake.held.length).toBe(2)
+      const [older, newer] = fake.held
+      // Count each Sent the control shows, and each removal of the entry.
+      let sents = 0
+      let last = show().phase
+      const off = paymentsStore.subscribe(() => {
+        const now = show().phase
+        if (now === 'sent' && last !== 'sent') sents++
+        last = now
+      })
+      const outboxIds = () =>
+        (
+          JSON.parse(
+            window.localStorage.getItem('quilltip-balance-outbox') ?? '[]'
+          ) as { requestId: string }[]
+        ).map((e) => e.requestId)
+      let removals = 0
+      let had = outboxIds().includes('pressed-1')
+      const write = window.localStorage.setItem.bind(window.localStorage)
+      vi.spyOn(window.localStorage, 'setItem').mockImplementation(
+        (key: string, value: string) => {
+          write(key, value)
+          if (key !== 'quilltip-balance-outbox') return
+          const has = outboxIds().includes('pressed-1')
+          if (had && !has) removals++
+          had = has
+        }
+      )
+      expect(had).toBe(true)
+      for (const answer of order === 'newer first'
+        ? [newer!, older!]
+        : [older!, newer!]) {
+        await act(async () => answer())
+        await tick(1_000)
+      }
+      fake.hold = false
+      for (let i = 0; i < 40; i++) await tick(1_000)
+      off()
+      expect(show().phase).toBe('sent')
+      expect(sents).toBe(1)
+      expect(removals).toBe(1)
+      expect(outboxIds()).not.toContain('pressed-1')
+    }, 60000)
+  }
+
+  it('a given-up question is asked again by the timer, never in a tight loop', async () => {
+    await pressAndLoseTheAnswer(1_000)
+    const from = fake.askedAt.length
+    for (let i = 0; i < 300; i++) await tick(1_000)
+    const asked = fake.askedAt.slice(from)
+    // Five minutes with every question lost: asked again, at least 10 s
+    // apart.
+    expect(asked.length).toBeGreaterThan(2)
+    for (let i = 1; i < asked.length; i++)
+      expect(asked[i]! - asked[i - 1]!).toBeGreaterThanOrEqual(10_000)
   }, 60000)
 })
