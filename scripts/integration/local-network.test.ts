@@ -1048,6 +1048,86 @@ describe('upgrade and migrate', () => {
   })
 })
 
+describe('grant limits', () => {
+  it('refuses grants until the admin sets limits, then holds the daily cap; fees measured', async () => {
+    const funder = await h.account()
+    const gift = BigInt(5) * XLM
+    await send(
+      'tab.grant_role_grantor',
+      tab(admin).grant_role({
+        account: funder.publicKey(),
+        role: 'grantor',
+        caller: admin.publicKey(),
+      })
+    )
+    const until = (await h.latestLedger()) + 17_280
+    const first = (reader: string) =>
+      tab(funder).grant_session({
+        funder: funder.publicKey(),
+        reader,
+        amount: gift,
+        public_key: Buffer.from(publicKeyOf(rand(32))),
+        valid_until: until,
+        spend_limit: gift,
+      })
+    const r1 = Keypair.random().publicKey()
+    // No limits set: GrantLimitsUnset (53).
+    await expectContractError(first(r1), 53)
+    // A grantor cannot set them.
+    let refused = ''
+    try {
+      await (
+        await tab(funder).set_grant_limits({
+          daily_cap: gift,
+          reader_cap: gift,
+          key_cap: gift,
+        })
+      ).signAndSend()
+    } catch (e) {
+      refused = e instanceof Error ? e.message : String(e)
+    }
+    expect(refused).not.toBe('')
+    await send(
+      'tab.set_grant_limits',
+      tab(admin).set_grant_limits({
+        daily_cap: BigInt(3) * gift,
+        reader_cap: BigInt(2) * gift,
+        // Above the reader's cap, so the reader's total is what refuses.
+        key_cap: BigInt(4) * gift,
+      })
+    )
+    const granted = await send('tab.grant_session', first(r1))
+    expect(named(granted.res, tabId, 'session_granted')).toHaveLength(1)
+    await send(
+      'tab.grant_gift_raise',
+      tab(funder).grant_gift({
+        funder: funder.publicKey(),
+        reader: r1,
+        amount: gift,
+        key: { tag: 'Raise', values: [0] },
+      })
+    )
+    // The reader's total is at its cap: GrantReaderCapReached (55).
+    await expectContractError(
+      tab(funder).grant_gift({
+        funder: funder.publicKey(),
+        reader: r1,
+        amount: XLM,
+        key: { tag: 'Raise', values: [0] },
+      }),
+      55
+    )
+    const r2 = Keypair.random().publicKey()
+    await send('tab.grant_session_second', first(r2))
+    // The day holds 3 gifts: a fourth is GrantDailyCapReached (54).
+    await expectContractError(first(Keypair.random().publicKey()), 54)
+    expect((await tab(admin).granted_total({ reader: r1 })).result).toBe(
+      BigInt(2) * gift
+    )
+    expect((await tab(admin).grant_day()).result.given).toBe(BigInt(3) * gift)
+  })
+})
+
 describe('measurements', () => {
   it('settle at N = 1, 10, 25 and 32 distinct readers and writers', async () => {
     for (const n of [1, 10, 25, 32]) {
