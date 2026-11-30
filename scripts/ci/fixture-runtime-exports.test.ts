@@ -28,7 +28,11 @@ import { describe, expect, it } from 'vitest'
 const root = path.resolve(import.meta.dirname, '../..')
 const fixtures = path.join(root, 'e2e/fixtures')
 
-/** Each build that maps `convex/react` to a runtime: its entry and runtime. */
+/**
+ * Each build that maps `convex/react` to a runtime: its entry and runtime.
+ * `pattern` picks the build's own convex/react pattern, in file order, when
+ * a server file has more than one build.
+ */
 const BUILDS = [
   {
     server: 'article-images/server.mjs',
@@ -59,6 +63,13 @@ const BUILDS = [
     server: 'tab-ui/server.mjs',
     entry: 'tab-ui/dialog.tsx',
     runtime: 'tips-v2/runtime.ts',
+  },
+  {
+    // The second convex/react pattern in the file: the tip history (#830).
+    server: 'tab-ui/server.mjs',
+    entry: 'tab-ui/history.tsx',
+    runtime: 'tab-ui/history-runtime.ts',
+    pattern: 1,
   },
   {
     server: 'tips-v2/server.mjs',
@@ -93,16 +104,18 @@ function servers(): string[] {
     )
 }
 
-function standIns(server: string): Plugin {
-  const source = readFileSync(path.join(fixtures, server), 'utf8')
-  const convex = [...source.matchAll(CONVEX_PATTERN)].map((m) => literal(m[0]))
+type Build = (typeof BUILDS)[number]
+
+function standIns(fixture: Build): Plugin {
+  const source = readFileSync(path.join(fixtures, fixture.server), 'utf8')
+  const patterns = [...source.matchAll(CONVEX_PATTERN)].map((m) =>
+    literal(m[0])
+  )
+  const convex = [patterns['pattern' in fixture ? fixture.pattern : 0]!]
   const product = [...source.matchAll(PRODUCT_PATTERN)].map((m) =>
     literal(m[1]!)
   )
-  const runtime = path.join(
-    fixtures,
-    BUILDS.find((b) => b.server === server)!.runtime
-  )
+  const runtime = path.join(fixtures, fixture.runtime)
   return {
     name: 'fixture-stand-ins',
     setup(b) {
@@ -127,10 +140,10 @@ describe('fixture runtimes standing in for convex/react', () => {
   })
 
   it.each(BUILDS)(
-    '$server: $runtime exports every name the bundled code imports',
-    async ({ server, entry }) => {
+    '$server ($entry): $runtime exports every name the bundled code imports',
+    async (fixture) => {
       const result = await build({
-        entryPoints: [path.join(fixtures, entry)],
+        entryPoints: [path.join(fixtures, fixture.entry)],
         absWorkingDir: root,
         bundle: true,
         write: false,
@@ -144,7 +157,7 @@ describe('fixture runtimes standing in for convex/react', () => {
           '.png': 'empty',
           '.woff2': 'empty',
         },
-        plugins: [standIns(server)],
+        plugins: [standIns(fixture)],
       }).catch((error: { errors?: { text: string }[] }) => ({
         errors: error.errors ?? [{ text: String(error) }],
       }))
