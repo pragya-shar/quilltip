@@ -309,3 +309,32 @@ time and the note (`alertAcknowledgedAt`, `alertNote`):
 bunx convex run practiceStore:acknowledgeAlerts '{"eventIds":["<event id>"],"note":"<what was found>"}'
 bunx convex run practiceStore:acknowledgeAlerts '{"txHashes":["<hash>"],"note":"<what was found>"}'
 ```
+
+A sent grant never indexed whose alert is acknowledged counts as landed when
+the reader's next top-up is sized: its amount is added to the gift's tokens,
+so the top-up never sends them again.
+
+### A grant stuck pending
+
+A signed grant normally closes within minutes: the reconciler finishes it if
+its transaction landed and fails it if it failed or provably did not land.
+If the node's history moves past the signing before the reconciler can tell,
+the grant stays `pending` and its reader waits (`PRACTICE_INDEX_WAITING`)
+with no end. Once its signed time bound (`maxTime`) has passed, an operator
+closes it, after checking the transaction in an explorer:
+
+```bash
+bunx convex run practiceStore:closeStuckGrant '{"txHash":"<hash>","note":"<what was found>"}'
+```
+
+It is internal: no reader can call it. It refuses anything but a pending
+grant past its time bound. It closes the grant as `failed`
+(`PRACTICE_CLOSED_UNKNOWN`, with `closedUnknownAt` and the note), gives its
+amount back to the budgets once, logs `PRACTICE_GRANT_CLOSED_UNKNOWN`, and
+ends the reader's wait. The reader's cents for it are not added, since it may
+not have landed. Its tokens count as landed when the next top-up is sized,
+the safe side for the treasury: if it truly did not land, that reader's
+tokens stay short by one grant, and later tips can be refused as
+`TAB_GIFT_TOPPING_UP`. If its event is indexed later, the indexer reopens it
+as sent (`failed_landed`), counts it and its cents again, and raises the
+alert.
