@@ -110,7 +110,14 @@ export type TipPhase =
   | { phase: 'sent'; requestId: string; amount: Money }
   /** Nothing was charged: the server refused it, or nothing left the
    * device (`tipOutcome(code)` is 'refused'). */
-  | { phase: 'failed'; code: string; amount: Money }
+  | {
+      phase: 'failed'
+      code: string
+      amount: Money
+      /** The server and the page disagree (`stopClassOf` is 'mismatch'): a
+       * retry cannot succeed, so the control offers none. */
+      final?: 'mismatch'
+    }
   /** Sent, and its answer lost: it may have been accepted. Nothing new is
    * sent for it; the same request ends it, as sent, found or refused. */
   | { phase: 'checking'; requestId: string; amount: Money }

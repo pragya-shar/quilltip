@@ -112,6 +112,48 @@ const outcomes = {
 
 export const TIP_OUTCOMES: Readonly<Record<string, TipOutcome>> = outcomes
 
+/**
+ * What a signer's stop (`STOPPED_<reason>`, a confirmed refusal: nothing
+ * was signed) means for the reader's next press:
+ * - `retry`: a new press can succeed (the price moved between the press and
+ *   the prepare; the new press prices at the current price).
+ * - `pause`: the price is too far from the one this device remembers; the
+ *   control says tips are paused until a stated time, and offers no press.
+ * - `device`: this device's key cannot sign; the device is read again, and
+ *   the control offers to set up quick tips instead of a retry.
+ * - `mismatch`: the prepared tip does not match what the page was rendered
+ *   with, or is not a well-formed tip: the server and the page disagree. A
+ *   retry meets the same server, so the refusal is final for this page
+ *   view, with no Try again.
+ */
+export type StopClass = 'retry' | 'pause' | 'device' | 'mismatch'
+
+const STOP_CLASSES = {
+  above_limit: 'retry',
+  price_out_of_bounds: 'pause',
+  key_missing: 'device',
+  key_unusable: 'device',
+  ledger_mismatch: 'device',
+  pair_full: 'device',
+  wrong_tab: 'mismatch',
+  wrong_reader: 'mismatch',
+  wrong_writer: 'mismatch',
+  wrong_token: 'mismatch',
+  wrong_key: 'mismatch',
+  wrong_article: 'mismatch',
+  malformed: 'mismatch',
+  inconsistent: 'mismatch',
+} satisfies Record<StopReason, StopClass>
+
+/** The class of a signer's stop, or null for any other code. */
+export function stopClassOf(code: string): StopClass | null {
+  if (!code.startsWith('STOPPED_')) return null
+  const reason = code.slice('STOPPED_'.length)
+  return Object.hasOwn(STOP_CLASSES, reason)
+    ? STOP_CLASSES[reason as StopReason]
+    : null
+}
+
 /** The outcome of a failure code: its row, else 'unknown'. */
 export function tipOutcome(code: string): TipOutcome {
   return Object.hasOwn(TIP_OUTCOMES, code) ? TIP_OUTCOMES[code]! : 'unknown'
