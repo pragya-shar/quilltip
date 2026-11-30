@@ -1,5 +1,6 @@
 import type { NextConfig } from 'next'
 import bundleAnalyzer from '@next/bundle-analyzer'
+import { assertPreviewBackend } from './lib/deploy/previewBackend'
 import { imageRemotePatterns } from './lib/security/imageSources'
 import { walletConnectProjectId } from './lib/stellar/v2/walletconnect-gate'
 
@@ -7,6 +8,11 @@ import { walletConnectProjectId } from './lib/stellar/v2/walletconnect-gate'
 // (lib/stellar/v2/walletconnect-gate.ts). A malformed ID stops the build,
 // the dev server and `next start`.
 walletConnectProjectId(process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID)
+
+// A preview build that names the live backend stops here, so a sign-up on a
+// branch preview cannot make a real account (lib/deploy/previewBackend.ts,
+// docs/DEPLOYMENT.md "Previews").
+assertPreviewBackend(process.env)
 
 const withBundleAnalyzer = bundleAnalyzer({
   enabled: process.env.ANALYZE === 'true',
