@@ -135,6 +135,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   unsubscribe()
+  firstTip.setEnabled(process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey')
   installNewcomerServices(null)
   resetPageFlow()
   vi.unstubAllGlobals()
@@ -246,6 +247,8 @@ describe('one tip, one account, one passkey: the edges', () => {
     })
     const opens = vi.spyOn(sheetStack, 'open').mockReturnValue(true)
     vi.spyOn(sheetStack, 'close').mockReturnValue(true as never)
+    // Sign-out runs the newcomer cleanups only with the path on.
+    firstTip.setEnabled(true)
     const oa = manual<OpenedAccount>()
     const s = services({ openAccount: oa.fn })
     installNewcomerServices(s as never)
@@ -516,5 +519,23 @@ describe('sign-out while a first tip is opening', () => {
     await vi.advanceTimersByTimeAsync(FLOW_LIMIT_MS + 30_000)
     expect(firstTip.get()).toEqual({ phase: 'idle' })
     expect(opens.mock.calls.length).toBe(opensAfter)
+  })
+})
+
+describe('sign-out with the first-tip path off', () => {
+  it('runs none of the newcomer cleanups', async () => {
+    firstTip.setEnabled(false)
+    firstTipWriter.set({
+      phase: 'opening',
+      id: 'first-tip-9',
+      articleId: 'a1',
+      passage: null,
+      amount: { cents: 100, display: '$1.00', short: '$1' },
+      detail: 'Opening your account',
+    })
+    const { cleanups } = await import('@/shell/signOut/newcomer')
+    for (const c of cleanups) await c.run({ unfinished: [] } as never)
+    // Nothing of the first tip ran: its state is as it was.
+    expect(firstTip.get().phase).toBe('opening')
   })
 })

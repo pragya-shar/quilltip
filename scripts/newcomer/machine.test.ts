@@ -301,7 +301,7 @@ describe('one press, at most one account, one grant request, one tip', () => {
     })
   })
 
-  it('the grant lands at 45 s: one account, one grant, one tip, and the reader was never told it was not sent', async () => {
+  it('the grant lands at 45 s: one account, one grant, one ready tip for the bar, and the reader was never told it was not sent', async () => {
     const gg = manual<GiftResult>()
     const r = rig({ grantGift: gg.fn })
     const views: string[] = []
@@ -318,14 +318,14 @@ describe('one press, at most one account, one grant request, one tip', () => {
     for (let i = 0; i < 4; i++) await flush()
     const ready = firstTip.get()
     if (ready.phase !== 'ready') throw new Error(`not ready: ${ready.phase}`)
-    firstTip.handed(ready.id)
-    firstTip.settled(ready.id)
+    // The bar's own send is not here (the hand-off's tests cover it): the
+    // flow hands it exactly one tip to send.
     expect({
       at45,
       accounts: r.services.openAccount.mock.calls.length,
       grants: gg.fn.mock.calls.length,
       passkeys: r.services.createPasskey.mock.calls.length,
-      tips: phases.filter((p) => p === 'handed').length,
+      readyTips: phases.filter((p) => p === 'ready').length,
       refusals: phases.filter((p) => p === 'refused').length,
       reopened: r.ui.open.mock.calls.length,
       saidNotSent: views.some((v) => v === 'refused' || v === 'account-failed'),
@@ -334,7 +334,7 @@ describe('one press, at most one account, one grant request, one tip', () => {
       accounts: 1,
       grants: 1,
       passkeys: 1,
-      tips: 1,
+      readyTips: 1,
       refusals: 0,
       reopened: 0,
       saidNotSent: false,

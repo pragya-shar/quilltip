@@ -257,7 +257,7 @@ describe('true words on every view', () => {
       })
   })
 
-  it('the account did not open: true words and one testnet sentence', async () => {
+  it('no answer from the account: the waiting words, its title, Try again, one testnet sentence', async () => {
     answer.openAccount = () => Promise.reject(new NewcomerError('network'))
     const el = await show(100)
     const flow = pageFlow(services)
@@ -265,9 +265,20 @@ describe('true words on every view', () => {
     await settle()
     expect({
       view: el.querySelector('[data-view]')?.getAttribute('data-view'),
-      text: text(el),
+      title: el.querySelector('h3')?.textContent,
+      notice: notice(el),
+      buttons: buttons(el),
       testnet: testnet(el),
-    }).toMatchObject({ view: 'account-failed', testnet: 1 })
+      sent: /\bSent\b/.test(text(el)),
+    }).toEqual({
+      view: 'account-failed',
+      title: 'Opening your account',
+      notice:
+        'Stellar testnet has not confirmed your account yet. Your passkey is saved. Nothing was sent.',
+      buttons: ['Try again', 'Keep reading'],
+      testnet: 1,
+      sent: false,
+    })
   })
 
   it('new accounts paused: no account was made, a wallet or Keep reading, no Try again', async () => {
