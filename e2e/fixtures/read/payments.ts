@@ -30,6 +30,8 @@ export type Scenario =
   | 'no-balance'
   | 'unavailable'
   | 'failed'
+  /** A refusal no retry can change (the signer's stop: wrong Tab). */
+  | 'failed-final'
   | 'failed-unknown'
   | 'needs-funds'
   | 'no-price'
@@ -202,7 +204,9 @@ async function tip(target: TipTarget) {
     // A refusal comes back from the server too: one round trip (held by
     // `/api/hold` like an answer), so "Sending" shows first, as it does.
     ok =
-      scenario === 'failed' || scenario === 'failed-unknown'
+      scenario === 'failed' ||
+      scenario === 'failed-final' ||
+      scenario === 'failed-unknown'
         ? await fetch(`/api/wait?run=${run}`).then(() => false)
         : await post(entry)
   } catch {
@@ -213,13 +217,22 @@ async function tip(target: TipTarget) {
   writeOutbox(readOutbox().filter((e) => e.requestId !== requestId))
   // `failed`: a confirmed refusal (nothing was charged). `failed-unknown`:
   // a code the table has no row for, which proves nothing either way.
+  // `failed-final`: a refusal no retry can change, as the engine marks it.
   if (!ok)
     return set({
-      phase: {
-        phase: 'failed',
-        code: scenario === 'failed' ? 'TAB_DAILY_LIMIT' : 'FIXTURE',
-        amount,
-      },
+      phase:
+        scenario === 'failed-final'
+          ? {
+              phase: 'failed',
+              code: 'STOPPED_wrong_tab',
+              amount,
+              final: 'mismatch',
+            }
+          : {
+              phase: 'failed',
+              code: scenario === 'failed' ? 'TAB_DAILY_LIMIT' : 'FIXTURE',
+              amount,
+            },
     })
   set({
     available: state.available - entry.cents,

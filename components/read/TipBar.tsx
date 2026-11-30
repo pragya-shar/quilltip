@@ -878,50 +878,42 @@ export function TipBar({
         ? BLOCKED_WORDS[tip.blocked]
         : null
     held = (
-      <>
-        {stopped && state.phase === 'idle' ? (
-          <p className="qt-read__dock-line" data-row="stopped">
-            {TIP_FINAL_REFUSAL_SHORT}
-          </p>
-        ) : null}
-        <TipControl
-          // The hold is the controller's: its phase and controls pass
-          // through. Until the money layer holds a tip, it sends at once.
-          onNotNow={() => {
-            // Keep reading, after a refusal no retry can change.
-            if (state.phase === 'failed' && state.final)
-              setStoppedOn(article.id)
-            tip.reset()
-          }}
-          state={shownState}
-          // After Keep reading: the usual button, which takes no press.
-          disabled={stopped && state.phase === 'idle'}
-          hold={state.phase === 'holding' ? (tip.hold ?? null) : null}
-          amount={tip.amount ? short(tip.amount) : null}
-          amounts={tip.amounts.map(short)}
-          onAmountChange={tip.setAmount}
-          onTip={press}
-          // Until the bar is mounted, a press before the page scripts is held
-          // by the shell for the amount the first paint states.
-          earlyPress={earlyCents}
-          // After a tip that could not be confirmed here: the main button
-          // opens Balance, and tipping again is the reader's separate choice.
-          onShowBalance={() => sheetStack.open('pocket')}
-          // Tipping again is an ordinary press: the bar's guard, target
-          // check and line capture all apply.
-          onTipAgain={() => {
-            void tip.tipAgain?.()
-            if (tip.amount) press(tip.amount)
-          }}
-          onAddMoney={() => openAddMoney(need)}
-          recipient={article.writer.name}
-          recipientFirstName={article.writer.firstName}
-          target={passage ? 'passage' : 'article'}
-          unavailable={words}
-          // Before the layer has loaded there is one amount and no other.
-          allowOther={live !== null}
-        />
-      </>
+      <TipControl
+        // The hold is the controller's: its phase and controls pass
+        // through. Until the money layer holds a tip, it sends at once.
+        onNotNow={() => {
+          // Keep reading, after a refusal no retry can change.
+          if (state.phase === 'failed' && state.final) setStoppedOn(article.id)
+          tip.reset()
+        }}
+        state={shownState}
+        // After Keep reading: the usual button, which takes no press.
+        disabled={stopped && state.phase === 'idle'}
+        hold={state.phase === 'holding' ? (tip.hold ?? null) : null}
+        amount={tip.amount ? short(tip.amount) : null}
+        amounts={tip.amounts.map(short)}
+        onAmountChange={tip.setAmount}
+        onTip={press}
+        // Until the bar is mounted, a press before the page scripts is held
+        // by the shell for the amount the first paint states.
+        earlyPress={earlyCents}
+        // After a tip that could not be confirmed here: the main button
+        // opens Balance, and tipping again is the reader's separate choice.
+        onShowBalance={() => sheetStack.open('pocket')}
+        // Tipping again is an ordinary press: the bar's guard, target
+        // check and line capture all apply.
+        onTipAgain={() => {
+          void tip.tipAgain?.()
+          if (tip.amount) press(tip.amount)
+        }}
+        onAddMoney={() => openAddMoney(need)}
+        recipient={article.writer.name}
+        recipientFirstName={article.writer.firstName}
+        target={passage ? 'passage' : 'article'}
+        unavailable={words}
+        // Before the layer has loaded there is one amount and no other.
+        allowOther={live !== null}
+      />
     )
   }
   // Always both, in every state, and the session marker on <html> shows
@@ -1237,6 +1229,12 @@ export function TipBar({
           >
             In Balance
           </button>
+        </p>
+      ) : null}
+      {stopped && state.phase === 'idle' && !signedOut ? (
+        // Above the button, on its own row, so the button keeps its words.
+        <p className="qt-read__dock-line" data-row="stopped">
+          {TIP_FINAL_REFUSAL_SHORT}
         </p>
       ) : null}
       {/* data-live: the money layer has reported (tests read it). */}

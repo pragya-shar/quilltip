@@ -704,6 +704,39 @@ test('a failed tip says nothing was charged and takes focus', async ({
   ).toHaveAccessibleName('Try again: tip $1')
 })
 
+test('a refusal no retry can change: Keep reading alone, then tipping stays off for the page view', async ({
+  page,
+}) => {
+  await open(page, '&pay=failed-final')
+  const dock = page.locator('.qt-read__dock')
+  await press(page, tipButton(page))
+  // Said once in the control's status, and shown in its note.
+  await expect(dock.locator('.qt-tip__note')).toHaveText(
+    'Tips on this article are not working right now. Nothing was sent. You were not charged.'
+  )
+  await expect(dock.getByRole('button', { name: /^Try again/ })).toHaveCount(0)
+  await expect(dock.getByRole('button', { name: 'Not now' })).toHaveCount(0)
+  const keep = dock.getByRole('button', { name: 'Keep reading' })
+  const refused = await dock.boundingBox()
+  // A button that now means another action holds presses for 500 ms
+  // (pressHoldAfter), so the second tap of a double tap is not taken.
+  await page.waitForTimeout(600)
+  await press(page, keep)
+  await expect(dock.locator('[data-row="stopped"]')).toHaveText(
+    'Tips on this article are not working right now.'
+  )
+  const button = tipButton(page)
+  await expect(button).toHaveAccessibleName(/^Tip Tomás/)
+  await expect(button).toHaveAttribute('aria-disabled', 'true')
+  // A press anyway (aria-disabled still takes clicks) sends nothing.
+  await button.click({ force: true })
+  await expect(dock.locator('[data-row="stopped"]')).toBeVisible()
+  expect((await server(page)).requests).toBe(0)
+  // The short sentence takes the refusal's place: the dock grows no taller.
+  const after = await dock.boundingBox()
+  expect(after!.height).toBeLessThanOrEqual(refused!.height)
+})
+
 test('a failure with a code of no known meaning is being checked: no Try again, no "not charged", lines still free', async ({
   page,
 }) => {
