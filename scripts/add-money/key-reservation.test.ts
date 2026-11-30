@@ -422,12 +422,10 @@ describe('one key setup per reader', () => {
     if (typeof taker !== 'string') taker.end()
   })
 
-  it('a sighting nobody acted on is not started again: a page that comes much later takes over', async () => {
+  it('a holder that took the lock moments ago is not taken over on a sighting from long before', async () => {
     const b = browser()
-    const [old, fresh] = [b.open(), b.open()]
-    expect(await holdCrossTabLock(setupLock(TAB, READER), old.locks)).toBe(
-      'taken'
-    )
+    const [old1, old2, fresh] = [b.open(), b.open(), b.open()]
+    const name = setupLock(TAB, READER)
     const at = (ms: number) =>
       openKeySetup(
         { ...depsFor(fresh), now: () => ms },
@@ -439,13 +437,66 @@ describe('one key setup per reader', () => {
           bound: none,
         }
       )
+    // An earlier version's tab holds the lock: it is sighted.
+    expect(await holdCrossTabLock(name, old1.locks)).toBe('taken')
     expect(await at(NOW)).toBe('in-progress')
-    // An hour later the lock is still held: the sighting's time has long
-    // passed, so this page takes it over.
-    const taker = await at(NOW + 60 * 60_000)
-    expect(taker).not.toBeTypeOf('string')
-    if (typeof taker !== 'string') taker.end()
-    expect(old.holding()).not.toContain(setupLock(TAB, READER))
+    releaseCrossTabLock(name, old1.locks)
+    await tick()
+    // Hours later another earlier version's tab has just taken the lock.
+    expect(await holdCrossTabLock(name, old2.locks)).toBe('taken')
+    const later = NOW + 3 * 60 * 60_000
+    expect(await at(later)).toBe('in-progress')
+    expect(old2.holding()).toContain(name)
+    // A new sighting, from now.
+    expect(
+      JSON.parse(
+        fresh.storage.getItem(`${SETUP_RECORD_PREFIX}${TAB}|${READER}`)!
+      ).seenHeldUntil
+    ).toBe(later + SETUP_LONGEST_MS)
+  })
+
+  it('a take-over is allowed from the sighting’s end until 15 minutes after it, and not later', async () => {
+    const name = setupLock(TAB, READER)
+    const sighted = async () => {
+      const b = browser()
+      const [old, fresh] = [b.open(), b.open()]
+      expect(await holdCrossTabLock(name, old.locks)).toBe('taken')
+      const at = (ms: number) =>
+        openKeySetup(
+          { ...depsFor(fresh), now: () => ms },
+          {
+            tab: TAB,
+            reader: READER,
+            maxTime: Math.floor(ms / 1000) + 300,
+            ledgerOffset: 0,
+            bound: none,
+          }
+        )
+      expect(await at(NOW)).toBe('in-progress')
+      return { at, old }
+    }
+    const end = NOW + 15 * 60_000
+    // At its end: taken over.
+    {
+      const { at, old } = await sighted()
+      const taker = await at(end)
+      expect(taker).not.toBeTypeOf('string')
+      if (typeof taker !== 'string') taker.end()
+      expect(old.holding()).not.toContain(name)
+    }
+    // The last moment of the window: taken over.
+    {
+      const { at } = await sighted()
+      const taker = await at(end + 15 * 60_000 - 1)
+      expect(taker).not.toBeTypeOf('string')
+      if (typeof taker !== 'string') taker.end()
+    }
+    // Past the window: a new sighting, not a take-over.
+    {
+      const { at, old } = await sighted()
+      expect(await at(end + 15 * 60_000)).toBe('in-progress')
+      expect(old.holding()).toContain(name)
+    }
   })
 
   it('a failed request clears its note and ends the setup', async () => {

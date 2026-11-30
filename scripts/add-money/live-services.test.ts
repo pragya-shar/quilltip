@@ -986,6 +986,33 @@ describe('one key setup at a time per reader', () => {
     ])
   })
 
+  it('on a device clock 10 minutes ahead, the rule uses the ledger and the time shown moves by the offset', async () => {
+    const b = browser()
+    const [holder, page] = [b.open(), b.open()]
+    // A tab this page cannot see holds the setup.
+    expect(await holdCrossTabLock(setupLock(TAB, READER), holder.locks)).toBe(
+      'taken'
+    )
+    const ahead = 10 * 60_000
+    const h = harness({
+      locks: page.locks,
+      storage: page.storage,
+      now: () => NOW + ahead,
+      ledgerBehind: ahead,
+    })
+    const p = await h.services.prepare(addWithKey, READER)
+    expect(await refusedWith(h.services.approve(p, READER))).toEqual({
+      kind: 'held-elsewhere',
+      until: NOW + SETUP_LONGEST_MS + ahead,
+    })
+    // The sighting is kept in ledger time.
+    expect(
+      JSON.parse(
+        page.storage.getItem(`quilltip-tab-key-setup:${TAB}|${READER}`)!
+      ).seenHeldUntil
+    ).toBe(NOW + SETUP_LONGEST_MS)
+  })
+
   it('a key noted by another request after prepare is refused before the wallet opens', async () => {
     const h = harness()
     const p = await h.services.prepare(addWithKey, READER)

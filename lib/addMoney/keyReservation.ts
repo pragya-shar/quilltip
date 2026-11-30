@@ -445,10 +445,12 @@ export async function openKeySetup(
     )
       return 'in-progress'
     // No live record: a holder this page cannot see. The first page to see
-    // it held notes when it may be taken over; once that time has passed
-    // and the lock is still held, the next page takes it over.
+    // it held notes when it may be taken over. A take-over is allowed only
+    // from that time until `SETUP_LONGEST_MS` after it: a sighting older
+    // than that may be about a holder that has gone, and another may hold
+    // the lock now, so a new sighting starts (the refusal says when).
     const until = record?.seenHeldUntil
-    if (until === undefined) {
+    if (until === undefined || ledgerNow >= until + SETUP_LONGEST_MS) {
       writeRecord(storage, tab, reader, {
         deadline: record?.deadline ?? null,
         holder: record?.holder ?? null,

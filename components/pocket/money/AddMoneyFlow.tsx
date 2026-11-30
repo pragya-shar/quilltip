@@ -43,7 +43,6 @@ import {
   feeSpoken,
   formatUntil,
   fromRow,
-  heldElsewhereWords,
   networkName,
   noKeyReviewLine,
   signingLine,
@@ -54,7 +53,7 @@ import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { AmountStep } from './AmountStep'
 import { ReviewStep } from './ReviewStep'
 import { WalletChoice } from './WalletChoice'
-import { useOpensAt } from './useOpensAt'
+import { HeldProblem } from './HeldProblem'
 
 /** After this long, the adding state says the network is slow. */
 const SLOW_MS = 20_000
@@ -473,11 +472,6 @@ export function AddMoneyFlow({
     sign(step.request, step.prepared)
   }, [step, services, reading, prepare, sign])
 
-  // Held by another tab until a time: Try again opens then, with no
-  // countdown, and the words say so.
-  const opensNow = useOpensAt(
-    step.at === 'problem' ? step.view.retryAt : undefined
-  )
   const retry = useCallback(() => {
     if (step.at !== 'problem') return
     switch (step.view.action) {
@@ -839,8 +833,11 @@ export function AddMoneyFlow({
         <p className="qt-add__body">{step.view.body}</p>
       </>
     )
+  } else if (step.at === 'problem' && step.view.retryAt !== undefined) {
+    body = (
+      <HeldProblem until={step.view.retryAt} onRetry={retry} onCancel={close} />
+    )
   } else if (step.at === 'problem') {
-    const held = step.view.retryAt !== undefined
     const label = {
       'try-again': 'Try again',
       'connect-again': 'Connect again',
@@ -850,18 +847,8 @@ export function AddMoneyFlow({
     }[step.view.action]
     body = (
       <>
-        <p className="qt-add__body" aria-live={held ? 'polite' : undefined}>
-          {held
-            ? `${heldElsewhereWords(step.view.retryAt!, opensNow ? Infinity : 0)} Nothing was sent.`
-            : step.view.body}
-        </p>
-        <Button
-          variant="primary"
-          size="l"
-          block
-          unavailable={!opensNow}
-          onClick={retry}
-        >
+        <p className="qt-add__body">{step.view.body}</p>
+        <Button variant="primary" size="l" block onClick={retry}>
           {label}
         </Button>
         <Button variant="quiet" block onClick={close}>
