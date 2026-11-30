@@ -808,6 +808,8 @@ test("a shared line's page draws and places its line before the page's code, and
       third: window.innerHeight / 3,
       y: window.scrollY,
     }))
+  // Placed again once the fonts are in.
+  await page.evaluate(() => document.fonts.ready)
   const before = await place()
   if (before.y > 0) expect(Math.abs(before.top - before.third)).toBeLessThan(2)
   else expect(before.top).toBeLessThanOrEqual(before.third + 1)

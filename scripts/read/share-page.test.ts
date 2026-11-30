@@ -121,7 +121,7 @@ describe("a shared line's page", () => {
     const mark = html.match(/<mark [^>]*id="read-shared-line"[^>]*>([^<]*)</)
     expect(mark?.[1]).toBe(LINE)
     expect(html).toMatch(
-      /id="read-body"[\s\S]*<\/div><script nonce="n0nce">\(function\(\)\{var m=document\.getElementById\('read-shared-line'\)/
+      /id="read-body"[\s\S]*<\/div><script nonce="n0nce">\(function\(\)\{[^<]*getElementById\('read-shared-line'\)/
     )
     expect(read.island.at(-1)!.landing).toEqual({
       startOffset: 5,
