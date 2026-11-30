@@ -46,7 +46,7 @@ describe('sheets declared after the page (declareSheets)', () => {
   })
 
   it('refuses an id already declared', async () => {
-    const { declareSheets } = await import('@/shell/sheets')
+    const { declareSheets } = await import('@/shell/declareLater')
     expect(() =>
       declareSheets({
         [Object.keys(SHEET_DECLARATIONS)[0]!]: {

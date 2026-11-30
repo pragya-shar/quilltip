@@ -39,21 +39,13 @@ export const SHEET_DECLARATIONS: SheetDeclarations = Object.assign(
   ...Object.values(SHEET_PACKAGES)
 )
 
-/** Declared by code that loads after the page: a package whose sheets only
- * one press can open (the first tip) keeps them out of every first load. */
-const later: SheetDeclarations = {}
-
-/** Adds a package's declarations once its code has loaded. */
-export function declareSheets(sheets: SheetDeclarations) {
-  for (const [id, declaration] of Object.entries(sheets)) {
-    if (SHEET_DECLARATIONS[id] || (later[id] && later[id] !== declaration))
-      throw new Error(`A sheet "${id}" is already declared`)
-    later[id] = declaration
-  }
-}
+/** Declared by code that loads after the page (shell/declareLater.ts): a
+ * package whose sheets only one press opens keeps them out of every first
+ * load. */
+export const LATER_SHEETS: SheetDeclarations = {}
 
 export function declaredSheet(
   id: string
 ): SheetDeclaration<unknown> | undefined {
-  return SHEET_DECLARATIONS[id] ?? later[id]
+  return SHEET_DECLARATIONS[id] ?? LATER_SHEETS[id]
 }

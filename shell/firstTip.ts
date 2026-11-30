@@ -5,7 +5,7 @@ import {
   type FirstTipState,
 } from './firstTipState'
 import { figureHold } from './figureHold'
-import { declareSheets } from './sheets'
+import { declareSheets } from './declareLater'
 import { sheets as newcomerSheets } from './sheets/newcomer'
 
 export { firstTipUnderWay, type FirstTipState }

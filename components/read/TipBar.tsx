@@ -9,6 +9,7 @@ import {
   useState,
   useSyncExternalStore,
   type ReactNode,
+  type RefObject,
 } from 'react'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
@@ -67,6 +68,84 @@ const FirstTipHandoff = FIRST_TIP
 const NO_FIRST_TIP: FirstTipState = { phase: 'idle' }
 /** A first tip the store ended unsent, its account made. */
 const FIRST_TIP_NOT_SENT = 'Your account is ready. The tip was not sent.'
+
+type FirstTipBar = {
+  newcomer: FirstTipState
+  setNewcomer: (state: FirstTipState) => void
+  firstTipOn: boolean
+  setFirstTipOn: (on: boolean) => void
+  /** The store ended this article's first tip unsent: said until the next
+   * tap or another line. */
+  newcomerMissed: boolean
+}
+const FIRST_TIP_OFF: FirstTipBar = {
+  newcomer: NO_FIRST_TIP,
+  setNewcomer: () => {},
+  firstTipOn: false,
+  setFirstTipOn: () => {},
+  newcomerMissed: false,
+}
+
+/** The bar's first-tip state. Picked by the build switch, so a build with
+ * it off carries none of this hook. */
+function useFirstTipBarOn(
+  articleId: string,
+  lineAt: number | null
+): FirstTipBar {
+  // A newcomer's first tip on this article: taken at a signed-out press,
+  // its account and practice money opening, then handed to this bar. The
+  // store's state arrives through the hand-off, mounted from the press.
+  const [newcomer, setNewcomer] = useState(NO_FIRST_TIP)
+  const [firstTipOn, setFirstTipOn] = useState(false)
+  // The store ended this article's first tip with nothing sent (no bar
+  // took it in time, another line, another user's session).
+  const missedNow =
+    newcomer.phase === 'refused' &&
+    newcomer.notSent === true &&
+    newcomer.articleId === articleId
+  const [missedLine, setMissedLine] = useState<number | null>(null)
+  useEffect(() => {
+    if (missedNow) setMissedLine((at) => at ?? lineAt ?? -1)
+    else setMissedLine(null)
+    // Only when the store's end arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [missedNow])
+  return {
+    newcomer,
+    setNewcomer,
+    firstTipOn,
+    setFirstTipOn,
+    newcomerMissed:
+      missedNow && (missedLine === null || missedLine === (lineAt ?? -1)),
+  }
+}
+const useFirstTipBar = FIRST_TIP
+  ? useFirstTipBarOn
+  : (_articleId: string, _lineAt: number | null) => FIRST_TIP_OFF
+
+/** The sheet closes over a first tip's press: the tip button it opened from
+ * is now the opening control, so focus has nowhere to return. It goes to
+ * the control the reader pressed, in its new state. */
+function useOpeningFocusOn(
+  opening: boolean,
+  box: RefObject<HTMLDivElement | null>
+) {
+  useEffect(() => {
+    if (!opening) return
+    const id = setTimeout(() => {
+      const active = document.activeElement
+      if (active && active !== document.body) return
+      for (const button of box.current?.querySelectorAll<HTMLButtonElement>(
+        'button'
+      ) ?? [])
+        if (button.offsetParent !== null) return button.focus()
+    }, 0)
+    return () => clearTimeout(id)
+  }, [opening, box])
+}
+const useOpeningFocus = FIRST_TIP
+  ? useOpeningFocusOn
+  : (_opening: boolean, _box: RefObject<HTMLDivElement | null>) => {}
 
 /** The sign-in intent builders and store: loaded on a signed-out press. */
 const intents = () => import('./signInIntent')
@@ -293,32 +372,14 @@ export function TipBar({
   // its account and practice money opening, then handed to this bar.
   // The store's state arrives through the hand-off, mounted from the press,
   // so none of the first tip is in this page's first load.
-  const [newcomer, setNewcomer] = useState(NO_FIRST_TIP)
-  const [firstTipOn, setFirstTipOn] = useState(false)
+  const lineAt = passage?.startOffset ?? null
+  const { newcomer, setNewcomer, firstTipOn, setFirstTipOn, newcomerMissed } =
+    useFirstTipBar(article.id, lineAt)
   const newcomerHeld =
     FIRST_TIP &&
     (newcomer.phase === 'opening' ||
       newcomer.phase === 'ready' ||
       newcomer.phase === 'handed')
-  // The store ended this article's first tip with nothing sent (no bar took
-  // it in time, another line, another user's session): the bar says so
-  // until the next press, which tips as usual.
-  const newcomerMissedNow =
-    FIRST_TIP &&
-    newcomer.phase === 'refused' &&
-    newcomer.notSent === true &&
-    newcomer.articleId === article.id
-  // Until the next tap or another line.
-  const [missedLine, setMissedLine] = useState<number | null>(null)
-  const lineAt = passage?.startOffset ?? null
-  useEffect(() => {
-    if (newcomerMissedNow) setMissedLine((at) => at ?? lineAt ?? -1)
-    else setMissedLine(null)
-    // Only when the store's end arrives.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [newcomerMissedNow])
-  const newcomerMissed =
-    newcomerMissedNow && (missedLine === null || missedLine === (lineAt ?? -1))
 
   // Set while a handed-over press waits for the controller's first phase,
   // so the bar does not flash idle between the two.
@@ -1038,19 +1099,7 @@ export function TipBar({
   // The sheet closes over a first tip's press: the tip button it opened
   // from is now the opening control, so focus has nowhere to return. It
   // goes to the control the reader pressed, in its new state.
-  const opening = FIRST_TIP && newcomer.phase === 'opening'
-  useEffect(() => {
-    if (!opening) return
-    const id = setTimeout(() => {
-      const active = document.activeElement
-      if (active && active !== document.body) return
-      for (const button of controlBox.current?.querySelectorAll<HTMLButtonElement>(
-        'button'
-      ) ?? [])
-        if (button.offsetParent !== null) return button.focus()
-    }, 0)
-    return () => clearTimeout(id)
-  }, [opening])
+  useOpeningFocus(FIRST_TIP && newcomer.phase === 'opening', controlBox)
   useEffect(() => {
     const button = controlBox.current?.querySelector<HTMLButtonElement>(
       'button.qt-tip__button'
