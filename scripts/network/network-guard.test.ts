@@ -1399,6 +1399,83 @@ describe('window env-set: contract ids (#877)', () => {
   }
 })
 
+/**
+ * A name-shaped string built here: 56 characters, an S and upper-case
+ * base32, like a secret seed in shape. Not a key: no checksum was made.
+ */
+const NAME_SHAPED = `S${Array.from(
+  { length: 55 },
+  (_, i) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[(i * 7 + 3) % 32]
+).join('')}`
+
+/** The name-position cases (#931): each puts NAME_SHAPED where a name goes. */
+const NAME_POSITION: Array<[string, string[]]> = [
+  ['env-set, the string as the name', ['env-set', NAME_SHAPED, 'true']],
+  [
+    'env-set, the arguments swapped',
+    ['env-set', NAME_SHAPED, 'NETWORK_PASSPHRASE'],
+  ],
+  ['env-remove', ['env-remove', NAME_SHAPED]],
+]
+
+describe('window env-set and env-remove: the name position (#931)', () => {
+  it('builds a 56-character upper-case base32 string', () => {
+    expect(NAME_SHAPED).toMatch(/^S[A-Z2-7]{55}$/)
+  })
+
+  it.each(NAME_POSITION)(
+    'refuses %s, showing <variable> and no piece of the string',
+    (_, args) => {
+      let error: unknown = null
+      try {
+        evaluateLiveWindow(args, WINDOW_ENV, WINDOW_FACTS, WINDOW_FILES)
+      } catch (caught) {
+        error = caught
+      }
+      expect(error).toBeInstanceOf(NetworkGuardError)
+      const guard = error as NetworkGuardError
+      expect(guard.codes).toEqual(['LIVE_WINDOW_OPERATION'])
+      expect(guard.message).toContain(
+        `${args[0]} is not allowed for "<variable>"`
+      )
+      for (const piece of pieces(NAME_SHAPED))
+        expect(guard.message).not.toContain(piece)
+      expect(describeLiveWindowArgs(args)).toBe(`${args[0]} <variable>`)
+    }
+  )
+
+  it('shows a listed name, for the operation that lists it only', () => {
+    expect(
+      describeLiveWindowArgs(['env-set', 'CHAIN_V2_ENABLED', 'true'])
+    ).toBe('env-set CHAIN_V2_ENABLED')
+    expect(describeLiveWindowArgs(['env-remove', 'CORE_CONTRACT_ID'])).toBe(
+      'env-remove CORE_CONTRACT_ID'
+    )
+    // Listed for env-set, not for env-remove.
+    expect(describeLiveWindowArgs(['env-remove', 'CHAIN_V2_ENABLED'])).toBe(
+      'env-remove <variable>'
+    )
+    for (const [args, text] of [
+      [
+        ['env-set', 'CHAIN_V2_ENABLED', 'yes'],
+        'CHAIN_V2_ENABLED must be true or false',
+      ],
+      [
+        ['env-remove', 'CHAIN_V2_ENABLED'],
+        'env-remove is not allowed for "<variable>"',
+      ],
+    ] as Array<[string[], string]>) {
+      let message = ''
+      try {
+        evaluateLiveWindow(args, WINDOW_ENV, WINDOW_FACTS, WINDOW_FILES)
+      } catch (caught) {
+        message = (caught as Error).message
+      }
+      expect(message, args.join(' ')).toContain(text)
+    }
+  })
+})
+
 describe('window env-set: own keys only (#928)', () => {
   // Every name Object.prototype holds, __proto__ included.
   const INHERITED = [
@@ -2959,6 +3036,39 @@ describe('window CLI', () => {
     }
   )
 
+  it.each(NAME_POSITION)(
+    'refuses %s in the CLI before the lock, the build and any command (#931)',
+    (_, args) => {
+      for (const command of ['run', 'check']) {
+        const result = cli([command, ...args])
+        expect(result.code, command).toBe(1)
+        expect(result.out, command).toContain(
+          `${args[0]} is not allowed for "<variable>"`
+        )
+        expect(result.locked, command).toEqual([])
+        expect(result.built, command).toEqual([])
+        expect(result.spawned, command).toEqual([])
+        expect(
+          result.logged.map((e) => [e.event, e.operation, e.codes]),
+          command
+        ).toEqual([
+          ['refused', `${args[0]} <variable>`, ['LIVE_WINDOW_OPERATION']],
+        ])
+        for (const text of [result.out, JSON.stringify(result.logged)])
+          for (const piece of pieces(NAME_SHAPED))
+            expect(text, command).not.toContain(piece)
+      }
+    }
+  )
+
+  it('logs a listed name for an env-remove it runs (#931)', () => {
+    const result = cli(['run', 'env-remove', 'CORE_CONTRACT_ID'])
+    expect(result.code).toBe(0)
+    expect(result.logged.map((e) => e.operation)).toContain(
+      'env-remove CORE_CONTRACT_ID'
+    )
+  })
+
   it('runs nothing while another live run holds the lock', () => {
     const result = cli(['run', 'deploy'], { lock: 'busy' })
     expect(result.code).toBe(1)
@@ -3091,8 +3201,9 @@ describe('window CLI', () => {
       expect(result.out).not.toContain('SSECRETVALUE')
       expect(JSON.stringify(result.logged)).not.toContain('SSECRETVALUE')
     }
+    // An unlisted name is not shown either: only a listed one is (#931).
     expect(cli(['run', 'env-set', 'TAB_SETTLER_SECRET', 'x']).logged).toEqual([
-      expect.objectContaining({ operation: 'env-set TAB_SETTLER_SECRET' }),
+      expect.objectContaining({ operation: 'env-set <variable>' }),
     ])
   })
 
