@@ -341,6 +341,13 @@ bunx convex run practiceStore:closeStuckGrant '{"txHash":"<hash>","note":"<what 
 The note says what was found ("no transaction in the explorer by ledger N"),
 with no account address, email or other personal data.
 
+A stuck first grant cannot be closed yet: the call refuses it
+(`PRACTICE_BAD_STATE`, "A first grant cannot be closed yet."). Closed as
+unknown, it would lock its reader out, with no first grant again and no
+daily one. Leave it pending: the balance's `grantWaiting` stays true, and
+asking again from the same device answers `PRACTICE_PENDING`. Both tell the
+reader the truth: the outcome is not known yet.
+
 It is internal: no reader can call it. It refuses a grant whose event was
 already seen (the normal path closes that one), a grant with no time bound,
 anything that is not pending, a cursor that is missing or not far enough

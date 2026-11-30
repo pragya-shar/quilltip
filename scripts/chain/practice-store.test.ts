@@ -1109,6 +1109,31 @@ describe('a top-up waits for the index, and every grant that landed counts its c
       expect(await cents()).toBe(before + 500)
     })
 
+    it('refuses a first grant for now: it stays pending and its reader keeps waiting', async () => {
+      const t = convexTest(schema, modules)
+      await cursor(t)
+      const id = await user(t)
+      const first = await reserve(
+        t,
+        args(id, { kind: 'session', now: lateToday, devicePublicKey: device() })
+      )
+      await t.mutation(internal.practiceStore.markSigned, {
+        grantId: first.grantId,
+        txHash: 'first-stuck',
+        maxTime: BOUND,
+        now: lateToday,
+      })
+      await indexAt(t, BOUND + 100 * MARGIN)
+      expect(await outcome(close(t, 'first-stuck'))).toEqual({
+        code: 'PRACTICE_BAD_STATE',
+        message: 'A first grant cannot be closed yet.',
+      })
+      expect(await t.run((ctx) => ctx.db.get(first.grantId))).toMatchObject({
+        status: 'pending',
+        txHash: 'first-stuck',
+      })
+    })
+
     it('refuses a seen grant, a grant with no time bound, a sent grant, an unknown hash and an empty note', async () => {
       const t = convexTest(schema, modules)
       const id = await started(t)
