@@ -3398,8 +3398,11 @@ test.describe('a newcomer publishes with one press', () => {
     const sheet = await signedOutSheet(page)
     await sheet.getByLabel('Name').fill('Kim Again')
     await sheet.getByLabel('Your link').fill('kim')
+    // Said by the field (the held button carries it too, unseen).
     await expect(
-      sheet.getByText('That link is taken. Try another.')
+      sheet
+        .locator('.qt-field__error')
+        .getByText('That link is taken. Try another.')
     ).toBeVisible()
     await expect(
       sheet.getByRole('button', { name: 'Publish' })
