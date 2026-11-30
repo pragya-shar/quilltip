@@ -616,10 +616,18 @@ describe('the passkey flow without React (lib/passkey/flow.ts)', () => {
  * A store in memory, as a tab's session store would keep it. A kept passkey
  * given here has an answer whose challenge ended long ago, unless `until`.
  */
-function memoryStore(start: string | null = null, until = 1) {
-  type Kept = { credentialId: string; answerExpiresAt: number }
+function memoryStore(
+  start: string | null = null,
+  until = 1,
+  challengeId: string | null = null
+) {
+  type Kept = {
+    credentialId: string
+    answerExpiresAt: number
+    challengeId: string | null
+  }
   let kept: Kept | null = start
-    ? { credentialId: start, answerExpiresAt: until }
+    ? { credentialId: start, answerExpiresAt: until, challengeId }
     : null
   return {
     read: vi.fn(() => kept),
@@ -739,6 +747,7 @@ describe('the lost passkey across a reload', () => {
     expect(store.write).toHaveBeenCalledWith({
       credentialId: ID,
       answerExpiresAt: now + 5 * 60_000,
+      challengeId: 'c1',
     })
     c.dispose()
   })
@@ -882,6 +891,7 @@ describe('the lost passkey across a reload', () => {
     expect(c.lostPasskey()).toEqual({
       credentialId: ID,
       answerExpiresAt: now + 1_000,
+      challengeId: null,
     })
     c.dispose()
   })
@@ -1036,6 +1046,7 @@ describe('the lost passkey across a reload', () => {
         kept: {
           credentialId: 'BBBBBBBBBBBBBBBBBBBBBB',
           answerExpiresAt: at - 10 * 60_000,
+          challengeId: null,
         },
         now: () => at,
       })
@@ -1064,7 +1075,11 @@ describe('the lost passkey across a reload', () => {
         signIn,
         credentialId: ID,
         lost: store,
-        kept: { credentialId: ID, answerExpiresAt: at + 30_000 },
+        kept: {
+          credentialId: ID,
+          answerExpiresAt: at + 30_000,
+          challengeId: null,
+        },
         now: () => at,
       })
       await flow.prepare()
@@ -1135,6 +1150,103 @@ describe('the lost passkey across a reload', () => {
   })
 })
 
+describe('asking the server what became of a lost passkey', () => {
+  const ID = 'AAAAAAAAAAAAAAAAAAAAAA'
+  const CH = 'k57abcdefabcdefabcdefabcdef0002'
+  async function registerFlow(
+    store: ReturnType<typeof memoryStore>,
+    answer: unknown = { outcome: 'none' }
+  ) {
+    const { createPasskeyFlow } = await import('../../lib/passkey/flow')
+    const { api } = await import('../../convex/_generated/api')
+    const mutation = vi.fn(async () => answer)
+    const flow = createPasskeyFlow('register', {
+      convex: { mutation },
+      signIn,
+      lost: store,
+    })
+    return { flow, mutation, api }
+  }
+
+  it('asks with the kept challenge and passkey, and gives the answer with the passkey', async () => {
+    const { flow, mutation, api } = await registerFlow(memoryStore(ID, 1, CH), {
+      outcome: 'wait',
+      retryInMs: 5_000,
+    })
+    expect(await flow.checkLost()).toEqual({
+      credentialId: ID,
+      outcome: 'wait',
+      retryInMs: 5_000,
+    })
+    expect(mutation).toHaveBeenCalledWith(api.passkeys.lostPasskeyOutcome, {
+      challengeId: CH,
+      credentialId: ID,
+    })
+    flow.dispose()
+  })
+
+  it('cannot tell without the challenge, and has nothing to ask with no lost passkey', async () => {
+    const a = await registerFlow(memoryStore(ID, 1, null))
+    expect(await a.flow.checkLost()).toEqual({
+      credentialId: ID,
+      outcome: 'unknown',
+    })
+    expect(a.mutation).not.toHaveBeenCalled()
+    a.flow.dispose()
+    const b = await registerFlow(memoryStore())
+    expect(await b.flow.checkLost()).toBeNull()
+    b.flow.dispose()
+  })
+
+  it("forgets the lost passkey on the server's none for it, and on nothing else", async () => {
+    const store = memoryStore(ID, 1, CH)
+    const { flow } = await registerFlow(store)
+    for (const answer of [
+      { credentialId: ID, outcome: 'account' as const },
+      { credentialId: ID, outcome: 'wait' as const, retryInMs: 1 },
+      { credentialId: ID, outcome: 'unknown' as const },
+      { credentialId: 'BBBBBBBBBBBBBBBBBBBBBB', outcome: 'none' as const },
+    ]) {
+      expect(flow.forgetLost(answer)).toBe(false)
+      expect(store.held()).toBe(ID)
+    }
+    expect(flow.forgetLost({ credentialId: ID, outcome: 'none' })).toBe(true)
+    expect(store.held()).toBeNull()
+    flow.dispose()
+  })
+
+  it('keeps the challenge id across a reload, and drops one that is not an id', async () => {
+    const { sessionLostStore } = await import('../../lib/passkey/lostPasskey')
+    const map = new Map<string, string>()
+    const storage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+    }
+    const at = 1_800_000_000_000
+    const store = sessionLostStore(storage, () => at)
+    store.write({ credentialId: ID, answerExpiresAt: at, challengeId: CH })
+    expect(store.read()?.challengeId).toBe(CH)
+    store.write({
+      credentialId: ID,
+      answerExpiresAt: at,
+      challengeId: 'Not An Id!',
+    })
+    // Not written, and not read back from a record a script wrote.
+    expect(map.get('quilltip:passkey:lost')).not.toContain('Not An Id!')
+    expect(store.read()).toEqual({
+      credentialId: ID,
+      answerExpiresAt: at,
+      challengeId: null,
+    })
+    map.set(
+      'quilltip:passkey:lost',
+      JSON.stringify({ id: ID, until: at, at, c: 'Not An Id!' })
+    )
+    expect(store.read()?.challengeId).toBeNull()
+  })
+})
+
 describe('the session store for the lost passkey', () => {
   const ID = 'AAAAAAAAAAAAAAAAAAAAAA'
   function fakeStorage() {
@@ -1154,17 +1266,28 @@ describe('the session store for the lost passkey', () => {
     let at = 1_800_000_000_000
     const storage = fakeStorage()
     const store = sessionLostStore(storage, () => at)
-    const kept = { credentialId: ID, answerExpiresAt: at + 5 * 60_000 }
+    const kept = {
+      credentialId: ID,
+      answerExpiresAt: at + 5 * 60_000,
+      challengeId: 'k57abcdefabcdefabcdefabcdef0001',
+    }
     store.write(kept)
     expect(store.read()).toEqual(kept)
-    expect([...storage.map.values()].join()).not.toMatch(/response|challenge/)
+    // Never the answer: none of its parts are kept.
+    expect([...storage.map.values()].join()).not.toMatch(
+      /response|clientData|attestation|authenticator/
+    )
     at += LOST_MAX_AGE_MS - 1
     expect(store.read()).toEqual(kept)
     at += 1
     expect(store.read()).toBeNull()
     expect(storage.map.size).toBe(0)
     // Not a credential id, or no time: never kept.
-    store.write({ credentialId: 'short', answerExpiresAt: at })
+    store.write({
+      credentialId: 'short',
+      answerExpiresAt: at,
+      challengeId: null,
+    })
     store.write({ ...kept, credentialId: 'has spaces in it, not base64url' })
     for (const answerExpiresAt of [0, -1, 1.5, Number.NaN]) {
       store.write({ ...kept, answerExpiresAt })
@@ -1183,10 +1306,22 @@ describe('the session store for the lost passkey', () => {
     const longest = at + CHALLENGE_LIFE_MS + LATE_ANSWER_MARGIN_MS
     const storage = fakeStorage()
     const store = sessionLostStore(storage, () => at)
-    store.write({ credentialId: ID, answerExpiresAt: longest + 1 })
+    store.write({
+      credentialId: ID,
+      answerExpiresAt: longest + 1,
+      challengeId: null,
+    })
     expect(storage.map.size).toBe(0)
-    store.write({ credentialId: ID, answerExpiresAt: longest })
-    expect(store.read()).toEqual({ credentialId: ID, answerExpiresAt: longest })
+    store.write({
+      credentialId: ID,
+      answerExpiresAt: longest,
+      challengeId: null,
+    })
+    expect(store.read()).toEqual({
+      credentialId: ID,
+      answerExpiresAt: longest,
+      challengeId: null,
+    })
     // A record a script wrote, years ahead: dropped.
     storage.map.set(
       'quilltip:passkey:lost',
@@ -1216,6 +1351,7 @@ describe('the session store for the lost passkey', () => {
     sessionLostStore().write({
       credentialId: ID,
       answerExpiresAt: Date.now() + 60_000,
+      challengeId: null,
     })
     expect(storage.map.size).toBe(1)
     signInSession.markSignedIn()
@@ -1252,7 +1388,11 @@ describe('the session store for the lost passkey', () => {
       },
     })
     expect(() =>
-      blocked.write({ credentialId: ID, answerExpiresAt: at })
+      blocked.write({
+        credentialId: ID,
+        answerExpiresAt: at,
+        challengeId: null,
+      })
     ).not.toThrow()
     expect(blocked.read()).toBeNull()
     expect(() => blocked.clear()).not.toThrow()
