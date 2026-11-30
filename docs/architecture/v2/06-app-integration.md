@@ -278,18 +278,18 @@ from the same counted rows. Aggregates read at most `AGGREGATE_LIMIT` (2,000)
 rows; above that they return `complete: false` and the figures are a lower
 bound.
 
-| Figure                                                                      | Screen                                 | Source                                                                                            | Rule                                                                                                                       |
-| --------------------------------------------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| "Total Tips" and "Total tipped" (gross USD)                                 | Article page, Article Stats            | `articles.getArticleBySlug` `tipStats`                                                            | `countsAsPaid`, article rows. "At least" when `complete` is false.                                                         |
-| Article tip stats and lists                                                 | None today                             | `tips.getArticleTipStats`, `getArticleTips`, `listArticleTips`                                    | `countsAsPaid`, article rows; the stats use the same helper (`countedTipStats`) as `tipStats`.                             |
-| Passage heatmap and top passages                                            | Article page                           | `highlightTips.getArticleStats`                                                                   | `countsAsPaid`, passage rows.                                                                                              |
-| Passage stats                                                               | None today                             | `highlightTips.getByHighlight`, `getByArticle`, `highlights.getUserHighlightsWithTips` `tipStats` | `countsAsPaid`, passage rows.                                                                                              |
-| Received tips                                                               | Account activity                       | `tips.getUserReceivedTips`, `highlightTips.getByAuthor`                                           | `countsAsPaid`, and the payment reached the writer (`paidToExpectedAuthor`).                                               |
-| Beta metrics                                                                | Operators                              | `betaMetrics`                                                                                     | `countsAsPaid`.                                                                                                            |
-| Featured, the "most tipped" order, the tip part of the trending score       | Reading room and browse views          | `articles.listArticles`, `articles.getRankingOrder` (`lib/browseRanking.ts`)                      | `countsAsPaid`, article and passage rows, test accounts left out; a window of the newest 20 articles (below).              |
-| **Differs on purpose:** earnings summary                                    | Dashboard "Tips received" and "Earned" | `tips.getMyEarningsSummary` (`authorEarnings`, lifetime totals)                                   | The money paid on chain: a partly paid tab receipt counts from its first paid part (#707).                                 |
-| **Differs on purpose:** v1 collectible threshold                            | Article page, v1 record line           | `nfts.getNFTByArticle`                                                                            | `verifiedTipFilter` (v1 `CONFIRMED`). The v2 threshold is the contract's `Core.article_total`, which tab tips never reach. |
-| **Differs on purpose:** `getUserStats` `tipsReceivedCount`, `totalEarnings` | Not shown on any screen; kept as is    | `users.getUserStats`                                                                              | `verifiedTipFilter`. Screens read only `articleCount`; v3 also reads the query.                                            |
+| Figure                                                                      | Screen                                 | Source                                                                                            | Rule                                                                                                                                                                                                                                   |
+| --------------------------------------------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "Total Tips" and "Total tipped" (gross USD)                                 | Article page, Article Stats            | `articles.getArticleBySlug` `tipStats`                                                            | `countsAsPaid`, article rows. "At least" when `complete` is false.                                                                                                                                                                     |
+| Article tip stats and lists                                                 | None today                             | `tips.getArticleTipStats`, `getArticleTips`, `listArticleTips`                                    | `countsAsPaid`, article rows; the stats use the same helper (`countedTipStats`) as `tipStats`.                                                                                                                                         |
+| Passage heatmap and top passages                                            | Article page                           | `highlightTips.getArticleStats`                                                                   | `countsAsPaid`, passage rows.                                                                                                                                                                                                          |
+| Passage stats                                                               | None today                             | `highlightTips.getByHighlight`, `getByArticle`, `highlights.getUserHighlightsWithTips` `tipStats` | `countsAsPaid`, passage rows.                                                                                                                                                                                                          |
+| Received tips                                                               | Account activity                       | `tips.getUserReceivedTips`, `highlightTips.getByAuthor`                                           | `countsAsPaid`, and the payment reached the writer (`paidToExpectedAuthor`).                                                                                                                                                           |
+| Beta metrics                                                                | Operators                              | `betaMetrics`                                                                                     | `countsAsPaid`.                                                                                                                                                                                                                        |
+| Featured, the "most tipped" order, the tip part of the trending score       | Reading room and browse views          | `articles.listArticles`, `articles.getRankingOrder` (`lib/browseRanking.ts`)                      | `countsAsPaid`, article and passage rows, test accounts left out; a window of the newest 20 articles (below). In "most tipped", an article with no counted tip, inside the window or not, sorts after every counted one, newest first. |
+| **Differs on purpose:** earnings summary                                    | Dashboard "Tips received" and "Earned" | `tips.getMyEarningsSummary` (`authorEarnings`, lifetime totals)                                   | The money paid on chain: a partly paid tab receipt counts from its first paid part (#707).                                                                                                                                             |
+| **Differs on purpose:** v1 collectible threshold                            | Article page, v1 record line           | `nfts.getNFTByArticle`                                                                            | `verifiedTipFilter` (v1 `CONFIRMED`). The v2 threshold is the contract's `Core.article_total`, which tab tips never reach.                                                                                                             |
+| **Differs on purpose:** `getUserStats` `tipsReceivedCount`, `totalEarnings` | Not shown on any screen; kept as is    | `users.getUserStats`                                                                              | `verifiedTipFilter`. Screens read only `articleCount`; v3 also reads the query.                                                                                                                                                        |
 
 **Browse ranking (#818).** Featured, the "most tipped" order and the tip part
 of the trending score count tips by `countsAsPaid`, with these settings:
@@ -307,8 +307,9 @@ of the trending score count tips by `countsAsPaid`, with these settings:
   articles, but an article older than the newest 20 can no longer pass a
   window article on highlights alone.
 - Each article reads at most 51 tip rows across article and passage tips
-  (`RANKING_ROWS_PER_ARTICLE` + 1). Above 50 the count is a lower bound and
-  sorts as its value.
+  (`RANKING_ROWS_PER_ARTICLE` + 1), the newest first in each table. Above 50
+  the count is a lower bound over the most recent tips and sorts as its
+  value.
 - Equal counts sort newest first: published date, then creation time, then
   ID.
 - The highlight count itself is the same as before.
@@ -318,12 +319,18 @@ of the trending score count tips by `countsAsPaid`, with these settings:
 The listing sets flags in `browseMeta` when a count is not exact: the read
 budget cut the window short (`rankingWindowShort`; the articles left out sort
 as outside the window), an article has more than 50 tip rows
-(`rankingIncomplete`), or more than 200 test accounts are flagged
-(`testAccountsIncomplete`; test accounts then count for that request). The
+(`rankingIncomplete`). The
 flags reach the client; no screen shows them to the reader today (not built).
 Listing cards show no tip count.
 
-Ranking ignores test accounts, so an article's place in a ranked view can
+Test accounts are left out at any number of them. The ranking reads a user's
+flag by ID, once per request, and only for a tip that counts (its tipper, then
+the article's writer); a tip that does not count never causes a user read.
+Each user read is charged as the largest document Convex stores (1 MiB), so it
+always leaves the listing's half of the read budget whole. When no room is
+left for a user read, counting stops there without an error: that article and
+the rest sort as outside the window, and the listing sets both
+`rankingWindowShort` and `testAccountsIncomplete`. Because ranking ignores test accounts, an article's place in a ranked view can
 differ from what its own tip figure suggests. The reading-room scan gets the
 window's order from `articles.getRankingOrder`, which returns article IDs
 only, never a count or a score, and applies it with the same function as the

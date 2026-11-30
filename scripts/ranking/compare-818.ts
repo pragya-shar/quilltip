@@ -25,7 +25,6 @@ import {
 import { isArticleListingReady } from '../../convex/lib/articleListingReady'
 import {
   RANKING_ROWS_PER_ARTICLE,
-  TEST_ACCOUNT_LIMIT,
   rankingWindow,
   type RankingKey,
   type RankingRules,
@@ -154,8 +153,9 @@ export function compare818(files: CompareFiles): string[] {
 
   const byArticle = (rows: TipFileRow[]) => {
     const map = new Map<string, TipFileRow[]>()
+    // Newest first, as the server reads them (#923).
     for (const row of [...rows].sort(
-      (a, b) => a._creationTime - b._creationTime
+      (a, b) => b._creationTime - a._creationTime
     )) {
       const list = map.get(row.articleId) ?? []
       list.push(row)
@@ -168,7 +168,8 @@ export function compare818(files: CompareFiles): string[] {
   const keyOf = (a: ArticleRow): RankingKey => ({
     id: a._id,
     publishedAt: a.publishedAt,
-    createdAt: a.createdAt ?? a._creationTime,
+    // One tie key on every path: the creation time (#923).
+    createdAt: a._creationTime,
   })
   const legacy = articles.map((a) => ({ ...a, id: a._id }))
   const take = RANKING_ROWS_PER_ARTICLE + 1
@@ -177,10 +178,8 @@ export function compare818(files: CompareFiles): string[] {
     `Articles listed: ${articles.length}. Tip rows: ${tipRows.length} article, ${passageRows.length} passage. Test accounts: ${flagged.length}.`,
   ]
   for (const [variant, rules] of VARIANTS) {
-    const testIds =
-      rules.excludeTestAccounts && flagged.length <= TEST_ACCOUNT_LIMIT
-        ? new Set(flagged)
-        : null
+    // Rule T holds at any number of flagged accounts (#923).
+    const testIds = rules.excludeTestAccounts ? new Set(flagged) : null
     const tallies = new Map<string, RankingTally>()
     const detail = new Map<string, string>()
     for (const a of rankingWindow(articles, keyOf)) {

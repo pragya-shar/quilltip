@@ -18,17 +18,28 @@ import type { Id } from '../../convex/_generated/dataModel'
 import {
   RANKING_ROWS_PER_ARTICLE,
   RANKING_WINDOW,
-  TEST_ACCOUNT_LIMIT,
 } from '../../convex/lib/browseRanking'
 import {
   CONVEX_BYTES_READ_LIMIT,
   CONVEX_DOCUMENTS_READ_LIMIT,
+  CONVEX_MAX_DOCUMENT_BYTES,
   RANKING_BYTE_BUDGET,
   RANKING_BYTE_RESERVE,
   RANKING_DOCUMENT_RESERVE,
+  RANKING_DOCUMENTS_PER_ARTICLE,
+  RANKING_TIP_ROWS_PER_ARTICLE,
+  RANKING_USERS_PER_ARTICLE,
   readRankingTallies,
 } from '../../convex/lib/rankingReads'
+import path from 'path'
 import { COUNTED, KINDS, type Kind } from '../ranking/tipKinds'
+import {
+  earningsReadsOnPath,
+  GUARD_HINT,
+  rankingPath,
+  readConvexSources,
+  REVIEWED_EXCEPTIONS,
+} from './ranking-path'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const T0 = Date.UTC(2026, 11, 1, 12, 0, 0)
@@ -251,7 +262,40 @@ describe('browse ranking through the listing (#818)', () => {
     const id = await article(t, writer, 'a', 1)
     await tips(t, id, gone, PAID)
     await t.run((ctx) => ctx.db.delete(gone))
-    expect(slugs(await list(t, { view: 'featured' }))).toEqual(['a'])
+    // Counted, not the fallback list (which would list 'a' too).
+    const featured = await list(t, { view: 'featured' })
+    expect(slugs(featured)).toEqual(['a'])
+    expect(featured.browseMeta).toEqual({})
+    expect(
+      await t.query(api.articles.getRankingOrder, {
+        articleIds: [id],
+        view: 'featured',
+        sort: 'newest',
+      })
+    ).toEqual({ order: [id], featured: [id] })
+  })
+
+  it('a flagged account with passage tips only does not count (#923)', async () => {
+    const t = newTest()
+    const writer = await user(t, 'writer')
+    const reader = await user(t, 'reader')
+    const qa = await user(t, 'qa', true)
+    // The newer article has three passage tips from a test account; the
+    // older one has one from a reader.
+    const flagged = await article(t, writer, 'flagged', 2)
+    await tips(t, flagged, qa, PAID, 3, 'highlightTips')
+    const plain = await article(t, writer, 'plain', 1)
+    await tips(t, plain, reader, PAID, 1, 'highlightTips')
+    const featured = await list(t, { view: 'featured' })
+    expect(slugs(featured)).toEqual(['plain'])
+    expect(featured.browseMeta).toEqual({})
+    expect(
+      await t.query(api.articles.getRankingOrder, {
+        articleIds: [flagged, plain],
+        view: 'latest',
+        sort: 'most_tipped',
+      })
+    ).toEqual({ order: [plain, flagged], featured: [plain] })
   })
 
   it('an article outside the newest 20 is never Featured and sorts after the window', async () => {
@@ -357,34 +401,101 @@ describe('browse ranking through the listing (#818)', () => {
     })
   })
 
-  it('drops rule T visibly above 200 flagged accounts', async () => {
+  it('above the bound, the newest rows are the ones read (#923)', async () => {
     const t = newTest()
-    const qa = await user(t, 'qa', true)
-    for (let i = 0; i < TEST_ACCOUNT_LIMIT; i++) await user(t, `qa${i}`, true)
-    const id = await article(t, qa, 'qa-article', 1)
-    await tips(t, id, qa, PAID)
-    const featured = await list(t, { view: 'featured' })
-    expect(slugs(featured)).toEqual(['qa-article'])
-    expect(featured.browseMeta).toEqual({ testAccountsIncomplete: true })
+    const writer = await user(t, 'writer')
+    const reader = await user(t, 'reader')
+    const id = await article(t, writer, 'busy', 1)
+    // 51 older rows that do not count, then newer paid tips in each table.
+    await tips(t, id, reader, V1_UNVERIFIED, RANKING_ROWS_PER_ARTICLE + 1)
+    await tips(t, id, reader, PAID, 4)
+    const read = await t.run(async (ctx) => {
+      const { tallies } = await readRankingTallies(ctx, [
+        { id, authorId: writer },
+      ])
+      return tallies.get(id)
+    })
+    expect(read).toEqual({
+      count: 4,
+      complete: false,
+      rowsRead: RANKING_ROWS_PER_ARTICLE + 1,
+    })
+    // Passage rows too: article rows first, then the newest passage rows.
+    const p = await article(t, writer, 'passages', 2)
+    await tips(t, p, reader, PAID, 10)
+    await tips(t, p, reader, LEGACY, RANKING_ROWS_PER_ARTICLE, 'highlightTips')
+    await tips(t, p, reader, PAID, 3, 'highlightTips')
+    const passages = await t.run(async (ctx) => {
+      const { tallies } = await readRankingTallies(ctx, [
+        { id: p, authorId: writer },
+      ])
+      return tallies.get(p)
+    })
+    expect(passages).toEqual({
+      count: 13,
+      complete: false,
+      rowsRead: RANKING_ROWS_PER_ARTICLE + 1,
+    })
   })
 
-  it('keeps rule T at exactly 200 flagged accounts', async () => {
+  it('keeps rule T at any number of flagged accounts (#923)', async () => {
     const t = newTest()
+    const writer = await user(t, 'writer')
     const qa = await user(t, 'qa', true)
-    for (let i = 0; i < TEST_ACCOUNT_LIMIT - 1; i++)
-      await user(t, `qa${i}`, true)
-    const id = await article(t, qa, 'qa-article', 1)
-    await tips(t, id, qa, PAID)
+    // Far more flagged accounts than the old limit of 200.
+    for (let i = 0; i < 250; i++) await user(t, `qa${i}`, true)
+    const own = await article(t, qa, 'qa-article', 1)
+    await tips(t, own, writer, PAID)
+    const tipped = await article(t, writer, 'qa-tipped', 2)
+    await tips(t, tipped, qa, PAID, 3)
     const featured = await list(t, { view: 'featured' })
-    expect(slugs(featured)).toEqual(['qa-article']) // the fallback list
+    // Neither counts: the fallback list, and no flag that drops the rule.
     expect(featured.browseMeta).toEqual({ featuredFallback: true })
+    expect(
+      await t.query(api.articles.getRankingOrder, {
+        articleIds: [own, tipped],
+        view: 'featured',
+        sort: 'newest',
+      })
+    ).toEqual({ order: [], featured: [] })
+  })
+
+  it('reads no user before the budget check (#923)', async () => {
+    // Flagged accounts whose rows alone pass the whole read limit: read up
+    // front, they would fail the listing.
+    const t = newTest({
+      bytesRead: RANKING_BYTE_RESERVE + CONVEX_MAX_DOCUMENT_BYTES + 64 * 1024,
+    })
+    const big = 'x'.repeat(60 * 1024)
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 150; i++)
+        await ctx.db.insert('users', {
+          username: `qa${i}`,
+          email: `qa${i}@example.test`,
+          bio: big,
+          isTestAccount: true,
+          createdAt: T0,
+          updatedAt: T0,
+        })
+    })
+    const writer = await user(t, 'writer')
+    const id = await article(t, writer, 'only', 1)
+    await tips(t, id, await user(t, 'reader'), PAID)
+    const featured = await list(t, { view: 'featured' })
+    expect(slugs(featured)).toEqual(['only'])
+    expect(featured.browseMeta).toEqual({})
   })
 
   it('the listing loads when the read budget runs low; the rest is outside the window', async () => {
     // Little room: counting stops once less than the reserve is left.
-    const t = newTest({ bytesRead: RANKING_BYTE_RESERVE + 40 * 1024 })
+    // Room for the first article's users (one of them about 1 MB), then
+    // a little more: later articles reuse the cached users.
+    const t = newTest({
+      // Each article's 40 rows are about 15 KB here.
+      bytesRead: RANKING_BYTE_RESERVE + CONVEX_MAX_DOCUMENT_BYTES + 20 * 1024,
+    })
     const writer = await user(t, 'writer')
-    const reader = await user(t, 'reader')
+    const reader = await bigUser(t, 'reader')
     for (let i = 0; i < 6; i++) {
       const id = await article(t, writer, `a${i}`, i + 1)
       await tips(t, id, reader, PAID, 40)
@@ -447,6 +558,248 @@ describe('browse ranking through the listing (#818)', () => {
         sort: 'newest',
       })
     ).rejects.toThrow('Too many article IDs')
+  })
+})
+
+/** A user row near the largest Convex stores: an avatar of 1,000,000 characters. */
+async function bigUser(t: T, username: string) {
+  return t.run((ctx) =>
+    ctx.db.insert('users', {
+      username,
+      email: `${username}@example.test`,
+      avatar: `https://example.test/a?p=${'x'.repeat(1_000_000)}`,
+      createdAt: T0,
+      updatedAt: T0,
+    })
+  )
+}
+
+/** The documents a function read so far in this transaction. */
+async function documentsRead(
+  t: T,
+  read: (ctx: Parameters<Parameters<T['run']>[0]>[0]) => Promise<unknown>
+) {
+  return t.run(async (ctx) => {
+    const before = (await ctx.meta.getTransactionMetrics()).documentsRead.used
+    await read(ctx)
+    return (await ctx.meta.getTransactionMetrics()).documentsRead.used - before
+  })
+}
+
+describe('user reads of the ranking stay inside the budget (#923)', () => {
+  const PREPARED = KINDS.find((k) => k.name === 'v2 prepared')!
+  const VIEWS = [
+    { view: 'featured' },
+    { view: 'latest', sort: 'most_tipped' },
+    { view: 'trending' },
+    { view: 'latest', sort: 'newest' },
+  ] as const
+
+  /** 20 articles with two paid tips each, and a newest target article. */
+  async function shape(t: T) {
+    const writer = await user(t, 'writer')
+    const reader = await user(t, 'reader')
+    for (let i = 0; i < 20; i++) {
+      const id = await article(t, writer, `a${i}`, i + 1)
+      await tips(t, id, reader, PAID, 2)
+    }
+    return { target: await article(t, writer, 'target', 100) }
+  }
+  async function rankings(t: T) {
+    const out = []
+    for (const args of VIEWS) {
+      const r = await list(t, args)
+      out.push({ slugs: slugs(r), meta: r.browseMeta })
+    }
+    const ids = await t.run(async (ctx) =>
+      (await ctx.db.query('articles').order('desc').take(20)).map((a) => a._id)
+    )
+    out.push(
+      await t.query(api.articles.getRankingOrder, {
+        articleIds: ids,
+        view: 'featured',
+        sort: 'newest',
+      })
+    )
+    return out
+  }
+
+  it.each([9, 17])(
+    'n=%i tippers with 1 MB rows and unpaid tips read no user: the ranking is as without them',
+    async (n) => {
+      const control = newTest({ bytesRead: CONVEX_BYTES_READ_LIMIT })
+      await shape(control)
+      const t = newTest({ bytesRead: CONVEX_BYTES_READ_LIMIT })
+      const { target } = await shape(t)
+      for (let i = 0; i < n; i++)
+        await tips(t, target, await bigUser(t, `big${i}`), PREPARED)
+      expect(await rankings(t)).toEqual(await rankings(control))
+    },
+    120_000
+  )
+
+  it('n=17 tippers with 1 MB rows and paid tips: no error, counting stops, flagged', async () => {
+    const t = newTest({ bytesRead: CONVEX_BYTES_READ_LIMIT })
+    const { target } = await shape(t)
+    for (let i = 0; i < 17; i++)
+      await tips(t, target, await bigUser(t, `big${i}`), PAID)
+    for (const args of VIEWS) {
+      const r = await list(t, args)
+      expect(r.articles.length, JSON.stringify(args)).toBe(21)
+      if (!('sort' in args) || args.sort !== 'newest')
+        expect(r.browseMeta, JSON.stringify(args)).toMatchObject({
+          rankingWindowShort: true,
+          testAccountsIncomplete: true,
+        })
+    }
+    // The target is newest and could not be checked: nothing is counted,
+    // so Featured falls back to the newest articles.
+    expect((await list(t, { view: 'featured' })).browseMeta).toEqual({
+      rankingWindowShort: true,
+      testAccountsIncomplete: true,
+      featuredFallback: true,
+    })
+    const ids = await t.run(async (ctx) =>
+      (await ctx.db.query('articles').order('desc').take(20)).map((a) => a._id)
+    )
+    expect(
+      await t.query(api.articles.getRankingOrder, {
+        articleIds: ids,
+        view: 'featured',
+        sort: 'newest',
+      })
+    ).toMatchObject({ rankingWindowShort: true, testAccountsIncomplete: true })
+  }, 120_000)
+
+  it('stops before a user read that might not fit, and reads no tip row once the reserve is reached', async () => {
+    // Room for the article but not for a full-size user read.
+    const t = newTest({
+      bytesRead: RANKING_BYTE_RESERVE + CONVEX_MAX_DOCUMENT_BYTES - 1,
+    })
+    const writer = await user(t, 'writer')
+    const id = await article(t, writer, 'one', 1)
+    await tips(t, id, await user(t, 'reader'), PAID, 3)
+    const r = await t.run(async (ctx) => {
+      const { tallies, meta } = await readRankingTallies(ctx, [
+        { id, authorId: writer },
+      ])
+      return { counted: tallies.size, meta }
+    })
+    expect(r.counted).toBe(0)
+    expect(r.meta).toEqual({
+      rankingWindowShort: true,
+      testAccountsIncomplete: true,
+    })
+    // Three tip rows read, no user.
+    expect(
+      await documentsRead(t, (ctx) =>
+        readRankingTallies(ctx, [{ id, authorId: writer }])
+      )
+    ).toBe(3)
+    // Below the reserve: the article's rows are not read at all.
+    const none = newTest({ bytesRead: RANKING_BYTE_RESERVE - 1 })
+    const w = await user(none, 'writer')
+    const a = await article(none, w, 'one', 1)
+    await tips(none, a, await user(none, 'reader'), PAID, 3)
+    expect(
+      await documentsRead(none, (ctx) =>
+        readRankingTallies(ctx, [{ id: a, authorId: w }])
+      )
+    ).toBe(0)
+  })
+
+  it('counts nothing when the read metrics fail, before or during an article', async () => {
+    const t = newTest()
+    const writer = await user(t, 'writer')
+    const reader = await user(t, 'reader')
+    const paid = await article(t, writer, 'paid', 2)
+    await tips(t, paid, reader, PAID, 2)
+    // Tips that do not count: no user read, so only the article check runs.
+    const unpaid = await article(t, writer, 'unpaid', 1)
+    await tips(
+      t,
+      unpaid,
+      reader,
+      KINDS.find((k) => k.name === 'v2 prepared')!,
+      2
+    )
+    for (const [id, failAfter] of [
+      [paid, 0],
+      [paid, 1],
+      [unpaid, 0],
+    ] as const) {
+      const r = await t.run(async (ctx) => {
+        let calls = 0
+        const meta = {
+          getTransactionMetrics: async () => {
+            if (calls++ >= failAfter) throw new Error('no metrics')
+            return ctx.meta.getTransactionMetrics()
+          },
+        }
+        const { tallies, meta: m } = await readRankingTallies(
+          { ...ctx, meta } as typeof ctx,
+          [{ id, authorId: writer }]
+        )
+        return { counted: tallies.size, meta: m }
+      })
+      const label = `${id === paid ? 'paid' : 'unpaid'}, fail after ${failAfter}`
+      expect(r.counted, label).toBe(0)
+      expect(r.meta.rankingWindowShort, label).toBe(true)
+    }
+  })
+
+  it('reads each user once per request, and none for rows that do not count', async () => {
+    const t = newTest()
+    const writer = await user(t, 'writer')
+    const reader = await user(t, 'reader')
+    const other = await user(t, 'other')
+    const window: { id: Id<'articles'>; authorId: Id<'users'> }[] = []
+    for (let i = 0; i < 3; i++) {
+      const id = await article(t, writer, `a${i}`, i + 1)
+      await tips(t, id, reader, PAID, 2)
+      await tips(t, id, other, PREPARED, 2)
+      window.push({ id, authorId: writer })
+    }
+    // An article with unpaid tips only: neither its writer nor its tipper.
+    const quiet = await user(t, 'quiet-writer')
+    const q = await article(t, quiet, 'q', 4)
+    await tips(t, q, other, PREPARED, 3)
+    window.push({ id: q, authorId: quiet })
+    // 15 tip rows, then the writer and the paying reader once each; the
+    // unpaid tipper and the quiet writer are never read.
+    expect(
+      await documentsRead(t, (ctx) => readRankingTallies(ctx, window))
+    ).toBe(15 + 2)
+  })
+
+  it('stops for good when a user read has no room: no later article counts', async () => {
+    // Room for one full-size user read, not two.
+    const t = newTest({
+      bytesRead: RANKING_BYTE_RESERVE + CONVEX_MAX_DOCUMENT_BYTES + 20 * 1024,
+    })
+    const writer = await user(t, 'writer')
+    const big = await bigUser(t, 'big')
+    const reader = await user(t, 'reader')
+    // The newest article: rows are read newest first, so the big tipper
+    // (tipped last) is read first, and then the reader has no room.
+    const newest = await article(t, writer, 'newest', 2)
+    await tips(t, newest, reader, PAID)
+    await tips(t, newest, big, PAID)
+    // An older article whose users are all read by then.
+    const older = await article(t, writer, 'older', 1)
+    await tips(t, older, big, PAID)
+    const r = await t.run(async (ctx) => {
+      const { tallies, meta } = await readRankingTallies(ctx, [
+        { id: newest, authorId: writer },
+        { id: older, authorId: writer },
+      ])
+      return { counted: [...tallies.keys()], meta }
+    })
+    expect(r.counted).toEqual([])
+    expect(r.meta).toEqual({
+      rankingWindowShort: true,
+      testAccountsIncomplete: true,
+    })
   })
 })
 
@@ -566,6 +919,68 @@ describe('every listing path ranks and shows alike (#818)', () => {
       cursor = batch.continueCursor
     }
   }
+
+  // The scan reads the reading-room index when it is complete, and the
+  // articles themselves (its article branch) before.
+  it.each([
+    ['the index', true],
+    ['the article branch', false],
+  ] as const)(
+    'one tie key on every path: equal publishedAt sorts by creation time (#923), scan from %s',
+    async (_source, indexed) => {
+      const t = newTest()
+      const writer = await user(t, 'stonewriter')
+      const reader = await user(t, 'reader')
+      // Same publishedAt; the stored createdAt runs against the insert order.
+      const first = await article(t, writer, 'first', 5)
+      const second = await article(t, writer, 'second', 5)
+      await t.run(async (ctx) => {
+        await ctx.db.patch(first, { createdAt: 9 })
+        await ctx.db.patch(second, { createdAt: 1 })
+      })
+      await tips(t, first, reader, PAID)
+      await tips(t, second, reader, PAID)
+      if (indexed) await t.mutation(internal.readingRoomIndex.backfill, {})
+      const slugOf = new Map([
+        [first as string, 'first'],
+        [second as string, 'second'],
+      ])
+      const rows = await scan(t)
+      const window = rankingWindow(rows, readingRoomRankKey).map(
+        (r) => r.articleId
+      )
+      for (const [view, sort] of [
+        ['featured', 'newest'],
+        ['latest', 'most_tipped'],
+        ['trending', 'newest'],
+        ['latest', 'newest'],
+      ] as const) {
+        const server = slugs(await list(t, { view, sort }))
+        const indexed = (
+          await t.query(api.articles.listArticles, {
+            ...search,
+            view,
+            sort,
+            limit: 50,
+          })
+        ).articles.map((a) => a.slug)
+        const { order, featured, ...meta } = await t.query(
+          api.articles.getRankingOrder,
+          { articleIds: window, view, sort }
+        )
+        const client = paginateReadingRoomMatches(rows, {
+          view,
+          sort,
+          limit: 50,
+          ...(order.length ? { browseOrder: { order, featured, meta } } : {}),
+        }).slice.map((r) => slugOf.get(r.articleId))
+        // The later-created article first, on all three paths.
+        expect(server, `${view} ${sort} server`).toEqual(['second', 'first'])
+        expect(indexed, `${view} ${sort} indexed`).toEqual(server)
+        expect(client, `${view} ${sort} client`).toEqual(server)
+      }
+    }
+  )
 
   it('no listing output carries the stored tip figures', async () => {
     const { t } = await setup()
@@ -748,11 +1163,6 @@ describe('the ranking reads no stored earnings (#818)', () => {
     import: 'default',
     eager: true,
   }) as Record<string, string>
-  const articles = import.meta.glob('../../convex/articles.ts', {
-    query: '?raw',
-    import: 'default',
-    eager: true,
-  }) as Record<string, string>
 
   it('tipReads takes only the pure roundCents helper from the earnings code', () => {
     const source = Object.values(tipReads)[0]!
@@ -769,26 +1179,295 @@ describe('the ranking reads no stored earnings (#818)', () => {
     )
   })
 
-  it('the ranking handlers in articles.ts read no stored earnings', () => {
-    const source = Object.values(articles)[0]!
-    const body = (start: string) => {
-      const from = source.indexOf(start)
-      expect(from, start).toBeGreaterThan(-1)
-      const next = source
-        .slice(from + start.length)
-        .search(/\n(export |async function |function )/)
-      return source.slice(from, from + start.length + next)
-    }
-    for (const start of [
-      'export const getRankingOrder = query(',
-      'async function rankArticles(',
+  // Every function on the ranking path, found from the code (#923).
+  const repo = path.resolve(import.meta.dirname, '../..')
+  const real = readConvexSources(repo)
+  const edit = (file: string, from: string, to: string) => {
+    const copy = new Map(real)
+    const source = copy.get(file)!
+    expect(source.split(from), `${file}: ${from}`).toHaveLength(2)
+    copy.set(file, source.replace(from, to))
+    return copy
+  }
+  const edit2 = (
+    sources: ReadonlyMap<string, string>,
+    file: string,
+    from: string,
+    to: string
+  ) => {
+    const source = sources.get(file)!
+    expect(source.split(from), `${file}: ${from}`).toHaveLength(2)
+    return new Map(sources).set(file, source.replace(from, to))
+  }
+
+  it('finds the ranking path from the code: entries, helpers and imports', () => {
+    const onPath = [...rankingPath(real).keys()]
+    for (const name of [
+      'convex/articles.ts#getRankingOrder',
+      'convex/articles.ts#listArticles',
+      'convex/articles.ts#rankArticles',
+      'convex/articles.ts#articleRankingKey',
+      'convex/lib/rankingReads.ts#readRankingTallies',
+      'convex/lib/browseRankingTally.ts#tallyArticleTips',
+      'convex/lib/tipReads.ts#countsAsPaid',
     ]) {
-      const handler = body(start)
-      expect(handler, start).toContain('readRankingTallies(')
-      expect(handler, start).not.toMatch(
-        /[Ee]arnings|totalEarned|earned(Cents|BaseUnits)|totalTipsUsd|\.tipCount\b/
+      expect(onPath, name).toContain(name)
+    }
+  })
+
+  it('no function on the ranking path reads stored earnings', () => {
+    expect(earningsReadsOnPath(real)).toEqual([])
+  })
+
+  /** The declarations a finding names, without the reason. */
+  const at = (found: string[]) => [
+    ...new Set(found.map((f) => f.split(': ')[0])),
+  ]
+  const PANEL = `import type { QueryCtx } from '../_generated/server'
+export async function panel(ctx: QueryCtx) {
+  return ctx.db.query('authorEarnings').first()
+}
+`
+  const inTallies = (line: string, sources = real) =>
+    edit2(
+      sources,
+      'convex/lib/rankingReads.ts',
+      '  const isFlagged = flagLookup(ctx)\n',
+      `  const isFlagged = flagLookup(ctx)\n  ${line}\n`
+    )
+  const withImport = (sources: ReadonlyMap<string, string>, line: string) =>
+    new Map(sources).set(
+      'convex/lib/rankingReads.ts',
+      `${line}\n${sources.get('convex/lib/rankingReads.ts')}`
+    )
+
+  it('catches a read in the reading-room tally path of listArticles', () => {
+    const anchor =
+      'const { tallies, meta } = await readRankingTallies(ctx, window)'
+    const sources = edit(
+      'convex/articles.ts',
+      anchor,
+      `${anchor}\n        await ctx.db.query('authorEarnings').first()`
+    )
+    expect(at(earningsReadsOnPath(sources))).toEqual([
+      'convex/articles.ts#listArticles',
+    ])
+  })
+
+  it('catches a read behind a neutrally named helper', () => {
+    const anchor = '    const ranked = rankWindowOrder(window, view, {'
+    let sources = edit(
+      'convex/articles.ts',
+      anchor,
+      `    await loadPanel(ctx)\n${anchor}`
+    )
+    sources = new Map(sources).set(
+      'convex/articles.ts',
+      `${sources.get('convex/articles.ts')}\nasync function loadPanel(ctx: QueryCtx) {\n  return ctx.db.query('authorEarnings').first()\n}\n`
+    )
+    expect(at(earningsReadsOnPath(sources))).toEqual([
+      'convex/articles.ts#loadPanel',
+    ])
+  })
+
+  it('catches earnings code reached through an import of a ranking module', () => {
+    const anchor = 'export function countsAsPaid(tip: PaidFields): boolean {'
+    let sources = edit(
+      'convex/lib/tipReads.ts',
+      anchor,
+      `${anchor}\n  void writerShareCents`
+    )
+    sources = edit2(
+      sources,
+      'convex/lib/tipReads.ts',
+      "import { roundCents } from './authorEarnings'",
+      "import { roundCents, writerShareCents } from './authorEarnings'"
+    )
+    const found = at(earningsReadsOnPath(sources))
+    expect(found).toContain('convex/lib/authorEarnings.ts#writerShareCents')
+    for (const name of found)
+      expect(name).toMatch(/^convex\/lib\/authorEarnings\.ts#/)
+  })
+
+  it('follows a namespace import', () => {
+    const sources = withImport(
+      inTallies('await zz.panel(ctx)'),
+      "import * as zz from './zzPanel'"
+    ).set('convex/lib/zzPanel.ts', PANEL)
+    expect(at(earningsReadsOnPath(sources))).toEqual([
+      'convex/lib/zzPanel.ts#panel',
+    ])
+  })
+
+  it('follows a default import', () => {
+    const sources = withImport(
+      inTallies('await zz(ctx)'),
+      "import zz from './zzPanel'"
+    ).set(
+      'convex/lib/zzPanel.ts',
+      PANEL.replace('export async function', 'export default async function')
+    )
+    expect(at(earningsReadsOnPath(sources))).toEqual([
+      'convex/lib/zzPanel.ts#default',
+      'convex/lib/zzPanel.ts#panel',
+    ])
+  })
+
+  it('fails on an import it cannot follow', () => {
+    const sources = withImport(
+      inTallies('await panel(ctx)'),
+      "import { panel } from './noSuchModule'"
+    )
+    expect(earningsReadsOnPath(sources)).toEqual([
+      `convex/lib/rankingReads.ts#readRankingTallies: import not followed: ./noSuchModule\n  ${GUARD_HINT}`,
+    ])
+  })
+
+  it('says under each finding why it failed and what to do', () => {
+    const found = earningsReadsOnPath(
+      inTallies('await ctx.db.query(`authorEarnings`).first()')
+    )
+    expect(found.length).toBeGreaterThan(0)
+    for (const f of found) {
+      const [, hint] = f.split('\n  ')
+      expect(hint).toMatch(
+        /^Why: the browse ranking must not read stored earnings/
+      )
+      expect(hint).toContain('Fix: use a literal table name and a named import')
+      expect(hint).toContain(
+        'reviewed exceptions in scripts/tips/ranking-path.ts'
       )
     }
+    // Every reviewed exception carries a reason.
+    for (const [name, entry] of Object.entries(REVIEWED_EXCEPTIONS)) {
+      expect(entry.reason.length, name).toBeGreaterThan(20)
+      expect(entry.allows.length, name).toBeGreaterThan(0)
+    }
+  })
+
+  it('allows a numeric index on an array, not a key held in a variable', () => {
+    // Innocent: element reads by a loop index, a literal, an index sum.
+    expect(
+      earningsReadsOnPath(
+        inTallies(
+          'const ids = window.map((a) => a.id); for (let i = 0; i < ids.length; i++) void ids[i], ids[i - 1], ids[(i + 1)]; void ids[0]'
+        )
+      )
+    ).toEqual([])
+    // Evasions: a string key in a variable, inside a loop or not, and a
+    // loop index the body reassigns.
+    for (const line of [
+      "const k = ['tip', 'Count'].join(''); void (window as unknown as Record<string, unknown>)[k]",
+      "for (let i = 0; i < 1; i++) { const k = ['tip', 'Count'].join(''); void (window as unknown as Record<string, unknown>)[k] }",
+      "for (let i = 0; i < 1; i++) { i = ['tip', 'Count'].join('') as unknown as number; void (window as unknown as Record<string, unknown>)[i] }",
+      "for (let i = ['tip', 'Count'].join(''); i; i = '') void (window as unknown as Record<string, unknown>)[i]",
+    ])
+      expect(earningsReadsOnPath(inTallies(line)), line).toEqual([
+        expect.stringMatching(
+          /^convex\/lib\/rankingReads\.ts#readRankingTallies: computed read/
+        ),
+      ])
+  })
+
+  it('resolves a .js suffix as the same module, earnings modules included', () => {
+    // Innocent: a ranking import spelled with .js is still followed.
+    const innocent = edit(
+      'convex/lib/rankingReads.ts',
+      "} from './browseRanking'",
+      "} from './browseRanking.js'"
+    )
+    expect(earningsReadsOnPath(innocent)).toEqual([])
+    expect([...rankingPath(innocent).keys()]).toContain(
+      'convex/lib/browseRanking.ts#SHIPPED_RANKING_RULES'
+    )
+    // Evasion: earnings code imported with .js is still reached.
+    const anchor = 'export function countsAsPaid(tip: PaidFields): boolean {'
+    let sources = edit(
+      'convex/lib/tipReads.ts',
+      anchor,
+      `${anchor}\n  void writerShareCents`
+    )
+    sources = edit2(
+      sources,
+      'convex/lib/tipReads.ts',
+      "import { roundCents } from './authorEarnings'",
+      "import { roundCents, writerShareCents } from './authorEarnings.js'"
+    )
+    expect(at(earningsReadsOnPath(sources))).toContain(
+      'convex/lib/authorEarnings.ts#writerShareCents'
+    )
+  })
+
+  it('catches a table name in a template literal, or computed', () => {
+    expect(
+      at(
+        earningsReadsOnPath(
+          inTallies('await ctx.db.query(`authorEarnings`).first()')
+        )
+      )
+    ).toEqual(['convex/lib/rankingReads.ts#readRankingTallies'])
+    const computed = earningsReadsOnPath(
+      inTallies(
+        "const table = ['author', 'Earnings'].join(''); await ctx.db.query(table as 'tips').first()"
+      )
+    )
+    expect(computed).toEqual([
+      expect.stringMatching(
+        /^convex\/lib\/rankingReads\.ts#readRankingTallies: table name not a plain literal/
+      ),
+    ])
+  })
+
+  it('follows a class and its static methods', () => {
+    const sources = edit2(
+      inTallies('await Panel.read(ctx)'),
+      'convex/lib/rankingReads.ts',
+      'export type WindowArticle',
+      "class Panel {\n  static async read(ctx: QueryCtx) {\n    return ctx.db.query('authorEarnings').first()\n  }\n}\n\nexport type WindowArticle"
+    )
+    expect(at(earningsReadsOnPath(sources))).toEqual([
+      'convex/lib/rankingReads.ts#Panel',
+    ])
+  })
+
+  it('catches a stored figure read by brackets, literal or computed', () => {
+    const anchor = '  const { rules } = input\n'
+    const literal = edit(
+      'convex/lib/browseRankingTally.ts',
+      anchor,
+      `${anchor}  void (input as Record<string, unknown>)['tipCount']\n`
+    )
+    expect(at(earningsReadsOnPath(literal))).toEqual([
+      'convex/lib/browseRankingTally.ts#tallyArticleTips',
+    ])
+    const computed = edit(
+      'convex/lib/browseRankingTally.ts',
+      anchor,
+      `${anchor}  const k = 'tip' + 'Count'\n  void (input as Record<string, unknown>)[k]\n`
+    )
+    expect(earningsReadsOnPath(computed)).toEqual([
+      expect.stringMatching(
+        /^convex\/lib\/browseRankingTally\.ts#tallyArticleTips: computed read/
+      ),
+    ])
+  })
+
+  it("follows articles.ts's default import of the schema when the path uses it", () => {
+    // Not on the path today.
+    expect([...rankingPath(real).keys()]).not.toContain(
+      'convex/schema.ts#default'
+    )
+    // If a ranking function used it, the guard would read the schema's
+    // default export, which names the earnings table, and fail.
+    const anchor = '    const ranked = rankWindowOrder(window, view, {'
+    const sources = edit(
+      'convex/articles.ts',
+      anchor,
+      `    void schema.tables\n${anchor}`
+    )
+    expect(at(earningsReadsOnPath(sources))).toEqual([
+      'convex/schema.ts#default',
+    ])
   })
 })
 
@@ -842,33 +1521,48 @@ describe('the read budget of the ranking (#818)', () => {
     expect(RANKING_BYTE_RESERVE).toBe(8 * MiB)
   })
 
-  it('fits the worst case of both tables and the flagged users in the budget', () => {
-    // Full rows as the schema defines them today; a schema change moves
-    // these numbers and fails here until the pin is checked again.
+  it('keeps the listing share whole, with every user read charged at 1 MiB', () => {
+    // Full tip rows as the schema defines them today (their strings come
+    // from the server); a schema change moves these and fails here.
     const tipRow = getConvexSize(
       largestRow(schema.tables.tips.validator) as never
     )
     const passageRow = getConvexSize(
       largestRow(schema.tables.highlightTips.validator) as never
     )
-    const userRow = getConvexSize(
-      largestRow(schema.tables.users.validator) as never
-    )
-    expect({ tipRow, passageRow, userRow }).toEqual({
-      tipRow: 5_487,
-      passageRow: 6_089,
-      userRow: 976,
-    })
+    expect({ tipRow, passageRow }).toEqual({ tipRow: 5_487, passageRow: 6_089 })
     expect([RANKING_WINDOW, RANKING_ROWS_PER_ARTICLE]).toEqual([20, 50])
-    const rowsPerArticle = RANKING_ROWS_PER_ARTICLE + 1
-    const worst =
-      RANKING_WINDOW * rowsPerArticle * Math.max(tipRow, passageRow) +
-      (TEST_ACCOUNT_LIMIT + 1) * userRow
-    expect(worst).toBe(6_406_956)
-    expect(worst).toBeLessThanOrEqual(RANKING_BYTE_BUDGET)
-    const documents =
-      RANKING_WINDOW * rowsPerArticle + TEST_ACCOUNT_LIMIT + 1 + RANKING_WINDOW
-    expect(documents).toBeLessThanOrEqual(
+    // A user row has no byte bound of its own: each read is charged as the
+    // largest document Convex stores, whatever the row holds (#923).
+    expect(CONVEX_MAX_DOCUMENT_BYTES).toBe(1 * MiB)
+    expect(RANKING_TIP_ROWS_PER_ARTICLE).toBe(RANKING_ROWS_PER_ARTICLE + 1)
+    // One tipper per counted row, then the writer.
+    expect(RANKING_USERS_PER_ARTICLE).toBe(RANKING_ROWS_PER_ARTICLE + 1)
+    expect(RANKING_DOCUMENTS_PER_ARTICLE).toBe(
+      RANKING_TIP_ROWS_PER_ARTICLE + RANKING_USERS_PER_ARTICLE
+    )
+    // A user read needs the reserve plus one full document left, so user
+    // reads never cut into the reserve. Only an article's tip rows, read
+    // after a passing check, can: the listing keeps at least this much.
+    const tipRowsOfOneArticle =
+      RANKING_TIP_ROWS_PER_ARTICLE * Math.max(tipRow, passageRow)
+    expect(tipRowsOfOneArticle).toBe(310_539)
+    expect(RANKING_BYTE_RESERVE - tipRowsOfOneArticle).toBe(8_078_069)
+    // Full-size user reads one request allows at most, with nothing else
+    // read first. With rows of about 1 KB the window bounds it instead.
+    expect(
+      Math.floor(
+        (CONVEX_BYTES_READ_LIMIT - RANKING_BYTE_RESERVE) /
+          CONVEX_MAX_DOCUMENT_BYTES
+      )
+    ).toBe(8)
+    expect(RANKING_WINDOW * RANKING_USERS_PER_ARTICLE).toBe(1_020)
+    // Documents: the guard lets one more article start while the reserve
+    // is left, and the whole window fits under the limit.
+    expect(RANKING_DOCUMENT_RESERVE).toBeGreaterThanOrEqual(
+      RANKING_DOCUMENTS_PER_ARTICLE
+    )
+    expect(RANKING_WINDOW * RANKING_DOCUMENTS_PER_ARTICLE).toBeLessThanOrEqual(
       CONVEX_DOCUMENTS_READ_LIMIT - RANKING_DOCUMENT_RESERVE
     )
   })

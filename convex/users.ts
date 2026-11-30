@@ -6,7 +6,11 @@ import { syncReadingRoomWriter } from './lib/readingRoomIndex'
 import { isArticleListingReady } from './lib/articleListingReady'
 import { syncAvatarUploadReference } from './lib/uploadReferences'
 import { verifiedStellarAddress } from './lib/walletVerification'
-import { profileBioError, profileNameError } from '../lib/profile/profileRules'
+import {
+  profileAvatarError,
+  profileBioError,
+  profileNameError,
+} from '../lib/profile/profileRules'
 import { isOwnStorageAddress } from '../lib/security/imageSources'
 import { AVATAR_SOURCE_REFUSAL } from '../lib/security/imageSourceRefusal'
 
@@ -75,6 +79,7 @@ export const updateProfile = mutation({
     // The same rules as the profile forms, so a direct call cannot skip them.
     const name = args.name === undefined ? undefined : args.name.trim()
     const bio = args.bio === undefined ? undefined : args.bio.trim()
+    const avatar = args.avatar === undefined ? undefined : args.avatar.trim()
     if (name !== undefined) {
       const message = profileNameError(name)
       if (message) throw new ConvexError(message)
@@ -83,13 +88,15 @@ export const updateProfile = mutation({
       const message = profileBioError(bio)
       if (message) throw new ConvexError(message)
     }
+    // The length first (#930), so an address of any size is refused at once.
+    if (avatar !== undefined) {
+      const message = profileAvatarError(avatar)
+      if (message) throw new ConvexError(message)
+    }
     // A profile photo is an upload: only an address in this deployment's own
     // storage (lib/security/imageSources.ts, #633). The mutation is public, so
     // a direct call is held to the same rule. An empty address removes it.
-    if (
-      args.avatar?.trim() &&
-      !isOwnStorageAddress(args.avatar.trim(), process.env.CONVEX_CLOUD_URL)
-    ) {
+    if (avatar && !isOwnStorageAddress(avatar, process.env.CONVEX_CLOUD_URL)) {
       throw new ConvexError(AVATAR_SOURCE_REFUSAL)
     }
 
@@ -107,7 +114,8 @@ export const updateProfile = mutation({
     if ('name' in args) updates.name = name
     // An empty bio removes it (patching a field to undefined clears it).
     if ('bio' in args) updates.bio = bio || undefined
-    if ('avatar' in args) updates.avatar = args.avatar
+    // The trimmed address, as checked (#930).
+    if ('avatar' in args) updates.avatar = avatar
     if ('stellarAddress' in args) {
       updates.stellarAddress = null
       updates.stellarAddressVerifiedAt = undefined
@@ -118,7 +126,7 @@ export const updateProfile = mutation({
 
     if ('avatar' in args) {
       const user = await ctx.db.get(userId)
-      await syncAvatarUploadReference(ctx, userId, user?.avatar, args.avatar)
+      await syncAvatarUploadReference(ctx, userId, user?.avatar, avatar)
     }
     await ctx.db.patch(userId, updates)
     const updated = await ctx.db.get(userId)

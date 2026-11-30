@@ -627,7 +627,10 @@ export function functionArgsRefusal(
   fn: string,
   args: Readonly<Record<string, unknown>>
 ): string | null {
-  const shape = LIVE_WINDOW_FUNCTION_SHAPES[fn]
+  // Own keys only, as for env-set (#928).
+  const shape = Object.hasOwn(LIVE_WINDOW_FUNCTION_SHAPES, fn)
+    ? LIVE_WINDOW_FUNCTION_SHAPES[fn]
+    : undefined
   if (!shape) return 'that function is not allowed'
   for (const name of Object.keys(args)) {
     const check = Object.hasOwn(shape.args, name) ? shape.args[name] : undefined
@@ -647,7 +650,6 @@ export function functionArgsRefusal(
   return shape.rule?.(args) ?? null
 }
 
-const CONTRACT_ID = /^C[A-Z2-7]{55}$/
 const POSITIVE_INTEGER = /^[1-9]\d{0,18}$/
 const BOOLEAN = /^(true|false)$/
 
@@ -678,6 +680,16 @@ function httpsTestnetUrl(value: string): string | null {
 
 function matches(pattern: RegExp, description: string) {
   return (value: string) => (pattern.test(value) ? null : description)
+}
+
+/**
+ * A Stellar contract address with a matching strkey checksum
+ * (`isStellarContractId`). The reason never contains the value (#877).
+ */
+function contractId(value: string): string | null {
+  return isStellarContractId(value)
+    ? null
+    : 'must be a contract address (C…) with a valid checksum'
 }
 
 /**
@@ -744,24 +756,12 @@ export const LIVE_WINDOW_ENV_SET: Readonly<Record<string, EnvCheck>> = {
   CHAIN_V1_PREPARES_ENABLED: envSwitch(),
   SETTLEMENT_ENABLED: envSwitch(),
   CHAIN_EPOCH: envPublic(matches(EPOCH, 'must start with "testnet-"'), 'epoch'),
-  // Today's check takes C and 55 base32 characters without a checksum;
-  // the value is logged only when the checksum is valid too.
-  CORE_CONTRACT_ID: envPublic(
-    matches(CONTRACT_ID, 'must be a contract address'),
-    'contract-id'
-  ),
-  TAB_CONTRACT_ID: envPublic(
-    matches(CONTRACT_ID, 'must be a contract address'),
-    'contract-id'
-  ),
-  NFT_CONTRACT_ID: envPublic(
-    matches(CONTRACT_ID, 'must be a contract address'),
-    'contract-id'
-  ),
-  TOKEN_CONTRACT_ID: envPublic(
-    matches(CONTRACT_ID, 'must be a contract address'),
-    'contract-id'
-  ),
+  // The full strkey check, checksum included (#877): a one-character paste
+  // error is refused before anything is set or logged.
+  CORE_CONTRACT_ID: envPublic(contractId, 'contract-id'),
+  TAB_CONTRACT_ID: envPublic(contractId, 'contract-id'),
+  NFT_CONTRACT_ID: envPublic(contractId, 'contract-id'),
+  TOKEN_CONTRACT_ID: envPublic(contractId, 'contract-id'),
   INDEXER_START_LEDGER: envPublic(
     matches(POSITIVE_INTEGER, 'must be a ledger number'),
     'ledger-number'
@@ -907,7 +907,11 @@ export function parseLiveWindowRequest(
       const bad = arity(2)
       if (bad) return bad
       const [variable, value] = rest as [string, string]
-      const check = LIVE_WINDOW_ENV_SET[variable]
+      // Own keys only: a name inherited from Object.prototype is not a
+      // listed variable (#928).
+      const check = Object.hasOwn(LIVE_WINDOW_ENV_SET, variable)
+        ? LIVE_WINDOW_ENV_SET[variable]
+        : undefined
       if (!check) {
         return refuse(
           `env-set is not allowed for "${safeVariableName(variable)}". Allowed: ${Object.keys(LIVE_WINDOW_ENV_SET).join(', ')}. Set secrets in the Convex dashboard.`
