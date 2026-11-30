@@ -1090,6 +1090,17 @@ export function TipBar({
   // seconds), Balance is one tap away.
   const balanceOffered =
     (checking || state.phase === 'checking' || sendingLong) && !signedOut
+  // It takes the balance figure's place, in the cell the balance holds, so
+  // the dock keeps its height when it comes and goes.
+  const inBalance = (
+    <button
+      type="button"
+      className="qt-read__chip"
+      onClick={() => sheetStack.open('pocket')}
+    >
+      In Balance
+    </button>
+  )
   // This reader's other tips on this article with no outcome yet (the
   // money layer's own list, one entry per tip with every id it has had),
   // less the tip the bar shows now.
@@ -1157,17 +1168,24 @@ export function TipBar({
               signInWith('keep', signInHref(returnTo))
             }}
           />
-          {showsMoney ? <BalanceCaption available={available} compact /> : null}
+          {balanceOffered ? (
+            inBalance
+          ) : showsMoney ? (
+            <BalanceCaption available={available} compact />
+          ) : null}
         </div>
       ) : null}
-      {!(passage && !locks) && (peek || earlier > 0 || showsMoney) ? (
+      {/* Held for every reader who can tip here, whatever it holds now (a
+          balance not read yet included), so nothing that comes into it
+          changes the dock's height. */}
+      {!(passage && !locks) && (!signedOut || peek) ? (
         // The dock's first row: the balance, the way to the balance sheet.
         // For its 6 s the receipt peek takes the balance's place in the
         // same cell, a cross-fade of the row's contents, so the dock keeps
         // its height; the balance returns with its new figure.
         <div
           className="qt-read__row-one"
-          data-peek={peek || earlier > 0 ? '' : undefined}
+          data-peek={peek || earlier > 0 || balanceOffered ? '' : undefined}
         >
           {showsMoney ? <BalanceCaption available={available} /> : null}
           {peek ? (
@@ -1203,39 +1221,17 @@ export function TipBar({
                   ? 'Your earlier tip is still being checked'
                   : `${earlier} earlier tips are still being checked`}
               </span>
-              {balanceOffered ? null : (
-                // One In Balance at a time: the checking line's, if shown.
-                <button
-                  type="button"
-                  className="qt-read__chip"
-                  onClick={() => sheetStack.open('pocket')}
-                >
-                  In Balance
-                </button>
-              )}
+              {inBalance}
+            </div>
+          ) : balanceOffered ? (
+            // While a tip is not known (being checked, or sending past a
+            // few seconds), Balance is one tap away (signed in: the balance
+            // it would be in is this reader's).
+            <div className="qt-read__peek" data-row="in-balance">
+              {inBalance}
             </div>
           ) : null}
         </div>
-      ) : null}
-      {balanceOffered ? (
-        // While a tip is not known (being checked, or sending past a few
-        // seconds), Balance is one tap away (signed in: the balance it
-        // would be in is this reader's).
-        <p className="qt-read__dock-line qt-read__checking">
-          <button
-            type="button"
-            className="qt-read__chip"
-            onClick={() => sheetStack.open('pocket')}
-          >
-            In Balance
-          </button>
-        </p>
-      ) : null}
-      {stopped && state.phase === 'idle' && !signedOut ? (
-        // Above the button, on its own row, so the button keeps its words.
-        <p className="qt-read__dock-line" data-row="stopped">
-          {TIP_FINAL_REFUSAL_SHORT}
-        </p>
       ) : null}
       {/* data-live: the money layer has reported (tests read it). */}
       <div

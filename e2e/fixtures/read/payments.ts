@@ -13,6 +13,7 @@
 import { useSyncExternalStore } from 'react'
 import { fakePayments } from '../../../lib/payments/fake'
 import { convertedMoney, money } from '../../../lib/payments/money'
+import { paymentsStore } from '../../../lib/payments/store'
 import type {
   BalanceView,
   OwnTipsView,
@@ -33,6 +34,9 @@ export type Scenario =
   /** A refusal no retry can change (the signer's stop: wrong Tab). */
   | 'failed-final'
   | 'failed-unknown'
+  /** An answer that is late: after 6 s of Sending, the money layer checks
+   * the tip ('checking') until the answer comes. */
+  | 'late'
   | 'needs-funds'
   | 'no-price'
   | 'own-article'
@@ -111,7 +115,23 @@ function readOutbox(): Sent[] {
 }
 function writeOutbox(entries: Sent[]) {
   localStorage.setItem(OUTBOX, JSON.stringify(entries))
+  publishPending()
 }
+/** The store's list of this reader's tips with no answer yet, per article,
+ * as the engine publishes it from its outbox: one entry per tip. */
+function publishPending() {
+  const pending: Record<string, string[][]> = {}
+  for (const entry of readOutbox()) {
+    const article = (entry.target as { articleId: string }).articleId
+    ;(pending[article] ??= []).push([entry.requestId])
+  }
+  if (JSON.stringify(paymentsStore.get().pending) !== JSON.stringify(pending))
+    paymentsStore.set({ pending })
+}
+// Kept as the engine keeps it: a change elsewhere (a session read, say)
+// that clears the list is followed by the outbox's own again.
+paymentsStore.subscribe(publishPending)
+publishPending()
 
 async function post(entry: Sent): Promise<boolean> {
   const response = await fetch(`/api/tips?run=${run}`, {
@@ -199,6 +219,14 @@ async function tip(target: TipTarget) {
   const entry: Sent = { requestId, cents: state.cents, target }
   writeOutbox([...readOutbox(), entry])
   set({ phase: { phase: 'sending', requestId, amount } })
+  // A late answer: the money layer checks the tip while it waits.
+  const late =
+    scenario === 'late'
+      ? setTimeout(() => {
+          if (state.phase.phase === 'sending')
+            set({ phase: { phase: 'checking', requestId, amount } })
+        }, 6000)
+      : undefined
   let ok: boolean
   try {
     // A refusal comes back from the server too: one round trip (held by
@@ -213,6 +241,8 @@ async function tip(target: TipTarget) {
     // No answer (a reload, a lost connection): the outcome is unknown, so
     // the tip stays in the outbox and stays "Sending".
     return
+  } finally {
+    clearTimeout(late)
   }
   writeOutbox(readOutbox().filter((e) => e.requestId !== requestId))
   // `failed`: a confirmed refusal (nothing was charged). `failed-unknown`:
