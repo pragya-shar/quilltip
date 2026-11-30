@@ -29,8 +29,13 @@ const node = vi.hoisted(() => ({
   configThrows: false,
   /** A contract error code for a grant simulation: every one, or raises only. */
   tabRefuses: null as null | { code: number; raiseOnly?: boolean },
-  /** What the Tab's `is_granted_key(reader, 0)` answers. */
-  grantedKeyZero: false as boolean | 'error' | 'throw',
+  /**
+   * What the Tab's `is_granted_key(reader, 0)` answers; any other key id
+   * answers false. `nonbool` answers a number.
+   */
+  grantedKeyZero: false as boolean | 'error' | 'throw' | 'nonbool',
+  /** The key ids `is_granted_key` was asked for. */
+  grantedKeyAsks: [] as number[],
   rpcThrows: '',
   sent: [] as string[],
   simulated: [] as string[],
@@ -50,6 +55,7 @@ const node = vi.hoisted(() => ({
     this.configThrows = false
     this.tabRefuses = null
     this.grantedKeyZero = false
+    this.grantedKeyAsks = []
     this.rpcThrows = ''
     this.sent = []
     this.simulated = []
@@ -145,7 +151,32 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
           : 'other'
       node.simulated.push(name)
       if (name === 'is_granted_key') {
+        const keyArgs = (
+          func!.invokeContract as {
+            args: import('@stellar/stellar-sdk').xdr.ScVal[]
+          }
+        ).args
+        const keyId = Number(m.scValToNative(keyArgs[1]!))
+        node.grantedKeyAsks.push(keyId)
+        if (keyId !== 0) {
+          return {
+            id: '1',
+            latestLedger: 1000,
+            events: [],
+            _parsed: true,
+            result: { retval: m.nativeToScVal(false) },
+          }
+        }
         if (node.grantedKeyZero === 'throw') throw new Error('socket hang up')
+        if (node.grantedKeyZero === 'nonbool') {
+          return {
+            id: '1',
+            latestLedger: 1000,
+            events: [],
+            _parsed: true,
+            result: { retval: m.nativeToScVal(1, { type: 'u32' }) },
+          }
+        }
         if (node.grantedKeyZero === 'error') {
           return {
             id: '1',
@@ -2731,6 +2762,8 @@ describe('a first grant closed as unknown: the reader tries again, and the Tab d
     node.grantedKeyZero = true
     const g = await first(s.as)
     expect(g.code).toBe('PRACTICE_ALREADY_STARTED')
+    // The question asked is key 0, the one a first grant registers.
+    expect(node.grantedKeyAsks).toEqual([0])
     expect(node.sent).toEqual([])
     const rows = await grants(s.t)
     expect(rows.find((r) => r._id === closed)!.startProvenAt).toBeDefined()
@@ -2777,6 +2810,7 @@ describe('a first grant closed as unknown: the reader tries again, and the Tab d
   it.each([
     ['answers an error', 'error' as const],
     ['cannot be reached', 'throw' as const],
+    ['answers something other than a boolean', 'nonbool' as const],
   ])(
     'GrantAccountInUse and the key read %s: nothing is marked, and the answer is to try again later',
     async (_name, how) => {

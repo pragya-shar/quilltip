@@ -1140,7 +1140,8 @@ async function readGrantedFirstKey(
       ?.retval
     if (!retval) return null
     const value = scValToNative(retval)
-    return value === true ? true : value === false ? false : null
+    // Only a boolean answers the question; anything else is no answer.
+    return typeof value === 'boolean' ? value : null
   } catch {
     return null
   }

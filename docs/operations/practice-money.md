@@ -357,7 +357,10 @@ A stuck first grant can be closed too. Its reader then counts as not started
     reopened in the budgets.
   - false: the account is in use some other way. Nothing is marked, and the
     reader gets `PRACTICE_ACCOUNT_IN_USE` ("Practice money is not available
-    for this account."), a final answer.
+    for this account."), a final answer: that reader is out of practice
+    money for good on that account. They keep their own money and can still
+    tip with it. Only the Tab's own grant registers key 0 as a granted key,
+    so a reader cannot make this answer true.
   - no answer (the read fails or the node cannot be reached): nothing is
     marked, and the reader gets `PRACTICE_RETRY_LATER` ("Practice money could
     not be checked right now. Nothing was sent."). No answer is never a
