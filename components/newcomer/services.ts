@@ -223,7 +223,12 @@ export function servicesInstalled(): boolean {
 /** The services: installed ones, else the live ones (loaded once). */
 export function newcomerServices(): Promise<NewcomerServices> {
   if (installed) return Promise.resolve(installed)
-  loading ??= import('./live/services').then((m) => m.liveServices())
+  // Only with the first tip on: the switch is a build constant, so with it
+  // off the live services (and the Convex code they use) are not built in.
+  loading ??=
+    process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
+      ? import('./live/services').then((m) => m.liveServices())
+      : Promise.reject(new Error('The first tip is off in this build.'))
   return loading
 }
 
