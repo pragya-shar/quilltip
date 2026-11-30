@@ -59,6 +59,8 @@ export function HighlightHeatmap({
   // here is a lower bound, in the dashboard's "At least" form (#817).
   const bound = stats?.complete === false
   const atLeast = bound ? `${AT_LEAST} ` : ''
+  // Inside a sentence ("Rank 1, at least 3 tips") the words are lower case.
+  const atLeastInSentence = bound ? `${AT_LEAST.toLowerCase()} ` : ''
 
   return (
     <section
@@ -167,7 +169,7 @@ export function HighlightHeatmap({
                         {index + 1}
                         <span className="sr-only">{',\u00a0'}</span>
                       </span>
-                      {`${atLeast}${highlight.tipCount} tip${highlight.tipCount !== 1 ? 's' : ''}`}
+                      {`${atLeastInSentence}${highlight.tipCount} tip${highlight.tipCount !== 1 ? 's' : ''}`}
                     </span>
                     {/* "≈ $0.10, testnet, no real value", as under the
                         writer's earnings (#691). */}

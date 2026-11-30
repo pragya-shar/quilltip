@@ -125,12 +125,12 @@ describe('the passage support panel at its read bound (#817)', () => {
     })
   })
 
-  it('one row past the bound: every figure reads as a lower bound', async () => {
+  it('one row past the bound: every figure reads as a lower bound, in lower case inside a sentence', async () => {
     expect(await heatmap(false)).toEqual({
       totalTips: 'At least 2000',
       totalTipped: 'At least $200.00',
       supporters: 'At least 37',
-      passageCount: 'Rank 1, At least 3 tips',
+      passageCount: 'Rank 1, at least 3 tips',
       passageAmount: 'at least $0.30, testnet, no real value',
     })
   })

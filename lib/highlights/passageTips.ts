@@ -4,9 +4,10 @@ export type PassageTips = {
   totalUsd: number
   /**
    * False when the read stopped at its row bound: the count and the amount
-   * are then lower bounds. Unset counts as complete.
+   * are then lower bounds. Required, so a value built without the read's
+   * `complete` does not compile.
    */
-  complete?: boolean
+  complete: boolean
 }
 
 /**
