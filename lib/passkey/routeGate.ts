@@ -9,17 +9,19 @@ import {
   callerKey,
   signGate,
   type CallerGate,
+  type GatePurpose,
 } from '@/convex/lib/passkey/callerGate'
 import { callerGroup } from './callerAddress'
 
 export async function gateFor(
   request: Request,
+  purpose: GatePurpose,
   env: Record<string, string | undefined> = process.env
 ): Promise<CallerGate | undefined> {
   const secret = env.PASSKEY_GATE_SECRET?.trim()
   const group = callerGroup(request.headers, env)
   if (!secret || !group) return undefined
-  return signGate(secret, await callerKey(secret, group), Date.now())
+  return signGate(secret, await callerKey(secret, group), Date.now(), purpose)
 }
 
 /** The refusal's code, and nothing else of the error. */
