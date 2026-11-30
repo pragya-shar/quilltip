@@ -176,7 +176,7 @@ export function ReadingRoom({
     ? result.totalPages || Math.ceil(result.total / result.limit)
     : 0
   const message = result
-    ? getBrowseContextMessage(view, result.browseMeta)
+    ? getBrowseContextMessage(view, result.browseMeta, sort)
     : null
   return (
     <main className="reading-room-main">
