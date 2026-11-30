@@ -11,7 +11,8 @@
 //   --runs N             runs per case, mode and browser (default 20)
 //   --load-runs N        runs of the no-tap load mode (default 5)
 //   --browsers LIST      chromium,webkit (default both)
-//   --cases LIST         login,article-menu,today
+//   --cases LIST         login,contact-notes,article,today (default)
+//                        support-menu and article-menu measure older builds
 //   --modes LIST         paint,t1500,load (default all three)
 //   --article-path PATH  the article page (default: the perf fixture article)
 //   --email ADDRESS      the address typed into the sign-in form. The default
@@ -27,11 +28,9 @@
 //   bun scripts/perf/tap-to-visible.ts --browsers webkit \
 //     --base-url http://127.0.0.1:3104 --label change --out webkit.json
 //
-// Cases: a tap on the `/login` submit button (fields filled first), and on
-// the mobile menu button of an article page, which keeps the old header
-// (`/articles` now redirects to Today, and the resource pages have the
-// shell's bar). `today` has no tap (Today has the shell's bar, not that menu
-// button); it adds `/` to the load mode.
+// Sign in exercises the form. Contact measures following the Important notes
+// link to its visible heading on the same page. Article and Today measure
+// page load. The old menu cases can be requested on builds that serve it.
 //
 // Modes:
 // - paint: tap as soon as the control is visible, right after first paint.
@@ -43,7 +42,7 @@
 //
 // A tap is "lost" when no response is visible within 20 s, or the page
 // navigated away (a native form post). The response is the sign-in form's
-// busy label or an error or notice, or the menu sheet inside the viewport.
+// busy label or error, the notes heading, or the older menu in the viewport.
 // For sign-in, the number of sign-in messages sent over the Convex
 // connection is recorded (one per answered tap is expected).
 //
@@ -70,7 +69,13 @@ import { FIXTURE_ARTICLE_PATH } from './convex-fixture'
 
 type Mode = 'paint' | 't1500' | 'load'
 type BrowserName = 'chromium' | 'webkit'
-type CaseId = 'login' | 'article-menu' | 'today'
+type CaseId =
+  | 'login'
+  | 'contact-notes'
+  | 'article'
+  | 'today'
+  | 'article-menu'
+  | 'support-menu'
 
 const args = new Map<string, string>()
 for (let i = 2; i < process.argv.length; i += 2)
@@ -110,7 +115,7 @@ interface Case {
   /** The control to tap; none for a load-only case. */
   control?: string
   /** Which response counts as visible. */
-  response?: 'signin' | 'sheet'
+  response?: 'signin' | 'notes' | 'sheet'
 }
 
 const CASES: Case[] = [
@@ -121,6 +126,19 @@ const CASES: Case[] = [
     response: 'signin',
   },
   {
+    id: 'contact-notes',
+    path: '/contact',
+    control: 'a[href="#notes"]',
+    response: 'notes',
+  },
+  { id: 'article', path: ARTICLE_PATH },
+  {
+    id: 'support-menu',
+    path: '/support',
+    control: 'button.app-menu-trigger',
+    response: 'sheet',
+  },
+  {
     id: 'article-menu',
     path: ARTICLE_PATH,
     control: 'button.app-menu-trigger',
@@ -128,7 +146,7 @@ const CASES: Case[] = [
   },
   { id: 'today', path: '/' },
 ]
-const SELECTED = (args.get('cases') ?? CASES.map((c) => c.id).join(','))
+const SELECTED = (args.get('cases') ?? 'login,contact-notes,article,today')
   .split(',')
   .map((id) => {
     const found = CASES.find((c) => c.id === id)
@@ -202,6 +220,11 @@ function pageProbe({
     )
   }
   const responseShown = () => {
+    if (response === 'notes')
+      return (
+        location.hash === '#notes' &&
+        visible(document.getElementById('notes-title'))
+      )
     if (response === 'sheet')
       return [...document.querySelectorAll('[role="dialog"], dialog')].some(
         visible
@@ -375,8 +398,8 @@ async function runOnce(
     const control = page.locator(item.control).first()
     await control.waitFor({ state: 'visible', timeout: 60_000 })
     if (item.id === 'login') {
-      await page.locator('#email').fill(EMAIL)
-      await page.locator('#password').fill(PASSWORD)
+      await page.getByLabel('Email', { exact: true }).fill(EMAIL)
+      await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
     }
     if (mode === 't1500') {
       const now = await page.evaluate(() => performance.now())

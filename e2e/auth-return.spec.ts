@@ -978,9 +978,9 @@ test('a session ended in another tab keeps the return path', async ({
   await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
   // This tab did not sign out: its guard keeps the reader's place.
   const other = await context.newPage()
-  // A protected page, which keeps the old header and its menu: the public
-  // pages show the shell's bar now, which has no sign-out yet.
-  await other.goto('/settings')
+  // Sign out in the dashboard's account menu, leaving the first tab open.
+  await other.goto('/dashboard/stats')
+  await expect(PROTECTED[0]!.signedIn(other)).toBeVisible()
   await other.getByRole('button', { name: 'Open navigation menu' }).click()
   await other
     .getByRole('dialog', { name: 'Find your way' })
