@@ -1272,6 +1272,41 @@ const WINDOW_FILES = {
   sha256: () => RESTORE_DIGEST,
 }
 
+/** A contract id with a matching strkey checksum. */
+const VALID_CONTRACT = StrKey.encodeContract(Buffer.alloc(32, 7))
+
+/**
+ * A strkey with any version byte and a matching checksum (SEP-23), so a
+ * test can reach the version byte check on its own.
+ */
+function strkeyWithVersion(versionByte: number, key: Buffer): string {
+  const body = Buffer.concat([Buffer.from([versionByte]), key])
+  let crc = 0
+  for (const byte of body) {
+    crc ^= byte << 8
+    for (let i = 0; i < 8; i++)
+      crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff
+  }
+  const bytes = Buffer.concat([body, Buffer.from([crc & 0xff, crc >> 8])])
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+  let out = ''
+  let buffer = 0
+  let bits = 0
+  for (const byte of bytes) {
+    buffer = (buffer << 8) | byte
+    bits += 8
+    while (bits >= 5) {
+      bits -= 5
+      out += alphabet[(buffer >> bits) & 31]
+    }
+  }
+  return out
+}
+
+/** Every 4-character piece of a value, to show none reaches a text. */
+const pieces = (value: string) =>
+  Array.from({ length: value.length - 3 }, (_, i) => value.slice(i, i + 4))
+
 function windowCodes(
   args: string[] | null,
   env: Record<string, string | undefined> = {},
@@ -1290,6 +1325,78 @@ function windowCodes(
     throw error
   }
 }
+
+describe('window env-set: contract ids (#877)', () => {
+  const CONTRACT_VARIABLES = [
+    'CORE_CONTRACT_ID',
+    'TAB_CONTRACT_ID',
+    'NFT_CONTRACT_ID',
+    'TOKEN_CONTRACT_ID',
+  ]
+  // One character changed in the middle: the shape still holds.
+  const changed = `${VALID_CONTRACT.slice(0, 20)}${VALID_CONTRACT[20] === 'A' ? 'B' : 'A'}${VALID_CONTRACT.slice(21)}`
+  const refused: Array<[string, string]> = [
+    ['one changed character', changed],
+    ['an account address', StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 7))],
+    // C… with a valid checksum, but version byte 2 << 3 | 1, not 2 << 3.
+    [
+      'a wrong version byte',
+      strkeyWithVersion((2 << 3) | 1, Buffer.alloc(32, 7)),
+    ],
+    ['lower case', VALID_CONTRACT.toLowerCase()],
+    ['one character short', VALID_CONTRACT.slice(0, 55)],
+    ['one character long', `${VALID_CONTRACT}A`],
+    ['the old pattern without a checksum', `C${'A'.repeat(55)}`],
+  ]
+
+  it.each(CONTRACT_VARIABLES)(
+    'logs %s by name only for a well-shaped value with a bad checksum',
+    (name) => {
+      const value = changed
+      expect(value).toMatch(/^C[A-Z2-7]{55}$/)
+      const detail = envSetDetail(
+        name,
+        value,
+        LIVE_WINDOW_ENV_SET[name]!.logForm
+      )
+      expect(detail).toBe(`env-set ${name}`)
+      for (const piece of pieces(value)) expect(detail).not.toContain(piece)
+    }
+  )
+
+  it('builds a wrong-version value that only the version byte check refuses', () => {
+    const value = strkeyWithVersion((2 << 3) | 1, Buffer.alloc(32, 7))
+    expect(value).toMatch(/^C[A-Z2-7]{55}$/)
+    expect(strkeyWithVersion(2 << 3, Buffer.alloc(32, 7))).toBe(VALID_CONTRACT)
+  })
+
+  it.each(CONTRACT_VARIABLES)('accepts a valid contract id for %s', (name) => {
+    expect(windowCodes(['env-set', name, VALID_CONTRACT])).toEqual([])
+  })
+
+  for (const name of CONTRACT_VARIABLES) {
+    it.each(refused)(
+      `refuses %s for ${name}, naming no part of it`,
+      (_, value) => {
+        let message = ''
+        try {
+          evaluateLiveWindow(
+            ['env-set', name, value],
+            WINDOW_ENV,
+            WINDOW_FACTS,
+            WINDOW_FILES
+          )
+        } catch (error) {
+          if (!(error instanceof NetworkGuardError)) throw error
+          expect(error.codes).toEqual(['LIVE_WINDOW_OPERATION'])
+          message = error.message
+        }
+        expect(message).toContain(`${name} must be a contract address`)
+        for (const piece of pieces(value)) expect(message).not.toContain(piece)
+      }
+    )
+  }
+})
 
 describe('window approval: value format', () => {
   it('parses deployment, commit, start and end', () => {
@@ -1395,8 +1502,8 @@ describe('window approval: the allowed operations', () => {
       ['env', 'set', 'STELLAR_RPC_URL', 'https://soroban-testnet.stellar.org'],
     ],
     [
-      ['env-set', 'CORE_CONTRACT_ID', `C${'A'.repeat(55)}`],
-      ['env', 'set', 'CORE_CONTRACT_ID', `C${'A'.repeat(55)}`],
+      ['env-set', 'CORE_CONTRACT_ID', VALID_CONTRACT],
+      ['env', 'set', 'CORE_CONTRACT_ID', VALID_CONTRACT],
     ],
     [
       ['env-set', 'CHAIN_EPOCH', 'testnet-2026-12-15'],
@@ -2734,6 +2841,27 @@ describe('window CLI', () => {
     expect(cli(['check', 'deploy']).locked).toEqual([])
   })
 
+  it('refuses a contract id with a wrong checksum before any backend call, logging the name only (#877)', () => {
+    const changed = `${VALID_CONTRACT.slice(0, 20)}${VALID_CONTRACT[20] === 'A' ? 'B' : 'A'}${VALID_CONTRACT.slice(21)}`
+    const result = cli(['run', 'env-set', 'TAB_CONTRACT_ID', changed])
+    expect(result.code).toBe(1)
+    expect(result.locked).toEqual([])
+    expect(result.built).toEqual([])
+    expect(result.spawned).toEqual([])
+    expect(result.logged.map((e) => [e.event, e.operation, e.codes])).toEqual([
+      ['refused', 'env-set TAB_CONTRACT_ID', ['LIVE_WINDOW_OPERATION']],
+    ])
+    const texts = [result.out, JSON.stringify(result.logged)]
+    for (const text of texts)
+      for (const piece of pieces(changed)) expect(text).not.toContain(piece)
+    // The valid id goes through, and the log holds it in its strict shape.
+    const ok = cli(['run', 'env-set', 'TAB_CONTRACT_ID', VALID_CONTRACT])
+    expect(ok.code).toBe(0)
+    expect(ok.spawned).toEqual([
+      ['env', 'set', 'TAB_CONTRACT_ID', VALID_CONTRACT],
+    ])
+  })
+
   it('runs nothing while another live run holds the lock', () => {
     const result = cli(['run', 'deploy'], { lock: 'busy' })
     expect(result.code).toBe(1)
@@ -3244,8 +3372,6 @@ describe('window CLI', () => {
 
     it.each([
       ['STELLAR_RPC_URL', 'https://soroban-testnet.stellar.org'],
-      // Accepted by today's check, but its checksum is wrong: name only.
-      ['CORE_CONTRACT_ID', `CMARKER${'A'.repeat(49)}`],
       ['OPS_USER_IDS', 'markeruserid1,markeruserid2'],
       ['INTERNAL_ACCOUNT_EMAIL_DOMAINS', 'marker-domain.example'],
     ])('env-set %s logs the name only', (name, value) => {
