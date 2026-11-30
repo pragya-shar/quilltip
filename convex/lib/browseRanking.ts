@@ -13,7 +13,8 @@
  *   Featured, has no tip term in trending, and sorts by date after the
  *   window in "most tipped".
  * - **Bound.** Each article reads at most RANKING_ROWS_PER_ARTICLE + 1 rows
- *   across both tip tables. Above the bound the count is a lower bound
+ *   across both tip tables, newest rows first in each (article tips, then
+ *   passage tips). Above the bound the count is a lower bound
  *   (`complete: false`); it sorts as its value.
  * - **Ties.** Newest first: publishedAt, then createdAt, then id.
  *

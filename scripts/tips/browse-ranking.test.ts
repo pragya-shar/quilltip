@@ -358,6 +358,43 @@ describe('browse ranking through the listing (#818)', () => {
     })
   })
 
+  it('above the bound, the newest rows are the ones read (#923)', async () => {
+    const t = newTest()
+    const writer = await user(t, 'writer')
+    const reader = await user(t, 'reader')
+    const id = await article(t, writer, 'busy', 1)
+    // 51 older rows that do not count, then newer paid tips in each table.
+    await tips(t, id, reader, V1_UNVERIFIED, RANKING_ROWS_PER_ARTICLE + 1)
+    await tips(t, id, reader, PAID, 4)
+    const read = await t.run(async (ctx) => {
+      const { tallies } = await readRankingTallies(ctx, [
+        { id, authorId: writer },
+      ])
+      return tallies.get(id)
+    })
+    expect(read).toEqual({
+      count: 4,
+      complete: false,
+      rowsRead: RANKING_ROWS_PER_ARTICLE + 1,
+    })
+    // Passage rows too: article rows first, then the newest passage rows.
+    const p = await article(t, writer, 'passages', 2)
+    await tips(t, p, reader, PAID, 10)
+    await tips(t, p, reader, LEGACY, RANKING_ROWS_PER_ARTICLE, 'highlightTips')
+    await tips(t, p, reader, PAID, 3, 'highlightTips')
+    const passages = await t.run(async (ctx) => {
+      const { tallies } = await readRankingTallies(ctx, [
+        { id: p, authorId: writer },
+      ])
+      return tallies.get(p)
+    })
+    expect(passages).toEqual({
+      count: 13,
+      complete: false,
+      rowsRead: RANKING_ROWS_PER_ARTICLE + 1,
+    })
+  })
+
   it('keeps rule T at any number of flagged accounts (#923)', async () => {
     const t = newTest()
     const writer = await user(t, 'writer')

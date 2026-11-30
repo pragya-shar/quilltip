@@ -105,7 +105,8 @@ async function flaggedAmong(
 /**
  * Count the window's articles, newest first, while the budget lasts. Each
  * reads at most RANKING_ROWS_PER_ARTICLE + 1 rows: article tips first, then
- * passage tips up to the same shared bound.
+ * passage tips up to the same shared bound, newest rows first in each table
+ * (#923), so above the bound the count covers the most recent tips.
  */
 export async function readRankingTallies(
   ctx: QueryCtx,
@@ -124,12 +125,14 @@ export async function readRankingTallies(
     const articleRows = await ctx.db
       .query('tips')
       .withIndex('by_article', (q) => q.eq('articleId', article.id))
+      .order('desc')
       .take(take)
     const passageRows =
       rules.includePassageTips && articleRows.length < take
         ? await ctx.db
             .query('highlightTips')
             .withIndex('by_article', (q) => q.eq('articleId', article.id))
+            .order('desc')
             .take(take - articleRows.length)
         : []
     const testAccountIds = rules.excludeTestAccounts

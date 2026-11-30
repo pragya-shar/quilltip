@@ -139,6 +139,26 @@ describe('the #818 comparison script', () => {
     expect(oldLine).toContain('outside the window of the newest articles')
   })
 
+  it('reads the newest rows first above the bound, as the server does (#923)', () => {
+    const { paths } = files({
+      users: [user('writer'), user('reader')],
+      articles: [article('busy', 1)],
+      tips: [
+        // 51 older rows that do not count, then four newer paid tips.
+        ...Array.from({ length: 51 }, () =>
+          tip('busy', 'reader', { verifiedAt: undefined })
+        ),
+        ...Array.from({ length: 4 }, () => tip('busy', 'reader')),
+      ],
+      highlightTips: [],
+    })
+    const featured = run(paths)
+      .join('\n')
+      .split('== Featured, T+P:')[1]!
+      .split('==')[0]!
+    expect(featured).toMatch(/slug-busy \| +0 +4 +51 \|/)
+  })
+
   it('prints no personal data and writes nothing', () => {
     const { dir, paths } = liveShape()
     const before = fs.readdirSync(dir).sort()

@@ -307,8 +307,9 @@ of the trending score count tips by `countsAsPaid`, with these settings:
   articles, but an article older than the newest 20 can no longer pass a
   window article on highlights alone.
 - Each article reads at most 51 tip rows across article and passage tips
-  (`RANKING_ROWS_PER_ARTICLE` + 1). Above 50 the count is a lower bound and
-  sorts as its value.
+  (`RANKING_ROWS_PER_ARTICLE` + 1), the newest first in each table. Above 50
+  the count is a lower bound over the most recent tips and sorts as its
+  value.
 - Equal counts sort newest first: published date, then creation time, then
   ID.
 - The highlight count itself is the same as before.

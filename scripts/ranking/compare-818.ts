@@ -153,8 +153,9 @@ export function compare818(files: CompareFiles): string[] {
 
   const byArticle = (rows: TipFileRow[]) => {
     const map = new Map<string, TipFileRow[]>()
+    // Newest first, as the server reads them (#923).
     for (const row of [...rows].sort(
-      (a, b) => a._creationTime - b._creationTime
+      (a, b) => b._creationTime - a._creationTime
     )) {
       const list = map.get(row.articleId) ?? []
       list.push(row)
