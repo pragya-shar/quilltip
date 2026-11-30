@@ -180,6 +180,10 @@ const BLOCKED_WORDS: Partial<
 /** A tip whose outcome is not known yet (the system's words for it). */
 const CHECKING_WORDS = 'Checking your tip'
 
+/** The signer's stop for a press whose price moved out of bounds: the
+ * price pause, met only at the press. */
+const PRICE_STOP = 'STOPPED_price_out_of_bounds'
+
 /** The words after a press that waited too long for the money layer. */
 const MISSED_WORDS = 'Nothing sent. Tap to tip'
 
@@ -306,6 +310,14 @@ export function TipBar({
   // another article's bar starts fresh.
   const [stoppedOn, setStoppedOn] = useState<string | null>(null)
   const stopped = stoppedOn === article.id
+  // Tips from the balance paused on this device (the price moved sharply):
+  // the button keeps its words and takes no press while it lasts. Met only
+  // at a press, it is a refusal of that press (PRICE_STOP); the bar says the
+  // pause, not a refusal with Try again, until the next press or the pause
+  // ends.
+  const paused = tip.unavailable === 'price-paused'
+  const pausedAtPress = state.phase === 'failed' && state.code === PRICE_STOP
+  const [pauseMet, setPauseMet] = useState(false)
   // The shell's store knows the session and the balance before the layer
   // loads, so the balance row does not wait for it.
   const reading = useBalanceReading()
@@ -410,6 +422,7 @@ export function TipBar({
   /** Sends through the controller, for the line captured at the press. */
   const send = (line: ChosenLine | null) => {
     pressed.current = { passage: line, at: Date.now() }
+    setPauseMet(false)
     lastRequest.current = null
     // A new tip: the last one's wait and its staying peek are over.
     waited.current = false
@@ -740,7 +753,10 @@ export function TipBar({
                   amount: state.amount,
                   busy: true,
                 }
-              : state
+              : pausedAtPress
+                ? // The pause, said in the first row; nothing to try again.
+                  { phase: 'idle' }
+                : state
   // The device state's amount: the tip's, else the default, else the
   // server's offer.
   const deviceAmount =
@@ -872,11 +888,12 @@ export function TipBar({
       </p>
     )
   } else {
-    const words = tip.unavailable
-      ? (UNAVAILABLE_WORDS[tip.unavailable] ?? 'Tipping is not available now')
-      : tip.blocked && BLOCKED_WORDS[tip.blocked]
-        ? BLOCKED_WORDS[tip.blocked]
-        : null
+    const words =
+      tip.unavailable && !paused
+        ? (UNAVAILABLE_WORDS[tip.unavailable] ?? 'Tipping is not available now')
+        : tip.blocked && BLOCKED_WORDS[tip.blocked]
+          ? BLOCKED_WORDS[tip.blocked]
+          : null
     held = (
       <TipControl
         // The hold is the controller's: its phase and controls pass
@@ -888,7 +905,7 @@ export function TipBar({
         }}
         state={shownState}
         // After Keep reading: the usual button, which takes no press.
-        disabled={stopped && state.phase === 'idle'}
+        disabled={(stopped || paused) && state.phase === 'idle'}
         hold={state.phase === 'holding' ? (tip.hold ?? null) : null}
         amount={tip.amount ? short(tip.amount) : null}
         amounts={tip.amounts.map(short)}
@@ -1064,6 +1081,24 @@ export function TipBar({
   useEffect(() => {
     setSaid(early.missed ? MISSED_SAID : '')
   }, [early.missed])
+  // The price pause met at a press: that press's refusal gives way to the
+  // pause's own words (nothing sent, not charged), said once.
+  const pauseWords = live?.pause
+  useEffect(() => {
+    if (!pausedAtPress) return
+    setPauseMet(true)
+    if (pauseWords) setSaid(pauseWords.atPress)
+    latestTip.current.reset()
+  }, [pausedAtPress, pauseWords])
+  // The pause is said once when it begins here; nothing when it ends: the
+  // button simply comes back, and words met at a press go with it.
+  const wasPaused = useRef(paused)
+  useEffect(() => {
+    const before = wasPaused.current
+    wasPaused.current = paused
+    if (paused && !before && pauseWords) setSaid(pauseWords.before)
+    if (!paused && before) setPauseMet(false)
+  }, [paused, pauseWords])
   // An accepted tip is said once in the same region: "Sent $1. You tipped
   // Tomás." (the button's own status may be out of view or not focused).
   const sentId = state.phase === 'sent' ? state.requestId : null
@@ -1088,6 +1123,17 @@ export function TipBar({
     !signedOut && reading.auth === 'signed-in' && reading.status === 'ready'
   // While a tip is not known (being checked, or sending past a few
   // seconds), Balance is one tap away.
+  // Why tipping is off here for now, in the first row: a refusal no retry
+  // can change (after Keep reading), or the price pause.
+  const offSaid = signedOut
+    ? null
+    : stopped && state.phase === 'idle'
+      ? TIP_FINAL_REFUSAL_SHORT
+      : pauseMet
+        ? (pauseWords?.atPress ?? null)
+        : paused && state.phase === 'idle'
+          ? (pauseWords?.before ?? null)
+          : null
   const balanceOffered =
     (checking || state.phase === 'checking' || sendingLong) && !signedOut
   // It takes the balance figure's place, in the cell the balance holds, so
@@ -1185,7 +1231,9 @@ export function TipBar({
         // its height; the balance returns with its new figure.
         <div
           className="qt-read__row-one"
-          data-peek={peek || earlier > 0 || balanceOffered ? '' : undefined}
+          data-peek={
+            peek || offSaid || earlier > 0 || balanceOffered ? '' : undefined
+          }
         >
           {showsMoney ? <BalanceCaption available={available} /> : null}
           {peek ? (
@@ -1210,6 +1258,15 @@ export function TipBar({
               >
                 Receipt
               </button>
+            </div>
+          ) : offSaid ? (
+            // Tipping is off here for now (a stop, or the price pause): why,
+            // in the balance's place, with the button below keeping its
+            // words.
+            <div className="qt-read__peek" data-row="stopped">
+              <span className="qt-read__peek-words" data-wrap="">
+                {offSaid}
+              </span>
             </div>
           ) : earlier > 0 ? (
             // An earlier tip of this reader on this article still has no

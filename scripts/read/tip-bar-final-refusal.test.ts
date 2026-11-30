@@ -34,6 +34,10 @@ import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
 import { formatMoney } from '@/lib/payments/money'
+import {
+  PRICE_PAUSE_AT_PRESS,
+  PRICE_PAUSE_WORDS,
+} from '@/lib/payments/pricePause'
 import { tipOutcome } from '@/components/read/tipOutcome'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
@@ -97,6 +101,7 @@ const live = (tip: TipController): LiveTipValue => ({
   outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
   keyHold: 'unknown',
   keyCause: null,
+  pause: { before: PRICE_PAUSE_WORDS, atPress: PRICE_PAUSE_AT_PRESS },
 })
 
 let root: Root
@@ -267,5 +272,84 @@ describe('a refusal no retry can change', () => {
     act(() => vi.advanceTimersByTime(2000))
     act(() => tipButton().click())
     expect(idle.tip).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the price pause', () => {
+  const ARTICLE_TARGET = {
+    kind: 'article',
+    articleId: ARTICLE_ID,
+  } as never
+  const said = () => host.querySelector('.qt-read__said')!.textContent
+
+  it('before a press: why, in the first row, said once; the button keeps its words and takes no press; at its end it comes back with nothing said', () => {
+    const paused = controller({
+      target: ARTICLE_TARGET,
+      unavailable: 'price-paused' as never,
+    })
+    render({ live: live(paused) })
+    expect(stoppedLine()?.textContent).toBe(PRICE_PAUSE_WORDS)
+    expect(said()).toBe(PRICE_PAUSE_WORDS)
+    expect(tipButton().textContent).toContain('Tip Tomás')
+    expect(tipButton().getAttribute('aria-disabled')).toBe('true')
+    act(() => vi.advanceTimersByTime(2000))
+    act(() => tipButton().click())
+    expect(paused.tip).not.toHaveBeenCalled()
+    // The pause ends: the button comes back, and nothing new is said.
+    const back = controller({ target: ARTICLE_TARGET })
+    render({ live: live(back) })
+    expect(stoppedLine()).toBeNull()
+    expect(said()).toBe(PRICE_PAUSE_WORDS)
+    expect(tipButton().getAttribute('aria-disabled')).toBeNull()
+    act(() => tipButton().click())
+    expect(back.tip).toHaveBeenCalledTimes(1)
+  })
+
+  it('met only at a press: the pause, not a refusal to try again; it goes with the next press', () => {
+    const refused = controller({
+      target: ARTICLE_TARGET,
+      state: {
+        phase: 'failed',
+        code: 'STOPPED_price_out_of_bounds',
+        amount: money(100),
+      },
+    })
+    render({ live: live(refused) })
+    expect(refused.reset).toHaveBeenCalledTimes(1)
+    expect(host.textContent).not.toContain('Try again')
+    expect(host.textContent).not.toContain('That tip did not go through')
+    expect(stoppedLine()?.textContent).toBe(PRICE_PAUSE_AT_PRESS)
+    expect(said()).toBe(PRICE_PAUSE_AT_PRESS)
+    // The engine is back at idle; the price is within bounds again.
+    const idle = controller({ target: ARTICLE_TARGET })
+    render({ live: live(idle) })
+    expect(stoppedLine()?.textContent).toBe(PRICE_PAUSE_AT_PRESS)
+    act(() => vi.advanceTimersByTime(2000))
+    act(() => tipButton().click())
+    expect(idle.tip).toHaveBeenCalledTimes(1)
+    expect(stoppedLine()).toBeNull()
+  })
+
+  it('a pause met at a press goes when a pause that followed it ends', () => {
+    const refused = controller({
+      target: ARTICLE_TARGET,
+      state: {
+        phase: 'failed',
+        code: 'STOPPED_price_out_of_bounds',
+        amount: money(100),
+      },
+    })
+    render({ live: live(refused) })
+    render({
+      live: live(
+        controller({
+          target: ARTICLE_TARGET,
+          unavailable: 'price-paused' as never,
+        })
+      ),
+    })
+    expect(stoppedLine()?.textContent).toBe(PRICE_PAUSE_AT_PRESS)
+    render({ live: live(controller({ target: ARTICLE_TARGET })) })
+    expect(stoppedLine()).toBeNull()
   })
 })

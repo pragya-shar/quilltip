@@ -383,6 +383,12 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* A sentence that must be read whole: up to two lines in the row's
+   * height. */
+  .qt-read__peek-words[data-wrap] {
+    white-space: normal;
+    line-height: 1.25;
+  }
   .qt-read__line-actions {
     display: flex;
     align-items: center;
