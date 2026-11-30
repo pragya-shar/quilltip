@@ -28,6 +28,7 @@ import {
   SIGN_UP_NAME_MAX_LENGTH,
 } from '../../lib/profile/profileRules'
 import { parseRegisterSignInError } from '../../lib/auth/map-register-error'
+import { USER_LIMIT_PAGE_SIZE } from '../../convex/userFieldLimits'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 
@@ -163,8 +164,33 @@ describe('sign-up: the name and the email (#930)', () => {
           : `plain: ${(caught as Error).message}`
     }
     const users = await t.run((ctx) => ctx.db.query('users').collect())
-    return { error, users }
+    // Rows in every table of the schema, by table: a refused sign-up must
+    // leave all of them empty, the sign-up claim in rateLimits included.
+    const written = await t.run(async (ctx) => {
+      const counts: Record<string, number> = {}
+      for (const table of Object.keys(schema.tables)) {
+        const rows = await ctx.db.query(table as 'users').collect()
+        if (rows.length > 0) counts[table] = rows.length
+      }
+      return counts
+    })
+    return { error, users, written }
   }
+
+  test('the tables a sign-up writes are in the schema the refusal tests read', () => {
+    for (const table of [
+      'users',
+      'authAccounts',
+      'authSessions',
+      'authRefreshTokens',
+      'authVerificationCodes',
+      'authVerifiers',
+      'authRateLimits',
+      'rateLimits',
+      'waitlist',
+    ])
+      expect(Object.keys(schema.tables), table).toContain(table)
+  })
 
   test('checks each limit on its own', () => {
     const name = 'n'.repeat(SIGN_UP_NAME_MAX_LENGTH)
@@ -177,21 +203,23 @@ describe('sign-up: the name and the email (#930)', () => {
   })
 
   test('a name above the limit is refused before any row is written', async () => {
-    const { error, users } = await signUp({
+    const { error, users, written } = await signUp({
       email: 'long-name@example.test',
       name: 'n'.repeat(SIGN_UP_NAME_MAX_LENGTH + 1),
     })
     expect(error).toBe(SIGN_UP_NAME_TOO_LONG)
     expect(users).toEqual([])
+    expect(written).toEqual({})
   })
 
   test('an email above the limit is refused before any row is written', async () => {
-    const { error, users } = await signUp({
+    const { error, users, written } = await signUp({
       email: at(EMAIL_MAX_LENGTH + 1),
       name: 'Reader',
     })
     expect(error).toBe(SIGN_UP_EMAIL_TOO_LONG)
     expect(users).toEqual([])
+    expect(written).toEqual({})
   })
 
   test('a name at the limit is stored, trimmed', async () => {
@@ -220,6 +248,31 @@ describe('sign-up: the name and the email (#930)', () => {
 })
 
 describe('countUserFieldsOverLimit: existing rows (#930)', () => {
+  test('pages stay under the read limit with rows of almost 1 MiB', async () => {
+    // Convex's own limits, 16 MiB read per query among them.
+    const t = convexTest({ schema, modules, transactionLimits: true })
+    const big = 'b'.repeat(1_000_000)
+    // More rows than fit in 16 MiB, so one page of all of them would fail.
+    const ROWS = 20
+    for (let n = 0; n < ROWS; n++)
+      await t.run((ctx) =>
+        ctx.db.insert('users', {
+          email: `big-${n}@example.test`,
+          username: `big_${n}`,
+          bio: big,
+          createdAt: 1,
+          updatedAt: 1,
+        })
+      )
+    const result = await t.action(
+      internal.userFieldLimits.countUserFieldsOverLimit,
+      {}
+    )
+    expect(result.counts).toMatchObject({ rows: ROWS, bio: ROWS })
+    // The arithmetic the page size rests on: a row is at most 1 MiB.
+    expect(USER_LIMIT_PAGE_SIZE * 1024 * 1024).toBeLessThan(16 * 1024 * 1024)
+  }, 120_000)
+
   test('counts rows above each limit, and prints no value or id', async () => {
     const t = convexTest(schema, modules)
     const marker = 'qz7vxk9wj3'
