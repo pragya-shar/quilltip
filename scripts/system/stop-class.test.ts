@@ -85,3 +85,27 @@ describe('a final refusal', () => {
       expect(refusalIsFinal(code)).toBe(false)
   })
 })
+
+describe('the edges of the classes', () => {
+  it('a retry, pause or device stop is never final', () => {
+    for (const code of [
+      'STOPPED_above_limit',
+      'STOPPED_price_out_of_bounds',
+      'STOPPED_key_missing',
+    ])
+      expect(refusalIsFinal(code)).toBe(false)
+  })
+
+  it('an ordinary refused code is never final', () => {
+    expect(tipOutcome('TAB_OVER_BALANCE')).toBe('refused')
+    expect(refusalIsFinal('TAB_OVER_BALANCE')).toBe(false)
+  })
+
+  it('a code that is not a stop has no class', () => {
+    expect(stopClassOf('TAB_CONTRACT_MISMATCH')).toBeNull()
+  })
+
+  it('an unknown stop reason has no class', () => {
+    expect(stopClassOf('STOPPED_something_new')).toBeNull()
+  })
+})
