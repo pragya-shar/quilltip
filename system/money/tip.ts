@@ -1,6 +1,7 @@
-import { tipOutcome } from './tipOutcome'
-export { TIP_OUTCOMES, tipOutcome, type TipOutcome } from './tipOutcome'
 import type { MoneyValue } from './figure'
+import type { TipOutcome } from './tipOutcome'
+// The outcome table and `phaseAfterFailure` are in ./tipOutcome, which this
+// file never imports: the table stays out of a page's first load.
 import { firstName } from './firstName'
 
 /**
@@ -41,15 +42,26 @@ export type TipControlPhase =
    * the button is the usual one, and a new tip takes a fresh press.
    */
   | { phase: 'found'; receipt: FoundReceipt }
-  /** Refused, confirmed by the server, or stopped before anything was
-   * sent: nothing was paid. */
-  | { phase: 'failed'; amount: MoneyValue }
+  /**
+   * It could not be confirmed here whether the tip went through (the money
+   * layer cannot ask about every id it had). No promise either way: the
+   * main button opens Balance, and tipping again is a separate, smaller
+   * button ("Tip $1 again", `onTipAgain`).
+   */
+  | { phase: 'unconfirmed'; amount: MoneyValue }
+  /**
+   * A failure. With a `code` (the money layer's `failed` phase passed as
+   * is), the control draws it by the code's outcome (`phaseShown`): only a
+   * confirmed refusal says nothing was paid; any other code is `checking`.
+   * Without a code, the caller has already decided it is a refusal.
+   */
+  | { phase: 'failed'; amount: MoneyValue; code?: string }
   /** Sent, and its answer lost: it may have been accepted. The page
    * reconciles it with the same request; nothing new is sent meanwhile. */
   | {
       phase: 'checking'
       amount: MoneyValue
-      /** The request being reconciled: the same one ends it. */
+      /** The request the tip was sent with, when known. */
       requestId?: string
     }
   | { phase: 'offline'; amount: MoneyValue }
@@ -83,6 +95,7 @@ export function buttonAmount(
   switch (state.phase) {
     case 'idle':
     case 'found':
+    case 'unconfirmed':
       return amount
     case 'failed':
     case 'needs-funds':
@@ -105,6 +118,7 @@ export function pressHoldAfter(
   return phase === 'failed' ||
     phase === 'needs-funds' ||
     phase === 'found' ||
+    phase === 'unconfirmed' ||
     // A tip that was not known: a new one takes a fresh press.
     from === 'checking'
     ? 500
@@ -121,6 +135,7 @@ export function amountChoosable(state: TipControlPhase): boolean {
   return (
     state.phase === 'idle' ||
     state.phase === 'found' ||
+    state.phase === 'unconfirmed' ||
     state.phase === 'failed' ||
     state.phase === 'needs-funds'
   )
@@ -166,6 +181,10 @@ export function tipButtonParts(
       return { words: state.words, amount: labelAmount(state.amount) }
     // A previous tip was found: the note says what it was; the button is
     // the usual one for this article or line.
+    // Could not be confirmed here: the main action opens Balance; tipping
+    // again is the control's separate, smaller button.
+    case 'unconfirmed':
+      return { words: 'Open Balance', amount: null }
     case 'found':
     case 'idle': {
       if (!amount) return { words: 'Choose an amount', amount: null }
@@ -200,8 +219,13 @@ export function tipNote(state: TipControlPhase): string | null {
       targetLabel ? `, for ${targetLabel}` : ''
     }. Nothing more was sent.`
   }
+  if (state.phase === 'unconfirmed') return TIP_UNCONFIRMED_WORDS
   return null
 }
+
+/** The note for a tip whose outcome could not be confirmed here. */
+export const TIP_UNCONFIRMED_WORDS =
+  'This tip could not be confirmed here. It may have gone through. Balance lists every tip that went through.'
 
 /** The tip the reader chose, by identity: what a receipt must match. */
 export type TipIntent = { cents: number; writer: string; target: string }
@@ -242,19 +266,26 @@ export function phaseAfterReceipt(
       }
 }
 
-/** The control's phase after a failure with `code`. */
-export function phaseAfterFailure(
-  code: string,
-  amount: MoneyValue,
-  requestId?: string
+/**
+ * The phase the control draws: a `failed` phase that carries a code is
+ * drawn by that code's outcome, so `state` can be the money layer's phase
+ * as is and never says "not charged" for a tip that may have been accepted.
+ * `outcomeOf` is `tipOutcome` (system/money/tipOutcome.ts), passed in so
+ * the table stays out of a page's first load; until it is given, a coded
+ * failure is not known, and reads as checking. Every other phase is drawn
+ * as given.
+ */
+export function phaseShown(
+  state: TipControlPhase,
+  outcomeOf: ((code: string) => TipOutcome) | null
 ): TipControlPhase {
-  const outcome = tipOutcome(code)
-  const request = requestId === undefined ? {} : { requestId }
-  return outcome === 'sent'
-    ? { phase: 'sent', amount, ...request }
-    : outcome === 'unknown'
-      ? { phase: 'checking', amount, ...request }
-      : { phase: 'failed', amount }
+  if (state.phase !== 'failed' || state.code === undefined) return state
+  const outcome = outcomeOf ? outcomeOf(state.code) : 'unknown'
+  return outcome === 'refused'
+    ? { phase: 'failed', amount: state.amount }
+    : outcome === 'sent'
+      ? { phase: 'sent', amount: state.amount }
+      : { phase: 'checking', amount: state.amount }
 }
 
 /** Said once when the reader cancels a hold. */

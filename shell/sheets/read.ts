@@ -1,4 +1,5 @@
 import type { SheetDeclarations } from './types'
+import type { NoKeyTipProps } from '@/components/read/noKeyTip'
 
 /** The read package's lazily loaded sheets. Owned by that package. */
 export const sheets: SheetDeclarations = {
@@ -7,5 +8,17 @@ export const sheets: SheetDeclarations = {
   'read-receipt': {
     title: 'Receipt',
     load: () => import('@/components/read/sheets/Receipt'),
+  },
+  // Choices for a reader whose browser cannot tip from the balance.
+  // (components/read/noKeyTip.ts names the id and its props; the title is
+  // the button's own words.)
+  'read-no-key-tip': {
+    title: (props: NoKeyTipProps) => {
+      const words = props.line
+        ? 'Tip this line'
+        : `Tip ${props.writerFirstName}`
+      return props.amount ? `${words} ${props.amount.display}` : words
+    },
+    load: () => import('@/components/read/sheets/NoKeyTip'),
   },
 }

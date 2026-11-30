@@ -9,7 +9,7 @@ type ArticleRow = Doc<'readingRoomArticles'>
 
 // Encode substrings as plain alphanumeric tokens, so punctuation, case and
 // scripts without word breaks keep the same matching rules as String.includes.
-function token(chars: string[]) {
+export function token(chars: string[]) {
   return (
     chars
       .map((char) => char.charCodeAt(0).toString(16).padStart(4, '0'))
@@ -22,17 +22,23 @@ function indexText(text: string) {
   // Existing profile fields aren't size-limited. Keep index writes bounded;
   // exceptional rows remain searchable via the oversized index.
   if (normalized.length > 1024) return { grams: '', oversized: true }
-  const chars = normalized.split('')
   const tokens = new Set<string>()
-  for (let start = 0; start < chars.length; start++) {
-    for (
-      let length = 1;
-      length <= 3 && start + length <= chars.length;
-      length++
-    ) {
-      tokens.add(token(chars.slice(start, start + length)))
+  const add = (text: string) => {
+    const chars = text.split('')
+    for (let start = 0; start < chars.length; start++) {
+      for (
+        let length = 1;
+        length <= 3 && start + length <= chars.length;
+        length++
+      ) {
+        tokens.add(token(chars.slice(start, start + length)))
+      }
     }
   }
+  add(normalized)
+  // The same text without accents too, so "cafe" finds "Café".
+  const plain = normalized.normalize('NFD').replace(/\p{M}/gu, '')
+  if (plain !== normalized) add(plain)
   return { grams: [...tokens].join(' '), oversized: undefined }
 }
 

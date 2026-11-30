@@ -184,6 +184,7 @@ const NOT_STAND_INS: Record<string, string> = {
  */
 const OWN_MOCKS: Record<string, string> = {
   'scripts/shelf/shelf-prefetch.test.ts': "reads each Link's prefetch prop",
+  'scripts/search/search-prefetch.test.ts': "reads each Link's prefetch prop",
   'scripts/system/app-link.test.ts': "reads AppLink's prefetch prop",
   'scripts/today/today-prefetch.test.ts': "reads each Link's prefetch prop",
 }

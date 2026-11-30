@@ -144,6 +144,8 @@ export function shellController(id: string): TipController {
     blocked: null,
     amounts: [],
     setAmount: () => {},
+    // Nothing to tip again before the engine runs.
+    tipAgain: async () => {},
     tip: async () => {
       const reg = paymentsStore.get().registrations[id]
       if (absent || signedOut || failed || !reg) return

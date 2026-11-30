@@ -15,6 +15,7 @@ import { figureState, spokenValue } from '@/system/money/figure'
 import { useBalanceReading } from './balance'
 import { POCKET } from './navigation'
 import { warmPocket } from './pocket/loadPocket'
+import { warmPocketFrame } from './pocket/pocketFrame'
 import { hasAuthToken } from './prePaint'
 import { applySessionMarker, createMarkerSync } from './sessionMarker'
 import { openSignIn } from './signIn'
@@ -102,6 +103,10 @@ export function BalanceItem({ className }: { className: string }) {
   const label = words
     ? `Balance, ${words}. Open balance`
     : 'Balance. Open balance'
+  const warmBalance = () => {
+    warmPocketFrame()
+    warmPocket()
+  }
   const modified = (event: MouseEvent<HTMLAnchorElement>) =>
     event.metaKey || event.ctrlKey || event.shiftKey || event.altKey
   // Always the same two links, in every state, and the session marker on
@@ -141,8 +146,9 @@ export function BalanceItem({ className }: { className: string }) {
         aria-label={label}
         aria-haspopup="dialog"
         aria-expanded={open}
-        onPointerEnter={warmPocket}
-        onFocus={warmPocket}
+        onPointerEnter={warmBalance}
+        onTouchStart={warmBalance}
+        onFocus={warmBalance}
         onClick={(event) => {
           if (modified(event)) return
           // Signed in, or a session token held while auth loads (the

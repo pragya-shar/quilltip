@@ -25,7 +25,7 @@ import {
   voucherRow,
   withTabEnv,
 } from './tab-kit'
-import { answerView, type FakeTab } from './tab-views'
+import { answerView, viewData, type FakeTab } from './tab-views'
 
 withTabEnv()
 
@@ -80,12 +80,16 @@ function chainAt(balance: bigint, o: Partial<FakeTab> = {}) {
     if (method !== 'simulateTransaction') {
       throw new Error(`unexpected RPC ${method}`)
     }
-    const { ledger, value } = answerView(
-      tab,
-      (params as { transaction: string }).transaction,
-      n++
-    )
-    return { latestLedger: ledger, results: [{ xdr: value.toXDR('base64') }] }
+    const {
+      method: view,
+      ledger,
+      value,
+    } = answerView(tab, (params as { transaction: string }).transaction, n++)
+    return {
+      latestLedger: ledger,
+      results: [{ xdr: value.toXDR('base64') }],
+      ...viewData(view),
+    }
   })
   vi.stubGlobal('fetch', fetch)
   return { calls: () => n }
@@ -167,6 +171,147 @@ describe('a dry run', () => {
     expect(rpc.calls()).toBe(404)
     expect(await scheduled()).toEqual([])
     expect(await state()).toEqual(before)
+  })
+})
+
+describe('a resume value', () => {
+  it("goes no further unless it names the reader's account and contract as they are now", async () => {
+    const t = convexTest(schema, modules)
+    await manyKeysAndPairs(t)
+    const balance = await t.run(
+      async (ctx) =>
+        (await ctx.db.query('tabAccounts').first())!.confirmedBalance
+    )
+    const rpc = chainAt(BigInt(balance))
+    const first = await t.action(internal.chain.tabReconcile.run, {
+      reader: READER,
+    })
+    expect(first.status).toBe('continuing')
+    if (first.status !== 'continuing') return
+    const reads = rpc.calls()
+    // Another account's id: a copy of this account for another reader.
+    const other = await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      const { _id, _creationTime, ...row } = a
+      void _id
+      void _creationTime
+      return ctx.db.insert('tabAccounts', { ...row, readerAddress: WRITER })
+    })
+    for (const snapshot of [
+      { ...first.resume.snapshot, tabAccountId: other },
+      { ...first.resume.snapshot, tabContractId: `C${'B'.repeat(55)}` },
+    ]) {
+      const r = await t.action(internal.chain.tabReconcile.run, {
+        reader: READER,
+        resume: { ...first.resume, snapshot },
+      })
+      expect(r).toMatchObject({ status: 'refused', reason: 'RESUME_MISMATCH' })
+    }
+    // Refused before any contract read.
+    expect(rpc.calls()).toBe(reads)
+    const next = await t.action(internal.chain.tabReconcile.run, {
+      reader: READER,
+      resume: first.resume,
+    })
+    expect(next.status).not.toBe('refused')
+  })
+})
+
+describe('an applying chain whose account changes between invocations', () => {
+  it('ends with the refusal in the result line, schedules nothing more and writes nothing', async () => {
+    const t = convexTest(schema, modules)
+    await manyKeysAndPairs(t)
+    const before = await account(t)
+    const rpc = chainAt(BigInt(before.confirmedBalance))
+    const logged: string[] = []
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '))
+    })
+    const first = await t.action(internal.chain.tabReconcile.runApply, {
+      reader: READER,
+      note: 'Ticket 1',
+    })
+    expect(first).toMatchObject({ status: 'continuing', invocation: 1 })
+    const reads = rpc.calls()
+    // The account is replaced (a restore, say) before the next invocation.
+    const replaced = await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      const { _id, _creationTime, ...row } = a
+      void _creationTime
+      await ctx.db.delete(_id)
+      return ctx.db.insert('tabAccounts', row)
+    })
+    const stored = await t.run((ctx) => ctx.db.get(replaced))
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+
+    const lines = logged.filter((l) => l.startsWith('tabReconcile.run result'))
+    expect(lines).toHaveLength(1)
+    const parsed = JSON.parse(
+      lines[0]!.slice('tabReconcile.run result '.length)
+    )
+    expect(parsed).toMatchObject({
+      reader: READER,
+      invocation: 2,
+      result: { status: 'refused', reason: 'RESUME_MISMATCH' },
+    })
+    // Refused before any contract read; no invocation is left waiting.
+    expect(rpc.calls()).toBe(reads)
+    const pending = await t.run(async (ctx) =>
+      (await ctx.db.system.query('_scheduled_functions').collect()).filter(
+        (f) => f.state.kind === 'pending' || f.state.kind === 'inProgress'
+      )
+    )
+    expect(pending).toEqual([])
+    expect(await t.run((ctx) => ctx.db.get(replaced))).toEqual(stored)
+  })
+})
+
+describe('an applying chain whose account is deleted between invocations', () => {
+  it('ends with the refusal in the result line, schedules nothing more and writes no account back', async () => {
+    const t = convexTest(schema, modules)
+    await manyKeysAndPairs(t)
+    const before = await account(t)
+    const rpc = chainAt(BigInt(before.confirmedBalance))
+    const logged: string[] = []
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '))
+    })
+    const first = await t.action(internal.chain.tabReconcile.runApply, {
+      reader: READER,
+      note: 'Ticket 1',
+    })
+    expect(first).toMatchObject({ status: 'continuing', invocation: 1 })
+    const reads = rpc.calls()
+    const vouchers = () => t.run((ctx) => ctx.db.query('tabVouchers').collect())
+    const vouchersBefore = await vouchers()
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.delete(a._id)
+    })
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+
+    const lines = logged.filter((l) => l.startsWith('tabReconcile.run result'))
+    expect(lines).toHaveLength(1)
+    const parsed = JSON.parse(
+      lines[0]!.slice('tabReconcile.run result '.length)
+    )
+    expect(parsed).toMatchObject({
+      reader: READER,
+      invocation: 2,
+      result: { status: 'refused', reason: 'RESUME_MISMATCH' },
+    })
+    expect(rpc.calls()).toBe(reads)
+    const pending = await t.run(async (ctx) =>
+      (await ctx.db.system.query('_scheduled_functions').collect()).filter(
+        (f) => f.state.kind === 'pending' || f.state.kind === 'inProgress'
+      )
+    )
+    expect(pending).toEqual([])
+    // No account was written back, and the pairs are as they were.
+    expect(await t.run((ctx) => ctx.db.query('tabAccounts').collect())).toEqual(
+      []
+    )
+    expect(await vouchers()).toEqual(vouchersBefore)
   })
 })
 
