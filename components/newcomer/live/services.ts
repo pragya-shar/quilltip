@@ -1,5 +1,4 @@
 import type { ConvexReactClient } from 'convex/react'
-import { ConvexHttpClient } from 'convex/browser'
 import { api } from '@/convex/_generated/api'
 import { createPasskeyFlow, type PasskeyFlow } from '@/lib/passkey/flow'
 import type { PasskeyResult } from '@/lib/passkey/ceremony'
@@ -19,6 +18,7 @@ import { tabConfig } from '@/lib/stellar/v2/tab/config'
 import type { SessionKeyScope } from '@/lib/stellar/v2/tab'
 import { keySupport } from '../keySupport'
 import { scopeOnThisNetwork, type ServerKeyScope } from './keyScope'
+import { passkeyMutation } from './passkeyHttp'
 import {
   NewcomerError,
   detectSupport,
@@ -135,12 +135,10 @@ export function liveServices(): NewcomerServices {
   let grant: { key: string; maxTime: number; setup: KeySetup } | null = null
   /** The price at the press that made the passkey, as the server cached it. */
   let pressPrice: Promise<{ usd: number; at: number } | null> | null = null
-  let http: ConvexHttpClient | null = null
   const passkeyConvex = {
     mutation: async (fn: never, args: Record<string, string>) => {
       const { convex } = await deps()
-      http ??= new ConvexHttpClient(convex.url)
-      return http.mutation(fn, args as never)
+      return passkeyMutation(convex.url, fn, args)
     },
   }
   const signIn = (provider: 'passkey', params: Record<string, string>) =>

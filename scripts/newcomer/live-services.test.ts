@@ -44,9 +44,6 @@ vi.mock('@/lib/passkey/flow', () => ({
   }),
 }))
 vi.mock('@/lib/passkey/lostPasskey', () => ({ forgetLostPasskey: vi.fn() }))
-vi.mock('convex/browser', () => ({
-  ConvexHttpClient: vi.fn(() => ({ mutation: vi.fn() })),
-}))
 /** A fake of the reader's key setup: what each grant did with it. */
 const reservation = {
   opened: 0,

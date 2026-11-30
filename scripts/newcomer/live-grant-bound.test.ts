@@ -17,9 +17,6 @@ const { TESTNET, pages } = vi.hoisted(() => ({
 
 vi.mock('@/lib/passkey/flow', () => ({ createPasskeyFlow: vi.fn() }))
 vi.mock('@/lib/passkey/lostPasskey', () => ({ forgetLostPasskey: vi.fn() }))
-vi.mock('convex/browser', () => ({
-  ConvexHttpClient: vi.fn(() => ({ mutation: vi.fn() })),
-}))
 vi.mock('@/lib/addMoney/keyReservation', async (original) => {
   const real = await original<typeof import('@/lib/addMoney/keyReservation')>()
   return {
