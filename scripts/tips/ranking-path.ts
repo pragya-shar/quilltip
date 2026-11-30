@@ -67,7 +67,11 @@ export function analyseRankingPath(
     return fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : undefined
   }
   const resolve = (from: string, spec: string): string | undefined => {
-    const base = path.posix.join(path.posix.dirname(from), spec)
+    // `./x.js` names `./x.ts` under ES module resolution: the same file.
+    const base = path.posix.join(
+      path.posix.dirname(from),
+      spec.replace(/\.js$/, '')
+    )
     return [
       `${base}.ts`,
       `${base}.tsx`,
@@ -231,11 +235,72 @@ const STORED_NAME = /authorEarnings|tipCount|totalTipsUsd/
 
 /** The one earnings declaration the path may reach: a pure rounding helper. */
 export const ALLOWED_EARNINGS_CODE = ['convex/lib/authorEarnings.ts#roundCents']
+type Construct = 'stored name in a literal' | 'destructure' | 'computed read'
 /**
- * Strips the stored figures from a card by destructuring them away; the
- * test "no listing output carries the stored tip figures" covers it.
+ * Functions on the path a reviewer has read, each with the constructs it may
+ * use and why. Add an entry only with a reason a reviewer can check.
  */
-const ALLOWED_DESTRUCTURE = ['convex/articles.ts#withoutStoredTipFigures']
+export const REVIEWED_EXCEPTIONS: Readonly<
+  Record<string, { allows: readonly Construct[]; reason: string }>
+> = {
+  'convex/articles.ts#withoutStoredTipFigures': {
+    allows: ['destructure'],
+    reason:
+      'Strips the stored figures from a card by destructuring them away; the test "no listing output carries the stored tip figures" covers it.',
+  },
+}
+const allows = (k: string, c: Construct) =>
+  REVIEWED_EXCEPTIONS[k]?.allows.includes(c) === true
+
+/**
+ * A key that can only be a number: a numeric literal, a numeric loop index
+ * (`for (let i = 0; …; i++)`, never assigned in the loop), or either of
+ * those plus or minus another. `arr[i]` reads an element, not a field.
+ */
+function isNumericIndex(key: ts.Expression): boolean {
+  if (ts.isParenthesizedExpression(key)) return isNumericIndex(key.expression)
+  if (ts.isNumericLiteral(key)) return true
+  if (
+    ts.isBinaryExpression(key) &&
+    (key.operatorToken.kind === ts.SyntaxKind.PlusToken ||
+      key.operatorToken.kind === ts.SyntaxKind.MinusToken)
+  )
+    return isNumericIndex(key.left) && isNumericIndex(key.right)
+  if (!ts.isIdentifier(key)) return false
+  for (let n: ts.Node | undefined = key.parent; n; n = n.parent) {
+    if (!ts.isForStatement(n)) continue
+    const init = n.initializer
+    if (!init || !ts.isVariableDeclarationList(init)) continue
+    const own = init.declarations.find(
+      (d) => ts.isIdentifier(d.name) && d.name.text === key.text
+    )
+    if (!own) continue
+    return (
+      own.initializer !== undefined &&
+      ts.isNumericLiteral(own.initializer) &&
+      !assignedIn(n.statement, key.text)
+    )
+  }
+  return false
+}
+
+/** True when the loop body assigns the name (`i = …`), not only counts it. */
+function assignedIn(body: ts.Node, name: string): boolean {
+  let found = false
+  const visit = (n: ts.Node) => {
+    if (
+      ts.isBinaryExpression(n) &&
+      n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      n.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
+      ts.isIdentifier(n.left) &&
+      n.left.text === name
+    )
+      found = true
+    ts.forEachChild(n, visit)
+  }
+  visit(body)
+  return found
+}
 
 /** What a declaration's own code does that the guard refuses. */
 function ownFindings(k: string, d: Declaration): string[] {
@@ -249,19 +314,21 @@ function ownFindings(k: string, d: Declaration): string[] {
         ts.isTemplateHead(n) ||
         ts.isTemplateMiddle(n) ||
         ts.isTemplateTail(n)) &&
-      STORED_NAME.test(n.text)
+      STORED_NAME.test(n.text) &&
+      !allows(k, 'stored name in a literal')
     )
       out.push(`names stored earnings in a literal: ${n.text.slice(0, 40)}`)
     if (
       ts.isBindingElement(n) &&
       STORED_NAME.test((n.propertyName ?? n.name).getText()) &&
-      !ALLOWED_DESTRUCTURE.includes(k)
+      !allows(k, 'destructure')
     )
       out.push('destructures a stored figure')
     if (
       ts.isElementAccessExpression(n) &&
       !ts.isStringLiteralLike(n.argumentExpression) &&
-      !ts.isNumericLiteral(n.argumentExpression)
+      !isNumericIndex(n.argumentExpression) &&
+      !allows(k, 'computed read')
     )
       out.push(`computed read: ${n.getText().slice(0, 40)}`)
     if (
@@ -285,6 +352,15 @@ function ownFindings(k: string, d: Declaration): string[] {
 }
 
 /** Declarations on the path that read stored earnings, or that the guard cannot follow. */
+/**
+ * Why a finding fails, and what to do: one line under each finding.
+ */
+export const GUARD_HINT =
+  'Why: the browse ranking must not read stored earnings or stored tip figures (#818, #923), ' +
+  'and the guard cannot show that this code does not. ' +
+  'Fix: use a literal table name and a named import, ' +
+  'or add the function to the reviewed exceptions in scripts/tips/ranking-path.ts with a reason.'
+
 export function earningsReadsOnPath(sources: Sources): string[] {
   const { path: onPath, findings } = analyseRankingPath(sources)
   const found = findings.map((f) => `${f.at}: ${f.reason}`)
@@ -296,5 +372,5 @@ export function earningsReadsOnPath(sources: Sources): string[] {
     }
     for (const reason of ownFindings(k, d)) found.push(`${k}: ${reason}`)
   }
-  return [...new Set(found)].sort()
+  return [...new Set(found)].sort().map((f) => `${f}\n  ${GUARD_HINT}`)
 }

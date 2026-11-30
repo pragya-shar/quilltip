@@ -35,8 +35,10 @@ import path from 'path'
 import { COUNTED, KINDS, type Kind } from '../ranking/tipKinds'
 import {
   earningsReadsOnPath,
+  GUARD_HINT,
   rankingPath,
   readConvexSources,
+  REVIEWED_EXCEPTIONS,
 } from './ranking-path'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
@@ -706,6 +708,31 @@ describe('user reads of the ranking stay inside the budget (#923)', () => {
     ).toBe(0)
   })
 
+  it('counts nothing when the read metrics fail, before or during an article (S9)', async () => {
+    const t = newTest()
+    const writer = await user(t, 'writer')
+    const id = await article(t, writer, 'one', 1)
+    await tips(t, id, await user(t, 'reader'), PAID, 2)
+    for (const failAfter of [0, 1]) {
+      const r = await t.run(async (ctx) => {
+        let calls = 0
+        const meta = {
+          getTransactionMetrics: async () => {
+            if (calls++ >= failAfter) throw new Error('no metrics')
+            return ctx.meta.getTransactionMetrics()
+          },
+        }
+        const { tallies, meta: m } = await readRankingTallies(
+          { ...ctx, meta } as typeof ctx,
+          [{ id, authorId: writer }]
+        )
+        return { counted: tallies.size, meta: m }
+      })
+      expect(r.counted, `fail after ${failAfter}`).toBe(0)
+      expect(r.meta.rankingWindowShort, `fail after ${failAfter}`).toBe(true)
+    }
+  })
+
   it('reads each user once per request, and none for rows that do not count', async () => {
     const t = newTest()
     const writer = await user(t, 'writer')
@@ -1277,8 +1304,83 @@ export async function panel(ctx: QueryCtx) {
       "import { panel } from './noSuchModule'"
     )
     expect(earningsReadsOnPath(sources)).toEqual([
-      'convex/lib/rankingReads.ts#readRankingTallies: import not followed: ./noSuchModule',
+      `convex/lib/rankingReads.ts#readRankingTallies: import not followed: ./noSuchModule\n  ${GUARD_HINT}`,
     ])
+  })
+
+  it('says under each finding why it failed and what to do', () => {
+    const found = earningsReadsOnPath(
+      inTallies('await ctx.db.query(`authorEarnings`).first()')
+    )
+    expect(found.length).toBeGreaterThan(0)
+    for (const f of found) {
+      const [, hint] = f.split('\n  ')
+      expect(hint).toMatch(
+        /^Why: the browse ranking must not read stored earnings/
+      )
+      expect(hint).toContain('Fix: use a literal table name and a named import')
+      expect(hint).toContain(
+        'reviewed exceptions in scripts/tips/ranking-path.ts'
+      )
+    }
+    // Every reviewed exception carries a reason.
+    for (const [name, entry] of Object.entries(REVIEWED_EXCEPTIONS)) {
+      expect(entry.reason.length, name).toBeGreaterThan(20)
+      expect(entry.allows.length, name).toBeGreaterThan(0)
+    }
+  })
+
+  it('allows a numeric index on an array, not a key held in a variable', () => {
+    // Innocent: element reads by a loop index, a literal, an index sum.
+    expect(
+      earningsReadsOnPath(
+        inTallies(
+          'const ids = window.map((a) => a.id); for (let i = 0; i < ids.length; i++) void ids[i], ids[i - 1], ids[(i + 1)]; void ids[0]'
+        )
+      )
+    ).toEqual([])
+    // Evasions: a string key in a variable, inside a loop or not, and a
+    // loop index the body reassigns.
+    for (const line of [
+      "const k = ['tip', 'Count'].join(''); void (window as unknown as Record<string, unknown>)[k]",
+      "for (let i = 0; i < 1; i++) { const k = ['tip', 'Count'].join(''); void (window as unknown as Record<string, unknown>)[k] }",
+      "for (let i = 0; i < 1; i++) { i = ['tip', 'Count'].join('') as unknown as number; void (window as unknown as Record<string, unknown>)[i] }",
+      "for (let i = ['tip', 'Count'].join(''); i; i = '') void (window as unknown as Record<string, unknown>)[i]",
+    ])
+      expect(earningsReadsOnPath(inTallies(line)), line).toEqual([
+        expect.stringMatching(
+          /^convex\/lib\/rankingReads\.ts#readRankingTallies: computed read/
+        ),
+      ])
+  })
+
+  it('resolves a .js suffix as the same module, earnings modules included', () => {
+    // Innocent: a ranking import spelled with .js is still followed.
+    const innocent = edit(
+      'convex/lib/rankingReads.ts',
+      "} from './browseRanking'",
+      "} from './browseRanking.js'"
+    )
+    expect(earningsReadsOnPath(innocent)).toEqual([])
+    expect([...rankingPath(innocent).keys()]).toContain(
+      'convex/lib/browseRanking.ts#SHIPPED_RANKING_RULES'
+    )
+    // Evasion: earnings code imported with .js is still reached.
+    const anchor = 'export function countsAsPaid(tip: PaidFields): boolean {'
+    let sources = edit(
+      'convex/lib/tipReads.ts',
+      anchor,
+      `${anchor}\n  void writerShareCents`
+    )
+    sources = edit2(
+      sources,
+      'convex/lib/tipReads.ts',
+      "import { roundCents } from './authorEarnings'",
+      "import { roundCents, writerShareCents } from './authorEarnings.js'"
+    )
+    expect(at(earningsReadsOnPath(sources))).toContain(
+      'convex/lib/authorEarnings.ts#writerShareCents'
+    )
   })
 
   it('catches a table name in a template literal, or computed', () => {
