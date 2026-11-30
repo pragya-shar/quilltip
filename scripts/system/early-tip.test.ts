@@ -11,6 +11,7 @@ import {
 import {
   EARLY_TIP_ATTRIBUTE,
   EARLY_TIP_LIMIT_MS,
+  EARLY_TIP_MAX_CENTS,
   EARLY_TIP_PROPERTY,
   EARLY_TIP_SCRIPT,
   EARLY_TIP_TAKEN_ATTRIBUTE,
@@ -28,10 +29,13 @@ beforeAll(() => {
 let button: HTMLButtonElement
 /** What a handler past the document's capture phase (React's) would see. */
 let reached: number
+/** Now, in this document: a fake clock starts here, after the page began. */
+let T: number
 
 beforeEach(() => {
   reached = 0
-  document.body.innerHTML = `<div id="root"><div class="qt-read__dock"><button type="button" class="qt-tip__button" ${EARLY_TIP_ATTRIBUTE}="100">Tip Mara $1</button></div></div>`
+  T = Date.now()
+  document.body.innerHTML = `<div id="root"><div class="qt-read__dock"><button type="button" class="qt-tip__button" ${EARLY_TIP_ATTRIBUTE}="100"><span class="icon"></span>Tip Mara $1</button></div></div>`
   button = document.querySelector('button')!
   document.getElementById('root')!.addEventListener('click', () => reached++)
   win[EARLY_TIP_PROPERTY] = null
@@ -41,12 +45,18 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
+const restoredFromCache = () => {
+  const restored = new Event('pageshow') as Event & { persisted: boolean }
+  Object.defineProperty(restored, 'persisted', { value: true })
+  window.dispatchEvent(restored)
+}
+
 describe('a tip pressed before the page scripts run', () => {
   it('is recorded once, with its time, amount and page, and goes no further', () => {
-    vi.useFakeTimers({ now: 1_700_000_000_000 })
+    vi.useFakeTimers({ now: T })
     button.click()
     expect(win[EARLY_TIP_PROPERTY]).toEqual({
-      at: 1_700_000_000_000,
+      at: T,
       cents: 100,
       path: location.pathname,
     })
@@ -56,17 +66,23 @@ describe('a tip pressed before the page scripts run', () => {
     expect(button.getAttribute('aria-busy')).toBe('true')
   })
 
-  it('a second press while one is held changes nothing', () => {
-    vi.useFakeTimers({ now: 1_000 })
+  it('is held when the press lands on something inside the button (its icon)', () => {
+    document.querySelector<HTMLElement>('.icon')!.click()
+    expect((win[EARLY_TIP_PROPERTY] as { cents: number }).cents).toBe(100)
+    expect(reached).toBe(0)
+  })
+
+  it('a second press while one is held changes nothing and goes no further', () => {
+    vi.useFakeTimers({ now: T })
     button.click()
-    vi.setSystemTime(2_000)
+    vi.setSystemTime(T + 1_000)
     button.click()
-    expect((win[EARLY_TIP_PROPERTY] as { at: number }).at).toBe(1_000)
+    expect((win[EARLY_TIP_PROPERTY] as { at: number }).at).toBe(T)
     expect(reached).toBe(0)
   })
 
   it('gives the button back after the limit when the bar never takes it, and keeps the record for a late bar', () => {
-    vi.useFakeTimers({ now: 10_000 })
+    vi.useFakeTimers({ now: T })
     button.click()
     vi.advanceTimersByTime(EARLY_TIP_LIMIT_MS - 1)
     expect(button.getAttribute('aria-busy')).toBe('true')
@@ -74,31 +90,60 @@ describe('a tip pressed before the page scripts run', () => {
     expect(button.hasAttribute(EARLY_TIP_TAKEN_ATTRIBUTE)).toBe(false)
     expect(button.getAttribute('aria-busy')).toBeNull()
     // Kept: a bar that mounts now finds it past the limit and says so.
-    expect((win[EARLY_TIP_PROPERTY] as { at: number }).at).toBe(10_000)
+    expect((win[EARLY_TIP_PROPERTY] as { at: number }).at).toBe(T)
     // A new press replaces the stale record.
     button.click()
     expect((win[EARLY_TIP_PROPERTY] as { at: number }).at).toBe(
-      10_000 + EARLY_TIP_LIMIT_MS
+      T + EARLY_TIP_LIMIT_MS
     )
     expect(button.getAttribute('aria-busy')).toBe('true')
   })
 
-  it('is not held on a button marked unavailable', () => {
+  it('at the limit gives back only its own press, never a newer one', () => {
+    vi.useFakeTimers({ now: T })
+    button.click()
+    // That press is forgotten (back-forward cache), and a new one is made.
+    vi.advanceTimersByTime(1_000)
+    restoredFromCache()
+    button.click()
+    // The first press's limit passes: the newer press keeps its look.
+    vi.advanceTimersByTime(EARLY_TIP_LIMIT_MS - 1_000)
+    expect(button.getAttribute('aria-busy')).toBe('true')
+    expect(button.hasAttribute(EARLY_TIP_TAKEN_ATTRIBUTE)).toBe(true)
+    vi.advanceTimersByTime(1_000)
+    expect(button.getAttribute('aria-busy')).toBeNull()
+  })
+
+  it('is not held on a button marked unavailable, and the click goes on', () => {
     button.setAttribute('aria-disabled', 'true')
     button.click()
     expect(win[EARLY_TIP_PROPERTY]).toBeNull()
     expect(reached).toBe(1)
   })
 
-  it('has the tip bar’s early-press limit', () => {
-    expect(EARLY_TIP_LIMIT_MS).toBe(EARLY_PRESS_LIMIT_MS)
+  it('is not held, and the click goes on, when the button states no amount it can send', () => {
+    for (const value of [
+      '0',
+      '',
+      'abc',
+      '-5',
+      '0x10',
+      '1e9',
+      '100.7',
+      ' 100',
+      String(EARLY_TIP_MAX_CENTS + 1),
+    ]) {
+      reached = 0
+      button.setAttribute(EARLY_TIP_ATTRIBUTE, value)
+      button.click()
+      expect(win[EARLY_TIP_PROPERTY], value).toBeNull()
+      expect(button.hasAttribute(EARLY_TIP_TAKEN_ATTRIBUTE), value).toBe(false)
+      expect(reached, value).toBe(1)
+    }
   })
 
-  it('is not recorded for a button that states no amount', () => {
-    button.setAttribute(EARLY_TIP_ATTRIBUTE, '0')
-    button.click()
-    expect(win[EARLY_TIP_PROPERTY]).toBeNull()
-    expect(button.hasAttribute(EARLY_TIP_TAKEN_ATTRIBUTE)).toBe(false)
+  it('has the tip bar’s early-press limit', () => {
+    expect(EARLY_TIP_LIMIT_MS).toBe(EARLY_PRESS_LIMIT_MS)
   })
 
   it('leaves every other click alone, the button once the bar has taken over included', () => {
@@ -117,9 +162,7 @@ describe('a tip pressed before the page scripts run', () => {
     expect(win[EARLY_TIP_PROPERTY]).toBeNull()
     expect(button.hasAttribute(EARLY_TIP_TAKEN_ATTRIBUTE)).toBe(false)
     button.click()
-    const restored = new Event('pageshow') as Event & { persisted: boolean }
-    Object.defineProperty(restored, 'persisted', { value: true })
-    window.dispatchEvent(restored)
+    restoredFromCache()
     expect(win[EARLY_TIP_PROPERTY]).toBeNull()
     expect(button.getAttribute('aria-busy')).toBeNull()
   })
@@ -127,10 +170,10 @@ describe('a tip pressed before the page scripts run', () => {
 
 describe('the bar taking it', () => {
   it('gets the record once, and the button is the bar’s from then on', () => {
-    vi.useFakeTimers({ now: 5_000 })
+    vi.useFakeTimers({ now: T })
     button.click()
     expect(takeEarlyTip()).toEqual({
-      at: 5_000,
+      at: T,
       cents: 100,
       path: location.pathname,
     })
@@ -145,15 +188,29 @@ describe('the bar taking it', () => {
   })
 
   it('gets nothing from a record the script did not make, and clears it', () => {
+    const now = Date.now()
+    const path = location.pathname
     for (const bad of [
-      { at: 1, cents: 100 },
-      { at: 1, cents: 1.5, path: '/a/b' },
-      { at: -1, cents: 100, path: '/a/b' },
-      { at: 1, cents: 100, path: 'https://elsewhere/a' },
+      { at: now, cents: 100 },
+      { at: now, cents: 1.5, path },
+      { at: now, cents: 0, path },
+      { at: now, cents: EARLY_TIP_MAX_CENTS + 1, path },
+      { at: now, cents: 1e12, path },
+      { at: now, cents: Number.MAX_SAFE_INTEGER + 2, path },
+      // A time in the future, or before this page began.
+      { at: now + 60_000, cents: 100, path },
+      { at: Math.floor(performance.timeOrigin) - 1, cents: 100, path },
+      { at: -1, cents: 100, path },
+      // Not exactly a pathname of this origin.
+      { at: now, cents: 100, path: `${path}?x=1` },
+      { at: now, cents: 100, path: `${path}#h` },
+      { at: now, cents: 100, path: '//evil.test/a' },
+      { at: now, cents: 100, path: 'https://elsewhere/a' },
+      { at: now, cents: 100, path: 'a/b' },
       'press',
     ]) {
       win[EARLY_TIP_PROPERTY] = bad
-      expect(takeEarlyTip()).toBeNull()
+      expect(takeEarlyTip(), JSON.stringify(bad)).toBeNull()
       expect(win[EARLY_TIP_PROPERTY]).toBeNull()
     }
   })
