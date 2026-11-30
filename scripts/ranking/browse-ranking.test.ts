@@ -274,6 +274,34 @@ describe('the window and the order', () => {
     ])
   })
 
+  it('most tipped: every article with no counted tip follows, newest first (#923)', () => {
+    // The docs' table of figures says so; zero counts inside the window and
+    // articles outside it form one newest-first run.
+    const list = Array.from({ length: RANKING_WINDOW + 5 }, (_, i) =>
+      article(`a${i}`, i + 1)
+    )
+    // As the server does: every window article (a5 to a24) has a tally.
+    const counts: Record<string, number> = Object.fromEntries(
+      list.slice(-RANKING_WINDOW).map((a) => [a.id, 0])
+    )
+    Object.assign(counts, { a12: 2, a10: 1 })
+    const r = sortArticlesForBrowse(
+      list,
+      'latest',
+      'most_tipped',
+      ranking(counts)
+    )
+    const order = ids(r.articles)
+    expect(order.slice(0, 2)).toEqual(['a12', 'a10'])
+    const rest = order.slice(2)
+    expect(rest).toEqual(
+      list
+        .filter((a) => !['a12', 'a10'].includes(a.id))
+        .sort((a, b) => b.publishedAt! - a.publishedAt!)
+        .map((a) => a.id)
+    )
+  })
+
   it('trending: the window by score, then the rest by highlights, then newest', () => {
     const list = [
       article('out-5-old', 0, { highlightCount: 5 }),
