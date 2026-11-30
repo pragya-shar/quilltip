@@ -585,9 +585,15 @@ const tipsValidator = v.union(
 
 /**
  * The caller's drafts, the most recently updated first, a page at a time
- * (at most `DESK_PAGE_MAX` rows). Reads only desk rows, never an article
+ * (at most `DESK_PAGE_MAX` rows). Reads desk rows and, per row, the
+ * caller's own device id of the draft (`draftClientIds`), never an article
  * document, so every page stays small whatever the drafts weigh. Signed
  * out: an empty, finished page.
+ *
+ * `clientId` is the id the editor's device gave the draft when it made it
+ * (`saveDraft`'s `clientId`), written in the same mutation as the draft's
+ * desk row: the desk joins the row to that device's own copy from the
+ * first moment, before the device learns the article's id.
  */
 export const deskDrafts = query({
   args: { paginationOpts: paginationOptsValidator },
@@ -598,6 +604,7 @@ export const deskDrafts = query({
       firstLine: v.string(),
       words: v.number(),
       updatedAt: v.number(),
+      clientId: v.optional(v.string()),
     })
   ),
   handler: async (ctx, args) => {
@@ -628,18 +635,26 @@ export const deskDrafts = query({
           .order('desc')
           .take(take)
     )
-    return {
-      ...result,
-      isDone: !remain,
-      page: result.page.map((row) => ({
-        _id: row.articleId,
-        title: row.title,
-        firstLine: row.firstLine,
-        words: row.words,
-        // Every draft row has one (`deskFieldsOf`).
-        updatedAt: row.updatedAt ?? 0,
-      })),
-    }
+    const page = await Promise.all(
+      result.page.map(async (row) => {
+        // The caller's own device id of this draft, if a device made it.
+        const known = await ctx.db
+          .query('draftClientIds')
+          .withIndex('by_article', (q) => q.eq('articleId', row.articleId))
+          .filter((q) => q.eq(q.field('authorId'), userId))
+          .first()
+        return {
+          _id: row.articleId,
+          title: row.title,
+          firstLine: row.firstLine,
+          words: row.words,
+          // Every draft row has one (`deskFieldsOf`).
+          updatedAt: row.updatedAt ?? 0,
+          ...(known ? { clientId: known.clientId } : {}),
+        }
+      })
+    )
+    return { ...result, isDone: !remain, page }
   },
 })
 

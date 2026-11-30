@@ -46,8 +46,6 @@ const ALLOWED: Record<string, string> = {
 /** Known full loads to an in-app route, to be removed. */
 const KNOWN: Record<string, string> = {
   'shell/BalanceItem.tsx: <a href=': 'known: a full load to an in-app route',
-  'components/write/editor/EditorApp.tsx: location.assign(':
-    'known: a full load to the sign-in page when the sign-in sheet does not open',
 }
 
 /**
