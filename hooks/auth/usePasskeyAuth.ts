@@ -77,7 +77,8 @@ export function usePasskeyAuth(kind: PasskeyKind) {
             convex: {
               mutation: async (fn, args) => {
                 http ??= new ConvexHttpClient(convex.url)
-                return http.mutation(fn, args)
+                // A pass-through: the flow pairs each function with its args.
+                return http.mutation(fn, args as never)
               },
             },
             signIn: (provider, params) => signInRef.current(provider, params),
