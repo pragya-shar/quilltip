@@ -7,12 +7,20 @@
 //   bun run build
 //   bun scripts/perf/article-route-files-check.ts
 
-import { existsSync } from 'fs'
+import { existsSync, readFileSync } from 'fs'
 import { join } from 'path'
-import { articleRouteFiles } from '../../shell/articleRouteFiles'
+import {
+  ARTICLE_ROUTE_MANIFEST,
+  articleRouteFilesFrom,
+} from '../../shell/articleRouteFiles'
 
 const build = join(process.cwd(), '.next')
-const files = articleRouteFiles(build)
+// The same parser the server uses, on this build's manifest (the server
+// reads it only in production: NODE_ENV is not set here).
+const manifest = join(build, ARTICLE_ROUTE_MANIFEST)
+const files = existsSync(manifest)
+  ? articleRouteFilesFrom(readFileSync(manifest, 'utf8'))
+  : []
 const failures: string[] = []
 if (files.length === 0)
   failures.push(

@@ -83,6 +83,13 @@ export function articleRouteFiles(
 ): string[] {
   if (cached) return cached
   let files: string[] = []
+  // `next dev` builds elsewhere (.next/dev); a production build left in
+  // .next would name files the dev server does not serve.
+  if (process.env.NODE_ENV !== 'production') {
+    cached = files
+    console.log('article route files: 0')
+    return files
+  }
   try {
     files = articleRouteFilesFrom(
       readFileSync(join(buildDir, ARTICLE_ROUTE_MANIFEST), 'utf8')
