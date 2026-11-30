@@ -15,7 +15,7 @@ import type { Doc, Id } from './_generated/dataModel'
 import { markWaitlistJoined } from './waitlist'
 import { PASSKEY_PROVIDER, authorizePasskey } from './passkeys'
 import { classifyNewAccount } from './lib/internalAccounts'
-import { deliveryEmail, emailKey } from './lib/email'
+import { deliveryEmail, emailKey, signUpAddress } from './lib/email'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { passwordMeetsRule as meetsSharedRule } from '../lib/validations/password-rules'
 import {
@@ -32,6 +32,8 @@ export const PASSWORD_RESET_INVALID_CODE = 'PASSWORD_RESET_INVALID_CODE'
 // codes (lib/auth/authErrors.ts), never error text.
 export const EMAIL_IN_USE = 'EMAIL_IN_USE'
 export const SIGN_UP_RATE_LIMITED = 'SIGN_UP_RATE_LIMITED'
+/** Sign-up was given something that cannot be one address (`signUpAddress`). */
+export const INVALID_EMAIL = 'INVALID_EMAIL'
 export const INVALID_CREDENTIALS = 'INVALID_CREDENTIALS'
 export const TOO_MANY_ATTEMPTS = 'TOO_MANY_ATTEMPTS'
 
@@ -403,6 +405,11 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
             }
           }
           if (params.flow === 'signUp') {
+            // An account is made only for one plain address. Refused before
+            // any lookup or count, so the answer says nothing about accounts.
+            if (signUpAddress(params.email) === null) {
+              throw new ConvexError(INVALID_EMAIL)
+            }
             // The rule first: a password that breaks it gets the same answer
             // for every email and does not spend the count.
             const secret = params.password
@@ -552,7 +559,12 @@ export const planEmailKeys = internalQuery({
         sharesKey: (await keyedOthers(ctx, key, account._id)).length > 0,
       })
     }
-    return { rows, isDone: page.isDone, continueCursor: page.continueCursor }
+    return {
+      rows,
+      startCursor: paginationOpts.cursor,
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    }
   },
 })
 

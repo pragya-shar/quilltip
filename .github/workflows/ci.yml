@@ -31,15 +31,42 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      # The pull request's draft state, read in the first step.
+      pull-requests: read
     # The filtered plan when it succeeded; otherwise the full plan, written
-    # first, before anything is installed.
+    # first, before anything is installed. `draft` is the draft state the
+    # plan used (set on pull requests only); Required reads the same value.
     outputs:
+      draft: ${{ steps.plan.outputs.draft }}
       app: ${{ steps.plan.outputs.app || steps.full.outputs.app }}
       contracts: ${{ steps.plan.outputs.contracts || steps.full.outputs.contracts }}
       contracts_integration: ${{ steps.plan.outputs.contracts_integration || steps.full.outputs.contracts_integration }}
       fixtures: ${{ steps.plan.outputs.fixtures || steps.full.outputs.fixtures }}
 
     steps:
+      # Whether the pull request is a draft now, from the API, not from the
+      # event: a push and a "ready" mark seconds apart start two runs, and
+      # the one that survives may carry the older state. Read with the
+      # runner's gh before any of the pull request's code is checked out or
+      # run, so only this step sees the token. It writes `draft` only for an
+      # answer of true or false; on any failure or a hang the plan takes the
+      # event's flag (scripts/ci/plan.ts, draftState).
+      - name: Read the pull request's draft state
+        id: draft
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PULL: ${{ github.event.pull_request.number }}
+        run: |
+          answer=$(gh api "repos/$REPO/pulls/$PULL" --jq .draft) || answer=''
+          case "$answer" in
+            true | false) echo "draft=$answer" >>"$GITHUB_OUTPUT" ;;
+            *) echo 'No draft state from the API: the event decides' ;;
+          esac
+
       # Two commits: the pull request's merge commit and its first parent,
       # the base branch it merges into.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -63,6 +90,8 @@ jobs:
       # pull request runs only the jobs no plan turns off. Otherwise the
       # changed files decide (scripts/ci/plan.ts, modeFor). A planning
       # failure or timeout leaves the full plan in place.
+      # The draft state is the API's answer from the first step, or the
+      # event's flag when it gave none.
       - name: Plan the jobs this change reaches
         id: plan
         continue-on-error: true
@@ -70,12 +99,13 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
+          DRAFT_NOW: ${{ steps.draft.outputs.draft }}
           FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci-full') }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           bun scripts/ci/plan.ts --github \
             --event "$EVENT_NAME" --draft "$DRAFT" --full-label "$FULL_LABEL" \
-            --attempt "$RUN_ATTEMPT" --base HEAD^1 --head HEAD
+            --attempt "$RUN_ATTEMPT" --draft-now "$DRAFT_NOW" --base HEAD^1 --head HEAD
 
       - name: Report a failed plan
         if: steps.plan.outcome == 'failure'
@@ -84,7 +114,7 @@ jobs:
   quality:
     name: Lint & Typecheck
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
 
@@ -108,6 +138,11 @@ jobs:
 
       - name: Lint
         run: bun run lint
+
+      # Right after Lint, so a type fault fails in the first minutes and is
+      # never the step the job's time limit cuts.
+      - name: Typecheck
+        run: bun run typecheck
 
       - name: Bun version guard
         run: bun scripts/check-bun-version.ts
@@ -138,9 +173,6 @@ jobs:
 
       - name: Dependency compatibility regressions
         run: bun run test:dependency-compatibility
-
-      - name: Typecheck
-        run: bun run typecheck
 
   # Checks that need a production build, on one runner: the build with
   # placeholder settings, then against the local fixture backend
@@ -810,14 +842,28 @@ jobs:
           E2E_FIXTURES_RESULT: ${{ needs.e2e-fixtures.result }}
           E2E_AUTH_RESULT: ${{ needs.e2e-auth.result }}
           E2E_AUTH_WEBKIT_RESULT: ${{ needs.e2e-auth-webkit.result }}
-          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}
+          # The draft state the plan used, and the event's flag for when the
+          # plan wrote none (it failed). The script decides, failing closed.
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+          PLAN_DRAFT: ${{ needs.changes.outputs.draft }}
+          EVENT_DRAFT: ${{ github.event.pull_request.draft == true }}
         run: |
           failed=0
 
           # A draft runs only some jobs, and a job skipped by its condition
           # reports success to GitHub, so Required is what refuses a draft.
-          # Marking it ready runs the planned jobs on the same head.
-          if [ "$DRAFT" = "true" ]; then
+          # Marking it ready runs the planned jobs on the same head. Only the
+          # plan's "false" counts as ready; with no plan value, only the
+          # event's "false"; anything else is a draft.
+          draft=false
+          if [ "$IS_PR" = "true" ]; then
+            case "$PLAN_DRAFT" in
+              false) ;;
+              '') [ "$EVENT_DRAFT" = "false" ] || draft=true ;;
+              *) draft=true ;;
+            esac
+          fi
+          if [ "$draft" = "true" ]; then
             echo "A draft pull request: Required passes only on a run after it is marked ready"
             failed=1
           fi

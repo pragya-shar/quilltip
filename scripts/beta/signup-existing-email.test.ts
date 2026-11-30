@@ -244,6 +244,7 @@ describe('sign-up attempts', () => {
     // The stored id and the user's email keep the address as entered (ends
     // trimmed); every spelling finds the account through its lookup key, so
     // the sign-in limit, the refusals and their count are the account's own.
+    // See the comment at the lookup in convex/auth.ts.
     const t = newTest()
     const spellings = [
       'Old.Reader@Example.test',

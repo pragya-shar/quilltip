@@ -1,4 +1,10 @@
 import { sameSitePath } from './returnPath'
+import {
+  PROFILE_NAME_MAX_LENGTH,
+  cleanProfileText,
+  profileNameError,
+} from '@/lib/profile/profileRules'
+import { HANDLE_MAX_LENGTH, handleFormatError } from '@/lib/profile/handleRules'
 import { isSigningOut } from '@/shell/signOut/state'
 import {
   INTENT_KEY,
@@ -6,6 +12,8 @@ import {
   clearIntent,
   intentStorage as storage,
   markIntentSignedIn,
+  forgetCreateAttempt,
+  takeCreateAttempt,
 } from './intentStore'
 
 export { INTENT_KEY, INTENT_TTL_MS, clearIntent, markIntentSignedIn }
@@ -78,6 +86,10 @@ export type SignInIntent = Built &
         kind: 'publish'
         path: string
         draftId: string
+        /** A newcomer's name and link, typed before signing up, to save
+         * and publish under once the account is made in this tab. */
+        name?: string
+        handle?: string
       }
     | {
         /** Words only on this device, to go to the account after sign-in. */
@@ -112,6 +124,8 @@ type Stored = {
   intent: SignInIntent
   /** Set by the sign-in that followed this intent in this tab. */
   signedIn?: true
+  /** That sign-in made the account: the token of this page's create. */
+  createdBy?: string
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -185,9 +199,32 @@ export function parseIntent(value: unknown): SignInIntent | null {
         passage: line,
       })
     }
-    case 'publish':
+    case 'publish': {
       if (!id(value.draftId)) return null
+      // Both or neither, each by the profile's own rule; anything else
+      // drops the whole intent.
+      if ((value.name === undefined) !== (value.handle === undefined))
+        return null
+      if (value.name !== undefined) {
+        if (
+          !shortString(value.name, PROFILE_NAME_MAX_LENGTH) ||
+          profileNameError(value.name) !== null ||
+          // As the account saves it: a name of controls only is no name.
+          profileNameError(cleanProfileText(value.name)) !== null ||
+          !shortString(value.handle, HANDLE_MAX_LENGTH) ||
+          handleFormatError(value.handle) !== null
+        )
+          return null
+        return built({
+          kind: 'publish',
+          path: at,
+          draftId: value.draftId,
+          name: value.name,
+          handle: value.handle,
+        })
+      }
       return built({ kind: 'publish', path: at, draftId: value.draftId })
+    }
     case 'draft':
       if (!id(value.draftId)) return null
       return built({ kind: 'draft', path: at, draftId: value.draftId })
@@ -257,6 +294,8 @@ export function saveIntent(
   now = Date.now()
 ): boolean {
   if (isSigningOut(markerStorage())) return false
+  // A new intent belongs to no create yet.
+  forgetCreateAttempt()
   const valid = parseIntent(intent)
   if (!valid) return false
   const text = JSON.stringify({ v: 1, savedAt: now, intent: valid } as Stored)
@@ -304,6 +343,9 @@ function readStored(now: number): Stored | null {
     savedAt: stored.savedAt as number,
     intent,
     ...(stored.signedIn === true ? { signedIn: true as const } : {}),
+    ...(typeof stored.createdBy === 'string'
+      ? { createdBy: stored.createdBy }
+      : {}),
   }
 }
 
@@ -321,6 +363,22 @@ export function takeIntent<K extends SignInIntent['kind']>(
   at: string,
   now = Date.now()
 ): Extract<SignInIntent, { kind: K }> | null {
+  return takeIntentWithOrigin(kind, at, now)?.intent ?? null
+}
+
+/**
+ * `takeIntent`, and whether the sign-in that marked it made the account in
+ * this call (`created`). Only then may a surface apply what a newcomer
+ * typed before having an account; otherwise the account already existed,
+ * and its own choices stand.
+ */
+export function takeIntentWithOrigin<K extends SignInIntent['kind']>(
+  kind: K,
+  at: string,
+  now = Date.now()
+): { intent: Extract<SignInIntent, { kind: K }>; created: boolean } | null {
+  // Any take uses up this page's create, whatever it finds.
+  const attempt = takeCreateAttempt()
   const stored = readStored(now)
   const intent = stored?.intent
   if (
@@ -331,7 +389,14 @@ export function takeIntent<K extends SignInIntent['kind']>(
   )
     return null
   clearIntent()
-  return intent as Extract<SignInIntent, { kind: K }>
+  // The record's token and this page's own: either alone is not enough.
+  return {
+    intent: intent as Extract<SignInIntent, { kind: K }>,
+    created:
+      attempt !== null &&
+      typeof stored.createdBy === 'string' &&
+      stored.createdBy === attempt,
+  }
 }
 
 /**

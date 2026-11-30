@@ -65,6 +65,9 @@ export type DeviceKind =
   | 'stopped'
   | 'storage-unavailable'
   | 'unchecked'
+  /** This browser cannot make or keep a protected key and holds no usable
+   * key (`withKeyProtection`, lib/tab-ui/key-plan.ts). */
+  | 'unprotected'
 
 export type UnavailableReason =
   | 'signed-out'
@@ -81,6 +84,9 @@ export type UnavailableReason =
   | 'not-loaded'
   /** No payments shell on this page: other tip paths stay as they are. */
   | 'absent'
+  /** The price moved too far from the one this device remembers: tips from
+   * the balance are paused here until `BalanceView.pricePausedUntil`. */
+  | 'price-paused'
 
 /**
  * A tip's phases. A short `holding` phase before sending (a few seconds in
@@ -88,14 +94,48 @@ export type UnavailableReason =
  * `sending`, owned by this controller; it is not built yet, so surfaces
  * should switch on `phase` with a default branch.
  */
+/** A receipt the server holds for a tip's request, by its own facts. */
+export type FoundTip = {
+  amount: Money
+  writerName: string
+  /** "“Twenty grams”", "a line of “Twenty grams”"; null when unknown. */
+  targetLabel: string | null
+}
+
 export type TipPhase =
   | { phase: 'idle' }
   /** The server has not answered yet. Nothing is final. */
   | { phase: 'sending'; requestId: string; amount: Money }
   /** The server accepted the tip. It is final: there is no Undo. */
   | { phase: 'sent'; requestId: string; amount: Money }
-  /** Nothing was charged. */
-  | { phase: 'failed'; code: string; amount: Money }
+  /** Nothing was charged: the server refused it, or nothing left the
+   * device (`tipOutcome(code)` is 'refused'). */
+  | {
+      phase: 'failed'
+      code: string
+      amount: Money
+      /** A retry cannot succeed (`refusalIsFinal`): the server and the page
+       * disagree, the key is full for this writer, or the server's Tab
+       * configuration refuses. The control offers no retry. */
+      final?: 'mismatch'
+      /** The request the press sent, so a surface knows its own tip after a
+       * remount restores this phase. */
+      requestId?: string
+    }
+  /** Sent, and its answer lost: it may have been accepted. Nothing new is
+   * sent for it; the same request ends it, as sent, found or refused. */
+  | { phase: 'checking'; requestId: string; amount: Money }
+  /** A receipt exists for this tip's request and it is not the tip the
+   * reader chose: its own facts. Nothing is marked as sent here. */
+  | { phase: 'found'; receipt: FoundTip }
+  /** It could not be confirmed here whether the tip went through: no
+   * promise either way; Balance lists every tip that went through. */
+  | {
+      phase: 'unconfirmed'
+      amount: Money
+      /** The request the press sent, as on `failed`. */
+      requestId?: string
+    }
   /** Checked before sending: nothing was sent. */
   | { phase: 'offline'; amount: Money }
   | { phase: 'needs-funds'; amount: Money; available: Money | null }
@@ -128,6 +168,13 @@ export type BalanceView = {
    * button's words ("Set up to tip $1", "Renew to tip $1"). Null until read.
    */
   deviceKind?: DeviceKind | null
+  /** Why this browser cannot hold a key for tipping, when it cannot:
+   * no lock across tabs, or no storage. Null otherwise. */
+  deviceCause?: 'no-lock' | 'no-storage' | null
+  /** Unix ms when tips from the balance may be signed again on this
+   * device, while the price moved too far from the remembered one
+   * (lib/payments/signBounds.ts). Null otherwise. */
+  pricePausedUntil?: number | null
   limits: {
     perTip: Money
     dailyLeft: Money
@@ -201,6 +248,12 @@ export type ActivityItem = {
   /** A tip kept unsent through an account switch: it waits for its
    * reader to send it (`paymentsStore.sendWaiting`). */
   waiting?: true
+  /** Signed and sent, with no answer yet past the first moments: its
+   * outcome is not known until the server answers for its request id. */
+  checking?: true
+  /** Kept through a sign-out with no words of its own: no writer, no
+   * line, a plain title (`KEPT_TITLE`). */
+  kept?: true
   txHash: string | null
   /** The exact token amounts, for the detail view. */
   exact: { token: 'XLM'; gross: string; net: string } | null
@@ -267,8 +320,14 @@ export type TipController = {
   blocked: 'cap' | 'daily' | 'balance' | 'price' | 'choose' | null
   amounts: Money[]
   setAmount(cents: Cents): void
-  /** Sends the chosen amount from the balance. Ignored while sending. */
+  /** Sends the chosen amount from the balance. Ignored while sending,
+   * while not known, and when the last tip could not be confirmed. */
   tip(): Promise<void>
+  /** After a tip that could not be confirmed here, the reader's separate,
+   * deliberate choice to tip again: the control leaves that state, and the
+   * surface's ordinary press that follows sends a new tip. Does nothing in
+   * any other phase. */
+  tipAgain?(): Promise<void>
   reset(): void
   /** False while the balance, the device or the article check is loading. */
   ready: boolean
@@ -332,4 +391,10 @@ export type TipMeta = {
   articleTitle: string
   writerName: string
   href: string | null
+  /** The share code of the link the reader arrived by (`/p/<code>`): sent
+   * with the tip so the sharer's count sees it. Never changes the tip. */
+  shareCode?: string
+  /** The writer's payout address, as the article page was rendered with:
+   * the browser signs a tip to this address only. */
+  payTo?: string
 }

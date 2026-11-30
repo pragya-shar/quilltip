@@ -262,6 +262,11 @@ export type TabRefusal =
   | { kind: 'tips-unavailable'; reason: TipsUnavailableReason }
   /** A plain refusal: the server accepted nothing; the start form stays. */
   | { kind: 'refused'; copy: CopyBlock }
+  /**
+   * This browser cannot make or keep a protected quick-tip key, so the key
+   * step made none (#764). Set by the tab operation, not by a Convex code.
+   */
+  | { kind: 'key-unprotected' }
 
 export type TabNotice =
   | { kind: 'insufficient-balance'; source: 'tab' }
@@ -280,6 +285,12 @@ const TAB_REFUSALS: Record<string, TabRefusal> = {
   TAB_OVER_KEY_LIMIT: { kind: 'notice', notice: { kind: 'key-limit' } },
   // A granted (practice money) key reached the gift: the reader adds money.
   TAB_OVER_GIFT: { kind: 'notice', notice: { kind: 'key-limit' } },
+  // Practice money's tokens fell below its cents after a price move; the
+  // next daily grant restores them.
+  TAB_GIFT_TOPPING_UP: {
+    kind: 'refused',
+    copy: TAB_REFUSAL_COPY.giftToppingUp,
+  },
   TAB_RECEIPT_CAP: { kind: 'notice', notice: { kind: 'key-limit' } },
   TAB_DAILY_LIMIT: { kind: 'notice', notice: { kind: 'daily-limit' } },
   TAB_KEY_EXPIRED: { kind: 'notice', notice: { kind: 'session-key-expired' } },

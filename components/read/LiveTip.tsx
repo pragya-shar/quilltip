@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   formatMoney,
   tipTargetOf,
@@ -13,6 +13,12 @@ import {
   type TipTarget,
 } from '@/hooks/read/payments'
 import { targetKey } from '@/lib/payments/target'
+import {
+  keyCheckOf,
+  type DeviceCause,
+  type KeyCause,
+  type KeyHold,
+} from './protectedKey'
 import { tipOutcome, type TipOutcome } from './tipOutcome'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
@@ -28,6 +34,14 @@ export type LiveTipValue = {
    * codes loads with this code, not with the page. Null when not failed.
    */
   outcome: TipOutcome | null
+  /**
+   * Whether this browser can hold a protected quick-tip key
+   * (`protectedKey.ts`). `no` turns the set-up into the choices sheet: a
+   * set-up cannot finish here.
+   */
+  keyHold: KeyHold
+  /** Why it cannot, when `keyHold` is 'no' and the evidence says. */
+  keyCause: KeyCause
 }
 
 export type LiveTipProps = {
@@ -73,17 +87,72 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       articleTitle: article.title,
       writerName: article.writer.name,
       href: article.href,
+      // The only writer the browser will sign this tip to.
+      ...(article.writer.payTo ? { payTo: article.writer.payTo } : {}),
     }),
-    [article.title, article.writer.name, article.href]
+    [article.title, article.writer.name, article.href, article.writer.payTo]
   )
   // One control id per target, kept across a remount of this code (after a
   // throw and Try again), so a tip on its way keeps its phase.
   const tip = useTip(target, meta, `read:${targetKey(target)}`)
   const outcome =
     tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null
+  // Checked only where it decides something: a reader this device is not
+  // set up for. A key that works here needs no check.
+  const deviceKind = balance.deviceKind ?? null
+  // The layer's reason, when it gives one.
+  const deviceCause: DeviceCause = balance.deviceCause
+  const needsCheck = !balance.deviceReady && deviceKind !== null
+  // The answer for the device kind it was checked for: a new kind (a key
+  // made, a store that opened) is checked again, and reads as checking
+  // until it answers.
+  const [checked, setChecked] = useState<{
+    kind: string
+    hold: KeyHold
+    cause: KeyCause
+  } | null>(null)
+  useEffect(() => {
+    if (!needsCheck || deviceKind === null) return
+    let current = true
+    // keyCheckOf never rejects; the catch is a last guard, so the bar can
+    // never be left checking.
+    void keyCheckOf(deviceKind, undefined, deviceCause)
+      .catch(() => ({ hold: 'unknown' as const, cause: null }))
+      .then(({ hold, cause }) => {
+        if (current) setChecked({ kind: deviceKind, hold, cause })
+      })
+    return () => {
+      current = false
+    }
+  }, [needsCheck, deviceKind, deviceCause])
+  // The bar offers the set-up, but the device reading has not come: the
+  // answer is not known yet, so a press waits for it.
+  const deviceLoading =
+    tip.unavailable === 'device' &&
+    deviceKind === null &&
+    balance.device === 'loading'
+  // No Web Locks, as the layer reads it, is final: the answer is "no" from
+  // the first report, so the bar never says Set up here.
+  const lockMissing =
+    deviceKind === 'storage-unavailable' && deviceCause === 'no-lock'
+  const shownHold: KeyHold = lockMissing
+    ? 'no'
+    : deviceLoading
+      ? 'checking'
+      : !needsCheck
+        ? 'unknown'
+        : checked?.kind === deviceKind
+          ? checked.hold
+          : 'checking'
+  const keyCause: KeyCause = lockMissing
+    ? 'no-lock'
+    : shownHold === 'no' && checked?.kind === deviceKind
+      ? checked.cause
+      : null
   useEffect(
-    () => onLive({ tip, balance, short, outcome }),
-    [tip, balance, outcome, onLive]
+    () =>
+      onLive({ tip, balance, short, outcome, keyHold: shownHold, keyCause }),
+    [tip, balance, outcome, shownHold, keyCause, onLive]
   )
   useEffect(() => () => onLive(null), [onLive])
   return null

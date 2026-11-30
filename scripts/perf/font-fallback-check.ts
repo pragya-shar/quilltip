@@ -3,6 +3,7 @@
 //
 //   NEXT_PUBLIC_CONVEX_URL=http://127.0.0.1:3299 bun run build
 //   bun run perf:font-fallbacks
+//   FONT_FALLBACK_ALL_FACES=1 bun run perf:font-fallbacks   # every font's ratio
 //
 // Text paints in a metric-matched local face (system/font-fallbacks.css and
 // app/font-fallbacks.css) until the web font arrives. For each route, engine
@@ -42,11 +43,7 @@ import {
   type Page,
 } from '@playwright/test'
 import { startFixtureBackend } from './fixture-backend'
-import {
-  fixtureBackendPort,
-  perfPort,
-  startProductionApp,
-} from './production-app'
+import { fixtureBackendPort, startProductionApp } from './production-app'
 import {
   READING_FALLBACK,
   changedFaces as changedReadingFaces,
@@ -57,8 +54,11 @@ import {
 import { FONT_FALLBACK_ROUTES, SURFACE_FONT_FALLBACK } from './routes'
 
 const CONVEX_PORT = fixtureBackendPort()
-const APP_PORT = await perfPort('PERF_APP_PORT')
-const BASE_URL = process.env.PERF_BASE_URL ?? `http://127.0.0.1:${APP_PORT}`
+/**
+ * The app's address: the app this check starts, or PERF_BASE_URL when it
+ * starts none. Set once the app reports its port.
+ */
+let BASE_URL = process.env.PERF_BASE_URL ?? ''
 
 const ENGINES: Record<string, BrowserType> = { chromium, firefox, webkit }
 const ENGINE_NAMES = (process.env.PERF_FONT_ENGINES ?? 'chromium webkit')
@@ -448,7 +448,13 @@ function checkFaces(
     console.log(
       `  fallback faces, fonts blocked: ${blocked.fallbackFaces.join('; ')}`
     )
-  const summary = `fonts ${String(ratios.length).padStart(2)}  worst ${ratios[0] ? `${ratios[0].ratio.toFixed(3)} (${ratios[0].font})` : '-'}`
+  const worst = `fonts ${String(ratios.length).padStart(2)}  worst ${ratios[0] ? `${ratios[0].ratio.toFixed(3)} (${ratios[0].font})` : '-'}`
+  // FONT_FALLBACK_ALL_FACES=1: every font's ratio, not only the worst, so a
+  // change to one face's metrics can be measured on its own.
+  const summary =
+    process.env.FONT_FALLBACK_ALL_FACES === '1' && ratios.length > 1
+      ? `${worst}  all: ${ratios.map(({ font, ratio }) => `${font} ${ratio.toFixed(3)}`).join(', ')}`
+      : worst
   return { failures, summary }
 }
 
@@ -531,7 +537,8 @@ function checkMovement(
 
 async function main() {
   const backend = startFixtureBackend(CONVEX_PORT)
-  const app = await startProductionApp(APP_PORT, BASE_URL, { backend })
+  const app = await startProductionApp({ portVar: 'PERF_APP_PORT', backend })
+  if (app) BASE_URL = app.baseUrl
   const failures: string[] = []
   try {
     for (const engineName of ENGINE_NAMES) {

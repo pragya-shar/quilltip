@@ -155,7 +155,7 @@ describe('links to pages behind the route check', () => {
     writer: false,
   }
 
-  it('prefetch on intent only; the shell places as usual; legacy never', () => {
+  it('never prefetch, even on intent; the shell places as usual; legacy never', () => {
     for (const href of [
       '/tomas',
       '/tomas/ledger',
@@ -163,7 +163,7 @@ describe('links to pages behind the route check', () => {
       '/apiary',
       '/API/x',
     ])
-      expect(linkPrefetch(href, shellWriter), href).toBe('intent')
+      expect(linkPrefetch(href, shellWriter), href).toBe('never')
     for (const href of ['/', '/shelf', '/pocket', '/write', '/system/reading'])
       expect(linkPrefetch(href, { ...shellWriter, segments: [] }), href).toBe(
         'default'
@@ -256,5 +256,24 @@ describe('going back after a sign-in: inside the app only to the shell', () => {
     expect(
       treeFromEnv('{"home":false,"segments":["write"],"writer":true}')
     ).toEqual({ home: false, segments: ['write'], writer: true })
+  })
+})
+
+describe('the real route tree', () => {
+  const tree = legacyRouteTree()
+
+  it("serves a writer's page and an article from the new app", () => {
+    // app/(app)/(public)/[username] serves /{handle} and /{handle}/{slug}.
+    // Read as legacy, every such link would be a plain link and each one a
+    // full page load.
+    expect(tree.writer).toBe(false)
+    expect(servedByLegacy('/tomas', tree)).toBe(false)
+    expect(servedByLegacy('/tomas/', tree)).toBe(false)
+    for (const href of [
+      '/tomas/the-ledger',
+      '/tomas/the-ledger#s-3-1',
+      '/tomas/the-ledger?highlight=x',
+    ])
+      expect(servedByLegacy(href, tree), href).toBe(false)
   })
 })

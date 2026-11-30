@@ -11,11 +11,9 @@ import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
+import { READING_LIMITS } from '../../lib/tiptap/sanitizeReadingDoc'
 import type { Id } from '../../convex/_generated/dataModel'
-import {
-  MAX_SHAREABLE_BREAKS,
-  SHARE_CODE_SECRET_ENV,
-} from '../../convex/shares'
+import { SHARE_CODE_SECRET_ENV } from '../../convex/shares'
 import {
   canonicalText,
   passageWork,
@@ -243,13 +241,18 @@ describe('10,000 copies of "5!" and 167-sentence quotes', () => {
 describe('one paragraph of "中." joined by hard breaks', () => {
   const plain = 'A plain line to share.'
 
-  test('under the break limit: every path does linear work', async () => {
+  // The reading view takes at most READING_LIMITS.nodes entries, so a
+  // document it can show holds fewer breaks than the share limit (10,000): the
+  // largest such paragraph, beside the plain one.
+  const READABLE_BREAKS = Math.floor((READING_LIMITS.nodes - 4) / 2)
+
+  test('under the reading limits: every path does linear work', async () => {
     const w = await setup(doc(paragraph(plain)))
     const { code } = await w.t.mutation(api.shares.create, {
       articleId: w.ids.article,
       passage: { startOffset: 0, endOffset: 0 },
     })
-    const heavy = doc(paragraph(plain), brokenParagraph(MAX_SHAREABLE_BREAKS))
+    const heavy = doc(paragraph(plain), brokenParagraph(READABLE_BREAKS))
     await replace(w, w.ids.article, heavy)
     const size = sizeOf(heavy)
     const [resolveWork, resolved] = await measured(() =>
@@ -339,12 +342,15 @@ describe('one paragraph with a long run of combining marks', () => {
   })
 
   test('runs of 32 marks are searched, with linear work', async () => {
+    // 2,000 runs, in two paragraphs: one text node holds at most
+    // READING_LIMITS.textLength characters.
     const run = Array.from(
-      { length: 2_000 },
+      { length: 1_000 },
       () => 'a' + '\u0300'.repeat(32)
     ).join(' ')
-    const w = await setup(doc(paragraph(plain), paragraph(run)))
-    const size = sizeOf(doc(paragraph(plain), paragraph(run)))
+    const heavy = doc(paragraph(plain), paragraph(run), paragraph(run))
+    const w = await setup(heavy)
+    const size = sizeOf(heavy)
     const [createWork, created] = await measured(() =>
       w.t.mutation(api.shares.create, {
         articleId: w.ids.article,
@@ -359,7 +365,7 @@ describe('one paragraph with a long run of combining marks', () => {
     )
     expect(resolved).toMatchObject({ status: 'exact' })
     expectLinear(resolveWork, size, 1, plain.length)
-    await replace(w, w.ids.article, doc(paragraph(plain), paragraph(run)))
+    await replace(w, w.ids.article, heavy)
     const [sweepWork, swept] = await measured(() => sweepStep(w))
     expect(swept).toMatchObject({ rechecked: 1, cleared: 0 })
     expectLinear(sweepWork, size, 1, plain.length)

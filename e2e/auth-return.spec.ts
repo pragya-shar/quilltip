@@ -133,10 +133,6 @@ const PROTECTED = [
         exact: true,
       }),
   },
-  {
-    path: '/write',
-    signedIn: (page: Page) => page.getByPlaceholder('Give it a title'),
-  },
 ]
 
 for (const route of PROTECTED) {
@@ -152,6 +148,42 @@ for (const route of PROTECTED) {
     await expect(route.signedIn(page)).toBeVisible()
   })
 }
+
+/** The desk once its rows are read; signed out it names sign-in at Publish. */
+async function deskSettled(page: Page) {
+  await expect(
+    page.getByRole('heading', { name: 'Write', exact: true })
+  ).toBeVisible({
+    timeout: 15_000,
+  })
+  await expect(page.getByLabel('Loading your drafts')).toHaveCount(0, {
+    timeout: 15_000,
+  })
+  await expect(
+    page.getByRole('link', { name: 'New article' }).first()
+  ).toBeVisible()
+}
+
+test('a signed-out writer opens /write and stays on the desk', async ({
+  page,
+}) => {
+  await page.goto('/write')
+  await deskSettled(page)
+  await expect(page.getByText('you sign in when you publish')).toBeVisible()
+  await staysOn(page, '/write', 1_000)
+})
+
+test('a sign-in that returns to /write reaches the desk and stays', async ({
+  page,
+}) => {
+  await slowAuthConfirmation(page)
+  await page.goto(loginUrl('/write'))
+  await signIn(page)
+  await expect(page).toHaveURL('/write', { timeout: 15_000 })
+  await deskSettled(page)
+  await staysOn(page, '/write', CONFIRMATION_DELAY_MS + 1_000)
+  await expect(page.getByText('you sign in when you publish')).toHaveCount(0)
+})
 
 test('a signed-out reader is sent to sign in and sees no dashboard', async ({
   page,
@@ -233,17 +265,45 @@ test('on Today, a stored token the backend rejects ends as the sign-in link', as
     }).observe(document, { childList: true, subtree: true })
   })
 
+  // Every value the session marker takes, from the document's creation. A
+  // local backend can reject the token before a read after the load runs,
+  // so the first value comes from this record, never from the page later.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __marker: (string | null)[] }
+    w.__marker = []
+    // The <html> element may not exist yet: watch the whole document.
+    new MutationObserver((records) => {
+      for (const record of records)
+        if (record.target === document.documentElement)
+          w.__marker.push(document.documentElement.getAttribute('data-session'))
+    }).observe(document, {
+      attributes: true,
+      subtree: true,
+      attributeFilter: ['data-session'],
+    })
+  })
+
   await page.goto('/', { waitUntil: 'domcontentloaded' })
-  // The token is held, so the item starts as Balance, not Sign in.
-  expect(
-    await page.evaluate(() =>
-      document.documentElement.getAttribute('data-session')
-    )
-  ).toBe('held')
   const nav = page.getByRole('navigation', { name: 'Main' })
   await expect(nav.getByRole('link', { name: 'Sign in' })).toBeVisible({
     timeout: PROMPT_MS,
   })
+  const marker = await page.evaluate(
+    () => (window as unknown as { __marker: (string | null)[] }).__marker
+  )
+  test.info().annotations.push({
+    type: 'session marker',
+    description: JSON.stringify(marker),
+  })
+  // The token is held, so the item started as Balance, not Sign in (the
+  // pre-paint marker), and ended as Sign in once the backend rejected it.
+  expect(marker[0]).toBe('held')
+  expect(marker.at(-1)).toBeNull()
+  expect(
+    await page.evaluate(() =>
+      document.documentElement.getAttribute('data-session')
+    )
+  ).toBeNull()
   expect(
     await page.evaluate(
       () => (window as unknown as { __sawAccount?: boolean }).__sawAccount
@@ -872,33 +932,55 @@ test('a sign-out whose navigation is slow still lands on sign in without a retur
   await page.goto(loginUrl('/dashboard/stats'))
   await signIn(page)
   await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
-  // A full load of the dashboard, so the client router has no /login route
-  // cached and its navigation must wait for the server.
+  // A full load of the dashboard, so nothing of /login is cached and the
+  // guard's navigation there must wait for the server. No route of the
+  // older tree matches /login, so that navigation is a full page load.
   await page.goto('/dashboard/stats')
   await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
-  // Hold that navigation to plain /login, so the sign-out completes and the
-  // dashboard's guard runs while the navigation is pending.
+  // The page leaves by one of two ways, whichever comes first: the
+  // dashboard's guard sends it to plain /login once auth reads signed out,
+  // or the sign-out, once its own steps end, loads /signin. Hold the first
+  // such navigation (a document load, or a router fetch were a route of the
+  // tree to match it), so the guard can run while it is pending.
   let held = 0
   await page.route(
-    (url) => url.pathname === '/login' && !url.searchParams.has('returnTo'),
+    (url) =>
+      (url.pathname === '/login' || url.pathname === '/signin') &&
+      !url.searchParams.has('returnTo'),
     async (route) => {
-      if (route.request().headers()['rsc'] === '1') {
+      const request = route.request()
+      const navigation =
+        request.headers()['rsc'] === '1' || request.isNavigationRequest()
+      if (navigation && held === 0) {
         held++
         await new Promise((r) => setTimeout(r, SIGN_OUT_NAVIGATION_HOLD_MS))
       }
       await route.continue()
     }
   )
+  // Every navigation the sign-out makes: none may carry a return path.
+  const returns: string[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (
+      (request.isNavigationRequest() || request.headers()['rsc'] === '1') &&
+      url.searchParams.has('returnTo')
+    )
+      returns.push(`${url.pathname}${url.search}`)
+  })
   await page.getByRole('button', { name: 'Open navigation menu' }).click()
   await page
     .getByRole('dialog', { name: 'Find your way' })
     .getByRole('button', { name: 'Sign out', exact: true })
     .click()
+  // Until sign in loads, the page is covered: nothing signed in shows.
+  await expect(page.getByRole('status', { name: 'Signing out' })).toBeVisible()
   await expect(page).toHaveURL('/signin', {
     timeout: SIGN_OUT_NAVIGATION_HOLD_MS + 10_000,
   })
   await staysOn(page, '/signin', 2_000)
-  expect(held).toBeGreaterThan(0)
+  expect(held).toBe(1)
+  expect(returns).toEqual([])
   await expect(signInButton(page)).toBeVisible()
 })
 

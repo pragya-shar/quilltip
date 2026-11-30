@@ -60,4 +60,9 @@ export const sheets: SheetDeclarations = {
     title,
     load: () => import('@/components/signin/sheets/SignIn'),
   },
+  // shell/confirmYou.ts opens it; the title is CONFIRM_LABEL's words.
+  'confirm-you': {
+    title: 'Confirm it’s you',
+    load: () => import('@/components/signin/sheets/ConfirmYou'),
+  },
 }

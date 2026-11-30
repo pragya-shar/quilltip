@@ -1,23 +1,19 @@
 // @vitest-environment happy-dom
-import { createElement, type ReactNode } from 'react'
+import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NftCard } from '../../components/nft/NftCard'
+import { readCover } from '../../components/read/readModel'
+import { CoverThumb } from '../../components/write/sheets/CoverThumb'
+import { shownExtras } from '../../lib/drafts/publishExtras'
 import { shownCoverImage } from '../../lib/tiptap/articleImage'
+import {
+  deploymentSources,
+  safeImageSrc,
+} from '../../lib/tiptap/sanitizeReadingDoc'
 
-// Cards render outside a Next app here, with a plain link.
-vi.mock('next/link', () => ({
-  default: ({
-    children,
-    href,
-    prefetch,
-    ...props
-  }: {
-    children: ReactNode
-    href: string
-    prefetch?: boolean | null
-  }) => (void prefetch, createElement('a', { href, ...props }, children)),
-}))
+// Cards render outside a Next app here: the fixtures' link, a signed-out reader.
+vi.mock('next/link', () => import('../../e2e/fixtures/nft/link'))
 // Styles play no part here; the unit config has no CSS pipeline.
 vi.mock('../../components/nft/nft-card.css', () => ({}))
 
@@ -79,14 +75,46 @@ describe('article covers (#615)', () => {
     expect(model).toContain('safeImageSrc(shownCoverImage(cover), sources)')
   })
 
-  it('the writing workspace uses the same check', async () => {
+  it.each([
+    own,
+    `${OWN}/api/storage/a?w=200`,
+    otherConvex,
+    'https://someone-else-456.convex.site/cover.png',
+    'https://images.unsplash.com/photo-1?w=800',
+    'https://tracker.example/cover.png',
+    'data:image/png;base64,AAAA',
+    '',
+    '   ',
+  ])(
+    'the Publish sheet shows the cover %j exactly as the article page would',
+    (cover) => {
+      // The sheet's rule (components/write/sheets/PublishSheet): the shown
+      // cover (`shownExtras`), then the reading image rule.
+      const shown = shownExtras({ coverImage: cover }).cover
+      const sheet = shown ? safeImageSrc(shown, deploymentSources()) : null
+      expect(sheet).toBe(readCover(cover))
+      const html = renderToStaticMarkup(
+        createElement(CoverThumb, { src: sheet })
+      )
+      if (sheet) expect(html).toContain(`src="${sheet.replace(/&/g, '&amp;')}"`)
+      else expect(html).not.toContain('<img')
+      expect(html).not.toContain('someone-else-456')
+    }
+  )
+
+  it('the Publish sheet takes its cover through that rule', async () => {
     const { readFileSync } = await import('node:fs')
     const { join } = await import('node:path')
-    const workspace = readFileSync(
-      join(__dirname, '../../components/editor/WritingWorkspaceView.tsx'),
+    const sheet = readFileSync(
+      join(__dirname, '../../components/write/sheets/PublishSheet.tsx'),
       'utf8'
     )
-    expect(workspace).toContain('if (shownCoverImage(w.coverImage)) {')
-    expect(workspace).toContain('{shownCoverImage(w.coverImage) ? (')
+    expect(sheet).toContain('safeImageSrc(publish.cover, deploymentSources())')
+    expect(sheet).toContain('<CoverThumb src={coverShown} />')
+    const hook = readFileSync(
+      join(__dirname, '../../hooks/write/usePublish.ts'),
+      'utf8'
+    )
+    expect(hook).toContain('shownExtras(')
   })
 })

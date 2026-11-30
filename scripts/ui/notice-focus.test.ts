@@ -10,8 +10,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PaymentNotice } from '@/components/payments/PaymentNotice'
 
-// The kit's stylesheet plays no part here, and the unit run has no PostCSS.
+// The kit's stylesheets play no part here, and the unit run has no PostCSS.
 vi.mock('@/components/payments/payments.css', () => ({}))
+vi.mock('@/components/payments/testnet-label.css', () => ({}))
 
 const g = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 g.IS_REACT_ACT_ENVIRONMENT = true

@@ -14,6 +14,7 @@ import {
   TAB_PAGE,
   TAB_SETTLEMENT,
 } from '@/lib/copy/tab'
+import type { LocalSessionKeyInfo } from '@/lib/stellar/v2/tab'
 import { localKeyIds } from '@/lib/tab-ui/key-plan'
 import { tabBalances, tabIsShort, tabShortBy } from '@/lib/tab-ui/tab-status'
 import { TabBalance } from './TabBalance'
@@ -23,6 +24,13 @@ import { TabFundForm } from './TabFundForm'
 import { TabOperationProgress } from './TabOperationProgress'
 import { TabSkeleton } from './TabSkeleton'
 import { TabTipHistory } from './TabTipHistory'
+
+/** On-chain key ids of this browser's in-page (readable) keys (#764). */
+function inPageKeyIds(
+  localKeys: LocalSessionKeyInfo[] | null | undefined
+): number[] {
+  return (localKeys ?? []).filter((k) => k.extractable).flatMap((k) => k.keyIds)
+}
 
 /**
  * The reader's tab: balance from chain, open and top up, quick tips on this
@@ -116,6 +124,12 @@ export function TabHome() {
   }
 
   const running = op.view.kind !== 'idle'
+  // The stop for a browser that cannot hold a protected key (#764) starts
+  // nothing and holds nothing: an open tab's other actions stay available.
+  const unprotectedStop =
+    op.view.kind === 'refusal' && op.view.refusal.kind === 'key-unprotected'
+  const blocking = running && !unprotectedStop
+  const unprotected = device.protection === 'unsupported'
   const unlocksAround =
     status.kind === 'closing' ? (status.unlocksAround ?? undefined) : undefined
   const gate = (children: React.ReactNode) => (
@@ -202,6 +216,7 @@ export function TabHome() {
                     mode="open"
                     address={access.address}
                     tabBalance={tab?.confirmedBalance ?? '0'}
+                    unprotected={unprotected}
                     onSubmit={(amount) => start({ flow: 'tab-open', amount })}
                     onCancel={cancelForm}
                   />
@@ -234,7 +249,7 @@ export function TabHome() {
         status={status}
         balance={tab.confirmedBalance}
         clock={clock}
-        busy={busy || running}
+        busy={busy || blocking}
         onClose={() => start({ flow: 'tab-close' })}
         onWithdraw={() => start({ flow: 'tab-withdraw' })}
       />
@@ -256,7 +271,7 @@ export function TabHome() {
           }
         />
         {progress}
-        {!running && !paused && !quickTipsOff
+        {!blocking && !paused && !quickTipsOff
           ? gate(
               form === 'top-up' ? (
                 <TabFundForm
@@ -287,10 +302,13 @@ export function TabHome() {
           tab={tab}
           device={device.view}
           localKeyIds={localKeyIds(device.localKeys)}
+          inPageKeyIds={inPageKeyIds(device.localKeys)}
+          protection={device.protection}
+          stopShown={unprotectedStop}
           clock={clock}
           paused={paused}
           quickTipsOff={quickTipsOff}
-          busy={busy || running}
+          busy={busy || blocking}
           onNewKey={() => start({ flow: 'tab-new-key' })}
           onRevoke={(keyId) => start({ flow: 'tab-revoke-key', keyId })}
         />

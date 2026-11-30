@@ -54,7 +54,9 @@ export function fixtureTips(state: ShelfState): ShelfTip[] {
         title: 'What my grandmother’s ledger taught me about money',
         href: '/tomas/ledger',
       },
-      passage: `She wrote down every coin she ever gave away.${extra}`,
+      passage: state.long
+        ? `She wrote down every coin she ever gave away, and every coin that came back to her, in a ledger she kept under the bread tin, and on the last page she wrote what it had all been for.${extra}`
+        : 'She wrote down every coin she ever gave away.',
       amount: { cents: 300, display: '$3.00' },
       status: 'sent',
       at: NOW - 60 * 60 * 1000,

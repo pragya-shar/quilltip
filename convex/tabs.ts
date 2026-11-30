@@ -10,6 +10,7 @@
 import { recordShareSource } from './lib/counts/shareSource'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { ConvexError, v } from 'convex/values'
+import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import {
   internalMutation,
@@ -25,6 +26,11 @@ import {
   MAX_KEY_LIFETIME_LEDGERS,
   currentLedgerEstimate,
   indexedLedger,
+  TAB_UNACCEPTED_LOOKBACK_MS,
+  TAB_UNACCEPTED_MAX_PAGES,
+  TAB_UNACCEPTED_PAGE,
+  expireUnacceptedTabTipsPage,
+  unacceptedTabTipCutoff,
   insertTabAccount,
   listedKeys,
   pairOutstanding,
@@ -43,6 +49,7 @@ import {
   voidEpochPairs,
 } from './lib/chain/tabLedger'
 import { requireTabReady } from './lib/chain/tabReadiness'
+import { tipRequestStates } from './lib/chain/tipRequestState'
 import { verifiedStellarAddress } from './lib/walletVerification'
 
 const receiptValidator = v.object({
@@ -261,6 +268,29 @@ const keyArgs = {
   spendLimit: v.string(),
   extractable: v.boolean(),
 }
+
+/**
+ * What the server knows about this reader's tips, by request id: accepted
+ * (with the receipt's own facts), still open, closed, or nothing prepared.
+ * A device asks it when it lost the answer to a submit, so a tip ends as
+ * sent or as a confirmed refusal, never on a guess. A mutation, so "closed"
+ * is decided at the server's current time, not a cached read. Reads only.
+ */
+export const checkTipRequests = mutation({
+  args: {
+    requestIds: v.array(v.string()),
+    prepareIds: v.optional(v.array(v.string())),
+  },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx)
+    return tipRequestStates(ctx, {
+      userId,
+      requestIds: args.requestIds,
+      prepareIds: args.prepareIds,
+      now: Date.now(),
+    })
+  },
+})
 
 /** `Tab.open_session`: deposit and first key in one call. */
 export const prepareOpen = mutation({
@@ -535,6 +565,140 @@ export const sweepUnpaid = internalMutation({
       limit: Math.min(Math.max(1, args.limit ?? 100), 500),
       now,
     })
+  },
+})
+
+/**
+ * Expires tab tips that were prepared but never accepted (#706), one page of
+ * one table per call (`expireUnacceptedTabTipsPage`).
+ *
+ * The `expire unaccepted tab tips` cron starts a pass with no arguments. A
+ * pass reads the `PREPARED` rows created in the window `[cutoff - lookbackMs,
+ * cutoff)` (default lookback 24 hours), `tips` first, then `highlightTips`.
+ * Each call reads one page of `limit` index rows (default 100) and schedules
+ * the next page with the same window, for at most `maxPages` pages per table
+ * (default 5). So a call reads at most 100 index rows and one receipt lookup
+ * per tab row, and a pass at most 500 index rows per table, however large
+ * the tables are.
+ *
+ * The `sweep unaccepted tab tips` cron runs the same pass once a day with
+ * `TAB_UNACCEPTED_SWEEP`: no lower bound on the window, newest first, up to
+ * 50 pages per table, so rows left behind by a gap in the 10-minute job (or
+ * older than the feature's first deploy) are expired without an operator.
+ * If the page-cap warning fires, an operator runs it once with a larger
+ * `maxPages`.
+ */
+export const expireUnacceptedTips = internalMutation({
+  args: {
+    table: v.optional(v.union(v.literal('tips'), v.literal('highlightTips'))),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    cutoff: v.optional(v.number()),
+    lookbackMs: v.optional(v.number()),
+    limit: v.optional(v.number()),
+    maxPages: v.optional(v.number()),
+    order: v.optional(v.union(v.literal('asc'), v.literal('desc'))),
+    page: v.optional(v.number()),
+  },
+  handler: async (
+    ctx,
+    args
+  ): Promise<{
+    table: 'tips' | 'highlightTips'
+    cutoff: number
+    lookbackMs: number
+    read: number
+    expired: number
+    kept: number
+    capped: boolean
+    next: {
+      table: 'tips' | 'highlightTips'
+      cursor: string | null
+      page: number
+    } | null
+  }> => {
+    const now = Date.now()
+    const table = args.table ?? 'tips'
+    // One pass has one cutoff: the first call sets it and passes it to the
+    // pages it schedules. It is never later than `now` minus the prepare
+    // lifetime and the margin, so no argument can reach a tip that a
+    // submit could still accept: a later value is clamped, not refused, so a
+    // pass whose clock runs slightly ahead still finishes.
+    const latest = unacceptedTabTipCutoff(now)
+    const cutoff = Math.min(args.cutoff ?? latest, latest)
+    const order = args.order ?? 'asc'
+    const whole = (value: number | undefined, fallback: number, max: number) =>
+      Math.min(Math.max(1, Math.floor(value ?? fallback)), max)
+    const lookbackMs = whole(
+      args.lookbackMs,
+      TAB_UNACCEPTED_LOOKBACK_MS,
+      Number.MAX_SAFE_INTEGER
+    )
+    const limit = whole(args.limit, TAB_UNACCEPTED_PAGE, 500)
+    const maxPages = whole(args.maxPages, TAB_UNACCEPTED_MAX_PAGES, 1000)
+    const pageIndex = Math.max(0, Math.floor(args.page ?? 0))
+    // A later page whose clock is behind its pass would have to clamp the
+    // pass's cutoff, and its cursor belongs to the wider range: it reads
+    // nothing and ends this table's part of the pass. The next run covers
+    // the rest.
+    const behind =
+      args.cursor != null && args.cutoff !== undefined && args.cutoff > latest
+    if (behind) {
+      console.warn(
+        '[tabs] an unaccepted tab tip expiry page ran with its clock behind its pass; this table is left to the next run',
+        { table, cutoff: args.cutoff, latest }
+      )
+    }
+    const page = behind
+      ? { read: 0, expired: 0, kept: [], continueCursor: null }
+      : await expireUnacceptedTabTipsPage(ctx, {
+          table,
+          from: cutoff - lookbackMs,
+          cutoff,
+          cursor: args.cursor ?? null,
+          numItems: limit,
+          now,
+          order,
+        })
+    // Either case means an operator should look; no value moves in either.
+    if (page.kept.length > 0) {
+      console.warn(
+        '[tabs] prepared tab tips with a receipt were left alone; the row and its receipt are out of step',
+        { table, ids: page.kept }
+      )
+    }
+    const capped = page.continueCursor !== null && pageIndex + 1 >= maxPages
+    if (capped) {
+      console.warn(
+        `[tabs] the unaccepted tab tip expiry reached its page cap; ${order === 'asc' ? 'newer' : 'older'} PREPARED rows in the window were not read this pass`,
+        { table, pages: maxPages, limit, cutoff, lookbackMs, order }
+      )
+    }
+    const next =
+      page.continueCursor !== null && !capped
+        ? { table, cursor: page.continueCursor, page: pageIndex + 1 }
+        : table === 'tips'
+          ? { table: 'highlightTips' as const, cursor: null, page: 0 }
+          : null
+    if (next) {
+      await ctx.scheduler.runAfter(0, internal.tabs.expireUnacceptedTips, {
+        ...next,
+        cutoff,
+        lookbackMs,
+        limit,
+        maxPages,
+        order,
+      })
+    }
+    return {
+      table,
+      cutoff,
+      lookbackMs,
+      read: page.read,
+      expired: page.expired,
+      kept: page.kept.length,
+      capped,
+      next,
+    }
   },
 })
 

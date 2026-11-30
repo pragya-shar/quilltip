@@ -140,20 +140,24 @@
   gap: 14px;
   padding-top: 20px;
 }
-/* By class: the tip code boundary (#669) wraps the button in
-   `display: contents` elements, which a child combinator still sees. */
-.reader-support .tip-trigger {
+/* The tip button and its loading placeholder share one box (#691). By
+   class, not as children: the tip code boundary (#669) wraps them in
+   `display: contents` elements, which stay in the DOM. */
+.reader-support .tip-trigger,
+.reader-support .tip-trigger-placeholder {
   min-height: 54px;
   min-width: 224px;
   padding: 7px 21px;
   border-radius: 999px;
-  background: var(--ui-primary);
-  color: var(--ui-primary-foreground);
-  border-color: var(--ui-primary);
   font:
     500 16px/1.3 'Reader Syne',
     'Syne 600 Fallback',
     sans-serif;
+}
+.reader-support .tip-trigger {
+  background: var(--ui-primary);
+  color: var(--ui-primary-foreground);
+  border-color: var(--ui-primary);
 }
 .reader-support .tip-trigger:hover {
   background: var(--ui-accent);
@@ -414,7 +418,8 @@
   .reader-selection-hint {
     align-items: flex-start;
   }
-  .reader-support .tip-trigger {
+  .reader-support .tip-trigger,
+  .reader-support .tip-trigger-placeholder {
     width: 100%;
   }
   .published-prose.prose {

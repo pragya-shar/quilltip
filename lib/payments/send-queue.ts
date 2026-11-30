@@ -14,9 +14,13 @@
  *    this job, as it recorded, or by an earlier page) is left in the outbox
  *    for resume: it may have reached the server. An unsigned tip is reported
  *    `NOT_SENT` once its entry is discarded. If storage refuses deletion,
- *    the original request remains pending until it resumes or expires. A tip whose job keeps throwing is not run again in
- *    this page after `maxErrors` attempts; it stays in the outbox until the
- *    server lists it or its prepare window ends.
+ *    the original request remains pending until it resumes or expires. A
+ *    tip whose job keeps throwing is not run again in this page after
+ *    `maxErrors` attempts. A signed tip with no answer (a lost reply, a
+ *    throw after the save, a code that is not a confirmed refusal, a
+ *    duplicate reference) is reported `checking` and stays in the outbox:
+ *    only the server's answer for its request id ends it, as sent, found or
+ *    a confirmed refusal (lib/payments/reconcile.ts).
  * 3. **Bound to one reader.** A queue is created for one user id and reader
  *    address. A job runs only while the current session, the reader address
  *    and the signer's key scope all still equal its own; otherwise it does
@@ -24,17 +28,38 @@
  * 4. **Account change mid-send.** Before every network call (a prepare, a
  *    submit, a resend after backoff, a fresh prepare), the job asks whether
  *    the page's session still names its reader (`bound`, which includes the
- *    engine's `mayStart`). If not, the call is not made: the job ends with
- *    the entry left as it is, counted as no error, so the client never asks
- *    the server for another account. A submit already in flight when the
- *    account changes may land for the reader who signed it (the server
+ *    engine's `mayStart`). If not, the call is not made: the job ends,
+ *    counted as no error, so the client never asks the server for another
+ *    account. The refusal ends the flow: the entry
+ *    is not renamed (`NOT_THIS_READER` is final in the tip flow). A voucher
+ *    signed here that the guard stopped before it left is marked waiting,
+ *    so it goes only on its reader's press. A submit already in flight when
+ *    the account changes may land for the reader who signed it (the server
  *    replays an acceptance, never a second one). A kept entry is never sent
  *    again by itself after a switch away and back (the engine marks it
  *    waiting for its reader). So each tip is accepted at most once, and only
  *    for the reader who pressed it.
+ * 5. **One tab per tip.** A job runs only while its tab holds the tip's
+ *    lock across tabs (`tipLockName`, kept through a fresh prepare's new
+ *    request id); a tip another tab is running is skipped here, and read
+ *    again from the outbox under the lock. A browser without such locks
+ *    sends nothing: an unsigned tip is reported `NOT_SENT`, a signed one
+ *    stays `checking` for the server's answer.
  */
 import type { TabTipOutcome } from '@/lib/tab-ui/tip-flow'
-import { OUTBOX_TTL_MS, type Outbox, type OutboxEntry } from './outbox'
+import { tipOutcome } from '@/system/money/tipOutcome'
+import {
+  crossTabLockName,
+  crossTabLocksSupported,
+  withCrossTabLock,
+  type CrossTabLockResult,
+} from '@/lib/browser/crossTabLock'
+import {
+  NO_ANSWER_MS,
+  OUTBOX_TTL_MS,
+  type Outbox,
+  type OutboxEntry,
+} from './outbox'
 import { NOT_SENT, type BalanceTipDeps } from './tip'
 import type { JobStatus } from './tip-machine'
 
@@ -72,7 +97,33 @@ export type SendQueueDeps = {
   mayStart?(): boolean
   /** Throwing attempts per tip before this page stops running it. */
   maxErrors?: number
+  /** Tests: how long a call may go unanswered (default NO_ANSWER_MS). */
+  noAnswerMs?: number
+  /**
+   * Runs `fn` only while this tab holds the named lock across tabs, and
+   * not at all when another tab holds it (`withCrossTabLock` with
+   * `ifAvailable`, the default).
+   */
+  lock?(
+    name: string,
+    fn: () => Promise<void>
+  ): Promise<CrossTabLockResult<void>>
+  /** Whether this browser has a lock across tabs (`crossTabLocksSupported`). */
+  locksSupported?(): boolean
+  /**
+   * Writes every id the tip has had for the other tabs
+   * (lib/payments/tipEnds.ts), while this job holds the tip's lock: before
+   * the first prepare and on every rename, before the new id is used.
+   * False when storage refused it: a new id is then never used, so a
+   * record never looks complete without it.
+   */
+  noteIds?(ids: string[]): boolean
 }
+
+/** The lock a tip's job holds: one name for the tip, whatever its request
+ * id becomes after a fresh prepare. */
+export const tipLockName = (entry: OutboxEntry) =>
+  crossTabLockName('tip', entry.originId ?? entry.requestId)
 
 export type SendQueue = {
   binding: QueueBinding
@@ -98,9 +149,8 @@ export function createSendQueue(
   const queued = new Set<string>()
   const errors = new Map<string, number>()
 
-  /** The context, if it still belongs to this queue's reader and the
-   * engine still lets it call the server (`mayStart`, read now). */
-  const bound = (): QueueContext | null => {
+  /** The context, if the session still names this queue's reader. */
+  const sameReader = (): QueueContext | null => {
     if (disposed) return null
     const c = deps.context()
     if (
@@ -109,6 +159,13 @@ export function createSendQueue(
       c.signer?.scope.readerAddress !== binding.readerAddress
     )
       return null
+    return c
+  }
+  /** The context, if it still belongs to this queue's reader and the
+   * engine still lets it call the server (`mayStart`, read now). */
+  const bound = (): QueueContext | null => {
+    const c = sameReader()
+    if (!c) return null
     if (deps.mayStart && !deps.mayStart()) return null
     return c
   }
@@ -126,12 +183,55 @@ export function createSendQueue(
     <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
     (...args: A): Promise<R> =>
       bound() ? call(...args) : Promise.reject(NOT_THIS_READER)
+  /** Thrown, shaped as a refusal, when a call went unanswered for
+   * NO_ANSWER_MS: the flow stops at once and sends nothing new. */
+  const NO_ANSWER = Object.assign(new Error('no answer'), {
+    data: {
+      code: 'NO_ANSWER',
+      message: 'The server did not answer in time.',
+    },
+  })
   const find = (requestId: string) =>
     deps.outbox.list(binding.userId).find((e) => e.requestId === requestId)
 
+  const lock =
+    deps.lock ??
+    ((name: string, fn: () => Promise<void>) =>
+      withCrossTabLock(name, fn, { ifAvailable: true }))
+
+  /** One tip, run only by the tab that holds its lock (rule 5). */
   async function job(entry: OutboxEntry): Promise<void> {
+    if (!bound()) return
+    const held = await lock(tipLockName(entry), () => run(entry))
+    if (held.ran) return
+    // 'held': another tab owns this tip, not a failure; this tab says it is
+    // being checked, and learns the end from the server. 'lost': the lock
+    // was taken away mid-run, so its outcome is not known here; the entry
+    // stays for the next resume and the server's answer.
+    // A request that failed in a browser that has locks proves nothing
+    // about the tip: another tab may be running it. Treated as held.
+    const locks = (deps.locksSupported ?? crossTabLocksSupported)()
+    if (
+      held.reason === 'held' ||
+      held.reason === 'lost' ||
+      (held.reason === 'unsupported' && locks)
+    ) {
+      if (bound()) deps.report(entry.requestId, { status: 'checking' })
+      return
+    }
+    if (held.reason !== 'unsupported') return
+    // No lock across tabs in this browser: nothing is sent from here.
+    const fresh = find(entry.requestId)
+    if (!fresh || !bound()) return
+    if (fresh.submit) deps.report(fresh.requestId, { status: 'checking' })
+    else if (deps.outbox.remove(fresh.requestId))
+      deps.report(fresh.requestId, { status: 'failed', code: NOT_SENT })
+  }
+
+  async function run(entry: OutboxEntry): Promise<void> {
     const c = bound()
     if (!c || c.keyId === null) return
+    // Read again under the lock: another tab may have ended or renamed it.
     const fresh = find(entry.requestId)
     if (!fresh || Date.now() - fresh.createdAt > OUTBOX_TTL_MS) return
     let current = fresh.requestId
@@ -139,7 +239,49 @@ export function createSendQueue(
     // saved by an earlier page, or one this job saved (a submit is sent only
     // after its save held). Known here, never read back from storage.
     let saved = !!fresh.submit
+    // Whether a voucher of this tip may have left the device: one an
+    // earlier page saved, or a submit call that got past the guard here.
+    let left = !!fresh.submit
+    const submitTip = guard(deps.convex.submitTip)
+    // A call with no answer after NO_ANSWER_MS is given up: the tip is not
+    // known (`onLimit`), and every later call of this run is refused at
+    // once, so the queue is free at the first limit. A late answer is not
+    // read; the server's answer for the request id ends the tip
+    // (lib/payments/reconcile.ts).
+    let unanswered = false
+    const limitMs = deps.noAnswerMs ?? NO_ANSWER_MS
+    const timed = <R>(call: () => Promise<R>, onLimit?: () => void) =>
+      unanswered
+        ? Promise.reject<R>(NO_ANSWER)
+        : new Promise<R>((resolve, reject) => {
+            const limit = setTimeout(() => {
+              unanswered = true
+              onLimit?.()
+              reject(NO_ANSWER)
+            }, limitMs)
+            call().then(
+              (value) => {
+                clearTimeout(limit)
+                resolve(value)
+              },
+              (error) => {
+                clearTimeout(limit)
+                reject(error)
+              }
+            )
+          })
+    // A voucher saved here that never left, stopped by the guard: it waits
+    // for its reader's press, like an unsigned tip (`waitsForReader`).
+    const holdIfUnsent = () => {
+      if (saved && !left) deps.outbox.update(current, { waiting: true })
+    }
     // The control waits on the id it sent; a fresh prepare renames the entry.
+    const first = fresh.originId ?? fresh.requestId
+    let past = fresh.pastIds ?? []
+    const ids = () => [...new Set([first, ...past, fresh.requestId, current])]
+    // Before anything is asked of the server: the other tabs can then
+    // always learn every id this tip has had.
+    deps.noteIds?.(ids())
     const report = (job: JobStatus) => {
       deps.report(fresh.requestId, job)
       if (current !== fresh.requestId) deps.report(current, job)
@@ -154,35 +296,61 @@ export function createSendQueue(
     try {
       outcome = await c.signer!.send(fresh, c.keyId, {
         // Each call checks the session again when it is made.
-        prepareTip: guard(deps.convex.prepareTip),
-        submitTip: guard(deps.convex.submitTip),
+        prepareTip: (args) => timed(() => guard(deps.convex.prepareTip)(args)),
+        submitTip: (args) => {
+          if (bound()) left = true
+          // Its voucher may be accepted: not known, said at once.
+          return timed(
+            () => submitTip(args),
+            () => {
+              if (sameReader()) report({ status: 'checking' })
+            }
+          )
+        },
         newRequestId: deps.newRequestId,
         saveSubmit: (requestId, submit) => {
           const kept = deps.outbox.update(requestId, { submit })
           if (kept) saved = true
           return kept
         },
+        // Saved before the press's first signature: every later signature
+        // for this press, on any resume, is bounded by it.
+        noteSignBase: (base) => deps.outbox.update(current, { signBase: base }),
         renameRequest: (from, to) => {
-          if (!deps.outbox.update(from, { requestId: to }))
+          // The old voucher belongs to the old request: never resent
+          // under the new one.
+          const before = [...new Set([...past, from])].filter(
+            (x) => x !== first
+          )
+          // The other tabs learn the new id before it is used; if the record
+          // cannot hold it, the new id is not used (the flow stops, the tip
+          // stays not known), so no tab ever reads a record missing an id.
+          if (deps.noteIds && !deps.noteIds([...ids(), to]))
+            throw new Error('Could not record the new tip request ID')
+          if (
+            !deps.outbox.update(from, {
+              requestId: to,
+              originId: first,
+              // Every id the tip has had stays with it.
+              pastIds: before,
+              submit: undefined,
+            })
+          )
             throw new Error('Could not save the new tip request ID')
+          past = before
           current = to
         },
       })
     } catch (error) {
-      // The session moved on before a call: nothing was asked of the
-      // server for another account, and the entry stays as it is.
-      if (error === NOT_THIS_READER) return
+      if (error === NOT_THIS_READER) holdIfUnsent()
       const n = (errors.get(fresh.requestId) ?? 0) + 1
       errors.set(fresh.requestId, n)
       if (current !== fresh.requestId) errors.set(current, n)
-      if (!bound()) return
+      if (!sameReader()) return
       if (saved) {
-        // It may have reached the server: leave it for resume.
-        report(
-          n >= maxErrors
-            ? { status: 'failed', code: 'UNCONFIRMED' }
-            : { status: 'sending' }
-        )
+        // It may have reached the server: leave it for resume, and for the
+        // server's answer for its request id (lib/payments/reconcile.ts).
+        report(n >= maxErrors ? { status: 'checking' } : { status: 'sending' })
         return
       }
       // No signed submit was saved, so none was sent: nothing left the
@@ -190,13 +358,38 @@ export function createSendQueue(
       finishRefusal(NOT_SENT)
       return
     }
-    if (!bound()) return
+    if (outcome.kind === 'refused' && outcome.code === 'NOT_THIS_READER')
+      holdIfUnsent()
+    // The end goes to this queue's reader even while the engine briefly
+    // lets no call start (a reconnect reloading the session); never to
+    // another reader.
+    if (!sameReader()) return
     if (outcome.kind === 'accepted') {
       report({ status: 'sent' })
       return
     }
-    if (outcome.kind === 'unconfirmed') return
+    // The signed voucher went and no answer came: not known until the
+    // server's answer for this request ends it.
+    if (outcome.kind === 'unconfirmed') {
+      report({ status: 'checking' })
+      return
+    }
     if (outcome.kind === 'refused' && KEEP_ON_REFUSAL.has(outcome.code)) return
+    // A voucher this job or an earlier page saved may have left: a refusal
+    // made on the device (NOT_SENT after a resend's save) proves nothing.
+    if (outcome.kind === 'refused' && outcome.code === NOT_SENT && saved) {
+      report({ status: 'checking' })
+      return
+    }
+    if (outcome.kind === 'refused' && tipOutcome(outcome.code) !== 'refused') {
+      // A code that is not a confirmed refusal (a duplicate reference, an
+      // unlisted code): after a signed submit it may have been accepted, so
+      // the entry stays for the answer for its request id. With nothing signed,
+      // nothing left the device.
+      if (saved) report({ status: 'checking' })
+      else finishRefusal(NOT_SENT)
+      return
+    }
     finishRefusal(
       outcome.kind === 'refused'
         ? outcome.code

@@ -13,6 +13,7 @@
 import { useSyncExternalStore } from 'react'
 import { fakePayments } from '../../../lib/payments/fake'
 import { convertedMoney, money } from '../../../lib/payments/money'
+import { paymentsStore } from '../../../lib/payments/store'
 import type {
   BalanceView,
   OwnTipsView,
@@ -31,12 +32,19 @@ export type Scenario =
   | 'unavailable'
   | 'failed'
   | 'failed-unknown'
+  /** An answer that is late: after 6 s of Sending, the money layer checks
+   * the tip ('checking') until the answer comes. */
+  | 'late'
   | 'needs-funds'
   | 'no-price'
   | 'own-article'
   | 'not-tippable'
   | 'loading'
   | 'device'
+  /** Tips paused: the backend's state is too old to accept a tip. */
+  | 'paused'
+  /** A balance, on a browser whose key storage cannot open. */
+  | 'no-key'
 
 const params = new URLSearchParams(location.search)
 export const scenario = (params.get('pay') ?? 'ready') as Scenario
@@ -68,6 +76,8 @@ let state = {
   available: scenario === 'needs-funds' ? 40 : 1840,
   online: navigator.onLine,
   phase: { phase: 'idle' } as TipPhase,
+  /** `device`: quick tips were set up here (the quick-tips stand-in). */
+  setUp: false,
 }
 const listeners = new Set<() => void>()
 const emit = () => listeners.forEach((listener) => listener())
@@ -75,6 +85,8 @@ const set = (next: Partial<typeof state>) => {
   state = { ...state, ...next }
   emit()
 }
+/** The quick-tips stand-in finished: this device can tip now. */
+export const setUpQuickTipsHere = () => set({ setUp: true })
 const subscribe = (listener: () => void) => {
   listeners.add(listener)
   return () => listeners.delete(listener)
@@ -101,7 +113,23 @@ function readOutbox(): Sent[] {
 }
 function writeOutbox(entries: Sent[]) {
   localStorage.setItem(OUTBOX, JSON.stringify(entries))
+  publishPending()
 }
+/** The store's list of this reader's tips with no answer yet, per article,
+ * as the engine publishes it from its outbox: one entry per tip. */
+function publishPending() {
+  const pending: Record<string, string[][]> = {}
+  for (const entry of readOutbox()) {
+    const article = (entry.target as { articleId: string }).articleId
+    ;(pending[article] ??= []).push([entry.requestId])
+  }
+  if (JSON.stringify(paymentsStore.get().pending) !== JSON.stringify(pending))
+    paymentsStore.set({ pending })
+}
+// Kept as the engine keeps it: a change elsewhere (a session read, say)
+// that clears the list is followed by the outbox's own again.
+paymentsStore.subscribe(publishPending)
+publishPending()
 
 async function post(entry: Sent): Promise<boolean> {
   const response = await fetch(`/api/tips?run=${run}`, {
@@ -146,6 +174,10 @@ function unavailable(): UnavailableReason | null {
     case 'own-article':
       return 'own-article'
     case 'device':
+      return state.setUp ? null : 'device'
+    case 'paused':
+      return 'settlement-off'
+    case 'no-key':
       return 'device'
     case 'not-tippable':
       return 'not-tippable'
@@ -161,8 +193,10 @@ const blocked: TipController['blocked'] =
       ? 'price'
       : null
 /** No amount fits: loading, signed out, unavailable or blocked. */
+// No balance: the layer has no amounts and no limits to offer, as live.
 const noAmount =
   blocked !== null ||
+  scenario === 'no-balance' ||
   scenario === 'loading' ||
   scenario === 'signed-out' ||
   scenario === 'unavailable'
@@ -183,16 +217,28 @@ async function tip(target: TipTarget) {
   const entry: Sent = { requestId, cents: state.cents, target }
   writeOutbox([...readOutbox(), entry])
   set({ phase: { phase: 'sending', requestId, amount } })
+  // A late answer: the money layer checks the tip while it waits.
+  const late =
+    scenario === 'late'
+      ? setTimeout(() => {
+          if (state.phase.phase === 'sending')
+            set({ phase: { phase: 'checking', requestId, amount } })
+        }, 6000)
+      : undefined
   let ok: boolean
   try {
+    // A refusal comes back from the server too: one round trip (held by
+    // `/api/hold` like an answer), so "Sending" shows first, as it does.
     ok =
       scenario === 'failed' || scenario === 'failed-unknown'
-        ? false
+        ? await fetch(`/api/wait?run=${run}`).then(() => false)
         : await post(entry)
   } catch {
     // No answer (a reload, a lost connection): the outcome is unknown, so
     // the tip stays in the outbox and stays "Sending".
     return
+  } finally {
+    clearTimeout(late)
   }
   writeOutbox(readOutbox().filter((e) => e.requestId !== requestId))
   // `failed`: a confirmed refusal (nothing was charged). `failed-unknown`:
@@ -232,13 +278,45 @@ function controller(target: TipTarget): TipController {
   }
 }
 
+/** The device as the layer reads it: `device` is not set up (`?key=` picks
+ * why: `none` by default); `no-key` cannot open key storage. */
+function deviceOf(): Partial<
+  Pick<BalanceView, 'device' | 'deviceReady' | 'deviceKind'>
+> {
+  if (scenario === 'no-key')
+    return {
+      device: 'unavailable',
+      deviceReady: false,
+      deviceKind: 'storage-unavailable',
+      // `?cause=no-lock`: the layer's reason (a newer field of the view).
+      ...((params.get('cause') === 'no-lock'
+        ? { deviceCause: 'no-lock' }
+        : {}) as object),
+    }
+  if (scenario === 'device')
+    return {
+      device: 'needs-setup',
+      deviceReady: false,
+      deviceKind: (params.get('key') ?? 'none') as BalanceView['deviceKind'],
+    }
+  return {}
+}
+
 function balanceView(s: typeof state): BalanceView {
   if (scenario === 'signed-out' || scenario === 'loading') return base.balance
   if (scenario === 'unavailable') return base.balance
   if (scenario === 'no-balance')
-    return { ...base.balance, status: 'none', available: money(0), amounts: [] }
+    return {
+      ...base.balance,
+      status: 'none',
+      available: money(0),
+      amounts: [],
+      limits: null,
+      ...deviceOf(),
+    }
   return {
     ...base.balance,
+    ...deviceOf(),
     available: scenario === 'no-price' ? null : convertedMoney(s.available),
     price: scenario === 'no-price' ? null : base.balance.price,
     noAmountReason:

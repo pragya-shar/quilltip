@@ -35,6 +35,7 @@ import {
   normalizePassageText,
   passageText,
 } from '../../../lib/passages/sentences'
+import { readingForm } from '../readingForm'
 
 export type TipSource = 'tips' | 'highlightTips'
 
@@ -195,6 +196,8 @@ async function identityOf(
     return { ...base, passageId: null, quote: null }
   }
   const article = await ctx.db.get(row.articleId)
+  // The reading form: the text the page cut the reader's line from.
+  const form = article ? readingForm(article.content) : null
   const { passageId, range } = await legacyPassageOf(
     {
       highlightId: row.highlightId,
@@ -202,15 +205,11 @@ async function identityOf(
       startOffset: row.startOffset,
       endOffset: row.endOffset,
     },
-    { _id: String(row.articleId), content: article?.content ?? null }
+    { _id: String(row.articleId), content: form }
   )
   const text =
-    range && article
-      ? passageText(
-          canonicalText(article.content),
-          range.startOffset,
-          range.endOffset
-        )
+    range && form
+      ? passageText(canonicalText(form), range.startOffset, range.endOffset)
       : row.highlightText
   const quote = normalizePassageText(text)
   return {

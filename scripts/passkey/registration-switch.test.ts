@@ -44,7 +44,12 @@ beforeAll(async () => {
   process.env.SITE_URL = ORIGIN
 })
 
-const KEYS = ['SPONSOR_PUBLIC_KEY', 'SPONSOR_ENABLED', 'PASSKEY_REGISTRATION']
+const KEYS = [
+  'SPONSOR_PUBLIC_KEY',
+  'SPONSOR_ENABLED',
+  'PASSKEY_REGISTRATION',
+  'PASSKEY_ADD',
+]
 let saved: Record<string, string | undefined> = {}
 beforeEach(() => {
   saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]))
@@ -55,6 +60,9 @@ beforeEach(() => {
   process.env.SPONSOR_PUBLIC_KEY = SPONSOR
   delete process.env.SPONSOR_ENABLED
   delete process.env.PASSKEY_REGISTRATION
+  // Adds open here, so this file's add tests see the registration switch
+  // alone; the add switch has its own tests (passkeys.test.ts).
+  process.env.PASSKEY_ADD = 'open'
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -142,6 +150,17 @@ const verified = (credentialId: string) => ({
 })
 
 describe('the registration switch', () => {
+  it('is told to the sign-in screen as it is: open only for "open"', async () => {
+    const t = newTest()
+    for (const value of [undefined, '', 'true', 'OPEN', ' open']) {
+      if (value === undefined) delete process.env.PASSKEY_REGISTRATION
+      else process.env.PASSKEY_REGISTRATION = value
+      expect(await t.query(api.passkeys.registrationIsOpen, {})).toBe(false)
+    }
+    open()
+    expect(await t.query(api.passkeys.registrationIsOpen, {})).toBe(true)
+  })
+
   for (const value of [undefined, '', 'true', '1', 'OPEN', ' open', 'yes']) {
     it(`is closed for ${JSON.stringify(value)}: beginRegistration writes nothing`, async () => {
       const t = newTest()
@@ -208,6 +227,8 @@ describe('the registration switch', () => {
           verified: verified('AAAAAAAAAAAAAAAAAAAAAA'),
           userHandle: 'h',
           username: null,
+          caller: null,
+          challengeId: 'unknown-challenge',
           rpId: RP,
           salt: newAccountSalt(),
         })
@@ -334,6 +355,7 @@ describe('the registration switch', () => {
             userId: who.userId,
             verified: verified('BBBBBBBBBBBBBBBBBBBBBB'),
             userHandle: 'h',
+            caller: null,
             rpId: RP,
             salt: newAccountSalt(),
           })
@@ -341,6 +363,164 @@ describe('the registration switch', () => {
       ).toBe('PASSKEY_UNAVAILABLE')
       expect((await counts(t)).credentials).toBe(0)
     })
+  })
+})
+
+describe('the switch for adding a passkey (PASSKEY_ADD)', () => {
+  /** An add's challenge and its answer, begun while adds are open. */
+  async function begunAdd(t: T, email: string) {
+    const who = await passwordAccount(t, email)
+    const begun = await who.as.mutation(api.passkeys.beginAddPasskey, {
+      origin: ORIGIN,
+    })
+    const made = await createCredential({
+      challenge: begun.options.challenge,
+      origin: ORIGIN,
+      rpId: RP,
+      userHandle: begun.options.user.id,
+    })
+    const add = (password = PASSWORD) =>
+      who.as.action(api.passkeys.addPasskey, {
+        challengeId: begun.challengeId,
+        response: JSON.stringify(made.response),
+        password,
+      })
+    return { who, begun, add }
+  }
+  const scheduledDeploys = (t: T) =>
+    t.run(async (ctx) =>
+      (await ctx.db.system.query('_scheduled_functions').collect()).filter(
+        (f) => f.name.includes('passkeyDeploy')
+      )
+    )
+
+  it('refuses every add while it is unset or not exactly "open", with registration open', async () => {
+    const values = [undefined, 'true', 'Open', ' open', '1']
+    for (const [i, value] of values.entries()) {
+      const t = newTest()
+      open()
+      const who = await passwordAccount(t, `switch${i}@example.test`)
+      if (value === undefined) delete process.env.PASSKEY_ADD
+      else process.env.PASSKEY_ADD = value
+      expect(
+        await code(
+          who.as.mutation(api.passkeys.beginAddPasskey, { origin: ORIGIN })
+        )
+      ).toBe('PASSKEY_UNAVAILABLE')
+      expect(
+        await code(
+          t.mutation(internal.passkeys.attachPasskey, {
+            userId: who.userId,
+            verified: verified('CCCCCCCCCCCCCCCCCCCCCC'),
+            userHandle: 'h',
+            caller: null,
+            rpId: RP,
+            salt: newAccountSalt(),
+          })
+        )
+      ).toBe('PASSKEY_UNAVAILABLE')
+      expect(await counts(t)).toMatchObject({ credentials: 0, challenges: 0 })
+      // Registration itself is not closed by it.
+      expect(await code(scriptRegister(t))).toBeNull()
+    }
+  })
+
+  it('closed after an add began: refused before the password and the challenge', async () => {
+    const t = newTest()
+    open()
+    const { begun, add } = await begunAdd(t, 'sw-late@example.test')
+    delete process.env.PASSKEY_ADD
+    expect(await code(add('Not-the-password-1'))).toBe('PASSKEY_UNAVAILABLE')
+    expect(await code(add())).toBe('PASSKEY_UNAVAILABLE')
+    const row = await t.run((ctx) => ctx.db.get(begun.challengeId))
+    expect(row?.usedAt).toBeUndefined()
+    expect((await counts(t)).credentials).toBe(0)
+    process.env.PASSKEY_ADD = 'open'
+    expect(await code(add())).toBeNull()
+    expect((await counts(t)).credentials).toBe(1)
+  })
+
+  it('an add that makes an account counts against the caps for everyone', async () => {
+    const t = newTest()
+    open()
+    const { add } = await begunAdd(t, 'caps1@example.test')
+    expect(await code(add())).toBeNull()
+    const hour = await t.run((ctx) =>
+      ctx.db
+        .query('rateLimits')
+        .withIndex('by_key', (q) => q.eq('key', 'passkey-accounts:hour'))
+        .unique()
+    )
+    expect(hour?.count).toBe(1)
+  })
+
+  it('at the cap: refused at the start, and at the end with no account and no deploy', async () => {
+    const t = newTest()
+    open()
+    const late = await begunAdd(t, 'caps2@example.test')
+    await t.run((ctx) =>
+      ctx.db.insert('rateLimits', {
+        key: 'passkey-accounts:hour',
+        windowStart: Date.now(),
+        count: 120,
+      })
+    )
+    const who = await passwordAccount(t, 'caps3@example.test')
+    expect(
+      await code(
+        who.as.mutation(api.passkeys.beginAddPasskey, { origin: ORIGIN })
+      )
+    ).toBe('ACCOUNTS_PAUSED')
+    const deploys = (await scheduledDeploys(t)).length
+    expect(await code(late.add())).toBe('ACCOUNTS_PAUSED')
+    expect((await counts(t)).credentials).toBe(0)
+    expect((await scheduledDeploys(t)).length).toBe(deploys)
+  })
+
+  it('a sign-in-only passkey (a wallet already verified) is not an account and is not counted', async () => {
+    const t = newTest()
+    open()
+    await t.run((ctx) =>
+      ctx.db.insert('rateLimits', {
+        key: 'passkey-accounts:hour',
+        windowStart: Date.now(),
+        count: 120,
+      })
+    )
+    const who = await passwordAccount(t, 'caps4@example.test')
+    await t.run((ctx) =>
+      ctx.db.patch(who.userId, {
+        stellarAddress: Keypair.random().publicKey(),
+        stellarAddressVerifiedAt: Date.now(),
+        stellarAddressVerifiedNetwork: 'Test SDF Network ; September 2015',
+      })
+    )
+    expect(
+      await t.mutation(internal.passkeys.attachPasskey, {
+        userId: who.userId,
+        verified: verified('DDDDDDDDDDDDDDDDDDDDDD'),
+        userHandle: 'h',
+        caller: null,
+        rpId: RP,
+        salt: newAccountSalt(),
+      })
+    ).toEqual({ withAccount: false })
+  })
+
+  it('is named only where it is read and documented, as a comment', () => {
+    const files = execFileSync('git', ['ls-files'], { encoding: 'utf8' })
+      .split('\n')
+      .filter(Boolean)
+      .filter(
+        (file) =>
+          !/^scripts\/passkey\/[^/]+\.test\.ts$/.test(file) &&
+          /\bPASSKEY_ADD\b/.test(readFileSync(file, 'utf8'))
+      )
+    expect(files.sort()).toEqual(['.env.example', 'convex/passkeys.ts'])
+    for (const line of readFileSync('.env.example', 'utf8')
+      .split('\n')
+      .filter((l) => /\bPASSKEY_ADD\b/.test(l)))
+      expect(line.trimStart().startsWith('#')).toBe(true)
   })
 })
 
@@ -378,6 +558,11 @@ describe('no tracked setting opens it', () => {
   it('is opened by the local test runner only for a local site', () => {
     const run = readFileSync('scripts/auth-e2e/run.ts', 'utf8')
     expect(run).toMatch(/\['PASSKEY_REGISTRATION', 'open'\]/)
-    expect(run).toMatch(/const baseURL = `http:\/\/127\.0\.0\.1:\$\{appPort\}`/)
+    // The site is the app the runner starts, at 127.0.0.1 only.
+    expect(run).toMatch(/const baseURL = app\.baseUrl\n/)
+    const helper = readFileSync('scripts/perf/production-app.ts', 'utf8')
+    expect(helper.match(/const baseUrl = .*/g)).toEqual([
+      'const baseUrl = `http://127.0.0.1:${port ?? 0}`',
+    ])
   })
 })

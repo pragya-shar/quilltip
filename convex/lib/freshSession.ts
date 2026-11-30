@@ -8,6 +8,9 @@
  *
  * Age is counted from the session row's `_creationTime`: Convex Auth keeps the
  * same session across token refreshes, and every sign-in makes a new one.
+ * A session is also fresh for ten minutes after its person confirmed their
+ * password on it (`convex/confirm.ts`, table `sessionConfirmations`): the
+ * same session and the same user only.
  */
 
 import { getAuthSessionId } from '@convex-dev/auth/server'
@@ -17,12 +20,40 @@ import type { QueryCtx } from '../_generated/server'
 export const FRESH_SESSION_MAX_AGE_MS = 10 * 60_000
 
 /** The code an older session gets, the same for every account kind. */
-export const SIGN_IN_AGAIN = 'SIGN_IN_AGAIN'
+export { SIGN_IN_AGAIN } from './signInAgain'
 
 /**
- * True when the caller's session belongs to `userId` and was made within
- * `FRESH_SESSION_MAX_AGE_MS` of `now`. A missing or unknown session is never
- * fresh.
+ * True when `sessionId` exists, belongs to `userId`, and was made within
+ * `FRESH_SESSION_MAX_AGE_MS` of `now` or confirmed (the newest
+ * `sessionConfirmations` row, same user) within it. For a caller that has
+ * the ids and no auth context of its own (`passkeys.addProof`).
+ */
+export async function isSessionFresh(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  sessionId: Id<'authSessions'>,
+  now: number = Date.now()
+): Promise<boolean> {
+  const session = await ctx.db.get(sessionId)
+  if (!session || session.userId !== userId) return false
+  if (now - session._creationTime <= FRESH_SESSION_MAX_AGE_MS) return true
+  // The newest confirmation of this session decides.
+  const row = await ctx.db
+    .query('sessionConfirmations')
+    .withIndex('by_session', (q) => q.eq('sessionId', sessionId))
+    .order('desc')
+    .first()
+  return (
+    !!row &&
+    row.userId === userId &&
+    row.at <= now &&
+    now - row.at <= FRESH_SESSION_MAX_AGE_MS
+  )
+}
+
+/**
+ * True when the caller's own session (from the auth context) is fresh for
+ * `userId` (`isSessionFresh`). A missing or unknown session is never fresh.
  */
 export async function hasFreshSession(
   ctx: QueryCtx,
@@ -33,10 +64,5 @@ export async function hasFreshSession(
   if (!raw) return false
   const sessionId = ctx.db.normalizeId('authSessions', raw)
   if (!sessionId) return false
-  const session = await ctx.db.get(sessionId)
-  return (
-    !!session &&
-    session.userId === userId &&
-    now - session._creationTime <= FRESH_SESSION_MAX_AGE_MS
-  )
+  return isSessionFresh(ctx, userId, sessionId, now)
 }

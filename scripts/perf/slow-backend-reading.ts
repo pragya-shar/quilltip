@@ -35,11 +35,7 @@ import { rmSync } from 'fs'
 import { join } from 'path'
 import { PUBLIC_READ_TIMEOUT_MS } from '../../lib/seo/publicReadTimeout'
 import { fixtureBackendBehaviour, startFixtureBackend } from './fixture-backend'
-import {
-  fixtureBackendPort,
-  perfPort,
-  startProductionApp,
-} from './production-app'
+import { fixtureBackendPort, startProductionApp } from './production-app'
 import { READING, wayHomeOn, type WayHome } from './no-script-reading'
 import { SURFACE_WAY_HOME } from './routes'
 import { OPENED_COOKIE } from '../../components/today/finished'
@@ -84,8 +80,11 @@ function coldCookie(path: string) {
 const RETRY_LINK = 'Try again'
 
 const CONVEX_PORT = fixtureBackendPort()
-const APP_PORT = await perfPort('PERF_APP_PORT')
-const BASE_URL = `http://127.0.0.1:${APP_PORT}`
+/**
+ * The app's address: the app this check starts, or PERF_BASE_URL when it
+ * starts none. Set once the app reports its port.
+ */
+let BASE_URL = process.env.PERF_BASE_URL ?? ''
 const ENGINES = (process.env.PERF_READING_ENGINES ?? 'chromium,webkit').split(
   ','
 )
@@ -252,7 +251,8 @@ async function main() {
     force: true,
   })
   const backend = startFixtureBackend(CONVEX_PORT)
-  const app = await startProductionApp(APP_PORT, BASE_URL, { backend })
+  const app = await startProductionApp({ portVar: 'PERF_APP_PORT', backend })
+  if (app) BASE_URL = app.baseUrl
   const browsers = new Map<string, Browser>()
   try {
     for (const engine of ENGINES)

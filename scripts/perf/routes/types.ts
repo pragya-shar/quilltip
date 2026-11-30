@@ -50,6 +50,18 @@ export function accountBudgetKb(account: FirstLoadAccount): number {
   return Math.ceil(Math.round(sum * 1000) / 100) / 10
 }
 
+/**
+ * The budget an account gives a route of this access: the account's sum,
+ * held to the ceiling (`FIRST_LOAD_CEILING_KB`). A base measured within
+ * 1 KB of the ceiling gets the ceiling, never more.
+ */
+export function accountBudgetWithinKb(
+  account: FirstLoadAccount,
+  access: keyof typeof FIRST_LOAD_CEILING_KB
+): number {
+  return Math.min(accountBudgetKb(account), FIRST_LOAD_CEILING_KB[access])
+}
+
 /** The account in words, for a failing check. */
 export function accountText(account: FirstLoadAccount): string {
   return [
@@ -72,15 +84,20 @@ export type PageLoadBudget = {
    * reported, not gated. The desktop profile is never gated. */
   lcpMobileMs?: number
   /**
-   * `false` only on a signed-in route whose largest paint is drawn from the
-   * browser's session (the session lives in the browser, so the server HTML
-   * cannot hold who is here or their figures). The check then reports, and
+   * `false` only on a route whose largest paint is drawn from what the
+   * browser holds: a signed-in route's session (the server HTML cannot hold
+   * who is here or their figures), or the Write desk's drafts kept on this
+   * device. The check then reports, and
    * does not gate, "LCP element is not in the server HTML"; every other
    * budget stays gated, and the server HTML must still hold the page's
    * heading and reserve the space, so nothing moves when the session
    * resolves (CLS stays gated). Public routes keep the rule.
    */
   lcpInServerHtml?: false
+  /** With `lcpInServerHtml: false` on a public route: its largest paint is
+   * drawn from what this device keeps (the Write desk's drafts, written
+   * signed out too), which no server can know. */
+  deviceHeld?: true
 }
 
 export type PageLoadRoute = {

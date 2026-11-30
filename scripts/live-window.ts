@@ -29,6 +29,12 @@ import { spawnSync } from 'child_process'
 import path from 'path'
 import { fileURLToPath } from 'url'
 
+import {
+  TAKE_OVER_LOCK_FLAG,
+  acquireLiveLock,
+  describeHolder,
+  type LiveLock,
+} from './lib/live-lock'
 import { prepareWindowBuild, type WindowBuild } from './lib/live-window-build'
 import {
   LIVE_WINDOW_APPROVAL_ENV,
@@ -75,6 +81,15 @@ export type LiveWindowDeps = {
   sha256: (file: string) => string
   /** Private copy of a restore archive, imported in place of the original. */
   stage: (file: string) => { path: string; cleanup: () => void }
+  /**
+   * The run lock for the deployment (scripts/lib/live-lock.ts), shared with
+   * the read-only tool. Throws NetworkGuardError when another run holds it.
+   */
+  lock: (request: {
+    operation: string
+    deployment: string
+    takeOver: boolean
+  }) => LiveLock
 }
 
 function defaultDeps(env: EnvLike): LiveWindowDeps {
@@ -122,12 +137,13 @@ function defaultDeps(env: EnvLike): LiveWindowDeps {
     },
     sha256: sha256File,
     stage: stageRestoreCopy,
+    lock: (request) => acquireLiveLock({ tool: 'live-window', ...request }),
   }
 }
 
 const USAGE = `Usage:
   bun scripts/live-window.ts check [<operation> <args>...]
-  bun scripts/live-window.ts run <operation> <args>...
+  bun scripts/live-window.ts run [--take-over-lock] <operation> <args>...
 
 ${LIVE_WINDOW_APPROVAL_ENV} format: ${LIVE_WINDOW_FORMAT}`
 
@@ -214,7 +230,10 @@ export function runLiveWindowCli(
   env: EnvLike = process.env,
   deps: LiveWindowDeps = defaultDeps(env)
 ): number {
-  const [command, ...args] = argv
+  const [command, ...rest] = argv
+  // `run --take-over-lock …`: take over a lock held from another host.
+  const takeOver = command === 'run' && rest[0] === TAKE_OVER_LOCK_FLAG
+  const args = takeOver ? rest.slice(1) : rest
   if (command === 'check') {
     const result = decide(args.length > 0 ? args : null, env, deps)
     if (!result) return 1
@@ -248,14 +267,14 @@ export function runLiveWindowCli(
   const { decision, facts } = result
   const request = decision.request
   if (!request) return 1
-  if (
-    !log(deps, { event: 'allowed', ...decisionFields(decision) }, facts.now)
-  ) {
-    return 1
-  }
-  console.warn(liveWindowWarning(decision, facts.now))
 
   if (!request.convexArgs) {
+    if (
+      !log(deps, { event: 'allowed', ...decisionFields(decision) }, facts.now)
+    ) {
+      return 1
+    }
+    console.warn(liveWindowWarning(decision, facts.now))
     console.log(
       `${request.operation} is a Convex dashboard step (Settings). Do it there now; this tool sends nothing.`
     )
@@ -267,11 +286,62 @@ export function runLiveWindowCli(
     return 0
   }
 
+  // One live run at a time: taken before the build, released at the end.
+  const lock = takeLock(deps, decision, args, takeOver)
+  if (!lock) return 1
   try {
+    if (
+      !log(deps, { event: 'allowed', ...decisionFields(decision) }, facts.now)
+    ) {
+      return 1
+    }
+    console.warn(liveWindowWarning(decision, facts.now))
     return runInBuild(args, env, decision, deps)
   } finally {
     deps.close()
+    lock.release()
   }
+}
+
+/** Takes the run lock, or prints and logs why not. Null when refused. */
+function takeLock(
+  deps: LiveWindowDeps,
+  decision: LiveWindowDecision,
+  args: string[],
+  takeOver: boolean
+): LiveLock | null {
+  let lock: LiveLock
+  try {
+    lock = deps.lock({
+      operation: describeLiveWindowArgs(args),
+      deployment: decision.approval.deployment,
+      takeOver,
+    })
+  } catch (error) {
+    if (!(error instanceof NetworkGuardError)) throw error
+    console.error(`${error.message}\nNothing was run.`)
+    log(
+      deps,
+      { event: 'refused', ...decisionFields(decision), codes: error.codes },
+      deps.facts().now
+    )
+    return null
+  }
+  if (lock.replaced) {
+    const replaced = describeHolder(lock.replaced)
+    console.warn(`Took over the run lock from ${replaced}.`)
+    if (
+      !log(
+        deps,
+        { event: 'takeover', ...decisionFields(decision), replaced },
+        deps.facts().now
+      )
+    ) {
+      lock.release()
+      return null
+    }
+  }
+  return lock
 }
 
 /**

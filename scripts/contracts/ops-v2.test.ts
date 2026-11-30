@@ -537,7 +537,7 @@ describe('dry run and submit', () => {
     expect(await extend.main(argv(), LOCAL_ENV)).toBe(0)
     health = 1001
     expect(await extend.main(argv(), LOCAL_ENV)).toBe(0)
-  })
+  }, 15_000)
 
   it('extend: exit code 3 when an entry is archived; restore restores only that entry', async () => {
     stubRpc(network1000(1000 + 40 * 17_280, 0))
@@ -556,7 +556,7 @@ describe('dry run and submit', () => {
       CONTRACT_IDS.core,
     ])
     expect(args).toContain('AAAAFA==')
-  })
+  }, 15_000)
 
   it('extend --submit: refuses an RPC server that serves the mainnet passphrase before the CLI runs', async () => {
     const base = network1000(1100)

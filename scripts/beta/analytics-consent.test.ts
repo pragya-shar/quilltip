@@ -18,9 +18,7 @@ const reporterLoads: Promise<unknown>[] = []
 
 vi.mock('../../components/analytics/analytics.css', () => ({}))
 vi.mock('next/navigation', () => ({ usePathname: () => '/articles' }))
-vi.mock('next/link', () => ({
-  default: (props: Record<string, unknown>) => createElement('a', props),
-}))
+vi.mock('next/link', () => import('../../e2e/fixtures/nft/link'))
 // next/dynamic loads the reporter on demand; here it loads at once.
 vi.mock('next/dynamic', () => ({
   default: (load: () => Promise<React.ComponentType>) =>

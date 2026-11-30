@@ -5,7 +5,10 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('next/navigation', () => ({ usePathname: () => '/tomas/ledger' }))
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/tomas/ledger',
+  useRouter: () => ({ push: () => {} }),
+}))
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
 vi.mock('@/system/components/TipControl', async () => {
@@ -94,6 +97,8 @@ const live = (tip: TipController): LiveTipValue => ({
   short: (m) => ({ ...m, display: formatMoney(m.cents, { short: true }) }),
   // As LiveTip works it out.
   outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
+  keyHold: 'unknown',
+  keyCause: null,
 })
 
 let root: Root
@@ -151,5 +156,22 @@ describe('the bar holds a second press for 400 ms', () => {
     act(() => vi.advanceTimersByTime(450))
     press()
     expect(tip.tip).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('the live controller before the payments shell attaches', () => {
+  it("'absent' keeps the first-paint face, and a press then is taken early and sent once", () => {
+    const absent = controller({ unavailable: 'absent' as never })
+    render({ live: live(absent) })
+    expect(
+      (host.querySelector('[data-when="held"]') as HTMLElement).textContent
+    ).not.toContain('not available')
+    press()
+    expect(absent.tip).not.toHaveBeenCalled()
+    expect(host.querySelector('[data-taken]')).not.toBeNull()
+    // The shell attaches: the press goes once, through the ready control.
+    const ready = controller()
+    render({ live: live(ready) })
+    expect(ready.tip).toHaveBeenCalledTimes(1)
   })
 })

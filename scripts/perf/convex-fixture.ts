@@ -3,6 +3,7 @@
 // without a backend or secrets. All text here is written for the fixture.
 
 import {
+  fallbackOpeningOf,
   firstSentence,
   minutesLeft,
   openingOf,
@@ -215,6 +216,7 @@ function todayOpening(at: number, exclude: unknown) {
       peek: opening.peek,
       shorter: shorterOpeningsOf(first.content, opening).map((cut) => ({
         words: cut.words,
+        ellipsis: cut.ellipsis,
         readMoreHref: `/${FIXTURE_WRITER}/${first.slug}#${readAnchor(cut.nextParagraph)}`,
         minutesLeft: minutesLeft(opening.totalWords - cut.words),
         peek: cut.peek,
@@ -301,6 +303,44 @@ export function answerFixtureQuery(
       return {
         value: todayOpening(Number(args.at) || BASE_TIME, args.exclude),
       }
+    case 'search:find': {
+      // The search page's read: the fixture writer when every word of the
+      // query is in their name or handle, and fixture articles whose title
+      // or text has every word.
+      const words = String(args.q ?? '')
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(Boolean)
+      if (words.length === 0)
+        return { value: { writers: [], articles: [], incomplete: false } }
+      const has = (text: string) =>
+        words.every((word) => text.toLowerCase().includes(word))
+      return {
+        value: {
+          writers: has(`${FIXTURE_AUTHOR.name} ${FIXTURE_WRITER}`)
+            ? [
+                {
+                  name: FIXTURE_AUTHOR.name,
+                  username: FIXTURE_WRITER,
+                  href: `/${FIXTURE_WRITER}`,
+                },
+              ]
+            : [],
+          articles: publishedRows()
+            .filter((a) => has(`${a.title} ${a.searchContent}`))
+            .slice(0, 20)
+            .map((article) => ({
+              articleId: article._id,
+              title: article.title,
+              href: `/${FIXTURE_WRITER}/${article.slug}`,
+              first: firstSentence(openingOf(article.content)!.paragraphs[0]!),
+              writer: { name: FIXTURE_AUTHOR.name, username: FIXTURE_WRITER },
+              readMinutes: article.readTime,
+            })),
+          incomplete: false,
+        },
+      }
+    }
     case 'articles:listArticles': {
       const articles = publishedRows()
       return {
@@ -316,8 +356,55 @@ export function answerFixtureQuery(
     }
     case 'articles:getReadNextArticles':
       return { value: readNextFixture(args) }
+    case 'writerPage:page':
+      return { value: writerPageFixture(args) }
+    // No line of the fixture articles has a public count.
+    case 'passages:byWriter':
+      return { value: [] }
     default:
       return undefined
+  }
+}
+
+// --- The writer package's answers (writer page) ------------------------
+// `writerPage.page` for /fixture-writer: the writer's public fields and the
+// published fixture articles, newest first, in the query's shape.
+function writerPageFixture(args: QueryArgs) {
+  if (args.username !== writerHandle) return null
+  const limit = Math.max(1, Math.min(100, Number(args.limit) || 10))
+  const rows = [...publishedRows()].sort(
+    (a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0)
+  )
+  return {
+    writer: {
+      userId: FIXTURE_AUTHOR.id,
+      username: FIXTURE_WRITER,
+      name: FIXTURE_AUTHOR.name,
+      bio: 'Writes short stories about streets and the people on them.',
+      avatar: null,
+      // As its user read: no verified address.
+      payTo: null,
+    },
+    articles: rows.slice(0, limit).map((article) => {
+      // As the query: the opening, else the fallback, else no sentence.
+      const lead = (
+        openingOf(article.content) ?? fallbackOpeningOf(article.content)
+      )?.paragraphs[0]
+      return {
+        articleId: article._id,
+        slug: article.slug,
+        title: article.title,
+        href: `/${FIXTURE_WRITER}/${article.slug}`,
+        first: lead ? firstSentence(lead) : '',
+        readMinutes: article.readTime,
+        publishedAt: article.publishedAt ?? 0,
+        updatedAt: article.updatedAt,
+        ...(article.contentVersion !== undefined
+          ? { contentVersion: article.contentVersion }
+          : {}),
+      }
+    }),
+    more: rows.length > limit,
   }
 }
 

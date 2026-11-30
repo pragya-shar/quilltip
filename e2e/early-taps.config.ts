@@ -14,6 +14,7 @@ export default defineConfig({
     'early-taps.spec.ts',
     'server-forms.spec.ts',
     'site-chrome-glyphs.spec.ts',
+    'not-found-pages.spec.ts',
   ],
   globalSetup: './global-setup.ts',
   fullyParallel: true,

@@ -7,6 +7,10 @@ import type { ActivityItem } from '@/lib/pocket/types'
  * "You were not charged" is said only when nothing of the tip was paid.
  */
 
+/** A tip kept through a sign-out keeps no words of its own: this title, no
+ * writer and no line. */
+export const KEPT_TITLE = 'A tip from before you signed out'
+
 export type RowWords = {
   /** How the row draws (ActivityRow): sending, pending, done or failed. */
   status: ActivityStatus
@@ -25,12 +29,21 @@ export function rowWords(item: ActivityItem): RowWords {
   const reader = item.role === 'reader'
   switch (item.status) {
     case 'sending':
-      // Kept unsent through an account switch: it goes only on a press.
+      // Kept unsent (another sign-in, the same reader signed in again, or
+      // a voucher stopped before it left): it goes only on a press. No
+      // cause is given, and nothing about money.
       if (item.waiting)
         return {
           status: 'pending',
           short: 'Waiting for you',
-          long: 'Not sent. You switched accounts before it went. Send it now, or leave it and it ends in a few minutes.',
+          long: 'Not sent yet. Send it now, or leave it and it is cancelled within a few minutes.',
+        }
+      // Signed and sent, its answer lost: no promise about money either way.
+      if (item.checking)
+        return {
+          status: 'sending',
+          short: 'Checking your tip',
+          long: 'Checking your tip. Nothing new is sent for it.',
         }
       return {
         status: 'sending',

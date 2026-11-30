@@ -24,6 +24,7 @@ import {
   internalQuery,
   query,
   type MutationCtx,
+  type QueryCtx,
 } from './_generated/server'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { internal } from './_generated/api'
@@ -51,7 +52,8 @@ export function utcDay(now: number): string {
   return new Date(now).toISOString().slice(0, 10)
 }
 
-async function daySpent(ctx: MutationCtx, day: string) {
+/** Fees paid today, as booked when each request finished. */
+export async function daySpent(ctx: QueryCtx, day: string) {
   const row = await ctx.db
     .query('sponsorDays')
     .withIndex('by_day', (q) => q.eq('day', day))
@@ -69,9 +71,9 @@ async function addDaySpent(ctx: MutationCtx, day: string, fee: bigint) {
 
 /**
  * Fees committed today but not yet paid: what open requests may still cost.
- * Uses the mutation's own clock, never a caller's.
+ * Uses the function's own clock, never a caller's.
  */
-async function dayCommitted(ctx: MutationCtx, day: string) {
+export async function dayCommitted(ctx: QueryCtx, day: string) {
   const now = Date.now()
   let sum = BigInt(0)
   for (const status of ['prepared', 'submitting', 'pending'] as const) {
@@ -577,13 +579,26 @@ export const passkeyTipAvailable = query({
   handler: async (ctx): Promise<boolean> => {
     if (process.env.SPONSOR_ENABLED?.trim() !== 'true') return false
     if (process.env.PRACTICE_GRANTS_ENABLED?.trim() !== 'true') return false
-    for (const service of ['sponsor', 'practice']) {
-      const row = await ctx.db
-        .query('signerReadiness')
-        .withIndex('by_service', (q) => q.eq('service', service))
-        .unique()
-      if (!row?.ready) return false
-    }
-    return true
+    return (await signerReadinessRows(ctx)) !== null
   },
 })
+
+/**
+ * The sponsor's and the practice treasury's readiness rows when both are
+ * ready, or null (`passkeyTipAvailable`, `practiceOffer.offer`).
+ */
+export async function signerReadinessRows(ctx: QueryCtx): Promise<{
+  sponsor: Doc<'signerReadiness'>
+  practice: Doc<'signerReadiness'>
+} | null> {
+  const rows: Record<string, Doc<'signerReadiness'>> = {}
+  for (const service of ['sponsor', 'practice']) {
+    const row = await ctx.db
+      .query('signerReadiness')
+      .withIndex('by_service', (q) => q.eq('service', service))
+      .unique()
+    if (!row?.ready) return null
+    rows[service] = row
+  }
+  return { sponsor: rows.sponsor!, practice: rows.practice! }
+}

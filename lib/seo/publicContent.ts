@@ -210,6 +210,23 @@ export const getPublicProfileArticles = cache(
 )
 
 /**
+ * The writer page's one read (`writerPage.page`): the writer and their
+ * newest `limit` published articles. Null for an unknown handle, undefined
+ * when the backend could not be reached in time.
+ */
+export const getWriterPage = cache(async (username: string, limit: number) => {
+  try {
+    return await publicQuery(await pageReadLimit(), api.writerPage.page, {
+      username,
+      limit,
+    })
+  } catch (error) {
+    console.error('Server writer page fetch failed', error)
+    return undefined
+  }
+})
+
+/**
  * When a writer page is missing, checks whether the handle moved (an earlier
  * handle or different letter case). Returns the new path, null when the
  * handle did not move, or undefined when the lookup failed or ran out of

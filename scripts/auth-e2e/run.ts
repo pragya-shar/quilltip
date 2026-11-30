@@ -44,8 +44,8 @@ import { api } from '../../convex/_generated/api'
 import { assertScriptConvexDeployAllowed } from '../lib/network-guard'
 import {
   launchProductionApp,
-  perfPort,
   stopWithThisProcess,
+  type ProductionApp,
   type StartOptions,
 } from '../perf/production-app'
 import type { SuiteSecrets } from './scrub-failure-notes'
@@ -208,17 +208,18 @@ export async function ensurePinnedLocalBackend(): Promise<void> {
 }
 
 /**
- * Serves the build with `next start`, through the perf checks' helper: it
- * stops when the port already answers, when the server serves another build
- * than .next/BUILD_ID, or when the app does not answer at localhost, and the
- * server stops with this process.
+ * Serves the build with `next start`, through the perf checks' helper: on
+ * AUTH_E2E_PORT, or on a port the app picks and reports. It stops when that
+ * named port already answers or is taken, when the server serves another
+ * build than .next/BUILD_ID, or when the app does not answer at localhost,
+ * and the server stops with this process.
  */
 export function startApp(
-  port: number,
   env: Record<string, string>,
-  testOptions: Pick<StartOptions, 'command' | 'buildDir'> = {}
-): Promise<ChildProcess> {
-  return launchProductionApp(port, `http://127.0.0.1:${port}`, {
+  testOptions: Pick<StartOptions, 'command' | 'buildDir' | 'port'> = {}
+): Promise<ProductionApp> {
+  return launchProductionApp({
+    portVar: 'AUTH_E2E_PORT',
     env,
     buildDir: resolve(repoRoot, '.next'),
     ...testOptions,
@@ -379,13 +380,10 @@ async function main(): Promise<number> {
       fail('the local backend URL was not written to .env.local')
     }
 
-    const appPort = await perfPort('AUTH_E2E_PORT')
-    const baseURL = `http://127.0.0.1:${appPort}`
     const { privateKey, jwks } = await signingKey()
     for (const [name, value] of [
       ['JWT_PRIVATE_KEY', privateKey],
       ['JWKS', jwks],
-      ['SITE_URL', baseURL],
       // The deployer passkey accounts are derived from. Only its public key:
       // the sponsor stays off here, so nothing is ever deployed.
       ['SPONSOR_PUBLIC_KEY', Keypair.random().publicKey()],
@@ -421,7 +419,15 @@ async function main(): Promise<number> {
       runOrFail(['x', 'next', 'build'], appEnv)
       writeFileSync(builtFor, convexUrl!)
     }
-    children.push(await startApp(appPort, appVars))
+    // The app picks its port (or takes AUTH_E2E_PORT), so SITE_URL follows
+    // it. Only sign-in redirects read SITE_URL; the sign-up above does not.
+    const app = await startApp(appVars)
+    children.push(app)
+    const baseURL = app.baseUrl
+    runOrFail(
+      ['x', 'convex', 'env', 'set', 'SITE_URL', '--', baseURL],
+      convexEnv
+    )
 
     return runSuite(
       playwrightArgs,

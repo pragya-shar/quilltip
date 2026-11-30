@@ -4,10 +4,14 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TipControl } from '@/system/components/TipControl'
 import {
-  phaseAfterFailure,
-  phaseAfterReceipt,
+  TIP_UNCONFIRMED_WORDS,
+  buttonAmount,
+  pressHoldAfter,
+  tipNote,
   type TipControlPhase,
 } from '@/system/money/tip'
+import { phaseAfterReceipt } from '@/system/money/tipReceipt'
+import { phaseAfterFailure } from '@/system/money/tipOutcome'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -41,6 +45,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+let balanceOpened = 0
 const render = (state: TipControlPhase) =>
   act(() =>
     root.render(
@@ -51,6 +56,9 @@ const render = (state: TipControlPhase) =>
         onAmountChange: () => {},
         onTip: () => {
           sent++
+        },
+        onOpenBalance: () => {
+          balanceOpened++
         },
         recipient: 'Jo Bell',
       })
@@ -132,5 +140,79 @@ describe('a tip that is not known', () => {
     act(() => vi.advanceTimersByTime(600))
     act(() => button().click())
     expect(sent).toBe(1)
+  })
+})
+
+describe('a tip that could not be confirmed here', () => {
+  const unconfirmed: TipControlPhase = { phase: 'unconfirmed', amount: three }
+
+  it('has its note and the usual amount, with no word about money', () => {
+    expect(tipNote(unconfirmed)).toBe(TIP_UNCONFIRMED_WORDS)
+    expect(TIP_UNCONFIRMED_WORDS).not.toMatch(/charged|Sent|back in your/)
+    expect(buttonAmount(unconfirmed, two)).toBe(two)
+    expect(pressHoldAfter('unconfirmed')).toBe(500)
+  })
+
+  it('opens Balance from the main button, never a tip; "Tip $3 again" is the separate choice', () => {
+    balanceOpened = 0
+    let again = 0
+    act(() =>
+      root.render(
+        createElement(TipControl, {
+          state: { phase: 'checking', amount: three },
+          amount: three,
+          amounts: [three],
+          onAmountChange: () => {},
+          onTip: () => {
+            sent++
+          },
+          onShowBalance: () => {
+            balanceOpened++
+          },
+          onTipAgain: () => {
+            again++
+          },
+          recipient: 'Jo Bell',
+        })
+      )
+    )
+    act(() =>
+      root.render(
+        createElement(TipControl, {
+          state: unconfirmed,
+          amount: three,
+          amounts: [three],
+          onAmountChange: () => {},
+          onTip: () => {
+            sent++
+          },
+          onShowBalance: () => {
+            balanceOpened++
+          },
+          onTipAgain: () => {
+            again++
+          },
+          recipient: 'Jo Bell',
+        })
+      )
+    )
+    const note = host.querySelector('.qt-tip__note') as HTMLElement
+    expect(note.textContent).toBe(TIP_UNCONFIRMED_WORDS)
+    expect(document.activeElement).toBe(note)
+    expect(allText()).not.toMatch(/not charged|Sent/)
+    const byText = (t: RegExp) =>
+      [...host.querySelectorAll('button')].find((b) =>
+        t.test(b.textContent ?? '')
+      )!
+    // A tap already on its way when the state came does nothing.
+    act(() => byText(/^Open Balance/).click())
+    expect(balanceOpened).toBe(0)
+    act(() => vi.advanceTimersByTime(600))
+    act(() => byText(/^Open Balance/).click())
+    expect(balanceOpened).toBe(1)
+    expect(sent).toBe(0)
+    act(() => byText(/^Tip \$3 again$/).click())
+    expect(again).toBe(1)
+    expect(sent).toBe(0)
   })
 })

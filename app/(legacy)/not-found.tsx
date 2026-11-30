@@ -1,6 +1,15 @@
+import type { Metadata } from 'next'
 import Link from 'next/link'
 import { FailurePageShell } from '@/components/error/FailurePageShell'
 import { NotFoundScreen } from '@/components/error/NotFoundScreen'
+
+// noindex: the host that serves the prerendered 404 adds no robots tag of
+// its own. No title here, not even the site default: NotFoundScreen renders
+// the page's one <title>, "Page not found" or "Writer not found" (#731).
+export const metadata: Metadata = {
+  title: null,
+  robots: { index: false },
+}
 
 export default function NotFound() {
   return (

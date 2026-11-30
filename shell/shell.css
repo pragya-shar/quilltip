@@ -239,6 +239,26 @@
   :root:has(.qt-pushed__header) {
     --qt-pushed-header-h: var(--qt-hit);
   }
+  /* The sheet layer did not load (shell/SheetHost.tsx): a small notice
+   * above the bars, with Try again and Close. */
+  .qt-sheet-unloaded {
+    position: fixed;
+    inset-inline: var(--qt-gutter);
+    inset-block-end: calc(var(--qt-safe-bottom) + var(--qt-space-8));
+    z-index: var(--qt-z-sheet);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--qt-space-3);
+    padding: var(--qt-space-4);
+    border-radius: var(--qt-radius-toast);
+    background: var(--qt-paper);
+    box-shadow: var(--qt-shadow-float);
+  }
+  .qt-sheet-unloaded p {
+    flex: 1 1 100%;
+    margin: 0;
+  }
   .qt-pushed__header {
     min-block-size: var(--qt-hit);
     position: sticky;

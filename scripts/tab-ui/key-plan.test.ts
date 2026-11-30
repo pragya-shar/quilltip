@@ -5,6 +5,8 @@ import {
   keyPlan,
   localKeyIds,
   pendingLocalKey,
+  withKeyProtection,
+  type DeviceKeyView,
 } from '../../lib/tab-ui/key-plan'
 import { DAY_LEDGERS, type LocalSessionKeyInfo } from '../../lib/stellar/v2/tab'
 import { xlm } from '../../lib/tab-ui/amounts'
@@ -166,5 +168,57 @@ describe('pendingLocalKey', () => {
       ])?.publicKey
     ).toBe('bb')
     expect(pendingLocalKey([])).toBeNull()
+  })
+
+  it('never returns an in-page (extractable) key: a new key is protected (#764)', () => {
+    const inPage = { extractable: true, backend: 'noble' as const }
+    expect(
+      pendingLocalKey([
+        local('aa', [], { createdAt: 1 }),
+        local('bb', [], { createdAt: 2, ...inPage }),
+      ])?.publicKey
+    ).toBe('aa')
+    expect(pendingLocalKey([local('bb', [], inPage)])).toBeNull()
+  })
+})
+
+describe('withKeyProtection (#764)', () => {
+  const views: DeviceKeyView[] = [
+    { kind: 'ready', keyId: 1, renewSoon: false },
+    { kind: 'unchecked', keyId: 1 },
+    { kind: 'pending' },
+    { kind: 'storage-unavailable' },
+    { kind: 'none' },
+    { kind: 'other-device', keyId: 1 },
+    { kind: 'gone', keyId: 1 },
+    { kind: 'expired', keyId: 1 },
+    { kind: 'revoked', keyId: 1 },
+    { kind: 'stopped', keyId: 1 },
+  ]
+
+  it('without an answer, or with support, every view stays as it is', () => {
+    for (const view of views) {
+      expect(withKeyProtection(view, undefined)).toBe(view)
+      expect(withKeyProtection(view, 'supported')).toBe(view)
+    }
+  })
+
+  it('in a browser that cannot hold a protected key, a view without a usable key here is unprotected', () => {
+    expect(
+      views.map((view) => withKeyProtection(view, 'unsupported').kind)
+    ).toEqual([
+      // A registered key this browser holds and can use keeps working.
+      'ready',
+      'unchecked',
+      // A pending key here is in-page, and is never registered now.
+      'unprotected',
+      'storage-unavailable',
+      'unprotected',
+      'unprotected',
+      'unprotected',
+      'unprotected',
+      'unprotected',
+      'unprotected',
+    ])
   })
 })

@@ -14,17 +14,15 @@
 
 import { spawn } from 'child_process'
 import { startFixtureBackend } from './fixture-backend'
-import {
-  fixtureBackendPort,
-  perfPort,
-  startProductionApp,
-} from './production-app'
+import { fixtureBackendPort, startProductionApp } from './production-app'
 
 const CONVEX_PORT = fixtureBackendPort()
 const external = !!process.env.PLAYWRIGHT_BASE_URL
-const BASE_URL =
-  process.env.PLAYWRIGHT_BASE_URL ??
-  `http://127.0.0.1:${await perfPort('EARLY_TAPS_APP_PORT')}`
+/**
+ * The app's address: PLAYWRIGHT_BASE_URL, or the app this check starts. Set
+ * once the app reports its port.
+ */
+let BASE_URL = process.env.PLAYWRIGHT_BASE_URL ?? ''
 
 async function waitForApp(): Promise<void> {
   const deadline = Date.now() + 60_000
@@ -50,10 +48,13 @@ async function main(): Promise<number> {
   const backend = external ? undefined : startFixtureBackend(CONVEX_PORT)
   let app: Awaited<ReturnType<typeof startProductionApp>>
   try {
-    if (backend)
-      app = await startProductionApp(Number(new URL(BASE_URL).port), BASE_URL, {
+    if (backend) {
+      app = await startProductionApp({
+        portVar: 'EARLY_TAPS_APP_PORT',
         backend,
       })
+      if (app) BASE_URL = app.baseUrl
+    }
     // A server already running may still be starting.
     await waitForApp()
     // Warm the routes, so a cold start cannot race the first assertions.

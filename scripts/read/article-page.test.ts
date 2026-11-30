@@ -46,13 +46,7 @@ vi.mock('convex/react', () => ({
   useMutation: () => async () => null,
   useConvexAuth: () => ({ isLoading: true, isAuthenticated: false }),
 }))
-vi.mock('next/link', async () => {
-  const { createElement } = await import('react')
-  return {
-    default: ({ href, children }: { href: string; children: unknown }) =>
-      createElement('a', { href }, children as never),
-  }
-})
+vi.mock('next/link', () => import('../../e2e/fixtures/system/link'))
 
 const { default: ArticlePage, generateMetadata } =
   await import('../../app/(app)/(public)/[username]/[slug]/page')

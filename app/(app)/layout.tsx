@@ -15,6 +15,7 @@ import { DeferredPaymentsShell } from '@/shell/DeferredPaymentsShell'
 import { PaymentsSlot } from '@/shell/PaymentsSlot'
 import { SheetHost } from '@/shell/SheetHost'
 import { PRE_PAINT_SCRIPT } from '@/shell/prePaint'
+import { EARLY_TIP_SCRIPT } from '@/shell/earlyTipScript'
 import { READING_INPUT_SCRIPT } from '@/components/read/readingInput'
 import { NONCE_HEADER } from '@/lib/security/contentSecurityPolicy'
 import { SITE_NAME, SITE_ORIGIN } from '@/lib/seo/siteMetadata'
@@ -62,11 +63,12 @@ export default async function AppRootLayout({
     >
       <head>
         {/* Before paint: the stored theme, and whether a session token
-            is held (shell/prePaint.ts). */}
+            is held (shell/prePaint.ts); a tip pressed before the scripts
+            run (shell/earlyTip.ts). */}
         <script
           nonce={nonce}
           dangerouslySetInnerHTML={{
-            __html: PRE_PAINT_SCRIPT + READING_INPUT_SCRIPT,
+            __html: PRE_PAINT_SCRIPT + READING_INPUT_SCRIPT + EARLY_TIP_SCRIPT,
           }}
         />
       </head>

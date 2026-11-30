@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { getFunctionName, type FunctionReference } from 'convex/server'
 import { passwordMeetsRule } from '../../../lib/validations/password-rules'
 
 // Stands in for Convex Auth in the sign-in fixture, behind the same two
@@ -7,6 +8,9 @@ import { passwordMeetsRule } from '../../../lib/validations/password-rules'
 // /signin. One account exists: reader@example.com / Correct1horse.
 //   ?offline     every sign-in fails as a network error
 //   ?slow-confirm  the backend answers the new token after 1.2 s
+//   ?as-reader   the page opens signed in as reader@example.com
+//   ?auth-gate   each sign-in call waits until the test calls
+//                window.releaseAuth() (once per call)
 // A successful sign-in resolves first and the session is confirmed a
 // moment later, as with a new token the backend has not answered yet.
 
@@ -17,6 +21,10 @@ type State = {
   authenticated: boolean
   accounts: Record<string, string>
   signIns: number
+  /** The signed-in account's email, as users.getCurrentUser answers it. */
+  email?: string
+  /** The held session was confirmed (convex/confirm.ts): it is fresh. */
+  confirmed?: boolean
 }
 
 function read(): State {
@@ -27,9 +35,10 @@ function read(): State {
     // Fall through to a fresh state.
   }
   return {
-    authenticated: false,
+    authenticated: params.has('as-reader'),
     accounts: { 'reader@example.com': 'Correct1horse' },
     signIns: 0,
+    ...(params.has('as-reader') ? { email: 'reader@example.com' } : {}),
   }
 }
 let state = read()
@@ -72,6 +81,10 @@ async function signIn(
   }
 ) {
   await wait(250)
+  if (params.has('auth-gate'))
+    await new Promise<void>((resolve) => {
+      ;(window as unknown as { releaseAuth?: () => void }).releaseAuth = resolve
+    })
   if (params.has('offline')) throw new TypeError('Failed to fetch')
   const email = params_.email.toLowerCase()
   // Asking for a code answers the same for any email.
@@ -112,7 +125,13 @@ async function signIn(
   }
   // The token is held; the backend answers it a moment later.
   setTimeout(
-    () => write({ ...state, authenticated: true, signIns: state.signIns + 1 }),
+    () =>
+      write({
+        ...state,
+        authenticated: true,
+        signIns: state.signIns + 1,
+        email,
+      }),
     params.has('slow-confirm') ? 1200 : 300
   )
   return { signingIn: true }
@@ -122,6 +141,9 @@ async function signOut() {
   await wait(50)
   write({ ...state, authenticated: false })
 }
+
+/** The stand-in sign-in, for the passkey stand-in (passkeyFlow.ts). */
+export const fixtureSignIn = signIn
 
 export function useAuthActions() {
   return { signIn, signOut }
@@ -140,16 +162,140 @@ export function useConvexAuth() {
 export const fixtureAuth = {
   isAuthenticated: () => state.authenticated,
   signIns: () => state.signIns,
+  /** As the server's freshness check: the held session was confirmed. */
+  isFresh: () => state.authenticated && state.confirmed === true,
+  subscribe(listener: () => void) {
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+    }
+  },
 }
+;(window as unknown as { signinFixtureState: () => State }).signinFixtureState =
+  () => state
 
 // The shell's balance asks for these since the balance page merged. This
 // fixture has no backend: no client, no answers, nothing sent.
+// As convex/confirm.ts: the caller's own password marks the held session
+// fresh; the session is not replaced (no sign-in is counted).
+async function confirmPassword({ password }: { password: string }) {
+  await wait(250)
+  if (params.has('offline')) throw new TypeError('Failed to fetch')
+  if (!state.authenticated || !state.email)
+    throw Object.assign(new Error('Server Error'), { data: 'NOT_SIGNED_IN' })
+  if (state.accounts[state.email] !== password)
+    throw Object.assign(new Error('Server Error'), {
+      data: 'INVALID_CREDENTIALS',
+    })
+  write({ ...state, confirmed: true })
+  return { fresh: fixtureAuth.isFresh() }
+}
+const nameOf = (fn: unknown) => {
+  try {
+    return getFunctionName(fn as FunctionReference<'query'>)
+  } catch {
+    return ''
+  }
+}
+
 export function useConvex() {
   return null
 }
 
-export function useQuery() {
-  return undefined
+// The signed-in person's own row (users.getCurrentUser), for the confirm
+// sheet; every other query has no answer.
+const currentUser = () =>
+  state.authenticated && state.email
+    ? { _id: 'user-reader', email: state.email }
+    : null
+export function useQuery(fn?: FunctionReference<'query'>) {
+  // The throwing read fails the way convex's useQuery does for an error, so
+  // the failing-read test catches a form that goes back to it.
+  if (
+    params.get('passkey-registration') === 'error' &&
+    fn &&
+    getFunctionName(fn) === 'passkeys:registrationIsOpen'
+  )
+    throw new Error('Could not find public function')
+  const wanted = (() => {
+    try {
+      return fn ? getFunctionName(fn) === 'users:getCurrentUser' : false
+    } catch {
+      return false
+    }
+  })()
+  const user = useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    () => (wanted ? JSON.stringify(currentUser()) : 'undefined')
+  )
+  return user === 'undefined' ? undefined : JSON.parse(user)
+}
+
+// The passkey registration switch (passkeys.registrationIsOpen), through
+// the non-throwing read. `?passkey-registration=`: unset or `closed`
+// answers false; `open` answers true; `pending` never answers; `error`
+// fails as a backend without the function does; `late-open` answers true
+// after 1.5 s (window.registrationAnswered turns true then).
+const registration = params.get('passkey-registration')
+let registrationAnswered = registration !== 'late-open'
+;(window as unknown as { registrationAnswered: boolean }).registrationAnswered =
+  registrationAnswered
+if (!registrationAnswered)
+  window.setTimeout(() => {
+    registrationAnswered = true
+    ;(
+      window as unknown as { registrationAnswered: boolean }
+    ).registrationAnswered = true
+    for (const listener of listeners) listener()
+  }, 1500)
+type QueryState =
+  | { status: 'pending' }
+  | { status: 'success'; data: unknown }
+  | { status: 'error'; error: Error }
+function registrationState(): QueryState {
+  if (registration === 'pending' || !registrationAnswered)
+    return { status: 'pending' }
+  if (registration === 'error')
+    return {
+      status: 'error',
+      error: new Error('Could not find public function'),
+    }
+  return {
+    status: 'success',
+    data: registration === 'open' || registration === 'late-open',
+  }
+}
+const PENDING: QueryState = { status: 'pending' }
+let lastState: QueryState = PENDING
+export function useQuery_experimental({
+  query,
+  args,
+}: {
+  query: FunctionReference<'query'>
+  args: unknown
+}): QueryState {
+  const wanted = (() => {
+    try {
+      return getFunctionName(query) === 'passkeys:registrationIsOpen'
+    } catch {
+      return false
+    }
+  })()
+  return useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    () => {
+      if (!wanted || args === 'skip') return PENDING
+      const next = registrationState()
+      if (JSON.stringify(next) !== JSON.stringify(lastState)) lastState = next
+      return lastState
+    }
+  )
 }
 
 export function usePaginatedQuery() {
@@ -160,6 +306,7 @@ export function useMutation() {
   return async () => undefined
 }
 
-export function useAction() {
+export function useAction(fn?: unknown) {
+  if (nameOf(fn) === 'confirm:confirmPassword') return confirmPassword
   return async () => undefined
 }

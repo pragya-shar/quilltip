@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { consentFigures, keyUntil } from '@/lib/addMoney/consent'
 import { failureView } from '@/lib/addMoney/failures'
 import {
+  heldElsewhereWords,
+  balanceQuickTipsLine,
+  noKeyReviewLine,
   capWords,
   consentLine,
   feeRow,
@@ -221,5 +224,59 @@ describe('the toast when money added from a tip is in', () => {
     expect(addedToast('$10.00', null, false).description).toBe(
       'Nothing was sent.'
     )
+  })
+})
+
+describe('a browser that keeps no key', () => {
+  it('names the cure for its cause: an updated browser, or a normal window', () => {
+    expect(
+      balanceQuickTipsLine({ kind: 'unavailable', cause: 'no-lock' })
+    ).toBe('This browser cannot use quick tips. An updated browser can.')
+    expect(
+      balanceQuickTipsLine({ kind: 'unavailable', cause: 'no-storage' })
+    ).toBe(
+      'This browser cannot save what quick tips need on this device. Allowing site data for Quilltip, or another browser, may fix this.'
+    )
+    expect(noKeyReviewLine('no-lock')).toBe(
+      'This browser cannot use quick tips. An updated browser can. Adding money works as usual.'
+    )
+  })
+})
+
+describe('a refusal that cannot be tried again', () => {
+  it('offers no Try again', () => {
+    expect(
+      failureView(
+        { kind: 'refused', message: 'Wait.', retry: false },
+        { balance: null, verb: 'add' }
+      )
+    ).toEqual({ body: 'Wait. Nothing was sent.', action: 'none' })
+    expect(
+      failureView(
+        { kind: 'refused', message: 'Busy.' },
+        { balance: null, verb: 'add' }
+      )
+    ).toEqual({ body: 'Busy. Nothing was sent.', action: 'try-again' })
+  })
+})
+
+describe('a quick tips setup another tab holds', () => {
+  const until = Date.UTC(2026, 10, 30, 10, 42)
+  it('says when to try again, as a time of day, then "now"', () => {
+    expect(heldElsewhereWords(until, until - 60_000, 'UTC')).toBe(
+      'Quick tips are being set up in another Quilltip tab. Finish there, or try again here after 10:42.'
+    )
+    expect(heldElsewhereWords(until, until, 'UTC')).toBe(
+      'Quick tips are being set up in another Quilltip tab. Finish there, or try again here now.'
+    )
+  })
+
+  it('offers Try again, which opens at that time', () => {
+    expect(
+      failureView(
+        { kind: 'held-elsewhere', until },
+        { balance: null, verb: 'approve', now: until - 1 }
+      )
+    ).toMatchObject({ action: 'try-again', retryAt: until })
   })
 })

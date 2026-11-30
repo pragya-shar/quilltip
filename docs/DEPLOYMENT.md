@@ -27,6 +27,16 @@ with `npm i -g vercel@latest` (or `pnpm add -g vercel@latest`). Never commit tok
 or `.vercel` account linkage. Check protected previews through an authorized
 session rather than weakening deployment protection.
 
+### The token a balance tip moves
+
+No setting is needed: the browser takes the network's native XLM asset
+contract, committed per network in `lib/payments/tokenSetting.ts`, and signs a
+balance tip only at the price the backend lists for that contract id.
+`NEXT_PUBLIC_TOKEN_CONTRACT_ID` is an override for a Tab that moves another
+token. Set, it must be a contract id (the build stops in `next.config.ts`
+otherwise) and equal the backend's `TOKEN_CONTRACT_ID`; a different id refuses
+every balance tip before it is signed.
+
 ## Convex
 
 `bunx convex deploy` targets production by default for a locally configured
@@ -42,6 +52,17 @@ state and verify a narrow title search, a broad writer search, and pagination
 against the intended backend after deploy. The job reads existing articles and
 writes search metadata only.
 
+When a deploy changes what the index stores (for example, names without
+accents for Search), rebuild it once with one call to the internal
+`readingRoomIndex:restartBackfill`: it sets the state row back to
+`complete: false` with no cursor and schedules `readingRoomIndex:backfill`.
+Do not patch the state row by hand. Until the backfill finishes, every reader
+of the index sees it as incomplete: the Reading Room's writer and title search
+at `/articles` falls back to bounded scans (`scanRequired`), and Search finds
+writers by handle only and answers `incomplete: true` ("Search is not ready
+yet." when it finds nothing). Check that the state row is `complete: true`
+again, then that a name written with an accent is found by its plain spelling.
+
 The frontend and Convex code negotiate support for cursor scans. Existing
 frontend sessions continue to use the legacy search contract. New frontend
 sessions enable bounded search when the backend advertises support.
@@ -54,7 +75,7 @@ bunx convex env set SITE_URL https://quilltip.me --prod
 ```
 
 Use [setup](SETUP.md) for configuration responsibilities. Verify the frontend
-points to the intended backend; align tipping contract IDs and Stellar networks.
+points to the intended backend; align contract IDs and Stellar networks.
 
 Article images, uploads, avatars and covers load only from the backend's own
 file storage (`<CONVEX_CLOUD_URL>/api/storage/…`) and the listed hosts in
@@ -105,4 +126,4 @@ Check the affected crate with the commands in the
 network options. Confirm signer, network, initialization, and resulting contract
 ID before updating configuration. Record the deployment and check the relevant
 wallet-to-ledger-to-Convex flow; see the
-[testnet note](tipping-contract-testnet-deploy.md).
+[testnet deployment record](contracts/v2-testnet-deployment.md).
