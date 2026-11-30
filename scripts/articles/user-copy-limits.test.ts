@@ -19,8 +19,11 @@ type Validator = {
   kind: string
   members?: Validator[]
   element?: Validator
+  fields?: Record<string, Validator>
+  key?: Validator
+  value?: Validator
 }
-const tables = schema.tables as Record<
+const tables = schema.tables as unknown as Record<
   string,
   { validator: { fields?: Record<string, Validator> } }
 >
@@ -30,12 +33,6 @@ function fieldsOf(table: string): string[] {
   return Object.keys(tables[table]?.validator.fields ?? {})
 }
 
-/** Whether a field can hold text: a string, or a union or array with one. */
-const holdsText = (v: Validator): boolean =>
-  v.kind === 'string' ||
-  (v.kind === 'union' && !!v.members?.some(holdsText)) ||
-  (v.kind === 'array' && !!v.element && holdsText(v.element))
-
 /**
  * A text field outside `users` whose name says it comes from a person: a
  * user, author, tipper, writer, reader, owner, minter, creator, recipient
@@ -44,13 +41,34 @@ const holdsText = (v: Validator): boolean =>
  * grams built from those.
  */
 const FROM_A_PERSON =
-  /^(user|author|tipper|writer|reader|owner|minter|creator|recipient|sender)|Author|[Aa]vatar|[Hh]andle|Name$|[Uu]sername|^grams$/
+  /^(user|author|tipper|writer|reader|owner|minter|creator|recipient|sender)|Author|[Aa]vatar|[Hh]andle|Name$|^name$|[Uu]sername|^grams$/
 
-/** The text fields of one table that the rule finds, as `table.field`. */
-const fromAPerson = (table: string, fields: Record<string, Validator>) =>
-  Object.entries(fields)
-    .filter(([field, v]) => holdsText(v) && FROM_A_PERSON.test(field))
-    .map(([field]) => `${table}.${field}`)
+/**
+ * The text fields of one table that the rule finds, at any depth: inside an
+ * object (`table.field.sub`), an array (`table.field[]`), a union or a
+ * record (`table.field.<key>` for a value, `table.field.<key name>` for the
+ * key itself). The rule reads the nearest field name.
+ */
+function fromAPerson(table: string, fields: Record<string, Validator>) {
+  const found = new Set<string>()
+  const walk = (v: Validator, at: string, field: string) => {
+    if (v.kind === 'object')
+      for (const [key, sub] of Object.entries(v.fields ?? {}))
+        walk(sub, `${at}.${key}`, key)
+    else if (v.kind === 'union')
+      for (const member of v.members ?? []) walk(member, at, field)
+    else if (v.kind === 'array' && v.element) walk(v.element, `${at}[]`, field)
+    else if (v.kind === 'record') {
+      // A record's keys are text too: walk the key type under the field's
+      // own name, and the value under `<key>`.
+      if (v.key) walk(v.key, `${at}.<key name>`, field)
+      if (v.value) walk(v.value, `${at}.<key>`, field)
+    } else if (v.kind === 'string' && FROM_A_PERSON.test(field)) found.add(at)
+  }
+  for (const [field, v] of Object.entries(fields))
+    walk(v, `${table}.${field}`, field)
+  return [...found]
+}
 
 /**
  * Fields that match FROM_A_PERSON but are not a stored copy of user-row
@@ -78,6 +96,19 @@ const NOT_COPIES: Record<string, string> = {
   'tabVouchers.readerAddress': 'a Stellar address',
   'tabVouchers.writerAddress': 'a Stellar address',
   'tabClaims.recipient': 'a Stellar address',
+  // Nested fields.
+  'chainArticles.splits[].recipient': 'a Stellar address',
+  'chainSubmissions.expectedArticle.author': 'a Stellar address',
+  'chainSubmissions.expectedArticle.newAuthor': 'a Stellar address',
+  'chainSubmissions.expectedArticle.splits[].recipient': 'a Stellar address',
+  'tabReserveReleases.pairs[].writerAddress': 'a Stellar address',
+  'authorEarnings.lifetimeRebuild.writers[]':
+    'writer Stellar addresses of a totals rebuild',
+  // A bare name that is not a person's.
+  'tags.name': 'a tag, not a person',
+  'waitlist.name':
+    'the name typed on the waitlist form, not a copy of a user row',
+  'chainLeases.name': 'the name of a background job lease',
 }
 
 describe('the copy tables (#930 follow-up)', () => {
@@ -124,12 +155,45 @@ describe('the copy tables (#930 follow-up)', () => {
         userHandle: text,
         previousHandle: { kind: 'union', members: [text, { kind: 'null' }] },
         count: { kind: 'float64' },
+        name: text,
+        reader: {
+          kind: 'object',
+          fields: { name: text, note: text, avatar: text },
+        },
+        readers: {
+          kind: 'array',
+          element: { kind: 'object', fields: { displayName: text } },
+        },
+        byWriter: {
+          kind: 'record',
+          key: text,
+          value: { kind: 'object', fields: { name: text } },
+        },
+        authorTotals: {
+          kind: 'record',
+          key: text,
+          value: { kind: 'float64' },
+        },
+        maybe: {
+          kind: 'union',
+          members: [
+            { kind: 'null' },
+            { kind: 'object', fields: { userName: text } },
+          ],
+        },
       })
     ).toEqual([
       'invented.avatarUrl',
       'invented.handle',
       'invented.userHandle',
       'invented.previousHandle',
+      'invented.name',
+      'invented.reader.name',
+      'invented.reader.avatar',
+      'invented.readers[].displayName',
+      'invented.byWriter.<key>.name',
+      'invented.authorTotals.<key name>',
+      'invented.maybe.userName',
     ])
   })
 
@@ -162,7 +226,7 @@ describe('countUserCopiesOverLimit (#930 follow-up)', () => {
         'articles',
         {
           authorAvatar: long(513),
-          authorName: long(80),
+          authorName: long(50),
           authorUsername: long(30),
         },
       ],
@@ -170,13 +234,13 @@ describe('countUserCopiesOverLimit (#930 follow-up)', () => {
         'articles',
         {
           authorAvatar: long(512),
-          authorName: long(81),
+          authorName: long(51),
           authorUsername: long(31),
         },
       ],
       [
         'readingRoomArticles',
-        { authorName: long(81), authorUsername: long(31) },
+        { authorName: long(51), authorUsername: long(31) },
       ],
       [
         'highlights',
@@ -185,10 +249,10 @@ describe('countUserCopiesOverLimit (#930 follow-up)', () => {
       ['usernameHistory', { username: long(31), usernameLower: long(30) }],
       ['usernameHistory', { username: long(30), usernameLower: long(31) }],
       ['tips', { tipperAvatar: long(513), authorAvatar: long(513) }],
-      ['tips', { tipperName: long(81), authorName: long(81) }],
-      ['tips', { tipperAvatar: long(512), tipperName: long(80) }],
+      ['tips', { tipperName: long(51), authorName: long(51) }],
+      ['tips', { tipperAvatar: long(512), tipperName: long(50) }],
       ['highlightTips', { authorAvatar: long(600_000) }],
-      ['articleTipIntents', { tipperName: long(81) }],
+      ['articleTipIntents', { tipperName: long(51) }],
       ['highlightTipIntents', { authorAvatar: long(513) }],
     ]
     for (const [table, row] of rows)
@@ -197,7 +261,7 @@ describe('countUserCopiesOverLimit (#930 follow-up)', () => {
       internal.userFieldLimits.countUserCopiesOverLimit,
       {}
     )
-    expect(result.limits).toEqual({ avatar: 512, name: 80, handle: 30 })
+    expect(result.limits).toEqual({ avatar: 512, name: 50, handle: 30 })
     expect(result.tables).toEqual({
       articles: {
         rows: 2,
@@ -281,7 +345,10 @@ describe('countUserCopiesOverLimit (#930 follow-up)', () => {
       rows: ROWS,
       over: { tipperAvatar: ROWS },
     })
-    expect(USER_LIMIT_PAGE_SIZE * 1024 * 1024).toBeLessThan(16 * 1024 * 1024)
+    // At most half the 16 MiB read limit, as for the image host count.
+    expect(USER_LIMIT_PAGE_SIZE * 1024 * 1024).toBeLessThanOrEqual(
+      (16 * 1024 * 1024) / 2
+    )
     expect(USER_COPY_LIMITS.avatar).toBe(512)
   }, 120_000)
 })
