@@ -92,11 +92,37 @@ readiness, the offer and the first grant read only `settlement_off`, from
 the setting on every call. The Tab's other readiness causes (its cached
 state, the settler, the acceptor) are checked by the tip itself.
 
+## Practice money in cents
+
+A reader's practice money is counted in US cents (`practiceCents`): cents
+from confirmed grants, less the cents of granted-key tips accepted, settled,
+or the paid part of one not paid. The balance shows that figure exactly.
+The tokens behind it carry a margin for price moves:
+
+- The first grant sends the gift's cents plus `PRACTICE_PRICE_MARGIN_PCT`
+  (default 20, a whole number from 0 to 100) at that moment's price.
+- A daily grant sets the gift's tokens to all the cents left plus the
+  margin at that moment's price, reusing the tokens already there. It sends
+  the difference, or nothing when the tokens already cover it or the
+  difference is below `PRACTICE_MIN_GRANT_STROOPS` (default 10000000, the
+  Tab's `min_deposit`). A grant that sends nothing still adds its cents,
+  and closes with nothing to index (no never-indexed alert).
+- Readiness fails (`min_grant_below_min_deposit`) when
+  `PRACTICE_MIN_GRANT_STROOPS` is below the Tab's `min_deposit`, since the
+  Tab would refuse a top-up between the two.
+- A granted tip must fit both the cents left and the gift's tokens. A tip
+  within the cents whose tokens no longer fit (the price fell past the
+  margin) is refused with `TAB_GIFT_TOPPING_UP` until the next grant.
+- The budgets and caps above count the stroops actually sent, and the
+  readiness checks and the signed-out offer size a first grant as the gift
+  plus the margin.
+
 ## The gift and the Tab's minimum deposit
 
 The Tab refuses a gift below its `min_deposit` (1 XLM on testnet). Readiness
-reads `config()` and fails (`gift_below_min_deposit`) when
-`PRACTICE_GIFT_CENTS` at the cached price is below it, and warns
+reads `config()` and fails (`gift_below_min_deposit`) when the first
+grant's tokens (`PRACTICE_GIFT_CENTS` plus the margin) at the cached price
+are below it, and warns
 (`gift_near_min_deposit`) when it is less than 25% above it, since a rise in
 the price makes the gift smaller in XLM. An unreadable `config` fails
 readiness (`config_unreadable`). For a first contact, set
