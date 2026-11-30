@@ -38,3 +38,7 @@ export const SHARE_CODE_WAIT_MS = 1500
 /** Said when no address on this site can be made for the line (the code
  * failed and the fallback would leave the site). */
 export const SHARE_LINE_NO_LINK = 'A link to this line cannot be made here.'
+
+/** Said when the browser refused a share that came after the wait for the
+ * line's address: the next press shares at once. */
+export const SHARE_LINE_AGAIN = 'The link is ready. Press Share again.'

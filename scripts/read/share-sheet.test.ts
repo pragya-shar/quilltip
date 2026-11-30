@@ -27,7 +27,7 @@ vi.mock('convex/react', () => ({
 
 const { default: ShareLine } =
   await import('@/components/read/sheets/ShareLine')
-const { shareLineText, SHARE_LINE_NO_LINK } =
+const { shareLineText, SHARE_LINE_NO_LINK, SHARE_LINE_AGAIN } =
   await import('@/components/read/shareLine')
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -181,6 +181,54 @@ describe('the Share sheet of a line', () => {
     expect(button('Copy link').dataset.variant).toBe('primary')
   })
 
+  it('asks for a second press when the browser refuses a share that came after the wait', async () => {
+    const refusals: string[] = ['NotAllowedError']
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      value: (data: ShareData) => {
+        shared.push(data)
+        const name = refusals.shift()
+        return name
+          ? Promise.reject(Object.assign(new Error(name), { name }))
+          : Promise.resolve()
+      },
+    })
+    open()
+    act(() => button('Share').click())
+    created[0]!.resolve({ code: 'abcd2345' })
+    await settle()
+    await settle()
+    await settle()
+    expect(host.querySelector('[role="status"]')!.textContent).toBe(
+      SHARE_LINE_AGAIN
+    )
+    expect(host.textContent).toContain(SHARE_LINE_AGAIN)
+    // The second press shares at once, with the address made, and the
+    // words go.
+    act(() => button('Share').click())
+    expect(shared).toHaveLength(2)
+    expect(shared[1]!.url).toBe(pathOf('abcd2345'))
+    expect(created).toHaveLength(1)
+    expect(host.querySelector('[role="status"]')!.textContent).toBe('')
+  })
+
+  it('says nothing when the reader cancels the system sheet', async () => {
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      value: () =>
+        Promise.reject(
+          Object.assign(new Error('AbortError'), { name: 'AbortError' })
+        ),
+    })
+    open()
+    act(() => button('Share').click())
+    created[0]!.resolve({ code: 'abcd2345' })
+    await settle()
+    await settle()
+    await settle()
+    expect(host.querySelector('[role="status"]')!.textContent).toBe('')
+  })
+
   it('never shares an address off the site, and says why', async () => {
     for (const fallbackHref of [
       '//evil.example/x',
@@ -207,6 +255,9 @@ describe('the Share sheet of a line', () => {
       )
       expect(button('Share').getAttribute('aria-disabled')).toBe('true')
       expect(button('Copy link').getAttribute('aria-disabled')).toBe('true')
+      // A reason, not a wait: no spinner on Copy link, however long.
+      act(() => vi.advanceTimersByTime(1000))
+      expect(button('Copy link').getAttribute('aria-busy')).toBeNull()
       act(() => root.render(null))
     }
   })

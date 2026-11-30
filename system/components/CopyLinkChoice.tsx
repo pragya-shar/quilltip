@@ -29,6 +29,9 @@ type CopyLinkChoiceProps = {
    * button takes presses at once, and copies what this answers (null:
    * nothing is copied). */
   make?: () => Promise<string | null>
+  /** No link can be made: the reason, said on the button, which takes no
+   * press and shows no wait. */
+  unavailable?: string
   primary?: boolean
   /** How a copy is confirmed: a toast (default), or the button's own
    * words, `LINK_COPIED` for `LINK_COPIED_MS`, with no toast. */
@@ -48,6 +51,7 @@ type CopyLinkChoiceProps = {
 export function CopyLinkChoice({
   href,
   make,
+  unavailable,
   primary,
   confirm = 'toast',
   toast,
@@ -61,7 +65,7 @@ export function CopyLinkChoice({
   // The address copied last, for a copy by hand (made on the press when
   // `href` was null).
   const [copiedHref, setCopiedHref] = useState<string | null>(null)
-  const waiting = href === null && !make
+  const waiting = href === null && !make && !unavailable
   const waitShown = useLateFlag(waiting)
   // The sheet can close while the browser copies: after that, nothing here
   // changes. A copy that worked still says so, since the toast outlives the
@@ -92,7 +96,7 @@ export function CopyLinkChoice({
   }, [byHand])
 
   const copy = async () => {
-    if (waiting || copying.current) return
+    if (waiting || unavailable || copying.current) return
     copying.current = true
     setBusy(true)
     const target = href ?? (await make!())
@@ -128,7 +132,7 @@ export function CopyLinkChoice({
         variant={primary ? 'primary' : 'secondary'}
         block
         loading={busy || waitShown}
-        unavailable={waiting}
+        unavailable={unavailable ?? waiting}
         onClick={() => void copy()}
       >
         {copiedAt !== null ? LINK_COPIED : children}

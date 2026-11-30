@@ -14,6 +14,7 @@ import { Text } from '@/system/components/Text'
 import { ShareIcon } from '@/system/icons'
 import {
   SHARE_CODE_WAIT_MS,
+  SHARE_LINE_AGAIN,
   SHARE_LINE_NOTE,
   SHARE_LINE_NO_LINK,
   shareLineText,
@@ -99,23 +100,31 @@ export default function ShareLine({ props }: SheetBodyProps<ShareLineProps>) {
   const { address, failed, make } = useLineAddress(props)
   const [share] = useState(canShare)
   const [making, setMaking] = useState(false)
+  // The browser refused a share that came after the wait for the address
+  // (the press's permission ended): the address is ready now, and one more
+  // press shares at once.
+  const [again, setAgain] = useState(false)
 
-  const shareAt = (url: string) =>
+  const shareAt = (url: string, afterWait: boolean) =>
     navigator
       .share({ url, text: shareLineText(props.passage.text, props.writerName) })
-      // A cancel or a refusal changes nothing here; Copy link stays.
-      .catch(() => {})
+      .catch((error: unknown) => {
+        // The reader's own cancel says nothing. Copy link stays either way.
+        if (afterWait && (error as Error)?.name !== 'AbortError') setAgain(true)
+      })
 
   const onShare = () => {
+    setAgain(false)
     // Ready: called in the press, never after an await.
-    if (address !== null) return void shareAt(address)
+    if (address !== null) return void shareAt(address, false)
     if (making || failed) return
     setMaking(true)
     void make().then((url) => {
       setMaking(false)
-      if (url !== null) void shareAt(url)
+      if (url !== null) void shareAt(url, true)
     })
   }
+  const said = failed ? SHARE_LINE_NO_LINK : again ? SHARE_LINE_AGAIN : ''
 
   return (
     <div className="qt-share">
@@ -132,11 +141,11 @@ export default function ShareLine({ props }: SheetBodyProps<ShareLineProps>) {
         </figcaption>
       </figure>
       <Text as="p" size="ui-s" tone="ink-2">
-        {failed ? SHARE_LINE_NO_LINK : SHARE_LINE_NOTE}
+        {said || SHARE_LINE_NOTE}
       </Text>
-      {/* Present from the start, so the reason is heard when it comes. */}
+      {/* Present from the start, so the words are heard when they come. */}
       <span className="qt-visually-hidden" role="status">
-        {failed ? SHARE_LINE_NO_LINK : ''}
+        {said}
       </span>
       <div className="qt-share__actions" data-count={share ? 2 : 1}>
         {share ? (
@@ -154,6 +163,7 @@ export default function ShareLine({ props }: SheetBodyProps<ShareLineProps>) {
         <CopyLinkChoice
           href={address}
           make={failed ? undefined : make}
+          unavailable={failed ? SHARE_LINE_NO_LINK : undefined}
           primary={!share}
           confirm="label"
         >
