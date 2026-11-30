@@ -443,6 +443,17 @@ export const FAILURE_COPY = {
 } as const
 
 /**
+ * Another Quilltip tab holds the reader's quick tips setup: `words` names
+ * when to try again here (`heldElsewhereWords` in lib/addMoney/words.ts).
+ */
+export function quickTipsHeldElsewhere(words: string): {
+  title: string
+  detail: string
+} {
+  return { title: 'Not sent', detail: words }
+}
+
+/**
  * Wallet failures while signing. Titles are fixed; wallet text is never
  * shown. Every wallet error kind except `cancelled` has an entry, so a new
  * kind does not compile until it has copy.

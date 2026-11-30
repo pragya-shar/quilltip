@@ -30,6 +30,7 @@ import {
   feeRow,
   feeSpoken,
   fromRow,
+  heldElsewhereWords,
   networkName,
   quickTipsSignsLine,
   quickTipsSigningLine,
@@ -39,6 +40,7 @@ import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { Rows } from './Rows'
 import { WalletChoice } from './WalletChoice'
+import { useOpensAt } from './useOpensAt'
 
 const SLOW_MS = 20_000
 
@@ -122,6 +124,11 @@ export function QuickTipsFlow({
     if (tip) showToast({ title: NOTHING_SET_UP })
   }, [close, tip])
 
+  // Held by another tab until a time: Try again opens then, with no
+  // countdown, and the words say so.
+  const opensNow = useOpensAt(
+    step.at === 'problem' ? step.view.retryAt : undefined
+  )
   const fail = useCallback(
     (failure: StepFailure) => {
       if (left.current) return
@@ -446,13 +453,19 @@ export function QuickTipsFlow({
       </>
     )
   } else if (step.at === 'problem') {
+    const held = step.view.retryAt !== undefined
     body = (
       <>
-        <p className="qt-add__body">{step.view.body}</p>
+        <p className="qt-add__body" aria-live={held ? 'polite' : undefined}>
+          {held
+            ? `${heldElsewhereWords(step.view.retryAt!, opensNow ? Infinity : 0)} Nothing was sent.`
+            : step.view.body}
+        </p>
         <Button
           variant="primary"
           size="l"
           block
+          unavailable={!opensNow}
           onClick={() => {
             if (
               step.view.action === 'connect-again' ||
