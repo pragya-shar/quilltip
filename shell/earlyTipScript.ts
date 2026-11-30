@@ -4,7 +4,7 @@ import {
   EARLY_TIP_MAX_CENTS,
   EARLY_TIP_PROPERTY,
   EARLY_TIP_TAKEN_ATTRIBUTE,
-} from './earlyTip'
+} from './earlyTipShared'
 
 // The inline script of shell/earlyTip.ts, on its own: only the server
 // layout (app/(app)/layout.tsx) puts it in the page, so the string never

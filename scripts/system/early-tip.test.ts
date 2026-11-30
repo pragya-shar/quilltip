@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { createHash } from 'node:crypto'
 import {
   afterEach,
   beforeAll,
@@ -140,6 +141,15 @@ describe('a tip pressed before the page scripts run', () => {
       expect(button.hasAttribute(EARLY_TIP_TAKEN_ATTRIBUTE), value).toBe(false)
       expect(reached, value).toBe(1)
     }
+  })
+
+  it('is served exactly as before: the same bytes as the script the lab checked', () => {
+    // SHA-256 of the 886-character script at 32c1163d. Moving it into its
+    // own module must not change one byte of what the page serves.
+    expect(EARLY_TIP_SCRIPT).toHaveLength(886)
+    expect(createHash('sha256').update(EARLY_TIP_SCRIPT).digest('hex')).toBe(
+      '64e58beddf36e466de126771dc2a1f25d61ca7580ce902aed31c8b2d95990c75'
+    )
   })
 
   it('has the tip bar’s early-press limit', () => {
