@@ -66,8 +66,12 @@ export function SignInForm({
   onSignedIn,
   returnTo,
   passkeyRegistration,
+  createLabel = 'Create account',
 }: {
   initialMode?: AuthMode
+  /** The create button's words, when creating does more than make the
+   * account (a newcomer's Publish: the draft is published). */
+  createLabel?: string
   /**
    * Whether passkeys can be made here, when the page knew it before this
    * form's first paint (the /signin page reads it on the server). Without
@@ -367,7 +371,7 @@ export function SignInForm({
             {/* While a press made before the page script ran is held, CSS
                 shows "One moment…" in place of the label. */}
             <span className="qt-signin__ready">
-              {mode === 'create' ? 'Create account' : 'Sign in'}
+              {mode === 'create' ? createLabel : 'Sign in'}
             </span>
             <span className="qt-signin__held" aria-hidden="true">
               One moment…

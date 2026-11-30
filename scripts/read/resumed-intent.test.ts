@@ -7,14 +7,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const auth = vi.hoisted(() => ({ isAuthenticated: false, isLoading: false }))
 vi.mock('convex/react', () => ({ useConvexAuth: () => auth }))
+// What the router says the path is; the address itself is the window's.
+const at = vi.hoisted(() => ({ pathname: '/tomas/ledger' }))
 vi.mock('next/navigation', () => ({
-  usePathname: () => '/tomas/ledger',
+  usePathname: () => at.pathname,
   useRouter: () => ({ push: () => {} }),
 }))
 
 import { useResumedIntent } from '@/hooks/read/useResumedIntent'
 import {
   intentWaitsFor,
+  markIntentSignedIn,
   saveIntent,
   tipIntent,
 } from '@/components/read/signInIntent'
@@ -40,6 +43,8 @@ beforeEach(() => {
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
   sessionStorage.clear()
+  at.pathname = '/tomas/ledger'
+  window.history.replaceState(null, '', '/tomas/ledger')
 })
 
 describe('a tab that learns it is signed out', () => {
@@ -63,6 +68,27 @@ describe('a tab that learns it is signed out', () => {
     act(() => root.render(createElement(Probe)))
     act(() => root.render(createElement(Probe)))
     expect(intentWaitsFor('/tomas/ledger')).toBe(true)
+    act(() => root.unmount())
+  })
+})
+
+describe('a page that renames its own address in place', () => {
+  it('takes the intent saved at the address, whatever the router says', () => {
+    const seen: unknown[] = []
+    function Taker() {
+      seen.push(useResumedIntent('tip'))
+      return null
+    }
+    // The router still says where the page was before it renamed itself.
+    at.pathname = '/tomas/an-earlier-address'
+    window.history.replaceState(null, '', '/tomas/ledger')
+    auth.isAuthenticated = false
+    expect(kept()).toBe(true)
+    markIntentSignedIn()
+    auth.isAuthenticated = true
+    const root = createRoot(document.createElement('div'))
+    act(() => root.render(createElement(Taker)))
+    expect(seen.at(-1)).toMatchObject({ kind: 'tip', path: '/tomas/ledger' })
     act(() => root.unmount())
   })
 })
