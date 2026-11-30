@@ -1033,7 +1033,7 @@ describe("a practice grant's device key is declared by its grant row", () => {
     expect(key.publicKey).toBe(SESSION_PUBLIC)
   })
 
-  it('the same key in upper case on the grant row is still the grant\'s key', async () => {
+  it("the same key in upper case on the grant row is still the grant's key", async () => {
     const t = convexTest(schema, modules)
     await seed(t, { open: false })
     await grantRow(t, { devicePublicKey: SESSION_PUBLIC.toUpperCase() })
