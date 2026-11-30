@@ -1,5 +1,6 @@
 import type { SignInIntent } from '@/lib/auth/intent'
 import { writerLink } from '@/lib/drafts/writerLink'
+import { cleanProfileText } from '@/lib/profile/profileRules'
 
 /**
  * A newcomer's Publish carries the name and link typed before signing up:
@@ -21,7 +22,9 @@ export function lead(
 ): string | null {
   const publishes = publishesOnCreate(intent)
   if (publishes && mode === 'create')
-    return `Creating your account publishes this draft as ${publishes.name}, at ${writerLink(publishes.handle)}.`
+    // The name as the account saves it: no direction or other controls
+    // that could turn the sentence around on screen.
+    return `Creating your account publishes this draft as ${cleanProfileText(publishes.name)}, at ${writerLink(publishes.handle)}.`
   switch (intent?.kind) {
     case 'tip':
       return 'First, sign in or create a Quilltip account. Nothing is sent until you tap Tip again.'

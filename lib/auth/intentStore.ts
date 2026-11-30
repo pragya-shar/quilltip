@@ -136,10 +136,30 @@ export function markIntentSignedIn(
  * The sheet hands its intent to the sign-in pages: set when the person
  * leaves the sheet by its link to reset a password. Only a handed intent
  * survives a sign-in page (`keepHandedIntent`).
+ *
+ * A newcomer's publish loses the name and link typed before signing up:
+ * a sign-in page cannot say that creating an account there publishes
+ * under them, so a create there brings Publish back empty, waiting for a
+ * press.
  */
 export function handOverIntent(now = Date.now()) {
   const record = freshRecord(now)
-  if (record) write({ ...record, handedOver: true })
+  if (!record) return
+  const intent = record.intent
+  if (
+    typeof intent === 'object' &&
+    intent !== null &&
+    (intent as { kind?: unknown }).kind === 'publish'
+  ) {
+    const {
+      name: _name,
+      handle: _handle,
+      ...plain
+    } = intent as Record<string, unknown>
+    write({ ...record, intent: plain, handedOver: true })
+    return
+  }
+  write({ ...record, handedOver: true })
 }
 
 /**

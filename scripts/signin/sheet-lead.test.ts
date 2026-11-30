@@ -42,4 +42,17 @@ describe('the sign-in sheet over a Publish', () => {
       'Sign in to publish. Your draft stays where it is.'
     )
   })
+  it('prints the name as the account saves it, without direction controls', () => {
+    const turned = publishIntent({
+      path: draft,
+      draftId,
+      name: 'Noor\u202e Haddad',
+      handle: 'noor_haddad',
+    })
+    // The intent takes it (its cleaned form is a valid name).
+    expect(turned).not.toBeNull()
+    const words = lead(turned!, 'create')!
+    expect(words).not.toMatch(/[\u202a-\u202e\u2066-\u2069]/)
+    expect(words).toContain('as Noor Haddad, at')
+  })
 })
