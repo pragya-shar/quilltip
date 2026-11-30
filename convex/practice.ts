@@ -64,9 +64,9 @@ import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
 import { settlementOff } from './lib/chain/tabReadiness'
-import { centsToStroops } from './lib/chain/tabLedger'
 import { acceptorPublicKeyHex } from './lib/chain/voucher'
-import { practiceConfig } from './lib/practiceConfig'
+import { practiceConfig, type EnvLike } from './lib/practiceConfig'
+import { tokensFor } from './lib/practiceTokens'
 import { codeOf, errorDetail, toClientError } from './lib/sponsor/clientError'
 import { READINESS_TTL_MS, refuse } from './lib/sponsor/policy'
 import {
@@ -96,6 +96,7 @@ export const PRACTICE_REFUSALS = [
   'PRACTICE_CAP_REACHED',
   'PRACTICE_ACCOUNT_FAILED',
   'PRACTICE_ACCOUNT_WAITING',
+  'PRACTICE_INDEX_WAITING',
   'SIGN_IN_AGAIN',
 ] as const
 
@@ -135,6 +136,7 @@ const CLIENT_CODES = new Set([
   'PRACTICE_CAP_REACHED',
   'PRACTICE_ACCOUNT_FAILED',
   'PRACTICE_ACCOUNT_WAITING',
+  'PRACTICE_INDEX_WAITING',
   'SIGN_IN_AGAIN',
   // PRACTICE_EMPTY is not here: its refusal carries figures for operators,
   // so the caller gets the fixed "not available right now".
@@ -296,6 +298,7 @@ function fingerprint(
         floor: cfg.minTreasury.toString(),
         ceiling: cfg.maxTreasury.toString(),
         gift: cfg.giftCents,
+        margin: cfg.marginPct,
         rpc: rpcUrl,
         key: derived ?? 'invalid',
       })
@@ -352,7 +355,7 @@ async function checkTreasury(
       String((entry as unknown as { balance: unknown }).balance)
     )
     const gift = price
-      ? centsToStroops(cfg.giftCents, price.priceUsd)
+      ? tokensFor(cfg.giftCents, price.priceUsd, cfg.marginPct)
       : BigInt(0)
     if (balance < cfg.minTreasury + gift) failed.push('below_floor_plus_gift')
     // Anyone can pay XLM into the treasury, so a balance above the ceiling
@@ -423,8 +426,15 @@ async function checkTreasury(
         ? BigInt(String(config.min_deposit))
         : BigInt(0)
     if (minDeposit <= BigInt(0)) failed.push('config_unreadable')
-    else if (price) {
-      const gift = centsToStroops(cfg.giftCents, price.priceUsd)
+    else {
+      // A top-up between the two would be refused by the Tab.
+      if (cfg.minGrantStroops < minDeposit) {
+        failed.push('min_grant_below_min_deposit')
+      }
+    }
+    if (minDeposit > BigInt(0) && price) {
+      // The first grant's tokens: the gift plus the margin.
+      const gift = tokensFor(cfg.giftCents, price.priceUsd, cfg.marginPct)
       // Not a failure: it refuses gifts only (in the grant), never a key
       // renewal, which moves no money.
       if (gift < minDeposit) warnings.push('gift_below_min_deposit')
@@ -467,7 +477,7 @@ async function checkTreasury(
       if (!limits || limits.daily_cap === undefined) {
         failed.push('grant_limits_unset')
       } else if (price) {
-        const gift = centsToStroops(cfg.giftCents, price.priceUsd)
+        const gift = tokensFor(cfg.giftCents, price.priceUsd, cfg.marginPct)
         const least = [limits.daily_cap, limits.reader_cap, limits.key_cap]
           .map((x) => BigInt(String(x ?? 0)))
           .reduce((a, b) => (b < a ? b : a))
@@ -604,6 +614,54 @@ export type GrantResult = {
   keyId: number | null
   spendLimit: string | null
   validUntil: number | null
+  /**
+   * True when the index has applied the grant's ledger, so the next tip can
+   * use it. The grant's cents are always recorded before a result returns.
+   * False only when the index did not catch up within the wait: the client
+   * waits on `balance.session` until the granted key and the cents show.
+   */
+  ready: boolean
+}
+
+/** How long a grant waits for the index to apply it (`PRACTICE_INDEX_WAIT_MS`). */
+function indexWaitMs(env: EnvLike = process.env): number {
+  const raw = env.PRACTICE_INDEX_WAIT_MS?.trim()
+  const n = raw ? Number(raw) : 10_000
+  return Number.isSafeInteger(n) && n >= 0 && n <= 30_000 ? n : 10_000
+}
+
+/**
+ * Waits, up to `indexWaitMs`, until the index has applied `ledger`, asking
+ * the indexer to run meanwhile. Never throws: the grant is already done.
+ */
+async function waitForIndex(ctx: ActionCtx, ledger: number): Promise<boolean> {
+  const deadline = Date.now() + indexWaitMs()
+  for (;;) {
+    try {
+      if (
+        await ctx.runQuery(internal.practiceStore.indexedThrough, {
+          ledger,
+          chainEpoch: readChainEnv().chainEpoch,
+        })
+      ) {
+        return true
+      }
+      if (Date.now() >= deadline) return false
+      await ctx.runAction(internal.chain.indexer.pollEvents, {})
+      if (
+        await ctx.runQuery(internal.practiceStore.indexedThrough, {
+          ledger,
+          chainEpoch: readChainEnv().chainEpoch,
+        })
+      ) {
+        return true
+      }
+    } catch {
+      // The index is not reachable now; the client waits on the session.
+    }
+    if (Date.now() >= deadline) return false
+    await new Promise((resolve) => setTimeout(resolve, 750))
+  }
 }
 
 async function grant(
@@ -703,13 +761,14 @@ async function grantSteps(
         keyId: replay.keyId ?? (replay.kind === 'session' ? 0 : null),
         spendLimit: replay.kind === 'session' ? replay.amount : null,
         validUntil: replay.validUntil,
+        ready: await waitForIndex(ctx, replay.ledger ?? 0),
       }
     }
     if (replay?.status === 'pending') {
       throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
     }
   }
-  let amount = BigInt(0)
+  let priceUsd = 0
   if (g.kind !== 'key') {
     const price = await ctx.runQuery(api.xlmPrice.getCachedXlmPrice, {})
     if (!price)
@@ -717,14 +776,18 @@ async function grantSteps(
         code: 'PRACTICE_PRICE_UNAVAILABLE',
         message: 'No current XLM price.',
       })
-    amount = centsToStroops(cfg.giftCents, price.priceUsd)
+    priceUsd = price.priceUsd
   }
   const chain = readChainEnv()
-  // Every limit before any network read.
+  // Every limit before any network read. The grant's tokens are the cents
+  // plus the margin at this price, reusing the tokens already there.
   const reserved = await ctx.runMutation(internal.practiceStore.reserve, {
     userId,
     kind: g.kind,
-    amount: amount.toString(),
+    cents: g.kind === 'key' ? 0 : cfg.giftCents,
+    priceUsd,
+    marginPct: cfg.marginPct,
+    minGrantStroops: cfg.minGrantStroops.toString(),
     ...(device ? { devicePublicKey: device } : {}),
     ...(g.kind === 'key' && g.renewal ? { renewal: g.renewal } : {}),
     ...(g.sessionId ? { sessionId: g.sessionId } : {}),
@@ -743,6 +806,26 @@ async function grantSteps(
     })
   }
   const { grantId, reader, raiseKeyId, newKey, deployed } = reserved
+  const amount = BigInt(reserved.amount)
+  // A daily grant whose tokens are already there sends nothing: only its
+  // cents count. It raises a live key, so its account is deployed.
+  if (g.kind === 'gift' && amount === BigInt(0) && raiseKeyId !== null) {
+    await ctx.runMutation(internal.practiceStore.finish, {
+      grantId,
+      noSend: true,
+      keyId: raiseKeyId,
+      now: Date.now(),
+    })
+    return {
+      txHash: '',
+      ledger: 0,
+      amount: '0',
+      keyId: raiseKeyId,
+      spendLimit: null,
+      validUntil: null,
+      ready: true,
+    }
+  }
   const reservation: Reservation = {
     grantId,
     kind: g.kind,
@@ -893,7 +976,9 @@ async function sendGrant(
       GRANT_FEE_CAP,
       hooks
     )
-    // Both calls return the granted key's id. `grant_session` lands only on
+    // The grant is confirmed: `finish` marks it sent and records its cents
+    // in one step, before anything returns. Both calls return the granted
+    // key's id. `grant_session` lands only on
     // an unused account, so its id is 0.
     const returned = result.returnValue
       ? Number(scValToNative(result.returnValue))
@@ -907,7 +992,12 @@ async function sendGrant(
       ledger: result.ledger,
       now: Date.now(),
     })
-    await ctx.scheduler.runAfter(0, internal.chain.indexer.pollEvents, {})
+    // The next tip needs the index to have applied the grant: wait for it
+    // here, so the first press after the grant is not refused.
+    const ready = await waitForIndex(ctx, result.ledger)
+    if (!ready) {
+      await ctx.scheduler.runAfter(0, internal.chain.indexer.pollEvents, {})
+    }
     return {
       txHash: result.hash,
       ledger: result.ledger,
@@ -915,6 +1005,7 @@ async function sendGrant(
       keyId,
       spendLimit: g.kind === 'session' ? amount.toString() : null,
       validUntil: validUntil ?? null,
+      ready,
     }
   } catch (error) {
     const code = codeOf(error)
