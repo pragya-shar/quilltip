@@ -624,6 +624,28 @@ describe("the bar's own tip and its words", () => {
       )
     })
 
+  for (const [name, end] of [
+    [
+      'checking (a failure that proves nothing)',
+      { phase: 'failed', code: 'UNCONFIRMED', amount: money(100) },
+    ],
+    ['unconfirmed', { phase: 'unconfirmed', amount: money(100) }],
+  ] as const)
+    it(`a bar that mounts on an article tip ${name} knows it by the id in its phase`, () => {
+      // A fresh bar has seen no earlier phase of this tip, so only the
+      // phase's own id tells it the pending tip is its own.
+      act(() => root.unmount())
+      root = createRoot(host)
+      act(() =>
+        paymentsStore.set({ pending: { [ARTICLE_ID as string]: [['a1']] } })
+      )
+      render({
+        chosen: null,
+        live: articleState({ ...end, requestId: 'a1' } as never),
+      })
+      expect(row()).toBeNull()
+    })
+
   it('a new press clears the remembered id: a refused next tip does not take an earlier one for its own', () => {
     // The bar's earlier tip is still being checked by the money layer.
     render({ chosen: null, live: articleState({ phase: 'idle' }) })
