@@ -121,12 +121,16 @@ export const TIP_OUTCOMES: Readonly<Record<string, TipOutcome>> = outcomes
  *   retry now meets the same bound.
  * - `device`: this device's key cannot sign; a retry from this device
  *   cannot succeed.
+ * - `limit`: this device's key holds as many receipts for this writer as
+ *   a key can. The key still signs for other writers, so the device reads
+ *   ready, and a retry meets the same stop: final for this page view, with
+ *   no Try again. Nothing was signed.
  * - `mismatch`: the prepared tip does not match what the page was rendered
  *   with, or is not a well-formed tip: the server and the page disagree. A
  *   retry meets the same server, so the refusal is final for this page
  *   view, with no Try again.
  */
-export type StopClass = 'retry' | 'pause' | 'device' | 'mismatch'
+export type StopClass = 'retry' | 'pause' | 'device' | 'limit' | 'mismatch'
 
 const STOP_CLASSES = {
   above_limit: 'retry',
@@ -134,7 +138,7 @@ const STOP_CLASSES = {
   key_missing: 'device',
   key_unusable: 'device',
   ledger_mismatch: 'device',
-  pair_full: 'device',
+  pair_full: 'limit',
   wrong_tab: 'mismatch',
   wrong_reader: 'mismatch',
   wrong_writer: 'mismatch',
@@ -147,13 +151,14 @@ const STOP_CLASSES = {
 
 /**
  * Whether a confirmed refusal is final for this page view: a retry can
- * never succeed. A signer's stop of the `mismatch` class, or the server's
- * own configuration refusals (the Tab contract or the acceptor key the
- * server holds does not match the Tab), which pause tips until an operator
- * acts.
+ * never succeed. A signer's stop of the `mismatch` or `limit` class, or the
+ * server's own configuration refusals (the Tab contract or the acceptor key
+ * the server holds does not match the Tab), which pause tips until an
+ * operator acts.
  */
 export function refusalIsFinal(code: string): boolean {
-  return stopClassOf(code) === 'mismatch' || SERVER_FINAL.has(code)
+  const stop = stopClassOf(code)
+  return stop === 'mismatch' || stop === 'limit' || SERVER_FINAL.has(code)
 }
 
 const SERVER_FINAL = new Set(['TAB_CONTRACT_MISMATCH', 'TAB_ACCEPTOR_MISMATCH'])

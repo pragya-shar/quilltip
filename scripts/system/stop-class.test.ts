@@ -1,7 +1,8 @@
 /**
  * The class of each signer's stop (`stopClassOf`, system/money/tipOutcome.ts):
  * what it means for the reader's next press. Every stop is a confirmed
- * refusal (nothing was signed); only a mismatch is final, with no retry.
+ * refusal (nothing was signed); a mismatch or a full key is final, with no
+ * retry.
  */
 import { describe, expect, it } from 'vitest'
 import {
@@ -18,7 +19,7 @@ const CLASSES: Record<string, string> = {
   STOPPED_key_missing: 'device',
   STOPPED_key_unusable: 'device',
   STOPPED_ledger_mismatch: 'device',
-  STOPPED_pair_full: 'device',
+  STOPPED_pair_full: 'limit',
   STOPPED_wrong_tab: 'mismatch',
   STOPPED_wrong_reader: 'mismatch',
   STOPPED_wrong_writer: 'mismatch',
@@ -54,12 +55,14 @@ describe('the control after a stop', () => {
     amount: tipAmount(100),
   }
 
-  it('is final, with no retry, only when the server and the page disagree', () => {
+  it('is final, with no retry, only when the server and the page disagree, or the key is full', () => {
     for (const [code, kind] of Object.entries(CLASSES)) {
       const ended = onJob(sending, { status: 'failed', code })
       expect(ended.phase).toBe('failed')
       if (ended.phase !== 'failed') continue
-      expect(ended.final).toBe(kind === 'mismatch' ? 'mismatch' : undefined)
+      expect(ended.final).toBe(
+        kind === 'mismatch' || kind === 'limit' ? 'mismatch' : undefined
+      )
       expect(ended.requestId).toBe(sending.requestId)
     }
   })
@@ -105,9 +108,9 @@ describe('the control after a stop', () => {
 })
 
 describe('a final refusal', () => {
-  it('is a mismatch stop, or the server’s Tab configuration refusing, and nothing else', () => {
+  it('is a mismatch or limit stop, or the server’s Tab configuration refusing, and nothing else', () => {
     for (const [code, kind] of Object.entries(CLASSES))
-      expect(refusalIsFinal(code)).toBe(kind === 'mismatch')
+      expect(refusalIsFinal(code)).toBe(kind === 'mismatch' || kind === 'limit')
     for (const code of ['TAB_CONTRACT_MISMATCH', 'TAB_ACCEPTOR_MISMATCH']) {
       expect(refusalIsFinal(code)).toBe(true)
       expect(tipOutcome(code)).toBe('refused')
