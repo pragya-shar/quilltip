@@ -1361,10 +1361,10 @@ test('a refusal no retry can change offers only Keep reading, and says why once'
   )
   await expect(specimen.getByRole('button')).toHaveText(['Keep reading'])
   await expect(specimen.locator('.qt-tip__note')).toHaveText(
-    'Tips on this article are not working right now. Nothing was sent. You were not charged.'
+    'Tips on this article are not working right now. This tip did not go through, and you were not charged.'
   )
   await expect(specimen.getByRole('status')).toHaveText(
-    'Tips on this article are not working right now. Nothing was sent. You were not charged.'
+    'Tips on this article are not working right now. This tip did not go through, and you were not charged.'
   )
 })
 
@@ -1381,6 +1381,18 @@ test('the tip button disabled for the page view keeps its label and takes no pre
   await expect(
     specimen.getByRole('button', { name: /^Change amount/ })
   ).toHaveCount(0)
+  // It looks off, as an unavailable control does: never like one that
+  // takes a press.
+  const look = (b: Locator) =>
+    b.evaluate((el) => {
+      const s = getComputedStyle(el)
+      return `${s.backgroundColor} | ${s.borderColor} | ${s.cursor}`
+    })
+  const off = page
+    .locator('[data-specimen="Unavailable"]')
+    .last()
+    .locator('.qt-tip__button')
+  expect(await look(button)).toBe(await look(off))
 })
 
 test('an empty place can be a section heading', async ({ page }) => {

@@ -328,21 +328,26 @@
     box-shadow: 0 -1px 0 var(--qt-line);
   }
   /* The receipt peek after a tip: a quiet row above the bar. */
-  /* The dock's first row: the balance and, for 6 s after a tip, the
-   * receipt peek in the same cell, so the row keeps its height. */
+  /* The dock's first row: the balance and, in the same cell, what takes
+   * its place for a while (the receipt peek for 6 s after a tip, In Balance
+   * while a tip is not known, an earlier tip still being checked), so the
+   * row keeps its height. */
   .qt-read__row-one {
     display: grid;
     align-items: center;
+    /* A tap target's height whatever it holds: from 1024 px the balance
+     * is in the rail, and the row still holds its place for what comes. */
+    min-height: var(--qt-hit);
   }
   .qt-read__row-one > * {
     grid-area: 1 / 1;
     transition: opacity 150ms var(--qt-ease-out);
   }
-  .qt-read__row-one[data-peek] > :not([data-row='peek']) {
+  .qt-read__row-one[data-peek] > :not(.qt-read__peek) {
     opacity: 0;
     visibility: hidden;
   }
-  .qt-read__row-one > [data-row='peek'] {
+  .qt-read__row-one > .qt-read__peek {
     animation: qt-read-in 150ms var(--qt-ease-out);
   }
   @keyframes qt-read-in {
@@ -354,7 +359,7 @@
     .qt-read__row-one > * {
       transition: none;
     }
-    .qt-read__row-one > [data-row='peek'] {
+    .qt-read__row-one > .qt-read__peek {
       animation: none;
     }
   }
@@ -448,6 +453,11 @@
    * here so it wins over the rule above. */
   :root:not([data-session='held']) .qt-read__switch > [data-when='held'],
   :root[data-session='held'] .qt-read__switch > [data-when='signed-out'] {
+    display: none;
+  }
+  /* The first row is the signed-in reader's: before the session answers,
+   * the shell's marker decides, as for the control. */
+  :root:not([data-session='held']) .qt-read__row-one {
     display: none;
   }
   /* A press taken before the money layer was ready: held pressed until it

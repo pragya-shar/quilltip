@@ -31,6 +31,7 @@ import {
   type ReactMutation,
 } from 'convex/react'
 import { api } from '@/convex/_generated/api'
+import { stopClassOf } from '@/system/money/tipOutcome'
 import type { Id } from '@/convex/_generated/dataModel'
 import { centsToBaseUnits } from '@/lib/payments/money'
 import {
@@ -510,6 +511,18 @@ export function PaymentsEngine() {
   }, [])
   const jobs = jobState.key === bindingKey ? jobState.jobs : NO_JOBS
 
+  // A tip this device's key could not sign (`stopClassOf` 'device'): the
+  // device is read again, so the control offers set-up, not a retry.
+  const deviceStops = Object.entries(jobs)
+    .filter(
+      ([, job]) => job.status === 'failed' && stopClassOf(job.code) === 'device'
+    )
+    .map(([id]) => id)
+    .join(',')
+  useEffect(() => {
+    if (deviceStops) setReadAgain((n) => n + 1)
+  }, [deviceStops])
+
   // What a job sees when it runs: always the mounted engine's latest render.
   kept.live.context = {
     binding,
@@ -804,6 +817,13 @@ export function PaymentsEngine() {
         )
       : null
 
+  // While paused, the balance is shown at the remembered price: a figure
+  // at a price this device refuses to sign at is not one it believes.
+  const pausedPrice =
+    pausedUntil && memoryReader
+      ? (readPriceMemory(memoryReader)?.usd ?? null)
+      : null
+
   const asOf = useAsOf(online && session !== undefined, now)
   const balanceBase = useMemo(
     () =>
@@ -818,6 +838,7 @@ export function PaymentsEngine() {
         online,
         now,
         asOf,
+        pausedPriceUsd: pausedPrice,
       }),
     [
       isLoading,
@@ -829,6 +850,7 @@ export function PaymentsEngine() {
       online,
       now,
       asOf,
+      pausedPrice,
     ]
   )
   const balance = useMemo(
