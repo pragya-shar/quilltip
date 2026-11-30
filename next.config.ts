@@ -18,7 +18,9 @@ walletConnectProjectId(process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID)
 // The token a balance tip moves is the network's native one, committed per
 // network (lib/payments/tokenSetting.ts). An override that is set but is not
 // a contract id stops the build, the dev server and `next start`.
-checkTokenSetting(process.env)
+checkTokenSetting({
+  NEXT_PUBLIC_TOKEN_CONTRACT_ID: process.env.NEXT_PUBLIC_TOKEN_CONTRACT_ID,
+})
 
 const withBundleAnalyzer = bundleAnalyzer({
   enabled: process.env.ANALYZE === 'true',
