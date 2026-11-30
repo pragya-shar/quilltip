@@ -60,6 +60,8 @@ type Next =
   | 'fail'
   | 'locked'
   | 'poll-fail'
+  /** Another tab holds the quick tips setup for 2 s more. */
+  | 'held'
 
 type Log = {
   /** Every request the wallet was asked to sign, by kind. */
@@ -344,6 +346,10 @@ export const emulatedServices: AddMoneyServices = {
     if (failure) {
       window.__wallet.next = 'approve'
       throw new StepError(failure)
+    }
+    if (window.__wallet.next === 'held') {
+      window.__wallet.next = 'approve'
+      throw new StepError({ kind: 'held-elsewhere', until: Date.now() + 2_000 })
     }
     if (window.__wallet.next === 'wrong-account') {
       window.__wallet.next = 'approve'

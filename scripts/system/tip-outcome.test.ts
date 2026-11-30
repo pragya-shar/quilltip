@@ -119,7 +119,7 @@ describe('the control after a failure', () => {
     const state = phaseAfterFailure('TAB_OVER_KEY_LIMIT', one)
     expect(state.phase).toBe('failed')
     expect(tipNote(state)).toBe(
-      'That tip did not go through. Your $1 is back in your balance. You were not charged.'
+      'That tip did not go through. You were not charged.'
     )
     expect(tipButtonLabel(state, one, 'article')).toBe('Try again: tip $1')
   })

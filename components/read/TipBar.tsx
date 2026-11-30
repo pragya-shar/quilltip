@@ -397,9 +397,14 @@ export function TipBar({
       : passage
     : null
   useEffect(() => onHoldLine(heldLine), [heldLine, onHoldLine])
+  // The bar's own tip, by its request id. A failed or unconfirmed phase
+  // may carry none; the last id the bar saw then stands for it. A new
+  // press starts a new tip: until it has an id, no earlier one stands in.
+  const lastRequest = useRef<string | null>(null)
   /** Sends through the controller, for the line captured at the press. */
   const send = (line: ChosenLine | null) => {
     pressed.current = { passage: line, at: Date.now() }
+    lastRequest.current = null
     // A new tip: the last one's wait and its staying peek are over.
     waited.current = false
     setPeek(null)
@@ -1081,16 +1086,13 @@ export function TipBar({
     () => paymentsStore.get().pending[article.id] ?? NO_PENDING,
     () => NO_PENDING
   )
-  // The bar's own tip, by its request id; a failed or unconfirmed phase
-  // carries none, so the last one the bar saw stands for it then.
-  const lastRequest = useRef<string | null>(null)
-  if ('requestId' in state) lastRequest.current = state.requestId
+  const phaseRequest = 'requestId' in state ? (state.requestId ?? null) : null
+  if (phaseRequest !== null) lastRequest.current = phaseRequest
   const ownRequest =
-    'requestId' in state
-      ? state.requestId
-      : state.phase === 'failed' || state.phase === 'unconfirmed'
-        ? lastRequest.current
-        : null
+    phaseRequest ??
+    (state.phase === 'failed' || state.phase === 'unconfirmed'
+      ? lastRequest.current
+      : null)
   const earlier = signedOut
     ? 0
     : pending.filter((ids) => ownRequest === null || !ids.includes(ownRequest))
