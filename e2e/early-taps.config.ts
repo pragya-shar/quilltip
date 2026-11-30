@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test'
 
 /**
  * `e2e/early-taps.spec.ts` in Chromium and WebKit, the server-HTML form
- * check `e2e/server-forms.spec.ts`, and the header glyph and theme-button
+ * check `e2e/server-forms.spec.ts`, and the wallet practice glyph
  * checks `e2e/site-chrome-glyphs.spec.ts`, against a production build served by
  * `scripts/perf/early-taps-check.ts`.
  */

@@ -9,7 +9,11 @@ const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? 'http://127.0.0.1:3125'
 
 export default defineConfig({
   testDir: '..',
-  testMatch: ['auth-return.spec.ts', 'passkey-account.spec.ts'],
+  testMatch: [
+    'auth-return.spec.ts',
+    'passkey-account.spec.ts',
+    'account-header.spec.ts',
+  ],
   globalSetup: '../global-setup.ts',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,

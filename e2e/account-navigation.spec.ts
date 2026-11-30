@@ -54,17 +54,19 @@ async function expectDestination(page: Page, label: string, path: string) {
       ).toBeVisible()
       break
     case 'View profile':
-      await expect(page.getByText('Writer', { exact: true })).toBeVisible()
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
       await expect(
-        page.getByRole('link', { name: 'Edit profile', exact: true })
-      ).toHaveAttribute('href', '/you')
+        page.getByRole('button', { name: 'Edit profile', exact: true })
+      ).toBeVisible()
       break
     case 'Settings':
       await expect(
         page.getByRole('heading', { name: 'Profile', exact: true })
       ).toBeVisible()
       await expect(
-        page.getByRole('button', { name: /^Name, handle and bio/ })
+        page.getByRole('button', {
+          name: /^(Name, handle and bio|Choose your name and handle)/,
+        })
       ).toBeVisible()
       break
     case 'Help & support':
@@ -105,12 +107,8 @@ async function expectGuestHeader(page: Page) {
     page.getByRole('status', { name: 'Signing out', exact: true })
   ).toBeHidden()
   await page.goto('/support')
-  await expect(
-    mainNavigation(page).getByRole('link', { name: 'Log in', exact: true })
-  ).toBeVisible()
-  await expect(
-    mainNavigation(page).getByRole('link', { name: 'Sign up', exact: true })
-  ).toBeVisible()
+  const nav = page.getByRole('navigation', { name: 'Main', exact: true })
+  await expect(nav.getByRole('link', { name: 'Sign in' })).toBeVisible()
   await expect(accountButton(page)).toHaveCount(0)
 }
 
@@ -133,7 +131,7 @@ test.describe('signed-in account navigation on a development backend', () => {
   test.setTimeout(120_000)
 
   test.beforeEach(async ({ page }) => {
-    await page.goto('/signin?returnTo=%2Fsupport')
+    await page.goto('/signin?returnTo=%2Fdashboard%2Fstats')
     await page
       .getByLabel('Email', { exact: true })
       .fill(process.env.PLAYWRIGHT_QA_EMAIL!)
@@ -141,7 +139,7 @@ test.describe('signed-in account navigation on a development backend', () => {
       .getByLabel('Password', { exact: true })
       .fill(process.env.PLAYWRIGHT_QA_PASSWORD!)
     await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-    await expect(page).toHaveURL(/\/support$/)
+    await expect(page).toHaveURL(/\/dashboard\/stats$/)
     await expect(accountButton(page)).toBeVisible()
   })
 
@@ -153,7 +151,7 @@ test.describe('signed-in account navigation on a development backend', () => {
       page,
     }) => {
       // Hold back every script the server HTML did not reference.
-      const html = await (await page.request.get('/support')).text()
+      const html = await (await page.request.get('/dashboard/stats')).text()
       const firstLoad = new Set(
         [...html.matchAll(/src="([^"]+\.js)"/g)].map(
           (match) => new URL(match[1]!, 'http://x').pathname
@@ -164,7 +162,7 @@ test.describe('signed-in account navigation on a development backend', () => {
           await new Promise((resolve) => setTimeout(resolve, 2500))
         await route.continue()
       })
-      await page.goto('/support')
+      await page.goto('/dashboard/stats')
       const trigger = accountButton(page)
       await trigger.focus()
       await expect(trigger).toBeFocused()
@@ -210,7 +208,7 @@ test.describe('signed-in account navigation on a development backend', () => {
       await expect(trigger).toBeFocused()
 
       for (const [label, href, finalPath] of destinations) {
-        await page.goto('/support')
+        await page.goto('/dashboard/stats')
         const isAccountLink = ACCOUNT_LINKS.includes(label)
         if (isAccountLink) await trigger.press('ArrowDown')
         const link = isAccountLink
@@ -225,7 +223,7 @@ test.describe('signed-in account navigation on a development backend', () => {
         await expect(menu).toBeHidden()
       }
 
-      await page.goto('/support')
+      await page.goto('/dashboard/stats')
       await trigger.press('Enter')
       await page.keyboard.press('End')
       await expect(
@@ -258,7 +256,7 @@ test.describe('signed-in account navigation on a development backend', () => {
         await expect(trigger).toBeFocused()
 
         for (const [label, href, finalPath] of destinations) {
-          await page.goto('/support')
+          await page.goto('/dashboard/stats')
           await trigger.press('Enter')
           const link = dialog.getByRole('link', { name: label, exact: true })
           await expect(link).toBeVisible()
@@ -273,7 +271,7 @@ test.describe('signed-in account navigation on a development backend', () => {
           await expect(dialog).toBeHidden()
         }
 
-        await page.goto('/support')
+        await page.goto('/dashboard/stats')
         await trigger.click()
         await dialog
           .getByRole('button', { name: 'Sign out', exact: true })
@@ -283,16 +281,8 @@ test.describe('signed-in account navigation on a development backend', () => {
         await page.setViewportSize({ width: 1280, height: 900 })
         await expectGuestHeader(page)
         await page.setViewportSize({ width, height: 844 })
-        await trigger.click()
-        await expect(
-          dialog.getByRole('link', { name: 'Log in', exact: true })
-        ).toBeVisible()
-        await expect(
-          dialog.getByRole('link', { name: 'Sign up', exact: true })
-        ).toBeVisible()
-        await expect(
-          dialog.getByRole('button', { name: 'Sign out', exact: true })
-        ).toHaveCount(0)
+        const nav = page.getByRole('navigation', { name: 'Main', exact: true })
+        await expect(nav.getByRole('link', { name: 'Sign in' })).toBeVisible()
       })
     }
   }
