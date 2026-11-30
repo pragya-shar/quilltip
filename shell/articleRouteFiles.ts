@@ -91,5 +91,9 @@ export function articleRouteFiles(
     files = []
   }
   cached = files
+  // Once per server process, the count only: on a hosted build the log
+  // shows whether the manifest shipped with this route (0: it did not, and
+  // nothing is prefetched).
+  console.log(`article route files: ${files.length}`)
   return files
 }
