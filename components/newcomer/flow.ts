@@ -207,7 +207,6 @@ export function createFlow(deps: Deps) {
         amount: intent.amount.short ?? intent.amount.display,
         writer: intent.writer,
         title: intentTitle,
-        href: intentAnchor ? `${intent.path}#${intentAnchor}` : intent.path,
       },
     })
   }
@@ -265,7 +264,6 @@ export function createFlow(deps: Deps) {
         amount: intent.amount.short ?? intent.amount.display,
         writer: intent.writer,
         title: intentTitle,
-        href: intentAnchor ? `${intent.path}#${intentAnchor}` : intent.path,
       },
     })
   }

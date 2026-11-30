@@ -1144,7 +1144,6 @@ describe("the store names the first tip for another article's bar", () => {
       amount: '$1',
       writer: one.writer,
       title: 'The Ledger',
-      href: one.path,
     }
     expect({ opening, ready: firstTip.get() }).toMatchObject({
       opening: { phase: 'opening', about },

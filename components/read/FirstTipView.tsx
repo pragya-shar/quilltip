@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { TipControl } from '@/system/components/TipControl'
 import { firstTipState, type FirstTipState } from '@/shell/firstTipState'
 import { firstTipNotSentElsewhere } from '@/shell/firstTipWords'
+import { firstTip } from '@/shell/firstTip'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
 
@@ -66,7 +67,12 @@ export default function FirstTipView({
     firstTipState.get,
     () => firstTipState.get()
   )
-  const ended = store.phase === 'refused' && store.notSent ? store : null
+  // Said only to the reader it is about: a sign-in as someone else since
+  // (another tab) hears nothing of it.
+  const ended =
+    store.phase === 'refused' && store.notSent && firstTip.endIsForReader()
+      ? store
+      : null
   const here = ended?.articleId === articleId
   const endId = ended && (here || ended.about) ? ended.id : null
   const words = !ended

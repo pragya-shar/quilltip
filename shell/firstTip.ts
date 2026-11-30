@@ -5,8 +5,9 @@ import {
   type FirstTipState,
 } from './firstTipState'
 import { figureHold } from './figureHold'
+import { paymentsStore } from '@/lib/payments/store'
 import { showToast } from '@/system/toast'
-import { firstTipNotSentElsewhere, goToFirstTipArticle } from './firstTipWords'
+import { firstTipNotSentElsewhere } from './firstTipWords'
 import { declareSheets } from './declareLater'
 import { sheets as newcomerSheets } from './sheets/newcomer'
 
@@ -24,24 +25,43 @@ export const FIRST_TIP_END_ATTR = 'data-first-tip-end'
 
 /**
  * A first tip the store let go unsent, with no bar to say it (the reader is
- * on Today, Search or Balance): the shell's notice says it now, with the way
- * to its article, and the next article bar says it once. One notice per
- * end: a bar listening at that moment says it instead.
+ * on Today, Search or Balance): the shell's notice says it now, and the next
+ * article bar says it once (the root's mark, which holds nothing else). One
+ * notice per end: a bar listening at that moment says it instead.
  */
 function endedUnsaid(state: FirstTipState) {
   if (listening > 0 || state.phase !== 'refused' || !state.about) return
-  const { about } = state
   showToast({
-    title: firstTipNotSentElsewhere(about, !!state.unconfirmed),
+    title: firstTipNotSentElsewhere(state.about, !!state.unconfirmed),
     tone: 'info',
-    action: {
-      label: goToFirstTipArticle(about.title),
-      onAction: () => window.location.assign(about.href),
-    },
   })
   if (typeof document !== 'undefined')
     document.documentElement.setAttribute(FIRST_TIP_END_ATTR, '')
 }
+
+/** The reader this page's session is signed in as now, or null. */
+const reader = () => paymentsStore.get().session?.split('|')[0] ?? null
+
+/** The reader when the store's end was written: it is said to that reader
+ * only. Undefined while the store holds no end. */
+let endReader: string | null | undefined
+
+/** The end leaves the store (sign-out, a new press, the bar's next tip):
+ * the root's mark goes with it. Another reader on this page (a sign-in in
+ * another tab) is never told of this reader's tip: the end is let go. */
+function keepEnd(next: FirstTipState) {
+  if (next.phase === 'refused' && next.notSent) {
+    paymentsStore.readSession()
+    endReader = reader()
+    return
+  }
+  endReader = undefined
+  if (typeof document !== 'undefined')
+    document.documentElement.removeAttribute(FIRST_TIP_END_ATTR)
+}
+paymentsStore.subscribe(() => {
+  if (endReader !== undefined && reader() !== endReader) set(IDLE)
+})
 let pressChanged: () => void = () => {}
 
 // The first-tip sheet is declared with the first tip's code, so no page's
@@ -110,7 +130,10 @@ export const OPENING_LIMIT_MS = 45_000
 let handedTimer: ReturnType<typeof setTimeout> | null = null
 /** Ends a `ready` no bar takes, and an `opening` past its backstop. */
 let untakenTimer: ReturnType<typeof setTimeout> | null = null
-const set = (next: FirstTipState) => firstTipState.write(next)
+function set(next: FirstTipState) {
+  keepEnd(next)
+  firstTipState.write(next)
+}
 
 /** What the bar and the flow call. */
 export const firstTip = {
@@ -156,6 +179,11 @@ export const firstTip = {
       notSent: true,
       ...(state.about ? { about: state.about } : {}),
     })
+  },
+  /** Whether the store's end is this page's reader's to hear (the reader
+   * it was written for): another reader is never told of it. */
+  endIsForReader(): boolean {
+    return endReader === undefined || reader() === endReader
   },
   /** An article bar that can say an end is mounted; the returned function
    * says it is gone. */

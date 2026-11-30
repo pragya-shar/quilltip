@@ -436,7 +436,6 @@ describe('the unsent note says only what is known', () => {
       amount: '$1',
       writer: 'Mara Ito',
       title: 'Field Notes',
-      href: '/mara/notes',
     }
     const ready = await drawNote({ articleId: 'a2', about })
     act(() => root.unmount())
@@ -462,7 +461,7 @@ describe('the other-article sentence', () => {
       await import('@/components/read/FirstTipView')
     const at = (title: string) =>
       firstTipNotSentElsewhere(
-        { amount: '$1', writer: 'Mara Ito', title, href: '/mara/notes' },
+        { amount: '$1', writer: 'Mara Ito', title },
         true
       )
     expect([at('x'.repeat(32)), at('x'.repeat(120))]).toEqual([
@@ -543,7 +542,6 @@ describe('a bar drawn while a first tip is under way', () => {
         amount: '$1',
         writer: 'Mara Ito',
         title: 'Field Notes',
-        href: '/mara/notes',
       },
     }
     await act(async () => firstTipWriter.set(elsewhere))
@@ -574,7 +572,6 @@ describe('an end with no article bar to say it', () => {
       amount: '$1',
       writer: 'Mara Ito',
       title: 'Field Notes',
-      href: '/mara/notes#s-3-1',
     },
   }
   const sentence =
@@ -592,7 +589,7 @@ describe('an end with no article bar to say it', () => {
     document.documentElement.removeAttribute('data-first-tip-end')
   })
 
-  it('no bar at the end: one notice with the way to the article, then the next article bar says it once', async () => {
+  it('no bar at the end: one notice, then the next article bar says it once', async () => {
     await act(async () => firstTipWriter.set(elsewhere))
     // The reader is on a page with no article bar.
     await endReady()
@@ -605,12 +602,12 @@ describe('an end with no article bar to say it', () => {
     render()
     await flush()
     expect({
-      notices: notice.map((t) => [t.title, t.action?.label]),
+      notices: notice.map((t) => [t.title, t.action ?? null]),
       first,
       again: dockText().includes(sentence),
       marker: document.documentElement.hasAttribute('data-first-tip-end'),
     }).toEqual({
-      notices: [[sentence, 'Go to “Field Notes”']],
+      notices: [[sentence, null]],
       first: true,
       again: false,
       marker: false,
@@ -627,5 +624,55 @@ describe('an end with no article bar to say it', () => {
       said: dockText().includes(sentence),
       marker: document.documentElement.hasAttribute('data-first-tip-end'),
     }).toEqual({ notices: [], said: true, marker: false })
+  })
+
+  it('at sign-out the end and its mark go: no bar says it after', async () => {
+    await act(async () => firstTipWriter.set(elsewhere))
+    await endReady()
+    const marked = document.documentElement.hasAttribute('data-first-tip-end')
+    // Sign-out sets the store idle (shell/signOut/newcomerClear.ts).
+    await act(async () => firstTipWriter.set({ phase: 'idle' }))
+    render()
+    await flush()
+    expect({
+      marked,
+      after: document.documentElement.hasAttribute('data-first-tip-end'),
+      said: dockText().includes(sentence),
+    }).toEqual({ marked: true, after: false, said: false })
+  })
+
+  it('another reader on this page is never told of the tip', async () => {
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    await act(async () => firstTipWriter.set(elsewhere))
+    await endReady()
+    // A sign-in as someone else (another tab).
+    await act(async () => paymentsStore.setSession('user-other|s2'))
+    render()
+    await flush()
+    expect({
+      store: firstTip.get().phase,
+      marker: document.documentElement.hasAttribute('data-first-tip-end'),
+      said: dockText().includes(sentence),
+    }).toEqual({ store: 'idle', marker: false, said: false })
+    paymentsStore.setSession(null)
+  })
+
+  it('another reader not yet heard of by the store: the bar still says nothing', async () => {
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    await act(async () => firstTipWriter.set(elsewhere))
+    await endReady()
+    // The session changed with no word to the store's listeners.
+    const real = paymentsStore.get()
+    vi.spyOn(paymentsStore, 'get').mockReturnValue({
+      ...real,
+      session: 'user-other|s2',
+    })
+    render()
+    await flush()
+    expect(dockText().includes(sentence)).toBe(false)
+    vi.mocked(paymentsStore.get).mockRestore()
+    paymentsStore.setSession(null)
   })
 })

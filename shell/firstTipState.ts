@@ -13,8 +13,6 @@ export type FirstTipAbout = {
   amount: string
   writer: string
   title: string | null
-  /** The article, on the pressed line when there was one. */
-  href: string
 }
 
 export type FirstTipState =
