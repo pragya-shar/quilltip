@@ -68,6 +68,13 @@ const outcomes = {
   STOPPED_key_missing: 'refused',
   STOPPED_key_unusable: 'refused',
   STOPPED_ledger_mismatch: 'refused',
+  // This browser's signing bounds (lib/payments/signBounds.ts): refused
+  // before anything was signed.
+  STOPPED_wrong_writer: 'refused',
+  STOPPED_price_out_of_bounds: 'refused',
+  STOPPED_wrong_token: 'refused',
+  STOPPED_wrong_key: 'refused',
+  STOPPED_wrong_article: 'refused',
   // A receipt exists for this reference. It may be this tip or another:
   // phaseAfterReceipt tells them apart once the receipt is read. No code
   // reads it yet, so today the control says it is checking.

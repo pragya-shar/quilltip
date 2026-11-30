@@ -193,7 +193,8 @@ export const tabOutsideKindValidator = v.union(
   v.literal('settled_no_voucher'),
   v.literal('settled_above_accepted'),
   v.literal('settled_no_account'),
-  v.literal('key_undeclared')
+  v.literal('key_undeclared'),
+  v.literal('settled_not_sent')
 )
 export type TabOutsideKind = Infer<typeof tabOutsideKindValidator>
 
@@ -583,7 +584,10 @@ export const tabTables = {
     lastError: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index('by_status', ['status']),
+  })
+    .index('by_status', ['status'])
+    // Whether a settlement on chain is one this deployment sent.
+    .index('by_epoch_tx', ['chainEpoch', 'txHash']),
 
   /**
    * Each `Claimed` event applied to a writer's collected earnings

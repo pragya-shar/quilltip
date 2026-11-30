@@ -529,6 +529,147 @@ test.describe('a newcomer from a tip creates an account first', () => {
   })
 })
 
+// The kept intent says whether this call made the account: only the create
+// form's own success marks it. Signing in, the create form falling back to
+// signing in (the email already has an account), and a passkey sign-in
+// never do, so what a newcomer typed is never applied to an account that
+// was already there.
+test.describe('the kept intent marks only an account this call made', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(browserWithWebAuthn)
+    // Every write of the kept intent, in order.
+    await page.addInitScript(() => {
+      const w = window as unknown as { __intentWrites: string[] }
+      w.__intentWrites = []
+      const set = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key: string, value: string) {
+        if (key === 'quilltip:sign-in-intent') w.__intentWrites.push(value)
+        return set.call(this, key, value)
+      }
+    })
+  })
+  /** The mark the sign-in left: created or not, from its own write. */
+  const mark = (page: Page) =>
+    page.evaluate(() => {
+      const writes = (window as unknown as { __intentWrites: string[] })
+        .__intentWrites
+      const marked = writes
+        .map((text) => JSON.parse(text) as Record<string, unknown>)
+        .filter((record) => record.signedIn === true)
+      return marked.length === 0
+        ? 'unmarked'
+        : typeof marked.at(-1)!.createdBy === 'string'
+          ? 'created'
+          : 'signed in'
+    })
+
+  test('creating an account marks it created', async ({ page }) => {
+    const dialog = await openFromTip(page, '/article', false)
+    await fill(dialog, 'new.reader@example.com', 'Fresh1password')
+    await press(dialog.getByRole('button', { name: 'Create account' }))
+    await expect(dialog).toBeHidden()
+    expect(await mark(page)).toBe('created')
+  })
+
+  test('signing in does not', async ({ page }) => {
+    const dialog = await openFromTip(page)
+    await fill(dialog, EMAIL, PASSWORD)
+    await press(dialog.getByRole('button', { name: 'Sign in', exact: true }))
+    await expect(dialog).toBeHidden()
+    expect(await mark(page)).toBe('signed in')
+  })
+
+  test('the create form signing in to an account the email already has does not', async ({
+    page,
+  }) => {
+    const dialog = await openFromTip(page, '/article', false)
+    await fill(dialog, EMAIL, PASSWORD)
+    await press(dialog.getByRole('button', { name: 'Create account' }))
+    await expect(dialog).toBeHidden()
+    expect(await mark(page)).toBe('signed in')
+  })
+
+  const release = (page: Page) =>
+    page.evaluate(() => {
+      const w = window as unknown as { releaseAuth?: () => void }
+      const held = w.releaseAuth!
+      w.releaseAuth = undefined
+      held()
+    })
+  // A press on a control shown as unavailable: Playwright waits for an
+  // enabled one, so the press is forced, to see that it does nothing.
+  const pressAnyway = (target: Locator) =>
+    hasTouch() ? target.tap({ force: true }) : target.click({ force: true })
+  const gateHeld = (page: Page) =>
+    page.waitForFunction(
+      () =>
+        typeof (window as unknown as { releaseAuth?: unknown }).releaseAuth ===
+        'function'
+    )
+
+  test('while a create is on its way, the form cannot switch to signing in', async ({
+    page,
+  }) => {
+    const dialog = await openFromTip(page, '/article?auth-gate', false)
+    await fill(dialog, 'new.reader@example.com', 'Fresh1password')
+    await press(dialog.getByRole('button', { name: 'Create account' }))
+    await gateHeld(page)
+    const other = dialog.getByRole('button', { name: 'I have an account' })
+    await expect(other).toHaveAttribute('aria-disabled', 'true')
+    await pressAnyway(other)
+    await expect(
+      dialog.getByRole('button', { name: 'Create account' })
+    ).toBeVisible()
+    await release(page)
+    await expect(dialog).toBeHidden()
+    expect(await mark(page)).toBe('created')
+  })
+
+  test('while the create form signs in to the email’s account, no passkey sign-in starts', async ({
+    page,
+  }) => {
+    const dialog = await openFromTip(
+      page,
+      '/article?auth-gate&passkey-run=ok',
+      false
+    )
+    await fill(dialog, EMAIL, PASSWORD)
+    await press(dialog.getByRole('button', { name: 'Create account' }))
+    await gateHeld(page)
+    // The create is refused (the email has an account), and the form signs
+    // in with what was typed, held at the gate again.
+    await release(page)
+    await gateHeld(page)
+    const passkey = dialog.getByRole('button', {
+      name: 'Sign in with a passkey',
+    })
+    await expect(passkey).toBeVisible()
+    await expect(passkey).toHaveAttribute('aria-disabled', 'true')
+    await pressAnyway(passkey)
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { passkeyFixture: { ceremonies: number } })
+            .passkeyFixture.ceremonies
+      )
+    ).toBe(0)
+    await release(page)
+    await expect(dialog).toBeHidden()
+    expect(await mark(page)).toBe('signed in')
+  })
+
+  test('a passkey sign-in does not', async ({ page }) => {
+    const dialog = await openFromTip(page, '/article?passkey-run=ok')
+    const passkey = dialog.getByRole('button', {
+      name: 'Sign in with a passkey',
+    })
+    await expect(passkey).not.toHaveAttribute('data-loading')
+    await press(passkey)
+    await expect(dialog).toBeHidden()
+    expect(await mark(page)).toBe('signed in')
+  })
+})
+
 test('an intent built by hand still signs in, on the same page', async ({
   page,
 }) => {
