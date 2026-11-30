@@ -117,10 +117,10 @@ export const TIP_OUTCOMES: Readonly<Record<string, TipOutcome>> = outcomes
  * was signed) means for the reader's next press:
  * - `retry`: a new press can succeed (the price moved between the press and
  *   the prepare; the new press prices at the current price).
- * - `pause`: the price is too far from the one this device remembers; the
- *   control says tips are paused until a stated time, and offers no press.
- * - `device`: this device's key cannot sign; the device is read again, and
- *   the control offers to set up quick tips instead of a retry.
+ * - `pause`: the price is too far from the one this device remembers; a
+ *   retry now meets the same bound.
+ * - `device`: this device's key cannot sign; a retry from this device
+ *   cannot succeed.
  * - `mismatch`: the prepared tip does not match what the page was rendered
  *   with, or is not a well-formed tip: the server and the page disagree. A
  *   retry meets the same server, so the refusal is final for this page
