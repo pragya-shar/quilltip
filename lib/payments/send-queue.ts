@@ -54,7 +54,12 @@ import {
   withCrossTabLock,
   type CrossTabLockResult,
 } from '@/lib/browser/crossTabLock'
-import { OUTBOX_TTL_MS, type Outbox, type OutboxEntry } from './outbox'
+import {
+  NO_ANSWER_MS,
+  OUTBOX_TTL_MS,
+  type Outbox,
+  type OutboxEntry,
+} from './outbox'
 import { NOT_SENT, type BalanceTipDeps } from './tip'
 import type { JobStatus } from './tip-machine'
 
@@ -92,6 +97,8 @@ export type SendQueueDeps = {
   mayStart?(): boolean
   /** Throwing attempts per tip before this page stops running it. */
   maxErrors?: number
+  /** Tests: how long a call may go unanswered (default NO_ANSWER_MS). */
+  noAnswerMs?: number
   /**
    * Runs `fn` only while this tab holds the named lock across tabs, and
    * not at all when another tab holds it (`withCrossTabLock` with
@@ -142,9 +149,8 @@ export function createSendQueue(
   const queued = new Set<string>()
   const errors = new Map<string, number>()
 
-  /** The context, if it still belongs to this queue's reader and the
-   * engine still lets it call the server (`mayStart`, read now). */
-  const bound = (): QueueContext | null => {
+  /** The context, if the session still names this queue's reader. */
+  const sameReader = (): QueueContext | null => {
     if (disposed) return null
     const c = deps.context()
     if (
@@ -153,6 +159,13 @@ export function createSendQueue(
       c.signer?.scope.readerAddress !== binding.readerAddress
     )
       return null
+    return c
+  }
+  /** The context, if it still belongs to this queue's reader and the
+   * engine still lets it call the server (`mayStart`, read now). */
+  const bound = (): QueueContext | null => {
+    const c = sameReader()
+    if (!c) return null
     if (deps.mayStart && !deps.mayStart()) return null
     return c
   }
@@ -170,6 +183,14 @@ export function createSendQueue(
     <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
     (...args: A): Promise<R> =>
       bound() ? call(...args) : Promise.reject(NOT_THIS_READER)
+  /** Thrown, shaped as a refusal, when a call went unanswered for
+   * NO_ANSWER_MS: the flow stops at once and sends nothing new. */
+  const NO_ANSWER = Object.assign(new Error('no answer'), {
+    data: {
+      code: 'NO_ANSWER',
+      message: 'The server did not answer in time.',
+    },
+  })
   const find = (requestId: string) =>
     deps.outbox.list(binding.userId).find((e) => e.requestId === requestId)
 
@@ -222,6 +243,33 @@ export function createSendQueue(
     // earlier page saved, or a submit call that got past the guard here.
     let left = !!fresh.submit
     const submitTip = guard(deps.convex.submitTip)
+    // A call with no answer after NO_ANSWER_MS is given up: the tip is not
+    // known (`onLimit`), and every later call of this run is refused at
+    // once, so the queue is free at the first limit. A late answer is not
+    // read; the server's answer for the request id ends the tip
+    // (lib/payments/reconcile.ts).
+    let unanswered = false
+    const limitMs = deps.noAnswerMs ?? NO_ANSWER_MS
+    const timed = <R>(call: () => Promise<R>, onLimit?: () => void) =>
+      unanswered
+        ? Promise.reject<R>(NO_ANSWER)
+        : new Promise<R>((resolve, reject) => {
+            const limit = setTimeout(() => {
+              unanswered = true
+              onLimit?.()
+              reject(NO_ANSWER)
+            }, limitMs)
+            call().then(
+              (value) => {
+                clearTimeout(limit)
+                resolve(value)
+              },
+              (error) => {
+                clearTimeout(limit)
+                reject(error)
+              }
+            )
+          })
     // A voucher saved here that never left, stopped by the guard: it waits
     // for its reader's press, like an unsigned tip (`waitsForReader`).
     const holdIfUnsent = () => {
@@ -248,10 +296,16 @@ export function createSendQueue(
     try {
       outcome = await c.signer!.send(fresh, c.keyId, {
         // Each call checks the session again when it is made.
-        prepareTip: guard(deps.convex.prepareTip),
+        prepareTip: (args) => timed(() => guard(deps.convex.prepareTip)(args)),
         submitTip: (args) => {
           if (bound()) left = true
-          return submitTip(args)
+          // Its voucher may be accepted: not known, said at once.
+          return timed(
+            () => submitTip(args),
+            () => {
+              if (sameReader()) report({ status: 'checking' })
+            }
+          )
         },
         newRequestId: deps.newRequestId,
         saveSubmit: (requestId, submit) => {
@@ -289,7 +343,7 @@ export function createSendQueue(
       const n = (errors.get(fresh.requestId) ?? 0) + 1
       errors.set(fresh.requestId, n)
       if (current !== fresh.requestId) errors.set(current, n)
-      if (!bound()) return
+      if (!sameReader()) return
       if (saved) {
         // It may have reached the server: leave it for resume, and for the
         // server's answer for its request id (lib/payments/reconcile.ts).
@@ -303,7 +357,10 @@ export function createSendQueue(
     }
     if (outcome.kind === 'refused' && outcome.code === 'NOT_THIS_READER')
       holdIfUnsent()
-    if (!bound()) return
+    // The end goes to this queue's reader even while the engine briefly
+    // lets no call start (a reconnect reloading the session); never to
+    // another reader.
+    if (!sameReader()) return
     if (outcome.kind === 'accepted') {
       report({ status: 'sent' })
       return

@@ -79,6 +79,9 @@ const FINAL_SUBMIT_CODES = new Set([
   // saved. A fresh prepare would rename a voucher that may be accepted.
   'NOT_THIS_READER',
   'NOT_SENT',
+  // Made on the device: a call went unanswered for too long (the balance
+  // send queue). The voucher may still be accepted; nothing new is sent.
+  'NO_ANSWER',
 ])
 
 /** The `code` of a `ConvexError` (its `data`), or null for other errors. */

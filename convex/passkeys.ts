@@ -77,6 +77,7 @@ import {
   isReaderHandle,
 } from '../lib/profile/handleRules'
 import { findHandleOwner } from './lib/handleOwner'
+import { SIGNED_OUT_CHECK_PREFIX } from './handles'
 import {
   PasskeyConfigError,
   isLocalDeployment,
@@ -336,7 +337,8 @@ async function countedCaller(
     process.env,
     gate,
     isLocalDeployment(config(), process.env),
-    Date.now()
+    Date.now(),
+    'passkey'
   )
   if (!opened.ok) {
     fail('PASSKEY_UNAVAILABLE', 'Passkeys are not set up here.')
@@ -1286,6 +1288,8 @@ export const pruneLimits = internalMutation({
       CALLER_LIMIT_PREFIX,
       ADD_LIMIT_PREFIX,
       ACCOUNT_CALLER_PREFIX,
+      // The link check before sign-up (convex/handles.ts).
+      SIGNED_OUT_CHECK_PREFIX,
     ]) {
       // Old rows only, a page at a time; a full page runs again, so rows
       // still in use ahead of old ones never hide them for ever.
