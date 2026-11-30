@@ -90,18 +90,16 @@ describe('the first tip in a first load', () => {
       '[project]/components/newcomer/flow.ts',
       '[project]/shell/firstTip.ts',
       '[project]/shell/firstTipBar.ts',
+      '[project]/shell/firstTipState.ts',
       '[project]/components/read/FirstTipHandoff.tsx',
       '[project]/components/read/FirstTipView.tsx',
     ])
       expect(forbiddenModules([path], '/[username]/[slug]'), path).toHaveLength(
         1
       )
-    // The state and the switch, and the hold point, are not the first tip.
+    // The account slot's hold point is not the first tip.
     expect(
-      forbiddenModules(
-        ['[project]/shell/firstTipState.ts'],
-        '/[username]/[slug]'
-      )
+      forbiddenModules(['[project]/shell/figureHold.ts'], '/[username]/[slug]')
     ).toEqual([])
   })
 })

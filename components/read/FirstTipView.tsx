@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { TipControl } from '@/system/components/TipControl'
 import type { FirstTipState } from '@/shell/firstTipState'
 import type { ChosenLine } from './LineEngine'
+import type { IslandArticle } from './readModel'
 
 /** A first tip the store ended unsent, its account made. */
 export const FIRST_TIP_NOT_SENT = 'Your account is ready. The tip was not sent.'
@@ -16,8 +17,7 @@ type Props = {
    * or above the bar once the store ended the tip unsent. */
   part: 'opening' | 'note'
   newcomer: FirstTipState
-  articleId: string
-  writer: { name: string; firstName: string }
+  article: Pick<IslandArticle, 'id' | 'writer'>
   passage: ChosenLine | null
   /** The bar's own phase: a tip of its own ends the note. */
   phase: string
@@ -38,12 +38,12 @@ type Props = {
 export default function FirstTipView({
   part,
   newcomer,
-  articleId,
-  writer,
+  article,
   passage,
   phase,
   onSaid,
 }: Props) {
+  const { id: articleId, writer } = article
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (part !== 'opening') return

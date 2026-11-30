@@ -2,6 +2,7 @@
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { paymentsStore } from '@/lib/payments/store'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import FirstTipHandoff from '@/components/read/FirstTipHandoff'
 ;(
@@ -33,21 +34,33 @@ const settle = () =>
     for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0))
   })
 
+/** The bar's session: signed in as `user`. */
+function signedInAs(user: string) {
+  vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+  paymentsStore.setSession(`${user}|s1`)
+}
+
 function mount(over: Partial<Parameters<typeof FirstTipHandoff>[0]> = {}) {
   const props = {
-    articleId: 'a1',
+    article: { id: 'a1' } as never,
     onState: vi.fn(),
     ready: true,
     passage: lineOne as never,
-    amountCents: 100,
-    setAmount: vi.fn(),
+    tip: {
+      target: {
+        kind: 'passage',
+        articleId: 'a1',
+        passage: lineOne,
+      } as never,
+      amount: amount as never,
+      setAmount: vi.fn(),
+    },
     sendable: true,
     send: vi.fn(),
     onHanded: vi.fn(),
     phase: 'idle',
     checking: false,
     onSaid: vi.fn(),
-    sessionUser: () => 'user-new',
     ...over,
   }
   const el = document.createElement('div')
@@ -58,11 +71,16 @@ function mount(over: Partial<Parameters<typeof FirstTipHandoff>[0]> = {}) {
   return { props, render }
 }
 
-beforeEach(() => firstTipWriter.set({ phase: 'idle' }))
+beforeEach(() => {
+  firstTipWriter.set({ phase: 'idle' })
+  signedInAs('user-new')
+})
 afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
   firstTipWriter.set({ phase: 'idle' })
+  paymentsStore.setSession(null)
+  vi.restoreAllMocks()
 })
 
 describe('the hand-off', () => {
@@ -93,7 +111,8 @@ describe('the hand-off', () => {
   })
 
   it("another user's session in this bar: not sent from it", async () => {
-    const m = mount({ sessionUser: () => 'someone-else' })
+    signedInAs('someone-else')
+    const m = mount()
     await m.render()
     await act(async () => firstTipWriter.set(ready))
     await settle()
@@ -122,25 +141,5 @@ describe('the hand-off', () => {
     await m.render({ phase: 'failed', checking: false })
     await settle()
     expect(firstTip.get().phase).toBe('idle')
-  })
-})
-
-describe("the hand-off's fall-back, when its code did not load", () => {
-  it('still reports the state, and a ready tip ends as not sent', async () => {
-    const Fallback = (await import('@/components/read/FirstTipHandoffFallback'))
-      .default
-    const onState = vi.fn()
-    const el = document.createElement('div')
-    document.body.append(el)
-    root = createRoot(el)
-    await act(async () =>
-      root!.render(h(Fallback, { articleId: 'a1', onState }))
-    )
-    await act(async () => firstTipWriter.set(ready))
-    await settle()
-    expect(onState).toHaveBeenCalledWith(
-      expect.objectContaining({ phase: 'ready' })
-    )
-    expect(firstTip.get()).toMatchObject({ phase: 'refused', notSent: true })
   })
 })

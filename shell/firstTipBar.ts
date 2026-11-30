@@ -46,6 +46,11 @@ export function openFirstTip(
 
 export { useFirstTip } from './firstTipState'
 
+/** A ready tip this bar cannot send ends as not sent (the bar says so). */
+export function dropFirstTip(id: string) {
+  firstTip.dropped(id)
+}
+
 let practiceRuns = 0
 
 /**

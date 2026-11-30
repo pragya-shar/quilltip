@@ -1,21 +1,30 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
+import { paymentsStore } from '@/lib/payments/store'
+import type { TipController } from '@/hooks/read/payments'
 import { useFirstTip, type FirstTipState } from '@/shell/firstTipState'
 import type { ChosenLine } from './LineEngine'
+import type { IslandArticle } from './readModel'
+import { targetsShown } from './targetsShown'
+
+/** The user the bar's session is signed in as now, or null. */
+const sessionUser = () => {
+  paymentsStore.readSession()
+  return paymentsStore.get().session?.split('|')[0] ?? null
+}
 
 type Props = {
-  articleId: string
+  article: Pick<IslandArticle, 'id'>
   /** Tells the bar the store's first tip for this article, as it changes. */
   onState: (state: FirstTipState) => void
   /** The bar's controller can send for the signed-in reader now. */
   ready: boolean
-  /** The line the bar shows as chosen. */
+  /** The line the bar holds as chosen. */
   passage: ChosenLine | null
-  /** The controller's amount, in cents. */
-  amountCents: number | null
-  setAmount: (cents: number) => void
-  /** The controller's target matches the line, and it can send. */
+  /** The bar's controller: its target, its amount and how to set it. */
+  tip: Pick<TipController, 'target' | 'amount' | 'setAmount'>
+  /** The controller can send now. */
   sendable: boolean
   /** Sends through the bar's controller, as its own press does. */
   send: (line: ChosenLine | null) => void
@@ -25,8 +34,6 @@ type Props = {
   checking: boolean
   /** One sentence the bar says with Sent. */
   onSaid: (note: string) => void
-  /** The user the bar's session is signed in as now, or null. */
-  sessionUser: () => string | null
 }
 
 /**
@@ -38,21 +45,26 @@ type Props = {
  * Not taken when the store has let it go (`handed` false). Draws nothing.
  */
 export default function FirstTipHandoff({
-  articleId,
+  article,
   onState,
   ready,
   passage,
-  amountCents,
-  setAmount,
-  sendable,
+  tip,
+  sendable: canSend,
   send,
   onHanded,
   phase,
   checking,
   onSaid,
-  sessionUser,
 }: Props) {
-  const newcomer = useFirstTip(articleId)
+  const newcomer = useFirstTip(article.id)
+  const amountCents = tip.amount?.cents ?? null
+  const setAmount = tip.setAmount
+  // The controller's target is the line held, and it can send.
+  const sendable =
+    (tip.target
+      ? targetsShown(tip.target, article.id, passage)
+      : passage === null) && canSend
   useEffect(() => onState(newcomer), [newcomer, onState])
   const sent = useRef<{ id: string; note: string | null } | null>(null)
   useEffect(() => {

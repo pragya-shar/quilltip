@@ -40,12 +40,18 @@ vi.mock('@/shell/Dock', async () => {
   }
 })
 const opened = vi.hoisted(() => ({ calls: 0 }))
-vi.mock('@/shell/firstTipBar', () => ({
-  openFirstTip: () => {
-    opened.calls += 1
-    return true
-  },
-}))
+vi.mock('@/shell/firstTipBar', async () => {
+  const { useFirstTip } = await import('@/shell/firstTipState')
+  const { firstTip } = await import('@/shell/firstTip')
+  return {
+    openFirstTip: () => {
+      opened.calls += 1
+      return true
+    },
+    useFirstTip,
+    dropFirstTip: (id: string) => firstTip.dropped(id),
+  }
+})
 const reading = vi.hoisted(() => ({
   value: { auth: 'signed-out', available: null, status: 'signed-out' } as {
     auth: string
@@ -359,22 +365,41 @@ describe('a first-tip part whose code does not load', () => {
     expect(loaded.default).toBe(Fallback)
   })
 
-  it('the fall-backs say where the tip stands', async () => {
-    const View = (await import('@/components/read/FirstTipViewFallback'))
-      .default
-    const draw = (part: 'opening' | 'note', newcomer: never) => {
-      act(() => root.render(createElement(View, { part, newcomer })))
+  it('the stand-in says where the tip stands, and a ready tip ends as not sent', async () => {
+    render()
+    // The press loads the first tip's bar code, which the stand-in reads.
+    await pressSignedOut()
+    const { FirstTipStandIn } = await import('@/components/read/firstTipKit')
+    const draw = async (part?: 'opening' | 'note', onState?: () => void) => {
+      await act(async () =>
+        root.render(
+          createElement(FirstTipStandIn, {
+            part,
+            articleId: ARTICLE_ID,
+            onState,
+          })
+        )
+      )
+      await flush()
       return host.textContent
     }
-    expect([
-      draw('opening', opening as never),
-      draw('note', {
-        phase: 'refused',
-        id: 'x',
-        articleId: 'a',
-        notSent: true,
-      } as never),
-    ]).toEqual(['Opening your account', 'The tip was not sent.'])
+    await act(async () => firstTipWriter.set(opening))
+    const words = [await draw('opening')]
+    const onState = vi.fn()
+    await act(async () =>
+      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+    )
+    words.push(await draw(undefined, onState))
+    words.push(await draw('note'))
+    expect({
+      words,
+      store: firstTip.get(),
+      told: onState.mock.calls.length > 0,
+    }).toMatchObject({
+      words: ['Opening your account', '', 'The tip was not sent.'],
+      store: { phase: 'refused', notSent: true },
+      told: true,
+    })
   })
 })
 
@@ -393,8 +418,10 @@ describe('the unsent note says only what is known', () => {
             notSent: true,
             unconfirmed: true,
           },
-          articleId: 'a1',
-          writer: { name: 'Tomás Reyes', firstName: 'Tomás' },
+          article: {
+            id: 'a1',
+            writer: { name: 'Tomás Reyes', firstName: 'Tomás' },
+          } as never,
           passage: null,
           phase: 'idle',
           onSaid: (w: string) => void said.push(w),

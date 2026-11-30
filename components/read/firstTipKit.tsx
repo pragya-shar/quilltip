@@ -1,18 +1,14 @@
 'use client'
 
 import dynamic from 'next/dynamic'
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { SignInIntent } from '@/lib/auth/intent'
 import type { Money } from '@/lib/payments/types'
-import { paymentsStore } from '@/lib/payments/store'
 import { holdPressedLook } from '@/shell/sheets/pressedOpener'
 import type { FirstTipState } from '@/shell/firstTipState'
 import type { TipController } from '@/hooks/read/payments'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
-import { targetsShown } from './targetsShown'
-import FirstTipHandoffFallback from './FirstTipHandoffFallback'
-import FirstTipViewFallback from './FirstTipViewFallback'
 
 /** A build with the first-tip path on (NEXT_PUBLIC_FIRST_TIP=passkey). */
 const FIRST_TIP = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
@@ -28,20 +24,57 @@ export const fallbackTo =
 type Handoff = typeof import('./FirstTipHandoff').default
 type View = typeof import('./FirstTipView').default
 
+/** The first tip's bar code, once a press loaded it. The bar draws the
+ * hand-off and the view only after that (`on`). */
+let bar: typeof import('@/shell/firstTipBar') | undefined
+
+/**
+ * The hand-off and the view when their code did not load (a deploy changed
+ * the files, say): plain words from the store, so the article stays and the
+ * reader is told where the tip stands. A ready tip that this bar cannot send
+ * ends as not sent, never as silence.
+ */
+export function FirstTipStandIn({
+  part,
+  articleId,
+  onState,
+}: {
+  part?: 'opening' | 'note'
+  articleId: string
+  onState?: (state: FirstTipState) => void
+}) {
+  const now = bar!.useFirstTip(articleId)
+  useEffect(() => {
+    if (!onState) return
+    onState(now)
+    if (now.phase === 'ready') bar!.dropFirstTip(now.id)
+  }, [now, onState])
+  const words =
+    part === 'opening'
+      ? (now.phase === 'opening' || now.phase === 'ready') &&
+        'Opening your account'
+      : part &&
+        now.phase === 'refused' &&
+        now.notSent &&
+        'The tip was not sent.'
+  return words ? (
+    <p className="qt-read__dock-line" role="status">
+      {words}
+    </p>
+  ) : null
+}
+
 // Loaded once a first-tip press opened the sheet; never with the path off.
 const FirstTipHandoff = FIRST_TIP
   ? dynamic(
       () =>
-        import('./FirstTipHandoff').catch(
-          fallbackTo<Handoff>(FirstTipHandoffFallback)
-        ),
+        import('./FirstTipHandoff').catch(fallbackTo<Handoff>(FirstTipStandIn)),
       { ssr: false }
     )
   : () => null
 const FirstTipView = FIRST_TIP
   ? dynamic(
-      () =>
-        import('./FirstTipView').catch(fallbackTo<View>(FirstTipViewFallback)),
+      () => import('./FirstTipView').catch(fallbackTo<View>(FirstTipStandIn)),
       { ssr: false }
     )
   : () => null
@@ -158,7 +191,7 @@ function useFirstTipBar(): FirstTipBar {
       if (passage) lines.current.set(placeOf(passage), passage)
       void import('@/shell/firstTipBar')
         .then((m) =>
-          m.openFirstTip(intent, {
+          (bar = m).openFirstTip(intent, {
             anchor: passage?.anchor ?? null,
             articleTitle: title,
           })
@@ -182,8 +215,7 @@ function useFirstTipBar(): FirstTipBar {
         <FirstTipView
           part={part}
           newcomer={newcomer}
-          articleId={article.id}
-          writer={article.writer}
+          article={article}
           passage={passage}
           phase={phase}
           onSaid={onSaid}
@@ -202,29 +234,19 @@ function useFirstTipBar(): FirstTipBar {
       onSaid
     ) => {
       if (!on) return null
-      const shown = own(passage)
       return (
         <FirstTipHandoff
-          articleId={article.id}
+          article={article}
           onState={setNewcomer}
           ready={ready}
-          passage={shown}
-          amountCents={tip.amount?.cents ?? null}
-          setAmount={tip.setAmount}
-          sendable={
-            (tip.target
-              ? targetsShown(tip.target, article.id, shown)
-              : shown === null) && sendable
-          }
+          passage={own(passage)}
+          tip={tip}
+          sendable={sendable}
           send={send}
           onHanded={onHanded}
           phase={phase}
           checking={checking}
           onSaid={onSaid}
-          sessionUser={() => {
-            paymentsStore.readSession()
-            return paymentsStore.get().session?.split('|')[0] ?? null
-          }}
         />
       )
     },
