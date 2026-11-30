@@ -8,8 +8,10 @@ import { defineConfig, devices } from '@playwright/test'
 // (#740), whose focus and scrolling differ. WebKit also runs the tab tip's
 // keyboard and focus tests, the refusal focus tests and the presses under
 // the amount field (#658), where Safari's focus differs, the tip dialog's
-// top from the loading bars to the result (#855) and its title's lines when
-// the title font loads (#888).
+// top from the loading bars to the result (#855), its title's lines when
+// the title font loads (#888), and the placeholder that holds the no-tab
+// line's height (#938), and the width of the title's fallback face (#888),
+// which Chromium on Linux cannot measure.
 export default defineConfig({
   testDir: '../..',
   globalSetup: '../../global-setup.ts',
@@ -40,7 +42,7 @@ export default defineConfig({
     {
       name: 'webkit-focus',
       testMatch: /(tab-tip-dialog|tab-ui)\.spec\.ts/,
-      grep: /keyboard and screen readers|refusal focus|dialog at its full height|at 320 px without a tab|top holds from the loading bars|title keeps its lines/,
+      grep: /keyboard and screen readers|refusal focus|dialog at its full height|at 320 px without a tab|top holds from the loading bars|title keeps its lines|placeholder holds the height|fallback face matches the title font/,
       use: { ...devices['Desktop Safari'] },
     },
   ],

@@ -1811,3 +1811,62 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
     })
   }
 })
+
+// --- The title's fallback face -------------------------------------------------
+
+test.describe("the title's fallback face (#888)", () => {
+  test.use({ viewport: { width: 375, height: 812 } })
+
+  /**
+   * Until the title font loads, the title is drawn in 'Alegreya Fallback'
+   * (app/font-fallbacks.css), whose size adjustment gives it the title
+   * font's widths on average text. This measures both titles, each as the
+   * dialog styles it, in each face. Summed, they are 0.53 % narrower in the
+   * fallback (0.9945 to 0.9949 in Chromium and WebKit on macOS and in WebKit
+   * on Linux); without the adjustment 1.09 % narrower, at 97 % 4.3 %
+   * narrower and at 104 % 3.2 % wider. The 0.8 % limit sits between the
+   * shipped value and the one without the adjustment: it fails when the
+   * adjustment drops by more than about 0.3 of a point or rises by more
+   * than about 1.3.
+   */
+  test('the fallback face matches the title font in width', async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(
+      browserName === 'chromium' && process.platform === 'linux',
+      'Chromium on Linux rounds glyph advances to whole pixels, so a change under 1 % does not show there; WebKit runs this test on Linux.'
+    )
+    await open(page, 'tip-signed-out', 'auth=out')
+    const widths: Record<string, { font: number; fallback: number }> = {}
+    for (const variant of VARIANTS) {
+      const dialog = await openDialog(page, variant)
+      widths[variant] = await dialog.locator('h2').evaluate(async (title) => {
+        const style = getComputedStyle(title)
+        await document.fonts.load(`${style.fontSize} 'Tip Alegreya'`)
+        const width = (family: string) => {
+          const copy = document.createElement('span')
+          copy.textContent = title.textContent
+          copy.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font:${style.fontWeight} ${style.fontSize}/1 ${family};letter-spacing:${style.letterSpacing}`
+          document.body.append(copy)
+          const w = copy.getBoundingClientRect().width
+          copy.remove()
+          return w
+        }
+        return {
+          font: width("'Tip Alegreya'"),
+          fallback: width("'Alegreya Fallback'"),
+        }
+      })
+      await page.keyboard.press('Escape')
+      await expect(dialog).toBeHidden()
+    }
+    const sum = (face: 'font' | 'fallback') =>
+      Object.values(widths).reduce((total, w) => total + w[face], 0)
+    const ratio = sum('fallback') / sum('font')
+    expect(
+      Math.abs(ratio - 1),
+      `fallback / font: ${ratio.toFixed(4)} (${JSON.stringify(widths)})`
+    ).toBeLessThanOrEqual(0.008)
+  })
+})
