@@ -315,6 +315,33 @@ describe('the grant, when its answer is late', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('the signed-in key: a definite answer with no case of its own ends at once, asked once', async () => {
+    const m = await load()
+    const seen: Record<string, unknown> = {}
+    for (const code of ['SPONSOR_FEE_OVER_CAP', 'PRACTICE_FAILED']) {
+      const c = convexWith({ grantFirst: async () => ({}) })
+      c.convex.action.mockImplementation(async () => {
+        throw refusal(code)
+      })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      seen[code] = {
+        answer: await m.liveServices().registerGiftKey(),
+        asked: c.convex.action.mock.calls.length,
+      }
+    }
+    const once = { answer: { ok: false, reason: 'refused' }, asked: 1 }
+    expect(seen).toEqual({ SPONSOR_FEE_OVER_CAP: once, PRACTICE_FAILED: once })
+    // No answer is still not a refusal.
+    const c = convexWith({ grantFirst: async () => ({}) })
+    c.convex.action.mockImplementation(async () => {
+      throw new Error('fetch failed')
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    await expect(m.liveServices().registerGiftKey()).rejects.toThrow(
+      'fetch failed'
+    )
+  })
+
   it('waiting for the index is waiting, not a refusal', async () => {
     const m = await load()
     const c = convexWith({

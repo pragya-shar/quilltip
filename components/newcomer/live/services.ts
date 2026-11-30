@@ -545,9 +545,10 @@ export function liveServices(): NewcomerServices {
         if (code === 'PRACTICE_TODAY_USED')
           return { ok: false, reason: 'phones-today' }
         if (code && WAITING.has(code)) return { ok: 'pending' }
-        const reason = code ? REFUSED[code] : undefined
-        if (reason) return { ok: false, reason }
-        throw error
+        // No answer: not a refusal; asked again within the press's wait.
+        if (!code) throw error
+        // Any other answer is the server's: definite, never asked again.
+        return { ok: false, reason: REFUSED[code] ?? 'refused' }
       }
     },
 
