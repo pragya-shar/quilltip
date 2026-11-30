@@ -728,17 +728,18 @@ test("Share beside Keep opens the chosen line's Share sheet with its own address
   await expect(
     sheet.getByText('The link opens the article at this line.')
   ).toBeVisible()
-  // The line's code is asked for as the sheet opens, with the line's
-  // offsets; nothing is kept and no tip is made.
-  await expect
-    .poll(async () =>
-      (
-        (await (
-          await page.request.get(`/api/mutations?run=${run}`)
-        ).json()) as { name: string }[]
-      ).map((m) => m.name)
-    )
-    .toEqual(['shares:create'])
+  const names = async () =>
+    (
+      (await (await page.request.get(`/api/mutations?run=${run}`)).json()) as {
+        name: string
+      }[]
+    ).map((m) => m.name)
+  // Opening the sheet makes nothing.
+  expect(await names()).toEqual([])
+  // Copy link makes the line's code, with the line's offsets, and copies
+  // its address (or shows it for a copy by hand where the browser refuses).
+  await press(page, sheet.getByRole('button', { name: 'Copy link' }))
+  await expect.poll(names).toEqual(['shares:create'])
   const [made] = (await (
     await page.request.get(`/api/mutations?run=${run}`)
   ).json()) as {
@@ -751,10 +752,14 @@ test("Share beside Keep opens the chosen line's Share sheet with its own address
   expect(made!.args.passage.endOffset - made!.args.passage.startOffset).toBe(
     LINES.quote.length
   )
-  // Copy link takes presses once the address is made.
-  await expect(
-    sheet.getByRole('button', { name: 'Copy link' })
-  ).not.toHaveAttribute('aria-disabled', 'true')
+  await expect
+    .poll(async () => {
+      if (await sheet.getByRole('button', { name: 'Link copied' }).count())
+        return 'copied'
+      const field = sheet.getByRole('textbox', { name: 'Copy this link' })
+      return (await field.count()) ? await field.inputValue() : null
+    })
+    .toMatch(/^(copied|https?:\/\/[^/]+\/p\/k7m2p9qa)$/)
   await expect(keep).toHaveAttribute('aria-pressed', 'false')
   expect((await server(page)).requests).toBe(0)
 })
