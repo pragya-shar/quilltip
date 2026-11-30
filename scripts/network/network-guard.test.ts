@@ -1944,6 +1944,8 @@ describe('window approval: every runbook command', () => {
       'earningsTotalsBackfill:progress': {},
       'auth:planEmailKeys': { paginationOpts: shown('<page>') },
       'articleImageHosts:countImageHosts': {},
+      'userFieldLimits:countUserFieldsOverLimit': {},
+      'userFieldLimits:countUserCopiesOverLimit': {},
     })
   })
 

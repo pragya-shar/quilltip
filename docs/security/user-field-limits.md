@@ -20,6 +20,10 @@ says otherwise.
 The other fields of the row are numbers, booleans or set by internal
 functions only.
 
+At sign-up, the name and email limits are checked before the check for an
+email that already has an account. A refusal for length therefore says
+nothing about whether an account exists. This order is intended.
+
 ## Existing rows
 
 `userFieldLimits:countUserFieldsOverLimit` is a read-only check. It counts
@@ -27,12 +31,8 @@ the rows whose stored value is above each limit, and the profile photo
 addresses stored with spaces at either end. It prints counts and the limits
 only: no value, id, name, email or address.
 
-```bash
-npx convex run userFieldLimits:countUserFieldsOverLimit
-```
-
-It runs on the deployment the CLI points at. The owner decides who runs it
-and on which deployment.
+It runs through the read-only tool (see [Running the counts](#running-the-counts)).
+The owner decides who runs it and on which deployment.
 
 What to do with a count above zero:
 
@@ -43,3 +43,114 @@ What to do with a count above zero:
   profile form asks for a shorter one at the next save.
 - Any other count: report it before any change; no write path can produce
   it today.
+
+## Copies in other tables
+
+Some rows keep a copy of a user's profile photo address, name or handle,
+taken from the user row, or from an article's copy, when the row is
+written. A copy is never written from a request value.
+
+| Table                                      | Copied fields                                                    | Written by                                                                                                                                                                          |
+| ------------------------------------------ | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `articles`                                 | `authorAvatar`, `authorName`, `authorUsername`                   | `articles:createArticle` and `articles:saveDraft`, from the author's row; `handles:changeHandle` rewrites `authorUsername`                                                          |
+| `readingRoomArticles`                      | `authorName`, `authorUsername`                                   | `convex/lib/readingRoomIndex.ts`, from the article's copies                                                                                                                         |
+| `highlights`                               | `userAvatar`, `userName`, `articleAuthor` (the article's handle) | `highlights:createHighlight`, from the reader's row and the article's copy                                                                                                          |
+| `tips`, `highlightTips`                    | `tipperAvatar`, `tipperName`, `authorAvatar`, `authorName`       | tip preparation (`convex/lib/chain/tipPrepare.ts`) and tab tips (`convex/lib/chain/tabLedger.ts`), from both users' rows; a name copy is the name, or the handle when there is none |
+| `articleTipIntents`, `highlightTipIntents` | the same four                                                    | No current write path; older rows only                                                                                                                                              |
+| `usernameHistory`                          | `username`, `usernameLower`                                      | `handles:changeHandle`: the handle a writer had before a rename, kept after the user row changes                                                                                    |
+
+`userFieldLimits:countUserCopiesOverLimit` is a read-only check of these
+copies. Per table, it counts the rows and the rows whose copy is above the
+limit: 512 characters for a photo address, 80 for a name (the longest a
+current write accepts) and 30 for a handle. It prints counts and the
+limits only: no value, id, name or address.
+
+It runs through the read-only tool too, under the same rules as the user
+row check.
+
+Derived text, not counted:
+
+- `readingRoomArticles.grams` and `readingRoomWriters.grams` are search
+  tokens built from the title, the name and the handle
+  (`convex/lib/readingRoomIndex.ts`). Text above 1,024 characters gives no
+  grams and marks the row `oversized`, so they are capped at 1,024.
+
+Outside this check:
+
+- `authAccounts.providerAccountId` and the sign-up and reset rate-limit keys
+  hold the email as typed at sign-in, written by the auth library from the
+  request, not copied from the user row.
+- The Arweave record of a published article carries `authorUsername`. It
+  is stored outside the database and is permanent.
+
+### Are new copies bounded?
+
+Only when the source they come from is. Every copy site reads the current
+user row, or an article's copy of it, and the limits apply when a user row
+is written. A user row stored before the limits can still hold a longer
+photo address, name or handle, and a copy taken from it today is as long.
+`usernameHistory` keeps old handles by design, so a user row within the
+limit now does not bound it. New copies are bounded once no user row is
+above a limit: run `countUserFieldsOverLimit` first.
+
+The smallest fix, if that count is above zero: one approved data step that
+clears each user row's photo address above the limit (the user uploads it
+again). Names above 80 and handles above 30 are changed only with the
+owner's decision. A copy already stored keeps its value until its row is
+written again.
+
+### What to do with the copy counts
+
+- Two copies are read back where a reader sees them:
+  `readingRoomArticles.authorName` is copied from the article's copy, and
+  `highlights.userName` is shown when the user row has no name
+  (`convex/highlights.ts`, where highlights are listed). Both counts must be
+  zero, and that holds only after the limits are deployed and the user row
+  counts are zero; check them in that order.
+- Any other count above zero: report it before any change.
+
+## Running the counts
+
+Both counts are in the read-only tool's list
+([chain runbook](../operations/chain-runbook.md#read-only-operations-on-the-live-deployment)).
+Each takes no argument; the tool refuses any argument before it takes the
+lock, builds or runs anything, and its log names the function only. The
+tool prints what the function returns: the counts and the limits.
+
+The order:
+
+1. Deploy the limits: a deployed commit that contains the limits, both
+   count actions and their entries in the read-only tool. A commit of
+   staging from before this change has neither the copy count nor the
+   entries, so the tool refuses both functions there.
+2. Run the user row count, `countUserFieldsOverLimit`.
+3. Run the copy count, `countUserCopiesOverLimit`.
+
+For each count, the dry mode first, then the run, in the shell set up as
+the runbook shows. `check` evaluates the approval and the operation from
+local state and sends nothing; `run` calls the function.
+
+```bash
+CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+  npx bun@1.4.4 scripts/live-read.ts check userFieldLimits:countUserFieldsOverLimit
+CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+  npx bun@1.4.4 scripts/live-read.ts run userFieldLimits:countUserFieldsOverLimit
+CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+  npx bun@1.4.4 scripts/live-read.ts check userFieldLimits:countUserCopiesOverLimit
+CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+  npx bun@1.4.4 scripts/live-read.ts run userFieldLimits:countUserCopiesOverLimit
+```
+
+Which numbers must be zero:
+
+- In the user row count, every number in `counts` except `rows` and
+  `name`. `name` counts names above 50, which sign-up allows up to 80;
+  `nameSignUp`, names above 80, must be zero.
+- In the copy count, every number in each table's `over`.
+- `rows`, in either count, is the number of rows read, not a count above a
+  limit, and is expected to be above zero.
+
+No step that corrects existing values exists. One is built only if a count
+is above zero after the limits are deployed, and it then gets its own
+window. The offline read of a live snapshot on 30 November found zero for
+every count.

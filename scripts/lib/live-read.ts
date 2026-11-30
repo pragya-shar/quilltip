@@ -133,6 +133,25 @@ export const LIVE_READ_FUNCTIONS: Readonly<Record<string, ReadOnlyFunction>> = {
     readOnly:
       'The action only pages through two internal queries and counts; it calls no mutation, action or scheduler.',
   },
+  // User text limits: rows above each limit on the user row, then in the
+  // tables that copy it (docs/security/user-field-limits.md). Counts and
+  // limits only.
+  'userFieldLimits:countUserFieldsOverLimit': {
+    type: 'internalAction',
+    args: {},
+    required: [],
+    calls: ['internal.userFieldLimits.userFieldLimitPage'],
+    readOnly:
+      'The action only pages through one internal query and counts; it calls no mutation, action or scheduler.',
+  },
+  'userFieldLimits:countUserCopiesOverLimit': {
+    type: 'internalAction',
+    args: {},
+    required: [],
+    calls: ['internal.userFieldLimits.userCopyLimitPage'],
+    readOnly:
+      'The action only pages through one internal query and counts; it calls no mutation, action or scheduler.',
+  },
 }
 
 export const LIVE_READ_FUNCTION_NAMES: readonly string[] =

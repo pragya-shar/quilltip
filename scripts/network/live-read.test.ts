@@ -101,6 +101,11 @@ describe('read-only path: every runbook command', () => {
     // Cutover stage 1, step 4.
     [['articleImageHosts:countImageHosts'], '{}'],
     [['articleImageHosts:countImageHosts', '{}'], '{}'],
+    // User text limits, the user row and then its copies.
+    [['userFieldLimits:countUserFieldsOverLimit'], '{}'],
+    [['userFieldLimits:countUserFieldsOverLimit', ' {} '], '{}'],
+    [['userFieldLimits:countUserCopiesOverLimit'], '{}'],
+    [['userFieldLimits:countUserCopiesOverLimit', '{}'], '{}'],
     // Email lookup keys: the dry run, page by page.
     [
       [
@@ -132,6 +137,8 @@ describe('read-only path: every runbook command', () => {
       'earningsTotalsBackfill:progress',
       'auth:planEmailKeys',
       'articleImageHosts:countImageHosts',
+      'userFieldLimits:countUserFieldsOverLimit',
+      'userFieldLimits:countUserCopiesOverLimit',
     ])
   })
 
@@ -183,6 +190,21 @@ describe('read-only path: near misses', () => {
     ['chain/config:getChainConfig', '{"apply":true}'],
     ['earningsTotalsBackfill:progress', '{"cursor":null}'],
     ['articleImageHosts:countImageHosts', '{"cursor":null}'],
+    // The user text counts take no argument at all.
+    ['userFieldLimits:countUserFieldsOverLimit', '{"cursor":null}'],
+    ['userFieldLimits:countUserFieldsOverLimit', '{"apply":true}'],
+    ['userFieldLimits:countUserFieldsOverLimit', '{"__proto__":{}}'],
+    ['userFieldLimits:countUserFieldsOverLimit', '{"constructor":{}}'],
+    ['userFieldLimits:countUserFieldsOverLimit', '[]'],
+    ['userFieldLimits:countUserCopiesOverLimit', '{"table":"tips"}'],
+    ['userFieldLimits:countUserCopiesOverLimit', '{"cursor":null}'],
+    ['userFieldLimits:countUserCopiesOverLimit', '{"apply":true}'],
+    ['userFieldLimits:countUserCopiesOverLimit', 'null'],
+    // Their page queries, and look-alike names.
+    ['userFieldLimits:userFieldLimitPage', '{"cursor":null}'],
+    ['userFieldLimits:userCopyLimitPage', '{"table":"tips","cursor":null}'],
+    ['userFieldLimits:countuserfieldsoverlimit'],
+    ['userFieldLimits:countUserFieldsOverLimit '],
     // Missing or malformed arguments.
     ['chain/tabReconcile:run'],
     tabRun('{}'),
@@ -759,6 +781,8 @@ describe('read-only CLI', () => {
       ['chain/config:getChainConfig', undefined, '{}'],
       ['earningsTotalsBackfill:progress', '{}', '{}'],
       ['articleImageHosts:countImageHosts', undefined, '{}'],
+      ['userFieldLimits:countUserFieldsOverLimit', undefined, '{}'],
+      ['userFieldLimits:countUserCopiesOverLimit', '{}', '{}'],
     ])('read %s %s', (fn, json, shown) => {
       const argv = json === undefined ? [fn] : [fn, json]
       const detail = `read ${fn} ${shown}`
@@ -786,7 +810,7 @@ describe('read-only CLI', () => {
     })
 
     it('covers every listed function', () => {
-      expect(LIVE_READ_FUNCTION_NAMES).toHaveLength(5)
+      expect(LIVE_READ_FUNCTION_NAMES).toHaveLength(7)
     })
 
     it.each([
@@ -1171,5 +1195,40 @@ describe('read-only path: the listed functions in the Convex source', () => {
       )
       expect(entry.readOnly.length).toBeGreaterThan(20)
     }
+  })
+})
+
+/** The leaf types of an exported Convex validator, with their paths. */
+function leafTypes(v: Record<string, unknown>, at = ''): string[] {
+  const field = (f: unknown) =>
+    (f as { fieldType: Record<string, unknown> }).fieldType
+  if (v.type === 'object')
+    return Object.entries(v.value as Record<string, unknown>).flatMap(
+      ([key, f]) => leafTypes(field(f), `${at}.${key}`)
+    )
+  if (v.type === 'record') return leafTypes(field(v.values), `${at}.<key>`)
+  return [`${at} ${String(v.type)}`]
+}
+
+describe('read-only path: the user text counts print counts and limits only', () => {
+  it.each([
+    ['countUserFieldsOverLimit', ['counts', 'limits']],
+    ['countUserCopiesOverLimit', ['limits', 'tables']],
+  ])('%s takes no argument and returns numbers only', async (name, keys) => {
+    const exported =
+      (await import('../../convex/userFieldLimits')) as unknown as Record<
+        string,
+        { exportArgs(): string; exportReturns(): string }
+      >
+    const fn = exported[name]!
+    // Convex checks the return value against this validator, so the CLI
+    // prints this shape and nothing else.
+    expect(JSON.parse(fn.exportArgs())).toEqual({ type: 'object', value: {} })
+    const returns = JSON.parse(fn.exportReturns()) as Record<string, unknown>
+    expect(returns.type).toBe('object')
+    expect(Object.keys(returns.value as object).sort()).toEqual(keys)
+    const leaves = leafTypes(returns)
+    expect(leaves.length).toBeGreaterThan(0)
+    for (const leaf of leaves) expect(leaf).toMatch(/ number$/)
   })
 })
