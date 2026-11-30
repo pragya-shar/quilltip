@@ -118,7 +118,11 @@ export function SignInForm({
   useEffect(() => {
     if (answered !== undefined) rememberPasskeyRegistration(answered)
   }, [answered])
-  const { submit, pending } = usePasswordAuth()
+  const { submit, pending: emailPending } = usePasswordAuth()
+  // A passkey sign-in on its way: the email form and the mode switch wait
+  // for it, as the passkey waits for them.
+  const [passkeyPending, setPasskeyPending] = useState(false)
+  const pending = emailPending || passkeyPending
   const passkeyChoice =
     mode === 'sign-in' ? (
       <PasskeyChoice
@@ -126,7 +130,8 @@ export function SignInForm({
         hidden={waiting}
         // While an email sign-in or create is on its way, no other sign-in
         // may start: its account would get what this one was for.
-        blocked={pending}
+        blocked={emailPending}
+        onPending={setPasskeyPending}
         onSignedIn={() => {
           // The intent kept in this tab is this sign-in's, as for a password.
           markIntentSignedIn()
@@ -244,8 +249,6 @@ export function SignInForm({
   }
 
   const switchMode = () => {
-    // Not while a sign-in or create is on its way (see PasskeyChoice).
-    if (pending) return
     const next = mode === 'sign-in' ? 'create' : 'sign-in'
     setMode(next)
     onModeChange?.(next)
@@ -288,7 +291,7 @@ export function SignInForm({
         method="post"
         noValidate
         onSubmit={onSubmit}
-        aria-busy={pending || waiting || undefined}
+        aria-busy={emailPending || waiting || undefined}
         hidden={waiting}
       >
         <TextField
@@ -358,7 +361,8 @@ export function SignInForm({
             variant={passkeyFirst ? 'secondary' : 'primary'}
             size="l"
             block
-            loading={pending}
+            loading={emailPending}
+            unavailable={passkeyPending || undefined}
           >
             {/* While a press made before the page script ran is held, CSS
                 shows "One moment…" in place of the label. */}
@@ -376,6 +380,8 @@ export function SignInForm({
               variant="secondary"
               size="l"
               block
+              // Not while a sign-in or create is on its way: an
+              // unavailable button ignores the press (see PasskeyChoice).
               unavailable={pending || undefined}
               onClick={switchMode}
             >

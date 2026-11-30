@@ -1,5 +1,6 @@
 'use client'
 
+import { useEffect } from 'react'
 import { Button } from '@/system/components/Button'
 import { usePasskeyAuth } from '@/hooks/auth/usePasskeyAuth'
 import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
@@ -78,6 +79,7 @@ export function PasskeyChoice({
   onFailure,
   hidden,
   blocked,
+  onPending,
 }: {
   /** Above the email form as the primary button; else quiet, under it. */
   lead: boolean
@@ -87,9 +89,16 @@ export function PasskeyChoice({
   hidden?: boolean
   /** Another sign-in is on its way: shown, but a press does nothing. */
   blocked?: boolean
+  /** Told when this passkey sign-in starts and ends waiting. */
+  onPending?: (pending: boolean) => void
 }) {
   const supported = usePasskeySupported()
   const { run, pending, state } = usePasskeyAuth('signIn')
+  useEffect(() => {
+    onPending?.(pending)
+  }, [pending, onPending])
+  // Gone from the page: it waits for nothing any more.
+  useEffect(() => () => onPending?.(false), [onPending])
   if (!supported) return null
 
   const press = () => {

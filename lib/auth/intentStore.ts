@@ -18,6 +18,7 @@ export function intentStorage(): Storage | null {
 }
 
 export function clearIntent() {
+  forgetCreateAttempt()
   try {
     intentStorage()?.removeItem(INTENT_KEY)
   } catch {
@@ -25,7 +26,50 @@ export function clearIntent() {
   }
 }
 
-type Flags = { signedIn?: true; handedOver?: true; created?: true }
+/**
+ * This page's create, as a random token held in memory and written into the
+ * kept record when the create succeeds. A record counts as created only
+ * when its token is the one in memory: storage alone (a record planted on a
+ * shared computer, or left from an earlier attempt) never proves it. The
+ * token goes at the take, when an intent is cleared or saved, and when
+ * another tab changes the session (a sign-in or sign-out there reaches this
+ * tab with no form of its own). Nothing stays true by itself.
+ */
+let createAttempt: string | null = null
+
+export function forgetCreateAttempt() {
+  createAttempt = null
+}
+
+/** The token of this page's create, or null; it is used up. */
+export function takeCreateAttempt(): string | null {
+  const token = createAttempt
+  createAttempt = null
+  return token
+}
+
+function newToken(): string {
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/** Convex Auth keeps its token and refresh token under keys like these. */
+const AUTH_KEY_PREFIX = '__convexAuth'
+
+/**
+ * A `storage` event (fired only for another tab's change) on Convex Auth's
+ * keys: the session here changed with no form here, so this page's create
+ * no longer belongs to whoever is signed in.
+ */
+export function onStorageChange(event: Pick<StorageEvent, 'key'>) {
+  if (event.key === null || event.key.startsWith(AUTH_KEY_PREFIX))
+    forgetCreateAttempt()
+}
+if (typeof window !== 'undefined')
+  window.addEventListener('storage', onStorageChange)
+
+type Flags = { signedIn?: true; handedOver?: true; createdBy?: string }
 
 /** The kept record, when it is fresh; anything else is dropped. */
 function freshRecord(now: number): (Record<string, unknown> & Flags) | null {
@@ -76,27 +120,16 @@ export function markIntentSignedIn(
   now = Date.now(),
   { created = false }: { created?: boolean } = {}
 ) {
+  forgetCreateAttempt()
   const record = freshRecord(now)
-  // Only a mark on a kept intent counts as this page's create: with none,
-  // there is nothing for it to belong to.
-  createdInThisPage = created && record !== null
+  // Only a mark on a kept intent is an attempt: with none, there is nothing
+  // for it to belong to.
   if (!record) return
-  const { created: _earlier, ...rest } = record
-  write({ ...rest, signedIn: true, ...(created ? { created: true } : {}) })
-}
-
-/**
- * Whether this page itself completed the create that marked the intent,
- * held in memory only. The stored flag can be written by anyone who can run
- * script in the tab (a shared computer), so `created` counts only together
- * with this: a tab signed in by another tab, or already signed in, or
- * reloaded since, never counts as created.
- */
-let createdInThisPage = false
-export function takeCreatedInThisPage(): boolean {
-  const created = createdInThisPage
-  createdInThisPage = false
-  return created
+  const { createdBy: _earlier, ...rest } = record
+  if (created) {
+    createAttempt = newToken()
+    write({ ...rest, signedIn: true, createdBy: createAttempt })
+  } else write({ ...rest, signedIn: true })
 }
 
 /**

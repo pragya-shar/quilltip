@@ -12,7 +12,8 @@ import {
   clearIntent,
   intentStorage as storage,
   markIntentSignedIn,
-  takeCreatedInThisPage,
+  forgetCreateAttempt,
+  takeCreateAttempt,
 } from './intentStore'
 
 export { INTENT_KEY, INTENT_TTL_MS, clearIntent, markIntentSignedIn }
@@ -123,8 +124,8 @@ type Stored = {
   intent: SignInIntent
   /** Set by the sign-in that followed this intent in this tab. */
   signedIn?: true
-  /** That sign-in made the account (the create form's own success). */
-  created?: true
+  /** That sign-in made the account: the token of this page's create. */
+  createdBy?: string
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -293,6 +294,8 @@ export function saveIntent(
   now = Date.now()
 ): boolean {
   if (isSigningOut(markerStorage())) return false
+  // A new intent belongs to no create yet.
+  forgetCreateAttempt()
   const valid = parseIntent(intent)
   if (!valid) return false
   const text = JSON.stringify({ v: 1, savedAt: now, intent: valid } as Stored)
@@ -340,7 +343,9 @@ function readStored(now: number): Stored | null {
     savedAt: stored.savedAt as number,
     intent,
     ...(stored.signedIn === true ? { signedIn: true as const } : {}),
-    ...(stored.created === true ? { created: true as const } : {}),
+    ...(typeof stored.createdBy === 'string'
+      ? { createdBy: stored.createdBy }
+      : {}),
   }
 }
 
@@ -372,6 +377,8 @@ export function takeIntentWithOrigin<K extends SignInIntent['kind']>(
   at: string,
   now = Date.now()
 ): { intent: Extract<SignInIntent, { kind: K }>; created: boolean } | null {
+  // Any take uses up this page's create, whatever it finds.
+  const attempt = takeCreateAttempt()
   const stored = readStored(now)
   const intent = stored?.intent
   if (
@@ -382,11 +389,13 @@ export function takeIntentWithOrigin<K extends SignInIntent['kind']>(
   )
     return null
   clearIntent()
-  // The stored flag, and this page's own create: either alone is not enough.
-  const createdHere = takeCreatedInThisPage()
+  // The record's token and this page's own: either alone is not enough.
   return {
     intent: intent as Extract<SignInIntent, { kind: K }>,
-    created: stored.created === true && createdHere,
+    created:
+      attempt !== null &&
+      typeof stored.createdBy === 'string' &&
+      stored.createdBy === attempt,
   }
 }
 
