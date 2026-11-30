@@ -80,6 +80,7 @@ import type {
   TipTarget,
   UnavailableReason,
 } from '@/lib/payments/types'
+import { estimateLedgerTime } from '@/lib/payments/format'
 import type { DeviceReading, Signer } from '@/lib/payments/live/signer'
 import {
   createSendQueue,
@@ -476,7 +477,28 @@ export function PaymentsEngine() {
             readWait.current
           )
           readWait.current = Math.min(readWait.current * 2, 300_000)
-        } else readWait.current = READ_AGAIN_MS
+        } else {
+          readWait.current = READ_AGAIN_MS
+          // Re-evaluate all granted keys when this key ages out, even if
+          // the indexer has not sent another ledger in the meantime.
+          if (
+            reading.practiceCutoffLedger !== undefined &&
+            session.ledger &&
+            session.ledger.sequence < reading.practiceCutoffLedger
+          ) {
+            const end = estimateLedgerTime(
+              reading.practiceCutoffLedger,
+              session.ledger
+            ).getTime()
+            again = window.setTimeout(
+              () => {
+                setNow(Date.now())
+                setReadAgain((n) => n + 1)
+              },
+              Math.min(2_147_483_647, Math.max(0, end - Date.now()))
+            )
+          }
+        }
         // A new approval this browser sent is bound now: its older keys
         // go, even when the sheet that sent it was closed meanwhile.
         return signer.retireAfterBind?.((keyId) => stopKey({ keyId }))
@@ -486,7 +508,13 @@ export function PaymentsEngine() {
       alive = false
       window.clearTimeout(again)
     }
-  }, [signer, devicesKey, session?.ledger?.sequence, readAgain]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [
+    signer,
+    devicesKey,
+    session?.ledger?.sequence,
+    session?.ledger?.closedAt,
+    readAgain,
+  ]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const device: DeviceState = !hasBalance
     ? 'unavailable'
@@ -829,6 +857,16 @@ export function PaymentsEngine() {
       : null
 
   const asOf = useAsOf(online && session !== undefined, now)
+  const practiceCutoff = reading?.practiceCutoffLedger
+  const ledger = session?.ledger
+  const practiceKeyHere = !!(
+    reading?.practiceKeyHere &&
+    readingState?.devicesKey === devicesKey &&
+    ledger &&
+    practiceCutoff !== undefined &&
+    ledger.sequence < practiceCutoff &&
+    Date.now() < estimateLedgerTime(practiceCutoff, ledger).getTime()
+  )
   const balance = useMemo(
     () =>
       balanceViewOf({
@@ -844,10 +882,7 @@ export function PaymentsEngine() {
         asOf,
         pausedPriceUsd: pausedPrice,
         pricePausedUntil: pausedUntil,
-        practiceKeyHere:
-          !!session?.ledger &&
-          readingState?.devicesKey === devicesKey &&
-          reading?.practiceKeyHere === true,
+        practiceKeyHere,
       }),
     [
       isLoading,
@@ -856,8 +891,7 @@ export function PaymentsEngine() {
       entries,
       device,
       reading,
-      readingState?.devicesKey,
-      devicesKey,
+      practiceKeyHere,
       online,
       now,
       asOf,

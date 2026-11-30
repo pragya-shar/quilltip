@@ -18,6 +18,7 @@ import {
 import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
 import type { RequestAnswer } from '../../lib/payments/reconcile'
 import { paymentsStore } from '../../lib/payments/store'
+import type { DeviceReading } from '../../lib/payments/live/signer'
 import type { TipTarget } from '../../lib/payments/types'
 import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from './freshLocks'
@@ -34,7 +35,7 @@ const fake = vi.hoisted(() => ({
   questions: [] as string[][],
   answers: new Map<string, unknown>(),
   /** The device readings the signer gives, in order; the last repeats. */
-  readings: [] as { state: string; keyId: number | null; view: string }[],
+  readings: [] as DeviceReading[],
   reads: 0,
   /** Request ids the session lists as accepted. */
   recent: [] as string[],
@@ -280,6 +281,60 @@ describe('a device the engine could not read', () => {
       { timeout: 3000 }
     )
     expect(fake.reads).toBeGreaterThan(1)
+  })
+})
+
+describe('a practice key reaching its signing cutoff', () => {
+  function practiceSession() {
+    start()
+    const session = answers.of('balance:session', fake.user, fake.recent) as {
+      practice?: { started: boolean; grantsOn: boolean; grantWaiting: boolean }
+      ledger: { sequence: number; closedAt: number }
+    }
+    session.practice = { started: true, grantsOn: true, grantWaiting: false }
+    session.ledger = { sequence: 100, closedAt: Date.now() }
+    fake.readings.push(
+      {
+        state: 'ready',
+        keyId: 1,
+        view: 'ready',
+        practiceKeyHere: true,
+        practiceCutoffLedger: 110,
+      },
+      {
+        state: 'needs-setup',
+        keyId: null,
+        view: 'expired',
+        practiceKeyHere: false,
+      }
+    )
+    return session
+  }
+
+  it('rechecks the practice key at its cutoff without another indexer update', async () => {
+    practiceSession()
+    await mountEngine()
+    await vi.waitFor(() =>
+      expect(paymentsStore.get().balance?.practice?.keyHere).toBe(true)
+    )
+    const reads = fake.reads
+    await tick(50_000)
+    expect(paymentsStore.get().balance?.practice?.keyHere).toBe(false)
+    expect(fake.reads).toBeGreaterThan(reads)
+  })
+
+  it('drops a cached practice approval when a new ledger reaches its cutoff early', async () => {
+    const session = practiceSession()
+    await mountEngine()
+    await vi.waitFor(() =>
+      expect(paymentsStore.get().balance?.practice?.keyHere).toBe(true)
+    )
+    // Even if the next device read repeats the old result, the new ledger
+    // has gone past the acceptance boundary for that approval.
+    fake.readings[1] = { ...fake.readings[0] }
+    session.ledger = { sequence: 111, closedAt: Date.now() }
+    await act(async () => root!.render(h(PaymentsEngine)))
+    expect(paymentsStore.get().balance?.practice?.keyHere).toBe(false)
   })
 })
 

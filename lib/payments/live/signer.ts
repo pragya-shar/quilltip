@@ -24,7 +24,11 @@ import { articleId, articleRef } from '@/lib/stellar/v2/ids'
 import { convexErrorCode } from '@/lib/tab-ui/tip-flow'
 import { tipOutcome } from '@/system/money/tipOutcome'
 import { noteSeenKeyIds, seenKeyIds } from '@/lib/tab-ui/device-memory'
-import { deviceKeyView, type DeviceKeyView } from '@/lib/tab-ui/key-plan'
+import {
+  acceptsUntilLedger,
+  deviceKeyView,
+  type DeviceKeyView,
+} from '@/lib/tab-ui/key-plan'
 import { keysThatCount, sentKeyRequests } from '@/lib/addMoney/keyRequests'
 import { retireAfterBind } from '@/lib/addMoney/retire'
 import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
@@ -59,6 +63,8 @@ export type DeviceReading = {
   /** This browser holds a granted key that passes the normal signing
    * readiness checks at the current ledger. */
   practiceKeyHere?: boolean
+  /** First ledger that will refuse a tip from this practice key. */
+  practiceCutoffLedger?: number
 }
 
 /**
@@ -162,12 +168,18 @@ export function createSigner(readerAddress: string): Signer {
           seenKeyIds: seenKeyIds(scope.tabContractId, scope.readerAddress),
         }
         const view = deviceKeyView({ ...local, serverKeys: devices })
-        const practiceKeyHere =
-          deviceKeyView({
-            ...local,
-            serverKeys: devices.filter((device) => device.granted === true),
-          }).kind === 'ready'
-        return { ...deviceReading(view), practiceKeyHere }
+        const granted = devices.filter((device) => device.granted === true)
+        const practice = deviceKeyView({ ...local, serverKeys: granted })
+        const practiceKey =
+          practice.kind === 'ready'
+            ? granted.find((device) => device.keyId === practice.keyId)
+            : undefined
+        return {
+          ...deviceReading(view),
+          practiceKeyHere: !!practiceKey,
+          practiceCutoffLedger:
+            practiceKey && acceptsUntilLedger(practiceKey.validUntilLedger),
+        }
       } catch (error) {
         // Storage this browser cannot give (no IndexedDB, or one it refuses
         // with a SecurityError) is unavailable. Any other failed read,
