@@ -828,19 +828,6 @@ async function sendGrant(
   r: Reservation,
   state: { signed: boolean }
 ): Promise<GrantResult> {
-  // Again at the send: a send deferred until the deploy
-  // (`sendWhenDeployed`) runs minutes after the reservation's checks.
-  if (preGrantWasmSet() || sharedKey(cfg.treasuryPublicKey)) {
-    refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
-  }
-  // Open alerts, read now: readiness can come from a row checked up to
-  // `READINESS_TTL_MS` ago, before an alert opened.
-  const alerts = await ctx.runQuery(internal.practiceStore.alertState, {
-    now: Date.now(),
-  })
-  if (alerts.unexplained > 0 || alerts.unindexed > 0) {
-    refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
-  }
   const { grantId, reader, raiseKeyId, newKey, amount } = r
   const device = r.devicePublicKey ?? undefined
   const g = { kind: r.kind, devicePublicKey: device } as {
@@ -861,6 +848,20 @@ async function sendGrant(
   }
   let validUntil: number | undefined
   try {
+    // Again at the send: a send deferred until the deploy
+    // (`sendWhenDeployed`) runs minutes after the reservation's checks.
+    // Inside the `try`, so a refusal here closes the reservation at once.
+    if (preGrantWasmSet() || sharedKey(cfg.treasuryPublicKey)) {
+      refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
+    }
+    // Open alerts, read now: readiness can come from a row checked up to
+    // `READINESS_TTL_MS` ago, before an alert opened.
+    const alerts = await ctx.runQuery(internal.practiceStore.alertState, {
+      now: Date.now(),
+    })
+    if (alerts.unexplained > 0 || alerts.unindexed > 0) {
+      refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
+    }
     const server = rpcServer(chain.rpcUrl)
     if (newKey) {
       const latestLedger = (await server.getLatestLedger()).sequence
@@ -1002,13 +1003,13 @@ async function sendGrant(
 }
 
 /** The wait between checks for a passkey account's recorded deploy. */
-const DEPLOY_WAIT_STEP_MS = 15_000
+export const DEPLOY_WAIT_STEP_MS = 15_000
 /**
  * Checks before a grant reserved for an account that is not deployed is
  * closed as failed: 36 checks, 9 minutes, inside the reconciler's
  * 10-minute limit for a grant that was never signed.
  */
-const DEPLOY_WAIT_CHECKS = 36
+export const DEPLOY_WAIT_CHECKS = 36
 
 /**
  * Sends a grant reserved before its passkey account's deploy was recorded
@@ -1176,7 +1177,7 @@ export const grantKey = action({
 })
 
 /** A pending grant with no hash after this long was never signed. */
-const NO_HASH_AFTER_MS = 10 * 60_000
+export const NO_HASH_AFTER_MS = 10 * 60_000
 
 /**
  * Closes open grants from the network's answer: SUCCESS finishes it; FAILED

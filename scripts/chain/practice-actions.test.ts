@@ -55,6 +55,31 @@ const node = vi.hoisted(() => ({
   },
 }))
 
+/** When on, the send's own read of the open alerts sees one; the reservation's does not. */
+const alertAtSend = vi.hoisted(() => ({ on: false }))
+vi.mock('../../convex/practiceStore', async (importOriginal) => {
+  const m = (await importOriginal()) as Record<string, unknown>
+  const { internalQuery } = await import('../../convex/_generated/server')
+  const { v } = await import('convex/values')
+  const real = (m.alertState as { _handler: (...a: unknown[]) => unknown })
+    ._handler
+  return {
+    ...m,
+    alertState: internalQuery({
+      args: { now: v.number() },
+      handler: async (ctx, args) =>
+        alertAtSend.on
+          ? {
+              unexplained: 1,
+              unindexed: 0,
+              unexplainedEvents: ['e1'],
+              unindexedHashes: [],
+            }
+          : (real(ctx, args) as never),
+    }),
+  }
+})
+
 vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
   const m = (await importOriginal()) as typeof import('@stellar/stellar-sdk')
   class Server {
@@ -356,6 +381,26 @@ describe('a grant before the passkey account is deployed', () => {
     expect(await grants(t)).toHaveLength(1)
   })
 
+  it('the continuation is scheduled 15 s after the reservation, and 15 s after each check that finds no deploy', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t)
+    await first(as)
+    const steps = async () =>
+      (await continuations(t)).map(
+        (f) =>
+          (f as unknown as { scheduledTime: number }).scheduledTime -
+          f._creationTime
+      )
+    const firstSteps = await steps()
+    expect(firstSteps).toHaveLength(1)
+    expect(Math.abs(firstSteps[0]! - 15_000)).toBeLessThan(1_000)
+    const grantId = (await grants(t))[0]!._id
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 1 })
+    const all = await steps()
+    expect(all).toHaveLength(2)
+    for (const d of all) expect(Math.abs(d - 15_000)).toBeLessThan(1_000)
+  })
+
   it('the continuation sends only once the deploy is recorded, then the grant answers again', async () => {
     const { t, as } = await setup()
     await notDeployed(t)
@@ -547,6 +592,35 @@ describe('a grant before the passkey account is deployed', () => {
       })
     }
   )
+})
+
+describe('the send checks again, and closes the reservation when it refuses', () => {
+  it('on the immediate path an alert seen at the send: PRACTICE_NOT_READY, the reservation closed at once and its amount given back', async () => {
+    const { t, as } = await setup()
+    alertAtSend.on = true
+    try {
+      const g = await first(as)
+      expect(g.code).toBe('PRACTICE_NOT_READY')
+    } finally {
+      alertAtSend.on = false
+    }
+    expect(await grants(t)).toHaveLength(1)
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_NOT_READY',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
+  })
+
+  it('the wait is pinned: a check every 15 s, 36 checks, inside the 10 minutes after which an unsigned grant is failed', async () => {
+    const p = await import('../../convex/practice')
+    expect(p.DEPLOY_WAIT_STEP_MS).toBe(15_000)
+    expect(p.DEPLOY_WAIT_CHECKS).toBe(36)
+    expect(p.DEPLOY_WAIT_STEP_MS * p.DEPLOY_WAIT_CHECKS).toBeLessThan(
+      p.NO_HASH_AFTER_MS
+    )
+  })
 })
 
 describe('only a deploy under way, written minutes ago, holds a grant before the deploy', () => {
