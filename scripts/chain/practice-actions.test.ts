@@ -2189,6 +2189,29 @@ describe('a new granted key for the unspent gift', () => {
     })
   }
 
+  it('a key for a new phone records the session that consented, and is refused at the send once it is gone', async () => {
+    const s = await setup()
+    await first(s.as)
+    await withGift(s)
+    const ok = await outcome(
+      s.as.action(api.practice.grantKey, { devicePublicKey: 'cd'.repeat(32) })
+    )
+    expect(ok.code).toBe('ALLOWED')
+    const keyRow = (await grants(s.t)).find((g) => g.kind === 'key')!
+    expect(keyRow.sessionId).toBe(s.sessionId)
+    const sent = node.sent.length
+    afterReserve.run = (ctx) => ctx.db.delete(s.sessionId as never)
+    try {
+      const gone = await outcome(
+        s.as.action(api.practice.grantKey, { devicePublicKey: 'ce'.repeat(32) })
+      )
+      expect(gone.code).toBe('SIGN_IN_AGAIN')
+    } finally {
+      afterReserve.run = null
+    }
+    expect(node.sent.length).toBe(sent)
+  })
+
   it('a caller with no session id: a key for a new phone is SIGN_IN_AGAIN, with nothing sent', async () => {
     const s = await setup()
     await first(s.as)
