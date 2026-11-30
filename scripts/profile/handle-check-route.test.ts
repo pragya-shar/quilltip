@@ -92,6 +92,66 @@ describe('POST /api/handles/check', () => {
     expect(sent.calls).toEqual([])
   })
 
+  it('refuses a declared long body before reading it, and caps a body with no length', async () => {
+    let pulls = 0
+    const stream = () =>
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulls += 1
+          if (pulls > 20) controller.close()
+          else controller.enqueue(new TextEncoder().encode('x'.repeat(100)))
+        },
+      })
+    const declared = new Request('https://app.example.test/api/handles/check', {
+      method: 'POST',
+      body: stream(),
+      // @ts-expect-error Node's fetch needs duplex for a stream body.
+      duplex: 'half',
+      headers: {
+        host: 'app.example.test',
+        origin: 'https://app.example.test',
+        'content-length': '100000',
+      },
+    })
+    expect((await POST(declared)).status).toBe(400)
+    // Only the stream's first buffered chunk at most; never read through.
+    expect(pulls).toBeLessThanOrEqual(1)
+    pulls = 0
+    const unbounded = new Request(
+      'https://app.example.test/api/handles/check',
+      {
+        method: 'POST',
+        body: stream(),
+        // @ts-expect-error Node's fetch needs duplex for a stream body.
+        duplex: 'half',
+        headers: {
+          host: 'app.example.test',
+          origin: 'https://app.example.test',
+        },
+      }
+    )
+    expect((await POST(unbounded)).status).toBe(400)
+    expect(pulls).toBeLessThan(20)
+    expect(sent.calls).toEqual([])
+  })
+
+  it('no answer is cached', async () => {
+    sent.answer = async () => ({ status: 'available' })
+    const responses = [
+      await POST(request('{"handle":"Mara"}')),
+      await POST(request('not json')),
+      await POST(request('{"handle":"Mara"}', { origin: 'https://x.example' })),
+    ]
+    sent.answer = async () => {
+      throw new Error('x')
+    }
+    responses.push(await POST(request('{"handle":"Mara"}')))
+    delete process.env.NEXT_PUBLIC_CONVEX_URL
+    responses.push(await POST(request('{"handle":"Mara"}')))
+    for (const response of responses)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+  })
+
   it('passes on RATE_LIMITED, and any other failure is CHECK_UNAVAILABLE', async () => {
     sent.answer = async () => {
       throw Object.assign(new Error('x'), { data: { code: 'RATE_LIMITED' } })
