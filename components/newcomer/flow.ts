@@ -243,7 +243,9 @@ export function createFlow(deps: Deps) {
       amount: intent.amount,
       detail: words.opening,
       // A signed-in start's account is the session's own.
-      account: accountUser ?? deps.sessionUser?.() ?? null,
+      // The user the account opened as, or the signed-in reader who
+      // pressed: never whoever this page's session is by then.
+      account: accountUser,
     })
   }
 
@@ -339,7 +341,7 @@ export function createFlow(deps: Deps) {
    * 30 s end came first), it says now what is true. */
   const accountOpened = (opened: OpenedAccount) => {
     account = opened
-    accountUser = deps.sessionUser?.() ?? null
+    accountUser = typeof opened.user === 'string' ? opened.user : null
     accountUnknown = false
     accountExpired = false
     if (view.name === 'account-failed')
@@ -451,7 +453,9 @@ export function createFlow(deps: Deps) {
     /** What the sheet shows for this press: the tip under way, if one
      * is, else this press. The same intent is the one sent. */
     shown: (next: TipIntent): TipIntent =>
-      inFlight() && intent ? intent : next,
+      // Once a passkey or a run exists, the tip is the press that made it:
+      // the sheet always names the tip Try again sends.
+      (inFlight() || passkey || run) && intent ? intent : next,
     prepared: () => prepared,
     /** What the sheet shows: the run under way, else what was prepared. */
     offer: (): Pick<Prepared, 'mode' | 'gift'> | null => run ?? prepared,
@@ -614,7 +618,9 @@ export function createFlow(deps: Deps) {
       const { mode, gift, perTip } = prepared
       mark('qt:first-tip:press')
       if (signedInStart) {
-        // Signed in already: no passkey, only the gift, then the tip.
+        // Signed in already: no passkey, only the gift, then the tip, for
+        // the reader who pressed.
+        accountUser = deps.sessionUser?.() ?? null
         run = { mode, gift, perTip }
         runId += 1
         set({ name: 'away' })

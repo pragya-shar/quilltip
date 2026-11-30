@@ -67,8 +67,8 @@ export default function FirstTipHandoff({
     const store = import('@/shell/firstTip').then((m) => m.firstTip)
     // Another line, or this bar signed in as another user (a sign-in in
     // another tab): this tip is not sent from here, and the bar says so.
-    const otherUser =
-      Boolean(newcomer.account) && sessionUser() !== newcomer.account
+    // No user known for the account: not sent from here either.
+    const otherUser = !newcomer.account || sessionUser() !== newcomer.account
     if (!sameAsShown || otherUser) {
       void store.then((firstTip) => firstTip.dropped(newcomer.id))
       return

@@ -23,6 +23,10 @@ const FirstTipView = FIRST_TIP
 
 const IDLE: FirstTipState = { phase: 'idle' }
 
+/** A line's place in the article, the same for the store's copy of it. */
+const placeOf = (line: { startOffset: number; endOffset: number }) =>
+  `${line.startOffset}-${line.endOffset}`
+
 /** What the bar passes the kit to draw a view. */
 export type FirstTipViewDraw = {
   articleId: string
@@ -85,15 +89,19 @@ function useFirstTipBar(): FirstTipBar {
   // The store's state, reported by the hand-off (mounted from the press).
   const [newcomer, setNewcomer] = useState(IDLE)
   const [on, setOn] = useState(false)
-  /** The line the press was made on: held and handed over as that line,
-   * whatever the page draws meanwhile. */
-  const line = useRef<ChosenLine | null>(null)
+  /** The lines first-tip presses were made on, by their place: the line
+   * held and handed over is the one the store's tip names, whatever the
+   * page draws meanwhile and whatever was pressed since. */
+  const lines = useRef(new Map<string, ChosenLine>())
   const held =
     newcomer.phase === 'opening' ||
     newcomer.phase === 'ready' ||
     newcomer.phase === 'handed'
-  const own = (shown: ChosenLine | null) =>
-    held && line.current ? line.current : shown
+  const tipLine =
+    'passage' in newcomer && newcomer.passage
+      ? lines.current.get(placeOf(newcomer.passage))
+      : undefined
+  const own = (shown: ChosenLine | null) => (held && tipLine ? tipLine : shown)
   const view = (part: 'opening' | 'note', draw: FirstTipViewDraw) => (
     <FirstTipView
       part={part}
@@ -123,7 +131,7 @@ function useFirstTipBar(): FirstTipBar {
         : null,
     hold: holdPressedLook,
     open(intent, passage, toSignIn, release) {
-      line.current = passage
+      if (passage) lines.current.set(placeOf(passage), passage)
       void import('@/shell/firstTipBar')
         .then((m) =>
           m.openFirstTip(intent, { anchor: passage?.anchor ?? null })

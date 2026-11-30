@@ -1,4 +1,5 @@
 import type { SignInIntent } from '@/lib/auth/intent'
+import { paymentsStore } from '@/lib/payments/store'
 import {
   FIRST_TIP_SHEET,
   firstTip,
@@ -65,6 +66,9 @@ export function tipFromPracticeHere(
     amount: intent.amount,
     detail: '',
   })
+  // The reader who pressed, read now: the bar sends only from them.
+  paymentsStore.readSession()
+  const user = paymentsStore.get().session?.split('|')[0] ?? null
   const refuse = () => {
     const now = firstTip.get()
     if (now.phase !== 'opening' || now.id !== id) return
@@ -77,7 +81,7 @@ export function tipFromPracticeHere(
     .then(([here, services]) =>
       services
         .newcomerServices()
-        .then((live) => here.tipFromPracticeHere(intent, live, { id }))
+        .then((live) => here.tipFromPracticeHere(intent, live, { id, user }))
     )
     .catch(refuse)
   return true

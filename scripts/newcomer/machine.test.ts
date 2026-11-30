@@ -1138,16 +1138,13 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     expect(phases).not.toContain('ready')
   })
 
-  it('the ready tip carries the user the account signed in as', async () => {
-    let user: string | null = null
+  it('the ready tip carries the user the account opened as, never the page session', async () => {
     const r = rig(
       {
-        openAccount: vi.fn(async () => {
-          user = 'user-new'
-          return { account: 'acct' }
-        }),
+        openAccount: vi.fn(async () => ({ account: 'acct', user: 'user-new' })),
       },
-      { sessionUser: () => user }
+      // Another tab signed in meanwhile: the page's session is someone else.
+      { sessionUser: () => 'someone-else' }
     )
     r.flow.open(one)
     await flush()
@@ -1157,5 +1154,56 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     expect(ready.phase === 'ready' ? ready.account : ready.phase).toBe(
       'user-new'
     )
+  })
+
+  it('an account answer with no user: the ready tip names none (the bar then sends nothing)', async () => {
+    const r = rig(
+      { openAccount: vi.fn(async () => ({ account: 'acct' })) },
+      { sessionUser: () => 'someone' }
+    )
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    const ready = firstTip.get()
+    expect(ready.phase === 'ready' ? ready.account : ready.phase).toBeNull()
+  })
+})
+
+describe('one press, one tip: the sheet names the tip Try again sends', () => {
+  it('a lost answer, then a press for $10 on another article: the sheet and Try again are the first $1 tip', async () => {
+    const elsewhere = tipIntent({
+      path: '/mara/notes',
+      articleId: 'a2',
+      passage: null,
+      amount: { cents: 1000, display: '$10.00', short: '$10' },
+      writer: 'Mara Ito',
+    }) as TipIntent
+    const r = rig({
+      openAccount: vi
+        .fn()
+        .mockRejectedValueOnce(new NewcomerError('network'))
+        .mockResolvedValue({ account: 'acct', user: 'user-1' }),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect(r.flow.get()).toEqual({ name: 'account-failed', reason: 'unknown' })
+    r.flow.open(elsewhere)
+    const shown = r.flow.shown(elsewhere)
+    r.flow.retry()
+    for (let i = 0; i < 4; i++) await flush()
+    const ready = firstTip.get()
+    expect({
+      shown: { article: shown.articleId, cents: shown.amount.cents },
+      sent:
+        ready.phase === 'ready'
+          ? { article: ready.articleId, cents: ready.amount.cents }
+          : ready.phase,
+    }).toEqual({
+      shown: { article: 'a1', cents: 100 },
+      sent: { article: 'a1', cents: 100 },
+    })
   })
 })

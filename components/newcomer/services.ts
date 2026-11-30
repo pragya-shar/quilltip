@@ -44,7 +44,12 @@ export type CreatedPasskey = { readonly passkey: unknown }
 /** Opaque to the sheet: the signed-in passkey account. No address: it
  * may change until the account is deployed, and the grant finds the
  * account on the server. */
-export type OpenedAccount = { readonly account: unknown }
+export type OpenedAccount = {
+  readonly account: unknown
+  /** The user the account signed in as: the bar sends this tip only from
+   * that user's session. */
+  readonly user?: string
+}
 
 export type DeviceKey = { publicKey: string; extractable: boolean }
 

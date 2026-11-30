@@ -101,6 +101,15 @@ describe('the hand-off', () => {
     expect(firstTip.get()).toMatchObject({ phase: 'refused', notSent: true })
   })
 
+  it('a ready tip that names no user: not sent from this bar', async () => {
+    const m = mount()
+    await m.render()
+    await act(async () => firstTipWriter.set({ ...ready, account: null }))
+    await settle()
+    expect(m.props.send).not.toHaveBeenCalled()
+    expect(firstTip.get()).toMatchObject({ phase: 'refused', notSent: true })
+  })
+
   it('a failure still being checked keeps the hold; a confirmed one settles it', async () => {
     const m = mount()
     await m.render()
