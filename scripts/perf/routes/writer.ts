@@ -1,3 +1,4 @@
+import { FIXTURE_WRITER } from '../convex-fixture'
 import type { PerfRoutes } from './types'
 
 /** The writer package's measured routes. Owned by that package. */
@@ -14,6 +15,14 @@ export const routes: PerfRoutes = {
       budgetKb: 193.5,
       access: 'public',
       account: { baseKb: 192.5, measuredAt: '8651d2b1' },
+    },
+  ],
+  // A pushed screen: the shell's back link (a plain link to Today) is its
+  // way home, also on the unreachable state.
+  wayHome: [
+    {
+      path: `/${FIXTURE_WRITER}`,
+      wayHome: { within: 'main', role: 'link', name: 'Back to Today' },
     },
   ],
   // Its first response with no script: scripts/app-checks/writer.ts.
