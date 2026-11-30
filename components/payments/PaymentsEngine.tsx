@@ -81,6 +81,7 @@ import type {
   TipTarget,
   UnavailableReason,
 } from '@/lib/payments/types'
+import { estimateLedgerTime } from '@/lib/payments/format'
 import type { DeviceReading, Signer } from '@/lib/payments/live/signer'
 import {
   createSendQueue,
@@ -399,6 +400,7 @@ export function PaymentsEngine() {
   } | null>(null)
   const [readingState, setReadingState] = useState<{
     key: string
+    devicesKey: string
     reading: DeviceReading
   } | null>(null)
   const [loadFailed, setLoadFailed] = useState<string | null>(null)
@@ -430,7 +432,10 @@ export function PaymentsEngine() {
   }, [bindingKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const devicesKey = (session?.devices ?? [])
-    .map((d) => `${d.keyId}:${d.publicKey}:${d.revoked}:${d.validUntilLedger}`)
+    .map(
+      (d) =>
+        `${d.keyId}:${d.publicKey}:${d.revoked}:${d.validUntilLedger}:${d.granted === true}`
+    )
     .join(',')
 
   // Before a sign-out, Quilltip stops accepting tips under this browser's
@@ -466,7 +471,7 @@ export function PaymentsEngine() {
       .then((reading) => {
         // A late answer for a reader no longer bound acts on nothing.
         if (!alive) return
-        setReadingState({ key, reading })
+        setReadingState({ key, devicesKey, reading })
         if (reading.state === 'checking') {
           again = window.setTimeout(
             () => setReadAgain((n) => n + 1),
@@ -483,7 +488,13 @@ export function PaymentsEngine() {
       alive = false
       window.clearTimeout(again)
     }
-  }, [signer, devicesKey, session?.ledger?.sequence, readAgain]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [
+    signer,
+    devicesKey,
+    session?.ledger?.sequence,
+    session?.ledger?.closedAt,
+    readAgain,
+  ]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const device: DeviceState = !hasBalance
     ? 'unavailable'
@@ -841,7 +852,38 @@ export function PaymentsEngine() {
       : null
 
   const asOf = useAsOf(online && session !== undefined, now)
-  const balanceBase = useMemo(
+  const practiceCutoff = reading?.practiceCutoffLedger
+  const ledger = session?.ledger
+  const practiceDeadline =
+    reading?.practiceKeyHere &&
+    readingState?.devicesKey === devicesKey &&
+    ledger &&
+    practiceCutoff !== undefined &&
+    ledger.sequence < practiceCutoff
+      ? estimateLedgerTime(practiceCutoff, ledger).getTime()
+      : null
+  // The displayed approval keeps its own deadline while IndexedDB reads
+  // the replacement. Ledger updates may bring that deadline forward.
+  useEffect(() => {
+    if (practiceDeadline === null) return
+    let timer: number
+    const schedule = () => {
+      const delay = Math.max(0, practiceDeadline - Date.now())
+      timer = window.setTimeout(
+        () => {
+          if (Date.now() < practiceDeadline) return schedule()
+          setNow(Date.now())
+          setReadAgain((n) => n + 1)
+        },
+        Math.min(delay, 2_147_483_647)
+      )
+    }
+    schedule()
+    return () => window.clearTimeout(timer)
+  }, [practiceDeadline])
+  const practiceKeyHere =
+    practiceDeadline !== null && Date.now() < practiceDeadline
+  const balance = useMemo(
     () =>
       balanceViewOf({
         authLoading: isLoading,
@@ -855,6 +897,8 @@ export function PaymentsEngine() {
         now,
         asOf,
         pausedPriceUsd: pausedPrice,
+        pricePausedUntil: pausedUntil,
+        practiceKeyHere,
       }),
     [
       isLoading,
@@ -863,18 +907,13 @@ export function PaymentsEngine() {
       entries,
       device,
       reading,
+      practiceKeyHere,
       online,
       now,
       asOf,
       pausedPrice,
+      pausedUntil,
     ]
-  )
-  const balance = useMemo(
-    () =>
-      balanceBase.status === 'ready'
-        ? { ...balanceBase, pricePausedUntil: pausedUntil }
-        : balanceBase,
-    [balanceBase, pausedUntil]
   )
   const publicAmounts = useMemo(() => publicChoices(publicTerms), [publicTerms])
   const readerActivity = useMemo(
