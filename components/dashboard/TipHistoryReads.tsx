@@ -1,6 +1,5 @@
 'use client'
 
-import { useLayoutEffect, type RefObject } from 'react'
 import { useQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import { HistoryNotice } from '@/components/account/HistoryNotice'
@@ -15,38 +14,19 @@ import { WalletActivityView } from './WalletActivityView'
  * than usual, with "Try again". The reads stay subscribed under the notice,
  * so an answer that comes later replaces it with the list.
  */
-export function TipHistoryReads({
-  focusHeading,
-  onRetry,
-}: {
-  focusHeading: RefObject<boolean>
-  onRetry: () => void
-}) {
+export function TipHistoryReads({ onRetry }: { onRetry: () => void }) {
   const activity = useTipActivity()
   // The tab page's query (`getMyTab`): null with no tab, so nothing waits.
   // On the wallet page this is its only subscriber, so "Try again" asks the
   // server again. Were another component subscribed (an open tip dialog
   // reads it too), Convex would keep that subscription and the retry could
   // not re-issue this read; only Convex's own reconnect would. The deadline
-  // fires once per attempt and an attempt starts only from "Try again", so
-  // such a read never brings the notice back on its own.
+  // fires once per wait: it starts again only when this attempt waits again
+  // or "Try again" starts a new one, so such a read never loops the notice.
   const tab = useQuery(api.tabs.getMyTab, {})
   const waiting = activity.status === 'loading' || tab === undefined
   const late = useReadDeadline(waiting)
-  useLayoutEffect(() => {
-    if (late || !focusHeading.current) return
-    focusHeading.current = false
-    document.getElementById('tip-history-title')?.focus({ preventScroll: true })
-  })
   if (late)
-    return (
-      <HistoryNotice
-        message={TIP_HISTORY.slow}
-        onRetry={onRetry}
-        onGone={(hadFocus) => {
-          focusHeading.current = hadFocus
-        }}
-      />
-    )
+    return <HistoryNotice message={TIP_HISTORY.slow} onRetry={onRetry} />
   return <WalletActivityView activity={activity} tab={tab} />
 }

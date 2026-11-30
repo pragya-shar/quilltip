@@ -37,8 +37,8 @@ export function WalletTipHistory({
         )
       : items.filter((item) => item.direction === filter)
   const selected = items.find((item) => item.key === selectedKey) ?? null
-  // Inside the "Tip history" section of `WalletActivityView`, which keeps one
-  // heading from loading to the list, so focus on it survives the change.
+  // Inside the "Tip history" section (`ActivityBoundary`), whose heading
+  // stays in every state.
   return (
     <>
       <div

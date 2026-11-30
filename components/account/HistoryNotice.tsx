@@ -5,28 +5,28 @@ import { TIP_HISTORY } from '@/lib/copy/tip-history'
 
 /**
  * The tip history's notice with "Try again" (#830), for a read that failed
- * and for one that has not answered in time. It is an alert: announced once,
- * when it appears. `onGone` says, as it leaves, whether focus was inside it,
- * so what replaces it can take focus instead of leaving it on the page.
+ * and for one that has not answered in time, under the "Tip history" heading.
+ * It is an alert: announced once, when it appears. When it leaves with focus
+ * inside it (Try again, or an answer that came late), the heading, which
+ * stays, takes focus without scrolling.
  */
 export function HistoryNotice({
   message,
   onRetry,
-  onGone,
 }: {
   message: string
   onRetry: () => void
-  onGone?: (hadFocus: boolean) => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
-  const gone = useRef(onGone)
-  useLayoutEffect(() => {
-    gone.current = onGone
-  })
   useLayoutEffect(() => {
     const notice = ref.current
     // Runs before the notice leaves the document, while focus is still in it.
-    return () => gone.current?.(!!notice?.contains(document.activeElement))
+    return () => {
+      if (notice?.contains(document.activeElement))
+        document
+          .getElementById('tip-history-title')
+          ?.focus({ preventScroll: true })
+    }
   }, [])
   return (
     <div ref={ref} className="account-notice" role="alert">

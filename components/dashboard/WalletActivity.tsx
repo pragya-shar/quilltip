@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { TipHistoryReads } from './TipHistoryReads'
 
 /**
@@ -10,14 +10,7 @@ import { TipHistoryReads } from './TipHistoryReads'
  */
 export function WalletActivity() {
   const [attempt, setAttempt] = useState(0)
-  // Set when the notice leaves with focus inside it; the history's heading
-  // takes focus next, so a keyboard reader is not left on the page body.
-  const focusHeading = useRef(false)
   return (
-    <TipHistoryReads
-      key={attempt}
-      focusHeading={focusHeading}
-      onRetry={() => setAttempt((n) => n + 1)}
-    />
+    <TipHistoryReads key={attempt} onRetry={() => setAttempt((n) => n + 1)} />
   )
 }

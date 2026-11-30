@@ -17,27 +17,15 @@ export function WalletActivityView({
   /** `getMyTab`: undefined while loading, null with no tab. */
   tab: Pick<MyTab, 'status' | 'available'> | null | undefined
 }) {
-  const loading = activity.status === 'loading' || tab === undefined
-  // One section and one heading from loading to the list: the heading keeps
-  // focus when the list arrives (#830).
+  // Inside the "Tip history" section (`ActivityBoundary`), whose heading
+  // stays from loading to the list.
+  if (activity.status === 'loading' || tab === undefined)
+    return (
+      <p role="status" className="account-muted">
+        {TIP_HISTORY.loading}
+      </p>
+    )
   return (
-    <section
-      className="account-tip-history"
-      aria-labelledby="tip-history-title"
-    >
-      <h2 id="tip-history-title" tabIndex={-1}>
-        Tip history
-      </h2>
-      {loading ? (
-        <p role="status" className="account-muted">
-          {TIP_HISTORY.loading}
-        </p>
-      ) : (
-        <WalletTipHistory
-          items={activity.items}
-          readerTabShort={tabIsShort(tab)}
-        />
-      )}
-    </section>
+    <WalletTipHistory items={activity.items} readerTabShort={tabIsShort(tab)} />
   )
 }
