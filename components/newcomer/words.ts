@@ -1,4 +1,4 @@
-import { goToFirstTipArticle } from '@/shell/firstTipWords'
+import { firstTipTitle, goToFirstTipArticle } from '@/shell/firstTipWords'
 
 /**
  * Every sentence of a newcomer's first tip, in one place. Amounts come in
@@ -88,8 +88,8 @@ export const words = {
   // A press while a first tip is under way: the tip that will be sent is
   // named, never this press.
   stillSendingElsewhere: (tip: string, writer: string, title: string | null) =>
-    title
-      ? `Your first tip, ${tip} to ${writer} for “${title}”, is still being sent.`
+    firstTipTitle(title)
+      ? `Your first tip, ${tip} to ${writer} for “${firstTipTitle(title)}”, is still being sent.`
       : `Your first tip, ${tip} to ${writer}, is still being sent.`,
   stillSendingLine: (tip: string) =>
     `Your first tip, ${tip} for the line you chose first, is still being sent.`,
@@ -97,8 +97,8 @@ export const words = {
   // A view after a press on another article: the tip it is about, named,
   // and the way to the article that tip is for (its bar shows it).
   tipFor: (tip: string, writer: string, title: string | null) =>
-    title
-      ? `Your first tip: ${tip} to ${writer} for “${title}”`
+    firstTipTitle(title)
+      ? `Your first tip: ${tip} to ${writer} for “${firstTipTitle(title)}”`
       : `Your first tip: ${tip} to ${writer}`,
   backTo: goToFirstTipArticle,
   // The line above has named the tip: a reused sentence says which.

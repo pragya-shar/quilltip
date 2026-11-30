@@ -24,6 +24,14 @@
     line-clamp: 2;
     overflow: hidden;
   }
+  /* The first tip named (writer and title): a whole sentence, never cut. */
+  .qt-newcomer__named {
+    margin: calc(-1 * var(--qt-space-3)) 0 0;
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+    color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
+  }
   /* The amount on a button is the amount sent: never cut. On a narrow
    * phone, or with large text, a button wraps to centred lines instead,
    * every way out included ("I have an account" at 200%). */

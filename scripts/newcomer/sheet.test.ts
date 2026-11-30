@@ -493,7 +493,7 @@ describe('a view about the first tip, opened from another article', () => {
     await pressAgain(elsewhere)
     expect({
       view: el.querySelector('[data-view]')?.getAttribute('data-view'),
-      named: el.querySelector('.qt-newcomer__to')?.textContent,
+      named: el.querySelector('.qt-newcomer__named')?.textContent,
       buttons: buttons(el),
       links: links(el),
     }).toEqual({
@@ -512,7 +512,7 @@ describe('a view about the first tip, opened from another article', () => {
     await pressAgain(elsewhere)
     expect({
       view: el.querySelector('[data-view]')?.getAttribute('data-view'),
-      named: el.querySelector('.qt-newcomer__to')?.textContent,
+      named: el.querySelector('.qt-newcomer__named')?.textContent,
       notice: notice(el),
       buttons: buttons(el),
       links: links(el),
@@ -531,7 +531,7 @@ describe('a view about the first tip, opened from another article', () => {
     await act(async () => pageFlow(services).create())
     await settle()
     expect({
-      named: el.querySelector('.qt-newcomer__to'),
+      named: el.querySelector('.qt-newcomer__named'),
       buttons: buttons(el),
       links: links(el),
     }).toEqual({
@@ -560,5 +560,31 @@ describe("the way to the first tip's article", () => {
       'Your first tip was not sent.',
       'Too many tries, so your first tip was not sent.',
     ])
+  })
+
+  it('every sentence naming the first tip keeps one title rule: the title up to 32 characters, else none', async () => {
+    const { words } = await import('@/components/newcomer/words')
+    const fits = 'x'.repeat(32)
+    const long = 'x'.repeat(33)
+    expect([
+      words.tipFor('$1', 'Tomás Reyes', fits),
+      words.tipFor('$1', 'Tomás Reyes', long),
+      words.stillSendingElsewhere('$1', 'Tomás Reyes', fits),
+      words.stillSendingElsewhere('$1', 'Tomás Reyes', long),
+    ]).toEqual([
+      `Your first tip: $1 to Tomás Reyes for “${fits}”`,
+      'Your first tip: $1 to Tomás Reyes',
+      `Your first tip, $1 to Tomás Reyes for “${fits}”, is still being sent.`,
+      'Your first tip, $1 to Tomás Reyes, is still being sent.',
+    ])
+  })
+
+  it('the named first tip has its own line, never clamped', () => {
+    const css = readFileSync('components/newcomer/newcomer.css', 'utf8')
+    const rule = css.match(/\.qt-newcomer__named \{[^}]*\}/)?.[0] ?? ''
+    expect({
+      found: rule !== '',
+      clamped: /clamp|ellipsis|overflow: hidden/.test(rule),
+    }).toEqual({ found: true, clamped: false })
   })
 })

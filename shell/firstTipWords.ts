@@ -10,8 +10,11 @@ import type { FirstTipAbout } from './firstTipState'
  * several, at 390 px: the words without it. */
 const TITLE_MAX = 32
 
-const named = (title: string | null) =>
+/** One title rule for every first-tip sentence: the title when it fits,
+ * else none (never cut). */
+export const firstTipTitle = (title: string | null) =>
   title && title.length <= TITLE_MAX ? title : null
+const named = firstTipTitle
 
 /** The end of a first tip the store let go unsent, with what is known. */
 export function firstTipNotSentElsewhere(
