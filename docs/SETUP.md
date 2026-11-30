@@ -285,7 +285,10 @@ The Next.js side reads `NEXT_PUBLIC_CORE_CONTRACT_ID`,
 `NEXT_PUBLIC_TOKEN_CONTRACT_ID`. `NEXT_PUBLIC_ARTICLE_NFT_CONTRACT_ID` must name the same contract as
 the backend's `NFT_CONTRACT_ID`; while it is unset or different, the article
 NFT panel says minting and transfers are not available on this site instead
-of offering them. The cutover order is in
+of offering them. `NEXT_PUBLIC_TOKEN_CONTRACT_ID` must name the backend's
+`TOKEN_CONTRACT_ID`: the browser signs a balance tip only at the price of
+that token, so while it is unset or different, every balance tip is refused
+before it is signed (`lib/payments/signBounds.ts`). The cutover order is in
 [payments-v2-cutover.md](operations/payments-v2-cutover.md).
 
 Every function that reads the chain calls `assertBackendTestnet()` first. The

@@ -745,7 +745,9 @@ export function PaymentsEngine() {
       // (lib/payments/signBounds.ts): the signer checks it again, with the
       // writer the page was rendered with, before it signs.
       const priced = priceForBuildToken(session, buildTokenContractId())
-      const price = 'usd' in priced ? priced.usd : 0
+      // For the balance shown at once only; the signer bounds the tip by
+      // the checked price above.
+      const price = session.prices[0]?.usd ?? 0
       const { shareCode, payTo, ...shown } = meta
       const entry: OutboxEntry = {
         requestId,
