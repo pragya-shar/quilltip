@@ -929,6 +929,8 @@ test('a sign-out whose navigation is slow still lands on sign in without a retur
     .getByRole('dialog', { name: 'Find your way' })
     .getByRole('button', { name: 'Sign out', exact: true })
     .click()
+  // Until sign in loads, the page is covered: nothing signed in shows.
+  await expect(page.getByRole('status', { name: 'Signing out' })).toBeVisible()
   await expect(page).toHaveURL('/signin', {
     timeout: SIGN_OUT_NAVIGATION_HOLD_MS + 10_000,
   })

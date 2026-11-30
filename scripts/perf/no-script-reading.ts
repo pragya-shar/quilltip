@@ -179,8 +179,12 @@ async function check(
     fail(`${READING.article} shows no prose ("${READING.prose}")`)
 
   await page.goto(BASE_URL + READING.writer, { waitUntil: 'load' })
-  if (!(await shown(page.getByText(READING.writerName))))
-    fail(`${READING.writer} does not show "${READING.writerName}"`)
+  if (
+    !(await shown(
+      page.getByRole('heading', { level: 1, name: READING.writerName })
+    ))
+  )
+    fail(`${READING.writer} shows no heading "${READING.writerName}"`)
   if (!(await shown(page.getByRole('link', { name: READING.articleTitle }))))
     fail(`${READING.writer} shows no link named "${READING.articleTitle}"`)
 
