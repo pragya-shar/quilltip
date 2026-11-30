@@ -333,7 +333,9 @@ export function TipBar({
   // What the bar says once, in a region mounted empty (its own tips, and a
   // first tip's end).
   const [said, setSaid] = useState('')
-  // The same hook on every draw: the kit is a page's own, never swapped.
+  // The same hook on every draw: the kit is a page's own, never swapped
+  // (it is a module constant, components/read/firstTipKit.tsx: never build
+  // one per render).
   const useNewcomer = (FIRST_TIP && newcomerKit?.useBar) || useNoFirstTip
   const newcomer = useNewcomer()
   const newcomerHeld = FIRST_TIP && newcomer.held
