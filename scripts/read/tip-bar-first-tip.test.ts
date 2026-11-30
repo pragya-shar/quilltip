@@ -15,9 +15,15 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push() {}, replace() {}, prefetch() {}, back() {} }),
 }))
 // The hand-off is loaded with next/dynamic in the page: the real one here.
+// The first tip's parts are loaded with next/dynamic in the page: the real
+// ones here, by the module each loader names.
 vi.mock('next/dynamic', async () => {
   const Handoff = (await import('@/components/read/FirstTipHandoff')).default
-  return { default: () => Handoff }
+  const View = (await import('@/components/read/FirstTipView')).default
+  return {
+    default: (load: () => unknown) =>
+      String(load).includes('FirstTipView') ? View : Handoff,
+  }
 })
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
 vi.mock('@/shell/Dock', async () => {
@@ -186,6 +192,24 @@ describe('the tip bar with the first tip on', () => {
     await flush()
     expect(locks.at(-1)).toBe(true)
     expect(dockText()).toContain('Opening your account')
+  })
+
+  it('the press is drawn as pressed from the tap until the sheet answers', async () => {
+    render()
+    const link = host.querySelector<HTMLElement>(
+      '[data-when="signed-out"] .qt-read__signin'
+    )!
+    act(() => link.click())
+    expect(link.hasAttribute('data-opening')).toBe(true)
+    await flush()
+    expect(opened.calls).toBe(1)
+    expect(link.hasAttribute('data-opening')).toBe(false)
+  })
+
+  it('the bar away from the article never starts a first tip', async () => {
+    render({ away: true })
+    await pressSignedOut()
+    expect(opened.calls).toBe(0)
   })
 
   it('while the ready tip waits for the balance, the bar keeps its words', async () => {

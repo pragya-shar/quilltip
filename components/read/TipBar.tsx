@@ -9,7 +9,6 @@ import {
   useState,
   useSyncExternalStore,
   type ReactNode,
-  type RefObject,
 } from 'react'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
@@ -21,6 +20,7 @@ import { sheetFor } from '@/shell/sheetRegistry'
 import { declaredSheet } from '@/shell/sheets'
 import { sheetStack } from '@/shell/sheetStack'
 import { openSignIn, signInHref } from '@/shell/signIn'
+import { holdPressedLook } from '@/shell/sheets/pressedOpener'
 import { preloadSheet } from '@/shell/sheets/loadSheet'
 import { warmSheet } from '@/shell/sheets/preload'
 import { useBalanceReading } from '@/shell/balance'
@@ -66,86 +66,11 @@ const FirstTipHandoff = FIRST_TIP
   ? dynamic(() => import('./FirstTipHandoff'), { ssr: false })
   : null
 const NO_FIRST_TIP: FirstTipState = { phase: 'idle' }
-/** A first tip the store ended unsent, its account made. */
-const FIRST_TIP_NOT_SENT = 'Your account is ready. The tip was not sent.'
-
-type FirstTipBar = {
-  newcomer: FirstTipState
-  setNewcomer: (state: FirstTipState) => void
-  firstTipOn: boolean
-  setFirstTipOn: (on: boolean) => void
-  /** The store ended this article's first tip unsent: said until the next
-   * tap or another line. */
-  newcomerMissed: boolean
-}
-const FIRST_TIP_OFF: FirstTipBar = {
-  newcomer: NO_FIRST_TIP,
-  setNewcomer: () => {},
-  firstTipOn: false,
-  setFirstTipOn: () => {},
-  newcomerMissed: false,
-}
-
-/** The bar's first-tip state. Picked by the build switch, so a build with
- * it off carries none of this hook. */
-function useFirstTipBarOn(
-  articleId: string,
-  lineAt: number | null
-): FirstTipBar {
-  // A newcomer's first tip on this article: taken at a signed-out press,
-  // its account and practice money opening, then handed to this bar. The
-  // store's state arrives through the hand-off, mounted from the press.
-  const [newcomer, setNewcomer] = useState(NO_FIRST_TIP)
-  const [firstTipOn, setFirstTipOn] = useState(false)
-  // The store ended this article's first tip with nothing sent (no bar
-  // took it in time, another line, another user's session).
-  const missedNow =
-    newcomer.phase === 'refused' &&
-    newcomer.notSent === true &&
-    newcomer.articleId === articleId
-  const [missedLine, setMissedLine] = useState<number | null>(null)
-  useEffect(() => {
-    if (missedNow) setMissedLine((at) => at ?? lineAt ?? -1)
-    else setMissedLine(null)
-    // Only when the store's end arrives.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [missedNow])
-  return {
-    newcomer,
-    setNewcomer,
-    firstTipOn,
-    setFirstTipOn,
-    newcomerMissed:
-      missedNow && (missedLine === null || missedLine === (lineAt ?? -1)),
-  }
-}
-const useFirstTipBar = FIRST_TIP
-  ? useFirstTipBarOn
-  : (_articleId: string, _lineAt: number | null) => FIRST_TIP_OFF
-
-/** The sheet closes over a first tip's press: the tip button it opened from
- * is now the opening control, so focus has nowhere to return. It goes to
- * the control the reader pressed, in its new state. */
-function useOpeningFocusOn(
-  opening: boolean,
-  box: RefObject<HTMLDivElement | null>
-) {
-  useEffect(() => {
-    if (!opening) return
-    const id = setTimeout(() => {
-      const active = document.activeElement
-      if (active && active !== document.body) return
-      for (const button of box.current?.querySelectorAll<HTMLButtonElement>(
-        'button'
-      ) ?? [])
-        if (button.offsetParent !== null) return button.focus()
-    }, 0)
-    return () => clearTimeout(id)
-  }, [opening, box])
-}
-const useOpeningFocus = FIRST_TIP
-  ? useOpeningFocusOn
-  : (_opening: boolean, _box: RefObject<HTMLDivElement | null>) => {}
+/** What the bar draws of a first tip (the opening control, the unsent
+ * note): loaded only after a first-tip press opened the sheet. */
+const FirstTipView = FIRST_TIP
+  ? dynamic(() => import('./FirstTipView'), { ssr: false })
+  : null
 
 /** The sign-in intent builders and store: loaded on a signed-out press. */
 const intents = () => import('./signInIntent')
@@ -400,9 +325,11 @@ export function TipBar({
   // its account and practice money opening, then handed to this bar.
   // The store's state arrives through the hand-off, mounted from the press,
   // so none of the first tip is in this page's first load.
-  const lineAt = passage?.startOffset ?? null
-  const { newcomer, setNewcomer, firstTipOn, setFirstTipOn, newcomerMissed } =
-    useFirstTipBar(article.id, lineAt)
+  // What the bar says once, in a region mounted empty (its own tips, and a
+  // first tip's end).
+  const [said, setSaid] = useState('')
+  const [newcomer, setNewcomer] = useState(NO_FIRST_TIP)
+  const [firstTipOn, setFirstTipOn] = useState(false)
   const newcomerHeld =
     FIRST_TIP &&
     (newcomer.phase === 'opening' ||
@@ -539,7 +466,6 @@ export function TipBar({
     }
     early.clearMissed()
     // A first tip's "not sent" ends with the next press.
-    if (FIRST_TIP && newcomerMissed) setNewcomer(NO_FIRST_TIP)
     send(passage)
   }
 
@@ -686,7 +612,15 @@ export function TipBar({
    * contract's builders: over the page when a sheet is registered, else on
    * the sign-in page, with the intent kept for this tab.
    */
-  const signInWith = (kind: 'tip' | 'keep', href: string) => {
+  const signInWith = (
+    kind: 'tip' | 'keep',
+    href: string,
+    opener: Element | null = null
+  ) => {
+    // A first tip's press: drawn as pressed from the tap until its sheet
+    // (or, if its code does not load, sign-in) answers.
+    const release =
+      FIRST_TIP && kind === 'tip' ? holdPressedLook(opener) : () => {}
     void intents().then(({ tipIntent, keepIntent, saveIntent }) => {
       const ceiling = offer?.amount ?? firstPaint.offer?.amount ?? null
       const intentCeiling = ceiling
@@ -739,8 +673,12 @@ export function TipBar({
             if (opened) setFirstTipOn(true)
             else toSignIn()
           }, toSignIn)
+          // The sheet (or sign-in, when the first tip's code did not load)
+          // has answered the press.
+          .finally(release)
         return
       }
+      release()
       toSignIn()
     })
   }
@@ -808,7 +746,7 @@ export function TipBar({
         // With a script: the sheet, or the sign-in page with the intent
         // kept. Without one, the link itself goes to the sign-in page.
         event.preventDefault()
-        signInWith('tip', event.currentTarget.href)
+        signInWith('tip', event.currentTarget.href, event.currentTarget)
       }}
     >
       <span className="qt-read__signin-nib" aria-hidden="true">
@@ -884,23 +822,17 @@ export function TipBar({
     // And while the ready tip waits for this bar's balance (up to the
     // store's READY_WAIT_MS): never a still button with no words.
     FIRST_TIP &&
+    FirstTipView &&
+    firstTipOn &&
     (newcomer.phase === 'opening' || newcomer.phase === 'ready') ? (
-      <TipControl
-        state={{
-          phase: 'other',
-          words: 'Sending',
-          amount: newcomer.amount,
-          busy: true,
-          detail: newcomer.detail,
-        }}
-        amount={newcomer.amount}
-        amounts={[]}
-        onAmountChange={() => {}}
-        onTip={() => {}}
-        recipient={article.writer.name}
-        recipientFirstName={article.writer.firstName}
-        target={newcomer.passage ? 'passage' : 'article'}
-        allowOther={false}
+      <FirstTipView
+        part="opening"
+        newcomer={newcomer}
+        articleId={article.id}
+        writer={article.writer}
+        passage={passage}
+        phase={state.phase}
+        onSaid={setSaid}
       />
     ) : null
   // The device state's amount: the tip's, else the default, else the
@@ -1212,7 +1144,6 @@ export function TipBar({
   // The sheet closes over a first tip's press: the tip button it opened
   // from is now the opening control, so focus has nowhere to return. It
   // goes to the control the reader pressed, in its new state.
-  useOpeningFocus(FIRST_TIP && newcomer.phase === 'opening', controlBox)
   useEffect(() => {
     const button = controlBox.current?.querySelector<HTMLButtonElement>(
       'button.qt-tip__button'
@@ -1222,16 +1153,9 @@ export function TipBar({
     else button.removeAttribute('aria-busy')
   }, [taken])
   // A press that was not sent is said once, in a region mounted empty.
-  const [said, setSaid] = useState('')
   useEffect(() => {
-    setSaid(
-      FIRST_TIP && newcomerMissed
-        ? FIRST_TIP_NOT_SENT
-        : early.missed
-          ? MISSED_SAID
-          : ''
-    )
-  }, [early.missed, newcomerMissed])
+    setSaid(early.missed ? MISSED_SAID : '')
+  }, [early.missed])
   // An accepted tip is said once in the same region: "Sent $1. You tipped
   // Tomás." (the button's own status may be out of view or not focused).
   const sentId = state.phase === 'sent' ? state.requestId : null
@@ -1332,12 +1256,17 @@ export function TipBar({
           onDone={onArrivalDone}
         />
       ) : null}
-      {FIRST_TIP && newcomerMissed && !peek ? (
-        // A first tip the store ended: the account and its practice money
-        // are there, the tip is not. The usual button stays under it.
-        <div className="qt-read__peek">
-          <span className="qt-read__peek-words">{FIRST_TIP_NOT_SENT}</span>
-        </div>
+      {FIRST_TIP && FirstTipView && firstTipOn && !peek ? (
+        // A first tip the store ended unsent: said above the usual button.
+        <FirstTipView
+          part="note"
+          newcomer={newcomer}
+          articleId={article.id}
+          writer={article.writer}
+          passage={passage}
+          phase={state.phase}
+          onSaid={setSaid}
+        />
       ) : null}
       {passage && !locks ? (
         <div className="qt-read__line-actions">
