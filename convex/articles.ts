@@ -171,11 +171,15 @@ async function findBrowseAuthor(ctx: QueryCtx, username: string) {
     .first()
 }
 
+/**
+ * The tie key is the creation time, as in the reading-room index and the
+ * scan (#923), not the stored `createdAt` field.
+ */
 function articleRankingKey(article: Doc<'articles'>): RankingKey {
   return {
     id: article._id,
     publishedAt: article.publishedAt,
-    createdAt: article.createdAt,
+    createdAt: article._creationTime,
   }
 }
 

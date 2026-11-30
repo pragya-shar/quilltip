@@ -12,7 +12,6 @@ import {
   RANKING_ROWS_PER_ARTICLE,
   RANKING_WINDOW,
   SHIPPED_RANKING_RULES,
-  TEST_ACCOUNT_LIMIT,
   compareNewest,
   needsTipRanking,
   rankingWindow,
@@ -76,11 +75,7 @@ describe('which tips rank an article', () => {
       includePassageTips: true,
     })
     expect(Object.isFrozen(SHIPPED_RANKING_RULES)).toBe(true)
-    expect([
-      RANKING_WINDOW,
-      RANKING_ROWS_PER_ARTICLE,
-      TEST_ACCOUNT_LIMIT,
-    ]).toEqual([20, 50, 200])
+    expect([RANKING_WINDOW, RANKING_ROWS_PER_ARTICLE]).toEqual([20, 50])
   })
 
   it('counts exactly the kinds the article page counts, in either table', () => {
@@ -127,7 +122,7 @@ describe('which tips rank an article', () => {
     expect(tally([row(PAID, 'deleted-user')]).count).toBe(1)
   })
 
-  it('drops rule T when the flagged set could not be read in full', () => {
+  it('a null flagged set leaves no one out: rule T is off', () => {
     expect(
       tally([row(PAID, 'qa-tipper')], [], {
         authorId: 'qa-writer',
@@ -277,6 +272,34 @@ describe('the window and the order', () => {
       'out-new',
       'out-old',
     ])
+  })
+
+  it('most tipped: every article with no counted tip follows, newest first (#923)', () => {
+    // The docs' table of figures says so; zero counts inside the window and
+    // articles outside it form one newest-first run.
+    const list = Array.from({ length: RANKING_WINDOW + 5 }, (_, i) =>
+      article(`a${i}`, i + 1)
+    )
+    // As the server does: every window article (a5 to a24) has a tally.
+    const counts: Record<string, number> = Object.fromEntries(
+      list.slice(-RANKING_WINDOW).map((a) => [a.id, 0])
+    )
+    Object.assign(counts, { a12: 2, a10: 1 })
+    const r = sortArticlesForBrowse(
+      list,
+      'latest',
+      'most_tipped',
+      ranking(counts)
+    )
+    const order = ids(r.articles)
+    expect(order.slice(0, 2)).toEqual(['a12', 'a10'])
+    const rest = order.slice(2)
+    expect(rest).toEqual(
+      list
+        .filter((a) => !['a12', 'a10'].includes(a.id))
+        .sort((a, b) => b.publishedAt! - a.publishedAt!)
+        .map((a) => a.id)
+    )
   })
 
   it('trending: the window by score, then the rest by highlights, then newest', () => {
