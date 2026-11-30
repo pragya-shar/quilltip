@@ -131,6 +131,9 @@ const QUICK_TIPS_SHEET = 'quick-tips'
  * without words: "Nothing sent" is for a press the reader just made. */
 export const EARLY_PRESS_WORDS_MS = 10_000
 
+/** No pending tips (a stable empty list for the store read). */
+const NO_PENDING: readonly (readonly string[])[] = []
+
 /** What the status region says for a press that was not sent. */
 const MISSED_SAID = 'Nothing was sent. Tap to tip again.'
 
@@ -1058,6 +1061,19 @@ export function TipBar({
 
   const showsMoney =
     !signedOut && reading.auth === 'signed-in' && reading.status === 'ready'
+  // This reader's other tips on this article with no outcome yet (the
+  // money layer's own list, one entry per tip with every id it has had),
+  // less the tip the bar shows now.
+  const pending = useSyncExternalStore(
+    paymentsStore.subscribe,
+    () => paymentsStore.get().pending[article.id] ?? NO_PENDING,
+    () => NO_PENDING
+  )
+  const ownRequest = 'requestId' in state ? state.requestId : null
+  const earlier = signedOut
+    ? 0
+    : pending.filter((ids) => ownRequest === null || !ids.includes(ownRequest))
+        .length
   // Away from the article the bar draws no testnet line of its own: with
   // no note given, the note is the testnet line, so amounts never show
   // without it.
@@ -1109,12 +1125,15 @@ export function TipBar({
           {showsMoney ? <BalanceCaption available={available} compact /> : null}
         </div>
       ) : null}
-      {!(passage && !locks) && (peek || showsMoney) ? (
+      {!(passage && !locks) && (peek || earlier > 0 || showsMoney) ? (
         // The dock's first row: the balance, the way to the balance sheet.
         // For its 6 s the receipt peek takes the balance's place in the
         // same cell, a cross-fade of the row's contents, so the dock keeps
         // its height; the balance returns with its new figure.
-        <div className="qt-read__row-one" data-peek={peek ? '' : undefined}>
+        <div
+          className="qt-read__row-one"
+          data-peek={peek || earlier > 0 ? '' : undefined}
+        >
           {showsMoney ? <BalanceCaption available={available} /> : null}
           {peek ? (
             <div className="qt-read__peek" data-row="peek">
@@ -1137,6 +1156,24 @@ export function TipBar({
                 }}
               >
                 Receipt
+              </button>
+            </div>
+          ) : earlier > 0 ? (
+            // An earlier tip of this reader on this article still has no
+            // outcome (the bar has moved on from it): said quietly, with
+            // Balance one tap away. Display only; it goes at zero.
+            <div className="qt-read__peek" data-row="earlier">
+              <span className="qt-read__peek-words">
+                {earlier === 1
+                  ? 'Your earlier tip is still being checked'
+                  : `${earlier} earlier tips are still being checked`}
+              </span>
+              <button
+                type="button"
+                className="qt-read__chip"
+                onClick={() => sheetStack.open('pocket')}
+              >
+                In Balance
               </button>
             </div>
           ) : null}

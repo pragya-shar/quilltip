@@ -29,6 +29,7 @@ const reading = vi.hoisted(() => ({
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
 import { TipBar } from '@/components/read/TipBar'
+import { paymentsStore } from '@/lib/payments/store'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
@@ -431,4 +432,115 @@ describe('while a tip is not known, Balance is one tap away', () => {
       act(() => inBalance()!.click())
       expect(opened).toEqual(['pocket'])
     })
+})
+
+describe('an earlier tip of this reader still being checked', () => {
+  const KEY = '__convexAuthJWT_httpsxconvexcloud'
+  const token = (sub: string) =>
+    `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, '')}.s`
+  const row = () => host.querySelector('[data-row="earlier"]')
+  const pendingFor = (tips: string[][]) =>
+    act(() => paymentsStore.set({ pending: { [ARTICLE_ID as string]: tips } }))
+  let opened: string[]
+  beforeEach(async () => {
+    opened = []
+    const { sheetStack } = await import('@/shell/sheetStack')
+    vi.spyOn(sheetStack, 'open').mockImplementation(((id: string) => {
+      opened.push(id)
+      return true
+    }) as never)
+    // This reader's session, in the token as in the store.
+    process.env.NEXT_PUBLIC_CONVEX_URL = 'https://x.convex.cloud'
+    localStorage.setItem(KEY, token('u1|s1'))
+    act(() => {
+      paymentsStore.setAuth('signed-in')
+      paymentsStore.readSession()
+      paymentsStore.claim(paymentsStore.get().session!)
+    })
+    // The bar on the article, nothing chosen, idle.
+    render({ chosen: null, live: lineState({ phase: 'idle' }) })
+  })
+  afterEach(() => {
+    act(() => paymentsStore.set({ pending: {} }))
+    localStorage.removeItem(KEY)
+    act(() => paymentsStore.readSession())
+    delete process.env.NEXT_PUBLIC_CONVEX_URL
+    vi.restoreAllMocks()
+  })
+
+  it('after a line change, a tip not known yet is said quietly, with Balance one tap away', () => {
+    pendingFor([['r1']])
+    expect(row()?.textContent).toContain(
+      'Your earlier tip is still being checked'
+    )
+    const inBalance = [...row()!.querySelectorAll('button')].find(
+      (b) => b.textContent === 'In Balance'
+    )!
+    act(() => inBalance.click())
+    expect(opened).toEqual(['pocket'])
+    // Display only: no amount and no id in its words.
+    expect(row()!.textContent).not.toMatch(/\$|r1/)
+  })
+
+  it('two of them: the count', () => {
+    pendingFor([['r1'], ['r2']])
+    expect(row()?.textContent).toContain(
+      '2 earlier tips are still being checked'
+    )
+  })
+
+  it("the bar's own tip is not an earlier one, by any of its ids", () => {
+    render({
+      live: lineState({
+        phase: 'sending',
+        requestId: 'r9',
+        amount: money(100),
+      }),
+    })
+    // The bar's tip, renamed once: listed under its first and current ids.
+    pendingFor([['r8', 'r9']])
+    render({ chosen: null })
+    expect(row()).toBeNull()
+  })
+
+  it('it goes at zero, with nothing said', () => {
+    pendingFor([['r1']])
+    expect(row()).not.toBeNull()
+    const said = host.querySelector('.qt-read__said')!.textContent
+    pendingFor([])
+    expect(row()).toBeNull()
+    expect(host.querySelector('.qt-read__said')!.textContent).toBe(said)
+  })
+
+  it("it clears on a reader change: another reader's session clears the list", () => {
+    pendingFor([['r1']])
+    expect(row()).not.toBeNull()
+    // Another reader's token in this browser.
+    localStorage.setItem(KEY, token('u2|s2'))
+    act(() => paymentsStore.readSession())
+    render({})
+    expect(row()).toBeNull()
+  })
+
+  it('not while a line is chosen: the slot holds Keep then', () => {
+    pendingFor([['r1']])
+    render({ chosen: LINE })
+    expect(row()).toBeNull()
+    render({ chosen: null })
+    expect(row()).not.toBeNull()
+  })
+
+  it("a newer tip's receipt takes the slot first, then the earlier tip comes back", () => {
+    pendingFor([['r1']])
+    render({
+      live: lineState({ phase: 'sent', requestId: 'r5', amount: money(100) }),
+    })
+    expect(host.querySelector('[data-row="peek"]')).not.toBeNull()
+    expect(row()).toBeNull()
+    act(() => vi.advanceTimersByTime(3100))
+    render({ live: lineState({ phase: 'idle' }) })
+    act(() => vi.advanceTimersByTime(6100))
+    expect(host.querySelector('[data-row="peek"]')).toBeNull()
+    expect(row()).not.toBeNull()
+  })
 })
