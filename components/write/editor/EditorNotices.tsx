@@ -24,6 +24,7 @@ export function EditorNotices({
   onKeepEditing,
   onClose,
   onSignIn,
+  signedIn = false,
   onStopUpload,
   onDismissUpload,
 }: {
@@ -41,10 +42,12 @@ export function EditorNotices({
   onClose: () => void
   /** Signs in and comes back to this draft. */
   onSignIn: () => void
+  /** Whether a writer is signed in now. */
+  signedIn?: boolean
   onStopUpload: () => void
   onDismissUpload: () => void
 }) {
-  const line = statusSentence(status)
+  const line = statusSentence(status, { signedIn })
   return (
     <div className="qt-write__notices">
       {line && status.kind !== 'device' ? (

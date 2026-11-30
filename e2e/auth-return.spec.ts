@@ -1214,3 +1214,64 @@ test.describe('no page ever asks "Leave page?"', () => {
     expect(seen).toEqual([])
   })
 })
+
+test.describe('a newcomer publishes with one press, with real sign-up', () => {
+  test('signed out: a name and a link, Publish, a new account: Published, with no second press', async ({
+    page,
+  }) => {
+    const stamp = Date.now().toString(36)
+    const handle = `noor_${stamp}`
+    // The account's calls this page sends, by name (Convex's socket).
+    const sent: string[] = []
+    page.on('websocket', (socket) =>
+      socket.on('framesent', ({ payload }) => {
+        const text = typeof payload === 'string' ? payload : payload.toString()
+        const name = /"udfPath":"([^"]+)"/.exec(text)?.[1]
+        if (name) sent.push(name)
+      })
+    )
+    // Write opens at /write/new and gives the draft its own address in
+    // place; the press is kept with that address.
+    await page.goto('/write/new')
+    const body = page.locator('.ProseMirror')
+    await expect(body).toBeVisible()
+    await expect(page).toHaveURL(/\/write\/l-[0-9a-f-]{36}$/)
+    await page.getByLabel('Title').fill('The shelf')
+    await body.click()
+    await page.keyboard.type('Written signed out. Then published.')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await sheet.getByLabel('Your link').fill(handle)
+    await sheet.getByRole('button', { name: 'Publish' }).click()
+    // The sign-in sheet, on making an account: the real form.
+    const signIn = page.getByRole('dialog').filter({
+      has: page.getByRole('button', { name: 'Create account' }),
+    })
+    await signIn.getByLabel('Email').fill(`new-${stamp}@example.test`)
+    await signIn
+      .getByLabel('Password', { exact: true })
+      .fill('a new passphrase for this run')
+    await signIn.getByRole('button', { name: 'Create account' }).click()
+    // No second press: the Publish sheet comes back with the name and the
+    // link, saves them and publishes.
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
+      timeout: 20_000,
+    })
+    // The name and link went through the account's own check, once, and
+    // the article was published once.
+    const count = (name: string) => sent.filter((n) => n === name).length
+    expect(count('handles:keepFirstProfile')).toBe(1)
+    expect(count('write:publish')).toBe(1)
+    expect(count('users:updateProfile')).toBe(0)
+    // A tap on what took the place of Publish waits for the sheet to
+    // settle, as every such tap does.
+    await page.waitForTimeout(600)
+    await sheet.getByRole('button', { name: 'Go to your article' }).click()
+    await expect(page).toHaveURL(new RegExp(`/${handle}/`))
+    await expect(page.getByText('Noor Haddad').first()).toBeVisible()
+    // One article, under the link chosen.
+    await page.goto(`/${handle}`)
+    await expect(page.getByRole('link', { name: /The shelf/ })).toHaveCount(1)
+  })
+})
