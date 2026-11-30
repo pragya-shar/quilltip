@@ -1,7 +1,7 @@
 'use client'
 
 import dynamic from 'next/dynamic'
-import { useRef, useState, type ReactNode } from 'react'
+import { useRef, useState, type ComponentType, type ReactNode } from 'react'
 import type { SignInIntent } from '@/lib/auth/intent'
 import type { Money } from '@/lib/payments/types'
 import { paymentsStore } from '@/lib/payments/store'
@@ -9,16 +9,38 @@ import { holdPressedLook } from '@/shell/sheets/pressedOpener'
 import type { FirstTipState } from '@/shell/firstTipState'
 import type { ChosenLine } from './LineEngine'
 import { targetsShown } from './targetsShown'
+import FirstTipHandoffFallback from './FirstTipHandoffFallback'
+import FirstTipViewFallback from './FirstTipViewFallback'
 
 /** A build with the first-tip path on (NEXT_PUBLIC_FIRST_TIP=passkey). */
 const FIRST_TIP = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
 
+/**
+ * A part's plain fall-back when its code does not load (`import(…).catch`):
+ * a failed chunk never reaches the route's error page, so the article stays.
+ */
+export const fallbackTo =
+  <P,>(fallback: ComponentType<P>) =>
+  (): { default: ComponentType<P> } => ({ default: fallback })
+
 // Loaded once a first-tip press opened the sheet; never with the path off.
 const FirstTipHandoff = FIRST_TIP
-  ? dynamic(() => import('./FirstTipHandoff'), { ssr: false })
+  ? dynamic(
+      () =>
+        import('./FirstTipHandoff').catch(
+          fallbackTo(FirstTipHandoffFallback as never)
+        ),
+      { ssr: false }
+    )
   : () => null
 const FirstTipView = FIRST_TIP
-  ? dynamic(() => import('./FirstTipView'), { ssr: false })
+  ? dynamic(
+      () =>
+        import('./FirstTipView').catch(
+          fallbackTo(FirstTipViewFallback as never)
+        ),
+      { ssr: false }
+    )
   : () => null
 
 const IDLE: FirstTipState = { phase: 'idle' }

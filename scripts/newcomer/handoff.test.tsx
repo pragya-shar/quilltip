@@ -124,3 +124,23 @@ describe('the hand-off', () => {
     expect(firstTip.get().phase).toBe('idle')
   })
 })
+
+describe("the hand-off's fall-back, when its code did not load", () => {
+  it('still reports the state, and a ready tip ends as not sent', async () => {
+    const Fallback = (await import('@/components/read/FirstTipHandoffFallback'))
+      .default
+    const onState = vi.fn()
+    const el = document.createElement('div')
+    document.body.append(el)
+    root = createRoot(el)
+    await act(async () =>
+      root!.render(h(Fallback, { articleId: 'a1', onState }))
+    )
+    await act(async () => firstTipWriter.set(ready))
+    await settle()
+    expect(onState).toHaveBeenCalledWith(
+      expect.objectContaining({ phase: 'ready' })
+    )
+    expect(firstTip.get()).toMatchObject({ phase: 'refused', notSent: true })
+  })
+})

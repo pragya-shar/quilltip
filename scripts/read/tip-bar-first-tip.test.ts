@@ -315,3 +315,32 @@ describe('the tip bar with the first tip on', () => {
     paymentsStore.setSession(null)
   })
 })
+
+describe('a first-tip part whose code does not load', () => {
+  it('falls back to plain words, never to the route error page', async () => {
+    const { fallbackTo } = await import('@/components/read/firstTipKit')
+    const Fallback = () => null
+    const loaded = await Promise.reject(new Error('[test] chunk')).catch(
+      fallbackTo(Fallback)
+    )
+    expect(loaded.default).toBe(Fallback)
+  })
+
+  it('the fall-backs say where the tip stands', async () => {
+    const View = (await import('@/components/read/FirstTipViewFallback'))
+      .default
+    const draw = (part: 'opening' | 'note', newcomer: never) => {
+      act(() => root.render(createElement(View, { part, newcomer })))
+      return host.textContent
+    }
+    expect([
+      draw('opening', opening as never),
+      draw('note', {
+        phase: 'refused',
+        id: 'x',
+        articleId: 'a',
+        notSent: true,
+      } as never),
+    ]).toEqual(['Opening your account', 'The tip was not sent.'])
+  })
+})
