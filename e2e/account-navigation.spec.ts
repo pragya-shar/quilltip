@@ -138,19 +138,20 @@ test.describe('signed-in account navigation on a development backend', () => {
     await expect(accountButton(page)).toBeVisible()
   })
 
-  test('a saved profile announces itself in the notifications region', async ({
+  test('a profile save announces itself in the notifications region', async ({
     page,
   }) => {
     await page.goto('/settings/profile')
     const name = page.getByLabel('Display name', { exact: true })
     await expect(name).toBeVisible()
-    // Save the current name unchanged, so the account is left as it was.
+    // Save with nothing changed, so the account is left as it was. The form
+    // sends nothing then, and says so in the same region.
     await page
       .getByRole('button', { name: 'Save profile', exact: true })
       .click()
     const region = page.getByRole('region', { name: /Notifications/ })
     await expect(
-      region.getByText('Profile saved', { exact: true })
+      region.getByText('No changes to save', { exact: true })
     ).toBeVisible()
     await expect(region).toHaveAttribute('aria-live', 'polite')
   })
