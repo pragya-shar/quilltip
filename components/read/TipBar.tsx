@@ -810,11 +810,16 @@ export function TipBar({
   )
   const sessionAtPress = useRef(session)
   useEffect(() => {
-    if (sessionAtPress.current !== session && early.pending) early.drop(true)
-    sessionAtPress.current = session
+    // The store's session now, not this render's: a render can carry a
+    // value from before the press (the server's snapshot while hydrating,
+    // or a draw made before the press read the token), and that is not
+    // another reader.
+    const now = paymentsStore.get().session
+    if (sessionAtPress.current !== now && early.pending) early.drop(true)
+    sessionAtPress.current = now
     // A press waiting on the key check was another reader's: it opens
     // nothing for this one.
-    if (waitSession.current !== undefined && waitSession.current !== session)
+    if (waitSession.current !== undefined && waitSession.current !== now)
       setWaitingKey(false)
     // `drop` is stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
