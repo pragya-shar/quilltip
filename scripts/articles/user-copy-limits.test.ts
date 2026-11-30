@@ -19,6 +19,8 @@ type Validator = {
   kind: string
   members?: Validator[]
   element?: Validator
+  fields?: Record<string, Validator>
+  value?: Validator
 }
 const tables = schema.tables as Record<
   string,
@@ -30,12 +32,6 @@ function fieldsOf(table: string): string[] {
   return Object.keys(tables[table]?.validator.fields ?? {})
 }
 
-/** Whether a field can hold text: a string, or a union or array with one. */
-const holdsText = (v: Validator): boolean =>
-  v.kind === 'string' ||
-  (v.kind === 'union' && !!v.members?.some(holdsText)) ||
-  (v.kind === 'array' && !!v.element && holdsText(v.element))
-
 /**
  * A text field outside `users` whose name says it comes from a person: a
  * user, author, tipper, writer, reader, owner, minter, creator, recipient
@@ -44,13 +40,29 @@ const holdsText = (v: Validator): boolean =>
  * grams built from those.
  */
 const FROM_A_PERSON =
-  /^(user|author|tipper|writer|reader|owner|minter|creator|recipient|sender)|Author|[Aa]vatar|[Hh]andle|Name$|[Uu]sername|^grams$/
+  /^(user|author|tipper|writer|reader|owner|minter|creator|recipient|sender)|Author|[Aa]vatar|[Hh]andle|Name$|^name$|[Uu]sername|^grams$/
 
-/** The text fields of one table that the rule finds, as `table.field`. */
-const fromAPerson = (table: string, fields: Record<string, Validator>) =>
-  Object.entries(fields)
-    .filter(([field, v]) => holdsText(v) && FROM_A_PERSON.test(field))
-    .map(([field]) => `${table}.${field}`)
+/**
+ * The text fields of one table that the rule finds, at any depth: inside an
+ * object (`table.field.sub`), an array (`table.field[]`), a union or a
+ * record (`table.field.<key>`). The rule reads the nearest field name.
+ */
+function fromAPerson(table: string, fields: Record<string, Validator>) {
+  const found = new Set<string>()
+  const walk = (v: Validator, at: string, field: string) => {
+    if (v.kind === 'object')
+      for (const [key, sub] of Object.entries(v.fields ?? {}))
+        walk(sub, `${at}.${key}`, key)
+    else if (v.kind === 'union')
+      for (const member of v.members ?? []) walk(member, at, field)
+    else if (v.kind === 'array' && v.element) walk(v.element, `${at}[]`, field)
+    else if (v.kind === 'record' && v.value) walk(v.value, `${at}.<key>`, field)
+    else if (v.kind === 'string' && FROM_A_PERSON.test(field)) found.add(at)
+  }
+  for (const [field, v] of Object.entries(fields))
+    walk(v, `${table}.${field}`, field)
+  return [...found]
+}
 
 /**
  * Fields that match FROM_A_PERSON but are not a stored copy of user-row
@@ -78,6 +90,19 @@ const NOT_COPIES: Record<string, string> = {
   'tabVouchers.readerAddress': 'a Stellar address',
   'tabVouchers.writerAddress': 'a Stellar address',
   'tabClaims.recipient': 'a Stellar address',
+  // Nested fields.
+  'chainArticles.splits[].recipient': 'a Stellar address',
+  'chainSubmissions.expectedArticle.author': 'a Stellar address',
+  'chainSubmissions.expectedArticle.newAuthor': 'a Stellar address',
+  'chainSubmissions.expectedArticle.splits[].recipient': 'a Stellar address',
+  'tabReserveReleases.pairs[].writerAddress': 'a Stellar address',
+  'authorEarnings.lifetimeRebuild.writers[]':
+    'writer Stellar addresses of a totals rebuild',
+  // A bare name that is not a person's.
+  'tags.name': 'a tag, not a person',
+  'waitlist.name':
+    'the name typed on the waitlist form, not a copy of a user row',
+  'chainLeases.name': 'the name of a background job lease',
 }
 
 describe('the copy tables (#930 follow-up)', () => {
@@ -124,12 +149,38 @@ describe('the copy tables (#930 follow-up)', () => {
         userHandle: text,
         previousHandle: { kind: 'union', members: [text, { kind: 'null' }] },
         count: { kind: 'float64' },
+        name: text,
+        reader: {
+          kind: 'object',
+          fields: { name: text, note: text, avatar: text },
+        },
+        readers: {
+          kind: 'array',
+          element: { kind: 'object', fields: { displayName: text } },
+        },
+        byWriter: {
+          kind: 'record',
+          value: { kind: 'object', fields: { name: text } },
+        },
+        maybe: {
+          kind: 'union',
+          members: [
+            { kind: 'null' },
+            { kind: 'object', fields: { userName: text } },
+          ],
+        },
       })
     ).toEqual([
       'invented.avatarUrl',
       'invented.handle',
       'invented.userHandle',
       'invented.previousHandle',
+      'invented.name',
+      'invented.reader.name',
+      'invented.reader.avatar',
+      'invented.readers[].displayName',
+      'invented.byWriter.<key>.name',
+      'invented.maybe.userName',
     ])
   })
 
