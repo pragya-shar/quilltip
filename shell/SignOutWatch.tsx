@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect } from 'react'
-import { useConvexAuth } from 'convex/react'
+import { useConvex, useConvexAuth } from 'convex/react'
 import { markSignedIn } from './signOut/state'
 
 const storage = () => {
@@ -20,10 +20,22 @@ const storage = () => {
  */
 export function SignOutWatch() {
   const { isAuthenticated, isLoading } = useConvexAuth()
+  const convex = useConvex()
   useEffect(() => {
     if (isLoading) return
     if (isAuthenticated) {
       markSignedIn(storage())
+      // A passkey reader's practice key, renewed quietly at app open (at
+      // most every 10 minutes). Only with the first tip on: the build
+      // constant keeps it, and its code, out of the build when off.
+      if (process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey')
+        void Promise.all([
+          import('./firstTipBar'),
+          import('@/components/newcomer/live/services'),
+        ]).then(([bar, live]) => {
+          live.joinLiveServices({ convex })
+          bar.renewPracticeKeyQuietly()
+        })
       return
     }
     let alive = true
@@ -33,6 +45,6 @@ export function SignOutWatch() {
     return () => {
       alive = false
     }
-  }, [isAuthenticated, isLoading])
+  }, [isAuthenticated, isLoading, convex])
   return null
 }

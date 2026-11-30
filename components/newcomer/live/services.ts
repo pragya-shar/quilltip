@@ -36,8 +36,9 @@ import {
 export type LiveDeps = {
   /** The page's Convex client (queries and actions, signed in). */
   convex: ConvexReactClient
-  /** Convex Auth's `signIn` from `useAuthActions`. */
-  signIn: (
+  /** Convex Auth's `signIn` from `useAuthActions`; the shell's renewal
+   * call joins without it (it signs nothing in). */
+  signIn?: (
     provider: 'passkey',
     params: Record<string, string>
   ) => Promise<unknown>
@@ -53,7 +54,8 @@ const joining = new Promise<LiveDeps>((resolve) => (whenJoined = resolve))
  * `signIn` wins, so a remount never keeps a stale one.
  */
 export function joinLiveServices(deps: LiveDeps) {
-  joined = deps
+  // A join without signIn keeps one given before.
+  joined = { ...deps, signIn: deps.signIn ?? joined?.signIn }
   whenJoined?.(deps)
   whenJoined = null
 }
@@ -123,7 +125,10 @@ export function liveServices(): NewcomerServices {
     },
   }
   const signIn = (provider: 'passkey', params: Record<string, string>) =>
-    deps().then((d) => d.signIn(provider, params))
+    deps().then((d) => {
+      if (!d.signIn) throw new NewcomerError('failed', 'no sign-in')
+      return d.signIn(provider, params)
+    })
 
   /** One creating flow for the page; its lost passkey is kept per tab. */
   let register: PasskeyFlow | null = null
