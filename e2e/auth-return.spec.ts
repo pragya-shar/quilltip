@@ -1248,6 +1248,21 @@ test.describe('a newcomer publishes with one press, with real sign-up', () => {
     const signIn = page.getByRole('dialog').filter({
       has: page.getByRole('button', { name: 'Create account' }),
     })
+    // The sheet says what creating the account does, with the name and the
+    // link, before the press.
+    await expect(
+      signIn.getByText(
+        new RegExp(
+          `^Creating your account publishes this draft as Noor Haddad, at \\S+/${handle}\\.$`
+        )
+      )
+    ).toBeVisible()
+    await expect(
+      signIn.getByRole('button', {
+        name: 'Create account and publish',
+        exact: true,
+      })
+    ).toBeVisible()
     await signIn.getByLabel('Email').fill(`new-${stamp}@example.test`)
     await signIn
       .getByLabel('Password', { exact: true })
@@ -1273,5 +1288,51 @@ test.describe('a newcomer publishes with one press, with real sign-up', () => {
     // One article, under the link chosen.
     await page.goto(`/${handle}`)
     await expect(page.getByRole('link', { name: /The shelf/ })).toHaveCount(1)
+  })
+  test('signed out: a name and a link, Publish, then an existing account signs in: nothing is saved or published until a press', async ({
+    page,
+  }) => {
+    const stamp = Date.now().toString(36)
+    const sent: string[] = []
+    page.on('websocket', (socket) =>
+      socket.on('framesent', ({ payload }) => {
+        const text = typeof payload === 'string' ? payload : payload.toString()
+        const name = /"udfPath":"([^"]+)"/.exec(text)?.[1]
+        if (name) sent.push(name)
+      })
+    )
+    await page.goto('/write/new')
+    const body = page.locator('.ProseMirror')
+    await expect(body).toBeVisible()
+    await expect(page).toHaveURL(/\/write\/l-[0-9a-f-]{36}$/)
+    await page.getByLabel('Title').fill('Not yet')
+    await body.click()
+    await page.keyboard.type('Written signed out. Kept for a press.')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await sheet.getByLabel('Your link').fill(`noor_${stamp}`)
+    // Publish waits for the link's check, as the person does.
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await sheet.getByRole('button', { name: 'Publish' }).click()
+    const signIn = page.getByRole('dialog').filter({
+      has: page.getByLabel('Email'),
+    })
+    await signIn.getByRole('button', { name: 'I have an account' }).click()
+    // Signing in says only that it leads to Publish.
+    await expect(
+      signIn.getByText('Sign in to publish. Your draft stays where it is.')
+    ).toBeVisible()
+    await signIn.getByLabel('Email').fill(account.email)
+    await signIn.getByLabel('Password', { exact: true }).fill(account.password)
+    await signIn.getByRole('button', { name: 'Sign in', exact: true }).click()
+    // The Publish sheet comes back over the draft, and waits for a press.
+    await expect(sheet).toBeVisible({ timeout: 20_000 })
+    await expect(signIn).toHaveCount(0)
+    await page.waitForTimeout(3_000)
+    const count = (name: string) => sent.filter((n) => n === name).length
+    expect(count('handles:keepFirstProfile')).toBe(0)
+    expect(count('write:publish')).toBe(0)
+    await expect(sheet.getByText('Published', { exact: true })).toHaveCount(0)
   })
 })
