@@ -611,7 +611,7 @@ describe('user reads of the ranking stay inside the budget (#923)', () => {
     for (const args of VIEWS) {
       const r = await list(t, args)
       expect(r.articles.length, JSON.stringify(args)).toBe(21)
-      if (args.sort !== 'newest')
+      if (!('sort' in args) || args.sort !== 'newest')
         expect(r.browseMeta, JSON.stringify(args)).toMatchObject({
           rankingWindowShort: true,
           testAccountsIncomplete: true,
@@ -678,7 +678,7 @@ describe('user reads of the ranking stay inside the budget (#923)', () => {
     const writer = await user(t, 'writer')
     const reader = await user(t, 'reader')
     const other = await user(t, 'other')
-    const window = []
+    const window: { id: Id<'articles'>; authorId: Id<'users'> }[] = []
     for (let i = 0; i < 3; i++) {
       const id = await article(t, writer, `a${i}`, i + 1)
       await tips(t, id, reader, PAID, 2)
