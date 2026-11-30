@@ -13,4 +13,16 @@ export const suites: readonly FixtureSuite[] = [
     config: 'e2e/fixtures/newcomer/playwright.config.ts',
     env: {},
   },
+  {
+    // The article's own tip bar built with the first-tip path on (the read
+    // fixture): a first tip's end said on another article, with the longest
+    // names, at phone widths in Chromium and WebKit.
+    name: 'newcomer-article',
+    server: 'e2e/fixtures/read/server.mjs',
+    port: 4292,
+    spec: 'e2e/newcomer-article.spec.ts',
+    config: 'e2e/fixtures/read/first-tip.config.ts',
+    env: {},
+    serverEnv: { READ_FIXTURE_PORT: '4292', READ_FIXTURE_FIRST_TIP: '1' },
+  },
 ]
