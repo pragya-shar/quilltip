@@ -23,6 +23,7 @@ import { EarningsSection } from './EarningsSection'
 import { SpendableSection } from './SpendableSection'
 import { useNow } from '@/hooks/payments/useNow'
 import { PocketPlaceholder } from './PocketPlaceholder'
+import { usePracticeKeyRenewal } from './practiceRenewal'
 import { writerMemory } from './writerMemory'
 
 /** Whether this person writes, as the money layer says: true, false, or
@@ -54,6 +55,7 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
   )
   const wired = source.useWired()
   const balance = source.useBalance()
+  usePracticeKeyRenewal(balance, owner)
   const earnings = source.useEarnings()
   const reader = source.useActivity('reader')
   const writer = source.useActivity('writer')
