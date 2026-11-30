@@ -80,7 +80,8 @@ function openTab(balance = '200000000', keys: MyTab['keys'] = []): MyTab {
 type World = {
   tab: MyTab | null
   tips: MyTabTips
-  send: 'sent' | 'rejected' | 'balance'
+  /** 'refused': the network refuses the request after the note. */
+  send: 'sent' | 'rejected' | 'balance' | 'refused'
   prepareCode: string | null
   listeners: Set<() => void>
   calls: string[]
@@ -97,6 +98,8 @@ type World = {
   page: ReturnType<ReturnType<typeof browser>['open']>
   /** The public key of each open or new-key prepare, in order. */
   prepared: string[]
+  /** Runs at each new-key prepare, after the key was chosen. */
+  onPrepare?: (publicKey: string) => void
 }
 
 function makeServices(world: World, store: SessionKeyStore): TabServices {
@@ -146,6 +149,7 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
     prepareDeposit: async () => (refusal(), context),
     prepareRegisterKey: async (args) => (
       world.prepared.push(args.publicKey),
+      world.onPrepare?.(args.publicKey),
       refusal(),
       context
     ),
@@ -186,6 +190,12 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
       // As the real send: the note is written with the signed hash, and a
       // throw stops the call before anything leaves.
       await beforeSend?.('aa'.repeat(32))
+      if (world.send === 'refused')
+        return {
+          status: 'send_error',
+          error: { code: 0, name: 'Refused', contract: 'tab', message: 'm' },
+          detail: 'refused',
+        } as never
       onStep?.('sending')
       world.delivered++
       return { status: 'sent', hash: 'aa'.repeat(32) }
@@ -456,9 +466,9 @@ describe('useTabOperation', () => {
       expect(world.calls).toEqual(['register_key'])
     })
 
-    it('sends nothing when the reservation at the send is refused', async () => {
+    it('sends nothing when this browser cannot save the setup, and says so', async () => {
       const world = newWorld(openTab())
-      // The note cannot be written: the check passes, the reservation fails.
+      // Nothing can be written: the setup's record fails at the open.
       world.page.storage.setItem = () => {
         throw new Error('quota')
       }
@@ -466,7 +476,7 @@ describe('useTabOperation', () => {
       expect(world.calls).toEqual([])
       expect(out.op!.view).toMatchObject({
         kind: 'progress',
-        failure: FAILURE_COPY.quickTipsBusy,
+        failure: FAILURE_COPY.quickTipsNotSaved,
         retryAllowed: true,
       })
     })
@@ -579,6 +589,35 @@ describe('useTabOperation', () => {
       expect(note).toMatchObject({ hash: 'aa'.repeat(32) })
       expect(note).not.toHaveProperty('approving')
       expect(world.page.holding()).toContain(setupLock(TAB, READER))
+    })
+
+    it('clears the note and ends the setup when the network refuses the request after it', async () => {
+      const world = newWorld(openTab())
+      world.send = 'refused'
+      await newKey(world, createSessionKeyStore(db))
+      expect(world.calls).toEqual(['register_key'])
+      expect(world.delivered).toBe(0)
+      await new Promise((done) => setTimeout(done, 0))
+      expect(sentKeyRequests(TAB, READER, world.page.storage)).toEqual([])
+      expect(world.page.holding()).toEqual([])
+    })
+
+    it('never asks the wallet for a key another request noted after it was chosen', async () => {
+      const world = newWorld(openTab())
+      world.onPrepare = (publicKey) =>
+        noteSentKey(
+          TAB,
+          READER,
+          {
+            publicKey: publicKey.toLowerCase(),
+            hash: 'bb'.repeat(32),
+            maxTime: Math.floor(Date.now() / 1000) - 3_600,
+          },
+          world.page.storage
+        )
+      await newKey(world, createSessionKeyStore(db))
+      expect(world.calls).toEqual([])
+      expect(world.delivered).toBe(0)
     })
 
     it('frees the key when the wallet declines', async () => {

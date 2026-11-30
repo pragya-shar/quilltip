@@ -61,7 +61,12 @@ export type ReservationDeps = {
  * - `busy`: a lock was not had this time. Trying again may work.
  * - `cannot-keep`: no Web Locks, or no storage for the notes.
  */
-export type ScopeRefusal = 'in-progress' | 'confirming' | 'busy' | 'cannot-keep'
+export type ScopeRefusal =
+  | 'in-progress'
+  | 'confirming'
+  | 'busy'
+  | 'cannot-keep'
+  | 'not-noted'
 
 /**
  * `sent()`'s answer: `sent` (the note is written; send now), or why
@@ -381,9 +386,10 @@ export async function openKeySetup(
     close(scope)
     return settling.ran ? 'confirming' : 'busy'
   }
+  // The deadline could not be recorded: this browser cannot save now.
   if (!arm(scope, input.maxTime * 1000)) {
     close(scope)
-    return 'busy'
+    return 'not-noted'
   }
   return handle(scope, false)
 }

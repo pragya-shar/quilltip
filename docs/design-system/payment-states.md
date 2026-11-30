@@ -241,7 +241,7 @@ While a request of the reader's may still register its key, it stops with:
 
 These three offer no Try again. When the request's note could not be saved, it stops with Try again:
 
-> This browser could not save the request. Nothing was sent.
+> This browser could not save what quick tips need. Nothing was sent.
 
 When the locks across pages were not had this time, it stops with:
 

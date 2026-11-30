@@ -417,7 +417,8 @@ export const FAILURE_COPY = {
   /** The request's note could not be saved, so it was not sent. */
   quickTipsNotSaved: {
     title: 'Not sent',
-    detail: 'This browser could not save the request. Nothing was sent.',
+    detail:
+      'This browser could not save what quick tips need. Nothing was sent.',
   },
   /** The locks across pages were not had this time. */
   quickTipsBusy: {

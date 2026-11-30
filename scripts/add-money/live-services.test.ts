@@ -923,6 +923,25 @@ describe('one key setup at a time per reader', () => {
     expect(t.c.sent).toHaveLength(1)
   })
 
+  it('a key noted by another request after prepare is refused before the wallet opens', async () => {
+    const h = harness()
+    const p = await h.services.prepare(addWithKey, READER)
+    // Another page sent it meanwhile; that request can no longer land.
+    noteSentKey(
+      TAB,
+      READER,
+      {
+        publicKey: p.key!.publicKey.toLowerCase(),
+        hash: 'bb'.repeat(32),
+        maxTime: Math.floor(NOW / 1000) - 3_600,
+      },
+      h.storage
+    )
+    expect(await code(h.services.approve(p, READER))).toBe('refused')
+    expect(h.deps.wallet.signTransaction).not.toHaveBeenCalled()
+    expect(h.sent).toEqual([])
+  })
+
   it('a note that cannot be written sends nothing, and says so plainly', async () => {
     const h = harness()
     const p = await h.services.prepare(addWithKey, READER)
@@ -932,7 +951,17 @@ describe('one key setup at a time per reader', () => {
     }
     expect(await refusedWith(h.services.submit(signed, p))).toEqual({
       kind: 'refused',
-      message: 'This browser could not save the request.',
+      message:
+        'This browser could not save what quick tips need, so nothing was sent.',
+    })
+    expect(h.sent).toEqual([])
+    // A second failure in a row: this browser cannot save, with no Try again.
+    const q = await h.services.prepare(addWithKey, READER)
+    expect(await refusedWith(h.services.approve(q, READER))).toEqual({
+      kind: 'refused',
+      message:
+        'This browser cannot save what quick tips need on this device. Allowing site data for Quilltip, or another browser, may fix this.',
+      retry: false,
     })
     expect(h.sent).toEqual([])
   })

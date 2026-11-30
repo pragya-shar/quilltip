@@ -19,7 +19,11 @@ import {
   noteSentKey,
   sentKeyRequests,
 } from '@/lib/addMoney/keyRequests'
-import type { LockManagerLike } from '@/lib/browser/crossTabLock'
+import {
+  holdCrossTabLock,
+  releaseCrossTabLock,
+  type LockManagerLike,
+} from '@/lib/browser/crossTabLock'
 import { browser } from './stand-ins'
 
 const TAB = 'C'.padEnd(56, 'T')
@@ -114,6 +118,95 @@ describe('one key setup per reader', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('a setup that ends while sent() waits for the reader’s lock writes nothing and sends nothing', async () => {
+    const b = browser()
+    const page = b.open()
+    const other = b.open()
+    const deps = depsFor(page)
+    const first = await open(deps)
+    const second = await open(deps)
+    if (typeof first === 'string' || typeof second === 'string')
+      throw new Error('not opened')
+    expect(second.joined).toBe(true)
+    // Another page holds the reader's lock: this sent() waits for it.
+    expect(
+      await holdCrossTabLock(readerKeysLock(TAB, READER), other.locks)
+    ).toBe('taken')
+    const answer = second.sent(request)
+    await tick()
+    first.end()
+    releaseCrossTabLock(readerKeysLock(TAB, READER), other.locks)
+    expect(await answer).toBe('ended')
+    expect(sentKeyRequests(TAB, READER, page.storage)).toEqual([])
+  })
+
+  it('a key noted under another request after the open is never sent', async () => {
+    const page = browser().open()
+    const setup = await open(depsFor(page))
+    if (typeof setup === 'string') throw new Error(setup)
+    noteSentKey(
+      TAB,
+      READER,
+      { publicKey: KEY, hash: 'bb'.repeat(32), maxTime: MAX_TIME },
+      page.storage
+    )
+    expect(await setup.sent(request)).toBe('sent-elsewhere')
+  })
+
+  it('a second tab that reads a deadline still running is refused, and the first keeps its setup', async () => {
+    const b = browser()
+    const one = b.open()
+    const two = b.open()
+    const setup = await open(depsFor(one))
+    if (typeof setup === 'string') throw new Error(setup)
+    two.sync()
+    expect(await open(depsFor(two))).toBe('in-progress')
+    expect(setup.signal.aborted).toBe(false)
+    expect(one.holding()).toContain(setupLock(TAB, READER))
+  })
+
+  it('the deadline follows the ledger clock, not the device clock', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const page = browser().open()
+      // The ledger runs a minute behind this device.
+      const setup = await openKeySetup(depsFor(page), {
+        tab: TAB,
+        reader: READER,
+        maxTime: MAX_TIME,
+        ledgerOffset: -60_000,
+        bound: none,
+      })
+      if (typeof setup === 'string') throw new Error(setup)
+      await vi.advanceTimersByTimeAsync(300_000 + 1)
+      expect(openScopes(page.locks)).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(openScopes(page.locks)).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('sent() reads the time bound on the ledger clock: a device clock behind it sends nothing late', async () => {
+    const page = browser().open()
+    let now = NOW
+    const deps = { ...depsFor(page), now: () => now }
+    // The ledger runs two minutes ahead of this device.
+    const setup = await openKeySetup(deps, {
+      tab: TAB,
+      reader: READER,
+      maxTime: MAX_TIME,
+      ledgerOffset: 120_000,
+      bound: none,
+    })
+    if (typeof setup === 'string') throw new Error(setup)
+    // The device reads 200 s later: the ledger is past the time bound.
+    now = NOW + 200_000
+    expect(await setup.sent({ ...request, maxTime: MAX_TIME })).toBe('ended')
+    expect(sentKeyRequests(TAB, READER, page.storage)).toEqual([])
+    setup.end()
   })
 
   it('a failed request clears its note and ends the setup', async () => {

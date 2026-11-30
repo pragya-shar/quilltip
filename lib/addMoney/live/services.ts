@@ -505,9 +505,11 @@ const CONFIRMING =
   'Quick tips on this device are still being confirmed. This usually takes a few minutes.'
 /** Another request of this page is setting up quick tips. */
 const THIS_PAGE =
-  'Quick tips are already being set up on this page. Finish that request first.'
-/** The note of the request could not be saved: nothing was sent. */
-const NOT_NOTED = 'This browser could not save the request.'
+  'Quick tips are already being set up on this page. Finish that first.'
+/** The note could not be saved: nothing was sent. Trying again may work;
+ * a second failure reads as a browser that cannot save (`noKeyHere`). */
+const NOT_NOTED =
+  'This browser could not save what quick tips need, so nothing was sent.'
 
 /** `cause`, for `cannot-keep`: no Web Locks, or no storage here. `joined`:
  * the attempt joined another one of this page. */
@@ -653,6 +655,19 @@ export function createLiveServices(
   /** Each approval's place in the reader's key setup, kept with the
    * signed call it returns (one scope per reader: `keyReservation.ts`). */
   const setups = new WeakMap<object, KeySetup>()
+  /** The last setup step of this page could not save its note or record:
+   * a second failure in a row reads as a browser that cannot save. */
+  let notNotedBefore = false
+  const refuse = (
+    answer: ScopeRefusal | Exclude<SendAnswer, 'sent'>,
+    cause: 'no-lock' | 'no-storage',
+    joined = false
+  ): StepError => {
+    if (answer !== 'not-noted') return refusal(answer, cause, joined)
+    const twice = notNotedBefore
+    notNotedBefore = true
+    return twice ? refusal('cannot-keep', 'no-storage') : refusal(answer)
+  }
   /** Opens the reader's key setup for this request, or joins this page's
    * open one, or throws the refusal. */
   const openSetup = async (
@@ -669,7 +684,7 @@ export function createLiveServices(
         boundKeys(deps, { tabContractId: tab, readerAddress: reader }),
     })
     if (typeof opened === 'string')
-      throw refusal(opened, deps.locks() ? 'no-storage' : 'no-lock')
+      throw refuse(opened, deps.locks() ? 'no-storage' : 'no-lock')
     return opened
   }
   return {
@@ -898,8 +913,9 @@ export function createLiveServices(
           const joined = setup.joined
           setup.leave()
           setups.delete(signedCall)
-          throw refusal(answer, 'no-lock', joined)
+          throw refuse(answer, 'no-lock', joined)
         }
+        notNotedBefore = false
       }
       // A definite non-send: the note goes, and the setup ends.
       const refused = () => {
