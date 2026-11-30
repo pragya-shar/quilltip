@@ -327,10 +327,44 @@ async function noticeInSection(page: Page, message: string) {
   return tree
 }
 
+/**
+ * A paused clock, so page time moves only when the test moves it, and a
+ * count of the deadline timers the page has started. The page starts its
+ * deadline in an effect, after the paint that shows it, so a test waits for
+ * that timer before it moves the clock; and with the clock paused, the time
+ * between the start and the first move does not count.
+ */
+async function startClock(page: Page) {
+  await page.clock.install()
+  await page.clock.pauseAt(Date.now() + 1_000)
+  await page.addInitScript((deadline) => {
+    const w = window as unknown as { __deadlines: number }
+    w.__deadlines = 0
+    const start = window.setTimeout
+    window.setTimeout = ((fn: TimerHandler, ms?: number, ...rest: []) => {
+      if (ms === deadline) w.__deadlines += 1
+      return start(fn, ms, ...rest)
+    }) as typeof window.setTimeout
+  }, DEADLINE_MS)
+}
+
+/** Waits until the page has started its `count`-th deadline timer. */
+async function deadlineStarted(page: Page, count = 1) {
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as unknown as { __deadlines: number }).__deadlines
+      )
+    )
+    .toBeGreaterThanOrEqual(count)
+}
+
 async function openSlow(page: Page, width: number, query = '') {
   await record(page)
-  await page.clock.install()
-  return open(page, `slow${query}`, width)
+  await startClock(page)
+  const errors = await open(page, `slow${query}`, width)
+  await deadlineStarted(page)
+  return errors
 }
 
 for (const width of WIDTHS) {
@@ -531,8 +565,9 @@ for (const width of WIDTHS) {
     page,
   }) => {
     await record(page)
-    await page.clock.install()
+    await startClock(page)
     const errors = await open(page, 'full&tab=stalled', width)
+    await deadlineStarted(page)
     await expect(history(page).getByRole('status')).toHaveText(
       'Loading your tips…'
     )
@@ -573,6 +608,7 @@ for (const width of WIDTHS) {
     await expect(history(page).getByRole('status')).toHaveText(
       'Loading your tips…'
     )
+    await deadlineStarted(page, 2)
     // 15 s after the first wait began: no leftover timer brings the notice.
     await page.clock.fastForward(3_100)
     await expect(page.getByRole('alert')).toHaveCount(0)
@@ -595,6 +631,7 @@ for (const width of WIDTHS) {
     await expect(history(page).getByRole('status')).toHaveText(
       'Loading your tips…'
     )
+    await deadlineStarted(page, 2)
     await page.clock.fastForward(DEADLINE_MS - 200)
     await expect(page.getByRole('alert')).toHaveCount(0)
     await page.clock.fastForward(400)
