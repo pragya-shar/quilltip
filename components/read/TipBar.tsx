@@ -14,6 +14,7 @@ import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { KeepButton } from '@/system/components/KeepButton'
 import { TipControl } from '@/system/components/TipControl'
+import { watchFocusSlot } from '@/system/focusSlot'
 import { DoneIcon, TipIcon } from '@/system/icons'
 import { Dock } from '@/shell/Dock'
 import { sheetFor } from '@/shell/sheetRegistry'
@@ -1040,6 +1041,10 @@ export function TipBar({
   // (the system's control has no prop for it).
   const controlBox = useRef<HTMLDivElement>(null)
   useEffect(() => {
+    const box = controlBox.current
+    return box ? watchFocusSlot(box) : undefined
+  }, [])
+  useEffect(() => {
     const button = controlBox.current?.querySelector<HTMLButtonElement>(
       'button.qt-tip__button'
     )
@@ -1232,6 +1237,9 @@ export function TipBar({
           ref={controlBox}
           className="qt-read__control"
           data-taken={taken || undefined}
+          // One place whose button a state change replaces ("Add money to
+          // tip" becomes "Tip this line"): focus follows into it.
+          data-focus-slot=""
         >
           {control}
         </div>

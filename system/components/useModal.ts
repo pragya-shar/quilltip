@@ -7,6 +7,7 @@ import {
   recentlyPressed,
   watchInputModality,
 } from '../inputModality'
+import { focusSlotOf, slotControl } from '../focusSlot'
 import { modalHistory } from '../modalHistory'
 import { modalStack } from '../modalStack'
 import { holdPresses, noteModalOpened } from '../pressGuard'
@@ -58,6 +59,9 @@ export function useModal(
 ): RefObject<HTMLDialogElement | null> {
   const ref = useRef<HTMLDialogElement>(null)
   const openerRef = useRef<HTMLElement | null>(null)
+  // The place the opener sat in, when a state change may replace it
+  // (system/focusSlot.ts).
+  const slotRef = useRef<Element | null>(null)
   const closeRef = useRef(onClose)
   useEffect(() => {
     closeRef.current = onClose
@@ -88,6 +92,7 @@ export function useModal(
       const pressedControl =
         inputModality() === 'pointer' ? recentlyPressed() : null
       openerRef.current = pressedControl ?? active
+      slotRef.current = focusSlotOf(openerRef.current)
     }
     delete dialog.dataset.closing
     // The page it opened on: a close after the path changed is on another.
@@ -180,12 +185,14 @@ export function useModal(
         // focus goes to the new page's content.
         const opener =
           window.location.pathname === openedOn ? openerRef.current : null
-        // Back to the opener, or, if it is gone, to the page content: never
-        // the page body.
+        // Back to the opener; if it is gone, to the control that took its
+        // place (a focus slot), else to the page content: never the page
+        // body.
         const target =
           opener?.isConnected && opener.getClientRects().length > 0
             ? opener
-            : (document.getElementById('content') ??
+            : ((opener ? slotControl(slotRef.current) : null) ??
+              document.getElementById('content') ??
               document.querySelector<HTMLElement>('main'))
         if (
           target &&
