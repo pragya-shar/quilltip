@@ -29,11 +29,7 @@ import {
   type OpenedAccount,
   type Prepared,
 } from '@/components/newcomer/services'
-import {
-  LOCK_KEY,
-  LOCK_STALE_MS,
-  tabLock,
-} from '@/components/newcomer/tabLock'
+import { LOCK_KEY, LOCK_STALE_MS, tabLock } from '@/components/newcomer/tabLock'
 import { giftMark } from '@/components/newcomer/giftMark'
 import { renewQuietly } from '@/components/newcomer/practiceHere'
 import { pageFlow, resetPageFlow } from '@/components/newcomer/pageFlow'
