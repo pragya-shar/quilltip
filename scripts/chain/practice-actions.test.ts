@@ -2666,3 +2666,90 @@ describe("the balance session's practice fields", () => {
     expect(g.code).toBe('PRACTICE_INDEX_WAITING')
   })
 })
+
+describe('a first grant closed as unknown: the reader tries again, and the Tab decides', () => {
+  /** The reader's first grant, yesterday, closed by an operator as unknown. */
+  async function closedFirst(s: Awaited<ReturnType<typeof setup>>) {
+    const at = Date.now() - 86_400_000
+    return s.t.run((ctx) =>
+      ctx.db.insert('practiceGrants', {
+        userId: s.id,
+        reader: READER,
+        kind: 'session',
+        amount: '471327572',
+        cents: 500,
+        devicePublicKey: 'ab'.repeat(32),
+        day: new Date(at).toISOString().slice(0, 10),
+        status: 'failed',
+        error: 'PRACTICE_CLOSED_UNKNOWN',
+        txHash: 'c'.repeat(64),
+        maxTime: Math.floor(at / 1000),
+        closedUnknownAt: at,
+        createdAt: at,
+        updatedAt: at,
+      })
+    )
+  }
+  const started = async (s: Awaited<ReturnType<typeof setup>>) =>
+    (await s.as.query(api.balance.session, {}))!.practice.started
+  const daily = (s: Awaited<ReturnType<typeof setup>>, device: string) =>
+    outcome(s.as.action(api.practice.grantDaily, { devicePublicKey: device }))
+
+  it('before a retry: not started, and the daily grant says so', async () => {
+    const s = await setup()
+    await closedFirst(s)
+    expect(await started(s)).toBe(false)
+    expect((await daily(s, 'cd'.repeat(32))).code).toBe('PRACTICE_NOT_STARTED')
+  })
+
+  it('the Tab refuses the retry with GrantAccountInUse: the start is proven, nothing is sent, and the daily grant then goes', async () => {
+    const s = await setup()
+    const closed = await closedFirst(s)
+    node.tabRefuses = { code: 49 }
+    const g = await first(s.as)
+    expect(g.code).toBe('PRACTICE_ALREADY_STARTED')
+    expect(node.sent).toEqual([])
+    const rows = await grants(s.t)
+    expect(rows.find((r) => r._id === closed)!.startProvenAt).toBeDefined()
+    // The retry's own reservation closed, its amount given back.
+    expect(rows.find((r) => r._id !== closed)).toMatchObject({
+      status: 'failed',
+    })
+    expect(await given(s.t)).toEqual(['0'])
+    expect(await started(s)).toBe(true)
+    node.tabRefuses = null
+    expect((await daily(s, 'ce'.repeat(32))).code).not.toBe(
+      'PRACTICE_NOT_STARTED'
+    )
+    // No first grant again.
+    expect(
+      (
+        await outcome(
+          s.as.action(api.practice.grantFirst, {
+            devicePublicKey: 'cf'.repeat(32),
+          })
+        )
+      ).code
+    ).toBe('PRACTICE_ALREADY_STARTED')
+  })
+
+  it('the retry lands: the first grant goes through, and the reader is started', async () => {
+    const s = await setup()
+    await closedFirst(s)
+    expect((await first(s.as)).code).toBe('ALLOWED')
+    expect(node.sent).toHaveLength(1)
+    expect(await started(s)).toBe(true)
+  })
+
+  it('GrantAccountInUse with no closed first grant proves nothing: it is answered as before, and nothing is marked', async () => {
+    const s = await setup()
+    node.tabRefuses = { code: 49 }
+    const g = await first(s.as)
+    expect(g.code).not.toBe('PRACTICE_ALREADY_STARTED')
+    expect(node.sent).toEqual([])
+    expect((await grants(s.t)).some((r) => r.startProvenAt !== undefined)).toBe(
+      false
+    )
+    expect(await started(s)).toBe(false)
+  })
+})

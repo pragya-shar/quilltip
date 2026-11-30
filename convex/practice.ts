@@ -828,6 +828,7 @@ async function grantSteps(
   }
   const reservation: Reservation = {
     grantId,
+    userId,
     kind: g.kind,
     reader,
     amount,
@@ -851,6 +852,7 @@ async function grantSteps(
 /** A reservation the treasury signs and sends (`sendGrant`). */
 type Reservation = {
   grantId: Id<'practiceGrants'>
+  userId: Id<'users'>
   kind: GrantArgs['kind']
   reader: string
   amount: bigint
@@ -1045,6 +1047,22 @@ async function sendGrant(
         })
       )
     }
+    // A first grant the Tab refused because the account already has a grant
+    // (49, nothing sent): proof that an earlier first grant of this reader,
+    // closed as unknown, did land.
+    if (
+      tab === 49 &&
+      r.kind === 'session' &&
+      (await ctx.runMutation(internal.practiceStore.recordStartProven, {
+        userId: r.userId,
+        now: Date.now(),
+      }))
+    ) {
+      throw new ConvexError({
+        code: 'PRACTICE_ALREADY_STARTED',
+        message: 'Your practice money was already given.',
+      })
+    }
     if (keyCap) {
       throw new ConvexError({
         code: 'PRACTICE_KEY_NEEDED',
@@ -1120,6 +1138,7 @@ export const sendWhenDeployed = internalAction({
         practiceConfig(),
         {
           grantId: args.grantId,
+          userId: r.userId,
           kind: r.kind,
           reader: r.reader,
           amount: BigInt(r.amount),
@@ -1164,6 +1183,7 @@ const TAB_REFUSALS: Record<number, PracticeErrorData> = {
 
 /** The names of the Tab's grant refusals (`TabError`). */
 const TAB_ERROR_NAMES: Record<number, string> = {
+  49: 'GrantAccountInUse',
   53: 'GrantLimitsUnset',
   54: 'GrantDailyCapReached',
   55: 'GrantReaderCapReached',

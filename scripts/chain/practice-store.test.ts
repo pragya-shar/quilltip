@@ -1109,7 +1109,7 @@ describe('a top-up waits for the index, and every grant that landed counts its c
       expect(await cents()).toBe(before + 500)
     })
 
-    it('refuses a first grant for now: it stays pending and its reader keeps waiting', async () => {
+    it('closes a stuck first grant; its reader may try the first grant again, and is not started until then', async () => {
       const t = convexTest(schema, modules)
       await cursor(t)
       const id = await user(t)
@@ -1123,15 +1123,76 @@ describe('a top-up waits for the index, and every grant that landed counts its c
         maxTime: BOUND,
         now: lateToday,
       })
-      await indexAt(t, BOUND + 100 * MARGIN)
-      expect(await outcome(close(t, 'first-stuck'))).toEqual({
-        code: 'PRACTICE_BAD_STATE',
-        message: 'A first grant cannot be closed yet.',
+      await indexAt(t, BOUND + MARGIN + 1)
+      expect(await close(t, 'first-stuck')).toEqual({ closed: true })
+      // Not started: no daily grant yet.
+      expect(await code(reserve(t, args(id, { now: earlyTomorrow })))).toBe(
+        'PRACTICE_NOT_STARTED'
+      )
+      // A first grant again goes to the Tab, which decides.
+      expect(
+        await code(
+          reserve(
+            t,
+            args(id, {
+              kind: 'session',
+              now: earlyTomorrow,
+              devicePublicKey: device(),
+            })
+          )
+        )
+      ).toBe('ALLOWED')
+    })
+
+    it('once its start is proven, the reader is started: a daily grant goes, and no first grant again', async () => {
+      const t = convexTest(schema, modules)
+      await cursor(t)
+      const id = await user(t)
+      const first = await reserve(
+        t,
+        args(id, { kind: 'session', now: lateToday, devicePublicKey: device() })
+      )
+      await t.mutation(internal.practiceStore.markSigned, {
+        grantId: first.grantId,
+        txHash: 'first-landed',
+        maxTime: BOUND,
+        now: lateToday,
       })
-      expect(await t.run((ctx) => ctx.db.get(first.grantId))).toMatchObject({
-        status: 'pending',
-        txHash: 'first-stuck',
-      })
+      await indexAt(t, BOUND + MARGIN + 1)
+      await close(t, 'first-landed')
+      expect(
+        await t.mutation(internal.practiceStore.recordStartProven, {
+          userId: id,
+          now: NOW,
+        })
+      ).toBe(true)
+      // A second call finds nothing more to prove.
+      expect(
+        await t.mutation(internal.practiceStore.recordStartProven, {
+          userId: id,
+          now: NOW,
+        })
+      ).toBe(false)
+      expect(
+        await code(
+          reserve(
+            t,
+            args(id, {
+              kind: 'session',
+              now: earlyTomorrow,
+              devicePublicKey: device(),
+            })
+          )
+        )
+      ).toBe('PRACTICE_ALREADY_STARTED')
+      expect(
+        await code(
+          reserve(
+            t,
+            args(id, { now: earlyTomorrow, devicePublicKey: device() })
+          )
+        )
+      ).toBe('ALLOWED')
     })
 
     it('refuses a seen grant, a grant with no time bound, a sent grant, an unknown hash and an empty note', async () => {

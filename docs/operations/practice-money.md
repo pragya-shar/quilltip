@@ -341,12 +341,21 @@ bunx convex run practiceStore:closeStuckGrant '{"txHash":"<hash>","note":"<what 
 The note says what was found ("no transaction in the explorer by ledger N"),
 with no account address, email or other personal data.
 
-A stuck first grant cannot be closed yet: the call refuses it
-(`PRACTICE_BAD_STATE`, "A first grant cannot be closed yet."). Closed as
-unknown, it would lock its reader out, with no first grant again and no
-daily one. Leave it pending: the balance's `grantWaiting` stays true, and
-asking again from the same device answers `PRACTICE_PENDING`. Both tell the
-reader the truth: the outcome is not known yet.
+A stuck first grant can be closed too. Its reader then counts as not started
+(no daily grant) and may try the first grant again, and the Tab decides:
+
+- If the closed first grant did land, the Tab refuses the retry with
+  `GrantAccountInUse` (its code 49) before anything is sent. That refusal
+  proves the start: the closed grant is marked (`startProvenAt`, logged as
+  `PRACTICE_START_PROVEN`), the reader gets `PRACTICE_ALREADY_STARTED`, and
+  from then on counts as started for the daily and key grants and in the
+  balance (`practice.started`). Nothing is reopened in the budgets.
+- If it did not land, the retry goes through as a new first grant.
+
+The closed grant stays counted as given in the caps and budgets either way,
+the safe side: at worst one reader's first grant is counted twice. A
+`GrantAccountInUse` refusal for a reader with no closed first grant proves
+nothing and is answered as before.
 
 It is internal: no reader can call it. It refuses a grant whose event was
 already seen (the normal path closes that one), a grant with no time bound,
