@@ -285,6 +285,28 @@ const subscriptions = (page: Page, name: string) =>
       ).__history.subscriptions[n],
     name
   )
+/**
+ * Records every focus change from now on. React DOM refocuses the element
+ * that had focus before a commit if it is still in the document, so the last
+ * focused element alone cannot show a focus move inside the commit.
+ */
+const recordFocus = (page: Page) =>
+  page.evaluate(() => {
+    const moves: string[] = []
+    ;(window as unknown as { __focusMoves: string[] }).__focusMoves = moves
+    document.addEventListener(
+      'focusin',
+      (event) => {
+        const el = event.target as HTMLElement
+        moves.push(el.id || el.textContent?.trim() || el.tagName)
+      },
+      true
+    )
+  })
+const focusMoves = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { __focusMoves: string[] }).__focusMoves
+  )
 const activeId = (page: Page) =>
   page.evaluate(() => ({
     id: document.activeElement?.id ?? '',
@@ -354,6 +376,7 @@ for (const width of WIDTHS) {
     })
     await page.evaluate(() => window.scrollTo(0, 40))
     const scrollY = await page.evaluate(() => window.scrollY)
+    await recordFocus(page)
     await control(page, 'answer')
     await expect(footer(page)).toContainText('20 of 26 tips')
     await expect(page.getByRole('alert')).toHaveCount(0)
@@ -361,6 +384,8 @@ for (const width of WIDTHS) {
     expect(await activeId(page)).toMatchObject({
       text: /^Fixture: tip history/,
     })
+    // Not even for a moment: no focus event while the list replaces the notice.
+    expect(await focusMoves(page)).toEqual([])
     expect((await seen(page)).alerts).toHaveLength(1)
     expect(errors).toEqual([])
   })
@@ -371,13 +396,25 @@ for (const width of WIDTHS) {
     const errors = await openSlow(page, width)
     await page.clock.fastForward(DEADLINE_MS)
     await page.getByRole('button', { name: 'Try again' }).focus()
-    const scrollY = await page.evaluate(() => window.scrollY)
+    // The heading out of view above: taking focus must not scroll to it.
+    const scrollY = await page.evaluate(() => {
+      document.body.style.paddingBottom = '3000px'
+      const heading = document.getElementById('tip-history-title')!
+      window.scrollTo(
+        0,
+        heading.getBoundingClientRect().bottom + window.scrollY + 20
+      )
+      return window.scrollY
+    })
+    expect(scrollY).toBeGreaterThan(0)
+    await recordFocus(page)
     await control(page, 'answer')
     await expect(footer(page)).toContainText('20 of 26 tips')
     expect(await activeId(page)).toEqual({
       id: 'tip-history-title',
       text: 'Tip history',
     })
+    expect(await focusMoves(page)).toEqual(['tip-history-title'])
     expect(await page.evaluate(() => window.scrollY)).toBe(scrollY)
     expect((await seen(page)).alerts).toHaveLength(1)
     expect(errors).toEqual([])
