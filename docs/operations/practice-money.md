@@ -351,3 +351,26 @@ comes, the reader is one grant short (later tips can be refused as
 `TAB_GIFT_TOPPING_UP`) and the treasury is whole. If its event is indexed
 later, the indexer reopens it as sent (`failed_landed`), credits only its
 cents (its amount was never given back), and raises the alert.
+
+On the live deployment it is a window operation, with a new window approval
+([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
+`bun scripts/live-window.ts run convex-run practiceStore:closeStuckGrant '{"txHash":"<hash>","note":"<what was found>"}'`.
+Before the call, read the current epoch's index cursor and check that its
+`lastLedgerCloseTime` is more than 10 minutes past the grant's `maxTime`; the
+call refuses otherwise (`PRACTICE_BAD_STATE`). The window accepts exactly
+these two arguments, and refuses every other shape:
+
+- the hash is 64 lower-case hex characters;
+- the note is printable ASCII, 1 to 500 characters, not only spaces, with no
+  "@" and no account or key.
+
+After the call:
+
+- the practice counts show one `pending` grant fewer and one `failed` more;
+- the total given for the grant's day (its `day`) is unchanged, and so are
+  the reader's caps and the day's budget;
+- the logs hold one `PRACTICE_GRANT_CLOSED_UNKNOWN`.
+
+A refusal is `PRACTICE_BAD_STATE` (an event already seen, no time bound, not
+pending, no cursor, or a cursor not far enough past the bound) or
+`PRACTICE_INVALID` (an empty note): nothing is written or logged.

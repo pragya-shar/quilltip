@@ -1837,7 +1837,14 @@ describe('window approval: the tab reconciliation apply', () => {
       `{"txHash":"${HASH}","note":"Ticket 1","apply":true}`,
       `{"txHash":"${HASH}","note":"Ticket 1","reader":"${READER}"}`,
       `{"txHash":"${HASH}","note":"Ticket 1","amount":1}`,
-      `{"txHashes":["${HASH}"],"note":"Ticket 1"}`,
+      `{"txHash":"${HASH}","txHashes":["${HASH}"],"note":"Ticket 1"}`,
+      // The note: not only spaces, no email, no account or key.
+      `{"txHash":"${HASH}","note":"   "}`,
+      `{"txHash":"${HASH}","note":"asked reader@example.test"}`,
+      `{"txHash":"${HASH}","note":"reader ${READER}"}`,
+      `{"txHash":"${HASH}","note":"contract C${READER.slice(1)}"}`,
+      `{"txHash":"${HASH}","note":"S${READER.slice(1)}"}`,
+      `{"txHash":"${HASH}","note":"muxed M${READER.slice(1)}"}`,
       '{}',
     ])
       expect(close(json), json).toEqual(['LIVE_WINDOW_OPERATION'])
