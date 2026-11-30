@@ -16,7 +16,9 @@
  *   across both tip tables, newest rows first in each (article tips, then
  *   passage tips). Above the bound the count is a lower bound
  *   (`complete: false`); it sorts as its value.
- * - **Ties.** Newest first: publishedAt, then createdAt, then id.
+ * - **Ties.** Newest first: publishedAt, then creation time, then id. The
+ *   key's `createdAt` is the article's `_creationTime` on every path (#923):
+ *   the listing, the reading-room index and scan, and the comparison.
  *
  * The stored `articles.tipCount` and `totalTipsUsd` are not read.
  *

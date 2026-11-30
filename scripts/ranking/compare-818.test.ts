@@ -179,6 +179,26 @@ describe('the #818 comparison script', () => {
     expect(featured).toMatch(/slug-qa-tipped \| +0 +0 +2 \|/)
   })
 
+  it('ties on creation time, as the server does (#923)', () => {
+    const { paths } = files({
+      users: [user('writer'), user('reader')],
+      articles: [
+        // Same publishedAt; the stored createdAt runs against creation.
+        article('first', 1, { publishedAt: 5, createdAt: 9 }),
+        article('second', 2, { publishedAt: 5, createdAt: 1 }),
+      ],
+      tips: [tip('first', 'reader'), tip('second', 'reader')],
+      highlightTips: [],
+    })
+    const featured = run(paths)
+      .join('\n')
+      .split('== Featured, T+P:')[1]!
+      .split('==')[0]!
+    const lines = featured.trim().split('\n').slice(2)
+    expect(lines[0]).toMatch(/^ {2}1 .* slug-second \|/)
+    expect(lines[1]).toMatch(/^ {2}2 .* slug-first \|/)
+  })
+
   it('prints no personal data and writes nothing', () => {
     const { dir, paths } = liveShape()
     const before = fs.readdirSync(dir).sort()

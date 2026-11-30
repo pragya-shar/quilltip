@@ -168,7 +168,8 @@ export function compare818(files: CompareFiles): string[] {
   const keyOf = (a: ArticleRow): RankingKey => ({
     id: a._id,
     publishedAt: a.publishedAt,
-    createdAt: a.createdAt ?? a._creationTime,
+    // One tie key on every path: the creation time (#923).
+    createdAt: a._creationTime,
   })
   const legacy = articles.map((a) => ({ ...a, id: a._id }))
   const take = RANKING_ROWS_PER_ARTICLE + 1
