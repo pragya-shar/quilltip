@@ -289,6 +289,38 @@ describe('an intent is validated, bounded and expires', () => {
     expect(takeIntent('tip', tip.path, 8_000)).toEqual(tip)
   })
 
+  it('a record planted with both marks is not created: only this page’s own create counts', () => {
+    // As a person at a shared computer could write it, with no create in
+    // this page (another tab signed in, or the tab was already signed in).
+    saveIntent(tip, 1_000)
+    const raw = JSON.parse(store.getItem(INTENT_KEY)!) as Record<
+      string,
+      unknown
+    >
+    store.setItem(
+      INTENT_KEY,
+      JSON.stringify({ ...raw, signedIn: true, created: true })
+    )
+    expect(takeIntentWithOrigin('tip', tip.path, 1_500)).toEqual({
+      intent: tip,
+      created: false,
+    })
+    // This page's create counts once: the next take is not created.
+    saveIntent(tip, 2_000)
+    markIntentSignedIn(2_100, { created: true })
+    expect(takeIntentWithOrigin('tip', tip.path, 2_200)?.created).toBe(true)
+    saveIntent(tip, 3_000)
+    const again = JSON.parse(store.getItem(INTENT_KEY)!) as Record<
+      string,
+      unknown
+    >
+    store.setItem(
+      INTENT_KEY,
+      JSON.stringify({ ...again, signedIn: true, created: true })
+    )
+    expect(takeIntentWithOrigin('tip', tip.path, 3_500)?.created).toBe(false)
+  })
+
   it('a sign-in page keeps only an intent the sheet handed to it, once', () => {
     // Not handed over: the reset page and the /signin page both drop it.
     saveIntent(tip)

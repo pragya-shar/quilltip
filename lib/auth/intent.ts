@@ -6,6 +6,7 @@ import {
   clearIntent,
   intentStorage as storage,
   markIntentSignedIn,
+  takeCreatedInThisPage,
 } from './intentStore'
 
 export { INTENT_KEY, INTENT_TTL_MS, clearIntent, markIntentSignedIn }
@@ -350,9 +351,11 @@ export function takeIntentWithOrigin<K extends SignInIntent['kind']>(
   )
     return null
   clearIntent()
+  // The stored flag, and this page's own create: either alone is not enough.
+  const createdHere = takeCreatedInThisPage()
   return {
     intent: intent as Extract<SignInIntent, { kind: K }>,
-    created: stored.created === true,
+    created: stored.created === true && createdHere,
   }
 }
 
