@@ -15,6 +15,15 @@ const REPO = path.resolve(__dirname, '../..')
 const CONVEX = path.join(REPO, 'convex')
 const API = path.join(CONVEX, '_generated/api.d.ts')
 
+/**
+ * The convex version `convexModules` restates the rule of. Any other
+ * installed version fails the pin below until the rule is read again: a
+ * version catches every upgrade, also one that changes a helper of
+ * `entryPoints` (its extension list, the folder walk) that a hash of the
+ * function's own text would miss.
+ */
+export const RULE_READ_FROM_CONVEX = '1.48.0'
+
 const EXTENSIONS = [
   '.js',
   '.mjs',
@@ -80,6 +89,24 @@ export function listedModules(source: string) {
 }
 
 describe('convex/_generated/api.d.ts lists every Convex module', () => {
+  it('restates the module rule of the installed convex version', () => {
+    const installed = (
+      JSON.parse(
+        fs.readFileSync(
+          path.join(REPO, 'node_modules/convex/package.json'),
+          'utf8'
+        )
+      ) as { version: string }
+    ).version
+    expect(
+      installed,
+      `convex is ${installed}, but the module rule in this file was read from ` +
+        `${RULE_READ_FROM_CONVEX}. Read entryPoints() in ` +
+        'node_modules/convex/dist/esm/bundler/index.js again, then update ' +
+        'convexModules and RULE_READ_FROM_CONVEX together.'
+    ).toBe(RULE_READ_FROM_CONVEX)
+  })
+
   const modules = convexModules(CONVEX)
   const { imported, listed } = listedModules(fs.readFileSync(API, 'utf8'))
 

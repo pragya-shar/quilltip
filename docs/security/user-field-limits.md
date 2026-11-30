@@ -42,7 +42,8 @@ What to do with a count above zero:
 - `name` (above 50): a name stored when sign-up allowed up to 80. It stays
   readable and shows as given. The profile form saves the name with the bio,
   so its next save shows "Display name can be up to 50 characters." and
-  saves nothing until the name is shorter.
+  saves nothing until the name is shorter. It does not block a release
+  step; see [Running the counts](#running-the-counts).
 - Any other count: report it before any change; no write path can produce
   it today.
 
@@ -145,10 +146,18 @@ CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=up
 
 Which numbers must be zero:
 
-- In the user row count, every number in `counts` except `rows`.
-- In the copy count, every number in each table's `over`.
+- In the user row count, every number in `counts` except `rows` and
+  `name`.
+- In the copy count, every number in each table's `over` except the name
+  copies (`authorName`, `tipperName`, `userName`).
 - `rows`, in either count, is the number of rows read, not a count above a
   limit, and is expected to be above zero.
+
+A non-zero `name`, or a non-zero name copy, means a name of 51 to 80
+characters stored when sign-up still allowed 80, or a copy of one. Nothing
+breaks: the name stays readable and shows as given, and the profile form
+asks for a shorter name on its next save. It does not block a release
+step; report the count to the coordinator.
 
 No step that corrects existing values exists. One is built only if a count
 is above zero after the limits are deployed, and it then gets its own
