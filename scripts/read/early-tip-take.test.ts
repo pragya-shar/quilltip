@@ -252,6 +252,15 @@ describe('a tip pressed before the page scripts ran', () => {
     expect(text()).not.toContain('Nothing sent')
   })
 
+  it("away from the article (the writer page's dock), the server render carries no amount", () => {
+    expect(
+      renderToString(createElement(TipBar, { ...props, away: true }))
+    ).not.toContain('data-early-tip')
+    expect(renderToString(createElement(TipBar, props))).toContain(
+      'data-early-tip="100"'
+    )
+  })
+
   it('once mounted, the button never carries an amount again, even a new one', () => {
     render({ live: null })
     render({

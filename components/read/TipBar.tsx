@@ -131,6 +131,9 @@ const QUICK_TIPS_SHEET = 'quick-tips'
  * without words: "Nothing sent" is for a press the reader just made. */
 export const EARLY_PRESS_WORDS_MS = 10_000
 
+/** What the status region says for a press that was not sent. */
+const MISSED_SAID = 'Nothing was sent. Tap to tip again.'
+
 /** The longest a press on the set-up waits for the key check. */
 export const KEY_WAIT_MS = 5000
 
@@ -364,9 +367,12 @@ export function TipBar({
   // renders agree), only on the idle face of a reader not signed out, and
   // only a positive whole number of cents, the amount the bar would send.
   const firstCents = tip.amount?.cents
+  // Away from the article (the writer page's dock) the press would be
+  // recorded for another path and let go: the button carries no amount.
   const earlyCents =
     !wired &&
     !live &&
+    !away &&
     !signedOut &&
     state.phase === 'idle' &&
     typeof firstCents === 'number' &&
@@ -1028,7 +1034,7 @@ export function TipBar({
   // A press that was not sent is said once, in a region mounted empty.
   const [said, setSaid] = useState('')
   useEffect(() => {
-    setSaid(early.missed ? 'Nothing was sent. Tap to tip again.' : '')
+    setSaid(early.missed ? MISSED_SAID : '')
   }, [early.missed])
   // An accepted tip is said once in the same region: "Sent $1. You tipped
   // Tomás." (the button's own status may be out of view or not focused).
@@ -1037,7 +1043,10 @@ export function TipBar({
     // Sent has given way: its words go, so the next accepted tip (the same
     // words, the same amount) changes the region again and is said.
     if (!sentId || state.phase !== 'sent') {
-      setSaid((now) => (now.startsWith('Sent ') ? '' : now))
+      // A press here that was not sent is still not sent: its words return.
+      setSaid((now) =>
+        now.startsWith('Sent ') ? (early.missed ? MISSED_SAID : '') : now
+      )
       return
     }
     setSaid(

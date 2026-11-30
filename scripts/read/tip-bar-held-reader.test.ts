@@ -75,6 +75,7 @@ const L2: ChosenLine = {
   endContainerPath: 'text.43',
   anchor: null,
 } as ChosenLine
+const forArticle = { kind: 'article', articleId: ARTICLE_ID } as never
 const lineTarget = (line: ChosenLine) =>
   ({ kind: 'passage', articleId: ARTICLE_ID, passage: line }) as never
 
@@ -276,6 +277,31 @@ describe('Sent is said', () => {
     const said = host.querySelector('.qt-read__said')!
     expect(said.getAttribute('role')).toBe('status')
     expect(said.textContent).toBe('Sent $1. You tipped Tomás.')
+  })
+
+  it('a press here that was not sent is said again once a later Sent from elsewhere leaves', () => {
+    const said = () => host.querySelector('.qt-read__said')!.textContent
+    // Pressed before the money layer was ready, and dropped at its limit.
+    render({ live: null, passage: null })
+    act(() =>
+      (
+        host.querySelector('[data-when="held"] .qt-tip__button') as HTMLElement
+      ).click()
+    )
+    act(() => vi.advanceTimersByTime(3100))
+    expect(said()).toBe('Nothing was sent. Tap to tip again.')
+    // A tip from elsewhere (another tab) is accepted, and then gives way.
+    render({
+      live: live(
+        controller({
+          target: forArticle,
+          state: { phase: 'sent', requestId: 'r7', amount: money(100) },
+        })
+      ),
+    })
+    expect(said()).toBe('Sent $1. You tipped Tomás.')
+    render({ live: live(controller({ target: forArticle })) })
+    expect(said()).toBe('Nothing was sent. Tap to tip again.')
   })
 
   it('a second tip of the same amount is said again: the region changes', () => {
