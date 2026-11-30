@@ -96,9 +96,12 @@ describe('two tabs and one queued tip', () => {
     const store = memoryStore()
     const locks = createWebLocks()
     let finish!: () => void
+    let started!: () => void
+    const running = new Promise<void>((r) => (started = r))
     const calls: string[] = []
     const one = tab('one', store, locks, async () => {
       calls.push('one')
+      started()
       await new Promise<void>((r) => (finish = r))
       return accepted
     })
@@ -108,7 +111,8 @@ describe('two tabs and one queued tip', () => {
     })
     one.outbox.put(entry(), true)
     one.queue.enqueue(entry())
-    await new Promise((r) => setTimeout(r, 10))
+    // Tab one holds the lock and runs the tip.
+    await running
     // The other tab resumes the same stored entry (a storage event).
     two.queue.enqueue(two.outbox.list(A.userId)[0]!)
     await two.queue.idle()
@@ -122,11 +126,14 @@ describe('two tabs and one queued tip', () => {
     const store = memoryStore()
     const locks = createWebLocks()
     let finish!: () => void
+    let renamed!: () => void
+    const hasRenamed = new Promise<void>((r) => (renamed = r))
     const calls: string[] = []
     const one = tab('one', store, locks, async (_e, _k, deps) => {
       calls.push('one')
       // A fresh prepare: the entry now has a new request id.
       deps.renameRequest('req-1', 'one-fresh')
+      renamed()
       await new Promise<void>((r) => (finish = r))
       return accepted
     })
@@ -136,11 +143,11 @@ describe('two tabs and one queued tip', () => {
     })
     one.outbox.put(entry(), true)
     one.queue.enqueue(entry())
-    await new Promise((r) => setTimeout(r, 10))
-    const renamed = two.outbox.list(A.userId)[0]!
-    expect(renamed).toMatchObject({ requestId: 'one-fresh', originId: 'req-1' })
-    expect(tipLockName(renamed)).toBe(tipLockName(entry()))
-    two.queue.enqueue(renamed)
+    await hasRenamed
+    const stored = two.outbox.list(A.userId)[0]!
+    expect(stored).toMatchObject({ requestId: 'one-fresh', originId: 'req-1' })
+    expect(tipLockName(stored)).toBe(tipLockName(entry()))
+    two.queue.enqueue(stored)
     await two.queue.idle()
     expect(calls).toEqual(['one'])
     finish()
@@ -239,6 +246,12 @@ function twoTabRace(locks: LockManagerLike | 'none') {
     }) as unknown as SignTabTipResult
   let tabOneDone!: () => void
   const oneCommitted = new Promise<void>((r) => (tabOneDone = r))
+  // Tab 2 is frozen in its first sign.
+  let twoEntered!: () => void
+  const twoFrozen = new Promise<void>((r) => (twoEntered = r))
+  // Tab 1's job has ended, whether it ran the tip or found it held.
+  let oneEnded!: () => void
+  const oneIdle = new Promise<void>((r) => (oneEnded = r))
   let twoSigns = 0
   const sendWith =
     (
@@ -275,18 +288,20 @@ function twoTabRace(locks: LockManagerLike | 'none') {
     sendWith(async (p) => {
       twoSigns++
       if (twoSigns === 1) {
-        // Frozen between its ledger read and its write. If tab 1 submits
-        // and commits meanwhile, the compare-and-set fails.
+        // Frozen between its ledger read and its write, until tab 1 has
+        // either committed (the compare-and-set then fails) or ended
+        // without running the tip.
+        twoEntered()
         const lost = await Promise.race([
           oneCommitted.then(() => true),
-          new Promise<boolean>((r) => setTimeout(() => r(false), 30)),
+          oneIdle.then(() => false),
         ])
         if (lost) return { kind: 'retry_prepare' } as SignTabTipResult
       }
       return signed(p)
     })
   )
-  return { one, two, accepted }
+  return { one, two, accepted, twoFrozen, oneEnded }
 }
 
 describe('a second acceptance from two tabs', () => {
@@ -296,9 +311,11 @@ describe('a second acceptance from two tabs', () => {
     const shared = race.two.outbox.list(A.userId)[0]!
     // Tab 2 starts first and freezes in its sign; tab 1 then runs.
     race.two.queue.enqueue(shared)
-    await new Promise((r) => setTimeout(r, 10))
+    await race.twoFrozen
     race.one.queue.enqueue(entry())
-    await Promise.all([race.one.queue.idle(), race.two.queue.idle()])
+    await race.one.queue.idle()
+    race.oneEnded()
+    await race.two.queue.idle()
     return race.accepted
   }
 
