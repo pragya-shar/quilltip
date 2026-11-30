@@ -39,11 +39,13 @@ import {
 } from './_generated/server'
 import { renewalMessage } from '../lib/balance/renewal'
 import { verifyEd25519 } from './lib/chain/voucher'
+import { readChainEnv } from './lib/chain/env'
 import { tokensFor } from './lib/practiceTokens'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import {
   addGiven,
   addGrantedCents,
+  countsAsGiven,
   dayRow,
   ensureTotal,
 } from './lib/practiceTotals'
@@ -306,6 +308,24 @@ async function grantTokens(
   return need < a.minGrant ? BigInt(0) : need
 }
 
+/**
+ * A money grant the index has not seen yet (pending, or sent and not
+ * indexed) and no operator accounted for: while a reader has one, a top-up
+ * would be sized from a mirror that lacks its tokens, so the next money
+ * grant waits (`PRACTICE_INDEX_WAITING`). `balance.session`'s
+ * `practice.grantWaiting` reads the same rule.
+ */
+export function waitsForIndex(g: Doc<'practiceGrants'>): boolean {
+  return (
+    g.status !== 'failed' &&
+    g.kind !== 'key' &&
+    BigInt(g.amount) > BigInt(0) &&
+    g.indexedAt === undefined &&
+    // An operator closed its never-indexed alert: counted as landed.
+    g.alertAcknowledgedAt === undefined
+  )
+}
+
 /** A renewal challenge lives this long. */
 export const CHALLENGE_TTL_MS = 5 * 60_000
 
@@ -486,7 +506,8 @@ export const reserve = internalMutation({
       .query('practiceGrants')
       .withIndex('by_user', (q) => q.eq('userId', args.userId))
       .collect()
-    const mine = allMine.filter((g) => g.status !== 'failed')
+    // Grants that count as given; a grant closed as unknown counts as landed.
+    const mine = allMine.filter(countsAsGiven)
     const first = mine.find((g) => g.kind === 'session')
     if (args.kind === 'session' && first) {
       practiceError(
@@ -572,16 +593,7 @@ export const reserve = internalMutation({
       // would send them again. Nothing is held; ask again once it is seen
       // (`PRACTICE_INDEX_WAITING`, never `PRACTICE_PENDING`, which means a
       // reservation the server sends).
-      if (
-        mine.some(
-          (g) =>
-            g.kind !== 'key' &&
-            BigInt(g.amount) > BigInt(0) &&
-            g.indexedAt === undefined &&
-            // An operator closed its never-indexed alert: accounted for.
-            g.alertAcknowledgedAt === undefined
-        )
-      ) {
+      if (mine.some(waitsForIndex)) {
         practiceError(
           'PRACTICE_INDEX_WAITING',
           'Waiting for Stellar testnet to confirm your last practice money.'
@@ -596,15 +608,17 @@ export const reserve = internalMutation({
         priceUsd: args.priceUsd,
         marginPct: args.marginPct,
         minGrant: BigInt(args.minGrantStroops),
-        // Acknowledged and never indexed: counted as landed (the safe side
-        // for the treasury), since the mirror never shows its tokens.
-        unseen: mine
+        // Counted as landed (the safe side for the treasury), since the
+        // mirror never shows their tokens: a sent grant never indexed whose
+        // alert was acknowledged, and a stuck grant an operator closed
+        // (`closeStuckGrant`).
+        unseen: allMine
           .filter(
             (g) =>
               g.kind !== 'key' &&
-              g.status === 'sent' &&
               g.indexedAt === undefined &&
-              g.alertAcknowledgedAt !== undefined
+              ((g.status === 'sent' && g.alertAcknowledgedAt !== undefined) ||
+                (g.status === 'failed' && g.closedUnknownAt !== undefined))
           )
           .reduce((n, g) => n + BigInt(g.amount), BigInt(0)),
       })
@@ -628,7 +642,7 @@ export const reserve = internalMutation({
           .query('practiceGrants')
           .withIndex('by_reader', (q) => q.eq('reader', reader))
           .collect()
-      ).filter((g) => g.status !== 'failed')
+      ).filter(countsAsGiven)
       const counted = new Map(
         [...mine, ...toReader].map((g) => [String(g._id), g])
       )
@@ -778,6 +792,15 @@ export const markSigned = internalMutation({
     const row = await ctx.db.get(args.grantId)
     if (!row || row.status !== 'pending' || row.txHash) {
       practiceError('PRACTICE_BAD_STATE', 'The grant is not awaiting signing.')
+    }
+    // A send with no upper time bound is a fault: it could land at any
+    // time, so its outcome could never be proved. Refused here, before the
+    // send (`onSigned` runs first), so nothing is sent.
+    if (!Number.isSafeInteger(args.maxTime) || !(args.maxTime > 0)) {
+      practiceError(
+        'PRACTICE_NO_TIME_BOUND',
+        'The signed grant has no upper time bound.'
+      )
     }
     await ctx.db.patch(args.grantId, {
       txHash: args.txHash,
@@ -1035,6 +1058,93 @@ export const alertState = internalQuery({
  *
  *   bunx convex run practiceStore:acknowledgeAlerts '{"eventIds":["…"],"note":"…"}'
  */
+/** How far past a grant's time bound the index must be before it is closed. */
+export const STUCK_CLOSE_MARGIN_S = 10 * 60
+
+/**
+ * Closes a grant that stays pending after its time bound, because the
+ * network's history moved past it before the reconciler could prove an
+ * outcome (internal, for an operator; never callable by a reader).
+ *
+ * Only when the index's ledger clock (the current epoch's cursor,
+ * `lastLedgerCloseTime`) is more than `STUCK_CLOSE_MARGIN_S` past the
+ * grant's time bound: a ledger that starts before the bound can still
+ * include the transaction, so the server's clock is never enough. Never a
+ * grant whose event was already seen: the normal path closes that one.
+ * Never a first grant (`session`) yet: closing it would lock its reader
+ * out, so it stays pending until that can be done safely.
+ *
+ * It closes as failed with an unknown outcome (`PRACTICE_CLOSED_UNKNOWN`)
+ * and counts as landed everywhere: its amount stays in the caps, the day's
+ * budget and the totals, and the next top-up counts its tokens. Its cents
+ * are not credited. It ends the reader's wait. If its event is indexed
+ * later, the indexer reopens it as sent and credits only its cents.
+ *
+ *   bunx convex run practiceStore:closeStuckGrant '{"txHash":"…","note":"…"}'
+ */
+export const closeStuckGrant = internalMutation({
+  args: { txHash: v.string(), note: v.string() },
+  handler: async (ctx, args) => {
+    const note = args.note.trim().slice(0, 500)
+    if (!note) practiceError('PRACTICE_INVALID', 'A note is required.')
+    const row = await ctx.db
+      .query('practiceGrants')
+      .withIndex('by_tx_hash', (q) => q.eq('txHash', args.txHash))
+      .first()
+    if (
+      !row ||
+      row.status !== 'pending' ||
+      row.indexedAt !== undefined ||
+      row.maxTime === undefined ||
+      !(row.maxTime > 0)
+    ) {
+      practiceError(
+        'PRACTICE_BAD_STATE',
+        'Only a pending grant, not seen by the index, with a time bound can be closed.'
+      )
+    }
+    // Not a first grant yet: closed as unknown it would lock its reader out
+    // (no first grant again, no daily one), until a retry can prove the
+    // start. Left pending, the reader stays in the index wait.
+    if (row.kind === 'session') {
+      practiceError('PRACTICE_BAD_STATE', 'A first grant cannot be closed yet.')
+    }
+    // The ledger clock of the current epoch's index, never the server's.
+    const chain = readChainEnv()
+    const cursor = (
+      await ctx.db
+        .query('chainCursor')
+        .withIndex('by_network', (q) => q.eq('network', 'TESTNET'))
+        .collect()
+    ).find((c) => c.chainEpoch === chain.chainEpoch)
+    if (
+      !cursor ||
+      !(cursor.lastLedgerCloseTime > row.maxTime + STUCK_CLOSE_MARGIN_S)
+    ) {
+      practiceError(
+        'PRACTICE_BAD_STATE',
+        "The index has not passed this grant's time bound by enough yet."
+      )
+    }
+    const now = Date.now()
+    // No amount goes back: it counts as landed (`countsAsGiven`).
+    await ctx.db.patch(row._id, {
+      status: 'failed',
+      error: 'PRACTICE_CLOSED_UNKNOWN',
+      closedUnknownAt: now,
+      alertNote: note,
+      updatedAt: now,
+    })
+    console.log(
+      JSON.stringify({
+        code: 'PRACTICE_GRANT_CLOSED_UNKNOWN',
+        txHash: args.txHash,
+      })
+    )
+    return { closed: true }
+  },
+})
+
 export const acknowledgeAlerts = internalMutation({
   args: {
     eventIds: v.optional(v.array(v.string())),

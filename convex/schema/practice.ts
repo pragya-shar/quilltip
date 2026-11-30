@@ -90,6 +90,12 @@ export const practiceTables = {
      */
     alertAcknowledgedAt: v.optional(v.number()),
     alertNote: v.optional(v.string()),
+    /**
+     * When an operator closed this pending grant past its time bound with
+     * an unknown outcome (`practiceStore.closeStuckGrant`), with
+     * `alertNote`. Its tokens count as landed for the next top-up.
+     */
+    closedUnknownAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
