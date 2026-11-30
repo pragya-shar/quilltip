@@ -431,6 +431,7 @@ export function TipBar({
     if (newTipsOff) return
     pressed.current = { passage: line, at: Date.now() }
     setPauseMet(false)
+    setSaid((message) => (message === live?.pause?.atPress ? '' : message))
     lastRequest.current = null
     // A new tip: the last one's wait and its staying peek are over.
     waited.current = false
@@ -916,7 +917,7 @@ export function TipBar({
         }}
         state={showDisabledTip ? { phase: 'idle' } : shownState}
         // After Keep reading: the usual button, which takes no press.
-        disabled={showDisabledTip}
+        disabled={showDisabledTip || (newTipsOff && state.phase === 'found')}
         hold={state.phase === 'holding' ? (tip.hold ?? null) : null}
         amount={tip.amount ? short(tip.amount) : null}
         amounts={tip.amounts.map(short)}
@@ -1150,11 +1151,11 @@ export function TipBar({
   // can change (after Keep reading), or the price pause.
   const offSaid = signedOut
     ? null
-    : stopped && showDisabledTip
+    : stopped && (showDisabledTip || state.phase === 'found')
       ? TIP_FINAL_REFUSAL_SHORT
       : pauseMet
         ? (pauseWords?.atPress ?? null)
-        : paused && showDisabledTip
+        : paused && (showDisabledTip || state.phase === 'found')
           ? (pauseWords?.before ?? null)
           : null
   const balanceOffered =

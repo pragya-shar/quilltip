@@ -745,7 +745,7 @@ test('a refusal no retry can change: Keep reading alone, then tipping stays off 
 /** While tipping is off, its sentence keeps its own row whether a line is
  * chosen or not: choosing and letting go change neither it nor the dock's
  * height, and the button keeps its words and takes no press. */
-async function offStaysSteady(page: Page) {
+async function offStaysSteady(page: Page, disabled = true) {
   const dock = page.locator('.qt-read__dock')
   const off = dock.locator('[data-row="stopped"]')
   const height = async () => Math.round((await dock.boundingBox())!.height)
@@ -753,7 +753,10 @@ async function offStaysSteady(page: Page) {
   await tapLine(page, 'person next to')
   await expect(dock.getByRole('button', { name: /^Keep/ })).toBeVisible()
   await expect(off).toBeVisible()
-  await expect(tipButton(page)).toHaveAttribute('aria-disabled', 'true')
+  if (disabled)
+    await expect(tipButton(page)).toHaveAttribute('aria-disabled', 'true')
+  else
+    await expect(tipButton(page)).not.toHaveAttribute('aria-disabled', 'true')
   expect(await height()).toBe(before)
   await tapLine(page, 'person next to')
   await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveCount(0)
@@ -805,7 +808,7 @@ test('the price pause met only at a press: the pause, not a refusal to try again
   await expect(dock.getByRole('button', { name: /^Try again/ })).toHaveCount(0)
   await expect(dock).not.toContainText('That tip did not go through')
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
-  await offStaysSteady(page)
+  await offStaysSteady(page, false)
 })
 
 test('a failure with a code of no known meaning is being checked: no Try again, no "not charged", lines still free', async ({

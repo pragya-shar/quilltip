@@ -390,3 +390,60 @@ it('updates the live region for a second pause after recovery on the same articl
   expect(changes.takeRecords().length).toBeGreaterThan(0)
   changes.disconnect()
 })
+
+it('shows the found receipt but does not present a new tip as available on a stopped article', () => {
+  const article = controller({
+    target: { kind: 'article', articleId: ARTICLE_ID } as never,
+    state: FINAL,
+  })
+  keepReading(article)
+  const found = controller({
+    target: lineTarget(LINE),
+    state: {
+      phase: 'found',
+      receipt: {
+        amount: money(200),
+        writerName: 'Other Writer',
+        targetLabel: null,
+      },
+    },
+  })
+  render({ chosen: LINE, live: live(found) })
+  expect(host.textContent).toContain('Other Writer')
+  act(() => vi.advanceTimersByTime(2000))
+  act(() => tipButton().click())
+  expect(found.tip).not.toHaveBeenCalled()
+  expect(tipButton().getAttribute('aria-disabled')).toBe('true')
+  expect(stoppedLine()?.textContent).toBe(SHORT)
+})
+it('announces consecutive stops found only on pressing the button', () => {
+  const t = { kind: 'article', articleId: ARTICLE_ID } as never
+  const refused = () =>
+    controller({
+      target: t,
+      state: {
+        phase: 'failed',
+        code: 'STOPPED_price_out_of_bounds',
+        amount: money(100),
+      },
+    })
+  render({ live: live(refused()) })
+  const region = host.querySelector('.qt-read__said')!
+  expect(region.textContent).toBe(PRICE_PAUSE_AT_PRESS)
+  const retry = controller({ target: t })
+  render({ live: live(retry) })
+  act(() => vi.advanceTimersByTime(2000))
+  act(() => tipButton().click())
+  expect(retry.tip).toHaveBeenCalledTimes(1)
+  expect(stoppedLine()).toBeNull()
+  const changes = new MutationObserver(() => {})
+  changes.observe(region, {
+    childList: true,
+    characterData: true,
+    subtree: true,
+  })
+  render({ live: live(refused()) })
+  expect(stoppedLine()?.textContent).toBe(PRICE_PAUSE_AT_PRESS)
+  expect(changes.takeRecords().length).toBeGreaterThan(0)
+  changes.disconnect()
+})
