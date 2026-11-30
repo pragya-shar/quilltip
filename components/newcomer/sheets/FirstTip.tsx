@@ -207,7 +207,7 @@ export default function FirstTipBody({
   // names it, and its way on is that article, whose bar shows the tip.
   const elsewhere = pressed !== null && pressed.articleId !== intent.articleId
   const named = elsewhere ? (
-    <p className="qt-newcomer__to">
+    <p className="qt-newcomer__named">
       {words.tipFor(tip, intent.writer, flow.intentTitle())}
     </p>
   ) : null
