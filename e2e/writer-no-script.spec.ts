@@ -3,6 +3,7 @@ import {
   FIXTURE_ARTICLE_PATH,
   FIXTURE_WRITER,
 } from '../scripts/perf/convex-fixture'
+import { reservedWordsWithoutPage } from '../scripts/writer/reservedWords'
 
 // The writer page on a production build with JavaScript off (public pages
 // must read without scripts), in Chromium and WebKit: the writer and their
@@ -82,14 +83,15 @@ test('an unknown handle is a real 404, titled for a writer, never indexed', asyn
   expect(html).toMatch(/<meta name="robots" content="noindex/)
 })
 
-// Reserved words with no page of their own never read as a missing writer:
-// Today is the home page, and the old introduction is gone.
-for (const word of ['today', 'demo']) {
-  test(`/${word} goes to the home page, never "Writer not found"`, async ({
+// A reserved word with no page of its own is never a writer: it goes home,
+// temporarily (some get a page later). The words come from the reserved
+// list and the route tree, so one reserved later is checked too.
+for (const word of reservedWordsWithoutPage()) {
+  test(`/${word}, reserved with no page, goes home for now`, async ({
     request,
   }) => {
     const response = await request.get(`/${word}`, { maxRedirects: 0 })
-    expect(response.status()).toBe(308)
+    expect(response.status()).toBe(307)
     expect(new URL(response.headers().location!, 'http://x').pathname).toBe('/')
     expect(await response.text()).not.toContain('Writer not found')
   })

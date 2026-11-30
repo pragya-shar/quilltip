@@ -1,12 +1,8 @@
 import type { Redirect } from './types'
 
 /**
- * The writer package's redirects. Owned by that package. Reserved words
- * with no page of their own would reach the writer page and read as a
- * missing writer: Today is the home page, and the writer introduction
- * (`/demo`, whose `/demo/write` goes to the editor) is gone.
+ * The writer package's redirects. Owned by that package. A reserved word
+ * with no page of its own is sent home by the writer page itself
+ * (`reservedWordRedirect`), not listed here.
  */
-export const redirects: readonly Redirect[] = [
-  { from: '/today', to: '/' },
-  { from: '/demo', to: '/' },
-]
+export const redirects: readonly Redirect[] = []
