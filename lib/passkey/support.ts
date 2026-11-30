@@ -7,7 +7,7 @@
 /** What the check reads: the page's globals, or a stand-in in tests. */
 export type WebAuthnScope = {
   PublicKeyCredential?: unknown
-  navigator?: { credentials?: { create?: unknown } | null }
+  navigator?: { credentials?: unknown }
 }
 
 /**
@@ -20,7 +20,8 @@ export function hasWebAuthn(scope: WebAuthnScope): boolean {
   const pkc = scope.PublicKeyCredential
   return (
     (typeof pkc === 'function' || (typeof pkc === 'object' && pkc !== null)) &&
-    typeof scope.navigator?.credentials?.create === 'function'
+    typeof (scope.navigator?.credentials as { create?: unknown } | null)
+      ?.create === 'function'
   )
 }
 
