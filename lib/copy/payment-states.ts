@@ -539,6 +539,10 @@ export const TAB_REFUSAL_COPY = {
     detail:
       'Quick tips are paused until it matches Stellar again. Tip from your wallet for now.',
   },
+  giftToppingUp: {
+    title: 'Practice money is topping up',
+    detail: 'Try again tomorrow.',
+  },
   duplicate: {
     title: 'This tip was already sent',
     detail: 'Your tab already counts it.',

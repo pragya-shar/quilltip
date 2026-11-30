@@ -39,10 +39,18 @@ import {
 } from './_generated/server'
 import { renewalMessage } from '../lib/balance/renewal'
 import { verifyEd25519 } from './lib/chain/voucher'
+import { tokensFor } from './lib/practiceTokens'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
-import { addGiven, dayRow, ensureTotal } from './lib/practiceTotals'
+import {
+  addGiven,
+  addGrantedCents,
+  dayRow,
+  ensureTotal,
+} from './lib/practiceTotals'
 import {
   currentLedgerEstimate,
+  potsOf,
+  practiceCentsLeft,
   tabAccountForReader,
   tabKey,
 } from './lib/chain/tabLedger'
@@ -262,6 +270,42 @@ async function renewable(
   return registered <= ledger + RENEW_WITHIN_LEDGERS
 }
 
+/**
+ * The base units a grant sends. The first grant: the cents plus the margin.
+ * A daily grant sets the gift's tokens to the value of all cents left plus
+ * the margin at this price, reusing what is there: it sends the difference,
+ * or nothing when the tokens already cover it or the difference is below the
+ * Tab's minimum. So the gift's tokens are never set above the cents left
+ * plus the margin at the price used.
+ */
+async function grantTokens(
+  ctx: MutationCtx,
+  a: {
+    kind: 'session' | 'gift'
+    userId: Id<'users'>
+    reader: string
+    chainEpoch: string
+    cents: number
+    priceUsd: number
+    marginPct: number
+    minGrant: bigint
+    /**
+     * Tokens sent to the reader that the mirror does not show: money
+     * grants never indexed whose alert an operator acknowledged.
+     */
+    unseen: bigint
+  }
+): Promise<bigint> {
+  if (a.kind === 'session') return tokensFor(a.cents, a.priceUsd, a.marginPct)
+  const left = (await practiceCentsLeft(ctx, a.userId)) ?? 0
+  const target = tokensFor(left + a.cents, a.priceUsd, a.marginPct)
+  const account = await tabAccountForReader(ctx, a.reader, a.chainEpoch)
+  const mirrored = account ? (await potsOf(ctx, account)).gift : BigInt(0)
+  const pot = (mirrored > BigInt(0) ? mirrored : BigInt(0)) + a.unseen
+  const need = target - pot
+  return need < a.minGrant ? BigInt(0) : need
+}
+
 /** A renewal challenge lives this long. */
 export const CHALLENGE_TTL_MS = 5 * 60_000
 
@@ -341,7 +385,14 @@ export const reserve = internalMutation({
   args: {
     userId: v.id('users'),
     kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
-    amount: v.string(),
+    /** Practice money this grant gives, in US cents (0 for `key`). */
+    cents: v.number(),
+    /** The price the grant's tokens are worked out at (US dollars per XLM). */
+    priceUsd: v.number(),
+    /** The tokens' margin over the cents, in percent (`PRACTICE_PRICE_MARGIN_PCT`). */
+    marginPct: v.number(),
+    /** A grant smaller than this sends nothing (the Tab's `min_deposit`). */
+    minGrantStroops: v.string(),
     devicePublicKey: v.optional(v.string()),
     /** `key` only: the proof that this browser held the key it renews. */
     renewal: v.optional(
@@ -371,6 +422,8 @@ export const reserve = internalMutation({
         raiseKeyId: number | null
         /** True when the call registers a new granted key for `devicePublicKey`. */
         newKey: boolean
+        /** Base units to send; 0 when the gift's tokens already cover it. */
+        amount: string
         /** False while the passkey account's deploy is not recorded yet. */
         deployed: boolean
       }
@@ -471,6 +524,7 @@ export const reserve = internalMutation({
     let raiseKeyId: number | null = null
     let newKey = args.kind !== 'gift'
     let renews: number | null = null
+    let amount = BigInt(0)
     if (args.kind === 'key') {
       const account = await tabAccountForReader(ctx, reader, args.chainEpoch)
       if (!account || BigInt(account.gift ?? '0') <= BigInt(0)) {
@@ -513,7 +567,47 @@ export const reserve = internalMutation({
           'Practice money comes once a day. Come back tomorrow.'
         )
       }
-      const amount = BigInt(args.amount)
+      // A money grant of this reader not indexed yet (pending, or sent and
+      // not seen): the gift's mirror lacks its tokens, so a top-up now
+      // would send them again. Nothing is held; ask again once it is seen
+      // (`PRACTICE_INDEX_WAITING`, never `PRACTICE_PENDING`, which means a
+      // reservation the server sends).
+      if (
+        mine.some(
+          (g) =>
+            g.kind !== 'key' &&
+            BigInt(g.amount) > BigInt(0) &&
+            g.indexedAt === undefined &&
+            // An operator closed its never-indexed alert: accounted for.
+            g.alertAcknowledgedAt === undefined
+        )
+      ) {
+        practiceError(
+          'PRACTICE_INDEX_WAITING',
+          'Waiting for Stellar testnet to confirm your last practice money.'
+        )
+      }
+      amount = await grantTokens(ctx, {
+        kind: args.kind,
+        userId: args.userId,
+        reader,
+        chainEpoch: args.chainEpoch,
+        cents: args.cents,
+        priceUsd: args.priceUsd,
+        marginPct: args.marginPct,
+        minGrant: BigInt(args.minGrantStroops),
+        // Acknowledged and never indexed: counted as landed (the safe side
+        // for the treasury), since the mirror never shows its tokens.
+        unseen: mine
+          .filter(
+            (g) =>
+              g.kind !== 'key' &&
+              g.status === 'sent' &&
+              g.indexedAt === undefined &&
+              g.alertAcknowledgedAt !== undefined
+          )
+          .reduce((n, g) => n + BigInt(g.amount), BigInt(0)),
+      })
       const given = await dayRow(ctx, day)
       if (
         (given ? BigInt(given.givenStroops) : BigInt(0)) + amount >
@@ -605,12 +699,19 @@ export const reserve = internalMutation({
         )
       }
     }
-    if (args.kind !== 'key') await addGiven(ctx, day, BigInt(args.amount))
+    if (amount > BigInt(0)) await addGiven(ctx, day, amount)
+    // The cents are counted from the first grant, before it is confirmed:
+    // a tip taken before its confirmation is recorded is counted as spent
+    // against zero cents, so it is refused and the figure never reads more
+    // than can be tipped. The grant's cents are added when it is confirmed.
+    if (args.kind === 'session')
+      await ensurePracticeCents(ctx, args.userId, args.now)
     const grantId = await ctx.db.insert('practiceGrants', {
       userId: args.userId,
       reader,
       kind: args.kind,
-      amount: args.kind === 'key' ? '0' : args.amount,
+      amount: amount.toString(),
+      ...(args.kind !== 'key' ? { cents: args.cents } : {}),
       ...(newKey && args.devicePublicKey
         ? { devicePublicKey: args.devicePublicKey }
         : {}),
@@ -628,7 +729,14 @@ export const reserve = internalMutation({
       createdAt: args.now,
       updatedAt: args.now,
     })
-    return { grantId, reader, raiseKeyId, newKey, deployed }
+    return {
+      grantId,
+      reader,
+      raiseKeyId,
+      newKey,
+      deployed,
+      amount: amount.toString(),
+    }
   },
 })
 
@@ -683,7 +791,13 @@ export const markSigned = internalMutation({
 export const finish = internalMutation({
   args: {
     grantId: v.id('practiceGrants'),
-    txHash: v.string(),
+    /** The transaction that landed; absent with `noSend`. */
+    txHash: v.optional(v.string()),
+    /**
+     * A daily grant whose tokens were already there: nothing was sent, so
+     * there is no event to index and no transaction to look up.
+     */
+    noSend: v.optional(v.boolean()),
     keyId: v.optional(v.number()),
     ledger: v.optional(v.number()),
     now: v.number(),
@@ -691,15 +805,52 @@ export const finish = internalMutation({
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.grantId)
     if (!row || row.status !== 'pending') return
+    if (!args.noSend && !args.txHash) {
+      practiceError('PRACTICE_BAD_STATE', 'A sent grant needs its transaction.')
+    }
+    // Only a gift that raises a live key sends nothing: no money, no hash,
+    // no new device key, and the raised key's id.
+    if (
+      args.noSend &&
+      (BigInt(row.amount) !== BigInt(0) ||
+        row.txHash ||
+        row.devicePublicKey ||
+        row.keyId === undefined)
+    ) {
+      practiceError('PRACTICE_BAD_STATE', 'This grant sends money.')
+    }
     await ctx.db.patch(args.grantId, {
       status: 'sent',
-      txHash: args.txHash,
+      ...(args.txHash ? { txHash: args.txHash } : {}),
+      // Nothing on chain to wait for: never a never-indexed alert.
+      ...(args.noSend ? { indexedAt: args.now } : {}),
       ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
       ...(args.ledger !== undefined ? { ledger: args.ledger } : {}),
       updatedAt: args.now,
     })
+    // The cents count once, when the grant is confirmed.
+    if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
   },
 })
+
+async function ensurePracticeCents(
+  ctx: MutationCtx,
+  userId: Id<'users'>,
+  now: number
+) {
+  const row = await ctx.db
+    .query('practiceCents')
+    .withIndex('by_user', (q) => q.eq('userId', userId))
+    .unique()
+  if (!row) {
+    await ctx.db.insert('practiceCents', {
+      userId,
+      grantedCents: 0,
+      spentCents: 0,
+      updatedAt: now,
+    })
+  }
+}
 
 /**
  * Closes a grant as failed and returns its amount to the day's budget. A
@@ -727,6 +878,8 @@ export const fail = internalMutation({
         })
       )
       await ctx.db.patch(args.grantId, { status: 'sent', updatedAt: args.now })
+      // It landed: its cents count, as `finish` would have counted them.
+      if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
       return
     }
     // Before the status changes, so a first seeding of the total counts it.
@@ -932,5 +1085,21 @@ export const acknowledgeAlerts = internalMutation({
       })
     )
     return { events, grants }
+  },
+})
+
+/** True when the index has applied every event up to `ledger`. */
+export const indexedThrough = internalQuery({
+  args: { ledger: v.number(), chainEpoch: v.string() },
+  handler: async (ctx, args): Promise<boolean> => {
+    // Practice money is testnet only (`practiceConfig`); the current
+    // epoch's cursor, never another epoch's.
+    const cursor = (
+      await ctx.db
+        .query('chainCursor')
+        .withIndex('by_network', (q) => q.eq('network', 'TESTNET'))
+        .collect()
+    ).find((c) => c.chainEpoch === args.chainEpoch)
+    return cursor !== undefined && cursor.lastLedger >= args.ledger
   },
 })
