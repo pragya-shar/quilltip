@@ -186,12 +186,17 @@ The tokens behind it carry a margin for price moves:
   readiness checks and the signed-out offer size a first grant as the gift
   plus the margin.
 - A money grant waits while one of the reader's money grants is not yet
-  seen by the index (pending, or sent and not indexed, unless an operator
-  acknowledged its alert): the gift's mirror does not show those tokens yet,
-  so a top-up would send them again. The answer is `PRACTICE_PENDING`
-  ("Waiting for Stellar testnet to confirm your last practice money."), and
-  nothing is held; asking again after the index catches up goes through.
-  Only a daily grant can meet this: a first grant has no grant before it.
+  seen by the index (pending, or sent and not indexed): the gift's mirror
+  does not show those tokens yet, so a top-up would send them again. The
+  answer is `PRACTICE_INDEX_WAITING` ("Waiting for Stellar testnet to
+  confirm your last practice money."): nothing is held, so ask again once
+  the last grant is seen. It is never `PRACTICE_PENDING`, which means a
+  reservation the server sends. Only a daily grant can meet this: a first
+  grant has no grant before it.
+- A sent grant never indexed whose alert an operator acknowledged no longer
+  makes the reader wait. It is counted as landed, the safe side for the
+  treasury: its amount is added to the gift's tokens when the next top-up
+  is sized, so the top-up does not send those tokens again.
 - A grant that was closed as failed and then found to have landed (its
   event seen) closes as sent and counts its cents, on both paths: the
   reconciler's `fail` and the indexer's match.
