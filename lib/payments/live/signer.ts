@@ -19,6 +19,7 @@ import { deviceKeyView, type DeviceKeyView } from '@/lib/tab-ui/key-plan'
 import { keysThatCount, sentKeyRequests } from '@/lib/addMoney/keyRequests'
 import { retireAfterBind } from '@/lib/addMoney/retire'
 import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
+import { scopeKeysBound } from '@/lib/addMoney/keyReservation'
 import type { OutboxEntry } from '../outbox'
 import { sendBalanceTip, type BalanceTipDeps } from '../tip'
 
@@ -108,6 +109,16 @@ export function createSigner(readerAddress: string): Signer {
           devices.map((d) => ({ keyId: d.keyId, publicKey: d.publicKey }))
         )
         const held = await keys.list(scope)
+        // A setup of this page whose key is now bound ends here too.
+        scopeKeysBound(
+          scope.tabContractId,
+          scope.readerAddress,
+          new Set(
+            held
+              .filter((k) => k.info.keyIds.length > 0)
+              .map((k) => k.info.publicKey.toLowerCase())
+          )
+        )
         noteSeenKeyIds(
           scope.tabContractId,
           scope.readerAddress,
