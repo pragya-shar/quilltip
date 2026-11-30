@@ -37,6 +37,10 @@ const ALLOWED: Record<string, string> = {
     'the sign-in link with no script; with one, every press is handled',
   'system/gallery/Gallery.tsx: <a href=':
     'the gallery index, to a place on this page',
+  'components/signin/sheets/ConfirmYou.tsx: location.assign(':
+    'sign-out ("Not you?"): no copy of the session may stay in memory',
+  'components/write/sheets/WalletPickerSheet.tsx: <a href=':
+    "a wallet's install page, another site, in a new tab",
 }
 
 /** Known full loads to an in-app route, to be removed. */
@@ -46,6 +50,8 @@ const KNOWN: Record<string, string> = {
   'components/read/ArticleView.tsx: <a href=':
     'known: a full load to an in-app route',
   'shell/BalanceItem.tsx: <a href=': 'known: a full load to an in-app route',
+  'components/write/editor/EditorApp.tsx: location.assign(':
+    'known: a full load to the sign-in page when the sign-in sheet does not open',
 }
 
 /**
@@ -55,9 +61,10 @@ const KNOWN: Record<string, string> = {
  */
 const LEGACY_LINKS: Record<string, string> = {
   '/dashboard/stats': 'earnings',
+  '/dashboard/wallet':
+    "confirming the receiving address (Write's tips, lib/drafts/tipsRegistrar): only the wallet page does it yet",
   '/dashboard/tab': 'the tab page',
   '/terms': 'terms of use',
-  '/write': 'the editor',
   '/{handle}': "a writer's page",
 }
 
