@@ -1136,6 +1136,28 @@ describe('the ranking reads no stored earnings (#818)', () => {
     expect(earningsReadsOnPath(real)).toEqual([])
   })
 
+  /** The declarations a finding names, without the reason. */
+  const at = (found: string[]) => [
+    ...new Set(found.map((f) => f.split(': ')[0])),
+  ]
+  const PANEL = `import type { QueryCtx } from '../_generated/server'
+export async function panel(ctx: QueryCtx) {
+  return ctx.db.query('authorEarnings').first()
+}
+`
+  const inTallies = (line: string, sources = real) =>
+    edit2(
+      sources,
+      'convex/lib/rankingReads.ts',
+      '  const isFlagged = flagLookup(ctx)\n',
+      `  const isFlagged = flagLookup(ctx)\n  ${line}\n`
+    )
+  const withImport = (sources: ReadonlyMap<string, string>, line: string) =>
+    new Map(sources).set(
+      'convex/lib/rankingReads.ts',
+      `${line}\n${sources.get('convex/lib/rankingReads.ts')}`
+    )
+
   it('catches a read in the reading-room tally path of listArticles', () => {
     const anchor =
       'const { tallies, meta } = await readRankingTallies(ctx, window)'
@@ -1144,7 +1166,7 @@ describe('the ranking reads no stored earnings (#818)', () => {
       anchor,
       `${anchor}\n        await ctx.db.query('authorEarnings').first()`
     )
-    expect(earningsReadsOnPath(sources)).toEqual([
+    expect(at(earningsReadsOnPath(sources))).toEqual([
       'convex/articles.ts#listArticles',
     ])
   })
@@ -1160,7 +1182,7 @@ describe('the ranking reads no stored earnings (#818)', () => {
       'convex/articles.ts',
       `${sources.get('convex/articles.ts')}\nasync function loadPanel(ctx: QueryCtx) {\n  return ctx.db.query('authorEarnings').first()\n}\n`
     )
-    expect(earningsReadsOnPath(sources)).toEqual([
+    expect(at(earningsReadsOnPath(sources))).toEqual([
       'convex/articles.ts#loadPanel',
     ])
   })
@@ -1178,10 +1200,116 @@ describe('the ranking reads no stored earnings (#818)', () => {
       "import { roundCents } from './authorEarnings'",
       "import { roundCents, writerShareCents } from './authorEarnings'"
     )
-    const found = earningsReadsOnPath(sources)
+    const found = at(earningsReadsOnPath(sources))
     expect(found).toContain('convex/lib/authorEarnings.ts#writerShareCents')
     for (const name of found)
       expect(name).toMatch(/^convex\/lib\/authorEarnings\.ts#/)
+  })
+
+  it('follows a namespace import', () => {
+    const sources = withImport(
+      inTallies('await zz.panel(ctx)'),
+      "import * as zz from './zzPanel'"
+    ).set('convex/lib/zzPanel.ts', PANEL)
+    expect(at(earningsReadsOnPath(sources))).toEqual([
+      'convex/lib/zzPanel.ts#panel',
+    ])
+  })
+
+  it('follows a default import', () => {
+    const sources = withImport(
+      inTallies('await zz(ctx)'),
+      "import zz from './zzPanel'"
+    ).set(
+      'convex/lib/zzPanel.ts',
+      PANEL.replace('export async function', 'export default async function')
+    )
+    expect(at(earningsReadsOnPath(sources))).toEqual([
+      'convex/lib/zzPanel.ts#default',
+      'convex/lib/zzPanel.ts#panel',
+    ])
+  })
+
+  it('fails on an import it cannot follow', () => {
+    const sources = withImport(
+      inTallies('await panel(ctx)'),
+      "import { panel } from './noSuchModule'"
+    )
+    expect(earningsReadsOnPath(sources)).toEqual([
+      'convex/lib/rankingReads.ts#readRankingTallies: import not followed: ./noSuchModule',
+    ])
+  })
+
+  it('catches a table name in a template literal, or computed', () => {
+    expect(
+      at(
+        earningsReadsOnPath(
+          inTallies('await ctx.db.query(`authorEarnings`).first()')
+        )
+      )
+    ).toEqual(['convex/lib/rankingReads.ts#readRankingTallies'])
+    const computed = earningsReadsOnPath(
+      inTallies(
+        "const table = ['author', 'Earnings'].join(''); await ctx.db.query(table as 'tips').first()"
+      )
+    )
+    expect(computed).toEqual([
+      expect.stringMatching(
+        /^convex\/lib\/rankingReads\.ts#readRankingTallies: table name not a plain literal/
+      ),
+    ])
+  })
+
+  it('follows a class and its static methods', () => {
+    const sources = edit2(
+      inTallies('await Panel.read(ctx)'),
+      'convex/lib/rankingReads.ts',
+      'export type WindowArticle',
+      "class Panel {\n  static async read(ctx: QueryCtx) {\n    return ctx.db.query('authorEarnings').first()\n  }\n}\n\nexport type WindowArticle"
+    )
+    expect(at(earningsReadsOnPath(sources))).toEqual([
+      'convex/lib/rankingReads.ts#Panel',
+    ])
+  })
+
+  it('catches a stored figure read by brackets, literal or computed', () => {
+    const anchor = '  const { rules } = input\n'
+    const literal = edit(
+      'convex/lib/browseRankingTally.ts',
+      anchor,
+      `${anchor}  void (input as Record<string, unknown>)['tipCount']\n`
+    )
+    expect(at(earningsReadsOnPath(literal))).toEqual([
+      'convex/lib/browseRankingTally.ts#tallyArticleTips',
+    ])
+    const computed = edit(
+      'convex/lib/browseRankingTally.ts',
+      anchor,
+      `${anchor}  const k = 'tip' + 'Count'\n  void (input as Record<string, unknown>)[k]\n`
+    )
+    expect(earningsReadsOnPath(computed)).toEqual([
+      expect.stringMatching(
+        /^convex\/lib\/browseRankingTally\.ts#tallyArticleTips: computed read/
+      ),
+    ])
+  })
+
+  it("follows articles.ts's default import of the schema when the path uses it", () => {
+    // Not on the path today.
+    expect([...rankingPath(real).keys()]).not.toContain(
+      'convex/schema.ts#default'
+    )
+    // If a ranking function used it, the guard would read the schema's
+    // default export, which names the earnings table, and fail.
+    const anchor = '    const ranked = rankWindowOrder(window, view, {'
+    const sources = edit(
+      'convex/articles.ts',
+      anchor,
+      `    void schema.tables\n${anchor}`
+    )
+    expect(at(earningsReadsOnPath(sources))).toEqual([
+      'convex/schema.ts#default',
+    ])
   })
 })
 
