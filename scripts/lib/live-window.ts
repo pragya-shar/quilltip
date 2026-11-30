@@ -262,6 +262,28 @@ export const isNote: ArgCheck = (v) =>
     ? null
     : 'must be a printable note of up to 500 characters'
 
+/** A Stellar transaction hash: 64 lower-case hex characters. */
+const isTxHash: ArgCheck = (v) =>
+  typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
+    ? null
+    : 'must be a transaction hash (64 lower-case hex characters)'
+
+/**
+ * A note kept on a practice grant: a printable note (`isNote`) that is not
+ * only spaces and holds no "@" and no strkey-shaped token (an account,
+ * contract, muxed or secret key). It cannot check the whole rule (no
+ * personal data); it stops the two obvious slips.
+ */
+const isPracticeNote: ArgCheck = (v) =>
+  isNote(v) ??
+  ((v as string).trim() === ''
+    ? 'must not be only spaces'
+    : (v as string).includes('@')
+      ? 'must not contain an email address'
+      : /[GCMS][A-Z2-7]{55}/.test(v as string)
+        ? 'must not contain an account or key'
+        : null)
+
 const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
 
 /** CRC16-XModem, the checksum of a Stellar strkey. */
@@ -534,6 +556,13 @@ export const LIVE_WINDOW_FUNCTION_SHAPES: Readonly<
   'auth:applyEmailKey': {
     args: { accountId: isDocumentId },
     required: ['accountId'],
+  },
+  // Practice money, "A grant stuck pending": closes one pending grant past
+  // its signed time bound that the reconciler could not resolve. The note
+  // says what was found, with no address or other personal data.
+  'practiceStore:closeStuckGrant': {
+    args: { txHash: isTxHash, note: isPracticeNote },
+    required: ['txHash', 'note'],
   },
 }
 

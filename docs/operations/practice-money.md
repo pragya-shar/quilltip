@@ -362,3 +362,37 @@ comes, the reader is one grant short (later tips can be refused as
 `TAB_GIFT_TOPPING_UP`) and the treasury is whole. If its event is indexed
 later, the indexer reopens it as sent (`failed_landed`), credits only its
 cents (its amount was never given back), and raises the alert.
+
+On the live deployment it is a window operation, with a new window approval
+([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
+`bun scripts/live-window.ts run convex-run practiceStore:closeStuckGrant '{"txHash":"<hash>","note":"<what was found>"}'`.
+Before the call, read the current epoch's index cursor and check that its
+`lastLedgerCloseTime` is more than 10 minutes past the grant's `maxTime`. A
+cursor of another epoch does not count. With no cursor for the current epoch,
+or one not far enough past the bound, the call refuses
+(`PRACTICE_BAD_STATE`). The window accepts exactly
+these two arguments, and refuses every other shape:
+
+- the hash is 64 lower-case hex characters;
+- the note is printable ASCII, 1 to 500 characters, not only spaces, with no
+  "@" and no account or key.
+
+After the call, read only these fields of the grant row, by its hash:
+
+- `status` is `failed`, `error` is `PRACTICE_CLOSED_UNKNOWN`,
+  `closedUnknownAt` is set, and `alertNote` is the note;
+- `txHash` and `amount` are unchanged;
+- the practice counts show one `pending` grant fewer and one `failed` more;
+- the grant's day (`practiceDays.givenStroops` for its `day`) and
+  `practiceTotals` are unchanged, and so are the reader's caps;
+- the reader's next grant no longer answers `PRACTICE_INDEX_WAITING`;
+- the logs hold one `PRACTICE_GRANT_CLOSED_UNKNOWN` with the hash.
+
+A refusal is written or logged nowhere. It is one of:
+
+- `PRACTICE_INVALID`: the note is empty after trimming;
+- `PRACTICE_BAD_STATE`: no grant with that hash, a grant that is not
+  pending, one the index has already seen (`indexedAt` set), a `maxTime` of
+  0 or none, a first grant ("A first grant cannot be closed yet.", checked
+  before the cursor), no cursor for the current epoch, or a cursor not far
+  enough past the bound.
