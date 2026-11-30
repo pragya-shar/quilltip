@@ -101,7 +101,30 @@ export const TabError = {
    * `grant_gift` with no amount, other than `GiftKey::New` onto an
    * unspent gift.
    */
-  52 : { message: "GrantNothingToKey" }
+  52 : { message: "GrantNothingToKey" },
+  /**
+   * A grant while the admin has set no grant limits (`set_grant_limits`).
+   */
+  53 : { message: "GrantLimitsUnset" },
+  /**
+   * A grant that would take the day's grants above `daily_cap`.
+   */
+  54 : { message: "GrantDailyCapReached" },
+  /**
+   * A grant that would take the reader's grants in all above `reader_cap`.
+   */
+  55 : { message: "GrantReaderCapReached" },
+  /**
+   * `key_cap` reached. From `grant_session`: the gift's `amount` or its
+   * `spend_limit` is above `key_cap` (a settings mismatch). From
+   * `grant_gift` with `Raise`: the live key is already at `key_cap`, and a
+   * `New` key is the way on. A `New` key is capped, never refused.
+   */
+  56 : { message: "GrantKeyCapExceeded" },
+  /**
+   * `set_grant_limits` with a limit that is not positive.
+   */
+  57 : { message: "InvalidGrantLimits" }
 }
 
 /**
@@ -253,6 +276,18 @@ export interface GrantKeyRaisedEvent {
 }
 
 /**
+ * The admin set the grant limits (`set_grant_limits`).
+ */
+export interface GrantLimitsSetEvent {
+  name: "GrantLimitsSet";
+  data: {
+    daily_cap?: bigint;
+    reader_cap?: bigint;
+    key_cap?: bigint;
+  };
+}
+
+/**
  * A grantor registered a device key that spends gift only: `grant_session`
  * (a first balance, cap at most the gift), or `grant_gift` with
  * `GiftKey::New` (cap the whole gift after the call; `amount` may be 0, a
@@ -347,6 +382,15 @@ export interface Voucher {
 }
 
 /**
+ * The grants of one grant day. A grant day is the ledger's close time in
+ * whole days since the Unix epoch, `timestamp / 86_400`: a UTC day.
+ */
+export interface GrantDay {
+  day: bigint;
+  given: bigint;
+}
+
+/**
  * Struct: TabConfig
  */
 export interface TabConfig {
@@ -369,6 +413,25 @@ export interface SessionKey {
   spend_limit: bigint;
   spent: bigint;
   valid_until: number;
+}
+
+/**
+ * Limits on grants, set by the admin only (`set_grant_limits`). A grantor
+ * cannot change them.
+ */
+export interface GrantLimits {
+  /**
+   * The most all grants together may give in one grant day.
+   */
+  daily_cap: bigint;
+  /**
+   * The highest `spend_limit` a granted key may have.
+   */
+  key_cap: bigint;
+  /**
+   * The most all grants together may give one reader, ever.
+   */
+  reader_cap: bigint;
 }
 
 /**
@@ -512,5 +575,5 @@ export const PausableError = {
    */
   1001 : { message: "ExpectedPause" }
 }
-    export type ContractEvent = ClaimedEvent | MigratedEvent | DepositedEvent | LimitsSetEvent | WithdrawnEvent | KeyRevokedEvent | TabSettledEvent | AcceptorSetEvent | GiftGrantedEvent | TreasurySetEvent | KeyRegisteredEvent | GrantKeyRaisedEvent | SessionGrantedEvent | VoucherSkippedEvent | WithdrawStartedEvent | WithdrawCancelledEvent | RoleGrantedEvent | RoleRevokedEvent | RoleAdminChangedEvent | AdminTransferCompletedEvent | AdminTransferInitiatedEvent | PausedEvent | UnpausedEvent;
+    export type ContractEvent = ClaimedEvent | MigratedEvent | DepositedEvent | LimitsSetEvent | WithdrawnEvent | KeyRevokedEvent | TabSettledEvent | AcceptorSetEvent | GiftGrantedEvent | TreasurySetEvent | KeyRegisteredEvent | GrantKeyRaisedEvent | GrantLimitsSetEvent | SessionGrantedEvent | VoucherSkippedEvent | WithdrawStartedEvent | WithdrawCancelledEvent | RoleGrantedEvent | RoleRevokedEvent | RoleAdminChangedEvent | AdminTransferCompletedEvent | AdminTransferInitiatedEvent | PausedEvent | UnpausedEvent;
     

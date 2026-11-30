@@ -146,3 +146,11 @@ pub struct GrantKeyRaised {
     pub key_id: u32,
     pub spend_limit: i128,
 }
+
+/// The admin set the grant limits (`set_grant_limits`).
+#[contractevent(data_format = "map")]
+pub struct GrantLimitsSet {
+    pub daily_cap: i128,
+    pub reader_cap: i128,
+    pub key_cap: i128,
+}

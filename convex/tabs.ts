@@ -49,6 +49,7 @@ import {
   voidEpochPairs,
 } from './lib/chain/tabLedger'
 import { requireTabReady } from './lib/chain/tabReadiness'
+import { tipRequestStates } from './lib/chain/tipRequestState'
 import { verifiedStellarAddress } from './lib/walletVerification'
 
 const receiptValidator = v.object({
@@ -267,6 +268,29 @@ const keyArgs = {
   spendLimit: v.string(),
   extractable: v.boolean(),
 }
+
+/**
+ * What the server knows about this reader's tips, by request id: accepted
+ * (with the receipt's own facts), still open, closed, or nothing prepared.
+ * A device asks it when it lost the answer to a submit, so a tip ends as
+ * sent or as a confirmed refusal, never on a guess. A mutation, so "closed"
+ * is decided at the server's current time, not a cached read. Reads only.
+ */
+export const checkTipRequests = mutation({
+  args: {
+    requestIds: v.array(v.string()),
+    prepareIds: v.optional(v.array(v.string())),
+  },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx)
+    return tipRequestStates(ctx, {
+      userId,
+      requestIds: args.requestIds,
+      prepareIds: args.prepareIds,
+      now: Date.now(),
+    })
+  },
+})
 
 /** `Tab.open_session`: deposit and first key in one call. */
 export const prepareOpen = mutation({

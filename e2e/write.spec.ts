@@ -753,7 +753,7 @@ test.describe('the desk', () => {
     // Tips are testnet here, and the desk says so beside them.
     await expect(
       page.getByText(
-        'Quilltip runs on Stellar testnet. Tips are practice money.'
+        'Quilltip runs on Stellar testnet. Tips have no cash value.'
       )
     ).toBeVisible()
     await startDraft(page)
@@ -1079,8 +1079,11 @@ test.describe('the editor', () => {
     await page.getByRole('menuitem', { name: 'Remove link' }).click()
     await expect(body(page).locator('a')).toHaveCount(0)
     await expect(body(page)).toContainText('Linked words')
-    // Nothing selected: the marks are not offered.
+    // Nothing selected: the marks are not offered. The editor has just
+    // taken focus back from the menu: collapse the selection after its own
+    // focus check, which would put the stored selection back over it.
     await expect(body(page)).toBeFocused()
+    await afterFocusCheck(page)
     await page.keyboard.press('ArrowRight')
     await style.click()
     await expect(page.getByRole('menuitem', { name: 'Bold' })).toHaveCount(0)
@@ -3207,5 +3210,36 @@ test.describe('the system rules', () => {
       expect(gaps.start).toBeLessThan(2)
       expect(gaps.end).toBeGreaterThan(20)
     }
+  })
+})
+
+test.describe('a refusal that names a part', () => {
+  test('at 360 px a long quoted word wraps, and nothing is wider than the screen', async ({
+    context,
+    page,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 780 })
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'It was a good shelf. Oak.')
+    await expect(status(page)).toHaveText('Saved')
+    const word = 'Unbrokenwordwithnospacesatallanywhere12…'
+    const part = `the highlight on “${word}”`
+    await control(
+      `/__refuse?name=write:publish&code=document-not-readable&part=${encodeURIComponent(part)}`
+    )
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(
+      sheet.getByText(
+        `Readers would not see ${part}. Remove it, then publish. Open Read it to see what they would get. Nothing was published.`
+      )
+    ).toBeVisible()
+    const overflow = await horizontalOverflow(page)
+    expect(overflow.offenders).toEqual([])
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
+    await control('/__refuse?name=write:publish')
   })
 })

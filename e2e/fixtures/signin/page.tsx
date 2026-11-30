@@ -47,6 +47,13 @@ const pages: Record<string, () => React.ReactNode> = {
         returnTo={returnTo}
         plan={plan}
         initialMode={query.get('mode') === 'create' ? 'create' : 'sign-in'}
+        // `?first-paint=open|closed` stands in for the server's read of the
+        // passkey switch; without it the form knows nothing at mount.
+        passkeyRegistration={
+          query.has('first-paint')
+            ? query.get('first-paint') === 'open'
+            : undefined
+        }
       />
       <SignOutButton />
     </div>

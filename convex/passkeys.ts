@@ -564,10 +564,32 @@ const verifiedValidator = v.object({
 export function registrationOpen(
   env: Record<string, string | undefined> = process.env
 ) {
-  if (env.PASSKEY_REGISTRATION !== 'open') {
+  if (!isRegistrationOpen(env)) {
     fail('PASSKEY_UNAVAILABLE', 'Passkeys are not set up here.')
   }
 }
+
+/** The same switch as `registrationOpen`, as a value. */
+export function isRegistrationOpen(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return env.PASSKEY_REGISTRATION === 'open'
+}
+
+/**
+ * Whether passkeys can be made here, for the sign-in screen's order: open,
+ * the passkey leads; closed, the email form leads and the passkey stays as a
+ * quiet way in for people who already have one. Public, like the switch's
+ * effect: a closed switch already answers every registration with
+ * `PASSKEY_UNAVAILABLE`. Open says only that the switch is on: a
+ * registration can still be refused (no sponsor key, new accounts paused,
+ * the caller's limit).
+ */
+export const registrationIsOpen = query({
+  args: {},
+  returns: v.boolean(),
+  handler: async () => isRegistrationOpen(),
+})
 
 /**
  * The sponsor's public key: the deployer of new passkey accounts, so part of

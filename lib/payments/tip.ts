@@ -104,22 +104,35 @@ export async function sendBalanceTip(
   // Once a save failed, this flow sends nothing more: no submit, and no new
   // prepare after the refusal.
   let unsaved = false
+  // The voucher whose save last held: its resends are not saved again.
+  let lastSaved: unknown = null
   return runTabTip(
     {
       prepareTip: (args) =>
         unsaved ? Promise.reject(notSaved()) : deps.prepareTip(args),
       submitTip: async (args) => {
-        let saved = false
-        try {
-          saved = deps.saveSubmit(current, args as SignedSubmit)
-        } catch {
-          saved = false
+        // The share link the reader came from goes inside the signed
+        // argument, so a resume, a resend or a reconciliation sends the same.
+        const submit: SignedSubmit = entry.shareCode
+          ? { ...(args as SignedSubmit), shareCode: entry.shareCode }
+          : (args as SignedSubmit)
+        // A resend of the same voucher is already saved: saving it again
+        // could fail after the first submit left, and must not read as
+        // "never sent".
+        if (args !== lastSaved) {
+          let saved = false
+          try {
+            saved = deps.saveSubmit(current, submit)
+          } catch {
+            saved = false
+          }
+          if (!saved) {
+            unsaved = true
+            throw notSaved()
+          }
+          lastSaved = args
         }
-        if (!saved) {
-          unsaved = true
-          throw notSaved()
-        }
-        return deps.submitTip(args)
+        return deps.submitTip(submit)
       },
       sign: deps.sign,
       commit: deps.commit,
