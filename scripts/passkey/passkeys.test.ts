@@ -28,6 +28,8 @@ import { passkeyAccountOf } from '../../convex/lib/passkey/accountOf'
 import {
   ACCOUNTS_PER_DAY,
   ACCOUNTS_PER_HOUR,
+  LATE_COMMIT_MARGIN_MS,
+  LOST_OUTCOME_RETRY_MS,
   ADD_PASSKEY_SESSION_MAX_AGE_MS,
   CHALLENGES_PER_WINDOW,
 } from '../../convex/passkeys'
@@ -602,6 +604,207 @@ describe('create a passkey account', () => {
   })
 })
 
+describe('what became of a lost passkey (lostPasskeyOutcome)', () => {
+  const outcome = (t: T, challengeId: string, credentialId: string) =>
+    t.mutation(api.passkeys.lostPasskeyOutcome, { challengeId, credentialId })
+
+  it('account: the passkey this challenge made has its account here', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    await register(t, r.begun.challengeId, r.response)
+    expect(await outcome(t, r.begun.challengeId, r.credential.id)).toEqual({
+      outcome: 'account',
+    })
+    const row = await t.run((ctx) => ctx.db.get(r.begun.challengeId))
+    expect(row?.outcome).toBe('account')
+  })
+
+  it('wait while the challenge may still be answered; none once it has ended unused', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+    try {
+      const t = newTest()
+      const r = await registration(t)
+      expect(LATE_COMMIT_MARGIN_MS).toBe(60_000)
+      const ends = r.begun.expiresAt
+      vi.setSystemTime(ends - 60_000)
+      expect(await outcome(t, r.begun.challengeId, r.credential.id)).toEqual({
+        outcome: 'wait',
+        retryInMs: 121_000,
+      })
+      // At the end, and for a minute after it, a use that began before the
+      // end may still commit: wait.
+      for (const at of [ends, ends + 59_000, ends + LATE_COMMIT_MARGIN_MS]) {
+        vi.setSystemTime(at)
+        expect(
+          (await outcome(t, r.begun.challengeId, r.credential.id)).outcome
+        ).toBe('wait')
+      }
+      vi.setSystemTime(ends + 61_000)
+      expect(await outcome(t, r.begun.challengeId, r.credential.id)).toEqual({
+        outcome: 'none',
+      })
+      // And truly none: the answer is refused now.
+      expect(
+        await errorCode(register(t, r.begun.challengeId, r.response))
+      ).toBe('CHALLENGE_EXPIRED')
+      expect((await counts(t)).users).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('none once the answer that used the challenge was refused, and recorded so', async () => {
+    const t = newTest()
+    // The challenge is issued below the cap; the cap is full when it is used.
+    const s = await registration(t)
+    await t.run((ctx) =>
+      ctx.db.insert('rateLimits', {
+        key: 'passkey-accounts:hour',
+        windowStart: Date.now(),
+        count: ACCOUNTS_PER_HOUR,
+      })
+    )
+    expect(await errorCode(register(t, s.begun.challengeId, s.response))).toBe(
+      'ACCOUNTS_PAUSED'
+    )
+    const row = await t.run((ctx) => ctx.db.get(s.begun.challengeId))
+    expect(row?.usedAt).toBeDefined()
+    expect(row?.outcome).toBe('refused')
+    expect(await outcome(t, s.begun.challengeId, s.credential.id)).toEqual({
+      outcome: 'none',
+    })
+  })
+
+  it('wait while a used answer is being handled (no passkey, nothing recorded)', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    await t.run((ctx) =>
+      ctx.db.patch(r.begun.challengeId, { usedAt: Date.now() })
+    )
+    expect(LOST_OUTCOME_RETRY_MS).toBe(10_000)
+    expect(await outcome(t, r.begun.challengeId, r.credential.id)).toEqual({
+      outcome: 'wait',
+      retryInMs: LOST_OUTCOME_RETRY_MS,
+    })
+  })
+
+  it('a resend refused as used never marks a challenge that made the account', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    await register(t, r.begun.challengeId, r.response)
+    expect(await errorCode(register(t, r.begun.challengeId, r.response))).toBe(
+      'CHALLENGE_USED'
+    )
+    const row = await t.run((ctx) => ctx.db.get(r.begun.challengeId))
+    expect(row?.outcome).toBe('account')
+  })
+
+  it("another account's passkey with this challenge is not account", async () => {
+    const t = newTest()
+    const made = await registration(t)
+    await register(t, made.begun.challengeId, made.response)
+    // Someone's own unused challenge, paired with a known credential id.
+    const mine = await registration(t)
+    expect(
+      (await outcome(t, mine.begun.challengeId, made.credential.id)).outcome
+    ).toBe('wait')
+  })
+
+  it('unknown for a challenge that is not a registration here, or is gone; never none', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    const signIn = await t.mutation(api.passkeys.beginSignIn, {
+      origin: ORIGIN,
+    })
+    for (const id of ['not-an-id', signIn.challengeId]) {
+      expect(await outcome(t, id, r.credential.id)).toEqual({
+        outcome: 'unknown',
+      })
+    }
+    // Pruned a day after it ended.
+    await t.run((ctx) => ctx.db.delete(r.begun.challengeId))
+    expect(await outcome(t, r.begun.challengeId, r.credential.id)).toEqual({
+      outcome: 'unknown',
+    })
+  })
+
+  it('account when the challenge recorded one, even asked with another passkey', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    await t.run((ctx) =>
+      ctx.db.patch(r.begun.challengeId, {
+        usedAt: Date.now(),
+        outcome: 'account',
+      })
+    )
+    expect(
+      await outcome(t, r.begun.challengeId, 'BBBBBBBBBBBBBBBBBBBBBB')
+    ).toEqual({ outcome: 'account' })
+  })
+
+  it('unknown for a challenge of another purpose, even one with a user handle', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    const add = await t.run((ctx) =>
+      ctx.db.insert('passkeyChallenges', {
+        purpose: 'add',
+        challenge: 'x',
+        origin: ORIGIN,
+        rpId: RP,
+        userHandle: 'h',
+        issuedAt: Date.now() - 10 * 60_000,
+        expiresAt: Date.now() - 5 * 60_000,
+      })
+    )
+    expect(await outcome(t, add, r.credential.id)).toEqual({
+      outcome: 'unknown',
+    })
+  })
+
+  it('records a refusal only on a used registration challenge, never over an account', async () => {
+    const t = newTest()
+    const record = (challengeId: string) =>
+      t.mutation(internal.passkeys.recordRegistrationRefusal, { challengeId })
+    const unused = await registration(t)
+    await record(unused.begun.challengeId)
+    expect(
+      (await t.run((ctx) => ctx.db.get(unused.begun.challengeId)))?.outcome
+    ).toBeUndefined()
+    const made = await registration(t)
+    await register(t, made.begun.challengeId, made.response)
+    await record(made.begun.challengeId)
+    expect(
+      (await t.run((ctx) => ctx.db.get(made.begun.challengeId)))?.outcome
+    ).toBe('account')
+    const add = await t.run((ctx) =>
+      ctx.db.insert('passkeyChallenges', {
+        purpose: 'add',
+        challenge: 'x',
+        origin: ORIGIN,
+        rpId: RP,
+        issuedAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+        usedAt: Date.now(),
+      })
+    )
+    await record(add)
+    expect((await t.run((ctx) => ctx.db.get(add)))?.outcome).toBeUndefined()
+  })
+
+  it('refuses a credential id that is not one, and writes nothing', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    expect(await errorCode(outcome(t, r.begun.challengeId, 'short'))).toBe(
+      'PASSKEY_INVALID'
+    )
+    const before = await t.run((ctx) => ctx.db.get(r.begun.challengeId))
+    await outcome(t, r.begun.challengeId, r.credential.id)
+    expect(await t.run((ctx) => ctx.db.get(r.begun.challengeId))).toEqual(
+      before
+    )
+  })
+})
+
 describe('limits', () => {
   it('pauses new accounts at the global daily cap, before the ceremony', async () => {
     const t = newTest()
@@ -712,6 +915,7 @@ describe('limits', () => {
             userHandle: 'h',
             username: null,
             caller: null,
+            challengeId: 'unknown-challenge',
             rpId: RP,
             salt,
           })

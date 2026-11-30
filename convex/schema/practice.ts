@@ -35,6 +35,11 @@ export const practiceTables = {
      * pending at once.
      */
     beforeDeploy: v.optional(v.boolean()),
+    /**
+     * `session` grants: the credential id of the passkey that controls
+     * `reader` and made the caller's session (`practiceStore.reserve`).
+     */
+    credentialId: v.optional(v.string()),
     /** `YYYY-MM-DD`, UTC: the day whose budget the grant counts against. */
     day: v.string(),
     /**

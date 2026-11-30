@@ -69,13 +69,71 @@ Two answers, two meanings:
   request gets `PRACTICE_ACCOUNT_WAITING` and holds nothing, and a waiting
   send keeps waiting. The retries can take longer than the send's 9 minutes:
   then the send closes as `PRACTICE_DEPLOY_WAIT` and gives its amount back,
-  the caller sees no change (the sheet follows the account's stage), and
-  once the retry opens the account a new request is sent at once, with no
-  age limit for a deployed account.
+  and the caller sees no change (the sheet follows the account's stage).
+  Once the retry opens the account, a new request is sent at once (a
+  deployed account has no age limit), if its session still passes the
+  first grant's session rule below; otherwise it gets `SIGN_IN_AGAIN`.
 - At the send, the server checks again what may have changed while it
   waited: practice money switched off, the Tab's old setting, a shared
   treasury key, open alerts (read directly, not from the readiness row), the
   treasury's floor, and the account's address.
+
+## The first grant: the passkey's session and the Tab's settlement
+
+The first grant (`practice.grantFirst`) registers a device key that spends
+the gift without the reader's own signature. The server takes that key only
+from a session the reader's passkey has just made:
+
+- the passkey controls the reader's account on this network, and the
+  account signs in with that passkey only: no password or other sign-in
+  method (otherwise `PRACTICE_NOT_PASSKEY`). The first-tip sheet makes only
+  passkey-only accounts;
+- the caller's session started at, or up to 2 minutes after, the passkey's
+  last use: its registration, or a sign-in with it;
+- the session is at most 10 minutes old.
+
+Anything else gets `SIGN_IN_AGAIN`, with nothing reserved or counted. A
+passkey sign-in makes a new session that passes. Two consequences:
+
+- The rule is checked when the grant is reserved, which can be before the
+  account's deploy (above). A request answered `PRACTICE_ACCOUNT_WAITING`,
+  or a reservation closed before its deploy, is asked again later; if that
+  is more than 10 minutes after the passkey step, it gets `SIGN_IN_AGAIN`: a
+  second passkey prompt.
+- A synced passkey used on a second device moves its last use, so the first
+  device's session no longer passes. It signs in with the passkey again.
+
+The grant row keeps the passkey's credential id (`credentialId`) next to the
+user, the device key, the amount (the key's cap), the key's end
+(`validUntil`) and the request time (`createdAt`).
+
+The first grant is also refused (`PRACTICE_PAUSED`) while the Tab's
+settlement is off (`SETTLEMENT_ENABLED` is not `true`, the readiness cause
+`settlement_off`). Later gifts and new keys for an unspent gift do not check
+the session or the settlement.
+
+## The signed-out offer
+
+`practiceOffer.offer` is a public query for the first-tip sheet, before any
+account exists. It is global: nothing per user, no secret and no figure
+about the treasury. It answers `{ mode: 'grant', giftCents }` only when a
+first grant would pass the checks that do not depend on the reader:
+
+- practice money is on and its settings hold (testnet only);
+  `SPONSOR_ENABLED` and `SETTLEMENT_ENABLED` are `true`,
+  passkey registration is open (`passkeys.isRegistrationOpen`), and
+  `TAB_PRE_GRANT_WASM` is not set;
+- the sponsor's and the practice treasury's readiness rows are both ready
+  (what `sponsorStore.passkeyTipAvailable` requires), and the gift is not
+  below the Tab's minimum deposit;
+- no practice alert is open;
+- there is a current price, and room for one gift in today's budget, the
+  total budget and one reader's caps.
+
+Otherwise it answers `{ mode: 'none', giftCents: null }`. Of the Tab's
+readiness, the offer and the first grant read only `settlement_off`, from
+the setting on every call. The Tab's other readiness causes (its cached
+state, the settler, the acceptor) are checked by the tip itself.
 
 ## The gift and the Tab's minimum deposit
 
