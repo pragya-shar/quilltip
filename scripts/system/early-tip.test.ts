@@ -13,10 +13,10 @@ import {
   EARLY_TIP_LIMIT_MS,
   EARLY_TIP_MAX_CENTS,
   EARLY_TIP_PROPERTY,
-  EARLY_TIP_SCRIPT,
   EARLY_TIP_TAKEN_ATTRIBUTE,
   takeEarlyTip,
 } from '@/shell/earlyTip'
+import { EARLY_TIP_SCRIPT } from '@/shell/earlyTipScript'
 import { EARLY_PRESS_LIMIT_MS } from '@/hooks/read/useEarlyPress'
 
 const win = globalThis as unknown as Record<string, unknown>

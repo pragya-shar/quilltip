@@ -13,7 +13,7 @@ import type { StopReason } from '@/lib/stellar/v2/tab'
  * - 'unknown': anything else, the signed tip with no answer first among
  *   them, and a duplicate reference: a receipt exists for this tip's
  *   reference but differs from this submit, so only that receipt says what
- *   was sent (`phaseAfterReceipt`). A code with no row here is 'unknown': the reader is never told
+ *   was sent (`phaseAfterReceipt`, system/money/tipReceipt.ts). A code with no row here is 'unknown': the reader is never told
  *   they were not charged on a guess.
  */
 export type TipOutcome = 'sent' | 'refused' | 'unknown'
