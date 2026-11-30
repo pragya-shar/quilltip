@@ -27,6 +27,16 @@ with `npm i -g vercel@latest` (or `pnpm add -g vercel@latest`). Never commit tok
 or `.vercel` account linkage. Check protected previews through an authorized
 session rather than weakening deployment protection.
 
+### The token a balance tip moves
+
+No setting is needed: the browser takes the network's native XLM asset
+contract, committed per network in `lib/payments/tokenSetting.ts`, and signs a
+balance tip only at the price the backend lists for that contract id.
+`NEXT_PUBLIC_TOKEN_CONTRACT_ID` is an override for a Tab that moves another
+token. Set, it must be a contract id (the build stops in `next.config.ts`
+otherwise) and equal the backend's `TOKEN_CONTRACT_ID`; a different id refuses
+every balance tip before it is signed.
+
 ## Convex
 
 `bunx convex deploy` targets production by default for a locally configured

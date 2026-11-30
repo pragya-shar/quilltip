@@ -45,6 +45,13 @@ import { bindSignOutStop } from '@/lib/payments/signOutStop'
 import { targetKey } from '@/lib/payments/target'
 import { tipAmount } from '@/lib/payments/money'
 import {
+  buildTokenContractId,
+  notePrice,
+  priceForBuildToken,
+  pricePausedUntil,
+  readPriceMemory,
+} from '@/lib/payments/signBounds'
+import {
   PREPARE_KEY,
   SERVER_WINDOW_MS,
   conclude,
@@ -85,6 +92,7 @@ import {
   effectiveChoice,
   sendablePressedAmount,
   tipBlocked,
+  pendingByArticle,
   readerItemsOf,
   pageState,
   publicChoices,
@@ -736,8 +744,14 @@ export function PaymentsEngine() {
       // another pair, and each job checks again when it starts.
       if (!session || !binding || !queue || !pair || !paymentsStore.bound(pair))
         return
+      // The price of the token this build's Tab moves, never another's
+      // (lib/payments/signBounds.ts): the signer checks it again, with the
+      // writer the page was rendered with, before it signs.
+      const priced = priceForBuildToken(session, buildTokenContractId())
+      // For the balance shown at once only; the signer bounds the tip by
+      // the checked price above.
       const price = session.prices[0]?.usd ?? 0
-      const { shareCode, ...shown } = meta
+      const { shareCode, payTo, ...shown } = meta
       const entry: OutboxEntry = {
         requestId,
         userId: binding.userId,
@@ -746,6 +760,10 @@ export function PaymentsEngine() {
         passage: target.kind === 'passage' ? target.passage : null,
         amountCents: cents,
         estimate: centsToBaseUnits(cents, price).toString(),
+        ...('usd' in priced
+          ? { priceUsd: priced.usd, priceToken: priced.contractId }
+          : {}),
+        ...(payTo ? { payTo } : {}),
         createdAt: Date.now(),
         meta: shown,
         // Saved before anything is sent, so every send of it carries it.
@@ -761,8 +779,33 @@ export function PaymentsEngine() {
     [session, binding, queue, outbox, setJob, pair]
   )
 
+  // The price memory (lib/payments/signBounds.ts): a price this browser
+  // loaded at, when it passes the check against what it remembers.
+  const loadedPrice = session
+    ? priceForBuildToken(session, buildTokenContractId())
+    : null
+  const loadedUsd = loadedPrice && 'usd' in loadedPrice ? loadedPrice.usd : null
+  // Keyed by the reader's address, as the signer reads it.
+  const memoryReader = binding?.readerAddress ?? null
+  useEffect(() => {
+    if (memoryReader && loadedUsd !== null)
+      notePrice(memoryReader, loadedUsd, Date.now())
+  }, [memoryReader, loadedUsd])
+  // While the price is too far from the remembered one, tips from the
+  // balance are paused on this device until the memory's day ends.
+  const pausedUntil =
+    memoryReader && loadedUsd !== null
+      ? // This moment, as the memory was written with it: the engine's
+        // ticking clock can be behind it.
+        pricePausedUntil(
+          loadedUsd,
+          readPriceMemory(memoryReader),
+          Math.max(now, Date.now())
+        )
+      : null
+
   const asOf = useAsOf(online && session !== undefined, now)
-  const balance = useMemo(
+  const balanceBase = useMemo(
     () =>
       balanceViewOf({
         authLoading: isLoading,
@@ -787,6 +830,13 @@ export function PaymentsEngine() {
       now,
       asOf,
     ]
+  )
+  const balance = useMemo(
+    () =>
+      balanceBase.status === 'ready'
+        ? { ...balanceBase, pricePausedUntil: pausedUntil }
+        : balanceBase,
+    [balanceBase, pausedUntil]
   )
   const publicAmounts = useMemo(() => publicChoices(publicTerms), [publicTerms])
   const readerActivity = useMemo(
@@ -815,6 +865,21 @@ export function PaymentsEngine() {
   useEffect(() => {
     if (live) paymentsStore.set({ balance, readerActivity })
   }, [balance, readerActivity, live])
+
+  // The reader's tips with no outcome yet, per article: from the outbox,
+  // as it is put, renamed, removed or changed by another tab.
+  const recentAccepted = session?.recentRequestIds
+  const pending = useMemo(
+    () =>
+      pendingByArticle(entries, recentAccepted ?? [], (id) =>
+        ENDED.has(jobs[id]?.status ?? '')
+      ),
+    [entries, recentAccepted, jobs]
+  )
+  const pendingKey = JSON.stringify(pending)
+  useEffect(() => {
+    if (live) paymentsStore.set({ pending })
+  }, [pendingKey, live]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Tip controls: one controller per registered control.
   const registrations = useStoreValue((s) => s.registrations)
@@ -1380,6 +1445,7 @@ function unavailableOf(
   // before a press (the server would refuse with TAB_NOT_READY).
   if (!balance.settlement.enabled || balance.settlement.accepting === false)
     return 'settlement-off'
+  if (balance.pricePausedUntil) return 'price-paused'
   if (balance.device === 'checking') return 'device-checking'
   if (!balance.deviceReady) return 'device'
   return null

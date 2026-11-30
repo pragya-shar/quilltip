@@ -313,6 +313,9 @@ export function createSendQueue(
           if (kept) saved = true
           return kept
         },
+        // Saved before the press's first signature: every later signature
+        // for this press, on any resume, is bounded by it.
+        noteSignBase: (base) => deps.outbox.update(current, { signBase: base }),
         renameRequest: (from, to) => {
           // The old voucher belongs to the old request: never resent
           // under the new one.

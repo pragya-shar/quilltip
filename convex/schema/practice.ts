@@ -29,6 +29,24 @@ export const practiceTables = {
     validUntil: v.optional(v.number()),
     /** `key` grants: the ended granted key this one renews (renewed once). */
     replaces: v.optional(v.number()),
+    /**
+     * Reserved before the reader's passkey account was deployed: sent by
+     * `practice.sendWhenDeployed`. At most `UNDEPLOYED_RESERVATIONS` are
+     * pending at once.
+     */
+    beforeDeploy: v.optional(v.boolean()),
+    /**
+     * The session that consented to a new device key (with `credentialId`).
+     * The send is refused if it is gone by then: the reader signed out, so
+     * the device key in that browser is gone too.
+     */
+    sessionId: v.optional(v.id('authSessions')),
+    /**
+     * A grant that registers a new device key (other than a proven
+     * renewal): the credential id of the passkey that controls `reader`
+     * and made the caller's session (`practiceStore.reserve`).
+     */
+    credentialId: v.optional(v.string()),
     /** `YYYY-MM-DD`, UTC: the day whose budget the grant counts against. */
     day: v.string(),
     /**

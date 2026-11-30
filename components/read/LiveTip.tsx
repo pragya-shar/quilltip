@@ -87,8 +87,10 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       articleTitle: article.title,
       writerName: article.writer.name,
       href: article.href,
+      // The only writer the browser will sign this tip to.
+      ...(article.writer.payTo ? { payTo: article.writer.payTo } : {}),
     }),
-    [article.title, article.writer.name, article.href]
+    [article.title, article.writer.name, article.href, article.writer.payTo]
   )
   // One control id per target, kept across a remount of this code (after a
   // throw and Try again), so a tip on its way keeps its phase.

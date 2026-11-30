@@ -8,6 +8,10 @@
  *   reader's browser made, with a cap of the whole gift, for
  *   `PRACTICE_KEY_DAYS` days. The first tip needs no signature of the
  *   reader's own. The contract lets that key spend gift only.
+ *   It takes the device key only from a session the reader's passkey made
+ *   (its registration, or a sign-in with it) in the last ten minutes, and
+ *   records that passkey's credential id with the grant. It is refused
+ *   while the Tab's settlement is off (`settlement_off`).
  * - `grantDaily` (signed in, once a day after the first): `grant_gift` adds
  *   the gift and raises the newest live granted key's cap by it, so there is
  *   no new approval; with no live granted key it registers the device key
@@ -16,6 +20,10 @@
  *   registers the device key the browser presents as a new granted key for
  *   the unspent gift (a new phone, or a key that ended).
  *   Every granted key spends the gift only.
+ * - A new device key, from any of the three (other than a proven renewal),
+ *   is taken only from a session the reader's passkey made in the last ten
+ *   minutes, on an account that signs in with it only; the grant row keeps
+ *   that passkey's credential id. A gift that raises a live key needs none.
  * - `reconcile` (internal, cron): closes open grants from the network's
  *   answer, from any day, while grants are off too.
  * - `checkReadiness` (internal, cron): the treasury's readiness check.
@@ -35,7 +43,7 @@
  * the network. Errors reach the client as a code and a fixed sentence.
  * `PRACTICE_REFUSALS` lists the codes for the sheet.
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
 import {
   Address,
   BASE_FEE,
@@ -55,9 +63,10 @@ import { api, internal } from './_generated/api'
 import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
+import { settlementOff } from './lib/chain/tabReadiness'
 import { centsToStroops } from './lib/chain/tabLedger'
 import { acceptorPublicKeyHex } from './lib/chain/voucher'
-import { assertBackendTestnet } from './lib/networkGuard'
+import { practiceConfig } from './lib/practiceConfig'
 import { codeOf, errorDetail, toClientError } from './lib/sponsor/clientError'
 import { READINESS_TTL_MS, refuse } from './lib/sponsor/policy'
 import {
@@ -66,8 +75,6 @@ import {
   sendAsSource,
   type SendHooks,
 } from './lib/sponsor/run'
-
-type EnvLike = Record<string, string | undefined>
 
 /** What the newcomer sheet shows for each refusal: never a dead end. */
 export const PRACTICE_REFUSALS = [
@@ -87,12 +94,13 @@ export const PRACTICE_REFUSALS = [
   'PRACTICE_RATE_LIMITED',
   'PRACTICE_RENEWAL_INVALID',
   'PRACTICE_CAP_REACHED',
+  'PRACTICE_ACCOUNT_FAILED',
+  'PRACTICE_ACCOUNT_WAITING',
+  'SIGN_IN_AGAIN',
 ] as const
 
 /** Ledgers per day at about 5 s each. */
 export const DAY_LEDGERS = 17_280
-/** The Tab's `MAX_GRANT_KEY_LIFETIME`: a granted key lives at most 7 days. */
-const MAX_KEY_DAYS = 7
 /**
  * Resource fee cap per grant. Measured on a fresh testnet Tab: 1,870,270
  * stroops charged for the first `grant_session`, 1,337,066 after, 476,535 for
@@ -101,79 +109,7 @@ const MAX_KEY_DAYS = 7
 const GRANT_FEE_CAP = BigInt(3_000_000)
 const UNAVAILABLE = 'Practice money is not available right now.'
 
-function intSetting(env: EnvLike, name: string, fallback: number): number {
-  const raw = env[name]?.trim()
-  if (!raw) return fallback
-  const n = /^\d+$/.test(raw) ? Number(raw) : NaN
-  if (!Number.isSafeInteger(n) || n <= 0)
-    refuse('PRACTICE_CONFIG_INVALID', `${name} must be a positive integer.`)
-  return n
-}
-
-export function practiceConfig(env: EnvLike = process.env) {
-  assertBackendTestnet(env)
-  if (env.PRACTICE_GRANTS_ENABLED?.trim() !== 'true') {
-    refuse('PRACTICE_PAUSED', 'Practice money is paused for now.')
-  }
-  const tab = env.TAB_CONTRACT_ID?.trim() ?? ''
-  if (!StrKey.isValidContract(tab))
-    refuse('PRACTICE_CONFIG_INVALID', 'TAB_CONTRACT_ID is not set.')
-  const treasuryPublicKey = env.PRACTICE_TREASURY_PUBLIC_KEY?.trim() ?? ''
-  if (!StrKey.isValidEd25519PublicKey(treasuryPublicKey))
-    refuse(
-      'PRACTICE_CONFIG_INVALID',
-      'PRACTICE_TREASURY_PUBLIC_KEY is not an account address.'
-    )
-  const keyDays = intSetting(env, 'PRACTICE_KEY_DAYS', 7)
-  if (keyDays > MAX_KEY_DAYS)
-    refuse(
-      'PRACTICE_CONFIG_INVALID',
-      `PRACTICE_KEY_DAYS must be at most ${MAX_KEY_DAYS}.`
-    )
-  const stroops = (name: string, fallback: number) =>
-    BigInt(intSetting(env, name, fallback))
-  const cfg = {
-    tabContractId: tab,
-    treasuryPublicKey,
-    giftCents: intSetting(env, 'PRACTICE_GIFT_CENTS', 500),
-    keyDays,
-    /** Practice money given per UTC day, for everyone. Default 500 XLM. */
-    dailyBudgetStroops: stroops('PRACTICE_DAILY_BUDGET_STROOPS', 5_000_000_000),
-    /** Practice money given in all, ever. Default 2,000 XLM. */
-    totalBudgetStroops: stroops(
-      'PRACTICE_TOTAL_BUDGET_STROOPS',
-      20_000_000_000
-    ),
-    /** One reader's practice money per UTC day. Default 100 XLM. */
-    readerDailyStroops: stroops('PRACTICE_READER_DAILY_STROOPS', 1_000_000_000),
-    /** One reader's practice money in all, ever. Default 300 XLM. */
-    readerTotalStroops: stroops('PRACTICE_READER_TOTAL_STROOPS', 3_000_000_000),
-    /** The treasury's floor. Default 10 XLM. */
-    minTreasury: stroops('PRACTICE_MIN_TREASURY_STROOPS', 100_000_000),
-    /**
-     * The treasury's ceiling: above it readiness warns (`above_ceiling`) and
-     * the operator sends the excess back, since the balance is what a stolen
-     * treasury key can take. Default 500 XLM.
-     */
-    maxTreasury: stroops('PRACTICE_MAX_TREASURY_STROOPS', 5_000_000_000),
-  }
-  if (cfg.maxTreasury <= cfg.minTreasury)
-    refuse(
-      'PRACTICE_CONFIG_INVALID',
-      'PRACTICE_MAX_TREASURY_STROOPS must be above PRACTICE_MIN_TREASURY_STROOPS.'
-    )
-  if (cfg.readerDailyStroops > cfg.readerTotalStroops)
-    refuse(
-      'PRACTICE_CONFIG_INVALID',
-      'PRACTICE_READER_DAILY_STROOPS must be at most PRACTICE_READER_TOTAL_STROOPS.'
-    )
-  if (cfg.dailyBudgetStroops > cfg.totalBudgetStroops)
-    refuse(
-      'PRACTICE_CONFIG_INVALID',
-      'PRACTICE_DAILY_BUDGET_STROOPS must be at most PRACTICE_TOTAL_BUDGET_STROOPS.'
-    )
-  return cfg
-}
+export { practiceConfig }
 
 type Config = ReturnType<typeof practiceConfig>
 
@@ -197,6 +133,9 @@ const CLIENT_CODES = new Set([
   'PRACTICE_RATE_LIMITED',
   'PRACTICE_RENEWAL_INVALID',
   'PRACTICE_CAP_REACHED',
+  'PRACTICE_ACCOUNT_FAILED',
+  'PRACTICE_ACCOUNT_WAITING',
+  'SIGN_IN_AGAIN',
   // PRACTICE_EMPTY is not here: its refusal carries figures for operators,
   // so the caller gets the fixed "not available right now".
 ])
@@ -638,12 +577,24 @@ export const checkReadiness = internalAction({
 // ----- Grants -----
 
 type GrantArgs =
-  | { kind: 'session'; devicePublicKey: string }
-  | { kind: 'gift'; devicePublicKey?: string }
+  | {
+      kind: 'session'
+      devicePublicKey: string
+      /** The caller's session: `reserve` checks the passkey made it. */
+      sessionId: Id<'authSessions'> | null
+    }
+  | {
+      kind: 'gift'
+      devicePublicKey?: string
+      /** For a gift that comes with a new key (`reserve`). */
+      sessionId: Id<'authSessions'> | null
+    }
   | {
       kind: 'key'
       devicePublicKey: string
       renewal?: { replaces: number; nonce: string; signature: string }
+      /** For a key that is not a proven renewal (`reserve`). */
+      sessionId: Id<'authSessions'> | null
     }
 
 export type GrantResult = {
@@ -712,6 +663,11 @@ async function grantSteps(
   state: { signed: boolean }
 ): Promise<GrantResult> {
   const cfg = practiceConfig()
+  // The first grant registers a key that spends on the Tab: never while
+  // the Tab's settlement is off (the offer says `none` then too).
+  if (g.kind === 'session' && settlementOff(process.env)) {
+    refuse('PRACTICE_PAUSED', 'Practice money is paused for now.')
+  }
   // Never while the server reads the Tab as the code from before grants.
   if (preGrantWasmSet()) {
     refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
@@ -771,6 +727,7 @@ async function grantSteps(
     amount: amount.toString(),
     ...(device ? { devicePublicKey: device } : {}),
     ...(g.kind === 'key' && g.renewal ? { renewal: g.renewal } : {}),
+    ...(g.sessionId ? { sessionId: g.sessionId } : {}),
     passphrase: chain.passphrase,
     chainEpoch: chain.chainEpoch,
     dailyBudgetStroops: cfg.dailyBudgetStroops.toString(),
@@ -785,7 +742,54 @@ async function grantSteps(
       message: 'This renewal could not be checked. Try again.',
     })
   }
-  const { grantId, reader, raiseKeyId, newKey } = reserved
+  const { grantId, reader, raiseKeyId, newKey, deployed } = reserved
+  const reservation: Reservation = {
+    grantId,
+    kind: g.kind,
+    reader,
+    amount,
+    raiseKeyId,
+    newKey,
+    devicePublicKey: device ?? null,
+  }
+  if (!deployed) {
+    // Reserved now; sent once the passkey account's deploy is recorded
+    // (the sponsor's own confirmed submit), never before it.
+    await ctx.scheduler.runAfter(
+      DEPLOY_WAIT_STEP_MS,
+      internal.practice.sendWhenDeployed,
+      { grantId, attempt: 1 }
+    )
+    throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
+  }
+  return sendGrant(ctx, cfg, reservation, state)
+}
+
+/** A reservation the treasury signs and sends (`sendGrant`). */
+type Reservation = {
+  grantId: Id<'practiceGrants'>
+  kind: GrantArgs['kind']
+  reader: string
+  amount: bigint
+  raiseKeyId: number | null
+  newKey: boolean
+  devicePublicKey: string | null
+}
+
+/** Sends a reserved grant: the key's life, readiness, then the treasury's signed call. */
+async function sendGrant(
+  ctx: ActionCtx,
+  cfg: Config,
+  r: Reservation,
+  state: { signed: boolean }
+): Promise<GrantResult> {
+  const { grantId, reader, raiseKeyId, newKey, amount } = r
+  const device = r.devicePublicKey ?? undefined
+  const g = { kind: r.kind, devicePublicKey: device } as {
+    kind: GrantArgs['kind']
+    devicePublicKey: string
+  }
+  const chain = readChainEnv()
   const hooks: SendHooks = {
     onSigned: async (hash, _fee, maxTime) => {
       await ctx.runMutation(internal.practiceStore.markSigned, {
@@ -799,6 +803,30 @@ async function grantSteps(
   }
   let validUntil: number | undefined
   try {
+    // Again at the send: a send deferred until the deploy
+    // (`sendWhenDeployed`) runs minutes after the reservation's checks.
+    // Inside the `try`, so a refusal here closes the reservation at once.
+    if (preGrantWasmSet() || sharedKey(cfg.treasuryPublicKey)) {
+      refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
+    }
+    // Open alerts, read now: readiness can come from a row checked up to
+    // `READINESS_TTL_MS` ago, before an alert opened.
+    const alerts = await ctx.runQuery(internal.practiceStore.alertState, {
+      now: Date.now(),
+    })
+    if (alerts.unexplained > 0 || alerts.unindexed > 0) {
+      refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
+    }
+    // The session the grant was asked from, still there: a reader who
+    // signed out meanwhile has no device key left in that browser. The gift
+    // comes with a new key at their next passkey sign-in.
+    if (
+      !(await ctx.runQuery(internal.practiceStore.grantSessionLive, {
+        grantId,
+      }))
+    ) {
+      refuse('SIGN_IN_AGAIN', 'Sign in again with your passkey.')
+    }
     const server = rpcServer(chain.rpcUrl)
     if (newKey) {
       const latestLedger = (await server.getLatestLedger()).sequence
@@ -902,6 +930,12 @@ async function grantSteps(
       code === 'SPONSOR_TX_FAILED' ||
       !state.signed
     ) {
+      // `force` closes a reservation that has a hash. Safe only because one
+      // call at a time works on a reservation: the action that reserved it
+      // (it sends at once, or schedules one continuation and returns), and
+      // then that one continuation, which schedules the next only when it
+      // is done. A second call that had not signed itself could otherwise
+      // close a grant another call signed and that may still land.
       await ctx.runMutation(internal.practiceStore.fail, {
         grantId,
         error: keyCap ? 'PRACTICE_KEY_CAP' : (code ?? 'PRACTICE_FAILED'),
@@ -938,6 +972,81 @@ async function grantSteps(
     throw error
   }
 }
+
+/** The wait between checks for a passkey account's recorded deploy. */
+export const DEPLOY_WAIT_STEP_MS = 15_000
+/**
+ * Checks before a grant reserved for an account that is not deployed is
+ * closed as failed: 36 checks, 9 minutes, inside the reconciler's
+ * 10-minute limit for a grant that was never signed.
+ */
+export const DEPLOY_WAIT_CHECKS = 36
+
+/**
+ * Sends a grant reserved before its passkey account's deploy was recorded
+ * (internal, scheduled by the grant): once `passkeyAccountOf` reports the
+ * account deployed at the reserved address. A reservation that was signed,
+ * finished or failed meanwhile is left alone. An account row that no
+ * longer names the address, or a deploy that is not recorded within the
+ * wait, closes the reservation as failed and gives its amount back.
+ */
+export const sendWhenDeployed = internalAction({
+  args: { grantId: v.id('practiceGrants'), attempt: v.number() },
+  handler: async (ctx, args): Promise<void> => {
+    const state = { signed: false }
+    // `force`: safe only while this is the reservation's one continuation
+    // (see `sendGrant`); each run schedules at most the next one.
+    const fail = (error: string) =>
+      ctx.runMutation(internal.practiceStore.fail, {
+        grantId: args.grantId,
+        error,
+        force: true,
+        now: Date.now(),
+      })
+    try {
+      const chain = readChainEnv()
+      const r = await ctx.runQuery(internal.practiceStore.reservedGrant, {
+        grantId: args.grantId,
+        passphrase: chain.passphrase,
+      })
+      if (!r) return
+      if (r.gone) return void (await fail('PRACTICE_NOT_PASSKEY'))
+      // A deploy that failed: closed now, not after the whole wait.
+      if (r.failed) return void (await fail('PRACTICE_ACCOUNT_FAILED'))
+      if (!r.deployed) {
+        if (args.attempt >= DEPLOY_WAIT_CHECKS) {
+          return void (await fail('PRACTICE_DEPLOY_WAIT'))
+        }
+        await ctx.scheduler.runAfter(
+          DEPLOY_WAIT_STEP_MS,
+          internal.practice.sendWhenDeployed,
+          { grantId: args.grantId, attempt: args.attempt + 1 }
+        )
+        return
+      }
+      await sendGrant(
+        ctx,
+        practiceConfig(),
+        {
+          grantId: args.grantId,
+          kind: r.kind,
+          reader: r.reader,
+          amount: BigInt(r.amount),
+          raiseKeyId: r.raiseKeyId,
+          newKey:
+            r.kind !== 'gift' ||
+            (r.devicePublicKey !== null && r.raiseKeyId === null),
+          devicePublicKey: r.devicePublicKey,
+        },
+        state
+      )
+    } catch (error) {
+      // `sendGrant` closes what it knows; the rest is for the operator log.
+      if (!state.signed) await fail(codeOf(error) ?? 'PRACTICE_FAILED')
+      await report(ctx, error, state.signed)
+    }
+  },
+})
 
 /**
  * The Tab's grant refusals (`TabError` 53 to 57) as the server's own: what
@@ -982,7 +1091,12 @@ function tabRefusal(error: unknown): number | null {
   return m ? Number(m[1]) : null
 }
 
-/** The first practice money, with this device's key capped at the gift. */
+/**
+ * The first practice money, with this device's key capped at the gift. The
+ * device key is taken only from a session the reader's passkey made in the
+ * last ten minutes (`practiceStore.reserve`), and never while the Tab's
+ * settlement is off.
+ */
 export const grantFirst = action({
   args: { devicePublicKey: v.string() },
   handler: async (ctx, args): Promise<GrantResult> => {
@@ -990,6 +1104,7 @@ export const grantFirst = action({
     return grant(ctx, userId, {
       kind: 'session',
       devicePublicKey: args.devicePublicKey,
+      sessionId: await getAuthSessionId(ctx),
     })
   },
 })
@@ -1007,6 +1122,7 @@ export const grantDaily = action({
       ...(args.devicePublicKey
         ? { devicePublicKey: args.devicePublicKey }
         : {}),
+      sessionId: await getAuthSessionId(ctx),
     })
   },
 })
@@ -1036,12 +1152,13 @@ export const grantKey = action({
       kind: 'key',
       devicePublicKey: args.devicePublicKey,
       ...(args.renewal ? { renewal: args.renewal } : {}),
+      sessionId: await getAuthSessionId(ctx),
     })
   },
 })
 
 /** A pending grant with no hash after this long was never signed. */
-const NO_HASH_AFTER_MS = 10 * 60_000
+export const NO_HASH_AFTER_MS = 10 * 60_000
 
 /**
  * Closes open grants from the network's answer: SUCCESS finishes it; FAILED
