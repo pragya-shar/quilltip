@@ -16,14 +16,19 @@
  * - no open practice alert;
  * - a current price, and room for one gift in today's budget, the total
  *   budget and one reader's caps.
- * Anything else is `none`, with `giftCents` null.
+ * - signed in: the reader has not had a first grant yet (one that did not
+ *   fail), since a first grant comes once per account.
+ * Anything else is `none`, with `giftCents` null. The answers it can still
+ * get wrong are listed in docs/operations/practice-money.md.
  *
  * Of the Tab's readiness it reads `settlement_off` only, from the setting
  * on every call; the Tab's other causes (its cached state, the settler,
  * the acceptor) are checked by the tip itself, not here.
  */
+import { getAuthUserId } from '@convex-dev/auth/server'
 import { v } from 'convex/values'
 import { query, type QueryCtx } from './_generated/server'
+import type { Id } from './_generated/dataModel'
 import { settlementOff } from './lib/chain/tabReadiness'
 import { tokensFor } from './lib/practiceTokens'
 import { practiceConfig, type EnvLike } from './lib/practiceConfig'
@@ -73,14 +78,29 @@ async function stateAllows(
   const cfg = practiceConfig(env)
   // The first grant's tokens: the gift plus the margin.
   const gift = tokensFor(giftCents, price.priceUsd, cfg.marginPct)
-  if (gift > cfg.readerDailyStroops || gift > cfg.readerTotalStroops) {
-    return false
-  }
+  // A newcomer has had nothing yet, so one reader's caps refuse only a gift
+  // above the daily cap; the settings hold the daily cap at most the total.
+  if (gift > cfg.readerDailyStroops) return false
   const day = await dayRow(ctx, utcDay(now))
   const today = day ? BigInt(day.givenStroops) : BigInt(0)
   if (today + gift > cfg.dailyBudgetStroops) return false
   if ((await currentTotal(ctx)) + gift > cfg.totalBudgetStroops) return false
   return true
+}
+
+/** True when the signed-in reader already has a first grant that did not fail. */
+async function started(ctx: QueryCtx, userId: Id<'users'>): Promise<boolean> {
+  const first = await ctx.db
+    .query('practiceGrants')
+    .withIndex('by_user', (q) => q.eq('userId', userId))
+    .filter((q) =>
+      q.and(
+        q.eq(q.field('kind'), 'session'),
+        q.neq(q.field('status'), 'failed')
+      )
+    )
+    .first()
+  return first !== null
 }
 
 export const offer = query({
@@ -93,6 +113,8 @@ export const offer = query({
     const env = process.env
     const settings = practiceOffer(env)
     if (settings.mode === 'none') return NONE
+    const userId = await getAuthUserId(ctx)
+    if (userId && (await started(ctx, userId))) return NONE
     return (await stateAllows(ctx, env, settings.giftCents, Date.now()))
       ? settings
       : NONE

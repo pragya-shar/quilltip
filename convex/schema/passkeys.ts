@@ -89,6 +89,11 @@ export const passkeyTables = {
         birthConstructorArgsHash: v.optional(v.string()),
         error: v.optional(v.string()),
         /**
+         * `failed` with an automatic retry scheduled (`recordFailed`): the
+         * deploy is not over yet. Set again at every failure.
+         */
+        retrying: v.optional(v.boolean()),
+        /**
          * Addresses this passkey had before a proven conflict gave it a new
          * salt (`passkeyAccountStore.replaceAddress`). Never used again.
          */
