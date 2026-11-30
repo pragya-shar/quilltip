@@ -1,0 +1,183 @@
+import { firstTipTitle, goToFirstTipArticle } from '@/shell/firstTipWords'
+
+/**
+ * Every sentence of a newcomer's first tip, in one place. Amounts come in
+ * as the money layer wrote them ("$1", "$5"); nothing here formats money.
+ * Each view names testnet once at most.
+ */
+import type { GiftRefusal } from './services'
+
+/** Why the account is ready but the tip was not sent. */
+/** 'unanswered': the grant had no answer within its bound; the tip never
+ * left this browser. */
+export type Refusal = GiftRefusal | 'device' | 'unanswered'
+
+export const words = {
+  to: (writer: string) => `to ${writer}`,
+
+  // The start sheet.
+  notice: (gift: string, tip: string) =>
+    [
+      'A passkey gives you a Quilltip account and ',
+      `${gift} of practice money`,
+      `. This ${tip} comes out of it, and the rest is ready to tip from this phone.`,
+    ] as const,
+  // The tip is the whole gift: no remainder to promise.
+  noticeAll: (gift: string) =>
+    [
+      'A passkey gives you a Quilltip account and ',
+      `${gift} of practice money`,
+      '. This tip uses all of it.',
+    ] as const,
+  // Above what a first tip can be: no sum this tip takes is stated.
+  noticeOver: (gift: string) =>
+    [
+      'A passkey gives you a Quilltip account and ',
+      `${gift} of practice money`,
+      '.',
+    ] as const,
+  create: (tip: string) => `Create a passkey and tip ${tip}`,
+  // Signed in already, practice money never started: no passkey, and a
+  // notice true for someone who has an account.
+  getGift: (gift: string, tip: string) => `Get ${gift} and tip ${tip}`,
+  noticeReady: (gift: string, tip: string) =>
+    [
+      'Your account is ready. Quilltip gives you ',
+      `${gift} of practice money`,
+      `. This ${tip} comes out of it, and the rest is ready to tip from this phone.`,
+    ] as const,
+  noticeReadyAll: (gift: string) =>
+    [
+      'Your account is ready. Quilltip gives you ',
+      `${gift} of practice money`,
+      '. This tip uses all of it.',
+    ] as const,
+  noticeReadyOver: (gift: string) =>
+    [
+      'Your account is ready. Quilltip gives you ',
+      `${gift} of practice money`,
+      '.',
+    ] as const,
+  // Try again after an unknown outcome, when it signs in first.
+  signInAndTip: (tip: string) => `Sign in and tip ${tip}`,
+  overLimit: (limit: string) => `A first tip can be up to ${limit}.`,
+  changeAmount: 'Change the amount',
+  waitingForPasskey: 'Waiting for your passkey',
+  haveAccount: 'I have an account',
+  wallet: 'Use a Stellar wallet instead',
+  savesPasskey: 'Your phone saves the passkey with your passwords.',
+  fine: 'Quilltip runs on Stellar testnet. Tips have no cash value. By continuing you agree to the ',
+  terms: 'Terms',
+
+  // Back on the start sheet, under the primary.
+  cancelled: 'No passkey was made. Nothing was sent.',
+  // Notes sit above the primary and take no space until they have words.
+  createFailed: 'That did not work. Nothing was sent.',
+  exists: 'This phone has a passkey. Nothing was sent.',
+  offline: 'You are offline. Nothing was sent.',
+  // A prepare refused for a reason that is not the network.
+  notStarted: 'This tip could not be started, so nothing was sent.',
+  // The challenge aged out: a new one came; WebKit needs a second tap.
+  tapAgain: 'Tap once more to create your passkey.',
+  // The in-app view's Copy link, when copying did not work.
+  copyFailed: 'Copying did not work. Copy this link:',
+  // The sign-in found no account for the passkey made before.
+  lost: 'This passkey is not linked to a Quilltip account. Make a new one to tip.',
+  otherTabLead: 'A first tip is being set up in another Quilltip tab.',
+  otherTabRest: ' Nothing is sent from this one.',
+  // A press while a first tip is under way: the tip that will be sent is
+  // named, never this press.
+  stillSendingElsewhere: (tip: string, writer: string, title: string | null) =>
+    firstTipTitle(title)
+      ? `Your first tip, ${tip} to ${writer} for “${firstTipTitle(title)}”, is still being sent.`
+      : `Your first tip, ${tip} to ${writer}, is still being sent.`,
+  stillSendingLine: (tip: string) =>
+    `Your first tip, ${tip} for the line you chose first, is still being sent.`,
+  stillOpeningRest: ' Nothing is sent from this press.',
+  // A view after a press on another article: the tip it is about, named,
+  // and the way to the article that tip is for (its bar shows it).
+  tipFor: (tip: string, writer: string, title: string | null) =>
+    firstTipTitle(title)
+      ? `Your first tip: ${tip} to ${writer} for “${firstTipTitle(title)}”`
+      : `Your first tip: ${tip} to ${writer}`,
+  backTo: goToFirstTipArticle,
+  // The line above has named the tip: a reused sentence says which.
+  yourFirstTip: (sentence: string) =>
+    sentence.replace(/\b[Tt]he tip\b|\b[Tt]his tip\b/g, (m) =>
+      m[0] === 'T' ? 'Your first tip' : 'your first tip'
+    ),
+  keepReading: 'Keep reading',
+  tryAgain: 'Try again',
+
+  // No passkey in this browser.
+  inAppLead: "This app's browser cannot make a passkey.",
+  // Say only what the link opens: the line when it carries the line's
+  // anchor, else the article.
+  inAppRest: ' Your browser opens on this article.',
+  inAppRestLine: ' Your browser opens on this same line.',
+  openInBrowser: 'Open in your browser',
+  copyLink: 'Copy link',
+  linkCopied: 'Link copied. Paste it in your browser.',
+  oldLead: 'This browser cannot make a passkey.',
+
+  // No practice money before the press.
+  noGiftLead: 'Practice money is not available right now,',
+  noGiftRest: ' so this tip needs a Stellar wallet.',
+  noKeyLead: 'This browser cannot tip with practice money,',
+  useWallet: 'Use a Stellar wallet',
+
+  // On the bar while the account opens (the tip is taken, not sent).
+  sending: (tip: string) => `Sending ${tip}`,
+  opening: 'Opening your account',
+  slow: 'Still sending. You can keep reading.',
+
+  notNow: 'Not now',
+
+  // When the account or the gift did not come through.
+  accountFailedTitle: 'Your account did not open',
+  // The first unknown outcome: Try again sends the registration once more.
+  accountFailed:
+    'Stellar testnet has not confirmed your account yet. Your passkey is saved. Nothing was sent.',
+  // A second unknown outcome, or an expired one: Try again signs in.
+  accountUnconfirmed:
+    'Your account could not be confirmed. Your passkey is saved, and you can sign in with it. Nothing was sent.',
+  accountsPaused: 'New accounts are paused right now. Nothing was sent.',
+  // The passkey's registration ran out of time before the account opened.
+  accountExpired: 'The time to open your account ran out. Nothing was sent.',
+  timedOut:
+    'The time to open your account ran out. Make a new passkey to try again.',
+  readyTitle: 'Your account is ready',
+  refused: {
+    'account-in-use':
+      'Practice money is not available for this account, so the tip was not sent.',
+    'retry-later':
+      'Practice money could not be checked right now, so the tip was not sent.',
+    'run-out': "Today's practice money has run out, so the tip was not sent.",
+    'had-today':
+      "This account already had today's practice money, so the tip was not sent.",
+    network: 'Stellar testnet did not answer, so the tip was not sent.',
+    'phones-today':
+      'Practice money works on two new phones a day, and this is the third today, so the tip was not sent.',
+    paused: 'Practice money is paused right now, so the tip was not sent.',
+    device:
+      'This browser cannot tip with practice money, so the tip was not sent.',
+    unanswered: 'The tip was not sent.',
+    'rate-limited':
+      'Too many tries just now, so the tip was not sent. Try again in a few minutes.',
+    price:
+      'Dollar amounts are not available right now, so the tip was not sent.',
+    elsewhere:
+      "This account's practice money is ready on another phone, so the tip was not sent.",
+  } satisfies Record<Refusal, string>,
+  comesTomorrow: 'Practice money comes again tomorrow.',
+  worksTomorrow: 'It works on this phone tomorrow.',
+  tryTip: (tip: string) => `Try again: tip ${tip}`,
+
+  // A phone that never had the practice money's key gets it with no prompt,
+  // said once, when it becomes live: after a sign-in, above the dock; for a
+  // reader already signed in, with the Sent result of the press that
+  // brought it. A renewal says nothing.
+  practiceHere:
+    'You are signed in. Your practice money is ready to tip on this phone.',
+  practiceReady: 'Your practice money is ready to tip on this phone.',
+} as const

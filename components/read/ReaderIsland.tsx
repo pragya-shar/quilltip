@@ -1,5 +1,6 @@
 'use client'
 
+import type { FirstTipBar } from './firstTipKit'
 import type { Id } from '@/convex/_generated/dataModel'
 import {
   useCallback,
@@ -61,6 +62,7 @@ export function ReaderIsland({
   lines = true,
   note,
   landing,
+  newcomerKit,
 }: {
   article: IslandArticle
   /** The tip bar's first paint, from the server. */
@@ -73,6 +75,9 @@ export function ReaderIsland({
   /** A shared line's page: the line to choose once the lines load, or
    * null to open at the top with nothing chosen. */
   landing?: SharedLine | null
+  /** A newcomer's first tip for the tip bar: the article view passes it;
+   * no other page imports it. */
+  newcomerKit?: { useBar: (signedOut: boolean) => FirstTipBar }
 }) {
   // Lines tipped on this visit, marked from the press, and the reader's
   // earlier tips on this article, from the money layer's read.
@@ -329,6 +334,7 @@ export function ReaderIsland({
             ) : undefined
           }
           away={!lines}
+          newcomerKit={newcomerKit}
           closed={status === 'unknown'}
         />
       ) : null}

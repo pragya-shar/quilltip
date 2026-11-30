@@ -383,6 +383,12 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* A first tip's unsent note is a whole sentence: it wraps, never cut. */
+  .qt-read__peek-words[data-wraps] {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
   /* Keep the whole payment outcome visible at narrow widths. */
   .qt-read__off {
     margin: 0;
@@ -519,7 +525,8 @@
     text-decoration: none;
     transition: transform var(--qt-dur-press) var(--qt-ease-out);
   }
-  .qt-read__signin:active {
+  .qt-read__signin:active,
+  .qt-read__signin[data-opening] {
     transform: scale(0.98);
   }
   /* The words may be cut; the amount never is. */
