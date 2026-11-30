@@ -13,11 +13,28 @@ import {
 } from '@/lib/profile/profileRules'
 
 type Errors = { name?: string; bio?: string; form?: string }
+type Changed = { name: boolean; bio: boolean }
 
-function validate(name: string, bio: string): Errors {
+/**
+ * The account as it reads after a save, for the optimistic update: a field
+ * the save does not send keeps its value; an empty bio removes it.
+ */
+export function withProfileUpdate<T extends { name?: string; bio?: string }>(
+  current: T,
+  args: { name?: string; bio?: string }
+): T {
+  return {
+    ...current,
+    name: args.name?.trim() ?? current.name,
+    bio: args.bio === undefined ? current.bio : args.bio.trim() || undefined,
+  }
+}
+
+/** Checks the fields that changed; an unchanged field is not saved. */
+function validate(name: string, bio: string, changed: Changed): Errors {
   const errors: Errors = {}
-  const nameError = profileNameError(name)
-  const bioError = profileBioError(bio)
+  const nameError = changed.name ? profileNameError(name) : null
+  const bioError = changed.bio ? profileBioError(bio) : null
   if (nameError) errors.name = nameError
   if (bioError) errors.bio = bioError
   return errors
@@ -26,6 +43,13 @@ function validate(name: string, bio: string): Errors {
 /**
  * Display name and bio. Saves optimistically: the header and writer page show
  * the new values at once and roll back if the server rejects them.
+ *
+ * `initialName` and `initialBio` are the live values of the account
+ * (`getCurrentUser`). A field the reader has not edited shows the live value
+ * and follows it when the row changes elsewhere; an edited field keeps the
+ * edit. A save checks and sends each field that differs from the live value,
+ * and only those, so a name stored when sign-up allowed 80 characters does
+ * not block saving the bio (#953).
  */
 export function ProfileDetailsForm({
   initialName,
@@ -34,8 +58,17 @@ export function ProfileDetailsForm({
   initialName: string
   initialBio: string
 }) {
-  const [name, setName] = useState(initialName)
-  const [bio, setBio] = useState(initialBio)
+  // The reader's edits; null shows the live value.
+  const [edits, setEdits] = useState<{
+    name: string | null
+    bio: string | null
+  }>({ name: null, bio: null })
+  const name = edits.name ?? initialName
+  const bio = edits.bio ?? initialBio
+  const changedFields = (n: string, b: string): Changed => ({
+    name: n.trim() !== initialName.trim(),
+    bio: b.trim() !== initialBio.trim(),
+  })
   const [errors, setErrors] = useState<Errors>({})
   const [submitted, setSubmitted] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -50,12 +83,7 @@ export function ProfileDetailsForm({
     store.setQuery(
       api.users.getCurrentUser,
       {},
-      {
-        ...current,
-        name: args.name?.trim() ?? current.name,
-        bio:
-          args.bio === undefined ? current.bio : args.bio.trim() || undefined,
-      }
+      withProfileUpdate(current, args)
     )
   })
 
@@ -63,29 +91,47 @@ export function ProfileDetailsForm({
   const bioOver = bioLength > PROFILE_BIO_MAX_LENGTH
 
   function update(field: 'name' | 'bio', value: string) {
-    if (field === 'name') setName(value)
-    else setBio(value)
+    setEdits((current) => ({ ...current, [field]: value }))
     // Reward early: once a field has shown an error, re-check as they type.
     if (submitted) {
-      setErrors(
-        validate(field === 'name' ? value : name, field === 'bio' ? value : bio)
-      )
+      const nextName = field === 'name' ? value : name
+      const nextBio = field === 'bio' ? value : bio
+      setErrors(validate(nextName, nextBio, changedFields(nextName, nextBio)))
     }
   }
 
   async function save() {
     if (saving) return
     setSubmitted(true)
-    const found = validate(name, bio)
+    const changed = changedFields(name, bio)
+    const found = validate(name, bio, changed)
     setErrors(found)
     if (found.name) return nameRef.current?.focus()
     if (found.bio) return bioRef.current?.focus()
+    if (!changed.name && !changed.bio) {
+      // Nothing differs from the account: nothing is sent, and the toast says
+      // so rather than reporting a save.
+      setSubmitted(false)
+      setEdits({ name: null, bio: null })
+      toast('No changes to save')
+      return
+    }
 
     setSaving(true)
+    // The edits as they were sent. Text typed while the save runs is newer
+    // and stays.
+    const sent = edits
     try {
-      await updateProfile({ name, bio })
-      setName(name.trim())
-      setBio(bio.trim())
+      await updateProfile({
+        ...(changed.name ? { name } : {}),
+        ...(changed.bio ? { bio } : {}),
+      })
+      // A field still holding what was saved follows the live values again,
+      // which now hold the save.
+      setEdits((current) => ({
+        name: current.name === sent.name ? null : current.name,
+        bio: current.bio === sent.bio ? null : current.bio,
+      }))
       setSubmitted(false)
       toast.success('Profile saved')
     } catch (error) {
