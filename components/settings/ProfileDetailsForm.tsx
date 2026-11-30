@@ -13,11 +13,13 @@ import {
 } from '@/lib/profile/profileRules'
 
 type Errors = { name?: string; bio?: string; form?: string }
+type Changed = { name: boolean; bio: boolean }
 
-function validate(name: string, bio: string): Errors {
+/** Checks the fields that changed; an unchanged field is not saved. */
+function validate(name: string, bio: string, changed: Changed): Errors {
   const errors: Errors = {}
-  const nameError = profileNameError(name)
-  const bioError = profileBioError(bio)
+  const nameError = changed.name ? profileNameError(name) : null
+  const bioError = changed.bio ? profileBioError(bio) : null
   if (nameError) errors.name = nameError
   if (bioError) errors.bio = bioError
   return errors
@@ -36,6 +38,17 @@ export function ProfileDetailsForm({
 }) {
   const [name, setName] = useState(initialName)
   const [bio, setBio] = useState(initialBio)
+  // The values the account holds. Only a field that differs from them is
+  // checked and sent, so a name stored when sign-up allowed 80 characters
+  // does not block saving the bio (#953).
+  const [saved, setSaved] = useState({
+    name: initialName.trim(),
+    bio: initialBio.trim(),
+  })
+  const changedFields = (n: string, b: string): Changed => ({
+    name: n.trim() !== saved.name,
+    bio: b.trim() !== saved.bio,
+  })
   const [errors, setErrors] = useState<Errors>({})
   const [submitted, setSubmitted] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -67,25 +80,38 @@ export function ProfileDetailsForm({
     else setBio(value)
     // Reward early: once a field has shown an error, re-check as they type.
     if (submitted) {
-      setErrors(
-        validate(field === 'name' ? value : name, field === 'bio' ? value : bio)
-      )
+      const nextName = field === 'name' ? value : name
+      const nextBio = field === 'bio' ? value : bio
+      setErrors(validate(nextName, nextBio, changedFields(nextName, nextBio)))
     }
   }
 
   async function save() {
     if (saving) return
     setSubmitted(true)
-    const found = validate(name, bio)
+    const changed = changedFields(name, bio)
+    const found = validate(name, bio, changed)
     setErrors(found)
     if (found.name) return nameRef.current?.focus()
     if (found.bio) return bioRef.current?.focus()
+    if (!changed.name && !changed.bio) {
+      setSubmitted(false)
+      toast.success('Profile saved')
+      return
+    }
 
     setSaving(true)
     try {
-      await updateProfile({ name, bio })
+      await updateProfile({
+        ...(changed.name ? { name } : {}),
+        ...(changed.bio ? { bio } : {}),
+      })
       setName(name.trim())
       setBio(bio.trim())
+      setSaved({
+        name: changed.name ? name.trim() : saved.name,
+        bio: changed.bio ? bio.trim() : saved.bio,
+      })
       setSubmitted(false)
       toast.success('Profile saved')
     } catch (error) {
