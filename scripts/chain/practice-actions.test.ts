@@ -277,9 +277,7 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
         latestLedger: 1000,
         events: [],
         minResourceFee: String(fee),
-        transactionData: new m.SorobanDataBuilder().setResourceFee(
-          BigInt(fee)
-        ),
+        transactionData: new m.SorobanDataBuilder().setResourceFee(BigInt(fee)),
         result: { auth: [], retval },
       }
     }
