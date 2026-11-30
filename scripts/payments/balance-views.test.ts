@@ -213,6 +213,7 @@ describe('tip control state machine', () => {
       phase: 'failed',
       code: 'TAB_OVER_BALANCE',
       amount: money(300),
+      requestId: 'r1',
     })
     expect(tipLabel(failed, money(300), true)).toBe('Try again')
     // A tap after a failure sends a new tip.

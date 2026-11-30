@@ -211,6 +211,7 @@ describe('the control while a tip is not known', () => {
       phase: 'failed',
       code: EXPIRED_CONFIRMED,
       amount: tipAmount(100),
+      requestId: 'r1',
     })
     // A later not-known code does not end it.
     expect(onJob(checking, { status: 'failed', code: 'ERROR' })).toBe(checking)
