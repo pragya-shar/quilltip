@@ -330,6 +330,9 @@ export function TipBar({
   const [said, setSaid] = useState('')
   const [newcomer, setNewcomer] = useState(NO_FIRST_TIP)
   const [firstTipOn, setFirstTipOn] = useState(false)
+  /** The line a first tip's press was made on: held, and handed over, as
+   * that line, whatever the page draws meanwhile. */
+  const firstTipLine = useRef<ChosenLine | null>(null)
   const newcomerHeld =
     FIRST_TIP &&
     (newcomer.phase === 'opening' ||
@@ -423,11 +426,19 @@ export function TipBar({
   // The line its tip is in flight for, through Sent and through a check;
   // an end that is not known here ('unconfirmed') releases it, with its
   // words.
-  const holdsTarget = !signedOut && (busy || checking)
+  // A signed-out reader's first tip holds its line too, while the account
+  // opens: a redraw that unchooses the line never turns it into a tip for
+  // the article.
+  const holdsTarget = (busy || checking) && (!signedOut || newcomerHeld)
+  // A first tip's own line, from its press, while it is under way.
+  const firstTipShown =
+    FIRST_TIP && newcomerHeld && firstTipLine.current
+      ? firstTipLine.current
+      : passage
   const heldLine = holdsTarget
     ? pressed.current
       ? pressed.current.passage
-      : passage
+      : firstTipShown
     : null
   useEffect(() => onHoldLine(heldLine), [heldLine, onHoldLine])
   // The bar's own tip, by its request id. A failed or unconfirmed phase
@@ -465,7 +476,6 @@ export function TipBar({
       return
     }
     early.clearMissed()
-    // A first tip's "not sent" ends with the next press.
     send(passage)
   }
 
@@ -621,66 +631,75 @@ export function TipBar({
     // (or, if its code does not load, sign-in) answers.
     const release =
       FIRST_TIP && kind === 'tip' ? holdPressedLook(opener) : () => {}
-    void intents().then(({ tipIntent, keepIntent, saveIntent }) => {
-      const ceiling = offer?.amount ?? firstPaint.offer?.amount ?? null
-      const intentCeiling = ceiling
-        ? {
-            cents: ceiling.cents,
-            display: ceiling.display,
-            short: short(ceiling).display,
+    void intents().then(
+      ({ tipIntent, keepIntent, saveIntent }) => {
+        const ceiling = offer?.amount ?? firstPaint.offer?.amount ?? null
+        const intentCeiling = ceiling
+          ? {
+              cents: ceiling.cents,
+              display: ceiling.display,
+              short: short(ceiling).display,
+            }
+          : null
+        const intent =
+          // Away from the article nothing resumes it: sign in, and tip again.
+          away
+            ? null
+            : kind === 'tip'
+              ? intentCeiling
+                ? tipIntent({
+                    path: article.href,
+                    articleId: article.id,
+                    passage: linePassage,
+                    // A ceiling, never an order: the public offer, or before
+                    // the money layer has loaded, the one the server stated.
+                    amount: intentCeiling,
+                    writer: article.writer.name,
+                  })
+                : null
+              : linePassage
+                ? keepIntent({
+                    path: article.href,
+                    articleId: article.id,
+                    passage: linePassage,
+                  })
+                : null
+        const toSignIn = () => {
+          if (openSignIn(intent ?? undefined)) return
+          if (intent) {
+            saveIntent(intent)
+            saveReturnTop(article.href)
           }
-        : null
-      const intent =
-        // Away from the article nothing resumes it: sign in, and tip again.
-        away
-          ? null
-          : kind === 'tip'
-            ? intentCeiling
-              ? tipIntent({
-                  path: article.href,
-                  articleId: article.id,
-                  passage: linePassage,
-                  // A ceiling, never an order: the public offer, or before
-                  // the money layer has loaded, the one the server stated.
-                  amount: intentCeiling,
-                  writer: article.writer.name,
-                })
-              : null
-            : linePassage
-              ? keepIntent({
-                  path: article.href,
-                  articleId: article.id,
-                  passage: linePassage,
-                })
-              : null
-      const toSignIn = () => {
-        if (openSignIn(intent ?? undefined)) return
-        if (intent) {
-          saveIntent(intent)
-          saveReturnTop(article.href)
+          // The sign-in page is in the app: no page load.
+          router.push(href)
         }
-        // The sign-in page is in the app: no page load.
+        // A newcomer's tip: the first-tip sheet (a passkey, then this tip),
+        // when that path is on; else sign-in, as before.
+        if (FIRST_TIP && kind === 'tip' && intent) {
+          firstTipLine.current = passage
+          void import('@/shell/firstTipBar')
+            .then((m) =>
+              m.openFirstTip(intent, { anchor: passage?.anchor ?? null })
+            )
+            .then((opened) => {
+              if (opened) setFirstTipOn(true)
+              else toSignIn()
+            }, toSignIn)
+            // The sheet (or sign-in, when the first tip's code did not load)
+            // has answered the press.
+            .finally(release)
+          return
+        }
+        release()
+        toSignIn()
+      },
+      () => {
+        // The sign-in code did not load: the press is not left pressed, and
+        // the sign-in page answers it.
+        release()
         router.push(href)
       }
-      // A newcomer's tip: the first-tip sheet (a passkey, then this tip),
-      // when that path is on; else sign-in, as before.
-      if (FIRST_TIP && kind === 'tip' && intent) {
-        void import('@/shell/firstTipBar')
-          .then((m) =>
-            m.openFirstTip(intent, { anchor: passage?.anchor ?? null })
-          )
-          .then((opened) => {
-            if (opened) setFirstTipOn(true)
-            else toSignIn()
-          }, toSignIn)
-          // The sheet (or sign-in, when the first tip's code did not load)
-          // has answered the press.
-          .finally(release)
-        return
-      }
-      release()
-      toSignIn()
-    })
+    )
   }
 
   /**
@@ -1141,9 +1160,6 @@ export function TipBar({
   // The tip button while a press waits: busy, for assistive technology
   // (the system's control has no prop for it).
   const controlBox = useRef<HTMLDivElement>(null)
-  // The sheet closes over a first tip's press: the tip button it opened
-  // from is now the opening control, so focus has nowhere to return. It
-  // goes to the control the reader pressed, in its new state.
   useEffect(() => {
     const button = controlBox.current?.querySelector<HTMLButtonElement>(
       'button.qt-tip__button'
@@ -1233,10 +1249,14 @@ export function TipBar({
           articleId={article.id}
           onState={setNewcomer}
           ready={!signedOut && !!live && tip.ready}
-          passage={passage}
+          passage={firstTipShown}
           amountCents={tip.amount?.cents ?? null}
           setAmount={tip.setAmount}
-          sendable={aligned && sendable}
+          sendable={
+            (tip.target
+              ? targetsShown(tip.target, article.id, firstTipShown)
+              : firstTipShown === null) && sendable
+          }
           send={send}
           onHanded={() => setHandedOver(true)}
           phase={state.phase}

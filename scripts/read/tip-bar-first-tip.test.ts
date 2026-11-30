@@ -10,9 +10,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.hoisted(() => {
   process.env.NEXT_PUBLIC_FIRST_TIP = 'passkey'
 })
+const router = vi.hoisted(() => ({ push: vi.fn() }))
 vi.mock('next/navigation', () => ({
   usePathname: () => '/tomas/ledger',
-  useRouter: () => ({ push() {}, replace() {}, prefetch() {}, back() {} }),
+  useRouter: () => ({
+    push: router.push,
+    replace() {},
+    prefetch() {},
+    back() {},
+  }),
 }))
 // The hand-off is loaded with next/dynamic in the page: the real one here.
 // The first tip's parts are loaded with next/dynamic in the page: the real
@@ -177,6 +183,7 @@ beforeEach(() => {
   }
 })
 afterEach(() => {
+  vi.restoreAllMocks()
   act(() => root.unmount())
   host.remove()
   firstTipWriter.set({ phase: 'idle' })
@@ -204,6 +211,37 @@ describe('the tip bar with the first tip on', () => {
     await flush()
     expect(opened.calls).toBe(1)
     expect(link.hasAttribute('data-opening')).toBe(false)
+  })
+
+  it('a redraw that clears the line while the account opens: the tip still goes for the line', async () => {
+    render()
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    // The page draws again and the line is no longer chosen.
+    render({ passage: null })
+    await flush()
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const signedIn = controller({
+      signedOut: null,
+      target: {
+        kind: 'passage',
+        articleId: ARTICLE_ID,
+        passage: LINE,
+      } as never,
+    })
+    render({ live: live(signedIn) })
+    await act(async () =>
+      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+    )
+    await flush()
+    render({ live: live(signedIn) })
+    await flush()
+    expect(signedIn.tip).toHaveBeenCalledTimes(1)
+    expect(firstTip.get().phase).toBe('handed')
+    paymentsStore.setSession(null)
   })
 
   it('the bar away from the article never starts a first tip', async () => {
@@ -253,6 +291,7 @@ describe('the tip bar with the first tip on', () => {
     await act(async () => firstTipWriter.set(opening))
     await flush()
     // Another tab signed in: this page's session is someone else's.
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
     paymentsStore.setSession('user-other|s1')
     reading.value = { auth: 'signed-in', available: null, status: 'ready' }
     const signedIn = controller({ signedOut: null })
