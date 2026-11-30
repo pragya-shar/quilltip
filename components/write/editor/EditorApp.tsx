@@ -15,6 +15,7 @@ import { firstPage } from '@/shell/firstPage'
 import { SIGN_IN_SHEET, openSignIn, signInHref } from '@/shell/signIn'
 import { sheetStack } from '@/shell/sheetStack'
 import { draftIntent, publishIntent } from '@/lib/drafts/signInIntent'
+import { keptFields, signInModeFor } from '@/lib/drafts/resumedPublish'
 import { saveIntent } from '@/lib/auth/intent'
 import { useResumedIntentWithOrigin } from '@/hooks/auth/useResumedIntent'
 import { provideRegistrar } from '../sheets/tips/registrar'
@@ -294,7 +295,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
             sheetStack.close('write-publish')
             // A newcomer's Publish opens on creating an account; "I have
             // an account" on signing in.
-            if (!openSignIn(intent, { mode: fields ? 'create' : 'sign-in' })) {
+            if (!openSignIn(intent, { mode: signInModeFor(fields) })) {
               if (intent) saveIntent(intent)
               window.location.assign(signInHref(path))
             }
@@ -319,7 +320,6 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   // the account; any other account presses Publish itself.
   const resumedWithOrigin = useResumedIntentWithOrigin('publish')
   const resumed = resumedWithOrigin?.intent ?? null
-  const created = resumedWithOrigin?.created === true
   const reopened = useRef<string | null>(null)
   useEffect(() => {
     if (!resumed || !session || session.loading) return
@@ -328,12 +328,15 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     if (!ids.includes(resumed.draftId)) return
     if (reopened.current === resumed.draftId) return
     reopened.current = resumed.draftId
-    void openPublish(
-      created && resumed.name !== undefined && resumed.handle !== undefined
-        ? { name: resumed.name, handle: resumed.handle }
-        : undefined
-    )
-  }, [resumed, created, session, auth.loading, auth.userId, openPublish])
+    void openPublish(keptFields(resumedWithOrigin))
+  }, [
+    resumed,
+    resumedWithOrigin,
+    session,
+    auth.loading,
+    auth.userId,
+    openPublish,
+  ])
 
   // The shell's Close stores the draft first, then goes back or to the desk.
   const storeAndLeave = useCallback(() => draft.close(), [draft])

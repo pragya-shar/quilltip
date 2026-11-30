@@ -456,6 +456,15 @@ const mutations = {
     }
     return { _id: u._id, name: u.name, username: u.username }
   },
+  // As convex/handles.ts checkHandleSignedOut: free, taken or invalid.
+  'handles:checkHandleSignedOut': (s, _user, { handle }) => {
+    const h = handle.trim()
+    if (handleError(h)) return { status: 'invalid' }
+    const taken = [...s.users.values()].some(
+      (o) => o.username.toLowerCase() === h.toLowerCase()
+    )
+    return { status: taken ? 'taken' : 'available' }
+  },
   // As convex/handles.ts: only an account made in the last ten minutes,
   // still with its generated handle, takes the name and link.
   'handles:keepFirstProfile': (s, user, { name, handle }) => {

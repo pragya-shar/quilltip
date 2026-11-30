@@ -60,6 +60,10 @@ function plainError(error: unknown): string {
   return 'Publishing did not work. Nothing was published. Try again.'
 }
 
+/** The account could not be reached to save a newcomer's name and link
+ * (keepFirstProfile): nothing was saved or published. */
+export const NOT_KEPT_WORDS =
+  'Your name and link were not saved, and nothing was published. Press Publish to try again.'
 const OFFLINE_WORDS =
   'You are offline, so nothing was published. Publish again when you are back online.'
 /** A retry that ended because the writer left the sheet, or went offline. */
@@ -342,7 +346,11 @@ export function usePublish(props: PublishProps) {
    * reached, nothing saved). */
   const keepFirstProfile = useCallback(
     (fields: { name: string; handle: string }) =>
-      keepFirst(fields).catch(() => null),
+      keepFirst(fields).catch(() => {
+        // Not reached: nothing was saved or published, and it is said.
+        setFailure(NOT_KEPT_WORDS)
+        return null
+      }),
     [keepFirst]
   )
 

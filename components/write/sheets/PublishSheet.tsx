@@ -44,9 +44,13 @@ const TAGS_SHOWN = 6
 export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   const publish = usePublish(props)
   const convex = useConvex()
-  // Signed out, the account cannot check a link yet: it is checked once
-  // the writer has signed up, before anything is published.
-  const handle = useHandleEditor('', { check: !publish.signedOut })
+  // Signed out, the site's signed-out check answers; without an answer the
+  // link is checked once the writer has signed up, before anything is
+  // published.
+  const handle = useHandleEditor('', {
+    check: !publish.signedOut,
+    checkSignedOut: publish.signedOut,
+  })
   const [name, setName] = useState('')
   // Until the writer types a link of their own, it follows the name (the
   // same check as a typed one; saved only by Publish).

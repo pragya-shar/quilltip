@@ -21,8 +21,14 @@ const h = vi.hoisted(() => ({
    * `release` is called. */
   release: null as null | (() => void),
   calls: [] as string[],
-  /** What `handles.keepFirstProfile` answers. */
-  keep: null as null | { kept: true } | { kept: false; reason: string },
+  /** What `handles.keepFirstProfile` answers ('fail': not reached). */
+  keep: null as
+    | null
+    | 'fail'
+    | { kept: true }
+    | { kept: false; reason: string },
+  /** Signed out: `users:getCurrentUser` answers null. */
+  signedOut: false,
 }))
 vi.mock('convex/react', async () => {
   const { getFunctionName } = await import('convex/server')
@@ -38,7 +44,8 @@ vi.mock('convex/react', async () => {
     }),
     useQuery: (ref: never, args: unknown) => {
       const name = getFunctionName(ref)
-      if (name === 'users:getCurrentUser') return { _id: 'u5' }
+      if (name === 'users:getCurrentUser')
+        return h.signedOut ? null : { _id: 'u5' }
       if (name === 'walletLink:getMyWalletLink') return { state: 'none' }
       if (name === 'publishing:registrationState')
         return { state: 'unavailable', published: false }
@@ -54,8 +61,10 @@ vi.mock('convex/react', async () => {
       const name = getFunctionName(ref)
       return async (args: { handle?: string }) => {
         h.calls.push(name)
-        if (name === 'handles:keepFirstProfile')
+        if (name === 'handles:keepFirstProfile') {
+          if (h.keep === 'fail') throw new Error('Connection lost')
           return h.keep?.kept ? { kept: true, username: args.handle } : h.keep
+        }
         return null
       }
     },
@@ -102,7 +111,12 @@ const draw = (kept?: { name: string; handle: string }) =>
   act(async () =>
     root.render(
       createElement(PublishSheet, {
-        props: { session, shareLineLost: false, ...(kept ? { kept } : {}) },
+        props: {
+          session,
+          shareLineLost: false,
+          ...(kept ? { kept } : {}),
+          ...(h.signedOut ? { signIn: () => {} } : {}),
+        },
         close: () => {},
       })
     )
@@ -146,6 +160,7 @@ beforeEach(() => {
   h.release = null
   h.calls = []
   h.keep = { kept: true }
+  h.signedOut = false
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -239,6 +254,20 @@ describe('kept through sign-up', () => {
     expect(h.calls).toContain('handles:keepFirstProfile')
   })
 
+  it('the account not reached: nothing published, and it is said', async () => {
+    h.keep = 'fail'
+    h.check.noor = 'available'
+    await draw({ name: 'Noor', handle: 'noor' })
+    await wait(400)
+    await draw({ name: 'Noor', handle: 'noor' })
+    await wait(100)
+    expect(h.calls).toEqual(['handles:keepFirstProfile'])
+    expect(host.textContent).toContain(
+      'Your name and link were not saved, and nothing was published. Press Publish to try again.'
+    )
+    expect(field('Your link').value).toBe('noor')
+  })
+
   it('taken: a free one is filled in, not saved, and the words do not say it is yours', async () => {
     h.check.noor = 'taken'
     await draw({ name: 'Noor', handle: 'noor' })
@@ -260,5 +289,69 @@ describe('kept through sign-up', () => {
     await act(async () => h.release?.())
     await wait(10)
     expect(field('Your link').value).toBe('my_own_link')
+  })
+})
+
+describe('signed out, the site checks the link', () => {
+  const answers = (by: (handle: string) => Promise<unknown> | unknown) =>
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const { handle } = JSON.parse(String(init.body)) as { handle: string }
+        const body = await by(handle)
+        return new Response(JSON.stringify(body))
+      })
+    )
+  beforeEach(() => {
+    h.signedOut = true
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('free: said, and Publish can be pressed', async () => {
+    answers(() => ({ status: 'available' }))
+    await draw()
+    await type(field('Name'), 'Noor Haddad')
+    await wait(400)
+    expect(host.textContent).toContain('That link is free.')
+    expect(publishButton().getAttribute('aria-disabled')).toBeNull()
+  })
+
+  it('taken: said, and Publish is held', async () => {
+    answers(() => ({ status: 'taken' }))
+    await draw()
+    await type(field('Name'), 'Noor Haddad')
+    await wait(400)
+    expect(host.textContent).toContain('That link is taken. Try another.')
+    expect(publishButton().getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('no answer (unavailable, or too slow): checked when you publish, and Publish can be pressed', async () => {
+    answers(() => ({ code: 'CHECK_UNAVAILABLE' }))
+    await draw()
+    await type(field('Name'), 'Noor Haddad')
+    await wait(400)
+    expect(host.textContent).toContain('Checked when you publish.')
+    expect(publishButton().getAttribute('aria-disabled')).toBeNull()
+
+    await act(async () => root.unmount())
+    root = createRoot(host)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) =>
+            init.signal?.addEventListener('abort', () =>
+              reject(new DOMException('aborted', 'AbortError'))
+            )
+          )
+      )
+    )
+    await draw()
+    await type(field('Name'), 'Noor Haddad')
+    await wait(400)
+    expect(publishButton().getAttribute('aria-disabled')).toBe('true')
+    await wait(5_100)
+    expect(host.textContent).toContain('Checked when you publish.')
+    expect(publishButton().getAttribute('aria-disabled')).toBeNull()
   })
 })

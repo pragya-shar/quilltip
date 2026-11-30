@@ -3323,14 +3323,14 @@ test.describe('a newcomer publishes with one press', () => {
     page,
   }) => {
     const sheet = await signedOutSheet(page)
-    // Signed out, the link follows the name and is checked once there is
-    // an account; Publish waits for a name.
+    // Signed out, the link follows the name and the site checks it;
+    // Publish waits for a name.
     await expect(
       sheet.getByRole('button', { name: 'Publish' })
     ).toHaveAttribute('aria-disabled', 'true')
     await sheet.getByLabel('Name').fill('Noor Haddad')
     await expect(sheet.getByLabel('Your link')).toHaveValue('noor_haddad')
-    await expect(sheet.getByText('Checked when you publish.')).toBeVisible()
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     // The press goes with the intent: the name and the link.
     expect(
@@ -3367,9 +3367,13 @@ test.describe('a newcomer publishes with one press', () => {
   test('a link already taken: stops with the nearest free one filled in, and one press publishes', async ({
     page,
   }) => {
+    // The site's check has no answer, so the link is checked at publish:
+    // it is taken by the time there is an account.
+    await control('/__fail?name=handles:checkHandleSignedOut&on=1')
     const sheet = await signedOutSheet(page)
     await sheet.getByLabel('Name').fill('Kim Again')
     await sheet.getByLabel('Your link').fill('kim')
+    await expect(sheet.getByText('Checked when you publish.')).toBeVisible()
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await page.getByRole('button', { name: 'Create an account' }).click()
     await expect(
@@ -3386,6 +3390,25 @@ test.describe('a newcomer publishes with one press', () => {
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     expect((await users()).find((u) => u._id === 'u5')!.username).toBe('kim_2')
+  })
+
+  test('signed out, a taken link is said before anything else, and Publish is held', async ({
+    page,
+  }) => {
+    const sheet = await signedOutSheet(page)
+    await sheet.getByLabel('Name').fill('Kim Again')
+    await sheet.getByLabel('Your link').fill('kim')
+    await expect(
+      sheet.getByText('That link is taken. Try another.')
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: 'Publish' })
+    ).toHaveAttribute('aria-disabled', 'true')
+    await sheet.getByLabel('Your link').fill('kim_writes')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: 'Publish' })
+    ).not.toHaveAttribute('aria-disabled', 'true')
   })
 
   test('an existing account signing in takes none of the name and link typed before, and publishes only on its own press', async ({
