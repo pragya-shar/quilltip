@@ -244,8 +244,9 @@ export const TIP_REFUSED_WORDS =
 export const TIP_FINAL_REFUSAL_SHORT =
   'Tips on this article are not working right now.'
 
-/** The note for a refusal no retry can change (`final`). */
-export const TIP_FINAL_REFUSAL_WORDS = `${TIP_FINAL_REFUSAL_SHORT} Nothing was sent. You were not charged.`
+/** The note for a refusal no retry can change (`final`): true whether the
+ * browser stopped it before signing or the server refused it after. */
+export const TIP_FINAL_REFUSAL_WORDS = `${TIP_FINAL_REFUSAL_SHORT} This tip did not go through, and you were not charged.`
 
 /** The note for a tip whose outcome could not be confirmed here. */
 export const TIP_UNCONFIRMED_WORDS =

@@ -341,12 +341,40 @@ bunx convex run practiceStore:closeStuckGrant '{"txHash":"<hash>","note":"<what 
 The note says what was found ("no transaction in the explorer by ledger N"),
 with no account address, email or other personal data.
 
-A stuck first grant cannot be closed yet: the call refuses it
-(`PRACTICE_BAD_STATE`, "A first grant cannot be closed yet."). Closed as
-unknown, it would lock its reader out, with no first grant again and no
-daily one. Leave it pending: the balance's `grantWaiting` stays true, and
-asking again from the same device answers `PRACTICE_PENDING`. Both tell the
-reader the truth: the outcome is not known yet.
+A stuck first grant can be closed too. Its reader then counts as not started
+(no daily grant) and may try the first grant again, and the Tab decides:
+
+- If the account is already in use, the Tab refuses the retry with
+  `GrantAccountInUse` (its code 49) before anything is sent. That alone does
+  not prove the first grant landed: the Tab raises it for any balance, key or
+  pending withdrawal, such as the reader's own money. So the server then
+  reads the Tab's `is_granted_key(reader, 0)` (a simulation; nothing is
+  sent):
+  - true: the first grant landed. The closed grant is marked
+    (`startProvenAt`, logged as `PRACTICE_START_PROVEN`), the reader gets
+    `PRACTICE_ALREADY_STARTED`, and from then on counts as started for the
+    daily and key grants and in the balance (`practice.started`). Nothing is
+    reopened in the budgets.
+  - false: the account is in use some other way. Nothing is marked, and the
+    reader gets `PRACTICE_ACCOUNT_IN_USE` ("Practice money is not available
+    for this account."), a final answer: that reader is out of practice
+    money for good on that account. They keep their own money and can still
+    tip with it. Only the Tab's own grant registers key 0 as a granted key,
+    so a reader cannot make this answer true.
+  - no answer (the read fails or the node cannot be reached): nothing is
+    marked, and the reader gets `PRACTICE_RETRY_LATER` ("Practice money could
+    not be checked right now. Nothing was sent."). No answer is never a
+    proof.
+- If it did not land and the account is unused, the retry goes through as a
+  new first grant. Its reader caps leave the unproven closed grant out, so a
+  cap of one gift does not lock the reader out; the day's budget and the
+  totals still count it.
+
+The closed grant stays counted as given in the budgets and totals either way,
+the safe side: at worst one reader's first grant is counted twice. A closed
+first grant reopened as sent by its late event is a start like any other, and
+blocks a new first grant. A `GrantAccountInUse` refusal for a reader with no
+unproven closed first grant reads nothing and is answered as before.
 
 It is internal: no reader can call it. It refuses a grant whose event was
 already seen (the normal path closes that one), a grant with no time bound,
@@ -393,6 +421,5 @@ A refusal is written or logged nowhere. It is one of:
 - `PRACTICE_INVALID`: the note is empty after trimming;
 - `PRACTICE_BAD_STATE`: no grant with that hash, a grant that is not
   pending, one the index has already seen (`indexedAt` set), a `maxTime` of
-  0 or none, a first grant ("A first grant cannot be closed yet.", checked
-  before the cursor), no cursor for the current epoch, or a cursor not far
-  enough past the bound.
+  0 or none, no cursor for the current epoch, or a cursor not far enough
+  past the bound.

@@ -953,12 +953,13 @@ describe('practice money started, in the balance session', () => {
     expect((await practiceOf(t, s)).grantWaiting).toBe(false)
   })
 
-  it('is true from a first grant an operator closed as unknown: it counts as landed', async () => {
+  it('a first grant closed as unknown is not a start until the Tab proves it', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t, { open: false })
     const id = await grantRow(t, s, 'session', 'failed')
-    expect(await started(t, s)).toBe(false)
     await t.run((ctx) => ctx.db.patch(id, { closedUnknownAt: Date.now() }))
+    expect(await started(t, s)).toBe(false)
+    await t.run((ctx) => ctx.db.patch(id, { startProvenAt: Date.now() }))
     expect(await started(t, s)).toBe(true)
   })
 
