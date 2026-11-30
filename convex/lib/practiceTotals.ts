@@ -19,6 +19,15 @@ export async function totalRow(ctx: QueryCtx) {
     .unique()
 }
 
+/** The total so far, read only: the row, or the sum it would be seeded with. */
+export async function currentTotal(ctx: QueryCtx): Promise<bigint> {
+  const row = await totalRow(ctx)
+  if (row) return BigInt(row.givenStroops)
+  return (await ctx.db.query('practiceGrants').collect())
+    .filter((g) => g.status !== 'failed')
+    .reduce((n, g) => n + BigInt(g.amount), BigInt(0))
+}
+
 /**
  * The total so far. Its first use seeds it from every grant that did not
  * fail, so grants recorded before the total existed count too.
@@ -26,9 +35,7 @@ export async function totalRow(ctx: QueryCtx) {
 export async function ensureTotal(ctx: MutationCtx): Promise<bigint> {
   const row = await totalRow(ctx)
   if (row) return BigInt(row.givenStroops)
-  const seeded = (await ctx.db.query('practiceGrants').collect())
-    .filter((g) => g.status !== 'failed')
-    .reduce((n, g) => n + BigInt(g.amount), BigInt(0))
+  const seeded = await currentTotal(ctx)
   await ctx.db.insert('practiceTotals', {
     scope: 'all',
     givenStroops: seeded.toString(),

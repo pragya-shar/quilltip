@@ -44,6 +44,11 @@ async function user(
     // The passkey that controls the account (`firstGrantPasskey`).
     if (address && StrKey.isValidContract(address)) {
       await ctx.db.insert('passkeyCredentials', credentialRow(userId, address))
+      await ctx.db.insert('authAccounts', {
+        userId,
+        provider: 'passkey',
+        providerAccountId: `cred-${hash(address).slice(0, 16)}`,
+      })
     }
     return userId
   })
@@ -639,6 +644,44 @@ describe("the first grant takes the device key only from the passkey's own sessi
       expect(await first(t, id, s, T0 + MIN)).toBe('PRACTICE_NOT_PASSKEY')
       await nothingUsed(t)
     }
+  })
+
+  it.each([
+    ['a password as well (an added passkey)', 'password' as const],
+    ['no sign-in account row at all', 'none' as const],
+  ])(
+    'an account that does not sign in with its passkey only, %s: PRACTICE_NOT_PASSKEY inside the window',
+    async (_name, how) => {
+      const t = convexTest(schema, modules)
+      const id = await user(t)
+      await t.run(async (ctx) => {
+        if (how === 'password') {
+          await ctx.db.insert('authAccounts', {
+            userId: id,
+            provider: 'password',
+            providerAccountId: 'someone@example.test',
+          })
+        } else {
+          for (const a of await ctx.db
+            .query('authAccounts')
+            .filter((q) => q.eq(q.field('userId'), id))
+            .collect()) {
+            await ctx.db.delete(a._id)
+          }
+        }
+      })
+      const s = await session(t, id, T0)
+      expect(await first(t, id, s, T0 + MIN)).toBe('PRACTICE_NOT_PASSKEY')
+      await nothingUsed(t)
+    }
+  )
+
+  it('a passkey-only account inside the window: the first grant once, then PRACTICE_ALREADY_STARTED', async () => {
+    const t = convexTest(schema, modules)
+    const id = await user(t)
+    const s = await session(t, id, T0)
+    expect(await first(t, id, s, T0 + MIN)).toBe('ALLOWED')
+    expect(await first(t, id, s, T0 + 2 * MIN)).toBe('PRACTICE_ALREADY_STARTED')
   })
 
   it('a gift after the first grant needs no fresh session', async () => {

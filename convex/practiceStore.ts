@@ -18,8 +18,9 @@
  * key, ever.
  * The first grant's consent (`firstGrantPasskey`): the caller's session was
  * made by the passkey that controls the reader's account, at its
- * registration or a sign-in with it, within `FIRST_GRANT_SESSION_MS`; the
- * grant row keeps that passkey's credential id.
+ * registration or a sign-in with it, within `FIRST_GRANT_SESSION_MS`, on an
+ * account that signs in with that passkey only; the grant row keeps that
+ * passkey's credential id.
  * The kill switch, the price and the treasury floor are checked by the action.
  */
 import { ConvexError, v } from 'convex/values'
@@ -44,6 +45,7 @@ import {
 } from './lib/chain/tabLedger'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { SIGN_IN_AGAIN } from './lib/signInAgain'
+import { PASSKEY_PROVIDER } from './passkeys'
 
 /** How old the caller's session may be for a first grant: ten minutes. */
 export const FIRST_GRANT_SESSION_MS = 10 * 60_000
@@ -60,7 +62,9 @@ export const PASSKEY_SESSION_LINK_MS = 2 * 60_000
  * `FIRST_GRANT_SESSION_MS` of `now`: the session started at, or up to
  * `PASSKEY_SESSION_LINK_MS` after, the passkey's last use (`lastUsedAt`,
  * set at registration and at each sign-in with it). Anything else is
- * `SIGN_IN_AGAIN`; a reader no passkey controls is `PRACTICE_NOT_PASSKEY`.
+ * `SIGN_IN_AGAIN`. A reader no passkey controls, or an account with any
+ * other way to sign in (a password, another provider), is
+ * `PRACTICE_NOT_PASSKEY`: the first-tip sheet makes passkey-only accounts.
  *
  * The first grant registers a key that spends without the reader's own
  * signature, so the server takes it only from the browser that has just
@@ -86,7 +90,17 @@ async function firstGrantPasskey(
     (c) =>
       c.account?.contractId === o.reader && c.account.network === o.passphrase
   )
-  if (!credential) {
+  // The account signs in with its passkey only: a session in the window
+  // cannot be told apart by how it was made, so no other way in may exist.
+  const logins = await ctx.db
+    .query('authAccounts')
+    .withIndex('userIdAndProvider', (q) => q.eq('userId', o.userId))
+    .collect()
+  if (
+    !credential ||
+    logins.length === 0 ||
+    logins.some((a) => a.provider !== PASSKEY_PROVIDER)
+  ) {
     practiceError(
       'PRACTICE_NOT_PASSKEY',
       'Practice money goes to a passkey account.'
@@ -124,7 +138,7 @@ export function utcDay(now: number): string {
 export const INDEX_WAIT_MS = 30 * 60_000
 
 /** Open alerts: unexplained grant events, and sent grants never indexed. */
-async function openAlerts(ctx: QueryCtx, now: number) {
+export async function openAlerts(ctx: QueryCtx, now: number) {
   const unexplained = await ctx.db
     .query('practiceUnexplained')
     .withIndex('by_acknowledged', (q) => q.eq('acknowledgedAt', undefined))

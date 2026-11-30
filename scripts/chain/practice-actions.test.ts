@@ -212,6 +212,7 @@ function env(over: Record<string, string | undefined>) {
     PRACTICE_TREASURY_SECRET: treasury.secret(),
     SPONSOR_ENABLED: 'true',
     SETTLEMENT_ENABLED: 'true',
+    PASSKEY_REGISTRATION: 'open',
     ...over,
   }
   for (const [k, v] of Object.entries(base)) vi.stubEnv(k, v ?? '')
@@ -272,6 +273,12 @@ async function setup(over: Record<string, string | undefined> = {}) {
       },
       createdAt: made,
       lastUsedAt: made,
+    })
+    // The account signs in with this passkey only.
+    await ctx.db.insert('authAccounts', {
+      userId: id,
+      provider: 'passkey',
+      providerAccountId: 'cred-reader1',
     })
     return sid
   })
@@ -1158,60 +1165,255 @@ describe("the first grant's session and the Tab's settlement", () => {
   })
 })
 
+describe('the first grant needs an account that signs in with its passkey only', () => {
+  it('a password account with an added passkey: PRACTICE_NOT_PASSKEY, with nothing reserved or sent', async () => {
+    const { t, as, id } = await setup()
+    await t.run((ctx) =>
+      ctx.db.insert('authAccounts', {
+        userId: id,
+        provider: 'password',
+        providerAccountId: 'reader1@example.test',
+      })
+    )
+    expect((await first(as)).code).toBe('PRACTICE_NOT_PASSKEY')
+    expect(await grants(t)).toEqual([])
+    expect(node.sent).toEqual([])
+  })
+
+  it('a passkey-only account inside the window gets the first grant once', async () => {
+    const { t, as } = await setup()
+    expect((await first(as)).code).toBe('ALLOWED')
+    const other = 'ef'.repeat(32)
+    const again = await outcome(
+      as.action(api.practice.grantFirst, { devicePublicKey: other })
+    )
+    expect(again.code).toBe('PRACTICE_ALREADY_STARTED')
+    expect(await grants(t)).toHaveLength(1)
+    expect(node.sent).toHaveLength(1)
+  })
+})
+
 describe('the signed-out offer', () => {
+  /** The sponsor's readiness row, ready or not. */
+  async function sponsorReady(t: T, ready = true) {
+    await t.run((ctx) =>
+      ctx.db.insert('signerReadiness', {
+        service: 'sponsor',
+        ready,
+        readyUntil: ready ? Date.now() + 600_000 : 0,
+        failed: ready ? [] : ['test'],
+        warnings: [],
+        fingerprint: 'sponsor',
+        checkedAt: Date.now(),
+      })
+    )
+  }
+  /** Everything a first grant needs: both readiness rows ready. */
+  async function ready(over: Record<string, string | undefined> = {}) {
+    const s = await setup(over)
+    await s.t.action(internal.practice.checkReadiness, {})
+    await sponsorReady(s.t)
+    return s
+  }
+  const offer = (t: T) => t.query(api.practiceOffer.offer, {})
+  const NONE = { mode: 'none', giftCents: null }
+
+  it('everything ready: grant, with the gift in cents and nothing else', async () => {
+    const { t } = await ready()
+    expect(await offer(t)).toEqual({ mode: 'grant', giftCents: 500 })
+    const { t: t2 } = await ready({ PRACTICE_GIFT_CENTS: '250' })
+    expect(await offer(t2)).toEqual({ mode: 'grant', giftCents: 250 })
+  })
+
   it.each([
-    ['everything on', {}, { mode: 'grant', giftCents: 500 }],
+    ['grants off', { PRACTICE_GRANTS_ENABLED: 'false' }],
+    ['the sponsor off', { SPONSOR_ENABLED: undefined }],
+    ['passkey registration closed', { PASSKEY_REGISTRATION: 'closed' }],
+    ['passkey registration unset', { PASSKEY_REGISTRATION: undefined }],
+    ['settlement off', { SETTLEMENT_ENABLED: 'false' }],
+    ['settlement unset', { SETTLEMENT_ENABLED: undefined }],
+    ['the old Tab setting set', { TAB_PRE_GRANT_WASM: 'a'.repeat(64) }],
+    ['settings that cannot hold', { PRACTICE_GIFT_CENTS: '5e2' }],
+    ['not testnet', { STELLAR_NETWORK: 'PUBLIC' }],
+  ])('a setting: %s gives none', async (_name, over) => {
+    const { t } = await ready()
+    for (const [k, v] of Object.entries(over)) vi.stubEnv(k, v ?? '')
+    expect(await offer(t)).toEqual(NONE)
+  })
+
+  it('no practice readiness row, or one not ready: none', async () => {
+    const { t } = await setup()
+    await sponsorReady(t)
+    expect(await offer(t)).toEqual(NONE)
+    node.grantor = false
+    await t.action(internal.practice.checkReadiness, {})
+    expect(await offer(t)).toEqual(NONE)
+  })
+
+  it('no sponsor readiness row, or one not ready: none', async () => {
+    const { t } = await setup()
+    await t.action(internal.practice.checkReadiness, {})
+    expect(await offer(t)).toEqual(NONE)
+    await sponsorReady(t, false)
+    expect(await offer(t)).toEqual(NONE)
+  })
+
+  it("a gift below the Tab's minimum deposit: none", async () => {
+    const s = await setup()
+    node.minDeposit = BigInt(1_000_000_000_000)
+    await s.t.action(internal.practice.checkReadiness, {})
+    await sponsorReady(s.t)
+    expect(await offer(s.t)).toEqual(NONE)
+  })
+
+  it('an open alert: none; acknowledged: grant again', async () => {
+    const { t } = await ready()
+    const id = await t.run((ctx) =>
+      ctx.db.insert('practiceUnexplained', {
+        eventId: 'e1',
+        txHash: 'f'.repeat(64),
+        event: 'gift_granted',
+        funder: treasury.publicKey(),
+        reader: READER,
+        amount: '1',
+        ledger: 1,
+        reason: 'no_record',
+        seenAt: Date.now(),
+      })
+    )
+    expect(await offer(t)).toEqual(NONE)
+    await t.run((ctx) => ctx.db.patch(id, { acknowledgedAt: Date.now() }))
+    expect((await offer(t)).mode).toBe('grant')
+  })
+
+  it('no current price: none', async () => {
+    const { t } = await ready()
+    await t.run(async (ctx) => {
+      for (const r of await ctx.db.query('xlmPriceCache').collect()) {
+        await ctx.db.delete(r._id)
+      }
+    })
+    expect(await offer(t)).toEqual(NONE)
+  })
+
+  // The gift is 500 cents at 0.1273 USD: 392,772,977 stroops.
+  const GIFT = BigInt(392_772_977)
+  const today = () => new Date().toISOString().slice(0, 10)
+
+  it("today's budget with room for exactly one gift: grant; one stroop less: none", async () => {
+    const { t } = await ready()
+    const budget = BigInt(5_000_000_000)
+    const id = await t.run((ctx) =>
+      ctx.db.insert('practiceDays', {
+        day: today(),
+        givenStroops: (budget - GIFT).toString(),
+      })
+    )
+    expect((await offer(t)).mode).toBe('grant')
+    await t.run((ctx) =>
+      ctx.db.patch(id, { givenStroops: (budget - GIFT + BigInt(1)).toString() })
+    )
+    expect(await offer(t)).toEqual(NONE)
+  })
+
+  it('the total budget with room for exactly one gift: grant; one stroop less: none', async () => {
+    const { t } = await ready()
+    const total = BigInt(20_000_000_000)
+    const id = await t.run((ctx) =>
+      ctx.db.insert('practiceTotals', {
+        scope: 'all',
+        givenStroops: (total - GIFT).toString(),
+      })
+    )
+    expect((await offer(t)).mode).toBe('grant')
+    await t.run((ctx) =>
+      ctx.db.patch(id, { givenStroops: (total - GIFT + BigInt(1)).toString() })
+    )
+    expect(await offer(t)).toEqual(NONE)
+  })
+
+  it("a reader's cap below one gift: none", async () => {
+    const { t } = await ready({
+      PRACTICE_READER_DAILY_STROOPS: (GIFT - BigInt(1)).toString(),
+    })
+    expect(await offer(t)).toEqual(NONE)
+  })
+
+  // The offer and the first grant read the same state the same way: a
+  // grant offered is a grant given, and a refused grant is never offered.
+  it.each([
+    ['everything ready', async () => {}],
     [
-      'another gift',
-      { PRACTICE_GIFT_CENTS: '250' },
-      { mode: 'grant', giftCents: 250 },
+      'the practice readiness not ready',
+      async (s: Awaited<ReturnType<typeof setup>>) => {
+        node.grantor = false
+        await s.t.action(internal.practice.checkReadiness, {})
+      },
     ],
     [
-      'grants off',
-      { PRACTICE_GRANTS_ENABLED: 'false' },
-      { mode: 'none', giftCents: null },
+      "a gift below the Tab's minimum deposit",
+      async (s: Awaited<ReturnType<typeof setup>>) => {
+        node.minDeposit = BigInt(1_000_000_000_000)
+        await s.t.action(internal.practice.checkReadiness, {})
+      },
     ],
     [
-      'the sponsor off',
-      { SPONSOR_ENABLED: undefined },
-      { mode: 'none', giftCents: null },
+      'an open alert',
+      async (s: Awaited<ReturnType<typeof setup>>) => {
+        await s.t.run((ctx) =>
+          ctx.db.insert('practiceUnexplained', {
+            eventId: 'e1',
+            txHash: 'f'.repeat(64),
+            event: 'gift_granted',
+            funder: treasury.publicKey(),
+            reader: READER,
+            amount: '1',
+            ledger: 1,
+            reason: 'no_record',
+            seenAt: Date.now(),
+          })
+        )
+      },
+    ],
+    [
+      "today's budget used up",
+      async (s: Awaited<ReturnType<typeof setup>>) => {
+        await s.t.run((ctx) =>
+          ctx.db.insert('practiceDays', {
+            day: today(),
+            givenStroops: '5000000000',
+          })
+        )
+      },
+    ],
+    [
+      'no current price',
+      async (s: Awaited<ReturnType<typeof setup>>) => {
+        await s.t.run(async (ctx) => {
+          for (const r of await ctx.db.query('xlmPriceCache').collect()) {
+            await ctx.db.delete(r._id)
+          }
+        })
+      },
     ],
     [
       'settlement off',
-      { SETTLEMENT_ENABLED: 'false' },
-      { mode: 'none', giftCents: null },
+      async () => {
+        vi.stubEnv('SETTLEMENT_ENABLED', 'false')
+      },
     ],
     [
-      'settlement unset',
-      { SETTLEMENT_ENABLED: undefined },
-      { mode: 'none', giftCents: null },
+      'grants off',
+      async () => {
+        vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'false')
+      },
     ],
-    [
-      'the old Tab setting set',
-      { TAB_PRE_GRANT_WASM: 'a'.repeat(64) },
-      { mode: 'none', giftCents: null },
-    ],
-    [
-      'settings that cannot hold',
-      { PRACTICE_GIFT_CENTS: '5e2' },
-      { mode: 'none', giftCents: null },
-    ],
-    [
-      'not testnet',
-      { STELLAR_NETWORK: 'PUBLIC' },
-      { mode: 'none', giftCents: null },
-    ],
-  ])('%s', async (_name, over, expected) => {
-    const { t } = await setup(over)
-    // Signed out: no identity.
-    expect(await t.query(api.practiceOffer.offer, {})).toEqual(expected)
-  })
-
-  it('carries nothing but the mode and the gift', async () => {
-    const { t } = await setup()
-    expect(
-      Object.keys(await t.query(api.practiceOffer.offer, {})).sort()
-    ).toEqual(['giftCents', 'mode'])
+  ])('the offer and the first grant agree: %s', async (_name, change) => {
+    const s = await ready()
+    await change(s)
+    const offered = (await offer(s.t)).mode === 'grant'
+    const given = (await first(s.as)).code === 'ALLOWED'
+    expect(offered).toBe(given)
   })
 })
 

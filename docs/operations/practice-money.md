@@ -44,17 +44,25 @@ The first grant (`practice.grantFirst`) registers a device key that spends
 the gift without the reader's own signature. The server takes that key only
 from a session the reader's passkey has just made:
 
-- the passkey controls the reader's account on this network (otherwise
-  `PRACTICE_NOT_PASSKEY`);
+- the passkey controls the reader's account on this network, and the
+  account signs in with that passkey only: no password or other sign-in
+  method (otherwise `PRACTICE_NOT_PASSKEY`). The first-tip sheet makes only
+  passkey-only accounts;
 - the caller's session started at, or up to 2 minutes after, the passkey's
   last use: its registration, or a sign-in with it;
 - the session is at most 10 minutes old.
 
 Anything else gets `SIGN_IN_AGAIN`, with nothing reserved or counted. A
-passkey sign-in makes a new session that passes. The grant row keeps the
-passkey's credential id (`credentialId`) next to the user, the device key,
-the amount (the key's cap), the key's end (`validUntil`) and the request
-time (`createdAt`).
+passkey sign-in makes a new session that passes. Two consequences:
+
+- The 10 minutes include the passkey account's deploy, since the grant needs
+  the deployed address. A deploy slower than 10 minutes costs the newcomer a
+  second passkey prompt.
+- A synced passkey used on a second device moves its last use, so the first
+  device's session no longer passes. It signs in with the passkey again. The grant row keeps the
+  passkey's credential id (`credentialId`) next to the user, the device key,
+  the amount (the key's cap), the key's end (`validUntil`) and the request
+  time (`createdAt`).
 
 The first grant is also refused (`PRACTICE_PAUSED`) while the Tab's
 settlement is off (`SETTLEMENT_ENABLED` is not `true`, the readiness cause
@@ -64,13 +72,24 @@ the session or the settlement.
 ## The signed-out offer
 
 `practiceOffer.offer` is a public query for the first-tip sheet, before any
-account exists. It answers `{ mode: 'grant', giftCents }` when practice
-money is on and its settings hold (testnet only), `SPONSOR_ENABLED` and
-`SETTLEMENT_ENABLED` are `true`, and `TAB_PRE_GRANT_WASM` is not set.
-Otherwise it answers `{ mode: 'none', giftCents: null }`. It reads settings
-only: no secret, and no figure about the treasury. A `grant` answer is an
-offer, not a promise; the grant still checks the price, the caps and the
-treasury's readiness.
+account exists. It is global: nothing per user, no secret and no figure
+about the treasury. It answers `{ mode: 'grant', giftCents }` only when a
+first grant would pass the checks that do not depend on the reader:
+
+- practice money is on and its settings hold (testnet only);
+  `SPONSOR_ENABLED` and `SETTLEMENT_ENABLED` are `true`,
+  `PASSKEY_REGISTRATION` is `open`, and `TAB_PRE_GRANT_WASM` is not set;
+- the sponsor's and the practice treasury's readiness rows are both ready
+  (what `sponsorStore.passkeyTipAvailable` requires), and the gift is not
+  below the Tab's minimum deposit;
+- no practice alert is open;
+- there is a current price, and room for one gift in today's budget, the
+  total budget and one reader's caps.
+
+Otherwise it answers `{ mode: 'none', giftCents: null }`. Of the Tab's
+readiness, the offer and the first grant read only `settlement_off`, from
+the setting on every call. The Tab's other readiness causes (its cached
+state, the settler, the acceptor) are checked by the tip itself.
 
 ## The gift and the Tab's minimum deposit
 
