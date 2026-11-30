@@ -296,7 +296,10 @@ export default function FirstTipBody({
       return (
         <div className="qt-newcomer" data-view="account-failed">
           <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
-            {words.accountFailedTitle}
+            {/* Not known yet is never a failure: the wait's own name. */}
+            {view.reason === 'unknown' || flow.retrySignsIn()
+              ? words.opening
+              : words.accountFailedTitle}
           </h3>
           <p className="qt-newcomer__notice">
             {view.reason === 'paused'
