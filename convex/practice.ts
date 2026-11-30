@@ -87,6 +87,7 @@ export const PRACTICE_REFUSALS = [
   'PRACTICE_RATE_LIMITED',
   'PRACTICE_RENEWAL_INVALID',
   'PRACTICE_CAP_REACHED',
+  'PRACTICE_ACCOUNT_FAILED',
 ] as const
 
 /** Ledgers per day at about 5 s each. */
@@ -197,6 +198,7 @@ const CLIENT_CODES = new Set([
   'PRACTICE_RATE_LIMITED',
   'PRACTICE_RENEWAL_INVALID',
   'PRACTICE_CAP_REACHED',
+  'PRACTICE_ACCOUNT_FAILED',
   // PRACTICE_EMPTY is not here: its refusal carries figures for operators,
   // so the caller gets the fixed "not available right now".
 ])
@@ -1035,6 +1037,8 @@ export const sendWhenDeployed = internalAction({
       })
       if (!r) return
       if (r.gone) return void (await fail('PRACTICE_NOT_PASSKEY'))
+      // A deploy that failed: closed now, not after the whole wait.
+      if (r.failed) return void (await fail('PRACTICE_ACCOUNT_FAILED'))
       if (!r.deployed) {
         if (args.attempt >= DEPLOY_WAIT_CHECKS) {
           return void (await fail('PRACTICE_DEPLOY_WAIT'))

@@ -29,6 +29,12 @@ export const practiceTables = {
     validUntil: v.optional(v.number()),
     /** `key` grants: the ended granted key this one renews (renewed once). */
     replaces: v.optional(v.number()),
+    /**
+     * Reserved before the reader's passkey account was deployed: sent by
+     * `practice.sendWhenDeployed`. At most `UNDEPLOYED_RESERVATIONS` are
+     * pending at once.
+     */
+    beforeDeploy: v.optional(v.boolean()),
     /** `YYYY-MM-DD`, UTC: the day whose budget the grant counts against. */
     day: v.string(),
     /**

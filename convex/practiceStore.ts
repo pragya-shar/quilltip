@@ -41,6 +41,22 @@ import {
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { passkeyAccountOf } from './lib/passkey/accountOf'
 
+/**
+ * A grant is reserved before the deploy only for an account written this
+ * recently (ten minutes, the time the newcomer's first tip waits for it).
+ * An older account that is still not deployed has stalled: the reader is
+ * told to wait, and nothing is held.
+ */
+export const UNDEPLOYED_ACCOUNT_MS = 10 * 60_000
+/**
+ * At most this many grants are held at once for accounts not deployed
+ * yet, so accounts whose deploy fails or stalls cannot hold the day's
+ * budget: with the default budget (about 12 gifts) at least 9 stay for
+ * deployed readers. Past it the reader is told to wait, and nothing is held.
+ */
+export const UNDEPLOYED_RESERVATIONS = 3
+const ACCOUNT_WAIT = 'Your account is still being set up.'
+
 /** A granted key is raised only with this many ledgers (about 5 minutes) left. */
 export const RAISE_MARGIN_LEDGERS = 60
 
@@ -293,6 +309,27 @@ export const reserve = internalMutation({
         'Practice money goes to a passkey account.'
       )
     }
+    // Before the deploy, only for an account whose deploy is under way and
+    // was written minutes ago, and only while few such grants are held.
+    if (!deployed) {
+      if (passkey!.stage === 'failed') {
+        practiceError(
+          'PRACTICE_ACCOUNT_FAILED',
+          'Your account did not open. Try again.'
+        )
+      }
+      if (args.now - passkey!.createdAt > UNDEPLOYED_ACCOUNT_MS) {
+        practiceError('PRACTICE_PENDING', ACCOUNT_WAIT)
+      }
+      const held = await ctx.db
+        .query('practiceGrants')
+        .withIndex('by_status_updated', (q) => q.eq('status', 'pending'))
+        .filter((q) => q.eq(q.field('beforeDeploy'), true))
+        .take(UNDEPLOYED_RESERVATIONS)
+      if (held.length >= UNDEPLOYED_RESERVATIONS) {
+        practiceError('PRACTICE_PENDING', ACCOUNT_WAIT)
+      }
+    }
     // An unexplained grant on chain, or a sent grant never seen there,
     // stops practice money until an operator acknowledges it.
     const alerts = await openAlerts(ctx, args.now)
@@ -464,6 +501,7 @@ export const reserve = internalMutation({
         : {}),
       ...(raiseKeyId !== null ? { keyId: raiseKeyId } : {}),
       ...(renews !== null ? { replaces: renews } : {}),
+      ...(!deployed ? { beforeDeploy: true } : {}),
       expectedEvent: raiseKeyId !== null ? 'gift_granted' : 'session_granted',
       day,
       status: 'pending',
@@ -678,6 +716,10 @@ export const reservedGrant = internalQuery({
         account.contractId === row.reader &&
         account.deployed,
       gone: account === null || account.contractId !== row.reader,
+      failed:
+        account !== null &&
+        account.contractId === row.reader &&
+        account.stage === 'failed',
     }
   },
 })

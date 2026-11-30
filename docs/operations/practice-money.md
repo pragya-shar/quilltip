@@ -38,6 +38,29 @@ The Tab also limits grants made through it, per reader, per key and per UTC
 day (below). A granted key lives at most 7 days. How many keys a reader gets,
 and re-keying a gift with no money, are limited by the server only.
 
+## A grant before the passkey account is deployed
+
+A first grant can be reserved while the reader's passkey account is still
+being deployed; `practice.sendWhenDeployed` sends it once the deploy is
+recorded, checking every 15 seconds, 36 times (9 minutes, inside the
+reconciler's 10 minutes for a grant never signed).
+
+- Only for an account whose deploy is `pending` or `deploying` and that was
+  written at most 10 minutes ago (`UNDEPLOYED_ACCOUNT_MS`). An older one has
+  stalled: the reader gets `PRACTICE_PENDING` ("Your account is still being
+  set up.") and nothing is held.
+- At most 3 such grants are pending at once (`UNDEPLOYED_RESERVATIONS`).
+  Past that, the same answer, and nothing is held. With the default daily
+  budget (about 12 gifts), at least 9 stay for readers whose account is
+  deployed.
+- A deploy that failed gets `PRACTICE_ACCOUNT_FAILED` ("Your account did not
+  open. Try again."). A waiting send whose deploy fails closes at the next
+  check with the same code and gives its amount back.
+- At the send, the server checks again what may have changed while it
+  waited: practice money switched off, the Tab's old setting, a shared
+  treasury key, open alerts (read directly, not from the readiness row), the
+  treasury's floor, and the account's address.
+
 ## The gift and the Tab's minimum deposit
 
 The Tab refuses a gift below its `min_deposit` (1 XLM on testnet). Readiness
