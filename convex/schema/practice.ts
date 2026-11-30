@@ -96,6 +96,13 @@ export const practiceTables = {
      * `alertNote`. Its tokens count as landed for the next top-up.
      */
     closedUnknownAt: v.optional(v.number()),
+    /**
+     * A first grant closed as unknown whose start the Tab later proved: a
+     * retried first grant was refused with `GrantAccountInUse` (the account
+     * already had a grant), so this one landed. From then on its reader
+     * counts as started (`practiceStore.recordStartProven`).
+     */
+    startProvenAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })

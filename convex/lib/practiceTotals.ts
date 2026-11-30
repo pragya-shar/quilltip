@@ -32,6 +32,56 @@ export function countsAsGiven(g: {
   return g.status !== 'failed' || g.closedUnknownAt !== undefined
 }
 
+/**
+ * A first grant that opened the reader's practice money: sent, or closed as
+ * unknown and then proven by the Tab (`startProvenAt`). A first grant closed
+ * as unknown and not proven does not: its reader may try the first grant
+ * again, and the Tab decides.
+ */
+export function openedPractice(g: {
+  kind: string
+  status: string
+  closedUnknownAt?: number
+  startProvenAt?: number
+}): boolean {
+  return (
+    g.kind === 'session' &&
+    (g.status === 'sent' ||
+      (g.closedUnknownAt !== undefined && g.startProvenAt !== undefined))
+  )
+}
+
+/**
+ * A first grant closed as unknown and not proven: still failed (a late
+ * event that reopens it as sent ends this), with no `startProvenAt`.
+ */
+export function unprovenClosedFirst(g: {
+  kind: string
+  status: string
+  closedUnknownAt?: number
+  startProvenAt?: number
+}): boolean {
+  return (
+    g.kind === 'session' &&
+    g.status === 'failed' &&
+    g.closedUnknownAt !== undefined &&
+    g.startProvenAt === undefined
+  )
+}
+
+/**
+ * A first grant that blocks a new one: any first grant that counts as
+ * given (a sent one always), except one closed as unknown and not proven.
+ */
+export function blocksFirstGrant(g: {
+  kind: string
+  status: string
+  closedUnknownAt?: number
+  startProvenAt?: number
+}): boolean {
+  return g.kind === 'session' && countsAsGiven(g) && !unprovenClosedFirst(g)
+}
+
 /** The total so far, read only: the row, or the sum it would be seeded with. */
 export async function currentTotal(ctx: QueryCtx): Promise<bigint> {
   const row = await totalRow(ctx)
