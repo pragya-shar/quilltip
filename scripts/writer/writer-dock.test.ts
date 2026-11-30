@@ -133,7 +133,7 @@ vi.mock('@/components/read/liveTipLoader', async () => {
       }
       onLive(value)
       return () => onLive(null)
-    }, [article.id, onLive])
+    }, [article.id, article.writer.payTo, onLive])
     return null
   }
   return {
