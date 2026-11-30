@@ -262,7 +262,10 @@ export function TipBar({
     () => firstPaintTip(firstPaint, early.missed),
     [firstPaint, early.missed]
   )
-  const tip = live?.tip ?? firstTip
+  // Before the payments shell has attached, the live controller reads
+  // 'absent' for a moment: that is not "no tipping here", so the bar keeps
+  // its first-paint face, and a press in that moment is taken early.
+  const tip = live && live.tip.unavailable !== 'absent' ? live.tip : firstTip
   // The controller sends for its own target (`tip.target`), which follows
   // the chosen line a moment after the bar shows it: a press waits until the
   // two agree, so a tip is never sent for a target other than the line the
