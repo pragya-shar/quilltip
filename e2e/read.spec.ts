@@ -697,6 +697,68 @@ test('Keep is a toggle that saves the chosen line privately, never a tip', async
   expect((await server(page)).requests).toBe(0)
 })
 
+test("Share beside Keep opens the chosen line's Share sheet with its own address", async ({
+  page,
+}) => {
+  // The narrowest phone first: Keep and Share sit side by side in the dock.
+  if (page.viewportSize()!.width < 768)
+    await page.setViewportSize({ width: 320, height: 640 })
+  await open(page)
+  await tapLine(page, 'rarely remembers')
+  const dock = page.locator('.qt-read__dock')
+  const share = dock.getByRole('button', { name: 'Share', exact: true })
+  const keep = dock.locator('.qt-keep')
+  await expect(share).toBeVisible()
+  const [keepBox, shareBox, dockBox] = await Promise.all([
+    keep.boundingBox(),
+    share.boundingBox(),
+    dock.boundingBox(),
+  ])
+  expect(Math.abs(keepBox!.y - shareBox!.y)).toBeLessThan(4)
+  expect(shareBox!.x).toBeGreaterThan(keepBox!.x + keepBox!.width - 1)
+  expect(shareBox!.x + shareBox!.width).toBeLessThanOrEqual(
+    dockBox!.x + dockBox!.width
+  )
+  expect(shareBox!.height).toBeGreaterThanOrEqual(44)
+
+  await press(page, share)
+  const sheet = page.getByRole('dialog', { name: 'Share this line' })
+  await expect(sheet).toBeVisible()
+  await expect(sheet.locator('blockquote')).toHaveText(`“${LINES.quote}”`)
+  await expect(
+    sheet.getByText('The link opens the article at this line.')
+  ).toBeVisible()
+  // The line's code is asked for as the sheet opens, with the line's
+  // offsets; nothing is kept and no tip is made.
+  await expect
+    .poll(async () =>
+      (
+        (await (
+          await page.request.get(`/api/mutations?run=${run}`)
+        ).json()) as { name: string }[]
+      ).map((m) => m.name)
+    )
+    .toEqual(['shares:create'])
+  const [made] = (await (
+    await page.request.get(`/api/mutations?run=${run}`)
+  ).json()) as {
+    args: {
+      articleId: string
+      passage: { startOffset: number; endOffset: number }
+    }
+  }[]
+  expect(made!.args.articleId).toBe(ARTICLE._id)
+  expect(made!.args.passage.endOffset - made!.args.passage.startOffset).toBe(
+    LINES.quote.length
+  )
+  // Copy link takes presses once the address is made.
+  await expect(
+    sheet.getByRole('button', { name: 'Copy link' })
+  ).not.toHaveAttribute('aria-disabled', 'true')
+  await expect(keep).toHaveAttribute('aria-pressed', 'false')
+  expect((await server(page)).requests).toBe(0)
+})
+
 test('a failed tip says nothing was charged and takes focus', async ({
   page,
 }) => {

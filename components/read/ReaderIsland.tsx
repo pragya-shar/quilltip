@@ -21,6 +21,7 @@ import { useTippedLines } from '@/hooks/read/tippedLines'
 import type { ArticleViewStatus } from '@/hooks/read/useArticleView'
 import type { ChosenLine, LineEngineApi } from './LineEngine'
 import { LiveBoundary } from './LiveBoundary'
+import { ShareLineButton } from './ShareLineButton'
 import { ArticleViewRead, KeptLinesRead } from './LiveReads'
 import type { LiveTipProps, LiveTipValue } from './LiveTip'
 import { loadLiveTip } from './liveTipLoader'
@@ -310,6 +311,11 @@ export function ReaderIsland({
           resumeCeiling={resumeCeiling}
           holdBand={holdBand}
           note={note}
+          lineAction={
+            lines && barLine ? (
+              <ShareLineButton article={article} line={barLine} />
+            ) : undefined
+          }
           away={!lines}
           closed={status === 'unknown'}
         />

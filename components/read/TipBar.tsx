@@ -111,6 +111,8 @@ type TipBarProps = {
   /** One fine line under the dock's row (the writer page: where the tip
    * goes). */
   note?: ReactNode
+  /** Beside Keep for a chosen line (the article: Share). */
+  lineAction?: ReactNode
   /**
    * The bar is away from its article (the writer page's dock): no line
    * engine runs here to resume a signed-out tip, so sign-in carries no
@@ -267,6 +269,7 @@ export function TipBar({
   resumeCeiling = null,
   holdBand = () => null,
   note = null,
+  lineAction,
   away = false,
   closed = false,
 }: TipBarProps) {
@@ -1282,6 +1285,7 @@ export function TipBar({
               signInWith('keep', signInHref(returnTo))
             }}
           />
+          {lineAction}
           {balanceOffered ? (
             inBalance
           ) : showsMoney ? (
