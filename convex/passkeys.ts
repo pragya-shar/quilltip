@@ -630,6 +630,93 @@ export const consumeChallenge = internalMutation({
   },
 })
 
+/**
+ * Records that a registration answer this call used was refused (internal,
+ * from `authorizePasskey`'s catch): that challenge made no account and, used,
+ * can make none. Never over an account it made, nor on a challenge that was
+ * not used.
+ */
+export const recordRegistrationRefusal = internalMutation({
+  args: { challengeId: v.string() },
+  handler: async (ctx, args) => {
+    const id = ctx.db.normalizeId('passkeyChallenges', args.challengeId)
+    const row = id ? await ctx.db.get(id) : null
+    if (!row || row.purpose !== 'register' || row.usedAt === undefined) return
+    if (row.outcome !== undefined) return
+    await ctx.db.patch(row._id, { outcome: 'refused' })
+  },
+})
+
+/** When to ask again about an answer that is being handled right now. */
+export const LOST_OUTCOME_RETRY_MS = 10_000
+/**
+ * How long past a challenge's end a use that began before it may still
+ * commit: Convex's `Date.now()` is wall-clock time and does not follow commit
+ * order, so `none` waits this long past `expiresAt`.
+ */
+export const LATE_COMMIT_MARGIN_MS = 60_000
+
+/**
+ * What became of a passkey whose answer was lost, judged by this backend's
+ * own records and clock, with no ceremony (a create screen whose lost passkey
+ * is not on this device). A mutation that writes nothing, so it reads the
+ * time on every call: a subscribed query is not run again as time passes.
+ *
+ * - `account`: this passkey made its account here (its row carries this
+ *   challenge's user handle), or the challenge recorded one.
+ * - `none`: no account came, and none can: the challenge was never used and
+ *   has ended, or this backend refused the answer that used it.
+ * - `wait`: it may still: the challenge has not ended, or its answer is
+ *   being handled.
+ * - `unknown`: no such registration challenge here (wrong, or pruned a day
+ *   after it ended): never read as none.
+ *
+ * Asking needs the random challenge id and credential id; it tells nothing
+ * else.
+ */
+export const lostPasskeyOutcome = mutation({
+  args: { challengeId: v.string(), credentialId: v.string() },
+  returns: v.union(
+    v.object({ outcome: v.literal('account') }),
+    v.object({ outcome: v.literal('none') }),
+    v.object({ outcome: v.literal('wait'), retryInMs: v.number() }),
+    v.object({ outcome: v.literal('unknown') })
+  ),
+  handler: async (ctx, args) => {
+    if (!isCredentialId(args.credentialId)) {
+      fail('PASSKEY_INVALID', 'Not a credential id.')
+    }
+    const id = ctx.db.normalizeId('passkeyChallenges', args.challengeId)
+    const row = id ? await ctx.db.get(id) : null
+    if (!row || row.purpose !== 'register' || !row.userHandle) {
+      return { outcome: 'unknown' as const }
+    }
+    const credential = await ctx.db
+      .query('passkeyCredentials')
+      .withIndex('by_credential', (q) =>
+        q.eq('credentialId', args.credentialId)
+      )
+      .first()
+    // Only the passkey this challenge made: its user handle came from it.
+    if (credential && credential.userHandle === row.userHandle) {
+      return { outcome: 'account' as const }
+    }
+    if (row.outcome === 'account') return { outcome: 'account' as const }
+    const now = Date.now()
+    if (row.usedAt === undefined) {
+      // consumeChallenge takes no answer after expiresAt, but by the time of
+      // its own transaction: wall-clock time does not follow commit order, so
+      // a use that began just before the end can commit after this read.
+      // None only once that margin has passed too.
+      const settled = row.expiresAt + LATE_COMMIT_MARGIN_MS
+      if (now > settled) return { outcome: 'none' as const }
+      return { outcome: 'wait' as const, retryInMs: settled - now + 1_000 }
+    }
+    if (row.outcome === 'refused') return { outcome: 'none' as const }
+    return { outcome: 'wait' as const, retryInMs: LOST_OUTCOME_RETRY_MS }
+  },
+})
+
 const verifiedValidator = v.object({
   credentialId: v.string(),
   publicKey: v.string(),
@@ -808,6 +895,8 @@ export const createAccount = internalMutation({
     username: v.union(v.string(), v.null()),
     /** The caller key the challenge was issued to, if one was counted. */
     caller: v.union(v.string(), v.null()),
+    /** The registration challenge the answer used: its outcome is recorded. */
+    challengeId: v.string(),
     rpId: v.string(),
     salt: saltValidator,
   },
@@ -845,6 +934,9 @@ export const createAccount = internalMutation({
       args.rpId,
       args.salt
     )
+    // In this transaction: the challenge made this account.
+    const used = ctx.db.normalizeId('passkeyChallenges', args.challengeId)
+    if (used) await ctx.db.patch(used, { outcome: 'account' })
     // convex/auth.ts's after-create steps match by email; this account has
     // none, so there is nothing to run.
     return userId
@@ -985,16 +1077,26 @@ export async function authorizePasskey(
         challengeId,
         purpose: 'register',
       })
-      const verified = await checkRegistration(response, issued)
-      const userId = await ctx.runMutation(internal.passkeys.createAccount, {
-        verified,
-        userHandle: issued.userHandle!,
-        username: issued.username,
-        caller: issued.caller,
-        rpId: issued.rpId,
-        salt: newAccountSalt(),
-      })
-      return { userId }
+      // From here this call used the challenge: a refusal is recorded on it,
+      // so a create screen can learn that this passkey made no account.
+      try {
+        const verified = await checkRegistration(response, issued)
+        const userId = await ctx.runMutation(internal.passkeys.createAccount, {
+          verified,
+          userHandle: issued.userHandle!,
+          username: issued.username,
+          caller: issued.caller,
+          challengeId,
+          rpId: issued.rpId,
+          salt: newAccountSalt(),
+        })
+        return { userId }
+      } catch (error) {
+        await ctx.runMutation(internal.passkeys.recordRegistrationRefusal, {
+          challengeId,
+        })
+        throw error
+      }
     }
     if (params.flow === 'signIn') {
       const response = parseResponse<AuthenticationResponseJSON>(

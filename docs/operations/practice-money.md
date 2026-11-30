@@ -38,6 +38,85 @@ The Tab also limits grants made through it, per reader, per key and per UTC
 day (below). A granted key lives at most 7 days. How many keys a reader gets,
 and re-keying a gift with no money, are limited by the server only.
 
+## A new device key: the passkey's session
+
+A grant that registers a new device key lets that key spend the gift
+without the reader's own signature. That is the first grant
+(`practice.grantFirst`), a gift that comes with a new key
+(`practice.grantDaily` with no live key), and a new key for the unspent gift
+(`practice.grantKey`) that is not a proven renewal. The server takes such a
+key only from a session the reader's passkey has just made:
+
+- the passkey controls the reader's account on this network, and the
+  account signs in with that passkey only: no password or other sign-in
+  method (otherwise `PRACTICE_NOT_PASSKEY`). The first-tip sheet makes only
+  passkey-only accounts;
+- the caller's session started at, or up to 2 minutes after, the passkey's
+  last use: its registration, or a sign-in with it;
+- the session is at most 10 minutes old.
+
+Anything else gets `SIGN_IN_AGAIN`, with nothing reserved or counted. A
+passkey sign-in makes a new session that passes. Two consequences:
+
+- The 10 minutes include the passkey account's deploy, since the grant needs
+  the deployed address. A deploy slower than 10 minutes costs the newcomer a
+  second passkey prompt.
+- A synced passkey used on a second device moves its last use, so the first
+  device's session no longer passes. It signs in with the passkey again.
+
+The grant row keeps the passkey's credential id (`credentialId`) next to the
+user, the device key, the amount (the key's cap), the key's end
+(`validUntil`) and the request time (`createdAt`).
+
+A gift that raises a live granted key registers no key, and a proven renewal
+carries the old key's own signature, so neither needs this session.
+
+## The first grant and the Tab's settlement
+
+The first grant is also refused (`PRACTICE_PAUSED`) while the Tab's
+settlement is off (`SETTLEMENT_ENABLED` is not `true`, the readiness cause
+`settlement_off`). Later gifts and new keys for an unspent gift do not check
+the settlement.
+
+## The signed-out offer
+
+`practiceOffer.offer` is a public query for the first-tip sheet, before any
+account exists. It is global: nothing per user, no secret and no figure
+about the treasury. It answers `{ mode: 'grant', giftCents }` only when a
+first grant would pass the checks that do not depend on the reader:
+
+- practice money is on and its settings hold (testnet only);
+  `SPONSOR_ENABLED` and `SETTLEMENT_ENABLED` are `true`,
+  passkey registration is open (`passkeys.isRegistrationOpen`), and
+  `TAB_PRE_GRANT_WASM` is not set;
+- the sponsor's and the practice treasury's readiness rows are both ready
+  (what `sponsorStore.passkeyTipAvailable` requires), and the gift is not
+  below the Tab's minimum deposit;
+- no practice alert is open;
+- there is a current price, and room for one gift in today's budget, the
+  total budget and one reader's daily cap;
+- signed in, the reader has not had a first grant (one that did not fail).
+
+Otherwise it answers `{ mode: 'none', giftCents: null }`. Of the Tab's
+readiness, the offer and the first grant read only `settlement_off`, from
+the setting on every call. The Tab's other readiness causes (its cached
+state, the settler, the acceptor) are checked by the tip itself.
+
+### When the offer says `grant` and the first grant still refuses
+
+The offer reads the stored state that does not depend on the reader. It can
+still say `grant` when the grant then refuses. The sheet's words for each:
+
+| Case                                                                                                                    | Why the offer cannot see it                                                                            | What the grant answers                                                       |
+| ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| The practice readiness row was computed for older settings or another treasury key                                      | The offer reads `ready` only; the grant also compares the row's fingerprint and age, then checks again | `PRACTICE_NOT_READY` if the new check fails                                  |
+| The treasury falls below its floor between checks                                                                       | The balance is read at send time only                                                                  | `PRACTICE_EMPTY`, said as "not available right now"                          |
+| The account is not made or not deployed: the per-caller sign-up limits (`passkeys`), or the sponsor's budget            | The offer is global and reads none of the sponsor's or the caller's counts                             | Sign-up refuses, or the deploy does not complete and the grant is never sent |
+| Two newcomers race for the last gift of the day                                                                         | The offer reads the budget; the reservation takes it                                                   | `PRACTICE_BUSY` for the second                                               |
+| The Tab's own daily grant cap is used up                                                                                | The offer does not read the contract                                                                   | `PRACTICE_BUSY` (the Tab's refusal 54)                                       |
+| The passkey account's deploy takes more than 10 minutes                                                                 | The session window starts at the passkey step                                                          | `SIGN_IN_AGAIN`: a second passkey prompt                                     |
+| A time-based condition changes while nothing is written: the price becomes stale, or a sent grant passes the index wait | A query is rerun when its data or settings change, not by the clock, so a cached `grant` can stay      | `PRACTICE_PRICE_UNAVAILABLE` or `PRACTICE_NOT_READY`                         |
+
 ## The gift and the Tab's minimum deposit
 
 The Tab refuses a gift below its `min_deposit` (1 XLM on testnet). Readiness

@@ -29,6 +29,12 @@ export const practiceTables = {
     validUntil: v.optional(v.number()),
     /** `key` grants: the ended granted key this one renews (renewed once). */
     replaces: v.optional(v.number()),
+    /**
+     * A grant that registers a new device key (other than a proven
+     * renewal): the credential id of the passkey that controls `reader`
+     * and made the caller's session (`practiceStore.reserve`).
+     */
+    credentialId: v.optional(v.string()),
     /** `YYYY-MM-DD`, UTC: the day whose budget the grant counts against. */
     day: v.string(),
     /**

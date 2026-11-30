@@ -579,13 +579,26 @@ export const passkeyTipAvailable = query({
   handler: async (ctx): Promise<boolean> => {
     if (process.env.SPONSOR_ENABLED?.trim() !== 'true') return false
     if (process.env.PRACTICE_GRANTS_ENABLED?.trim() !== 'true') return false
-    for (const service of ['sponsor', 'practice']) {
-      const row = await ctx.db
-        .query('signerReadiness')
-        .withIndex('by_service', (q) => q.eq('service', service))
-        .unique()
-      if (!row?.ready) return false
-    }
-    return true
+    return (await signerReadinessRows(ctx)) !== null
   },
 })
+
+/**
+ * The sponsor's and the practice treasury's readiness rows when both are
+ * ready, or null (`passkeyTipAvailable`, `practiceOffer.offer`).
+ */
+export async function signerReadinessRows(ctx: QueryCtx): Promise<{
+  sponsor: Doc<'signerReadiness'>
+  practice: Doc<'signerReadiness'>
+} | null> {
+  const rows: Record<string, Doc<'signerReadiness'>> = {}
+  for (const service of ['sponsor', 'practice']) {
+    const row = await ctx.db
+      .query('signerReadiness')
+      .withIndex('by_service', (q) => q.eq('service', service))
+      .unique()
+    if (!row?.ready) return null
+    rows[service] = row
+  }
+  return { sponsor: rows.sponsor!, practice: rows.practice! }
+}
