@@ -417,7 +417,8 @@ export default function FirstTipBody({
         view.reason === 'device' ||
         view.reason === 'elsewhere' ||
         view.reason === 'rate-limited' ||
-        view.reason === 'price'
+        view.reason === 'price' ||
+        view.reason === 'account-in-use'
       )
         return (
           <div className="qt-newcomer" data-view="refused">
@@ -433,7 +434,10 @@ export default function FirstTipBody({
             </div>
           </div>
         )
-      const network = view.reason === 'network' || view.reason === 'unanswered'
+      // Practice money could not be checked: asked again on Try again.
+      const later = view.reason === 'retry-later'
+      const network =
+        view.reason === 'network' || view.reason === 'unanswered' || later
       const phones = view.reason === 'phones-today'
       const tomorrow =
         view.reason === 'run-out' || view.reason === 'had-today' || phones
@@ -465,7 +469,7 @@ export default function FirstTipBody({
                   {words.tryTip(tip)}
                 </Button>
                 <Button variant="quiet" size="l" block onClick={close}>
-                  {words.notNow}
+                  {later ? words.keepReading : words.notNow}
                 </Button>
               </>
             ) : (

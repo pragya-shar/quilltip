@@ -257,6 +257,57 @@ describe('true words on every view', () => {
       })
   })
 
+  it('practice money not checked this time: its sentence, Try again, Keep reading; Try again asks once more', async () => {
+    let asks = 0
+    answer.grantGift = async () => {
+      asks += 1
+      return { ok: false, reason: 'retry-later' }
+    }
+    const el = await show(100)
+    await act(async () => pageFlow(services).create())
+    await settle()
+    const seen = {
+      view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+      title: el.querySelector('.qt-newcomer__title')?.textContent,
+      notice: notice(el),
+      buttons: buttons(el),
+    }
+    await act(async () => pageFlow(services).retry())
+    await settle()
+    expect({ ...seen, asks }).toEqual({
+      view: 'refused',
+      title: 'Your account is ready',
+      notice:
+        'Practice money could not be checked right now, so the tip was not sent.',
+      buttons: ['Try again: tip $1', 'Keep reading'],
+      asks: 2,
+    })
+  })
+
+  it('practice money not for this account: its own final sentence, Keep reading only', async () => {
+    answer.grantGift = async () => ({ ok: false, reason: 'account-in-use' })
+    const el = await show(100)
+    await act(async () => pageFlow(services).create())
+    await settle()
+    expect({
+      title: el.querySelector('.qt-newcomer__title')?.textContent,
+      notice: notice(el),
+      buttons: buttons(el),
+    }).toEqual({
+      title: 'Your account is ready',
+      notice:
+        'Practice money is not available for this account, so the tip was not sent.',
+      buttons: ['Keep reading'],
+    })
+  })
+
+  it('a browser that cannot keep the key: one sentence, no promise about another window', async () => {
+    const { words } = await import('@/components/newcomer/words')
+    expect(words.refused.device).toBe(
+      'This browser cannot tip with practice money, so the tip was not sent.'
+    )
+  })
+
   it('no answer from the account: the waiting words, its title, Try again, one testnet sentence', async () => {
     answer.openAccount = () => Promise.reject(new NewcomerError('network'))
     const el = await show(100)
