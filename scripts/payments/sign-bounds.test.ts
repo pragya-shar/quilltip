@@ -18,7 +18,7 @@ import {
   signingBounds,
   type PriceMemory,
 } from '@/lib/payments/signBounds'
-import { baseUnitsToCents } from '@/lib/payments/money'
+import { baseUnitsToCents, centsToBaseUnits } from '@/lib/payments/money'
 
 const DAY = 24 * 60 * 60 * 1000
 const NOW = 1_800_000_000_000
@@ -245,6 +245,41 @@ describe('the worst case per press', () => {
   })
 })
 
+/**
+ * The least a $1.00 press can sign, at the true price, when every answer is
+ * chosen against the writer: each day the server notes the highest price the
+ * memory may move to (1.5× a note), the press is at the highest price the
+ * memory accepts (1.5× within its day), up to the fixed ceiling, and the
+ * prepare names the least the floor lets through.
+ */
+describe('the least per press', () => {
+  const truePrice = 0.127328
+  const leastOnDay = (day: number) => {
+    const store = memoryStore()
+    notePrice('GREADER', truePrice, NOW, store)
+    let usd = truePrice
+    for (let d = 1; d < day; d++) {
+      usd = Math.min(PRICE_MAX_USD, usd * 1.5)
+      notePrice('GREADER', usd, NOW + d * DAY, store)
+    }
+    const memory = readPriceMemory('GREADER', store)!
+    const at = NOW + (day - 1) * DAY + 1000
+    const highest = Math.min(PRICE_MAX_USD, memory.usd * 1.5)
+    expect(priceRefusal(highest, memory, at)).toBeNull()
+    return baseUnitsToCents(minAmountFor(100, highest), truePrice)
+  }
+
+  it('is $0.60 on the first day, $0.26 on the third, $0.05 on the seventh, and $0.01 with no memory', () => {
+    expect([1, 2, 3, 4, 5, 6, 7].map(leastOnDay)).toEqual([
+      60, 40, 26, 17, 11, 7, 5,
+    ])
+    expect(priceRefusal(PRICE_MAX_USD, null, NOW)).toBeNull()
+    expect(baseUnitsToCents(minAmountFor(100, PRICE_MAX_USD), truePrice)).toBe(
+      1
+    )
+  })
+})
+
 describe('the pause before a press agrees with the signer', () => {
   const sign = (
     usd: number | undefined,
@@ -305,5 +340,94 @@ describe('the pause before a press agrees with the signer', () => {
     // An implausible price, with or without a memory.
     expect(pricePausedUntil(20, memory, NOW + 1)).toBe(Number.POSITIVE_INFINITY)
     expect(pricePausedUntil(20, null, NOW)).toBe(Number.POSITIVE_INFINITY)
+  })
+})
+
+/**
+ * The floor refuses a prepare priced more than 1.1 times above the press's
+ * price. The session and the prepare read the same cached price, and Convex
+ * gives the session a new price before the answer of a prepare that read it:
+ * when the floor refuses, the engine already holds the prepare's price.
+ * There the pause agrees with the signer: it is on, or a press at that price
+ * is signed.
+ */
+describe('the floor and the pause before a press', () => {
+  const press = { priceToken: TOKEN, payTo: 'GWRITER' }
+  const build = { tokenContractId: TOKEN }
+  const bounds = (
+    usd: number,
+    cents: number,
+    memory: PriceMemory | null,
+    at: number
+  ) =>
+    signingBounds(
+      { ...press, amountCents: cents, priceUsd: usd },
+      build,
+      memory,
+      at
+    )
+  const admits = (b: ReturnType<typeof bounds>, amount: bigint) =>
+    !('refused' in b) && amount >= b.minAmount && amount <= b.maxAmount
+
+  it('never refuses a prepare made at the press’s own price', () => {
+    const prices = [0.01, 0.0123, 0.05, 0.121279, 0.127328, 0.3, 1, 9.99, 10]
+    for (const usd of prices)
+      for (const cents of [1, 10, 99, 100, 101, 500, 5000])
+        expect(
+          admits(bounds(usd, cents, null, NOW), centsToBaseUnits(cents, usd)),
+          `${cents} cents at ${usd}`
+        ).toBe(true)
+  })
+
+  it('refuses only past 1.1 times the press’s price; at that price the engine pauses, or a press is signed', () => {
+    const memories: (PriceMemory | null)[] = [
+      null,
+      { usd: 0.12, at: NOW },
+      { usd: 0.12, at: NOW - 2 * DAY },
+    ]
+    const ratios = [1.05, 1.1, 1.11, 1.2, 1.45, 1.5, 1.51, 2, 3, 10, 100]
+    const seen = { refused: 0, paused: 0, signed: 0 }
+    const at = NOW + 1000
+    for (const memory of memories)
+      for (const usd of [0.08, 0.1, 0.12, 0.15, 0.17])
+        for (const ratio of ratios) {
+          const label = `${usd} × ${ratio} against ${memory?.usd ?? 'none'}`
+          const pressed = bounds(usd, 100, memory, at)
+          // Refused at the press already: paused before it (the table above).
+          if ('refused' in pressed) continue
+          const later = usd * ratio
+          const named = centsToBaseUnits(100, later)
+          if (named >= pressed.minAmount) {
+            expect(ratio, label).toBeLessThanOrEqual(1.1)
+            continue
+          }
+          seen.refused++
+          expect(ratio, label).toBeGreaterThan(1.1)
+          const paused = pricePausedUntil(later, memory, at) !== null
+          const signed = admits(bounds(later, 100, memory, at), named)
+          expect(paused, label).toBe(!signed)
+          if (paused) seen.paused++
+          else seen.signed++
+        }
+    expect(seen.refused).toBeGreaterThan(0)
+    expect(seen.paused).toBeGreaterThan(0)
+    expect(seen.signed).toBeGreaterThan(0)
+  })
+
+  it('a press at the remembered price whose prepare comes back at three times it: refused, with the pause already on', () => {
+    const memory = { usd: 0.121279, at: NOW }
+    const at = NOW + 1000
+    // At the press: the remembered price, no pause.
+    expect(pricePausedUntil(0.121279, memory, at)).toBeNull()
+    const pressed = bounds(0.121279, 100, memory, at)
+    const named = centsToBaseUnits(100, 0.363837)
+    expect(named).toBe(BigInt(27_484_835))
+    expect(pressed).toMatchObject({
+      minAmount: BigInt(74_958_640),
+      maxAmount: BigInt(90_699_955),
+    })
+    expect(admits(pressed, named)).toBe(false)
+    // The session's new price, held before the prepare's answer: paused.
+    expect(pricePausedUntil(0.363837, memory, at)).toBe(NOW + DAY)
   })
 })

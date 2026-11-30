@@ -18,8 +18,8 @@ import {
 import type { OutboxEntry } from '../../lib/payments/outbox'
 import { paymentsStore } from '../../lib/payments/store'
 import type { TipController, TipTarget } from '../../lib/payments/types'
-import { readPriceMemory } from '../../lib/payments/signBounds'
-import { baseUnitsToCents } from '../../lib/payments/money'
+import { readPriceMemory, signingBounds } from '../../lib/payments/signBounds'
+import { baseUnitsToCents, centsToBaseUnits } from '../../lib/payments/money'
 import { tokenNames } from './sessionToken'
 import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from './freshLocks'
@@ -36,6 +36,8 @@ const WRITER = 'GAJ3FMWXZYAD2CVD5MQSQNDRR6DQS3VBYXTCNKSLJVBX6NFE2KYAZMRH'
 const fake = vi.hoisted(() => ({
   user: 'walk-reader',
   sends: [] as OutboxEntry[],
+  /** When set, the signer's answer for a press; otherwise none comes. */
+  answer: null as null | ((entry: OutboxEntry) => Promise<unknown>),
 }))
 
 const answers = vi.hoisted(() => {
@@ -122,7 +124,7 @@ vi.mock('@/lib/payments/live/signer', () => ({
     retireAfterBind: async () => [],
     send: (entry: OutboxEntry) => {
       fake.sends.push(entry)
-      return new Promise(() => {})
+      return fake.answer ? fake.answer(entry) : new Promise(() => {})
     },
   }),
 }))
@@ -146,6 +148,7 @@ let root: Root | null = null
 let detach: (() => void) | null = null
 
 afterEach(async () => {
+  fake.answer = null
   forgetEngineMemory()
   freshWebLocks()
   await act(async () => root?.unmount())
@@ -303,5 +306,107 @@ describe('the pause before a press, wherever the signer refuses the price', () =
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+/**
+ * The frames of a press whose prepare comes back at a higher price than the
+ * press's. The session and the prepare read the same cached price, and
+ * Convex gives the session its new price before the prepare's answer. The
+ * stand-in signer decides as the real one does (signBounds.ts): it signs
+ * only a prepare inside both bounds of the press.
+ */
+describe('a prepare priced past the floor', () => {
+  const signed: string[] = []
+  const control = () => paymentsStore.get().tips.control!
+  /** The signer's answer once `open` is called, for a prepare at `usd`. */
+  function prepareAt(usd: () => number) {
+    let open!: () => void
+    const gate = new Promise<void>((resolve) => (open = resolve))
+    fake.answer = async (entry) => {
+      await gate
+      const bounds = signingBounds(
+        entry,
+        { tokenContractId: TOKEN },
+        readPriceMemory('GREADER'),
+        Date.now()
+      )
+      const named = centsToBaseUnits(entry.amountCents, usd())
+      if (
+        'refused' in bounds ||
+        named < bounds.minAmount ||
+        named > bounds.maxAmount
+      )
+        return {
+          kind: 'stopped',
+          reason: 'price_out_of_bounds',
+          message: 'The price to sign at failed this browser’s check.',
+        }
+      signed.push(entry.requestId)
+      return new Promise(() => {})
+    }
+    return () => open()
+  }
+  /** The server's price moves; the session gets it first. */
+  async function serverPrice(usd: number) {
+    answers.state.current = answers.session(fake.user, usd)
+    await act(async () => root!.render(h(PaymentsEngine)))
+  }
+
+  it('at three times the press’s price: refused before signing, and the pause is already on', async () => {
+    signed.length = 0
+    const remembered = Date.now() - 1000
+    at(TRUE_PRICE, remembered)
+    await mountAt(TRUE_PRICE)
+    let server = TRUE_PRICE
+    const answer = prepareAt(() => server)
+    await act(async () => control().tip())
+    await vi.waitFor(() => expect(fake.sends).toHaveLength(1))
+    expect(fake.sends[0]!.priceUsd).toBe(TRUE_PRICE)
+    expect(balance().pricePausedUntil).toBeNull()
+
+    server = TRUE_PRICE * 3
+    await serverPrice(server)
+    // Before the prepare's answer, the engine holds its price and pauses.
+    expect(balance().pricePausedUntil).toBe(remembered + DAY)
+    await act(async () => answer())
+    await vi.waitFor(() =>
+      expect(control().state).toMatchObject({
+        phase: 'failed',
+        code: 'STOPPED_price_out_of_bounds',
+      })
+    )
+    expect(signed).toHaveLength(0)
+    expect(control().unavailable).toBe('price-paused')
+    expect(fake.sends).toHaveLength(1)
+  })
+
+  it('at 1.2 times the press’s price: refused before signing, no pause, and the next press at the new price is signed', async () => {
+    signed.length = 0
+    at(TRUE_PRICE, Date.now() - 1000)
+    await mountAt(TRUE_PRICE)
+    let server = TRUE_PRICE
+    const answer = prepareAt(() => server)
+    await act(async () => control().tip())
+    await vi.waitFor(() => expect(fake.sends).toHaveLength(1))
+
+    server = TRUE_PRICE * 1.2
+    await serverPrice(server)
+    expect(balance().pricePausedUntil).toBeNull()
+    await act(async () => answer())
+    await vi.waitFor(() =>
+      expect(control().state).toMatchObject({
+        phase: 'failed',
+        code: 'STOPPED_price_out_of_bounds',
+      })
+    )
+    expect(signed).toHaveLength(0)
+    // Within 1.5 times the remembered price: no pause, so the next press
+    // is made at the new price, inside both of its own bounds.
+    expect(control().unavailable).toBeNull()
+    await act(async () => control().tip())
+    await vi.waitFor(() => expect(fake.sends).toHaveLength(2))
+    expect(fake.sends[1]!.priceUsd).toBe(server)
+    await vi.waitFor(() => expect(signed).toEqual([fake.sends[1]!.requestId]))
   })
 })
