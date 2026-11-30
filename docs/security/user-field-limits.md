@@ -8,7 +8,7 @@ says otherwise.
 | Field                           | Limit                                                                                     | Written by                                                                                                      | Where the limit is held                                                 |
 | ------------------------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
 | `name`                          | 50 characters                                                                             | `users:updateProfile`                                                                                           | `PROFILE_NAME_MAX_LENGTH`, `lib/profile/profileRules.ts`                |
-| `name`                          | 80 characters                                                                             | sign-up (`auth:signIn`, flow `signUp`)                                                                          | `SIGN_UP_NAME_MAX_LENGTH`, the same file; the sign-up form holds 80 too |
+| `name`                          | 50 characters                                                                             | sign-up (`auth:signIn`, flow `signUp`)                                                                          | `PROFILE_NAME_MAX_LENGTH`, the same file; the sign-up form holds 50 too |
 | `bio`                           | 500 characters                                                                            | `users:updateProfile`                                                                                           | `PROFILE_BIO_MAX_LENGTH`, the same file                                 |
 | `avatar`                        | 512 characters, and an address in the deployment's own storage                            | `users:updateProfile`                                                                                           | `PROFILE_AVATAR_MAX_LENGTH`, the same file; `isOwnStorageAddress`       |
 | `avatar`                        | the address storage gives (`https://<deployment>/api/storage/<id>`, about 100 characters) | `uploads:updateUserAvatar`                                                                                      | Not a request value: `ctx.storage.getUrl` builds it                     |
@@ -39,8 +39,10 @@ What to do with a count above zero:
 - `avatar` or `avatarUntrimmed`: the next save of the profile photo stores a
   value within the limit. To fix a row now, upload the photo again or clear
   it (`users:clearAvatar` as that user, or an approved data step).
-- `name` (above 50, at most 80): a name from sign-up. It shows as given; the
-  profile form asks for a shorter one at the next save.
+- `name` (above 50): a name stored when sign-up allowed up to 80. It stays
+  readable and shows as given. The profile form saves the name with the bio,
+  so its next save shows "Display name can be up to 50 characters." and
+  saves nothing until the name is shorter.
 - Any other count: report it before any change; no write path can produce
   it today.
 
@@ -61,8 +63,8 @@ written. A copy is never written from a request value.
 
 `userFieldLimits:countUserCopiesOverLimit` is a read-only check of these
 copies. Per table, it counts the rows and the rows whose copy is above the
-limit: 512 characters for a photo address, 80 for a name (the longest a
-current write accepts) and 30 for a handle. It prints counts and the
+limit: 512 characters for a photo address, 50 for a name and 30 for a
+handle. It prints counts and the
 limits only: no value, id, name or address.
 
 It runs through the read-only tool too, under the same rules as the user
@@ -95,7 +97,7 @@ above a limit: run `countUserFieldsOverLimit` first.
 
 The smallest fix, if that count is above zero: one approved data step that
 clears each user row's photo address above the limit (the user uploads it
-again). Names above 80 and handles above 30 are changed only with the
+again). Names above 50 and handles above 30 are changed only with the
 owner's decision. A copy already stored keeps its value until its row is
 written again.
 
@@ -143,9 +145,7 @@ CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=up
 
 Which numbers must be zero:
 
-- In the user row count, every number in `counts` except `rows` and
-  `name`. `name` counts names above 50, which sign-up allows up to 80;
-  `nameSignUp`, names above 80, must be zero.
+- In the user row count, every number in `counts` except `rows`.
 - In the copy count, every number in each table's `over`.
 - `rows`, in either count, is the number of rows read, not a count above a
   limit, and is expected to be above zero.

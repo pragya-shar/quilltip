@@ -162,7 +162,7 @@ describe('countUserCopiesOverLimit (#930 follow-up)', () => {
         'articles',
         {
           authorAvatar: long(513),
-          authorName: long(80),
+          authorName: long(50),
           authorUsername: long(30),
         },
       ],
@@ -170,13 +170,13 @@ describe('countUserCopiesOverLimit (#930 follow-up)', () => {
         'articles',
         {
           authorAvatar: long(512),
-          authorName: long(81),
+          authorName: long(51),
           authorUsername: long(31),
         },
       ],
       [
         'readingRoomArticles',
-        { authorName: long(81), authorUsername: long(31) },
+        { authorName: long(51), authorUsername: long(31) },
       ],
       [
         'highlights',
@@ -185,10 +185,10 @@ describe('countUserCopiesOverLimit (#930 follow-up)', () => {
       ['usernameHistory', { username: long(31), usernameLower: long(30) }],
       ['usernameHistory', { username: long(30), usernameLower: long(31) }],
       ['tips', { tipperAvatar: long(513), authorAvatar: long(513) }],
-      ['tips', { tipperName: long(81), authorName: long(81) }],
-      ['tips', { tipperAvatar: long(512), tipperName: long(80) }],
+      ['tips', { tipperName: long(51), authorName: long(51) }],
+      ['tips', { tipperAvatar: long(512), tipperName: long(50) }],
       ['highlightTips', { authorAvatar: long(600_000) }],
-      ['articleTipIntents', { tipperName: long(81) }],
+      ['articleTipIntents', { tipperName: long(51) }],
       ['highlightTipIntents', { authorAvatar: long(513) }],
     ]
     for (const [table, row] of rows)
@@ -197,7 +197,7 @@ describe('countUserCopiesOverLimit (#930 follow-up)', () => {
       internal.userFieldLimits.countUserCopiesOverLimit,
       {}
     )
-    expect(result.limits).toEqual({ avatar: 512, name: 80, handle: 30 })
+    expect(result.limits).toEqual({ avatar: 512, name: 50, handle: 30 })
     expect(result.tables).toEqual({
       articles: {
         rows: 2,

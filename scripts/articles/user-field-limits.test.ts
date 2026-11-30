@@ -25,7 +25,7 @@ import {
 import { EMAIL_MAX_LENGTH } from '../../convex/lib/email'
 import {
   PROFILE_AVATAR_MAX_LENGTH,
-  SIGN_UP_NAME_MAX_LENGTH,
+  PROFILE_NAME_MAX_LENGTH,
 } from '../../lib/profile/profileRules'
 import { parseRegisterSignInError } from '../../lib/auth/map-register-error'
 import { USER_LIMIT_PAGE_SIZE } from '../../convex/userFieldLimits'
@@ -192,8 +192,16 @@ describe('sign-up: the name and the email (#930)', () => {
       expect(Object.keys(schema.tables), table).toContain(table)
   })
 
+  test('sign-up holds the name to the profile limit, 50', () => {
+    expect(PROFILE_NAME_MAX_LENGTH).toBe(50)
+    expect(signUpFieldRefusal({ name: 'n'.repeat(50) })).toBe(null)
+    expect(signUpFieldRefusal({ name: 'n'.repeat(51) })).toBe(
+      SIGN_UP_NAME_TOO_LONG
+    )
+  })
+
   test('checks each limit on its own', () => {
-    const name = 'n'.repeat(SIGN_UP_NAME_MAX_LENGTH)
+    const name = 'n'.repeat(PROFILE_NAME_MAX_LENGTH)
     expect(signUpFieldRefusal({ name, email: at(EMAIL_MAX_LENGTH) })).toBe(null)
     expect(signUpFieldRefusal({ name: ` ${name} ` })).toBe(null)
     expect(signUpFieldRefusal({ name: `${name}n` })).toBe(SIGN_UP_NAME_TOO_LONG)
@@ -205,7 +213,7 @@ describe('sign-up: the name and the email (#930)', () => {
   test('a name above the limit is refused before any row is written', async () => {
     const { error, users, written } = await signUp({
       email: 'long-name@example.test',
-      name: 'n'.repeat(SIGN_UP_NAME_MAX_LENGTH + 1),
+      name: 'n'.repeat(PROFILE_NAME_MAX_LENGTH + 1),
     })
     expect(error).toBe(SIGN_UP_NAME_TOO_LONG)
     expect(users).toEqual([])
@@ -223,7 +231,7 @@ describe('sign-up: the name and the email (#930)', () => {
   })
 
   test('a name at the limit is stored, trimmed', async () => {
-    const name = 'n'.repeat(SIGN_UP_NAME_MAX_LENGTH)
+    const name = 'n'.repeat(PROFILE_NAME_MAX_LENGTH)
     const { error, users } = await signUp({
       email: at(EMAIL_MAX_LENGTH),
       name: `  ${name}  `,
@@ -237,7 +245,7 @@ describe('sign-up: the name and the email (#930)', () => {
   test('the sign-up form shows each refusal on its field', () => {
     expect(
       parseRegisterSignInError(new ConvexError(SIGN_UP_NAME_TOO_LONG))
-    ).toEqual({ message: 'Use at most 80 characters.', field: 'name' })
+    ).toEqual({ message: 'Use at most 50 characters.', field: 'name' })
     expect(
       parseRegisterSignInError(new ConvexError(SIGN_UP_EMAIL_TOO_LONG))
     ).toEqual({
@@ -283,7 +291,7 @@ describe('countUserFieldsOverLimit: existing rows (#930)', () => {
       { username: 'big_photo', avatar: long(513) },
       { username: 'spaced_photo', avatar: ` ${own} ` },
       { username: 'long_name', name: long(51) },
-      { username: 'longer_name', name: long(81) },
+      { username: 'at_limit_name', name: long(50) },
       { username: 'long_bio', bio: long(501) },
       { username: long(31) },
     ]
@@ -313,8 +321,7 @@ describe('countUserFieldsOverLimit: existing rows (#930)', () => {
     expect(result.counts).toEqual({
       rows: 19,
       avatar: 1,
-      name: 2,
-      nameSignUp: 1,
+      name: 1,
       bio: 1,
       username: 1,
       usernameLower: 0,

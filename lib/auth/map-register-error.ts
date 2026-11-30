@@ -1,5 +1,7 @@
 import { ConvexError } from 'convex/values'
 
+import { PROFILE_NAME_MAX_LENGTH } from '@/lib/profile/profileRules'
+
 // The server refuses sign-up for an email that has an account
 // (EMAIL_IN_USE). The copy sends the person to log in or reset, and says no
 // more than that the account could not be made.
@@ -16,7 +18,7 @@ const TOO_MANY_TRIES =
 
 const USERNAME_UNAVAILABLE = 'This username is not available. Try another one.'
 
-const NAME_TOO_LONG = 'Use at most 80 characters.'
+const NAME_TOO_LONG = `Use at most ${PROFILE_NAME_MAX_LENGTH} characters.`
 const EMAIL_TOO_LONG = 'Use an email address of up to 254 characters.'
 
 const GENERIC = 'Registration failed. Please try again.'
@@ -46,7 +48,7 @@ export function parseRegisterSignInError(
     if (error.data === 'SIGN_UP_RATE_LIMITED') {
       return { message: TOO_MANY_TRIES, field: 'email' }
     }
-    // The form holds the name limit (80); it has no email length limit, so a
+    // The form holds the name limit (50); it has no email length limit, so a
     // long email typed in the form gets the email answer here.
     if (error.data === 'SIGN_UP_NAME_TOO_LONG') {
       return { message: NAME_TOO_LONG, field: 'name' }
