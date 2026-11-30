@@ -372,6 +372,82 @@ describe('one key setup per reader', () => {
     if (typeof setup !== 'string') setup.end()
   })
 
+  it('a record that changes hands during the note check refuses the opener before its wallet', async () => {
+    const page = browser().open()
+    let release: () => void = () => {}
+    const pending = openKeySetup(depsFor(page), {
+      tab: TAB,
+      reader: READER,
+      maxTime: MAX_TIME,
+      ledgerOffset: 0,
+      bound: () =>
+        new Promise<ReadonlySet<string>>(
+          (done) => (release = () => done(new Set()))
+        ),
+    })
+    await tick()
+    await tick()
+    page.storage.setItem(
+      `${SETUP_RECORD_PREFIX}${TAB}|${READER}`,
+      JSON.stringify({ deadline: NOW + 300_000, holder: 'someone-else' })
+    )
+    release()
+    expect(await pending).toBe('busy')
+  })
+
+  it('a holder this page cannot see is taken over at 15 minutes from its sighting, not sooner', async () => {
+    const b = browser()
+    const [old, fresh] = [b.open(), b.open()]
+    expect(await holdCrossTabLock(setupLock(TAB, READER), old.locks)).toBe(
+      'taken'
+    )
+    const now = NOW
+    const at = (ms: number) =>
+      openKeySetup(
+        { ...depsFor(fresh), now: () => ms },
+        {
+          tab: TAB,
+          reader: READER,
+          maxTime: Math.floor(ms / 1000) + 300,
+          ledgerOffset: 0,
+          bound: none,
+        }
+      )
+    expect(await at(now)).toBe('in-progress')
+    expect(SETUP_LONGEST_MS).toBe(15 * 60_000)
+    expect(await at(now + 5 * 60_000)).toBe('in-progress')
+    expect(await at(now + 15 * 60_000 - 1)).toBe('in-progress')
+    const taker = await at(now + 15 * 60_000)
+    expect(taker).not.toBeTypeOf('string')
+    if (typeof taker !== 'string') taker.end()
+  })
+
+  it('a sighting nobody acted on is not started again: a page that comes much later takes over', async () => {
+    const b = browser()
+    const [old, fresh] = [b.open(), b.open()]
+    expect(await holdCrossTabLock(setupLock(TAB, READER), old.locks)).toBe(
+      'taken'
+    )
+    const at = (ms: number) =>
+      openKeySetup(
+        { ...depsFor(fresh), now: () => ms },
+        {
+          tab: TAB,
+          reader: READER,
+          maxTime: Math.floor(ms / 1000) + 300,
+          ledgerOffset: 0,
+          bound: none,
+        }
+      )
+    expect(await at(NOW)).toBe('in-progress')
+    // An hour later the lock is still held: the sighting's time has long
+    // passed, so this page takes it over.
+    const taker = await at(NOW + 60 * 60_000)
+    expect(taker).not.toBeTypeOf('string')
+    if (typeof taker !== 'string') taker.end()
+    expect(old.holding()).not.toContain(setupLock(TAB, READER))
+  })
+
   it('a failed request clears its note and ends the setup', async () => {
     const page = browser().open()
     const deps = depsFor(page)
