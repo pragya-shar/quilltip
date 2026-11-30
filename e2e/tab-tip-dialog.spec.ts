@@ -993,6 +993,41 @@ test.describe('reduced motion', () => {
 
 // --- Widths and worst-case data --------------------------------------------------
 
+/**
+ * The height of `selector` in the tip dialog as a painted frame shows it:
+ * after the dialog's entry animation and the fonts, the element is looked up
+ * in an animation frame once two more frames were painted, as the frame
+ * recorder does (#878). It is looked up there, not held from before: the tab
+ * section's placeholder is drawn first while the section's code loads and
+ * then by the section itself, two different elements, and an element held
+ * from the first measures 0 once it is replaced. If no frame is painted
+ * within 5 s, or the element is not in it, the test fails here.
+ */
+async function paintedHeight(dialog: Locator, selector: string) {
+  await dialog.locator(selector).waitFor()
+  await animationsSettled(dialog)
+  return dialog.page().evaluate(
+    (selector) =>
+      new Promise<number>((resolve, reject) => {
+        const limit = setTimeout(
+          () => reject(new Error('No frame was painted within 5 s.')),
+          5_000
+        )
+        void document.fonts.ready.then(() =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              clearTimeout(limit)
+              const element = document.querySelector(`.tip-dialog ${selector}`)
+              if (element) resolve(element.getBoundingClientRect().height)
+              else reject(new Error(`No ${selector} in the painted frame.`))
+            })
+          )
+        )
+      }),
+    selector
+  )
+}
+
 for (const width of [320, 375, 768, 1440]) {
   test.describe(`at ${width}px`, () => {
     test.use({ viewport: { width, height: 900 } })
@@ -1046,18 +1081,15 @@ for (const width of [320, 375, 768, 1440]) {
     }) => {
       await open(page, 'dialog-loading')
       let dialog = await openDialog(page, 'article')
-      const placeholder = await dialog
-        .locator('.tip-tab-loading')
-        .evaluate((el) => el.getBoundingClientRect().height)
+      const placeholder = await paintedHeight(dialog, '.tip-tab-loading')
       await open(page, 'tip-no-tab')
       dialog = await openDialog(page, 'article')
       const link = dialog.getByRole('link', { name: 'Open a tab' })
       await expect(link).toBeVisible()
-      const line = await dialog
-        .locator('.tip-tab-line')
-        .evaluate((el) => el.getBoundingClientRect().height)
+      const line = await paintedHeight(dialog, '.tip-tab-line')
       expect(Math.abs(line - placeholder)).toBeLessThanOrEqual(1)
-      // The link keeps a 44 px target inside the line.
+      // The link keeps a 44 px target inside the line (read after the
+      // entry animation, which scales it).
       expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(44)
     })
 
