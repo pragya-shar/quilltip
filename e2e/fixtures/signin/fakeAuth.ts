@@ -9,6 +9,8 @@ import { passwordMeetsRule } from '../../../lib/validations/password-rules'
 //   ?offline     every sign-in fails as a network error
 //   ?slow-confirm  the backend answers the new token after 1.2 s
 //   ?as-reader   the page opens signed in as reader@example.com
+//   ?auth-gate   each sign-in call waits until the test calls
+//                window.releaseAuth() (once per call)
 // A successful sign-in resolves first and the session is confirmed a
 // moment later, as with a new token the backend has not answered yet.
 
@@ -79,6 +81,10 @@ async function signIn(
   }
 ) {
   await wait(250)
+  if (params.has('auth-gate'))
+    await new Promise<void>((resolve) => {
+      ;(window as unknown as { releaseAuth?: () => void }).releaseAuth = resolve
+    })
   if (params.has('offline')) throw new TypeError('Failed to fetch')
   const email = params_.email.toLowerCase()
   // Asking for a code answers the same for any email.
@@ -135,6 +141,9 @@ async function signOut() {
   await wait(50)
   write({ ...state, authenticated: false })
 }
+
+/** The stand-in sign-in, for the passkey stand-in (passkeyFlow.ts). */
+export const fixtureSignIn = signIn
 
 export function useAuthActions() {
   return { signIn, signOut }

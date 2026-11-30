@@ -1,5 +1,6 @@
 'use client'
 
+import { useEffect } from 'react'
 import { Button } from '@/system/components/Button'
 import { usePasskeyAuth } from '@/hooks/auth/usePasskeyAuth'
 import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
@@ -77,6 +78,8 @@ export function PasskeyChoice({
   onSignedIn,
   onFailure,
   hidden,
+  blocked,
+  onPending,
 }: {
   /** Above the email form as the primary button; else quiet, under it. */
   lead: boolean
@@ -84,12 +87,22 @@ export function PasskeyChoice({
   /** Called with null when a new try starts, to clear an earlier notice. */
   onFailure: (failure: AuthFailure | null) => void
   hidden?: boolean
+  /** Another sign-in is on its way: shown, but a press does nothing. */
+  blocked?: boolean
+  /** Told when this passkey sign-in starts and ends waiting. */
+  onPending?: (pending: boolean) => void
 }) {
   const supported = usePasskeySupported()
   const { run, pending, state } = usePasskeyAuth('signIn')
+  useEffect(() => {
+    onPending?.(pending)
+  }, [pending, onPending])
+  // Gone from the page: it waits for nothing any more.
+  useEffect(() => () => onPending?.(false), [onPending])
   if (!supported) return null
 
   const press = () => {
+    if (blocked) return
     // Ready: the system sheet opens inside this press, nothing awaited
     // first. After a failed load the press loads it again (and returns
     // null); the person taps once more when it is ready.
@@ -122,7 +135,7 @@ export function PasskeyChoice({
         size="l"
         block
         loading={busy}
-        unavailable={unavailable || undefined}
+        unavailable={unavailable || blocked || undefined}
         onClick={press}
         aria-describedby={
           state === 'failed' || unavailable ? 'signin-passkey-note' : undefined
