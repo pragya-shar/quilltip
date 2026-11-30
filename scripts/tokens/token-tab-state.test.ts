@@ -580,8 +580,22 @@ describe('one balance contract reads as before tokens', () => {
 describe('with two balance contracts, each token is ready on its own', () => {
   it('both are ready when both contracts are', () => {
     expect(readinessByToken(two, [usdcState(), xlmState()])).toEqual([
-      { tokenId: 'usdc', tabContractId: TAB_USDC, ready: true, causes: [] },
-      { tokenId: 'xlm', tabContractId: TAB_XLM, ready: true, causes: [] },
+      {
+        tokenId: 'usdc',
+        tabContractId: TAB_USDC,
+        ready: true,
+        causes: [],
+        stateReadAt: NOW,
+        refreshedAt: NOW,
+      },
+      {
+        tokenId: 'xlm',
+        tabContractId: TAB_XLM,
+        ready: true,
+        causes: [],
+        stateReadAt: NOW,
+        refreshedAt: NOW,
+      },
     ])
   })
 
