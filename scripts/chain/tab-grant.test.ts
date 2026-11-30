@@ -8,7 +8,8 @@
  */
 import { convexTest } from 'convex-test'
 import { describe, expect, it, vi } from 'vitest'
-import { Keypair } from '@stellar/stellar-sdk'
+import { Keypair, StrKey } from '@stellar/stellar-sdk'
+import { Buffer } from 'buffer'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import {
@@ -890,6 +891,75 @@ describe('practice money started, in the balance session', () => {
     const view = await as(t, s.readerId).query(api.balance.session, {})
     expect(view!.status).toBe('none')
     expect(view!.practice.started).toBe(true)
+  })
+
+  const practiceOf = async (t: ReturnType<typeof convexTest>, s: Seeded) =>
+    (await as(t, s.readerId).query(api.balance.session, {}))!.practice
+
+  it('grantsOn follows the practice settings: on only when they hold', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const on = {
+      STELLAR_NETWORK: 'TESTNET',
+      PRACTICE_GRANTS_ENABLED: 'true',
+      TAB_CONTRACT_ID: StrKey.encodeContract(Buffer.alloc(32, 7)),
+      PRACTICE_TREASURY_PUBLIC_KEY: Keypair.random().publicKey(),
+    }
+    try {
+      for (const [k, v] of Object.entries(on)) vi.stubEnv(k, v)
+      expect((await practiceOf(t, s)).grantsOn).toBe(true)
+      vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'false')
+      expect((await practiceOf(t, s)).grantsOn).toBe(false)
+      vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'true')
+      vi.stubEnv('PRACTICE_GIFT_CENTS', '5e2')
+      expect((await practiceOf(t, s)).grantsOn).toBe(false)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('grantWaiting is true while a money grant is pending or sent and not seen, and false once seen or acknowledged', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    expect((await practiceOf(t, s)).grantWaiting).toBe(false)
+    // A key grant and a failed grant never make the reader wait.
+    await grantRow(t, s, 'gift', 'failed')
+    await t.run((ctx) =>
+      ctx.db.insert('practiceGrants', {
+        userId: s.readerId,
+        reader: READER,
+        kind: 'key',
+        amount: '0',
+        day: '2026-11-28',
+        status: 'sent',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    )
+    expect((await practiceOf(t, s)).grantWaiting).toBe(false)
+    const pending = await grantRow(t, s, 'gift', 'pending')
+    expect((await practiceOf(t, s)).grantWaiting).toBe(true)
+    await t.run((ctx) =>
+      ctx.db.patch(pending, { status: 'sent', txHash: 'h1' })
+    )
+    expect((await practiceOf(t, s)).grantWaiting).toBe(true)
+    await t.run((ctx) => ctx.db.patch(pending, { indexedAt: Date.now() }))
+    expect((await practiceOf(t, s)).grantWaiting).toBe(false)
+    const unseen = await grantRow(t, s, 'gift', 'sent')
+    expect((await practiceOf(t, s)).grantWaiting).toBe(true)
+    await t.run((ctx) =>
+      ctx.db.patch(unseen, { alertAcknowledgedAt: Date.now() })
+    )
+    expect((await practiceOf(t, s)).grantWaiting).toBe(false)
+  })
+
+  it('is true from a first grant an operator closed as unknown: it counts as landed', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    const id = await grantRow(t, s, 'session', 'failed')
+    expect(await started(t, s)).toBe(false)
+    await t.run((ctx) => ctx.db.patch(id, { closedUnknownAt: Date.now() }))
+    expect(await started(t, s)).toBe(true)
   })
 
   it('is true from an indexed granted key with no grant row, and stays true after the gift is spent', async () => {

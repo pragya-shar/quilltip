@@ -20,12 +20,24 @@ export async function totalRow(ctx: QueryCtx) {
     .unique()
 }
 
+/**
+ * Whether a grant counts as given, in the caps, the budgets and the totals:
+ * every grant that did not fail, and a grant an operator closed with an
+ * unknown outcome (`practiceStore.closeStuckGrant`), which counts as landed.
+ */
+export function countsAsGiven(g: {
+  status: string
+  closedUnknownAt?: number
+}): boolean {
+  return g.status !== 'failed' || g.closedUnknownAt !== undefined
+}
+
 /** The total so far, read only: the row, or the sum it would be seeded with. */
 export async function currentTotal(ctx: QueryCtx): Promise<bigint> {
   const row = await totalRow(ctx)
   if (row) return BigInt(row.givenStroops)
   return (await ctx.db.query('practiceGrants').collect())
-    .filter((g) => g.status !== 'failed')
+    .filter(countsAsGiven)
     .reduce((n, g) => n + BigInt(g.amount), BigInt(0))
 }
 

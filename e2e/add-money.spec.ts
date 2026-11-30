@@ -349,6 +349,28 @@ test.describe('what is not a choice stays in the sheet', () => {
     expect((await log(page)).sent).toEqual([])
   })
 
+  test('a setup another tab holds says when to try again, and Try again opens then', async ({
+    page,
+  }) => {
+    await open(page, 'balance=0&connected')
+    await toReview(page)
+    await answer(page, 'held')
+    await press(
+      sheet(page).getByRole('button', { name: 'Add $10 and set up quick tips' })
+    )
+    await expect(sheet(page)).toContainText(
+      /Quick tips are being set up in another Quilltip tab\. Finish there, or try again here after \d\d:\d\d\. Nothing was sent\./
+    )
+    const retry = sheet(page).getByRole('button', { name: 'Try again' })
+    await expect(retry).toHaveAttribute('aria-disabled', 'true')
+    await expect(sheet(page)).toContainText(
+      'Quick tips are being set up in another Quilltip tab. Finish there, or try again here now. Nothing was sent.',
+      { timeout: 5_000 }
+    )
+    await expect(retry).not.toHaveAttribute('aria-disabled', 'true')
+    expect((await log(page)).sent).toEqual([])
+  })
+
   test('a wallet on another account is refused before signing', async ({
     page,
   }) => {

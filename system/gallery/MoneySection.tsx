@@ -237,6 +237,28 @@ export function MoneySection() {
           recipient="Tomás"
         />
       </Specimen>
+      <Specimen name="Refused for good: no retry can change it">
+        <TipControl
+          state={{ phase: 'failed', amount: money.three, final: 'mismatch' }}
+          amount={money.three}
+          amounts={amounts}
+          onAmountChange={noop}
+          onTip={noop}
+          onNotNow={noop}
+          recipient="Tomás"
+        />
+      </Specimen>
+      <Specimen name="Disabled for the page view, after Keep reading">
+        <TipControl
+          state={{ phase: 'idle' }}
+          amount={money.one}
+          amounts={amounts}
+          onAmountChange={noop}
+          onTip={noop}
+          recipient="Tomás"
+          disabled
+        />
+      </Specimen>
       <Specimen name="Needs money, the longest label">
         <TipControl
           state={{

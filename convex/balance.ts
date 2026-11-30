@@ -13,6 +13,9 @@ import { v } from 'convex/values'
 import type { Id } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
+import { practiceConfig } from './lib/practiceConfig'
+import { countsAsGiven } from './lib/practiceTotals'
+import { waitsForIndex } from './practiceStore'
 import { cachedChainConfig, tabStateClock } from './lib/chain/tabReadiness'
 import {
   listedKeys,
@@ -55,24 +58,50 @@ async function cursorClock(
 }
 
 /**
- * Whether practice money started for this user: the first grant was sent
- * (a `session` grant row), or the index holds one of the reader's keys as
- * granted. It stays true after the gift is spent: neither the row nor the
- * key's mark is ever undone.
+ * Practice money for this reader:
+ * - `started`: the first grant was sent (a `session` grant row), or the
+ *   index holds one of the reader's keys as granted. It stays true after
+ *   the gift is spent: neither the row nor the key's mark is ever undone.
+ * - `grantsOn`: practice money is on for this deployment (`practiceConfig`
+ *   holds: testnet, `PRACTICE_GRANTS_ENABLED`, valid settings). False
+ *   exactly when a grant is refused for that reason; readiness, the price
+ *   and the budgets are checked by the grant itself.
+ * - `grantWaiting`: one of the reader's money grants is not seen by the
+ *   index yet (`practiceStore.waitsForIndex`, the rule the reservation
+ *   uses). Whenever a daily grant answers `PRACTICE_INDEX_WAITING`, it is
+ *   true; the reverse holds unless any refusal checked before the wait
+ *   answers first (practice money paused or not ready, an open alert, not
+ *   started, a malformed or used device key, a replay of the same request,
+ *   no price, not a passkey account, or today's grant already given).
+ *
+ * Only the signed-in reader's own grants are read; `grantsOn` tells the
+ * reader only what their own grant would answer (`PRACTICE_PAUSED` or
+ * `PRACTICE_CONFIG_INVALID` exactly when it is false).
  */
-async function practiceStarted(
+async function practiceStatus(
   ctx: QueryCtx,
   userId: Id<'users'>,
   keys: Array<{ granted?: boolean }> = []
-): Promise<boolean> {
-  if (keys.some((k) => k.granted === true)) return true
+): Promise<{ started: boolean; grantsOn: boolean; grantWaiting: boolean }> {
+  let started = keys.some((k) => k.granted === true)
+  let grantWaiting = false
   const grants = ctx.db
     .query('practiceGrants')
     .withIndex('by_user', (q) => q.eq('userId', userId))
   for await (const g of grants) {
-    if (g.kind === 'session' && g.status === 'sent') return true
+    // A first grant closed as unknown counts as landed (`countsAsGiven`).
+    if (g.kind === 'session' && g.status !== 'pending' && countsAsGiven(g)) {
+      started = true
+    }
+    if (waitsForIndex(g)) grantWaiting = true
   }
-  return false
+  let grantsOn = true
+  try {
+    practiceConfig(process.env)
+  } catch {
+    grantsOn = false
+  }
+  return { started, grantsOn, grantWaiting }
 }
 
 /**
@@ -95,8 +124,10 @@ function priceForTips(
  *   `pendingCents`: accepted tips not yet paid on chain, at their own cents.
  * - `recentRequestIds`: the newest accepted tips' request ids, so the client
  *   drops an optimistic tip from this same snapshot, never counting it twice.
- * - `practice.started`: practice money started for this reader (the first
- *   grant was sent, or a granted key is indexed); true after it is spent.
+ * - `practice`: `started` (the first grant was sent, or a granted key is
+ *   indexed; true after it is spent), `grantsOn` (practice money is on) and
+ *   `grantWaiting` (a daily grant would wait for the index now), as
+ *   `practiceStatus` defines them.
  * - `ledger`: the indexer's latest ledger, for device-key expiry without a
  *   Stellar RPC read.
  * - `settlement`: whether settlement is on and how long it normally takes,
@@ -154,7 +185,7 @@ export const session = query({
         devices: [],
         recentRequestIds: [] as string[],
         onChain: false,
-        practice: { started: await practiceStarted(ctx, me.userId) },
+        practice: await practiceStatus(ctx, me.userId),
       }
 
     // The one definition of spendable (it can be negative: shown as 0).
@@ -274,7 +305,7 @@ export const session = query({
       onChain:
         account.balanceEventId !== undefined ||
         account.statusEventId !== undefined,
-      practice: { started: await practiceStarted(ctx, me.userId, keys) },
+      practice: await practiceStatus(ctx, me.userId, keys),
     }
   },
 })

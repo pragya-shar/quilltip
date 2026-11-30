@@ -118,14 +118,14 @@ export function onJob(phase: TipPhase, job: JobStatus | undefined): TipPhase {
     case 'found':
       return { phase: 'found', receipt: job.receipt }
     case 'unconfirmed':
-      return { phase: 'unconfirmed', amount }
+      return { phase: 'unconfirmed', amount, requestId }
     case 'checking':
       return phase.phase === 'checking'
         ? phase
         : { phase: 'checking', requestId, amount }
     case 'failed':
       return tipOutcome(job.code) === 'refused'
-        ? { phase: 'failed', code: job.code, amount }
+        ? { phase: 'failed', code: job.code, amount, requestId }
         : phase.phase === 'checking'
           ? phase
           : { phase: 'checking', requestId, amount }

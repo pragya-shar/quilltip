@@ -21,6 +21,7 @@ import {
   KeyReservationRefused,
   keysNotToReuse,
   openKeySetup,
+  setupHeldUntil,
   requestFailed,
   type KeySetup,
 } from '@/lib/addMoney/keyReservation'
@@ -40,7 +41,8 @@ import {
   type TabSnapshot,
   type WalletGateState,
 } from '@/lib/payments/ui-state'
-import { FAILURE_COPY } from '@/lib/copy/payment-states'
+import { FAILURE_COPY, quickTipsHeldElsewhere } from '@/lib/copy/payment-states'
+import { heldElsewhereWords } from '@/lib/addMoney/words'
 import { POLL_GRACE_SECONDS } from '@/lib/stellar/v2/tx'
 import {
   readPendingOperation,
@@ -88,6 +90,9 @@ type Running = {
   /** That failure cannot be tried again here (a key setup that waits on
    * another tab, or a browser that cannot keep a key). */
   final?: boolean
+  /** Another tab holds the setup until this time (device ms): Try again
+   * appears then, and the words say "now". */
+  heldUntil?: number
   /** Restored after a reload. */
   resumed: boolean
 }
@@ -220,6 +225,28 @@ export type TabOperationContext = {
 export function useTabOperation(ctx: TabOperationContext) {
   const { services, address, tab, earnings } = ctx
   const [running, setRunning] = useState<Running | null>(null)
+  // Held by another tab until a time: at that time Try again appears, and
+  // the words say "now". No countdown in between.
+  const heldUntil = running?.heldUntil
+  useEffect(() => {
+    if (heldUntil === undefined) return
+    const open = () =>
+      setRunning((r) =>
+        r && r.heldUntil === heldUntil
+          ? {
+              ...r,
+              final: false,
+              failure: quickTipsHeldElsewhere(
+                heldElsewhereWords(heldUntil, heldUntil)
+              ),
+            }
+          : r
+      )
+    const wait = heldUntil - Date.now()
+    if (wait <= 0) return open()
+    const timer = setTimeout(open, wait)
+    return () => clearTimeout(timer)
+  }, [heldUntil])
   const [stopped, setStopped] = useState<Stopped | null>(null)
   const busy = useRef(false)
   const abort = useRef<AbortController | null>(null)
@@ -443,7 +470,17 @@ export function useTabOperation(ctx: TabOperationContext) {
             bound: async () => bound,
           })
           if (typeof opened === 'string')
-            throw new KeyReservationRefused(opened)
+            throw new KeyReservationRefused(
+              opened,
+              opened === 'in-progress'
+                ? setupHeldUntil(
+                    deps,
+                    config.tabContractId,
+                    address,
+                    ledgerOffset
+                  )
+                : null
+            )
           const setup: KeySetup = opened
           const key = sendsKey
           if (
@@ -579,6 +616,19 @@ export function useTabOperation(ctx: TabOperationContext) {
     } catch (error) {
       // The key was not reserved: nothing was asked of the wallet or sent.
       if (error instanceof KeyReservationRefused) {
+        if (error.result === 'in-progress' && error.until !== null) {
+          setRunning({
+            ...base,
+            step: null,
+            poll: 'FAILED',
+            failure: quickTipsHeldElsewhere(
+              heldElsewhereWords(error.until, services.now())
+            ),
+            final: services.now() < error.until,
+            heldUntil: error.until,
+          })
+          return
+        }
         setRunning({
           ...base,
           step: null,

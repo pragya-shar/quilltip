@@ -66,6 +66,7 @@ import {
   openKeySetup,
   requestFailed,
   scopeKeysBound,
+  setupHeldUntil,
   type KeySetup,
   type ScopeRefusal,
   type SendAnswer,
@@ -690,6 +691,16 @@ export function createLiveServices(
       bound: () =>
         boundKeys(deps, { tabContractId: tab, readerAddress: reader }),
     })
+    if (opened === 'in-progress') {
+      // Another tab holds the setup: say when this browser lets it go.
+      const until = setupHeldUntil(
+        deps,
+        tab,
+        reader,
+        prepared.ledgerOffset ?? 0
+      )
+      if (until !== null) throw new StepError({ kind: 'held-elsewhere', until })
+    }
     if (typeof opened === 'string')
       throw refuse(opened, deps.locks() ? 'no-storage' : 'no-lock')
     return opened

@@ -8,6 +8,7 @@
 import { shortAddress } from '@/lib/payments/format'
 import { formatTokenAmount } from '@/lib/payments/money'
 import type { StepFailure } from './services'
+import { heldElsewhereWords } from './words'
 
 export type FailureAction =
   | 'try-again'
@@ -17,12 +18,22 @@ export type FailureAction =
   /** Nothing to try: the sheet only closes. */
   | 'none'
 
-export type FailureView = { body: string; action: FailureAction }
+export type FailureView = {
+  body: string
+  action: FailureAction
+  /** Try again opens at this time (device ms), and the words change. */
+  retryAt?: number
+}
 
 /** `verb`: "added" for Add money, "set up" for quick tips. */
 export function failureView(
   failure: StepFailure,
-  context: { balance: string | null; verb: 'add' | 'approve' }
+  context: {
+    balance: string | null
+    verb: 'add' | 'approve'
+    /** The device clock, for a refusal with a time. */
+    now?: number
+  }
 ): FailureView | null {
   switch (failure.kind) {
     case 'cancelled':
@@ -81,6 +92,12 @@ export function failureView(
       return {
         body: `${failure.message} Nothing was sent.`,
         action: failure.retry === false ? 'none' : 'try-again',
+      }
+    case 'held-elsewhere':
+      return {
+        body: `${heldElsewhereWords(failure.until, context.now ?? Date.now())} Nothing was sent.`,
+        action: 'try-again',
+        retryAt: failure.until,
       }
     case 'failed':
       return {
