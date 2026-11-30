@@ -33,6 +33,10 @@ export type Scenario =
   | 'failed'
   /** A refusal no retry can change (the signer's stop: wrong Tab). */
   | 'failed-final'
+  /** Tips from the balance paused on this device (the price moved). */
+  | 'price-paused'
+  /** The price pause met only at a press: the signer's stop for it. */
+  | 'price-at-press'
   | 'failed-unknown'
   /** An answer that is late: after 6 s of Sending, the money layer checks
    * the tip ('checking') until the answer comes. */
@@ -179,6 +183,8 @@ function unavailable(): UnavailableReason | null {
       return state.setUp ? null : 'device'
     case 'paused':
       return 'settlement-off'
+    case 'price-paused':
+      return 'price-paused'
     case 'no-key':
       return 'device'
     case 'not-tippable':
@@ -234,6 +240,7 @@ async function tip(target: TipTarget) {
     ok =
       scenario === 'failed' ||
       scenario === 'failed-final' ||
+      scenario === 'price-at-press' ||
       scenario === 'failed-unknown'
         ? await fetch(`/api/wait?run=${run}`).then(() => false)
         : await post(entry)
@@ -251,18 +258,20 @@ async function tip(target: TipTarget) {
   if (!ok)
     return set({
       phase:
-        scenario === 'failed-final'
-          ? {
-              phase: 'failed',
-              code: 'STOPPED_wrong_tab',
-              amount,
-              final: 'mismatch',
-            }
-          : {
-              phase: 'failed',
-              code: scenario === 'failed' ? 'TAB_DAILY_LIMIT' : 'FIXTURE',
-              amount,
-            },
+        scenario === 'price-at-press'
+          ? { phase: 'failed', code: 'STOPPED_price_out_of_bounds', amount }
+          : scenario === 'failed-final'
+            ? {
+                phase: 'failed',
+                code: 'STOPPED_wrong_tab',
+                amount,
+                final: 'mismatch',
+              }
+            : {
+                phase: 'failed',
+                code: scenario === 'failed' ? 'TAB_DAILY_LIMIT' : 'FIXTURE',
+                amount,
+              },
     })
   set({
     available: state.available - entry.cents,

@@ -383,10 +383,19 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* A sentence that must be read whole: up to two lines in the row's
-   * height. */
-  .qt-read__peek-words[data-wrap] {
-    white-space: normal;
+  /* Why tipping is off here for now: its own row above the first row, at
+   * most two lines at any width. */
+  .qt-read__off {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    margin: 0;
+    padding-block: var(--qt-space-2);
+    color: var(--qt-ink-2);
+    font-family: var(--qt-font-ui);
+    font-size: var(--qt-text-ui);
     line-height: 1.25;
   }
   .qt-read__line-actions {

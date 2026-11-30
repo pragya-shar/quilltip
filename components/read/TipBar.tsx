@@ -1201,6 +1201,14 @@ export function TipBar({
           onDone={onArrivalDone}
         />
       ) : null}
+      {offSaid ? (
+        // Why tipping is off here for now (a stop, or the price pause): its
+        // own row above the first row, with a line chosen or not, so the
+        // dock changes height only when tipping goes off or comes back.
+        <p className="qt-read__off" data-row="stopped">
+          {offSaid}
+        </p>
+      ) : null}
       {passage && !locks ? (
         <div className="qt-read__line-actions">
           <KeepButton
@@ -1231,9 +1239,7 @@ export function TipBar({
         // its height; the balance returns with its new figure.
         <div
           className="qt-read__row-one"
-          data-peek={
-            peek || offSaid || earlier > 0 || balanceOffered ? '' : undefined
-          }
+          data-peek={peek || earlier > 0 || balanceOffered ? '' : undefined}
         >
           {showsMoney ? <BalanceCaption available={available} /> : null}
           {peek ? (
@@ -1258,15 +1264,6 @@ export function TipBar({
               >
                 Receipt
               </button>
-            </div>
-          ) : offSaid ? (
-            // Tipping is off here for now (a stop, or the price pause): why,
-            // in the balance's place, with the button below keeping its
-            // words.
-            <div className="qt-read__peek" data-row="stopped">
-              <span className="qt-read__peek-words" data-wrap="">
-                {offSaid}
-              </span>
             </div>
           ) : earlier > 0 ? (
             // An earlier tip of this reader on this article still has no
