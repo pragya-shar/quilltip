@@ -37,12 +37,10 @@ export function WalletTipHistory({
         )
       : items.filter((item) => item.direction === filter)
   const selected = items.find((item) => item.key === selectedKey) ?? null
+  // Inside the "Tip history" section (`ActivityBoundary`), whose heading
+  // stays in every state.
   return (
-    <section
-      className="account-tip-history"
-      aria-labelledby="tip-history-title"
-    >
-      <h2 id="tip-history-title">Tip history</h2>
+    <>
       <div
         className="account-history-filters"
         role="group"
@@ -140,6 +138,6 @@ export function WalletTipHistory({
         returnFocusTo={returnFocusTo}
         readerTabShort={readerTabShort}
       />
-    </section>
+    </>
   )
 }
