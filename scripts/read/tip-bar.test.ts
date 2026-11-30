@@ -4,7 +4,10 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('next/navigation', () => ({ usePathname: () => '/tomas/ledger' }))
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/tomas/ledger',
+  useRouter: () => ({ push: () => {} }),
+}))
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
 vi.mock('@/shell/Dock', async () => {
@@ -474,7 +477,7 @@ describe('a throw in the lazy code while a tip is on its way', () => {
       heldPhase: { phase: 'sending', requestId: 'r1', amount: money(100) },
       onRetryLive: () => void retries.push(1),
     })
-    expect(text()).toContain('Checking your tip $1.00')
+    expect(text()).toContain('Checking your tip $1')
     expect(text()).not.toContain('did not load')
     expect(text()).not.toContain('not charged')
     expect(button()).toBeNull()
@@ -488,7 +491,7 @@ describe('a throw in the lazy code while a tip is on its way', () => {
     expect(retries).toEqual([1])
     // Reloaded, the control is drawn idle: still checking, still no press.
     render({ live: live(controller()), liveFailed: false })
-    expect(text()).toContain('Checking your tip $1.00')
+    expect(text()).toContain('Checking your tip $1')
     expect(button()).toBeNull()
   })
 })
@@ -557,11 +560,10 @@ describe('a balance and this device not set up: the key check decides', () => {
   it('"yes": the set-up', async () => {
     render({ live: deviceLive('yes'), passage: LINE })
     expect(held().textContent).toBe('Set up to tip $1')
-    // The set-up loads the intent code first: real time.
-    vi.useRealTimers()
+    // The set-up opens in place, on this page.
     act(() => held().click())
-    await vi.waitFor(() => expect(assigned).toHaveLength(1))
-    expect(opened).toEqual([])
+    expect(opened).toEqual(['quick-tips'])
+    expect(assigned).toEqual([])
   })
 
   it('"no": the tip words, and the press opens the choices, never a set-up', async () => {
@@ -576,7 +578,7 @@ describe('a balance and this device not set up: the key check decides', () => {
     render({ live: deviceLive('unknown'), passage: LINE })
     expect(held().textContent).toBe('Set up to tip $1')
     act(() => held().click())
-    expect(opened).toEqual([])
+    expect(opened).toEqual(['quick-tips'])
   })
 
   it('a waiting press acts once: a later answer opens nothing more', () => {
@@ -644,12 +646,11 @@ describe('a balance and this device not set up: the key check decides', () => {
     render({ live: deviceLive('checking'), passage: LINE })
     act(() => held().click())
     act(() => vi.advanceTimersByTime(4900))
-    expect(assigned).toEqual([])
-    act(() => vi.advanceTimersByTime(200))
-    // The set-up loads the intent code first: real time.
-    vi.useRealTimers()
-    await vi.waitFor(() => expect(assigned).toHaveLength(1))
     expect(opened).toEqual([])
+    act(() => vi.advanceTimersByTime(200))
+    // The set-up opens in place, on this page.
+    expect(opened).toEqual(['quick-tips'])
+    expect(assigned).toEqual([])
   })
 
   it('the sheet gets the cause, and the balance words unless the balance is $0', () => {

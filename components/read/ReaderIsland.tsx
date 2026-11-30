@@ -304,9 +304,9 @@ export function ReaderIsland({
           arrivalArmed={arrivalArmed}
           onArrivalDone={arrivalDone}
           resumeCeiling={resumeCeiling}
+          holdBand={holdBand}
           note={note}
           away={!lines}
-          holdBand={holdBand}
           closed={status === 'unknown'}
         />
       ) : null}
