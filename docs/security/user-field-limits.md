@@ -20,6 +20,10 @@ says otherwise.
 The other fields of the row are numbers, booleans or set by internal
 functions only.
 
+At sign-up, the name and email limits are checked before the check for an
+email that already has an account. A refusal for length therefore says
+nothing about whether an account exists. This order is intended.
+
 ## Existing rows
 
 `userFieldLimits:countUserFieldsOverLimit` is a read-only check. It counts
@@ -27,12 +31,8 @@ the rows whose stored value is above each limit, and the profile photo
 addresses stored with spaces at either end. It prints counts and the limits
 only: no value, id, name, email or address.
 
-```bash
-npx convex run userFieldLimits:countUserFieldsOverLimit
-```
-
-It runs on the deployment the CLI points at. The owner decides who runs it
-and on which deployment.
+It runs through the read-only tool (see [Running the counts](#running-the-counts)).
+The owner decides who runs it and on which deployment.
 
 What to do with a count above zero:
 
@@ -65,12 +65,8 @@ limit: 512 characters for a photo address, 80 for a name (the longest a
 current write accepts) and 30 for a handle. It prints counts and the
 limits only: no value, id, name or address.
 
-```bash
-npx convex run userFieldLimits:countUserCopiesOverLimit
-```
-
-The same rules apply as for the user row check: the owner decides who runs
-it and on which deployment.
+It runs through the read-only tool too, under the same rules as the user
+row check.
 
 Derived text, not counted:
 
@@ -112,3 +108,35 @@ written again.
   zero, and that holds only after the limits are deployed and the user row
   counts are zero; check them in that order.
 - Any other count above zero: report it before any change.
+
+## Running the counts
+
+Both counts are in the read-only tool's list
+([chain runbook](../operations/chain-runbook.md#read-only-operations-on-the-live-deployment)).
+Each takes no argument; the tool refuses any argument before it takes the
+lock, builds or runs anything, and its log names the function only. The
+tool prints what the function returns: the counts and the limits.
+
+In the shell set up as the runbook shows:
+
+```bash
+CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+  npx bun@1.4.4 scripts/live-read.ts run userFieldLimits:countUserFieldsOverLimit
+CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+  npx bun@1.4.4 scripts/live-read.ts run userFieldLimits:countUserCopiesOverLimit
+```
+
+The order:
+
+1. Deploy the limits.
+2. Run the user row count, `countUserFieldsOverLimit`.
+3. Run the copy count, `countUserCopiesOverLimit`.
+
+Every count must be zero, except `name` in the user row count (names
+above 50 and at most 80, from sign-up; `nameSignUp`, above 80, must be
+zero).
+
+No step that corrects existing values exists. One is built only if a count
+is above zero after the limits are deployed, and it then gets its own
+window. The offline read of a live snapshot on 30 November found zero for
+every count.

@@ -46,7 +46,8 @@ export function parseRegisterSignInError(
     if (error.data === 'SIGN_UP_RATE_LIMITED') {
       return { message: TOO_MANY_TRIES, field: 'email' }
     }
-    // The form holds both limits; these answer a request that skipped it.
+    // The form holds the name limit (80); it has no email length limit, so a
+    // long email typed in the form gets the email answer here.
     if (error.data === 'SIGN_UP_NAME_TOO_LONG') {
       return { message: NAME_TOO_LONG, field: 'name' }
     }
