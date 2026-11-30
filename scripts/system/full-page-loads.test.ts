@@ -45,10 +45,6 @@ const ALLOWED: Record<string, string> = {
 
 /** Known full loads to an in-app route, to be removed. */
 const KNOWN: Record<string, string> = {
-  'components/read/TipBar.tsx: location.assign(':
-    'known: a full load to an in-app route',
-  'components/read/ArticleView.tsx: <a href=':
-    'known: a full load to an in-app route',
   'shell/BalanceItem.tsx: <a href=': 'known: a full load to an in-app route',
   'components/write/editor/EditorApp.tsx: location.assign(':
     'known: a full load to the sign-in page when the sign-in sheet does not open',
@@ -61,11 +57,8 @@ const KNOWN: Record<string, string> = {
  */
 const LEGACY_LINKS: Record<string, string> = {
   '/dashboard/stats': 'earnings',
-  '/dashboard/wallet':
-    "confirming the receiving address (Write's tips, lib/drafts/tipsRegistrar): only the wallet page does it yet",
   '/dashboard/tab': 'the tab page',
   '/terms': 'terms of use',
-  '/{handle}': "a writer's page",
 }
 
 /** Modules whose path strings are not links. */
@@ -142,7 +135,8 @@ describe('moving between pages of the new app', () => {
     ).toEqual([])
     // A listed page still served by a legacy layout; once its page moved,
     // the entry goes. A writer's page is linked by address from data
-    // (`article.writer.href`), so it stays listed while legacy serves it.
+    // (`article.writer.href`): were it served by a legacy layout again, it
+    // would be listed as `/{handle}`.
     for (const page of Object.keys(LEGACY_LINKS)) {
       const served =
         page === '/{handle}' ? tree.writer : servedByLegacy(page, tree)
@@ -152,5 +146,7 @@ describe('moving between pages of the new app', () => {
           true
         )
     }
+    // The writer's page is the new app's: no listed full load to it.
+    expect(tree.writer).toBe(false)
   })
 })

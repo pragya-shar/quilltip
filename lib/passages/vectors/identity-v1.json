@@ -4457,6 +4457,305 @@
           "passageId": "de96eb9d8bf027ab09ba5037bba3"
         }
       ]
+    },
+    {
+      "name": "a heading inside a list item",
+      "note": "A list item may hold more blocks after its paragraph (the editor allows a heading there): the heading is its own block, so \"Item two.\" and \"Heading here.\" are separate sentences, never one line.",
+      "content": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bulletList",
+            "content": [
+              {
+                "type": "listItem",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Item one. Item two."
+                      }
+                    ]
+                  },
+                  {
+                    "type": "heading",
+                    "attrs": {
+                      "level": 3
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Heading here. More."
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "After list. End."
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Item one. Item two.Heading here. More.After list. End.",
+      "sentences": [
+        {
+          "start": 0,
+          "end": 9,
+          "text": "Item one."
+        },
+        {
+          "start": 10,
+          "end": 19,
+          "text": "Item two."
+        },
+        {
+          "start": 19,
+          "end": 32,
+          "text": "Heading here."
+        },
+        {
+          "start": 33,
+          "end": 38,
+          "text": "More."
+        },
+        {
+          "start": 38,
+          "end": 49,
+          "text": "After list."
+        },
+        {
+          "start": 50,
+          "end": 54,
+          "text": "End."
+        }
+      ],
+      "passages": [
+        {
+          "sentenceStart": 0,
+          "sentenceEnd": 0,
+          "text": "Item one.",
+          "passageId": "8410af6950ba2e36e88d873ba9bf",
+          "ambiguous": false
+        },
+        {
+          "sentenceStart": 1,
+          "sentenceEnd": 1,
+          "text": "Item two.",
+          "passageId": "65342dc1440c30ee0f7683493e3e",
+          "ambiguous": false
+        },
+        {
+          "sentenceStart": 2,
+          "sentenceEnd": 2,
+          "text": "Heading here.",
+          "passageId": "aa12252b6e2879be19f15c2e3582",
+          "ambiguous": false
+        },
+        {
+          "sentenceStart": 3,
+          "sentenceEnd": 3,
+          "text": "More.",
+          "passageId": "bb5a6f48aedd125c62139533f7be",
+          "ambiguous": false
+        },
+        {
+          "sentenceStart": 4,
+          "sentenceEnd": 4,
+          "text": "After list.",
+          "passageId": "e8d3d78bc46a53e97a20af1ecfb8",
+          "ambiguous": false
+        },
+        {
+          "sentenceStart": 5,
+          "sentenceEnd": 5,
+          "text": "End.",
+          "passageId": "7f117ea8cd31f2003bed279202d3",
+          "ambiguous": false
+        }
+      ],
+      "selections": [
+        {
+          "start": 1,
+          "end": 1,
+          "sentenceStart": 0,
+          "sentenceEnd": 0,
+          "passageId": "8410af6950ba2e36e88d873ba9bf"
+        },
+        {
+          "start": 11,
+          "end": 11,
+          "sentenceStart": 1,
+          "sentenceEnd": 1,
+          "passageId": "65342dc1440c30ee0f7683493e3e"
+        },
+        {
+          "start": 20,
+          "end": 20,
+          "sentenceStart": 2,
+          "sentenceEnd": 2,
+          "passageId": "aa12252b6e2879be19f15c2e3582"
+        },
+        {
+          "start": 34,
+          "end": 34,
+          "sentenceStart": 3,
+          "sentenceEnd": 3,
+          "passageId": "bb5a6f48aedd125c62139533f7be"
+        },
+        {
+          "start": 39,
+          "end": 39,
+          "sentenceStart": 4,
+          "sentenceEnd": 4,
+          "passageId": "e8d3d78bc46a53e97a20af1ecfb8"
+        },
+        {
+          "start": 51,
+          "end": 51,
+          "sentenceStart": 5,
+          "sentenceEnd": 5,
+          "passageId": "7f117ea8cd31f2003bed279202d3"
+        }
+      ]
+    },
+    {
+      "name": "a code block inside a list item",
+      "note": "A code block after a list item's paragraph is its own block: \"Step one.\" ends at the paragraph.",
+      "content": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "orderedList",
+            "content": [
+              {
+                "type": "listItem",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Step one."
+                      }
+                    ]
+                  },
+                  {
+                    "type": "codeBlock",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "run it. then."
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Done here. Last."
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Step one.run it. then.Done here. Last.",
+      "sentences": [
+        {
+          "start": 0,
+          "end": 9,
+          "text": "Step one."
+        },
+        {
+          "start": 9,
+          "end": 22,
+          "text": "run it. then."
+        },
+        {
+          "start": 22,
+          "end": 32,
+          "text": "Done here."
+        },
+        {
+          "start": 33,
+          "end": 38,
+          "text": "Last."
+        }
+      ],
+      "passages": [
+        {
+          "sentenceStart": 0,
+          "sentenceEnd": 0,
+          "text": "Step one.",
+          "passageId": "d19d03c9a34a77327959beac428e",
+          "ambiguous": false
+        },
+        {
+          "sentenceStart": 1,
+          "sentenceEnd": 1,
+          "text": "run it. then.",
+          "passageId": "5bd3ed93a045832322d383272870",
+          "ambiguous": false
+        },
+        {
+          "sentenceStart": 2,
+          "sentenceEnd": 2,
+          "text": "Done here.",
+          "passageId": "3d5afe88ba312f59a5f51025390b",
+          "ambiguous": false
+        },
+        {
+          "sentenceStart": 3,
+          "sentenceEnd": 3,
+          "text": "Last.",
+          "passageId": "267236c334b6ecdabdbbcb049560",
+          "ambiguous": false
+        }
+      ],
+      "selections": [
+        {
+          "start": 1,
+          "end": 1,
+          "sentenceStart": 0,
+          "sentenceEnd": 0,
+          "passageId": "d19d03c9a34a77327959beac428e"
+        },
+        {
+          "start": 10,
+          "end": 10,
+          "sentenceStart": 1,
+          "sentenceEnd": 1,
+          "passageId": "5bd3ed93a045832322d383272870"
+        },
+        {
+          "start": 23,
+          "end": 23,
+          "sentenceStart": 2,
+          "sentenceEnd": 2,
+          "passageId": "3d5afe88ba312f59a5f51025390b"
+        },
+        {
+          "start": 34,
+          "end": 34,
+          "sentenceStart": 3,
+          "sentenceEnd": 3,
+          "passageId": "267236c334b6ecdabdbbcb049560"
+        }
+      ]
     }
   ],
   "edits": [

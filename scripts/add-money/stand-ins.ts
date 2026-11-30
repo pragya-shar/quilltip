@@ -29,7 +29,10 @@ export type Page = {
 }
 
 export function browser() {
-  const holders = new Map<string, { page: Page; free: () => void }>()
+  const holders = new Map<
+    string,
+    { page: Page; free: () => void; steal: () => void }
+  >()
   const queues = new Map<string, Waiter[]>()
   const shared = new Map<string, string>()
   const pages: Page[] = []
@@ -59,7 +62,14 @@ export function browser() {
                   holders.delete(name)
                   grantNext(name)
                 }
-                holders.set(name, { page, free })
+                // Taken over: the holder's request rejects, as Web Locks
+                // does, and the name goes to the taker.
+                const steal = () => {
+                  if (holders.get(name)?.free !== free) return
+                  holders.delete(name)
+                  reject(new DOMException('The lock was stolen', 'AbortError'))
+                }
+                holders.set(name, { page, free, steal })
               }
               Promise.resolve()
                 .then(() => callback(lock))
@@ -74,6 +84,7 @@ export function browser() {
                   }
                 )
             }
+            if (options.steal) holders.get(name)?.steal()
             if (!holders.has(name)) return run({ name })
             if (options.ifAvailable) return run(null)
             const queue = queues.get(name) ?? []

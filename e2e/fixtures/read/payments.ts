@@ -37,6 +37,8 @@ export type Scenario =
   | 'not-tippable'
   | 'loading'
   | 'device'
+  /** Tips paused: the backend's state is too old to accept a tip. */
+  | 'paused'
   /** A balance, on a browser whose key storage cannot open. */
   | 'no-key'
 
@@ -70,6 +72,8 @@ let state = {
   available: scenario === 'needs-funds' ? 40 : 1840,
   online: navigator.onLine,
   phase: { phase: 'idle' } as TipPhase,
+  /** `device`: quick tips were set up here (the quick-tips stand-in). */
+  setUp: false,
 }
 const listeners = new Set<() => void>()
 const emit = () => listeners.forEach((listener) => listener())
@@ -77,6 +81,8 @@ const set = (next: Partial<typeof state>) => {
   state = { ...state, ...next }
   emit()
 }
+/** The quick-tips stand-in finished: this device can tip now. */
+export const setUpQuickTipsHere = () => set({ setUp: true })
 const subscribe = (listener: () => void) => {
   listeners.add(listener)
   return () => listeners.delete(listener)
@@ -148,6 +154,9 @@ function unavailable(): UnavailableReason | null {
     case 'own-article':
       return 'own-article'
     case 'device':
+      return state.setUp ? null : 'device'
+    case 'paused':
+      return 'settlement-off'
     case 'no-key':
       return 'device'
     case 'not-tippable':
@@ -164,8 +173,10 @@ const blocked: TipController['blocked'] =
       ? 'price'
       : null
 /** No amount fits: loading, signed out, unavailable or blocked. */
+// No balance: the layer has no amounts and no limits to offer, as live.
 const noAmount =
   blocked !== null ||
+  scenario === 'no-balance' ||
   scenario === 'loading' ||
   scenario === 'signed-out' ||
   scenario === 'unavailable'
@@ -270,6 +281,7 @@ function balanceView(s: typeof state): BalanceView {
       status: 'none',
       available: money(0),
       amounts: [],
+      limits: null,
       ...deviceOf(),
     }
   return {

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   NO_WALLET,
+  SIGNED_OUT_TIPS,
   TIPS_NOT_HERE,
+  TIPS_NOT_HERE_STEP,
   tipsBeforePublishing,
   tipsState,
   tipsStepView,
@@ -112,12 +114,29 @@ describe('the Tips words before and after publishing', () => {
         step.action ?? step.fix,
         `${pair.name}: ${step.words}`
       ).toBeTruthy()
+    // No promise and no date, anywhere.
+    expect(words).not.toMatch(/when they are|soon|yet\. When/i)
+    expect(step.words).not.toMatch(/when they are|soon/i)
+    // No link to the earlier pages for an address there is no step for.
+    if (pair.after.state === 'not_registered' && !pair.address)
+      expect(step.fix).toBeNull()
     if (pair.before.state === 'unavailable') {
       expect(words).toBe(TIPS_NOT_HERE)
-      expect(step.words).toBe(TIPS_NOT_HERE)
+      expect(step.words).toBe(TIPS_NOT_HERE_STEP)
+      // No share promised for a tip that cannot happen.
+      expect(step.words).not.toMatch(/97\.5%/)
       expect(step.action).toBeNull()
       expect(step.fix).toBeNull()
+      expect(step.foot).toBeNull()
     }
+    // The testnet line goes under the action, and only there.
+    expect(step.foot).toBe(
+      step.action ? 'Stellar testnet. No cash value.' : null
+    )
+  })
+
+  it('signed out, promises no share: whether tips work is known with the account', () => {
+    expect(SIGNED_OUT_TIPS).not.toMatch(/%|keep|tip/i)
   })
 
   it('says nothing about tips until the account and the address are known', () => {
@@ -141,23 +160,23 @@ describe('the Tips words before and after publishing', () => {
       [
         [
           "tips not on this deployment",
-          "Tips are not available here yet. When they are, you keep 97.5% of every tip.",
-          "Tips are not available here yet. When they are, you keep 97.5% of every tip.",
+          "Not available right now",
+          "Readers can read this article and keep its lines. Tips are not available on Quilltip right now.",
         ],
         [
           "tips not on this deployment, no address",
-          "Tips are not available here yet. When they are, you keep 97.5% of every tip.",
-          "Tips are not available here yet. When they are, you keep 97.5% of every tip.",
+          "Not available right now",
+          "Readers can read this article and keep its lines. Tips are not available on Quilltip right now.",
         ],
         [
           "a confirmed address",
           "Off until you turn them on, right after publishing. You keep 97.5% of every tip.",
-          "Tips are off for this article until you turn them on.",
+          "Tips are off for this article until you turn them on. You keep 97.5% of every tip.",
         ],
         [
           "no confirmed address",
-          "Tips are off. You can turn them on after publishing.",
-          "Tips are off. To turn them on, first confirm the address they are paid to.",
+          "Need an address for your earnings",
+          "Tips need a Stellar testnet address for your earnings, and it cannot be added here yet. Your article is published and reads as usual.",
         ],
         [
           "a request that failed before",
@@ -181,8 +200,8 @@ describe('the Tips words before and after publishing', () => {
         ],
         [
           "registered to an address no longer confirmed",
-          "Paused: they go to an address that is no longer your confirmed one. You can confirm it again after publishing.",
-          "Paused. Tips for this article go to GABC…WXYZ, which is no longer your confirmed receiving address. Confirm it again to resume them.",
+          "Paused: they go to an address that is no longer your confirmed one.",
+          "Tips for this article are paused. They go to GABC…WXYZ, which is no longer your confirmed address for earnings, and it cannot be confirmed here yet.",
         ],
       ]
     `)

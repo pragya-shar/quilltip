@@ -25,9 +25,9 @@ export type SentKeyRequest = {
   /** Unix seconds: the request's time bound on the network. */
   maxTime: number
   /**
-   * Noted before the wallet signs, and not sent yet: it counts only while
-   * the page that holds its key is open (`keyReservation.ts`), and never
-   * for the device's own state. Promoted at the send (`promoteSentKey`).
+   * Written by an earlier version before the wallet signed, and never
+   * promoted: such a note counts as nothing, and its key is never chosen
+   * again until it can no longer be confirmed.
    */
   approving?: boolean
 }
@@ -110,29 +110,6 @@ export function noteSentKey(
   const same = notes.find((r) => r.publicKey === publicKey)
   if (same) return same.hash === request.hash
   return write(tab, reader, [...notes, { ...request, publicKey }], storage)
-}
-
-/**
- * The request is being sent: its note counts from now on, whatever page
- * holds its key. False when it could not be written.
- */
-export function promoteSentKey(
-  tab: string,
-  reader: string,
-  publicKey: string,
-  storage: Storage | null = safeLocalStorage()
-): boolean {
-  const key = publicKey.toLowerCase()
-  const notes = sentKeyRequests(tab, reader, storage)
-  if (!notes.some((r) => r.publicKey === key)) return false
-  return write(
-    tab,
-    reader,
-    notes.map((r) =>
-      r.publicKey === key ? { ...r, approving: undefined } : r
-    ),
-    storage
-  )
 }
 
 /** The request is over: refused by the network, or its key is bound. */

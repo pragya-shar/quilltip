@@ -1,6 +1,14 @@
 'use client'
 
-import { useState, type FormEvent, type ReactNode } from 'react'
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react'
+import { useConvex } from 'convex/react'
+import { api } from '@/convex/_generated/api'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { Skeleton } from '@/system/components/Skeleton'
@@ -9,7 +17,11 @@ import type { SheetBodyProps } from '@/shell/sheets/types'
 import { useHandleEditor } from '@/hooks/profile/useHandleEditor'
 import { usePublish, type PublishProps } from '@/hooks/write/usePublish'
 import { profileNameError } from '@/lib/profile/profileRules'
-import { handleBaseFromName } from '@/lib/profile/handleRules'
+import {
+  HANDLE_MAX_LENGTH,
+  handleBaseFromName,
+  handleFormatError,
+} from '@/lib/profile/handleRules'
 import { WRITER_LINK_PREFIX } from '@/lib/drafts/writerLink'
 import { LineCard } from '../LineCard'
 import { CoverThumb } from './CoverThumb'
@@ -31,12 +43,92 @@ const TAGS_SHOWN = 6
  */
 export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   const publish = usePublish(props)
-  const handle = useHandleEditor('')
+  const convex = useConvex()
+  // Signed out, the site's signed-out check answers; without an answer the
+  // link is checked once the writer has signed up, before anything is
+  // published.
+  const handle = useHandleEditor('', {
+    check: !publish.signedOut,
+    checkSignedOut: publish.signedOut,
+  })
   const [name, setName] = useState('')
   // Until the writer types a link of their own, it follows the name (the
   // same check as a typed one; saved only by Publish).
   const [linkTyped, setLinkTyped] = useState(false)
   const [tried, setTried] = useState(false)
+  const linkField = useRef<HTMLInputElement>(null)
+
+  // Back from signing up with the name and link typed before it, on an
+  // account this sign-in made (no name or chosen link yet): the same press
+  // publishes once the link is checked free and the account has taken
+  // them (keepFirstProfile). A taken link stops here with
+  // the nearest free one filled in; the writer presses once more.
+  const kept = publish.kept
+  const newAccount =
+    !publish.loading && !publish.signedOut && publish.check.needsNameAndLink
+  const [carried, setCarried] = useState<'no' | 'filled' | 'done'>('no')
+  const [takenLine, setTakenLine] = useState<string | null>(null)
+  // The link as it is now, for an answer that arrives later.
+  const linkValue = useRef(handle.value)
+  linkValue.current = handle.value
+  // A check with no answer (offline, say) is said, not left as checking.
+  const [slowCheck, setSlowCheck] = useState(false)
+  const checking = handle.status === 'checking'
+  useEffect(() => {
+    setSlowCheck(false)
+    if (!checking) return
+    const timer = setTimeout(() => setSlowCheck(true), SLOW_CHECK_MS)
+    return () => clearTimeout(timer)
+  }, [checking, handle.handle])
+  useEffect(() => {
+    if (!kept || !newAccount || carried !== 'no') return
+    setName(kept.name)
+    handle.setValue(kept.handle)
+    setLinkTyped(true)
+    setCarried('filled')
+  }, [kept, newAccount, carried, handle])
+  useEffect(() => {
+    if (!kept || carried !== 'filled') return
+    if (handle.handle !== kept.handle) return
+    const taken = () =>
+      void nearestFree(convex, kept.handle).then((free) => {
+        // The writer typed meanwhile: what they typed stays.
+        if (linkValue.current.trim() !== kept.handle) return
+        if (free) handle.setValue(free)
+        setTakenLine(
+          free
+            ? `${kept.handle} is taken. ${free} is free and filled in; change it if you like, then publish.`
+            : `${kept.handle} is taken. Choose another link, then publish.`
+        )
+        linkField.current?.focus()
+      })
+    if (handle.status === 'taken') {
+      setCarried('done')
+      taken()
+      return
+    }
+    if (handle.status !== 'available') return
+    setCarried('done')
+    // A draft still saving is no reason to stop: the publish waits for
+    // the save (publishWhenSaved).
+    const refused = publish.check.refusals.some(
+      (refusal) => refusal.reason !== 'not-saved'
+    )
+    if (profileNameError(name) || refused) return
+    // The account saves the name and link only for an account made
+    // minutes ago with no chosen link; only then does Publish follow with
+    // no press. Any refusal leaves them filled in, for the writer's press.
+    void publish
+      .keepFirstProfile({ name: name.trim(), handle: handle.handle })
+      .then((answer) => {
+        if (!answer) return
+        if (answer.kept)
+          void publish.publish({
+            saved: { name: name.trim(), username: answer.username },
+          })
+        else if (answer.reason === 'taken') taken()
+      })
+  }, [kept, carried, handle, name, publish, convex])
   // Every tag that is published is shown: past the first few, behind a
   // count the writer opens.
   const [allTags, setAllTags] = useState(false)
@@ -86,9 +178,26 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
 
   const form = publish.check.needsNameAndLink
   const nameError = form ? profileNameError(name) : null
-  const formReady = !form || (!nameError && handle.status === 'available')
+  const linkReady =
+    handle.status === 'available' ||
+    (publish.signedOut && handle.status === 'unchecked')
+  const formReady = !form || (!nameError && linkReady)
   const linkError =
     tried || handle.status === 'taken' ? (handle.error ?? null) : null
+  // Publish is not pressable until the name is given and the link is
+  // checked free; the reason is said above it, as the writer types.
+  const notReady = !form
+    ? null
+    : (nameError ??
+      (linkReady
+        ? null
+        : handle.status === 'checking'
+          ? slowCheck
+            ? 'The link cannot be checked right now. Check your connection; Publish works once it is checked.'
+            : 'Checking that the link is free…'
+          : handle.status === 'empty'
+            ? 'Add your link.'
+            : (handle.error ?? 'Choose another link.')))
   const blocked = publish.check.refusals.length > 0
 
   // Publishing happens only on the Publish button: Enter in a field never
@@ -97,6 +206,11 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   const publishNow = () => {
     setTried(true)
     if (blocked || !formReady) return
+    // Signed out: sign up first; the name and link go with the press.
+    if (publish.signIn) {
+      publish.signIn({ name: name.trim(), handle: handle.handle })
+      return
+    }
     void publish.publish(form ? { name, saveHandle: handle.save } : null)
   }
 
@@ -142,6 +256,7 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
             spellCheck={false}
             value={handle.value}
             onChange={(event) => {
+              setTakenLine(null)
               handle.setValue(event.target.value)
               // Cleared: the name suggests one again.
               setLinkTyped(event.target.value.trim() !== '')
@@ -155,9 +270,17 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
                   ? 'That link is free.'
                   : handle.status === 'checking'
                     ? 'Checking…'
-                    : 'Letters, numbers and underscores.'
+                    : handle.status === 'unchecked'
+                      ? 'Checked when you publish.'
+                      : 'Letters, numbers and underscores.'
             }
+            ref={linkField}
           />
+          {takenLine ? (
+            <p className="qt-write-publish__note" role="status">
+              {takenLine}
+            </p>
+          ) : null}
         </div>
       ) : null}
 
@@ -261,17 +384,61 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
         </Notice>
       ) : null}
       {blocked || publish.alreadyLive ? null : (
-        <Button
-          type="button"
-          variant="primary"
-          size="l"
-          block
-          loading={publish.busy}
-          onClick={publishNow}
-        >
-          Publish
-        </Button>
+        <>
+          <Button
+            type="button"
+            variant="primary"
+            size="l"
+            block
+            loading={publish.busy}
+            unavailable={notReady ?? undefined}
+            onClick={publishNow}
+          >
+            Publish
+          </Button>
+          {publish.signIn ? (
+            <Button
+              type="button"
+              variant="quiet"
+              size="l"
+              block
+              onClick={() => publish.signIn?.(null)}
+            >
+              I have an account
+            </Button>
+          ) : null}
+          {/* The reason, under the buttons, in room kept for two lines
+              while the form is shown: the sheet grows from the bottom, so
+              a line coming and going would move Publish. */}
+          {form ? (
+            <p className="qt-write-publish__reason" aria-live="polite">
+              {/* Said once: not again when the link's own error says it. */}
+              {notReady !== linkError ? notReady : null}
+            </p>
+          ) : null}
+        </>
       )}
     </form>
   )
+}
+
+/** How long a link check may go unanswered before the sheet says so. */
+const SLOW_CHECK_MS = 6_000
+
+/** The nearest free form of a link that was taken (`link_2`, `link_3`…),
+ * by the account's own check; null when none of the first few is free. */
+async function nearestFree(
+  convex: ReturnType<typeof useConvex>,
+  handle: string
+): Promise<string | null> {
+  for (let n = 2; n <= 9; n++) {
+    const suffix = `_${n}`
+    const candidate = `${handle.slice(0, HANDLE_MAX_LENGTH - suffix.length)}${suffix}`
+    if (handleFormatError(candidate)) continue
+    const answer = await convex
+      .query(api.handles.checkHandle, { handle: candidate })
+      .catch(() => null)
+    if (answer?.status === 'available') return candidate
+  }
+  return null
 }

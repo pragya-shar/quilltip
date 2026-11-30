@@ -5,7 +5,10 @@ import { createRoot, hydrateRoot, type Root } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('next/navigation', () => ({ usePathname: () => '/tomas/ledger' }))
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/tomas/ledger',
+  useRouter: () => ({ push: () => {} }),
+}))
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
 vi.mock('@/shell/Dock', async () => {
@@ -178,6 +181,21 @@ describe('a tip pressed before the page scripts ran', () => {
     expect(text()).toContain('Nothing sent')
   })
 
+  it('older than 10 s: let go without a word; at 9 s it still says Nothing sent', () => {
+    held({ at: Date.now() - 9_000 })
+    render({ live: null })
+    expect(text()).toContain('Nothing sent')
+    act(() => root.unmount())
+    root = createRoot(host)
+    ;(globalThis as Record<string, unknown>).__qtEarlyTip = null
+    held({ at: Date.now() - 11_000 })
+    render({ live: null })
+    expect(text()).not.toContain('Nothing sent')
+    const tip = controller()
+    render({ live: live(tip) })
+    expect(tip.tip).not.toHaveBeenCalled()
+  })
+
   it('is dropped with words when the layer is ready only after the limit', () => {
     held({ at: Date.now() - 2500 })
     render({ live: null })
@@ -232,6 +250,15 @@ describe('a tip pressed before the page scripts ran', () => {
     render({ live: live(tip) })
     expect(tip.tip).not.toHaveBeenCalled()
     expect(text()).not.toContain('Nothing sent')
+  })
+
+  it("away from the article (the writer page's dock), the server render carries no amount", () => {
+    expect(
+      renderToString(createElement(TipBar, { ...props, away: true }))
+    ).not.toContain('data-early-tip')
+    expect(renderToString(createElement(TipBar, props))).toContain(
+      'data-early-tip="100"'
+    )
   })
 
   it('once mounted, the button never carries an amount again, even a new one', () => {

@@ -48,6 +48,9 @@ export type PreparedBalanceCall = {
   fee: { stroops: string; paidBy: 'wallet' | 'quilltip' }
   /** Unix seconds: after this the request is refused. */
   maxTime: number
+  /** Ledger time minus device time, ms, read at prepare: deadlines that
+   * follow the request's time bound use it. */
+  ledgerOffset?: number
   payload:
     | { kind: 'tx'; xdr: string; hash: string }
     | { kind: 'auth'; entries: AuthEntryToSign[] }

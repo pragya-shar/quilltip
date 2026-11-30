@@ -1,3 +1,21 @@
 # Paths the writer package deleted, one per line, relative to the
 # repository root (a file or a directory). Owned by that package.
 # scripts/rebuild/deleted-paths.test.ts fails if any of them exists again.
+app/(legacy)/[username]/(writer)
+components/a11y/LoadingRegion.tsx
+components/profile/HandleSetupBanner.tsx
+components/profile/NftCardSkeleton.tsx
+components/profile/PaginationTransition.tsx
+components/profile/ProfileArticlesSkeleton.tsx
+components/profile/ProfileArticlesTabContent.tsx
+components/profile/ProfileHeader.tsx
+components/profile/ProfileHandleEditor.tsx
+components/profile/ProfileNftCollection.tsx
+components/profile/ProfileNftsTabContent.tsx
+components/profile/ProfileNftsTabSkeleton.tsx
+components/profile/ProfileNotFound.tsx
+components/profile/ProfilePageClient.tsx
+components/profile/ProfilePageLoadingSkeleton.tsx
+components/profile/public-profile.css
+hooks/usePaginationTransition.ts
+hooks/useStaleLoading.ts
