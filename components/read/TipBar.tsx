@@ -20,7 +20,7 @@ import { sheetStack } from '@/shell/sheetStack'
 import { openSignIn, signInHref } from '@/shell/signIn'
 import { preloadSheet } from '@/shell/sheets/loadSheet'
 import { useBalanceReading } from '@/shell/balance'
-import { useEarlyPress } from '@/hooks/read/useEarlyPress'
+import { EARLY_PRESS_LIMIT_MS, useEarlyPress } from '@/hooks/read/useEarlyPress'
 import { takeEarlyTip } from '@/shell/earlyTip'
 // The store only (a first load may hold it): the session a press is made in.
 import { paymentsStore } from '@/lib/payments/store'
@@ -314,6 +314,23 @@ export function TipBar({
   // account that signed out in another tab locks nothing.
   const locks = busy && !signedOut
   useEffect(() => onLockChange(locks), [locks, onLockChange])
+
+  // The amount the first paint's button carries for the shell's hold of a
+  // press made before the page scripts ran: only in the server and the
+  // hydration render (before the live code and before mount, so both
+  // renders agree), only on the idle face of a reader not signed out, and
+  // only a positive whole number of cents, the amount the bar would send.
+  const firstCents = tip.amount?.cents
+  const earlyCents =
+    !wired &&
+    !live &&
+    !signedOut &&
+    state.phase === 'idle' &&
+    typeof firstCents === 'number' &&
+    Number.isInteger(firstCents) &&
+    firstCents > 0
+      ? firstCents
+      : undefined
 
   const pressed = useRef<{ passage: ChosenLine | null; at: number } | null>(
     null
@@ -755,7 +772,7 @@ export function TipBar({
         onTip={press}
         // Until the bar is mounted, a press before the page scripts is held
         // by the shell for the amount the first paint states.
-        earlyPress={!wired && !live ? tip.amount?.cents : undefined}
+        earlyPress={earlyCents}
         // After a tip that could not be confirmed here: the main button
         // opens Balance, and tipping again is the reader's separate choice.
         onShowBalance={() => sheetStack.open('pocket')}
@@ -866,14 +883,29 @@ export function TipBar({
   // an article tip: it is recorded with no line, so a line chosen by the
   // hand-over (a restored selection) ends it in words, never a line tip.
   useEffect(() => {
+    // On every mount, whatever the bar shows: the shell's hold is taken,
+    // and the first paint's button stops carrying the amount.
     const held = takeEarlyTip()
     setWired(true)
     if (!held) return
-    // Pressed on another page: nothing is sent, and the bar says so.
-    if (held.path !== window.location.pathname) {
+    const now = Date.now()
+    // Only a press on this article's page, made in this document (not
+    // before it began, not in the future): anything else is not this
+    // press, and is let go without a word.
+    if (
+      held.path !== window.location.pathname ||
+      held.path !== article.href ||
+      held.at > now ||
+      held.at < performance.timeOrigin
+    )
+      return
+    // Made here, but past the early-press limit: nothing is sent, and the
+    // bar says so.
+    if (now - held.at > EARLY_PRESS_LIMIT_MS) {
       early.miss()
       return
     }
+    // The session as it is now, at the take.
     paymentsStore.readSession()
     const pair = paymentsStore.get().session
     if (early.record(null, held.cents, pair, held.at))

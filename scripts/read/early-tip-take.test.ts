@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 // A tip pressed before the page scripts ran, held by the shell (shell/earlyTip.ts), taken by the bar on mount: sent once, or the bar says nothing was sent.
 import { act, createElement } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { createRoot, hydrateRoot, type Root } from 'react-dom/client'
+import { renderToString } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('next/navigation', () => ({ usePathname: () => '/tomas/ledger' }))
@@ -141,6 +142,12 @@ describe('a tip pressed before the page scripts ran', () => {
     process.env.NEXT_PUBLIC_CONVEX_URL = 'https://x.convex.cloud'
     localStorage.setItem(KEY, token('u1|s1'))
     act(() => paymentsStore.setSession(null))
+    // The article's own page, opened a minute ago.
+    window.history.replaceState(null, '', '/tomas/ledger')
+    Object.defineProperty(performance, 'timeOrigin', {
+      configurable: true,
+      value: Date.now() - 60_000,
+    })
   })
   afterEach(() => {
     ;(globalThis as Record<string, unknown>).__qtEarlyTip = null
@@ -191,13 +198,130 @@ describe('a tip pressed before the page scripts ran', () => {
     expect(text()).toContain('Nothing sent')
   })
 
-  it('is not sent when it was pressed on another page', () => {
+  for (const [name, over] of [
+    ['pressed on another page', { path: '/someone/else' }],
+    ['made in the future', { at: Date.now() + 5000 }],
+    ['made before this document began', { at: Date.now() - 120_000 }],
+  ] as const)
+    it(`is let go without a word when it was ${name}`, () => {
+      held(over)
+      render({ live: null })
+      expect(host.querySelector('[data-taken]')).toBeNull()
+      const tip = controller()
+      render({ live: live(tip) })
+      expect(tip.tip).not.toHaveBeenCalled()
+      expect(text()).not.toContain('Nothing sent')
+      expect((globalThis as Record<string, unknown>).__qtEarlyTip).toBeNull()
+    })
+
+  it("is let go without a word when this page is not the bar's article", () => {
+    window.history.replaceState(null, '', '/someone/else')
     held({ path: '/someone/else' })
     render({ live: null })
     const tip = controller()
     render({ live: live(tip) })
     expect(tip.tip).not.toHaveBeenCalled()
-    expect(text()).toContain('Nothing sent')
+    expect(text()).not.toContain('Nothing sent')
+  })
+
+  it("is let go without a word when its path is the article's but this page is not", () => {
+    window.history.replaceState(null, '', '/someone/else')
+    held({ path: '/tomas/ledger' })
+    render({ live: null })
+    const tip = controller()
+    render({ live: live(tip) })
+    expect(tip.tip).not.toHaveBeenCalled()
+    expect(text()).not.toContain('Nothing sent')
+  })
+
+  it('once mounted, the button never carries an amount again, even a new one', () => {
+    render({ live: null })
+    render({
+      firstPaint: {
+        ...FIRST,
+        offer: {
+          amount: { cents: 200, display: '$2.00' },
+          short: { cents: 200, display: '$2' },
+        },
+      } as never,
+    })
+    expect(
+      host.querySelector('.qt-tip__button')?.hasAttribute('data-early-tip')
+    ).toBe(false)
+  })
+
+  for (const [name, over] of [
+    ['the article cannot be tipped', { tippable: false }],
+    ['the reader is signed out', null],
+  ] as const)
+    it(`is taken on mount also when ${name}, and never sent`, () => {
+      if (over === null)
+        reading.value = {
+          auth: 'signed-out',
+          available: null,
+          status: 'signed-out',
+        }
+      held()
+      render({
+        live: null,
+        ...(over
+          ? { article: { ...(ARTICLE as object), ...over } as never }
+          : {}),
+      })
+      // The shell's record is taken (its button is given back), whatever
+      // the bar shows.
+      expect((globalThis as Record<string, unknown>).__qtEarlyTip).toBeNull()
+      const tip = controller(
+        over === null ? { unavailable: 'signed-out' as never } : {}
+      )
+      render({ live: live(tip) })
+      expect(tip.tip).not.toHaveBeenCalled()
+    })
+
+  it('the server and the hydration render carry the same amount: no mismatch', () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const element = createElement(TipBar, props)
+    const html = renderToString(element)
+    expect(html).toContain('data-early-tip="100"')
+    const box = document.createElement('div')
+    box.innerHTML = html
+    document.body.append(box)
+    let hydrated!: Root
+    act(() => {
+      hydrated = hydrateRoot(box, element)
+    })
+    expect(errors).not.toHaveBeenCalled()
+    // Mounted: the button no longer carries it.
+    expect(
+      box.querySelector('.qt-tip__button')?.hasAttribute('data-early-tip')
+    ).toBe(false)
+    act(() => hydrated.unmount())
+    box.remove()
+    errors.mockRestore()
+  })
+
+  it('the server render carries no amount for a signed-out reader, or for an amount that is not a positive whole number of cents', () => {
+    reading.value = {
+      auth: 'signed-out',
+      available: null,
+      status: 'signed-out',
+    }
+    expect(renderToString(createElement(TipBar, props))).not.toContain(
+      'data-early-tip'
+    )
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const odd = {
+      ...FIRST,
+      offer: {
+        amount: { cents: 0, display: '$0.00' },
+        short: { cents: 0, display: '$0' },
+      },
+    }
+    expect(
+      renderToString(
+        createElement(TipBar, { ...props, firstPaint: odd as never })
+      )
+    ).not.toContain('data-early-tip')
   })
 
   it('is an article tip: a line chosen by the hand-over ends it in words', () => {
