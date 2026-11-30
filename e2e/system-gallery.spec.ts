@@ -1826,11 +1826,37 @@ test('a toast whose code comes late is shown and announced once', async ({
 }) => {
   await holdLazyPart(page, 'Toast')
   await open(page)
+  // Count every time the words enter a live region (an announcement).
+  await page.evaluate(() => {
+    const w = window as unknown as { __announced: number }
+    w.__announced = 0
+    new MutationObserver((records) => {
+      for (const record of records)
+        for (const node of record.addedNodes)
+          if (
+            node.textContent?.includes('You tipped Tomás $3') &&
+            (node.parentElement?.closest('[aria-live]') ?? null)
+          )
+            w.__announced++
+    }).observe(document.body, { childList: true, subtree: true })
+  })
   await page.getByRole('button', { name: 'Sent', exact: true }).first().click()
-  const toast = page.getByText('You tipped Tomás $3')
-  await expect(toast).toBeVisible({ timeout: 5000 })
-  // In the polite region, once.
+  // The words show within 300 ms of the press, as plain text, before the
+  // toast's own code arrives (held back 1.2 s).
   await expect(
-    page.locator('[role="status"]').getByText('You tipped Tomás $3')
-  ).toHaveCount(1)
+    page.locator('[role="status"] [data-plain]', {
+      hasText: 'You tipped Tomás $3',
+    })
+  ).toBeVisible({ timeout: 1000 })
+  // When the code lands, the toast is drawn in full, once, outside the live
+  // regions: the words were announced once.
+  await expect(
+    page.locator('[data-settled]').getByText('You tipped Tomás $3')
+  ).toBeVisible({ timeout: 5000 })
+  await expect(page.getByText('You tipped Tomás $3')).toHaveCount(1)
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __announced: number }).__announced
+    )
+  ).toBe(1)
 })

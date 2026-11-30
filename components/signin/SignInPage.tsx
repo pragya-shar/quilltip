@@ -73,11 +73,14 @@ export function SignInPage({
   returnTo,
   plan,
   initialMode,
+  passkeyRegistration,
   children,
 }: {
   returnTo: string
   plan: GoBackPlan
   initialMode: AuthMode
+  /** Whether passkeys can be made here, read on the server. */
+  passkeyRegistration?: boolean
   children?: ReactNode
 }) {
   const phase = useAuthPhase()
@@ -135,6 +138,7 @@ export function SignInPage({
           <>
             <SignInForm
               initialMode={initialMode}
+              passkeyRegistration={passkeyRegistration}
               onModeChange={setMode}
               onSignedIn={() => goBack('push')}
               returnTo={destination}

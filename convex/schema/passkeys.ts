@@ -27,6 +27,12 @@ export const passkeyTables = {
      * name its passkey is saved under (`reader_` and five characters).
      */
     username: v.optional(v.string()),
+    /**
+     * Registration only: the caller key that asked (an HMAC of its network
+     * group, `lib/passkey/callerGate`), so the account it makes is counted
+     * per caller. Never the address itself.
+     */
+    caller: v.optional(v.string()),
     /** Adding a passkey: the account and the session that asked. */
     userId: v.optional(v.id('users')),
     sessionId: v.optional(v.id('authSessions')),
@@ -82,6 +88,11 @@ export const passkeyTables = {
         birthWasmHash: v.optional(v.string()),
         birthConstructorArgsHash: v.optional(v.string()),
         error: v.optional(v.string()),
+        /**
+         * `failed` with an automatic retry scheduled (`recordFailed`): the
+         * deploy is not over yet. Set again at every failure.
+         */
+        retrying: v.optional(v.boolean()),
         /**
          * Addresses this passkey had before a proven conflict gave it a new
          * salt (`passkeyAccountStore.replaceAddress`). Never used again.

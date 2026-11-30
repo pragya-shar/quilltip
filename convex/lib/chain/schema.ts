@@ -193,7 +193,8 @@ export const tabOutsideKindValidator = v.union(
   v.literal('settled_no_voucher'),
   v.literal('settled_above_accepted'),
   v.literal('settled_no_account'),
-  v.literal('key_undeclared')
+  v.literal('key_undeclared'),
+  v.literal('settled_not_sent')
 )
 export type TabOutsideKind = Infer<typeof tabOutsideKindValidator>
 
@@ -242,6 +243,13 @@ export const tabTables = {
      * (`tabGiftDebits`).
      */
     giftEventId: v.optional(v.string()),
+    /**
+     * When a grant event (`SessionGranted`, `GiftGranted`, `GrantKeyRaised`)
+     * was first handled for this account. Only the grant handlers set it;
+     * a reconciliation never does. Unset on every account from before it:
+     * grants were never on.
+     */
+    grantSeenAt: v.optional(v.number()),
     /**
      * Set by `Withdrawn`, whose balance is the mirror's gift: while
      * `balanceEventId` is still this event, a granted settlement older than it
@@ -300,6 +308,15 @@ export const tabTables = {
          */
         autoTries: v.optional(v.number()),
         autoAt: v.optional(v.number()),
+        /**
+         * When the next automatic try is due; 0 when no try is left. Unset
+         * on a fence the cron has not seen yet, which is due at once.
+         */
+        autoDue: v.optional(v.number()),
+        /** An automatic try runs until this time unless it ends first. */
+        autoRunUntil: v.optional(v.number()),
+        /** When the try that holds `autoRunUntil` started (it names the hold). */
+        autoRunStart: v.optional(v.number()),
       })
     ),
     /**
@@ -329,13 +346,16 @@ export const tabTables = {
   })
     .index('by_user', ['userId'])
     .index('by_reader', ['readerAddress'])
+    // A reader has one account per balance contract, so one per token.
+    .index('by_reader_contract', ['readerAddress', 'tabContractId'])
     .index('by_status', ['status'])
     .index('by_unindexed_since', ['settledUnindexedSince'])
     .index('by_reconcile_required', ['reconcileRequired.since'])
     .index('by_order_fence', ['orderFence.since'])
-    .index('by_epoch_order_fence', [
+    .index('by_epoch_auto_due', [
       'network',
       'chainEpoch',
+      'orderFence.autoDue',
       'orderFence.since',
     ]),
 
@@ -560,7 +580,10 @@ export const tabTables = {
     lastError: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index('by_status', ['status']),
+  })
+    .index('by_status', ['status'])
+    // Whether a settlement on chain is one this deployment sent.
+    .index('by_epoch_tx', ['chainEpoch', 'txHash']),
 
   /**
    * Each `Claimed` event applied to a writer's collected earnings

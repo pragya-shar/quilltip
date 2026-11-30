@@ -12,11 +12,18 @@ export const PASSKEY_MESSAGES = {
   CREDENTIAL_IN_USE: 'That passkey is already in use.',
   NOT_SIGNED_IN: 'Sign in first.',
   ORIGIN_NOT_ALLOWED: 'Passkeys are not allowed on this page.',
+  PASSKEY_BUSY:
+    'Passkeys are busy right now, so no passkey was made. Nothing was sent. You can try again in a few minutes.',
   PASSKEY_BUSY_NETWORK:
-    'Too many new accounts from this network right now. Try again later, or use your email.',
+    'No new account can be made from this network right now, so no passkey was made. Nothing was sent.',
+  PASSKEY_NETWORK_FULL:
+    'No new account can be made from this network right now. This device saved a passkey for Quilltip that cannot sign in. You can delete it from your passwords.',
+  PASSKEY_BUSY_REQUESTS:
+    'Many passkey requests are coming from this network right now, so no passkey was made. Nothing was sent. You can try again in a few minutes.',
   PASSKEY_EXISTS: 'This account already has a passkey.',
   PASSKEY_FAILED: 'That did not go through. Nothing was created.',
   PASSKEY_INVALID: 'That passkey response could not be read.',
+  PASSKEY_NO_ACCOUNT: 'This passkey is not linked to a Quilltip account.',
   PASSKEY_NOT_RECOGNIZED: 'That passkey is not recognized.',
   PASSKEY_NOT_VERIFIED:
     'That passkey could not be checked. Nothing was created.',

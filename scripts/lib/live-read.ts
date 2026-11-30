@@ -32,6 +32,7 @@
  * only the deploy key, and receives arguments this module builds. The
  * checkout's `node_modules` never runs with the key.
  */
+import { createHash } from 'crypto'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -44,7 +45,12 @@ import {
   type NetworkGuardRefusal,
   type NetworkGuardResult,
 } from '../../convex/lib/networkGuard'
-import { isAccountAddress, pageOptions, type ArgCheck } from './live-window'
+import {
+  isAccountAddress,
+  isReconcileResume,
+  pageOptions,
+  type ArgCheck,
+} from './live-window'
 import { assertScriptTestnetOnly } from './network-guard'
 
 export { LIVE_BACKEND_APPROVAL_ENV }
@@ -83,9 +89,12 @@ export const LIVE_READ_FUNCTIONS: Readonly<Record<string, ReadOnlyFunction>> = {
   // Chain runbook, "Stale settlement reserves", step 2: the daily dry run.
   'chain/tabReconcile:run': {
     type: 'internalAction',
-    args: { reader: isAccountAddress },
+    // `resume` goes on with a read that answered `continuing`, passed back
+    // as it came; the function refuses one of another reader.
+    args: { reader: isAccountAddress, resume: isReconcileResume },
     required: ['reader'],
     calls: [
+      'internal.chain.tabReconcile.resumeAccountOf',
       'internal.chain.tabReconcile.snapshot',
       'internal.chain.indexer.readCursor',
       'internal.chain.tabReconcile.reconcile',
@@ -224,14 +233,26 @@ export function parseLiveReadRequest(
     if (Object.hasOwn(given, name)) canonical[name] = given[name]
   }
   const argsJson = JSON.stringify(canonical)
+  // The warning and the run log name a resume value by its size and hash:
+  // it can be hundreds of kilobytes. Convex gets it whole.
+  const shown = Object.hasOwn(canonical, 'resume')
+    ? JSON.stringify({ ...canonical, resume: resumeLabel(canonical.resume) })
+    : argsJson
   return {
     request: {
       fn,
       argsJson,
       convexArgs: ['run', fn, argsJson],
-      detail: `read ${fn} ${argsJson}`,
+      detail: `read ${fn} ${shown}`,
     },
   }
+}
+
+/** A resume value as the log shows it: its JSON size and SHA-256 prefix. */
+export function resumeLabel(resume: unknown): string {
+  const json = JSON.stringify(resume)
+  const hash = createHash('sha256').update(json).digest('hex').slice(0, 16)
+  return `<resume, ${Buffer.byteLength(json)} bytes, sha256 ${hash}>`
 }
 
 /**

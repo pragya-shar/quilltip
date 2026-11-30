@@ -30,6 +30,13 @@ import type {
 } from '@simplewebauthn/browser'
 import { passkeysSupported } from './support'
 
+import {
+  CHALLENGE_LIFE_MS,
+  type KeptPasskey,
+  type LostOutcome,
+  type LostStore,
+} from './lostPasskey'
+
 export type PasskeyKind = 'register' | 'signIn'
 
 export type Prepared = {
@@ -62,7 +69,24 @@ export type PasskeyFailure =
  */
 export type PasskeyResult =
   | { ok: true; credentialId?: string }
-  | { ok: false; failure: PasskeyFailure; credentialId?: string }
+  | {
+      ok: false
+      failure: PasskeyFailure
+      credentialId?: string
+      /**
+       * A sign-in bound to one passkey (`credentialId`) that the server does
+       * not know: that passkey made no account here. The device still keeps
+       * it, unused; the person can remove it from their passwords.
+       */
+      noAccount?: true
+      /**
+       * A sign-in bound to one passkey that the server does not know yet,
+       * while that passkey's lost answer may still arrive and make the
+       * account: try again at `retryAt` (ms since the epoch).
+       */
+      notYet?: true
+      retryAt?: number
+    }
 
 export type CeremonyDeps = {
   begin: (origin: string) => Promise<Prepared>
@@ -72,6 +96,11 @@ export type CeremonyDeps = {
     params: Record<string, string>
   ) => Promise<unknown>
   now?: () => number
+  /**
+   * Creating: where the lost passkey's id is kept across a reload
+   * (`lib/passkey/lostPasskey.ts`). Without it, only for this page.
+   */
+  lost?: LostStore
   /**
    * Told when the held challenge is gone and a fetch for the next one
    * failed (a renewal, or the fetch after a run): the screen should stop
@@ -166,6 +195,23 @@ function withId<R extends PasskeyResult>(
     : result
 }
 
+/**
+ * The challenge `prepare` answers for a lost passkey kept from before a
+ * reload: there is none, and no run uses it (the next tap returns `unknown`
+ * with that passkey to sign in with).
+ */
+const NO_CHALLENGE: Prepared = {
+  challengeId: '',
+  expiresAt: 0,
+  options: null as unknown as Prepared['options'],
+}
+
+function pageHidden(): boolean {
+  return (
+    typeof document !== 'undefined' && document.visibilityState === 'hidden'
+  )
+}
+
 export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
   const now = deps.now ?? Date.now
   let held: Prepared | null = null
@@ -177,11 +223,29 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
    * Creating: the passkey whose answer was lost, once one was, and that
    * answer while it may still be sent once more (null once sent again).
    */
-  let lost: { credentialId: string; answer: Answer | null } | null = null
+  let lost: (KeptPasskey & { answer: Answer | null }) | null = null
+  const kept = kind === 'register' ? (deps.lost?.read() ?? null) : null
+  if (kept) lost = { ...kept, answer: null }
+
+  /** Sets the lost passkey, here and in the store. */
+  function keepLost(next: typeof lost) {
+    lost = next
+    if (kind !== 'register') return
+    if (next) {
+      deps.lost?.write({
+        credentialId: next.credentialId,
+        answerExpiresAt: next.answerExpiresAt,
+        challengeId: next.challengeId,
+      })
+    } else deps.lost?.clear()
+  }
 
   // After dispose nothing more is fetched or scheduled: a fetch or a run
   // that ends later must not start renewals no screen is waiting for.
   let disposed = false
+
+  /** When each held challenge ends by this page's clock. */
+  const endsHere = new WeakMap<Prepared, number>()
 
   /** No renewal needed yet. */
   const fresh = (p: Prepared | null): p is Prepared =>
@@ -196,7 +260,11 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
     if (timer) clearTimeout(timer)
     const wait = Math.max(1_000, p.expiresAt - now() - RENEW_BEFORE_MS)
     // The old challenge stays held, and usable, until the new one arrives.
+    // A hidden page renews nothing: it asks again when it is shown
+    // (`startPasskeyLoader`), so screens left open in the background do not
+    // use up their network's challenges.
     timer = setTimeout(() => {
+      if (pageHidden()) return
       void prepare().catch(() => deps.onStale?.())
     }, wait)
   }
@@ -206,11 +274,13 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
     if (disposed) return Promise.reject(new Error('passkey ceremony closed'))
     // After a lost answer nothing is fetched: the next tap sends that answer
     // once more, or the screen signs in with that passkey.
-    if (lost) return Promise.resolve(lostPrepared!)
+    if (lost) return Promise.resolve(lostPrepared ?? NO_CHALLENGE)
     if (fresh(held)) return Promise.resolve(held)
     if (fetching) return fetching
     fetching = withTimeout(deps.begin(window.location.origin), BEGIN_TIMEOUT_MS)
       .then((p) => {
+        // It was issued before it arrived: it ends at most its life from now.
+        endsHere.set(p, now() + CHALLENGE_LIFE_MS)
         held = p
         schedule(p)
         return p
@@ -254,7 +324,7 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
       })
       .then(
         (): PasskeyResult => {
-          lost = null
+          if (kind === 'register') keepLost(null)
           return withId({ ok: true }, a)
         },
         (error: unknown): PasskeyResult => {
@@ -262,20 +332,27 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
           if (kind === 'register' && a.credentialId) {
             // The first send reached the server: the account may exist.
             if (again && code === 'CHALLENGE_USED') {
-              lost = { credentialId: a.credentialId, answer: null }
+              keepLost({
+                credentialId: a.credentialId,
+                answerExpiresAt: endsHere.get(a.p) ?? now() + CHALLENGE_LIFE_MS,
+                challengeId: a.p.challengeId,
+                answer: null,
+              })
               return lostResult(a.credentialId)
             }
             if (outcomeUnknown(error)) {
-              lost = {
+              keepLost({
                 credentialId: a.credentialId,
+                answerExpiresAt: endsHere.get(a.p) ?? now() + CHALLENGE_LIFE_MS,
+                challengeId: a.p.challengeId,
                 // Sent once more at most, while its challenge lasts.
                 answer: again ? null : a,
-              }
+              })
               lostPrepared = a.p
               return lostResult(a.credentialId)
             }
             // A refusal of this answer: no account was made with it.
-            lost = null
+            keepLost(null)
           }
           return withId({ ok: false, failure: failureOf(error) }, a)
         }
@@ -350,6 +427,37 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
      * to sign in with; null otherwise. While set, no run makes a passkey.
      */
     lostCredential: () => lost?.credentialId ?? null,
+    /** Creating: the lost passkey with its answer's end, for a bound sign-in. */
+    lostPasskey: (): KeptPasskey | null =>
+      lost
+        ? {
+            credentialId: lost.credentialId,
+            answerExpiresAt: lost.answerExpiresAt,
+            challengeId: lost.challengeId,
+          }
+        : null,
+    /**
+     * Creating: forget the lost passkey (here and across a reload) so the
+     * next tap may make a new one; a challenge is fetched for it. Only with
+     * an answer that this passkey made no account here: the bound sign-in's
+     * `noAccount` (which comes only once the lost answer can no longer
+     * arrive), or the server's `none` (`lostPasskeyOutcome`). Without one,
+     * the lost answer may have made the account, and a new passkey would make
+     * a second one. Returns whether it forgot.
+     */
+    forgetLost(answer: PasskeyResult | LostOutcome): boolean {
+      if (kind !== 'register' || !lost) return false
+      if (answer.credentialId !== lost.credentialId) return false
+      const none =
+        'outcome' in answer
+          ? answer.outcome === 'none'
+          : !answer.ok && answer.noAccount === true
+      if (!none) return false
+      keepLost(null)
+      lostPrepared = null
+      if (!disposed) void prepare().catch(() => deps.onStale?.())
+      return true
+    },
     /** Whether a usable challenge is held, so a tap starts WebAuthn at once. */
     hasFresh: () =>
       !disposed && (usable(held) || (kind === 'register' && lost !== null)),

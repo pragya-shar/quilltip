@@ -20,6 +20,10 @@ import { lazyPart, preloadWhenIdle } from '../lazyPart'
 
 const none: readonly ToastItem[] = []
 
+/** How long a toast waits for its code before its words show as plain
+ * text. */
+export const PLAIN_AFTER_MS = 300
+
 // A toast's own code is not in the first load; the regions are. A toast
 // raised before it loads waits in the store and shows once it is here, and
 // its time starts then.
@@ -52,26 +56,74 @@ export function ToastRegion() {
     () => null
   )
   const anchor = useRef<HTMLDivElement>(null)
-  // If a toast's own code does not load after its retries, the words still
-  // show and are announced, as plain text, and leave after the usual time.
+  // A toast's words never wait for its code. Raised before the code is
+  // here, a toast shows its words as plain text in its live region once
+  // PLAIN_AFTER_MS has passed (or at once when the code failed), and leaves
+  // after the usual time. When the code lands, a toast already shown plain
+  // is drawn in full in a list that is not live, so it is announced once,
+  // with its actions; the plain words leave the live region unannounced.
   const toastCode = Toast.useStatus()
-  const plain = toastCode === 'failed'
+  const ready = toastCode === 'ready'
+  const raisedAt = useRef(new Map<number, number>())
+  const shownPlain = useRef(new Set<number>())
+  // A tick only re-renders; the clock is read where it is needed.
+  const [tick, setTick] = useState(0)
+  const now = Date.now()
+  for (const item of items)
+    if (!raisedAt.current.has(item.id)) raisedAt.current.set(item.id, now)
+  // Forget toasts that left.
+  for (const id of raisedAt.current.keys())
+    if (!items.some((item) => item.id === id)) {
+      raisedAt.current.delete(id)
+      shownPlain.current.delete(id)
+    }
+  const waiting = !ready && items.length > 0
   useEffect(() => {
-    if (!plain) return
-    const timers = items.map((item) =>
+    if (!waiting) return
+    Toast.preload()
+    const next = Math.min(
+      ...items.map((item) => {
+        const left =
+          PLAIN_AFTER_MS - (Date.now() - (raisedAt.current.get(item.id) ?? 0))
+        return left > 0 ? left : Infinity
+      })
+    )
+    if (next === Infinity) return
+    const timer = setTimeout(() => setTick((t) => t + 1), next)
+    return () => clearTimeout(timer)
+  }, [waiting, items, tick])
+  const plainNow = (item: ToastItem) =>
+    !ready &&
+    (toastCode === 'failed' ||
+      now - (raisedAt.current.get(item.id) ?? now) >= PLAIN_AFTER_MS)
+  const plainItems = items.filter(plainNow)
+  for (const item of plainItems) shownPlain.current.add(item.id)
+  // A plain toast leaves after the usual time; drawn in full, its own
+  // timer takes over.
+  const plainKey = plainItems.map((item) => item.id).join(',')
+  useEffect(() => {
+    if (!plainKey) return
+    const timers = plainItems.map((item) =>
       setTimeout(() => dismissToast(item.id), toastDuration(item))
     )
     return () => timers.forEach(clearTimeout)
-  }, [plain, items])
+    // The ids are the key; the items are read as they are now.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plainKey])
+  const settled = ready
+    ? items.filter((item) => shownPlain.current.has(item.id))
+    : []
   const draw = (item: ToastItem) =>
-    plain ? (
+    ready ? (
+      shownPlain.current.has(item.id) ? null : (
+        <Toast.Part key={item.id} item={item} />
+      )
+    ) : plainNow(item) ? (
       <p key={item.id} className="qt-toast" data-plain="">
         {item.title}
         {item.description ? ` ${item.description}` : null}
       </p>
-    ) : (
-      <Toast.Part key={item.id} item={item} />
-    )
+    ) : null
   // Created after hydration: the server draws only the anchor.
   const [region, setRegion] = useState<HTMLDivElement | null>(null)
   useEffect(() => {
@@ -103,6 +155,12 @@ export function ToastRegion() {
               </div>
               <div role="status" aria-live="polite" className="qt-toasts__list">
                 {polite.map(draw)}
+              </div>
+              {/* Shown plain first, then drawn in full: not announced twice. */}
+              <div className="qt-toasts__list" data-settled="">
+                {settled.map((item) => (
+                  <Toast.Part key={item.id} item={item} />
+                ))}
               </div>
             </>,
             region

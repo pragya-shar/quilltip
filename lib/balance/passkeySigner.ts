@@ -72,10 +72,19 @@ export const MAX_SIGNATURE_LEDGERS = 120
 /** A ledger reading older than this is not used for a signature's expiry. */
 export const MAX_LEDGER_AGE_MS = 30_000
 /**
- * The page's reading and the server's clock may differ by this many ledgers
- * (about a minute); further apart, one of them is wrong and nothing is signed.
+ * The server's clock may be ahead of the page's reading by at most this many
+ * ledgers (about a minute); further ahead, one of them is wrong and nothing is
+ * signed. A server clock behind the reading is the ledger when the request was
+ * prepared (the sponsor keeps a request for minutes): it only lowers the bound.
  */
 export const MAX_CLOCK_DISAGREEMENT = 12
+/**
+ * A signature must stay valid at least this many ledgers past the page's own
+ * reading (about a minute), or it cannot land: the request is prepared again.
+ */
+export const MIN_SIGNATURE_LEDGERS = 12
+/** A request this close to its `maxTime`, or past it, is prepared again. */
+export const MIN_REQUEST_TIME_MS = 10_000
 /** The default context rule every passkey account has. */
 const DEFAULT_RULE = 0
 
@@ -84,6 +93,7 @@ export type PasskeyApprovalCode =
   | 'ENTRY_SHAPE'
   | 'LEDGER_UNKNOWN'
   | 'LEDGER_DISAGREES'
+  | 'REQUEST_STALE'
   | 'PASSKEY_CANCELLED'
   | 'PASSKEY_FAILED'
 
@@ -93,6 +103,16 @@ export class PasskeyApprovalRefused extends Error {
     super(ENTRY_REFUSED_MESSAGE)
     this.name = 'PasskeyApprovalRefused'
   }
+}
+
+/**
+ * True when the request ran out of time before the prompt: the caller
+ * prepares it again and asks nothing of the person. No prompt was opened.
+ */
+export function isStaleRequest(error: unknown): boolean {
+  return (
+    error instanceof PasskeyApprovalRefused && error.code === 'REQUEST_STALE'
+  )
 }
 
 function refused(code: PasskeyApprovalCode): never {
@@ -125,11 +145,12 @@ function approve(
     refused('ENTRY_SHAPE')
   }
   const toSign = req.payload.entries[0]!
-  // The expiry's bound needs the page's own ledger reading and the server's
-  // clock to agree, and takes the lower of the two: a server, or one RPC
-  // answer, that could set it alone could keep one approval valid for months.
-  // The server's suggested expiry is used only when it is within that bound
-  // (lower only shortens the approval); above it, refused.
+  // The expiry's bound is the lower of the page's own ledger reading and the
+  // server's clock: a server, or one RPC answer, that could set it alone could
+  // keep one approval valid for months. A server clock far ahead of the
+  // reading means one of them is wrong; one behind it is an older prepared
+  // request and only lowers the bound. The server's suggested expiry is used
+  // only when it is within that bound (lower only shortens the approval).
   const now = (o.now ?? Date.now)()
   const reading = o.ledger()
   if (
@@ -144,7 +165,8 @@ function approve(
   const server = req.clock.sequence
   if (
     !Number.isInteger(server) ||
-    Math.abs(server - reading.sequence) > MAX_CLOCK_DISAGREEMENT
+    server <= 0 ||
+    server - reading.sequence > MAX_CLOCK_DISAGREEMENT
   ) {
     refused('LEDGER_DISAGREES')
   }
@@ -159,6 +181,16 @@ function approve(
     maxExpiration
   )
   if (!checked.ok) refused(checked.code)
+  // A request that cannot land opens no prompt: a signature that expires
+  // within about a minute of the page's own reading, or a request at or near
+  // the end of its time bounds (the sponsor refuses it after `maxTime`).
+  if (
+    toSign.expiration < reading.sequence + MIN_SIGNATURE_LEDGERS ||
+    !Number.isInteger(req.maxTime) ||
+    now >= req.maxTime * 1000 - MIN_REQUEST_TIME_MS
+  ) {
+    refused('REQUEST_STALE')
+  }
 
   const ruleIds = Array.from({ length: checked.contexts }, () => DEFAULT_RULE)
   const challenge = accountDigest(o.account, ruleIds, checked.digest)

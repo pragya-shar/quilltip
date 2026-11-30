@@ -465,6 +465,15 @@
     color: var(--qt-action-icon);
   }
 
+  /* The choices sheet for a browser that cannot tip from the balance. */
+  .qt-nokey__line {
+    margin-block-end: var(--qt-space-2);
+  }
+  .qt-nokey__to {
+    color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
+  }
+
   /* The receipt sheet. */
   .qt-receipt {
     display: grid;

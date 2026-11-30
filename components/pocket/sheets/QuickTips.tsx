@@ -51,11 +51,9 @@ export default function QuickTipsSheet({
     )
   return (
     <>
-      <h3 className="qt-add__heading">
-        {props?.verb === 'renew' ? 'Renew' : 'Set up'} quick tips on this device
-      </h3>
       <QuickTipsFlow
         services={loaded.services}
+        heading={`${props?.verb === 'renew' ? 'Renew' : 'Set up'} quick tips on this device`}
         tip={props?.need ?? null}
         limitReached={props?.limitReached ?? false}
         close={close}

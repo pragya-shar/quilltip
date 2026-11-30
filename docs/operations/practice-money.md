@@ -1,0 +1,268 @@
+# Practice money: caps, alerts and the treasury key
+
+Testnet practice money (`convex/practice.ts`, `convex/practiceStore.ts`)
+comes from the practice treasury through the Tab's grant entry points. A
+granted key spends gift only, so a grant never reaches a reader's own money.
+What a grant puts at stake is the treasury's money. These settings bound it.
+
+## Caps and budgets
+
+Every value is a positive integer, written in digits only. The four caps
+and budgets in stroops are checked in the reservation
+(`practiceStore.reserve`), in the same transaction that records the grant,
+before the treasury signs anything and before any network read. A failed
+grant gives its amount back. The gift and the key's life set what a grant
+is; the floor and the ceiling are readiness checks. The caps are per
+account: a person with many accounts is bound only by the budgets for
+everyone.
+
+| Setting                         | Default                 | First contact (one synthetic reader)                        | What it bounds                               |
+| ------------------------------- | ----------------------- | ----------------------------------------------------------- | -------------------------------------------- |
+| `PRACTICE_GIFT_CENTS`           | 500                     | `ceil(125 × price)`: at least 1 XLM                         | each gift                                    |
+| `PRACTICE_KEY_DAYS`             | 7 (at most 7)           | 2: no tip in a key's last day                               | a granted key's life                         |
+| `PRACTICE_READER_DAILY_STROOPS` | 1000000000 (100 XLM)    | one gift at a 25% lower price (g)                           | one reader, per UTC day                      |
+| `PRACTICE_READER_TOTAL_STROOPS` | 3000000000 (300 XLM)    | g                                                           | one reader, in all (by user and by address)  |
+| `PRACTICE_DAILY_BUDGET_STROOPS` | 5000000000 (500 XLM)    | g                                                           | everyone, per UTC day                        |
+| `PRACTICE_TOTAL_BUDGET_STROOPS` | 20000000000 (2,000 XLM) | g                                                           | everyone, in all                             |
+| `PRACTICE_MIN_TREASURY_STROOPS` | 100000000 (10 XLM)      | 100000000                                                   | the floor: below it plus one gift, not ready |
+| `PRACTICE_MAX_TREASURY_STROOPS` | 5000000000 (500 XLM)    | the funding (floor + 2g + 1 XLM), rounded up to a whole XLM | the ceiling: above it, a warning and a sweep |
+
+The settings must hold together: the ceiling above the floor, a reader's
+daily cap at most the reader's total, the daily budget at most the total
+budget. Otherwise every grant answers `PRACTICE_CONFIG_INVALID`.
+
+A reader past a cap gets `PRACTICE_CAP_REACHED`; a budget that is used up
+gives `PRACTICE_BUSY`.
+
+The Tab also limits grants made through it, per reader, per key and per UTC
+day (below). A granted key lives at most 7 days. How many keys a reader gets,
+and re-keying a gift with no money, are limited by the server only.
+
+## A grant before the passkey account is deployed
+
+A first grant can be reserved while the reader's passkey account is still
+being deployed; `practice.sendWhenDeployed` sends it once the deploy is
+recorded, checking every 15 seconds, 36 times (9 minutes, inside the
+reconciler's 10 minutes for a grant never signed).
+
+Two answers, two meanings:
+
+- `PRACTICE_PENDING`: the grant is reserved and the server sends it once
+  the deploy is recorded. The same device asking again gets the same answer
+  until it is sent or closed.
+- `PRACTICE_ACCOUNT_WAITING` ("Your account is still being set up."):
+  nothing is held. Ask again once the account is deployed.
+
+- Only for an account whose deploy is `pending` or `deploying` and that was
+  written at most 10 minutes ago (`UNDEPLOYED_ACCOUNT_MS`). An older one has
+  stalled: `PRACTICE_ACCOUNT_WAITING`.
+- At most 3 such grants are pending at once (`UNDEPLOYED_RESERVATIONS`).
+  Past that, `PRACTICE_ACCOUNT_WAITING`. With the default daily
+  budget (about 12 gifts), at least 9 stay for readers whose account is
+  deployed.
+- A deploy that failed with no automatic retry left gets
+  `PRACTICE_ACCOUNT_FAILED` ("Your account did not open. Try again."). A
+  waiting send whose deploy fails that way closes at the next check with the
+  same code and gives its amount back.
+- A failed deploy with an automatic retry still to come (`willRetry`; the
+  retries come after 5 s, 30 s, 2 min and 10 min) is not the end: a new
+  request gets `PRACTICE_ACCOUNT_WAITING` and holds nothing, and a waiting
+  send keeps waiting. The retries can take longer than the send's 9 minutes:
+  then the send closes as `PRACTICE_DEPLOY_WAIT` and gives its amount back,
+  and the caller sees no change (the sheet follows the account's stage).
+  Once the retry opens the account, a new request is sent at once (a
+  deployed account has no age limit), if its session still passes the
+  passkey's session rule below; otherwise it gets `SIGN_IN_AGAIN`.
+- At the send, the server checks again what may have changed while it
+  waited: practice money switched off, the Tab's old setting, a shared
+  treasury key, open alerts (read directly, not from the readiness row), the
+  treasury's floor, the account's address, and the session that consented
+  to the new key: if the reader signed out meanwhile, the reservation closes
+  with `SIGN_IN_AGAIN`, its amount goes back, and nothing is sent.
+
+## A new device key: the passkey's session
+
+A grant that registers a new device key lets that key spend the gift
+without the reader's own signature. That is the first grant
+(`practice.grantFirst`), a gift that comes with a new key
+(`practice.grantDaily` with no live key), and a new key for the unspent gift
+(`practice.grantKey`) that is not a proven renewal. The server takes such a
+key only from a session the reader's passkey has just made:
+
+- the passkey controls the reader's account on this network, and the
+  account signs in with that passkey only: no password or other sign-in
+  method (otherwise `PRACTICE_NOT_PASSKEY`). The first-tip sheet makes only
+  passkey-only accounts;
+- the caller's session started at, or up to 2 minutes after, the passkey's
+  last use: its registration, or a sign-in with it;
+- the session is at most 10 minutes old.
+
+Anything else gets `SIGN_IN_AGAIN`, with nothing reserved or counted. A
+passkey sign-in makes a new session that passes. Two consequences:
+
+- The rule is checked when the grant is reserved, which can be before the
+  account's deploy (above). A request answered `PRACTICE_ACCOUNT_WAITING`,
+  or a reservation closed before its deploy, is asked again later; if that
+  is more than 10 minutes after the passkey step, it gets `SIGN_IN_AGAIN`: a
+  second passkey prompt.
+- A synced passkey used on a second device moves its last use, so the first
+  device's session no longer passes. It signs in with the passkey again.
+
+The grant row keeps the passkey's credential id (`credentialId`) and the
+session (`sessionId`) next to the user, the device key, the amount (the key's cap), the key's end
+(`validUntil`) and the request time (`createdAt`).
+
+A gift that raises a live granted key registers no key, and a proven renewal
+carries the old key's own signature, so neither needs this session.
+
+## The first grant and the Tab's settlement
+
+The first grant is also refused (`PRACTICE_PAUSED`) while the Tab's
+settlement is off (`SETTLEMENT_ENABLED` is not `true`, the readiness cause
+`settlement_off`). Later gifts and new keys for an unspent gift do not check
+the settlement.
+
+## The signed-out offer
+
+`practiceOffer.offer` is a public query for the first-tip sheet, before any
+account exists. It is global: nothing per user, no secret and no figure
+about the treasury. It answers `{ mode: 'grant', giftCents }` only when a
+first grant would pass the checks that do not depend on the reader:
+
+- practice money is on and its settings hold (testnet only);
+  `SPONSOR_ENABLED` and `SETTLEMENT_ENABLED` are `true`,
+  passkey registration is open (`passkeys.isRegistrationOpen`), and
+  `TAB_PRE_GRANT_WASM` is not set;
+- the sponsor's and the practice treasury's readiness rows are both ready
+  (what `sponsorStore.passkeyTipAvailable` requires), and the gift is not
+  below the Tab's minimum deposit;
+- no practice alert is open;
+- there is a current price, and room for one gift in today's budget, the
+  total budget and one reader's daily cap;
+- signed in, the reader has not had a first grant (one that did not fail).
+
+Otherwise it answers `{ mode: 'none', giftCents: null }`. Of the Tab's
+readiness, the offer and the first grant read only `settlement_off`, from
+the setting on every call. The Tab's other readiness causes (its cached
+state, the settler, the acceptor) are checked by the tip itself.
+
+### When the offer says `grant` and the first grant still refuses
+
+The offer reads the stored state that does not depend on the reader. It can
+still say `grant` when the grant then refuses. The sheet's words for each:
+
+| Case                                                                                                                    | Why the offer cannot see it                                                                            | What the grant answers                                                       |
+| ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| The practice readiness row was computed for older settings or another treasury key                                      | The offer reads `ready` only; the grant also compares the row's fingerprint and age, then checks again | `PRACTICE_NOT_READY` if the new check fails                                  |
+| The treasury falls below its floor between checks                                                                       | The balance is read at send time only                                                                  | `PRACTICE_EMPTY`, said as "not available right now"                          |
+| The account is not made or not deployed: the per-caller sign-up limits (`passkeys`), or the sponsor's budget            | The offer is global and reads none of the sponsor's or the caller's counts                             | Sign-up refuses, or the deploy does not complete and the grant is never sent |
+| Two newcomers race for the last gift of the day                                                                         | The offer reads the budget; the reservation takes it                                                   | `PRACTICE_BUSY` for the second                                               |
+| The Tab's own daily grant cap is used up                                                                                | The offer does not read the contract                                                                   | `PRACTICE_BUSY` (the Tab's refusal 54)                                       |
+| The passkey account's deploy takes more than 10 minutes                                                                 | The session window starts at the passkey step                                                          | `SIGN_IN_AGAIN`: a second passkey prompt                                     |
+| A time-based condition changes while nothing is written: the price becomes stale, or a sent grant passes the index wait | A query is rerun when its data or settings change, not by the clock, so a cached `grant` can stay      | `PRACTICE_PRICE_UNAVAILABLE` or `PRACTICE_NOT_READY`                         |
+
+## The gift and the Tab's minimum deposit
+
+The Tab refuses a gift below its `min_deposit` (1 XLM on testnet). Readiness
+reads `config()` and fails (`gift_below_min_deposit`) when
+`PRACTICE_GIFT_CENTS` at the cached price is below it, and warns
+(`gift_near_min_deposit`) when it is less than 25% above it, since a rise in
+the price makes the gift smaller in XLM. An unreadable `config` fails
+readiness (`config_unreadable`). For a first contact, set
+`PRACTICE_GIFT_CENTS` to `ceil(125 × price)`: at least 1 XLM even after a 25%
+rise.
+
+## The Tab's grant limits
+
+The Tab's admin sets `daily_cap`, `reader_cap` and `key_cap` on chain
+(`set_grant_limits`); with none set, the Tab refuses every grant. Readiness
+reads them (`grant_limits()`) and fails when none are set
+(`grant_limits_unset`), when any is below the gift at the cached price
+(`grant_limits_below_gift`), or when they cannot be read
+(`grant_limits_unreadable`). So readiness fails until the Tab with grant
+limits is deployed and its admin has set them: the Tab from before the grant
+work has no `grant_limits()`. Set the server's caps at or below the
+contract's. A grant the Tab refuses with its codes 53 to 57 answers with the
+server's own refusal (`PRACTICE_NOT_READY`, `PRACTICE_BUSY` or
+`PRACTICE_CAP_REACHED`). A raise refused at the Tab's key cap closes with
+`PRACTICE_KEY_CAP`, and the next gift that day comes with a new key. A 56 on
+anything but a raise can only be a first grant above the Tab's `key_cap`, a
+settings mismatch: it answers `PRACTICE_NOT_READY`. Every refusal by the Tab
+logs `PRACTICE_TAB_REFUSED` with the contract's code number and name: after
+the server's own caps passed, it means the server's settings are above the
+contract's.
+
+A grant whose event the indexer saw is never closed as failed: when a later
+answer would fail it (not landed, or past the node's history), it closes as
+sent, keeps its amount, and logs `PRACTICE_FAIL_REFUSED_INDEXED` (no alert).
+Its key's id comes from the event (`SessionGranted`), so that key can still
+be renewed.
+
+The contract's limits bound grants made through the Tab: at most `daily_cap`
+a UTC day (twice that across 00:00 UTC, and no total over days),
+`reader_cap` per reader and `key_cap` per key. They do not bound a stolen
+treasury key.
+
+## The treasury's balance is the bound
+
+The server's caps bind the server's own code, and the Tab's limits bind
+grants made through the Tab. A stolen treasury key goes through neither: the
+grant takes money from the treasury's own account, and the same key can pay
+that balance out directly. The treasury's balance is the bound on a stolen
+key. So fund the
+treasury in small top-ups and keep it under `PRACTICE_MAX_TREASURY_STROOPS`.
+Anyone can pay XLM into the treasury, so a balance above the ceiling does
+not stop grants: readiness warns (`above_ceiling`) and the log has
+`PRACTICE_TREASURY_ABOVE_CEILING`. The operator then sends the excess back
+to the funding account. The ceiling is the operator's rule; it binds only
+our own server.
+
+## The treasury key is its own
+
+Readiness fails (`key_shared`), and every grant is refused before anything
+is reserved, when the treasury's key is also the key of
+`TAB_SETTLER_SECRET`, `TAB_ACCEPTOR_SECRET`, `SPONSOR_SECRET` or
+`SPONSOR_PUBLIC_KEY`. Only public keys are compared.
+
+To make the treasury key, on the operator's own machine:
+
+1. Make a new key that is used for nothing else
+   (`stellar keys generate practice-treasury --network testnet`), and fund it
+   with no more than the ceiling.
+2. Set `PRACTICE_TREASURY_PUBLIC_KEY` to its public address, and
+   `PRACTICE_TREASURY_SECRET` to its secret in the Convex dashboard only.
+3. Have the Tab's admin grant it the `grantor` role.
+4. Run `practice:checkReadiness`: it must answer ready with no failed cause.
+
+## Alerts
+
+The indexer matches every `SessionGranted` and `GiftGranted` with the grant
+record of the same transaction.
+
+- **A grant on chain with no matching record** (no record with its
+  transaction, or one with another reader, event or amount): the log has
+  `CHAIN_PRACTICE_GRANT_UNEXPLAINED` with the event id and transaction hash,
+  and the event is stored in `practiceUnexplained`. Each record names the
+  event it publishes: `GiftGranted` when it raises a live granted key,
+  otherwise `SessionGranted` (a first grant, a renewal or a new phone, and a
+  daily gift that comes with a new key).
+- **A grant that landed after its record was closed as failed** (reason
+  `failed_landed`): the record becomes `sent` again, its amount counts again,
+  and the alert is raised.
+- **A sent record whose event was not seen** after 30 minutes
+  (`INDEX_WAIT_MS`): each `practice:reconcile` run logs
+  `PRACTICE_GRANT_NOT_INDEXED` with the transaction hashes.
+
+While either is open, readiness fails (`unexplained_grant`,
+`grant_not_indexed`) and every grant is refused (`PRACTICE_NOT_READY`).
+Treat an unexplained grant as a leaked treasury key until shown otherwise:
+unset `PRACTICE_GRANTS_ENABLED`, have the admin revoke the treasury's
+`grantor` role, and move the treasury's balance back. After looking into
+each one, close it with a note. The call logs
+`PRACTICE_ALERT_ACKNOWLEDGED` with the ids, and a grant record keeps the
+time and the note (`alertAcknowledgedAt`, `alertNote`):
+
+```bash
+bunx convex run practiceStore:acknowledgeAlerts '{"eventIds":["<event id>"],"note":"<what was found>"}'
+bunx convex run practiceStore:acknowledgeAlerts '{"txHashes":["<hash>"],"note":"<what was found>"}'
+```

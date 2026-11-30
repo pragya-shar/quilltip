@@ -1,5 +1,6 @@
 'use client'
 
+import { useEffect } from 'react'
 import { Button } from '@/system/components/Button'
 import { usePasskeyAuth } from '@/hooks/auth/usePasskeyAuth'
 import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
@@ -64,27 +65,44 @@ export function passkeySignInFailure(
 }
 
 /**
- * "Sign in with a passkey", above the email fields in sign-in mode only (a
- * newcomer is offered a passkey by the start sheet; the create form is for
- * people who chose email). It is the form's primary button. Nothing is drawn
- * where the browser has no passkeys. Success joins the form's own wait for
- * the backend; a failure goes to the form's one notice.
+ * "Sign in with a passkey", in sign-in mode only (a newcomer is offered a
+ * passkey by the start sheet; the create form is for people who chose
+ * email). Leading, it is the form's primary button above the email fields.
+ * Otherwise (no passkeys can be made here, so a newcomer has none) it is a
+ * quiet button under the form, for people who already have one. Nothing is
+ * drawn where the browser has no passkeys. Success joins the form's own wait
+ * for the backend; a failure goes to the form's one notice.
  */
 export function PasskeyChoice({
+  lead,
   onSignedIn,
   onFailure,
   hidden,
+  blocked,
+  onPending,
 }: {
+  /** Above the email form as the primary button; else quiet, under it. */
+  lead: boolean
   onSignedIn: () => void
   /** Called with null when a new try starts, to clear an earlier notice. */
   onFailure: (failure: AuthFailure | null) => void
   hidden?: boolean
+  /** Another sign-in is on its way: shown, but a press does nothing. */
+  blocked?: boolean
+  /** Told when this passkey sign-in starts and ends waiting. */
+  onPending?: (pending: boolean) => void
 }) {
   const supported = usePasskeySupported()
   const { run, pending, state } = usePasskeyAuth('signIn')
+  useEffect(() => {
+    onPending?.(pending)
+  }, [pending, onPending])
+  // Gone from the page: it waits for nothing any more.
+  useEffect(() => () => onPending?.(false), [onPending])
   if (!supported) return null
 
   const press = () => {
+    if (blocked) return
     // Ready: the system sheet opens inside this press, nothing awaited
     // first. After a failed load the press loads it again (and returns
     // null); the person taps once more when it is ready.
@@ -103,14 +121,21 @@ export function PasskeyChoice({
   // The server refuses passkeys on this page for good: no press is offered.
   const unavailable = state === 'unavailable'
   return (
-    <div className="qt-signin__passkey" hidden={hidden}>
+    <div
+      className="qt-signin__passkey"
+      data-lead={lead || undefined}
+      hidden={hidden}
+    >
+      {lead ? null : (
+        <p className="qt-signin__passkey-lead-in">Already have a passkey?</p>
+      )}
       <Button
         type="button"
-        variant="primary"
+        variant={lead ? 'primary' : 'quiet'}
         size="l"
         block
         loading={busy}
-        unavailable={unavailable || undefined}
+        unavailable={unavailable || blocked || undefined}
         onClick={press}
         aria-describedby={
           state === 'failed' || unavailable ? 'signin-passkey-note' : undefined
@@ -129,9 +154,11 @@ export function PasskeyChoice({
             : 'Passkeys did not load. Tap to try again, or use your email.'}
         </p>
       ) : null}
-      <p className="qt-signin__divider">
-        <span>Or with your email</span>
-      </p>
+      {lead ? (
+        <p className="qt-signin__divider">
+          <span>Or with your email</span>
+        </p>
+      ) : null}
     </div>
   )
 }

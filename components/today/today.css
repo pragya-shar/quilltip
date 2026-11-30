@@ -13,6 +13,12 @@
   .qt-today__head {
     padding-inline: var(--qt-space-1);
   }
+  .qt-today__top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--qt-space-2);
+  }
   .qt-today__wordmark {
     margin: 0;
     font-family: var(--qt-font-read);

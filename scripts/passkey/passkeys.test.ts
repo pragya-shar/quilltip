@@ -28,6 +28,8 @@ import { passkeyAccountOf } from '../../convex/lib/passkey/accountOf'
 import {
   ACCOUNTS_PER_DAY,
   ACCOUNTS_PER_HOUR,
+  LATE_COMMIT_MARGIN_MS,
+  LOST_OUTCOME_RETRY_MS,
   ADD_PASSKEY_SESSION_MAX_AGE_MS,
   CHALLENGES_PER_WINDOW,
 } from '../../convex/passkeys'
@@ -69,6 +71,7 @@ beforeAll(async () => {
   process.env.SITE_URL = ORIGIN
   process.env.SPONSOR_PUBLIC_KEY = SPONSOR
   process.env.PASSKEY_REGISTRATION = 'open'
+  process.env.PASSKEY_ADD = 'open'
 })
 
 // Scheduled functions (the deploy) wait: each test drives the store itself.
@@ -306,6 +309,45 @@ describe('create a passkey account', () => {
     })) as { tokens: { token: string } }
     expect(subject(out.tokens.token).userId).toBe(made.userId)
     expect(await counts(t)).toMatchObject({ users: 1, credentials: 1 })
+  })
+
+  it('a sign-in bound to a passkey that made no account says so; any other failure does not', async () => {
+    const t = newTest()
+    // The answer never arrived: a passkey on the device, no account here.
+    const r = await registration(t)
+    const signInWith = async (bound: boolean, counter?: number) => {
+      const begun = await t.mutation(
+        api.passkeys.beginSignIn,
+        bound
+          ? { origin: ORIGIN, credentialId: r.credential.id }
+          : { origin: ORIGIN }
+      )
+      const response = await getAssertion(r.credential, {
+        challenge: begun.options.challenge,
+        origin: ORIGIN,
+        rpId: RP,
+        ...(counter === undefined ? {} : { counter }),
+      })
+      return errorCode(
+        t.action(api.auth.signIn, {
+          provider: 'passkey',
+          params: {
+            flow: 'signIn',
+            challengeId: begun.challengeId,
+            response: JSON.stringify(response),
+          },
+        })
+      )
+    }
+    expect(await signInWith(true)).toBe('PASSKEY_NO_ACCOUNT')
+    // Unbound, one answer for an unknown passkey and a failed check.
+    expect(await signInWith(false)).toBe('PASSKEY_NOT_RECOGNIZED')
+    // With an account, a failed check on the bound challenge is not "no
+    // account": the screen must never tell the owner to delete it.
+    await register(t, r.begun.challengeId, r.response)
+    expect(await signInWith(true, 5)).toBeNull()
+    // The sign count did not go up: a failed check, on a known passkey.
+    expect(await signInWith(true, 5)).toBe('PASSKEY_NOT_RECOGNIZED')
   })
 
   it('two answers sent at once make one account; the other is refused', async () => {
@@ -562,6 +604,207 @@ describe('create a passkey account', () => {
   })
 })
 
+describe('what became of a lost passkey (lostPasskeyOutcome)', () => {
+  const outcome = (t: T, challengeId: string, credentialId: string) =>
+    t.mutation(api.passkeys.lostPasskeyOutcome, { challengeId, credentialId })
+
+  it('account: the passkey this challenge made has its account here', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    await register(t, r.begun.challengeId, r.response)
+    expect(await outcome(t, r.begun.challengeId, r.credential.id)).toEqual({
+      outcome: 'account',
+    })
+    const row = await t.run((ctx) => ctx.db.get(r.begun.challengeId))
+    expect(row?.outcome).toBe('account')
+  })
+
+  it('wait while the challenge may still be answered; none once it has ended unused', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+    try {
+      const t = newTest()
+      const r = await registration(t)
+      expect(LATE_COMMIT_MARGIN_MS).toBe(60_000)
+      const ends = r.begun.expiresAt
+      vi.setSystemTime(ends - 60_000)
+      expect(await outcome(t, r.begun.challengeId, r.credential.id)).toEqual({
+        outcome: 'wait',
+        retryInMs: 121_000,
+      })
+      // At the end, and for a minute after it, a use that began before the
+      // end may still commit: wait.
+      for (const at of [ends, ends + 59_000, ends + LATE_COMMIT_MARGIN_MS]) {
+        vi.setSystemTime(at)
+        expect(
+          (await outcome(t, r.begun.challengeId, r.credential.id)).outcome
+        ).toBe('wait')
+      }
+      vi.setSystemTime(ends + 61_000)
+      expect(await outcome(t, r.begun.challengeId, r.credential.id)).toEqual({
+        outcome: 'none',
+      })
+      // And truly none: the answer is refused now.
+      expect(
+        await errorCode(register(t, r.begun.challengeId, r.response))
+      ).toBe('CHALLENGE_EXPIRED')
+      expect((await counts(t)).users).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('none once the answer that used the challenge was refused, and recorded so', async () => {
+    const t = newTest()
+    // The challenge is issued below the cap; the cap is full when it is used.
+    const s = await registration(t)
+    await t.run((ctx) =>
+      ctx.db.insert('rateLimits', {
+        key: 'passkey-accounts:hour',
+        windowStart: Date.now(),
+        count: ACCOUNTS_PER_HOUR,
+      })
+    )
+    expect(await errorCode(register(t, s.begun.challengeId, s.response))).toBe(
+      'ACCOUNTS_PAUSED'
+    )
+    const row = await t.run((ctx) => ctx.db.get(s.begun.challengeId))
+    expect(row?.usedAt).toBeDefined()
+    expect(row?.outcome).toBe('refused')
+    expect(await outcome(t, s.begun.challengeId, s.credential.id)).toEqual({
+      outcome: 'none',
+    })
+  })
+
+  it('wait while a used answer is being handled (no passkey, nothing recorded)', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    await t.run((ctx) =>
+      ctx.db.patch(r.begun.challengeId, { usedAt: Date.now() })
+    )
+    expect(LOST_OUTCOME_RETRY_MS).toBe(10_000)
+    expect(await outcome(t, r.begun.challengeId, r.credential.id)).toEqual({
+      outcome: 'wait',
+      retryInMs: LOST_OUTCOME_RETRY_MS,
+    })
+  })
+
+  it('a resend refused as used never marks a challenge that made the account', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    await register(t, r.begun.challengeId, r.response)
+    expect(await errorCode(register(t, r.begun.challengeId, r.response))).toBe(
+      'CHALLENGE_USED'
+    )
+    const row = await t.run((ctx) => ctx.db.get(r.begun.challengeId))
+    expect(row?.outcome).toBe('account')
+  })
+
+  it("another account's passkey with this challenge is not account", async () => {
+    const t = newTest()
+    const made = await registration(t)
+    await register(t, made.begun.challengeId, made.response)
+    // Someone's own unused challenge, paired with a known credential id.
+    const mine = await registration(t)
+    expect(
+      (await outcome(t, mine.begun.challengeId, made.credential.id)).outcome
+    ).toBe('wait')
+  })
+
+  it('unknown for a challenge that is not a registration here, or is gone; never none', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    const signIn = await t.mutation(api.passkeys.beginSignIn, {
+      origin: ORIGIN,
+    })
+    for (const id of ['not-an-id', signIn.challengeId]) {
+      expect(await outcome(t, id, r.credential.id)).toEqual({
+        outcome: 'unknown',
+      })
+    }
+    // Pruned a day after it ended.
+    await t.run((ctx) => ctx.db.delete(r.begun.challengeId))
+    expect(await outcome(t, r.begun.challengeId, r.credential.id)).toEqual({
+      outcome: 'unknown',
+    })
+  })
+
+  it('account when the challenge recorded one, even asked with another passkey', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    await t.run((ctx) =>
+      ctx.db.patch(r.begun.challengeId, {
+        usedAt: Date.now(),
+        outcome: 'account',
+      })
+    )
+    expect(
+      await outcome(t, r.begun.challengeId, 'BBBBBBBBBBBBBBBBBBBBBB')
+    ).toEqual({ outcome: 'account' })
+  })
+
+  it('unknown for a challenge of another purpose, even one with a user handle', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    const add = await t.run((ctx) =>
+      ctx.db.insert('passkeyChallenges', {
+        purpose: 'add',
+        challenge: 'x',
+        origin: ORIGIN,
+        rpId: RP,
+        userHandle: 'h',
+        issuedAt: Date.now() - 10 * 60_000,
+        expiresAt: Date.now() - 5 * 60_000,
+      })
+    )
+    expect(await outcome(t, add, r.credential.id)).toEqual({
+      outcome: 'unknown',
+    })
+  })
+
+  it('records a refusal only on a used registration challenge, never over an account', async () => {
+    const t = newTest()
+    const record = (challengeId: string) =>
+      t.mutation(internal.passkeys.recordRegistrationRefusal, { challengeId })
+    const unused = await registration(t)
+    await record(unused.begun.challengeId)
+    expect(
+      (await t.run((ctx) => ctx.db.get(unused.begun.challengeId)))?.outcome
+    ).toBeUndefined()
+    const made = await registration(t)
+    await register(t, made.begun.challengeId, made.response)
+    await record(made.begun.challengeId)
+    expect(
+      (await t.run((ctx) => ctx.db.get(made.begun.challengeId)))?.outcome
+    ).toBe('account')
+    const add = await t.run((ctx) =>
+      ctx.db.insert('passkeyChallenges', {
+        purpose: 'add',
+        challenge: 'x',
+        origin: ORIGIN,
+        rpId: RP,
+        issuedAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+        usedAt: Date.now(),
+      })
+    )
+    await record(add)
+    expect((await t.run((ctx) => ctx.db.get(add)))?.outcome).toBeUndefined()
+  })
+
+  it('refuses a credential id that is not one, and writes nothing', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    expect(await errorCode(outcome(t, r.begun.challengeId, 'short'))).toBe(
+      'PASSKEY_INVALID'
+    )
+    const before = await t.run((ctx) => ctx.db.get(r.begun.challengeId))
+    await outcome(t, r.begun.challengeId, r.credential.id)
+    expect(await t.run((ctx) => ctx.db.get(r.begun.challengeId))).toEqual(
+      before
+    )
+  })
+})
+
 describe('limits', () => {
   it('pauses new accounts at the global daily cap, before the ceremony', async () => {
     const t = newTest()
@@ -610,7 +853,7 @@ describe('limits', () => {
       await errorCode(
         t.mutation(api.passkeys.beginRegistration, { origin: ORIGIN })
       )
-    ).toBe('RATE_LIMITED')
+    ).toBe('PASSKEY_BUSY')
     const before = await t.run(
       async (ctx) => (await ctx.db.query('passkeyChallenges').collect()).length
     )
@@ -671,6 +914,8 @@ describe('limits', () => {
             },
             userHandle: 'h',
             username: null,
+            caller: null,
+            challengeId: 'unknown-challenge',
             rpId: RP,
             salt,
           })
@@ -1140,7 +1385,7 @@ describe('the deploy record', () => {
     )
     const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
     expect(await as.query(api.passkeys.myPasskey, {})).toMatchObject({
-      account: { stage: 'failed', contractId: null },
+      account: { stage: 'failed', contractId: null, keyScope: null },
     })
     expect(address).toBeTruthy()
   })
@@ -1241,6 +1486,110 @@ describe('the deploy record', () => {
       stage: 'failed',
       error: 'DEPLOY_STUCK',
     })
+  })
+
+  it('says where the deploy stands and when the account was written, for the grant to judge', async () => {
+    const t = newTest()
+    const { made, row, address } = await fresh(t)
+    const of = () =>
+      t.run((ctx) => passkeyAccountOf(ctx, made.userId, PASSPHRASE))
+    expect(await of()).toEqual({
+      contractId: address,
+      network: PASSPHRASE,
+      deployed: false,
+      stage: 'pending',
+      willRetry: false,
+      createdAt: row.createdAt,
+    })
+    await claim(t, row._id)
+    expect((await of())?.stage).toBe('deploying')
+    await finish(t, row._id, address, {
+      kind: 'failed',
+      error: 'SPONSOR_FAILED',
+      retry: false,
+    })
+    expect(await of()).toMatchObject({
+      stage: 'failed',
+      deployed: false,
+      willRetry: false,
+    })
+  })
+
+  it('a retry whose last attempt dies is failed with no retry left, never waiting for ever', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+    try {
+      const t = newTest()
+      const { made, row, address } = await fresh(t)
+      const of = () =>
+        t.run((ctx) => passkeyAccountOf(ctx, made.userId, PASSPHRASE))
+      // The fourth attempt fails with a retry to come.
+      await t.run(async (ctx) => {
+        const r = await ctx.db.get(row._id)
+        await ctx.db.patch(row._id, {
+          account: {
+            ...r!.account!,
+            stage: 'deploying',
+            attempts: MAX_DEPLOY_ATTEMPTS - 1,
+            updatedAt: Date.now(),
+          },
+        })
+      })
+      await finish(t, row._id, address, {
+        kind: 'failed',
+        error: 'RPC_UNREACHABLE',
+        retry: true,
+      })
+      expect((await of())?.willRetry).toBe(true)
+      // The fifth, last attempt starts, and dies with no outcome.
+      await claim(t, row._id)
+      expect(
+        (await t.run((ctx) => ctx.db.get(row._id)))?.account?.retrying
+      ).toBe(false)
+      vi.setSystemTime(Date.now() + DEPLOY_LEASE_MS + 1_000)
+      await t.mutation(internal.passkeyAccountStore.sweepStuckDeploys, {})
+      expect(await of()).toMatchObject({ stage: 'failed', willRetry: false })
+      expect(
+        (await t.run((ctx) => ctx.db.get(row._id)))?.account?.retrying
+      ).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('says when a failed deploy still has an automatic retry to come, and not once none is left', async () => {
+    const t = newTest()
+    const { made, row, address } = await fresh(t)
+    const of = () =>
+      t.run((ctx) => passkeyAccountOf(ctx, made.userId, PASSPHRASE))
+    await claim(t, row._id)
+    expect((await of())?.willRetry).toBe(false)
+    await finish(t, row._id, address, {
+      kind: 'failed',
+      error: 'RPC_UNREACHABLE',
+      retry: true,
+    })
+    expect(await of()).toMatchObject({ stage: 'failed', willRetry: true })
+    // The retry starts: under way again, no longer a failure.
+    await claim(t, row._id)
+    expect(await of()).toMatchObject({ stage: 'deploying', willRetry: false })
+    // At the ceiling: no retry is left.
+    await t.run(async (ctx) => {
+      const r = await ctx.db.get(row._id)
+      await ctx.db.patch(row._id, {
+        account: {
+          ...r!.account!,
+          stage: 'deploying',
+          attempts: MAX_DEPLOY_ATTEMPTS,
+          updatedAt: Date.now(),
+        },
+      })
+    })
+    await finish(t, row._id, address, {
+      kind: 'failed',
+      error: 'RPC_UNREACHABLE',
+      retry: true,
+    })
+    expect(await of()).toMatchObject({ stage: 'failed', willRetry: false })
   })
 
   it('pays no grant to an address the sponsor records do not explain, and keeps the deployer of a retired one', async () => {
@@ -1449,6 +1798,7 @@ describe('the account address', () => {
         creationTransactionHash: 'ab'.repeat(32),
         creationLedger: 100,
       },
+      keyScope: { contractId: address, network: PASSPHRASE },
     })
     const after = await t.run((ctx) => ctx.db.get(row!._id))
     expect(after?.account?.creationTransactionHash).toBe('ab'.repeat(32))
@@ -1486,10 +1836,11 @@ describe('the account address', () => {
     const address = row!.account!.contractId
     const of = (network = PASSPHRASE) =>
       t.run((ctx) => passkeyAccountOf(ctx, made.userId, network))
-    expect(await of()).toEqual({
+    expect(await of()).toMatchObject({
       contractId: address,
       network: PASSPHRASE,
       deployed: false,
+      stage: 'pending',
     })
     expect(await of('Public Global Stellar Network ; September 2015')).toBe(
       null
@@ -1604,10 +1955,11 @@ describe('the account address', () => {
     )
     expect(
       await t.run((ctx) => passkeyAccountOf(ctx, made.userId, PASSPHRASE))
-    ).toEqual({
+    ).toMatchObject({
       contractId: second.contractId,
       network: PASSPHRASE,
       deployed: false,
+      stage: 'pending',
     })
     // A retired salt is never used again.
     expect(await replace('address_in_use', row0.account!.salt)).toBe(false)
@@ -1626,6 +1978,93 @@ describe('the account address', () => {
       contractId: null,
       stage: 'setting-up',
       birth: null,
+    })
+  })
+
+  describe("the device key's scope before the deploy", () => {
+    const rowFor = (t: T, userId: Id<'users'>) =>
+      t.run((ctx) =>
+        ctx.db
+          .query('passkeyCredentials')
+          .withIndex('by_user', (q) => q.eq('userId', userId))
+          .unique()
+      )
+
+    it('gives the account address from the moment it is written, never as the address', async () => {
+      const t = newTest()
+      const made = await createAccount(t)
+      const row = await rowFor(t, made.userId)
+      const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+      const mine = await as.query(api.passkeys.myPasskey, {})
+      expect(mine?.account?.contractId).toBeNull()
+      expect(mine?.account?.keyScope).toEqual({
+        contractId: row!.account!.contractId,
+        network: PASSPHRASE,
+      })
+      // Not a receiving address: the user has none yet.
+      const user = await t.run((ctx) => ctx.db.get(made.userId))
+      expect(user?.stellarAddress).toBeUndefined()
+    })
+
+    it('follows the address when the account is given a new one', async () => {
+      const t = newTest()
+      const made = await createAccount(t)
+      const row = await rowFor(t, made.userId)
+      const next = StrKey.encodeContract(Buffer.alloc(32, 7))
+      await t.run((ctx) =>
+        ctx.db.patch(row!._id, {
+          account: { ...row!.account!, contractId: next },
+        })
+      )
+      const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+      expect(
+        (await as.query(api.passkeys.myPasskey, {}))?.account?.keyScope
+      ).toEqual({ contractId: next, network: PASSPHRASE })
+    })
+
+    it('is null for an account on another network, or a contract the records do not explain', async () => {
+      const t = newTest()
+      const made = await createAccount(t)
+      const row = await rowFor(t, made.userId)
+      const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+      await t.run((ctx) =>
+        ctx.db.patch(row!._id, {
+          account: { ...row!.account!, network: 'Another network' },
+        })
+      )
+      expect(
+        (await as.query(api.passkeys.myPasskey, {}))?.account?.keyScope
+      ).toBeNull()
+      await t.run((ctx) =>
+        ctx.db.patch(row!._id, {
+          account: {
+            ...row!.account!,
+            stage: 'failed',
+            error: 'NOT_OUR_CREATION',
+          },
+        })
+      )
+      expect(
+        (await as.query(api.passkeys.myPasskey, {}))?.account?.keyScope
+      ).toBeNull()
+    })
+
+    it('is null, and the query still answers, when the network setting is refused', async () => {
+      const t = newTest()
+      const made = await createAccount(t)
+      const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+      const saved = process.env.STELLAR_NETWORK
+      process.env.STELLAR_NETWORK = 'PUBLIC'
+      try {
+        const mine = await as.query(api.passkeys.myPasskey, {})
+        expect(mine?.account).toMatchObject({
+          stage: 'setting-up',
+          keyScope: null,
+        })
+      } finally {
+        if (saved === undefined) delete process.env.STELLAR_NETWORK
+        else process.env.STELLAR_NETWORK = saved
+      }
     })
   })
 
@@ -1950,6 +2389,7 @@ describe('add a passkey to an email account', () => {
             aaguid: '0',
           },
           userHandle: 'h',
+          caller: null,
           rpId: RP,
           salt: newAccountSalt(),
         })

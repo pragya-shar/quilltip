@@ -3,6 +3,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -57,8 +58,11 @@ export function AmountTray({
   const checkedIndex = amounts.findIndex((a) => a.cents === value?.cents)
   const tabIndexAt = Math.max(0, checkedIndex)
 
-  // Focus the chosen amount on open, as a radio group does.
-  useEffect(() => {
+  // Focus the chosen amount on open, as a radio group does, before the tray
+  // is painted: no key pressed once it shows goes to the amount button. A
+  // tray opened after its code arrived is drawn by an effect, not by the
+  // press, so a passive effect here could run after the paint.
+  useLayoutEffect(() => {
     root.current
       ?.querySelector<HTMLButtonElement>('[role="radio"][tabindex="0"]')
       ?.focus({ preventScroll: true })

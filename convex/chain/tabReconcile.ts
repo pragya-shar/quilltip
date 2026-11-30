@@ -139,6 +139,24 @@ function stateDigest(
   })
 }
 
+/**
+ * The reader's account and its contract now: what a `resume` must name
+ * before `run` goes on with it.
+ */
+export const resumeAccountOf = internalQuery({
+  args: { reader: v.string() },
+  handler: async (ctx, args) => {
+    const account = await tabAccountForReader(
+      ctx,
+      args.reader,
+      readChainEnv().chainEpoch
+    )
+    return account
+      ? { tabAccountId: account._id, tabContractId: account.tabContractId }
+      : null
+  },
+})
+
 /** Step 1: the account to reconcile, its pairs, and a digest of its state. */
 export const snapshot = internalQuery({
   args: {
@@ -171,9 +189,32 @@ export const snapshot = internalQuery({
       })),
       /** Keys the server holds unmarked: the only marks worth reading. */
       unmarkedKeyIds: await unmarkedKeys(ctx, account._id),
+      hasGrants: await serverHasGrants(ctx, account),
     }
   },
 })
+
+/**
+ * Whether the server's copy shows that a grant reached this reader: a gift,
+ * a grant event handled (`grantSeenAt`, set only by the grant handlers; a
+ * reconciliation's own `giftEventId` does not count), or a granted key.
+ * Not covered: grant events missing from the server's copy together with a
+ * node that misreports the old code; and a revoked granted key keeps its
+ * mark, so it still counts.
+ */
+async function serverHasGrants(
+  ctx: QueryCtx,
+  account: Doc<'tabAccounts'>
+): Promise<boolean> {
+  if (BigInt(account.gift ?? '0') > BigInt(0)) return true
+  if (account.grantSeenAt !== undefined) return true
+  const granted = await ctx.db
+    .query('tabSessionKeys')
+    .withIndex('by_account_key', (q) => q.eq('tabAccountId', account._id))
+    .filter((q) => q.eq(q.field('granted'), true))
+    .first()
+  return granted !== null
+}
 
 async function unmarkedKeys(
   ctx: QueryCtx,
@@ -252,6 +293,12 @@ export type ReadProgress = {
    * work has neither; it reads as no gift and no marks.
    */
   grantViews?: boolean
+  /**
+   * The server's copy shows a gift, a gift event or a granted key: the Tab
+   * then cannot be the code from before grants, so missing grant views stop
+   * the read. Set from the snapshot at each step.
+   */
+  serverHasGrants?: boolean
 }
 
 export const NEW_READ: ReadProgress = {
@@ -276,6 +323,7 @@ const readProgressValidator = v.object({
   pairLedger: v.number(),
   restarts: v.number(),
   grantViews: v.optional(v.boolean()),
+  serverHasGrants: v.optional(v.boolean()),
 })
 
 /** A view call the RPC refused: its text, ledger and diagnostic events. */
@@ -358,10 +406,18 @@ async function isPreGrantTab(
   readerArg: xdr.ScVal,
   contractId: string
 ): Promise<boolean> {
+  let config: { codeHashes: string[] }
   try {
-    await view('config', [])
+    config = await view('config', [])
   } catch {
     return false
+  }
+  // The answer must have run the code the setting names: its footprint
+  // reads that contract code.
+  if (!config.codeHashes.includes(PRE_GRANT_TAB_WASM)) {
+    throw new Error(
+      `The Tab has no grant views, but its config answer did not run the code ${PRE_GRANT_TAB_WASM.slice(0, 8)}…; the read stops.`
+    )
   }
   try {
     if (missing === 'gift') {
@@ -380,9 +436,28 @@ async function isPreGrantTab(
 }
 
 /**
+ * SHA-256 of the Tab's Wasm from before the grant work (the deployed
+ * testnet code; `contracts/tab/testdata/tab_v3_2773ff1e.wasm`).
+ */
+export const PRE_GRANT_TAB_WASM =
+  '2773ff1ef9c979a69f3977056da0a7339b600c620c9e1b44cdfd1ecc96cc207f'
+
+/**
+ * Whether the operator declared that the Tab runs the code from before the
+ * grant work: `TAB_PRE_GRANT_WASM` is exactly `PRE_GRANT_TAB_WASM`. Only
+ * then may missing grant views read as no gift and no marks; otherwise the
+ * read stops. Unset it before the Tab is upgraded, so that an RPC answer
+ * from the old code after the upgrade can never lift a fence.
+ */
+export function preGrantTabDeclared(): boolean {
+  return process.env.TAB_PRE_GRANT_WASM?.trim() === PRE_GRANT_TAB_WASM
+}
+
+/**
  * A grant view (`gift`, `is_granted_key`), or null when the contract is the
- * Tab from before the grant work (`isPreGrantTab`, checked once per read):
- * `p.grantViews` records the answer for the rest of the read.
+ * Tab from before the grant work (`isPreGrantTab`, checked once per read,
+ * and `preGrantTabDeclared`): `p.grantViews` records the answer for the
+ * rest of the read.
  */
 async function grantView(
   view: View,
@@ -394,18 +469,45 @@ async function grantView(
   if (p.grantViews === false) return null
   try {
     const read = await view(method, args)
+    if (p.grantViews === undefined && preGrantTabDeclared()) {
+      // The Tab answers the grant views, so it runs newer code, while the
+      // setting still says it does not: unset TAB_PRE_GRANT_WASM.
+      console.error(
+        JSON.stringify({
+          code: 'CHAIN_TAB_PRE_GRANT_WASM_STALE',
+          method,
+          contractId,
+        })
+      )
+    }
     p.grantViews = true
     return read
   } catch (error) {
     if (
       p.grantViews === undefined &&
-      isMissingFunction(error, method, contractId) &&
-      (await isPreGrantTab(view, method, args[0]!, contractId))
+      isMissingFunction(error, method, contractId)
     ) {
-      p.grantViews = false
-      return null
+      requirePreGrantDeclared()
+      if (p.serverHasGrants) {
+        throw new Error(
+          "The Tab answers that it has no grant views, but the server's copy of this reader shows a gift or a granted key; the read stops."
+        )
+      }
+      if (await isPreGrantTab(view, method, args[0]!, contractId)) {
+        p.grantViews = false
+        return null
+      }
     }
     throw error
+  }
+}
+
+/** Stops the read unless `preGrantTabDeclared`. */
+function requirePreGrantDeclared(): void {
+  if (!preGrantTabDeclared()) {
+    throw new Error(
+      `The Tab has no grant views and TAB_PRE_GRANT_WASM is not ${PRE_GRANT_TAB_WASM.slice(0, 8)}… (the code from before them); the read stops.`
+    )
   }
 }
 
@@ -415,7 +517,7 @@ async function viewAt(
   contractId: string,
   method: string,
   args: xdr.ScVal[]
-): Promise<{ value: unknown; ledger: number }> {
+): Promise<{ value: unknown; ledger: number; codeHashes: string[] }> {
   const tx = new TransactionBuilder(new Account(VIEW_SOURCE, '0'), {
     fee: '100',
     networkPassphrase: passphrase,
@@ -435,13 +537,39 @@ async function viewAt(
   return {
     value: scValToNative(xdr.ScVal.fromXdr(result.retvalXdr, 'base64')),
     ledger: result.latestLedger,
+    codeHashes: codeHashesOf(result.transactionData ?? null),
+  }
+}
+
+/**
+ * The contract code hashes (lowercase hex) a simulation's footprint reads:
+ * the code the contract ran. Empty when the answer carries no footprint.
+ */
+export function codeHashesOf(transactionData: string | null): string[] {
+  if (!transactionData) return []
+  try {
+    const data = xdr.SorobanTransactionData.fromXDR(transactionData, 'base64')
+    const footprint = data.resources.footprint
+    return [...footprint.readOnly, ...footprint.readWrite]
+      .filter((key) => key.type === 'contractCode')
+      .map((key) =>
+        Buffer.from(
+          (
+            key as unknown as {
+              contractCode: { hash: { toXDR(): Uint8Array } }
+            }
+          ).contractCode.hash.toXDR()
+        ).toString('hex')
+      )
+  } catch {
+    return []
   }
 }
 
 type View = (
   method: string,
   args: xdr.ScVal[]
-) => Promise<{ value: unknown; ledger: number }>
+) => Promise<{ value: unknown; ledger: number; codeHashes: string[] }>
 
 /** `account(reader)` and `gift(reader)`, or null when their ledgers differ. */
 async function readAccountAndGift(
@@ -515,7 +643,9 @@ export async function advanceRead(
   progress: ReadProgress,
   budget: number = CALLS_PER_RUN,
   /** Epoch ms after which no new call starts (`READ_TIME_MS`). */
-  deadline: number = Infinity
+  deadline: number = Infinity,
+  /** The server's copy shows a gift, a gift event or a granted key. */
+  hasGrants: boolean = false
 ): Promise<{ progress: ReadProgress } | { read: ChainRead }> {
   if (budget < 2) throw new Error('advanceRead: the budget is below 2 calls')
   let calls = 0
@@ -525,7 +655,11 @@ export async function advanceRead(
     return viewAt(rpc, chain.passphrase, tabContractId, method, args)
   }
   const readerArg = new Address(reader).toScVal()
-  const p: ReadProgress = { ...progress, granted: [...progress.granted] }
+  const p: ReadProgress = {
+    ...progress,
+    granted: [...progress.granted],
+    serverHasGrants: hasGrants,
+  }
 
   while (p.marksRead < unmarkedKeyIds.length && calls < budget && timeLeft()) {
     const keyId = unmarkedKeyIds[p.marksRead]!
@@ -577,6 +711,9 @@ export async function advanceRead(
   // upgraded since answers it, and a node behind the closing ledger proves
   // nothing; either way the reads start again.
   if (end && p.grantViews === false) {
+    // The setting is checked again at the close: unset meanwhile, the read
+    // stops.
+    requirePreGrantDeclared()
     try {
       await view('gift', [readerArg])
       return { progress: restart(p) }
@@ -1083,6 +1220,8 @@ type Snapshot = {
   pairs: Pair[]
   /** Keys the server holds unmarked: the only marks worth reading. */
   unmarkedKeyIds: number[]
+  /** The server's copy shows a gift, a gift event or a granted key. */
+  hasGrants?: boolean
 }
 
 type Continuing = Extract<ReconcileResult, { status: 'continuing' }>
@@ -1106,6 +1245,7 @@ const resumeValidator = v.object({
     digest: v.string(),
     pairs: v.array(pairValidator),
     unmarkedKeyIds: v.array(v.number()),
+    hasGrants: v.optional(v.boolean()),
   }),
   progress: readProgressValidator,
   invocation: v.number(),
@@ -1222,6 +1362,25 @@ export const run = internalAction({
   handler: async (ctx, args): Promise<ReconcileResult> => {
     const startedAt = Date.now()
     const resume = args.resume
+    // A refused resume ends a chain (runApply) in a later invocation, so it
+    // writes the result line too: every result after the first invocation
+    // is in the logs.
+    const mismatch = (detail: string): ReconcileResult => {
+      const result: ReconcileResult = {
+        status: 'refused',
+        reason: 'RESUME_MISMATCH',
+        detail,
+      }
+      console.log(
+        'tabReconcile.run result',
+        JSON.stringify({
+          reader: args.reader,
+          invocation: (resume?.invocation ?? 0) + 1,
+          result,
+        })
+      )
+      return result
+    }
     // A resume continues one read: the same reader and the same pair limit.
     if (
       resume &&
@@ -1229,16 +1388,9 @@ export const run = internalAction({
         resume.scope.keyId !== args.keyId ||
         resume.scope.writer !== args.writer)
     ) {
-      const refused: ReconcileResult = {
-        status: 'refused',
-        reason: 'RESUME_MISMATCH',
-        detail: 'The resume value belongs to another reader or pair limit.',
-      }
-      console.log(
-        'tabReconcile.run result',
-        JSON.stringify({ reader: args.reader, result: refused })
+      return mismatch(
+        'The resume value belongs to another reader or pair limit.'
       )
-      return refused
     }
     const invocation = (resume?.invocation ?? 0) + 1
     let chain: ChainEnv
@@ -1256,6 +1408,23 @@ export const run = internalAction({
         })
       )
       throw error
+    }
+    // It must also name the reader's account and contract as they are now:
+    // a value of another account, or from before a restore, goes no further.
+    if (resume) {
+      const now = await ctx.runQuery(
+        internal.chain.tabReconcile.resumeAccountOf,
+        { reader: args.reader }
+      )
+      if (
+        !now ||
+        now.tabAccountId !== resume.snapshot.tabAccountId ||
+        now.tabContractId !== resume.snapshot.tabContractId
+      ) {
+        return mismatch(
+          "The resume value does not name the reader's account and contract."
+        )
+      }
     }
     // A snapshot after the first is a new attempt; reads in one invocation
     // after the first wait for the next invocation, so it keeps its budget.
@@ -1305,6 +1474,7 @@ export const run = internalAction({
                   digest: snap.digest,
                   pairs: snap.pairs,
                   unmarkedKeyIds: snap.unmarkedKeyIds,
+                  hasGrants: snap.hasGrants,
                 }
               : null
           },
@@ -1324,7 +1494,8 @@ export const run = internalAction({
               snap.unmarkedKeyIds,
               from,
               CALLS_PER_RUN,
-              startedAt + READ_TIME_MS
+              startedAt + READ_TIME_MS,
+              snap.hasGrants === true
             )
             return 'progress' in step
               ? continueWith(snap, step.progress)
@@ -1383,31 +1554,62 @@ export const AUTO_BACKOFF_MS = 10 * 60 * 1000
 /** Readers one `reconcileFenced` call starts. */
 export const AUTO_PER_CALL = 5
 /**
- * Fenced accounts of the current network and chain epoch one call looks
- * at, oldest fence first. A full scan that starts nothing is logged
- * (`CHAIN_TAB_FENCE_AUTO_SCAN_FULL`): that many fences wait for an operator.
+ * How long an automatic try holds its fence from the next try
+ * (`orderFence.autoRunUntil`). Each invocation of the try renews the hold;
+ * the try's end releases it. One invocation lasts at most about 6 minutes.
  */
-export const AUTO_SCAN = 1000
+export const AUTO_HOLD_MS = 15 * 60 * 1000
+/**
+ * Due fences of the current network and chain epoch one call reads, the
+ * earliest due first. A full page is logged
+ * (`CHAIN_TAB_FENCE_AUTO_BACKLOG`): fences wait longer than their backoff.
+ */
+export const AUTO_SCAN = 100
 
 type OrderFence = NonNullable<Doc<'tabAccounts'>['orderFence']>
 
-/** Whether an automatic reconciliation of this fence is due at `now`. */
-export function autoReconcileDue(fence: OrderFence, now: number): boolean {
-  const tries = fence.autoTries ?? 0
-  if (tries >= AUTO_TRIES) return false
-  if (tries === 0) return true
-  return now - (fence.autoAt ?? 0) >= AUTO_BACKOFF_MS * 2 ** (tries - 1)
+/**
+ * When the next automatic try of a fence is due after `tries` tries (at
+ * least one), the last started at `at`; 0 when no try is left.
+ */
+export function nextAutoDue(tries: number, at: number): number {
+  if (tries >= AUTO_TRIES) return 0
+  return at + AUTO_BACKOFF_MS * 2 ** (tries - 1)
 }
 
 /**
- * Cron: starts `run` with `apply` for fenced readers of the current network
- * and chain epoch, at most `AUTO_PER_CALL` a call, each fence at most
- * `AUTO_TRIES` times with a doubling wait. A reconciliation refuses what it
+ * When a fence's next automatic try is due (0: no try left). A fence
+ * written before due times gets it from its tries; untried, it is due.
+ */
+export function autoDueOf(fence: OrderFence): number {
+  if (fence.autoDue !== undefined) return fence.autoDue
+  const tries = fence.autoTries ?? 0
+  if (tries === 0) return Math.max(fence.since, 1)
+  return nextAutoDue(tries, fence.autoAt ?? 0)
+}
+
+/** Whether an automatic reconciliation of this fence is due at `now`. */
+export function autoReconcileDue(fence: OrderFence, now: number): boolean {
+  if (fence.autoRunUntil !== undefined && fence.autoRunUntil > now) {
+    return false
+  }
+  const due = autoDueOf(fence)
+  return due > 0 && due <= now
+}
+
+/**
+ * Cron: starts `runApply` for fenced readers of the current network and
+ * chain epoch whose next try is due (`orderFence.autoDue`), the earliest
+ * due first, at most `AUTO_PER_CALL` a call, each fence at most
+ * `AUTO_TRIES` times with a doubling wait. A fence whose try still runs
+ * (`autoRunUntil`) waits for that try. A reconciliation refuses what it
  * cannot prove and then writes nothing, so a try that is refused (an event
  * of the reader still `pending` or `error`, an account that moved) only
  * leaves the fence. The try is counted on the fence before `run` starts.
- * `chain/indexer:returnErrors` gives a fence its tries back. Accounts marked
- * `reconcileRequired` alone are left to an operator.
+ * `chain/indexer:returnErrors` gives a fence its tries back. Accounts
+ * marked `reconcileRequired` alone are left to an operator. A fence with
+ * no due time (written before due times) is read in a second range and
+ * gets one.
  * It runs only while `TAB_FENCE_AUTO_RECONCILE` is exactly `on`; unset, it
  * starts nothing.
  */
@@ -1424,35 +1626,68 @@ export const reconcileFenced = internalMutation({
       .first()
     if (!anyFenced) return { off: false, started }
     const chain = readChainEnv()
-    const fenced = await ctx.db
+    const now = Date.now()
+    const due = await ctx.db
       .query('tabAccounts')
-      .withIndex('by_epoch_order_fence', (q) =>
+      .withIndex('by_epoch_auto_due', (q) =>
         q
           .eq('network', chain.network)
           .eq('chainEpoch', chain.chainEpoch)
+          .gt('orderFence.autoDue', 0)
+          .lte('orderFence.autoDue', now)
+      )
+      .take(AUTO_SCAN)
+    const undated = await ctx.db
+      .query('tabAccounts')
+      .withIndex('by_epoch_auto_due', (q) =>
+        q
+          .eq('network', chain.network)
+          .eq('chainEpoch', chain.chainEpoch)
+          .eq('orderFence.autoDue', undefined)
           .gt('orderFence.since', 0)
       )
       .take(AUTO_SCAN)
-    const now = Date.now()
-    for (const account of fenced) {
-      if (started.length >= AUTO_PER_CALL) break
+    for (const account of [...due, ...undated]) {
       const fence = account.orderFence
-      if (!fence || !autoReconcileDue(fence, now)) continue
+      if (!fence) continue
+      if (started.length >= AUTO_PER_CALL || !autoReconcileDue(fence, now)) {
+        // Leave the due range until the try that runs ends; give a fence
+        // from before due times its due time.
+        const dueAt = autoDueOf(fence)
+        const held =
+          fence.autoRunUntil !== undefined && fence.autoRunUntil > now
+        const next =
+          held && dueAt !== 0 ? Math.max(dueAt, fence.autoRunUntil!) : dueAt
+        if (next !== fence.autoDue) {
+          await ctx.db.patch(account._id, {
+            orderFence: { ...fence, autoDue: next },
+          })
+        }
+        continue
+      }
       const tries = (fence.autoTries ?? 0) + 1
       await ctx.db.patch(account._id, {
-        orderFence: { ...fence, autoTries: tries, autoAt: now },
+        orderFence: {
+          ...fence,
+          autoTries: tries,
+          autoAt: now,
+          autoDue: nextAutoDue(tries, now),
+          autoRunUntil: now + AUTO_HOLD_MS,
+          autoRunStart: now,
+        },
       })
       await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.runApply, {
         reader: account.readerAddress,
         automatic: true,
+        autoRunStart: now,
         ...(tries === AUTO_TRIES ? { lastTry: true } : {}),
         note: `automatic, order fence ${fence.reason}, try ${tries}`,
       })
       started.push(account.readerAddress)
     }
-    if (started.length === 0 && fenced.length === AUTO_SCAN) {
+    if (due.length === AUTO_SCAN) {
       console.error(
-        JSON.stringify({ code: 'CHAIN_TAB_FENCE_AUTO_SCAN_FULL', AUTO_SCAN })
+        JSON.stringify({ code: 'CHAIN_TAB_FENCE_AUTO_BACKLOG', AUTO_SCAN })
       )
     }
     return { off: false, started }
@@ -1460,9 +1695,53 @@ export const reconcileFenced = internalMutation({
 })
 
 /**
+ * Renews (`until`) or releases (no `until`) the hold of the automatic try
+ * that started at `autoRunStart` on the reader's fence (internal; `runApply`
+ * calls it). A fence the try lifted, one with no hold, or one held by a try
+ * that started at another time is left as it is.
+ */
+export const holdAutoRun = internalMutation({
+  args: {
+    reader: v.string(),
+    autoRunStart: v.number(),
+    until: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const chain = readChainEnv()
+    const accounts = await ctx.db
+      .query('tabAccounts')
+      .withIndex('by_reader', (q) => q.eq('readerAddress', args.reader))
+      .collect()
+    for (const account of accounts) {
+      if (
+        account.network !== chain.network ||
+        account.chainEpoch !== chain.chainEpoch
+      ) {
+        continue
+      }
+      const fence = account.orderFence
+      if (!fence || fence.autoRunUntil === undefined) continue
+      if (fence.autoRunStart !== args.autoRunStart) continue
+      const { autoRunUntil: _held, autoRunStart: _try, ...rest } = fence
+      await ctx.db.patch(account._id, {
+        orderFence:
+          args.until === undefined
+            ? rest
+            : {
+                ...rest,
+                autoRunUntil: args.until,
+                autoRunStart: args.autoRunStart,
+              },
+      })
+    }
+  },
+})
+
+/**
  * Before a rollback to code from before the automatic reconciliation
- * (internal): removes `orderFence.autoTries` and `orderFence.autoAt` from
- * fenced accounts, which older code refuses when its schema is pushed. The
+ * (internal): removes `orderFence.autoTries`, `autoAt`, `autoDue`,
+ * `autoRunUntil` and `autoRunStart` from fenced accounts, which older code refuses when its
+ * schema is pushed. The
  * fence itself stays. Without `apply` it is a dry run that counts them.
  * One page per call; repeat with `cursor` until `isDone`.
  *
@@ -1483,7 +1762,15 @@ export const clearAutoTries = internalMutation({
     for (const account of page.page) {
       const fence = account.orderFence
       if (!fence) continue
-      if (fence.autoTries === undefined && fence.autoAt === undefined) continue
+      if (
+        fence.autoTries === undefined &&
+        fence.autoAt === undefined &&
+        fence.autoDue === undefined &&
+        fence.autoRunUntil === undefined &&
+        fence.autoRunStart === undefined
+      ) {
+        continue
+      }
       withFields++
       if (args.apply === true) {
         await ctx.db.patch(account._id, {
@@ -1525,10 +1812,12 @@ export const runApply = internalAction({
     automatic: v.optional(v.boolean()),
     /** The fence's last automatic try: its failure is logged as an alert. */
     lastTry: v.optional(v.boolean()),
+    /** When the automatic try started: only its own hold is renewed or released. */
+    autoRunStart: v.optional(v.number()),
     resume: v.optional(resumeValidator),
   },
   handler: async (ctx, args): Promise<ReconcileResult> => {
-    const { automatic, lastTry, ...rest } = args
+    const { automatic, lastTry, autoRunStart, ...rest } = args
     const lastTryFailed = () =>
       console.error(
         JSON.stringify({
@@ -1536,6 +1825,15 @@ export const runApply = internalAction({
           reader: args.reader,
         })
       )
+    // An automatic try releases its hold on the fence when it ends.
+    const release = async () => {
+      if (automatic && autoRunStart !== undefined) {
+        await ctx.runMutation(internal.chain.tabReconcile.holdAutoRun, {
+          reader: args.reader,
+          autoRunStart,
+        })
+      }
+    }
     let result: ReconcileResult
     try {
       result = await ctx.runAction(internal.chain.tabReconcile.run, {
@@ -1544,6 +1842,7 @@ export const runApply = internalAction({
       })
     } catch (error) {
       if (lastTry) lastTryFailed()
+      await release()
       throw error
     }
     if (automatic && !args.resume && result.status !== 'continuing') {
@@ -1553,13 +1852,23 @@ export const runApply = internalAction({
       )
     }
     if (lastTry && result.status === 'refused') lastTryFailed()
-    if (result.status === 'continuing') {
+    if (result.status !== 'continuing') {
+      await release()
+    } else {
+      if (automatic && autoRunStart !== undefined) {
+        await ctx.runMutation(internal.chain.tabReconcile.holdAutoRun, {
+          reader: args.reader,
+          autoRunStart,
+          until: Date.now() + AUTO_HOLD_MS,
+        })
+      }
       await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.runApply, {
         reader: args.reader,
         ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
         ...(args.writer !== undefined ? { writer: args.writer } : {}),
         ...(args.note ? { note: args.note } : {}),
         ...(automatic ? { automatic: true } : {}),
+        ...(autoRunStart !== undefined ? { autoRunStart } : {}),
         ...(lastTry ? { lastTry: true } : {}),
         resume: result.resume,
       })

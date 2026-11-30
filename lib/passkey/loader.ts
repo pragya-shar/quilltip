@@ -6,6 +6,11 @@
  * - `ready`: the code is here and a fresh challenge is held;
  * - `failed`: the code or the challenge did not come, or did not come in
  *   time (`LOAD_TIMEOUT_MS`, `BEGIN_TIMEOUT_MS`); a tap tries again;
+ * - `busy`: the server said this network has made enough accounts or
+ *   requests for now, or passkeys are busy for everyone
+ *   (`PASSKEY_BUSY_NETWORK`, `PASSKEY_BUSY_REQUESTS`, `PASSKEY_BUSY`); it
+ *   is asked again by itself after
+ *   `BUSY_RETRY_MS`, and a tap asks again at once;
  * - `unavailable`: the server refuses passkeys on this page for good
  *   (`PASSKEY_UNAVAILABLE`, `ORIGIN_NOT_ALLOWED`); no tap can change that.
  *
@@ -24,6 +29,7 @@ export type LoaderState =
   | 'loading'
   | 'ready'
   | 'failed'
+  | 'busy'
   | 'unavailable'
 
 export type LoadedFlow = {
@@ -67,12 +73,17 @@ function loadWithin(load: () => Promise<LoadedFlow>): Promise<LoadedFlow> {
 }
 
 /** Refusals no retry can change: the button says passkeys are not here. */
-const PERMANENT = new Set([
-  'PASSKEY_UNAVAILABLE',
-  'ORIGIN_NOT_ALLOWED',
-  // For the rest of the hour: a tap cannot change it, email can.
+const PERMANENT = new Set(['PASSKEY_UNAVAILABLE', 'ORIGIN_NOT_ALLOWED'])
+
+/** Answers that pass with time: the caller's network, or everyone's. */
+const BUSY = new Set([
   'PASSKEY_BUSY_NETWORK',
+  'PASSKEY_BUSY_REQUESTS',
+  'PASSKEY_BUSY',
 ])
+
+/** After a busy network answer, the challenge is asked for again this late. */
+export const BUSY_RETRY_MS = 5 * 60_000
 
 function serverCode(error: unknown): string | null {
   const data = (error as { data?: unknown } | null)?.data
@@ -86,6 +97,7 @@ export function createFlowLoader(load: () => Promise<LoadedFlow>) {
   let state: LoaderState = 'idle'
   let flow: LoadedFlow | null = null
   let gone = false
+  let retry: ReturnType<typeof setTimeout> | null = null
   const listeners = new Set<() => void>()
 
   function set(next: LoaderState) {
@@ -119,6 +131,17 @@ export function createFlowLoader(load: () => Promise<LoadedFlow>) {
         (error: unknown) => {
           if (gone) return
           const code = serverCode(error)
+          if (code && BUSY.has(code)) {
+            set('busy')
+            if (retry) clearTimeout(retry)
+            retry = setTimeout(() => {
+              retry = null
+              if (gone || state !== 'busy') return
+              state = 'idle'
+              start()
+            }, BUSY_RETRY_MS)
+            return
+          }
           set(code && PERMANENT.has(code) ? 'unavailable' : 'failed')
         }
       )
@@ -152,7 +175,7 @@ export function createFlowLoader(load: () => Promise<LoadedFlow>) {
       }
       return started
     }
-    if (state === 'failed' || state === 'idle') start()
+    if (state === 'failed' || state === 'idle' || state === 'busy') start()
     return null
   }
 
@@ -169,6 +192,8 @@ export function createFlowLoader(load: () => Promise<LoadedFlow>) {
     },
     dispose() {
       gone = true
+      if (retry) clearTimeout(retry)
+      retry = null
       flow?.dispose()
       flow = null
       listeners.clear()

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { consentFigures, keyUntil } from '@/lib/addMoney/consent'
 import { failureView } from '@/lib/addMoney/failures'
 import {
+  balanceQuickTipsLine,
+  noKeyReviewLine,
   capWords,
   consentLine,
   feeRow,
@@ -194,5 +196,38 @@ describe('wallet errors, from the existing mapping', () => {
     ).toBe(
       'Stellar testnet asked for a fee of 2 XLM, above the 1 XLM this allows. Nothing was signed.'
     )
+  })
+})
+
+describe('a browser that keeps no key', () => {
+  it('names the cure for its cause: an updated browser, or a normal window', () => {
+    expect(
+      balanceQuickTipsLine({ kind: 'unavailable', cause: 'no-lock' })
+    ).toBe('This browser cannot use quick tips. An updated browser can.')
+    expect(
+      balanceQuickTipsLine({ kind: 'unavailable', cause: 'no-storage' })
+    ).toBe(
+      'This browser cannot save what quick tips need on this device. Allowing site data for Quilltip, or another browser, may fix this.'
+    )
+    expect(noKeyReviewLine('no-lock')).toBe(
+      'This browser cannot use quick tips. An updated browser can. Adding money works as usual.'
+    )
+  })
+})
+
+describe('a refusal that cannot be tried again', () => {
+  it('offers no Try again', () => {
+    expect(
+      failureView(
+        { kind: 'refused', message: 'Wait.', retry: false },
+        { balance: null, verb: 'add' }
+      )
+    ).toEqual({ body: 'Wait. Nothing was sent.', action: 'none' })
+    expect(
+      failureView(
+        { kind: 'refused', message: 'Busy.' },
+        { balance: null, verb: 'add' }
+      )
+    ).toEqual({ body: 'Busy. Nothing was sent.', action: 'try-again' })
   })
 })

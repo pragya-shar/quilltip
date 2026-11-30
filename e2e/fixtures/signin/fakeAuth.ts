@@ -9,6 +9,8 @@ import { passwordMeetsRule } from '../../../lib/validations/password-rules'
 //   ?offline     every sign-in fails as a network error
 //   ?slow-confirm  the backend answers the new token after 1.2 s
 //   ?as-reader   the page opens signed in as reader@example.com
+//   ?auth-gate   each sign-in call waits until the test calls
+//                window.releaseAuth() (once per call)
 // A successful sign-in resolves first and the session is confirmed a
 // moment later, as with a new token the backend has not answered yet.
 
@@ -79,6 +81,10 @@ async function signIn(
   }
 ) {
   await wait(250)
+  if (params.has('auth-gate'))
+    await new Promise<void>((resolve) => {
+      ;(window as unknown as { releaseAuth?: () => void }).releaseAuth = resolve
+    })
   if (params.has('offline')) throw new TypeError('Failed to fetch')
   const email = params_.email.toLowerCase()
   // Asking for a code answers the same for any email.
@@ -135,6 +141,9 @@ async function signOut() {
   await wait(50)
   write({ ...state, authenticated: false })
 }
+
+/** The stand-in sign-in, for the passkey stand-in (passkeyFlow.ts). */
+export const fixtureSignIn = signIn
 
 export function useAuthActions() {
   return { signIn, signOut }
@@ -200,6 +209,14 @@ const currentUser = () =>
     ? { _id: 'user-reader', email: state.email }
     : null
 export function useQuery(fn?: FunctionReference<'query'>) {
+  // The throwing read fails the way convex's useQuery does for an error, so
+  // the failing-read test catches a form that goes back to it.
+  if (
+    params.get('passkey-registration') === 'error' &&
+    fn &&
+    getFunctionName(fn) === 'passkeys:registrationIsOpen'
+  )
+    throw new Error('Could not find public function')
   const wanted = (() => {
     try {
       return fn ? getFunctionName(fn) === 'users:getCurrentUser' : false
@@ -215,6 +232,70 @@ export function useQuery(fn?: FunctionReference<'query'>) {
     () => (wanted ? JSON.stringify(currentUser()) : 'undefined')
   )
   return user === 'undefined' ? undefined : JSON.parse(user)
+}
+
+// The passkey registration switch (passkeys.registrationIsOpen), through
+// the non-throwing read. `?passkey-registration=`: unset or `closed`
+// answers false; `open` answers true; `pending` never answers; `error`
+// fails as a backend without the function does; `late-open` answers true
+// after 1.5 s (window.registrationAnswered turns true then).
+const registration = params.get('passkey-registration')
+let registrationAnswered = registration !== 'late-open'
+;(window as unknown as { registrationAnswered: boolean }).registrationAnswered =
+  registrationAnswered
+if (!registrationAnswered)
+  window.setTimeout(() => {
+    registrationAnswered = true
+    ;(
+      window as unknown as { registrationAnswered: boolean }
+    ).registrationAnswered = true
+    for (const listener of listeners) listener()
+  }, 1500)
+type QueryState =
+  | { status: 'pending' }
+  | { status: 'success'; data: unknown }
+  | { status: 'error'; error: Error }
+function registrationState(): QueryState {
+  if (registration === 'pending' || !registrationAnswered)
+    return { status: 'pending' }
+  if (registration === 'error')
+    return {
+      status: 'error',
+      error: new Error('Could not find public function'),
+    }
+  return {
+    status: 'success',
+    data: registration === 'open' || registration === 'late-open',
+  }
+}
+const PENDING: QueryState = { status: 'pending' }
+let lastState: QueryState = PENDING
+export function useQuery_experimental({
+  query,
+  args,
+}: {
+  query: FunctionReference<'query'>
+  args: unknown
+}): QueryState {
+  const wanted = (() => {
+    try {
+      return getFunctionName(query) === 'passkeys:registrationIsOpen'
+    } catch {
+      return false
+    }
+  })()
+  return useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    () => {
+      if (!wanted || args === 'skip') return PENDING
+      const next = registrationState()
+      if (JSON.stringify(next) !== JSON.stringify(lastState)) lastState = next
+      return lastState
+    }
+  )
 }
 
 export function usePaginatedQuery() {

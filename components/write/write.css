@@ -664,7 +664,11 @@
   }
   .qt-write-publish {
     display: grid;
+    /* A track never wider than the sheet: a long quoted word in a refusal
+       wraps instead of widening it. */
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--qt-space-4);
+    overflow-wrap: anywhere;
   }
   /* Two lines kept under the link for its hint or its error, whichever
      shows: an answer that arrives never moves the controls below. */

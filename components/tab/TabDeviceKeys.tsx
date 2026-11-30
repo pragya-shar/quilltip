@@ -116,7 +116,7 @@ function deviceNotice(
           kind="refused"
           copy={{
             title: TAB_KEYS.pendingTitle,
-            detail: TAB_KEYS.pendingDetail,
+            detail: device.sent ? TAB_KEYS.sentDetail : TAB_KEYS.pendingDetail,
           }}
         />
       )
@@ -172,7 +172,7 @@ export function TabDeviceKeys({
     (device.kind === 'revoked' ||
       device.kind === 'other-device' ||
       device.kind === 'stopped' ||
-      device.kind === 'pending')
+      (device.kind === 'pending' && !device.sent))
   const renewSoon =
     device?.kind === 'ready' &&
     device.renewSoon &&

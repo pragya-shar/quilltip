@@ -223,6 +223,26 @@ the raising contract is not one of this deployment's, the failure is generic.
 | Tab `WithdrawLocked` (41)                                                          | Notice: withdrawal pending                                                        |
 | Anything else, or an unknown raising contract                                      | `failed`, titled "Not sent", the decoded message, ending "Nothing was sent." once |
 
+A browser without Web Locks cannot reserve a quick-tips key for one page, so
+no key is made there. A new-key operation stops before the wallet, as
+`failed`, titled "Not sent", with:
+
+> This browser cannot use quick tips. An updated browser can. Nothing was sent.
+
+A new key is reserved before the wallet opens, with the same note and locks
+as Add money (`lib/addMoney/keyReservation.ts`). While another open tab is
+setting up quick tips for the reader, the operation stops the same way, with:
+
+> Quick tips are being set up in another Quilltip tab. Finish there, or close that tab. Nothing was sent.
+
+While a request of the reader's may still register its key, it stops with:
+
+> Quick tips on this device are still being confirmed. This usually takes a few minutes. Nothing was sent.
+
+These three offer no Try again. When the locks across pages were not had this time, it stops with:
+
+> Another Quilltip tab is busy with quick tips. Nothing was sent.
+
 ### Transaction outcomes (`viewFromTxOutcome`)
 
 One mapping for every `sendContractCall` outcome: what to show, and what to

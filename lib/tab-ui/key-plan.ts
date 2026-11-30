@@ -64,7 +64,8 @@ export type DeviceKeyView =
       renewSoon: boolean
     }
   /** A key was generated here and its registration is not confirmed yet. */
-  | { kind: 'pending' }
+  /** `sent`: a request for it was sent and may still register it. */
+  | { kind: 'pending'; sent?: boolean }
   /** No key anywhere. */
   | { kind: 'none' }
   /** An active key exists, registered from another browser or device. */

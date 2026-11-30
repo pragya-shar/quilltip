@@ -32,6 +32,7 @@ import {
   acceptancePayloadBytes,
 } from '../../convex/lib/chain/voucher'
 import { hexToBytes, bytesToHex } from '../../convex/lib/chain/ids'
+import { recordOutsideEvent } from '../../convex/lib/chain/tabOutside'
 import { formatUsd, formatXlmFromStroops } from '../../lib/copy/network-status'
 import { applyV2TipEarnings } from '../../convex/lib/v2Earnings'
 import { AGGREGATE_LIMIT, countsAsPaid } from '../../convex/lib/tipReads'
@@ -3474,7 +3475,9 @@ describe('spendable balance across settler records and indexed events', () => {
       settlementId,
       result: {
         status: 'CONFIRMED',
-        txHash: 'cd'.repeat(32),
+        // The transaction of the indexed events (`tab-kit`): a settlement on
+        // chain that this deployment sent.
+        txHash: 'ab'.repeat(32),
         ledger,
         outcomes: outcomes.map((o) =>
           o.kind === 'settled'
@@ -3505,8 +3508,9 @@ describe('spendable balance across settler records and indexed events', () => {
 
   function settledEvent(
     o: Extract<Outcome, { kind: 'settled' }>,
-    options: { ledger?: number } = {}
+    options: { ledger?: number; byWriter?: boolean } = {}
   ) {
+    const { byWriter, ...rest } = options
     return ev.tabSettled(
       {
         writer: o.writer,
@@ -3514,8 +3518,9 @@ describe('spendable balance across settler records and indexed events', () => {
         paidAfter: o.paidAfter,
         gross: o.gross,
         fee: fee(o.gross),
+        byWriter,
       },
-      options
+      rest
     )
   }
 
@@ -5565,7 +5570,11 @@ describe('spendable balance across settler records and indexed events', () => {
           )
           if (!row) continue
           const r = pay(w.address, BigInt(row.cumulative))
-          if (r.o) queue.push(settledEvent(r.o, { ledger: ++chainLedger }))
+          if (r.o) {
+            queue.push(
+              settledEvent(r.o, { ledger: ++chainLedger, byWriter: true })
+            )
+          }
           await check(
             `settle_own ${w.address.slice(0, 4)} ${r.o ? r.o.gross : 'skip'}`
           )
@@ -8406,6 +8415,8 @@ describe('tab activity not accepted here (#647)', () => {
     await tip(t, s, { cents: 25 })
     const second = '11'.repeat(32)
     await declareKey(t, second)
+    // The settler's settlement below is one this deployment sent.
+    await recordSent(t)
     const events = [
       ev.deposited(READER, BigInt(2) * XLM, BigInt(12) * XLM, {
         ledger: LEDGER + 1,
@@ -8586,6 +8597,450 @@ describe('tab activity not accepted here (#647)', () => {
     // A dispatch of the acknowledged event does not reopen it.
     await expectRedispatchChangesNothing(t)
     expect((await read(s.otherAuthorId))?.rows).toHaveLength(3)
+  })
+  // A settlement through the Tab's `settle` (settler role only) of a voucher
+  // with no voucher here: a key of this deployment's settler paid what this
+  // deployment's ledger did not send.
+  const ALERT = 'CHAIN_TAB_SETTLER_UNRECORDED'
+  function settlerAlerts() {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    return () =>
+      spy.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes(`"${ALERT}"`))
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+  }
+  const SETTLER = seedAddress(78)
+  const setSettlers = (t: T, settlers: string[]) =>
+    t.run(async (ctx) => {
+      const config = await ctx.db.query('chainConfig').first()
+      await ctx.db.patch(config!._id, { tabSettlers: settlers })
+    })
+  /** A settlement this deployment sent in the kit's transaction (`ab…`). */
+  const recordSent = (
+    t: T,
+    fields: { status?: 'CONFIRMED' | 'EXPIRED'; chainEpoch?: string } = {}
+  ) =>
+    t.run(async (ctx) => {
+      await ctx.db.insert('tabSettlements', {
+        network: 'TESTNET',
+        chainEpoch: fields.chainEpoch ?? EPOCH,
+        txHash: 'ab'.repeat(32),
+        voucherIds: [],
+        gross: '0',
+        fee: '0',
+        status: fields.status ?? 'CONFIRMED',
+        createdAt: T0,
+        updatedAt: T0,
+      })
+    })
+
+  it('an orphan settlement by the settler role raises CHAIN_TAB_SETTLER_UNRECORDED once, with public ids and counts only', async () => {
+    const alerts = settlerAlerts()
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10 })
+    await setSettlers(t, [SETTLER])
+    const events = {
+      // A reader with no account here.
+      noAccount: ev.tabSettled(
+        {
+          reader: OUTSIDER,
+          cumulative: XLM,
+          paidAfter: XLM,
+          gross: XLM,
+          byWriter: false,
+        },
+        { ledger: LEDGER + 1 }
+      ),
+      // An account of this site, a key and writer with no voucher here.
+      noVoucher: ev.tabSettled(
+        {
+          keyId: 1,
+          writer: OTHER_WRITER,
+          cumulative: BigInt(2) * XLM,
+          paidAfter: BigInt(2) * XLM,
+          gross: BigInt(2) * XLM,
+          byWriter: false,
+        },
+        { ledger: LEDGER + 2 }
+      ),
+    }
+    const all = Object.values(events)
+    await ingest(t, ...all)
+    expect(await handled(t, all)).toEqual(['orphan', 'orphan'])
+
+    const raised = alerts()
+    expect(raised).toEqual([
+      {
+        code: ALERT,
+        kind: 'settled_no_account',
+        keyId: 0,
+        gross: '10000000',
+        ledger: LEDGER + 1,
+        eventId: events.noAccount.id,
+        chainEpoch: EPOCH,
+        txHash: 'ab'.repeat(32),
+        settlers: 1,
+      },
+      {
+        code: ALERT,
+        kind: 'settled_no_voucher',
+        keyId: 1,
+        gross: '20000000',
+        ledger: LEDGER + 2,
+        eventId: events.noVoucher.id,
+        chainEpoch: EPOCH,
+        txHash: 'ab'.repeat(32),
+        settlers: 1,
+      },
+    ])
+    const text = JSON.stringify(raised)
+    for (const address of [READER, WRITER, OTHER_WRITER, OUTSIDER, SETTLER]) {
+      expect(text).not.toContain(address)
+    }
+    expect(text).not.toContain(String(s.authorId))
+
+    // Once per event, like the record: a backfill and a forced re-dispatch
+    // raise nothing new.
+    await ingest(t, ...all)
+    await forceRedispatch(t)
+    expect(alerts()).toHaveLength(2)
+  })
+
+  it('an orphan settlement by a writer (settle_own) is recorded but raises no settler alert', async () => {
+    const alerts = settlerAlerts()
+    const lines = outsideLog()
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10 })
+    await setSettlers(t, [SETTLER])
+    const events = [
+      ev.tabSettled(
+        {
+          reader: OUTSIDER,
+          cumulative: XLM,
+          paidAfter: XLM,
+          gross: XLM,
+          byWriter: true,
+        },
+        { ledger: LEDGER + 1 }
+      ),
+      ev.tabSettled(
+        {
+          keyId: 1,
+          writer: OTHER_WRITER,
+          cumulative: XLM,
+          paidAfter: XLM,
+          gross: XLM,
+          byWriter: true,
+        },
+        { ledger: LEDGER + 2 }
+      ),
+    ]
+    await ingest(t, ...events)
+    expect(await handled(t, events)).toEqual(['orphan', 'orphan'])
+    expect(lines().map((l) => l.kind)).toEqual([
+      'settled_no_account',
+      'settled_no_voucher',
+    ])
+    expect(alerts()).toEqual([])
+    void s
+  })
+
+  it('a settlement by the settler of a voucher this deployment accepted raises no alert', async () => {
+    const alerts = settlerAlerts()
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10 })
+    await setSettlers(t, [SETTLER])
+    await recordSent(t)
+    const settled = ev.tabSettled(
+      {
+        cumulative: BigInt(1_000_000),
+        paidAfter: BigInt(1_000_000),
+        gross: BigInt(1_000_000),
+        byWriter: false,
+      },
+      { ledger: LEDGER + 1 }
+    )
+    await ingest(t, settled)
+    expect(await handled(t, [settled])).toEqual(['done'])
+    expect((await voucherRow(t)).paidOnChain).toBe('1000000')
+    expect(await outsideRows(t)).toEqual([])
+    expect(alerts()).toEqual([])
+    void s
+  })
+
+  it('without a refresh of this epoch the alert still names the event, with settlers null', async () => {
+    const alerts = settlerAlerts()
+    const t = convexTest(schema, modules)
+    await seed(t)
+    await t.run(async (ctx) => {
+      const config = await ctx.db.query('chainConfig').first()
+      await ctx.db.patch(config!._id, { chainEpoch: 'another-epoch' })
+    })
+    const orphan = ev.tabSettled(
+      {
+        reader: OUTSIDER,
+        cumulative: XLM,
+        paidAfter: XLM,
+        gross: XLM,
+        byWriter: false,
+      },
+      { ledger: LEDGER + 1 }
+    )
+    await ingest(t, orphan)
+    expect(alerts()).toEqual([
+      expect.objectContaining({
+        kind: 'settled_no_account',
+        eventId: orphan.id,
+        settlers: null,
+      }),
+    ])
+  })
+
+  // A settlement by the settler role of a voucher this deployment holds, in a
+  // transaction it did not send: the case a copy of the settler key gives.
+  const settlerEvent = (o: { ledger?: number; byWriter?: boolean } = {}) =>
+    ev.tabSettled(
+      {
+        cumulative: BigInt(1_000_000),
+        paidAfter: BigInt(1_000_000),
+        gross: BigInt(1_000_000),
+        byWriter: o.byWriter ?? false,
+      },
+      { ledger: o.ledger ?? LEDGER + 1 }
+    )
+
+  it('a settler settlement of a voucher held here, in a transaction this deployment did not send, is recorded and alerts once', async () => {
+    const alerts = settlerAlerts()
+    const lines = outsideLog()
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10 })
+    await setSettlers(t, [SETTLER])
+    // A settlement of this epoch with another transaction.
+    await t.run(async (ctx) => {
+      await ctx.db.insert('tabSettlements', {
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        txHash: 'ef'.repeat(32),
+        voucherIds: [],
+        gross: '0',
+        fee: '0',
+        status: 'CONFIRMED',
+        createdAt: T0,
+        updatedAt: T0,
+      })
+    })
+    const settled = settlerEvent()
+    await ingest(t, settled)
+
+    // The settlement is applied as always.
+    expect(await handled(t, [settled])).toEqual(['done'])
+    expect((await voucherRow(t)).paidOnChain).toBe('1000000')
+    const acct = await account(t)
+    const rows = await outsideRows(t)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      kind: 'settled_not_sent',
+      eventId: settled.id,
+      tabAccountId: acct._id,
+      keyId: 0,
+      gross: '1000000',
+      cumulative: '1000000',
+      acceptedCumulative: '1000000',
+      byWriter: false,
+      txHash: 'ab'.repeat(32),
+    })
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        kind: 'settled_not_sent',
+        cumulative: '1000000',
+        acceptedCumulative: '1000000',
+        byWriter: false,
+      }),
+    ])
+    const raised = alerts()
+    expect(raised).toEqual([
+      {
+        code: ALERT,
+        kind: 'settled_not_sent',
+        keyId: 0,
+        gross: '1000000',
+        ledger: LEDGER + 1,
+        eventId: settled.id,
+        chainEpoch: EPOCH,
+        txHash: 'ab'.repeat(32),
+        settlers: 1,
+      },
+    ])
+    const text = JSON.stringify(raised)
+    for (const address of [READER, WRITER, SETTLER]) {
+      expect(text).not.toContain(address)
+    }
+    expect(text).not.toContain(String(acct._id))
+
+    // Once: a backfill, a replay and a forced re-dispatch add nothing.
+    await ingest(t, settled)
+    await forceRedispatch(t)
+    expect(await outsideRows(t)).toHaveLength(1)
+    expect(alerts()).toHaveLength(1)
+  })
+
+  it('no record when the transaction is one this deployment sent, whatever the status of its settlement', async () => {
+    for (const status of ['CONFIRMED', 'EXPIRED'] as const) {
+      const alerts = settlerAlerts()
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      await tip(t, s, { cents: 10 })
+      await recordSent(t, { status })
+      const settled = settlerEvent()
+      await ingest(t, settled)
+      await forceRedispatch(t)
+      expect(await outsideRows(t), status).toEqual([])
+      expect(alerts(), status).toEqual([])
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('a transaction hash of another epoch does not count as sent here', async () => {
+    const alerts = settlerAlerts()
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10 })
+    await recordSent(t, { chainEpoch: 'testnet-tab-before-reset' })
+    await ingest(t, settlerEvent())
+    expect((await outsideRows(t)).map((r) => r.kind)).toEqual([
+      'settled_not_sent',
+    ])
+    expect(alerts()).toHaveLength(1)
+  })
+
+  /** Opens a settlement of the reader's voucher, as the settler run does. */
+  async function openSettlement(t: T) {
+    const voucher = await voucherRow(t)
+    // Settlement selection waits for the pair to be due.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(voucher._id, { settleQueue: 'ready' })
+    })
+    return t.mutation(internal.tabSettlement.begin, {
+      voucherIds: [voucher._id],
+      cumulatives: [voucher.cumulative],
+      submitter: READER,
+      maxTime: Math.floor(T0 / 1000) + 300,
+    })
+  }
+
+  it('no record while a settlement that lists the voucher is open without a hash, as a relayer may leave it', async () => {
+    for (const status of ['PREPARED', 'SUBMITTED'] as const) {
+      const alerts = settlerAlerts()
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      await tip(t, s, { cents: 10 })
+      const settlementId = await openSettlement(t)
+      await t.run(async (ctx) => {
+        await ctx.db.patch(settlementId, { status })
+      })
+      const open = await t.run((ctx) => ctx.db.get(settlementId))
+      expect(open).toMatchObject({ status })
+      expect(open!.txHash, status).toBeUndefined()
+
+      await ingest(t, settlerEvent())
+      expect(await outsideRows(t), status).toEqual([])
+      expect(alerts(), status).toEqual([])
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('an open settlement with its own hash does not cover another transaction for the same voucher', async () => {
+    for (const status of ['PREPARED', 'SUBMITTED'] as const) {
+      const alerts = settlerAlerts()
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      await tip(t, s, { cents: 10 })
+      const settlementId = await openSettlement(t)
+      // The local-key submitter stores its hash before it sends.
+      await t.run(async (ctx) => {
+        await ctx.db.patch(settlementId, { status, txHash: 'ef'.repeat(32) })
+      })
+
+      // Another holder of the key settles the same voucher in another
+      // transaction (the kit's `ab…`) while ours is open.
+      const other = settlerEvent()
+      await ingest(t, other)
+      expect(
+        (await outsideRows(t)).map((r) => [r.kind, r.eventId]),
+        status
+      ).toEqual([['settled_not_sent', other.id]])
+      expect(
+        alerts().map((a) => a.kind),
+        status
+      ).toEqual(['settled_not_sent'])
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('a writer settle_own of a voucher held here is not a settler settlement', async () => {
+    const alerts = settlerAlerts()
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10 })
+    await ingest(t, settlerEvent({ byWriter: true }))
+    expect(await outsideRows(t)).toEqual([])
+    expect(alerts()).toEqual([])
+  })
+
+  it('a settler settlement above the accepted amount alerts; the same by a writer does not', async () => {
+    for (const byWriter of [false, true]) {
+      const alerts = settlerAlerts()
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      await tip(t, s, { cents: 10 })
+      await recordSent(t)
+      const above = ev.tabSettled(
+        {
+          cumulative: BigInt(5_000_000),
+          paidAfter: BigInt(5_000_000),
+          gross: BigInt(5_000_000),
+          byWriter,
+        },
+        { ledger: LEDGER + 1 }
+      )
+      await ingest(t, above)
+      expect((await outsideRows(t)).map((r) => r.kind)).toEqual([
+        'settled_above_accepted',
+      ])
+      expect(
+        alerts().map((a) => a.kind),
+        `byWriter ${byWriter}`
+      ).toEqual(byWriter ? [] : ['settled_above_accepted'])
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('a record without byWriter (an event stored before the field) raises no settler alert', async () => {
+    const alerts = settlerAlerts()
+    const t = convexTest(schema, modules)
+    await seed(t)
+    const orphan = settlerEvent()
+    await ingest(t, orphan)
+    // The kind and fields of an orphan, but stored without `by_writer`.
+    await t.run(async (ctx) => {
+      const doc = (await ctx.db.query('chainEvents').collect()).find(
+        (r) => r.eventId === orphan.id
+      )!
+      await recordOutsideEvent(
+        ctx,
+        { doc: { ...doc, eventId: 'no-by-writer' }, role: 'tab', now: T0 },
+        { kind: 'settled_no_account', keyId: 0, gross: XLM }
+      )
+    })
+    expect(
+      (await outsideRows(t)).filter((r) => r.eventId === 'no-by-writer')
+    ).toHaveLength(1)
+    expect(alerts().filter((a) => a.eventId === 'no-by-writer')).toEqual([])
   })
 })
 

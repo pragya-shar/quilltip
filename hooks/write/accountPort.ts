@@ -32,6 +32,10 @@ export type Refusal = {
   maxValueDepth?: number
   maxItems?: number
   reason?: string
+  /** `document-not-readable`: the part readers would not see, in words. */
+  part?: string
+  /** `document-not-readable`: what the reader would change, in a sentence. */
+  problem?: string
 }
 
 export function refusalCode(error: unknown): Refusal | null {
@@ -52,6 +56,8 @@ export function refusalCode(error: unknown): Refusal | null {
     ...number('maxValueDepth'),
     ...number('maxItems'),
     ...(typeof d.reason === 'string' ? { reason: d.reason } : {}),
+    ...(typeof d.part === 'string' ? { part: d.part } : {}),
+    ...(typeof d.problem === 'string' ? { problem: d.problem } : {}),
   }
 }
 

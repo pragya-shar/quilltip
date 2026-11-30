@@ -24,6 +24,12 @@ export type SentKeyRequest = {
   hash: string
   /** Unix seconds: the request's time bound on the network. */
   maxTime: number
+  /**
+   * Noted before the wallet signs, and not sent yet: it counts only while
+   * the page that holds its key is open (`keyReservation.ts`), and never
+   * for the device's own state. Promoted at the send (`promoteSentKey`).
+   */
+  approving?: boolean
 }
 
 /** After its time bound, how long a sent key may wait for the server's list. */
@@ -48,7 +54,8 @@ function isRequest(value: unknown): value is SentKeyRequest {
     !!v &&
     typeof v.publicKey === 'string' &&
     typeof v.hash === 'string' &&
-    Number.isInteger(v.maxTime)
+    Number.isInteger(v.maxTime) &&
+    (v.approving === undefined || typeof v.approving === 'boolean')
   )
 }
 
@@ -103,6 +110,29 @@ export function noteSentKey(
   const same = notes.find((r) => r.publicKey === publicKey)
   if (same) return same.hash === request.hash
   return write(tab, reader, [...notes, { ...request, publicKey }], storage)
+}
+
+/**
+ * The request is being sent: its note counts from now on, whatever page
+ * holds its key. False when it could not be written.
+ */
+export function promoteSentKey(
+  tab: string,
+  reader: string,
+  publicKey: string,
+  storage: Storage | null = safeLocalStorage()
+): boolean {
+  const key = publicKey.toLowerCase()
+  const notes = sentKeyRequests(tab, reader, storage)
+  if (!notes.some((r) => r.publicKey === key)) return false
+  return write(
+    tab,
+    reader,
+    notes.map((r) =>
+      r.publicKey === key ? { ...r, approving: undefined } : r
+    ),
+    storage
+  )
 }
 
 /** The request is over: refused by the network, or its key is bound. */
@@ -175,7 +205,9 @@ export function keysThatCount<K extends HeldKey>(
       k.keyIds.length > 0 ||
       sent.some(
         (r) =>
-          r.publicKey === k.publicKey.toLowerCase() && stillConfirming(r, now)
+          !r.approving &&
+          r.publicKey === k.publicKey.toLowerCase() &&
+          stillConfirming(r, now)
       )
   )
 }

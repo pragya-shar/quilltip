@@ -143,7 +143,10 @@ function publishableReadingContent(content: unknown, coverImage?: string) {
   if (reading.ok || reading.code === 'image-not-allowed') {
     assertPublishableImages({ content, coverImage })
   }
-  if (!reading.ok) throw new ConvexError(publishRefusalMessage(reading.code))
+  if (!reading.ok)
+    throw new ConvexError(
+      publishRefusalMessage(reading.code, reading.part, reading.problem)
+    )
   if (!tiptapJsonHasNonEmptyText(reading.content)) {
     throw new ConvexError('Cannot publish: article body is empty')
   }

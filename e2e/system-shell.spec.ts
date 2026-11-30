@@ -172,7 +172,7 @@ test('the balance opens the Pocket over the page and gives focus back', async ({
   await expect(pocket.getByText('Ready to tip')).toBeVisible()
   await expect(
     pocket.getByText(
-      'Quilltip runs on Stellar testnet. Tips are practice money.'
+      'Quilltip runs on Stellar testnet. Tips have no cash value.'
     )
   ).toBeVisible()
   await expect(pocket.getByRole('heading', { name: 'Balance' })).toBeFocused()

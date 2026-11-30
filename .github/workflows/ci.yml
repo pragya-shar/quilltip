@@ -114,7 +114,7 @@ jobs:
   quality:
     name: Lint & Typecheck
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
 
@@ -138,6 +138,11 @@ jobs:
 
       - name: Lint
         run: bun run lint
+
+      # Right after Lint, so a type fault fails in the first minutes and is
+      # never the step the job's time limit cuts.
+      - name: Typecheck
+        run: bun run typecheck
 
       - name: Bun version guard
         run: bun scripts/check-bun-version.ts
@@ -168,9 +173,6 @@ jobs:
 
       - name: Dependency compatibility regressions
         run: bun run test:dependency-compatibility
-
-      - name: Typecheck
-        run: bun run typecheck
 
   # Checks that need a production build, on one runner: the build with
   # placeholder settings, then against the local fixture backend

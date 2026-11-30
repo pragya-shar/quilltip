@@ -39,8 +39,22 @@ export type PasskeyAccount = {
   /** The account's contract address on `network`. */
   contractId: string
   network: string
-  /** True once its creation is confirmed and it is the user's verified address. */
+  /**
+   * True once its creation is confirmed (stage `deployed`). The step that
+   * records it (`markDeployed`) also makes the address the user's verified
+   * address, unless another user holds it, which ends in `conflict` instead.
+   */
   deployed: boolean
+  /** Where its deploy stands: still `pending` or `deploying`, or `failed`. */
+  stage: 'pending' | 'deploying' | 'deployed' | 'failed'
+  /**
+   * `failed` with an automatic retry still to come (`recordFailed`): the
+   * deploy is not over, so the account may yet open. False in every other
+   * stage, and for a failure with no retry left.
+   */
+  willRetry: boolean
+  /** When the passkey and its account were written, ms since the epoch. */
+  createdAt: number
 }
 
 /**
@@ -92,6 +106,9 @@ export async function passkeyAccountOf(
       contractId: a.contractId,
       network: a.network,
       deployed: a.stage === 'deployed',
+      stage: a.stage,
+      willRetry: a.stage === 'failed' && a.retrying === true,
+      createdAt: row.createdAt,
     }
   }
   return null

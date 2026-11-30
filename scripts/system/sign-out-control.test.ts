@@ -17,8 +17,11 @@ beforeEach(() => {
   document.body.appendChild(host)
   root = createRoot(host)
 })
-afterEach(() => {
+afterEach(async () => {
   act(() => root.unmount())
+  // A sheet's exit ends 200 ms after it closes (system/components/useModal):
+  // let it end here, before this file's environment is torn down.
+  await act(() => new Promise((done) => setTimeout(done, 250)))
   host.remove()
 })
 

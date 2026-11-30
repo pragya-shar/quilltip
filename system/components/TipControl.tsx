@@ -11,11 +11,14 @@ import {
   amountChoosable,
   buttonAmount,
   labelAmount,
+  phaseShown,
   pressHoldAfter,
   tipButtonParts,
   tipNote,
   type TipControlPhase,
 } from '../money/tip'
+import { loadedOutcomes } from '../money/outcomeRegistry'
+import type { TipOutcome } from '../money/tipOutcome'
 import { Icon } from './Icon'
 import { Spinner } from './Spinner'
 
@@ -40,7 +43,8 @@ export type TipHold = {
 }
 
 export type TipControlProps = {
-  /** `useTip(...).state` from hooks/payments. */
+  /** `useTip(...).state` from hooks/payments, as it is: a `failed` phase
+   * with a code is drawn by the code's outcome (`phaseShown`). */
   state: TipControlPhase
   /** The amount the button states and sends. Null when none fits. */
   amount: MoneyValue | null
@@ -50,6 +54,17 @@ export type TipControlProps = {
   /** Sends the chosen amount, or retries after a failure: the amount is
    * the one the button states (`buttonAmount`). */
   onTip: (amount: MoneyValue) => void
+  /** The amount (cents) a press made before the page scripts run may be
+   * held for (shell/earlyTip.ts): rendered as `data-early-tip` on the
+   * button. Only for the first paint; the caller stops passing it once it
+   * has taken any such press. */
+  earlyPress?: number
+  /** After a tip that could not be confirmed here: the reader chose to
+   * tip again (a new tip). Without it, no "Tip again" is offered. */
+  onTipAgain?: () => void
+  /** After a tip that could not be confirmed here: the main button opens
+   * Balance with this. */
+  onShowBalance?: () => void
   /** Opens the add-money sheet when the balance is short. */
   onAddMoney?: () => void
   /** After a failure: leaves it, back to idle ("Not now"). */
@@ -109,11 +124,14 @@ const PRESS_LATCH_MS = 1000
  * key is refused, and a press waits for the phase to change.
  */
 export function TipControl({
-  state,
+  state: given,
   amount,
   amounts,
   onAmountChange,
   onTip,
+  earlyPress,
+  onTipAgain,
+  onShowBalance,
   onAddMoney,
   onNotNow,
   recipient,
@@ -126,6 +144,25 @@ export function TipControl({
   onOpenBalance,
   className,
 }: TipControlProps) {
+  // Only a confirmed refusal reads "not charged"; any other coded failure
+  // is checking. The outcome table is not in the page's first load: the
+  // money layer that reports a failure has loaded it, else the control
+  // loads it with the first coded failure, reading as checking until then.
+  const [outcomeOf, setOutcomeOf] = useState<
+    ((code: string) => TipOutcome) | null
+  >(loadedOutcomes)
+  const coded = given.phase === 'failed' && given.code !== undefined
+  useEffect(() => {
+    if (!coded || outcomeOf) return
+    let current = true
+    void import('../money/tipOutcome').then((table) => {
+      if (current) setOutcomeOf(() => table.tipOutcome)
+    })
+    return () => {
+      current = false
+    }
+  }, [coded, outcomeOf])
+  const state = phaseShown(given, outcomeOf)
   const trayId = useId()
   const noteId = useId()
   const [trayOpen, setTrayOpen] = useState(false)
@@ -210,7 +247,11 @@ export function TipControl({
       // it follows only while it is still the control's.
       if (started) owned.current = true
       if (owned.current) focusDestination(status.current)
-    } else if (state.phase === 'failed' || state.phase === 'found') {
+    } else if (
+      state.phase === 'failed' ||
+      state.phase === 'found' ||
+      state.phase === 'unconfirmed'
+    ) {
       owned.current = true
       focusDestination(note.current)
     } else if (
@@ -284,6 +325,11 @@ export function TipControl({
     setCancelled(false)
     if (state.phase === 'needs-funds') {
       onAddMoney?.()
+      return
+    }
+    // Could not be confirmed: the main button opens Balance, never a tip.
+    if (state.phase === 'unconfirmed') {
+      ;(onShowBalance ?? onOpenBalance)?.()
       return
     }
     // The amount the button states is the one a press sends.
@@ -460,12 +506,27 @@ export function TipControl({
             className="qt-tip__button"
             aria-disabled={inert || undefined}
             aria-describedby={noteText ? noteId : undefined}
+            data-early-tip={earlyPress}
             onKeyDown={refuseRepeat}
             onClick={press}
           >
             {face}
           </button>
         )}
+        {state.phase === 'unconfirmed' && onTipAgain ? (
+          <button
+            type="button"
+            className="qt-tip__again"
+            onKeyDown={refuseRepeat}
+            onClick={() => {
+              if (latch.current !== null) return
+              latch.current = window.setTimeout(releaseLatch, PRESS_LATCH_MS)
+              onTipAgain()
+            }}
+          >
+            {`Tip ${labelAmount(buttonAmount(state, amount) ?? state.amount)} again`}
+          </button>
+        ) : null}
         {holding && hold ? (
           <button
             type="button"

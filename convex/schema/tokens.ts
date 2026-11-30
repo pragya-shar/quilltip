@@ -12,8 +12,9 @@ import { chainNetworkValidator } from '../lib/chain/schema'
  * contract, so each token's tips are offered only while its own contract is
  * ready.
  *
- * Not yet spread into `convex/schema.ts`: nothing reads or writes it until
- * the config refresh is taught to follow every balance contract.
+ * Registered, and empty until the config refresh writes one row per
+ * balance contract. Nothing on the tip path reads it: today's tips use
+ * `chainConfig` alone.
  */
 export const tabContractStateFields = {
   network: chainNetworkValidator,

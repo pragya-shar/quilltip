@@ -1,0 +1,201 @@
+/* Search (`/search`). Tokens only. */
+@layer base, components, surfaces;
+
+@layer surfaces {
+  .qt-search {
+    padding-block-end: var(--qt-space-10);
+  }
+  .qt-search__form {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-2);
+    margin-block: var(--qt-space-2) var(--qt-space-6);
+  }
+  .qt-search__field {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--qt-space-2);
+    min-width: 0;
+    min-height: var(--qt-control-h);
+    padding-inline: var(--qt-space-4);
+    border: 1px solid var(--qt-line-strong);
+    border-radius: var(--qt-radius-pill);
+    background: var(--qt-sunk);
+    color: var(--qt-ink-2);
+  }
+  .qt-search__field:focus-within {
+    outline: var(--qt-focus-width) solid var(--qt-focus);
+    outline-offset: var(--qt-focus-offset);
+  }
+  .qt-search__field input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: none;
+    color: var(--qt-ink);
+    /* 16 px or more: a phone does not zoom into the field. */
+    font-size: max(1rem, var(--qt-text-ui-l));
+    outline: none;
+  }
+  .qt-search__field input::-webkit-search-cancel-button {
+    display: none;
+  }
+  .qt-search__hint,
+  .qt-search__none p {
+    margin: 0;
+    padding-inline: var(--qt-space-1);
+    color: var(--qt-ink-2);
+  }
+  .qt-search__none {
+    padding-block: var(--qt-space-8);
+    text-align: center;
+  }
+  .qt-search__none > .qt-heading {
+    margin: 0 0 var(--qt-space-2);
+    overflow-wrap: anywhere;
+  }
+  .qt-search__section + .qt-search__section {
+    margin-block-start: var(--qt-space-6);
+  }
+  .qt-search section > .qt-heading {
+    margin: 0 var(--qt-space-1) var(--qt-space-2);
+    color: var(--qt-ink-2);
+  }
+  .qt-search__list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border-block-start: 1px solid var(--qt-line);
+  }
+  .qt-search__item {
+    position: relative;
+    /* WebKit gives a list item text-align: -webkit-match-parent, resolved
+     * to left in a left-to-right list and inherited, so right-to-left text
+     * started at the left. */
+    text-align: start;
+    padding: var(--qt-space-5) var(--qt-space-1);
+    border-block-end: 1px solid var(--qt-line);
+  }
+  .qt-search__title {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .qt-search__title.qt-heading[data-variant='title'] {
+    font-size: 1.25rem;
+  }
+  /* A title stops at three lines and a first sentence at two; both are
+   * read whole on the article. Stored text sets its own direction (dir from
+   * its first letter); right-to-left text is a plain block cut at its last
+   * line, so its lines start at the right in WebKit too. */
+  .qt-search__clamp,
+  .qt-search__name,
+  .qt-search__first {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    unicode-bidi: plaintext;
+  }
+  .qt-search__clamp {
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
+  .qt-search__first {
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+  .qt-search__clamp[dir='rtl'],
+  .qt-search__name[dir='rtl'],
+  .qt-search__first[dir='rtl'] {
+    display: block;
+    -webkit-line-clamp: none;
+    line-clamp: none;
+  }
+  .qt-search__clamp[dir='rtl'] {
+    max-height: 3lh;
+  }
+  .qt-search__first[dir='rtl'] {
+    max-height: 2lh;
+  }
+  /* A row's link covers it: a tap anywhere opens the article (its Read
+   * more) or the writer's page (their name). */
+  .qt-search__link {
+    color: var(--qt-ink);
+    text-decoration: none;
+  }
+  .qt-search__link::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+  .qt-search__link:focus-visible {
+    outline: none;
+  }
+  .qt-search__item:has(.qt-search__link:focus-visible) {
+    outline: var(--qt-focus-width) solid var(--qt-focus);
+    outline-offset: calc(-1 * var(--qt-focus-width));
+  }
+  .qt-search__by {
+    /* The containing block of its visually hidden separator, so the clip
+     * holds it too. */
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .qt-search__read {
+    flex-shrink: 0;
+    display: inline-block;
+    line-height: var(--qt-hit);
+    font-size: var(--qt-text-ui);
+    font-weight: var(--qt-weight-ui-strong);
+  }
+  .qt-search__first {
+    margin: var(--qt-space-2) 0 var(--qt-space-3);
+    font-family: var(--qt-font-read);
+    font-size: var(--qt-text-ui-l);
+    line-height: var(--qt-lh-read);
+    color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
+  }
+  .qt-search__meta {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-2);
+    margin: 0;
+    font-size: var(--qt-text-ui-s);
+    color: var(--qt-ink-3);
+    overflow-wrap: anywhere;
+  }
+
+  /* A writer: picture, name, handle on one row; a tap anywhere opens
+   * their page. */
+  .qt-search__writer {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-3);
+    padding-block: var(--qt-space-3);
+  }
+  .qt-search__who {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .qt-search__name {
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+    font-weight: var(--qt-weight-ui-strong);
+  }
+  .qt-search__name[dir='rtl'] {
+    max-height: 1lh;
+  }
+  .qt-search__handle {
+    font-size: var(--qt-text-ui-s);
+    color: var(--qt-ink-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
