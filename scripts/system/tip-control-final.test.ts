@@ -82,3 +82,34 @@ describe('a refusal no retry can change', () => {
     expect(host.querySelector('[role="status"]')?.textContent).toBe('')
   })
 })
+
+describe('the idle button, disabled for the rest of the page view', () => {
+  it('keeps its label, takes no press, and offers no amount control', () => {
+    const onTip = vi.fn()
+    const two = { cents: 200, display: '$2' }
+    act(() =>
+      root.render(
+        createElement(TipControl, {
+          state: { phase: 'idle' },
+          amount: one,
+          amounts: [one, two],
+          onAmountChange: () => {},
+          recipient: 'Mara Quinn',
+          onTip,
+          disabled: true,
+        } as never)
+      )
+    )
+    const button = host.querySelector<HTMLButtonElement>('.qt-tip__button')!
+    expect(button.textContent).toContain('Tip')
+    expect(button.textContent).toContain('$1')
+    expect(button.getAttribute('aria-disabled')).toBe('true')
+    act(() => button.click())
+    expect(onTip).not.toHaveBeenCalled()
+    expect(
+      [...host.querySelectorAll('button')].some((b) =>
+        (b.getAttribute('aria-label') ?? '').startsWith('Change amount')
+      )
+    ).toBe(false)
+  })
+})

@@ -239,9 +239,13 @@ export function tipNote(state: TipControlPhase): string | null {
 export const TIP_REFUSED_WORDS =
   'That tip did not go through. You were not charged.'
 
+/** A refusal no retry can change (`final`), in short: what a page shows
+ * after the reader moved on (Keep reading), in its own place. */
+export const TIP_FINAL_REFUSAL_SHORT =
+  'Tips on this article are not working right now.'
+
 /** The note for a refusal no retry can change (`final`). */
-export const TIP_FINAL_REFUSAL_WORDS =
-  'Tips on this article are not working right now. Nothing was sent. You were not charged.'
+export const TIP_FINAL_REFUSAL_WORDS = `${TIP_FINAL_REFUSAL_SHORT} Nothing was sent. You were not charged.`
 
 /** The note for a tip whose outcome could not be confirmed here. */
 export const TIP_UNCONFIRMED_WORDS =

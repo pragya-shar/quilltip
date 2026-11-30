@@ -1352,6 +1352,37 @@ test('after a refusal the button states the amount chosen since', async ({
   ).toBeVisible()
 })
 
+test('a refusal no retry can change offers only Keep reading, and says why once', async ({
+  page,
+}) => {
+  await open(page)
+  const specimen = page.locator(
+    '[data-specimen="Refused for good: no retry can change it"]'
+  )
+  await expect(specimen.getByRole('button')).toHaveText(['Keep reading'])
+  await expect(specimen.locator('.qt-tip__note')).toHaveText(
+    'Tips on this article are not working right now. Nothing was sent. You were not charged.'
+  )
+  await expect(specimen.getByRole('status')).toHaveText(
+    'Tips on this article are not working right now. Nothing was sent. You were not charged.'
+  )
+})
+
+test('the tip button disabled for the page view keeps its label and takes no press', async ({
+  page,
+}) => {
+  await open(page)
+  const specimen = page.locator(
+    '[data-specimen="Disabled for the page view, after Keep reading"]'
+  )
+  const button = specimen.locator('.qt-tip__button')
+  await expect(button).toHaveText(/Tip Tomás\s*\$1/)
+  await expect(button).toHaveAttribute('aria-disabled', 'true')
+  await expect(
+    specimen.getByRole('button', { name: /^Change amount/ })
+  ).toHaveCount(0)
+})
+
 test('an empty place can be a section heading', async ({ page }) => {
   await open(page)
   await expect(

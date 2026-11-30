@@ -67,8 +67,13 @@ export type TipControlProps = {
   onShowBalance?: () => void
   /** Opens the add-money sheet when the balance is short. */
   onAddMoney?: () => void
-  /** After a failure: leaves it, back to idle ("Not now"). */
+  /** After a failure: leaves it, back to idle ("Not now"; "Keep reading"
+   * after a refusal no retry can change). */
   onNotNow?: () => void
+  /** Draws the idle button with its label, but it takes no press and the
+   * amount control is off: for the rest of a page view after a refusal no
+   * retry can change, while the page says why in its own place. */
+  disabled?: boolean
   /** The writer's full name, for what a screen reader hears. */
   recipient: string
   /** The name on the button ("Tip Tomás $1"); the first word of
@@ -134,6 +139,7 @@ export function TipControl({
   onShowBalance,
   onAddMoney,
   onNotNow,
+  disabled = false,
   recipient,
   recipientFirstName,
   target = 'article',
@@ -216,7 +222,8 @@ export function TipControl({
     state.phase === 'sent' ||
     (state.phase === 'other' && state.busy)
   const stuck = state.phase === 'needs-funds' && !onAddMoney
-  const inert = state.phase === 'offline' || Boolean(unavailable) || stuck
+  const inert =
+    state.phase === 'offline' || Boolean(unavailable) || stuck || disabled
   const parts = unavailable
     ? { words: unavailable, amount: null }
     : tipButtonParts(state, amount, target, recipientFirstName ?? recipient)
@@ -447,7 +454,7 @@ export function TipControl({
             Cancel
           </button>
         ) : null}
-        {!unavailable && !busy && amountChoosable(state) ? (
+        {!unavailable && !disabled && !busy && amountChoosable(state) ? (
           <button
             ref={amountButton}
             type="button"
