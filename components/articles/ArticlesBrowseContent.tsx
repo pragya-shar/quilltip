@@ -76,7 +76,7 @@ export function ArticlesBrowseContent({
 
   const articles = mapListArticlesToDisplay(result.articles)
   const pagination = buildPagination(result)
-  const contextMessage = getBrowseContextMessage(view, result.browseMeta)
+  const contextMessage = getBrowseContextMessage(view, result.browseMeta, sort)
 
   const handlePageChange = (page: number) => {
     router.push(

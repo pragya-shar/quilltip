@@ -186,24 +186,54 @@ export function ArticlesBrowseDiscoveryHeader({
   )
 }
 
+/** The line above the articles of a tip-ordered view or sort. */
+export const BROWSE_CONTEXT = {
+  featured: 'Reader-supported stories with the most tips.',
+  featuredNone:
+    'No reader-supported stories yet. Showing recently published articles.',
+  featuredStopped:
+    'Featured cannot be shown right now. Showing recently published articles.',
+  featuredPartial:
+    'Reader-supported stories. Some tips could not be counted right now.',
+  trending: 'Trending by tips and highlights.',
+  trendingNone:
+    'No engagement signals yet. Showing recently published articles.',
+  orderIncomplete:
+    'Some tips could not be counted right now, so this order may be incomplete.',
+} as const
+
+/**
+ * The line for a listing, from its browse meta. Every path that lists
+ * articles (the server listing, the indexed reading room and the client
+ * scan) sorts through `applyBrowseOrder`, which passes `rankingWindowShort`
+ * on: the tip counts stopped before every article in the window was counted
+ * (#939). A stop is not a zero: after one, no line says that no story has
+ * reader support, or that the order is by the most tips.
+ */
 export function getBrowseContextMessage(
   view: BrowseView,
   browseMeta?: {
     featuredFallback?: boolean
     trendingFallback?: boolean
-  }
+    rankingWindowShort?: boolean
+  },
+  sort?: BrowseSort
 ): string | null {
-  if (browseMeta?.featuredFallback) {
-    return 'No reader-supported stories yet. Showing recently published articles.'
-  }
-  if (browseMeta?.trendingFallback) {
-    return 'No engagement signals yet. Showing recently published articles.'
-  }
+  const stopped = browseMeta?.rankingWindowShort === true
   if (view === 'featured') {
-    return 'Reader-supported stories with the most tips.'
+    if (browseMeta?.featuredFallback) {
+      return stopped
+        ? BROWSE_CONTEXT.featuredStopped
+        : BROWSE_CONTEXT.featuredNone
+    }
+    return stopped ? BROWSE_CONTEXT.featuredPartial : BROWSE_CONTEXT.featured
   }
   if (view === 'trending') {
-    return 'Trending by tips and highlights.'
+    if (stopped) return BROWSE_CONTEXT.orderIncomplete
+    return browseMeta?.trendingFallback
+      ? BROWSE_CONTEXT.trendingNone
+      : BROWSE_CONTEXT.trending
   }
+  if (sort === 'most_tipped' && stopped) return BROWSE_CONTEXT.orderIncomplete
   return null
 }
