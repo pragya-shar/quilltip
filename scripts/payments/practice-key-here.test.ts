@@ -1,14 +1,15 @@
 // @vitest-environment happy-dom
 /**
  * Whether this browser holds a live practice key (`practiceKeyHere` in the
- * signer's device reading): a granted, unrevoked key the server lists, not
- * past its last ledger, whose public key is in this browser's key store.
+ * signer's device reading): a granted, unrevoked key the server lists, within
+ * its acceptance window, whose public key is in this browser's key store.
  */
 import 'fake-indexeddb/auto'
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PASSPHRASE, READER, SCOPE, TAB } from '../tab/helpers'
 import { createSessionKeyStore } from '@/lib/stellar/v2/tab'
+import { ACCEPT_MARGIN_LEDGERS } from '@/lib/stellar/v2/tab/session-key'
 import { createSigner, type ServerDevice } from '@/lib/payments/live/signer'
 import { installWebLocks } from '../browser/webLocks'
 
@@ -36,7 +37,7 @@ async function heldKey() {
 const device = (o: Partial<ServerDevice>): ServerDevice => ({
   keyId: 0,
   publicKey: null,
-  validUntilLedger: 2_000,
+  validUntilLedger: 50_000,
   revoked: false,
   ...o,
 })
@@ -50,6 +51,47 @@ describe('a practice key on this device', () => {
       NOW
     )
     expect(reading.practiceKeyHere).toBe(true)
+  })
+
+  it('waits for a ledger and observes the same acceptance cutoff as signing', async () => {
+    const publicKey = (await heldKey()).toUpperCase()
+    const signer = createSigner(READER)
+    const devices = [
+      device({
+        publicKey,
+        granted: true,
+        validUntilLedger: clock.sequence + ACCEPT_MARGIN_LEDGERS + 1,
+      }),
+    ]
+    expect((await signer.deviceState(devices, null, NOW)).practiceKeyHere).toBe(
+      false
+    )
+    expect(
+      (await signer.deviceState(devices, clock, NOW)).practiceKeyHere
+    ).toBe(true)
+    expect(
+      (await signer.deviceState(devices, clock, NOW + 5_000)).practiceKeyHere
+    ).toBe(false)
+  })
+
+  it('a different ready key cannot stand in for an unusable granted key', async () => {
+    const granted = await heldKey()
+    const personal = await heldKey()
+    await createSessionKeyStore().markUnusable(
+      SCOPE,
+      granted,
+      'ledger-mismatch'
+    )
+    const reading = await createSigner(READER).deviceState(
+      [
+        device({ keyId: 0, publicKey: granted, granted: true }),
+        device({ keyId: 1, publicKey: personal }),
+      ],
+      clock,
+      NOW
+    )
+    expect(reading.state).toBe('ready')
+    expect(reading.practiceKeyHere).toBe(false)
   })
 
   it('is not here for a granted key another browser holds', async () => {

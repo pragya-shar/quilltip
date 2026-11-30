@@ -398,6 +398,7 @@ export function PaymentsEngine() {
   } | null>(null)
   const [readingState, setReadingState] = useState<{
     key: string
+    devicesKey: string
     reading: DeviceReading
   } | null>(null)
   const [loadFailed, setLoadFailed] = useState<string | null>(null)
@@ -429,7 +430,10 @@ export function PaymentsEngine() {
   }, [bindingKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const devicesKey = (session?.devices ?? [])
-    .map((d) => `${d.keyId}:${d.publicKey}:${d.revoked}:${d.validUntilLedger}`)
+    .map(
+      (d) =>
+        `${d.keyId}:${d.publicKey}:${d.revoked}:${d.validUntilLedger}:${d.granted === true}`
+    )
     .join(',')
 
   // Before a sign-out, Quilltip stops accepting tips under this browser's
@@ -465,7 +469,7 @@ export function PaymentsEngine() {
       .then((reading) => {
         // A late answer for a reader no longer bound acts on nothing.
         if (!alive) return
-        setReadingState({ key, reading })
+        setReadingState({ key, devicesKey, reading })
         if (reading.state === 'checking') {
           again = window.setTimeout(
             () => setReadAgain((n) => n + 1),
@@ -825,7 +829,7 @@ export function PaymentsEngine() {
       : null
 
   const asOf = useAsOf(online && session !== undefined, now)
-  const balanceBase = useMemo(
+  const balance = useMemo(
     () =>
       balanceViewOf({
         authLoading: isLoading,
@@ -839,6 +843,11 @@ export function PaymentsEngine() {
         now,
         asOf,
         pausedPriceUsd: pausedPrice,
+        pricePausedUntil: pausedUntil,
+        practiceKeyHere:
+          !!session?.ledger &&
+          readingState?.devicesKey === devicesKey &&
+          reading?.practiceKeyHere === true,
       }),
     [
       isLoading,
@@ -847,33 +856,14 @@ export function PaymentsEngine() {
       entries,
       device,
       reading,
+      readingState?.devicesKey,
+      devicesKey,
       online,
       now,
       asOf,
       pausedPrice,
+      pausedUntil,
     ]
-  )
-  // Practice money (convex/balance.ts `practice`), with whether this
-  // browser holds a live practice key (the signer's device reading).
-  const practice = session?.practice ?? null
-  const practiceKeyHere = reading?.practiceKeyHere === true
-  const balance = useMemo(
-    () =>
-      balanceBase.status === 'ready'
-        ? {
-            ...balanceBase,
-            pricePausedUntil: pausedUntil,
-            practice: practice
-              ? {
-                  started: practice.started,
-                  keyHere: practiceKeyHere,
-                  grantsOn: practice.grantsOn,
-                  grantWaiting: practice.grantWaiting,
-                }
-              : null,
-          }
-        : balanceBase,
-    [balanceBase, pausedUntil, practice, practiceKeyHere]
   )
   const publicAmounts = useMemo(() => publicChoices(publicTerms), [publicTerms])
   const readerActivity = useMemo(
