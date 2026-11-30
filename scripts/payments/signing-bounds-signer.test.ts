@@ -662,5 +662,153 @@ for (const { kind, keyId } of KINDS) {
       )
       expect(settleable <= BOUND).toBe(true)
     })
+
+    for (const code of ['NOT_SENT', 'NOT_THIS_READER', 'NO_ANSWER'])
+      it(`does not forget a voucher whose submit the server answers with ${code}, a code only this device makes`, async () => {
+        const { server, signer } = await readerWithKey(keyId)
+        const common = {
+          prepareTip: async () =>
+            server.prepare({
+              keyId,
+              writer: WRITER_G,
+              amount: BOUND,
+              articleId: ARTICLE,
+            }),
+          newRequestId: () => `req-next-${++n}`,
+          saveSubmit: () => true,
+          noteSignBase: () => true,
+          renameRequest: () => {},
+          sleep: async () => {},
+        }
+        // The submit was called, so the voucher left: the server kept it
+        // and answered with a device's code.
+        await signer.send(entryOf(), keyId, {
+          ...common,
+          submitTip: async (args: SubmitTipArgs) => {
+            server.submit(args)
+            throw refusal(code)
+          },
+        })
+        // The next press, on top of the voucher the server kept: the ledger
+        // still holds it, so it is promoted and the press goes through.
+        const second = await signer.send(entryOf(), keyId, {
+          ...common,
+          submitTip: async (args: SubmitTipArgs) => server.submit(args),
+        })
+        expect(second.kind).toBe('accepted')
+      })
+
+    it('never forgets a replayed voucher as unsent: an earlier page may have sent it', async () => {
+      const { server, signer } = await readerWithKey(keyId)
+      let firstId = ''
+      const common = {
+        newRequestId: () => `req-next-${++n}`,
+        noteSignBase: () => true,
+        renameRequest: () => {},
+        sleep: async () => {},
+      }
+      // Press 1: sent and kept by the server; every answer is lost.
+      await signer.send(entryOf(), keyId, {
+        ...common,
+        prepareTip: async () => {
+          const p = server.prepare({
+            keyId,
+            writer: WRITER_G,
+            amount: BOUND,
+            articleId: ARTICLE,
+          })
+          firstId = p.prepareId
+          return p
+        },
+        submitTip: async (args: SubmitTipArgs) => {
+          try {
+            server.submit(args)
+          } catch {
+            // Kept already.
+          }
+          throw new Error('connection lost')
+        },
+        saveSubmit: () => true,
+      })
+      // Press 2: the server answers with press 1's prepared row, so the
+      // browser replays press 1's signature; its save then fails.
+      const replayed = await signer.send(entryOf(), keyId, {
+        ...common,
+        prepareTip: async () => server.prepareAgain(firstId),
+        submitTip: async (args: SubmitTipArgs) => server.submit(args),
+        saveSubmit: () => false,
+      })
+      expect(replayed).toMatchObject({ kind: 'refused', code: 'NOT_SENT' })
+      // Press 3, on top of the voucher press 1 sent: still in the ledger.
+      const third = await signer.send(entryOf(), keyId, {
+        ...common,
+        prepareTip: async () =>
+          server.prepare({
+            keyId,
+            writer: WRITER_G,
+            amount: BOUND,
+            articleId: ARTICLE,
+          }),
+        submitTip: async (args: SubmitTipArgs) => server.submit(args),
+        saveSubmit: () => true,
+      })
+      expect(third.kind).toBe('accepted')
+    })
+
+    it('forgets only the exact unsent voucher, never another the server named with the same prepare id', async () => {
+      const { server, signer } = await readerWithKey(keyId)
+      let first: PreparedTabTip | null = null
+      const common = {
+        newRequestId: () => `req-next-${++n}`,
+        noteSignBase: () => true,
+        renameRequest: () => {},
+        sleep: async () => {},
+      }
+      // Press 1: its voucher leaves the device; every answer is lost.
+      await signer.send(entryOf(), keyId, {
+        ...common,
+        prepareTip: async () => {
+          first = server.prepare({
+            keyId,
+            writer: WRITER_G,
+            amount: BOUND,
+            articleId: ARTICLE,
+          })
+          return first
+        },
+        submitTip: async () => {
+          throw new Error('connection lost')
+        },
+        saveSubmit: () => true,
+      })
+      const sentLeaf = receiptLeafHex(first!.receipt)
+      // Press 2: another voucher at the same sequence, under press 1's
+      // prepare id; its save fails, so it is forgotten, and only it.
+      await signer.send(entryOf(), keyId, {
+        ...common,
+        prepareTip: async () => ({
+          ...server.prepare({
+            keyId,
+            writer: WRITER_G,
+            amount: BOUND / BigInt(2),
+            articleId: ARTICLE,
+          }),
+          prepareId: first!.prepareId,
+          seq: 1,
+          cumulativeBefore: '0',
+          leafHashes: [],
+        }),
+        submitTip: async (args: SubmitTipArgs) => server.submit(args),
+        saveSubmit: () => false,
+      })
+      const record = await createLocalLedger().read(SCOPE, keyId, WRITER_G)
+      // Press 1's voucher, which left, is still held.
+      expect(
+        record!.signed.some(
+          (e) => e.prepareId === first!.prepareId && e.leafHash === sentLeaf
+        )
+      ).toBe(true)
+      expect(record!.signed).toHaveLength(1)
+    })
   })
 }
