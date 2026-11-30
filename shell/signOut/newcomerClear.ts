@@ -7,11 +7,12 @@
 export async function clearNewcomer(): Promise<void> {
   const { firstTipState } = await import('@/shell/firstTipState')
   if (!firstTipState.enabled()) return
-  const [store, flow, mark, services] = await Promise.all([
+  const [store, flow, mark, services, bar] = await Promise.all([
     import('@/shell/firstTip'),
     import('@/components/newcomer/pageFlow'),
     import('@/components/newcomer/giftMark'),
     import('@/components/newcomer/services'),
+    import('@/shell/firstTipBar'),
   ])
   // A first tip under way belongs to the account that signs out: its hold
   // ends, and nothing of it reaches the next person.
@@ -22,6 +23,9 @@ export async function clearNewcomer(): Promise<void> {
   // This browser's practice money key, and the mark that it held one, speak
   // only for the account that signs out.
   mark.giftMark.clear()
+  // The quiet renewal's throttle was that account's: the next reader's
+  // first renewal is not held back by it.
+  bar.resetQuietRenewal()
   const live = await services.newcomerServices()
   await live.forgetGiftKey()
 }
