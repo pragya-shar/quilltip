@@ -628,7 +628,8 @@ describe('only a deploy under way, written minutes ago, holds a grant before the
   async function account(
     t: T,
     stage: 'pending' | 'deploying' | 'failed',
-    createdAt = Date.now()
+    createdAt = Date.now(),
+    retrying?: boolean
   ) {
     await t.run(async (ctx) => {
       const user = (await ctx.db.query('users').first())!
@@ -655,6 +656,7 @@ describe('only a deploy under way, written minutes ago, holds a grant before the
           network: PASSPHRASE,
           stage,
           attempts: 1,
+          ...(retrying !== undefined ? { retrying } : {}),
           updatedAt: createdAt,
         },
         createdAt,
@@ -751,6 +753,49 @@ describe('only a deploy under way, written minutes ago, holds a grant before the
       })
     })
     expect((await first(as)).code).toBe('ALLOWED')
+  })
+
+  it('a failed deploy with a retry to come: PRACTICE_ACCOUNT_WAITING, nothing held; with none left: PRACTICE_ACCOUNT_FAILED', async () => {
+    const { t, as } = await setup()
+    await account(t, 'failed', Date.now(), true)
+    const g = await first(as)
+    expect(g).toMatchObject({
+      code: 'PRACTICE_ACCOUNT_WAITING',
+      message: 'Your account is still being set up.',
+    })
+    expect(await grants(t)).toEqual([])
+    expect(await given(t)).toEqual([])
+    const s2 = await setup()
+    await account(s2.t, 'failed', Date.now(), false)
+    expect((await first(s2.as)).code).toBe('PRACTICE_ACCOUNT_FAILED')
+  })
+
+  it('a waiting send whose deploy fails with a retry to come keeps waiting, and sends once the retry opens the account', async () => {
+    const { t, as } = await setup()
+    await account(t, 'pending')
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    const grantId = (await grants(t))[0]!._id
+    const setAccount = (patch: Record<string, unknown>) =>
+      t.run(async (ctx) => {
+        const row = (await ctx.db.query('passkeyCredentials').first())!
+        await ctx.db.patch(row._id, { account: { ...row.account!, ...patch } })
+      })
+    await setAccount({ stage: 'failed', retrying: true })
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 2 })
+    expect((await grants(t))[0]!.status).toBe('pending')
+    expect(node.sent).toEqual([])
+    await setAccount({ stage: 'deployed', retrying: false })
+    await t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      await ctx.db.patch(user._id, {
+        stellarAddress: READER,
+        stellarAddressVerifiedAt: Date.now(),
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+      })
+    })
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 3 })
+    expect(node.sent).toHaveLength(1)
+    expect((await grants(t))[0]!.status).toBe('sent')
   })
 
   it('a deploy that fails while the send waits: closed at the next check, its amount given back, and asked again: PRACTICE_ACCOUNT_FAILED', async () => {

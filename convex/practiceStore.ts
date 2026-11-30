@@ -313,6 +313,10 @@ export const reserve = internalMutation({
     // Before the deploy, only for an account whose deploy is under way and
     // was written minutes ago, and only while few such grants are held.
     if (!deployed) {
+      // A failure with an automatic retry to come is not the end yet.
+      if (passkey!.stage === 'failed' && passkey!.willRetry) {
+        practiceError('PRACTICE_ACCOUNT_WAITING', ACCOUNT_WAIT)
+      }
       if (passkey!.stage === 'failed') {
         practiceError(
           'PRACTICE_ACCOUNT_FAILED',
@@ -717,10 +721,12 @@ export const reservedGrant = internalQuery({
         account.contractId === row.reader &&
         account.deployed,
       gone: account === null || account.contractId !== row.reader,
+      // Failed with no retry left; a retry to come keeps the send waiting.
       failed:
         account !== null &&
         account.contractId === row.reader &&
-        account.stage === 'failed',
+        account.stage === 'failed' &&
+        !account.willRetry,
     }
   },
 })

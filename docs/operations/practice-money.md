@@ -60,9 +60,18 @@ Two answers, two meanings:
   Past that, `PRACTICE_ACCOUNT_WAITING`. With the default daily
   budget (about 12 gifts), at least 9 stay for readers whose account is
   deployed.
-- A deploy that failed gets `PRACTICE_ACCOUNT_FAILED` ("Your account did not
-  open. Try again."). A waiting send whose deploy fails closes at the next
-  check with the same code and gives its amount back.
+- A deploy that failed with no automatic retry left gets
+  `PRACTICE_ACCOUNT_FAILED` ("Your account did not open. Try again."). A
+  waiting send whose deploy fails that way closes at the next check with the
+  same code and gives its amount back.
+- A failed deploy with an automatic retry still to come (`willRetry`; the
+  retries come after 5 s, 30 s, 2 min and 10 min) is not the end: a new
+  request gets `PRACTICE_ACCOUNT_WAITING` and holds nothing, and a waiting
+  send keeps waiting. The retries can take longer than the send's 9 minutes:
+  then the send closes as `PRACTICE_DEPLOY_WAIT` and gives its amount back,
+  the caller sees no change (the sheet follows the account's stage), and
+  once the retry opens the account a new request is sent at once, with no
+  age limit for a deployed account.
 - At the send, the server checks again what may have changed while it
   waited: practice money switched off, the Tab's old setting, a shared
   treasury key, open alerts (read directly, not from the readiness row), the
