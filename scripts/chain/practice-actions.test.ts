@@ -435,6 +435,71 @@ describe('a grant before the passkey account is deployed', () => {
       expect(await given(t)).toEqual(['0'])
     }
   )
+
+  it.each([
+    [
+      'an unexplained grant on chain',
+      async (t: T) => {
+        await t.run((ctx) =>
+          ctx.db.insert('practiceUnexplained', {
+            eventId: 'e1',
+            txHash: 'f'.repeat(64),
+            event: 'gift_granted',
+            funder: treasury.publicKey(),
+            reader: READER,
+            amount: '1',
+            ledger: 1,
+            reason: 'no_record',
+            seenAt: Date.now(),
+          })
+        )
+      },
+    ],
+    [
+      'a sent grant never indexed past the wait',
+      async (t: T) => {
+        await t.run(async (ctx) => {
+          const user = (await ctx.db.query('users').first())!
+          const old = Date.now() - 31 * 60_000
+          await ctx.db.insert('practiceGrants', {
+            userId: user._id,
+            reader: READER,
+            kind: 'gift',
+            amount: '1',
+            day: new Date(old).toISOString().slice(0, 10),
+            status: 'sent',
+            txHash: 'e'.repeat(64),
+            createdAt: old,
+            updatedAt: old,
+          })
+        })
+      },
+    ],
+  ])(
+    '%s opened while the send waits, after a passing readiness check: the send is refused and the reservation closes',
+    async (_name, open) => {
+      const { t, as } = await setup()
+      expect(
+        (await t.action(internal.practice.checkReadiness, {}))?.ready
+      ).toBe(true)
+      await notDeployed(t)
+      expect((await first(as)).code).toBe('PRACTICE_PENDING')
+      const grantId = (await grants(t))[0]!._id
+      await open(t)
+      await deployed(t)
+      const simulated = node.simulated.length
+      await t.action(internal.practice.sendWhenDeployed, {
+        grantId,
+        attempt: 2,
+      })
+      expect(node.sent).toEqual([])
+      expect(node.simulated).toHaveLength(simulated)
+      expect(await t.run((ctx) => ctx.db.get(grantId))).toMatchObject({
+        status: 'failed',
+        error: 'PRACTICE_NOT_READY',
+      })
+    }
+  )
 })
 
 describe('the treasury key is its own, and open alerts stop grants', () => {

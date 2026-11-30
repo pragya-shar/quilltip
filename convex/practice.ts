@@ -831,6 +831,14 @@ async function sendGrant(
   if (preGrantWasmSet() || sharedKey(cfg.treasuryPublicKey)) {
     refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
   }
+  // Open alerts, read now: readiness can come from a row checked up to
+  // `READINESS_TTL_MS` ago, before an alert opened.
+  const alerts = await ctx.runQuery(internal.practiceStore.alertState, {
+    now: Date.now(),
+  })
+  if (alerts.unexplained > 0 || alerts.unindexed > 0) {
+    refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
+  }
   const { grantId, reader, raiseKeyId, newKey, amount } = r
   const device = r.devicePublicKey ?? undefined
   const g = { kind: r.kind, devicePublicKey: device } as {
