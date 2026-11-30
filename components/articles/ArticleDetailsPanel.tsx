@@ -20,6 +20,7 @@ import type { Id } from '@/types/convex'
 import type { TocHeading } from '@/lib/tiptap/headings'
 import type { Doc } from '@/convex/_generated/dataModel'
 import { DetailsSection } from '@/components/articles/DetailsSection'
+import type { PassageTips } from '@/lib/highlights/passageTips'
 
 const NFTIntegration = nextDynamic(
   () =>
@@ -38,7 +39,7 @@ interface ArticleDetailsPanelProps {
   currentUserId?: Id<'users'>
   tocHeadings: TocHeading[]
   highlights: Doc<'highlights'>[] | undefined
-  tipsByHighlight: Record<string, { count: number; totalUsd: number }>
+  tipsByHighlight: Record<string, PassageTips>
   /** `complete: false`: more rows than one read, so the figures are a lower bound. */
   tipStats?: { count?: number; total?: number; complete?: boolean } | null
   arweaveStatus?: string | null

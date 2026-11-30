@@ -3,6 +3,7 @@
 import '@/components/highlights/highlights.css'
 import { useArticleHighlightTipStats } from '@/hooks/convex'
 import {
+  AT_LEAST,
   earningsLabel,
   isTestnetValue,
   usdEstimateNote,
@@ -54,6 +55,10 @@ export function HighlightHeatmap({
     0,
     ...(stats?.topHighlights.map((h) => h.totalAmountCents) ?? [])
   )
+  // The stats read stops at a fixed number of rows; above it every figure
+  // here is a lower bound, in the dashboard's "At least" form (#817).
+  const bound = stats?.complete === false
+  const atLeast = bound ? `${AT_LEAST} ` : ''
 
   return (
     <section
@@ -120,15 +125,15 @@ export function HighlightHeatmap({
           </p>
           <div className="highlight-heatmap-summary">
             <div>
-              <strong>{stats.totalTips}</strong>
+              <strong>{`${atLeast}${stats.totalTips}`}</strong>
               <span>Total tips</span>
             </div>
             <div>
-              <strong>${(stats.totalAmountUsd || 0).toFixed(2)}</strong>
+              <strong>{`${atLeast}$${(stats.totalAmountUsd || 0).toFixed(2)}`}</strong>
               <span>{earningsLabel('Total tipped')}</span>
             </div>
             <div>
-              <strong>{stats.uniqueTippers}</strong>
+              <strong>{`${atLeast}${stats.uniqueTippers}`}</strong>
               <span>Supporters</span>
             </div>
           </div>
@@ -162,14 +167,15 @@ export function HighlightHeatmap({
                         {index + 1}
                         <span className="sr-only">{',\u00a0'}</span>
                       </span>
-                      {`${highlight.tipCount} tip${highlight.tipCount !== 1 ? 's' : ''}`}
+                      {`${atLeast}${highlight.tipCount} tip${highlight.tipCount !== 1 ? 's' : ''}`}
                     </span>
                     {/* "≈ $0.10, testnet, no real value", as under the
                         writer's earnings (#691). */}
                     <span className="font-semibold text-ui-primary">
                       {usdEstimateNote(
                         highlight.totalAmountCents / 100,
-                        isTestnetValue()
+                        isTestnetValue(),
+                        bound
                       )}
                     </span>
                   </div>

@@ -12,6 +12,7 @@ import {
   useArticleHighlightTipStatsOptional,
   useArticleHighlightsQuery,
 } from '@/hooks/convex'
+import { passageTipsByHighlight } from '@/lib/highlights/passageTips'
 import ArticleDisplay from '@/components/articles/ArticleDisplay'
 import { ArticlePageLoadingSkeleton } from '@/components/articles/ArticlePageLoadingSkeleton'
 import { ArticleReaderSupport } from '@/components/articles/ArticleReaderSupport'
@@ -84,15 +85,12 @@ export function ArticlePageClient({
     [article?.content]
   )
 
-  const tipsByHighlight = useMemo(() => {
-    if (!highlightTipStats?.topHighlights) return {}
-    return Object.fromEntries(
-      highlightTipStats.topHighlights.map((h) => [
-        h.highlightId,
-        { count: h.tipCount, totalUsd: h.totalAmountCents / 100 },
-      ])
-    )
-  }, [highlightTipStats])
+  // Each top passage's tips, with the read's `complete`: above its row bound
+  // the figures are lower bounds (#817).
+  const tipsByHighlight = useMemo(
+    () => passageTipsByHighlight(highlightTipStats),
+    [highlightTipStats]
+  )
 
   if (article === null) {
     notFound()
