@@ -4,7 +4,7 @@
  * again from each passphrase; an optional override that must be a contract
  * id; and the build check for a malformed override.
  */
-import { Asset, Networks } from '@stellar/stellar-sdk'
+import { Asset, Networks, StrKey } from '@stellar/stellar-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   NATIVE_TOKEN_BY_PASSPHRASE,
@@ -65,6 +65,21 @@ describe('the override', () => {
       OVERRIDE.slice(0, -1),
     ])
       expect(tokenContractIdFor(Networks.TESTNET, bad)).toBeUndefined()
+  })
+
+  it('stops the build for an id that looks right but fails the SDK’s checksum', () => {
+    const native = Asset.native().contractId(Networks.TESTNET)
+    const bad = native.slice(0, -1) + (native.at(-1) === 'A' ? 'B' : 'A')
+    expect(() =>
+      checkTokenSetting({ NEXT_PUBLIC_TOKEN_CONTRACT_ID: bad }, (id) =>
+        StrKey.isValidContract(id)
+      )
+    ).toThrow(/NEXT_PUBLIC_TOKEN_CONTRACT_ID/)
+    expect(() =>
+      checkTokenSetting({ NEXT_PUBLIC_TOKEN_CONTRACT_ID: native }, (id) =>
+        StrKey.isValidContract(id)
+      )
+    ).not.toThrow()
   })
 
   it('stops the build when set and malformed, and only then', () => {

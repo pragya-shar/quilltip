@@ -214,43 +214,40 @@ export function createSigner(readerAddress: string): Signer {
         // saved by an earlier build) is only sent again; a new prepare for
         // it is not signed.
         if (!bounds) return stop('above_limit')
-        let after: bigint | null = null
-        try {
-          after = BigInt(prepared.cumulativeBefore) + BigInt(prepared.amount)
-        } catch {
-          after = null
-        }
-        if (after !== null) {
-          if (base) {
-            if (
-              base.keyId !== prepared.keyId ||
-              base.writer !== prepared.writer ||
-              after > BigInt(base.cumulative) + bounds.maxAmount
-            )
-              return stop('above_limit')
-          } else if (prepared.keyId === keyId) {
-            const first: SignBase = {
-              keyId: prepared.keyId,
-              writer: prepared.writer,
-              cumulative: BigInt(prepared.cumulativeBefore).toString(),
-            }
-            let saved = false
-            try {
-              saved = deps.noteSignBase?.(first) ?? false
-            } catch {
-              saved = false
-            }
-            // Not saved: nothing is signed, so nothing can be charged.
-            if (!saved) throw notSavedError()
-            base = first
-          }
-        }
+        // A resumed press is bounded on the key and writer it was first
+        // signed for, never on another.
+        if (
+          base &&
+          (base.keyId !== prepared.keyId || base.writer !== prepared.writer)
+        )
+          return stop('above_limit')
         const result = await signTabTip(prepared, {
           ...signing,
           maxAmount: bounds.maxAmount,
           writer: bounds.writer,
           keyId,
           articleId: article!,
+          press: {
+            base: base?.cumulative ?? null,
+            maxAmount: bounds.maxAmount,
+            // Saved before the press's first signature, from the ledger's
+            // matched state: if it cannot be saved, nothing is signed.
+            noteBase: (cumulative) => {
+              const first: SignBase = {
+                keyId: prepared.keyId,
+                writer: prepared.writer,
+                cumulative,
+              }
+              let saved = false
+              try {
+                saved = deps.noteSignBase?.(first) ?? false
+              } catch {
+                saved = false
+              }
+              if (!saved) throw notSavedError()
+              base = first
+            },
+          },
         })
         if (result.kind === 'stop') reportRefusal(result.reason)
         if (result.kind === 'signed')

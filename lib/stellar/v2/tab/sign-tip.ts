@@ -59,6 +59,18 @@ export type SignTabTipDeps = {
   keyId?: number
   /** Optional: the only article id (hex) the receipt may name. */
   articleId?: string
+  /**
+   * Optional, for one press across signatures (balance tips): the pair's
+   * cumulative before the press's first signature (`base`, null before the
+   * first), and the most the press may add on top. The base is taken here
+   * from the ledger's matched state, never from the prepare alone, and
+   * saved by `noteBase` before the first signature.
+   */
+  press?: {
+    base: string | null
+    maxAmount: bigint
+    noteBase(cumulativeBefore: string): Promise<void> | void
+  }
   /** Timestamps for local records only; never compared with `expiresAt`. */
   now?: () => number
 }
@@ -223,6 +235,17 @@ export async function signTabTip<Id extends string>(
   }
   if (decision.action !== 'proceed')
     throw new TabClientError('INVALID_INPUT', 'unreachable ledger decision')
+
+  // 3b. One press, one bound: on the ledger's matched state.
+  if (deps.press) {
+    const before = BigInt(decision.state.cumulative)
+    if (deps.press.base === null) await deps.press.noteBase(before.toString())
+    else if (
+      before + BigInt(receipt.amount) >
+      BigInt(deps.press.base) + deps.press.maxAmount
+    )
+      return stop('above_limit')
+  }
 
   // 4. Receipt, root, payload, signature.
   const unsigned = buildVoucher(prepared, receipt, {

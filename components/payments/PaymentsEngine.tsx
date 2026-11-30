@@ -794,7 +794,13 @@ export function PaymentsEngine() {
   // balance are paused on this device until the memory's day ends.
   const pausedUntil =
     memoryReader && loadedUsd !== null
-      ? pricePausedUntil(loadedUsd, readPriceMemory(memoryReader), now)
+      ? // This moment, as the memory was written with it: the engine's
+        // ticking clock can be behind it.
+        pricePausedUntil(
+          loadedUsd,
+          readPriceMemory(memoryReader),
+          Math.max(now, Date.now())
+        )
       : null
 
   const asOf = useAsOf(online && session !== undefined, now)

@@ -61,15 +61,44 @@ describe('the price', () => {
     expect(readPriceMemory('GREADER', store)).toEqual({ usd: 0.1, at: NOW })
     notePrice('GREADER', 0.12, NOW + DAY - 1, store)
     expect(readPriceMemory('GREADER', store)).toEqual({ usd: 0.1, at: NOW })
-    // A day on, a price that passes the check against it takes its place.
+    // A day on, a price near it takes its place.
     notePrice('GREADER', 0.12, NOW + DAY, store)
     expect(readPriceMemory('GREADER', store)).toEqual({
       usd: 0.12,
       at: NOW + DAY,
     })
-    // A refused price never moves it.
-    notePrice('GREADER', 0.01, NOW + 3 * DAY, store)
-    expect(readPriceMemory('GREADER', store)?.usd).toBe(0.12)
+  })
+
+  it('moves at most 1.5× at each note, whatever the memory’s age', () => {
+    for (const age of [DAY, 2 * DAY, 8 * DAY, 30 * DAY]) {
+      const store = memoryStore()
+      notePrice('GREADER', 0.12, NOW, store)
+      notePrice('GREADER', 0.01, NOW + age, store)
+      expect(readPriceMemory('GREADER', store)?.usd).toBeCloseTo(0.12 / 1.5, 10)
+      const up = memoryStore()
+      notePrice('GREADER', 0.12, NOW, up)
+      notePrice('GREADER', 9, NOW + age, up)
+      expect(readPriceMemory('GREADER', up)?.usd).toBeCloseTo(0.12 * 1.5, 10)
+    }
+  })
+
+  it('never moves for a price outside the fixed range', () => {
+    const store = memoryStore()
+    notePrice('GREADER', 0.12, NOW, store)
+    notePrice('GREADER', 0.001, NOW + 2 * DAY, store)
+    expect(readPriceMemory('GREADER', store)).toEqual({ usd: 0.12, at: NOW })
+  })
+
+  it('dates a memory from the future now, so it ends a day later, not never', () => {
+    const store = memoryStore()
+    notePrice('GREADER', 0.12, NOW + 10 * DAY, store)
+    notePrice('GREADER', 0.05, NOW, store)
+    expect(readPriceMemory('GREADER', store)).toEqual({ usd: 0.12, at: NOW })
+    notePrice('GREADER', 0.1, NOW + DAY, store)
+    expect(readPriceMemory('GREADER', store)).toEqual({
+      usd: 0.1,
+      at: NOW + DAY,
+    })
   })
 
   it('cannot be walked down by many answers in a day', () => {
@@ -178,27 +207,35 @@ describe('the bounds for a press', () => {
 })
 
 /**
- * What bounds one press when every server answer is chosen against the
- * reader: the memory, which the server's answers can move at most once a
- * day, and with no memory the fixed range alone.
+ * The worst a $1.00 press can cost, at the true price, when every answer is
+ * chosen against the reader: each day the server notes the lowest price the
+ * memory may move to (1.5× a note), and the press is at the lowest price the
+ * memory accepts (1.5× within its day), down to the fixed floor.
  */
-describe('the bound per press', () => {
-  const truePrice = 0.12
-  const worth = (price: number) =>
-    baseUnitsToCents(maxAmountFor(100, price), truePrice)
+describe('the worst case per press', () => {
+  const truePrice = 0.127328
+  const worstOnDay = (day: number) => {
+    const store = memoryStore()
+    notePrice('GREADER', truePrice, NOW, store)
+    let usd = truePrice
+    for (let d = 1; d < day; d++) {
+      usd = Math.max(PRICE_MIN_USD, usd / 1.5)
+      notePrice('GREADER', usd, NOW + d * DAY, store)
+    }
+    const memory = readPriceMemory('GREADER', store)!
+    const at = NOW + (day - 1) * DAY + 1000
+    const lowest = Math.max(PRICE_MIN_USD, memory.usd / 1.5)
+    expect(priceRefusal(lowest, memory, at)).toBeNull()
+    return baseUnitsToCents(maxAmountFor(100, lowest), truePrice)
+  }
 
-  it('with a memory from today, a price 1.5× lower is the lowest accepted: $1.65 for a $1.00 tip', () => {
-    const memory = { usd: truePrice, at: NOW - 1000 }
-    expect(priceRefusal(truePrice / 1.5, memory, NOW)).toBeNull()
-    expect(priceRefusal(truePrice / 1.51, memory, NOW)).toBe(
-      'price_out_of_bounds'
-    )
-    expect(worth(truePrice / 1.5)).toBeLessThanOrEqual(165)
-  })
-
-  it('with no memory, the fixed range alone: 1.1 × true price ÷ $0.01', () => {
+  it('is $1.64 on the first day, $3.71 on the third, $14.00 on the seventh, and $14.00 with no memory', () => {
+    expect([1, 2, 3, 4, 5, 6, 7].map(worstOnDay)).toEqual([
+      164, 247, 371, 556, 835, 1252, 1400,
+    ])
     expect(priceRefusal(PRICE_MIN_USD, null, NOW)).toBeNull()
-    // At $0.12 per XLM: $13.20 for a $1.00 tip.
-    expect(worth(PRICE_MIN_USD)).toBeLessThanOrEqual(1320)
+    expect(baseUnitsToCents(maxAmountFor(100, PRICE_MIN_USD), truePrice)).toBe(
+      1400
+    )
   })
 })

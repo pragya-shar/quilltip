@@ -92,16 +92,19 @@ export function readPriceMemory(
 /** Whether `memory` still holds at `now`: for a day from when it was set. */
 function holds(memory: PriceMemory, now: number): boolean {
   const age = now - memory.at
-  // A memory set more than a day "ahead" (a clock set back far) holds no
-  // longer than a day either.
-  return age < DAY_MS && age > -DAY_MS
+  return age >= 0 && age < DAY_MS
 }
 
+/** The most one note moves the memory, whatever its age. */
+const NOTE_MOVE_MAX = 1.5
+
 /**
- * Remembers `usd` as this reader's price. A memory holds its value and its
- * time for a day: a note inside that day changes nothing, so the server's
- * answers can move it at most once a day, and then only to a price that
- * passes the check against it. A refused price never moves it.
+ * Remembers a price for this reader. A memory holds its value and its time
+ * for a day: a note inside that day changes nothing. After the day, the
+ * memory moves toward `usd` by at most NOTE_MOVE_MAX, so the server's
+ * answers move it at most 1.5× a day. A price outside the fixed range never
+ * moves it. A memory dated after `now` (this device's clock moved back) is
+ * dated now, so it ends a day from now and never holds for ever.
  */
 export function notePrice(
   readerAddress: string,
@@ -110,13 +113,23 @@ export function notePrice(
   store: Store | null = storage()
 ): void {
   const memory = readPriceMemory(readerAddress, store)
-  if (memory && holds(memory, now)) return
-  if (priceRefusal(usd, memory, now) !== null) return
-  try {
-    store?.setItem(MEMORY_KEY + readerAddress, JSON.stringify({ usd, at: now }))
-  } catch {
-    // Storage refused: the fixed range still holds.
+  const write = (value: PriceMemory) => {
+    try {
+      store?.setItem(MEMORY_KEY + readerAddress, JSON.stringify(value))
+    } catch {
+      // Storage refused: the fixed range still holds.
+    }
   }
+  if (memory && memory.at > now) return write({ usd: memory.usd, at: now })
+  if (memory && holds(memory, now)) return
+  if (!plausible(usd)) return
+  const next = memory
+    ? Math.min(
+        memory.usd * NOTE_MOVE_MAX,
+        Math.max(memory.usd / NOTE_MOVE_MAX, usd)
+      )
+    : usd
+  write({ usd: next, at: now })
 }
 
 /**
