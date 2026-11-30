@@ -45,8 +45,11 @@ import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import {
   addGiven,
   addGrantedCents,
+  blocksFirstGrant,
   countsAsGiven,
   dayRow,
+  openedPractice,
+  unprovenClosedFirst,
   ensureTotal,
 } from './lib/practiceTotals'
 import {
@@ -508,7 +511,10 @@ export const reserve = internalMutation({
       .collect()
     // Grants that count as given; a grant closed as unknown counts as landed.
     const mine = allMine.filter(countsAsGiven)
-    const first = mine.find((g) => g.kind === 'session')
+    // A first grant closed as unknown and not proven does not block a new
+    // one: the Tab refuses that one if the first did land (`GrantAccountInUse`,
+    // recorded by `recordStartProven`). It stays counted as given either way.
+    const first = mine.find(blocksFirstGrant)
     if (args.kind === 'session' && first) {
       practiceError(
         'PRACTICE_ALREADY_STARTED',
@@ -525,7 +531,7 @@ export const reserve = internalMutation({
             now: args.now,
           })
         : null
-    if (args.kind !== 'session' && first?.status !== 'sent') {
+    if (args.kind !== 'session' && !mine.some(openedPractice)) {
       practiceError(
         'PRACTICE_NOT_STARTED',
         'Your first practice money comes with your first tip.'
@@ -643,8 +649,15 @@ export const reserve = internalMutation({
           .withIndex('by_reader', (q) => q.eq('reader', reader))
           .collect()
       ).filter(countsAsGiven)
+      // The retry of a first grant: an unproven closed first grant of this
+      // reader stays out of their caps (by user and by address), or a cap of
+      // one gift would lock them out. The day's budget and the totals still
+      // count it, and the Tab refuses a second first grant on an account
+      // that already has a key.
       const counted = new Map(
-        [...mine, ...toReader].map((g) => [String(g._id), g])
+        [...mine, ...toReader]
+          .filter((g) => args.kind !== 'session' || !unprovenClosedFirst(g))
+          .map((g) => [String(g._id), g])
       )
       const sum = (rows: Iterable<{ amount: string }>) =>
         [...rows].reduce((n, g) => n + BigInt(g.amount), BigInt(0))
@@ -1001,6 +1014,7 @@ export const reservedGrant = internalQuery({
     if (!row || row.status !== 'pending' || row.txHash) return null
     const account = await passkeyAccountOf(ctx, row.userId, args.passphrase)
     return {
+      userId: row.userId,
       kind: row.kind,
       reader: row.reader,
       amount: row.amount,
@@ -1019,6 +1033,47 @@ export const reservedGrant = internalQuery({
         account.stage === 'failed' &&
         !account.willRetry,
     }
+  },
+})
+
+/** Whether the reader has a first grant closed as unknown and not proven. */
+export const hasUnprovenClosedFirst = internalQuery({
+  args: { userId: v.id('users') },
+  handler: async (ctx, args): Promise<boolean> =>
+    (
+      await ctx.db
+        .query('practiceGrants')
+        .withIndex('by_user', (q) => q.eq('userId', args.userId))
+        .collect()
+    ).some(unprovenClosedFirst),
+})
+
+/**
+ * The Tab proved that a first grant of this reader closed as unknown did
+ * land: its key 0 is a granted key (`is_granted_key`), read after the Tab
+ * refused a retry with `GrantAccountInUse`. Marks it proven
+ * (`startProvenAt`), so its reader counts as started; nothing is reopened in
+ * the budgets (it counted as given all along). Returns false when the
+ * reader has no such grant.
+ */
+export const recordStartProven = internalMutation({
+  args: { userId: v.id('users'), now: v.number() },
+  handler: async (ctx, args): Promise<boolean> => {
+    const rows = await ctx.db
+      .query('practiceGrants')
+      .withIndex('by_user', (q) => q.eq('userId', args.userId))
+      .collect()
+    let proven = false
+    for (const g of rows) {
+      if (unprovenClosedFirst(g)) {
+        await ctx.db.patch(g._id, { startProvenAt: args.now })
+        proven = true
+      }
+    }
+    if (proven) {
+      console.log(JSON.stringify({ code: 'PRACTICE_START_PROVEN' }))
+    }
+    return proven
   },
 })
 
@@ -1071,8 +1126,8 @@ export const STUCK_CLOSE_MARGIN_S = 10 * 60
  * grant's time bound: a ledger that starts before the bound can still
  * include the transaction, so the server's clock is never enough. Never a
  * grant whose event was already seen: the normal path closes that one.
- * Never a first grant (`session`) yet: closing it would lock its reader
- * out, so it stays pending until that can be done safely.
+ * A first grant closed this way can be tried again by its reader: if the
+ * first did land, the Tab refuses the retry (`recordStartProven`).
  *
  * It closes as failed with an unknown outcome (`PRACTICE_CLOSED_UNKNOWN`)
  * and counts as landed everywhere: its amount stays in the caps, the day's
@@ -1102,12 +1157,6 @@ export const closeStuckGrant = internalMutation({
         'PRACTICE_BAD_STATE',
         'Only a pending grant, not seen by the index, with a time bound can be closed.'
       )
-    }
-    // Not a first grant yet: closed as unknown it would lock its reader out
-    // (no first grant again, no daily one), until a retry can prove the
-    // start. Left pending, the reader stays in the index wait.
-    if (row.kind === 'session') {
-      practiceError('PRACTICE_BAD_STATE', 'A first grant cannot be closed yet.')
     }
     // The ledger clock of the current epoch's index, never the server's.
     const chain = readChainEnv()
