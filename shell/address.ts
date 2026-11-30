@@ -29,7 +29,7 @@ let inView: string | null = null
  * Checked against Next.js 16.4.6 (`copyNextJsInternalHistoryState` and the
  * `replaceState` patch in `client/components/app-router`). On an upgrade,
  * read the "Native History API" section of the linking guide and run the
- * rename test in e2e/early-taps.spec.ts in both engines: it fails if the
+ * test in e2e/early-taps.spec.ts in both engines: it fails if the
  * router stops following.
  */
 export function replaceAddressInView(url: string) {

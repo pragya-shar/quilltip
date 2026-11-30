@@ -157,3 +157,89 @@ test.describe('sign-in before the page scripts run', () => {
     }
   })
 })
+
+/**
+ * A surface that changes its own address in place (shell/address.ts, used by
+ * Write once a draft has its name) stays on the same page view, and the
+ * router follows the new address: `usePathname()` reads it.
+ *
+ * Run on the real Next.js router, in a production build
+ * (`bun run test:e2e:early-taps`), in Chromium and WebKit. The Write fixture
+ * suite has its own stand-in router and cannot show this.
+ *
+ * The path the router gives its readers is read from React's tree: the
+ * value of the context `usePathname()` reads, the closest one to the editor
+ * that holds a path. A test-only read; nothing in the app exposes it.
+ */
+
+const routerPath = (page: Page) =>
+  page.evaluate(() => {
+    const node = document.querySelector('.qt-write__editor')
+    if (!node) return null
+    const key = Object.keys(node).find((name) =>
+      name.startsWith('__reactFiber$')
+    )
+    if (!key) return null
+    type Fiber = {
+      type?: { $$typeof?: symbol } | null
+      memoizedProps?: { value?: unknown } | null
+      return: Fiber | null
+    }
+    const context = Symbol.for('react.context')
+    let fiber = (node as unknown as Record<string, Fiber>)[key] ?? null
+    while (fiber) {
+      const value = fiber.memoizedProps?.value
+      if (
+        fiber.type?.$$typeof === context &&
+        typeof value === 'string' &&
+        value.startsWith('/')
+      )
+        return value
+      fiber = fiber.return
+    }
+    return null
+  })
+
+test.describe('an address changed in place', () => {
+  test('the router follows the new draft address, with no new page and no request', async ({
+    page,
+  }) => {
+    await page.goto('/write', { waitUntil: 'load' })
+    const start = page.getByRole('link', { name: 'New article' }).first()
+    await expect(start).toBeVisible({ timeout: 20_000 })
+
+    // A mark on this document: a full page load would drop it.
+    await page.evaluate(() => {
+      ;(window as unknown as { __sameDocument: boolean }).__sameDocument = true
+    })
+    const requests: string[] = []
+    page.on('request', (request) => requests.push(request.url()))
+
+    // The router moves to /write/new in the page; the editor then renames
+    // its address to the draft's own name, /write/l-<uuid>.
+    await start.click()
+    await expect(page.getByRole('textbox', { name: 'Article' })).toBeVisible({
+      timeout: 20_000,
+    })
+    await page.waitForURL(/\/write\/l-[0-9a-f-]{36}$/)
+    const renamed = new URL(page.url()).pathname
+
+    await expect.poll(() => routerPath(page)).toBe(renamed)
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __sameDocument?: boolean }).__sameDocument ??
+          false
+      )
+    ).toBe(true)
+    // The router asked nothing for the new name: no refetch, no new page.
+    expect(requests.filter((url) => url.includes(renamed))).toEqual([])
+
+    // The editor still takes typing at the new address.
+    const body = page.getByRole('textbox', { name: 'Article' })
+    await body.click()
+    await page.keyboard.type('Still here.')
+    await expect(body).toHaveText('Still here.')
+    expect(new URL(page.url()).pathname).toBe(renamed)
+  })
+})
