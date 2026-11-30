@@ -49,9 +49,27 @@ CI builds are not checked. The check reads `VERCEL_ENV`, which Vercel gives
 a build only while the project exposes its system environment variables;
 without them it cannot tell a preview.
 
-`GET /api/health` names the backend of a deployment (`backendDeployment`:
-the deployment name, `local`, `other` or `unset`). Open it on a preview to
-see where its writes go.
+The Preview values that go with the integration backend are the backend
+address and the four contract ids the client reads
+(`NEXT_PUBLIC_CORE_CONTRACT_ID`, `NEXT_PUBLIC_TAB_CONTRACT_ID`,
+`NEXT_PUBLIC_ARTICLE_NFT_CONTRACT_ID`, `NEXT_PUBLIC_TOKEN_CONTRACT_ID`): the
+integration set in
+[the testnet deployment record](contracts/v2-testnet-deployment.md). Change
+them together; with only the backend changed, a preview sends to one
+contract set while its backend records another. The integration backend
+states its set in a public query, `chain/config:getChainConfig`. On
+`efficient-tern-39`, `SITE_URL` and `WALLET_LINK_ORIGINS` name the site
+addresses that may link a wallet; the `overhaul/v2` branch alias belongs
+there for previews.
+
+The order matters. The hosting setting changes first; the check merges after
+it. With the check merged while Preview still names the live backend, every
+preview build stops.
+
+To verify a preview, open `GET /api/health` on it. `backendDeployment` names
+the backend the build uses (the deployment name, `local`, `other` or
+`unset`): on a preview it must be `efficient-tern-39`, or `tacit-salmon-216`
+for `overhaul/v3`, with `environment: preview`.
 
 For an authorized manual deployment, use the Vercel integration or current CLI
 and confirm whether the target is preview or production. Keep the CLI current
