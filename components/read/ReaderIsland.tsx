@@ -16,12 +16,12 @@ import { useBalanceReading } from '@/shell/balance'
 import type { KeptLine } from '@/hooks/read/useKeptLines'
 import { EmptyState } from '@/system/components/EmptyState'
 import { showToast } from '@/system/toast'
+import { lazyPart, preloadWhenIdle } from '@/system/lazyPart'
 import { usePassageActions } from '@/hooks/passages/usePassageActions'
 import { useTippedLines } from '@/hooks/read/tippedLines'
 import type { ArticleViewStatus } from '@/hooks/read/useArticleView'
 import type { ChosenLine, LineEngineApi, SharedLine } from './LineEngine'
 import { LiveBoundary } from './LiveBoundary'
-import { ShareLineButton } from './ShareLineButton'
 import { ArticleViewRead, KeptLinesRead } from './LiveReads'
 import type { LiveTipProps, LiveTipValue } from './LiveTip'
 import { loadLiveTip } from './liveTipLoader'
@@ -43,6 +43,13 @@ const LineEngine = dynamic(
 )
 
 const body = () => document.getElementById(READ_BODY_ID)
+
+/** Share beside Keep, kept out of the page's first load: loaded once the
+ * article page is idle, or when a line is first chosen. The writer page's
+ * dock (no lines) never loads it. */
+const ShareLinePart = lazyPart(() =>
+  import('./ShareLineButton').then((module) => module.ShareLineButton)
+)
 
 /**
  * Everything on the article that needs a script, attached beside the
@@ -89,6 +96,8 @@ export function ReaderIsland({
   const [passage, setPassage] = useState<ChosenLine | null>(null)
   // The bar's target: the chosen line, or the line a tip is in flight for.
   const { barLine, onHoldLine } = useBarLine(passage)
+  // Share is there by the time a reader chooses a line.
+  useEffect(() => (lines ? preloadWhenIdle(ShareLinePart) : undefined), [lines])
   const engine = useRef<LineEngineApi>(null)
   const clear = useCallback(() => engine.current?.clear(), [])
   const holdBand = useCallback(
@@ -318,7 +327,7 @@ export function ReaderIsland({
           note={note}
           lineAction={
             lines && barLine ? (
-              <ShareLineButton article={article} line={barLine} />
+              <ShareLinePart.Part article={article} line={barLine} />
             ) : undefined
           }
           away={!lines}

@@ -1,6 +1,5 @@
 import type { SheetDeclarations } from './types'
 import type { NoKeyTipProps } from '@/components/read/noKeyTip'
-import { SHARE_LINE_TITLE } from '@/components/read/shareLine'
 
 /** The read package's lazily loaded sheets. Owned by that package. */
 export const sheets: SheetDeclarations = {
@@ -23,9 +22,10 @@ export const sheets: SheetDeclarations = {
     load: () => import('@/components/read/sheets/NoKeyTip'),
   },
   // A chosen line's Share sheet (components/read/shareLine.ts names the
-  // id and its props).
+  // id and its props). The title is `SHARE_LINE_TITLE`, written here so
+  // that module stays out of the first load (scripts/read tests both).
   'read-share': {
-    title: SHARE_LINE_TITLE,
+    title: 'Share this line',
     load: () => import('@/components/read/sheets/ShareLine'),
   },
 }
