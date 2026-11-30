@@ -551,6 +551,22 @@ describe('practice money in cents (a 20% margin in tokens)', () => {
     })
   })
 
+  it("with the reader's own money there too, a granted tip past the gift's tokens is topping up, never paid from the own money", async () => {
+    const t = convexTest(schema, modules)
+    const s = await grantedInCents(t)
+    const tokens = BigInt(6) * XLM
+    const own = BigInt(30) * XLM
+    await ingest(t, ev.deposited(READER, own, tokens + own))
+    // A cap above the gift, so the gift's tokens are what binds.
+    await ingest(t, grantKeyRaised(0, tokens * BigInt(2)))
+    await price(t, 0.75)
+    for (let i = 0; i < 4; i++) await tip(t, s, { cents: 100 })
+    expect(await errorCode(tip(t, s, { cents: 100 }))).toBe(
+      'TAB_GIFT_TOPPING_UP'
+    )
+    expect(await receipts(t)).toBe(4)
+  })
+
   it('after a rise the figure is the cents left, never more, and never converted', async () => {
     const t = convexTest(schema, modules)
     const s = await grantedInCents(t)

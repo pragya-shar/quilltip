@@ -753,6 +753,24 @@ describe('a daily grant whose tokens are already there sends nothing', () => {
     expect(cents?.grantedCents).toBe(1000)
   })
 
+  it('a top-up below the minimum grant sends nothing; at the minimum it sends', async () => {
+    // At margin 0 the target is the value of 1,000 cents: twice one gift.
+    for (const [short, sends] of [
+      [BigInt(9_999_999), false],
+      [BigInt(10_000_000), true],
+    ] as const) {
+      const t = convexTest(schema, modules)
+      const id = await started(t)
+      await t.run(async (ctx) => {
+        const acct = (await ctx.db.query('tabAccounts').first())!
+        const pot = (AMOUNT * BigInt(2) - short).toString()
+        await ctx.db.patch(acct._id, { gift: pot, confirmedBalance: pot })
+      })
+      const r = await reserve(t, args(id))
+      expect(r.amount).toBe(sends ? short.toString() : '0')
+    }
+  })
+
   it('a grant that sends money cannot be closed as sent without a transaction', async () => {
     const t = convexTest(schema, modules)
     const id = await started(t)
