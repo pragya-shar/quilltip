@@ -11,6 +11,7 @@ import {
   openKeySetup,
   type KeySetup,
 } from '@/lib/addMoney/keyReservation'
+import { clearSentKey, sentKeyRequests } from '@/lib/addMoney/keyRequests'
 import { renewalMessage } from '@/lib/balance/renewal'
 import { tabConfig } from '@/lib/stellar/v2/tab/config'
 import type { SessionKeyScope } from '@/lib/stellar/v2/tab'
@@ -103,7 +104,11 @@ const REFUSED: Record<string, GiftRefusal> = {
 }
 /** How long a grant's key setup is held for its request, s. */
 const GRANT_BOUND_S = 10 * 60
-const WAITING = new Set(['PRACTICE_PENDING', 'PRACTICE_ACCOUNT_WAITING'])
+const WAITING = new Set([
+  'PRACTICE_PENDING',
+  'PRACTICE_ACCOUNT_WAITING',
+  'PRACTICE_INDEX_WAITING',
+])
 
 /** The run a press made: its result, kept for the account step. */
 type Made = { result: PasskeyResult; flow: PasskeyFlow }
@@ -373,6 +378,51 @@ export function liveServices(): NewcomerServices {
       const { convex } = await deps()
       const scope = await scopeOf()
       const key = devicePublicKey.toLowerCase()
+      const hash = `grant:${devicePublicKey}`
+      const reservation = browserReservationDeps()
+      /** The server's answer to this key's grant. A grant this browser
+       * sent before is the same grant on the server, which answers it
+       * again (sent, or still waiting) and refuses any other key. */
+      const ask = async (setup: KeySetup | null): Promise<GiftResult> => {
+        const done = () => {
+          if (setup && grant?.setup === setup) grant = null
+        }
+        try {
+          await convex.action(api.practice.grantFirst, { devicePublicKey })
+          // Granted: the setup ends when the key is bound here.
+          setup?.leave()
+          done()
+          return { ok: true }
+        } catch (error) {
+          const code = codeOf(error)
+          if (code && WAITING.has(code)) {
+            // The grant may still land: the setup is kept for the next
+            // ask. Nothing is asked on a timer: the next ask waits for
+            // the account's stage to change, or a bound.
+            const from = (await myPasskey())?.account?.stage ?? null
+            await stageChange(from, 30_000)
+            return { ok: 'pending' }
+          }
+          // No answer: not a refusal; the flow asks again with this key,
+          // and the setup is kept for that ask.
+          if (!code) throw error
+          // Any other answer is the server's: definite, so never asked
+          // again. This key was not registered; its note goes.
+          if (setup) {
+            setup.notSent(devicePublicKey)
+            setup.end()
+          } else {
+            clearSentKey(
+              scope.tabContractId,
+              scope.readerAddress,
+              key,
+              reservation.storage()
+            )
+          }
+          done()
+          return { ok: false, reason: REFUSED[code] ?? 'refused' }
+        }
+      }
       // The grant registers this key: the reader's key setup holds it, in
       // every tab, until the key is bound or the grant can no longer land.
       const kept =
@@ -380,8 +430,18 @@ export function liveServices(): NewcomerServices {
       if (!kept) {
         grant?.setup.leave()
         grant = null
+        // This key was sent for this grant already, by this page or one
+        // opened before it: its setup may have ended (the page bound the
+        // landed key), and no new one opens while its note is there. The
+        // server answers that same grant.
+        const sentBefore = sentKeyRequests(
+          scope.tabContractId,
+          scope.readerAddress,
+          reservation.storage()
+        ).some((r) => r.publicKey === key && r.hash === hash)
+        if (sentBefore) return ask(null)
         const maxTime = Math.floor(Date.now() / 1000) + GRANT_BOUND_S
-        const opened = await openKeySetup(browserReservationDeps(), {
+        const opened = await openKeySetup(reservation, {
           tab: scope.tabContractId,
           reader: scope.readerAddress,
           maxTime,
@@ -391,54 +451,19 @@ export function liveServices(): NewcomerServices {
         // No locks or notes here: this browser cannot keep the key.
         if (opened === 'cannot-keep')
           throw new NewcomerError('failed', 'device')
-        // Another tab's setup, a request that may still land, or a busy
-        // lock: that grant is the same one on the server; wait for it,
-        // never send twice.
+        // Another tab's setup, another request that may still land, or a
+        // busy lock: wait for it, never send a second key.
         if (typeof opened === 'string') return { ok: 'pending' }
         grant = { key, maxTime, setup: opened }
       }
       const { setup, maxTime } = grant!
-      const done = () => {
-        if (grant?.setup === setup) grant = null
-      }
-      const sent = await setup.sent({
-        publicKey: devicePublicKey,
-        hash: `grant:${devicePublicKey}`,
-        maxTime,
-      })
+      const sent = await setup.sent({ publicKey: devicePublicKey, hash, maxTime })
       if (sent !== 'sent') {
         setup.leave()
-        done()
+        if (grant?.setup === setup) grant = null
         return { ok: 'pending' }
       }
-      try {
-        await convex.action(api.practice.grantFirst, { devicePublicKey })
-        // Granted: the setup ends when the key is bound here.
-        setup.leave()
-        done()
-        return { ok: true }
-      } catch (error) {
-        const code = codeOf(error)
-        if (code && WAITING.has(code)) {
-          // The grant may still land: the setup is kept for the next ask.
-          // Nothing is asked on a timer: the next ask waits for the
-          // account's stage to change, or a bound.
-          const from = (await myPasskey())?.account?.stage ?? null
-          await stageChange(from, 30_000)
-          return { ok: 'pending' }
-        }
-        const reason = code ? REFUSED[code] : undefined
-        if (reason) {
-          // Refused: this key was not registered; its note goes.
-          setup.notSent(devicePublicKey)
-          setup.end()
-          done()
-          return { ok: false, reason }
-        }
-        // No answer: not a refusal; the flow asks again with this key, and
-        // the setup is kept for that ask.
-        throw error
-      }
+      return ask(setup)
     },
 
     async registerGiftKey(): Promise<GiftKeyResult> {

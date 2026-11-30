@@ -74,6 +74,9 @@ export type GiftRefusal =
   /** Practice money could not be checked this time (an earlier grant of
    * this account is still being settled): Try again. */
   | 'retry-later'
+  /** Any other definite refusal of the grant (the server answered, and
+   * nothing was sent): never asked again on its own. */
+  | 'refused'
   | 'run-out'
   | 'had-today'
   | 'phones-today'

@@ -263,6 +263,56 @@ describe('the grant, when its answer is late', () => {
     })
   })
 
+  it('a definite answer with no case of its own ends at once, asked once, never as no answer', async () => {
+    const m = await load()
+    const seen: Record<string, unknown> = {}
+    // The server's own refusals of a sponsored call, and its "did not go
+    // through": each says nothing was sent.
+    for (const code of [
+      'SPONSOR_FEE_OVER_CAP',
+      'PRACTICE_FAILED',
+      'SPONSOR_TX_FAILED',
+      'PRACTICE_NOT_READY_SOMETHING_NEW',
+    ]) {
+      const c = convexWith({
+        grantFirst: async () => {
+          throw refusal(code)
+        },
+      })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      seen[code] = {
+        answer: await m.liveServices().grantGift({ devicePublicKey: KEY }),
+        asked: c.convex.action.mock.calls.length,
+      }
+    }
+    const once = { answer: { ok: false, reason: 'refused' }, asked: 1 }
+    expect(seen).toEqual({
+      SPONSOR_FEE_OVER_CAP: once,
+      PRACTICE_FAILED: once,
+      SPONSOR_TX_FAILED: once,
+      PRACTICE_NOT_READY_SOMETHING_NEW: once,
+    })
+    expect({ notSent: reservation.notSent, ended: reservation.ended }).toEqual({
+      notSent: 4,
+      ended: 4,
+    })
+  })
+
+  it('waiting for the index is waiting, not a refusal', async () => {
+    const m = await load()
+    const c = convexWith({
+      grantFirst: async () => {
+        throw refusal('PRACTICE_INDEX_WAITING')
+      },
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const answer = m.liveServices().grantGift({ devicePublicKey: KEY })
+    await new Promise((r) => setTimeout(r, 0))
+    c.setStage('ready')
+    expect(await answer).toEqual({ ok: 'pending' })
+    expect(reservation.notSent).toBe(0)
+  })
+
   it('another tab holds the setup: waits for that same grant, sends nothing', async () => {
     const m = await load()
     reservation.refuseNext = 'in-progress'

@@ -179,6 +179,8 @@ export const words = {
       "Opening it took a while, so to send this tip, confirm it's you. Nothing was sent.",
     'retry-later':
       'Practice money could not be checked right now, so the tip was not sent.',
+    refused:
+      'Practice money could not be given to your account, so the tip was not sent.',
     'run-out': "Today's practice money has run out, so the tip was not sent.",
     'had-today':
       "This account already had today's practice money, so the tip was not sent.",
