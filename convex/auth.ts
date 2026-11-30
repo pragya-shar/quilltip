@@ -13,7 +13,7 @@ import type { Doc, Id } from './_generated/dataModel'
 import { markWaitlistJoined } from './waitlist'
 import { classifyNewAccount } from './lib/internalAccounts'
 import { EMAIL_MAX_LENGTH, deliveryEmail, emailKey } from './lib/email'
-import { SIGN_UP_NAME_MAX_LENGTH } from '../lib/profile/profileRules'
+import { PROFILE_NAME_MAX_LENGTH } from '../lib/profile/profileRules'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import {
   PASSWORD_MIN_LENGTH,
@@ -46,7 +46,7 @@ export function signUpFieldRefusal(params: {
 }): string | null {
   if (
     typeof params.name === 'string' &&
-    params.name.trim().length > SIGN_UP_NAME_MAX_LENGTH
+    params.name.trim().length > PROFILE_NAME_MAX_LENGTH
   )
     return SIGN_UP_NAME_TOO_LONG
   if (

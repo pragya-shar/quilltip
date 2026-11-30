@@ -7,6 +7,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useAuthReturnPath } from './useAuthReturnPath'
 import { useAuth } from '@/components/providers/AuthContext'
 import { parseRegisterSignInError } from '@/lib/auth/map-register-error'
+import { PROFILE_NAME_MAX_LENGTH } from '@/lib/profile/profileRules'
 import { buildWelcomeHref } from '@/lib/profile/welcomeDestination'
 import {
   createAccountHandle,
@@ -123,7 +124,7 @@ export default function RegisterForm() {
           {...field('name')}
           id="name"
           autoComplete="nickname"
-          maxLength={80}
+          maxLength={PROFILE_NAME_MAX_LENGTH}
           aria-invalid={!!errors.name}
           aria-describedby={errors.name ? 'name-error' : undefined}
         />
