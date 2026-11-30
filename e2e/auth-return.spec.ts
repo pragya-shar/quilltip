@@ -265,17 +265,45 @@ test('on Today, a stored token the backend rejects ends as the sign-in link', as
     }).observe(document, { childList: true, subtree: true })
   })
 
+  // Every value the session marker takes, from the document's creation. A
+  // local backend can reject the token before a read after the load runs,
+  // so the first value comes from this record, never from the page later.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __marker: (string | null)[] }
+    w.__marker = []
+    // The <html> element may not exist yet: watch the whole document.
+    new MutationObserver((records) => {
+      for (const record of records)
+        if (record.target === document.documentElement)
+          w.__marker.push(document.documentElement.getAttribute('data-session'))
+    }).observe(document, {
+      attributes: true,
+      subtree: true,
+      attributeFilter: ['data-session'],
+    })
+  })
+
   await page.goto('/', { waitUntil: 'domcontentloaded' })
-  // The token is held, so the item starts as Balance, not Sign in.
-  expect(
-    await page.evaluate(() =>
-      document.documentElement.getAttribute('data-session')
-    )
-  ).toBe('held')
   const nav = page.getByRole('navigation', { name: 'Main' })
   await expect(nav.getByRole('link', { name: 'Sign in' })).toBeVisible({
     timeout: PROMPT_MS,
   })
+  const marker = await page.evaluate(
+    () => (window as unknown as { __marker: (string | null)[] }).__marker
+  )
+  test.info().annotations.push({
+    type: 'session marker',
+    description: JSON.stringify(marker),
+  })
+  // The token is held, so the item started as Balance, not Sign in (the
+  // pre-paint marker), and ended as Sign in once the backend rejected it.
+  expect(marker[0]).toBe('held')
+  expect(marker.at(-1)).toBeNull()
+  expect(
+    await page.evaluate(() =>
+      document.documentElement.getAttribute('data-session')
+    )
+  ).toBeNull()
   expect(
     await page.evaluate(
       () => (window as unknown as { __sawAccount?: boolean }).__sawAccount
