@@ -92,7 +92,9 @@ describe('a range for every sentence', () => {
     expect(calls).toBe(0)
     for (const p of [all[0]!, all[all.length >> 1]!, all.at(-1)!])
       expect(textBetween(root, p.startOffset, p.endOffset)).toBe(p.text)
-  })
+    // 400 sentences: the count is what is checked, not the time, so a
+    // loaded machine gets room beyond the default 5 s.
+  }, 30_000)
 
   it('reads the body again once it changes', () => {
     const root = mount(3)
