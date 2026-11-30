@@ -437,9 +437,11 @@ describe('a grant before the passkey account is deployed', () => {
     expect(node.sent).toEqual([])
     expect(node.simulated).toEqual([])
     expect(await continuations(t)).toHaveLength(1)
-    // Asking again: still pending, no second reservation.
+    // Asking again: still pending, no second reservation, and still one
+    // continuation (the forced close depends on it).
     expect((await first(as)).code).toBe('PRACTICE_PENDING')
     expect(await grants(t)).toHaveLength(1)
+    expect(await continuations(t)).toHaveLength(1)
   })
 
   it('the session gone while the send waits: SIGN_IN_AGAIN on the row, its amount given back, nothing sent', async () => {

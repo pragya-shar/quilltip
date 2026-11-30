@@ -919,6 +919,12 @@ async function sendGrant(
       code === 'SPONSOR_TX_FAILED' ||
       !state.signed
     ) {
+      // `force` closes a reservation that has a hash. Safe only because one
+      // call at a time works on a reservation: the action that reserved it
+      // (it sends at once, or schedules one continuation and returns), and
+      // then that one continuation, which schedules the next only when it
+      // is done. A second call that had not signed itself could otherwise
+      // close a grant another call signed and that may still land.
       await ctx.runMutation(internal.practiceStore.fail, {
         grantId,
         error: keyCap ? 'PRACTICE_KEY_CAP' : (code ?? 'PRACTICE_FAILED'),
@@ -977,6 +983,8 @@ export const sendWhenDeployed = internalAction({
   args: { grantId: v.id('practiceGrants'), attempt: v.number() },
   handler: async (ctx, args): Promise<void> => {
     const state = { signed: false }
+    // `force`: safe only while this is the reservation's one continuation
+    // (see `sendGrant`); each run schedules at most the next one.
     const fail = (error: string) =>
       ctx.runMutation(internal.practiceStore.fail, {
         grantId: args.grantId,
