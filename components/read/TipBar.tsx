@@ -141,7 +141,7 @@ const PEEK_MS = 6000
  * one; when the money layer's controller owns the tip moment, this reset
  * moves there.
  */
-const SENT_HOLD_MS = 1600
+const SENT_HOLD_MS = 3000
 
 /** A tip still sending after this long has waited (the money layer's
  * shared limit for a call that does not answer). */
@@ -329,15 +329,18 @@ export function TipBar({
     balance?.status === 'signed-out' ||
     auth === 'signed-out'
 
-  // While a tip is taken, held, queued or sending, the line cannot change:
-  // the press captured it, and the mark and the receipt use that capture.
-  // A tip being checked (an answer that proves nothing, with no end of its
-  // own) leaves the lines free; the bar still keeps its line as the target
-  // (below) until the reader chooses another.
+  // While a tip is taken, held, queued, sending or checked by the money
+  // layer (its answer is late; the check ends as sent, found or refused),
+  // the line cannot change: the press captured it, and the mark, the band
+  // and the receipt use that capture. A failure that proves nothing (the
+  // bar's "Checking your tip", with no end of its own) leaves the lines
+  // free; the bar still keeps its line as the target (below) until the
+  // reader chooses another.
   const busy =
     taken ||
     state.phase === 'holding' ||
     state.phase === 'sending' ||
+    state.phase === 'checking' ||
     state.phase === 'sent' ||
     tip.queued
   // Signed out, no tip of this reader is on its way: a phase left from an
@@ -434,7 +437,7 @@ export function TipBar({
   // shared limit): its end is shown until the reader acts, not on a timer.
   const waited = useRef(false)
   useEffect(() => {
-    if (checking) waited.current = true
+    if (checking || state.phase === 'checking') waited.current = true
     if (state.phase !== 'sending') return
     const long = setTimeout(() => {
       waited.current = true
@@ -474,6 +477,18 @@ export function TipBar({
     const hide = setTimeout(() => setPeek(null), PEEK_MS)
     return () => clearTimeout(hide)
   }, [peek, peekStays])
+  // The reader acts: a tap anywhere but on the peek itself (its Receipt
+  // opens and then lets it go) lets a staying peek go. Scrolling does not.
+  useEffect(() => {
+    if (!peekStays) return
+    const onTap = (event: PointerEvent) => {
+      if ((event.target as Element | null)?.closest('.qt-read__peek')) return
+      setPeek(null)
+      setPeekStays(false)
+    }
+    document.addEventListener('pointerdown', onTap, true)
+    return () => document.removeEventListener('pointerdown', onTap, true)
+  }, [peekStays])
   // The reader acts: a new line chosen lets a staying peek go.
   const peekLine = useRef(passage)
   useEffect(() => {

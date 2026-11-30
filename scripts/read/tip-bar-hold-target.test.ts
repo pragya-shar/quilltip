@@ -101,6 +101,7 @@ const live = (tip: TipController): LiveTipValue => ({
 let root: Root
 let host: HTMLElement
 const targets: (ChosenLine | null)[] = []
+const lockReports: boolean[] = []
 
 type HarnessProps = { chosen: ChosenLine | null; live: LiveTipValue | null }
 /** The bar wired as the island wires it: the chosen line, or the line the
@@ -117,7 +118,7 @@ function Harness({ chosen, live: value }: HarnessProps) {
     kept: false,
     keepPending: false,
     onKeepChange: () => {},
-    onLockChange: () => {},
+    onLockChange: (on: boolean) => void lockReports.push(on),
     onSent: () => {},
     onHoldLine: setHeld,
   })
@@ -144,6 +145,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   reading.value = { auth: 'signed-in', available: null, status: 'ready' }
   targets.length = 0
+  lockReports.length = 0
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -171,7 +173,7 @@ describe('the bar keeps the line its tip is in flight for', () => {
     expect(target()).toEqual(LINE)
   })
 
-  it('while the tip is being checked: the target stays the line', () => {
+  it('while the tip is being checked: the target stays the line, the lines stay free', () => {
     render({
       live: lineState({
         phase: 'failed',
@@ -179,6 +181,7 @@ describe('the bar keeps the line its tip is in flight for', () => {
         amount: money(100),
       }),
     })
+    expect(lockReports.at(-1)).toBe(false)
     render({ chosen: null })
     expect(target()).toEqual(LINE)
   })
@@ -325,10 +328,56 @@ describe('an end that followed a wait stays until the reader acts', () => {
     })
     render({ live: sentLine() })
     render({ chosen: null })
-    act(() => vi.advanceTimersByTime(1700))
+    act(() => vi.advanceTimersByTime(3100))
     render({ live: lineState({ phase: 'idle' }) })
     expect(peek()).not.toBeNull()
     act(() => vi.advanceTimersByTime(6100))
     expect(peek()).toBeNull()
+  })
+})
+
+describe("the money layer's check of a late answer", () => {
+  it('locks the line like sending, keeps it the target, and a late Sent stays', () => {
+    render({
+      live: lineState({
+        phase: 'checking',
+        requestId: 'r1',
+        amount: money(100),
+      } as never),
+    })
+    expect(lockReports.at(-1)).toBe(true)
+    render({ chosen: null })
+    expect(target()).toEqual(LINE)
+    render({
+      live: lineState({ phase: 'sent', requestId: 'r1', amount: money(100) }),
+    })
+    act(() => vi.advanceTimersByTime(3100))
+    render({ live: lineState({ phase: 'idle' }) })
+    expect(host.querySelector('.qt-read__peek')).not.toBeNull()
+  })
+
+  it('a tap anywhere but on the receipt lets a staying peek go; a scroll does not', () => {
+    render({
+      live: lineState({
+        phase: 'checking',
+        requestId: 'r1',
+        amount: money(100),
+      } as never),
+    })
+    render({
+      live: lineState({ phase: 'sent', requestId: 'r1', amount: money(100) }),
+    })
+    render({ chosen: null })
+    act(() => vi.advanceTimersByTime(3100))
+    render({ live: lineState({ phase: 'idle' }) })
+    act(() => void window.dispatchEvent(new Event('scroll')))
+    expect(host.querySelector('.qt-read__peek')).not.toBeNull()
+    act(
+      () =>
+        void document.body.dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true })
+        )
+    )
+    expect(host.querySelector('.qt-read__peek')).toBeNull()
   })
 })
