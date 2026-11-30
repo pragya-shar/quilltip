@@ -20,17 +20,9 @@ vi.mock('next/navigation', () => ({
     back() {},
   }),
 }))
-// The hand-off is loaded with next/dynamic in the page: the real one here.
-// The first tip's parts are loaded with next/dynamic in the page: the real
-// ones here, by the module each loader names.
-vi.mock('next/dynamic', async () => {
-  const Handoff = (await import('@/components/read/FirstTipHandoff')).default
-  const View = (await import('@/components/read/FirstTipView')).default
-  return {
-    default: (load: () => unknown) =>
-      String(load).includes('FirstTipView') ? View : Handoff,
-  }
-})
+// The bar's other lazy parts draw nothing here. The first tip's parts load
+// with the press, by import(): the real ones.
+vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
 vi.mock('@/shell/Dock', async () => {
   const { createElement } = await import('react')
@@ -40,18 +32,12 @@ vi.mock('@/shell/Dock', async () => {
   }
 })
 const opened = vi.hoisted(() => ({ calls: 0 }))
-vi.mock('@/shell/firstTipBar', async () => {
-  const { useFirstTip } = await import('@/shell/firstTipState')
-  const { firstTip } = await import('@/shell/firstTip')
-  return {
-    openFirstTip: () => {
-      opened.calls += 1
-      return true
-    },
-    useFirstTip,
-    dropFirstTip: (id: string) => firstTip.dropped(id),
-  }
-})
+vi.mock('@/shell/firstTipBar', () => ({
+  openFirstTip: () => {
+    opened.calls += 1
+    return true
+  },
+}))
 const reading = vi.hoisted(() => ({
   value: { auth: 'signed-out', available: null, status: 'signed-out' } as {
     auth: string
@@ -219,10 +205,60 @@ describe('the tip bar with the first tip on', () => {
       '[data-when="signed-out"] .qt-read__signin'
     )!
     act(() => link.click())
-    expect(link.hasAttribute('data-opening')).toBe(true)
+    const pressed = {
+      look: link.hasAttribute('data-opening'),
+      busy: link.getAttribute('aria-busy'),
+    }
     await flush()
     expect(opened.calls).toBe(1)
-    expect(link.hasAttribute('data-opening')).toBe(false)
+    expect({
+      pressed,
+      answered: {
+        look: link.hasAttribute('data-opening'),
+        busy: link.getAttribute('aria-busy'),
+      },
+    }).toEqual({
+      pressed: { look: true, busy: 'true' },
+      answered: { look: false, busy: null },
+    })
+  })
+
+  it("a signed-out bar loads the first tip's code before any press; a signed-in one does not", async () => {
+    const preload = vi.fn()
+    const kit = {
+      useBar: () => ({ ...firstTipKit!.useBar(), preload }),
+    }
+    render({ newcomerKit: kit })
+    await flush()
+    const signedOut = preload.mock.calls.length
+    act(() => root.unmount())
+    root = createRoot(host)
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    render({ newcomerKit: kit, live: live(controller({ signedOut: null })) })
+    await flush()
+    expect({
+      signedOut,
+      signedIn: preload.mock.calls.length - signedOut,
+    }).toEqual({ signedOut: 1, signedIn: 0 })
+  })
+
+  it("the dock's balance waits while the first tip is under way, and comes back after", async () => {
+    render()
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    render({ passage: null, live: live(controller({ signedOut: null })) })
+    await flush()
+    const held = host.querySelectorAll('.qt-balance-caption').length
+    await act(async () => firstTipWriter.set({ phase: 'idle' }))
+    await flush()
+    render({ passage: null, live: live(controller({ signedOut: null })) })
+    await flush()
+    expect({
+      held,
+      after: host.querySelectorAll('.qt-balance-caption').length > 0,
+    }).toEqual({ held: 0, after: true })
   })
 
   it('a redraw that clears the line while the account opens: the tip still goes for the line', async () => {
@@ -352,54 +388,6 @@ describe('the tip bar with the first tip on', () => {
     expect(firstTip.get()).toMatchObject({ phase: 'refused', notSent: true })
     expect(dockText()).toContain('Your account is ready. The tip was not sent.')
     paymentsStore.setSession(null)
-  })
-})
-
-describe('a first-tip part whose code does not load', () => {
-  it('falls back to plain words, never to the route error page', async () => {
-    const { fallbackTo } = await import('@/components/read/firstTipKit')
-    const Fallback = () => null
-    const loaded = await Promise.reject(new Error('[test] chunk')).catch(
-      fallbackTo(Fallback)
-    )
-    expect(loaded.default).toBe(Fallback)
-  })
-
-  it('the stand-in says where the tip stands, and a ready tip ends as not sent', async () => {
-    render()
-    // The press loads the first tip's bar code, which the stand-in reads.
-    await pressSignedOut()
-    const { FirstTipStandIn } = await import('@/components/read/firstTipKit')
-    const draw = async (part?: 'opening' | 'note', onState?: () => void) => {
-      await act(async () =>
-        root.render(
-          createElement(FirstTipStandIn, {
-            part,
-            articleId: ARTICLE_ID,
-            onState,
-          })
-        )
-      )
-      await flush()
-      return host.textContent
-    }
-    await act(async () => firstTipWriter.set(opening))
-    const words = [await draw('opening')]
-    const onState = vi.fn()
-    await act(async () =>
-      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
-    )
-    words.push(await draw(undefined, onState))
-    words.push(await draw('note'))
-    expect({
-      words,
-      store: firstTip.get(),
-      told: onState.mock.calls.length > 0,
-    }).toMatchObject({
-      words: ['Opening your account', '', 'The tip was not sent.'],
-      store: { phase: 'refused', notSent: true },
-      told: true,
-    })
   })
 })
 

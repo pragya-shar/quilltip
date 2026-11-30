@@ -112,7 +112,7 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
     // store and the tip bar's parts of it, on no page's first load.
     label: 'the first tip (components/newcomer, its store, the bar parts)',
     pattern:
-      /\[project\]\/(?:components\/newcomer\/|shell\/firstTip(?:Bar|State)?\.ts\b|components\/read\/FirstTip(?:Handoff|View)\.tsx\b)/,
+      /\[project\]\/(?:components\/newcomer\/|shell\/firstTip(?:Bar|State)?\.ts\b|components\/read\/(?:FirstTip(?:Handoff|View)|firstTipParts)\.tsx\b)/,
   },
   {
     // The tip bar's half of a first tip: the article page only (passed by
