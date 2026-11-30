@@ -109,6 +109,7 @@ export const claimDeploy = internalMutation({
           ...a,
           stage: 'conflict',
           error: WALLET_LINKED,
+          retrying: false,
           updatedAt: now,
         },
       })
@@ -119,6 +120,8 @@ export const claimDeploy = internalMutation({
         ...a,
         stage: 'deploying',
         attempts: a.attempts + 1,
+        // This attempt is the retry: none is scheduled behind it any more.
+        retrying: false,
         updatedAt: now,
       },
     })
@@ -161,6 +164,8 @@ export const sweepStuckDeploys = internalMutation({
             ...a,
             stage: 'failed',
             error: 'DEPLOY_STUCK',
+            // The last attempt died: no retry is left.
+            retrying: false,
             updatedAt: now,
           },
         })

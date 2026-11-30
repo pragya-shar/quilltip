@@ -1515,6 +1515,47 @@ describe('the deploy record', () => {
     })
   })
 
+  it('a retry whose last attempt dies is failed with no retry left, never waiting for ever', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+    try {
+      const t = newTest()
+      const { made, row, address } = await fresh(t)
+      const of = () =>
+        t.run((ctx) => passkeyAccountOf(ctx, made.userId, PASSPHRASE))
+      // The fourth attempt fails with a retry to come.
+      await t.run(async (ctx) => {
+        const r = await ctx.db.get(row._id)
+        await ctx.db.patch(row._id, {
+          account: {
+            ...r!.account!,
+            stage: 'deploying',
+            attempts: MAX_DEPLOY_ATTEMPTS - 1,
+            updatedAt: Date.now(),
+          },
+        })
+      })
+      await finish(t, row._id, address, {
+        kind: 'failed',
+        error: 'RPC_UNREACHABLE',
+        retry: true,
+      })
+      expect((await of())?.willRetry).toBe(true)
+      // The fifth, last attempt starts, and dies with no outcome.
+      await claim(t, row._id)
+      expect(
+        (await t.run((ctx) => ctx.db.get(row._id)))?.account?.retrying
+      ).toBe(false)
+      vi.setSystemTime(Date.now() + DEPLOY_LEASE_MS + 1_000)
+      await t.mutation(internal.passkeyAccountStore.sweepStuckDeploys, {})
+      expect(await of()).toMatchObject({ stage: 'failed', willRetry: false })
+      expect(
+        (await t.run((ctx) => ctx.db.get(row._id)))?.account?.retrying
+      ).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('says when a failed deploy still has an automatic retry to come, and not once none is left', async () => {
     const t = newTest()
     const { made, row, address } = await fresh(t)
