@@ -937,21 +937,37 @@ test('a sign-out whose navigation is slow still lands on sign in without a retur
   // older tree matches /login, so that navigation is a full page load.
   await page.goto('/dashboard/stats')
   await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
-  // Hold that navigation to plain /login, a document load (or a router
-  // fetch, were a route of the tree to match it), so the sign-out completes
-  // and the dashboard's guard runs while the navigation is pending.
+  // The page leaves by one of two ways, whichever comes first: the
+  // dashboard's guard sends it to plain /login once auth reads signed out,
+  // or the sign-out, once its own steps end, loads /signin. Hold the first
+  // such navigation (a document load, or a router fetch were a route of the
+  // tree to match it), so the guard can run while it is pending.
   let held = 0
   await page.route(
-    (url) => url.pathname === '/login' && !url.searchParams.has('returnTo'),
+    (url) =>
+      (url.pathname === '/login' || url.pathname === '/signin') &&
+      !url.searchParams.has('returnTo'),
     async (route) => {
       const request = route.request()
-      if (request.headers()['rsc'] === '1' || request.isNavigationRequest()) {
+      const navigation =
+        request.headers()['rsc'] === '1' || request.isNavigationRequest()
+      if (navigation && held === 0) {
         held++
         await new Promise((r) => setTimeout(r, SIGN_OUT_NAVIGATION_HOLD_MS))
       }
       await route.continue()
     }
   )
+  // Every navigation the sign-out makes: none may carry a return path.
+  const returns: string[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (
+      (request.isNavigationRequest() || request.headers()['rsc'] === '1') &&
+      url.searchParams.has('returnTo')
+    )
+      returns.push(`${url.pathname}${url.search}`)
+  })
   await page.getByRole('button', { name: 'Open navigation menu' }).click()
   await page
     .getByRole('dialog', { name: 'Find your way' })
@@ -963,7 +979,8 @@ test('a sign-out whose navigation is slow still lands on sign in without a retur
     timeout: SIGN_OUT_NAVIGATION_HOLD_MS + 10_000,
   })
   await staysOn(page, '/signin', 2_000)
-  expect(held).toBeGreaterThan(0)
+  expect(held).toBe(1)
+  expect(returns).toEqual([])
   await expect(signInButton(page)).toBeVisible()
 })
 
