@@ -69,6 +69,7 @@ beforeAll(async () => {
   process.env.SITE_URL = ORIGIN
   process.env.SPONSOR_PUBLIC_KEY = SPONSOR
   process.env.PASSKEY_REGISTRATION = 'open'
+  process.env.PASSKEY_ADD = 'open'
 })
 
 // Scheduled functions (the deploy) wait: each test drives the store itself.
@@ -306,6 +307,45 @@ describe('create a passkey account', () => {
     })) as { tokens: { token: string } }
     expect(subject(out.tokens.token).userId).toBe(made.userId)
     expect(await counts(t)).toMatchObject({ users: 1, credentials: 1 })
+  })
+
+  it('a sign-in bound to a passkey that made no account says so; any other failure does not', async () => {
+    const t = newTest()
+    // The answer never arrived: a passkey on the device, no account here.
+    const r = await registration(t)
+    const signInWith = async (bound: boolean, counter?: number) => {
+      const begun = await t.mutation(
+        api.passkeys.beginSignIn,
+        bound
+          ? { origin: ORIGIN, credentialId: r.credential.id }
+          : { origin: ORIGIN }
+      )
+      const response = await getAssertion(r.credential, {
+        challenge: begun.options.challenge,
+        origin: ORIGIN,
+        rpId: RP,
+        ...(counter === undefined ? {} : { counter }),
+      })
+      return errorCode(
+        t.action(api.auth.signIn, {
+          provider: 'passkey',
+          params: {
+            flow: 'signIn',
+            challengeId: begun.challengeId,
+            response: JSON.stringify(response),
+          },
+        })
+      )
+    }
+    expect(await signInWith(true)).toBe('PASSKEY_NO_ACCOUNT')
+    // Unbound, one answer for an unknown passkey and a failed check.
+    expect(await signInWith(false)).toBe('PASSKEY_NOT_RECOGNIZED')
+    // With an account, a failed check on the bound challenge is not "no
+    // account": the screen must never tell the owner to delete it.
+    await register(t, r.begun.challengeId, r.response)
+    expect(await signInWith(true, 5)).toBeNull()
+    // The sign count did not go up: a failed check, on a known passkey.
+    expect(await signInWith(true, 5)).toBe('PASSKEY_NOT_RECOGNIZED')
   })
 
   it('two answers sent at once make one account; the other is refused', async () => {
@@ -610,7 +650,7 @@ describe('limits', () => {
       await errorCode(
         t.mutation(api.passkeys.beginRegistration, { origin: ORIGIN })
       )
-    ).toBe('RATE_LIMITED')
+    ).toBe('PASSKEY_BUSY')
     const before = await t.run(
       async (ctx) => (await ctx.db.query('passkeyChallenges').collect()).length
     )
@@ -671,6 +711,7 @@ describe('limits', () => {
             },
             userHandle: 'h',
             username: null,
+            caller: null,
             rpId: RP,
             salt,
           })
@@ -1950,6 +1991,7 @@ describe('add a passkey to an email account', () => {
             aaguid: '0',
           },
           userHandle: 'h',
+          caller: null,
           rpId: RP,
           salt: newAccountSalt(),
         })

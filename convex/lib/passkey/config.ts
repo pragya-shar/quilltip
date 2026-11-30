@@ -37,7 +37,7 @@ function isLocal(origin: string | null): boolean {
 }
 
 /** True on a deployment whose own address is not on this machine. */
-function onCloud(env: Record<string, string | undefined>): boolean {
+export function onCloud(env: Record<string, string | undefined>): boolean {
   const url = env.CONVEX_CLOUD_URL?.trim()
   if (!url) return false
   try {
@@ -103,6 +103,28 @@ export function passkeyConfig(
 }
 
 /** True when `origin` may run a ceremony under `cfg`. */
+/**
+ * A deployment on this machine for a site on this machine: the only place
+ * passkey registration runs without the caller gate. A cloud deployment whose
+ * site is set to localhost (a development deployment) is not local.
+ */
+export function isLocalDeployment(
+  cfg: PasskeyConfig,
+  env: Record<string, string | undefined>
+): boolean {
+  if (cfg.rpId !== 'localhost') return false
+  // Unset (a test backend) is local; a value that is set must name this
+  // machine, or it is taken as cloud, the safe side.
+  const url = env.CONVEX_CLOUD_URL
+  if (url === undefined) return true
+  try {
+    const host = new URL(url.trim()).hostname
+    return host === '127.0.0.1' || host === 'localhost'
+  } catch {
+    return false
+  }
+}
+
 export function originAllowed(cfg: PasskeyConfig, origin: string): boolean {
   const n = normalizeOrigin(origin)
   if (!n) return false

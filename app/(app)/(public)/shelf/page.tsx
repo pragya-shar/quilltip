@@ -4,6 +4,8 @@ import { NONCE_HEADER } from '@/lib/security/contentSecurityPolicy'
 import '@/components/shelf/shelf.css'
 import { ShelfFrame } from '@/components/shelf/ShelfFrame'
 import { ShelfLive } from '@/components/shelf/ShelfLive'
+import { ArticleRouteWarmup } from '@/shell/ArticleRouteWarmup'
+import { articleRouteFiles } from '@/shell/articleRouteFiles'
 
 export const metadata: Metadata = {
   title: 'Shelf',
@@ -21,6 +23,7 @@ export default async function ShelfPage() {
   return (
     <ShelfFrame nonce={nonce}>
       <ShelfLive />
+      <ArticleRouteWarmup files={articleRouteFiles()} />
     </ShelfFrame>
   )
 }
