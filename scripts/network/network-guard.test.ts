@@ -1436,11 +1436,28 @@ describe('window env-set: own keys only (#928)', () => {
       expect(error).toBeInstanceOf(NetworkGuardError)
       const guard = error as NetworkGuardError
       expect(guard.codes).toEqual(['LIVE_WINDOW_OPERATION'])
-      expect(guard.message).toContain('env-set is not allowed for')
+      // The name as typed is not shown: only the placeholder.
+      expect(guard.message).toContain('env-set is not allowed for "<variable>"')
+      expect(guard.message).not.toContain(name)
       for (const piece of pieces(VALUE))
         expect(guard.message).not.toContain(piece)
     }
   )
+
+  // Exact names only: a listed name with spaces or a line end around it is
+  // not that variable (#928 review).
+  it.each(
+    [' ', '\t', '\n'].flatMap((pad) => [
+      `${pad}NETWORK_PASSPHRASE`,
+      `NETWORK_PASSPHRASE${pad}`,
+      `${pad}CHAIN_V2_ENABLED${pad}`,
+    ])
+  )('refuses the padded name %j, as typed, with nothing run', (name) => {
+    const value = name.includes('NETWORK') ? TESTNET_PASSPHRASE : 'true'
+    expect(windowCodes(['env-set', name, value])).toEqual([
+      'LIVE_WINDOW_OPERATION',
+    ])
+  })
 
   it('still refuses a function name inherited from Object.prototype', () => {
     for (const name of INHERITED)
