@@ -35,6 +35,7 @@ import {
 import { hexToBytes, bytesToHex } from '../../convex/lib/chain/ids'
 import { formatUsd, formatXlmFromStroops } from '../../lib/copy/network-status'
 import { applyV2TipEarnings } from '../../convex/lib/v2Earnings'
+import { normalizeTipActivity } from '../../lib/account/tipActivity'
 import { AGGREGATE_LIMIT, countsAsPaid } from '../../convex/lib/tipReads'
 import {
   creditAuthorEarnings,
@@ -3030,6 +3031,44 @@ describe('writer earnings summary with tab tips (#552)', () => {
         'tab:SETTLED',
         'tab:SETTLED',
       ])
+      expect((await summary(t, s))?.tipCount).toBe(7)
+    })
+
+    it('keeps the paid rows of an article that is no longer published, without a link', async () => {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      await everyKind(t, s)
+      await t.run((ctx) => ctx.db.patch(s.articleId, { published: false }))
+      const reader = as(t, s.authorId)
+      const receivedArticles = await reader.query(
+        api.tips.getUserReceivedTips,
+        {}
+      )
+      const receivedPassages = await reader.query(
+        api.highlightTips.getByAuthor,
+        {}
+      )
+      const items = normalizeTipActivity({
+        sentArticles: [],
+        sentPassages: [],
+        receivedArticles,
+        receivedPassages,
+      })
+      // Every paid row stays: the six of the list while published, each with
+      // the title stored on the tip and no link.
+      expect(items).toHaveLength(6)
+      const stored = new Map(
+        [...receivedArticles, ...receivedPassages].map((r) => [
+          String(r._id),
+          r.articleTitle,
+        ])
+      )
+      for (const item of items) {
+        expect(item.articleHref).toBeNull()
+        expect(item.articleTitle).toBe(stored.get(String(item.id)))
+        expect(item.articleTitle).not.toBe('')
+      }
+      // The partly paid tab receipt is the one tip the list does not hold.
       expect((await summary(t, s))?.tipCount).toBe(7)
     })
 
