@@ -380,7 +380,11 @@ export function createFlow(deps: Deps) {
       const askGift = (): Promise<GiftResult> =>
         services
           .grantGift({ devicePublicKey: key.publicKey })
-          .catch(() => ({ ok: 'pending' as const }))
+          .catch((error: unknown) => {
+            // This browser cannot keep the key: that is known, not late.
+            if (refusalOf(error) === 'device') throw error
+            return { ok: 'pending' as const }
+          })
       let gift = await askGift()
       // Sent, not yet confirmed: the bar keeps waiting, and the grant is
       // asked again until the server answers, less often past the limit.

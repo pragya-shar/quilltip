@@ -18,6 +18,6 @@ function title(props: Props): string {
 export const sheets: SheetDeclarations = {
   'first-tip': {
     title,
-    load: () => import('@/components/newcomer/sheets/FirstTip'),
+    load: () => import('@/components/newcomer/sheets/FirstTipSheet'),
   },
 }

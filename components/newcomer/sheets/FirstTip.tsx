@@ -1,7 +1,7 @@
 'use client'
 
 import '../newcomer.css'
-import { use, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { use, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { parseIntent } from '@/lib/auth/intent'
 import { registerAfterSignIn } from '@/lib/auth/afterSignIn'
 import { afterSignInSheet } from '@/components/signin/afterSignInSheet'
@@ -17,11 +17,8 @@ import type { TipIntent, View } from '../flow'
 import { pageFlow } from '../pageFlow'
 import { practiceHereAfterSignIn } from '../practiceHere'
 import { InAppBrowser } from '../InAppBrowser'
-import { newcomerServices, servicesInstalled } from '../services'
-import dynamic from 'next/dynamic'
-
-/** The live services' hand-over from React: only with the live services. */
-const LiveBridge = dynamic(() => import('../live/LiveBridge'), { ssr: false })
+import { newcomerServices } from '../services'
+import { AccountWait } from './AccountWait'
 import { words } from '../words'
 
 export type FirstTipProps =
@@ -72,16 +69,10 @@ const short = (amount: { display: string; short?: string }) =>
  * the wait and the result. It comes back only when something stopped the
  * tip, and then says that nothing was sent.
  */
-export default function FirstTipBody(body: SheetBodyProps<FirstTipProps>) {
-  return (
-    <>
-      {servicesInstalled() ? null : <LiveBridge />}
-      <FirstTipView {...body} />
-    </>
-  )
-}
-
-function FirstTipView({ props, close }: SheetBodyProps<FirstTipProps>) {
+export default function FirstTipBody({
+  props,
+  close,
+}: SheetBodyProps<FirstTipProps>) {
   const pressed = useMemo(() => {
     try {
       const parsed = parseIntent(props?.intent)
@@ -670,56 +661,4 @@ function FirstTipView({ props, close }: SheetBodyProps<FirstTipProps>) {
       )
     }
   }
-}
-
-/**
- * The sign-in with the saved passkey found no account yet, while a late
- * answer may still make it: the same sign-in once its time has come. No
- * countdown; the change is said once, politely.
- */
-function AccountWait({
-  retryAt,
-  tip,
-  onRetry,
-  onClose,
-}: {
-  retryAt: number
-  tip: string
-  onRetry: () => void
-  onClose: () => void
-}) {
-  const [ready, setReady] = useState(() => Date.now() >= retryAt)
-  useEffect(() => {
-    if (ready) return
-    const id = setTimeout(() => setReady(true), retryAt - Date.now())
-    return () => clearTimeout(id)
-  }, [ready, retryAt])
-  return (
-    <div className="qt-newcomer" data-view="account-wait">
-      <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
-        {words.accountFailedTitle}
-      </h3>
-      <p className="qt-newcomer__notice">
-        {words.notYetLead}
-        <span role="status" aria-live="polite">
-          {ready ? words.notYetNow : words.notYetWait}
-        </span>
-      </p>
-      <div className="qt-newcomer__actions">
-        <Button
-          variant="primary"
-          size="l"
-          block
-          icon={FingerprintIcon}
-          unavailable={ready ? undefined : words.notYetWait.trim()}
-          onClick={onRetry}
-        >
-          {words.signInAndTip(tip)}
-        </Button>
-        <Button variant="quiet" size="l" block onClick={onClose}>
-          {words.keepReading}
-        </Button>
-      </div>
-    </div>
-  )
 }

@@ -372,8 +372,12 @@ export function liveServices(): NewcomerServices {
         },
         bound: async () => new Set<string>(),
       })
-      if (reserved !== 'reserved' && reserved !== 'sent-elsewhere')
-        return { ok: false, reason: 'device' as GiftRefusal }
+      // No locks or notes here: this browser cannot keep the key.
+      if (reserved === 'cannot-keep')
+        throw new NewcomerError('failed', 'device')
+      // Another tab holds this key's request, or a lock was busy: that
+      // grant is the same one on the server; wait for it, never send twice.
+      if (reserved !== 'reserved') return { ok: 'pending' }
       try {
         await convex.action(api.practice.grantFirst, { devicePublicKey })
         requestSettled(reservation, devicePublicKey, 'SUCCESS')
