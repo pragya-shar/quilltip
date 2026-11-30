@@ -130,6 +130,11 @@ export default function FirstTipHandoff({
     // `send` and `setAmount` read the bar's current controller.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [newcomer, ready, amountCents, sendable])
+  // A tip sent here ends an earlier first tip's "not sent" for this
+  // reader: no bar says it again.
+  useEffect(() => {
+    if (phase === 'sent') firstTip.tipSent()
+  }, [phase])
   useEffect(() => {
     const handed = sent.current
     if (!handed) return
