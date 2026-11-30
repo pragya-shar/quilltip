@@ -1,7 +1,6 @@
 'use client'
 
 import type { Id } from '@/convex/_generated/dataModel'
-import dynamic from 'next/dynamic'
 import {
   useCallback,
   useEffect,
@@ -13,6 +12,7 @@ import {
 } from 'react'
 import { Button } from '@/system/components/Button'
 import { useBalanceReading } from '@/shell/balance'
+import { lazyPart } from '@/system/lazyPart'
 import type { KeptLine } from '@/hooks/read/useKeptLines'
 import { EmptyState } from '@/system/components/EmptyState'
 import { showToast } from '@/system/toast'
@@ -36,10 +36,9 @@ import { useHeldTip } from './useHeldTip'
  * The lines (choosing, marks, the tick, anchors, the place, resumed
  * intents): loaded after the page is interactive, never before the text.
  */
-const LineEngine = dynamic(
-  () => import('./LineEngine').then((module) => module.LineEngine),
-  { ssr: false }
-)
+const LineEngine = lazyPart(() =>
+  import('./LineEngine').then((module) => module.LineEngine)
+).Part
 
 const body = () => document.getElementById(READ_BODY_ID)
 
