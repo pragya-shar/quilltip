@@ -248,7 +248,14 @@ export function liveServices(): NewcomerServices {
           if (cause) throw new NewcomerError('busy', error, { busy: cause })
           if (codeOf(error) === 'ACCOUNTS_PAUSED')
             throw new NewcomerError('accounts-paused', error)
-          throw new NewcomerError('network', error)
+          // Offline is said only when this browser is offline; any other
+          // failure is "could not be started".
+          throw new NewcomerError(
+            typeof navigator !== 'undefined' && navigator.onLine === false
+              ? 'network'
+              : 'failed',
+            error
+          )
         }),
         convex.query(api.practiceOffer.offer, {}),
         convex.query(api.balance.publicTipTerms, {}),
@@ -374,6 +381,10 @@ export function liveServices(): NewcomerServices {
 
     dispose(create) {
       ;(create as PasskeyFlow | null)?.dispose()
+      // A disposed flow answers every prepare with a refusal: the next
+      // sheet makes a new one (the lost passkey is kept per tab, in
+      // session storage).
+      if (create === register) register = null
     },
 
     async deviceKey() {

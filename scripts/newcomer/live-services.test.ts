@@ -417,6 +417,46 @@ describe('the grant, when its answer is late', () => {
   })
 })
 
+describe('the start, after a sheet closed (defect 2)', () => {
+  it('a closed sheet gives its passkey flow back: the next sheet gets a new one, never a refusal', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const first = await live.prepare()
+    live.dispose?.(first.create)
+    const second = await live.prepare()
+    const made = flows.filter((f) => f.kind === 'register')
+    expect(made).toHaveLength(2)
+    expect(second.create).toBe(made[1])
+    expect(made[0]!.dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('a start that fails is "offline" only when this browser is offline', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    const kinds: string[] = []
+    for (const onLine of [true, false]) {
+      vi.stubGlobal('navigator', { onLine })
+      register.prepare.mockRejectedValueOnce(
+        new Error('passkey ceremony closed')
+      )
+      kinds.push(
+        await live.prepare().then(
+          () => 'ok',
+          (error: { kind?: string }) => error.kind ?? 'none'
+        )
+      )
+    }
+    vi.unstubAllGlobals()
+    expect(kinds).toEqual(['failed', 'network'])
+  })
+})
+
 describe("the price a first tip was offered at (the lab's step G)", () => {
   it("a price that moves while the account opens pauses the tip by the engine's own rule", async () => {
     const items = new Map<string, string>()
