@@ -20,6 +20,7 @@ export function ShareLineButton({
 }) {
   return (
     <Button
+      className="qt-read__share"
       icon={ShareIcon}
       onClick={() => {
         const props: ShareLineProps = {
