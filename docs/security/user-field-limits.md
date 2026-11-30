@@ -157,7 +157,7 @@ A non-zero `name`, or a non-zero name copy, means a name of 51 to 80
 characters stored when sign-up still allowed 80, or a copy of one. Nothing
 breaks: the name stays readable and shows as given, and the profile form
 asks for a shorter name on its next save. It does not block a release
-step; report the count to the coordinator.
+step; report the count before any change to those rows.
 
 No step that corrects existing values exists. One is built only if a count
 is above zero after the limits are deployed, and it then gets its own
