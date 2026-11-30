@@ -43,15 +43,21 @@ export type TipControlPhase =
    */
   | { phase: 'found'; receipt: FoundReceipt }
   /**
+   * It could not be confirmed here whether the tip went through (the money
+   * layer cannot ask about every id it had). No promise either way: the
+   * main button opens Balance, and tipping again is a separate, smaller
+   * button ("Tip $1 again", `onTipAgain`).
+   */
+  | { phase: 'unconfirmed'; amount: MoneyValue }
+  /**
    * A failure. With a `code` (the money layer's `failed` phase passed as
    * is), the control draws it by the code's outcome (`phaseShown`): only a
    * confirmed refusal says nothing was paid; any other code is `checking`.
    * Without a code, the caller has already decided it is a refusal.
    */
   | { phase: 'failed'; amount: MoneyValue; code?: string }
-  /** Sent, and its answer lost: it may have been accepted. Nothing new is
-   * sent for this press. No code reads the tip's outcome back yet, so this
-   * phase stays until the page changes it. */
+  /** Sent, and its answer lost: it may have been accepted. The page
+   * reconciles it with the same request; nothing new is sent meanwhile. */
   | {
       phase: 'checking'
       amount: MoneyValue
@@ -89,6 +95,7 @@ export function buttonAmount(
   switch (state.phase) {
     case 'idle':
     case 'found':
+    case 'unconfirmed':
       return amount
     case 'failed':
     case 'needs-funds':
@@ -111,6 +118,7 @@ export function pressHoldAfter(
   return phase === 'failed' ||
     phase === 'needs-funds' ||
     phase === 'found' ||
+    phase === 'unconfirmed' ||
     // A tip that was not known: a new one takes a fresh press.
     from === 'checking'
     ? 500
@@ -127,6 +135,7 @@ export function amountChoosable(state: TipControlPhase): boolean {
   return (
     state.phase === 'idle' ||
     state.phase === 'found' ||
+    state.phase === 'unconfirmed' ||
     state.phase === 'failed' ||
     state.phase === 'needs-funds'
   )
@@ -172,6 +181,10 @@ export function tipButtonParts(
       return { words: state.words, amount: labelAmount(state.amount) }
     // A previous tip was found: the note says what it was; the button is
     // the usual one for this article or line.
+    // Could not be confirmed here: the main action opens Balance; tipping
+    // again is the control's separate, smaller button.
+    case 'unconfirmed':
+      return { words: 'Open Balance', amount: null }
     case 'found':
     case 'idle': {
       if (!amount) return { words: 'Choose an amount', amount: null }
@@ -206,8 +219,13 @@ export function tipNote(state: TipControlPhase): string | null {
       targetLabel ? `, for ${targetLabel}` : ''
     }. Nothing more was sent.`
   }
+  if (state.phase === 'unconfirmed') return TIP_UNCONFIRMED_WORDS
   return null
 }
+
+/** The note for a tip whose outcome could not be confirmed here. */
+export const TIP_UNCONFIRMED_WORDS =
+  'This tip could not be confirmed here. It may have gone through. Balance lists every tip that went through.'
 
 /** The tip the reader chose, by identity: what a receipt must match. */
 export type TipIntent = { cents: number; writer: string; target: string }

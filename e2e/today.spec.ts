@@ -7,7 +7,7 @@ import { expect, test, type Page } from '@playwright/test'
 // redirects, CSP) is e2e/today-app.spec.ts.
 
 const TITLE = 'The Lamp on Orchard Street'
-const TESTNET = 'Quilltip runs on Stellar testnet. Tips are practice money.'
+const TESTNET = 'Quilltip runs on Stellar testnet. Tips have no cash value.'
 const SENTENCE =
   'The lamp on Orchard Street came on every evening at a quarter past six'
 const PLACE = {

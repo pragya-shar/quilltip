@@ -271,10 +271,13 @@ describe('optimistic balance and reconciliation', () => {
 
   it('keeps one entry per request id: one Sending row, one reservation, the signed submit kept', () => {
     const data = new Map<string, string>()
-    const outbox = createOutbox({
-      getItem: (k) => data.get(k) ?? null,
-      setItem: (k, v) => void data.set(k, v),
-    })
+    const outbox = createOutbox(
+      {
+        getItem: (k) => data.get(k) ?? null,
+        setItem: (k, v) => void data.set(k, v),
+      },
+      () => NOW
+    )
     const tip = outboxEntry('r1', 100)
     outbox.put(tip)
     const submit = {
@@ -416,15 +419,15 @@ describe('the outbox is per user and survives a reload', () => {
       getItem: (k: string) => data.get(k) ?? null,
       setItem: (k: string, v: string) => void data.set(k, v),
     }
-    const page1 = createOutbox(store)
+    const page1 = createOutbox(store, () => NOW)
     page1.put({ ...outboxEntry('a1', 100), userId: 'user-a' })
     page1.put({ ...outboxEntry('b1', 100), userId: 'user-b' })
     // A reload: a new outbox over the same storage.
-    const page2 = createOutbox(store)
+    const page2 = createOutbox(store, () => NOW)
     expect(page2.list('user-a').map((e) => e.requestId)).toEqual(['a1'])
     expect(page2.list('user-b').map((e) => e.requestId)).toEqual(['b1'])
     page2.remove('a1')
-    expect(createOutbox(store).list('user-a')).toEqual([])
+    expect(createOutbox(store, () => NOW).list('user-a')).toEqual([])
   })
 
   it('falls back to memory when storage is blocked', () => {
@@ -436,7 +439,7 @@ describe('the outbox is per user and survives a reload', () => {
         throw new Error('SecurityError')
       },
     }
-    const outbox = createOutbox(blocked)
+    const outbox = createOutbox(blocked, () => NOW)
     outbox.put(outboxEntry('m1', 100))
     expect(outbox.list('u1').map((e) => e.requestId)).toEqual(['m1'])
   })

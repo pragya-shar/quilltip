@@ -142,6 +142,17 @@ const verified = (credentialId: string) => ({
 })
 
 describe('the registration switch', () => {
+  it('is told to the sign-in screen as it is: open only for "open"', async () => {
+    const t = newTest()
+    for (const value of [undefined, '', 'true', 'OPEN', ' open']) {
+      if (value === undefined) delete process.env.PASSKEY_REGISTRATION
+      else process.env.PASSKEY_REGISTRATION = value
+      expect(await t.query(api.passkeys.registrationIsOpen, {})).toBe(false)
+    }
+    open()
+    expect(await t.query(api.passkeys.registrationIsOpen, {})).toBe(true)
+  })
+
   for (const value of [undefined, '', 'true', '1', 'OPEN', ' open', 'yes']) {
     it(`is closed for ${JSON.stringify(value)}: beginRegistration writes nothing`, async () => {
       const t = newTest()
