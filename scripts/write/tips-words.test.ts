@@ -129,7 +129,9 @@ describe('the Tips words before and after publishing', () => {
       expect(step.foot).toBeNull()
     }
     // The testnet line goes under the action, and only there.
-    expect(step.foot).toBe(step.action ? 'Stellar testnet. No cash value.' : null)
+    expect(step.foot).toBe(
+      step.action ? 'Stellar testnet. No cash value.' : null
+    )
   })
 
   it('says nothing about tips until the account and the address are known', () => {
