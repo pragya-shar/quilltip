@@ -1,3 +1,5 @@
+import { hasWebAuthn, type WebAuthnScope } from '@/lib/passkey/support'
+
 /**
  * What the first-tip sheet needs from the pieces under it. Each part has
  * one owner; the sheet calls these and never reaches past them:
@@ -190,7 +192,5 @@ export function detectSupport(
 ): PasskeySupport {
   const agent = scope.navigator?.userAgent ?? ''
   if (IN_APP.test(agent)) return 'in-app'
-  if (typeof scope.PublicKeyCredential !== 'function') return 'no'
-  if (!scope.navigator?.credentials) return 'no'
-  return 'yes'
+  return hasWebAuthn(scope as WebAuthnScope) ? 'yes' : 'no'
 }

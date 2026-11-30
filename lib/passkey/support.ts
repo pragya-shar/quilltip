@@ -3,10 +3,27 @@
  * library behind it, so a page can decide to draw the passkey button
  * without loading the ceremony (`lib/passkey/ceremony.ts`).
  */
-export function passkeysSupported(): boolean {
+
+/** What the check reads: the page's globals, or a stand-in in tests. */
+export type WebAuthnScope = {
+  PublicKeyCredential?: unknown
+  navigator?: { credentials?: { create?: unknown } | null }
+}
+
+/**
+ * WebAuthn is here when the page has `PublicKeyCredential` and
+ * `navigator.credentials.create`. `PublicKeyCredential` is a function in
+ * most engines and an object in WebKit on Linux, where passkeys work the
+ * same: only its absence says no.
+ */
+export function hasWebAuthn(scope: WebAuthnScope): boolean {
+  const pkc = scope.PublicKeyCredential
   return (
-    typeof window !== 'undefined' &&
-    typeof window.PublicKeyCredential === 'function' &&
-    typeof navigator.credentials?.create === 'function'
+    (typeof pkc === 'function' || (typeof pkc === 'object' && pkc !== null)) &&
+    typeof scope.navigator?.credentials?.create === 'function'
   )
+}
+
+export function passkeysSupported(): boolean {
+  return typeof window !== 'undefined' && hasWebAuthn(window as WebAuthnScope)
 }
