@@ -283,6 +283,14 @@ export function TipBar({
     (newcomer.phase === 'opening' ||
       newcomer.phase === 'ready' ||
       newcomer.phase === 'handed')
+  // The store ended this article's first tip with nothing sent (no bar took
+  // it in time, another line, another user's session): the bar says so
+  // until the next press, which tips as usual.
+  const newcomerMissed =
+    FIRST_TIP &&
+    newcomer.phase === 'refused' &&
+    newcomer.notSent === true &&
+    newcomer.articleId === article.id
 
   // Set while a handed-over press waits for the controller's first phase,
   // so the bar does not flash idle between the two.
@@ -335,7 +343,8 @@ export function TipBar({
     tip.queued
   // Signed out, no tip of this reader is on its way: a phase left from an
   // account that signed out in another tab locks nothing.
-  const locks = busy && !signedOut
+  // A first tip opening for a signed-out reader keeps its line too.
+  const locks = busy && (!signedOut || newcomerHeld)
   useEffect(() => onLockChange(locks), [locks, onLockChange])
 
   // The amount the first paint's button carries for the shell's hold of a
@@ -384,6 +393,8 @@ export function TipBar({
       return
     }
     early.clearMissed()
+    // A first tip's "not sent" ends with the next press.
+    if (newcomerMissed) setNewcomer(NO_FIRST_TIP)
     send(passage)
   }
 
@@ -648,7 +659,8 @@ export function TipBar({
       ? state
       : taken
         ? { phase: 'other', words: label, amount: NO_AMOUNT, busy: false }
-        : (early.missed || tip.missed) && state.phase === 'idle'
+        : (early.missed || tip.missed || newcomerMissed) &&
+            state.phase === 'idle'
           ? {
               phase: 'other',
               words: MISSED_WORDS,
@@ -1017,8 +1029,14 @@ export function TipBar({
   // A press that was not sent is said once, in a region mounted empty.
   const [said, setSaid] = useState('')
   useEffect(() => {
-    setSaid(early.missed ? 'Nothing was sent. Tap to tip again.' : '')
-  }, [early.missed])
+    setSaid(
+      newcomerMissed
+        ? 'Your account is ready. The tip was not sent.'
+        : early.missed
+          ? 'Nothing was sent. Tap to tip again.'
+          : ''
+    )
+  }, [early.missed, newcomerMissed])
 
   const showsMoney =
     !signedOut && reading.auth === 'signed-in' && reading.status === 'ready'
@@ -1058,6 +1076,10 @@ export function TipBar({
           phase={state.phase}
           checking={checking}
           onSaid={setSaid}
+          sessionUser={() => {
+            paymentsStore.readSession()
+            return paymentsStore.get().session?.split('|')[0] ?? null
+          }}
         />
       ) : null}
       {arrivalArmed ? (

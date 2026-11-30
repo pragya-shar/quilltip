@@ -28,12 +28,18 @@ export type FirstTipState =
       note?: string
       /** The wait's words, kept under "Sending $1" until Sent. */
       detail?: string
+      /** The user the new account signed in as: the bar sends only from
+       * that user's session. */
+      account?: string | null
     }
   /** The bar took it and its controller is sending: still not accepted,
    * so no figure moves yet. Settled by the bar on acceptance or refusal
    * (`firstTip.settled`), or after HANDED_LIMIT_MS at the latest. */
   | { phase: 'handed'; id: string; articleId: string; detail?: string }
-  | { phase: 'refused'; id: string; articleId: string }
+  /** Nothing was sent. `notSent`: the store ended it (no bar took it in
+   * time, or the bar's session was another user's), not the sheet: the bar
+   * says so, on this article, until the next press. */
+  | { phase: 'refused'; id: string; articleId: string; notSent?: true }
 
 type Listener = () => void
 

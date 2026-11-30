@@ -78,6 +78,9 @@ type Deps = {
   /** Marks for timing the first minute (performance.mark in a browser). */
   mark?: (name: string) => void
   now?: () => number
+  /** The user this page's session is signed in as (its token), or null:
+   * read when the account opens, so the bar sends only from that user. */
+  sessionUser?: () => string | null
 }
 
 /** The wait in which a first tip's account and gift usually answer. Past
@@ -133,6 +136,8 @@ export function createFlow(deps: Deps) {
   let preparing: Promise<void> | null = null
   let passkey: CreatedPasskey | null = null
   let account: OpenedAccount | null = null
+  /** The user the opened account signed in as (the bar's check). */
+  let accountUser: string | null = null
   /** The one openAccount call in flight. */
   let opening: Promise<OpenedAccount> | null = null
   /** The last openAccount had no answer: the account may exist. */
@@ -225,6 +230,8 @@ export function createFlow(deps: Deps) {
       passage: intent.passage,
       amount: intent.amount,
       detail: words.opening,
+      // A signed-in start's account is the session's own.
+      account: accountUser ?? deps.sessionUser?.() ?? null,
     })
   }
 
@@ -311,6 +318,7 @@ export function createFlow(deps: Deps) {
    * 30 s end came first), it says now what is true. */
   const accountOpened = (opened: OpenedAccount) => {
     account = opened
+    accountUser = deps.sessionUser?.() ?? null
     accountUnknown = false
     accountExpired = false
     if (view.name === 'account-failed')
@@ -471,6 +479,7 @@ export function createFlow(deps: Deps) {
         passkey = null
         resent = false
         account = null
+        accountUser = null
         run = null
         signedInStart = false
         accountUnknown = false
@@ -758,6 +767,7 @@ export function createFlow(deps: Deps) {
       passkey = null
       resent = false
       account = null
+      accountUser = null
       run = null
       signedInStart = false
       accountUnknown = false
@@ -779,6 +789,7 @@ export function createFlow(deps: Deps) {
         passkey = null
         resent = false
         account = null
+        accountUser = null
         run = null
         accountUnknown = false
         accountExpired = false

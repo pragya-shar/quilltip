@@ -62,7 +62,7 @@ export const FIRST_TIP_SHEET = 'first-tip'
 
 /** How long a `ready` tip waits for a bar to take it (the store's wait;
  * the bar keeps no timer of its own). */
-export const READY_WAIT_MS = 10_000
+export const READY_WAIT_MS = 30_000
 
 /** From this long after the passkey, the wait says so. */
 export const SLOW_AFTER_MS = 8_000
@@ -110,12 +110,14 @@ export const firstTip = {
     handedTimer = null
     set(IDLE)
   },
-  /** The bar could not send it (its controller never became ready): it
-   * says nothing was sent, in its own words. */
+  /** The bar could not send it (another line, another user's session):
+   * nothing was sent, and the bar says so. */
   dropped(id: string) {
     const state = firstTipState.get()
     if (state.phase !== 'ready' || state.id !== id) return
-    set(IDLE)
+    if (untakenTimer) clearTimeout(untakenTimer)
+    untakenTimer = null
+    set({ phase: 'refused', id, articleId: state.articleId, notSent: true })
   },
   /** For pages and fixtures: switch the path on or off. */
   setEnabled: firstTipState.setEnabled,
@@ -169,7 +171,7 @@ function armUntaken(
       const state = firstTipState.get()
       if (state.phase !== phase || !('id' in state) || state.id !== id) return
       // Nothing was sent: the bar says so, as for any refusal.
-      set({ phase: 'refused', id, articleId })
+      set({ phase: 'refused', id, articleId, notSent: true })
     },
     phase === 'ready' ? READY_WAIT_MS : OPENING_LIMIT_MS
   )

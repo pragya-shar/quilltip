@@ -1,4 +1,5 @@
 import { FIRST_TIP_SHEET } from '@/shell/firstTip'
+import { paymentsStore } from '@/lib/payments/store'
 import { sheetStack } from '@/shell/sheetStack'
 import { firstTipTitle } from './title'
 import { createFlow, type Flow } from './flow'
@@ -44,6 +45,10 @@ export function pageFlow(services: NewcomerServices): Flow {
         })
       },
       close: () => sheetStack.close(FIRST_TIP_SHEET),
+    },
+    sessionUser: () => {
+      paymentsStore.readSession()
+      return paymentsStore.get().session?.split('|')[0] ?? null
     },
     mark: (name) => {
       try {

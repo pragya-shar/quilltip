@@ -25,6 +25,8 @@ type Props = {
   checking: boolean
   /** One sentence the bar says with Sent. */
   onSaid: (note: string) => void
+  /** The user the bar's session is signed in as now, or null. */
+  sessionUser: () => string | null
 }
 
 /**
@@ -48,6 +50,7 @@ export default function FirstTipHandoff({
   phase,
   checking,
   onSaid,
+  sessionUser,
 }: Props) {
   const newcomer = useFirstTip(articleId)
   useEffect(() => onState(newcomer), [newcomer, onState])
@@ -62,7 +65,11 @@ export default function FirstTipHandoff({
       : passage === null
     // The first tip's rules are loaded already: they wrote this state.
     const store = import('@/shell/firstTip').then((m) => m.firstTip)
-    if (!sameAsShown) {
+    // Another line, or this bar signed in as another user (a sign-in in
+    // another tab): this tip is not sent from here, and the bar says so.
+    const otherUser =
+      Boolean(newcomer.account) && sessionUser() !== newcomer.account
+    if (!sameAsShown || otherUser) {
       void store.then((firstTip) => firstTip.dropped(newcomer.id))
       return
     }
