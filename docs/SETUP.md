@@ -370,6 +370,14 @@ real Convex Auth on the anonymous local backend `anonymous-agent`: it starts the
 backend, sets a new signing key, builds and serves the app, and creates its own
 account. It refuses a checkout whose `.env.local` selects another deployment,
 because `convex dev` rewrites that file. CI runs it as `Playwright (local auth)`.
+`scripts/ci/generated-api-modules.test.ts` (in `test:unit`) checks that
+`convex/_generated/api.d.ts` lists every module under `convex/`, with no
+deployment. It restates two rules of the installed convex version, which
+modules code generation lists and how it names them, and it is pinned to
+the version it read them from. The pin is deliberate: after any convex
+upgrade, a patch release included, the test fails until the two rules are
+read again. Its message names the two functions to read and the values to
+update together; treat the failure as that task, not as a broken test.
 `bun run test:contracts` runs `cargo test` for the contract workspace. Each crate pins its
 Rust toolchain (1.94.1) and the `wasm32v1-none` target in `rust-toolchain.toml`;
 build a contract with `cargo build --locked --target wasm32v1-none --release`
