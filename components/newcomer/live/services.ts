@@ -13,9 +13,9 @@ import {
 } from '@/lib/addMoney/keyReservation'
 import { renewalMessage } from '@/lib/balance/renewal'
 import { tabConfig } from '@/lib/stellar/v2/tab/config'
-import { v2Config } from '@/lib/stellar/v2/config'
 import type { SessionKeyScope } from '@/lib/stellar/v2/tab'
 import { keySupport } from '../keySupport'
+import { scopeOnThisNetwork, type ServerKeyScope } from './keyScope'
 import {
   NewcomerError,
   detectSupport,
@@ -111,7 +111,7 @@ type Made = { result: PasskeyResult; flow: PasskeyFlow }
 type MyPasskey = {
   account: {
     stage: 'setting-up' | 'ready' | 'failed'
-    keyScope: { contractId: string; network: string } | null
+    keyScope: ServerKeyScope | null
   } | null
 } | null
 
@@ -172,10 +172,11 @@ export function liveServices(): NewcomerServices {
    * this build's network only. */
   const scopeOf = async (): Promise<SessionKeyScope> => {
     const mine = await myPasskey()
-    const scope = mine?.account?.keyScope
-    const network = String(v2Config().network).toUpperCase()
-    if (!scope || scope.network.toUpperCase() !== network)
-      throw new NewcomerError('failed', 'device')
+    const scope = scopeOnThisNetwork(
+      mine?.account?.keyScope,
+      tabConfig().networkPassphrase
+    )
+    if (!scope) throw new NewcomerError('failed', 'device')
     joinedAccount = scope.contractId
     return {
       tabContractId: tabConfig().tabContractId,

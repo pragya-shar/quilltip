@@ -10,6 +10,11 @@ import { getFunctionName } from 'convex/server'
  * account, grant or tip.
  */
 
+// The server stores the network passphrase (convex/passkeys.ts myPasskey).
+const { TESTNET } = vi.hoisted(() => ({
+  TESTNET: 'Test SDF Network ; September 2015',
+}))
+
 const flows: {
   kind: string
   deps: { credentialId?: string }
@@ -98,10 +103,7 @@ vi.mock('@/lib/addMoney/deviceKey', () => ({
   })),
 }))
 vi.mock('@/lib/stellar/v2/tab/config', () => ({
-  tabConfig: () => ({ tabContractId: 'CTAB', networkPassphrase: 'Test' }),
-}))
-vi.mock('@/lib/stellar/v2/config', () => ({
-  v2Config: () => ({ network: 'TESTNET' }),
+  tabConfig: () => ({ tabContractId: 'CTAB', networkPassphrase: TESTNET }),
 }))
 vi.mock('@/components/newcomer/keySupport', () => ({
   keySupport: async () => 'yes',
@@ -116,7 +118,7 @@ function convexWith(answers: { grantFirst: () => Promise<unknown> }) {
   let stage: Stage = 'setting-up'
   const watchers = new Set<() => void>()
   const myPasskey = () => ({
-    account: { stage, keyScope: { contractId: 'CREADER', network: 'TESTNET' } },
+    account: { stage, keyScope: { contractId: 'CREADER', network: TESTNET } },
   })
   const convex = {
     url: 'https://example.invalid',
