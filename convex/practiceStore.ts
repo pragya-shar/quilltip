@@ -39,11 +39,13 @@ import {
 } from './_generated/server'
 import { renewalMessage } from '../lib/balance/renewal'
 import { verifyEd25519 } from './lib/chain/voucher'
+import { readChainEnv } from './lib/chain/env'
 import { tokensFor } from './lib/practiceTokens'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import {
   addGiven,
   addGrantedCents,
+  countsAsGiven,
   dayRow,
   ensureTotal,
 } from './lib/practiceTotals'
@@ -504,7 +506,8 @@ export const reserve = internalMutation({
       .query('practiceGrants')
       .withIndex('by_user', (q) => q.eq('userId', args.userId))
       .collect()
-    const mine = allMine.filter((g) => g.status !== 'failed')
+    // Grants that count as given; a grant closed as unknown counts as landed.
+    const mine = allMine.filter(countsAsGiven)
     const first = mine.find((g) => g.kind === 'session')
     if (args.kind === 'session' && first) {
       practiceError(
@@ -639,7 +642,7 @@ export const reserve = internalMutation({
           .query('practiceGrants')
           .withIndex('by_reader', (q) => q.eq('reader', reader))
           .collect()
-      ).filter((g) => g.status !== 'failed')
+      ).filter(countsAsGiven)
       const counted = new Map(
         [...mine, ...toReader].map((g) => [String(g._id), g])
       )
@@ -1046,15 +1049,25 @@ export const alertState = internalQuery({
  *
  *   bunx convex run practiceStore:acknowledgeAlerts '{"eventIds":["…"],"note":"…"}'
  */
+/** How far past a grant's time bound the index must be before it is closed. */
+export const STUCK_CLOSE_MARGIN_S = 10 * 60
+
 /**
  * Closes a grant that stays pending after its time bound, because the
  * network's history moved past it before the reconciler could prove an
- * outcome (internal, for an operator; never callable by a reader). It
- * closes as failed with an unknown outcome (`PRACTICE_CLOSED_UNKNOWN`),
- * gives its amount back to the budgets once, and stops the reader's wait.
- * The next top-up counts its tokens as landed, the safe side for the
- * treasury. If its event is indexed later, the indexer reopens it as sent
- * (`failed_landed`) and counts it again.
+ * outcome (internal, for an operator; never callable by a reader).
+ *
+ * Only when the index's ledger clock (the current epoch's cursor,
+ * `lastLedgerCloseTime`) is more than `STUCK_CLOSE_MARGIN_S` past the
+ * grant's time bound: a ledger that starts before the bound can still
+ * include the transaction, so the server's clock is never enough. Never a
+ * grant whose event was already seen: the normal path closes that one.
+ *
+ * It closes as failed with an unknown outcome (`PRACTICE_CLOSED_UNKNOWN`)
+ * and counts as landed everywhere: its amount stays in the caps, the day's
+ * budget and the totals, and the next top-up counts its tokens. Its cents
+ * are not credited. It ends the reader's wait. If its event is indexed
+ * later, the indexer reopens it as sent and credits only its cents.
  *
  *   bunx convex run practiceStore:closeStuckGrant '{"txHash":"…","note":"…"}'
  */
@@ -1067,20 +1080,37 @@ export const closeStuckGrant = internalMutation({
       .query('practiceGrants')
       .withIndex('by_tx_hash', (q) => q.eq('txHash', args.txHash))
       .first()
-    const now = Date.now()
     if (
       !row ||
       row.status !== 'pending' ||
+      row.indexedAt !== undefined ||
       row.maxTime === undefined ||
-      now <= row.maxTime * 1000
+      !(row.maxTime > 0)
     ) {
       practiceError(
         'PRACTICE_BAD_STATE',
-        'Only a pending grant past its time bound can be closed.'
+        'Only a pending grant, not seen by the index, with a time bound can be closed.'
       )
     }
-    // Before the status changes, so a first seeding of the total counts it.
-    await addGiven(ctx, row.day, -BigInt(row.amount))
+    // The ledger clock of the current epoch's index, never the server's.
+    const chain = readChainEnv()
+    const cursor = (
+      await ctx.db
+        .query('chainCursor')
+        .withIndex('by_network', (q) => q.eq('network', 'TESTNET'))
+        .collect()
+    ).find((c) => c.chainEpoch === chain.chainEpoch)
+    if (
+      !cursor ||
+      !(cursor.lastLedgerCloseTime > row.maxTime + STUCK_CLOSE_MARGIN_S)
+    ) {
+      practiceError(
+        'PRACTICE_BAD_STATE',
+        "The index has not passed this grant's time bound by enough yet."
+      )
+    }
+    const now = Date.now()
+    // No amount goes back: it counts as landed (`countsAsGiven`).
     await ctx.db.patch(row._id, {
       status: 'failed',
       error: 'PRACTICE_CLOSED_UNKNOWN',

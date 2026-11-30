@@ -953,6 +953,15 @@ describe('practice money started, in the balance session', () => {
     expect((await practiceOf(t, s)).grantWaiting).toBe(false)
   })
 
+  it('is true from a first grant an operator closed as unknown: it counts as landed', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    const id = await grantRow(t, s, 'session', 'failed')
+    expect(await started(t, s)).toBe(false)
+    await t.run((ctx) => ctx.db.patch(id, { closedUnknownAt: Date.now() }))
+    expect(await started(t, s)).toBe(true)
+  })
+
   it('is true from an indexed granted key with no grant row, and stays true after the gift is spent', async () => {
     const t = convexTest(schema, modules)
     const s = await granted(t)
