@@ -1048,6 +1048,49 @@ describe('a renewal is not a new phone', () => {
     ).toBe('NOT_SIGNED_IN')
   })
 
+  it.each([
+    ['in the app', { revoked: true, revokedInApp: true }],
+    ['on chain', { revoked: true, validUntilLedger: LEDGER }],
+  ])(
+    'a key revoked %s that reaches its registered end is not renewable: the old browser alone gets SIGN_IN_AGAIN, and with the passkey it is a new phone',
+    async (_name, patch) => {
+      const t = convexTest(schema, modules)
+      // Registered to end within a day: renewable, were it not revoked.
+      const { id, old } = await withOldKey(t)
+      await t.run(async (ctx) => {
+        const k = (await ctx.db.query('tabSessionKeys').first())!
+        await ctx.db.patch(k._id, patch)
+      })
+      const d = device()
+      expect(
+        await code(
+          reserve(t, {
+            ...args(id, { kind: 'key', devicePublicKey: d }),
+            renewal: await proof(t, id, old, d),
+            sessionId: undefined,
+          })
+        )
+      ).toBe('SIGN_IN_AGAIN')
+      const d2 = device()
+      const r = await key(t, id, d2, await proof(t, id, old, d2))
+      const row = await t.run((ctx) => ctx.db.get(r.grantId))
+      expect(row?.replaces).toBeUndefined()
+      expect(row?.credentialId).toBeDefined()
+    }
+  )
+
+  it('the same key not revoked, at the same end, renews with no session', async () => {
+    const t = convexTest(schema, modules)
+    const { id, old } = await withOldKey(t)
+    const d = device()
+    const r = await reserve(t, {
+      ...args(id, { kind: 'key', devicePublicKey: d }),
+      renewal: await proof(t, id, old, d),
+      sessionId: undefined,
+    })
+    expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.replaces).toBe(0)
+  })
+
   it('a key revoked in the app with days left is not renewable: its renewal counts as a new phone', async () => {
     const t = convexTest(schema, modules)
     const { id, old } = await withOldKey(t, {

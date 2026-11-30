@@ -208,8 +208,10 @@ async function liveGrantedKey(
 /**
  * Whether `keyId` is a granted key of `account` that has ended, or ends
  * within a day, by the index: a new key for it is a renewal, not a new
- * phone. An unknown clock reads as not renewable; a revocation alone does
- * not make a key renewable.
+ * phone. An unknown clock reads as not renewable. A revoked key, in the
+ * app or on chain, is never renewable, also at or after its registered end:
+ * whoever still holds the old browser cannot keep a key the reader revoked.
+ * A new key for it is a new phone, which needs the passkey's new session.
  */
 async function renewable(
   ctx: MutationCtx,
@@ -219,7 +221,7 @@ async function renewable(
   now: number
 ): Promise<boolean> {
   const key = await tabKey(ctx, account._id, keyId)
-  if (!key?.granted) return false
+  if (!key?.granted || key.revoked) return false
   // The time rule only, by the end the key was registered with (its grant
   // row), never the mirrored end: a revocation, in the app or on chain
   // (which lowers the key's `valid_until`), never opens a renewal outside
