@@ -1312,6 +1312,8 @@ test.describe('a newcomer publishes with one press, with real sign-up', () => {
     const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
     await sheet.getByLabel('Name').fill('Noor Haddad')
     await sheet.getByLabel('Your link').fill(`noor_${stamp}`)
+    // Publish waits for the link's check, as the person does.
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
     await sheet.getByRole('button', { name: 'Publish' }).click()
     const signIn = page.getByRole('dialog').filter({
       has: page.getByLabel('Email'),
@@ -1322,9 +1324,7 @@ test.describe('a newcomer publishes with one press, with real sign-up', () => {
       signIn.getByText('Sign in to publish. Your draft stays where it is.')
     ).toBeVisible()
     await signIn.getByLabel('Email').fill(account.email)
-    await signIn
-      .getByLabel('Password', { exact: true })
-      .fill(account.password)
+    await signIn.getByLabel('Password', { exact: true }).fill(account.password)
     await signIn.getByRole('button', { name: 'Sign in', exact: true }).click()
     // The Publish sheet comes back over the draft, and waits for a press.
     await expect(sheet).toBeVisible({ timeout: 20_000 })
