@@ -7,8 +7,9 @@ import { defineConfig, devices } from '@playwright/test'
 // and voucher paths, where the engines differ, and the writer's waiting tips
 // (#740), whose focus and scrolling differ. WebKit also runs the tab tip's
 // keyboard and focus tests, the refusal focus tests and the presses under
-// the amount field (#658), where Safari's focus differs, and the tip
-// dialog's top from the loading bars to the result (#855).
+// the amount field (#658), where Safari's focus differs, the tip dialog's
+// top from the loading bars to the result (#855) and its title's lines when
+// the title font loads (#888).
 export default defineConfig({
   testDir: '../..',
   globalSetup: '../../global-setup.ts',
@@ -39,7 +40,7 @@ export default defineConfig({
     {
       name: 'webkit-focus',
       testMatch: /(tab-tip-dialog|tab-ui)\.spec\.ts/,
-      grep: /keyboard and screen readers|refusal focus|dialog at its full height|at 320 px without a tab|top holds from the loading bars/,
+      grep: /keyboard and screen readers|refusal focus|dialog at its full height|at 320 px without a tab|top holds from the loading bars|title keeps its lines/,
       use: { ...devices['Desktop Safari'] },
     },
   ],
