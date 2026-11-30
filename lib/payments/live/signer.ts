@@ -13,9 +13,11 @@ import {
   createSessionKeyStore,
   signTabTip,
   tabConfig,
+  receiptLeafHex,
   type PreparedTabTip,
   type SessionKeyScope,
   type SignTabTipResult,
+  type SubmitTipArgs,
 } from '@/lib/stellar/v2/tab'
 import { bytesToHex } from '@/lib/stellar/v2/tab/bytes'
 import { articleId, articleRef } from '@/lib/stellar/v2/ids'
@@ -209,6 +211,24 @@ export function createSigner(readerAddress: string): Signer {
         seq: number
         leafHash: string
       } | null = null
+      const forgetRefused = async (
+        pair: { keyId: number; writer: string },
+        args: SubmitTipArgs
+      ) => {
+        let leafHash: string
+        try {
+          leafHash = receiptLeafHex(args.receipt)
+        } catch {
+          return
+        }
+        await ledger.forgetPending(
+          scope,
+          pair.keyId,
+          pair.writer,
+          args.prepareId,
+          { seq: args.receipt.seq, leafHash }
+        )
+      }
       const sign = async (
         prepared: PreparedTabTip
       ): Promise<SignTabTipResult> => {
@@ -295,14 +315,9 @@ export function createSigner(readerAddress: string): Signer {
               tipOutcome(code) === 'refused' &&
               signedFor
             )
-              await ledger
-                .forgetPending(
-                  scope,
-                  signedFor.keyId,
-                  signedFor.writer,
-                  args.prepareId
-                )
-                .catch(() => {})
+              // Only the refused voucher itself: its sequence and leaf, so a
+              // voucher that left under the same prepare id stays held.
+              await forgetRefused(signedFor, args).catch(() => {})
             throw error
           }
         },
