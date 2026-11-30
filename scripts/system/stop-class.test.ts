@@ -4,7 +4,11 @@
  * refusal (nothing was signed); only a mismatch is final, with no retry.
  */
 import { describe, expect, it } from 'vitest'
-import { stopClassOf, tipOutcome } from '@/system/money/tipOutcome'
+import {
+  refusalIsFinal,
+  stopClassOf,
+  tipOutcome,
+} from '@/system/money/tipOutcome'
 import { onJob } from '@/lib/payments/tip-machine'
 import { tipAmount } from '@/lib/payments/money'
 
@@ -66,5 +70,18 @@ describe('the control after a stop', () => {
     })
     expect(ended).toMatchObject({ phase: 'failed' })
     expect('final' in ended && ended.final).toBeFalsy()
+  })
+})
+
+describe('a final refusal', () => {
+  it('is a mismatch stop, or the server’s Tab configuration refusing, and nothing else', () => {
+    for (const [code, kind] of Object.entries(CLASSES))
+      expect(refusalIsFinal(code)).toBe(kind === 'mismatch')
+    for (const code of ['TAB_CONTRACT_MISMATCH', 'TAB_ACCEPTOR_MISMATCH']) {
+      expect(refusalIsFinal(code)).toBe(true)
+      expect(tipOutcome(code)).toBe('refused')
+    }
+    for (const code of ['TAB_STALE_PREPARE', 'TAB_OVER_BALANCE', 'NOT_SENT'])
+      expect(refusalIsFinal(code)).toBe(false)
   })
 })

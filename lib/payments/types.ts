@@ -114,8 +114,9 @@ export type TipPhase =
       phase: 'failed'
       code: string
       amount: Money
-      /** The server and the page disagree (`stopClassOf` is 'mismatch'): a
-       * retry cannot succeed, so the control offers none. */
+      /** A retry cannot succeed (`refusalIsFinal`): the server and the page
+       * disagree, or the server's Tab configuration refuses. The control
+       * offers no retry. */
       final?: 'mismatch'
     }
   /** Sent, and its answer lost: it may have been accepted. Nothing new is

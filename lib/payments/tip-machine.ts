@@ -7,7 +7,7 @@
  * `job` is what the runtime knows about the tip in flight (from its own send
  * or, after a reload, from the session listing the request as accepted).
  */
-import { stopClassOf, tipOutcome } from '@/system/money/tipOutcome'
+import { refusalIsFinal, tipOutcome } from '@/system/money/tipOutcome'
 import { formatMoney, tipAmount } from './money'
 import type { Cents, FoundTip, Money, TipPhase } from './types'
 
@@ -125,7 +125,7 @@ export function onJob(phase: TipPhase, job: JobStatus | undefined): TipPhase {
         : { phase: 'checking', requestId, amount }
     case 'failed':
       return tipOutcome(job.code) === 'refused'
-        ? stopClassOf(job.code) === 'mismatch'
+        ? refusalIsFinal(job.code)
           ? { phase: 'failed', code: job.code, amount, final: 'mismatch' }
           : { phase: 'failed', code: job.code, amount }
         : phase.phase === 'checking'

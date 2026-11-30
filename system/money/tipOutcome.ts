@@ -145,6 +145,19 @@ const STOP_CLASSES = {
   inconsistent: 'mismatch',
 } satisfies Record<StopReason, StopClass>
 
+/**
+ * Whether a confirmed refusal is final for this page view: a retry can
+ * never succeed. A signer's stop of the `mismatch` class, or the server's
+ * own configuration refusals (the Tab contract or the acceptor key the
+ * server holds does not match the Tab), which pause tips until an operator
+ * acts.
+ */
+export function refusalIsFinal(code: string): boolean {
+  return stopClassOf(code) === 'mismatch' || SERVER_FINAL.has(code)
+}
+
+const SERVER_FINAL = new Set(['TAB_CONTRACT_MISMATCH', 'TAB_ACCEPTOR_MISMATCH'])
+
 /** The class of a signer's stop, or null for any other code. */
 export function stopClassOf(code: string): StopClass | null {
   if (!code.startsWith('STOPPED_')) return null
