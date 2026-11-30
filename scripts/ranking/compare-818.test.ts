@@ -159,6 +159,26 @@ describe('the #818 comparison script', () => {
     expect(featured).toMatch(/slug-busy \| +0 +4 +51 \|/)
   })
 
+  it('leaves test accounts out at any number of them (#923)', () => {
+    const { paths } = files({
+      users: [
+        user('writer'),
+        user('qa', { isTestAccount: true }),
+        ...Array.from({ length: 250 }, (_, i) =>
+          user(`qa${i}`, { isTestAccount: true })
+        ),
+      ],
+      articles: [article('qa-tipped', 1)],
+      tips: [tip('qa-tipped', 'qa'), tip('qa-tipped', 'qa')],
+      highlightTips: [],
+    })
+    const out = run(paths).join('\n')
+    expect(out).toContain('Test accounts: 251.')
+    const featured = out.split('== Featured, T+P:')[1]!.split('==')[0]!
+    expect(featured).toContain('(fallback: newest first)')
+    expect(featured).toMatch(/slug-qa-tipped \| +0 +0 +2 \|/)
+  })
+
   it('prints no personal data and writes nothing', () => {
     const { dir, paths } = liveShape()
     const before = fs.readdirSync(dir).sort()
