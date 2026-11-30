@@ -222,3 +222,113 @@ describe('the bar keeps the line its tip is in flight for', () => {
     expect(target()).toEqual(other)
   })
 })
+
+describe('an end that followed a wait stays until the reader acts', () => {
+  const peek = () => host.querySelector('.qt-read__peek')
+  const sentLine = () =>
+    lineState({ phase: 'sent', requestId: 'r1', amount: money(100) })
+
+  it('sending, then checking, then Sent: the line stays the target, and the receipt stays past 10 s', () => {
+    render({
+      live: lineState({
+        phase: 'sending',
+        requestId: 'r1',
+        amount: money(100),
+      }),
+    })
+    render({
+      live: lineState({
+        phase: 'failed',
+        code: 'UNCONFIRMED',
+        amount: money(100),
+      }),
+    })
+    expect(target()).toEqual(LINE)
+    render({ live: sentLine() })
+    // The island clears the chosen line on Sent.
+    render({ chosen: null })
+    expect(target()).toEqual(LINE)
+    act(() => vi.advanceTimersByTime(10_000))
+    render({ live: lineState({ phase: 'idle' }) })
+    expect(peek()).not.toBeNull()
+    expect(peek()!.textContent).toContain('Receipt')
+  })
+
+  it('a tip that sent for longer than 15 s: its receipt stays too', () => {
+    render({
+      live: lineState({
+        phase: 'sending',
+        requestId: 'r1',
+        amount: money(100),
+      }),
+    })
+    act(() => vi.advanceTimersByTime(15_100))
+    render({ live: sentLine() })
+    render({ chosen: null })
+    act(() => vi.advanceTimersByTime(20_000))
+    render({ live: lineState({ phase: 'idle' }) })
+    expect(peek()).not.toBeNull()
+  })
+
+  it('the tab hidden when it ends and shown later: the receipt is still there', () => {
+    render({
+      live: lineState({
+        phase: 'failed',
+        code: 'UNCONFIRMED',
+        amount: money(100),
+      }),
+    })
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'hidden',
+    })
+    document.dispatchEvent(new Event('visibilitychange'))
+    render({ live: sentLine() })
+    render({ chosen: null })
+    act(() => vi.advanceTimersByTime(60_000))
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible',
+    })
+    document.dispatchEvent(new Event('visibilitychange'))
+    render({ live: lineState({ phase: 'idle' }) })
+    expect(peek()).not.toBeNull()
+  })
+
+  it('it goes when the reader chooses another line', () => {
+    render({
+      live: lineState({
+        phase: 'failed',
+        code: 'UNCONFIRMED',
+        amount: money(100),
+      }),
+    })
+    render({ live: sentLine() })
+    render({ chosen: null })
+    act(() => vi.advanceTimersByTime(2000))
+    render({ live: lineState({ phase: 'idle' }) })
+    expect(peek()).not.toBeNull()
+    render({
+      chosen: { ...LINE, startOffset: 40, endOffset: 50 } as ChosenLine,
+    })
+    render({ chosen: null })
+    expect(peek()).toBeNull()
+  })
+
+  it('a quick Sent clears as today: the receipt goes after 6 s', () => {
+    render({
+      live: lineState({
+        phase: 'sending',
+        requestId: 'r1',
+        amount: money(100),
+      }),
+    })
+    render({ live: sentLine() })
+    render({ chosen: null })
+    act(() => vi.advanceTimersByTime(1700))
+    render({ live: lineState({ phase: 'idle' }) })
+    expect(peek()).not.toBeNull()
+    act(() => vi.advanceTimersByTime(6100))
+    expect(peek()).toBeNull()
+  })
+})

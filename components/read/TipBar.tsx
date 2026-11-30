@@ -143,6 +143,10 @@ const PEEK_MS = 6000
  */
 const SENT_HOLD_MS = 1600
 
+/** A tip still sending after this long has waited (the money layer's
+ * shared limit for a call that does not answer). */
+export const WAITED_MS = 15_000
+
 /** A few words for a reader who cannot tip here from the balance. */
 const UNAVAILABLE_WORDS: Partial<Record<UnavailableReason, string>> = {
   closing: 'Your balance is closing',
@@ -327,6 +331,9 @@ export function TipBar({
 
   // While a tip is taken, held, queued or sending, the line cannot change:
   // the press captured it, and the mark and the receipt use that capture.
+  // A tip being checked (an answer that proves nothing, with no end of its
+  // own) leaves the lines free; the bar still keeps its line as the target
+  // (below) until the reader chooses another.
   const busy =
     taken ||
     state.phase === 'holding' ||
@@ -354,6 +361,10 @@ export function TipBar({
   /** Sends through the controller, for the line captured at the press. */
   const send = (line: ChosenLine | null) => {
     pressed.current = { passage: line, at: Date.now() }
+    // A new tip: the last one's wait and its staying peek are over.
+    waited.current = false
+    setPeek(null)
+    setPeekStays(false)
     void tip.tip()
   }
   /** A press on the tip button, with the amount the button stated. */
@@ -419,9 +430,23 @@ export function TipBar({
   }, [state.phase, bandLine, holdBand])
   useEffect(() => () => band.current?.release(), [])
 
+  // A tip that waited (it was checked, or it sent for longer than the
+  // shared limit): its end is shown until the reader acts, not on a timer.
+  const waited = useRef(false)
+  useEffect(() => {
+    if (checking) waited.current = true
+    if (state.phase !== 'sending') return
+    const long = setTimeout(() => {
+      waited.current = true
+    }, WAITED_MS)
+    return () => clearTimeout(long)
+  }, [state.phase, checking])
+
   // Report each accepted tip once, with the line captured at the press.
   const reported = useRef<string | null>(null)
   const [peek, setPeek] = useState<ReceiptProps | null>(null)
+  // The peek of an end that waited: no timer clears it.
+  const [peekStays, setPeekStays] = useState(false)
   useEffect(() => {
     if (state.phase !== 'sent' || reported.current === state.requestId) return
     reported.current = state.requestId
@@ -437,16 +462,27 @@ export function TipBar({
       articleTitle: article.title,
       line: line?.text ?? null,
     })
+    setPeekStays(waited.current)
+    waited.current = false
     const reset = setTimeout(() => tip.reset(), SENT_HOLD_MS)
     return () => clearTimeout(reset)
     // One report per request id; the callbacks are stable enough.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state])
   useEffect(() => {
-    if (!peek) return
+    if (!peek || peekStays) return
     const hide = setTimeout(() => setPeek(null), PEEK_MS)
     return () => clearTimeout(hide)
-  }, [peek])
+  }, [peek, peekStays])
+  // The reader acts: a new line chosen lets a staying peek go.
+  const peekLine = useRef(passage)
+  useEffect(() => {
+    if (passage && passage !== peekLine.current && peekStays) {
+      setPeek(null)
+      setPeekStays(false)
+    }
+    peekLine.current = passage
+  }, [passage, peekStays])
 
   // Where sign-in returns: the article, at the chosen line. A line is only
   // chosen in the browser, so this never differs from the server HTML.
@@ -990,7 +1026,14 @@ export function TipBar({
               <button
                 type="button"
                 className="qt-read__chip"
-                onClick={() => sheetStack.open(RECEIPT_SHEET, peek)}
+                onClick={() => {
+                  sheetStack.open(RECEIPT_SHEET, peek)
+                  // Acted on: a staying peek goes once its receipt opens.
+                  if (peekStays) {
+                    setPeek(null)
+                    setPeekStays(false)
+                  }
+                }}
               >
                 Receipt
               </button>
