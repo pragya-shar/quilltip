@@ -30,6 +30,14 @@ describe('convexDeploymentName', () => {
     ).toBe('upbeat-mockingbird-579')
   })
 
+  it('reads the name of a host with a trailing dot, the same host', () => {
+    expect(convexDeploymentName(`${LIVE}.`)).toBe('upbeat-mockingbird-579')
+    expect(
+      convexDeploymentName('https://Upbeat-Mockingbird-579.Convex.Cloud./')
+    ).toBe('upbeat-mockingbird-579')
+    expect(convexDeploymentName('http://localhost.:3210')).toBe('local')
+  })
+
   it('names a backend on this machine `local`, and nothing else', () => {
     expect(convexDeploymentName('http://127.0.0.1:3299')).toBe('local')
     expect(convexDeploymentName('http://localhost:3210')).toBe('local')
@@ -51,6 +59,15 @@ describe('previewBackendProblem', () => {
     expect(problem).toContain('preview build of fix/some-branch')
     expect(problem).toContain('upbeat-mockingbird-579')
     expect(problem).toContain('docs/DEPLOYMENT.md')
+  })
+
+  it('stops a preview on the live backend written with a trailing dot', () => {
+    expect(
+      previewBackendProblem({
+        VERCEL_ENV: 'preview',
+        NEXT_PUBLIC_CONVEX_URL: `${LIVE}.`,
+      })
+    ).toContain('upbeat-mockingbird-579')
   })
 
   it('stops a preview on an extra live deployment named in the environment', () => {

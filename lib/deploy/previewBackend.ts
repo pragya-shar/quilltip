@@ -37,9 +37,13 @@ export function convexDeploymentName(
   if (!url?.trim()) return null
   let host: string
   try {
+    // As convex/lib/networkGuard.ts normalises a host: lower case, no IPv6
+    // brackets, no trailing dots (`name.convex.cloud.` is the same host, and
+    // the Convex client accepts it).
     host = new URL(url.trim()).hostname
       .toLowerCase()
       .replace(/^\[(.*)\]$/, '$1')
+      .replace(/\.+$/, '')
   } catch {
     return null
   }
