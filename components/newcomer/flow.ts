@@ -72,8 +72,11 @@ export type TabLock = {
   /** False when another tab is making an account right now. */
   take(): boolean
   release(): void
-  /** When a sheet opens: asks for the lock if it is free, and keeps it. */
+  /** When a sheet opens: asks for the lock if it is free, and keeps it;
+   * else waits for it while the sheet is open. */
   prime?(): void
+  /** Told when a lock this tab waited for is now its own. */
+  onHeld?(listener: () => void): void
   /** Lets the lock go: no first tip is under way or offered here (the
    * reader closed the sheet before a passkey, the run ended, sign-out). */
   drop?(): void
@@ -528,6 +531,11 @@ export function createFlow(deps: Deps) {
       stopLetGo?.()
       stopDispose = stopLetGo = null
       closed = false
+      // The other tab let go while this sheet says "another tab": this
+      // sheet offers the press again.
+      lock.onHeld?.(() => {
+        if (view.name === 'other-tab' && !closed) showStart(null)
+      })
       lock.prime?.()
       // The system's sheet is up: it stays as it is.
       if (view.name === 'prompting') return

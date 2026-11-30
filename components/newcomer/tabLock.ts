@@ -12,7 +12,7 @@ export const LOCK_RENEW_MS = 30_000
 type Locks = {
   request(
     name: string,
-    options: { ifAvailable?: boolean },
+    options: { ifAvailable?: boolean; signal?: AbortSignal },
     callback: (lock: unknown) => Promise<unknown> | unknown
   ): Promise<unknown>
 }
@@ -48,24 +48,48 @@ export function tabLock(
   tab: string = Math.random().toString(36).slice(2),
   now: () => number = () => Date.now(),
   locks: () => Locks | null = browserLocks
-): TabLock & { prime(): void; drop(): void } {
-  // Web Locks: held from the sheet's opening for as long as the page lives.
+): TabLock & {
+  prime(): void
+  drop(): void
+  onHeld(listener: () => void): void
+} {
+  // Web Locks: held from the sheet's opening until the flow lets it go.
   let holding = false
   let asking = false
   let letGo: (() => void) | null = null
+  // Another tab had it when this sheet opened: this tab waits for it while
+  // the sheet is open, so its next press goes on once that tab lets go.
+  let waiting: AbortController | null = null
+  let heard: (() => void) | null = null
+  const hold = () => {
+    holding = true
+    // Kept until the flow lets it go (`drop`), or the page goes.
+    return new Promise<void>((resolve) => {
+      letGo = resolve
+    })
+  }
   const ask = () => {
     const manager = locks()
-    if (!manager || holding || asking) return
+    if (!manager || holding || asking || waiting) return
     asking = true
     manager
       .request(LOCK_KEY, { ifAvailable: true }, (lock) => {
         asking = false
-        if (!lock) return undefined
-        holding = true
-        // Kept until the flow lets it go (`drop`), or the page goes.
-        return new Promise<void>((resolve) => {
-          letGo = resolve
-        })
+        if (lock) return hold()
+        const wait = new AbortController()
+        waiting = wait
+        manager
+          .request(LOCK_KEY, { signal: wait.signal }, (granted) => {
+            if (waiting === wait) waiting = null
+            if (!granted) return undefined
+            const held = hold()
+            heard?.()
+            return held
+          })
+          .catch(() => {
+            if (waiting === wait) waiting = null
+          })
+        return undefined
       })
       .catch(() => {
         asking = false
@@ -127,7 +151,12 @@ export function tabLock(
     prime() {
       ask()
     },
+    onHeld(listener) {
+      heard = listener
+    },
     drop() {
+      waiting?.abort()
+      waiting = null
       holding = false
       letGo?.()
       letGo = null

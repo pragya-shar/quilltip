@@ -974,21 +974,36 @@ describe('the tab lock', () => {
 })
 
 /** Web Locks shared by the tabs of one browser: a lock is held until its
- * holder's promise settles, as a browser does. */
+ * holder's promise settles, and a request that waits is granted then, as a
+ * browser does. */
 function browserLocks() {
   const held = new Set<string>()
+  const queue: { name: string; grant: () => void }[] = []
   return () => ({
     async request(
       name: string,
-      _options: unknown,
+      options: { ifAvailable?: boolean; signal?: AbortSignal },
       callback: (lock: unknown) => unknown
     ) {
-      if (held.has(name)) return callback(null)
+      if (held.has(name)) {
+        if (options.ifAvailable) return callback(null)
+        await new Promise<void>((resolve, reject) => {
+          const entry = { name, grant: resolve }
+          queue.push(entry)
+          options.signal?.addEventListener('abort', () => {
+            const at = queue.indexOf(entry)
+            if (at >= 0) queue.splice(at, 1)
+            reject(new Error('AbortError'))
+          })
+        })
+      }
       held.add(name)
       try {
         return await callback({ name })
       } finally {
         held.delete(name)
+        const at = queue.findIndex((entry) => entry.name === name)
+        if (at >= 0) queue.splice(at, 1)[0]!.grant()
       }
     },
   })
@@ -1024,6 +1039,42 @@ describe('the Web Lock goes when no first tip is under way or offered', () => {
       duringRemount: 'other-tab',
       closed: 'away',
     })
+  })
+
+  it('a tab told "another tab" goes on at its next press once that tab lets go, with no reopening', async () => {
+    const locks = browserLocks()
+    const a = rig({}, { tab: 'tab-a', locks })
+    const b = rig({}, { tab: 'tab-b', locks })
+    a.flow.open(one)
+    await flush()
+    const first = await pressIn(b)
+    a.flow.dismiss()
+    await vi.advanceTimersByTimeAsync(DISPOSE_AFTER_MS)
+    // Still the same sheet in tab b: it offers the press again.
+    const offered = b.flow.get().name
+    b.flow.create()
+    await flush()
+    expect({ first, offered, next: b.flow.get().name }).toEqual({
+      first: 'other-tab',
+      offered: 'start',
+      next: 'away',
+    })
+  })
+
+  it('a waiting tab whose sheet closed waits no more: a third tab gets the lock', async () => {
+    const locks = browserLocks()
+    const a = rig({}, { tab: 'tab-a', locks })
+    const b = rig({}, { tab: 'tab-b', locks })
+    const c = rig({}, { tab: 'tab-c', locks })
+    a.flow.open(one)
+    await flush()
+    b.flow.open(one)
+    await flush()
+    b.flow.dismiss()
+    await vi.advanceTimersByTimeAsync(DISPOSE_AFTER_MS)
+    a.flow.dismiss()
+    await vi.advanceTimersByTimeAsync(DISPOSE_AFTER_MS)
+    expect(await pressIn(c)).toBe('away')
   })
 
   it('a sheet closed while its run is under way: the lock stays', async () => {
