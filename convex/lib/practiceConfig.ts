@@ -21,6 +21,21 @@ function intSetting(env: EnvLike, name: string, fallback: number): number {
   return n
 }
 
+/** The tokens' margin over the cents for a price move: 20% unless set (0 to 100). */
+export const DEFAULT_MARGIN_PCT = 20
+
+function marginSetting(env: EnvLike): number {
+  const raw = env.PRACTICE_PRICE_MARGIN_PCT?.trim()
+  if (!raw) return DEFAULT_MARGIN_PCT
+  const n = /^\d+$/.test(raw) ? Number(raw) : NaN
+  if (!Number.isSafeInteger(n) || n > 100)
+    refuse(
+      'PRACTICE_CONFIG_INVALID',
+      'PRACTICE_PRICE_MARGIN_PCT must be a whole number from 0 to 100.'
+    )
+  return n
+}
+
 /**
  * The settings, checked in order: testnet only, `PRACTICE_GRANTS_ENABLED`
  * (else `PRACTICE_PAUSED`), then each value (else `PRACTICE_CONFIG_INVALID`).
@@ -51,6 +66,10 @@ export function practiceConfig(env: EnvLike = process.env) {
     tabContractId: tab,
     treasuryPublicKey,
     giftCents: intSetting(env, 'PRACTICE_GIFT_CENTS', 500),
+    /** The tokens' margin over the cents, in percent. */
+    marginPct: marginSetting(env),
+    /** A grant smaller than this sends nothing: the Tab's `min_deposit` (1 XLM). */
+    minGrantStroops: stroops('PRACTICE_MIN_GRANT_STROOPS', 10_000_000),
     keyDays,
     /** Practice money given per UTC day, for everyone. Default 500 XLM. */
     dailyBudgetStroops: stroops('PRACTICE_DAILY_BUDGET_STROOPS', 5_000_000_000),

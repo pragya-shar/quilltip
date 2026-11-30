@@ -1,6 +1,6 @@
 import { openTabDb } from '@/lib/stellar/v2/tab/idb'
 import { supportsWebCryptoEd25519 } from '@/lib/stellar/v2/tab/session-key'
-import type { DeviceKind } from '@/lib/payments/types'
+import type { BalanceView, DeviceKind } from '@/lib/payments/types'
 
 /**
  * Whether this browser can hold a protected quick-tip key: one that scripts
@@ -78,7 +78,7 @@ async function twice(
 /** Why the money layer could not use this device's key store, when it
  * says (`BalanceView.deviceCause`): no Web Locks is final, since two tabs
  * could otherwise run one tip; no storage is checked again here. */
-export type DeviceCause = 'no-lock' | 'no-storage' | null | undefined
+export type DeviceCause = BalanceView['deviceCause']
 
 /**
  * Why this browser cannot hold the key, when the evidence says: no Web

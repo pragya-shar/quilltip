@@ -1564,6 +1564,24 @@ test('a tipped line is still marked after a reload', async ({ page }) => {
   expect((await server(page)).requests).toBe(1)
 })
 
+test('a tip still sending after a few seconds offers Balance, one tap away, at least 44 by 44', async ({
+  page,
+}) => {
+  await page.request.post(`/api/hold?run=${run}`)
+  await open(page)
+  await tapLine(page, 'person next to')
+  await press(page, tipButton(page))
+  const dock = page.locator('.qt-read__dock')
+  await expect(dock).toContainText('Sending')
+  const inBalance = dock.getByRole('button', { name: 'In Balance' })
+  await expect(inBalance).toHaveCount(0)
+  await expect(inBalance).toBeVisible({ timeout: 6000 })
+  const box = (await inBalance.boundingBox())!
+  expect(box.width).toBeGreaterThanOrEqual(44)
+  expect(box.height).toBeGreaterThanOrEqual(44)
+  await page.request.post(`/api/release?run=${run}`)
+})
+
 test('signed out with no sign-in sheet, the link returns to the line and keeps the intent', async ({
   page,
 }) => {

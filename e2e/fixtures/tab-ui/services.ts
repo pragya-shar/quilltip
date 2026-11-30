@@ -251,7 +251,7 @@ export function createFixtureServices(params: {
       await refresh()
       return snapshot?.claimable ?? '0'
     },
-    send: async (request, onStep) => {
+    send: async (request, onStep, beforeSend) => {
       onStep?.('simulating')
       await new Promise((r) => setTimeout(r, 120))
       const answer = await post<
@@ -262,11 +262,17 @@ export function createFixtureServices(params: {
       >('send', { call: request.call, signer: request.source })
       if (answer.hang) {
         if (answer.hang !== 'simulating') onStep?.('signing')
-        if (answer.hang === 'sending') onStep?.('sending')
+        if (answer.hang === 'sending') {
+          await beforeSend?.(String(answer.hash ?? request.call.method))
+          onStep?.('sending')
+        }
         return new Promise(() => {})
       }
       if (answer.status === 'sent' || answer.status === 'send_error') {
         onStep?.('signing')
+        // The stand-in network has answered already; the step before the
+        // send still runs here, as the real client runs it.
+        await beforeSend?.(String(answer.hash ?? request.call.method))
         onStep?.('sending')
       } else if (answer.status === 'wallet_failed') {
         onStep?.('signing')

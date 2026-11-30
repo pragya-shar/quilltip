@@ -239,7 +239,15 @@ While a request of the reader's may still register its key, it stops with:
 
 > Quick tips on this device are still being confirmed. This usually takes a few minutes. Nothing was sent.
 
-These three offer no Try again. When the locks across pages were not had this time, it stops with:
+These three offer no Try again. When the request's note could not be saved, it stops with Try again:
+
+> This browser could not save what quick tips need. Nothing was sent.
+
+When the wallet's approval came back after the request's time bound, it stops with Try again:
+
+> The approval came back too late, so nothing was sent.
+
+When the locks across pages were not had this time, it stops with:
 
 > Another Quilltip tab is busy with quick tips. Nothing was sent.
 
@@ -465,6 +473,7 @@ Convex tab refusals with no notice of their own (`kind="refused"`):
 | Own article            | You can’t tip your own article               | This tip was not accepted.                                                          |
 | No price               | No XLM price right now                       | Quilltip can’t convert this amount yet. Try again in a minute.                      |
 | Balance being checked  | Your tab balance is being checked            | Quick tips are paused until it matches Stellar again. Tip from your wallet for now. |
+| Practice money short   | Practice money is topping up                 | Try again tomorrow.                                                                 |
 | Took too long          | This tip took too long                       | This tip was not accepted. Send it again.                                           |
 | Already sent           | This tip was already sent                    | Your tab already counts it.                                                         |
 | No withdrawal          | No withdrawal is waiting                     | Close your tab first to start one.                                                  |

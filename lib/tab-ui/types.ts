@@ -150,7 +150,9 @@ export type TabServices = {
   /** Builds, simulates, has the wallet sign, and sends (spec 6.1). */
   send(
     request: TabCallRequest,
-    onStep?: (step: TxStep) => void
+    onStep?: (step: TxStep) => void,
+    /** Awaited after signing, before the send; a throw sends nothing. */
+    beforeSend?: (hash: string) => Promise<void>
   ): Promise<TxOutcome>
   /** UI-only polling until a result or `maxTime + 30 s`. */
   poll(hash: string, maxTime: number, signal?: AbortSignal): Promise<PollResult>

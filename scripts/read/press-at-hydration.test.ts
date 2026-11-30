@@ -231,3 +231,70 @@ describe('a press while the bar hydrates', () => {
     root.unmount()
   })
 })
+
+describe('a press on the set-up before the first effects, while the key check runs', () => {
+  const deviceLive = (keyHold: 'checking' | 'no') =>
+    ({
+      tip: {
+        state: { phase: 'idle' },
+        amount: { cents: 100, display: '$1.00', short: '$1' },
+        blocked: null,
+        amounts: [],
+        setAmount: () => {},
+        tip: async () => {},
+        reset: () => {},
+        ready: true,
+        warming: false,
+        queued: false,
+        missed: false,
+        unavailable: 'device',
+        signedOut: null,
+      },
+      balance: {
+        status: 'ready',
+        limits: null,
+        available: { cents: 500, display: '$5.00' },
+      },
+      short: (m: unknown) => m,
+      outcome: null,
+      keyHold,
+      keyCause: null,
+    }) as never
+
+  it("waits for the check as this reader's press, and opens the choices on its answer", async () => {
+    const { sheetStack } = await import('@/shell/sheetStack')
+    const opened: string[] = []
+    const spy = vi.spyOn(sheetStack, 'open').mockImplementation(((
+      id: string
+    ) => {
+      opened.push(id)
+      return true
+    }) as never)
+    // A token nothing has read yet when the bar first draws.
+    localStorage.setItem(KEY, token('u1|s1'))
+    paymentsStore.setSession(null)
+    const root = createRoot(host)
+    const tapped = new Promise<void>((done) => {
+      const watch = new MutationObserver(() => {
+        const button = host.querySelector<HTMLElement>(
+          '[data-when="held"] button'
+        )
+        if (!button) return
+        watch.disconnect()
+        button.click()
+        done()
+      })
+      watch.observe(host, { childList: true, subtree: true })
+    })
+    root.render(
+      createElement(TipBar, { ...props(), live: deviceLive('checking') })
+    )
+    await tapped
+    await new Promise((done) => setTimeout(done, 50))
+    root.render(createElement(TipBar, { ...props(), live: deviceLive('no') }))
+    await new Promise((done) => setTimeout(done, 50))
+    expect(opened).toEqual(['read-no-key-tip'])
+    root.unmount()
+    spy.mockRestore()
+  })
+})
