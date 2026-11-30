@@ -44,6 +44,7 @@ import {
   formatUntil,
   fromRow,
   networkName,
+  noKeyReviewLine,
   signingLine,
   smallestUnitLine,
 } from '@/lib/addMoney/words'
@@ -281,8 +282,9 @@ export function AddMoneyFlow({
       services
         .approve(prepared, reading.address)
         .then(async (signed) => {
-          // Cancelled while the wallet was open: never sent.
-          if (!isCurrent(n)) return
+          // Cancelled while the wallet was open: never sent, and its
+          // reservation goes.
+          if (!isCurrent(n)) return services.drop(prepared, reading.address!)
           setStep({
             at: 'adding',
             request,
@@ -726,6 +728,12 @@ export function AddMoneyFlow({
         withQuickTips={request.withQuickTips}
         consent={consent}
         replaces={replaces}
+        unavailableLine={
+          reading.status !== 'closing' &&
+          reading.device === 'storage-unavailable'
+            ? noKeyReviewLine(reading.deviceCause ?? 'no-storage')
+            : null
+        }
         timeNote={services.signer === 'wallet'}
         cancelsWithdrawal={reading.status === 'closing'}
         primary={primaryLabel(
@@ -817,12 +825,20 @@ export function AddMoneyFlow({
         </Button>
       </div>
     )
+  } else if (step.at === 'problem' && step.view.action === 'none') {
+    // Nothing to try again: the sheet's own Close is the one way out.
+    body = (
+      <>
+        <p className="qt-add__body">{step.view.body}</p>
+      </>
+    )
   } else if (step.at === 'problem') {
     const label = {
       'try-again': 'Try again',
       'connect-again': 'Connect again',
       'check-again': 'Check again',
       'choose-another': 'Choose another wallet',
+      none: 'Close',
     }[step.view.action]
     body = (
       <>

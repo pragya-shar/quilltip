@@ -20,8 +20,12 @@ import {
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
-import { deliveryEmail, emailKey } from '../../convex/lib/email'
-import { EMAIL_KEY_PLAN_PAGE, UNKEYED_SCAN_CAP } from '../../convex/auth'
+import { deliveryEmail, emailKey, signUpAddress } from '../../convex/lib/email'
+import {
+  EMAIL_KEY_PLAN_PAGE,
+  INVALID_EMAIL,
+  UNKEYED_SCAN_CAP,
+} from '../../convex/auth'
 import { authTables } from '@convex-dev/auth/server'
 import { Scrypt } from 'lucia'
 
@@ -305,6 +309,35 @@ describe('the lookup key and the delivery address', () => {
     expect(after.id).toBe('Typed.Not@Example.test')
     expect(after.email).toBe('Typed.Not@Example.test')
     expect([null, 'Typed.Not@Example.test']).toContain(after.verified)
+  })
+
+  test("a reset for an account whose user email differs from its id mails the id, and the library sets the user's email to it", async () => {
+    const t = newTest()
+    const { made, userId } = await storedBeforeKeys(t, 'Kim.Box@Example.test')
+    // The user's email no longer matches the account (a hand edit, an old
+    // record): the account id is the address that signs in.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(userId as Id<'users'>, {
+        email: 'kim.elsewhere@example.test',
+      })
+    })
+    await askReset(t, 'KIM.BOX@example.test')
+    // Mail goes to the account's own address only: never to the typed
+    // spelling, never to the address the user row held before.
+    expect(sent.map((m) => m.to)).toEqual([['Kim.Box@Example.test']])
+    // Convex Auth's reset request writes the account id to the user's email
+    // (createVerificationCode, through upsertUserAndAccount): the two agree
+    // again, and the id is unchanged.
+    expect(await stored(t)).toEqual([
+      { id: 'Kim.Box@Example.test', key: null, email: 'Kim.Box@Example.test' },
+    ])
+    const reset = await auth(t, {
+      email: 'kim.box@example.test',
+      code: lastCode()!,
+      newPassword: NEW_PASSWORD,
+      flow: 'reset-verification',
+    })
+    expect(userOfAnswer(reset)).toBe(userOfAnswer(made))
   })
 
   test('a reset for an address with no account sends nothing', async () => {
@@ -1100,5 +1133,58 @@ describe('a reset mail queued across a deploy or a rollback', () => {
     expect(lines.some((line) => line.includes('email not sent'))).toBe(true)
     expect(lines.filter((line) => line.includes(CODE))).toEqual([])
     expect(lines.filter((line) => /queue\.old/i.test(line))).toEqual([])
+  })
+})
+
+describe('sign-up takes one plain address', () => {
+  test('the rule: a comma, angle brackets or a control character anywhere refuses it', () => {
+    for (const bad of [
+      'a@example.test,b@example.test',
+      'Kim <kim@example.test>',
+      '<kim@example.test>',
+      'kim@example.test>',
+      'kim\u0000@example.test',
+      'kim@exa\nmple.test',
+      'kim\u0007@example.test',
+      'kim@example.test\u007f',
+      'kim @example.test',
+      'kim@example',
+      'not an address',
+      '',
+    ])
+      expect(signUpAddress(bad), JSON.stringify(bad)).toBeNull()
+    expect(signUpAddress(42)).toBeNull()
+    // Ends are trimmed, case and the rest are kept.
+    expect(signUpAddress('  Kim.Box+news@Example.test ')).toBe(
+      'Kim.Box+news@Example.test'
+    )
+    expect(signUpAddress("o'neil@example.test")).toBe("o'neil@example.test")
+  })
+
+  test('the server refuses them with one code, makes no account, counts nothing and sends nothing', async () => {
+    const t = newTest()
+    for (const bad of [
+      'a@example.test,b@example.test',
+      'Kim <kim@example.test>',
+      'kim@exa\nmple.test',
+      'kim\u0001@example.test',
+    ])
+      expect(await code(signUp(t, bad)), JSON.stringify(bad)).toBe(
+        INVALID_EMAIL
+      )
+    const counts = await t.run(async (ctx) => ({
+      accounts: (await ctx.db.query('authAccounts').collect()).length,
+      users: (await ctx.db.query('users').collect()).length,
+    }))
+    expect(counts).toEqual({ accounts: 0, users: 0 })
+    expect(sent).toEqual([])
+    // A plain address still makes its account.
+    expect(userOfAnswer(await signUp(t, 'kim@example.test'))).not.toBeNull()
+  })
+
+  test('an address already in use with a comma added is refused for its shape, not as in use', async () => {
+    const t = newTest()
+    await signUp(t, 'kim@example.test')
+    expect(await code(signUp(t, 'kim@example.test,'))).toBe(INVALID_EMAIL)
   })
 })

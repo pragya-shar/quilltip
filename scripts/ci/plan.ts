@@ -7,7 +7,7 @@
  *   bun scripts/ci/plan.ts --github ...                  also write job outputs
  *   bun scripts/ci/plan.ts --github --outputs-only ...   outputs, no job summary
  *   bun scripts/ci/plan.ts --event <name> --draft <bool> --full-label <bool>
- *     --attempt <n> [--pull <n>] --base <rev> [--head <rev>]
+ *     --attempt <n> [--draft-now <true|false|>] --base <rev> [--head <rev>]
  *                                                        the plan this run gets
  *   bun scripts/ci/plan.ts --inputs                      print each suite's inputs
  *
@@ -367,56 +367,22 @@ export function modeFor(e: RunEvent): Mode {
 export type DraftState = { draft: boolean; source: 'api' | 'event' }
 
 /**
- * The pull request's draft state when the run plans, read from the GitHub
- * API. The event payload is the state when the event was sent: a push and a
- * "ready" mark seconds apart start two runs in one concurrency group, and
- * the one that survives may carry `draft: true` for a pull request that is
- * already ready. When the API cannot answer, the payload decides, which at
- * worst plans a draft run that Required fails.
+ * The pull request's draft state for this run. `readNow` is what the
+ * workflow's first step read from the GitHub API (`true`, `false`, or
+ * nothing when it failed). The event payload is the state when the event
+ * was sent: a push and a "ready" mark seconds apart start two runs in one
+ * concurrency group, and the one that survives may carry `draft: true` for
+ * a pull request that is already ready. Only when the API gave no answer
+ * does the payload decide, which at worst plans a draft run that Required
+ * fails.
  */
-export async function draftNow(
+export function draftState(
   payloadDraft: boolean,
-  lookup: () => Promise<boolean>
-): Promise<DraftState> {
-  try {
-    return { draft: await lookup(), source: 'api' }
-  } catch (error) {
-    console.error(
-      `Draft state from the event, not the API: ${error instanceof Error ? error.message : error}`
-    )
-    return { draft: payloadDraft, source: 'event' }
-  }
-}
-
-/** `GET /repos/{repo}/pulls/{number}`: its `draft` field. */
-export async function fetchPullDraft(options: {
-  apiUrl: string
-  repo: string
-  pull: string
-  token: string
-  timeoutMs?: number
-}): Promise<boolean> {
-  if (!/^[\w.-]+\/[\w.-]+$/.test(options.repo))
-    throw new Error('GITHUB_REPOSITORY is not owner/name')
-  if (!/^[1-9][0-9]*$/.test(options.pull))
-    throw new Error('the pull request number is not a number')
-  if (!options.token) throw new Error('GH_TOKEN is not set')
-  const response = await fetch(
-    `${options.apiUrl.replace(/\/$/, '')}/repos/${options.repo}/pulls/${options.pull}`,
-    {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${options.token}`,
-        'X-GitHub-Api-Version': '2022-11-28',
-      },
-      signal: AbortSignal.timeout(options.timeoutMs ?? 15_000),
-    }
-  )
-  if (!response.ok) throw new Error(`the API answered ${response.status}`)
-  const body = (await response.json()) as { draft?: unknown }
-  if (typeof body.draft !== 'boolean')
-    throw new Error('the API answer has no draft field')
-  return body.draft
+  readNow: string | undefined
+): DraftState {
+  if (readNow === 'true') return { draft: true, source: 'api' }
+  if (readNow === 'false') return { draft: false, source: 'api' }
+  return { draft: payloadDraft, source: 'event' }
 }
 
 /** Every planned job off: what a draft pull request runs. */
@@ -1100,19 +1066,12 @@ async function main(argv: string[]): Promise<void> {
   let changes: Change[] = []
   const event = value('--event')
   const payloadDraft = value('--draft') === 'true'
-  // On a pull request with --pull, the draft state is read now (draftNow);
-  // Required reads the same value from the `draft` output.
-  const pull = value('--pull')
+  // On a pull request with --draft-now, the draft state is the API's
+  // answer when there is one (draftState); Required reads the same value
+  // from the `draft` output.
   const draft: DraftState | null =
-    event === 'pull_request' && pull
-      ? await draftNow(payloadDraft, () =>
-          fetchPullDraft({
-            apiUrl: process.env.GITHUB_API_URL || 'https://api.github.com',
-            repo: process.env.GITHUB_REPOSITORY ?? '',
-            pull,
-            token: process.env.GH_TOKEN ?? '',
-          })
-        )
+    event === 'pull_request' && argv.includes('--draft-now')
+      ? draftState(payloadDraft, value('--draft-now'))
       : null
   const mode: Mode | null = event
     ? modeFor({

@@ -908,7 +908,7 @@ async function prepareResponse(
   }
 }
 
-async function tipRowByRequest(
+export async function tipRowByRequest(
   ctx: QueryCtx,
   requestId: string
 ): Promise<TipRow | null> {

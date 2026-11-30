@@ -208,9 +208,9 @@ test('a level that links to the article itself is kept; one from another site or
     )
 })
 
-test('the old layout still serves writers and the desk, so the rule applies', () => {
+test('the old layout still serves writers and the dashboard, so the rule applies', () => {
   expect(tree.writer).toBe(true)
-  expect(tree.segments).toContain('write')
+  expect(tree.segments).toContain('dashboard')
 })
 
 test('a rendered Today links the writer page with a plain link and articles through next/link', () => {

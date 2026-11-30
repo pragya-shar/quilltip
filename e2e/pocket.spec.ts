@@ -174,7 +174,7 @@ const SCENARIOS: Record<string, Expect> = {
       'Money comes from a Stellar testnet wallet.',
       'You can withdraw in a later update. Until then, what has arrived stays here.',
       'These are your share. You keep 97.5% of every tip.',
-      'Quilltip runs on Stellar testnet. Tips are practice money.',
+      'Quilltip runs on Stellar testnet. Tips have no cash value.',
     ],
     // No "Pocket" on screen; "≈" only on the converted balance, and no
     // earnings line about prices while their figures are not converted.
@@ -390,12 +390,11 @@ test.describe('every money scenario', () => {
       await expect(
         root.getByRole('link', { name: 'Add testnet money' })
       ).toHaveAttribute('href', '/dashboard/tab')
-      // Only the testnet line speaks of practice money.
+      // No line speaks of practice money; the testnet line says once that
+      // tips have no cash value.
       const text = await root.innerText()
-      expect(text.match(/practice money/g), scenario).toEqual([
-        'practice money',
-      ])
-      expect(text).toContain('Tips are practice money.')
+      expect(text, scenario).not.toMatch(/practice money/i)
+      expect(text.match(/Tips have no cash value\./g), scenario).toHaveLength(1)
     }
   })
 
@@ -602,10 +601,10 @@ test.describe('receipts and money sheets', () => {
     await expect(sheet.getByRole('button', { name: /^Add \$/ })).toHaveCount(0)
     // The one testnet line, at the foot of the sheet where money comes in.
     const text = await sheet.innerText()
-    expect(text.match(/practice money/g)).toEqual(['practice money'])
+    expect(text).not.toMatch(/practice money/i)
     await expect(
       sheet.getByText(
-        'Quilltip runs on Stellar testnet. Tips are practice money.',
+        'Quilltip runs on Stellar testnet. Tips have no cash value.',
         { exact: true }
       )
     ).toHaveCount(1)
