@@ -9,7 +9,7 @@
  * operator acknowledges it. Only public values are stored and logged.
  */
 import type { MutationCtx } from '../../_generated/server'
-import { addGiven as addGivenFor } from '../practiceTotals'
+import { addGiven as addGivenFor, addGrantedCents } from '../practiceTotals'
 
 export type GrantEvent = {
   event: 'session_granted' | 'gift_granted'
@@ -76,6 +76,8 @@ export async function matchPracticeGrant(
       error: undefined,
       updatedAt: e.now,
     })
+    // Its cents count too: the tokens reached the reader.
+    if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, e.now)
   }
   const seen = await ctx.db
     .query('practiceUnexplained')

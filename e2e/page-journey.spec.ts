@@ -7,8 +7,7 @@ import { expect, test, type Page } from '@playwright/test'
 // no document after the first. An article reached this way is the same
 // page a full load gives: its tip bar, the header's room, its place on the
 // line its address names, its title, and focus on its content. The
-// writer's page is still the old layout's, so its link must lose the
-// marker: the check can fail.
+// writer's page is in the new app too: its link keeps the marker.
 
 test.skip(
   !process.env.NO_SCRIPT_CHECK,
@@ -164,15 +163,17 @@ test('Today, an article, back to Today, the Shelf and Today: one document all th
   expect(dialogs, 'a "Leave page?" or other dialog').toEqual([])
 })
 
-test("the writer's page is still the old layout's: the check sees its full load", async ({
+test("the writer's page is in the new app: reached from Today in the same document", async ({
   page,
 }) => {
-  await start(page, '/')
+  const { documents } = await start(page, '/')
   const writer = page.locator('a.qt-today__writer').first()
   await expect(writer).toBeVisible()
   const href = (await writer.getAttribute('href'))!
   expect(href).toMatch(/^\/[^/]+$/)
   await writer.click()
   await expect(page).toHaveURL(new RegExp(`${href}$`))
-  await expect.poll(() => marked(page)).toBeNull()
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+  await sameDocument(page, "the writer's page")
+  expect(documents, 'documents loaded after the first').toEqual([])
 })

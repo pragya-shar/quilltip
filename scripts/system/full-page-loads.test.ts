@@ -61,7 +61,6 @@ const LEGACY_LINKS: Record<string, string> = {
   '/dashboard/stats': 'earnings',
   '/dashboard/tab': 'the tab page',
   '/terms': 'terms of use',
-  '/{handle}': "a writer's page",
 }
 
 /** Modules whose path strings are not links. */
@@ -138,7 +137,8 @@ describe('moving between pages of the new app', () => {
     ).toEqual([])
     // A listed page still served by a legacy layout; once its page moved,
     // the entry goes. A writer's page is linked by address from data
-    // (`article.writer.href`), so it stays listed while legacy serves it.
+    // (`article.writer.href`): were it served by a legacy layout again, it
+    // would be listed as `/{handle}`.
     for (const page of Object.keys(LEGACY_LINKS)) {
       const served =
         page === '/{handle}' ? tree.writer : servedByLegacy(page, tree)
@@ -148,5 +148,7 @@ describe('moving between pages of the new app', () => {
           true
         )
     }
+    // The writer's page is the new app's: no listed full load to it.
+    expect(tree.writer).toBe(false)
   })
 })

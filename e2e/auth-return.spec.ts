@@ -932,17 +932,20 @@ test('a sign-out whose navigation is slow still lands on sign in without a retur
   await page.goto(loginUrl('/dashboard/stats'))
   await signIn(page)
   await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
-  // A full load of the dashboard, so the client router has no /login route
-  // cached and its navigation must wait for the server.
+  // A full load of the dashboard, so nothing of /login is cached and the
+  // guard's navigation there must wait for the server. No route of the
+  // older tree matches /login, so that navigation is a full page load.
   await page.goto('/dashboard/stats')
   await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
-  // Hold that navigation to plain /login, so the sign-out completes and the
-  // dashboard's guard runs while the navigation is pending.
+  // Hold that navigation to plain /login, a document load (or a router
+  // fetch, were a route of the tree to match it), so the sign-out completes
+  // and the dashboard's guard runs while the navigation is pending.
   let held = 0
   await page.route(
     (url) => url.pathname === '/login' && !url.searchParams.has('returnTo'),
     async (route) => {
-      if (route.request().headers()['rsc'] === '1') {
+      const request = route.request()
+      if (request.headers()['rsc'] === '1' || request.isNavigationRequest()) {
         held++
         await new Promise((r) => setTimeout(r, SIGN_OUT_NAVIGATION_HOLD_MS))
       }
@@ -954,6 +957,8 @@ test('a sign-out whose navigation is slow still lands on sign in without a retur
     .getByRole('dialog', { name: 'Find your way' })
     .getByRole('button', { name: 'Sign out', exact: true })
     .click()
+  // Until sign in loads, the page is covered: nothing signed in shows.
+  await expect(page.getByRole('status', { name: 'Signing out' })).toBeVisible()
   await expect(page).toHaveURL('/signin', {
     timeout: SIGN_OUT_NAVIGATION_HOLD_MS + 10_000,
   })

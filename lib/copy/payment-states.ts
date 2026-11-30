@@ -414,6 +414,17 @@ export const FAILURE_COPY = {
     detail:
       'Quick tips on this device are still being confirmed. This usually takes a few minutes. Nothing was sent.',
   },
+  /** The request's note could not be saved, so it was not sent. */
+  /** The wallet's approval came back after the request's time bound. */
+  quickTipsTooLate: {
+    title: 'Not sent',
+    detail: 'The approval came back too late, so nothing was sent.',
+  },
+  quickTipsNotSaved: {
+    title: 'Not sent',
+    detail:
+      'This browser could not save what quick tips need. Nothing was sent.',
+  },
   /** The locks across pages were not had this time. */
   quickTipsBusy: {
     title: 'Not sent',
@@ -527,6 +538,10 @@ export const TAB_REFUSAL_COPY = {
     title: 'Your tab balance is being checked',
     detail:
       'Quick tips are paused until it matches Stellar again. Tip from your wallet for now.',
+  },
+  giftToppingUp: {
+    title: 'Practice money is topping up',
+    detail: 'Try again tomorrow.',
   },
   duplicate: {
     title: 'This tip was already sent',

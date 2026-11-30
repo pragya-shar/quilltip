@@ -263,13 +263,16 @@ export type LocalLedger = {
    * After the server refused a submit (a confirmed refusal): forgets the
    * pending entry signed for `prepareId`, so it is never promoted. A later
    * prepare that shows its leaf as accepted is then a mismatch, which stops
-   * the key. Committed entries are never touched.
+   * the key. Committed entries are never touched. With `exact`, only the
+   * entry with that sequence and leaf hash goes: a prepare id the server
+   * reused for another voucher never takes that one with it.
    */
   forgetPending(
     scope: SessionKeyScope,
     keyId: number,
     writer: string,
-    prepareId: string
+    prepareId: string,
+    exact?: { seq: number; leafHash: string }
   ): Promise<void>
   /**
    * After `tabs.submitTip` accepts: appends the accepted leaf in one
@@ -351,7 +354,7 @@ export function createLocalLedger(
       })
     },
 
-    async forgetPending(scope, keyId, writer, prepareId) {
+    async forgetPending(scope, keyId, writer, prepareId, exact) {
       checkPair(keyId, writer)
       await inTransaction(options, [LEDGER_STORE], 'readwrite', async (tx) => {
         const store = tx.objectStore(LEDGER_STORE)
@@ -359,7 +362,14 @@ export function createLocalLedger(
         if (!record) return
         const committedSeq = record.committed?.seq ?? 0
         const kept = record.signed.filter(
-          (e) => !(e.prepareId === prepareId && e.seq > committedSeq)
+          (e) =>
+            !(
+              e.prepareId === prepareId &&
+              e.seq > committedSeq &&
+              (!exact ||
+                (e.seq === exact.seq &&
+                  e.leafHash.toLowerCase() === exact.leafHash.toLowerCase()))
+            )
         )
         if (kept.length === record.signed.length) return
         record.signed = kept
