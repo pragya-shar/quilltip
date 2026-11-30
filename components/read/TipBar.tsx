@@ -1317,7 +1317,8 @@ export function TipBar({
             send,
             () => setHandedOver(true),
             setSaid,
-            peek !== null
+            peek !== null,
+            newTipsOff
           )
         : null}
       {offSaid ? (

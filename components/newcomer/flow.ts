@@ -191,10 +191,16 @@ export function createFlow(deps: Deps) {
   const failureOf = (error: unknown): NewcomerFailure =>
     error instanceof NewcomerError ? error.kind : 'failed'
   const tipId = () => `first-tip-${runId}`
+  /** The bar ended this run's tip (tipping went off there): the run goes on
+   * for the account, and writes no more of the tip. */
+  const barEnded = () => {
+    const state = firstTip.get()
+    return state.phase === 'refused' && state.id === tipId()
+  }
 
   /** The bar: the tip is taken, the account is opening. */
   const barOpening = (detail: string = words.opening) => {
-    if (!intent) return
+    if (!intent || barEnded()) return
     barWaiting = true
     firstTipWriter.set({
       phase: 'opening',
@@ -234,7 +240,7 @@ export function createFlow(deps: Deps) {
     stopTimer?.()
     stopLimit?.()
     barWaiting = false
-    if (!intent) return
+    if (!intent || barEnded()) return
     firstTipWriter.set({
       phase: 'refused',
       id: tipId(),
@@ -245,7 +251,7 @@ export function createFlow(deps: Deps) {
     stopTimer?.()
     stopLimit?.()
     barWaiting = false
-    if (!intent) return
+    if (!intent || barEnded()) return
     mark('qt:first-tip:ready')
     // One wait, one set of words: "Opening your account" stays under
     // "Sending $1" through the bar's own sending, until Sent.
