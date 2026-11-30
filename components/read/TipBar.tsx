@@ -1,6 +1,6 @@
 'use client'
 
-import dynamic from 'next/dynamic'
+import { lazyPart } from '@/system/lazyPart'
 import { useRouter } from 'next/navigation'
 import {
   useEffect,
@@ -53,10 +53,9 @@ import { saveReturnTop } from './returnLine'
 import { TESTNET_SENTENCE } from './testnet'
 
 /** The arrival after a first publish: loaded only when it is armed. */
-const LiveArrivalSlot = dynamic(
-  () => import('./LiveArrivalSlot').then((module) => module.LiveArrivalSlot),
-  { ssr: false }
-)
+const LiveArrivalSlot = lazyPart(() =>
+  import('./LiveArrivalSlot').then((module) => module.LiveArrivalSlot)
+).Part
 
 /** No first tip on this bar: what every page but the article gets. */
 /** A build with the first-tip path on (NEXT_PUBLIC_FIRST_TIP=passkey): a

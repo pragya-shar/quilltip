@@ -15,8 +15,8 @@ const seen = vi.hoisted(() => ({
   live: null as null | { passage: unknown },
 }))
 
-vi.mock('next/dynamic', () => ({
-  default: () => (props: { onPassage: (line: unknown) => void }) => {
+vi.mock('@/components/read/LineEngine', () => ({
+  LineEngine: (props: { onPassage: (line: unknown) => void }) => {
     seen.engine = props
     return null
   },
@@ -85,6 +85,8 @@ beforeEach(async () => {
   await act(async () => {
     root.render(createElement(ReaderIsland, { article: ARTICLE, tip: FIRST }))
   })
+  // The line engine is a part: it draws once its code is here.
+  await act(() => vi.dynamicImportSettled())
 })
 afterEach(() => act(() => root.unmount()))
 
