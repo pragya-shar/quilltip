@@ -1,5 +1,5 @@
 import type { Metadata } from 'next'
-import { notFound } from 'next/navigation'
+import { notFound, permanentRedirect } from 'next/navigation'
 import { ArticleView } from '@/components/read/ArticleView'
 import { loadArticle } from '@/components/read/loadArticle'
 import { readCover, toReadArticle } from '@/components/read/readModel'
@@ -7,8 +7,10 @@ import { readNextBudget, readNextFor } from '@/components/read/readNext'
 import { articleTippable, publicTipTerms } from '@/components/read/tipState'
 import {
   articleParts,
+  landingForBody,
   landingOf,
   shareDescription,
+  shareCodeOfSegment,
   sharePath,
   type SharedLanding,
 } from '@/lib/share/landing'
@@ -46,6 +48,8 @@ type Loaded =
   | {
       kind: 'found'
       landing: SharedLanding
+      /** The text version `resolve` found the line in, if it says. */
+      foundIn: number | undefined
       article: PublishedArticle
       startedAt: number
     }
@@ -73,7 +77,13 @@ async function load(code: string): Promise<Loaded> {
     article.kind === 'found' &&
     String(article.article._id) === share.resolved.article.id
   )
-    return { kind: 'found', landing, article: article.article, startedAt }
+    return {
+      kind: 'found',
+      landing,
+      foundIn: share.resolved.article.contentVersion,
+      article: article.article,
+      startedAt,
+    }
   if (article.kind === 'found') return { kind: 'missing' }
   return article.kind === 'unreachable'
     ? { kind: 'unreachable' }
@@ -95,10 +105,17 @@ function unreachable(code: string) {
   )
 }
 
+/** The code as the backend reads it: another spelling of a code (upper
+ * case, say) reads the same share. */
+async function codeOf(params: SharePageProps['params']): Promise<string> {
+  const { code } = await params
+  return shareCodeOfSegment(code) ?? code
+}
+
 export async function generateMetadata({
   params,
 }: SharePageProps): Promise<Metadata> {
-  const { code } = await params
+  const code = await codeOf(params)
   const loaded = await load(code)
   if (loaded.kind !== 'found')
     return {
@@ -147,14 +164,18 @@ export async function generateMetadata({
 }
 
 /**
- * A shared line: the article view, server-rendered, with the shared line
- * chosen before paint (`shared`), or, when the line changed, the article
- * at the top with one notice. No banner, no card and no sharer's name. An
+ * A shared line: the article view, server-rendered; once the page's lines
+ * load the shared line is chosen and placed at the reading line (`shared`),
+ * or, when the line changed, the article opens at the top with one notice
+ * above the title. No banner, no card and no sharer's name. An
  * unknown code, a removed article and a cleared row are the same 404; a
  * read that runs out of time is the article's unreachable state.
  */
 export default async function SharePage({ params }: SharePageProps) {
-  const { code } = await params
+  const { code: segment } = await params
+  const code = shareCodeOfSegment(segment) ?? segment
+  // One address per shared line: another spelling goes to it.
+  if (code !== segment) permanentRedirect(sharePath(code))
   const loaded = await load(code)
   if (loaded.kind === 'unreachable') return unreachable(code)
   if (loaded.kind === 'missing') notFound()
@@ -174,7 +195,11 @@ export default async function SharePage({ params }: SharePageProps) {
       bodyHtml={html}
       readNext={readNext}
       tipTerms={tipTerms}
-      shared={loaded.landing}
+      shared={landingForBody(
+        loaded.landing,
+        loaded.foundIn,
+        article.contentVersion
+      )}
     />
   )
 }

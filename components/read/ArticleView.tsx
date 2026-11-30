@@ -2,6 +2,7 @@ import { AppLink } from '@/system/components/AppLink'
 import './read.css'
 import { Avatar } from '@/system/components/Avatar'
 import { Heading } from '@/system/components/Heading'
+import { Notice } from '@/system/components/Notice'
 import { TextLink } from '@/system/components/TextLink'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
@@ -9,7 +10,7 @@ import { CoverImage } from './CoverImage'
 import { ReaderIsland } from './ReaderIsland'
 import { tipFirstPaint } from './tipFirstPaint'
 import type { PublicTerms } from '@/lib/payments/views'
-import type { SharedLanding } from '@/lib/share/landing'
+import { SHARE_CHANGED_NOTICE, type SharedLanding } from '@/lib/share/landing'
 import { ReadingProgress } from './ReadingProgress'
 import {
   READ_BODY_ID,
@@ -29,8 +30,9 @@ type ArticleViewProps = {
   /** The money layer's public tip terms, for the tip bar's first paint;
    * undefined when not read in time. */
   tipTerms?: PublicTerms
-  /** On a shared line's page (/p/<code>): the line chosen before paint, or
-   * the changed notice. */
+  /** On a shared line's page (/p/<code>): the line the page's lines choose
+   * and place at the reading line once they load, or the changed notice
+   * above the title (server HTML). */
   shared?: SharedLanding
 }
 
@@ -47,6 +49,7 @@ export function ArticleView({
   bodyHtml,
   readNext,
   tipTerms,
+  shared,
 }: ArticleViewProps) {
   return (
     <PushedScreen>
@@ -54,6 +57,11 @@ export function ArticleView({
       <div className="qt-page qt-read" data-width="read">
         <PushedHeader fallbackHref="/" backLabel="Back to Today" />
         <article className="qt-read__article" aria-labelledby={READ_TITLE_ID}>
+          {shared?.kind === 'changed' ? (
+            <Notice className="qt-read__shared-notice">
+              {SHARE_CHANGED_NOTICE}
+            </Notice>
+          ) : null}
           <header className="qt-read__head">
             <Heading level={1} variant="display" id={READ_TITLE_ID}>
               {article.title}
@@ -161,6 +169,14 @@ export function ArticleView({
         <ReaderIsland
           article={islandArticle(article)}
           tip={tipFirstPaint(article.id, tipTerms)}
+          // A shared line's page: its line, or null to open at the top.
+          landing={
+            shared
+              ? shared.kind === 'line'
+                ? shared.passage
+                : null
+              : undefined
+          }
         />
       </div>
     </PushedScreen>

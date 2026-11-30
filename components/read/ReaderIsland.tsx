@@ -19,7 +19,7 @@ import { showToast } from '@/system/toast'
 import { usePassageActions } from '@/hooks/passages/usePassageActions'
 import { useTippedLines } from '@/hooks/read/tippedLines'
 import type { ArticleViewStatus } from '@/hooks/read/useArticleView'
-import type { ChosenLine, LineEngineApi } from './LineEngine'
+import type { ChosenLine, LineEngineApi, SharedLine } from './LineEngine'
 import { LiveBoundary } from './LiveBoundary'
 import { ShareLineButton } from './ShareLineButton'
 import { ArticleViewRead, KeptLinesRead } from './LiveReads'
@@ -55,6 +55,7 @@ export function ReaderIsland({
   tip,
   lines = true,
   note,
+  landing,
 }: {
   article: IslandArticle
   /** The tip bar's first paint, from the server. */
@@ -64,6 +65,9 @@ export function ReaderIsland({
   lines?: boolean
   /** One fine line under the tip bar's row. */
   note?: ReactNode
+  /** A shared line's page: the line to choose once the lines load, or
+   * null to open at the top with nothing chosen. */
+  landing?: SharedLine | null
 }) {
   // Lines tipped on this visit, marked from the press, and the reader's
   // earlier tips on this article, from the money layer's read.
@@ -282,6 +286,7 @@ export function ReaderIsland({
           onKeep={onResumedKeep}
           onResumeCeiling={setResumeCeiling}
           onArrival={setArrivalArmed}
+          landing={landing}
           api={engine}
         />
       ) : null}

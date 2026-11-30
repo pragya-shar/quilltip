@@ -49,6 +49,13 @@ import { readerMoved } from './readingInput'
 
 type Tick = { top: number; height: number; kind: 'chosen' | 'place' }
 
+/** A shared line's page's line, in the article's canonical offsets. */
+export type SharedLine = {
+  startOffset: number
+  endOffset: number
+  text: string
+}
+
 /** The chosen line as the tip bar holds it: with its anchor, when it has one. */
 export type ChosenLine = ChosenPassage & { anchor: string | null }
 
@@ -203,6 +210,7 @@ export function LineEngine({
   onKeep,
   onResumeCeiling,
   onArrival,
+  landing,
   api,
 }: {
   article: IslandArticle
@@ -219,6 +227,12 @@ export function LineEngine({
   onKeep: (line: ChosenLine) => void
   onResumeCeiling: (cents: number) => void
   onArrival: (armed: boolean) => void
+  /**
+   * A shared line's page: this line is chosen once, where the text still
+   * reads it, and placed at the reading line; null opens at the top with
+   * nothing chosen. Either way the reader's saved place is not restored.
+   */
+  landing?: SharedLine | null
   api: Ref<LineEngineApi>
 }) {
   const [tick, setTick] = useState<Tick | null>(null)
@@ -523,7 +537,7 @@ export function LineEngine({
     onSave,
     sentence: savedSentence,
     // Back from sign-in or a set-up, the line comes back; the place does not.
-    held: () => intentWaitsFor(location.pathname),
+    held: () => landing !== undefined || intentWaitsFor(location.pathname),
   })
 
   // `?highlight=<id>` (a kept line, from the Shelf): land on that line,
@@ -563,7 +577,10 @@ export function LineEngine({
   const lockedNow = useRef(locked)
   lockedNow.current = locked
   const chooseLine = useCallback(
-    (line: IntentPassage): ChosenPassage | null => {
+    (
+      line: IntentPassage,
+      top: number | null = takeReturnTop(location.pathname)
+    ): ChosenPassage | null => {
       const root = body()
       if (!root || lockedNow.current) return null
       if (textBetween(root, line.startOffset, line.endOffset) !== line.text)
@@ -576,10 +593,7 @@ export function LineEngine({
         endContainerPath: `text.${line.endOffset}`,
         via: 'intent',
       }
-      returning.current = {
-        passage: chosen,
-        top: takeReturnTop(location.pathname),
-      }
+      returning.current = { passage: chosen, top }
       choose(chosen)
       return chosen
     },
@@ -594,6 +608,19 @@ export function LineEngine({
     if (resumedTip.passage) chooseLine(resumedTip.passage)
     onResumeCeiling(resumedTip.amount.cents)
   }, [resumedTip, article.id, chooseLine, onResumeCeiling, locked])
+  // A shared line's page: its line once, once lines may change, at the
+  // reading line. A resumed intent (back from sign-in) wins.
+  const landed = useRef(false)
+  useEffect(() => {
+    if (landed.current || !landing || locked) return
+    landed.current = true
+    if (
+      (resumedTip?.passage && resumedTip.articleId === article.id) ||
+      resumedKeep?.articleId === article.id
+    )
+      return
+    chooseLine(landing, window.innerHeight * READING_LINE)
+  }, [landing, locked, chooseLine, resumedTip, resumedKeep, article.id])
   const keepResumed = useRef<unknown>(null)
   useEffect(() => {
     if (!resumedKeep || resumedKeep.articleId !== article.id) return
