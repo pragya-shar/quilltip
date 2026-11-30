@@ -7,6 +7,8 @@ import {
   type SessionKeyScope,
 } from '@/lib/stellar/v2/tab'
 import { noteSeenKeyIds, seenKeyIds } from '@/lib/tab-ui/device-memory'
+import { scopeKeysBound } from '@/lib/addMoney/keyReservation'
+import { sentKeyRequests, stillConfirming } from '@/lib/addMoney/keyRequests'
 import {
   deviceKeyView,
   withKeyProtection,
@@ -67,6 +69,12 @@ export function useDeviceKey(
 
   const checkProtection = useCallback(async () => {
     if (unprotected.current) return
+    // Without Web Locks no key can be reserved for one page: quick tips are
+    // off here as for a browser that cannot protect a key.
+    if (!services.locksSupported()) {
+      setProtection('unsupported')
+      return
+    }
     const check = services.protectedKeySupport ?? supportsWebCryptoEd25519
     let answer: KeyProtection
     try {
@@ -115,6 +123,16 @@ export function useDeviceKey(
           tab.keys.map((k) => ({ keyId: k.keyId, publicKey: k.publicKey }))
         )
         const held = await services.keyStore().list(scope)
+        // A key bound now ends the setup that sent it.
+        scopeKeysBound(
+          scope.tabContractId,
+          scope.readerAddress,
+          new Set(
+            held
+              .filter((k) => k.info.keyIds.length > 0)
+              .map((k) => k.info.publicKey.toLowerCase())
+          )
+        )
         noteSeenKeyIds(
           scope.tabContractId,
           scope.readerAddress,
@@ -145,7 +163,7 @@ export function useDeviceKey(
     if (tab === undefined || !scope || localKeys === undefined) return undefined
     // Until the first ledger read settles, expiry is not known yet.
     if (!clock && !clockFailed && (tab?.keys.length ?? 0) > 0) return undefined
-    return withKeyProtection(
+    const view = withKeyProtection(
       deviceKeyView({
         serverKeys: tab?.keys ?? [],
         localKeys,
@@ -154,6 +172,26 @@ export function useDeviceKey(
       }),
       protection
     )
+    // A key a request was sent for, from any page, that may still be
+    // registered: confirming, with nothing to finish here.
+    if (view.kind === 'pending') {
+      const now = services.now()
+      const sent = sentKeyRequests(
+        scope.tabContractId,
+        scope.readerAddress,
+        services.reservations().storage()
+      ).some(
+        (r) =>
+          !r.approving &&
+          stillConfirming(r, now) &&
+          (localKeys ?? []).some(
+            (k) =>
+              k.keyIds.length === 0 && k.publicKey.toLowerCase() === r.publicKey
+          )
+      )
+      if (sent) return { kind: 'pending', sent: true } as const
+    }
+    return view
   }, [tab, scope, localKeys, clock?.sequence, clockFailed, protection]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return { view, scope, localKeys, refresh, protection, markUnprotected }

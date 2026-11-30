@@ -31,7 +31,7 @@ export function noWalletLine(passkeyTipAvailable: boolean): string {
 
 /** The one testnet line, at the foot of the sheet where money comes in. */
 export const TESTNET_FOOT =
-  'Quilltip runs on Stellar testnet. Tips are practice money.'
+  'Quilltip runs on Stellar testnet. Tips have no cash value.'
 
 /** The one definition, in these words wherever the choice appears. */
 export const QUICK_TIPS_DEFINITION =
@@ -71,6 +71,20 @@ export function formatUntil(date: Date, timeZone?: string): string {
 /** "14:02": a time of day. */
 export function formatTime(at: number, timeZone?: string): string {
   return formatUntil(new Date(at), timeZone).split(', ')[1] ?? ''
+}
+
+/**
+ * Another tab holds the reader's quick tips setup until `until` (device
+ * clock): after it, this browser lets the reader set up here. No countdown:
+ * the time of day, then "now" once it has passed.
+ */
+export function heldElsewhereWords(
+  until: number,
+  now: number,
+  timeZone?: string
+): string {
+  const when = now >= until ? 'now' : `after ${formatTime(until, timeZone)}`
+  return `Quick tips are being set up in another Quilltip tab. Finish there, or try again here ${when}.`
 }
 
 /** "Fri 21 Nov": a day without the time. */
@@ -235,13 +249,32 @@ export const TURN_OFF_UNCONFIRMED =
   'Quick tips are off for this device in Quilltip. Your wallet did not confirm it on Stellar testnet, so it is not recorded there yet. ' +
   TURN_OFF_GAP
 
+/** The one sentence for a browser that cannot keep quick tips (no Web
+ * Locks): Balance, the review, the quick tips sheet and the older screen. */
+export const QUICK_TIPS_NOT_HERE =
+  'This browser cannot use quick tips. An updated browser can.'
+
+/** In its place, where this browser keeps no storage for quick tips. */
+export const QUICK_TIPS_PRIVATE =
+  'This browser cannot save what quick tips need on this device. Allowing site data for Quilltip, or another browser, may fix this.'
+
+/** The sentence for why this browser keeps no key. */
+export function noKeyHere(cause: 'no-lock' | 'no-storage'): string {
+  return cause === 'no-lock' ? QUICK_TIPS_NOT_HERE : QUICK_TIPS_PRIVATE
+}
+
+/** The review, in place of the consent, where this browser keeps no key. */
+export function noKeyReviewLine(cause: 'no-lock' | 'no-storage'): string {
+  return `${noKeyHere(cause)} Adding money works as usual.`
+}
+
 /** The balance sheet's quick tips line. */
 export function balanceQuickTipsLine(
   state:
     | { kind: 'ready'; until: string; renewSoon: boolean }
     | { kind: 'needs-setup' }
     | { kind: 'checking' }
-    | { kind: 'unavailable' }
+    | { kind: 'unavailable'; cause: 'no-lock' | 'no-storage' }
 ): string {
   switch (state.kind) {
     case 'ready':
@@ -253,6 +286,6 @@ export function balanceQuickTipsLine(
     case 'checking':
       return 'Checking this device with Stellar testnet.'
     case 'unavailable':
-      return 'This browser cannot keep quick tips set up. Open Quilltip in a normal window to tip.'
+      return noKeyHere(state.cause)
   }
 }

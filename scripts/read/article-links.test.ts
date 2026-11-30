@@ -1,0 +1,66 @@
+// The article's own links are the shell's: the writer's name, Read more and
+// the end are AppLinks, so they move inside the app once their pages are
+// the app's, and a writer's page is never prefetched.
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it, vi } from 'vitest'
+
+vi.mock('@/components/read/read.css', () => ({}))
+vi.mock('@/components/read/ReaderIsland', () => ({ ReaderIsland: () => null }))
+vi.mock('@/components/read/ReadingProgress', () => ({
+  ReadingProgress: () => null,
+}))
+vi.mock('@/shell/PushedHeader', () => ({ PushedHeader: () => null }))
+vi.mock('@/shell/PushedScreen', async () => {
+  const { createElement } = await import('react')
+  return {
+    PushedScreen: ({ children }: { children: unknown }) =>
+      createElement('div', null, children as never),
+  }
+})
+vi.mock('@/system/components/AppLink', async () => {
+  const { createElement } = await import('react')
+  return {
+    AppLink: ({
+      href,
+      prefetch,
+      className,
+      children,
+    }: {
+      href: string
+      prefetch?: false
+      className?: string
+      children: unknown
+    }) =>
+      createElement(
+        'a',
+        {
+          href,
+          className,
+          'data-app-link': '',
+          'data-prefetch': prefetch === false ? 'never' : 'rule',
+        },
+        children as never
+      ),
+  }
+})
+
+import { ArticleView } from '@/components/read/ArticleView'
+import { toReadArticle } from '@/components/read/readModel'
+import { ARTICLE } from '../../e2e/fixtures/read/article'
+
+describe("the article's byline", () => {
+  it("the writer's name is an AppLink to the writer's page, never prefetched", () => {
+    const html = renderToStaticMarkup(
+      createElement(ArticleView, {
+        article: toReadArticle(ARTICLE as never, Date.UTC(2026, 10, 28)),
+        bodyHtml: '<p>Text.</p>',
+        readNext: [],
+      })
+    )
+    const byline = html.match(/<a[^>]*class="qt-read__writer"[^>]*>/)?.[0]
+    expect(byline).toBeDefined()
+    expect(byline).toContain('data-app-link')
+    expect(byline).toContain('data-prefetch="never"')
+  })
+})

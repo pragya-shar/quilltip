@@ -53,6 +53,24 @@ export type SignTabTipDeps = {
   readerAddress: string
   /** Optional cap on a single tip, in base units. */
   maxAmount?: bigint
+  /** Optional: the only writer address this tip may name. */
+  writer?: string
+  /** Optional: the only key id this tip may be signed under. */
+  keyId?: number
+  /** Optional: the only article id (hex) the receipt may name. */
+  articleId?: string
+  /**
+   * Optional, for one press across signatures (balance tips): the pair's
+   * cumulative before the press's first signature (`base`, null before the
+   * first), and the most the press may add on top. The base is taken here
+   * from the ledger's matched state, never from the prepare alone, and
+   * saved by `noteBase` before the first signature.
+   */
+  press?: {
+    base: string | null
+    maxAmount: bigint
+    noteBase(cumulativeBefore: string): Promise<void> | void
+  }
   /** Timestamps for local records only; never compared with `expiresAt`. */
   now?: () => number
 }
@@ -66,6 +84,12 @@ export type StopReason =
   | 'key_unusable'
   /** The local ledger and Convex disagree twice: the key is now unusable. */
   | 'ledger_mismatch'
+  /** Refused before the prepare: the price to sign at failed this
+   * browser's check (lib/payments/signBounds.ts). */
+  | 'price_out_of_bounds'
+  /** Refused before the prepare: the price is for another token than the
+   * one this build's Tab moves. */
+  | 'wrong_token'
 
 export type SignTabTipResult<Id extends string = string> =
   | {
@@ -115,6 +139,11 @@ const STOP_MESSAGES: Record<StopReason, string> = {
   inconsistent: 'The prepared tip is inconsistent.',
   pair_full: 'This key reached its receipt limit for this writer.',
   above_limit: 'The tip is above the allowed amount.',
+  wrong_writer: 'The prepared tip names another writer.',
+  wrong_key: 'The prepared tip names another key.',
+  wrong_article: 'The prepared tip names another article.',
+  price_out_of_bounds: 'The price to sign at failed this browser’s check.',
+  wrong_token: 'The price is for another token than this build’s Tab token.',
   key_missing: "This device's quick-tip key is gone.",
   key_unusable: 'Quick tips with this key are stopped on this device.',
   ledger_mismatch:
@@ -151,6 +180,9 @@ export async function signTabTip<Id extends string>(
       tabContractId: deps.tabContractId,
       readerAddress: deps.readerAddress,
       maxAmount: deps.maxAmount,
+      writer: deps.writer,
+      keyId: deps.keyId,
+      articleId: deps.articleId,
     })
   } catch (error) {
     if (error instanceof PrepareCheckError) return stop(error.problem)
@@ -203,6 +235,17 @@ export async function signTabTip<Id extends string>(
   }
   if (decision.action !== 'proceed')
     throw new TabClientError('INVALID_INPUT', 'unreachable ledger decision')
+
+  // 3b. One press, one bound: on the ledger's matched state.
+  if (deps.press) {
+    const before = BigInt(decision.state.cumulative)
+    if (deps.press.base === null) await deps.press.noteBase(before.toString())
+    else if (
+      before + BigInt(receipt.amount) >
+      BigInt(deps.press.base) + deps.press.maxAmount
+    )
+      return stop('above_limit')
+  }
 
   // 4. Receipt, root, payload, signature.
   const unsigned = buildVoucher(prepared, receipt, {

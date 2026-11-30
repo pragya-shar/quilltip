@@ -30,7 +30,12 @@ export type SignedSubmit = {
     seq: number
   }
   signature: string
+  /** The share link the reader came from (`/p/<code>`), if any. */
+  shareCode?: string
 }
+
+/** The pair state before a press's first signature (lib/payments/tip.ts). */
+export type SignBase = { keyId: number; writer: string; cumulative: string }
 
 export type OutboxEntry = {
   requestId: string
@@ -40,24 +45,62 @@ export type OutboxEntry = {
   amountCents: number
   /** Base units at the cached price, for the optimistic balance. */
   estimate: string
+  /** The price the press checked (lib/payments/signBounds.ts), and the
+   * contract id of the token it is for: the bounds the signer applies. */
+  priceUsd?: number
+  priceToken?: string
+  /** The payout address the article page was rendered with: the only
+   * writer this tip may be signed to. */
+  payTo?: string
+  /** The pair's cumulative before this press's first signature, with its
+   * key and writer: no later signature for this press goes above it plus
+   * the press's bound. */
+  signBase?: SignBase
   createdAt: number
   meta: TipMeta
+  /** The share link the reader came from, saved at the press and sent
+   * inside the signed submit (never shown, logged or counted here). */
+  shareCode?: string
   submit?: SignedSubmit
+  /** The tip's first request id, kept when a fresh prepare renames it: the
+   * name of its lock across tabs (`tipLockName`). */
+  originId?: string
+  /** Ids between the first and the current one, after more than one fresh
+   * prepare: the tip is asked about under all of them. */
+  pastIds?: string[]
   /** The user and session in which the reader last pressed Send. */
   pressedFor?: string
-  /** Kept unsigned through an account switch away: never sent by itself
-   * again, only when its reader presses Send on it. */
+  /** Never sent by itself again, only when its reader presses Send on it:
+   * kept unsigned through an account switch away, or signed here and
+   * stopped before it left. */
   waiting?: true
 }
 
-/** A signed request can be replayed by its reader. An unsigned request
- * from an older or unknown session needs a fresh press. */
+/** A signed request that may have left can be replayed by its reader. An
+ * unsigned request from an older or unknown session, and any entry marked
+ * waiting (a voucher signed here that never left included), needs a fresh
+ * press. */
 export function waitsForReader(entry: OutboxEntry, pair: string): boolean {
-  return !entry.submit && (entry.waiting === true || entry.pressedFor !== pair)
+  return entry.waiting === true || (!entry.submit && entry.pressedFor !== pair)
 }
 
 /** Prepared tips expire after 5 minutes on the server; stop just before. */
 export const OUTBOX_TTL_MS = 4.5 * 60 * 1000
+/**
+ * How long a call to the server for a tip may go unanswered: then the tip
+ * is not known. Its prepare or submit call is given up (send-queue.ts), and
+ * Balance reads a signed tip this old as being checked (views.ts). One
+ * number for both, so the tip control and Balance agree. The server
+ * answers in a second or two; this is far inside its 5-minute prepare
+ * window, so the same voucher can still be accepted.
+ */
+export const NO_ANSWER_MS = 15_000
+/**
+ * Past this age an entry goes, for every user on the device, answered or
+ * not: a shared device keeps no titles, names, lines or amounts for long.
+ * Far beyond any prepare window, so the server's answer has ended it first.
+ */
+export const OUTBOX_MAX_AGE_MS = 24 * 60 * 60 * 1000
 const KEY = 'quilltip-balance-outbox'
 
 type Store = Pick<Storage, 'getItem' | 'setItem'>
@@ -73,6 +116,13 @@ export type Outbox = {
   update(requestId: string, patch: Partial<OutboxEntry>): boolean
   /** False if a reload could still find the entry. */
   remove(requestId: string): boolean
+  /**
+   * What a sign-out leaves behind, for every user: entries with no signed
+   * submit go (nothing of them left the device); a signed one keeps only
+   * what its outcome needs (its ids, amount, target offsets and voucher),
+   * not the article title, the writer's name or the line's text.
+   */
+  leaveAtSignOut(): void
   subscribe(listener: () => void): () => void
   /** A stable value per change, for `useSyncExternalStore`. */
   version(): number
@@ -102,20 +152,38 @@ function defaultStore(): Store | null {
  * One outbox per page. Memory keeps the current page responsive when storage
  * is unavailable. A signed tip needs a durable save before submission.
  */
-export function createOutbox(store: Store | null = defaultStore()): Outbox {
+export function createOutbox(
+  store: Store | null = defaultStore(),
+  /** The clock that ages entries (`OUTBOX_MAX_AGE_MS`); a fixed one in tests. */
+  clock: () => number = Date.now
+): Outbox {
   let memory: OutboxEntry[] = []
   let version = 0
   const listeners = new Set<() => void>()
 
   const storedEntries = (): OutboxEntry[] | null => {
     if (!store) return null
+    let raw: string | null
     try {
-      const raw = store.getItem(KEY)
-      const parsed: unknown = raw ? JSON.parse(raw) : []
-      return Array.isArray(parsed) ? parsed.filter(isEntry) : null
+      raw = store.getItem(KEY)
     } catch {
+      // Storage itself refuses: nothing can be saved durably.
       return null
     }
+    // A value that cannot be read is no entries, so it never blocks every
+    // later tip; the next write replaces it.
+    let parsed: unknown = []
+    try {
+      parsed = raw ? JSON.parse(raw) : []
+    } catch {
+      parsed = []
+    }
+    const now = clock()
+    return Array.isArray(parsed)
+      ? parsed
+          .filter(isEntry)
+          .filter((e) => now - e.createdAt <= OUTBOX_MAX_AGE_MS)
+      : []
   }
   const change = (
     edit: (entries: OutboxEntry[]) => OutboxEntry[] | null,
@@ -141,6 +209,19 @@ export function createOutbox(store: Store | null = defaultStore()): Outbox {
     version++
     for (const listener of listeners) listener()
     return kept
+  }
+
+  // Entries past their age go from storage too, not only from what is read.
+  try {
+    const raw = store?.getItem(KEY)
+    const kept = storedEntries()
+    if (raw && kept) {
+      const parsed: unknown = JSON.parse(raw)
+      if (Array.isArray(parsed) && parsed.length !== kept.length)
+        store!.setItem(KEY, JSON.stringify(kept))
+    }
+  } catch {
+    // Unreadable or blocked: the next write replaces it.
   }
 
   if (typeof window !== 'undefined') {
@@ -184,6 +265,27 @@ export function createOutbox(store: Store | null = defaultStore()): Outbox {
         return remaining.length === entries.length ? entries : remaining
       }, store !== null)
       return removed || store === null
+    },
+    leaveAtSignOut: () => {
+      change((entries) => {
+        if (entries.length === 0) return entries
+        return entries
+          .filter((e) => e.submit)
+          .map((e) => {
+            // The share code goes too: it says whose link the reader came by.
+            // So does the payout address: nothing more is signed for it.
+            const { shareCode: _code, payTo: _payTo, ...rest } = e
+            const submit = e.submit
+              ? (({ shareCode: _c, ...s }) => s)(e.submit)
+              : undefined
+            return {
+              ...rest,
+              ...(submit ? { submit } : {}),
+              meta: { articleTitle: '', writerName: '', href: null },
+              passage: e.passage ? { ...e.passage, text: '' } : null,
+            }
+          })
+      })
     },
     subscribe: (listener) => {
       listeners.add(listener)

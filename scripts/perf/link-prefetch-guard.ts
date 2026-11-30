@@ -111,7 +111,6 @@ export const HREF_PROP_FILES: Record<string, string> = {
   'components/articles/Pagination.tsx':
     'pages of /articles and of a writer page, both checked by the proxy',
   'components/profile/ProfileTabBar.tsx': "a writer page's tabs",
-  'components/profile/ProfileNftCollection.tsx': "a writer page's NFT pages",
 }
 
 /**

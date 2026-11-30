@@ -5,6 +5,7 @@
  * suite passes stand-ins. Type-only imports, so this file adds no code to a
  * bundle.
  */
+import type { ReservationDeps } from '@/lib/addMoney/keyReservation'
 import type { FunctionReturnType } from 'convex/server'
 import type { api } from '@/convex/_generated/api'
 import type { WalletGateState } from '@/lib/payments/ui-state'
@@ -149,13 +150,23 @@ export type TabServices = {
   /** Builds, simulates, has the wallet sign, and sends (spec 6.1). */
   send(
     request: TabCallRequest,
-    onStep?: (step: TxStep) => void
+    onStep?: (step: TxStep) => void,
+    /** Awaited after signing, before the send; a throw sends nothing. */
+    beforeSend?: (hash: string) => Promise<void>
   ): Promise<TxOutcome>
   /** UI-only polling until a result or `maxTime + 30 s`. */
   poll(hash: string, maxTime: number, signal?: AbortSignal): Promise<PollResult>
 
   // Session keys (the real library in the app and in the fixture).
   keyStore(): SessionKeyStore
+  /** Whether this browser has Web Locks; without them no key is made. */
+  locksSupported(): boolean
+  /**
+   * Where a sent device key is reserved and noted, shared with Add money
+   * (`lib/addMoney/keyReservation.ts`), so no path sends a key another
+   * path sent.
+   */
+  reservations(): ReservationDeps
   /**
    * The time limit of the device key step, in ms (`lib/tab-ui/key-step.ts`).
    * Unset in the app; tests and the fixture shorten it.

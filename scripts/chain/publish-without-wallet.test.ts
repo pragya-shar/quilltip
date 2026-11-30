@@ -50,6 +50,7 @@ async function publishWithoutAddress(t: T) {
     content: doc('The first article, before any wallet.'),
   })
   const published = await writer.mutation(api.write.publish, {
+    shown: { cover: null, tags: [] },
     id: d.id,
     baseUpdatedAt: d.updatedAt,
   })

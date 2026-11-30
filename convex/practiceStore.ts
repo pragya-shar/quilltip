@@ -16,6 +16,14 @@
  * Rules of order, not limits: the first grant (`session`) comes once per
  * account; a gift or a new key only after it; a device key gets one granted
  * key, ever.
+ * A new device key's consent (`passkeySessionCredential`): the first grant,
+ * a gift that comes with a new key and a key grant that is not a proven
+ * renewal take the key only from a session made by the passkey that
+ * controls the reader's account, at its registration or a sign-in with it,
+ * within `KEY_SESSION_MS`, on an account that signs in with that passkey
+ * only; the grant row keeps that passkey's credential id. A gift that
+ * raises a live key, and a proven renewal (the old key's own signature),
+ * need no such session.
  * The kill switch, the price and the treasury floor are checked by the action.
  */
 import { ConvexError, v } from 'convex/values'
@@ -27,16 +35,124 @@ import {
   internalQuery,
   mutation,
   type MutationCtx,
+  type QueryCtx,
 } from './_generated/server'
 import { renewalMessage } from '../lib/balance/renewal'
 import { verifyEd25519 } from './lib/chain/voucher'
+import { readChainEnv } from './lib/chain/env'
+import { tokensFor } from './lib/practiceTokens'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import {
+  addGiven,
+  addGrantedCents,
+  blocksFirstGrant,
+  countsAsGiven,
+  dayRow,
+  openedPractice,
+  unprovenClosedFirst,
+  ensureTotal,
+} from './lib/practiceTotals'
+import {
   currentLedgerEstimate,
+  potsOf,
+  practiceCentsLeft,
   tabAccountForReader,
   tabKey,
 } from './lib/chain/tabLedger'
 import { verifiedStellarAddress } from './lib/walletVerification'
+import { passkeyAccountOf } from './lib/passkey/accountOf'
+
+/**
+ * A grant is reserved before the deploy only for an account written this
+ * recently (ten minutes, the time the newcomer's first tip waits for it).
+ * An older account that is still not deployed has stalled: the reader gets
+ * `PRACTICE_ACCOUNT_WAITING` (nothing held; ask again once the account is
+ * deployed), never `PRACTICE_PENDING` (held, and the server sends it).
+ */
+export const UNDEPLOYED_ACCOUNT_MS = 10 * 60_000
+/**
+ * At most this many grants are held at once for accounts not deployed
+ * yet, so accounts whose deploy fails or stalls cannot hold the day's
+ * budget: with the default budget (about 12 gifts) at least 9 stay for
+ * deployed readers. Past it, `PRACTICE_ACCOUNT_WAITING`, and nothing is held.
+ */
+export const UNDEPLOYED_RESERVATIONS = 3
+const ACCOUNT_WAIT = 'Your account is still being set up.'
+import { SIGN_IN_AGAIN } from './lib/signInAgain'
+import { PASSKEY_PROVIDER } from './passkeys'
+
+/** How old the caller's session may be for a new device key: ten minutes. */
+export const KEY_SESSION_MS = 10 * 60_000
+/**
+ * How long after a passkey's use (registration or sign-in) the session it
+ * made may start. Convex Auth makes the session right after the passkey
+ * step, in the same sign-in call.
+ */
+export const PASSKEY_SESSION_LINK_MS = 2 * 60_000
+
+/**
+ * The credential id of the passkey that controls `reader`, when the
+ * caller's session is one that passkey made within
+ * `KEY_SESSION_MS` of `now`: the session started at, or up to
+ * `PASSKEY_SESSION_LINK_MS` after, the passkey's last use (`lastUsedAt`,
+ * set at registration and at each sign-in with it). Anything else is
+ * `SIGN_IN_AGAIN`. A reader no passkey controls, or an account with any
+ * other way to sign in (a password, another provider), is
+ * `PRACTICE_NOT_PASSKEY`: the first-tip sheet makes passkey-only accounts.
+ *
+ * A new device key spends the gift without the reader's own signature, so
+ * the server takes it only from the browser that has just used the
+ * passkey: not from an older session, a password session, or one made
+ * before another use of the passkey.
+ */
+async function passkeySessionCredential(
+  ctx: QueryCtx,
+  o: {
+    userId: Id<'users'>
+    reader: string
+    passphrase: string
+    sessionId: Id<'authSessions'> | undefined
+    now: number
+  }
+): Promise<string> {
+  const credential = (
+    await ctx.db
+      .query('passkeyCredentials')
+      .withIndex('by_user', (q) => q.eq('userId', o.userId))
+      .collect()
+  ).find(
+    (c) =>
+      c.account?.contractId === o.reader && c.account.network === o.passphrase
+  )
+  // The account signs in with its passkey only: a session in the window
+  // cannot be told apart by how it was made, so no other way in may exist.
+  const logins = await ctx.db
+    .query('authAccounts')
+    .withIndex('userIdAndProvider', (q) => q.eq('userId', o.userId))
+    .collect()
+  if (
+    !credential ||
+    logins.length === 0 ||
+    logins.some((a) => a.provider !== PASSKEY_PROVIDER)
+  ) {
+    practiceError(
+      'PRACTICE_NOT_PASSKEY',
+      'Practice money goes to a passkey account.'
+    )
+  }
+  const session = o.sessionId ? await ctx.db.get(o.sessionId) : null
+  const made = session?._creationTime ?? NaN
+  if (
+    !session ||
+    session.userId !== o.userId ||
+    !(made >= credential.lastUsedAt) ||
+    made - credential.lastUsedAt > PASSKEY_SESSION_LINK_MS ||
+    o.now - made > KEY_SESSION_MS
+  ) {
+    practiceError(SIGN_IN_AGAIN, 'Sign in again with your passkey.')
+  }
+  return credential.credentialId
+}
 
 /** A granted key is raised only with this many ledgers (about 5 minutes) left. */
 export const RAISE_MARGIN_LEDGERS = 60
@@ -49,19 +165,29 @@ export function utcDay(now: number): string {
   return new Date(now).toISOString().slice(0, 10)
 }
 
-async function dayRow(ctx: MutationCtx, day: string) {
-  return ctx.db
-    .query('practiceDays')
-    .withIndex('by_day', (q) => q.eq('day', day))
-    .unique()
-}
+/**
+ * A `sent` grant whose event the indexer has not seen after this long is an
+ * alert (`PRACTICE_GRANT_NOT_INDEXED`, readiness `grant_not_indexed`).
+ */
+export const INDEX_WAIT_MS = 30 * 60_000
 
-async function addGiven(ctx: MutationCtx, day: string, delta: bigint) {
-  const row = await dayRow(ctx, day)
-  const next = (row ? BigInt(row.givenStroops) : BigInt(0)) + delta
-  const givenStroops = (next < BigInt(0) ? BigInt(0) : next).toString()
-  if (row) await ctx.db.patch(row._id, { givenStroops })
-  else await ctx.db.insert('practiceDays', { day, givenStroops })
+/** Open alerts: unexplained grant events, and sent grants never indexed. */
+export async function openAlerts(ctx: QueryCtx, now: number) {
+  const unexplained = await ctx.db
+    .query('practiceUnexplained')
+    .withIndex('by_acknowledged', (q) => q.eq('acknowledgedAt', undefined))
+    .take(20)
+  const unindexed = await ctx.db
+    .query('practiceGrants')
+    .withIndex('by_status_indexed', (q) =>
+      q
+        .eq('status', 'sent')
+        .eq('indexedAt', undefined)
+        .eq('alertAcknowledgedAt', undefined)
+        .lt('updatedAt', now - INDEX_WAIT_MS)
+    )
+    .take(20)
+  return { unexplained, unindexed }
 }
 
 /** Practice calls per user that may reach the network, per hour and per day. */
@@ -113,8 +239,10 @@ async function liveGrantedKey(
 /**
  * Whether `keyId` is a granted key of `account` that has ended, or ends
  * within a day, by the index: a new key for it is a renewal, not a new
- * phone. An unknown clock reads as not renewable; a revocation alone does
- * not make a key renewable.
+ * phone. An unknown clock reads as not renewable. A revoked key, in the
+ * app or on chain, is never renewable, also at or after its registered end:
+ * whoever still holds the old browser cannot keep a key the reader revoked.
+ * A new key for it is a new phone, which needs the passkey's new session.
  */
 async function renewable(
   ctx: MutationCtx,
@@ -124,7 +252,7 @@ async function renewable(
   now: number
 ): Promise<boolean> {
   const key = await tabKey(ctx, account._id, keyId)
-  if (!key?.granted) return false
+  if (!key?.granted || key.revoked) return false
   // The time rule only, by the end the key was registered with (its grant
   // row), never the mirrored end: a revocation, in the app or on chain
   // (which lowers the key's `valid_until`), never opens a renewal outside
@@ -145,6 +273,60 @@ async function renewable(
     return false
   }
   return registered <= ledger + RENEW_WITHIN_LEDGERS
+}
+
+/**
+ * The base units a grant sends. The first grant: the cents plus the margin.
+ * A daily grant sets the gift's tokens to the value of all cents left plus
+ * the margin at this price, reusing what is there: it sends the difference,
+ * or nothing when the tokens already cover it or the difference is below the
+ * Tab's minimum. So the gift's tokens are never set above the cents left
+ * plus the margin at the price used.
+ */
+async function grantTokens(
+  ctx: MutationCtx,
+  a: {
+    kind: 'session' | 'gift'
+    userId: Id<'users'>
+    reader: string
+    chainEpoch: string
+    cents: number
+    priceUsd: number
+    marginPct: number
+    minGrant: bigint
+    /**
+     * Tokens sent to the reader that the mirror does not show: money
+     * grants never indexed whose alert an operator acknowledged.
+     */
+    unseen: bigint
+  }
+): Promise<bigint> {
+  if (a.kind === 'session') return tokensFor(a.cents, a.priceUsd, a.marginPct)
+  const left = (await practiceCentsLeft(ctx, a.userId)) ?? 0
+  const target = tokensFor(left + a.cents, a.priceUsd, a.marginPct)
+  const account = await tabAccountForReader(ctx, a.reader, a.chainEpoch)
+  const mirrored = account ? (await potsOf(ctx, account)).gift : BigInt(0)
+  const pot = (mirrored > BigInt(0) ? mirrored : BigInt(0)) + a.unseen
+  const need = target - pot
+  return need < a.minGrant ? BigInt(0) : need
+}
+
+/**
+ * A money grant the index has not seen yet (pending, or sent and not
+ * indexed) and no operator accounted for: while a reader has one, a top-up
+ * would be sized from a mirror that lacks its tokens, so the next money
+ * grant waits (`PRACTICE_INDEX_WAITING`). `balance.session`'s
+ * `practice.grantWaiting` reads the same rule.
+ */
+export function waitsForIndex(g: Doc<'practiceGrants'>): boolean {
+  return (
+    g.status !== 'failed' &&
+    g.kind !== 'key' &&
+    BigInt(g.amount) > BigInt(0) &&
+    g.indexedAt === undefined &&
+    // An operator closed its never-indexed alert: counted as landed.
+    g.alertAcknowledgedAt === undefined
+  )
 }
 
 /** A renewal challenge lives this long. */
@@ -226,7 +408,14 @@ export const reserve = internalMutation({
   args: {
     userId: v.id('users'),
     kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
-    amount: v.string(),
+    /** Practice money this grant gives, in US cents (0 for `key`). */
+    cents: v.number(),
+    /** The price the grant's tokens are worked out at (US dollars per XLM). */
+    priceUsd: v.number(),
+    /** The tokens' margin over the cents, in percent (`PRACTICE_PRICE_MARGIN_PCT`). */
+    marginPct: v.number(),
+    /** A grant smaller than this sends nothing (the Tab's `min_deposit`). */
+    minGrantStroops: v.string(),
     devicePublicKey: v.optional(v.string()),
     /** `key` only: the proof that this browser held the key it renews. */
     renewal: v.optional(
@@ -236,9 +425,14 @@ export const reserve = internalMutation({
         signature: v.string(),
       })
     ),
+    /** The caller's session, for a new device key (`passkeySessionCredential`). */
+    sessionId: v.optional(v.id('authSessions')),
     passphrase: v.string(),
     chainEpoch: v.string(),
     dailyBudgetStroops: v.string(),
+    totalBudgetStroops: v.string(),
+    readerDailyStroops: v.string(),
+    readerTotalStroops: v.string(),
     now: v.number(),
   },
   handler: async (
@@ -251,33 +445,93 @@ export const reserve = internalMutation({
         raiseKeyId: number | null
         /** True when the call registers a new granted key for `devicePublicKey`. */
         newKey: boolean
+        /** Base units to send; 0 when the gift's tokens already cover it. */
+        amount: string
+        /** False while the passkey account's deploy is not recorded yet. */
+        deployed: boolean
       }
     /** Answered without throwing, so what it used up stays used. */
     | { refused: 'PRACTICE_RENEWAL_INVALID' }
   > => {
     const user = await ctx.db.get(args.userId)
-    const reader = verifiedStellarAddress(user, args.passphrase)
+    // The reader is the user's passkey account: its verified address once
+    // the deploy is recorded, or the account row before that, so the grant
+    // is reserved at once and sent once the account is deployed.
+    const verified = verifiedStellarAddress(user, args.passphrase)
+    const passkey =
+      verified && StrKey.isValidContract(verified)
+        ? null
+        : await passkeyAccountOf(ctx, args.userId, args.passphrase)
+    const reader =
+      verified && StrKey.isValidContract(verified)
+        ? verified
+        : (passkey?.contractId ?? null)
+    const deployed = passkey === null || passkey.deployed
     if (!reader || !StrKey.isValidContract(reader)) {
       practiceError(
         'PRACTICE_NOT_PASSKEY',
         'Practice money goes to a passkey account.'
       )
     }
-    const day = utcDay(args.now)
-    const mine = (
-      await ctx.db
+    // Before the deploy, only for an account whose deploy is under way and
+    // was written minutes ago, and only while few such grants are held.
+    if (!deployed) {
+      // A failure with an automatic retry to come is not the end yet.
+      if (passkey!.stage === 'failed' && passkey!.willRetry) {
+        practiceError('PRACTICE_ACCOUNT_WAITING', ACCOUNT_WAIT)
+      }
+      if (passkey!.stage === 'failed') {
+        practiceError(
+          'PRACTICE_ACCOUNT_FAILED',
+          'Your account did not open. Try again.'
+        )
+      }
+      if (args.now - passkey!.createdAt > UNDEPLOYED_ACCOUNT_MS) {
+        practiceError('PRACTICE_ACCOUNT_WAITING', ACCOUNT_WAIT)
+      }
+      const held = await ctx.db
         .query('practiceGrants')
-        .withIndex('by_user', (q) => q.eq('userId', args.userId))
-        .collect()
-    ).filter((g) => g.status !== 'failed')
-    const first = mine.find((g) => g.kind === 'session')
+        .withIndex('by_status_updated', (q) => q.eq('status', 'pending'))
+        .filter((q) => q.eq(q.field('beforeDeploy'), true))
+        .take(UNDEPLOYED_RESERVATIONS)
+      if (held.length >= UNDEPLOYED_RESERVATIONS) {
+        practiceError('PRACTICE_ACCOUNT_WAITING', ACCOUNT_WAIT)
+      }
+    }
+    // An unexplained grant on chain, or a sent grant never seen there,
+    // stops practice money until an operator acknowledges it.
+    const alerts = await openAlerts(ctx, args.now)
+    if (alerts.unexplained.length > 0 || alerts.unindexed.length > 0) {
+      practiceError('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
+    }
+    const day = utcDay(args.now)
+    const allMine = await ctx.db
+      .query('practiceGrants')
+      .withIndex('by_user', (q) => q.eq('userId', args.userId))
+      .collect()
+    // Grants that count as given; a grant closed as unknown counts as landed.
+    const mine = allMine.filter(countsAsGiven)
+    // A first grant closed as unknown and not proven does not block a new
+    // one: the Tab refuses that one if the first did land (`GrantAccountInUse`,
+    // recorded by `recordStartProven`). It stays counted as given either way.
+    const first = mine.find(blocksFirstGrant)
     if (args.kind === 'session' && first) {
       practiceError(
         'PRACTICE_ALREADY_STARTED',
         'Your practice money was already given.'
       )
     }
-    if (args.kind !== 'session' && first?.status !== 'sent') {
+    const credentialId =
+      args.kind === 'session'
+        ? await passkeySessionCredential(ctx, {
+            userId: args.userId,
+            reader,
+            passphrase: args.passphrase,
+            sessionId: args.sessionId,
+            now: args.now,
+          })
+        : null
+    if (args.kind !== 'session' && !mine.some(openedPractice)) {
       practiceError(
         'PRACTICE_NOT_STARTED',
         'Your first practice money comes with your first tip.'
@@ -297,6 +551,7 @@ export const reserve = internalMutation({
     let raiseKeyId: number | null = null
     let newKey = args.kind !== 'gift'
     let renews: number | null = null
+    let amount = BigInt(0)
     if (args.kind === 'key') {
       const account = await tabAccountForReader(ctx, reader, args.chainEpoch)
       if (!account || BigInt(account.gift ?? '0') <= BigInt(0)) {
@@ -339,7 +594,40 @@ export const reserve = internalMutation({
           'Practice money comes once a day. Come back tomorrow.'
         )
       }
-      const amount = BigInt(args.amount)
+      // A money grant of this reader not indexed yet (pending, or sent and
+      // not seen): the gift's mirror lacks its tokens, so a top-up now
+      // would send them again. Nothing is held; ask again once it is seen
+      // (`PRACTICE_INDEX_WAITING`, never `PRACTICE_PENDING`, which means a
+      // reservation the server sends).
+      if (mine.some(waitsForIndex)) {
+        practiceError(
+          'PRACTICE_INDEX_WAITING',
+          'Waiting for Stellar testnet to confirm your last practice money.'
+        )
+      }
+      amount = await grantTokens(ctx, {
+        kind: args.kind,
+        userId: args.userId,
+        reader,
+        chainEpoch: args.chainEpoch,
+        cents: args.cents,
+        priceUsd: args.priceUsd,
+        marginPct: args.marginPct,
+        minGrant: BigInt(args.minGrantStroops),
+        // Counted as landed (the safe side for the treasury), since the
+        // mirror never shows their tokens: a sent grant never indexed whose
+        // alert was acknowledged, and a stuck grant an operator closed
+        // (`closeStuckGrant`).
+        unseen: allMine
+          .filter(
+            (g) =>
+              g.kind !== 'key' &&
+              g.indexedAt === undefined &&
+              ((g.status === 'sent' && g.alertAcknowledgedAt !== undefined) ||
+                (g.status === 'failed' && g.closedUnknownAt !== undefined))
+          )
+          .reduce((n, g) => n + BigInt(g.amount), BigInt(0)),
+      })
       const given = await dayRow(ctx, day)
       if (
         (given ? BigInt(given.givenStroops) : BigInt(0)) + amount >
@@ -350,15 +638,56 @@ export const reserve = internalMutation({
           "Today's practice money is given out. Come back tomorrow."
         )
       }
+      if ((await ensureTotal(ctx)) + amount > BigInt(args.totalBudgetStroops)) {
+        practiceError('PRACTICE_BUSY', 'Practice money is given out for now.')
+      }
+      // One reader's practice money, per day and in all: every grant of
+      // this user and every grant to this reader's address that did not fail.
+      const toReader = (
+        await ctx.db
+          .query('practiceGrants')
+          .withIndex('by_reader', (q) => q.eq('reader', reader))
+          .collect()
+      ).filter(countsAsGiven)
+      // The retry of a first grant: an unproven closed first grant of this
+      // reader stays out of their caps (by user and by address), or a cap of
+      // one gift would lock them out. The day's budget and the totals still
+      // count it, and the Tab refuses a second first grant on an account
+      // that already has a key.
+      const counted = new Map(
+        [...mine, ...toReader]
+          .filter((g) => args.kind !== 'session' || !unprovenClosedFirst(g))
+          .map((g) => [String(g._id), g])
+      )
+      const sum = (rows: Iterable<{ amount: string }>) =>
+        [...rows].reduce((n, g) => n + BigInt(g.amount), BigInt(0))
+      const readerToday = sum(
+        [...counted.values()].filter((g) => g.day === day)
+      )
+      if (
+        readerToday + amount > BigInt(args.readerDailyStroops) ||
+        sum(counted.values()) + amount > BigInt(args.readerTotalStroops)
+      ) {
+        practiceError(
+          'PRACTICE_CAP_REACHED',
+          'You have had all the practice money there is for now.'
+        )
+      }
       // A gift raises the newest live granted key, so the reader keeps
       // tipping with no new key; with none, it comes with a new key.
       if (args.kind === 'gift') {
-        const live = await liveGrantedKey(
-          ctx,
-          reader,
-          args.chainEpoch,
-          args.now
+        // A raise the Tab refused today at its key cap (`PRACTICE_KEY_CAP`)
+        // comes with a new key instead.
+        const keyCapped = allMine.some(
+          (g) =>
+            g.kind === 'gift' &&
+            g.day === day &&
+            g.status === 'failed' &&
+            g.error === 'PRACTICE_KEY_CAP'
         )
+        const live = keyCapped
+          ? null
+          : await liveGrantedKey(ctx, reader, args.chainEpoch, args.now)
         if (live) {
           raiseKeyId = live.keyId
         } else if (args.devicePublicKey) {
@@ -371,6 +700,19 @@ export const reserve = internalMutation({
         }
       }
     }
+    // A gift with a new key, or a new key that is not a proven renewal,
+    // registers a key as the first grant does: the same consent.
+    const keyCredentialId =
+      credentialId ??
+      (newKey && renews === null
+        ? await passkeySessionCredential(ctx, {
+            userId: args.userId,
+            reader,
+            passphrase: args.passphrase,
+            sessionId: args.sessionId,
+            now: args.now,
+          })
+        : null)
     // Only calls that passed every rule above reach the network.
     for (const [key, limit, windowMs] of [
       [`practice:hour:${args.userId}`, PER_USER_PER_HOUR, HOUR_MS],
@@ -384,23 +726,44 @@ export const reserve = internalMutation({
         )
       }
     }
-    if (args.kind !== 'key') await addGiven(ctx, day, BigInt(args.amount))
+    if (amount > BigInt(0)) await addGiven(ctx, day, amount)
+    // The cents are counted from the first grant, before it is confirmed:
+    // a tip taken before its confirmation is recorded is counted as spent
+    // against zero cents, so it is refused and the figure never reads more
+    // than can be tipped. The grant's cents are added when it is confirmed.
+    if (args.kind === 'session')
+      await ensurePracticeCents(ctx, args.userId, args.now)
     const grantId = await ctx.db.insert('practiceGrants', {
       userId: args.userId,
       reader,
       kind: args.kind,
-      amount: args.kind === 'key' ? '0' : args.amount,
+      amount: amount.toString(),
+      ...(args.kind !== 'key' ? { cents: args.cents } : {}),
       ...(newKey && args.devicePublicKey
         ? { devicePublicKey: args.devicePublicKey }
         : {}),
       ...(raiseKeyId !== null ? { keyId: raiseKeyId } : {}),
       ...(renews !== null ? { replaces: renews } : {}),
+      ...(!deployed ? { beforeDeploy: true } : {}),
+      // The session that consented to a new key, checked again at the send.
+      ...(keyCredentialId !== null && args.sessionId
+        ? { sessionId: args.sessionId }
+        : {}),
+      ...(keyCredentialId !== null ? { credentialId: keyCredentialId } : {}),
+      expectedEvent: raiseKeyId !== null ? 'gift_granted' : 'session_granted',
       day,
       status: 'pending',
       createdAt: args.now,
       updatedAt: args.now,
     })
-    return { grantId, reader, raiseKeyId, newKey }
+    return {
+      grantId,
+      reader,
+      raiseKeyId,
+      newKey,
+      deployed,
+      amount: amount.toString(),
+    }
   },
 })
 
@@ -443,6 +806,15 @@ export const markSigned = internalMutation({
     if (!row || row.status !== 'pending' || row.txHash) {
       practiceError('PRACTICE_BAD_STATE', 'The grant is not awaiting signing.')
     }
+    // A send with no upper time bound is a fault: it could land at any
+    // time, so its outcome could never be proved. Refused here, before the
+    // send (`onSigned` runs first), so nothing is sent.
+    if (!Number.isSafeInteger(args.maxTime) || !(args.maxTime > 0)) {
+      practiceError(
+        'PRACTICE_NO_TIME_BOUND',
+        'The signed grant has no upper time bound.'
+      )
+    }
     await ctx.db.patch(args.grantId, {
       txHash: args.txHash,
       maxTime: args.maxTime,
@@ -455,7 +827,13 @@ export const markSigned = internalMutation({
 export const finish = internalMutation({
   args: {
     grantId: v.id('practiceGrants'),
-    txHash: v.string(),
+    /** The transaction that landed; absent with `noSend`. */
+    txHash: v.optional(v.string()),
+    /**
+     * A daily grant whose tokens were already there: nothing was sent, so
+     * there is no event to index and no transaction to look up.
+     */
+    noSend: v.optional(v.boolean()),
     keyId: v.optional(v.number()),
     ledger: v.optional(v.number()),
     now: v.number(),
@@ -463,15 +841,52 @@ export const finish = internalMutation({
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.grantId)
     if (!row || row.status !== 'pending') return
+    if (!args.noSend && !args.txHash) {
+      practiceError('PRACTICE_BAD_STATE', 'A sent grant needs its transaction.')
+    }
+    // Only a gift that raises a live key sends nothing: no money, no hash,
+    // no new device key, and the raised key's id.
+    if (
+      args.noSend &&
+      (BigInt(row.amount) !== BigInt(0) ||
+        row.txHash ||
+        row.devicePublicKey ||
+        row.keyId === undefined)
+    ) {
+      practiceError('PRACTICE_BAD_STATE', 'This grant sends money.')
+    }
     await ctx.db.patch(args.grantId, {
       status: 'sent',
-      txHash: args.txHash,
+      ...(args.txHash ? { txHash: args.txHash } : {}),
+      // Nothing on chain to wait for: never a never-indexed alert.
+      ...(args.noSend ? { indexedAt: args.now } : {}),
       ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
       ...(args.ledger !== undefined ? { ledger: args.ledger } : {}),
       updatedAt: args.now,
     })
+    // The cents count once, when the grant is confirmed.
+    if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
   },
 })
+
+async function ensurePracticeCents(
+  ctx: MutationCtx,
+  userId: Id<'users'>,
+  now: number
+) {
+  const row = await ctx.db
+    .query('practiceCents')
+    .withIndex('by_user', (q) => q.eq('userId', userId))
+    .unique()
+  if (!row) {
+    await ctx.db.insert('practiceCents', {
+      userId,
+      grantedCents: 0,
+      spentCents: 0,
+      updatedAt: now,
+    })
+  }
+}
 
 /**
  * Closes a grant as failed and returns its amount to the day's budget. A
@@ -489,12 +904,27 @@ export const fail = internalMutation({
     const row = await ctx.db.get(args.grantId)
     if (!row || row.status !== 'pending') return
     if (row.txHash && !args.force) return
+    // The indexer saw this grant's event: it landed, whatever the RPC says
+    // now. It closes as sent, and its amount stays counted.
+    if (row.indexedAt !== undefined) {
+      console.error(
+        JSON.stringify({
+          code: 'PRACTICE_FAIL_REFUSED_INDEXED',
+          txHash: row.txHash ?? null,
+        })
+      )
+      await ctx.db.patch(args.grantId, { status: 'sent', updatedAt: args.now })
+      // It landed: its cents count, as `finish` would have counted them.
+      if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
+      return
+    }
+    // Before the status changes, so a first seeding of the total counts it.
+    await addGiven(ctx, row.day, -BigInt(row.amount))
     await ctx.db.patch(args.grantId, {
       status: 'failed',
       error: args.error.slice(0, 200),
       updatedAt: args.now,
     })
-    await addGiven(ctx, row.day, -BigInt(row.amount))
   },
 })
 
@@ -569,5 +999,266 @@ export const deviceReplay = internalQuery({
       keyId: row.keyId ?? null,
       validUntil: row.validUntil ?? null,
     }
+  },
+})
+
+/**
+ * A grant reserved while the passkey account was not deployed yet, as the
+ * continuation needs it (internal): null unless it is still pending and
+ * unsigned.
+ */
+export const reservedGrant = internalQuery({
+  args: { grantId: v.id('practiceGrants'), passphrase: v.string() },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.grantId)
+    if (!row || row.status !== 'pending' || row.txHash) return null
+    const account = await passkeyAccountOf(ctx, row.userId, args.passphrase)
+    return {
+      userId: row.userId,
+      kind: row.kind,
+      reader: row.reader,
+      amount: row.amount,
+      devicePublicKey: row.devicePublicKey ?? null,
+      raiseKeyId: row.keyId ?? null,
+      // The account row must still name the reserved address.
+      deployed:
+        account !== null &&
+        account.contractId === row.reader &&
+        account.deployed,
+      gone: account === null || account.contractId !== row.reader,
+      // Failed with no retry left; a retry to come keeps the send waiting.
+      failed:
+        account !== null &&
+        account.contractId === row.reader &&
+        account.stage === 'failed' &&
+        !account.willRetry,
+    }
+  },
+})
+
+/** Whether the reader has a first grant closed as unknown and not proven. */
+export const hasUnprovenClosedFirst = internalQuery({
+  args: { userId: v.id('users') },
+  handler: async (ctx, args): Promise<boolean> =>
+    (
+      await ctx.db
+        .query('practiceGrants')
+        .withIndex('by_user', (q) => q.eq('userId', args.userId))
+        .collect()
+    ).some(unprovenClosedFirst),
+})
+
+/**
+ * The Tab proved that a first grant of this reader closed as unknown did
+ * land: its key 0 is a granted key (`is_granted_key`), read after the Tab
+ * refused a retry with `GrantAccountInUse`. Marks it proven
+ * (`startProvenAt`), so its reader counts as started; nothing is reopened in
+ * the budgets (it counted as given all along). Returns false when the
+ * reader has no such grant.
+ */
+export const recordStartProven = internalMutation({
+  args: { userId: v.id('users'), now: v.number() },
+  handler: async (ctx, args): Promise<boolean> => {
+    const rows = await ctx.db
+      .query('practiceGrants')
+      .withIndex('by_user', (q) => q.eq('userId', args.userId))
+      .collect()
+    let proven = false
+    for (const g of rows) {
+      if (unprovenClosedFirst(g)) {
+        await ctx.db.patch(g._id, { startProvenAt: args.now })
+        proven = true
+      }
+    }
+    if (proven) {
+      console.log(JSON.stringify({ code: 'PRACTICE_START_PROVEN' }))
+    }
+    return proven
+  },
+})
+
+/**
+ * False when the grant was asked from a session that no longer exists (the
+ * reader signed out); true when it still does, or when the grant records
+ * none (gifts and keys that need no session).
+ */
+export const grantSessionLive = internalQuery({
+  args: { grantId: v.id('practiceGrants') },
+  handler: async (ctx, args): Promise<boolean> => {
+    const row = await ctx.db.get(args.grantId)
+    if (!row?.sessionId) return true
+    return (await ctx.db.get(row.sessionId)) !== null
+  },
+})
+
+/** Counts of open alerts (`openAlerts`), for readiness and the cron's log. */
+export const alertState = internalQuery({
+  args: { now: v.number() },
+  handler: async (ctx, args) => {
+    const { unexplained, unindexed } = await openAlerts(ctx, args.now)
+    return {
+      unexplained: unexplained.length,
+      unindexed: unindexed.length,
+      /** Public identifiers only: event ids and transaction hashes. */
+      unexplainedEvents: unexplained.map((u) => u.eventId),
+      unindexedHashes: unindexed.map((g) => g.txHash ?? ''),
+    }
+  },
+})
+
+/**
+ * Closes alerts after an operator has looked into them (internal): the
+ * unexplained grant events named, and the sent grants named by transaction
+ * hash whose event was never indexed. `note` says what was found.
+ *
+ *   bunx convex run practiceStore:acknowledgeAlerts '{"eventIds":["…"],"note":"…"}'
+ */
+/** How far past a grant's time bound the index must be before it is closed. */
+export const STUCK_CLOSE_MARGIN_S = 10 * 60
+
+/**
+ * Closes a grant that stays pending after its time bound, because the
+ * network's history moved past it before the reconciler could prove an
+ * outcome (internal, for an operator; never callable by a reader).
+ *
+ * Only when the index's ledger clock (the current epoch's cursor,
+ * `lastLedgerCloseTime`) is more than `STUCK_CLOSE_MARGIN_S` past the
+ * grant's time bound: a ledger that starts before the bound can still
+ * include the transaction, so the server's clock is never enough. Never a
+ * grant whose event was already seen: the normal path closes that one.
+ * A first grant closed this way can be tried again by its reader: if the
+ * first did land, the Tab refuses the retry (`recordStartProven`).
+ *
+ * It closes as failed with an unknown outcome (`PRACTICE_CLOSED_UNKNOWN`)
+ * and counts as landed everywhere: its amount stays in the caps, the day's
+ * budget and the totals, and the next top-up counts its tokens. Its cents
+ * are not credited. It ends the reader's wait. If its event is indexed
+ * later, the indexer reopens it as sent and credits only its cents.
+ *
+ *   bunx convex run practiceStore:closeStuckGrant '{"txHash":"…","note":"…"}'
+ */
+export const closeStuckGrant = internalMutation({
+  args: { txHash: v.string(), note: v.string() },
+  handler: async (ctx, args) => {
+    const note = args.note.trim().slice(0, 500)
+    if (!note) practiceError('PRACTICE_INVALID', 'A note is required.')
+    const row = await ctx.db
+      .query('practiceGrants')
+      .withIndex('by_tx_hash', (q) => q.eq('txHash', args.txHash))
+      .first()
+    if (
+      !row ||
+      row.status !== 'pending' ||
+      row.indexedAt !== undefined ||
+      row.maxTime === undefined ||
+      !(row.maxTime > 0)
+    ) {
+      practiceError(
+        'PRACTICE_BAD_STATE',
+        'Only a pending grant, not seen by the index, with a time bound can be closed.'
+      )
+    }
+    // The ledger clock of the current epoch's index, never the server's.
+    const chain = readChainEnv()
+    const cursor = (
+      await ctx.db
+        .query('chainCursor')
+        .withIndex('by_network', (q) => q.eq('network', 'TESTNET'))
+        .collect()
+    ).find((c) => c.chainEpoch === chain.chainEpoch)
+    if (
+      !cursor ||
+      !(cursor.lastLedgerCloseTime > row.maxTime + STUCK_CLOSE_MARGIN_S)
+    ) {
+      practiceError(
+        'PRACTICE_BAD_STATE',
+        "The index has not passed this grant's time bound by enough yet."
+      )
+    }
+    const now = Date.now()
+    // No amount goes back: it counts as landed (`countsAsGiven`).
+    await ctx.db.patch(row._id, {
+      status: 'failed',
+      error: 'PRACTICE_CLOSED_UNKNOWN',
+      closedUnknownAt: now,
+      alertNote: note,
+      updatedAt: now,
+    })
+    console.log(
+      JSON.stringify({
+        code: 'PRACTICE_GRANT_CLOSED_UNKNOWN',
+        txHash: args.txHash,
+      })
+    )
+    return { closed: true }
+  },
+})
+
+export const acknowledgeAlerts = internalMutation({
+  args: {
+    eventIds: v.optional(v.array(v.string())),
+    txHashes: v.optional(v.array(v.string())),
+    note: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const note = args.note.trim().slice(0, 500)
+    if (!note) practiceError('PRACTICE_INVALID', 'A note is required.')
+    const now = Date.now()
+    let events = 0
+    let grants = 0
+    for (const eventId of args.eventIds ?? []) {
+      const row = await ctx.db
+        .query('practiceUnexplained')
+        .withIndex('by_event', (q) => q.eq('eventId', eventId))
+        .unique()
+      if (row && row.acknowledgedAt === undefined) {
+        await ctx.db.patch(row._id, { acknowledgedAt: now, note })
+        events++
+      }
+    }
+    for (const txHash of args.txHashes ?? []) {
+      const row = await ctx.db
+        .query('practiceGrants')
+        .withIndex('by_tx_hash', (q) => q.eq('txHash', txHash))
+        .first()
+      if (
+        row &&
+        row.status === 'sent' &&
+        row.indexedAt === undefined &&
+        row.alertAcknowledgedAt === undefined
+      ) {
+        await ctx.db.patch(row._id, {
+          alertAcknowledgedAt: now,
+          alertNote: note,
+        })
+        grants++
+      }
+    }
+    console.log(
+      JSON.stringify({
+        code: 'PRACTICE_ALERT_ACKNOWLEDGED',
+        eventIds: args.eventIds ?? [],
+        txHashes: args.txHashes ?? [],
+        events,
+        grants,
+      })
+    )
+    return { events, grants }
+  },
+})
+
+/** True when the index has applied every event up to `ledger`. */
+export const indexedThrough = internalQuery({
+  args: { ledger: v.number(), chainEpoch: v.string() },
+  handler: async (ctx, args): Promise<boolean> => {
+    // Practice money is testnet only (`practiceConfig`); the current
+    // epoch's cursor, never another epoch's.
+    const cursor = (
+      await ctx.db
+        .query('chainCursor')
+        .withIndex('by_network', (q) => q.eq('network', 'TESTNET'))
+        .collect()
+    ).find((c) => c.chainEpoch === args.chainEpoch)
+    return cursor !== undefined && cursor.lastLedger >= args.ledger
   },
 })

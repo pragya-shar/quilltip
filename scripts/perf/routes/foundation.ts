@@ -29,6 +29,11 @@ export const routes: PerfRoutes = {
   noScript: ['/system/reading', '/system/unreachable', '/shelf'],
   unmeasured: [
     {
+      route: '/p/[code]',
+      reason:
+        "A shared line's page: its first load is the article view's, measured on /[username]/[slug]; it gets its own budget and no-script check with a fixture share before readers reach it.",
+    },
+    {
       route: '/system',
       reason:
         'The design system gallery: every component and its demos, noindex, for builders and review; not a page readers reach.',

@@ -1,0 +1,35 @@
+/**
+ * The Share sheet of a line (the sharing loop): the line, its writer and
+ * article, Share and Copy link. The line gets its own address, `/p/<code>`,
+ * made as the sheet opens. An article or a writer's page has no sheet: its
+ * Share calls `shareLink` from `@/system/shareLink` in the press. The body
+ * is `sheets/ShareLine.tsx`.
+ */
+
+export const SHARE_SHEET = 'read-share'
+
+export type ShareLineProps = {
+  articleId: string
+  /** The chosen line: the offsets the tip's prepare sends. */
+  passage: { startOffset: number; endOffset: number; text: string }
+  /** The writer's full name. */
+  writerName: string
+  articleTitle: string
+  /** The article's own address with the line's anchor
+   * (`/{user}/{slug}#s-{p}-{k}`): shared when no code can be made. */
+  fallbackHref: string
+}
+
+export const SHARE_LINE_TITLE = 'Share this line'
+
+export const SHARE_LINE_NOTE = 'The link opens the article at this line.'
+
+/** What `navigator.share` sends with a line's address. No title field:
+ * some apps print it twice. */
+export function shareLineText(line: string, writerName: string): string {
+  return `“${line}” ${writerName} on Quilltip`
+}
+
+/** How long the sheet waits for a line's code before it shares the
+ * article's own link, with the line's anchor, instead. */
+export const SHARE_CODE_WAIT_MS = 1500

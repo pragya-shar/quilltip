@@ -87,7 +87,7 @@ export function TipsSection({
               </li>
             ))}
           </ul>
-          {/* Amounts on screen: once, that they are practice money. */}
+          {/* Amounts on screen: once, that tips have no cash value. */}
           <TestnetNote className="qt-shelf__testnet" />
           <p className="qt-shelf__more">
             <Button variant="quiet" onClick={() => sheetStack.open('pocket')}>

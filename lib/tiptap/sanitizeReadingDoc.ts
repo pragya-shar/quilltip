@@ -9,6 +9,7 @@
  * edits rendered HTML afterwards.
  */
 import type { JSONContent } from '@tiptap/core'
+import { isAllowedImageSource } from '../security/imageSources'
 
 /** A placeholder origin that resolves same-site paths; never served. */
 const ORIGIN = 'https://reading.invalid'
@@ -41,6 +42,8 @@ export const READING_LIMITS = {
 export class DocumentTooLarge extends Error {
   constructor(what: string) {
     super(`The article document is too large to render (${what})`)
+    // Read by name where `instanceof` cannot reach (another bundle).
+    this.name = 'DocumentTooLarge'
   }
 }
 
@@ -70,8 +73,6 @@ export function deploymentSources(): ReadingSources {
 
 /** Same-site paths that hold the site's own images. */
 const SITE_IMAGE_PATHS = ['/images/']
-/** Paths of uploaded files on the storage origin. */
-const STORAGE_PATH = '/api/storage/'
 
 /** Controls, spaces and backslashes: refused in any address before parsing. */
 const UNSAFE_IN_URL = /[\\\s\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/
@@ -84,6 +85,10 @@ const BIDI_CONTROLS = /[‪-‮⁦-⁩]/g
  * stored document then count the same characters.
  */
 const TEXT_CONTROLS = /[\u0000-\u0008\u000B-\u001F]/g
+
+/** `Object.hasOwn`, which the Convex functions' ES2021 library lacks. */
+const hasOwn = (object: object, key: string) =>
+  Object.prototype.hasOwnProperty.call(object, key)
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -157,9 +162,8 @@ function normalisedLink(out: string | null): string | null {
 }
 
 /**
- * Image sources: the site's own image paths, or an upload on this
- * deployment's file storage. The query and fragment are dropped. Every
- * other host, and data or script addresses, are refused.
+ * Local images and uploads keep their path. An image from a listed host
+ * also keeps its query, which can select the crop or size.
  */
 export function safeImageSrc(
   value: unknown,
@@ -176,15 +180,15 @@ export function safeImageSrc(
       SITE_IMAGE_PATHS.some((path) => url.pathname.startsWith(path))
         ? url.pathname
         : null
-  // Written in full: a protocol-relative address is refused.
-  else
-    out =
-      sources.storageOrigin !== null &&
-      src.startsWith(`${sources.storageOrigin}/`) &&
-      url.origin === sources.storageOrigin &&
-      url.pathname.startsWith(STORAGE_PATH)
-        ? url.origin + url.pathname
-        : null
+  else if (
+    src.startsWith(`${url.origin}/`) &&
+    isAllowedImageSource(src, sources.storageOrigin ?? undefined)
+  ) {
+    const query = url.origin === sources.storageOrigin ? '' : url.search
+    out = url.origin + url.pathname + query
+  } else {
+    out = null
+  }
   // Accepted again unchanged: within the cap once percent-encoded. And a
   // plain path: no encoded slash or backslash and no dot segment once
   // decoded, so `/images/..%2f..%2fapi` never reaches another path.
@@ -210,11 +214,18 @@ function plainPath(pathname: string): boolean {
     .some((segment) => segment === '.' || segment === '..')
 }
 
-/** The only embed address the reading view renders. */
+/** The only embed address the reading view renders: a video id, never one
+ * of the embed paths that are not a video (`NOT_VIDEO_IDS`). */
 export const YOUTUBE_EMBED =
-  /^https:\/\/www\.youtube-nocookie\.com\/embed\/[\w-]{11}$/
+  /^https:\/\/www\.youtube-nocookie\.com\/embed\/(?!videoseries$|live_stream$)[\w-]{11}$/
 
 const YOUTUBE_ID = /^[\w-]{11}$/
+/**
+ * Words of eleven characters that sit where a video id goes but name no
+ * video: `embed/videoseries?list=…` plays a playlist, `embed/live_stream?
+ * channel=…` a channel's stream. Neither is a video, so neither is embedded.
+ */
+const NOT_VIDEO_IDS = new Set(['videoseries', 'live_stream'])
 const YOUTUBE_HOSTS = new Set([
   'youtube.com',
   'www.youtube.com',
@@ -249,7 +260,7 @@ export function youtubeId(value: unknown): string | null {
     )
       id = second
   }
-  return id && YOUTUBE_ID.test(id) ? id : null
+  return id && YOUTUBE_ID.test(id) && !NOT_VIDEO_IDS.has(id) ? id : null
 }
 
 /** The embed address rebuilt from the video id: nothing else is kept. */
@@ -378,9 +389,9 @@ export const READING_MARKS: Readonly<
 export const READING_HEADING_LEVELS = [2, 3, 4] as const
 
 const isNodeName = (type: string): type is ReadingNodeName =>
-  Object.hasOwn(READING_NODES, type)
+  hasOwn(READING_NODES, type)
 const isMarkName = (type: string): type is ReadingMarkName =>
-  Object.hasOwn(READING_MARKS, type)
+  hasOwn(READING_MARKS, type)
 
 type Check = (value: unknown, walk: Walk) => unknown
 
@@ -484,7 +495,7 @@ function cleanChildren(
     if (++walk.nodes > READING_LIMITS.nodes) throw new DocumentTooLarge('nodes')
     const child: unknown = content[i]
     if (!isRecord(child) || typeof child.type !== 'string') continue
-    const type = Object.hasOwn(READING_NODE_ALIASES, child.type)
+    const type = hasOwn(READING_NODE_ALIASES, child.type)
       ? READING_NODE_ALIASES[child.type]!
       : child.type
     if (!isNodeName(type) || !allowed.includes(type)) continue

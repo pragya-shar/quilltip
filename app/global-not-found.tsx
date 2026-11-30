@@ -1,13 +1,15 @@
 import type { Metadata } from 'next'
 import './globals.css'
 import { FailurePageShell } from '@/components/error/FailurePageShell'
+import { PAGE_NOT_FOUND_TITLE } from '@/lib/seo/notFoundTitles'
 
 // A URL that matches no route in either root layout (Next.js renders this
 // file when there is no single root layout). Server HTML only: no client
 // component, so it adds nothing to any route's first-load JavaScript. Writer
-// and article URLs never reach it; app/(legacy)/[username] answers those.
+// and article URLs never reach it; app/(app)/(public)/[username] answers those.
 export const metadata: Metadata = {
-  title: 'Page not found',
+  // No root layout here, so no title template: the whole title.
+  title: PAGE_NOT_FOUND_TITLE,
   robots: { index: false },
 }
 

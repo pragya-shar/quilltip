@@ -1,18 +1,3 @@
-import { markTipAcceptedHere as markOn } from '@/shell/prePaint'
-
-/** The one testnet sentence, the same words wherever money is shown. */
-export { TESTNET_NOTE as TESTNET_SENTENCE } from '@/system/components/TestnetNote'
-
-/**
- * Marks this device once a tip was accepted here, with the shell's own mark
- * (`shell/prePaint.ts`): its pre-paint script sets `data-tip-accepted-here`
- * on <html>, so the dock's first-tip testnet line is gone from the next page
- * load, never mid-page. Sign-out clears it.
- */
-export function markTipAcceptedHere() {
-  try {
-    markOn(window.localStorage)
-  } catch {
-    // Storage blocked: the line shows again on this device, which is safe.
-  }
-}
+/** The dock's testnet line: the short form, where room is tight; the same
+ * claim as the long one wherever money is shown. */
+export { TESTNET_NOTE_SHORT as TESTNET_SENTENCE } from '@/system/components/TestnetNote'

@@ -103,7 +103,11 @@ async function makeDrafts(client: Client, n: number, prefix = 'Draft') {
 async function publish(client: Client, id: Id<'articles'>) {
   vi.advanceTimersByTime(1)
   const base = await getUpdatedAt(client, id)
-  return client.mutation(api.write.publish, { id, baseUpdatedAt: base })
+  return client.mutation(api.write.publish, {
+    shown: { cover: null, tags: [] },
+    id,
+    baseUpdatedAt: base,
+  })
 }
 
 let tRef: World['t']

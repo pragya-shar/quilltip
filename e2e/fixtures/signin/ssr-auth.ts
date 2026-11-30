@@ -8,6 +8,7 @@ export const useAuthActions = () => ({
 // What the shell's balance asks for on the server: no client, no answers.
 export const useConvex = () => null
 export const useQuery = () => undefined
+export const useQuery_experimental = () => ({ status: 'pending' as const })
 export const usePaginatedQuery = () => ({
   results: [],
   status: 'Exhausted',

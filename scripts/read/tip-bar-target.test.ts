@@ -4,7 +4,10 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('next/navigation', () => ({ usePathname: () => '/tomas/ledger' }))
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/tomas/ledger',
+  useRouter: () => ({ push: () => {} }),
+}))
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
 vi.mock('@/shell/Dock', async () => {
@@ -90,6 +93,8 @@ const live = (tip: TipController): LiveTipValue => ({
   short: (m) => ({ ...m, display: formatMoney(m.cents, { short: true }) }),
   // As LiveTip works it out.
   outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
+  keyHold: 'unknown',
+  keyCause: null,
 })
 
 let root: Root
@@ -226,5 +231,28 @@ describe('the target key', () => {
       targetKey(lineTarget(at(10, 40)))
     )
     expect(targetKey(lineTarget(A))).not.toBe(targetKey(forArticle))
+  })
+})
+
+describe('a tip that could not be confirmed here', () => {
+  it('"Tip $1 again" sends exactly one tip, through the bar’s press; "Open Balance" sends none', () => {
+    const tipAgain = vi.fn(async () => {})
+    const c = controller({
+      target: forArticle,
+      state: { phase: 'unconfirmed', amount: money(100) },
+      tipAgain,
+    })
+    render({ live: live(c), passage: null })
+    // The hold after the state came.
+    act(() => vi.advanceTimersByTime(600))
+    const byText = (t: RegExp) =>
+      [...host.querySelectorAll<HTMLElement>('[data-when="held"] button')].find(
+        (b) => t.test(b.textContent ?? '')
+      )!
+    act(() => byText(/^Open Balance/).click())
+    expect(c.tip).not.toHaveBeenCalled()
+    act(() => byText(/^Tip \$1 again$/).click())
+    expect(tipAgain).toHaveBeenCalledTimes(1)
+    expect(c.tip).toHaveBeenCalledTimes(1)
   })
 })

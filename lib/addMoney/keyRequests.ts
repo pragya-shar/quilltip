@@ -24,6 +24,12 @@ export type SentKeyRequest = {
   hash: string
   /** Unix seconds: the request's time bound on the network. */
   maxTime: number
+  /**
+   * Written by an earlier version before the wallet signed, and never
+   * promoted: such a note counts as nothing, and its key is never chosen
+   * again until it can no longer be confirmed.
+   */
+  approving?: boolean
 }
 
 /** After its time bound, how long a sent key may wait for the server's list. */
@@ -48,7 +54,8 @@ function isRequest(value: unknown): value is SentKeyRequest {
     !!v &&
     typeof v.publicKey === 'string' &&
     typeof v.hash === 'string' &&
-    Number.isInteger(v.maxTime)
+    Number.isInteger(v.maxTime) &&
+    (v.approving === undefined || typeof v.approving === 'boolean')
   )
 }
 
@@ -175,7 +182,9 @@ export function keysThatCount<K extends HeldKey>(
       k.keyIds.length > 0 ||
       sent.some(
         (r) =>
-          r.publicKey === k.publicKey.toLowerCase() && stillConfirming(r, now)
+          !r.approving &&
+          r.publicKey === k.publicKey.toLowerCase() &&
+          stillConfirming(r, now)
       )
   )
 }

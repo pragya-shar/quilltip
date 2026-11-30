@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { AUTH_MESSAGES, authFailure } from '@/lib/auth/authErrors'
-import { handOverIntent, keepHandedIntent } from '@/lib/auth/intentStore'
+import {
+  handOverIntent,
+  keepHandedIntent,
+  onStorageChange,
+} from '@/lib/auth/intentStore'
 import { getSafeReturnPath } from '@/lib/auth/safeReturnPath'
 import {
   INTENT_KEY,
@@ -17,6 +21,7 @@ import {
   tipIntent,
   saveIntent,
   takeIntent,
+  takeIntentWithOrigin,
 } from '@/lib/auth/intent'
 import {
   RETURN_PATH_MAX,
@@ -109,6 +114,11 @@ describe('return paths are same-site paths only', () => {
     '   ',
   ])('refuses %j', (path) => {
     expect(sameSitePath(path, '/fallback')).toBe('/fallback')
+  })
+
+  it('refuses a control character anywhere, the query included', () => {
+    expect(sameSitePath('/a?b\u0000', '/f')).toBe('/f')
+    expect(sameSitePath('/a#b\u007f', '/f')).toBe('/f')
   })
 
   // A browser removes dot segments first: each of these resolves to a
@@ -247,6 +257,160 @@ describe('an intent is validated, bounded and expires', () => {
     saveIntent(tip, 0)
     markIntentSignedIn(INTENT_TTL_MS + 1)
     expect(store.getItem(INTENT_KEY)).toBeNull()
+  })
+
+  describe('whether the sign-in made the account', () => {
+    const kept = () =>
+      JSON.parse(store.getItem(INTENT_KEY)!) as Record<string, unknown>
+    const plant = (extra: Record<string, unknown>) =>
+      store.setItem(INTENT_KEY, JSON.stringify({ ...kept(), ...extra }))
+
+    it('a create in this page: created, with its token in the record', () => {
+      saveIntent(tip, 1_000)
+      markIntentSignedIn(1_100, { created: true })
+      expect(kept().signedIn).toBe(true)
+      expect(typeof kept().createdBy).toBe('string')
+      expect(kept().createdBy as string).toMatch(/^[0-9a-f]{32}$/)
+      expect(takeIntentWithOrigin('tip', tip.path, 1_200)).toEqual({
+        intent: tip,
+        created: true,
+      })
+    })
+
+    it('a plain mark: not created, and no token in the record', () => {
+      saveIntent(tip, 1_000)
+      markIntentSignedIn(1_100)
+      expect(kept().signedIn).toBe(true)
+      expect(kept()).not.toHaveProperty('createdBy')
+      expect(takeIntentWithOrigin('tip', tip.path, 1_200)?.created).toBe(false)
+    })
+
+    it('a later plain mark removes an earlier create’s token, in the record and in memory', () => {
+      saveIntent(tip, 1_000)
+      markIntentSignedIn(1_100, { created: true })
+      const token = kept().createdBy
+      markIntentSignedIn(1_200)
+      expect(kept()).not.toHaveProperty('createdBy')
+      plant({ createdBy: token })
+      expect(takeIntentWithOrigin('tip', tip.path, 1_300)?.created).toBe(false)
+    })
+
+    it('the record’s token must be there: this page’s token alone is not enough', () => {
+      saveIntent(tip, 1_000)
+      markIntentSignedIn(1_100, { created: true })
+      const { createdBy: _token, ...rest } = kept()
+      store.setItem(INTENT_KEY, JSON.stringify(rest))
+      expect(takeIntentWithOrigin('tip', tip.path, 1_200)?.created).toBe(false)
+    })
+
+    it('a record planted with any token, and no create in this page, is not created', () => {
+      for (const token of ['', 'x', '0'.repeat(32), 'f'.repeat(32), 1, true]) {
+        saveIntent(tip, 1_000)
+        plant({ signedIn: true, createdBy: token })
+        expect(takeIntentWithOrigin('tip', tip.path, 1_100)).toEqual({
+          intent: tip,
+          created: false,
+        })
+      }
+    })
+
+    it('a session from another tab before the take: not created', () => {
+      saveIntent(tip, 1_000)
+      markIntentSignedIn(1_100, { created: true })
+      onStorageChange({ key: '__convexAuthJWT_backend' })
+      expect(takeIntentWithOrigin('tip', tip.path, 1_200)?.created).toBe(false)
+      // Another key's change does not end it; a cleared storage does.
+      saveIntent(tip, 2_000)
+      markIntentSignedIn(2_100, { created: true })
+      onStorageChange({ key: 'theme' })
+      expect(takeIntentWithOrigin('tip', tip.path, 2_200)?.created).toBe(true)
+      saveIntent(tip, 3_000)
+      markIntentSignedIn(3_100, { created: true })
+      onStorageChange({ key: null })
+      expect(takeIntentWithOrigin('tip', tip.path, 3_200)?.created).toBe(false)
+    })
+
+    it('a cleared intent ends the create: a record planted after it, even with the old token, is not created', () => {
+      saveIntent(tip, 1_000)
+      markIntentSignedIn(1_100, { created: true })
+      const token = kept().createdBy
+      clearIntent()
+      saveIntent(tip, 1_200)
+      plant({ signedIn: true, createdBy: token })
+      expect(takeIntentWithOrigin('tip', tip.path, 1_300)?.created).toBe(false)
+    })
+
+    it('a take that finds nothing uses the create up', () => {
+      saveIntent(tip, 1_000)
+      markIntentSignedIn(1_100, { created: true })
+      expect(takeIntentWithOrigin('keep', tip.path, 1_200)).toBeNull()
+      expect(takeIntentWithOrigin('tip', tip.path, 1_300)?.created).toBe(false)
+    })
+
+    it('two forms on one page do not share an attempt', () => {
+      // Form A creates; form B keeps its own intent and signs in.
+      saveIntent(tip, 1_000)
+      markIntentSignedIn(1_100, { created: true })
+      const token = kept().createdBy
+      saveIntent(tip, 1_200)
+      markIntentSignedIn(1_300)
+      expect(takeIntentWithOrigin('tip', tip.path, 1_400)?.created).toBe(false)
+      // Form B's record given form A's token is not created either.
+      saveIntent(tip, 2_000)
+      markIntentSignedIn(2_100, { created: true })
+      saveIntent(tip, 2_200)
+      plant({ signedIn: true, createdBy: token })
+      expect(takeIntentWithOrigin('tip', tip.path, 2_300)?.created).toBe(false)
+    })
+
+    it('a record whose token differs from this page’s is not created', () => {
+      saveIntent(tip, 1_000)
+      markIntentSignedIn(1_100, { created: true })
+      const token = kept().createdBy as string
+      const other = token.replace(/^./, token[0] === 'a' ? 'b' : 'a')
+      plant({ createdBy: other })
+      expect(takeIntentWithOrigin('tip', tip.path, 1_200)?.created).toBe(false)
+    })
+
+    it('clearIntent ends this page’s create: the same record written back is not created', () => {
+      saveIntent(tip, 1_000)
+      markIntentSignedIn(1_100, { created: true })
+      const record = store.getItem(INTENT_KEY)!
+      clearIntent()
+      // Written back as it was, token and all, with no save in between.
+      store.setItem(INTENT_KEY, record)
+      expect(takeIntentWithOrigin('tip', tip.path, 1_200)?.created).toBe(false)
+    })
+
+    it('saveIntent ends this page’s create: a new record given its token is not created', () => {
+      saveIntent(tip, 1_000)
+      markIntentSignedIn(1_100, { created: true })
+      const token = kept().createdBy
+      saveIntent(tip, 1_200)
+      plant({ signedIn: true, createdBy: token })
+      expect(takeIntentWithOrigin('tip', tip.path, 1_300)?.created).toBe(false)
+    })
+
+    it('a mark with no kept intent makes no attempt', () => {
+      clearIntent()
+      markIntentSignedIn(1_000, { created: true })
+      saveIntent(tip, 1_100)
+      plant({ signedIn: true, createdBy: 'f'.repeat(32) })
+      expect(takeIntentWithOrigin('tip', tip.path, 1_200)?.created).toBe(false)
+    })
+
+    it('a record no sign-in marked is never taken, token or not', () => {
+      saveIntent(tip, 1_000)
+      plant({ createdBy: 'f'.repeat(32) })
+      expect(takeIntentWithOrigin('tip', tip.path, 1_100)).toBeNull()
+      expect(readIntent(1_100)).toEqual(tip)
+    })
+
+    it('takeIntent gives the intent alone, as before', () => {
+      saveIntent(tip, 1_000)
+      markIntentSignedIn(1_100, { created: true })
+      expect(takeIntent('tip', tip.path, 1_200)).toEqual(tip)
+    })
   })
 
   it('a sign-in page keeps only an intent the sheet handed to it, once', () => {
@@ -464,6 +628,10 @@ describe('errors are plain and specific', () => {
     expect(authFailure({ data: 'INVALID_PASSWORD' }, 'create')).toEqual({
       field: 'password',
       message: AUTH_MESSAGES.weakPassword,
+    })
+    expect(authFailure({ data: 'INVALID_EMAIL' }, 'create')).toEqual({
+      field: 'email',
+      message: AUTH_MESSAGES.invalidEmail,
     })
   })
 

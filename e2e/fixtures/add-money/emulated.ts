@@ -60,6 +60,8 @@ type Next =
   | 'fail'
   | 'locked'
   | 'poll-fail'
+  /** Another tab holds the quick tips setup for 2 s more. */
+  | 'held'
 
 type Log = {
   /** Every request the wallet was asked to sign, by kind. */
@@ -166,6 +168,15 @@ let reading: Reading = {
   deviceKeyId: device === 'ready' ? 0 : null,
   ledger,
   passkeyTipAvailable: params.has('passkey'),
+  // `device=storage-unavailable&cause=no-lock`: a browser without Web Locks.
+  ...(device === 'storage-unavailable'
+    ? {
+        deviceCause:
+          params.get('cause') === 'no-lock'
+            ? ('no-lock' as const)
+            : ('no-storage' as const),
+      }
+    : {}),
 }
 const listeners = new Set<() => void>()
 function set(next: Partial<Reading>) {
@@ -336,6 +347,10 @@ export const emulatedServices: AddMoneyServices = {
       window.__wallet.next = 'approve'
       throw new StepError(failure)
     }
+    if (window.__wallet.next === 'held') {
+      window.__wallet.next = 'approve'
+      throw new StepError({ kind: 'held-elsewhere', until: Date.now() + 2_000 })
+    }
     if (window.__wallet.next === 'wrong-account') {
       window.__wallet.next = 'approve'
       throw new StepError({
@@ -416,6 +431,7 @@ export const emulatedServices: AddMoneyServices = {
     }
     return 'SUCCESS'
   },
+  drop() {},
   async retireAfterBind() {
     // The newest key this browser holds is kept; the older ones retire.
     const here = reading.keys.filter((k) => k.here && !k.revoked)

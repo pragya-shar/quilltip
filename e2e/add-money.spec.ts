@@ -349,6 +349,28 @@ test.describe('what is not a choice stays in the sheet', () => {
     expect((await log(page)).sent).toEqual([])
   })
 
+  test('a setup another tab holds says when to try again, and Try again opens then', async ({
+    page,
+  }) => {
+    await open(page, 'balance=0&connected')
+    await toReview(page)
+    await answer(page, 'held')
+    await press(
+      sheet(page).getByRole('button', { name: 'Add $10 and set up quick tips' })
+    )
+    await expect(sheet(page)).toContainText(
+      /Quick tips are being set up in another Quilltip tab\. Finish there, or try again here after \d\d:\d\d\. Nothing was sent\./
+    )
+    const retry = sheet(page).getByRole('button', { name: 'Try again' })
+    await expect(retry).toHaveAttribute('aria-disabled', 'true')
+    await expect(sheet(page)).toContainText(
+      'Quick tips are being set up in another Quilltip tab. Finish there, or try again here now. Nothing was sent.',
+      { timeout: 5_000 }
+    )
+    await expect(retry).not.toHaveAttribute('aria-disabled', 'true')
+    expect((await log(page)).sent).toEqual([])
+  })
+
   test('a wallet on another account is refused before signing', async ({
     page,
   }) => {
@@ -642,4 +664,55 @@ test('the wallet choice says what a wallet is for, and names the passkey path on
   await expect(sheet(page)).toContainText(
     'Practice money with a passkey needs no wallet.'
   )
+})
+
+test.describe('a browser without Web Locks', () => {
+  const NO_LOCK = 'connected&device=storage-unavailable&cause=no-lock'
+
+  test('Balance says it once, with no set-up', async ({ page }) => {
+    await open(page, NO_LOCK, '/balance')
+    const panel = page.getByRole('region', { name: 'Quick tips' })
+    await expect(panel).toContainText(
+      'This browser cannot use quick tips. An updated browser can.'
+    )
+    await expect(panel.getByRole('button')).toHaveCount(0)
+  })
+
+  test('the quick tips sheet says it once, under "Quick tips", with Close only', async ({
+    page,
+  }) => {
+    await open(page, NO_LOCK, '/balance')
+    await press(page.getByRole('button', { name: 'Open the quick tips sheet' }))
+    const s = sheet(page)
+    // One heading: the sheet's own title. No set-up title below it.
+    await expect(s.getByRole('heading')).toHaveCount(1)
+    await expect(s.getByRole('heading', { name: 'Quick tips' })).toBeVisible()
+    await expect(s).not.toContainText('Set up quick tips')
+    await expect(s).toContainText(
+      'This browser cannot use quick tips. An updated browser can.'
+    )
+    await expect(s.getByRole('button', { name: 'Try again' })).toHaveCount(0)
+    // The sheet's own Close is the one way out.
+    await expect(s.getByRole('button', { name: 'Close' })).toHaveCount(1)
+    expect((await log(page)).signed).toEqual([])
+  })
+
+  test('Add money says it in the review, offers money only, and asks for no key', async ({
+    page,
+  }) => {
+    await open(page, NO_LOCK, '/balance')
+    await press(page.getByRole('button', { name: 'Add money' }))
+    const s = sheet(page)
+    await press(s.getByRole('button', { name: 'Review $10' }))
+    await expect(s).toContainText(
+      'This browser cannot use quick tips. An updated browser can. Adding money works as usual.'
+    )
+    await expect(s.getByRole('switch')).toHaveCount(0)
+    await expect(s.getByText(/Set up quick tips|Renew quick tips/)).toHaveCount(
+      0
+    )
+    await press(s.getByRole('button', { name: /^Add \$10/ }))
+    await expect(s).toContainText(/Added \$10\.00\./)
+    expect((await log(page)).signed).toEqual(['deposit'])
+  })
 })

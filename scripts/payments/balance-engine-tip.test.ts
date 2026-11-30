@@ -10,7 +10,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import { getFunctionName } from 'convex/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Id } from '../../convex/_generated/dataModel'
-import { PaymentsEngine } from '../../components/payments/PaymentsEngine'
+import {
+  PaymentsEngine,
+  forgetEngineMemory,
+} from '../../components/payments/PaymentsEngine'
 import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
 import {
   shellController,
@@ -20,9 +23,13 @@ import {
 import { paymentsStore } from '../../lib/payments/store'
 import type { TipController, TipTarget } from '../../lib/payments/types'
 import { tokenNames } from './sessionToken'
+import { installWebLocks } from '../browser/webLocks'
+import { freshWebLocks } from './freshLocks'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
+// happy-dom has no Web Locks; the send queue needs one.
+installWebLocks()
 
 const fake = vi.hoisted(() => ({
   user: 'reader-1',
@@ -218,6 +225,10 @@ function start() {
 const pairOfReader = () => `${fake.user}|session-${fake.user}`
 
 afterEach(async () => {
+  forgetEngineMemory()
+  // A new browser for the next test: no lock left held by a send that
+  // never ends.
+  freshWebLocks()
   await act(async () => root?.unmount())
   root = null
   for (const id of Object.keys(paymentsStore.get().registrations))

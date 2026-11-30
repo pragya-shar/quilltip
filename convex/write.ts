@@ -7,16 +7,10 @@
  *   `baseUpdatedAt`, and a newer save is never overwritten (`draft-changed`),
  *   so one device can never silently replace another's words; with `clientId` a repeated create
  *   returns the draft it already made. It never touches the excerpt, tags,
- *   cover image or writer notes. The document is stored as every article
- *   body is (`storedArticleContent`: a link mark keeps only its address).
- * - `publish` requires the `updatedAt` the writer last saw, so the text
- *   published is the text on their screen; it refuses a document that is too
- *   large or holds an image from outside this deployment's storage and the
- *   listed hosts (`image-host`, with the refusal text in `message`), and
- *   makes a permanent copy only when `permanentCopy` is true. The
- *   readability refusal (`document-not-readable`) cannot fire yet:
- *   `READING_SANITIZER` (`convex/lib/write/document.ts`) is null until the
- *   article view's sanitiser is in this tree.
+ *   cover image or writer notes. Saved link marks retain only their address.
+ * - `publish` checks the revision and the tags and cover shown in the sheet.
+ *   It keeps those extras unless the writer removes them, stores the reading
+ *   document, and creates a permanent copy only when requested and enabled.
  *
  * Errors are `ConvexError({ code })`, with the codes named on each function.
  * `articles.saveDraft` and `articles.publishArticle` stay as they are for the
@@ -57,7 +51,9 @@ import { syncDeskRow } from './lib/write/deskRow'
 import { tiptapJsonHasNonEmptyText } from './lib/tiptapContent'
 import { syncArticleUploadReferences } from './lib/uploadReferences'
 import {
-  checkReadingDocument,
+  publishedDocument,
+  serverReadingSources,
+  isStorageAddress,
   firstLineOf,
   documentShapeProblem,
   isDocumentTooLarge,
@@ -67,10 +63,13 @@ import {
 import { permanentStorageEnabled } from './permanentStorage'
 import { storedArticleContent } from './lib/articleContent'
 import { refusedImageSource } from './lib/articleImages'
+import { safeImageSrc } from '../lib/tiptap/sanitizeReadingDoc'
+import { cleanTitle } from '../lib/drafts/titleText'
 import { imageSourceRefusal } from '../lib/security/imageSourceRefusal'
 import { chainOrNull, registrationOf } from './publishing'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
+import { sameExtras, shownExtras } from '../lib/drafts/publishExtras'
 import { isArticleLocked } from '../lib/articles/publishedLock'
 
 /**
@@ -202,8 +201,10 @@ export const saveDraft = mutation({
     updatedAt: v.number(),
     created: v.boolean(),
   }),
-  handler: async (ctx, args) => {
+  handler: async (ctx, input) => {
     const userId = await requireUser(ctx)
+    // Kept without direction controls (lib/drafts/titleText).
+    const args = { ...input, title: cleanTitle(input.title) }
     if (args.title.length > TITLE_MAX_LENGTH) {
       throw new ConvexError({ code: 'title-too-long', max: TITLE_MAX_LENGTH })
     }
@@ -332,8 +333,10 @@ export const saveDraft = mutation({
  * copy is made only when `permanentCopy` is true and this deployment stores
  * articles permanently. Errors: `not-signed-in`, `draft-not-found`,
  * `already-published`, `draft-changed` (with the server's `updatedAt`),
- * `document-too-large`, `document-not-readable` (not before the reading
- * sanitiser is wired), and the rules `articles.publishArticle` applies
+ * `document-too-large` (over 800 KB or past the reading view's limits; the
+ * article is stored in its reading form), `storage-not-configured` (pictures,
+ * and no storage origin to show them from), `image-not-allowed` (a picture the
+ * reading view would not show), and the rules `articles.publishArticle` applies
  * except its receiving-wallet rule: `title-required` (with `minLength`:
  * empty, "Untitled" or shorter), `body-empty` (no text), `username-required`.
  * No receiving address, excerpt or other preview is required: an article
@@ -345,6 +348,16 @@ export const publish = mutation({
     id: v.id('articles'),
     baseUpdatedAt: v.number(),
     permanentCopy: v.optional(v.boolean()),
+    /** The writer pressed Remove on the draft's cover. */
+    removeCover: v.optional(v.boolean()),
+    /** The writer pressed Remove on the draft's tags. */
+    removeTags: v.optional(v.boolean()),
+    /** The cover and tags the Publish sheet showed (before any Remove), in
+     * their shown form (lib/drafts/publishExtras.ts). */
+    shown: v.object({
+      cover: v.union(v.string(), v.null()),
+      tags: v.array(v.string()),
+    }),
   },
   returns: v.object({
     id: v.id('articles'),
@@ -357,22 +370,56 @@ export const publish = mutation({
     const userId = await requireUser(ctx)
     const article = await ownArticle(ctx, userId, args.id)
     if (article.published) throw new ConvexError({ code: 'already-published' })
-    if (args.baseUpdatedAt !== article.updatedAt) {
+    // Nothing is published that the writer was not shown: a cover or tags
+    // changed elsewhere since the sheet showed them is a change, as words
+    // are (its time stays the draft's own, so asking again does not pass).
+    const extras = shownExtras(article)
+    if (
+      args.baseUpdatedAt !== article.updatedAt ||
+      !sameExtras(extras, args.shown)
+    ) {
       throw new ConvexError({
         code: 'draft-changed',
         updatedAt: article.updatedAt,
       })
     }
-    const reading = checkReadingDocument(article.content)
-    if (!reading.ok) throw new ConvexError({ code: reading.code })
     // Images only from this deployment's storage and the listed hosts, as
-    // `articles.publishArticle` requires.
-    const refused = refusedImageSource(article)
+    // `articles.publishArticle` requires: checked first, so a picture from
+    // another site is named as such whatever else is wrong.
+    const cover = args.removeCover ? undefined : (extras.cover ?? undefined)
+    const refused = refusedImageSource({
+      content: article.content,
+      coverImage: cover,
+    })
     if (refused) {
+      // An upload with no storage origin to show it from: a missing
+      // setting, not a picture from another site.
+      if (
+        !serverReadingSources().storageOrigin &&
+        isStorageAddress(refused.src)
+      ) {
+        throw new ConvexError({ code: 'storage-not-configured' })
+      }
       throw new ConvexError({
         code: 'image-host',
         message: imageSourceRefusal(refused.src),
       })
+    }
+    // What is published is the document's reading form: no reader of the
+    // stored article gets a node, mark, link or image the reading view
+    // would not show. A draft stays as it was sent.
+    const reading = publishedDocument(article.content)
+    if (!reading.ok)
+      throw new ConvexError({
+        code: reading.code,
+        ...(reading.part ? { part: reading.part } : {}),
+        ...(reading.problem ? { problem: reading.problem } : {}),
+      })
+    const content = reading.content
+    // The cover by the rule the Publish sheet and the article page draw it
+    // with: a cover the sheet says cannot be shown is never published.
+    if (cover !== undefined && !safeImageSrc(cover, serverReadingSources())) {
+      throw new ConvexError({ code: 'image-not-allowed' })
     }
 
     const user = await ctx.db.get(userId)
@@ -388,14 +435,14 @@ export const publish = mutation({
         minLength: MIN_PUBLISHABLE_TITLE_LENGTH,
       })
     }
-    if (!article.content || !tiptapJsonHasNonEmptyText(article.content)) {
+    if (!tiptapJsonHasNonEmptyText(content)) {
       throw new ConvexError({ code: 'body-empty' })
     }
     if (!article.authorUsername?.trim()) {
       throw new ConvexError({ code: 'username-required' })
     }
 
-    const anchor = await publishContentAnchor(article)
+    const anchor = await publishContentAnchor({ ...article, content })
     const updatedAt = nextUpdatedAt(article.updatedAt)
     let slug = article.slug
     if (isPlaceholderArticleSlug(article.slug)) {
@@ -410,13 +457,20 @@ export const publish = mutation({
       permanentStorageEnabled() &&
       (!article.arweaveStatus || article.arweaveStatus === 'failed')
 
+    const excerpt = firstLineOf(content) || undefined
+    // Keep the tags and cover shown on the Publish sheet unless removed.
+    const tags = args.removeTags ? [] : extras.tags
     await ctx.db.patch(article._id, {
       published: true,
       publishedAt: updatedAt,
-      readTime: estimateArticleReadingMinutes(article.content),
-      searchContent: buildSearchContent(article.title, article.excerpt, {
-        tags: article.tags,
-        content: article.content,
+      content,
+      excerpt,
+      tags,
+      coverImage: cover,
+      readTime: estimateArticleReadingMinutes(content),
+      searchContent: buildSearchContent(article.title, excerpt, {
+        tags,
+        content,
       }),
       ...(slug !== article.slug ? { slug } : {}),
       ...(shouldUpload ? { arweaveStatus: 'pending' } : {}),
@@ -531,9 +585,15 @@ const tipsValidator = v.union(
 
 /**
  * The caller's drafts, the most recently updated first, a page at a time
- * (at most `DESK_PAGE_MAX` rows). Reads only desk rows, never an article
+ * (at most `DESK_PAGE_MAX` rows). Reads desk rows and, per row, the
+ * caller's own device id of the draft (`draftClientIds`), never an article
  * document, so every page stays small whatever the drafts weigh. Signed
  * out: an empty, finished page.
+ *
+ * `clientId` is the id the editor's device gave the draft when it made it
+ * (`saveDraft`'s `clientId`), written in the same mutation as the draft's
+ * desk row: the desk joins the row to that device's own copy from the
+ * first moment, before the device learns the article's id.
  */
 export const deskDrafts = query({
   args: { paginationOpts: paginationOptsValidator },
@@ -544,6 +604,7 @@ export const deskDrafts = query({
       firstLine: v.string(),
       words: v.number(),
       updatedAt: v.number(),
+      clientId: v.optional(v.string()),
     })
   ),
   handler: async (ctx, args) => {
@@ -574,18 +635,26 @@ export const deskDrafts = query({
           .order('desc')
           .take(take)
     )
-    return {
-      ...result,
-      isDone: !remain,
-      page: result.page.map((row) => ({
-        _id: row.articleId,
-        title: row.title,
-        firstLine: row.firstLine,
-        words: row.words,
-        // Every draft row has one (`deskFieldsOf`).
-        updatedAt: row.updatedAt ?? 0,
-      })),
-    }
+    const page = await Promise.all(
+      result.page.map(async (row) => {
+        // The caller's own device id of this draft, if a device made it.
+        const known = await ctx.db
+          .query('draftClientIds')
+          .withIndex('by_article', (q) => q.eq('articleId', row.articleId))
+          .filter((q) => q.eq(q.field('authorId'), userId))
+          .first()
+        return {
+          _id: row.articleId,
+          title: row.title,
+          firstLine: row.firstLine,
+          words: row.words,
+          // Every draft row has one (`deskFieldsOf`).
+          updatedAt: row.updatedAt ?? 0,
+          ...(known ? { clientId: known.clientId } : {}),
+        }
+      })
+    )
+    return { ...result, isDone: !remain, page }
   },
 })
 

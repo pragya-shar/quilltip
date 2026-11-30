@@ -3,7 +3,8 @@ import { EmptyState } from '@/system/components/EmptyState'
 import { Heading } from '@/system/components/Heading'
 import { ReadingUnavailable } from '@/system/components/ReadingUnavailable'
 import { TestnetNote } from '@/system/components/TestnetNote'
-import { TodayIcon } from '@/system/icons'
+import { IconButton } from '@/system/components/IconButton'
+import { SearchIcon, TodayIcon } from '@/system/icons'
 import { MoreToday } from './MoreToday'
 import { OfflineNote } from './OfflineNote'
 import { ResumeRows } from './ResumeRows'
@@ -47,7 +48,10 @@ export function TodayView({
         <div className="qt-today__main">
           {/* Not a <header>: a public page has no banner landmark. */}
           <div className="qt-today__head">
-            <p className="qt-today__wordmark">Quilltip</p>
+            <div className="qt-today__top">
+              <p className="qt-today__wordmark">Quilltip</p>
+              <IconButton icon={SearchIcon} label="Search" href="/search" />
+            </div>
             <p className="qt-today__intro">
               Writing you can tip, down to the sentence.
             </p>
@@ -90,7 +94,7 @@ export function TodayView({
           </p>
         ) : null}
         {/* Every state of Today names tipping (the line under the wordmark),
-          so every state says once that tips are practice money. */}
+          so every state says once that tips have no cash value. */}
         <TestnetNote className="qt-today__testnet" />
       </div>
     </div>

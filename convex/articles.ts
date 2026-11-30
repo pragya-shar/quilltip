@@ -46,6 +46,7 @@ import {
   articleContentHashHex,
 } from './lib/chain/ids'
 import { CanonicalJsonError } from './lib/chain/canonicalJson'
+import { publishRefusalMessage, publishedDocument } from './lib/write/document'
 import {
   generateUniqueArticleSlugForAuthor,
   isPlaceholderArticleSlug,
@@ -133,6 +134,23 @@ function assertAuthorCanReceiveTips(user: Doc<'users'>) {
   if (!verifiedStellarAddress(user)) {
     throw new ConvexError(PUBLISH_RECEIVING_WALLET_ERROR)
   }
+}
+
+function publishableReadingContent(content: unknown, coverImage?: string) {
+  const reading = publishedDocument(content)
+  // A refused source has a specific message that survives the Convex client.
+  // Read the original images, before the reader drops any it cannot display.
+  if (reading.ok || reading.code === 'image-not-allowed') {
+    assertPublishableImages({ content, coverImage })
+  }
+  if (!reading.ok)
+    throw new ConvexError(
+      publishRefusalMessage(reading.code, reading.part, reading.problem)
+    )
+  if (!tiptapJsonHasNonEmptyText(reading.content)) {
+    throw new ConvexError('Cannot publish: article body is empty')
+  }
+  return reading.content
 }
 
 const browseViewValidator = v.union(
@@ -949,17 +967,15 @@ export const createArticle = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) throw new Error('Not authenticated')
-    const content = storedArticleContent(args.content)
-
     // Validate input
     validateArticleInput(args)
 
+    // Created published: stored in its reading form, as write.publish
+    // stores an article; a draft is stored as sent.
+    let content = storedArticleContent(args.content)
     if (args.published) {
       assertPublishableArticleTitle(args.title)
-      if (!tiptapJsonHasNonEmptyText(content)) {
-        throw new ConvexError('Cannot publish: article body is empty')
-      }
-      assertPublishableImages({ content, coverImage: args.coverImage })
+      content = publishableReadingContent(content, args.coverImage)
     }
 
     const user = await ctx.db.get(userId)
@@ -1220,10 +1236,11 @@ export const publishArticle = mutation({
     if (!article.content) {
       throw new ConvexError('Cannot publish: content is required')
     }
-    if (!tiptapJsonHasNonEmptyText(article.content)) {
-      throw new ConvexError('Cannot publish: article body is empty')
-    }
-    assertPublishableImages(article)
+    // Published in its reading form, as write.publish stores it.
+    const content = publishableReadingContent(
+      article.content,
+      article.coverImage
+    )
 
     assertArticleListingReady({
       title: article.title,
@@ -1231,7 +1248,7 @@ export const publishArticle = mutation({
       authorUsername: article.authorUsername,
     })
 
-    const anchor = await publishContentAnchor(article)
+    const anchor = await publishContentAnchor({ ...article, content })
     const now = Date.now()
 
     let slug = article.slug
@@ -1255,10 +1272,11 @@ export const publishArticle = mutation({
     await ctx.db.patch(args.id, {
       published: true,
       publishedAt: now,
-      readTime: estimateArticleReadingMinutes(article.content),
+      content,
+      readTime: estimateArticleReadingMinutes(content),
       searchContent: buildSearchContent(article.title, article.excerpt, {
         tags: article.tags,
-        content: article.content,
+        content,
       }),
       ...(slug !== article.slug ? { slug } : {}),
       ...(shouldUpload ? { arweaveStatus: 'pending' } : {}),

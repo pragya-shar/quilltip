@@ -26,6 +26,7 @@ export function ReviewStep({
   withQuickTips,
   consent,
   replaces = null,
+  unavailableLine = null,
   timeNote = true,
   cancelsWithdrawal,
   primary,
@@ -48,6 +49,8 @@ export function ReviewStep({
   /** What this device's current approval allows, when this one replaces
    * it ("This replaces … up to 39.27 XLM (≈ $5.00) …"). */
   replaces?: string | null
+  /** With no choice: why quick tips are not offered here. */
+  unavailableLine?: string | null
   cancelsWithdrawal: boolean
   primary: string
   /** "Also set up quick tips" / "Also renew quick tips". */
@@ -99,6 +102,8 @@ export function ReviewStep({
         ) : (
           <p className="qt-add__body">{MONEY_ONLY_LINE}</p>
         )
+      ) : unavailableLine ? (
+        <p className="qt-add__body">{unavailableLine}</p>
       ) : null}
       <div className="qt-add__actions">
         {cancelsWithdrawal ? (

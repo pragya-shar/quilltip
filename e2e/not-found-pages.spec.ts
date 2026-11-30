@@ -45,106 +45,66 @@ test('without JavaScript, an unknown writer gets 404, a not-found title (not the
   expect(robots?.length ?? 0).toBeGreaterThanOrEqual(1)
 })
 
-test('an unknown writer: 404, "Writer not found · Quilltip", one h1, and a link to the article search', async ({
+test('an unknown writer: 404, "Writer not found · Quilltip", the shell 404 with one h1, and one way back to reading', async ({
   page,
 }) => {
   const response = await page.goto('/qzz-not-a-writer-0000')
   expect(response?.status()).toBe(404)
   const main = page.getByRole('main')
   await expect(
-    main.getByRole('heading', { level: 1, name: 'No writer by that name.' })
+    main.getByRole('heading', { level: 1, name: 'This page is not here' })
   ).toBeVisible()
   await expect(page).toHaveTitle('Writer not found · Quilltip')
-  expect(await headings(page)).toEqual(['No writer by that name.'])
+  expect(await headings(page)).toEqual(['This page is not here'])
   expect(await noindex(page)).toContain('noindex')
   const links = main.getByRole('link')
-  await expect(links).toHaveText([
-    'Search for articles',
-    'Browse articles',
-    'Go home',
-  ])
-  await expect(
-    main.getByRole('link', { name: 'Search for articles', exact: true })
-  ).toHaveAttribute('href', '/articles#reading-room-search')
-  // No search field of its own any more: the link goes to the article search.
+  await expect(links).toHaveText(['Go to reading'])
+  await expect(links).toHaveAttribute('href', '/')
   await expect(main.getByRole('searchbox')).toHaveCount(0)
   console.log(`writer 404 tree: ${JSON.stringify(await main.ariaSnapshot())}`)
 
-  await main
-    .getByRole('link', { name: 'Search for articles', exact: true })
-    .click()
-  await expect(page).toHaveURL(/\/articles#reading-room-search$/)
-  const search = page.getByRole('searchbox', {
-    name: 'Search articles',
-    exact: true,
-  })
-  await expect(search).toBeVisible()
-  await expect(search).toBeInViewport()
-  console.log(
-    `after the search link: title ${JSON.stringify(await page.title())}, focus ${await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)}`
-  )
+  await links.click()
+  await expect(page).toHaveURL((url) => url.pathname === '/')
+  await expect(page).not.toHaveTitle(/not found/i)
 })
 
 for (const width of [375, 768, 1440])
-  test(`the writer page's links read and tab in one order at ${width}px: Search for articles first`, async ({
+  test(`the unknown writer's one way back is visible and reached by Tab at ${width}px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 900 })
     await page.goto('/qzz-not-a-writer-0000')
     const main = page.getByRole('main')
     await expect(
-      main.getByRole('heading', { level: 1, name: 'No writer by that name.' })
+      main.getByRole('heading', { level: 1, name: 'This page is not here' })
     ).toBeVisible()
-    // The label above the heading names the state in the title's words.
-    await expect(
-      main.getByText('Writer not found', { exact: true })
-    ).toBeVisible()
-    const order = await main.getByRole('link').evaluateAll((links) =>
-      links.map((link) => {
-        const box = link.getBoundingClientRect()
-        return {
-          name: (link.textContent ?? '').trim(),
-          top: Math.round(box.top),
-          left: Math.round(box.left),
-          tabIndex: (link as HTMLElement).tabIndex,
-        }
-      })
+    const links = await main.getByRole('link').evaluateAll((all) =>
+      all.map((link) => ({
+        name: (link.textContent ?? '').trim(),
+        tabIndex: (link as HTMLElement).tabIndex,
+      }))
     )
-    // Focus follows the document order (no positive tabindex), and the links
-    // appear in that order on screen: top to bottom, or left to right.
-    expect(order.map((link) => link.name)).toEqual([
-      'Search for articles',
-      'Browse articles',
-      'Go home',
-    ])
-    for (const link of order) expect(link.tabIndex).toBe(0)
-    for (let i = 1; i < order.length; i += 1) {
-      const [a, b] = [order[i - 1]!, order[i]!]
-      expect(
-        b.top > a.top || (b.top === a.top && b.left > a.left),
-        `${a.name} before ${b.name}`
-      ).toBe(true)
-    }
-    console.log(`writer page links at ${width}px: ${JSON.stringify(order)}`)
+    expect(links).toEqual([{ name: 'Go to reading', tabIndex: 0 }])
+    await expect(
+      main.getByRole('link', { name: 'Go to reading' })
+    ).toBeInViewport()
+    console.log(`unknown writer links at ${width}px: ${JSON.stringify(links)}`)
   })
 
-test('an unknown article under a real writer: 404, "Page not found · Quilltip", one h1', async ({
+test('an unknown article under a real writer: the shell 404, "Page not found · Quilltip", one h1, noindex', async ({
   page,
 }) => {
   const response = await page.goto(`/${FIXTURE_WRITER}/no-such-article-0000`)
   expect(response?.status()).toBe(404)
   await expect(
-    page.getByRole('heading', { level: 1, name: 'This page is missing.' })
+    page.getByRole('heading', { level: 1, name: 'This page is not here' })
   ).toBeVisible()
   await expect(page).toHaveTitle('Page not found · Quilltip')
-  expect(await headings(page)).toEqual(['This page is missing.'])
+  expect(await headings(page)).toEqual(['This page is not here'])
   expect(await noindex(page)).toContain('noindex')
-  const main = page.getByRole('main')
-  await expect(main.getByRole('link')).toHaveText([
-    'Go home',
-    'Browse articles',
-  ])
-  console.log(`article 404 tree: ${JSON.stringify(await main.ariaSnapshot())}`)
+  await expect(
+    page.getByRole('main').getByRole('link', { name: 'Go to reading' })
+  ).toHaveAttribute('href', '/')
 })
 
 test('any other unknown address: 404, "Page not found · Quilltip"', async ({
@@ -165,14 +125,12 @@ async function titleElements(page: Page) {
     .evaluateAll((tags) => tags.map((tag) => tag.textContent))
 }
 
-test('an unknown writer served the prerendered site 404, as the host serves it: one title, kept after hydration, and the next page owns its title', async ({
+test('an unknown writer served the prerendered site 404, as the host serves it: one title, kept after load, and the next page owns its title', async ({
   page,
 }) => {
-  // The deployed host answers every missing URL with the prerendered site
-  // 404, and the writer screen is chosen in the browser from the address.
-  // On the live site the tab went back to "Page not found" after hydration:
-  // React rewrote the site's title after the screen had set its own. Serve
-  // that page at a writer address.
+  // A host that answers a missing URL with the prerendered site 404. That
+  // page is server HTML with no client code: at a writer address it keeps
+  // its own words and its one title.
   await page.route('**/qzz-not-a-writer-0000', async (route) => {
     const siteNotFound = await route.fetch({
       url: new URL('/qa-missing-route/deep/path', route.request().url()).href,
@@ -183,21 +141,19 @@ test('an unknown writer served the prerendered site 404, as the host serves it: 
   expect(response?.status()).toBe(404)
   const main = page.getByRole('main')
   await expect(
-    main.getByRole('heading', { level: 1, name: 'No writer by that name.' })
+    main.getByRole('heading', { level: 1, name: 'This page is missing.' })
   ).toBeVisible()
   await page.waitForLoadState('networkidle')
-  await expect(page).toHaveTitle('Writer not found · Quilltip')
-  // One title, still the writer's once hydration and late updates settle.
   await page.waitForTimeout(2_000)
-  expect(await titleElements(page)).toEqual(['Writer not found · Quilltip'])
-  expect(await headings(page)).toEqual(['No writer by that name.'])
+  expect(await titleElements(page)).toEqual(['Page not found · Quilltip'])
+  expect(await headings(page)).toEqual(['This page is missing.'])
 
-  // Away from the 404 in the app: the destination's title is the only one.
-  await main.getByRole('link', { name: 'Browse articles', exact: true }).click()
-  await expect(page).toHaveURL(/\/articles$/)
+  // Away from the 404: the destination's title is the only one.
+  await main.getByRole('link', { name: 'Go home', exact: true }).click()
+  await expect(page).toHaveURL((url) => url.pathname === '/')
   await expect(page).not.toHaveTitle(/not found/i)
   const destination = await titleElements(page)
-  console.log(`after leaving the writer 404: ${JSON.stringify(destination)}`)
+  console.log(`after leaving the site 404: ${JSON.stringify(destination)}`)
   expect(destination).toHaveLength(1)
   expect(destination[0]).toBe(await page.title())
 })

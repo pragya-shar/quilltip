@@ -4,11 +4,13 @@ import { authTables } from '@convex-dev/auth/server'
 import { nftChainFields, nftTransferChainFields } from './lib/chain/nftSchema'
 import { chainTables, tabTables, tipChainFields } from './lib/chain/schema'
 import { lifetimeTotalsFields } from './lib/lifetimeTotalsFields'
+import { confirmationTables } from './schema/confirmations'
 import { countsTables } from './schema/counts'
 import { passagesTables } from './schema/passages'
 import { passkeyTables } from './schema/passkeys'
 import { practiceTables } from './schema/practice'
 import { sponsorTables } from './schema/sponsor'
+import { tokensTables } from './schema/tokens'
 import { writeTables } from './schema/write'
 
 /** The XLM presets that v1 tip intents recorded (`amountXlm`). */
@@ -180,6 +182,8 @@ export default defineSchema({
     .index('by_author_updated_at', ['authorId', 'updatedAt'])
     .index('by_published', ['published'])
     .index('by_author_published', ['authorId', 'published']) // Composite for author's published articles
+    // The writer page: a writer's published articles, newest publication first.
+    .index('by_author_published_date', ['authorId', 'published', 'publishedAt'])
     .index('by_author_published_updated_at', [
       'authorId',
       'published',
@@ -896,8 +900,10 @@ export default defineSchema({
   ...tabTables,
   ...passagesTables,
   ...passkeyTables,
+  ...confirmationTables,
   ...countsTables,
   ...sponsorTables,
   ...practiceTables,
+  ...tokensTables,
   ...writeTables,
 })

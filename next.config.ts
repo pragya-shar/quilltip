@@ -8,11 +8,21 @@ import {
 } from './lib/routing/legacyWriterPage'
 import { signInPathFromRoutes } from './lib/routing/signInPath'
 import { walletConnectProjectId } from './lib/stellar/v2/walletconnect-gate'
+import { StrKey } from '@stellar/stellar-sdk'
+import { checkTokenSetting } from './lib/payments/tokenSetting'
 
 // WalletConnect is on with a Reown project ID and off without one
 // (lib/stellar/v2/walletconnect-gate.ts). A malformed ID stops the build,
 // the dev server and `next start`.
 walletConnectProjectId(process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID)
+
+// The token a balance tip moves is the network's native one, committed per
+// network (lib/payments/tokenSetting.ts). An override that is set but is not
+// a contract id stops the build, the dev server and `next start`.
+checkTokenSetting(
+  { NEXT_PUBLIC_TOKEN_CONTRACT_ID: process.env.NEXT_PUBLIC_TOKEN_CONTRACT_ID },
+  (id) => StrKey.isValidContract(id)
+)
 
 const withBundleAnalyzer = bundleAnalyzer({
   enabled: process.env.ANALYZE === 'true',
@@ -30,7 +40,7 @@ const nextConfig: NextConfig = {
     // (50 KB), removing a few legacy pages split the code every page shares
     // into one more file: +0.9 KB gzip on every route. At 80 KB every
     // measured route's first load is smaller, the in-app moves fetch no
-    // more, and the build's client JS grows by about 6% (later-loaded
+    // more, and the build's client JS grows by about 8% (later-loaded
     // files a few KB larger). An experimental Turbopack option, measured on
     // Next.js 16.4.6 (figures in the pull request that set it): measure
     // again at a Next.js upgrade.
@@ -59,6 +69,16 @@ const nextConfig: NextConfig = {
   // Put page metadata in <head> for every client, not only Next's built-in bot
   // list, so all crawlers and link previews see article titles and tags. Pages
   // that set metadata already await the same data, so nothing is delayed.
+  // Today and the Shelf read the article route's client-reference manifest
+  // on the server (shell/articleRouteFiles.ts), so it ships with them.
+  outputFileTracingIncludes: {
+    '/': [
+      '.next/server/app/(app)/(public)/[[]username]/[[]slug]/page_client-reference-manifest.js',
+    ],
+    '/shelf': [
+      '.next/server/app/(app)/(public)/[[]username]/[[]slug]/page_client-reference-manifest.js',
+    ],
+  },
   htmlLimitedBots: /.*/,
   // Playwright's default base URL is http://127.0.0.1:3100. `next dev` serves
   // its client bundles only to allowed hosts, so without this a page opened on

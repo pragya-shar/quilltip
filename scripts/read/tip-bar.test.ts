@@ -4,7 +4,10 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('next/navigation', () => ({ usePathname: () => '/tomas/ledger' }))
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/tomas/ledger',
+  useRouter: () => ({ push: () => {} }),
+}))
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
 vi.mock('@/shell/Dock', async () => {
@@ -90,6 +93,8 @@ const live = (tip: TipController): LiveTipValue => ({
   short: (m) => ({ ...m, display: formatMoney(m.cents, { short: true }) }),
   // As LiveTip works it out.
   outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
+  keyHold: 'unknown',
+  keyCause: null,
 })
 
 let root: Root
@@ -243,12 +248,14 @@ describe('rule 1: one press, one tip, for what the button shows', () => {
     expect(sent[0]?.passage).toEqual(LINE)
   })
 
-  it('Sent returns to idle after 1600 ms', () => {
+  it('Sent returns to idle after 3 s', () => {
     const sentTip = controller({
       state: { phase: 'sent', requestId: 'r4', amount: money(100) },
     })
     render({ live: live(sentTip) })
-    act(() => vi.advanceTimersByTime(1600))
+    act(() => vi.advanceTimersByTime(2900))
+    expect(sentTip.reset).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(200))
     expect(sentTip.reset).toHaveBeenCalledTimes(1)
   })
 
@@ -472,7 +479,7 @@ describe('a throw in the lazy code while a tip is on its way', () => {
       heldPhase: { phase: 'sending', requestId: 'r1', amount: money(100) },
       onRetryLive: () => void retries.push(1),
     })
-    expect(text()).toContain('Checking your tip $1.00')
+    expect(text()).toContain('Checking your tip $1')
     expect(text()).not.toContain('did not load')
     expect(text()).not.toContain('not charged')
     expect(button()).toBeNull()
@@ -486,7 +493,7 @@ describe('a throw in the lazy code while a tip is on its way', () => {
     expect(retries).toEqual([1])
     // Reloaded, the control is drawn idle: still checking, still no press.
     render({ live: live(controller()), liveFailed: false })
-    expect(text()).toContain('Checking your tip $1.00')
+    expect(text()).toContain('Checking your tip $1')
     expect(button()).toBeNull()
   })
 })
@@ -501,6 +508,187 @@ describe('rule 4: the button names its amount', () => {
     render({ live: null })
     expect(text()).toContain('Tip Tomás')
     expect(text()).toContain('$1')
+  })
+})
+
+describe('a balance and this device not set up: the key check decides', () => {
+  const deviceLive = (
+    keyHold: LiveTipValue['keyHold'],
+    over: { keyCause?: LiveTipValue['keyCause']; available?: unknown } = {}
+  ): LiveTipValue => ({
+    ...live(controller({ unavailable: 'device' })),
+    balance: {
+      status: 'ready',
+      limits: null,
+      available: 'available' in over ? over.available : money(500),
+    } as never,
+    keyHold,
+    keyCause: over.keyCause ?? null,
+  })
+  const held = () =>
+    host.querySelector<HTMLButtonElement>('[data-when="held"] button')!
+  let opened: string[]
+  let openedProps: Record<string, unknown>[]
+  let assigned: string[]
+  beforeEach(async () => {
+    opened = []
+    openedProps = []
+    assigned = []
+    const { sheetStack } = await import('@/shell/sheetStack')
+    vi.spyOn(sheetStack, 'open').mockImplementation(((
+      id: string,
+      props: Record<string, unknown>
+    ) => {
+      opened.push(id)
+      openedProps.push(props)
+    }) as never)
+    vi.spyOn(window.location, 'assign').mockImplementation((href) => {
+      assigned.push(String(href))
+    })
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  it('while the check runs, the set-up words stay and a press waits for the answer', async () => {
+    render({ live: deviceLive('checking'), passage: LINE })
+    expect(held().textContent).toBe('Set up to tip $1')
+    act(() => held().click())
+    expect(opened).toEqual([])
+    expect(assigned).toEqual([])
+    // The answer: cannot. The waiting press opens the choices.
+    render({ live: deviceLive('no') })
+    expect(opened).toEqual(['read-no-key-tip'])
+  })
+
+  it('"yes": the set-up', async () => {
+    render({ live: deviceLive('yes'), passage: LINE })
+    expect(held().textContent).toBe('Set up to tip $1')
+    // The set-up opens in place, on this page.
+    act(() => held().click())
+    expect(opened).toEqual(['quick-tips'])
+    expect(assigned).toEqual([])
+  })
+
+  it('"no": the tip words, and the press opens the choices, never a set-up', async () => {
+    render({ live: deviceLive('no'), passage: LINE })
+    expect(held().textContent).toBe('Tip this line $1')
+    act(() => held().click())
+    expect(opened).toEqual(['read-no-key-tip'])
+    expect(assigned).toEqual([])
+  })
+
+  it('"unknown" (not checked): the set-up, never the choices', () => {
+    render({ live: deviceLive('unknown'), passage: LINE })
+    expect(held().textContent).toBe('Set up to tip $1')
+    act(() => held().click())
+    expect(opened).toEqual(['quick-tips'])
+  })
+
+  it('a waiting press acts once: a later answer opens nothing more', () => {
+    render({ live: deviceLive('checking'), passage: LINE })
+    act(() => held().click())
+    render({ live: deviceLive('no') })
+    expect(opened).toEqual(['read-no-key-tip'])
+    // The check runs again for another device kind and answers again.
+    render({ live: deviceLive('checking') })
+    render({ live: deviceLive('no') })
+    expect(opened).toEqual(['read-no-key-tip'])
+  })
+
+  it('a waiting press opens nothing once the bar no longer offers the set-up', () => {
+    render({ live: deviceLive('checking'), passage: LINE })
+    act(() => held().click())
+    // The reader's state moved on (signed out, a key made, ...).
+    render({
+      live: { ...deviceLive('no'), tip: controller({ unavailable: null }) },
+    })
+    expect(opened).toEqual([])
+    expect(assigned).toEqual([])
+    // Never silent: the bar says nothing was sent.
+    expect(text()).toContain('Nothing sent')
+  })
+
+  it('another reader signing in while a press waits: it opens nothing for them', async () => {
+    const KEY = '__convexAuthJWT_httpsxconvexcloud'
+    const token = (sub: string) =>
+      `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, '')}.s`
+    const { paymentsStore } = await import('@/lib/payments/store')
+    process.env.NEXT_PUBLIC_CONVEX_URL = 'https://x.convex.cloud'
+    localStorage.setItem(KEY, token('u1|s1'))
+    act(() => paymentsStore.readSession())
+    try {
+      render({ live: deviceLive('checking'), passage: LINE })
+      act(() => held().click())
+      // Another reader's token in this browser before the answer.
+      localStorage.setItem(KEY, token('u2|s2'))
+      act(() => paymentsStore.readSession())
+      render({ live: deviceLive('no') })
+      act(() => vi.advanceTimersByTime(6000))
+      expect(opened).toEqual([])
+      expect(assigned).toEqual([])
+    } finally {
+      localStorage.removeItem(KEY)
+      act(() => paymentsStore.readSession())
+      delete process.env.NEXT_PUBLIC_CONVEX_URL
+    }
+  })
+
+  it('after one press ran out its wait, the next press waits again', async () => {
+    render({ live: deviceLive('checking'), passage: LINE })
+    act(() => held().click())
+    act(() => vi.advanceTimersByTime(5100))
+    expect(held().hasAttribute('data-loading')).toBe(false)
+    act(() => vi.advanceTimersByTime(500))
+    act(() => held().click())
+    act(() => vi.advanceTimersByTime(100))
+    // Still waiting for the check: the wait's own limit starts afresh.
+    expect(held().hasAttribute('data-loading')).toBe(true)
+  })
+
+  it('a check that never answers holds the press 5 s at most, then the set-up', async () => {
+    render({ live: deviceLive('checking'), passage: LINE })
+    act(() => held().click())
+    act(() => vi.advanceTimersByTime(4900))
+    expect(opened).toEqual([])
+    act(() => vi.advanceTimersByTime(200))
+    // The set-up opens in place, on this page.
+    expect(opened).toEqual(['quick-tips'])
+    expect(assigned).toEqual([])
+  })
+
+  it('the sheet gets the cause, and the balance words unless the balance is $0', () => {
+    render({
+      live: deviceLive('no', { keyCause: 'no-storage', available: null }),
+      passage: LINE,
+    })
+    act(() => held().click())
+    expect(openedProps[0]).toMatchObject({ cause: 'no-storage', funded: true })
+    // Above $0 but under the tip: still the balance words.
+    render({
+      live: deviceLive('no', { keyCause: 'no-lock', available: money(50) }),
+    })
+    act(() => vi.advanceTimersByTime(500))
+    act(() => held().click())
+    expect(openedProps[1]).toMatchObject({ cause: 'no-lock', funded: true })
+    render({ live: deviceLive('no', { available: money(0) }) })
+    act(() => vi.advanceTimersByTime(500))
+    act(() => held().click())
+    expect(openedProps[2]).toMatchObject({ cause: null, funded: false })
+  })
+})
+
+describe("the choices sheet's title", () => {
+  it('names the line, or the writer when no line is chosen', async () => {
+    const { declaredSheet } = await import('@/shell/sheets')
+    const title = declaredSheet('read-no-key-tip')!.title as (
+      p: unknown
+    ) => string
+    const base = {
+      amount: { cents: 100, display: '$1' },
+      writerFirstName: 'Tomás',
+    }
+    expect(title({ ...base, line: 'A line.' })).toBe('Tip this line $1')
+    expect(title({ ...base, line: null })).toBe('Tip Tomás $1')
+    expect(title({ ...base, line: null, amount: null })).toBe('Tip Tomás')
   })
 })
 

@@ -10,7 +10,7 @@
 import type { FunctionReturnType } from 'convex/server'
 import type { api } from '@/convex/_generated/api'
 import { baseUnitsToCents, convertedMoney, money, tipAmount } from './money'
-import type { OutboxEntry } from './outbox'
+import { NO_ANSWER_MS, type OutboxEntry } from './outbox'
 import { acceptsTabTipsAt } from './tab-state'
 import type {
   ActivityItem,
@@ -152,6 +152,35 @@ export function unansweredEntries(
   return outbox.filter((e) => !accepted.has(e.requestId))
 }
 
+/**
+ * Per article, the reader's tips with no outcome yet, one entry per tip: an
+ * outbox entry the server does not list as accepted, with no end reported
+ * for any of its ids, and not waiting for its reader's press. Each entry
+ * holds that tip's ids (its first, the ids between, its current one), so a
+ * surface can drop its own control's tip by any id and count the rest.
+ */
+export function pendingByArticle(
+  entries: OutboxEntry[],
+  acceptedIds: readonly string[],
+  ended: (requestId: string) => boolean
+): Record<string, string[][]> {
+  const accepted = new Set(acceptedIds)
+  const out: Record<string, string[][]> = {}
+  for (const entry of entries) {
+    if (entry.waiting) continue
+    const ids = [
+      ...new Set([
+        ...(entry.originId ? [entry.originId] : []),
+        ...(entry.pastIds ?? []),
+        entry.requestId,
+      ]),
+    ]
+    if (ids.some((id) => accepted.has(id) || ended(id))) continue
+    ;(out[entry.articleId] ??= []).push(ids)
+  }
+  return out
+}
+
 function utcDay(now: number): string {
   return new Date(now).toISOString().slice(0, 10)
 }
@@ -164,10 +193,19 @@ export function balanceViewOf(input: {
   device: DeviceState
   /** The device state in detail, for the tip button's words. */
   deviceKind?: BalanceView['deviceKind']
+  /** Whether this browser has a lock across tabs (`crossTabLocksSupported`). */
+  locks?: boolean
   online: boolean
   now: number
   /** When the figures were last known current (`useAsOf`). */
   asOf?: number | null
+  /**
+   * While tips are paused because the session's price is too far from the
+   * one this device remembers (lib/payments/signBounds.ts): that remembered
+   * price. The figures are converted at it, never at a price this device
+   * refuses to sign at.
+   */
+  pausedPriceUsd?: number | null
 }): BalanceView {
   const { session } = input
   const base: BalanceView = {
@@ -177,6 +215,12 @@ export function balanceViewOf(input: {
     deviceReady: false,
     device: input.device,
     deviceKind: input.deviceKind ?? null,
+    deviceCause:
+      input.deviceKind === 'storage-unavailable'
+        ? input.locks === false
+          ? 'no-lock'
+          : 'no-storage'
+        : null,
     limits: null,
     amounts: [],
     noAmountReason: null,
@@ -203,12 +247,17 @@ export function balanceViewOf(input: {
   if (session === undefined) return base
   // The price the conversion uses, the same one the server's figure used.
   // Floored to four decimals of a dollar, as every conversion is.
-  const read =
+  const server =
     session.prices[0] &&
     session.prices[0].usd > 0 &&
     Number.isFinite(session.prices[0].usd)
       ? session.prices[0]
       : null
+  // Paused: the last price this device accepts, not the session's.
+  const read =
+    server && input.pausedPriceUsd
+      ? { ...server, usd: input.pausedPriceUsd }
+      : server
   const priceView = read
     ? {
         perToken: money(Math.floor(read.usd * 10_000 + 1e-6) / 100),
@@ -345,11 +394,15 @@ export function activityItemOf(
 }
 
 /** A tip of this browser the server has not answered yet. */
-export function sendingItemOf(entry: OutboxEntry): ActivityItem {
+
+export function sendingItemOf(entry: OutboxEntry, now = 0): ActivityItem {
+  const kept = !entry.meta.articleTitle && !entry.meta.writerName
   return {
     id: `sending:${entry.requestId}`,
     requestId: entry.requestId,
     role: 'reader',
+    // A tip kept through a sign-out keeps no words of its own: a plain
+    // title, and no writer.
     counterparty: { name: entry.meta.writerName, username: null },
     article: {
       id: entry.articleId,
@@ -370,6 +423,11 @@ export function sendingItemOf(entry: OutboxEntry): ActivityItem {
     at: entry.createdAt,
     lagging: false,
     ...(entry.waiting ? { waiting: true as const } : {}),
+    ...(kept ? { kept: true as const } : {}),
+    // A signed tip with no answer after NO_ANSWER_MS is being checked.
+    ...(!entry.waiting && entry.submit && now - entry.createdAt > NO_ANSWER_MS
+      ? { checking: true as const }
+      : {}),
     txHash: null,
     exact: null,
   }
@@ -389,7 +447,7 @@ export function readerItemsOf(input: {
   const sending = unansweredEntries(input.outbox, input.session)
     .filter((e) => !listed.has(e.requestId))
     .sort((a, b) => b.createdAt - a.createdAt)
-    .map(sendingItemOf)
+    .map((entry) => sendingItemOf(entry, input.now))
   return [...sending, ...input.entries.map((e) => activityItemOf(e, input.now))]
 }
 

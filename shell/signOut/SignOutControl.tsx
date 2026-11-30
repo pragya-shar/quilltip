@@ -18,6 +18,9 @@ type SignOutControlProps = {
   /** The packages' warnings by default (shell/signOut/<package>.ts). */
   warnings?: readonly SignOutWarning[]
   limitMs?: number
+  /** The button's weight: secondary by default; quiet where another
+   * action on the screen must lead (the confirm sheet's "Not you?"). */
+  variant?: 'secondary' | 'quiet'
 }
 
 /**
@@ -40,6 +43,7 @@ export function SignOutControl({
   onSignedOut,
   warnings,
   limitMs,
+  variant = 'secondary',
 }: SignOutControlProps) {
   const viewer = useSignOutViewer()
   // Who is signing out, asked when the sign-out starts, for the actions
@@ -110,7 +114,7 @@ export function SignOutControl({
   return (
     <>
       <Button
-        variant="secondary"
+        variant={variant}
         loading={checking || (leaving && !said)}
         onClick={() => void start()}
       >

@@ -149,6 +149,15 @@ export function acceptorKeyOf(secret: string | undefined): SecretState {
 }
 
 /**
+ * True while `SETTLEMENT_ENABLED` is not `true`: the Tab's readiness cause
+ * `settlement_off`. A first practice grant is refused then, and the
+ * signed-out offer says `none` (`convex/practiceOffer.ts`).
+ */
+export function settlementOff(env: EnvLike): boolean {
+  return env.SETTLEMENT_ENABLED?.trim() !== 'true'
+}
+
+/**
  * Pure evaluation over the environment and the cached chain config. With
  * `now` (the server clock, from an operation that adds funds or
  * acceptances) the Tab's state must also be recent by the clock
@@ -161,7 +170,7 @@ export function evaluateTabReadiness(
 ): TabReadiness {
   const chain = readChainEnv(env)
   const causes: TabReadinessCause[] = []
-  if (env.SETTLEMENT_ENABLED?.trim() !== 'true') causes.push('settlement_off')
+  if (settlementOff(env)) causes.push('settlement_off')
 
   const current =
     !!config &&

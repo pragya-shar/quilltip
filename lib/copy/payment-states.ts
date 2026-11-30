@@ -396,6 +396,40 @@ export const HELP_LABEL = 'Get help'
 export const FAILURE_COPY = {
   /** The client knows the transaction never left: simulation or send refused it. */
   notSent: { title: 'Not sent', detail: 'Nothing was sent.' },
+  /** This browser has no Web Locks, so it cannot keep a quick-tips key. */
+  noQuickTipsHere: {
+    title: 'Not sent',
+    detail:
+      'This browser cannot use quick tips. An updated browser can. Nothing was sent.',
+  },
+  /** Another page of this browser is setting up quick tips for the reader. */
+  quickTipsInProgress: {
+    title: 'Not sent',
+    detail:
+      'Quick tips are being set up in another Quilltip tab. Finish there, or close that tab. Nothing was sent.',
+  },
+  /** A request of this reader's may still register its key. */
+  quickTipsConfirming: {
+    title: 'Not sent',
+    detail:
+      'Quick tips on this device are still being confirmed. This usually takes a few minutes. Nothing was sent.',
+  },
+  /** The wallet's approval came back after the request's time bound. */
+  quickTipsTooLate: {
+    title: 'Not sent',
+    detail: 'The approval came back too late, so nothing was sent.',
+  },
+  /** The request's note could not be saved, so it was not sent. */
+  quickTipsNotSaved: {
+    title: 'Not sent',
+    detail:
+      'This browser could not save what quick tips need. Nothing was sent.',
+  },
+  /** The locks across pages were not had this time. */
+  quickTipsBusy: {
+    title: 'Not sent',
+    detail: 'Another Quilltip tab is busy with quick tips. Nothing was sent.',
+  },
   notSentBusy: {
     title: 'Stellar testnet is busy',
     detail: 'Stellar testnet did not accept it. Try again in a minute.',
@@ -407,6 +441,17 @@ export const FAILURE_COPY = {
       'Nothing was sent and no payment was made. Try again. If it fails again, reload the page.',
   },
 } as const
+
+/**
+ * Another Quilltip tab holds the reader's quick tips setup: `words` names
+ * when to try again here (`heldElsewhereWords` in lib/addMoney/words.ts).
+ */
+export function quickTipsHeldElsewhere(words: string): {
+  title: string
+  detail: string
+} {
+  return { title: 'Not sent', detail: words }
+}
 
 /**
  * Wallet failures while signing. Titles are fixed; wallet text is never
@@ -504,6 +549,10 @@ export const TAB_REFUSAL_COPY = {
     title: 'Your tab balance is being checked',
     detail:
       'Quick tips are paused until it matches Stellar again. Tip from your wallet for now.',
+  },
+  giftToppingUp: {
+    title: 'Practice money is topping up',
+    detail: 'Try again tomorrow.',
   },
   duplicate: {
     title: 'This tip was already sent',

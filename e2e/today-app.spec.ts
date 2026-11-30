@@ -27,8 +27,8 @@ const TODAY = {
 const REDIRECTS = [
   { from: '/articles', to: '/' },
   { from: '/articles?page=2&tag=stories', to: '/' },
-  { from: '/articles?search=lamp', to: '/' },
-  { from: '/articles?q=lamp', to: '/' },
+  { from: '/articles?search=lamp', to: '/search?q=lamp' },
+  { from: '/articles?q=lamp&page=2', to: '/search?q=lamp' },
   { from: '/demo/write', to: '/write' },
 ]
 
@@ -121,7 +121,7 @@ test.describe('with script', () => {
     const legacy = prefetched.filter(
       (pathname) =>
         pathname !== '/' &&
-        !/^\/(shelf|search|pocket|you|signin|system)\b/.test(pathname)
+        !/^\/(shelf|search|pocket|you|signin|system|write)\b/.test(pathname)
     )
     expect(legacy).toEqual([])
   })

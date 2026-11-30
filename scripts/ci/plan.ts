@@ -7,7 +7,8 @@
  *   bun scripts/ci/plan.ts --github ...                  also write job outputs
  *   bun scripts/ci/plan.ts --github --outputs-only ...   outputs, no job summary
  *   bun scripts/ci/plan.ts --event <name> --draft <bool> --full-label <bool>
- *     --attempt <n> --base <rev> [--head <rev>]          the plan this run gets
+ *     --attempt <n> [--draft-now <true|false|>] --base <rev> [--head <rev>]
+ *                                                        the plan this run gets
  *   bun scripts/ci/plan.ts --inputs                      print each suite's inputs
  *
  * Each job group has a set of inputs. A group runs when a changed file is one
@@ -360,6 +361,28 @@ export function modeFor(e: RunEvent): Mode {
       reason: `re-run of every job (attempt ${e.attempt})`,
     }
   return { kind: 'changes' }
+}
+
+/** Whether the pull request is a draft now, and where that was read. */
+export type DraftState = { draft: boolean; source: 'api' | 'event' }
+
+/**
+ * The pull request's draft state for this run. `readNow` is what the
+ * workflow's first step read from the GitHub API (`true`, `false`, or
+ * nothing when it failed). The event payload is the state when the event
+ * was sent: a push and a "ready" mark seconds apart start two runs in one
+ * concurrency group, and the one that survives may carry `draft: true` for
+ * a pull request that is already ready. Only when the API gave no answer
+ * does the payload decide, which at worst plans a draft run that Required
+ * fails.
+ */
+export function draftState(
+  payloadDraft: boolean,
+  readNow: string | undefined
+): DraftState {
+  if (readNow === 'true') return { draft: true, source: 'api' }
+  if (readNow === 'false') return { draft: false, source: 'api' }
+  return { draft: payloadDraft, source: 'event' }
 }
 
 /** Every planned job off: what a draft pull request runs. */
@@ -1042,10 +1065,18 @@ async function main(argv: string[]): Promise<void> {
   let plan: Plan
   let changes: Change[] = []
   const event = value('--event')
+  const payloadDraft = value('--draft') === 'true'
+  // On a pull request with --draft-now, the draft state is the API's
+  // answer when there is one (draftState); Required reads the same value
+  // from the `draft` output.
+  const draft: DraftState | null =
+    event === 'pull_request' && argv.includes('--draft-now')
+      ? draftState(payloadDraft, value('--draft-now'))
+      : null
   const mode: Mode | null = event
     ? modeFor({
         event,
-        draft: value('--draft') === 'true',
+        draft: draft ? draft.draft : payloadDraft,
         fullLabel: value('--full-label') === 'true',
         attempt: Number(value('--attempt') ?? '1') || 1,
       })
@@ -1072,13 +1103,18 @@ async function main(argv: string[]): Promise<void> {
 
   const check = shardCheck()
   plan = withShardCheck(plan, check.problems, check.unsharded)
-  const text = `${table(plan)}\n\n${changes.length} changed files.`
+  const text =
+    `${table(plan)}\n\n${changes.length} changed files.` +
+    (draft
+      ? `\nDraft: ${draft.draft ? 'yes' : 'no'} (from the ${draft.source === 'api' ? 'API' : 'event'}).`
+      : '')
   console.log(text)
   if (argv.includes('--github')) {
     const out = process.env.GITHUB_OUTPUT
     const summary = process.env.GITHUB_STEP_SUMMARY
     if (!out) throw new Error('GITHUB_OUTPUT is not set')
     const lines = Object.entries(outputs(plan)).map(([k, v]) => `${k}=${v}`)
+    if (draft) lines.push(`draft=${draft.draft}`)
     appendFileSync(out, `${lines.join('\n')}\n`)
     if (summary && !argv.includes('--outputs-only'))
       appendFileSync(summary, `### What this change runs\n\n${text}\n`)

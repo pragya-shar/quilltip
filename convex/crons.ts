@@ -21,6 +21,14 @@ crons.interval(
   {}
 )
 
+// Forget per-caller and per-person passkey limits a day after their window.
+crons.interval(
+  'prune passkey limits',
+  { hours: 6 },
+  internal.passkeys.pruneLimits,
+  {}
+)
+
 // Restart passkey account deploys whose attempt died while it held the row.
 crons.interval(
   'sweep stuck passkey deploys',
@@ -154,6 +162,16 @@ crons.interval(
   'check sponsor readiness',
   { minutes: 10 },
   internal.sponsor.checkReadiness,
+  {}
+)
+
+// Fenced tab accounts (events possibly handled out of chain order):
+// reconcile them against the contract (convex/chain/tabReconcile.ts
+// reconcileFenced), a few a call, each fence a bounded number of times.
+crons.interval(
+  'reconcile fenced tab accounts',
+  { minutes: 5 },
+  internal.chain.tabReconcile.reconcileFenced,
   {}
 )
 

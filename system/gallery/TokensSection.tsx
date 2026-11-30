@@ -33,7 +33,7 @@ const TYPE = [
   ['ui-l', 'ui', 'Tip $1 · Row titles'],
   ['ui', 'ui', 'Default interface text'],
   ['ui-s', 'ui', 'Meta and captions · 9:38'],
-  ['ui-xs', 'ui', 'Quilltip runs on Stellar testnet. Tips are practice money.'],
+  ['ui-xs', 'ui', 'Quilltip runs on Stellar testnet. Tips have no cash value.'],
 ] as const
 
 const SPACE = [1, 2, 3, 4, 5, 6, 8, 10, 14] as const

@@ -208,12 +208,12 @@ test('a level that links to the article itself is kept; one from another site or
     )
 })
 
-test('the old layout still serves writers and the desk, so the rule applies', () => {
-  expect(tree.writer).toBe(true)
-  expect(tree.segments).toContain('write')
+test('the old layout serves the dashboard, and writers moved to the new app', () => {
+  expect(tree.writer).toBe(false)
+  expect(tree.segments).toContain('dashboard')
 })
 
-test('a rendered Today links the writer page with a plain link and articles through next/link', () => {
+test('a rendered Today links the writer page and articles through next/link, never prefetched', () => {
   const links = [...markup.matchAll(/<a\b[^>]*>/g)].map((m) => m[0])
   const pages = links
     .map((tag) => ({
@@ -222,8 +222,8 @@ test('a rendered Today links the writer page with a plain link and articles thro
     }))
     .filter((link) => link.href.startsWith('/'))
   const by = (href: string) => pages.find((p) => p.href === href)
-  // The writer's page is the old layout's: a plain link, no prefetch.
-  expect(by('/tomas')?.prefetch).toBe('none')
+  // The writer's page is the new app's: next/link, never prefetched.
+  expect(by('/tomas')?.prefetch).toBe('false')
   // Read more and the article in More to read are the new app's article
   // view: next/link, so no full page load, and never prefetched.
   for (const href of ['/tomas/what-the-ledger-kept#s-7-0', '/ama/noon'])

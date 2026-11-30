@@ -228,6 +228,20 @@ describe("the shell's outage document, for an article its page serves", () => {
     }
   })
 
+  it('is what the proxy sends for a writer page once the legacy writer page is gone', () => {
+    vi.stubEnv('QUILLTIP_LEGACY_ARTICLE_PAGE', '0')
+    vi.stubEnv('QUILLTIP_LEGACY_WRITER_PAGE', '0')
+    try {
+      expect(outageBodyFor('/tomas')).toEqual({
+        kind: 'writer',
+        body: shellOutageBody,
+      })
+      expect(outageBodyFor('/')).toBeNull()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('has one h1 with the in-page words, the way home, Try again, and no script', () => {
     const html = shell()
     expect(html.startsWith('<!doctype html><html lang="en">')).toBe(true)

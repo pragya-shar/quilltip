@@ -22,6 +22,7 @@ import { tabReadyForOperation } from './tabReadiness'
 import {
   creditAuthorEarnings,
   newRowTotalsFields,
+  roundCents,
   tabShareCents,
 } from '../authorEarnings'
 import {
@@ -646,17 +647,43 @@ export async function checkTabTip(
   if (seq > MAX_RECEIPTS_PER_PAIR) {
     tabError('TAB_RECEIPT_CAP', 'Register a new session key to keep tipping.')
   }
-  if (args.amount > readerSpendable(account)) {
-    tabError('TAB_OVER_BALANCE', 'The tab balance is too low. Top up first.')
-  }
-  if (big(key.acceptedTotal) + args.amount > big(key.spendLimit)) {
-    tabError('TAB_OVER_KEY_LIMIT', "The session key's spend limit is reached.")
-  }
   // Two pots, as the contract settles them: a granted key spends the gift
   // only, any other key the reader's own money only. Each tip is held to its
   // own pot less what that pot already owes, so every accepted tip settles in
   // full in any order.
   const pots = await potsOf(ctx, account)
+  const overKey = big(key.acceptedTotal) + args.amount > big(key.spendLimit)
+  // Practice money counted in cents (the figure the reader sees): the cents
+  // decide, and the tokens, which carry a margin for the price, must still
+  // fit the gift, the key's cap and the balance. A tip within the cents
+  // whose tokens no longer fit waits for the next grant, which restores them.
+  if (key.granted && args.amountCents !== undefined) {
+    const cents = await practiceCentsLeft(ctx, user._id)
+    if (cents !== null) {
+      if (args.amountCents > cents) {
+        tabError(
+          'TAB_OVER_GIFT',
+          'Your practice money is spent. Add money to keep tipping.'
+        )
+      }
+      if (
+        args.amount > pots.gift ||
+        overKey ||
+        args.amount > readerSpendable(account)
+      ) {
+        tabError(
+          'TAB_GIFT_TOPPING_UP',
+          'Practice money is topping up. Try again tomorrow.'
+        )
+      }
+    }
+  }
+  if (args.amount > readerSpendable(account)) {
+    tabError('TAB_OVER_BALANCE', 'The tab balance is too low. Top up first.')
+  }
+  if (overKey) {
+    tabError('TAB_OVER_KEY_LIMIT', "The session key's spend limit is reached.")
+  }
   if (key.granted) {
     if (args.amount > pots.gift) {
       tabError(
@@ -908,7 +935,7 @@ async function prepareResponse(
   }
 }
 
-async function tipRowByRequest(
+export async function tipRowByRequest(
   ctx: QueryCtx,
   requestId: string
 ): Promise<TipRow | null> {
@@ -1285,6 +1312,7 @@ export async function submitTabTip(
     acceptanceSignature,
     acceptedAt: now,
     amountCents: row.amountCents,
+    ...(check.key.granted ? { granted: true } : {}),
     ...(row.requestId ? { requestId: row.requestId } : {}),
     createdAt: now,
     updatedAt: now,
@@ -2020,6 +2048,23 @@ function unindexedOf(
   return flagNegative(paid - rangesTotal(ranges), 'pair.unindexed', {
     voucherId,
   })
+}
+
+/**
+ * The reader's practice money left in US cents (`practiceCents`): confirmed
+ * grants less granted-key tips accepted or paid. Null when the reader has
+ * never had a grant counted in cents.
+ */
+export async function practiceCentsLeft(
+  ctx: QueryCtx,
+  userId: Id<'users'>
+): Promise<number | null> {
+  const row = await ctx.db
+    .query('practiceCents')
+    .withIndex('by_user', (q) => q.eq('userId', userId))
+    .unique()
+  if (!row) return null
+  return Math.max(0, roundCents(row.grantedCents - row.spentCents))
 }
 
 /**
