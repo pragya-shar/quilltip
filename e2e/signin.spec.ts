@@ -596,6 +596,10 @@ test.describe('the kept intent marks only an account this call made', () => {
       w.releaseAuth = undefined
       held()
     })
+  // A press on a control shown as unavailable: Playwright waits for an
+  // enabled one, so the press is forced, to see that it does nothing.
+  const pressAnyway = (target: Locator) =>
+    hasTouch() ? target.tap({ force: true }) : target.click({ force: true })
   const gateHeld = (page: Page) =>
     page.waitForFunction(
       () =>
@@ -612,7 +616,7 @@ test.describe('the kept intent marks only an account this call made', () => {
     await gateHeld(page)
     const other = dialog.getByRole('button', { name: 'I have an account' })
     await expect(other).toHaveAttribute('aria-disabled', 'true')
-    await press(other)
+    await pressAnyway(other)
     await expect(
       dialog.getByRole('button', { name: 'Create account' })
     ).toBeVisible()
@@ -641,7 +645,7 @@ test.describe('the kept intent marks only an account this call made', () => {
     })
     await expect(passkey).toBeVisible()
     await expect(passkey).toHaveAttribute('aria-disabled', 'true')
-    await press(passkey)
+    await pressAnyway(passkey)
     expect(
       await page.evaluate(
         () =>
