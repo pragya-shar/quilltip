@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { SKIP_SELECTOR } from '../hooks/read/passageOffsets'
+import { SHARE_CHANGED_NOTICE } from '../lib/share/landing'
 import { ARTICLE, ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
 import {
   TIP_FINAL_REFUSAL_SHORT,
@@ -762,6 +763,50 @@ test("Share beside Keep opens the chosen line's Share sheet with its own address
     .toMatch(/^(copied|https?:\/\/[^/]+\/p\/k7m2p9qa)$/)
   await expect(keep).toHaveAttribute('aria-pressed', 'false')
   expect((await server(page)).requests).toBe(0)
+})
+
+test("a shared line's page chooses its line and places it at the reading line", async ({
+  page,
+}) => {
+  await open(page, '&shared=line')
+  const chosen = page.locator('mark.qt-mark[data-state="chosen"]')
+  await expect(chosen).toHaveText(LINES.quote)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await expect(
+    page
+      .locator('.qt-read__dock')
+      .getByRole('button', { name: 'Share', exact: true })
+  ).toBeVisible()
+  // In view, above the bar.
+  const [mark, dock] = await Promise.all([
+    chosen.first().boundingBox(),
+    page.locator('.qt-read__dock').boundingBox(),
+  ])
+  expect(mark!.y).toBeGreaterThanOrEqual(0)
+  expect(mark!.y + mark!.height).toBeLessThanOrEqual(dock!.y)
+  await expect(page.getByText(SHARE_CHANGED_NOTICE)).toHaveCount(0)
+  expect((await server(page)).requests).toBe(0)
+})
+
+test("a shared line's page chooses nothing when the text no longer reads the line, and says when it changed", async ({
+  page,
+}) => {
+  await open(page, '&shared=stale')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveCount(0)
+  await expect(page.getByText(SHARE_CHANGED_NOTICE)).toHaveCount(0)
+
+  await open(page, '&shared=changed')
+  const notice = page.getByText(SHARE_CHANGED_NOTICE)
+  await expect(notice).toBeVisible()
+  const [said, title] = await Promise.all([
+    notice.boundingBox(),
+    page.getByRole('heading', { level: 1 }).boundingBox(),
+  ])
+  expect(said!.y).toBeLessThan(title!.y)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveCount(0)
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
 })
 
 test('a failed tip says nothing was charged and takes focus', async ({

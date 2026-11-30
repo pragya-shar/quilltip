@@ -7,6 +7,7 @@ import { AppShell } from '../../../shell/AppShell'
 import { SheetHost } from '../../../shell/SheetHost'
 import { BalanceSourceContext } from '../../../shell/balance'
 import { ArticleView } from '../../../components/read/ArticleView'
+import type { SharedLanding } from '../../../lib/share/landing'
 import { toReadArticle } from '../../../components/read/readModel'
 import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
 import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
@@ -66,6 +67,37 @@ const tipTerms =
 // `?signin=sheet`: the sign-in sheet is the system fixture's stand-in,
 // declared in place of shell/sheets/signin.ts (server.mjs).
 
+// `?shared=line`: a shared line's page for the quote's last sentence;
+// `stale`: the same offsets with text the body no longer reads; `changed`:
+// the line changed since it was shared. Offsets are found in the rendered
+// body's text, as the kept line's are (convex-react.ts).
+function sharedLanding(): SharedLanding | undefined {
+  const kind = query.get('shared')
+  if (kind === 'changed') return { kind: 'changed', code: 'k7m2p9qa' }
+  if (kind !== 'line' && kind !== 'stale') return undefined
+  const body = document.createElement('div')
+  body.innerHTML = window.__READ_BODY__
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+  const text = 'It rarely remembers anyone.'
+  let seen = 0
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.parentElement?.closest('figcaption, [data-read-skip]')) continue
+    const at = node.textContent!.indexOf(text)
+    if (at >= 0)
+      return {
+        kind: 'line',
+        code: 'k7m2p9qa',
+        passage: {
+          startOffset: seen + at,
+          endOffset: seen + at + text.length,
+          text: kind === 'stale' ? 'It seldom remembers anyone.' : text,
+        },
+      }
+    seen += node.textContent!.length
+  }
+  return undefined
+}
+
 const readNext = [
   {
     id: 'next-1',
@@ -98,6 +130,7 @@ createRoot(document.getElementById('root')!).render(
             bodyHtml={window.__READ_BODY__}
             readNext={readNext}
             tipTerms={tipTerms}
+            shared={sharedLanding()}
           />
         </AppShell>
       </TippedLinesSourceContext.Provider>
