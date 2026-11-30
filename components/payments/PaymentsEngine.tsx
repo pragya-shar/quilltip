@@ -673,9 +673,11 @@ export function PaymentsEngine() {
     // One question at a time for these ids. A new set (another tip, or one
     // the session now lists as accepted) asks at once, never behind an
     // older question that may have been lost on the way; that one's answer
-    // is not read (`alive`).
-    let checking = false
-    const check = () => {
+    // is not read (`alive`). A page shown again also asks at once: the
+    // question still out is then given up, and its answer is not read.
+    let asking = 0
+    let questions = 0
+    const check = (fresh = false) => {
       if (!alive) return
       window.clearTimeout(timer)
       // The tips asked about, as they were when asked: one another tab
@@ -685,11 +687,13 @@ export function PaymentsEngine() {
       // once right after it ends; then up to every 5 minutes.
       wait = nextAskIn(asked, Date.now(), wait)
       timer = window.setTimeout(check, wait)
-      if (checking || !paymentsStore.bound(pair)) return
-      checking = true
+      if ((asking && !fresh) || !paymentsStore.bound(pair)) return
+      const mine = ++questions
+      asking = mine
       void askInGroups(ids)
         .then((byId) => {
-          if (!byId || !alive || !paymentsStore.bound(pair)) return
+          if (!byId || !alive || asking !== mine) return
+          if (!paymentsStore.bound(pair)) return
           const now = Date.now()
           for (const entry of asked) {
             let ended = conclude(entry, byId, now)
@@ -712,12 +716,12 @@ export function PaymentsEngine() {
           }
         })
         .finally(() => {
-          checking = false
+          if (asking === mine) asking = 0
         })
     }
-    // A page shown again asks at once.
+    // A page shown again asks at once, even while a question is out.
     const onShow = () => {
-      if (document.visibilityState === 'visible') check()
+      if (document.visibilityState === 'visible') check(true)
     }
     document.addEventListener('visibilitychange', onShow)
     check()
