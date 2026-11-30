@@ -2475,15 +2475,7 @@ test.describe('publishing', () => {
     expect((await account()).articles[0]!.published).toBe(false)
   })
 
-  // A known fault of the shell, not of Write: the editor renames its own
-  // address in place (shell/address.ts), and the router does not follow
-  // that rename, so the shell never sees a change of path on Write. The
-  // late face then loads under its second name only after a real change
-  // of page, and the first change of page from the editor keeps the old
-  // face. This fixture's router follows the framework on this point; the
-  // shell's change that lets the router follow the rename turns this test
-  // back on.
-  test.fixme('a late reading face: the editor keeps its face while the address changes, and a change of page upgrades it', async ({
+  test('a late reading face: the editor keeps its face while the address changes, and a change of page upgrades it', async ({
     context,
     page,
   }) => {
