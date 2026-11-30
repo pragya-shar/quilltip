@@ -415,6 +415,11 @@ export const FAILURE_COPY = {
       'Quick tips on this device are still being confirmed. This usually takes a few minutes. Nothing was sent.',
   },
   /** The request's note could not be saved, so it was not sent. */
+  /** The wallet's approval came back after the request's time bound. */
+  quickTipsTooLate: {
+    title: 'Not sent',
+    detail: 'The approval came back too late, so nothing was sent.',
+  },
   quickTipsNotSaved: {
     title: 'Not sent',
     detail:

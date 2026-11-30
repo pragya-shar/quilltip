@@ -586,14 +586,16 @@ export function useTabOperation(ctx: TabOperationContext) {
           failure:
             error.result === 'cannot-keep'
               ? FAILURE_COPY.noQuickTipsHere
-              : error.result === 'busy' || error.result === 'ended'
+              : error.result === 'busy'
                 ? FAILURE_COPY.quickTipsBusy
-                : error.result === 'not-noted'
-                  ? FAILURE_COPY.quickTipsNotSaved
-                  : error.result === 'confirming' ||
-                      error.result === 'this-page'
-                    ? FAILURE_COPY.quickTipsConfirming
-                    : FAILURE_COPY.quickTipsInProgress,
+                : error.result === 'ended'
+                  ? FAILURE_COPY.quickTipsTooLate
+                  : error.result === 'not-noted'
+                    ? FAILURE_COPY.quickTipsNotSaved
+                    : error.result === 'confirming' ||
+                        error.result === 'this-page'
+                      ? FAILURE_COPY.quickTipsConfirming
+                      : FAILURE_COPY.quickTipsInProgress,
           // A busy lock, a request out of time, or a note not saved may work
           // on a second try.
           final:

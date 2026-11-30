@@ -243,6 +243,10 @@ These three offer no Try again. When the request's note could not be saved, it s
 
 > This browser could not save what quick tips need. Nothing was sent.
 
+When the wallet's approval came back after the request's time bound, it stops with Try again:
+
+> The approval came back too late, so nothing was sent.
+
 When the locks across pages were not had this time, it stops with:
 
 > Another Quilltip tab is busy with quick tips. Nothing was sent.

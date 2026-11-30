@@ -81,7 +81,8 @@ type World = {
   tab: MyTab | null
   tips: MyTabTips
   /** 'refused': the network refuses the request after the note. */
-  send: 'sent' | 'rejected' | 'balance' | 'refused'
+  /** 'late': the wallet answers after the request's time bound. */
+  send: 'sent' | 'rejected' | 'balance' | 'refused' | 'late'
   prepareCode: string | null
   listeners: Set<() => void>
   calls: string[]
@@ -189,7 +190,17 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
         } as never
       // As the real send: the note is written with the signed hash, and a
       // throw stops the call before anything leaves.
-      await beforeSend?.('aa'.repeat(32))
+      if (world.send === 'late') {
+        // The approval comes back after the request's time bound.
+        const at = vi
+          .spyOn(Date, 'now')
+          .mockReturnValue(request.maxTime * 1000 + 1)
+        try {
+          await beforeSend?.('aa'.repeat(32))
+        } finally {
+          at.mockRestore()
+        }
+      } else await beforeSend?.('aa'.repeat(32))
       if (world.send === 'refused')
         return {
           status: 'send_error',
@@ -618,6 +629,19 @@ describe('useTabOperation', () => {
       await newKey(world, createSessionKeyStore(db))
       expect(world.calls).toEqual([])
       expect(world.delivered).toBe(0)
+    })
+
+    it('says the approval came back too late, sends nothing, and offers Try again', async () => {
+      const world = newWorld(openTab())
+      world.send = 'late'
+      const out = await newKey(world, createSessionKeyStore(db))
+      expect(world.delivered).toBe(0)
+      expect(out.op!.view).toMatchObject({
+        kind: 'progress',
+        failure: FAILURE_COPY.quickTipsTooLate,
+        retryAllowed: true,
+      })
+      expect(sentKeyRequests(TAB, READER, world.page.storage)).toEqual([])
     })
 
     it('frees the key when the wallet declines', async () => {

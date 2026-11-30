@@ -506,6 +506,11 @@ const CONFIRMING =
 /** Another request of this page is setting up quick tips. */
 const THIS_PAGE =
   'Quick tips are already being set up on this page. Finish that first.'
+/** The wallet's approval came back after the request's time bound (the
+ * setup ended at its deadline, or another page took it over after it):
+ * nothing was sent, and a new request may be. */
+const TOO_LATE =
+  'The approval came back too late, so nothing was sent. Try again and approve within a few minutes.'
 /** The note could not be saved: nothing was sent. Trying again may work;
  * a second failure reads as a browser that cannot save (`noKeyHere`). */
 const NOT_NOTED =
@@ -520,8 +525,10 @@ function refusal(
 ): StepError {
   // Trying again may work: a lock not had, a request that ran out of time
   // before it was sent, a note that could not be written.
-  if (result === 'busy' || result === 'ended')
+  if (result === 'busy')
     return new StepError({ kind: 'refused', message: BUSY })
+  if (result === 'ended')
+    return new StepError({ kind: 'refused', message: TOO_LATE })
   if (result === 'not-noted')
     return new StepError({ kind: 'refused', message: NOT_NOTED })
   return new StepError({

@@ -803,7 +803,7 @@ describe('one key setup at a time per reader', () => {
     expect(t.c.sent).toHaveLength(1)
   })
 
-  it('a late signature after the deadline sends nothing, even with the device clock ahead', async () => {
+  it('a late signature after the deadline sends nothing, even with the device clock ahead, and says it came too late', async () => {
     // The device clock runs 2 minutes ahead of the ledger.
     let now = NOW + 120_000
     const page = browser().open()
@@ -829,7 +829,11 @@ describe('one key setup at a time per reader', () => {
     const signed = (await approving!) as Awaited<
       ReturnType<typeof h.services.approve>
     >
-    expect(await code(h.services.submit(signed, p))).toBe('refused')
+    expect(await refusedWith(h.services.submit(signed, p))).toEqual({
+      kind: 'refused',
+      message:
+        'The approval came back too late, so nothing was sent. Try again and approve within a few minutes.',
+    })
     expect(h.sent).toEqual([])
     expect(sentKeyRequests(TAB, READER, h.storage)).toEqual([])
   })
