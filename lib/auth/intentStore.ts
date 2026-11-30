@@ -77,9 +77,26 @@ export function markIntentSignedIn(
   { created = false }: { created?: boolean } = {}
 ) {
   const record = freshRecord(now)
+  // Only a mark on a kept intent counts as this page's create: with none,
+  // there is nothing for it to belong to.
+  createdInThisPage = created && record !== null
   if (!record) return
   const { created: _earlier, ...rest } = record
   write({ ...rest, signedIn: true, ...(created ? { created: true } : {}) })
+}
+
+/**
+ * Whether this page itself completed the create that marked the intent,
+ * held in memory only. The stored flag can be written by anyone who can run
+ * script in the tab (a shared computer), so `created` counts only together
+ * with this: a tab signed in by another tab, or already signed in, or
+ * reloaded since, never counts as created.
+ */
+let createdInThisPage = false
+export function takeCreatedInThisPage(): boolean {
+  const created = createdInThisPage
+  createdInThisPage = false
+  return created
 }
 
 /**

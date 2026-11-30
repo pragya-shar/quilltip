@@ -218,13 +218,17 @@ export type TokenReadiness = {
   ready: boolean
   /** In check order. Only operators and the logs see causes. */
   causes: TokenReadinessCause[]
+  /** When the contract's state was last read whole; null when never. */
+  stateReadAt: number | null
+  /** When the state was last refreshed; null with no state. */
+  refreshedAt: number | null
 }
 
 /**
  * Whether tips in one token can be offered now: `evaluateTabReadiness` on
  * the token's own contract and its cached state, then the token check.
  *
- * - No state, or a state of another contract or another network:
+ * - No state, or a state of another contract, network or epoch:
  *   `config_missing`.
  * - A state whose token was never read counts as incomplete:
  *   `config_missing`. One whose token is another token's contract:
@@ -233,19 +237,28 @@ export type TokenReadiness = {
 export function tokenReadiness(
   env: EnvLike,
   token: HeldToken,
-  state: TabContractState | null
+  state: TabContractState | null,
+  now?: number
 ): TokenReadiness {
+  const chain = readChainEnv(env)
+  // Only this deployment's own state counts: its contract, network and
+  // epoch. Another epoch's values, and their times, never show.
   const own =
     state &&
     state.tabContractId === token.balanceContract &&
-    state.network === readChainEnv(env).network
+    state.network === chain.network &&
+    state.chainEpoch === chain.chainEpoch
       ? state
       : null
   // The existing rule reads the contract from the settings and the state
   // from a `chainConfig` row: give it this token's contract and state.
+  // With `now` (an operation that adds funds or acceptances), the clock
+  // limit `TAB_STATE_MAX_SILENCE_MS` applies, as for the single contract.
+  // Reads pass no time.
   const base = evaluateTabReadiness(
     { ...env, TAB_CONTRACT_ID: token.balanceContract },
-    own ? asChainConfig(own) : null
+    own ? asChainConfig(own) : null,
+    now
   )
   const causes: TokenReadinessCause[] = [...base.causes]
   const check = contractTokenCheck(own, token)
@@ -264,6 +277,8 @@ export function tokenReadiness(
     tabContractId: token.balanceContract,
     ready: causes.length === 0,
     causes,
+    stateReadAt: own?.stateReadAt ?? null,
+    refreshedAt: own?.refreshedAt ?? null,
   }
 }
 
@@ -288,7 +303,8 @@ function asChainConfig(state: TabContractState): Doc<'chainConfig'> {
  */
 export function readinessByToken(
   env: EnvLike,
-  states: readonly TabContractState[]
+  states: readonly TabContractState[],
+  now?: number
 ): TokenReadiness[] {
   const chain = readChainEnv(env)
   return heldDeploymentTokens(env).map((token) =>
@@ -300,7 +316,8 @@ export function readinessByToken(
           state.tabContractId === token.balanceContract &&
           state.network === chain.network &&
           state.chainEpoch === chain.chainEpoch
-      ) ?? null
+      ) ?? null,
+      now
     )
   )
 }

@@ -124,6 +124,9 @@ export function SignInForm({
       <PasskeyChoice
         lead={passkeyFirst}
         hidden={waiting}
+        // While an email sign-in or create is on its way, no other sign-in
+        // may start: its account would get what this one was for.
+        blocked={pending}
         onSignedIn={() => {
           // The intent kept in this tab is this sign-in's, as for a password.
           markIntentSignedIn()
@@ -241,6 +244,8 @@ export function SignInForm({
   }
 
   const switchMode = () => {
+    // Not while a sign-in or create is on its way (see PasskeyChoice).
+    if (pending) return
     const next = mode === 'sign-in' ? 'create' : 'sign-in'
     setMode(next)
     onModeChange?.(next)
@@ -367,7 +372,13 @@ export function SignInForm({
           {/* The other way in is as easy to find as this one: most people
               who meet the sheet from a first tip are new. */}
           <div className="qt-signin__other" hidden={waiting}>
-            <Button variant="secondary" size="l" block onClick={switchMode}>
+            <Button
+              variant="secondary"
+              size="l"
+              block
+              unavailable={pending || undefined}
+              onClick={switchMode}
+            >
               {mode === 'sign-in' ? 'Create an account' : 'I have an account'}
             </Button>
           </div>

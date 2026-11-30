@@ -12,6 +12,7 @@ import {
   clearIntent,
   intentStorage as storage,
   markIntentSignedIn,
+  takeCreatedInThisPage,
 } from './intentStore'
 
 export { INTENT_KEY, INTENT_TTL_MS, clearIntent, markIntentSignedIn }
@@ -339,9 +340,7 @@ function readStored(now: number): Stored | null {
     savedAt: stored.savedAt as number,
     intent,
     ...(stored.signedIn === true ? { signedIn: true as const } : {}),
-    ...(stored.signedIn === true && stored.created === true
-      ? { created: true as const }
-      : {}),
+    ...(stored.created === true ? { created: true as const } : {}),
   }
 }
 
@@ -383,9 +382,11 @@ export function takeIntentWithOrigin<K extends SignInIntent['kind']>(
   )
     return null
   clearIntent()
+  // The stored flag, and this page's own create: either alone is not enough.
+  const createdHere = takeCreatedInThisPage()
   return {
     intent: intent as Extract<SignInIntent, { kind: K }>,
-    created: stored.created === true,
+    created: stored.created === true && createdHere,
   }
 }
 
