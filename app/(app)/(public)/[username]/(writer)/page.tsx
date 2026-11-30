@@ -1,0 +1,217 @@
+import type { Metadata } from 'next'
+import { notFound, redirect } from 'next/navigation'
+import { WRITER_NOT_FOUND_TITLE } from '@/lib/seo/notFoundTitles'
+import { api } from '@/convex/_generated/api'
+import { loadWriter } from '@/components/writer/loadWriter'
+import { WriterView } from '@/components/writer/WriterView'
+import {
+  ARTICLES_STEP,
+  shownFrom,
+  toWriterArticle,
+  toWriterLine,
+  toWriterPage,
+  type WriterArticle,
+} from '@/components/writer/writerModel'
+import { articleTippable, publicTipTerms } from '@/components/read/tipState'
+import {
+  getWriterPage,
+  movedPublicPath,
+  proxyAnsweredMissing,
+} from '@/lib/seo/publicContent'
+import { publicQuery } from '@/lib/seo/publicQuery'
+import { isReservedFirstSegment } from '@/lib/routing/publicContentPath'
+import { reservedWordRedirect } from '@/lib/routing/reservedWordRedirect'
+import {
+  SITE_NAME,
+  profilePath,
+  toMetaDescription,
+} from '@/lib/seo/siteMetadata'
+import { ReadingUnavailable } from '@/system/components/ReadingUnavailable'
+import { PushedHeader } from '@/shell/PushedHeader'
+import { PushedScreen } from '@/shell/PushedScreen'
+import { READ_LIMIT_MS, retryHrefFor } from '@/shell/public/boundedRead'
+
+type WriterPageProps = {
+  params: Promise<{ username: string }>
+  searchParams: Promise<Record<string, string | string[] | undefined>>
+}
+
+/** Public lines on the page. */
+const LINES_SHOWN = 5
+/** Newest articles checked for one whose tips are on. */
+const DOCK_CANDIDATES = 3
+
+/** The handle in the address, or null when it is not valid percent-coding. */
+function decoded(username: string): string | null {
+  try {
+    return decodeURIComponent(username)
+  } catch {
+    return null
+  }
+}
+
+const reads = (
+  query: Record<string, string | string[] | undefined>,
+  shown: number
+) => ({
+  page: (username: string) => getWriterPage(username, shown),
+  moved: (username: string) => movedPublicPath(username, undefined, query),
+})
+
+export async function generateMetadata({
+  params,
+}: WriterPageProps): Promise<Metadata> {
+  const { username } = await params
+  const handle = decoded(username)
+  // A reserved word is not a writer: it goes home (see the page).
+  const home = handle && reservedWordRedirect(handle)
+  if (home) redirect(home)
+  // The same title as this route's not-found (its static metadata is the
+  // one the first response carries): one name for every miss here. A
+  // framework or route-handler path (`api`) is never a writer.
+  if (!handle || isReservedFirstSegment(handle))
+    return {
+      title: { absolute: WRITER_NOT_FOUND_TITLE },
+      robots: { index: false },
+    }
+  // The proxy found no writer by this handle.
+  if (await proxyAnsweredMissing())
+    return {
+      title: { absolute: WRITER_NOT_FOUND_TITLE },
+      robots: { index: false },
+    }
+  const read = await getWriterPage(handle, ARTICLES_STEP)
+  if (read === undefined)
+    return { title: 'Writer unavailable', robots: { index: false } }
+  // An unknown handle: the writer's not-found title, never indexed.
+  if (read === null)
+    return {
+      title: { absolute: WRITER_NOT_FOUND_TITLE },
+      robots: { index: false },
+    }
+  const writer = toWriterPage(read.writer)
+  const description = toMetaDescription(
+    writer.bio ?? `Articles by ${writer.name} on ${SITE_NAME}.`
+  )
+  const url = profilePath(writer.username)
+  const images = writer.avatar ? [{ url: writer.avatar }] : undefined
+  return {
+    title: writer.name,
+    // Images on this page send no referrer, as on the article.
+    referrer: 'no-referrer',
+    description,
+    alternates: { canonical: url },
+    openGraph: {
+      type: 'profile',
+      siteName: SITE_NAME,
+      title: writer.name,
+      description,
+      url,
+      images,
+      username: writer.username,
+    },
+    twitter: {
+      card: 'summary',
+      title: writer.name,
+      description,
+      images: images?.map((image) => image.url),
+    },
+  }
+}
+
+/**
+ * The newest of the first few articles whose tips are on. `none` only when
+ * every one of them is known to be off; a late or failed read is `unknown`
+ * (no dock, and no sentence that says there is nothing to tip). The page
+ * says "nothing to tip" only when these were all the published articles.
+ */
+async function newestTippable(
+  articles: WriterArticle[],
+  limitMs: number
+): Promise<WriterArticle | 'none' | 'unknown'> {
+  const candidates = articles.slice(0, DOCK_CANDIDATES)
+  const answers = await Promise.all(
+    candidates.map((article) => articleTippable(article.id, limitMs))
+  )
+  const found = candidates.find((_, index) => answers[index] === true)
+  if (found) return found
+  return answers.every((answer) => answer === false) ? 'none' : 'unknown'
+}
+
+/**
+ * A writer's page, rendered on the server and complete without scripts:
+ * the writer, the lines readers tipped (2 or more people only) and their
+ * articles, with plain links. Every read that gates the first byte shares
+ * one limit: the page read, then the moved-handle lookup for an unknown
+ * handle, or the lines, the dock's article and the tip terms together in
+ * what is left. A late page read gives the unreachable state, never a 404.
+ * The writer's own view, Edit profile and the dock are islands.
+ */
+export default async function WriterPage({
+  params,
+  searchParams,
+}: WriterPageProps) {
+  const { username } = await params
+  const handle = decoded(username)
+  if (!handle) notFound()
+  // A reserved word with no page of its own: never "Writer not found".
+  const home = reservedWordRedirect(handle)
+  if (home) redirect(home)
+  // A framework or route-handler path: no backend read.
+  if (isReservedFirstSegment(handle)) notFound()
+  if (await proxyAnsweredMissing()) notFound()
+  const query = await searchParams
+  const shown = shownFrom(query.shown)
+  const startedAt = Date.now()
+  const load = await loadWriter(handle, reads(query, shown))
+  // Temporary: writers can switch back to an earlier handle.
+  if (load.kind === 'moved') redirect(load.to)
+  if (load.kind === 'missing') notFound()
+  if (load.kind === 'unreachable')
+    return (
+      <PushedScreen>
+        <div className="qt-page" data-width="read">
+          <PushedHeader fallbackHref="/" backLabel="Back to Today" />
+          <ReadingUnavailable
+            what="This writer’s page"
+            retryHref={retryHrefFor(`/${encodeURIComponent(handle)}`, query)}
+          />
+        </div>
+      </PushedScreen>
+    )
+  const writer = toWriterPage(load.page.writer)
+  const articles = load.page.articles.map((row) => toWriterArticle(row))
+  const left = Math.max(0, READ_LIMIT_MS - (Date.now() - startedAt))
+  const [lines, tipArticle, tipTerms] = await Promise.all([
+    left > 0
+      ? publicQuery(left, api.passages.byWriter, {
+          userId: writer.userId,
+          limit: LINES_SHOWN,
+        }).catch(() => [])
+      : [],
+    newestTippable(articles, left),
+    publicTipTerms(left),
+  ])
+  return (
+    <WriterView
+      writer={writer}
+      articles={articles}
+      more={load.page.more}
+      shown={shown}
+      lines={lines.map(toWriterLine)}
+      tipArticle={typeof tipArticle === 'string' ? null : tipArticle}
+      // Said only when it is known for every published article: tips are
+      // set up (the terms are read), and each article was read as off.
+      nothingToTip={
+        tipArticle === 'none' &&
+        Boolean(tipTerms) &&
+        !load.page.more &&
+        articles.length <= DOCK_CANDIDATES
+      }
+      tipTerms={tipTerms}
+    />
+  )
+}
+
+export const dynamic = 'force-dynamic'
+export const dynamicParams = true

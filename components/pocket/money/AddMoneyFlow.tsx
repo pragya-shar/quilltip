@@ -53,6 +53,7 @@ import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { AmountStep } from './AmountStep'
 import { ReviewStep } from './ReviewStep'
 import { WalletChoice } from './WalletChoice'
+import { HeldProblem } from './HeldProblem'
 
 /** After this long, the adding state says the network is slow. */
 const SLOW_MS = 20_000
@@ -284,7 +285,7 @@ export function AddMoneyFlow({
         .then(async (signed) => {
           // Cancelled while the wallet was open: never sent, and its
           // reservation goes.
-          if (!isCurrent(n)) return services.drop(prepared, reading.address!)
+          if (!isCurrent(n)) return services.drop(signed)
           setStep({
             at: 'adding',
             request,
@@ -831,6 +832,10 @@ export function AddMoneyFlow({
       <>
         <p className="qt-add__body">{step.view.body}</p>
       </>
+    )
+  } else if (step.at === 'problem' && step.view.retryAt !== undefined) {
+    body = (
+      <HeldProblem until={step.view.retryAt} onRetry={retry} onCancel={close} />
     )
   } else if (step.at === 'problem') {
     const label = {

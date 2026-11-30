@@ -1,14 +1,15 @@
-import './read.css'
 import { AppLink } from '@/system/components/AppLink'
+import './read.css'
 import { Avatar } from '@/system/components/Avatar'
 import { Heading } from '@/system/components/Heading'
 import { TextLink } from '@/system/components/TextLink'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
 import { CoverImage } from './CoverImage'
-import { ReaderIsland } from './ReaderIsland'
+import { ArticleIsland } from './ArticleIsland'
 import { tipFirstPaint } from './tipFirstPaint'
 import type { PublicTerms } from '@/lib/payments/views'
+import type { SharedLanding } from '@/lib/share/landing'
 import { ReadingProgress } from './ReadingProgress'
 import {
   READ_BODY_ID,
@@ -28,6 +29,9 @@ type ArticleViewProps = {
   /** The money layer's public tip terms, for the tip bar's first paint;
    * undefined when not read in time. */
   tipTerms?: PublicTerms
+  /** On a shared line's page (/p/<code>): the line chosen before paint, or
+   * the changed notice. */
+  shared?: SharedLanding
 }
 
 /**
@@ -62,9 +66,15 @@ export function ArticleView({
                 decorative
               />
               <span className="qt-read__byline-text">
-                <a className="qt-read__writer" href={article.writer.href}>
+                {/* A plain link while the writer page is a legacy page; an
+                    in-app link once it is the app's (AppLink decides). */}
+                <AppLink
+                  className="qt-read__writer"
+                  href={article.writer.href}
+                  prefetch={false}
+                >
                   {article.writer.name}
-                </a>
+                </AppLink>
                 {article.readTime || article.published ? (
                   <span className="qt-read__meta">
                     {article.readTime}
@@ -148,7 +158,7 @@ export function ArticleView({
         ) : null}
         {/* The tip bar's first paint, from the server: no payments code
             loads with the page. */}
-        <ReaderIsland
+        <ArticleIsland
           article={islandArticle(article)}
           tip={tipFirstPaint(article.id, tipTerms)}
         />

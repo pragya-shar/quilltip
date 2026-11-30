@@ -689,6 +689,13 @@
     display: grid;
     gap: var(--qt-space-3);
   }
+  .qt-write-publish__reason {
+    min-block-size: 2lh;
+    margin: 0;
+    font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui-s);
+    color: var(--qt-ink-2);
+  }
   .qt-write-publish__lead,
   .qt-write-publish__note {
     margin: 0;

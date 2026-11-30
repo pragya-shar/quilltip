@@ -1,13 +1,13 @@
 import { defineConfig, devices } from '@playwright/test'
 
-// A newcomer's first tip on fixture services, port 4270 (or
+// A newcomer's first tip on fixture services, port 4290 (or
 // NEWCOMER_FIXTURE_PORT). Serve it first:
 //   bun e2e/fixtures/newcomer/server.mjs
 // Every state at 390 in Chromium (Playwright's virtual authenticator) and
 // WebKit (a stand-in for the system sheet); the layout checks also at 360
 // and 412, light and dark. Passkeys need a host name, so the address is
 // localhost, never 127.0.0.1.
-const port = Number(process.env.NEWCOMER_FIXTURE_PORT ?? 4270)
+const port = Number(process.env.NEWCOMER_FIXTURE_PORT ?? 4290)
 const phone = (width: number) => ({ width, height: 844 })
 const layout = /@layout/
 

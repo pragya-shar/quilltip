@@ -22,13 +22,12 @@ import {
   defaultTabSigningDeps,
   type SessionKeyStore,
 } from '@/lib/stellar/v2/tab'
-import { pollTransaction, sendContractCall } from '@/lib/stellar/v2/tx'
-import { wallet } from '@/lib/stellar/v2/wallet-kit'
+import { pollTransaction } from '@/lib/stellar/v2/tx'
+import { liveTabSend } from '@/lib/tab-ui/liveSend'
 import {
   readClaimable,
   readTabLimits,
   readWalletFunds,
-  tabContractCall,
 } from '@/lib/tab-ui/tab-calls'
 import type {
   TabClientConfig,
@@ -169,23 +168,8 @@ export function useLiveTabServices(): TabServices {
           owner: address,
         })
       },
-      send: (request, onStep) =>
-        sendContractCall(
-          {
-            server: rpcServer(),
-            sign: async (xdr) =>
-              (await wallet.signTransaction(xdr, { address: request.source }))
-                .signedTxXdr,
-            onStep,
-            // Decode an error code only when it was raised by the Tab
-            // contract the call names, or by the token it moves.
-            contracts: {
-              tab: request.tabContractId,
-              token: v2Config().tokenContractId,
-            },
-          },
-          tabContractCall(request)
-        ),
+      send: (request, onStep, beforeSend) =>
+        liveTabSend(rpcServer, request, onStep, beforeSend),
       poll: (hash, maxTime, signal) =>
         pollTransaction({ server: rpcServer() }, hash, maxTime, signal),
 

@@ -281,7 +281,7 @@ test.describe('the main path: one prompt', () => {
     expect(before.text).toBe('Sign in')
     await pressTip(page)
     await createPasskey(page)
-    await expect(slot).toHaveAttribute('data-figure-held', 'true')
+    await expect(page.locator('html')).toHaveAttribute('data-figure-held', '')
     const during = await shown()
     expect({
       width: Math.abs(during.width - before.width) <= 1,
@@ -304,7 +304,7 @@ test.describe('the main path: one prompt', () => {
     await expect(tipButton(page)).toContainText(/Sent|Tip/)
     expect([...seen].filter((text) => /Balance|Sign in/.test(text))).toEqual([])
     expect([...seen].some((text) => text.includes('$4.00'))).toBe(true)
-    await expect(slot).not.toHaveAttribute('data-figure-held')
+    await expect(page.locator('html')).not.toHaveAttribute('data-figure-held')
   })
 
   test('a long wait says so, the reader keeps reading, and the first tip keeps its line', async ({
@@ -547,16 +547,21 @@ test.describe('when it stops', () => {
   }) => {
     await authenticator(page, context, browserName)
     await open(page)
-    await page.evaluate(() =>
+    // Another tab, alive: its stamp, and the Web Lock it holds meanwhile.
+    await page.evaluate(() => {
       localStorage.setItem(
         'quilltip:first-tip',
         JSON.stringify({ tab: 'another-tab', at: Date.now() })
       )
-    )
+      void navigator.locks.request(
+        'quilltip:first-tip',
+        () => new Promise(() => {})
+      )
+    })
     await pressTip(page)
     await createPasskey(page)
     await expect(sheet(page)).toContainText(
-      'Your account is opening in another tab. Nothing is sent from this one.'
+      'A first tip is being set up in another Quilltip tab. Nothing is sent from this one.'
     )
     expect(await prompts(page)).toEqual([])
     // When the other tab finishes, this tab is signed in: the sheet closes

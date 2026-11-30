@@ -89,7 +89,7 @@ function setup(
   const flow = createFlow({
     services,
     ui,
-    lock: tabLock(storage, 'tab-a'),
+    lock: tabLock(storage, 'tab-a', Date.now, () => null),
     after: (ms, run) => {
       const t = { ms, run }
       timers.push(t)
@@ -398,8 +398,8 @@ describe('the tab lock', () => {
       setItem: (k: string, v: string) => void store.set(k, v),
       removeItem: (k: string) => void store.delete(k),
     }
-    const a = tabLock(storage, 'a')
-    const b = tabLock(storage, 'b')
+    const a = tabLock(storage, 'a', Date.now, () => null)
+    const b = tabLock(storage, 'b', Date.now, () => null)
     expect(a.take()).toBe(true)
     expect(a.take()).toBe(true)
     expect(b.take()).toBe(false)
@@ -412,8 +412,8 @@ describe('the tab lock', () => {
       setItem: () => {},
       removeItem: () => {},
     }
-    expect(tabLock(broken, 'c').take()).toBe(true)
-    expect(tabLock(null, 'd').take()).toBe(true)
+    expect(tabLock(broken, 'c', Date.now, () => null).take()).toBe(true)
+    expect(tabLock(null, 'd', Date.now, () => null).take()).toBe(true)
   })
 })
 

@@ -42,23 +42,53 @@ vi.mock('@/lib/passkey/lostPasskey', () => ({ forgetLostPasskey: vi.fn() }))
 vi.mock('convex/browser', () => ({
   ConvexHttpClient: vi.fn(() => ({ mutation: vi.fn() })),
 }))
+/** A fake of the reader's key setup: what each grant did with it. */
 const reservation = {
-  reserveKey: vi.fn(async () => 'reserved'),
-  setupCheck: vi.fn(async () => 'free'),
-  requestSettled: vi.fn(),
-  cancelReservation: vi.fn(),
+  opened: 0,
+  sent: [] as string[],
+  left: 0,
+  notSent: 0,
+  ended: 0,
+  /** What the next open answers, when not a setup. */
+  refuseNext: null as string | null,
+  /** What the next `sent()` answers. */
+  sendAnswer: 'sent' as string,
+  controller: new AbortController(),
+  reset() {
+    this.opened = 0
+    this.sent = []
+    this.left = 0
+    this.notSent = 0
+    this.ended = 0
+    this.refuseNext = null
+    this.sendAnswer = 'sent'
+    this.controller = new AbortController()
+  },
 }
 vi.mock('@/lib/addMoney/keyReservation', () => ({
-  browserReservationDeps: () => ({}),
+  browserReservationDeps: () => ({ locks: () => ({}), storage: () => ({}) }),
   keysNotToReuse: () => new Set<string>(),
-  reserveKey: (...a: unknown[]) =>
-    (reservation.reserveKey as (...x: unknown[]) => unknown)(...a),
-  setupCheck: (...a: unknown[]) =>
-    (reservation.setupCheck as (...x: unknown[]) => unknown)(...a),
-  requestSettled: (...a: unknown[]) =>
-    (reservation.requestSettled as (...x: unknown[]) => unknown)(...a),
-  cancelReservation: (...a: unknown[]) =>
-    (reservation.cancelReservation as (...x: unknown[]) => unknown)(...a),
+  openKeySetup: async () => {
+    if (reservation.refuseNext) {
+      const answer = reservation.refuseNext
+      reservation.refuseNext = null
+      return answer
+    }
+    reservation.opened += 1
+    return {
+      signal: reservation.controller.signal,
+      joined: false,
+      sent: async (request: { publicKey: string }) => {
+        reservation.sent.push(request.publicKey)
+        const answer = reservation.sendAnswer
+        reservation.sendAnswer = 'sent'
+        return answer
+      },
+      notSent: () => (reservation.notSent += 1),
+      leave: () => (reservation.left += 1),
+      end: () => (reservation.ended += 1),
+    }
+  },
 }))
 vi.mock('@/lib/addMoney/deviceKey', () => ({
   deviceKeyStore: () => ({ list: async () => [], forget: async () => {} }),
@@ -121,11 +151,7 @@ async function load() {
   return import('@/components/newcomer/live/services')
 }
 
-beforeEach(() => {
-  reservation.reserveKey.mockClear()
-  reservation.requestSettled.mockClear()
-  reservation.cancelReservation.mockClear()
-})
+beforeEach(() => reservation.reset())
 afterEach(() => vi.useRealTimers())
 
 describe('the grant, when its answer is late', () => {
@@ -153,9 +179,19 @@ describe('the grant, when its answer is late', () => {
           ((call as unknown[])[1] as { devicePublicKey: string })
             .devicePublicKey
       ),
-      settled: reservation.requestSettled.mock.calls.length,
-      cancelled: reservation.cancelReservation.mock.calls.length,
-    }).toEqual({ keys: [KEY, KEY], settled: 1, cancelled: 0 })
+      // One setup for both asks: the same key sent through it again, then
+      // left once granted (it ends when the key is bound).
+      opened: reservation.opened,
+      sent: reservation.sent,
+      left: reservation.left,
+      ended: reservation.ended,
+    }).toEqual({
+      keys: [KEY, KEY],
+      opened: 1,
+      sent: [KEY, KEY],
+      left: 1,
+      ended: 0,
+    })
   })
 
   it('the grant lands after the sheet gave up waiting: no answer is not a refusal', async () => {
@@ -174,8 +210,14 @@ describe('the grant, when its answer is late', () => {
     await expect(live.grantGift({ devicePublicKey: KEY })).rejects.toThrow(
       'fetch failed'
     )
-    expect(reservation.cancelReservation).not.toHaveBeenCalled()
+    // The grant may still land: its setup is kept, its note stays.
+    expect({
+      left: reservation.left,
+      notSent: reservation.notSent,
+      ended: reservation.ended,
+    }).toEqual({ left: 0, notSent: 0, ended: 0 })
     expect(await live.grantGift({ devicePublicKey: KEY })).toEqual({ ok: true })
+    expect(reservation.opened).toBe(1)
   })
 
   it('maps each confirmed refusal, and gives the reservation back', async () => {
@@ -205,17 +247,66 @@ describe('the grant, when its answer is late', () => {
       PRACTICE_BUSY: { ok: false, reason: 'run-out' },
       PRACTICE_PAUSED: { ok: false, reason: 'paused' },
     })
-    expect(reservation.cancelReservation).toHaveBeenCalledTimes(6)
+    // Each refusal registered no key: its note goes and its setup ends.
+    expect({ notSent: reservation.notSent, ended: reservation.ended }).toEqual({
+      notSent: 6,
+      ended: 6,
+    })
   })
 
-  it('another tab holds the key: waits for that same grant, sends nothing', async () => {
+  it('another tab holds the setup: waits for that same grant, sends nothing', async () => {
     const m = await load()
-    reservation.reserveKey.mockResolvedValueOnce('sent-elsewhere' as never)
+    reservation.refuseNext = 'in-progress'
     const c = convexWith({ grantFirst: async () => ({ txHash: 't' }) })
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
     expect(await m.liveServices().grantGift({ devicePublicKey: KEY })).toEqual({
       ok: 'pending',
     })
+    expect(c.convex.action).not.toHaveBeenCalled()
+  })
+
+  it('the key went with another request: waits, sends nothing, and leaves the setup', async () => {
+    const m = await load()
+    reservation.sendAnswer = 'sent-elsewhere'
+    const c = convexWith({ grantFirst: async () => ({ txHash: 't' }) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    expect(await m.liveServices().grantGift({ devicePublicKey: KEY })).toEqual({
+      ok: 'pending',
+    })
+    expect({
+      action: c.convex.action.mock.calls.length,
+      left: reservation.left,
+    }).toEqual({ action: 0, left: 1 })
+  })
+
+  it('a kept setup that has ended: the next ask opens a new one', async () => {
+    const m = await load()
+    let n = 0
+    const c = convexWith({
+      grantFirst: async () => {
+        n += 1
+        if (n === 1) throw new Error('fetch failed')
+        return { txHash: 't' }
+      },
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    await expect(live.grantGift({ devicePublicKey: KEY })).rejects.toThrow()
+    // Its deadline passed (or its lock was lost).
+    reservation.controller.abort()
+    reservation.controller = new AbortController()
+    expect(await live.grantGift({ devicePublicKey: KEY })).toEqual({ ok: true })
+    expect(reservation.opened).toBe(2)
+  })
+
+  it('a browser that cannot keep the key is refused before any grant', async () => {
+    const m = await load()
+    reservation.refuseNext = 'cannot-keep'
+    const c = convexWith({ grantFirst: async () => ({ txHash: 't' }) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    await expect(
+      m.liveServices().grantGift({ devicePublicKey: KEY })
+    ).rejects.toMatchObject({ kind: 'failed' })
     expect(c.convex.action).not.toHaveBeenCalled()
   })
 })

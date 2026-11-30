@@ -7,11 +7,9 @@ import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
 import { deviceKeyFor, deviceKeyStore } from '@/lib/addMoney/deviceKey'
 import {
   browserReservationDeps,
-  cancelReservation,
   keysNotToReuse,
-  requestSettled,
-  reserveKey,
-  setupCheck,
+  openKeySetup,
+  type KeySetup,
 } from '@/lib/addMoney/keyReservation'
 import { renewalMessage } from '@/lib/balance/renewal'
 import { tabConfig } from '@/lib/stellar/v2/tab/config'
@@ -97,6 +95,8 @@ const REFUSED: Record<string, GiftRefusal> = {
   PRACTICE_NOT_PASSKEY: 'not-passkey',
   SIGN_IN_AGAIN: 'sign-in-again',
 }
+/** How long a grant's key setup is held for its request, s. */
+const GRANT_BOUND_S = 10 * 60
 const WAITING = new Set(['PRACTICE_PENDING', 'PRACTICE_ACCOUNT_WAITING'])
 
 /** The run a press made: its result, kept for the account step. */
@@ -116,6 +116,10 @@ type MyPasskey = {
  * (`NEXT_PUBLIC_FIRST_TIP` unset) until the owner says otherwise.
  */
 export function liveServices(): NewcomerServices {
+  // The grant's key setup, kept while its grant may still land: the next
+  // ask for the same key sends through it again (the server answers the
+  // same grant), never a second key.
+  let grant: { key: string; maxTime: number; setup: KeySetup } | null = null
   let http: ConvexHttpClient | null = null
   const passkeyConvex = {
     mutation: async (fn: never, args: Record<string, string>) => {
@@ -347,14 +351,10 @@ export function liveServices(): NewcomerServices {
     async deviceKey() {
       const scope = await scopeOf()
       const reservation = browserReservationDeps()
-      const bound = async () => new Set<string>()
-      const check = await setupCheck(
-        reservation,
-        scope.tabContractId,
-        scope.readerAddress,
-        bound
-      )
-      if (check !== 'free') throw new NewcomerError('failed', 'device')
+      // No locks or notes here: this browser cannot keep the key. Another
+      // tab's setup is met at the grant (its key setup), never twice.
+      if (!reservation.locks() || !reservation.storage())
+        throw new NewcomerError('failed', 'device')
       return deviceKeyFor(
         scope,
         deviceKeyStore(),
@@ -365,31 +365,55 @@ export function liveServices(): NewcomerServices {
     async grantGift({ devicePublicKey }): Promise<GiftResult> {
       const { convex } = await deps()
       const scope = await scopeOf()
-      const reservation = browserReservationDeps()
-      const reserved = await reserveKey(reservation, {
-        tab: scope.tabContractId,
-        reader: scope.readerAddress,
-        source: scope.readerAddress,
-        request: {
-          publicKey: devicePublicKey,
-          hash: `grant:${devicePublicKey}`,
-          maxTime: Math.floor(Date.now() / 1000) + 10 * 60,
-        },
-        bound: async () => new Set<string>(),
+      const key = devicePublicKey.toLowerCase()
+      // The grant registers this key: the reader's key setup holds it, in
+      // every tab, until the key is bound or the grant can no longer land.
+      const kept =
+        grant?.key === key && !grant.setup.signal.aborted ? grant : null
+      if (!kept) {
+        grant?.setup.leave()
+        grant = null
+        const maxTime = Math.floor(Date.now() / 1000) + GRANT_BOUND_S
+        const opened = await openKeySetup(browserReservationDeps(), {
+          tab: scope.tabContractId,
+          reader: scope.readerAddress,
+          maxTime,
+          ledgerOffset: 0,
+          bound: async () => new Set<string>(),
+        })
+        // No locks or notes here: this browser cannot keep the key.
+        if (opened === 'cannot-keep')
+          throw new NewcomerError('failed', 'device')
+        // Another tab's setup, a request that may still land, or a busy
+        // lock: that grant is the same one on the server; wait for it,
+        // never send twice.
+        if (typeof opened === 'string') return { ok: 'pending' }
+        grant = { key, maxTime, setup: opened }
+      }
+      const { setup, maxTime } = grant!
+      const done = () => {
+        if (grant?.setup === setup) grant = null
+      }
+      const sent = await setup.sent({
+        publicKey: devicePublicKey,
+        hash: `grant:${devicePublicKey}`,
+        maxTime,
       })
-      // No locks or notes here: this browser cannot keep the key.
-      if (reserved === 'cannot-keep')
-        throw new NewcomerError('failed', 'device')
-      // Another tab holds this key's request, or a lock was busy: that
-      // grant is the same one on the server; wait for it, never send twice.
-      if (reserved !== 'reserved') return { ok: 'pending' }
+      if (sent !== 'sent') {
+        setup.leave()
+        done()
+        return { ok: 'pending' }
+      }
       try {
         await convex.action(api.practice.grantFirst, { devicePublicKey })
-        requestSettled(reservation, devicePublicKey, 'SUCCESS')
+        // Granted: the setup ends when the key is bound here.
+        setup.leave()
+        done()
         return { ok: true }
       } catch (error) {
         const code = codeOf(error)
         if (code && WAITING.has(code)) {
+          // The grant may still land: the setup is kept for the next ask.
           // Nothing is asked on a timer: the next ask waits for the
           // account's stage to change, or a bound.
           const from = (await myPasskey())?.account?.stage ?? null
@@ -398,15 +422,14 @@ export function liveServices(): NewcomerServices {
         }
         const reason = code ? REFUSED[code] : undefined
         if (reason) {
-          cancelReservation(
-            reservation,
-            scope.tabContractId,
-            scope.readerAddress,
-            devicePublicKey
-          )
+          // Refused: this key was not registered; its note goes.
+          setup.notSent(devicePublicKey)
+          setup.end()
+          done()
           return { ok: false, reason }
         }
-        // No answer: not a refusal; the flow asks again with this key.
+        // No answer: not a refusal; the flow asks again with this key, and
+        // the setup is kept for that ask.
         throw error
       }
     },

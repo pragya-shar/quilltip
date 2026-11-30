@@ -13,7 +13,7 @@ import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
 import { ARTICLE } from './article'
 import { fakeRuntime, useFakeBalanceReading } from './payments'
 import { useFixtureTippedLines } from './tippedLines'
-import { TIP_ACCEPTED_ATTR, TIP_ACCEPTED_KEY } from '../../../shell/prePaint'
+import { firstTipWriter } from '../../../shell/firstTip'
 
 // The article view inside the real application shell, with no backend: the
 // body HTML is rendered by the fixture server with the server renderer and
@@ -33,12 +33,24 @@ const query = new URLSearchParams(location.search)
 // holds a session token: every scenario but a signed-out visitor.
 if (query.get('pay') !== 'signed-out')
   document.documentElement.setAttribute('data-session', 'held')
-// And its device mark: a tip was accepted on this device before.
-try {
-  if (localStorage.getItem(TIP_ACCEPTED_KEY) === '1')
-    document.documentElement.setAttribute(TIP_ACCEPTED_ATTR, '')
-} catch {
-  // Storage blocked: as a device with no tip yet.
+
+// `?firstTipEnd=elsewhere` (a build with the first-tip path on): a first
+// tip for another article ended unsent while no article bar was shown, with
+// the longest names the sentence takes. This article's bar says it.
+if (query.get('firstTipEnd') === 'elsewhere') {
+  firstTipWriter.set({
+    phase: 'refused',
+    id: 'first-tip-ended',
+    articleId: 'another-article',
+    notSent: true,
+    about: {
+      amount: '$10.25',
+      writer: 'Aleksandra Wiśniewska-Kowalczyk',
+      // 32 characters: the longest title the sentence names.
+      title: 'Notes from the Northwind harbour',
+    },
+  })
+  document.documentElement.setAttribute('data-first-tip-end', '')
 }
 
 /**

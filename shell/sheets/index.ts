@@ -6,7 +6,6 @@
  * sheet opens. Ids are unique across packages (scripts/system/sheets.test.ts).
  */
 import type { SheetDeclaration, SheetDeclarations } from './types'
-import { sheets as newcomer } from './newcomer'
 import { sheets as ops } from './ops'
 import { sheets as pocket } from './pocket'
 import { sheets as read } from './read'
@@ -22,7 +21,6 @@ import { sheets as you } from './you'
 export type { SheetBodyProps, SheetDeclaration } from './types'
 
 export const SHEET_PACKAGES = {
-  newcomer,
   ops,
   pocket,
   read,

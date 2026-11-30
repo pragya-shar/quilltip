@@ -98,6 +98,41 @@ const view = (s: SessionRead | undefined, outbox: OutboxEntry[] = []) =>
     now: NOW,
   })
 
+describe('practice grant information', () => {
+  const practice = { started: true, grantsOn: true, grantWaiting: true }
+  const input = {
+    signedIn: true,
+    authLoading: false,
+    outbox: [],
+    device: 'ready' as const,
+    practiceKeyHere: true,
+    online: true,
+    now: NOW,
+  }
+  it.each(['none', 'closing', 'open'] as const)(
+    'keeps the grant state for a %s balance',
+    (status) => {
+      const result = balanceViewOf({
+        ...input,
+        session: session({ status, practice }),
+      })
+      expect(result.practice).toEqual({
+        ...practice,
+        keyHere: status === 'open',
+      })
+    }
+  )
+  it('drops an earlier grant state during authentication and after sign-out', () => {
+    const prior = session({ practice })
+    expect(
+      balanceViewOf({ ...input, authLoading: true, session: prior }).practice
+    ).toBeUndefined()
+    expect(
+      balanceViewOf({ ...input, signedIn: false, session: prior }).practice
+    ).toBeUndefined()
+  })
+})
+
 describe('money arithmetic matches the server', () => {
   it('converts cents and base units exactly as prepare and the session do', () => {
     for (const cents of [1, 4, 99, 100, 101, 333, 500])
@@ -213,6 +248,7 @@ describe('tip control state machine', () => {
       phase: 'failed',
       code: 'TAB_OVER_BALANCE',
       amount: money(300),
+      requestId: 'r1',
     })
     expect(tipLabel(failed, money(300), true)).toBe('Try again')
     // A tap after a failure sends a new tip.
@@ -251,12 +287,13 @@ describe('optimistic balance and reconciliation', () => {
           availableCents: 0,
           gift: '0',
           pots: {
-            gift: { available: '0', availableCents: 0 },
+            gift: { available: '0', availableCents: 0, converted: true },
             own: {
               available: (
                 BigInt(200_000_000) - BigInt(tip.estimate)
               ).toString(),
               availableCents: 0,
+              converted: true,
             },
           },
         },
@@ -502,5 +539,28 @@ describe('the tip ladder', () => {
     // A choice below every offered amount is not raised: none is shown.
     expect(effectiveChoice(10, [25, 50])).toBeNull()
     expect(effectiveChoice(25, [100, 200])).toBeNull()
+  })
+})
+
+describe('the figure while tips are paused by the price', () => {
+  it('is drawn at the remembered price, never at one this device refuses to sign at', () => {
+    const tripled = session({
+      prices: [{ token: 'xlm', usd: PRICE * 3, at: NOW }],
+    })
+    const at = (usd: number) => baseUnitsToCents(BigInt(200_000_000), usd)
+    // Not paused: the session's price, as before.
+    expect(view(tripled).available?.cents).toBe(at(PRICE * 3))
+    // Paused: the remembered price.
+    const paused = balanceViewOf({
+      authLoading: false,
+      signedIn: true,
+      session: tripled,
+      outbox: [],
+      device: 'ready',
+      online: true,
+      now: NOW,
+      pausedPriceUsd: PRICE,
+    })
+    expect(paused.available?.cents).toBe(at(PRICE))
   })
 })

@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { TAB_REFUSAL_CODES } from '@/lib/payments/failures'
+import { tipButtonLabel, tipNote } from '@/system/money/tip'
 import {
   phaseAfterReceipt,
   type AcceptedReceipt,
-  tipButtonLabel,
-  tipNote,
-} from '@/system/money/tip'
+} from '@/system/money/tipReceipt'
 import {
   TIP_OUTCOMES,
   phaseAfterFailure,
@@ -119,7 +118,7 @@ describe('the control after a failure', () => {
     const state = phaseAfterFailure('TAB_OVER_KEY_LIMIT', one)
     expect(state.phase).toBe('failed')
     expect(tipNote(state)).toBe(
-      'That tip did not go through. Your $1 is back in your balance. You were not charged.'
+      'That tip did not go through. You were not charged.'
     )
     expect(tipButtonLabel(state, one, 'article')).toBe('Try again: tip $1')
   })

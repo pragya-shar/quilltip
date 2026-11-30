@@ -1,4 +1,5 @@
 import type { SignInIntent } from '@/lib/auth/intent'
+import { paymentsStore } from '@/lib/payments/store'
 import {
   FIRST_TIP_SHEET,
   firstTip,
@@ -23,7 +24,12 @@ import { knownSheet, sheetStack } from './sheetStack'
  */
 export function openFirstTip(
   intent: SignInIntent | null | undefined,
-  options: { signedIn?: boolean; anchor?: string | null } = {}
+  options: {
+    signedIn?: boolean
+    anchor?: string | null
+    /** The article's title, so the sheet can name this tip later. */
+    articleTitle?: string
+  } = {}
 ): boolean {
   if (!firstTip.enabled() || !intent || intent.kind !== 'tip') return false
   if (!knownSheet(FIRST_TIP_SHEET)) return false
@@ -34,6 +40,7 @@ export function openFirstTip(
     ...(options.signedIn ? { signedIn: true } : {}),
     // The line's own anchor (`s-{p}-{k}`), so a link opens on this line.
     ...(options.anchor ? { anchor: options.anchor } : {}),
+    ...(options.articleTitle ? { articleTitle: options.articleTitle } : {}),
   })
 }
 
@@ -65,6 +72,9 @@ export function tipFromPracticeHere(
     amount: intent.amount,
     detail: '',
   })
+  // The reader who pressed, read now: the bar sends only from them.
+  paymentsStore.readSession()
+  const user = paymentsStore.get().session?.split('|')[0] ?? null
   const refuse = () => {
     const now = firstTip.get()
     if (now.phase !== 'opening' || now.id !== id) return
@@ -77,7 +87,7 @@ export function tipFromPracticeHere(
     .then(([here, services]) =>
       services
         .newcomerServices()
-        .then((live) => here.tipFromPracticeHere(intent, live, { id }))
+        .then((live) => here.tipFromPracticeHere(intent, live, { id, user }))
     )
     .catch(refuse)
   return true

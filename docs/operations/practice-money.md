@@ -161,11 +161,54 @@ still say `grant` when the grant then refuses. The sheet's words for each:
 | The passkey account's deploy takes more than 10 minutes                                                                 | The session window starts at the passkey step                                                          | `SIGN_IN_AGAIN`: a second passkey prompt                                     |
 | A time-based condition changes while nothing is written: the price becomes stale, or a sent grant passes the index wait | A query is rerun when its data or settings change, not by the clock, so a cached `grant` can stay      | `PRACTICE_PRICE_UNAVAILABLE` or `PRACTICE_NOT_READY`                         |
 
+## Practice money in cents
+
+A reader's practice money is counted in US cents (`practiceCents`): cents
+from confirmed grants, less the cents of granted-key tips accepted, settled,
+or the paid part of one not paid. The balance shows that figure exactly.
+The tokens behind it carry a margin for price moves:
+
+- The first grant sends the gift's cents plus `PRACTICE_PRICE_MARGIN_PCT`
+  (default 20, a whole number from 0 to 100) at that moment's price.
+- A daily grant sets the gift's tokens to all the cents left plus the
+  margin at that moment's price, reusing the tokens already there. It sends
+  the difference, or nothing when the tokens already cover it or the
+  difference is below `PRACTICE_MIN_GRANT_STROOPS` (default 10000000, the
+  Tab's `min_deposit`). A grant that sends nothing still adds its cents,
+  and closes with nothing to index (no never-indexed alert).
+- Readiness fails (`min_grant_below_min_deposit`) when
+  `PRACTICE_MIN_GRANT_STROOPS` is below the Tab's `min_deposit`, since the
+  Tab would refuse a top-up between the two.
+- A granted tip must fit both the cents left and the gift's tokens. A tip
+  within the cents whose tokens no longer fit (the price fell past the
+  margin) is refused with `TAB_GIFT_TOPPING_UP` until the next grant.
+- The budgets and caps above count the stroops actually sent, and the
+  readiness checks and the signed-out offer size a first grant as the gift
+  plus the margin.
+- A money grant waits while one of the reader's money grants is not yet
+  seen by the index (pending, or sent and not indexed): the gift's mirror
+  does not show those tokens yet, so a top-up would send them again. The
+  answer is `PRACTICE_INDEX_WAITING` ("Waiting for Stellar testnet to
+  confirm your last practice money."): nothing is held, so ask again once
+  the last grant is seen. It is never `PRACTICE_PENDING`, which means a
+  reservation the server sends. Only a daily grant can meet this: a first
+  grant has no grant before it.
+- A sent grant never indexed whose alert an operator acknowledged no longer
+  makes the reader wait. It is counted as landed, the safe side for the
+  treasury: its amount is added to the gift's tokens when the next top-up
+  is sized, so the top-up does not send those tokens again.
+- A grant that was closed as failed and then found to have landed (its
+  event seen) closes as sent and counts its cents, on both paths: the
+  reconciler's `fail` and the indexer's match.
+- Precision. Spent cents sit on a 1/10,000-cent grid computed in floating
+  point (`roundCents`). `tokensFor` rounds the price to millionths of a dollar: at most half a millionth, so about 4 parts per million of the tokens at a price near 0.13 USD (more at a lower price), well inside the margin.
+
 ## The gift and the Tab's minimum deposit
 
 The Tab refuses a gift below its `min_deposit` (1 XLM on testnet). Readiness
-reads `config()` and fails (`gift_below_min_deposit`) when
-`PRACTICE_GIFT_CENTS` at the cached price is below it, and warns
+reads `config()` and fails (`gift_below_min_deposit`) when the first
+grant's tokens (`PRACTICE_GIFT_CENTS` plus the margin) at the cached price
+are below it, and warns
 (`gift_near_min_deposit`) when it is less than 25% above it, since a rise in
 the price makes the gift smaller in XLM. An unreadable `config` fails
 readiness (`config_unreadable`). For a first contact, set
@@ -266,3 +309,117 @@ time and the note (`alertAcknowledgedAt`, `alertNote`):
 bunx convex run practiceStore:acknowledgeAlerts '{"eventIds":["<event id>"],"note":"<what was found>"}'
 bunx convex run practiceStore:acknowledgeAlerts '{"txHashes":["<hash>"],"note":"<what was found>"}'
 ```
+
+A sent grant never indexed whose alert is acknowledged counts as landed when
+the reader's next top-up is sized: its amount is added to the gift's tokens,
+so the top-up never sends them again.
+
+### A grant stuck pending
+
+A signed grant normally closes within minutes: the reconciler finishes it if
+its transaction landed and fails it if it failed or provably did not land.
+If the node's history moves past the signing before the reconciler can tell,
+the grant stays `pending` and its reader waits (`PRACTICE_INDEX_WAITING`)
+with no end.
+
+Do not close it while its transaction could still land. When an explorer
+shows that it landed and its event is still in the node's history, the index
+will see the event and the normal path closes it: wait for that. When it
+landed but the node's history has already moved past its event, the index
+can never see it, and this close is the only way out: close it, and say in
+the note that it landed. Its tokens then count as landed, as they did, but
+its cents stay uncredited: that reader's figure is short by that grant. Close it only when the index's ledger clock is past its signed
+time bound (`maxTime`) by more than 10 minutes
+(`STUCK_CLOSE_MARGIN_S`). The call checks this itself, with the current
+epoch's index cursor (`lastLedgerCloseTime`), never the server's clock: a
+ledger that starts before the bound can still include the transaction.
+
+```bash
+bunx convex run practiceStore:closeStuckGrant '{"txHash":"<hash>","note":"<what was found>"}'
+```
+
+The note says what was found ("no transaction in the explorer by ledger N"),
+with no account address, email or other personal data.
+
+A stuck first grant can be closed too. Its reader then counts as not started
+(no daily grant) and may try the first grant again, and the Tab decides:
+
+- If the account is already in use, the Tab refuses the retry with
+  `GrantAccountInUse` (its code 49) before anything is sent. That alone does
+  not prove the first grant landed: the Tab raises it for any balance, key or
+  pending withdrawal, such as the reader's own money. So the server then
+  reads the Tab's `is_granted_key(reader, 0)` (a simulation; nothing is
+  sent):
+  - true: the first grant landed. The closed grant is marked
+    (`startProvenAt`, logged as `PRACTICE_START_PROVEN`), the reader gets
+    `PRACTICE_ALREADY_STARTED`, and from then on counts as started for the
+    daily and key grants and in the balance (`practice.started`). Nothing is
+    reopened in the budgets.
+  - false: the account is in use some other way. Nothing is marked, and the
+    reader gets `PRACTICE_ACCOUNT_IN_USE` ("Practice money is not available
+    for this account."), a final answer: that reader is out of practice
+    money for good on that account. They keep their own money and can still
+    tip with it. Only the Tab's own grant registers key 0 as a granted key,
+    so a reader cannot make this answer true.
+  - no answer (the read fails or the node cannot be reached): nothing is
+    marked, and the reader gets `PRACTICE_RETRY_LATER` ("Practice money could
+    not be checked right now. Nothing was sent."). No answer is never a
+    proof.
+- If it did not land and the account is unused, the retry goes through as a
+  new first grant. Its reader caps leave the unproven closed grant out, so a
+  cap of one gift does not lock the reader out; the day's budget and the
+  totals still count it.
+
+The closed grant stays counted as given in the budgets and totals either way,
+the safe side: at worst one reader's first grant is counted twice. A closed
+first grant reopened as sent by its late event is a start like any other, and
+blocks a new first grant. A `GrantAccountInUse` refusal for a reader with no
+unproven closed first grant reads nothing and is answered as before.
+
+It is internal: no reader can call it. It refuses a grant whose event was
+already seen (the normal path closes that one), a grant with no time bound,
+anything that is not pending, a cursor that is missing or not far enough
+past the bound, and an empty note. It closes the grant as `failed`
+(`PRACTICE_CLOSED_UNKNOWN`, with `closedUnknownAt` and the note), logs
+`PRACTICE_GRANT_CLOSED_UNKNOWN` with the hash, and ends the reader's wait.
+
+The grant counts as landed everywhere: nothing goes back to the budgets; it
+stays in the reader's caps, the day's budget and the totals; and the next
+top-up counts its tokens. Its cents are not credited. If its event never
+comes, the reader is one grant short (later tips can be refused as
+`TAB_GIFT_TOPPING_UP`) and the treasury is whole. If its event is indexed
+later, the indexer reopens it as sent (`failed_landed`), credits only its
+cents (its amount was never given back), and raises the alert.
+
+On the live deployment it is a window operation, with a new window approval
+([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
+`bun scripts/live-window.ts run convex-run practiceStore:closeStuckGrant '{"txHash":"<hash>","note":"<what was found>"}'`.
+Before the call, read the current epoch's index cursor and check that its
+`lastLedgerCloseTime` is more than 10 minutes past the grant's `maxTime`. A
+cursor of another epoch does not count. With no cursor for the current epoch,
+or one not far enough past the bound, the call refuses
+(`PRACTICE_BAD_STATE`). The window accepts exactly
+these two arguments, and refuses every other shape:
+
+- the hash is 64 lower-case hex characters;
+- the note is printable ASCII, 1 to 500 characters, not only spaces, with no
+  "@" and no account or key.
+
+After the call, read only these fields of the grant row, by its hash:
+
+- `status` is `failed`, `error` is `PRACTICE_CLOSED_UNKNOWN`,
+  `closedUnknownAt` is set, and `alertNote` is the note;
+- `txHash` and `amount` are unchanged;
+- the practice counts show one `pending` grant fewer and one `failed` more;
+- the grant's day (`practiceDays.givenStroops` for its `day`) and
+  `practiceTotals` are unchanged, and so are the reader's caps;
+- the reader's next grant no longer answers `PRACTICE_INDEX_WAITING`;
+- the logs hold one `PRACTICE_GRANT_CLOSED_UNKNOWN` with the hash.
+
+A refusal is written or logged nowhere. It is one of:
+
+- `PRACTICE_INVALID`: the note is empty after trimming;
+- `PRACTICE_BAD_STATE`: no grant with that hash, a grant that is not
+  pending, one the index has already seen (`indexedAt` set), a `maxTime` of
+  0 or none, no cursor for the current epoch, or a cursor not far enough
+  past the bound.

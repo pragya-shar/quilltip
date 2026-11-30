@@ -1,21 +1,33 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
+import { paymentsStore } from '@/lib/payments/store'
+import type { TipController } from '@/hooks/read/payments'
 import { useFirstTip, type FirstTipState } from '@/shell/firstTipState'
+import { firstTip } from '@/shell/firstTip'
 import type { ChosenLine } from './LineEngine'
+import type { IslandArticle } from './readModel'
+import { targetsShown } from './targetsShown'
+
+/** The user the bar's session is signed in as now, or null. */
+const sessionUser = () => {
+  paymentsStore.readSession()
+  return paymentsStore.get().session?.split('|')[0] ?? null
+}
 
 type Props = {
-  articleId: string
+  article: Pick<IslandArticle, 'id'>
   /** Tells the bar the store's first tip for this article, as it changes. */
   onState: (state: FirstTipState) => void
   /** The bar's controller can send for the signed-in reader now. */
   ready: boolean
   /** The line the bar shows as chosen. */
   passage: ChosenLine | null
-  /** The controller's amount, in cents. */
-  amountCents: number | null
-  setAmount: (cents: number) => void
-  /** The controller's target matches the line, and it can send. */
+  /** The line a first tip was pressed on, by the store's copy of it. */
+  lineOf: (state: FirstTipState) => ChosenLine | undefined
+  /** The bar's controller: its target, its amount and how to set it. */
+  tip: Pick<TipController, 'target' | 'amount' | 'setAmount'>
+  /** The controller can send now. */
   sendable: boolean
   /** Sends through the bar's controller, as its own press does. */
   send: (line: ChosenLine | null) => void
@@ -36,20 +48,40 @@ type Props = {
  * Not taken when the store has let it go (`handed` false). Draws nothing.
  */
 export default function FirstTipHandoff({
-  articleId,
+  article,
   onState,
   ready,
-  passage,
-  amountCents,
-  setAmount,
-  sendable,
+  passage: shown,
+  lineOf,
+  tip,
+  sendable: canSend,
   send,
   onHanded,
   phase,
   checking,
   onSaid,
 }: Props) {
-  const newcomer = useFirstTip(articleId)
+  const newcomer = useFirstTip(article.id)
+  // This bar says a first tip's end (FirstTipView's note): the store raises
+  // no notice of its own while it is here.
+  useEffect(() => firstTip.listen(), [])
+  // The tip's own line, from this hand-off's own state: the bar learns the
+  // state from this hand-off, one draw later, and meanwhile may show no
+  // line at all (back on the article, nothing chosen yet).
+  const passage =
+    (newcomer.phase === 'opening' ||
+      newcomer.phase === 'ready' ||
+      newcomer.phase === 'handed') &&
+    lineOf(newcomer)
+      ? lineOf(newcomer)!
+      : shown
+  const amountCents = tip.amount?.cents ?? null
+  const setAmount = tip.setAmount
+  // The controller's target is the line held, and it can send.
+  const sendable =
+    (tip.target
+      ? targetsShown(tip.target, article.id, passage)
+      : passage === null) && canSend
   useEffect(() => onState(newcomer), [newcomer, onState])
   const sent = useRef<{ id: string; note: string | null } | null>(null)
   useEffect(() => {
@@ -60,9 +92,12 @@ export default function FirstTipHandoff({
       ? passage?.startOffset === line.startOffset &&
         passage?.endOffset === line.endOffset
       : passage === null
-    // The first tip's rules are loaded already: they wrote this state.
-    const store = import('@/shell/firstTip').then((m) => m.firstTip)
-    if (!sameAsShown) {
+    const store = Promise.resolve(firstTip)
+    // Another line, or this bar signed in as another user (a sign-in in
+    // another tab): this tip is not sent from here, and the bar says so.
+    // No user known for the account: not sent from here either.
+    const otherUser = !newcomer.account || sessionUser() !== newcomer.account
+    if (!sameAsShown || otherUser) {
       void store.then((firstTip) => firstTip.dropped(newcomer.id))
       return
     }
@@ -90,7 +125,7 @@ export default function FirstTipHandoff({
     // checked keeps the hold; the store ends it at HANDED_LIMIT_MS.
     const refused = phase === 'failed' && !checking
     if (phase !== 'sent' && !refused) return
-    void import('@/shell/firstTip').then((m) => m.firstTip.settled(handed.id))
+    firstTip.settled(handed.id)
     if (phase === 'sent' && handed.note) onSaid(handed.note)
     sent.current = null
     // `onSaid` sets the bar's sentence.

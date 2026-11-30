@@ -24,6 +24,7 @@ import {
   FIRST_LOAD_LINE_MAX_KB,
   FIRST_LOAD_TARGET_KB,
   accountBudgetKb,
+  accountBudgetWithinKb,
   accountText,
 } from './routes/types'
 import {
@@ -102,8 +103,8 @@ describe('measured routes from scripts/perf/routes', () => {
       }
       expect(
         entry.budgetKb,
-        `${entry.route}: the budget is its account:\n      ${accountText(account)}`
-      ).toBe(accountBudgetKb(account))
+        `${entry.route}: the budget is its account, held to the ${entry.access} ceiling:\n      ${accountText(account)}`
+      ).toBe(accountBudgetWithinKb(account, entry.access))
     }
   })
 
@@ -140,6 +141,14 @@ describe('measured routes from scripts/perf/routes', () => {
   })
 
   it('adds an account up: base, lines, 1 KB of room, up to 0.1 KB', () => {
+    // Held to the route's ceiling: a base within 1 KB of it gets the
+    // ceiling, never more.
+    expect(
+      accountBudgetWithinKb({ baseKb: 194.1, measuredAt: 'abcdef1' }, 'public')
+    ).toBe(195)
+    expect(
+      accountBudgetWithinKb({ baseKb: 187.0, measuredAt: 'abcdef1' }, 'public')
+    ).toBe(188)
     expect(accountBudgetKb({ baseKb: 187.0, measuredAt: 'abcdef1' })).toBe(188)
     expect(
       accountBudgetKb({

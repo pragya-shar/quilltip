@@ -9,7 +9,7 @@
  * operator acknowledges it. Only public values are stored and logged.
  */
 import type { MutationCtx } from '../../_generated/server'
-import { addGiven as addGivenFor } from '../practiceTotals'
+import { addGiven as addGivenFor, addGrantedCents } from '../practiceTotals'
 
 export type GrantEvent = {
   event: 'session_granted' | 'gift_granted'
@@ -68,14 +68,19 @@ export async function matchPracticeGrant(
   }
   if (row && reason === 'failed_landed') {
     // A grant closed as failed landed after all: count it again, since it
-    // gave its amount back when it failed, and raise the alert.
-    await addGivenFor(ctx, row.day, BigInt(row.amount))
+    // gave its amount back when it failed, and raise the alert. A grant an
+    // operator closed as unknown never gave it back: only its cents now.
+    if (row.closedUnknownAt === undefined) {
+      await addGivenFor(ctx, row.day, BigInt(row.amount))
+    }
     await ctx.db.patch(row._id, {
       status: 'sent',
       indexedAt: e.now,
       error: undefined,
       updatedAt: e.now,
     })
+    // Its cents count too: the tokens reached the reader.
+    if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, e.now)
   }
   const seen = await ctx.db
     .query('practiceUnexplained')

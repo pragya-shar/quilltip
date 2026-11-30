@@ -106,7 +106,12 @@ export function practiceHereAfterSignIn(
 export async function tipFromPracticeHere(
   intent: TipIntent,
   services: Pick<PracticeKeyServices, 'registerGiftKey' | 'account'>,
-  options: { id: string; clock?: Clock }
+  options: {
+    id: string
+    /** The signed-in reader who pressed: the bar sends only from them. */
+    user?: string | null
+    clock?: Clock
+  }
 ): Promise<void> {
   const { id } = options
   const clock = options.clock ?? realClock
@@ -137,6 +142,7 @@ export async function tipFromPracticeHere(
       articleId: intent.articleId,
       passage: intent.passage,
       amount: intent.amount,
+      account: options.user ?? null,
       // This phone's first key came with this press: said once, with Sent.
       ...(first ? { note: words.practiceReady } : {}),
     })

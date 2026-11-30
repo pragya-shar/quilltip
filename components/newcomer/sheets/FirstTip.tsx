@@ -26,6 +26,8 @@ export type FirstTipProps =
       intent?: unknown
       /** The line's anchor (`s-{p}-{k}`), when the tip is for a line. */
       anchor?: unknown
+      /** The article's title: the sheet names a tip under way by it. */
+      articleTitle?: unknown
       /** Opened for a signed-in press whose practice key was refused. */
       refused?: unknown
       /** A signed-in passkey reader whose practice money never started:
@@ -52,8 +54,13 @@ const hereRefusal = (value: unknown): HereRefusal | null =>
   HERE_REFUSALS.find((r) => r === value) ?? null
 
 let services: ReturnType<typeof newcomerServices> | null = null
-/** Loaded once per page; the sheet suspends on it the first time. */
-const servicesOnce = () => (services ??= newcomerServices())
+/** Loaded once per page; the sheet suspends on it the first time. A load
+ * that failed is not kept: the next open asks again. */
+const servicesOnce = () =>
+  (services ??= newcomerServices().catch((error: unknown) => {
+    services = null
+    throw error
+  }))
 
 const IDLE_VIEW: View = { name: 'preparing' }
 
@@ -95,11 +102,18 @@ export default function FirstTipBody({
 
   const refusedHere = hereRefusal(props?.refused)
   const signedIn = props?.signedIn === true
+  const articleTitle =
+    typeof props?.articleTitle === 'string' ? props.articleTitle : null
   useEffect(() => {
     if (!pressed) return
     if (refusedHere) flow.refusedHere(pressed, refusedHere)
-    else flow.open(pressed, { signedIn })
-  }, [flow, pressed, refusedHere, signedIn])
+    else
+      flow.open(pressed, {
+        signedIn,
+        ...(articleTitle ? { articleTitle } : {}),
+        ...(anchor ? { anchor } : {}),
+      })
+  }, [flow, pressed, refusedHere, signedIn, articleTitle, anchor])
   // What the sheet shows and what is sent are one thing: a tip under way
   // keeps its own line and amount; otherwise this press.
   const intent = pressed ? flow.shown(pressed) : null
@@ -190,6 +204,27 @@ export default function FirstTipBody({
       {words.to(intent.writer)}
     </p>
   )
+  // Pressed on another article than the first tip's: a view about that tip
+  // names it, and its way on is that article, whose bar shows the tip.
+  const elsewhere = pressed !== null && pressed.articleId !== intent.articleId
+  const named = elsewhere ? (
+    <p className="qt-newcomer__to">
+      {words.tipFor(tip, intent.writer, flow.intentTitle())}
+    </p>
+  ) : null
+  // On the first tip's own line, when it was a line.
+  const firstAnchor = flow.intentAnchor()
+  const back = (
+    <Button
+      variant="primary"
+      size="l"
+      block
+      href={firstAnchor ? `${intent.path}#${firstAnchor}` : intent.path}
+      onClick={close}
+    >
+      {words.backTo(flow.intentTitle())}
+    </Button>
+  )
   const fine = (
     <p className="qt-newcomer__fine">
       {words.fine}
@@ -215,11 +250,24 @@ export default function FirstTipBody({
   )
 
   switch (view.name) {
-    case 'still-opening':
+    case 'still-opening': {
+      // The tip under way, named; never this press.
+      const first = flow.intent() ?? intent
+      const firstTip = short(first.amount)
+      const stillSending =
+        first.passage && pressed?.articleId === first.articleId
+          ? words.stillSendingLine(firstTip)
+          : words.stillSendingElsewhere(
+              firstTip,
+              first.writer,
+              flow.intentTitle()
+            )
       return (
         <div className="qt-newcomer" data-view="still-opening">
-          <p className="qt-newcomer__notice" role="status">
-            <strong>{words.stillOpeningLead}</strong>
+          {/* Read with the button focus lands on: a live region that
+              mounts with its words may not be announced. */}
+          <p className="qt-newcomer__notice" id="qt-newcomer-still">
+            <strong>{stillSending}</strong>
             {words.stillOpeningRest}
           </p>
           <div className="qt-newcomer__actions">
@@ -228,6 +276,7 @@ export default function FirstTipBody({
               size="l"
               block
               data-autofocus
+              aria-describedby="qt-newcomer-still"
               onClick={close}
             >
               {words.keepReading}
@@ -235,13 +284,14 @@ export default function FirstTipBody({
           </div>
         </div>
       )
+    }
 
     case 'other-tab':
       return (
         <div className="qt-newcomer" data-view="other-tab">
           {to}
           {line}
-          <p className="qt-newcomer__notice" role="status">
+          <p className="qt-newcomer__notice" id="qt-newcomer-other-tab">
             <strong>{words.otherTabLead}</strong>
             {words.otherTabRest}
           </p>
@@ -251,6 +301,7 @@ export default function FirstTipBody({
               size="l"
               block
               data-autofocus
+              aria-describedby="qt-newcomer-other-tab"
               onClick={close}
             >
               {words.keepReading}
@@ -298,10 +349,13 @@ export default function FirstTipBody({
         <div className="qt-newcomer" data-view="account-failed">
           <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
             {/* Not known yet is never a failure: the wait's own name. */}
-            {view.reason === 'unknown' || flow.retrySignsIn()
+            {view.reason === 'unknown' ||
+            view.reason === 'expired' ||
+            flow.retrySignsIn()
               ? words.opening
               : words.accountFailedTitle}
           </h3>
+          {named}
           <p className="qt-newcomer__notice">
             {view.reason === 'paused'
               ? words.accountsPaused
@@ -327,7 +381,9 @@ export default function FirstTipBody({
                     A registration that Try again cannot send or sign in
                     with offers no Try again: a new passkey could make a
                     second account. */}
-                {flow.retryEnded() ? null : flow.retrySignsIn() ? (
+                {flow.retryEnded() ? null : elsewhere ? (
+                  back
+                ) : flow.retrySignsIn() ? (
                   <Button
                     variant="primary"
                     size="l"
@@ -408,9 +464,10 @@ export default function FirstTipBody({
       )
 
     case 'refused': {
-      // The account's deploy failed: one Try again (the server deploys it
+      // On this article only (from another, the way back replaces Try
+      // again). The account's deploy failed: one Try again (the server deploys it
       // once more), then only Keep reading.
-      if (view.reason === 'account-failed')
+      if (!elsewhere && view.reason === 'account-failed')
         return (
           <div className="qt-newcomer" data-view="refused">
             <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
@@ -437,7 +494,7 @@ export default function FirstTipBody({
           </div>
         )
       // The account is there; this tip needs a fresh sign-in.
-      if (view.reason === 'sign-in-again')
+      if (!elsewhere && view.reason === 'sign-in-again')
         return (
           <div className="qt-newcomer" data-view="refused">
             <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
@@ -462,6 +519,9 @@ export default function FirstTipBody({
             </div>
           </div>
         )
+      const refusedWords = elsewhere
+        ? words.yourFirstTip(words.refused[view.reason])
+        : words.refused[view.reason]
       // Nothing to add or retry here: the next tip press brings the way on
       // (practice money on another phone: this phone gets its key on that
       // press, with no prompt).
@@ -478,7 +538,8 @@ export default function FirstTipBody({
             <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
               {words.readyTitle}
             </h3>
-            <p className="qt-newcomer__notice">{words.refused[view.reason]}</p>
+            {named}
+            <p className="qt-newcomer__notice">{refusedWords}</p>
             <div className="qt-newcomer__actions">
               <Button variant="primary" size="l" block onClick={close}>
                 {words.keepReading}
@@ -486,7 +547,7 @@ export default function FirstTipBody({
             </div>
           </div>
         )
-      const network = view.reason === 'network'
+      const network = view.reason === 'network' || view.reason === 'unanswered'
       const phones = view.reason === 'phones-today'
       const tomorrow =
         view.reason === 'run-out' || view.reason === 'had-today' || phones
@@ -495,8 +556,9 @@ export default function FirstTipBody({
           <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
             {words.readyTitle}
           </h3>
+          {named}
           <p className="qt-newcomer__notice">
-            {words.refused[view.reason]}
+            {refusedWords}
             {tomorrow ? (
               <> {phones ? words.worksTomorrow : words.comesTomorrow}</>
             ) : null}
@@ -504,7 +566,14 @@ export default function FirstTipBody({
           <div className="qt-newcomer__actions">
             {/* A passkey reader adds no money of their own, and practice
                 money is what was refused: no Add money here. */}
-            {network ? (
+            {network && elsewhere ? (
+              <>
+                {back}
+                <Button variant="quiet" size="l" block onClick={close}>
+                  {words.keepReading}
+                </Button>
+              </>
+            ) : network ? (
               <>
                 <Button variant="primary" size="l" block onClick={flow.retry}>
                   {words.tryTip(tip)}
@@ -556,9 +625,12 @@ export default function FirstTipBody({
     case 'away':
     default: {
       const note = view.name === 'start' ? view.note : null
-      // No challenge yet (offline, or a limit): the primary asks again.
+      // No challenge yet (offline, a limit, or another failure): the
+      // primary asks again.
       const offlineFirst =
-        (note === 'offline' || Boolean(note?.startsWith('busy-'))) &&
+        (note === 'offline' ||
+          note === 'not-started' ||
+          Boolean(note?.startsWith('busy-'))) &&
         !flow.prepared()
       const waiting = view.name === 'preparing' || view.name === 'prompting'
       // Above what a first tip can be (an old link, a stale tab): the
@@ -616,11 +688,15 @@ export default function FirstTipBody({
                               ? 'createFailed'
                               : note === 'exists'
                                 ? 'exists'
-                                : note === 'lost'
-                                  ? 'lost'
-                                  : note === 'timed-out'
-                                    ? 'timedOut'
-                                    : 'offline'
+                                : note === 'not-started'
+                                  ? 'notStarted'
+                                  : note === 'tap-again'
+                                    ? 'tapAgain'
+                                    : note === 'lost'
+                                      ? 'lost'
+                                      : note === 'timed-out'
+                                        ? 'timedOut'
+                                        : 'offline'
                         ]
                       : ''}
             </p>
@@ -653,6 +729,11 @@ export default function FirstTipBody({
             {over ? (
               <Button variant="quiet" size="l" block onClick={close}>
                 {words.changeAmount}
+              </Button>
+            ) : null}
+            {note === 'not-started' ? (
+              <Button variant="quiet" size="l" block onClick={close}>
+                {words.keepReading}
               </Button>
             ) : null}
             {/* Signed in already: no sign-in, no other account to make. */}

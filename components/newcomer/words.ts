@@ -1,3 +1,5 @@
+import { goToFirstTipArticle } from '@/shell/firstTipWords'
+
 /**
  * Every sentence of a newcomer's first tip, in one place. Amounts come in
  * as the money layer wrote them ("$1", "$5"); nothing here formats money.
@@ -6,7 +8,9 @@
 import type { GiftRefusal } from './services'
 
 /** Why the account is ready but the tip was not sent. */
-export type Refusal = GiftRefusal | 'device'
+/** 'unanswered': the grant had no answer within its bound; the tip never
+ * left this browser. */
+export type Refusal = GiftRefusal | 'device' | 'unanswered'
 
 export const words = {
   to: (writer: string) => `to ${writer}`,
@@ -71,6 +75,12 @@ export const words = {
   createFailed: 'That did not work. Nothing was sent.',
   exists: 'This phone has a passkey. Nothing was sent.',
   offline: 'You are offline. Nothing was sent.',
+  // A prepare refused for a reason that is not the network.
+  notStarted: 'This tip could not be started, so nothing was sent.',
+  // The challenge aged out: a new one came; WebKit needs a second tap.
+  tapAgain: 'Tap once more to create your passkey.',
+  // The in-app view's Copy link, when copying did not work.
+  copyFailed: 'Copying did not work. Copy this link:',
   // The sign-in found no account for the passkey made before.
   lost: 'No account was made, so the tip was not sent. Your phone saved a passkey named Quilltip that cannot sign in. You can delete it from your passwords.',
   // No passkey now, before the prompt: which limit. The primary asks again.
@@ -95,10 +105,29 @@ export const words = {
   elsewhere:
     'Your account is ready, but its passkey is not on this device. Nothing was sent. You can sign in on the phone or computer that saved it.',
   signInPasskey: 'Sign in with a passkey',
-  otherTabLead: 'Your account is opening in another tab.',
+  otherTabLead: 'A first tip is being set up in another Quilltip tab.',
   otherTabRest: ' Nothing is sent from this one.',
-  stillOpeningLead: 'Your account is still opening.',
+  // A press while a first tip is under way: the tip that will be sent is
+  // named, never this press.
+  stillSendingElsewhere: (tip: string, writer: string, title: string | null) =>
+    title
+      ? `Your first tip, ${tip} to ${writer} for “${title}”, is still being sent.`
+      : `Your first tip, ${tip} to ${writer}, is still being sent.`,
+  stillSendingLine: (tip: string) =>
+    `Your first tip, ${tip} for the line you chose first, is still being sent.`,
   stillOpeningRest: ' Nothing is sent from this press.',
+  // A view after a press on another article: the tip it is about, named,
+  // and the way to the article that tip is for (its bar shows it).
+  tipFor: (tip: string, writer: string, title: string | null) =>
+    title
+      ? `Your first tip: ${tip} to ${writer} for “${title}”`
+      : `Your first tip: ${tip} to ${writer}`,
+  backTo: goToFirstTipArticle,
+  // The line above has named the tip: a reused sentence says which.
+  yourFirstTip: (sentence: string) =>
+    sentence.replace(/\b[Tt]he tip\b|\b[Tt]his tip\b/g, (m) =>
+      m[0] === 'T' ? 'Your first tip' : 'your first tip'
+    ),
   keepReading: 'Keep reading',
   tryAgain: 'Try again',
 
@@ -157,6 +186,7 @@ export const words = {
     paused: 'Practice money is paused right now, so the tip was not sent.',
     device:
       'This browser cannot tip with practice money, so the tip was not sent. If this is a private window, a normal one may work.',
+    unanswered: 'The tip was not sent.',
     'rate-limited':
       'Too many tries just now, so the tip was not sent. Try again in a few minutes.',
     price:

@@ -3,6 +3,7 @@
  * all (`practiceTotals`, one row). Pending and sent grants count; a failed
  * grant gives its amount back.
  */
+import type { Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 
 export async function dayRow(ctx: QueryCtx, day: string) {
@@ -19,12 +20,74 @@ export async function totalRow(ctx: QueryCtx) {
     .unique()
 }
 
+/**
+ * Whether a grant counts as given, in the caps, the budgets and the totals:
+ * every grant that did not fail, and a grant an operator closed with an
+ * unknown outcome (`practiceStore.closeStuckGrant`), which counts as landed.
+ */
+export function countsAsGiven(g: {
+  status: string
+  closedUnknownAt?: number
+}): boolean {
+  return g.status !== 'failed' || g.closedUnknownAt !== undefined
+}
+
+/**
+ * A first grant that opened the reader's practice money: sent, or closed as
+ * unknown and then proven by the Tab (`startProvenAt`). A first grant closed
+ * as unknown and not proven does not: its reader may try the first grant
+ * again, and the Tab decides.
+ */
+export function openedPractice(g: {
+  kind: string
+  status: string
+  closedUnknownAt?: number
+  startProvenAt?: number
+}): boolean {
+  return (
+    g.kind === 'session' &&
+    (g.status === 'sent' ||
+      (g.closedUnknownAt !== undefined && g.startProvenAt !== undefined))
+  )
+}
+
+/**
+ * A first grant closed as unknown and not proven: still failed (a late
+ * event that reopens it as sent ends this), with no `startProvenAt`.
+ */
+export function unprovenClosedFirst(g: {
+  kind: string
+  status: string
+  closedUnknownAt?: number
+  startProvenAt?: number
+}): boolean {
+  return (
+    g.kind === 'session' &&
+    g.status === 'failed' &&
+    g.closedUnknownAt !== undefined &&
+    g.startProvenAt === undefined
+  )
+}
+
+/**
+ * A first grant that blocks a new one: any first grant that counts as
+ * given (a sent one always), except one closed as unknown and not proven.
+ */
+export function blocksFirstGrant(g: {
+  kind: string
+  status: string
+  closedUnknownAt?: number
+  startProvenAt?: number
+}): boolean {
+  return g.kind === 'session' && countsAsGiven(g) && !unprovenClosedFirst(g)
+}
+
 /** The total so far, read only: the row, or the sum it would be seeded with. */
 export async function currentTotal(ctx: QueryCtx): Promise<bigint> {
   const row = await totalRow(ctx)
   if (row) return BigInt(row.givenStroops)
   return (await ctx.db.query('practiceGrants').collect())
-    .filter((g) => g.status !== 'failed')
+    .filter(countsAsGiven)
     .reduce((n, g) => n + BigInt(g.amount), BigInt(0))
 }
 
@@ -58,4 +121,34 @@ export async function addGiven(ctx: MutationCtx, day: string, delta: bigint) {
   const all = clamp((await ensureTotal(ctx)) + delta)
   const total = (await totalRow(ctx))!
   await ctx.db.patch(total._id, { givenStroops: all })
+}
+
+/**
+ * Adds a confirmed grant's cents to the reader's practice money, once per
+ * grant: when it is finished, or when a grant closed as failed is found to
+ * have landed.
+ */
+export async function addGrantedCents(
+  ctx: MutationCtx,
+  userId: Id<'users'>,
+  cents: number,
+  now: number
+) {
+  const row = await ctx.db
+    .query('practiceCents')
+    .withIndex('by_user', (q) => q.eq('userId', userId))
+    .unique()
+  if (row) {
+    await ctx.db.patch(row._id, {
+      grantedCents: row.grantedCents + cents,
+      updatedAt: now,
+    })
+  } else {
+    await ctx.db.insert('practiceCents', {
+      userId,
+      grantedCents: cents,
+      spentCents: 0,
+      updatedAt: now,
+    })
+  }
 }

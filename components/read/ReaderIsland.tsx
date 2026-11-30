@@ -1,5 +1,6 @@
 'use client'
 
+import type { FirstTipBar } from './firstTipKit'
 import type { Id } from '@/convex/_generated/dataModel'
 import dynamic from 'next/dynamic'
 import {
@@ -9,6 +10,7 @@ import {
   useRef,
   useState,
   type ComponentType,
+  type ReactNode,
 } from 'react'
 import { Button } from '@/system/components/Button'
 import { useBalanceReading } from '@/shell/balance'
@@ -28,6 +30,7 @@ import { READ_BODY_ID } from './readIds'
 import type { IslandArticle } from './readModel'
 import { TipBar, type SentTip } from './TipBar'
 import type { TipFirstPaint } from './tipFirstPaint'
+import { useBarLine } from './useBarLine'
 import { useHeldTip } from './useHeldTip'
 
 /**
@@ -50,10 +53,21 @@ const body = () => document.getElementById(READ_BODY_ID)
 export function ReaderIsland({
   article,
   tip,
+  lines = true,
+  note,
+  newcomerKit,
 }: {
   article: IslandArticle
   /** The tip bar's first paint, from the server. */
   tip: TipFirstPaint
+  /** False on a page without the article's text (the writer page): no
+   * lines to choose, keep or mark, so the bar tips the whole article. */
+  lines?: boolean
+  /** One fine line under the tip bar's row. */
+  note?: ReactNode
+  /** A newcomer's first tip for the tip bar: the article view passes it;
+   * no other page imports it. */
+  newcomerKit?: { useBar: (signedOut: boolean) => FirstTipBar }
 }) {
   // Lines tipped on this visit, marked from the press, and the reader's
   // earlier tips on this article, from the money layer's read.
@@ -73,6 +87,8 @@ export function ReaderIsland({
 
   // The chosen line, as the engine reports it.
   const [passage, setPassage] = useState<ChosenLine | null>(null)
+  // The bar's target: the chosen line, or the line a tip is in flight for.
+  const { barLine, onHoldLine } = useBarLine(passage)
   const engine = useRef<LineEngineApi>(null)
   const clear = useCallback(() => engine.current?.clear(), [])
   const holdBand = useCallback(
@@ -96,25 +112,26 @@ export function ReaderIsland({
   const keptUnread = useCallback(() => setKeptOnServer(undefined), [])
   const said = useRef(false)
   useEffect(() => {
-    if (said.current || status !== 'changed') return
+    // Away from the article (the writer page), its edits are not news.
+    if (said.current || status !== 'changed' || !lines) return
     said.current = true
     showToast({
       title: 'This article was updated.',
       tone: 'info',
       action: { label: 'Reload', onAction: () => window.location.reload() },
     })
-  }, [status])
+  }, [status, lines])
   // Unpublished or deleted since the page was rendered: its text leaves the
   // page at once (a cached server copy can be up to a minute old).
   const gone = status === 'gone'
   useEffect(() => {
-    if (!gone) return
+    if (!gone || !lines) return
     body()?.replaceChildren()
     for (const node of document.querySelectorAll<HTMLElement>(
       '.qt-read__article, .qt-read__next'
     ))
       node.hidden = true
-  }, [gone])
+  }, [gone, lines])
 
   // The tip bar's money layer loads after the page (never in its first
   // load); until it reports, the bar draws the server's first paint and
@@ -218,6 +235,9 @@ export function ReaderIsland({
     [keepLine]
   )
 
+  // Gone from the writer page's dock: no bar, and no message about an
+  // article the reader is not on.
+  if (gone && !lines) return null
   if (gone)
     return (
       <EmptyState
@@ -244,7 +264,7 @@ export function ReaderIsland({
       <LiveBoundary onError={keptUnread}>
         <KeptLinesRead
           articleId={article.id}
-          signedIn={signedIn}
+          signedIn={signedIn && lines}
           onLines={setKeptOnServer}
         />
       </LiveBoundary>
@@ -254,23 +274,25 @@ export function ReaderIsland({
   return (
     <>
       {liveReads}
-      <LineEngine
-        article={article}
-        locked={locked}
-        kept={kept}
-        keptOnServer={keptOnServer}
-        tippedHere={tippedHere}
-        tippedBefore={tippedBefore.lines}
-        onPassage={setPassage}
-        onKeep={onResumedKeep}
-        onResumeCeiling={setResumeCeiling}
-        onArrival={setArrivalArmed}
-        api={engine}
-      />
+      {lines ? (
+        <LineEngine
+          article={article}
+          locked={locked}
+          kept={kept}
+          keptOnServer={keptOnServer}
+          tippedHere={tippedHere}
+          tippedBefore={tippedBefore.lines}
+          onPassage={setPassage}
+          onKeep={onResumedKeep}
+          onResumeCeiling={setResumeCeiling}
+          onArrival={setArrivalArmed}
+          api={engine}
+        />
+      ) : null}
       {/* An id that is not a document id gets no tip control. */}
       {tip.control && Live ? (
         <LiveBoundary key={liveRun} onError={liveThrew}>
-          <Live article={article} passage={passage} onLive={onLive} />
+          <Live article={article} passage={barLine} onLive={onLive} />
         </LiveBoundary>
       ) : null}
       {tip.control ? (
@@ -281,16 +303,20 @@ export function ReaderIsland({
           liveFailed={liveFailed}
           heldPhase={heldPhase}
           onRetryLive={loadLive}
-          passage={passage}
+          passage={barLine}
           kept={Boolean(keptHere)}
           keepPending={keepPending}
           onKeepChange={(next) => void onKeepChange(next)}
           onLockChange={setLocked}
+          onHoldLine={onHoldLine}
           onSent={onSent}
           arrivalArmed={arrivalArmed}
           onArrivalDone={arrivalDone}
           resumeCeiling={resumeCeiling}
           holdBand={holdBand}
+          note={note}
+          away={!lines}
+          newcomerKit={newcomerKit}
           closed={status === 'unknown'}
         />
       ) : null}

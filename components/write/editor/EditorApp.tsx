@@ -15,8 +15,9 @@ import { firstPage } from '@/shell/firstPage'
 import { SIGN_IN_SHEET, openSignIn, signInHref } from '@/shell/signIn'
 import { sheetStack } from '@/shell/sheetStack'
 import { draftIntent, publishIntent } from '@/lib/drafts/signInIntent'
+import { keptFields, signInModeFor } from '@/lib/drafts/resumedPublish'
 import { saveIntent } from '@/lib/auth/intent'
-import { useResumedIntent } from '@/hooks/auth/useResumedIntent'
+import { useResumedIntentWithOrigin } from '@/hooks/auth/useResumedIntent'
 import { provideRegistrar } from '../sheets/tips/registrar'
 
 // Turning tips on (the wallet kit with it) loads on the writer's press, from
@@ -158,9 +159,10 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
       ? draftIntent({ path, draftId: session.localId })
       : null
     if (!openSignIn(intent)) {
-      // No sheet here: the sign-in page, which comes back to this draft.
+      // No sheet here: the sign-in page, in this app (no full load), which
+      // comes back to this draft.
       if (intent) saveIntent(intent)
-      window.location.assign(signInHref(path))
+      router.push(signInHref(path))
       return
     }
     const off = sheetStack.subscribe(() => {
@@ -168,7 +170,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
       off()
       session?.retryNow()
     })
-  }, [session])
+  }, [router, session])
 
   useEffect(() => {
     editor?.commands.setFocusMode(focus)
@@ -262,35 +264,63 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
 
   /** Publish: signed out, sign in first (the draft waits here); signed in,
    * the draft goes to the account and the sheet opens. */
-  const openPublish = useCallback(async () => {
-    if (!session) return
-    if (!auth.userId) {
-      // The sheet is told what the sign-in is for, and keeps the press
-      // until it is back on this page (lib/auth/intent.ts).
-      const path = window.location.pathname
-      const intent = publishIntent({ path, draftId: session.localId })
-      if (!openSignIn(intent)) {
-        if (intent) saveIntent(intent)
-        window.location.assign(signInHref(path))
+  const openPublish = useCallback(
+    async (kept?: { name: string; handle: string }) => {
+      if (!session) return
+      // The line chosen in Read it, looked up now: typing may not have
+      // paused.
+      const lost =
+        shareLineLost ||
+        (shareLine !== null &&
+          !session.held &&
+          !session.locked &&
+          !hasSentence(session.editorDoc, shareLine))
+      checkShareLine()
+      if (!auth.userId) {
+        // Signed out, the sheet asks for the name and link first; its
+        // Publish signs the writer up, keeping the press, the name and the
+        // link until it is back on this page (lib/auth/intent.ts), and the
+        // publish follows with no second press.
+        sheetStack.open('write-publish', {
+          session,
+          shareLineLost: lost,
+          signIn: (fields: { name: string; handle: string } | null) => {
+            const path = window.location.pathname
+            // An existing writer ("I have an account") keeps only the
+            // press: their account already has a name and a link.
+            const intent = publishIntent({
+              path,
+              draftId: session.localId,
+              ...(fields ?? {}),
+            })
+            sheetStack.close('write-publish')
+            // A newcomer's Publish opens on creating an account; "I have
+            // an account" on signing in.
+            if (!openSignIn(intent, { mode: signInModeFor(fields) })) {
+              if (intent) saveIntent(intent)
+              router.push(signInHref(path))
+            }
+          },
+        })
+        return
       }
-      return
-    }
-    if (session.record.ownerId === null) await session.addToAccount()
-    // The line chosen in Read it, looked up now: typing may not have paused.
-    const lost =
-      shareLineLost ||
-      (shareLine !== null &&
-        !session.held &&
-        !session.locked &&
-        !hasSentence(session.editorDoc, shareLine))
-    checkShareLine()
-    void session.saveNow()
-    sheetStack.open('write-publish', { session, shareLineLost: lost })
-  }, [auth.userId, session, shareLineLost, shareLine, checkShareLine])
+      if (session.record.ownerId === null) await session.addToAccount()
+      void session.saveNow()
+      sheetStack.open('write-publish', {
+        session,
+        shareLineLost: lost,
+        ...(kept ? { kept } : {}),
+      })
+    },
+    [auth.userId, router, session, shareLineLost, shareLine, checkShareLine]
+  )
 
   // Back from signing in after pressing Publish: the sheet opens again,
-  // once, for this draft. Nothing publishes without the writer's tap on it.
-  const resumed = useResumedIntent('publish')
+  // once, for this draft. The name and link typed before signing up go
+  // with it (and publish with no second press) only when that sign-in made
+  // the account; any other account presses Publish itself.
+  const resumedWithOrigin = useResumedIntentWithOrigin('publish')
+  const resumed = resumedWithOrigin?.intent ?? null
   const reopened = useRef<string | null>(null)
   useEffect(() => {
     if (!resumed || !session || session.loading) return
@@ -299,8 +329,15 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     if (!ids.includes(resumed.draftId)) return
     if (reopened.current === resumed.draftId) return
     reopened.current = resumed.draftId
-    void openPublish()
-  }, [resumed, session, auth.loading, auth.userId, openPublish])
+    void openPublish(keptFields(resumedWithOrigin))
+  }, [
+    resumed,
+    resumedWithOrigin,
+    session,
+    auth.loading,
+    auth.userId,
+    openPublish,
+  ])
 
   // The shell's Close stores the draft first, then goes back or to the desk.
   const storeAndLeave = useCallback(() => draft.close(), [draft])
@@ -432,7 +469,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   return (
     <EditorFrame
       onClose={storeAndLeave}
-      status={<EditorStatus status={status} />}
+      status={<EditorStatus status={status} signedIn={!!auth.userId} />}
       actions={actions}
     >
       {rowWatch}
@@ -452,6 +489,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
           onKeepEditing={() => void session.keepEditing()}
           onClose={() => void close()}
           onSignIn={signIn}
+          signedIn={!!auth.userId}
           onStopUpload={upload.stop}
           onDismissUpload={upload.dismiss}
         />

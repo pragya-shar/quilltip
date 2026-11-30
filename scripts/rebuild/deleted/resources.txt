@@ -1,3 +1,14 @@
 # Paths the resources package deleted, one per line, relative to the
 # repository root (a file or a directory). Owned by that package.
 # scripts/rebuild/deleted-paths.test.ts fails if any of them exists again.
+app/(legacy)/support
+app/(legacy)/contact
+app/(legacy)/privacy
+app/(legacy)/terms
+components/layout/ResourcePageLayout.tsx
+components/layout/resource-page.css
+components/legal
+components/analytics/AnalyticsPreferences.tsx
+e2e/support-contact.spec.ts
+app/(legacy)/guide
+app/(legacy)/status

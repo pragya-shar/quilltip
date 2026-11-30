@@ -39,6 +39,7 @@ import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { Rows } from './Rows'
 import { WalletChoice } from './WalletChoice'
+import { HeldProblem } from './HeldProblem'
 
 const SLOW_MS = 20_000
 
@@ -216,7 +217,7 @@ export function QuickTipsFlow({
         .then(async (signed) => {
           // Cancelled while the wallet was open: never sent, and its
           // reservation goes.
-          if (!isCurrent(n)) return services.drop(prepared, reading.address!)
+          if (!isCurrent(n)) return services.drop(signed)
           setStep({ at: 'setting-up', prepared, slow: false, polled: null })
           const hash = await services.submit(signed, prepared)
           const result = await services.poll(
@@ -444,6 +445,14 @@ export function QuickTipsFlow({
       <>
         <p className="qt-add__body">{step.view.body}</p>
       </>
+    )
+  } else if (step.at === 'problem' && step.view.retryAt !== undefined) {
+    body = (
+      <HeldProblem
+        until={step.view.retryAt}
+        onRetry={prepare}
+        onCancel={close}
+      />
     )
   } else if (step.at === 'problem') {
     body = (

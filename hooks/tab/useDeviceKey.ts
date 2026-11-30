@@ -7,7 +7,7 @@ import {
   type SessionKeyScope,
 } from '@/lib/stellar/v2/tab'
 import { noteSeenKeyIds, seenKeyIds } from '@/lib/tab-ui/device-memory'
-import { releaseBound } from '@/lib/addMoney/keyReservation'
+import { scopeKeysBound } from '@/lib/addMoney/keyReservation'
 import { sentKeyRequests, stillConfirming } from '@/lib/addMoney/keyRequests'
 import {
   deviceKeyView,
@@ -123,9 +123,8 @@ export function useDeviceKey(
           tab.keys.map((k) => ({ keyId: k.keyId, publicKey: k.publicKey }))
         )
         const held = await services.keyStore().list(scope)
-        // A key bound now needs no hold: its note guards it.
-        releaseBound(
-          services.reservations(),
+        // A key bound now ends the setup that sent it.
+        scopeKeysBound(
           scope.tabContractId,
           scope.readerAddress,
           new Set(

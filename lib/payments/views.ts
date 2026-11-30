@@ -152,6 +152,35 @@ export function unansweredEntries(
   return outbox.filter((e) => !accepted.has(e.requestId))
 }
 
+/**
+ * Per article, the reader's tips with no outcome yet, one entry per tip: an
+ * outbox entry the server does not list as accepted, with no end reported
+ * for any of its ids, and not waiting for its reader's press. Each entry
+ * holds that tip's ids (its first, the ids between, its current one), so a
+ * surface can drop its own control's tip by any id and count the rest.
+ */
+export function pendingByArticle(
+  entries: OutboxEntry[],
+  acceptedIds: readonly string[],
+  ended: (requestId: string) => boolean
+): Record<string, string[][]> {
+  const accepted = new Set(acceptedIds)
+  const out: Record<string, string[][]> = {}
+  for (const entry of entries) {
+    if (entry.waiting) continue
+    const ids = [
+      ...new Set([
+        ...(entry.originId ? [entry.originId] : []),
+        ...(entry.pastIds ?? []),
+        entry.requestId,
+      ]),
+    ]
+    if (ids.some((id) => accepted.has(id) || ended(id))) continue
+    ;(out[entry.articleId] ??= []).push(ids)
+  }
+  return out
+}
+
 function utcDay(now: number): string {
   return new Date(now).toISOString().slice(0, 10)
 }
@@ -170,6 +199,15 @@ export function balanceViewOf(input: {
   now: number
   /** When the figures were last known current (`useAsOf`). */
   asOf?: number | null
+  /**
+   * While tips are paused because the session's price is too far from the
+   * one this device remembers (lib/payments/signBounds.ts): that remembered
+   * price. The figures are converted at it, never at a price this device
+   * refuses to sign at.
+   */
+  pausedPriceUsd?: number | null
+  pricePausedUntil?: number | null
+  practiceKeyHere?: boolean
 }): BalanceView {
   const { session } = input
   const base: BalanceView = {
@@ -209,14 +247,25 @@ export function balanceViewOf(input: {
   if (!input.signedIn || session === null)
     return { ...base, status: 'signed-out' }
   if (session === undefined) return base
+  base.practice = session.practice
+    ? {
+        ...session.practice,
+        keyHere: session.status === 'open' && input.practiceKeyHere === true,
+      }
+    : null
   // The price the conversion uses, the same one the server's figure used.
   // Floored to four decimals of a dollar, as every conversion is.
-  const read =
+  const server =
     session.prices[0] &&
     session.prices[0].usd > 0 &&
     Number.isFinite(session.prices[0].usd)
       ? session.prices[0]
       : null
+  // Paused: the last price this device accepts, not the session's.
+  const read =
+    server && input.pausedPriceUsd
+      ? { ...server, usd: input.pausedPriceUsd }
+      : server
   const priceView = read
     ? {
         perToken: money(Math.floor(read.usd * 10_000 + 1e-6) / 100),
@@ -286,6 +335,9 @@ export function balanceViewOf(input: {
   return {
     ...base,
     status: session.status === 'closing' ? 'closing' : 'ready',
+    ...(session.status === 'open' && {
+      pricePausedUntil: input.pricePausedUntil ?? null,
+    }),
     // Converted from the token at today's price: an estimate. With no price
     // there is no dollar figure, never "≈ $0.00": `exact` holds the amount.
     // An empty balance is an exact zero, never "≈ $0.00".

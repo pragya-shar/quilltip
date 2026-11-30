@@ -43,6 +43,8 @@ export type LockManagerLike = {
     options: {
       mode?: 'exclusive'
       ifAvailable?: boolean
+      /** Takes the lock from its holder, whose request then rejects. */
+      steal?: boolean
       signal?: AbortSignal
     },
     callback: (lock: unknown) => Promise<unknown> | unknown

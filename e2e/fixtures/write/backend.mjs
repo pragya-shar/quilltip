@@ -72,6 +72,8 @@ function makeState() {
           name: '',
           username: 'q5555555555abcdef012',
           verified: false,
+          // Made as the run starts: within the first-profile window.
+          _creationTime: Date.now(),
         },
       ],
     ]),
@@ -194,13 +196,20 @@ const queries = {
       mine(s, user)
         .filter((a) => !a.published)
         .sort((a, b) => b.updatedAt - a.updatedAt)
-        .map((a) => ({
-          _id: a._id,
-          title: a.title,
-          firstLine: firstLineOf(a.content),
-          words: wordsOf(a.content),
-          updatedAt: a.updatedAt,
-        })),
+        .map((a) => {
+          // As convex/write.ts: the caller's own device id of the draft.
+          const known = [...s.clientIds].find(
+            ([key, id]) => id === a._id && key.startsWith(`${user}:`)
+          )
+          return {
+            _id: a._id,
+            title: a.title,
+            firstLine: firstLineOf(a.content),
+            words: wordsOf(a.content),
+            updatedAt: a.updatedAt,
+            ...(known ? { clientId: known[0].slice(user.length + 1) } : {}),
+          }
+        }),
       paginationOpts
     ),
   'write:deskPublished': (s, user, { paginationOpts }) => {
@@ -453,6 +462,40 @@ const mutations = {
       u.name = n
     }
     return { _id: u._id, name: u.name, username: u.username }
+  },
+  // As convex/handles.ts checkHandleSignedOut: free, taken or invalid.
+  'handles:checkHandleSignedOut': (s, _user, { handle }) => {
+    const h = handle.trim()
+    if (handleError(h)) return { status: 'invalid' }
+    const taken = [...s.users.values()].some(
+      (o) => o.username.toLowerCase() === h.toLowerCase()
+    )
+    return { status: taken ? 'taken' : 'available' }
+  },
+  // As convex/handles.ts: only an account made in the last ten minutes,
+  // still with its generated handle, takes the name and link.
+  'handles:keepFirstProfile': (s, user, { name, handle }) => {
+    const u = needUser(s, user)
+    const refuse = (reason) => ({ kept: false, reason })
+    if (Date.now() - (u._creationTime ?? 0) > 10 * 60 * 1000)
+      return refuse('not-new')
+    if (!/^q[0-9a-f]{19}$|^reader_[a-z2-9]{5}$/.test(u.username))
+      return refuse('has-link')
+    const n = name.trim()
+    if (!n || n.length > 50) return refuse('name')
+    const h = handle.trim()
+    if (handleError(h)) return refuse('link')
+    if (
+      [...s.users.values()].some(
+        (o) => o._id !== u._id && o.username.toLowerCase() === h.toLowerCase()
+      )
+    )
+      return refuse('taken')
+    u.name = n
+    u.username = h
+    for (const a of s.articles.values())
+      if (a.authorId === u._id) a.authorUsername = h
+    return { kept: true, username: h }
   },
   'handles:changeHandle': (s, user, { handle }) => {
     const u = needUser(s, user)

@@ -110,7 +110,18 @@ export type TipPhase =
   | { phase: 'sent'; requestId: string; amount: Money }
   /** Nothing was charged: the server refused it, or nothing left the
    * device (`tipOutcome(code)` is 'refused'). */
-  | { phase: 'failed'; code: string; amount: Money }
+  | {
+      phase: 'failed'
+      code: string
+      amount: Money
+      /** A retry cannot succeed (`refusalIsFinal`): the server and the page
+       * disagree, the key is full for this writer, or the server's Tab
+       * configuration refuses. The control offers no retry. */
+      final?: 'mismatch'
+      /** The request the press sent, so a surface knows its own tip after a
+       * remount restores this phase. */
+      requestId?: string
+    }
   /** Sent, and its answer lost: it may have been accepted. Nothing new is
    * sent for it; the same request ends it, as sent, found or refused. */
   | { phase: 'checking'; requestId: string; amount: Money }
@@ -119,7 +130,12 @@ export type TipPhase =
   | { phase: 'found'; receipt: FoundTip }
   /** It could not be confirmed here whether the tip went through: no
    * promise either way; Balance lists every tip that went through. */
-  | { phase: 'unconfirmed'; amount: Money }
+  | {
+      phase: 'unconfirmed'
+      amount: Money
+      /** The request the press sent, as on `failed`. */
+      requestId?: string
+    }
   /** Checked before sending: nothing was sent. */
   | { phase: 'offline'; amount: Money }
   | { phase: 'needs-funds'; amount: Money; available: Money | null }
@@ -159,6 +175,23 @@ export type BalanceView = {
    * device, while the price moved too far from the remembered one
    * (lib/payments/signBounds.ts). Null otherwise. */
   pricePausedUntil?: number | null
+  /**
+   * Practice money for this reader (convex/balance.ts `practice`): whether
+   * it started (the first grant was sent, or a granted key is indexed; never
+   * undone), whether this browser holds a live practice key, whether grants
+   * are on, and whether a grant waits for the index. Null with no balance
+   * session.
+   */
+  practice?: {
+    started: boolean
+    keyHere: boolean
+    /** Grants are on for this deployment (testnet, switched on, settings
+     * valid). False: nothing offers or promises practice money. */
+    grantsOn: boolean
+    /** One of the reader's money grants waits for Stellar testnet's index:
+     * the daily gift is asked for again only once this turns false. */
+    grantWaiting: boolean
+  } | null
   limits: {
     perTip: Money
     dailyLeft: Money

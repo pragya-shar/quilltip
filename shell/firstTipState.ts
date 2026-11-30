@@ -7,6 +7,14 @@ import type { IntentAmount, IntentPassage } from '@/lib/auth/intent'
  * change it (timers, hand-off, refusals) live in ./firstTip, which loads
  * only once a first tip starts.
  */
+/** What a bar on another article says of this tip: its amount as the
+ * button said it, its writer, and its article's title when known. */
+export type FirstTipAbout = {
+  amount: string
+  writer: string
+  title: string | null
+}
+
 export type FirstTipState =
   | { phase: 'idle' }
   | {
@@ -17,6 +25,7 @@ export type FirstTipState =
       amount: IntentAmount
       /** The words under "Sending $1". */
       detail: string
+      about?: FirstTipAbout
     }
   | {
       phase: 'ready'
@@ -28,12 +37,28 @@ export type FirstTipState =
       note?: string
       /** The wait's words, kept under "Sending $1" until Sent. */
       detail?: string
+      /** The user the new account signed in as: the bar sends only from
+       * that user's session. */
+      account?: string | null
+      about?: FirstTipAbout
     }
   /** The bar took it and its controller is sending: still not accepted,
    * so no figure moves yet. Settled by the bar on acceptance or refusal
    * (`firstTip.settled`), or after HANDED_LIMIT_MS at the latest. */
   | { phase: 'handed'; id: string; articleId: string; detail?: string }
-  | { phase: 'refused'; id: string; articleId: string }
+  /** Nothing was sent. `notSent`: the store ended it (no bar took it in
+   * time, or the bar's session was another user's), not the sheet: the bar
+   * says so, on this article, until the next press. */
+  | {
+      phase: 'refused'
+      id: string
+      articleId: string
+      notSent?: true
+      /** Ended while the account was still opening: whether it opened is
+       * not known (only that the tip was not sent). */
+      unconfirmed?: true
+      about?: FirstTipAbout
+    }
 
 type Listener = () => void
 

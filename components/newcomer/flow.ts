@@ -37,6 +37,10 @@ export type StartNote =
   | 'busy-network'
   | 'busy-requests'
   | 'busy-shared'
+  /** The sheet could not start the tip (not the network): asks again. */
+  | 'not-started'
+  /** The challenge aged out and a new one came: one more tap. */
+  | 'tap-again'
 
 /** What the sheet shows. */
 export type View =
@@ -81,6 +85,14 @@ export type TabLock = {
   /** False when another tab is making an account right now. */
   take(): boolean
   release(): void
+  /** When a sheet opens: asks for the lock if it is free, and keeps it;
+   * else waits for it while the sheet is open. */
+  prime?(): void
+  /** Told when a lock this tab waited for is now its own. */
+  onHeld?(listener: () => void): void
+  /** Lets the lock go: no first tip is under way or offered here (the
+   * reader closed the sheet before a passkey, the run ended, sign-out). */
+  drop?(): void
 }
 
 type Deps = {
@@ -91,6 +103,9 @@ type Deps = {
   /** Marks for timing the first minute (performance.mark in a browser). */
   mark?: (name: string) => void
   now?: () => number
+  /** The user this page's session is signed in as (its token), or null:
+   * read when the account opens, so the bar sends only from that user. */
+  sessionUser?: () => string | null
 }
 
 /** The wait in which a first tip's account and gift usually answer. Past
@@ -101,6 +116,10 @@ export const FLOW_LIMIT_MS = 30_000
 
 /** How often a sent, unconfirmed grant is asked again. */
 export const PENDING_RETRY_MS = 3_000
+
+/** How long a grant with no answer is asked for before the tip ends as
+ * not sent (it never left this browser). */
+export const GRANT_ASK_LIMIT_MS = 2 * 60_000
 
 /** How often it is asked again past FLOW_LIMIT_MS. */
 export const PENDING_SLOW_RETRY_MS = 10_000
@@ -142,10 +161,16 @@ export function createFlow(deps: Deps) {
   let prepared: Prepared | null = null
   /** The run under way: its mode and gift, kept after its challenge is
    * used (a challenge is good for one passkey only). */
-  let run: Pick<Prepared, 'mode' | 'gift'> | null = null
+  let run: Pick<Prepared, 'mode' | 'gift' | 'perTip'> | null = null
   let preparing: Promise<void> | null = null
   let passkey: CreatedPasskey | null = null
   let account: OpenedAccount | null = null
+  /** The title of the article the tip under way is for. */
+  let intentTitle: string | null = null
+  /** The pressed line's anchor, so a way to the article opens on it. */
+  let intentAnchor: string | null = null
+  /** The user the opened account signed in as (the bar's check). */
+  let accountUser: string | null = null
   /** The one openAccount call in flight. */
   let opening: Promise<OpenedAccount> | null = null
   /** The last openAccount had no answer: the account may exist. */
@@ -164,6 +189,7 @@ export function createFlow(deps: Deps) {
   let preparedAt = 0
   let stopRefresh: (() => void) | null = null
   let stopDispose: (() => void) | null = null
+  let stopLetGo: (() => void) | null = null
   let runId = 0
   let stopTimer: (() => void) | null = null
   let stopLimit: (() => void) | null = null
@@ -192,6 +218,11 @@ export function createFlow(deps: Deps) {
       passage: intent.passage,
       amount: intent.amount,
       detail,
+      about: {
+        amount: intent.amount.short ?? intent.amount.display,
+        writer: intent.writer,
+        title: intentTitle,
+      },
     })
   }
   /** While the bar waits, the store hears that this attempt goes on, so
@@ -240,6 +271,15 @@ export function createFlow(deps: Deps) {
       passage: intent.passage,
       amount: intent.amount,
       detail: words.opening,
+      // A signed-in start's account is the session's own.
+      // The user the account opened as, or the signed-in reader who
+      // pressed: never whoever this page's session is by then.
+      account: accountUser,
+      about: {
+        amount: intent.amount.short ?? intent.amount.display,
+        writer: intent.writer,
+        title: intentTitle,
+      },
     })
   }
 
@@ -280,7 +320,8 @@ export function createFlow(deps: Deps) {
     return preparing
   }
 
-  /** Why prepare() failed, as the start sheet says it. */
+  /** Why prepare() failed, as the start sheet says it: which limit, or
+   * offline only when the network did not answer. */
   const prepareNote = (error: unknown): StartNote => {
     if (error instanceof NewcomerError && error.kind === 'busy')
       return error.detail.busy === 'requests'
@@ -288,7 +329,7 @@ export function createFlow(deps: Deps) {
         : error.detail.busy === 'shared'
           ? 'busy-shared'
           : 'busy-network'
-    return 'offline'
+    return failureOf(error) === 'network' ? 'offline' : 'not-started'
   }
 
   /** The start sheet, or what stands in for it before the press. */
@@ -332,7 +373,11 @@ export function createFlow(deps: Deps) {
         const kind = failureOf(error)
         // No answer, or a registration that ran out of time: the account may
         // exist; Try again finds out by signing in with this passkey.
-        if (kind === 'network' || kind === 'expired') accountUnknown = true
+        // No answer, a registration that ran out of time, or any failure
+        // after the answer was sent: the account may exist. The bounded
+        // path follows (one resend, then the sign-in), never a replay.
+        if (kind === 'network' || kind === 'expired' || kind === 'failed')
+          accountUnknown = true
         accountExpired = kind === 'expired'
         throw error
       } finally {
@@ -346,6 +391,7 @@ export function createFlow(deps: Deps) {
    * 30 s end came first), it says now what is true. */
   const accountOpened = (opened: OpenedAccount) => {
     account = opened
+    accountUser = typeof opened.user === 'string' ? opened.user : null
     accountUnknown = false
     accountExpired = false
     if (view.name === 'account-failed')
@@ -380,16 +426,27 @@ export function createFlow(deps: Deps) {
       const askGift = (): Promise<GiftResult> =>
         services
           .grantGift({ devicePublicKey: key.publicKey })
-          .catch((error: unknown) => {
+          .catch((error: unknown): GiftResult => {
             // This browser cannot keep the key: that is known, not late.
             if (refusalOf(error) === 'device') throw error
-            return { ok: 'pending' as const }
+            // A definite answer before the tip was sent: not sent.
+            if (failureOf(error) === 'accounts-paused')
+              return { ok: false, reason: 'paused' }
+            // No answer: the grant may have landed; asked again.
+            return { ok: 'pending' }
           })
       let gift = await askGift()
       // Sent, not yet confirmed: the bar keeps waiting, and the grant is
       // asked again until the server answers, less often past the limit.
+      let unanswered = false
       while (gift.ok === 'pending') {
         if (id !== runId) return
+        // Asked long enough: the bar never sent this tip, so "not sent" is
+        // true; Try again asks once more with the same key.
+        if (now() - startedAt > GRANT_ASK_LIMIT_MS) {
+          unanswered = true
+          break
+        }
         if (barWaiting) barOpening(words.slow)
         const wait =
           now() - startedAt < FLOW_LIMIT_MS
@@ -402,13 +459,18 @@ export function createFlow(deps: Deps) {
       if (id !== runId) return
       lock.release()
       if (gift.ok === true) {
+        // The run is over: another tab may start a first tip now.
+        lock.drop?.()
         // This browser now holds the practice money's key.
         giftMark.set(services.account())
         barReady()
         return
       }
       barRefused()
-      set({ name: 'refused', reason: gift.reason })
+      set({
+        name: 'refused',
+        reason: unanswered || gift.ok !== false ? 'unanswered' : gift.reason,
+      })
       ui.open(intent!)
     } catch (error) {
       if (id !== runId) return
@@ -442,10 +504,15 @@ export function createFlow(deps: Deps) {
       }
     },
     intent: () => intent,
+    /** The article title of the tip under way, as its press stated it. */
+    intentTitle: () => intentTitle,
+    intentAnchor: () => intentAnchor,
     /** What the sheet shows for this press: the tip under way, if one
      * is, else this press. The same intent is the one sent. */
     shown: (next: TipIntent): TipIntent =>
-      inFlight() && intent ? intent : next,
+      // Once a passkey or a run exists, the tip is the press that made it:
+      // the sheet always names the tip Try again sends.
+      (inFlight() || passkey || run) && intent ? intent : next,
     prepared: () => prepared,
     /** What the sheet shows: the run under way, else what was prepared. */
     offer: (): Pick<Prepared, 'mode' | 'gift'> | null => run ?? prepared,
@@ -495,10 +562,24 @@ export function createFlow(deps: Deps) {
      * in with a passkey account whose practice money never started (the
      * account opened, the gift did not): the same start, with no passkey.
      */
-    open(next: TipIntent, options: { signedIn?: boolean } = {}) {
+    open(
+      next: TipIntent,
+      options: {
+        signedIn?: boolean
+        articleTitle?: string
+        anchor?: string
+      } = {}
+    ) {
       stopDispose?.()
-      stopDispose = null
+      stopLetGo?.()
+      stopDispose = stopLetGo = null
       closed = false
+      // The other tab let go while this sheet says "another tab": this
+      // sheet offers the press again.
+      lock.onHeld?.(() => {
+        if (view.name === 'other-tab' && !closed) showStart(null)
+      })
+      lock.prime?.()
       // The system's sheet is up: it stays as it is.
       if (view.name === 'prompting') return
       // A first tip that finished (handed to the bar): a later press starts
@@ -512,6 +593,7 @@ export function createFlow(deps: Deps) {
         passkey = null
         resent = false
         account = null
+        accountUser = null
         run = null
         signedInStart = false
         accountUnknown = false
@@ -520,7 +602,13 @@ export function createFlow(deps: Deps) {
       }
       // A tip under way keeps the line and amount captured at its press;
       // otherwise this press is the one the sheet shows and sends.
-      if (!inFlight()) intent = next
+      // Once a passkey exists the tip is the press that made it: a press
+      // elsewhere never replaces what Try again sends.
+      if (!inFlight() && !passkey && !run) {
+        intent = next
+        intentTitle = options.articleTitle ?? null
+        intentAnchor = options.anchor ?? null
+      }
       if (options.signedIn && !passkey && !signedInStart) {
         signedInStart = true
         account = { account: services.account() }
@@ -572,13 +660,17 @@ export function createFlow(deps: Deps) {
     create() {
       if (view.name !== 'start') return
       // Aged past what the server keeps: ask again; no prompt this press.
-      if (prepared && !signedInStart && now() - preparedAt > PREPARED_MAX_MS)
-        disposePrepared()
+      const aged =
+        Boolean(prepared) &&
+        !signedInStart &&
+        now() - preparedAt > PREPARED_MAX_MS
+      if (aged) disposePrepared()
       if (!prepared) {
         // Offline at open: this press asks again; no prompt without it.
         set({ name: 'preparing' })
         prepare().then(
-          () => showStart(null),
+          // This tap's permission went on the new challenge: one more tap.
+          () => showStart(aged ? 'tap-again' : null),
           (error) => set({ name: 'start', note: prepareNote(error) })
         )
         return
@@ -599,11 +691,13 @@ export function createFlow(deps: Deps) {
         set({ name: 'other-tab' })
         return
       }
-      const { mode, gift } = prepared
+      const { mode, gift, perTip } = prepared
       mark('qt:first-tip:press')
       if (signedInStart) {
-        // Signed in already: no passkey, only the gift, then the tip.
-        run = { mode, gift }
+        // Signed in already: no passkey, only the gift, then the tip, for
+        // the reader who pressed.
+        accountUser = deps.sessionUser?.() ?? null
+        run = { mode, gift, perTip }
         runId += 1
         set({ name: 'away' })
         barOpening()
@@ -622,7 +716,7 @@ export function createFlow(deps: Deps) {
         (created) => {
           passkey = created
           resent = false
-          run = { mode, gift }
+          run = { mode, gift, perTip }
           // Its challenge is used: the next account needs a new one.
           stopRefresh?.()
           stopRefresh = null
@@ -707,6 +801,8 @@ export function createFlow(deps: Deps) {
         set({ name: 'other-tab' })
         return
       }
+      // The tip is the press that made the passkey (`shown`), which was
+      // checked against the first tip's limit at that press.
       const go = () => {
         runId += 1
         set({ name: 'away' })
@@ -850,24 +946,42 @@ export function createFlow(deps: Deps) {
       stopLimit?.()
       stopRefresh?.()
       stopDispose?.()
-      stopTimer = stopLimit = stopRefresh = stopDispose = null
+      stopLetGo?.()
+      stopTimer = stopLimit = stopRefresh = stopDispose = stopLetGo = null
       barWaiting = false
       if (prepared) services.dispose?.(prepared.create)
       prepared = null
       passkey = null
       resent = false
       account = null
+      accountUser = null
       run = null
       signedInStart = false
       accountUnknown = false
       accountExpired = false
       closed = true
       lock.release()
+      lock.drop?.()
       set({ name: 'preparing' })
     },
 
     /** "Not now", or the sheet closed by the reader. */
     dismiss() {
+      // Nothing under way here (no prompt, no run): the lock goes, so
+      // another tab is not told a first tip is being set up in this one.
+      // Not at once: a remount opens the sheet again straight away.
+      const underWay =
+        view.name === 'prompting' ||
+        view.name === 'away' ||
+        view.name === 'still-opening'
+      if (!underWay) {
+        stopLetGo?.()
+        stopLetGo = after(DISPOSE_AFTER_MS, () => {
+          stopLetGo = null
+          lock.release()
+          lock.drop?.()
+        })
+      }
       if (view.name === 'still-opening') set({ name: 'away' })
       if (view.name === 'refused' || view.name === 'account-failed') {
         firstTipWriter.set({ phase: 'idle' })
@@ -878,6 +992,7 @@ export function createFlow(deps: Deps) {
         passkey = null
         resent = false
         account = null
+        accountUser = null
         run = null
         accountUnknown = false
         accountExpired = false

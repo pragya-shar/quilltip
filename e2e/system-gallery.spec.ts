@@ -362,9 +362,7 @@ test('a refused tip moves focus to the reason, and Try again is there', async ({
   await expect(group.getByRole('button', { name: 'Not now' })).toBeVisible()
   await expect
     .poll(async () => (await focused(page)).text)
-    .toBe(
-      'That tip did not go through. Your $1 is back in your balance. You were not charged.'
-    )
+    .toBe('That tip did not go through. You were not charged.')
   await expect(
     group.getByRole('button', { name: 'Try again: tip $1' })
   ).toHaveAttribute('aria-describedby', /.+/)
@@ -1352,6 +1350,49 @@ test('after a refusal the button states the amount chosen since', async ({
   await expect(
     specimen.getByRole('button', { name: 'Try again: tip $1', exact: true })
   ).toBeVisible()
+})
+
+test('a refusal no retry can change offers only Keep reading, and says why once', async ({
+  page,
+}) => {
+  await open(page)
+  const specimen = page.locator(
+    '[data-specimen="Refused for good: no retry can change it"]'
+  )
+  await expect(specimen.getByRole('button')).toHaveText(['Keep reading'])
+  await expect(specimen.locator('.qt-tip__note')).toHaveText(
+    'Tips on this article are not working right now. This tip did not go through, and you were not charged.'
+  )
+  await expect(specimen.getByRole('status')).toHaveText(
+    'Tips on this article are not working right now. This tip did not go through, and you were not charged.'
+  )
+})
+
+test('the tip button disabled for the page view keeps its label and takes no press', async ({
+  page,
+}) => {
+  await open(page)
+  const specimen = page.locator(
+    '[data-specimen="Disabled for the page view, after Keep reading"]'
+  )
+  const button = specimen.locator('.qt-tip__button')
+  await expect(button).toHaveText(/Tip Tomás\s*\$1/)
+  await expect(button).toHaveAttribute('aria-disabled', 'true')
+  await expect(
+    specimen.getByRole('button', { name: /^Change amount/ })
+  ).toHaveCount(0)
+  // It looks off, as an unavailable control does: never like one that
+  // takes a press.
+  const look = (b: Locator) =>
+    b.evaluate((el) => {
+      const s = getComputedStyle(el)
+      return `${s.backgroundColor} | ${s.borderColor} | ${s.cursor}`
+    })
+  const off = page
+    .locator('[data-specimen="Unavailable"]')
+    .last()
+    .locator('.qt-tip__button')
+  expect(await look(button)).toBe(await look(off))
 })
 
 test('an empty place can be a section heading', async ({ page }) => {

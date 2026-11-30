@@ -132,6 +132,9 @@ export type StepFailure =
       /** false: trying again cannot help; the sheet offers no Try again. */
       retry?: false
     }
+  /** Another tab holds the reader's quick tips setup until `until` (device
+   * ms); Try again opens after it. */
+  | { kind: 'held-elsewhere'; until: number }
   /** Sent, and the network reported a failure. */
   | { kind: 'failed' }
   /** Sent, and not confirmed within the request's time bound. */
@@ -217,7 +220,7 @@ export type AddMoneyServices = {
    * The flow will not send this approved request (the reader left while
    * the wallet was open): whatever was reserved for it is let go.
    */
-  drop(prepared: PreparedRequest, address: string): void
+  drop(signed: SignedBalanceCall): void
   /** Deletes this browser's copy of a key the network has turned off. */
   forgetKey(keyId: number, address: string): Promise<void>
   /** Client time, ms. */

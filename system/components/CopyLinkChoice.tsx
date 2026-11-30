@@ -5,6 +5,7 @@ import { copyText } from '../clipboard'
 import { showToast } from '../toast'
 import { Button } from './Button'
 import { TextField } from './TextField'
+import { useLateFlag } from './useLateFlag'
 
 export const COPY_LINK_TOAST = {
   title: 'Link copied',
@@ -13,10 +14,21 @@ export const COPY_LINK_TOAST = {
 
 export const COPY_BY_HAND_LABEL = 'Copy this link'
 
+/** The button's own words after a copy, with `confirm="label"`. */
+export const LINK_COPIED = 'Link copied'
+
+/** How long the button says `LINK_COPIED`, in ms. */
+export const LINK_COPIED_MS = 2000
+
 type CopyLinkChoiceProps = {
-  /** The absolute address to copy. */
-  href: string
+  /** The absolute address to copy. Null while it is being made: the
+   * button ignores presses at once and shows a spinner after
+   * `SPINNER_AFTER_MS`. */
+  href: string | null
   primary?: boolean
+  /** How a copy is confirmed: a toast (default), or the button's own
+   * words, `LINK_COPIED` for `LINK_COPIED_MS`, with no toast. */
+  confirm?: 'toast' | 'label'
   /** The toast after a copy. Defaults to `COPY_LINK_TOAST`. */
   toast?: { title?: string; description?: string }
   /** Told whether the copy worked. */
@@ -32,13 +44,16 @@ type CopyLinkChoiceProps = {
 export function CopyLinkChoice({
   href,
   primary,
+  confirm = 'toast',
   toast,
   onCopied,
   children,
 }: CopyLinkChoiceProps) {
   const [byHand, setByHand] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [copiedAt, setCopiedAt] = useState<number | null>(null)
   const field = useRef<HTMLInputElement>(null)
+  const waitShown = useLateFlag(href === null)
   // The sheet can close while the browser copies: after that, nothing here
   // changes. A copy that worked still says so, since the toast outlives the
   // sheet. A second press during a copy is ignored before any re-render.
@@ -53,6 +68,12 @@ export function CopyLinkChoice({
   }, [])
 
   useEffect(() => {
+    if (copiedAt === null) return
+    const timer = setTimeout(() => setCopiedAt(null), LINK_COPIED_MS)
+    return () => clearTimeout(timer)
+  }, [copiedAt])
+
+  useEffect(() => {
     if (!byHand) return
     const input = field.current
     if (!input) return
@@ -62,7 +83,7 @@ export function CopyLinkChoice({
   }, [byHand])
 
   const copy = async () => {
-    if (copying.current) return
+    if (href === null || copying.current) return
     copying.current = true
     setBusy(true)
     const copied = await copyText(href)
@@ -71,11 +92,14 @@ export function CopyLinkChoice({
     if (here) setBusy(false)
     if (copied) {
       if (here) setByHand(false)
-      showToast({
-        tone: 'done',
-        title: toast?.title ?? COPY_LINK_TOAST.title,
-        description: toast?.description ?? COPY_LINK_TOAST.description,
-      })
+      if (confirm === 'label') {
+        if (here) setCopiedAt(Date.now())
+      } else
+        showToast({
+          tone: 'done',
+          title: toast?.title ?? COPY_LINK_TOAST.title,
+          description: toast?.description ?? COPY_LINK_TOAST.description,
+        })
     } else if (here) {
       setByHand(true)
     }
@@ -87,12 +111,20 @@ export function CopyLinkChoice({
       <Button
         variant={primary ? 'primary' : 'secondary'}
         block
-        loading={busy}
+        loading={busy || waitShown}
+        unavailable={href === null}
         onClick={() => void copy()}
       >
-        {children}
+        {copiedAt !== null ? LINK_COPIED : children}
       </Button>
-      {byHand ? (
+      {confirm === 'label' ? (
+        // Present before the copy, so a screen reader hears the words arrive
+        // (a focused button's new name is not always read).
+        <span className="qt-visually-hidden" aria-live="polite">
+          {copiedAt !== null ? LINK_COPIED : ''}
+        </span>
+      ) : null}
+      {byHand && href !== null ? (
         <TextField
           ref={field}
           className="qt-choice__by-hand"

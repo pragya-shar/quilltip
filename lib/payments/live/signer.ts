@@ -13,19 +13,26 @@ import {
   createSessionKeyStore,
   signTabTip,
   tabConfig,
+  receiptLeafHex,
   type PreparedTabTip,
   type SessionKeyScope,
   type SignTabTipResult,
+  type SubmitTipArgs,
 } from '@/lib/stellar/v2/tab'
 import { bytesToHex } from '@/lib/stellar/v2/tab/bytes'
 import { articleId, articleRef } from '@/lib/stellar/v2/ids'
 import { convexErrorCode } from '@/lib/tab-ui/tip-flow'
 import { tipOutcome } from '@/system/money/tipOutcome'
 import { noteSeenKeyIds, seenKeyIds } from '@/lib/tab-ui/device-memory'
-import { deviceKeyView, type DeviceKeyView } from '@/lib/tab-ui/key-plan'
+import {
+  acceptsUntilLedger,
+  deviceKeyView,
+  type DeviceKeyView,
+} from '@/lib/tab-ui/key-plan'
 import { keysThatCount, sentKeyRequests } from '@/lib/addMoney/keyRequests'
 import { retireAfterBind } from '@/lib/addMoney/retire'
 import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
+import { scopeKeysBound } from '@/lib/addMoney/keyReservation'
 import type { OutboxEntry, SignBase } from '../outbox'
 import {
   SIGN_REFUSAL_MESSAGES,
@@ -45,12 +52,19 @@ export type ServerDevice = {
   publicKey: string | null
   validUntilLedger: number
   revoked: boolean
+  /** Registered by a grantor: it spends the practice gift only. */
+  granted?: boolean
 }
 
 export type DeviceReading = {
   state: 'ready' | 'checking' | 'needs-setup' | 'unavailable'
   keyId: number | null
   view: DeviceKeyView['kind']
+  /** This browser holds a granted key that passes the normal signing
+   * readiness checks at the current ledger. */
+  practiceKeyHere?: boolean
+  /** First ledger that will refuse a tip from this practice key. */
+  practiceCutoffLedger?: number
 }
 
 /**
@@ -123,6 +137,16 @@ export function createSigner(readerAddress: string): Signer {
           devices.map((d) => ({ keyId: d.keyId, publicKey: d.publicKey }))
         )
         const held = await keys.list(scope)
+        // A setup of this page whose key is now bound ends here too.
+        scopeKeysBound(
+          scope.tabContractId,
+          scope.readerAddress,
+          new Set(
+            held
+              .filter((k) => k.info.keyIds.length > 0)
+              .map((k) => k.info.publicKey.toLowerCase())
+          )
+        )
         noteSeenKeyIds(
           scope.tabContractId,
           scope.readerAddress,
@@ -138,13 +162,24 @@ export function createSigner(readerAddress: string): Signer {
           sentKeyRequests(scope.tabContractId, scope.readerAddress),
           now
         )
-        const view = deviceKeyView({
-          serverKeys: devices,
+        const local = {
           localKeys: counted,
           currentLedger,
           seenKeyIds: seenKeyIds(scope.tabContractId, scope.readerAddress),
-        })
-        return deviceReading(view)
+        }
+        const view = deviceKeyView({ ...local, serverKeys: devices })
+        const granted = devices.filter((device) => device.granted === true)
+        const practice = deviceKeyView({ ...local, serverKeys: granted })
+        const practiceKey =
+          practice.kind === 'ready'
+            ? granted.find((device) => device.keyId === practice.keyId)
+            : undefined
+        return {
+          ...deviceReading(view),
+          practiceKeyHere: !!practiceKey,
+          practiceCutoffLedger:
+            practiceKey && acceptsUntilLedger(practiceKey.validUntilLedger),
+        }
       } catch (error) {
         // Storage this browser cannot give (no IndexedDB, or one it refuses
         // with a SecurityError) is unavailable. Any other failed read,
@@ -199,6 +234,34 @@ export function createSigner(readerAddress: string): Signer {
       // The key and writer of the voucher this flow signed (or the saved
       // one it resends): a confirmed refusal forgets it in the ledger.
       let signedFor: { keyId: number; writer: string } | null = base
+      // A voucher signed in this flow whose submit was never called: if the
+      // flow ends as not sent (its save failed), it never left the device,
+      // and the ledger forgets it.
+      let unsent: {
+        keyId: number
+        writer: string
+        prepareId: string
+        seq: number
+        leafHash: string
+      } | null = null
+      const forgetRefused = async (
+        pair: { keyId: number; writer: string },
+        args: SubmitTipArgs
+      ) => {
+        let leafHash: string
+        try {
+          leafHash = receiptLeafHex(args.receipt)
+        } catch {
+          return
+        }
+        await ledger.forgetPending(
+          scope,
+          pair.keyId,
+          pair.writer,
+          args.prepareId,
+          { seq: args.receipt.seq, leafHash }
+        )
+      }
       const sign = async (
         prepared: PreparedTabTip
       ): Promise<SignTabTipResult> => {
@@ -250,29 +313,44 @@ export function createSigner(readerAddress: string): Signer {
           },
         })
         if (result.kind === 'stop') reportRefusal(result.reason)
-        if (result.kind === 'signed')
+        if (result.kind === 'signed') {
           signedFor = { keyId: prepared.keyId, writer: prepared.writer }
+          // A replay may be a voucher an earlier page sent: never forgotten.
+          unsent = result.replay
+            ? null
+            : {
+                keyId: prepared.keyId,
+                writer: prepared.writer,
+                prepareId: prepared.prepareId,
+                seq: prepared.seq,
+                leafHash: result.voucher.leafHashes.at(-1) ?? '',
+              }
+        }
         return result
       }
       const outcome = await sendBalanceTip(entry, keyId, {
         ...deps,
         submitTip: async (args) => {
+          // It may leave the device now: no longer forgotten as unsent.
+          if (unsent?.prepareId === args.prepareId) unsent = null
           try {
             return await deps.submitTip(args)
           } catch (error) {
             // A confirmed refusal: the voucher was not accepted, so the
             // ledger forgets it. If the server later shows it as accepted,
             // that is a mismatch, and the key stops.
+            // Codes only this device makes are never the server's refusal:
+            // from the server, they leave the outcome not known.
             const code = convexErrorCode(error)?.code
-            if (code && tipOutcome(code) === 'refused' && signedFor)
-              await ledger
-                .forgetPending(
-                  scope,
-                  signedFor.keyId,
-                  signedFor.writer,
-                  args.prepareId
-                )
-                .catch(() => {})
+            if (
+              code &&
+              !DEVICE_CODES.has(code) &&
+              tipOutcome(code) === 'refused' &&
+              signedFor
+            )
+              // Only the refused voucher itself: its sequence and leaf, so a
+              // voucher that left under the same prepare id stays held.
+              await forgetRefused(signedFor, args).catch(() => {})
             throw error
           }
         },
@@ -281,6 +359,22 @@ export function createSigner(readerAddress: string): Signer {
           await commitAcceptedTip(accepted, signing)
         },
       })
+      // Signed, then not saved, so never sent: the reader reads "Nothing was
+      // sent", and the ledger must not keep it for a later press's base.
+      const left = unsent as {
+        keyId: number
+        writer: string
+        prepareId: string
+        seq: number
+        leafHash: string
+      } | null
+      if (left && outcome.kind === 'refused' && outcome.code === 'NOT_SENT')
+        await ledger
+          .forgetPending(scope, left.keyId, left.writer, left.prepareId, {
+            seq: left.seq,
+            leafHash: left.leafHash,
+          })
+          .catch(() => {})
       if (outcome.kind === 'accepted' && entry.priceUsd !== undefined)
         notePrice(readerAddress, entry.priceUsd, Date.now())
       return outcome
@@ -339,6 +433,10 @@ function reportRefusal(reason: string): void {
     // Never in the way of the page.
   }
 }
+
+/** Refusal codes only this device makes (the save, the session check, the
+ * call limit): one sent by the server is not a confirmed refusal. */
+const DEVICE_CODES = new Set(['NOT_SENT', 'NOT_THIS_READER', 'NO_ANSWER'])
 
 /** Shaped as a refusal: nothing was signed, so the tip was not sent. */
 function notSavedError(): Error {

@@ -33,6 +33,10 @@
  * `collectedBaseUnits` and the part already applied, so a replayed event
  * changes nothing.
  *
+ * - Practice money (`practiceCents.spentCents`): the cents of a granted
+ *   key's receipts that are accepted, on hold or settled, and the paid part
+ *   of one not paid (`giftCentsApplied` on the receipt).
+ *
  * Cents are on the 1/10,000-cent grid of `roundCents`, like
  * `totalEarnedCents`, and screens show them exactly. One token per row for
  * now: cents are not split by token.
@@ -187,6 +191,28 @@ export function bucketCents(
   )
 }
 
+/** Adds `delta` cents to the reader's spent practice money, when counted. */
+async function addPracticeSpent(
+  ctx: MutationCtx,
+  receipt: Pick<Doc<'tabReceipts'>, 'tabAccountId'>,
+  delta: number,
+  now: number
+): Promise<void> {
+  const account = await ctx.db.get(receipt.tabAccountId)
+  if (!account) return
+  const row = await ctx.db
+    .query('practiceCents')
+    .withIndex('by_user', (q) => q.eq('userId', account.userId))
+    .unique()
+  // A reader with no practice grant counted in cents has no row: the gift
+  // is then counted in tokens only, as before.
+  if (!row) return
+  await ctx.db.patch(row._id, {
+    spentCents: Math.max(0, roundCents(row.spentCents + delta)),
+    updatedAt: now,
+  })
+}
+
 /**
  * Moves one receipt's money from the status already applied to its current
  * status. `amountCents` is the tip's cents at tip time; `net` its writer
@@ -230,6 +256,21 @@ export async function syncReceiptMoney(
         updatedAt: now,
       })
     }
+  }
+
+  // Practice money: a granted key's tip spends its cents while it is
+  // accepted, on hold or settled; not paid, only its paid part.
+  if (receipt.granted) {
+    const spentTo =
+      bucketOf(to) === 'notPaid'
+        ? roundCents(
+            args.amountCents -
+              unpaidCents(args.amountCents, amount, args.paid.gross)
+          )
+        : args.amountCents
+    const spentDelta = roundCents(spentTo - (receipt.giftCentsApplied ?? 0))
+    if (spentDelta !== 0) await addPracticeSpent(ctx, receipt, spentDelta, now)
+    await ctx.db.patch(receipt._id, { giftCentsApplied: spentTo })
   }
 
   // Writer: pending, on hold, not paid (settled belongs to the lifetime totals).

@@ -1,5 +1,5 @@
 /* global Bun */
-// Run explicitly with Bun. The newcomer fixture server (port 4270; set
+// Run explicitly with Bun. The newcomer fixture server (port 4290; set
 // NEWCOMER_FIXTURE_PORT to move it); it never ships as an app route. It
 // bundles the first-tip sheet inside the real application shell, with an
 // article and tip bar that stand in for the article view, fixture services
@@ -9,7 +9,7 @@ import path from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { buildIconSprite } from '../../../system/iconSprite.ts'
 
-const PORT = Number(process.env.NEWCOMER_FIXTURE_PORT ?? 4270)
+const PORT = Number(process.env.NEWCOMER_FIXTURE_PORT ?? 4290)
 const here = import.meta.dirname
 const root = path.resolve(here, '../../..')
 const system = path.join(root, 'e2e/fixtures/system')

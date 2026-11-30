@@ -23,7 +23,7 @@ export function inAppHref(location: string, anchor: string | null): string {
 }
 
 export function InAppBrowser({ anchor = null }: { anchor?: string | null }) {
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState<'no' | 'yes' | 'failed'>('no')
   const href =
     typeof window === 'undefined' ? '' : inAppHref(window.location.href, anchor)
   return (
@@ -49,17 +49,34 @@ export function InAppBrowser({ anchor = null }: { anchor?: string | null }) {
           block
           icon={LinkIcon}
           onClick={() => {
-            void navigator.clipboard?.writeText(href).then(
-              () => setCopied(true),
-              () => setCopied(false)
+            const copying = navigator.clipboard?.writeText(href)
+            if (!copying) return setCopied('failed')
+            void copying.then(
+              () => setCopied('yes'),
+              () => setCopied('failed')
             )
           }}
         >
           {words.copyLink}
         </Button>
         <p className="qt-newcomer__note" role="status">
-          {copied ? words.linkCopied : ''}
+          {copied === 'yes'
+            ? words.linkCopied
+            : copied === 'failed'
+              ? words.copyFailed
+              : ''}
         </p>
+        {copied === 'failed' ? (
+          // The link to copy by hand, selected at once.
+          <input
+            className="qt-newcomer__link-field"
+            readOnly
+            value={href}
+            aria-label={words.copyLink}
+            ref={(field) => field?.select()}
+            onFocus={(event) => event.currentTarget.select()}
+          />
+        ) : null}
       </div>
     </>
   )

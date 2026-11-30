@@ -1,0 +1,146 @@
+// @vitest-environment happy-dom
+import { act, createElement as h } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { paymentsStore } from '@/lib/payments/store'
+import { firstTip, firstTipWriter } from '@/shell/firstTip'
+import FirstTipHandoff from '@/components/read/FirstTipHandoff'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+/**
+ * The tip bar's hand-off: it sends the store's ready tip once through the
+ * bar's controller, for exactly the line and amount pressed, only from the
+ * account's own user, and settles on Sent or a confirmed refusal only.
+ */
+
+const lineOne = { text: 'Line one.', startOffset: 0, endOffset: 9 }
+const lineTwo = { text: 'Line two.', startOffset: 20, endOffset: 29 }
+const amount = { cents: 100, display: '$1.00', short: '$1' }
+const ready = {
+  phase: 'ready' as const,
+  id: 'first-tip-1',
+  articleId: 'a1',
+  passage: lineOne,
+  amount,
+  detail: 'Opening your account',
+  account: 'user-new',
+}
+
+let root: Root | null = null
+const settle = () =>
+  act(async () => {
+    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0))
+  })
+
+/** The bar's session: signed in as `user`. */
+function signedInAs(user: string) {
+  vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+  paymentsStore.setSession(`${user}|s1`)
+}
+
+function mount(over: Partial<Parameters<typeof FirstTipHandoff>[0]> = {}) {
+  const props = {
+    article: { id: 'a1' } as never,
+    onState: vi.fn(),
+    ready: true,
+    passage: lineOne as never,
+    lineOf: (): never => undefined as never,
+    tip: {
+      target: {
+        kind: 'passage',
+        articleId: 'a1',
+        passage: lineOne,
+      } as never,
+      amount: amount as never,
+      setAmount: vi.fn(),
+    },
+    sendable: true,
+    send: vi.fn(),
+    onHanded: vi.fn(),
+    phase: 'idle',
+    checking: false,
+    onSaid: vi.fn(),
+    ...over,
+  }
+  const el = document.createElement('div')
+  document.body.append(el)
+  root = createRoot(el)
+  const render = (next: Partial<typeof props> = {}) =>
+    act(async () => root!.render(h(FirstTipHandoff, { ...props, ...next })))
+  return { props, render }
+}
+
+beforeEach(() => {
+  firstTipWriter.set({ phase: 'idle' })
+  signedInAs('user-new')
+})
+afterEach(async () => {
+  await act(async () => root?.unmount())
+  root = null
+  firstTipWriter.set({ phase: 'idle' })
+  paymentsStore.setSession(null)
+  vi.restoreAllMocks()
+})
+
+describe('the hand-off', () => {
+  it('sends the ready tip once, for its own line', async () => {
+    const m = mount()
+    await m.render()
+    await act(async () => firstTipWriter.set(ready))
+    await settle()
+    await m.render()
+    await settle()
+    expect({
+      sends: (m.props.send as ReturnType<typeof vi.fn>).mock.calls.length,
+      line: (
+        (m.props.send as ReturnType<typeof vi.fn>).mock
+          .calls[0]?.[0] as typeof lineOne
+      )?.text,
+      store: firstTip.get().phase,
+    }).toEqual({ sends: 1, line: 'Line one.', store: 'handed' })
+  })
+
+  it('another line shown: not sent, and the store says so for the bar', async () => {
+    const m = mount({ passage: lineTwo as never })
+    await m.render()
+    await act(async () => firstTipWriter.set(ready))
+    await settle()
+    expect(m.props.send).not.toHaveBeenCalled()
+    expect(firstTip.get()).toMatchObject({ phase: 'refused', notSent: true })
+  })
+
+  it("another user's session in this bar: not sent from it", async () => {
+    signedInAs('someone-else')
+    const m = mount()
+    await m.render()
+    await act(async () => firstTipWriter.set(ready))
+    await settle()
+    expect(m.props.send).not.toHaveBeenCalled()
+    expect(firstTip.get()).toMatchObject({ phase: 'refused', notSent: true })
+  })
+
+  it('a ready tip that names no user: not sent from this bar', async () => {
+    const m = mount()
+    await m.render()
+    await act(async () => firstTipWriter.set({ ...ready, account: null }))
+    await settle()
+    expect(m.props.send).not.toHaveBeenCalled()
+    expect(firstTip.get()).toMatchObject({ phase: 'refused', notSent: true })
+  })
+
+  it('a failure still being checked keeps the hold; a confirmed one settles it', async () => {
+    const m = mount()
+    await m.render()
+    await act(async () => firstTipWriter.set(ready))
+    await settle()
+    expect(firstTip.get().phase).toBe('handed')
+    await m.render({ phase: 'failed', checking: true })
+    await settle()
+    expect(firstTip.get().phase).toBe('handed')
+    await m.render({ phase: 'failed', checking: false })
+    await settle()
+    expect(firstTip.get().phase).toBe('idle')
+  })
+})

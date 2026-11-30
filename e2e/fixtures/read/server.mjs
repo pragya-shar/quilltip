@@ -10,7 +10,7 @@ import path from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { buildIconSprite } from '../../../system/iconSprite.ts'
 import { READING_INPUT_SCRIPT } from '../../../components/read/readingInput.ts'
-import { EARLY_TIP_SCRIPT } from '../../../shell/earlyTip.ts'
+import { EARLY_TIP_SCRIPT } from '../../../shell/earlyTipScript.ts'
 
 const PORT = Number(process.env.READ_FIXTURE_PORT ?? 4220)
 const here = import.meta.dirname
@@ -27,7 +27,14 @@ if (!body) throw new Error('The fixture article did not render')
 const result = await Bun.build({
   entrypoints: [path.join(here, 'page.tsx')],
   target: 'browser',
-  define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
+  define: {
+    'process.env.NODE_ENV': '"production"',
+    // READ_FIXTURE_FIRST_TIP=1: the article built with the first-tip path
+    // on (the newcomer-article suite); off for every other suite.
+    'process.env.NEXT_PUBLIC_FIRST_TIP':
+      process.env.READ_FIXTURE_FIRST_TIP === '1' ? '"passkey"' : '""',
+    'process.env': '{}',
+  },
   plugins: [
     {
       name: 'read-collaborators',
@@ -47,6 +54,12 @@ const result = await Bun.build({
         build.onResolve({ filter: /^\.\/signin$/ }, (args) =>
           args.importer.endsWith(path.join('shell', 'sheets', 'index.ts'))
             ? { path: path.join(system, 'demoSignIn.ts') }
+            : undefined
+        )
+        // The Pocket's sheets, with a stand-in for quick tips.
+        build.onResolve({ filter: /^\.\/pocket$/ }, (args) =>
+          args.importer.endsWith(path.join('shell', 'sheets', 'index.ts'))
+            ? { path: path.join(here, 'pocketSheets.ts') }
             : undefined
         )
         build.onResolve({ filter: /^convex\/react$/ }, () => ({

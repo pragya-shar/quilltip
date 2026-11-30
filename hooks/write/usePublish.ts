@@ -30,7 +30,10 @@ import {
   type JustPublishedLine,
 } from '@/lib/drafts/justPublished'
 import { firstFullSentence } from '@/lib/drafts/shareLine'
-import { tipsBeforePublishing } from '@/lib/drafts/tipsRegistrar'
+import {
+  SIGNED_OUT_TIPS,
+  tipsBeforePublishing,
+} from '@/lib/drafts/tipsRegistrar'
 import { publishWhenSaved, retryBase } from '@/lib/drafts/publishWhenSaved'
 import type { DraftSession } from '@/lib/drafts/session'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
@@ -41,6 +44,11 @@ export type PublishProps = {
   session: DraftSession
   /** The chosen line went with an edit. */
   shareLineLost: boolean
+  /** Signed out: Publish signs the writer up first, keeping the name and
+   * link typed here for the publish that follows (EditorApp). */
+  signIn?: (fields: { name: string; handle: string } | null) => void
+  /** Back from signing up: the name and link typed before it. */
+  kept?: { name: string; handle: string }
 }
 
 function plainError(error: unknown): string {
@@ -52,13 +60,18 @@ function plainError(error: unknown): string {
   return 'Publishing did not work. Nothing was published. Try again.'
 }
 
+/** The account could not be reached to save a newcomer's name and link
+ * (keepFirstProfile): nothing was saved or published. */
+export const NOT_KEPT_WORDS =
+  'Your name and link were not saved, and nothing was published. Press Publish to try again.'
 const OFFLINE_WORDS =
   'You are offline, so nothing was published. Publish again when you are back online.'
 /** A retry that ended because the writer left the sheet, or went offline. */
 const LEFT = Symbol('left')
 const OFFLINE = Symbol('offline')
 
-export function usePublish({ session, shareLineLost }: PublishProps) {
+export function usePublish(props: PublishProps) {
+  const { session, shareLineLost } = props
   const router = useRouter()
   const convex = useConvex()
   useSyncExternalStore(
@@ -69,6 +82,7 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
   const user = useQuery(api.users.getCurrentUser)
   const link = useQuery(api.walletLink.getMyWalletLink)
   const updateProfile = useMutation(api.users.updateProfile)
+  const keepFirst = useMutation(api.handles.keepFirstProfile)
   const publishDraft = useMutation(api.write.publish)
   const [busy, setBusy] = useState(false)
   const running = useRef(false)
@@ -112,10 +126,15 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
     api.publishing.registrationState,
     serverId ? { articleId: serverId as Id<'articles'> } : 'skip'
   )
-  const tipsWords = tipsBeforePublishing(
-    serverId ? registration : undefined,
-    link === undefined ? undefined : link?.state === 'verified'
-  )
+  // Signed out, the account is not known yet, and whether this deployment
+  // takes tips is said with the account's state: no promise until then.
+  const signedOut = user === null
+  const tipsWords = signedOut
+    ? SIGNED_OUT_TIPS
+    : tipsBeforePublishing(
+        serverId ? registration : undefined,
+        link === undefined ? undefined : link?.state === 'verified'
+      )
   // What an earlier editor set on the draft, which Write does not edit: a
   // cover image and tags, both kept unless the writer removes them here.
   const row = useQuery(
@@ -134,7 +153,8 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
     doc,
     sources: deploymentSources(),
     user: { name: user?.name, username: user?.username },
-    saved: session.status.kind === 'saved',
+    // Signed out, signing up adds the draft to the account first.
+    saved: signedOut || session.status.kind === 'saved',
     held: session.held,
     cover,
   })
@@ -142,18 +162,22 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
   // holds is published unseen.
   const loading =
     user === undefined ||
-    link === undefined ||
-    !tipsWords ||
-    (!!serverId && row === undefined)
+    (!signedOut &&
+      (link === undefined || !tipsWords || (!!serverId && row === undefined)))
   const line = session.record.shareLine?.text ?? firstFullSentence(doc)
 
-  /** Publishes; `profile` when the first-article form was shown. */
+  /** Publishes; `profile` when the first-article form was shown, or
+   * `saved` when the account already took the name and link
+   * (`keepFirstProfile`). */
   const publish = useCallback(
     async (
-      profile: {
-        name: string
-        saveHandle: () => Promise<{ username: string } | { error: string }>
-      } | null
+      profile:
+        | {
+            name: string
+            saveHandle: () => Promise<{ username: string } | { error: string }>
+          }
+        | { saved: { name: string; username: string } }
+        | null
     ) => {
       // One publish per press, however fast the presses come: the ref
       // holds before React has drawn the busy state.
@@ -164,7 +188,10 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
       try {
         let username = user?.username ?? ''
         let name = user?.name ?? ''
-        if (profile) {
+        if (profile && 'saved' in profile) {
+          name = profile.saved.name
+          username = profile.saved.username
+        } else if (profile) {
           await updateProfile({ name: profile.name.trim() })
           name = profile.name.trim()
           const saved = await profile.saveHandle()
@@ -314,8 +341,25 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
     router.push(`${path}?live=1`)
   }, [published, router])
 
+  /** The name and link typed before signing up, saved by the account
+   * only for an account made minutes ago with no chosen link (null: not
+   * reached, nothing saved). */
+  const keepFirstProfile = useCallback(
+    (fields: { name: string; handle: string }) =>
+      keepFirst(fields).catch(() => {
+        // Not reached: nothing was saved or published, and it is said.
+        setFailure(NOT_KEPT_WORDS)
+        return null
+      }),
+    [keepFirst]
+  )
+
   return {
     loading,
+    signedOut,
+    keepFirstProfile,
+    signIn: props.signIn ?? null,
+    kept: props.kept ?? null,
     check,
     tipsWords,
     user,

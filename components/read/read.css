@@ -101,6 +101,29 @@
     border-radius: 3px;
     background: var(--qt-ink);
   }
+  /* Your tipped line's check, in the margin beside its last line (the
+   * design's margin check), never over the next sentence: inline it takes
+   * no width, so after a full stop it would sit on the next word's first
+   * letter. Static here, so the glyph is placed against the reading column
+   * and keeps the line it ends on. */
+  .qt-read__prose .qt-mark__check {
+    position: static;
+  }
+  /* While a tipped line is chosen again, its chosen tick holds the margin:
+   * the check gives way (the mark may hold the chosen line, or the chosen
+   * line the mark). */
+  .qt-read__prose .qt-mark[data-state~='chosen'] .qt-mark__check,
+  .qt-read__prose
+    .qt-mark:has(.qt-mark[data-state~='chosen'])
+    + .qt-mark__check,
+  .qt-read__prose .qt-mark[data-state~='chosen'] + .qt-mark__check {
+    visibility: hidden;
+  }
+  .qt-read__prose .qt-mark__check > * {
+    inset-inline-start: calc(-1 * var(--qt-gutter-read) + var(--qt-space-2));
+    inset-block-end: auto;
+    margin-block-start: -0.85em;
+  }
   /* Your place: marker-ink, fading to a quarter after 2.4 s. */
   .qt-read__tick[data-kind='place'] {
     background: var(--qt-marker-ink);
@@ -118,9 +141,13 @@
     overflow-wrap: break-word;
     -webkit-tap-highlight-color: transparent;
   }
+  /* Plain wrapping, not "pretty": WebKit re-balances a pretty paragraph
+   * when a chosen or tipped line wraps part of it in a mark, so the words
+   * under the reader moved (94 of 1,792 sentence and width cases at 320 to
+   * 430 px; none with plain wrapping, in either engine). */
   .qt-read__prose p,
   .qt-read__prose li {
-    text-wrap: pretty;
+    text-wrap: wrap;
   }
   /* Each block of the writer's text takes its direction from its own first
    * letter: an Arabic paragraph runs right to left, its full stop at the
@@ -301,6 +328,41 @@
     box-shadow: 0 -1px 0 var(--qt-line);
   }
   /* The receipt peek after a tip: a quiet row above the bar. */
+  /* The dock's first row: the balance and, in the same cell, what takes
+   * its place for a while (the receipt peek for 6 s after a tip, In Balance
+   * while a tip is not known, an earlier tip still being checked), so the
+   * row keeps its height. */
+  .qt-read__row-one {
+    display: grid;
+    align-items: center;
+    /* A tap target's height whatever it holds: from 1024 px the balance
+     * is in the rail, and the row still holds its place for what comes. */
+    min-height: var(--qt-hit);
+  }
+  .qt-read__row-one > * {
+    grid-area: 1 / 1;
+    transition: opacity 150ms var(--qt-ease-out);
+  }
+  .qt-read__row-one[data-peek] > :not(.qt-read__peek) {
+    opacity: 0;
+    visibility: hidden;
+  }
+  .qt-read__row-one > .qt-read__peek {
+    animation: qt-read-in 150ms var(--qt-ease-out);
+  }
+  @keyframes qt-read-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .qt-read__row-one > * {
+      transition: none;
+    }
+    .qt-read__row-one > .qt-read__peek {
+      animation: none;
+    }
+  }
   .qt-read__peek {
     display: flex;
     align-items: center;
@@ -320,6 +382,21 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* A first tip's unsent note is a whole sentence: it wraps, never cut. */
+  .qt-read__peek-words[data-wraps] {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
+  /* Keep the whole payment outcome visible at narrow widths. */
+  .qt-read__off {
+    margin: 0;
+    padding-block: var(--qt-space-2);
+    color: var(--qt-ink-2);
+    font-family: var(--qt-font-ui);
+    font-size: var(--qt-text-ui);
+    line-height: 1.25;
   }
   .qt-read__line-actions {
     display: flex;
@@ -387,6 +464,11 @@
   :root[data-session='held'] .qt-read__switch > [data-when='signed-out'] {
     display: none;
   }
+  /* The first row is the signed-in reader's: before the session answers,
+   * the shell's marker decides, as for the control. */
+  :root:not([data-session='held']) .qt-read__row-one {
+    display: none;
+  }
   /* A press taken before the money layer was ready: held pressed until it
    * is sent or dropped. */
   .qt-read__control[data-taken] .qt-tip__button {
@@ -433,7 +515,8 @@
     text-decoration: none;
     transition: transform var(--qt-dur-press) var(--qt-ease-out);
   }
-  .qt-read__signin:active {
+  .qt-read__signin:active,
+  .qt-read__signin[data-opening] {
     transform: scale(0.98);
   }
   /* The words may be cut; the amount never is. */
@@ -447,18 +530,26 @@
     flex: none;
     font-variant-numeric: tabular-nums;
   }
-  /* The dock's first-tip testnet line: a signed-in reader on a device
-   * with no accepted tip yet. Both marks are on <html> before the first
-   * paint, so the line is never added or removed under the reader. */
+  /* The dock's testnet line: a signed-in reader, on every visit. The
+   * session mark is on <html> before the first paint, so the line is never
+   * added or removed under the reader. */
   .qt-read__testnet-first {
     margin: 0;
   }
   .qt-read__testnet-first[data-unseen] {
     visibility: hidden;
   }
-  :root:not([data-session='held']) .qt-read__testnet-first,
-  :root[data-tip-accepted-here] .qt-read__testnet-first {
+  :root:not([data-session='held']) .qt-read__testnet-first {
     display: none;
+  }
+  /* One fine line under the dock's row, away from the article (the
+   * writer page's dock): where the tip goes, and the testnet fact. */
+  .qt-read__dock-note {
+    margin: 0;
+    padding-block-end: var(--qt-space-2);
+    color: var(--qt-ink-3);
+    font-size: var(--qt-text-ui-xs);
+    overflow-wrap: anywhere;
   }
   .qt-read__signin-nib {
     display: inline-flex;

@@ -154,11 +154,9 @@
   :root[data-session='held'] [data-session-switch] > [data-when='signed-out'] {
     display: none;
   }
-  /* While a first tip opens the account: the slot stays, empty, at its width. */
-  [data-session-switch][data-figure-held] > a {
-    background: transparent;
-  }
-  [data-session-switch][data-figure-held] > a > * {
+  /* While a first tip opens the account (shell/figureHold.ts): the slot
+     stays at its width, empty, and nothing in it is pressed or focused. */
+  :root[data-figure-held] [data-session-switch] > a {
     visibility: hidden;
   }
   .qt-navbar__item[data-balance][aria-expanded='true'],

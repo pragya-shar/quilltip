@@ -7,7 +7,6 @@ import { vi } from 'vitest'
 describe('declared sheets (shell/sheets)', () => {
   it('has one file per package', () => {
     expect(Object.keys(SHEET_PACKAGES).sort()).toEqual([
-      'newcomer',
       'ops',
       'pocket',
       'read',
@@ -33,6 +32,29 @@ describe('declared sheets (shell/sheets)', () => {
       expect(['string', 'function'], id).toContain(typeof sheet.title)
       expect(typeof sheet.load, id).toBe('function')
     }
+  })
+})
+
+describe('sheets declared after the page (declareSheets)', () => {
+  it('the first-tip sheet is declared with the first tip, not with the page', async () => {
+    const { declaredSheet } = await import('@/shell/sheets')
+    expect(SHEET_DECLARATIONS['first-tip']).toBeUndefined()
+    await import('@/shell/firstTip')
+    const sheet = declaredSheet('first-tip')
+    expect(typeof sheet?.title).toBe('function')
+    expect(typeof sheet?.load).toBe('function')
+  })
+
+  it('refuses an id already declared', async () => {
+    const { declareSheets } = await import('@/shell/declareLater')
+    expect(() =>
+      declareSheets({
+        [Object.keys(SHEET_DECLARATIONS)[0]!]: {
+          title: 'x',
+          load: async () => ({ default: () => null }),
+        },
+      } as never)
+    ).toThrow(/already declared/)
   })
 })
 

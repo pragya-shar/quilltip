@@ -115,7 +115,7 @@ function rig(
   const flow = createFlow({
     services: s as unknown as NewcomerServices,
     ui,
-    lock: tabLock(storage, opts.tab ?? 'tab-a'),
+    lock: tabLock(storage, opts.tab ?? 'tab-a', Date.now, () => null),
   })
   return { flow, services: s, ui, storage }
 }
@@ -129,12 +129,16 @@ let unsubscribe: () => void = () => {}
 beforeEach(() => {
   vi.useFakeTimers()
   vi.stubGlobal('window', { localStorage: memory() })
+  // The stamp the tests read: a browser without Web Locks (the Web Lock is
+  // tested on its own, with its own lock manager).
+  vi.stubGlobal('navigator', {})
   firstTipWriter.set({ phase: 'idle' })
   phases.length = 0
   unsubscribe = firstTip.subscribe(() => phases.push(firstTip.get().phase))
 })
 afterEach(() => {
   unsubscribe()
+  firstTip.setEnabled(process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey')
   installNewcomerServices(null)
   resetPageFlow()
   vi.unstubAllGlobals()
@@ -246,6 +250,8 @@ describe('one tip, one account, one passkey: the edges', () => {
     })
     const opens = vi.spyOn(sheetStack, 'open').mockReturnValue(true)
     vi.spyOn(sheetStack, 'close').mockReturnValue(true as never)
+    // Sign-out runs the newcomer cleanups only with the path on.
+    firstTip.setEnabled(true)
     const oa = manual<OpenedAccount>()
     const s = services({ openAccount: oa.fn })
     installNewcomerServices(s as never)
@@ -321,6 +327,37 @@ describe('one tip, one account, one passkey: the edges', () => {
       afterHanded: 'refused',
       phases: ['ready', 'refused'],
       held: false,
+    })
+  })
+
+  it("the store's own ends: unsent, and at the opening limit not known whether the account opened", async () => {
+    firstTipWriter.set({
+      phase: 'opening',
+      id: 'o1',
+      articleId: 'a1',
+      passage: null,
+      amount: one.amount,
+      detail: '',
+    })
+    await vi.advanceTimersByTimeAsync(OPENING_LIMIT_MS)
+    const atOpening = firstTip.get()
+    firstTipWriter.set({
+      phase: 'ready',
+      id: 'r1',
+      articleId: 'a1',
+      passage: null,
+      amount: one.amount,
+    })
+    await vi.advanceTimersByTimeAsync(READY_WAIT_MS)
+    expect({ atOpening, atReady: firstTip.get() }).toEqual({
+      atOpening: {
+        phase: 'refused',
+        id: 'o1',
+        articleId: 'a1',
+        notSent: true,
+        unconfirmed: true,
+      },
+      atReady: { phase: 'refused', id: 'r1', articleId: 'a1', notSent: true },
     })
   })
 
@@ -516,5 +553,23 @@ describe('sign-out while a first tip is opening', () => {
     await vi.advanceTimersByTimeAsync(FLOW_LIMIT_MS + 30_000)
     expect(firstTip.get()).toEqual({ phase: 'idle' })
     expect(opens.mock.calls.length).toBe(opensAfter)
+  })
+})
+
+describe('sign-out with the first-tip path off', () => {
+  it('runs none of the newcomer cleanups', async () => {
+    firstTip.setEnabled(false)
+    firstTipWriter.set({
+      phase: 'opening',
+      id: 'first-tip-9',
+      articleId: 'a1',
+      passage: null,
+      amount: { cents: 100, display: '$1.00', short: '$1' },
+      detail: 'Opening your account',
+    })
+    const { cleanups } = await import('@/shell/signOut/newcomer')
+    for (const c of cleanups) await c.run({ unfinished: [] } as never)
+    // Nothing of the first tip ran: its state is as it was.
+    expect(firstTip.get().phase).toBe('opening')
   })
 })

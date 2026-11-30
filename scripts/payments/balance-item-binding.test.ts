@@ -134,29 +134,36 @@ describe('the bar’s balance item during a newcomer’s first tip', () => {
   const figure = () => held().textContent ?? ''
   afterEach(() => firstTipWriter.set({ phase: 'idle' }))
 
-  it('reads "Balance" through opening, ready and the bar’s own sending', async () => {
+  // The slot's hold is one attribute on the root (shell/figureHold.ts);
+  // shell/shell.css hides the slot's links while it is there.
+  const heldHere = () =>
+    document.documentElement.hasAttribute('data-figure-held')
+
+  it('holds the slot through opening, ready and the bar’s own sending', async () => {
     await itemFor(A)
-    expect(figure()).toContain('$2.54')
+    expect(heldHere()).toBe(false)
     await act(async () => firstTipWriter.set(opening))
-    expect(figure()).not.toContain('$')
+    expect(heldHere()).toBe(true)
     await act(async () => firstTipWriter.set({ ...opening, phase: 'ready' }))
-    expect(figure()).not.toContain('$')
+    expect(heldHere()).toBe(true)
     await act(async () => firstTip.handed(opening.id))
-    expect(figure()).not.toContain('$')
+    expect(heldHere()).toBe(true)
     // Accepted (or refused): the figure shows.
     await act(async () => firstTip.settled(opening.id))
+    expect(heldHere()).toBe(false)
     expect(figure()).toContain('$2.54')
   })
 
-  it('shows the figure again after a refusal or a drop', async () => {
+  it('lets the slot go after a refusal or a drop', async () => {
     await itemFor(A)
     await act(async () => firstTipWriter.set(opening))
     await act(async () =>
       firstTipWriter.set({ phase: 'refused', id: opening.id, articleId: 'a1' })
     )
-    expect(figure()).toContain('$2.54')
+    expect(heldHere()).toBe(false)
     await act(async () => firstTipWriter.set({ ...opening, phase: 'ready' }))
     await act(async () => firstTip.dropped(opening.id))
+    expect(heldHere()).toBe(false)
     expect(figure()).toContain('$2.54')
   })
 })

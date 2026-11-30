@@ -39,10 +39,23 @@ import {
 } from './_generated/server'
 import { renewalMessage } from '../lib/balance/renewal'
 import { verifyEd25519 } from './lib/chain/voucher'
+import { readChainEnv } from './lib/chain/env'
+import { tokensFor } from './lib/practiceTokens'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
-import { addGiven, dayRow, ensureTotal } from './lib/practiceTotals'
+import {
+  addGiven,
+  addGrantedCents,
+  blocksFirstGrant,
+  countsAsGiven,
+  dayRow,
+  openedPractice,
+  unprovenClosedFirst,
+  ensureTotal,
+} from './lib/practiceTotals'
 import {
   currentLedgerEstimate,
+  potsOf,
+  practiceCentsLeft,
   tabAccountForReader,
   tabKey,
 } from './lib/chain/tabLedger'
@@ -262,6 +275,60 @@ async function renewable(
   return registered <= ledger + RENEW_WITHIN_LEDGERS
 }
 
+/**
+ * The base units a grant sends. The first grant: the cents plus the margin.
+ * A daily grant sets the gift's tokens to the value of all cents left plus
+ * the margin at this price, reusing what is there: it sends the difference,
+ * or nothing when the tokens already cover it or the difference is below the
+ * Tab's minimum. So the gift's tokens are never set above the cents left
+ * plus the margin at the price used.
+ */
+async function grantTokens(
+  ctx: MutationCtx,
+  a: {
+    kind: 'session' | 'gift'
+    userId: Id<'users'>
+    reader: string
+    chainEpoch: string
+    cents: number
+    priceUsd: number
+    marginPct: number
+    minGrant: bigint
+    /**
+     * Tokens sent to the reader that the mirror does not show: money
+     * grants never indexed whose alert an operator acknowledged.
+     */
+    unseen: bigint
+  }
+): Promise<bigint> {
+  if (a.kind === 'session') return tokensFor(a.cents, a.priceUsd, a.marginPct)
+  const left = (await practiceCentsLeft(ctx, a.userId)) ?? 0
+  const target = tokensFor(left + a.cents, a.priceUsd, a.marginPct)
+  const account = await tabAccountForReader(ctx, a.reader, a.chainEpoch)
+  const mirrored = account ? (await potsOf(ctx, account)).gift : BigInt(0)
+  const pot = (mirrored > BigInt(0) ? mirrored : BigInt(0)) + a.unseen
+  const need = target - pot
+  return need < a.minGrant ? BigInt(0) : need
+}
+
+/**
+ * A money grant the index has not seen yet (pending, or sent and not
+ * indexed) and no operator accounted for: while a reader has one, a top-up
+ * would be sized from a mirror that lacks its tokens, so the next money
+ * grant waits (`PRACTICE_INDEX_WAITING`). `balance.session`'s
+ * `practice.grantWaiting` reads the same rule.
+ */
+export function waitsForIndex(g: Doc<'practiceGrants'>): boolean {
+  return (
+    g.status !== 'failed' &&
+    g.kind !== 'key' &&
+    BigInt(g.amount) > BigInt(0) &&
+    g.indexedAt === undefined &&
+    // An operator closed its never-indexed alert: counted as landed.
+    g.alertAcknowledgedAt === undefined
+  )
+}
+
 /** A renewal challenge lives this long. */
 export const CHALLENGE_TTL_MS = 5 * 60_000
 
@@ -341,7 +408,14 @@ export const reserve = internalMutation({
   args: {
     userId: v.id('users'),
     kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
-    amount: v.string(),
+    /** Practice money this grant gives, in US cents (0 for `key`). */
+    cents: v.number(),
+    /** The price the grant's tokens are worked out at (US dollars per XLM). */
+    priceUsd: v.number(),
+    /** The tokens' margin over the cents, in percent (`PRACTICE_PRICE_MARGIN_PCT`). */
+    marginPct: v.number(),
+    /** A grant smaller than this sends nothing (the Tab's `min_deposit`). */
+    minGrantStroops: v.string(),
     devicePublicKey: v.optional(v.string()),
     /** `key` only: the proof that this browser held the key it renews. */
     renewal: v.optional(
@@ -371,6 +445,8 @@ export const reserve = internalMutation({
         raiseKeyId: number | null
         /** True when the call registers a new granted key for `devicePublicKey`. */
         newKey: boolean
+        /** Base units to send; 0 when the gift's tokens already cover it. */
+        amount: string
         /** False while the passkey account's deploy is not recorded yet. */
         deployed: boolean
       }
@@ -433,8 +509,12 @@ export const reserve = internalMutation({
       .query('practiceGrants')
       .withIndex('by_user', (q) => q.eq('userId', args.userId))
       .collect()
-    const mine = allMine.filter((g) => g.status !== 'failed')
-    const first = mine.find((g) => g.kind === 'session')
+    // Grants that count as given; a grant closed as unknown counts as landed.
+    const mine = allMine.filter(countsAsGiven)
+    // A first grant closed as unknown and not proven does not block a new
+    // one: the Tab refuses that one if the first did land (`GrantAccountInUse`,
+    // recorded by `recordStartProven`). It stays counted as given either way.
+    const first = mine.find(blocksFirstGrant)
     if (args.kind === 'session' && first) {
       practiceError(
         'PRACTICE_ALREADY_STARTED',
@@ -451,7 +531,7 @@ export const reserve = internalMutation({
             now: args.now,
           })
         : null
-    if (args.kind !== 'session' && first?.status !== 'sent') {
+    if (args.kind !== 'session' && !mine.some(openedPractice)) {
       practiceError(
         'PRACTICE_NOT_STARTED',
         'Your first practice money comes with your first tip.'
@@ -471,6 +551,7 @@ export const reserve = internalMutation({
     let raiseKeyId: number | null = null
     let newKey = args.kind !== 'gift'
     let renews: number | null = null
+    let amount = BigInt(0)
     if (args.kind === 'key') {
       const account = await tabAccountForReader(ctx, reader, args.chainEpoch)
       if (!account || BigInt(account.gift ?? '0') <= BigInt(0)) {
@@ -513,7 +594,40 @@ export const reserve = internalMutation({
           'Practice money comes once a day. Come back tomorrow.'
         )
       }
-      const amount = BigInt(args.amount)
+      // A money grant of this reader not indexed yet (pending, or sent and
+      // not seen): the gift's mirror lacks its tokens, so a top-up now
+      // would send them again. Nothing is held; ask again once it is seen
+      // (`PRACTICE_INDEX_WAITING`, never `PRACTICE_PENDING`, which means a
+      // reservation the server sends).
+      if (mine.some(waitsForIndex)) {
+        practiceError(
+          'PRACTICE_INDEX_WAITING',
+          'Waiting for Stellar testnet to confirm your last practice money.'
+        )
+      }
+      amount = await grantTokens(ctx, {
+        kind: args.kind,
+        userId: args.userId,
+        reader,
+        chainEpoch: args.chainEpoch,
+        cents: args.cents,
+        priceUsd: args.priceUsd,
+        marginPct: args.marginPct,
+        minGrant: BigInt(args.minGrantStroops),
+        // Counted as landed (the safe side for the treasury), since the
+        // mirror never shows their tokens: a sent grant never indexed whose
+        // alert was acknowledged, and a stuck grant an operator closed
+        // (`closeStuckGrant`).
+        unseen: allMine
+          .filter(
+            (g) =>
+              g.kind !== 'key' &&
+              g.indexedAt === undefined &&
+              ((g.status === 'sent' && g.alertAcknowledgedAt !== undefined) ||
+                (g.status === 'failed' && g.closedUnknownAt !== undefined))
+          )
+          .reduce((n, g) => n + BigInt(g.amount), BigInt(0)),
+      })
       const given = await dayRow(ctx, day)
       if (
         (given ? BigInt(given.givenStroops) : BigInt(0)) + amount >
@@ -534,9 +648,16 @@ export const reserve = internalMutation({
           .query('practiceGrants')
           .withIndex('by_reader', (q) => q.eq('reader', reader))
           .collect()
-      ).filter((g) => g.status !== 'failed')
+      ).filter(countsAsGiven)
+      // The retry of a first grant: an unproven closed first grant of this
+      // reader stays out of their caps (by user and by address), or a cap of
+      // one gift would lock them out. The day's budget and the totals still
+      // count it, and the Tab refuses a second first grant on an account
+      // that already has a key.
       const counted = new Map(
-        [...mine, ...toReader].map((g) => [String(g._id), g])
+        [...mine, ...toReader]
+          .filter((g) => args.kind !== 'session' || !unprovenClosedFirst(g))
+          .map((g) => [String(g._id), g])
       )
       const sum = (rows: Iterable<{ amount: string }>) =>
         [...rows].reduce((n, g) => n + BigInt(g.amount), BigInt(0))
@@ -605,12 +726,19 @@ export const reserve = internalMutation({
         )
       }
     }
-    if (args.kind !== 'key') await addGiven(ctx, day, BigInt(args.amount))
+    if (amount > BigInt(0)) await addGiven(ctx, day, amount)
+    // The cents are counted from the first grant, before it is confirmed:
+    // a tip taken before its confirmation is recorded is counted as spent
+    // against zero cents, so it is refused and the figure never reads more
+    // than can be tipped. The grant's cents are added when it is confirmed.
+    if (args.kind === 'session')
+      await ensurePracticeCents(ctx, args.userId, args.now)
     const grantId = await ctx.db.insert('practiceGrants', {
       userId: args.userId,
       reader,
       kind: args.kind,
-      amount: args.kind === 'key' ? '0' : args.amount,
+      amount: amount.toString(),
+      ...(args.kind !== 'key' ? { cents: args.cents } : {}),
       ...(newKey && args.devicePublicKey
         ? { devicePublicKey: args.devicePublicKey }
         : {}),
@@ -628,7 +756,14 @@ export const reserve = internalMutation({
       createdAt: args.now,
       updatedAt: args.now,
     })
-    return { grantId, reader, raiseKeyId, newKey, deployed }
+    return {
+      grantId,
+      reader,
+      raiseKeyId,
+      newKey,
+      deployed,
+      amount: amount.toString(),
+    }
   },
 })
 
@@ -671,6 +806,15 @@ export const markSigned = internalMutation({
     if (!row || row.status !== 'pending' || row.txHash) {
       practiceError('PRACTICE_BAD_STATE', 'The grant is not awaiting signing.')
     }
+    // A send with no upper time bound is a fault: it could land at any
+    // time, so its outcome could never be proved. Refused here, before the
+    // send (`onSigned` runs first), so nothing is sent.
+    if (!Number.isSafeInteger(args.maxTime) || !(args.maxTime > 0)) {
+      practiceError(
+        'PRACTICE_NO_TIME_BOUND',
+        'The signed grant has no upper time bound.'
+      )
+    }
     await ctx.db.patch(args.grantId, {
       txHash: args.txHash,
       maxTime: args.maxTime,
@@ -683,7 +827,13 @@ export const markSigned = internalMutation({
 export const finish = internalMutation({
   args: {
     grantId: v.id('practiceGrants'),
-    txHash: v.string(),
+    /** The transaction that landed; absent with `noSend`. */
+    txHash: v.optional(v.string()),
+    /**
+     * A daily grant whose tokens were already there: nothing was sent, so
+     * there is no event to index and no transaction to look up.
+     */
+    noSend: v.optional(v.boolean()),
     keyId: v.optional(v.number()),
     ledger: v.optional(v.number()),
     now: v.number(),
@@ -691,15 +841,52 @@ export const finish = internalMutation({
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.grantId)
     if (!row || row.status !== 'pending') return
+    if (!args.noSend && !args.txHash) {
+      practiceError('PRACTICE_BAD_STATE', 'A sent grant needs its transaction.')
+    }
+    // Only a gift that raises a live key sends nothing: no money, no hash,
+    // no new device key, and the raised key's id.
+    if (
+      args.noSend &&
+      (BigInt(row.amount) !== BigInt(0) ||
+        row.txHash ||
+        row.devicePublicKey ||
+        row.keyId === undefined)
+    ) {
+      practiceError('PRACTICE_BAD_STATE', 'This grant sends money.')
+    }
     await ctx.db.patch(args.grantId, {
       status: 'sent',
-      txHash: args.txHash,
+      ...(args.txHash ? { txHash: args.txHash } : {}),
+      // Nothing on chain to wait for: never a never-indexed alert.
+      ...(args.noSend ? { indexedAt: args.now } : {}),
       ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
       ...(args.ledger !== undefined ? { ledger: args.ledger } : {}),
       updatedAt: args.now,
     })
+    // The cents count once, when the grant is confirmed.
+    if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
   },
 })
+
+async function ensurePracticeCents(
+  ctx: MutationCtx,
+  userId: Id<'users'>,
+  now: number
+) {
+  const row = await ctx.db
+    .query('practiceCents')
+    .withIndex('by_user', (q) => q.eq('userId', userId))
+    .unique()
+  if (!row) {
+    await ctx.db.insert('practiceCents', {
+      userId,
+      grantedCents: 0,
+      spentCents: 0,
+      updatedAt: now,
+    })
+  }
+}
 
 /**
  * Closes a grant as failed and returns its amount to the day's budget. A
@@ -727,6 +914,8 @@ export const fail = internalMutation({
         })
       )
       await ctx.db.patch(args.grantId, { status: 'sent', updatedAt: args.now })
+      // It landed: its cents count, as `finish` would have counted them.
+      if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
       return
     }
     // Before the status changes, so a first seeding of the total counts it.
@@ -825,6 +1014,7 @@ export const reservedGrant = internalQuery({
     if (!row || row.status !== 'pending' || row.txHash) return null
     const account = await passkeyAccountOf(ctx, row.userId, args.passphrase)
     return {
+      userId: row.userId,
       kind: row.kind,
       reader: row.reader,
       amount: row.amount,
@@ -843,6 +1033,47 @@ export const reservedGrant = internalQuery({
         account.stage === 'failed' &&
         !account.willRetry,
     }
+  },
+})
+
+/** Whether the reader has a first grant closed as unknown and not proven. */
+export const hasUnprovenClosedFirst = internalQuery({
+  args: { userId: v.id('users') },
+  handler: async (ctx, args): Promise<boolean> =>
+    (
+      await ctx.db
+        .query('practiceGrants')
+        .withIndex('by_user', (q) => q.eq('userId', args.userId))
+        .collect()
+    ).some(unprovenClosedFirst),
+})
+
+/**
+ * The Tab proved that a first grant of this reader closed as unknown did
+ * land: its key 0 is a granted key (`is_granted_key`), read after the Tab
+ * refused a retry with `GrantAccountInUse`. Marks it proven
+ * (`startProvenAt`), so its reader counts as started; nothing is reopened in
+ * the budgets (it counted as given all along). Returns false when the
+ * reader has no such grant.
+ */
+export const recordStartProven = internalMutation({
+  args: { userId: v.id('users'), now: v.number() },
+  handler: async (ctx, args): Promise<boolean> => {
+    const rows = await ctx.db
+      .query('practiceGrants')
+      .withIndex('by_user', (q) => q.eq('userId', args.userId))
+      .collect()
+    let proven = false
+    for (const g of rows) {
+      if (unprovenClosedFirst(g)) {
+        await ctx.db.patch(g._id, { startProvenAt: args.now })
+        proven = true
+      }
+    }
+    if (proven) {
+      console.log(JSON.stringify({ code: 'PRACTICE_START_PROVEN' }))
+    }
+    return proven
   },
 })
 
@@ -882,6 +1113,87 @@ export const alertState = internalQuery({
  *
  *   bunx convex run practiceStore:acknowledgeAlerts '{"eventIds":["…"],"note":"…"}'
  */
+/** How far past a grant's time bound the index must be before it is closed. */
+export const STUCK_CLOSE_MARGIN_S = 10 * 60
+
+/**
+ * Closes a grant that stays pending after its time bound, because the
+ * network's history moved past it before the reconciler could prove an
+ * outcome (internal, for an operator; never callable by a reader).
+ *
+ * Only when the index's ledger clock (the current epoch's cursor,
+ * `lastLedgerCloseTime`) is more than `STUCK_CLOSE_MARGIN_S` past the
+ * grant's time bound: a ledger that starts before the bound can still
+ * include the transaction, so the server's clock is never enough. Never a
+ * grant whose event was already seen: the normal path closes that one.
+ * A first grant closed this way can be tried again by its reader: if the
+ * first did land, the Tab refuses the retry (`recordStartProven`).
+ *
+ * It closes as failed with an unknown outcome (`PRACTICE_CLOSED_UNKNOWN`)
+ * and counts as landed everywhere: its amount stays in the caps, the day's
+ * budget and the totals, and the next top-up counts its tokens. Its cents
+ * are not credited. It ends the reader's wait. If its event is indexed
+ * later, the indexer reopens it as sent and credits only its cents.
+ *
+ *   bunx convex run practiceStore:closeStuckGrant '{"txHash":"…","note":"…"}'
+ */
+export const closeStuckGrant = internalMutation({
+  args: { txHash: v.string(), note: v.string() },
+  handler: async (ctx, args) => {
+    const note = args.note.trim().slice(0, 500)
+    if (!note) practiceError('PRACTICE_INVALID', 'A note is required.')
+    const row = await ctx.db
+      .query('practiceGrants')
+      .withIndex('by_tx_hash', (q) => q.eq('txHash', args.txHash))
+      .first()
+    if (
+      !row ||
+      row.status !== 'pending' ||
+      row.indexedAt !== undefined ||
+      row.maxTime === undefined ||
+      !(row.maxTime > 0)
+    ) {
+      practiceError(
+        'PRACTICE_BAD_STATE',
+        'Only a pending grant, not seen by the index, with a time bound can be closed.'
+      )
+    }
+    // The ledger clock of the current epoch's index, never the server's.
+    const chain = readChainEnv()
+    const cursor = (
+      await ctx.db
+        .query('chainCursor')
+        .withIndex('by_network', (q) => q.eq('network', 'TESTNET'))
+        .collect()
+    ).find((c) => c.chainEpoch === chain.chainEpoch)
+    if (
+      !cursor ||
+      !(cursor.lastLedgerCloseTime > row.maxTime + STUCK_CLOSE_MARGIN_S)
+    ) {
+      practiceError(
+        'PRACTICE_BAD_STATE',
+        "The index has not passed this grant's time bound by enough yet."
+      )
+    }
+    const now = Date.now()
+    // No amount goes back: it counts as landed (`countsAsGiven`).
+    await ctx.db.patch(row._id, {
+      status: 'failed',
+      error: 'PRACTICE_CLOSED_UNKNOWN',
+      closedUnknownAt: now,
+      alertNote: note,
+      updatedAt: now,
+    })
+    console.log(
+      JSON.stringify({
+        code: 'PRACTICE_GRANT_CLOSED_UNKNOWN',
+        txHash: args.txHash,
+      })
+    )
+    return { closed: true }
+  },
+})
+
 export const acknowledgeAlerts = internalMutation({
   args: {
     eventIds: v.optional(v.array(v.string())),
@@ -932,5 +1244,21 @@ export const acknowledgeAlerts = internalMutation({
       })
     )
     return { events, grants }
+  },
+})
+
+/** True when the index has applied every event up to `ledger`. */
+export const indexedThrough = internalQuery({
+  args: { ledger: v.number(), chainEpoch: v.string() },
+  handler: async (ctx, args): Promise<boolean> => {
+    // Practice money is testnet only (`practiceConfig`); the current
+    // epoch's cursor, never another epoch's.
+    const cursor = (
+      await ctx.db
+        .query('chainCursor')
+        .withIndex('by_network', (q) => q.eq('network', 'TESTNET'))
+        .collect()
+    ).find((c) => c.chainEpoch === args.chainEpoch)
+    return cursor !== undefined && cursor.lastLedger >= args.ledger
   },
 })

@@ -20,6 +20,10 @@ import {
   type KeyHold,
 } from './protectedKey'
 import { tipOutcome, type TipOutcome } from './tipOutcome'
+import {
+  PRICE_PAUSE_AT_PRESS,
+  PRICE_PAUSE_WORDS,
+} from '@/lib/payments/pricePause'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
 
@@ -42,7 +46,14 @@ export type LiveTipValue = {
   keyHold: KeyHold
   /** Why it cannot, when `keyHold` is 'no' and the evidence says. */
   keyCause: KeyCause
+  /**
+   * The price pause's words for the bar, loaded with this code, not with
+   * the page: before a press, and when the pause is met only at a press.
+   */
+  pause?: { before: string; atPress: string }
 }
+
+const PAUSE = { before: PRICE_PAUSE_WORDS, atPress: PRICE_PAUSE_AT_PRESS }
 
 export type LiveTipProps = {
   article: IslandArticle
@@ -100,8 +111,8 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   // Checked only where it decides something: a reader this device is not
   // set up for. A key that works here needs no check.
   const deviceKind = balance.deviceKind ?? null
-  // The layer's reason, when it gives one (`deviceCause`, a newer field).
-  const deviceCause = (balance as { deviceCause?: DeviceCause }).deviceCause
+  // The layer's reason, when it gives one.
+  const deviceCause: DeviceCause = balance.deviceCause
   const needsCheck = !balance.deviceReady && deviceKind !== null
   // The answer for the device kind it was checked for: a new kind (a key
   // made, a store that opened) is checked again, and reads as checking
@@ -151,7 +162,15 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       : null
   useEffect(
     () =>
-      onLive({ tip, balance, short, outcome, keyHold: shownHold, keyCause }),
+      onLive({
+        tip,
+        balance,
+        short,
+        outcome,
+        keyHold: shownHold,
+        keyCause,
+        pause: PAUSE,
+      }),
     [tip, balance, outcome, shownHold, keyCause, onLive]
   )
   useEffect(() => () => onLive(null), [onLive])
