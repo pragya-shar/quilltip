@@ -57,14 +57,26 @@ const node = vi.hoisted(() => ({
 
 /** When on, the send's own read of the open alerts sees one; the reservation's does not. */
 const alertAtSend = vi.hoisted(() => ({ on: false }))
+/** Runs right after a reservation is written, before the send's own checks. */
+const afterReserve = vi.hoisted(() => ({ run: null as null | (() => void) }))
 vi.mock('../../convex/practiceStore', async (importOriginal) => {
   const m = (await importOriginal()) as Record<string, unknown>
-  const { internalQuery } = await import('../../convex/_generated/server')
+  const { internalMutation, internalQuery } =
+    await import('../../convex/_generated/server')
   const { v } = await import('convex/values')
   const real = (m.alertState as { _handler: (...a: unknown[]) => unknown })
     ._handler
+  const realReserve = (m.reserve as { _handler: (...a: unknown[]) => unknown })
+    ._handler
   return {
     ...m,
+    reserve: internalMutation({
+      handler: async (ctx, args: never) => {
+        const r = await realReserve(ctx, args)
+        afterReserve.run?.()
+        return r as never
+      },
+    }),
     alertState: internalQuery({
       args: { now: v.number() },
       handler: async (ctx, args) =>
@@ -613,6 +625,32 @@ describe('the send checks again, and closes the reservation when it refuses', ()
     expect(node.sent).toEqual([])
   })
 
+  it.each([
+    ['the old Tab setting', 'TAB_PRE_GRANT_WASM', () => 'a'.repeat(64)],
+    [
+      'a treasury key shared with the settler',
+      'TAB_SETTLER_SECRET',
+      () => treasury.secret(),
+    ],
+  ])(
+    'on the immediate path %s set after the reservation: PRACTICE_NOT_READY, the reservation closed at once',
+    async (_name, setting, value) => {
+      const { t, as } = await setup()
+      afterReserve.run = () => vi.stubEnv(setting, value())
+      try {
+        expect((await first(as)).code).toBe('PRACTICE_NOT_READY')
+      } finally {
+        afterReserve.run = null
+      }
+      expect((await grants(t))[0]).toMatchObject({
+        status: 'failed',
+        error: 'PRACTICE_NOT_READY',
+      })
+      expect(await given(t)).toEqual(['0'])
+      expect(node.sent).toEqual([])
+    }
+  )
+
   it('the wait is pinned: a check every 15 s, 36 checks, inside the 10 minutes after which an unsigned grant is failed', async () => {
     const p = await import('../../convex/practice')
     expect(p.DEPLOY_WAIT_STEP_MS).toBe(15_000)
@@ -738,6 +776,33 @@ describe('only a deploy under way, written minutes ago, holds a grant before the
     await heldBeforeDeploy(s2.t, 2)
     expect((await first(s2.as)).code).toBe('PRACTICE_PENDING')
     expect(await mine(s2.t)).toHaveLength(1)
+  })
+
+  it('three pending grants of deployed readers do not count toward the cap: an account not deployed is still reserved', async () => {
+    const { t, as } = await setup()
+    await account(t, 'pending')
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 3; i++) {
+        const other = await ctx.db.insert('users', {
+          username: `deployed${i}`,
+          email: `deployed${i}@example.test`,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+        await ctx.db.insert('practiceGrants', {
+          userId: other,
+          reader: StrKey.encodeContract(Buffer.alloc(32, 40 + i)),
+          kind: 'session',
+          amount: '392772977',
+          day: new Date().toISOString().slice(0, 10),
+          status: 'pending',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+      }
+    })
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    expect(await mine(t)).toHaveLength(1)
   })
 
   it('with three held before their deploys, a deployed newcomer still gets the first grant within the budget', async () => {
