@@ -410,9 +410,9 @@ export default function FirstTipBody({
       const refusedWords = elsewhere
         ? words.yourFirstTip(words.refused[view.reason])
         : words.refused[view.reason]
-      // Nothing to add or retry here: the next tip press brings the way on
-      // (practice money on another phone: this phone gets its key on that
-      // press, with no prompt).
+      // Nothing to add or retry here. (Practice money on another phone: this
+      // phone gets its key after a passkey sign-in from this sheet; the
+      // article bar's own press does not ask for it.)
       if (
         view.reason === 'device' ||
         view.reason === 'elsewhere' ||
