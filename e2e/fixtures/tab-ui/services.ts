@@ -2,6 +2,7 @@
  * `TabServices` for the fixture page: the stand-in backend over HTTP, a
  * stand-in wallet, and the real browser tab library (IndexedDB, WebCrypto).
  */
+import { browserReservationDeps } from '../../../lib/addMoney/keyReservation'
 import { useSyncExternalStore } from 'react'
 
 import {
@@ -282,6 +283,8 @@ export function createFixtureServices(params: {
     },
 
     keyStore,
+    locksSupported: () => true,
+    reservations: browserReservationDeps,
     signingDeps: (readerAddress) => ({
       keys: keyStore(),
       ledger: createLocalLedger(),

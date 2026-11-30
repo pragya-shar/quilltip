@@ -5,8 +5,10 @@
  * (`app/api/passkey/registration/route.ts`) reads it, turns it into a caller
  * key (an HMAC with `PASSKEY_GATE_SECRET`, so the address itself is never
  * sent or stored), and signs that key with the time. `beginRegistration`
- * accepts only a key signed in the last minute, and counts registrations
- * per key. Both sides hold the same secret; the browser never does.
+ * accepts only a key signed in the last minute. Per key it counts the
+ * challenges it issues (generously: an open create screen renews one every
+ * few minutes) and, when the answer comes, the accounts made. Both sides
+ * hold the same secret; the browser never does.
  *
  * With no secret set, a local site (relying party `localhost`) needs no key;
  * any other site refuses registration.
@@ -19,13 +21,28 @@ export type CallerGate = { caller: string; at: number; mac: string }
 export const GATE_MAX_AGE_MS = 60_000
 
 /**
- * Registrations one network address may begin per window. Many people can
- * share one address (a campus, a mobile carrier), so it is set for a busy
- * shared network, not one person; past it they are told the network is
- * busy and offered email (`PASSKEY_BUSY_NETWORK`).
+ * Registration challenges one caller may be issued per 10 minutes, the
+ * length of the shared challenge window (`CHALLENGES_PER_WINDOW`), so one
+ * caller takes at most a thirtieth of it. A create screen left open and
+ * shown asks for up to 3 in that time, so about 6 such screens behind one
+ * shared address (a home, a campus, a carrier) fit; a seventh is told the
+ * network is busy, and asked again later. A hidden page renews nothing.
  */
-export const REGISTRATIONS_PER_CALLER = 20
+export const CHALLENGES_PER_CALLER = 20
+export const CALLER_CHALLENGE_WINDOW_MS = 10 * 60_000
+/** The hour over which a caller's accounts are counted. */
 export const CALLER_WINDOW_MS = 60 * 60_000
+/**
+ * New passkey accounts one caller may make, per hour and per day. Checked
+ * before the system sheet (so a device is not left with a passkey for
+ * nothing) and counted when the account is made. Past either, the person
+ * is told so: before the sheet `PASSKEY_BUSY_NETWORK` (no passkey made);
+ * after it, for answers begun together, `PASSKEY_NETWORK_FULL` (a passkey
+ * was saved that cannot sign in).
+ */
+export const ACCOUNTS_PER_CALLER_HOUR = 3
+export const ACCOUNTS_PER_CALLER_DAY = 10
+export const CALLER_DAY_MS = 24 * 60 * 60_000
 
 const enc = new TextEncoder()
 const CALLER_LABEL = 'quilltip passkey caller v1\n'

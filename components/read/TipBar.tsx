@@ -35,6 +35,7 @@ import type {
 import { BalanceCaption } from './BalanceCaption'
 import { RECEIPT_SHEET, type ReceiptProps } from './receipt'
 import type { ChosenLine } from './LineEngine'
+import type { BandHold } from './bandHold'
 import type { LiveTipValue } from './LiveTip'
 import { NO_KEY_TIP_SHEET, type NoKeyTipProps } from './noKeyTip'
 import type { IslandArticle } from './readModel'
@@ -90,6 +91,9 @@ type TipBarProps = {
   onArrivalDone?: () => void
   /** A resumed tip intent's ceiling, in cents, after sign-in. */
   resumeCeiling?: number | null
+  /** Holds the band under a drawn line (the engine's `holdBand`); `ms`
+   * is the expected wait. */
+  holdBand?: (span: ChosenLine, options?: { ms?: number }) => BandHold | null
   /**
    * The article's state is not known now (its live read failed): no new
    * tip is offered. A tip already on its way keeps its own phase.
@@ -162,6 +166,7 @@ function firstPaintTip(
     amounts: offer ? [offer] : [],
     setAmount: () => {},
     tip: async () => {},
+    tipAgain: async () => {},
     reset: () => {},
     ready: false,
     warming: false,
@@ -216,6 +221,7 @@ export function TipBar({
   arrivalArmed = false,
   onArrivalDone = () => {},
   resumeCeiling = null,
+  holdBand = () => null,
   closed = false,
 }: TipBarProps) {
   // A press before the controller is ready is recorded and shown as taken,
@@ -330,9 +336,6 @@ export function TipBar({
       // is ready for this target, and only if it would send the same.
       paymentsStore.readSession()
       const pair = paymentsStore.get().session
-      // The press may be the first to read the token: that is this
-      // session, not another one (the guard below compares with it).
-      sessionAtPress.current = pair
       if (early.record(passage, stated.cents, pair))
         pressed.current = { passage, at: now }
       return
@@ -349,6 +352,34 @@ export function TipBar({
     if (state.phase === 'sending' && !lineOf.current.has(state.requestId))
       lineOf.current.set(state.requestId, pressed.current?.passage ?? null)
   }, [state])
+  // The band under the line while its tip is taken, held or sending: one
+  // hold for the whole wait, flooded when the tip is accepted, released
+  // when it is not. Before the report below, so the flood starts on the
+  // marks the reader saw, before the line is redrawn as tipped.
+  const band = useRef<BandHold | null>(null)
+  const bandLine = locks
+    ? pressed.current
+      ? pressed.current.passage
+      : passage
+    : null
+  useEffect(() => {
+    if (state.phase === 'sent') {
+      band.current?.flood()
+      band.current = null
+      return
+    }
+    if (!bandLine) {
+      band.current?.release()
+      band.current = null
+      return
+    }
+    // Null when the line has no mark drawn. A press is made on a chosen
+    // line, which is drawn before it can be pressed, so it is not tried
+    // again: the tip goes on, with the bar's own words, without a band.
+    band.current ??= holdBand(bandLine)
+  }, [state.phase, bandLine, holdBand])
+  useEffect(() => () => band.current?.release(), [])
+
   // Report each accepted tip once, with the line captured at the press.
   const reported = useRef<string | null>(null)
   const [peek, setPeek] = useState<ReceiptProps | null>(null)
@@ -719,6 +750,15 @@ export function TipBar({
         amounts={tip.amounts.map(short)}
         onAmountChange={tip.setAmount}
         onTip={press}
+        // After a tip that could not be confirmed here: the main button
+        // opens Balance, and tipping again is the reader's separate choice.
+        onShowBalance={() => sheetStack.open('pocket')}
+        // Tipping again is an ordinary press: the bar's guard, target
+        // check and line capture all apply.
+        onTipAgain={() => {
+          void tip.tipAgain?.()
+          if (tip.amount) press(tip.amount)
+        }}
         onAddMoney={() => openAddMoney(need)}
         recipient={article.writer.name}
         recipientFirstName={article.writer.firstName}
@@ -798,13 +838,17 @@ export function TipBar({
     () => paymentsStore.get().session,
     () => null
   )
-  const sessionAtPress = useRef(session)
   useEffect(() => {
-    if (sessionAtPress.current !== session && early.pending) early.drop(true)
-    sessionAtPress.current = session
+    // The store's session now, not this render's (a render can carry a
+    // value from before the press: the server's snapshot while hydrating,
+    // or a draw made before the press first read the token), against the
+    // session the waiting press itself was made in.
+    const now = paymentsStore.get().session
+    const waiting = early.waitingPair()
+    if (waiting !== undefined && waiting !== now) early.drop(true)
     // A press waiting on the key check was another reader's: it opens
     // nothing for this one.
-    if (waitSession.current !== undefined && waitSession.current !== session)
+    if (waitSession.current !== undefined && waitSession.current !== now)
       setWaitingKey(false)
     // `drop` is stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
