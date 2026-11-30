@@ -48,9 +48,8 @@ describe('a page Convex did not read in full', () => {
     '%s stops the count, naming no row',
     (status) => {
       expect(() => requireCompletePage(page(status))).toThrow(
-        INCOMPLETE_PAGE_ERROR
+        new Error(INCOMPLETE_PAGE_ERROR)
       )
-      expect(INCOMPLETE_PAGE_ERROR).not.toContain('qz7v')
     }
   )
 })
@@ -79,10 +78,10 @@ describe.each([
             result = value
             return 'returned'
           },
-          (error: unknown) => String(error)
+          (error: unknown) => (error instanceof Error ? error.message : error)
         )
         expect(result).toBeNull()
-        expect(outcome).toContain(INCOMPLETE_PAGE_ERROR)
+        expect(outcome).toBe(INCOMPLETE_PAGE_ERROR)
       } finally {
         split.status = null
       }
