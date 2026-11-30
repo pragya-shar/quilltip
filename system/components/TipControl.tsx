@@ -67,8 +67,13 @@ export type TipControlProps = {
   onShowBalance?: () => void
   /** Opens the add-money sheet when the balance is short. */
   onAddMoney?: () => void
-  /** After a failure: leaves it, back to idle ("Not now"). */
+  /** After a failure: leaves it, back to idle ("Not now"; "Keep reading"
+   * after a refusal no retry can change). */
   onNotNow?: () => void
+  /** Draws the idle button with its label, but it takes no press and the
+   * amount control is off: for the rest of a page view after a refusal no
+   * retry can change, while the page says why in its own place. */
+  disabled?: boolean
   /** The writer's full name, for what a screen reader hears. */
   recipient: string
   /** The name on the button ("Tip Tomás $1"); the first word of
@@ -134,6 +139,7 @@ export function TipControl({
   onShowBalance,
   onAddMoney,
   onNotNow,
+  disabled = false,
   recipient,
   recipientFirstName,
   target = 'article',
@@ -216,7 +222,8 @@ export function TipControl({
     state.phase === 'sent' ||
     (state.phase === 'other' && state.busy)
   const stuck = state.phase === 'needs-funds' && !onAddMoney
-  const inert = state.phase === 'offline' || Boolean(unavailable) || stuck
+  const inert =
+    state.phase === 'offline' || Boolean(unavailable) || stuck || disabled
   const parts = unavailable
     ? { words: unavailable, amount: null }
     : tipButtonParts(state, amount, target, recipientFirstName ?? recipient)
@@ -247,6 +254,10 @@ export function TipControl({
       // it follows only while it is still the control's.
       if (started) owned.current = true
       if (owned.current) focusDestination(status.current)
+    } else if (state.phase === 'failed' && state.final) {
+      // Said once, politely (the status below); focus on the one way on.
+      owned.current = true
+      focusDestination(tipButton.current)
     } else if (
       state.phase === 'failed' ||
       state.phase === 'found' ||
@@ -325,6 +336,12 @@ export function TipControl({
     setCancelled(false)
     if (state.phase === 'needs-funds') {
       onAddMoney?.()
+      return
+    }
+    // A refusal no retry can change: the one button leaves it, and sends
+    // nothing (Keep reading).
+    if (state.phase === 'failed' && state.final) {
+      onNotNow?.()
       return
     }
     // Could not be confirmed: the main button opens Balance, never a tip.
@@ -437,7 +454,7 @@ export function TipControl({
             Cancel
           </button>
         ) : null}
-        {!unavailable && !busy && amountChoosable(state) ? (
+        {!unavailable && !disabled && !busy && amountChoosable(state) ? (
           <button
             ref={amountButton}
             type="button"
@@ -505,7 +522,12 @@ export function TipControl({
             type="button"
             className="qt-tip__button"
             aria-disabled={inert || undefined}
-            aria-describedby={noteText ? noteId : undefined}
+            // A final refusal's note is said once, by the status below.
+            aria-describedby={
+              noteText && !(state.phase === 'failed' && state.final)
+                ? noteId
+                : undefined
+            }
             data-early-tip={earlyPress}
             onKeyDown={refuseRepeat}
             onClick={press}
@@ -546,7 +568,7 @@ export function TipControl({
             +$1
           </button>
         ) : null}
-        {state.phase === 'failed' && onNotNow ? (
+        {state.phase === 'failed' && !state.final && onNotNow ? (
           <button
             type="button"
             className="qt-tip__round"
@@ -559,7 +581,11 @@ export function TipControl({
         ) : null}
       </div>
       <span className="qt-visually-hidden" role="status">
-        {cancelled && !busy ? HOLD_CANCELLED : ''}
+        {cancelled && !busy
+          ? HOLD_CANCELLED
+          : state.phase === 'failed' && state.final
+            ? (noteText ?? '')
+            : ''}
       </span>
     </div>
   )

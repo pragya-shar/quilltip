@@ -108,9 +108,16 @@ Wire `TipControl` to `useTip(target, meta)` from `hooks/payments`:
 Amounts on the button are the money layer's short text when it gives one (`short`: "$1"), else `display`. The words follow the design's tip moment: "Tip Tomás $1", "Tip this line $1", "Sending $1",
 "Sent $1", "Checking your tip $1" (sent, the answer lost: no promise about
 money, no new tip), "Try again: tip $1" with "Not now" and the reason "That
-tip did not go through. Your $1 is back in your balance. You were not
-charged." (only for a refusal the server confirmed), "Offline. You can tip
-when you reconnect.", "Add money to tip $1". A failure code's outcome comes
+tip did not go through. You were not charged." (only for a refusal the
+server confirmed, and one a retry can change), "Offline. You can tip
+when you reconnect.", "Add money to tip $1". A refusal no retry can change
+(the failed phase's `final: 'mismatch'`) has one button, "Keep reading" (it
+calls `onNotNow`), and the reason "Tips on this article are not working
+right now. Nothing was sent. You were not charged.", said once in the polite
+status. For the rest of the page view the page draws the idle button with
+`disabled` (its label, no press, no amount control) and says
+`TIP_FINAL_REFUSAL_SHORT` in its own place. Nothing here says the balance
+moved. A failure code's outcome comes
 from one table, `tipOutcome` in system/money/tipOutcome.ts: refused or not known;
 a code with no row is not known. Pass the money layer's `failed` phase as
 `state` as it is: the control draws a coded failure by its outcome
