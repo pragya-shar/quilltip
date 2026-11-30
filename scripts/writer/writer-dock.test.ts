@@ -28,6 +28,10 @@ const world = vi.hoisted(() => ({
   release: (() => {}) as () => void,
   held: false,
   signIn: [] as unknown[],
+  /** Per article: this device is not set up, and the key check's answer. */
+  device: {} as Record<string, 'checking' | 'yes'>,
+  /** Article ids of each set-up the bar started. */
+  setUps: [] as string[],
 }))
 
 vi.mock('next/navigation', () => ({
@@ -74,6 +78,15 @@ vi.mock('@/hooks/read/tippedLines', () => ({
 vi.mock('@/hooks/passages/usePassageActions', () => ({
   usePassageActions: () => ({ keep: async () => null }),
 }))
+vi.mock('@/components/read/signInIntent', async (actual) => ({
+  ...(await actual<object>()),
+  tipIntent: (intent: { articleId: string }) => {
+    world.setUps.push(intent.articleId)
+    return null
+  },
+  saveIntent: () => false,
+  markIntentSignedIn: () => {},
+}))
 vi.mock('@/components/writer/useOwnPage', () => ({ useOwnPage: () => false }))
 vi.mock('@/components/read/liveTipLoader', async () => {
   const { useEffect } = await import('react')
@@ -99,7 +112,7 @@ vi.mock('@/components/read/liveTipLoader', async () => {
         warming: false,
         queued: false,
         missed: false,
-        unavailable: null,
+        unavailable: world.device[article.id] ? 'device' : null,
         signedOut: null,
         target: { kind: 'article', articleId: article.id } as never,
       }
@@ -111,6 +124,8 @@ vi.mock('@/components/read/liveTipLoader', async () => {
           display: formatMoney(m.cents, { short: true }),
         }),
         outcome: null,
+        keyHold: world.device[article.id] ?? 'yes',
+        keyCause: null,
       }
       onLive(value)
       return () => onLive(null)
@@ -181,6 +196,8 @@ beforeEach(() => {
   world.engineRenders = 0
   world.held = false
   world.signIn = []
+  world.device = {}
+  world.setUps = []
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -219,6 +236,29 @@ describe("the writer page's dock", () => {
     await flush()
     expect(world.tips).not.toContain(B.article.id)
     expect(world.tips).not.toContain(A.article.id)
+  })
+
+  it('never takes a set-up press for one writer’s article to another’s', async () => {
+    const assign = vi
+      .spyOn(window.location, 'assign')
+      .mockImplementation(() => {})
+    // This device is not set up; A's key check is still running.
+    world.device = { [A.article.id]: 'checking', [B.article.id]: 'yes' }
+    render(A)
+    await flush()
+    const setUp = [...host.querySelectorAll('button')].find((b) =>
+      /^Set up to tip/.test(b.textContent ?? '')
+    )
+    expect(setUp, host.innerHTML).toBeDefined()
+    // Pressed while the check runs: the press waits for its answer.
+    await act(async () => setUp!.click())
+    // The page moves to another writer, whose check has answered.
+    render(B)
+    await flush()
+    await flush()
+    expect(world.setUps).toEqual([])
+    expect(assign).not.toHaveBeenCalled()
+    assign.mockRestore()
   })
 
   it('signed out, opens sign-in with no intent', async () => {
