@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import { headers } from 'next/headers'
 import { notFound, permanentRedirect } from 'next/navigation'
 import { ArticleView } from '@/components/read/ArticleView'
 import { loadArticle } from '@/components/read/loadArticle'
@@ -14,7 +15,9 @@ import {
   sharePath,
   type SharedLanding,
 } from '@/lib/share/landing'
+import { markSharedLine } from '@/lib/share/markSharedLine'
 import { readShare } from '@/lib/share/readShare'
+import { NONCE_HEADER } from '@/lib/security/contentSecurityPolicy'
 import {
   getPublishedArticle,
   proxyAnsweredMissing,
@@ -164,10 +167,10 @@ export async function generateMetadata({
 }
 
 /**
- * A shared line: the article view, server-rendered; once the page's lines
- * load the shared line is chosen and placed at the reading line (`shared`),
- * or, when the line changed, the article opens at the top with one notice
- * above the title. No banner, no card and no sharer's name. An
+ * A shared line: the article view, server-rendered, with the shared line
+ * drawn as the chosen line in the HTML and placed at the reading line before
+ * paint (the line engine adopts it when it loads), or, when the line
+ * changed, the article at the top with one notice above the title. No banner, no card and no sharer's name. An
  * unknown code, a removed article and a cleared row are the same 404; a
  * read that runs out of time is the article's unreachable state.
  */
@@ -183,6 +186,18 @@ export default async function SharePage({ params }: SharePageProps) {
 
   const { html } = renderReadingHtml(article.content)
   if (html === undefined) return unreachable(code)
+  const shared = landingForBody(
+    loaded.landing,
+    loaded.foundIn,
+    article.contentVersion
+  )
+  // The line drawn in the server HTML, so it shows from the first paint and
+  // is placed before it; the line engine adopts it when it loads.
+  const marked =
+    shared.kind === 'line' ? markSharedLine(html, shared.passage) : null
+  const nonce = marked
+    ? ((await headers()).get(NONCE_HEADER) ?? undefined)
+    : undefined
   const left = readNextBudget(Date.now() - loaded.startedAt)
   const [readNext, tippable, tipTerms] = await Promise.all([
     readNextFor(article._id, left),
@@ -192,14 +207,11 @@ export default async function SharePage({ params }: SharePageProps) {
   return (
     <ArticleView
       article={{ ...toReadArticle(article), tippable }}
-      bodyHtml={html}
+      bodyHtml={marked ?? html}
       readNext={readNext}
       tipTerms={tipTerms}
-      shared={landingForBody(
-        loaded.landing,
-        loaded.foundIn,
-        article.contentVersion
-      )}
+      shared={shared}
+      placeShared={marked ? { nonce } : undefined}
     />
   )
 }

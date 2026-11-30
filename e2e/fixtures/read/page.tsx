@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import '../../../system/system.css'
 import '../../../shell/shell.css'
@@ -8,6 +9,8 @@ import { SheetHost } from '../../../shell/SheetHost'
 import { BalanceSourceContext } from '../../../shell/balance'
 import { ArticleView } from '../../../components/read/ArticleView'
 import type { SharedLanding } from '../../../lib/share/landing'
+import { markSharedLine } from '../../../lib/share/markSharedLine'
+import { SHARED_LINE_PLACE_SCRIPT } from '../../../lib/share/sharedLinePlace'
 import { toReadArticle } from '../../../components/read/readModel'
 import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
 import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
@@ -68,17 +71,29 @@ const tipTerms =
 // declared in place of shell/sheets/signin.ts (server.mjs).
 
 // `?shared=line`: a shared line's page for the quote's last sentence;
-// `stale`: the same offsets with text the body no longer reads; `changed`:
-// the line changed since it was shared. Offsets are found in the rendered
-// body's text, as the kept line's are (convex-react.ts).
+// `nbsp`: the same, with a no-break space in the page's text and a plain
+// space in the shared text (as `shares.resolve` normalises it); `stale`:
+// the same offsets with text the body no longer reads; `changed`: the line
+// changed since it was shared. Offsets are found in the rendered body's
+// text, as the kept line's are (convex-react.ts). The line is drawn in the
+// body and placed before the first paint, as the server page does.
+const sharedKind = query.get('shared')
+if (sharedKind === 'nbsp')
+  window.__READ_BODY__ = window.__READ_BODY__.replace(
+    'rarely remembers',
+    'rarely\u00a0remembers'
+  )
 function sharedLanding(): SharedLanding | undefined {
-  const kind = query.get('shared')
+  const kind = sharedKind
   if (kind === 'changed') return { kind: 'changed', code: 'k7m2p9qa' }
-  if (kind !== 'line' && kind !== 'stale') return undefined
+  if (kind !== 'line' && kind !== 'stale' && kind !== 'nbsp') return undefined
   const body = document.createElement('div')
   body.innerHTML = window.__READ_BODY__
   const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
-  const text = 'It rarely remembers anyone.'
+  const text =
+    kind === 'nbsp'
+      ? 'It rarely\u00a0remembers anyone.'
+      : 'It rarely remembers anyone.'
   let seen = 0
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (node.parentElement?.closest('figcaption, [data-read-skip]')) continue
@@ -90,7 +105,10 @@ function sharedLanding(): SharedLanding | undefined {
         passage: {
           startOffset: seen + at,
           endOffset: seen + at + text.length,
-          text: kind === 'stale' ? 'It seldom remembers anyone.' : text,
+          text:
+            kind === 'stale'
+              ? 'It seldom remembers anyone.'
+              : 'It rarely remembers anyone.',
         },
       }
     seen += node.textContent!.length
@@ -108,32 +126,44 @@ const readNext = [
   },
 ]
 
-createRoot(document.getElementById('root')!).render(
-  <BalanceSourceContext.Provider value={useFakeBalanceReading}>
-    <PaymentsRuntimeContext.Provider value={fakeRuntime}>
-      <TippedLinesSourceContext.Provider value={useFixtureTippedLines}>
-        <AppShell
-          beside={
-            <>
-              <SheetHost />
-              <ToastRegion />
-            </>
-          }
-        >
-          <ArticleView
-            article={{
-              ...toReadArticle(ARTICLE, Date.UTC(2026, 10, 28)),
-              // As the server render reads it: `?tippable=no` is an article
-              // not registered for tips.
-              tippable: query.get('tippable') === 'no' ? false : true,
-            }}
-            bodyHtml={window.__READ_BODY__}
-            readNext={readNext}
-            tipTerms={tipTerms}
-            shared={sharedLanding()}
-          />
-        </AppShell>
-      </TippedLinesSourceContext.Provider>
-    </PaymentsRuntimeContext.Provider>
-  </BalanceSourceContext.Provider>
+const shared = sharedLanding()
+const marked =
+  shared?.kind === 'line'
+    ? markSharedLine(window.__READ_BODY__, shared.passage)
+    : null
+
+flushSync(() =>
+  createRoot(document.getElementById('root')!).render(
+    <BalanceSourceContext.Provider value={useFakeBalanceReading}>
+      <PaymentsRuntimeContext.Provider value={fakeRuntime}>
+        <TippedLinesSourceContext.Provider value={useFixtureTippedLines}>
+          <AppShell
+            beside={
+              <>
+                <SheetHost />
+                <ToastRegion />
+              </>
+            }
+          >
+            <ArticleView
+              article={{
+                ...toReadArticle(ARTICLE, Date.UTC(2026, 10, 28)),
+                // As the server render reads it: `?tippable=no` is an article
+                // not registered for tips.
+                tippable: query.get('tippable') === 'no' ? false : true,
+              }}
+              bodyHtml={marked ?? window.__READ_BODY__}
+              readNext={readNext}
+              tipTerms={tipTerms}
+              shared={shared}
+              placeShared={marked ? {} : undefined}
+            />
+          </AppShell>
+        </TippedLinesSourceContext.Provider>
+      </PaymentsRuntimeContext.Provider>
+    </BalanceSourceContext.Provider>
+  )
 )
+// A script React renders does not run here: the place script runs now, in
+// the same task as the first render, before the first paint.
+if (marked) new Function(SHARED_LINE_PLACE_SCRIPT)()

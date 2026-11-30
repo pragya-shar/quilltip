@@ -11,6 +11,7 @@ import { ReaderIsland } from './ReaderIsland'
 import { tipFirstPaint } from './tipFirstPaint'
 import type { PublicTerms } from '@/lib/payments/views'
 import { SHARE_CHANGED_NOTICE, type SharedLanding } from '@/lib/share/landing'
+import { SHARED_LINE_PLACE_SCRIPT } from '@/lib/share/sharedLinePlace'
 import { ReadingProgress } from './ReadingProgress'
 import {
   READ_BODY_ID,
@@ -30,10 +31,13 @@ type ArticleViewProps = {
   /** The money layer's public tip terms, for the tip bar's first paint;
    * undefined when not read in time. */
   tipTerms?: PublicTerms
-  /** On a shared line's page (/p/<code>): the line the page's lines choose
-   * and place at the reading line once they load, or the changed notice
-   * above the title (server HTML). */
+  /** On a shared line's page (/p/<code>): the line, drawn in the body and
+   * adopted by the line engine, or the changed notice above the title
+   * (server HTML). */
   shared?: SharedLanding
+  /** The body holds the shared line's mark (`markSharedLine`): a script
+   * right after it places the line at the reading line before paint. */
+  placeShared?: { nonce?: string }
 }
 
 /**
@@ -50,6 +54,7 @@ export function ArticleView({
   readNext,
   tipTerms,
   shared,
+  placeShared,
 }: ArticleViewProps) {
   return (
     <PushedScreen>
@@ -126,6 +131,12 @@ export function ArticleView({
               aria-label="Article text"
               dangerouslySetInnerHTML={{ __html: bodyHtml }}
             />
+            {placeShared ? (
+              <script
+                nonce={placeShared.nonce}
+                dangerouslySetInnerHTML={{ __html: SHARED_LINE_PLACE_SCRIPT }}
+              />
+            ) : null}
           </div>
           <footer className="qt-read__end">
             <Avatar

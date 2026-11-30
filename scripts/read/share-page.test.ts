@@ -37,6 +37,9 @@ vi.mock('@/components/read/ReaderIsland', () => ({
 vi.mock('@/components/read/ReadingProgress', () => ({
   ReadingProgress: () => null,
 }))
+vi.mock('next/headers', () => ({
+  headers: async () => new Map([['x-nonce', 'n0nce']]),
+}))
 vi.mock('next/navigation', () => ({
   notFound: () => {
     throw new Error('NOT_FOUND')
@@ -75,8 +78,8 @@ const shareOf = (
             passageId: 'p1',
             sentenceStart: 0,
             sentenceEnd: 0,
-            startOffset: 4,
-            endOffset: 4 + LINE.length,
+            startOffset: 5,
+            endOffset: 5 + LINE.length,
             text: LINE,
           },
   },
@@ -113,9 +116,16 @@ describe("a shared line's page", () => {
     expect(html).toContain('The ledger')
     expect(html).toContain(LINE)
     expect(html).not.toContain(SHARE_CHANGED_NOTICE)
+    // Drawn in the HTML as the chosen line, and placed before paint by a
+    // script right after the body, with the page's nonce.
+    const mark = html.match(/<mark [^>]*id="read-shared-line"[^>]*>([^<]*)</)
+    expect(mark?.[1]).toBe(LINE)
+    expect(html).toMatch(
+      /id="read-body"[\s\S]*<\/div><script nonce="n0nce">\(function\(\)\{var m=document\.getElementById\('read-shared-line'\)/
+    )
     expect(read.island.at(-1)!.landing).toEqual({
-      startOffset: 4,
-      endOffset: 4 + LINE.length,
+      startOffset: 5,
+      endOffset: 5 + LINE.length,
       text: LINE,
     })
   })
@@ -132,6 +142,8 @@ describe("a shared line's page", () => {
     read.share = shareOf('exact', 2)
     const html = await render()
     expect(html).not.toContain(SHARE_CHANGED_NOTICE)
+    expect(html).not.toContain('read-shared-line')
+    expect(html).not.toContain('<script')
     expect(read.island.at(-1)!.landing).toBeNull()
   })
 

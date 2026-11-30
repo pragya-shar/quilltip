@@ -720,6 +720,8 @@ test("Share beside Keep opens the chosen line's Share sheet with its own address
   expect(shareBox!.x + shareBox!.width).toBeLessThanOrEqual(
     dockBox!.x + dockBox!.width
   )
+  // Keep's height (the hit size), so a chosen line never grows the dock.
+  expect(Math.round(shareBox!.height)).toBe(Math.round(keepBox!.height))
   expect(shareBox!.height).toBeGreaterThanOrEqual(44)
 
   await press(page, share)
@@ -786,6 +788,65 @@ test("a shared line's page chooses its line and places it at the reading line", 
   expect(mark!.y + mark!.height).toBeLessThanOrEqual(dock!.y)
   await expect(page.getByText(SHARE_CHANGED_NOTICE)).toHaveCount(0)
   expect((await server(page)).requests).toBe(0)
+})
+
+test("a shared line's page draws and places its line before the page's code, and the line engine adopts it", async ({
+  page,
+}) => {
+  await open(page, '&shared=line&hold-lines')
+  await page.waitForFunction(
+    () => typeof window.mountReadFixtureLines === 'function'
+  )
+  // Before the line engine: the server's mark, at the reading line (or
+  // where it already was above it).
+  const served = page.locator('mark[data-shared-line]')
+  await expect(served).toHaveText(LINES.quote)
+  const place = async () =>
+    page.evaluate(() => ({
+      top: document.getElementById('read-shared-line')!.getBoundingClientRect()
+        .top,
+      third: window.innerHeight / 3,
+      y: window.scrollY,
+    }))
+  const before = await place()
+  if (before.y > 0) expect(Math.abs(before.top - before.third)).toBeLessThan(2)
+  else expect(before.top).toBeLessThanOrEqual(before.third + 1)
+  await page.evaluate(() => window.mountReadFixtureLines!())
+  const chosen = page.locator('mark.qt-mark[data-state="chosen"]')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await expect(served).toHaveCount(0)
+  await expect(chosen).toHaveText(LINES.quote)
+  expect(
+    Math.abs((await page.evaluate(() => window.scrollY)) - before.y)
+  ).toBeLessThan(4)
+})
+
+test("a shared line's page never moves a reader who scrolled before the line engine came", async ({
+  page,
+}) => {
+  await open(page, '&shared=line&hold-lines')
+  await page.waitForFunction(
+    () => typeof window.mountReadFixtureLines === 'function'
+  )
+  await page.keyboard.press('PageDown')
+  await scrollQuiet(page)
+  const moved = await page.evaluate(() => window.scrollY)
+  await page.evaluate(() => window.mountReadFixtureLines!())
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await expect(page.locator('mark[data-shared-line]')).toHaveCount(0)
+  await page.waitForTimeout(300)
+  expect(await page.evaluate(() => window.scrollY)).toBe(moved)
+})
+
+test("a shared line's page chooses a line the page writes with a no-break space", async ({
+  page,
+}) => {
+  await open(page, '&shared=nbsp')
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    'It rarely\u00a0remembers anyone.'
+  )
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await expect(page.locator('mark[data-shared-line]')).toHaveCount(0)
 })
 
 test("a shared line's page chooses nothing when the text no longer reads the line, and says when it changed", async ({

@@ -58,11 +58,12 @@ export type ResolvedShare = {
 } | null
 
 /**
- * What the article view gets on a shared line's page. `line`: choose this
- * line once the page's lines load and place it at the reading line;
- * `changed`: open at the top with nothing chosen and the notice above the
- * title. `code` goes with
- * a tip made here (it is never shown, logged or counted on the device).
+ * What the article view gets on a shared line's page. `line`: the line is
+ * drawn as the chosen line in the server HTML and placed at the reading
+ * line before paint, and the line engine adopts it; `changed`: open at the
+ * top with nothing chosen and the notice above the title. `code` is kept
+ * for a tip made here to carry later; no tip carries it yet, and it is
+ * never shown, logged or counted on the device.
  */
 export type SharedLanding =
   | {

@@ -13,6 +13,7 @@ import { createPortal } from 'react-dom'
 import { sheetStack } from '@/shell/sheetStack'
 import { parseReadAnchor, readAnchor } from '@/lib/tiptap/readAnchors'
 import { sentenceSpans } from '@/hooks/read/sentences'
+import { normalizePassageText } from '@/lib/passages/sentences'
 import {
   anchorAt,
   blockText,
@@ -46,6 +47,7 @@ import type { IslandArticle } from './readModel'
 import { intentWaitsFor, type IntentPassage } from './signInIntent'
 import { takeReturnTop } from './returnLine'
 import { readerMoved } from './readingInput'
+import { SHARED_LINE_ATTR } from '@/lib/share/sharedLinePlace'
 
 type Tick = { top: number; height: number; kind: 'chosen' | 'place' }
 
@@ -176,6 +178,20 @@ function keepInViewSoon(span: PaintedSpan) {
   stopFollowing = stop
 }
 
+/**
+ * The shared line's mark from the server HTML (`markSharedLine`), let go
+ * once the engine has drawn its own mark over the same text (or chose
+ * nothing): its text stays where it is, so no offset moves.
+ */
+function adoptSharedLine(root: HTMLElement) {
+  for (const mark of root.querySelectorAll(`mark[${SHARED_LINE_ATTR}]`)) {
+    const parent = mark.parentNode
+    if (!parent) continue
+    mark.replaceWith(...mark.childNodes)
+    parent.normalize()
+  }
+}
+
 /** Set once a returning line was placed: no landing moves it after. */
 let placedOnReturn = false
 /** The block at the reading line, for the place tick. */
@@ -229,8 +245,10 @@ export function LineEngine({
   onArrival: (armed: boolean) => void
   /**
    * A shared line's page: this line is chosen once, where the text still
-   * reads it, and placed at the reading line; null opens at the top with
-   * nothing chosen. Either way the reader's saved place is not restored.
+   * reads it, and kept at the reading line unless the reader has moved;
+   * the server's mark of it (`markSharedLine`) is adopted. Null opens at
+   * the top with nothing chosen. Either way the reader's saved place is not
+   * restored.
    */
   landing?: SharedLine | null
   api: Ref<LineEngineApi>
@@ -414,6 +432,8 @@ export function LineEngine({
     })
     const saved = returning.current
     if (saved && saved.passage === passage) {
+      // The engine's own mark is drawn: the server's goes, unseen.
+      adoptSharedLine(root)
       const mark = root.querySelector('mark.qt-mark[data-state="chosen"]')
       if (mark && !readerMoved(root)) {
         if (saved.top !== null) {
@@ -583,10 +603,14 @@ export function LineEngine({
     ): ChosenPassage | null => {
       const root = body()
       if (!root || lockedNow.current) return null
-      if (textBetween(root, line.startOffset, line.endOffset) !== line.text)
+      // The same words, whatever their spacing or accent form: a shared
+      // line's text is normalised (`normalizePassageText`), the page's is
+      // as written (a no-break space, a decomposed accent, two spaces).
+      const read = textBetween(root, line.startOffset, line.endOffset)
+      if (normalizePassageText(read) !== normalizePassageText(line.text))
         return null
       const chosen: ChosenPassage = {
-        text: line.text,
+        text: read,
         startOffset: line.startOffset,
         endOffset: line.endOffset,
         startContainerPath: `text.${line.startOffset}`,
@@ -614,12 +638,15 @@ export function LineEngine({
   useEffect(() => {
     if (landed.current || !landing || locked) return
     landed.current = true
-    if (
+    const root = body()
+    const chosen =
       (resumedTip?.passage && resumedTip.articleId === article.id) ||
       resumedKeep?.articleId === article.id
-    )
-      return
-    chooseLine(landing, window.innerHeight * READING_LINE)
+        ? null
+        : chooseLine(landing, window.innerHeight * READING_LINE)
+    // Not chosen here (a resumed intent wins, or the text no longer reads
+    // the line): the server's mark goes now.
+    if (!chosen && root) adoptSharedLine(root)
   }, [landing, locked, chooseLine, resumedTip, resumedKeep, article.id])
   const keepResumed = useRef<unknown>(null)
   useEffect(() => {
