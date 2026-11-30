@@ -117,6 +117,31 @@ describe("the kit's loading of the first tip's code", () => {
     }).toEqual({ before: 0, signIn: 1, release: 1, opened: 0 })
   })
 
+  it('a load that fails after the limit: sign-in has answered once, and is not opened again', async () => {
+    let fail = () => {}
+    const late = new Promise<void>(
+      (_, reject) => (fail = () => reject(new Error('[test] chunk')))
+    )
+    vi.doMock(PARTS, async () => {
+      await late
+      return {}
+    })
+    const kit = await mountKit()
+    const toSignIn = vi.fn()
+    const release = vi.fn()
+    bar.open(intent, null, 'The Ledger', toSignIn, release)
+    await settle()
+    await act(async () => vi.advanceTimersByTime(kit.FIRST_TIP_LOAD_LIMIT_MS))
+    const atLimit = toSignIn.mock.calls.length
+    fail()
+    await settle()
+    expect({
+      atLimit,
+      signIn: toSignIn.mock.calls.length,
+      release: release.mock.calls.length,
+    }).toEqual({ atLimit: 1, signIn: 1, release: 1 })
+  })
+
   it("signed out, the kit asks for the first tip's code before any press, and a failed load is quiet; signed in, it does not", async () => {
     vi.doMock(PARTS, () => {
       loads.parts += 1
