@@ -10,6 +10,7 @@ import { passagesTables } from './schema/passages'
 import { passkeyTables } from './schema/passkeys'
 import { practiceTables } from './schema/practice'
 import { sponsorTables } from './schema/sponsor'
+import { tokensTables } from './schema/tokens'
 import { writeTables } from './schema/write'
 
 /** The XLM presets that v1 tip intents recorded (`amountXlm`). */
@@ -901,5 +902,6 @@ export default defineSchema({
   ...countsTables,
   ...sponsorTables,
   ...practiceTables,
+  ...tokensTables,
   ...writeTables,
 })
