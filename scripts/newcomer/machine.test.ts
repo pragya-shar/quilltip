@@ -133,7 +133,7 @@ function rig(
   const flow = createFlow({
     services: services as unknown as NewcomerServices,
     ui,
-    lock: tabLock(storage, opts.tab ?? 'tab-a'),
+    lock: tabLock(storage, opts.tab ?? 'tab-a', Date.now, () => null),
     ...(opts.sessionUser ? { sessionUser: opts.sessionUser } : {}),
   })
   return { flow, services, ui, storage }
@@ -146,6 +146,9 @@ let unsubscribe: () => void = () => {}
 beforeEach(() => {
   vi.useFakeTimers()
   vi.stubGlobal('window', { localStorage: memory() })
+  // The stamp the tests read: a browser without Web Locks (the Web Lock is
+  // tested on its own, with its own lock manager).
+  vi.stubGlobal('navigator', {})
   firstTipWriter.set({ phase: 'idle' })
   phases.length = 0
   unsubscribe = firstTip.subscribe(() => {
@@ -938,32 +941,28 @@ describe('the tab lock', () => {
     expect(a.take()).toBe(false)
   })
 
-  it('holds a Web Lock while held, and a sheet opening clears a stamp no live page holds', async () => {
-    const storage = memory()
-    const held = new Set<string>()
-    const locks = {
+  it('with Web Locks: the tab whose sheet opened first holds it; the press only reads it', async () => {
+    const held = new Map<string, string>()
+    const manager = (tab: string) => ({
       request: vi.fn(
         async (name: string, _o: unknown, cb: (l: unknown) => unknown) => {
-          held.add(name)
-          await cb({ name })
-          held.delete(name)
+          if (held.has(name)) return cb(null)
+          held.set(name, tab)
+          return cb({ name })
         }
       ),
-      query: async () => ({ held: [...held].map((name) => ({ name })) }),
-    }
-    const a = tabLock(storage, 'tab-a', Date.now, () => locks)
-    expect(a.take()).toBe(true)
+    })
+    const a = tabLock(null, 'tab-a', Date.now, () => manager('a'))
+    const b = tabLock(null, 'tab-b', Date.now, () => manager('b'))
+    a.prime()
     await flush()
-    const b = tabLock(storage, 'tab-b', Date.now, () => locks)
-    // Tab a is alive: its stamp stays.
     b.prime()
     await flush()
-    expect(b.take()).toBe(false)
-    // Tab a went away without pagehide: its Web Lock is gone with it.
-    held.clear()
-    b.prime()
-    await flush()
-    expect(b.take()).toBe(true)
+    // Both press at once: only the tab that holds it goes on.
+    expect({ a: a.take(), b: b.take() }).toEqual({ a: true, b: false })
+    // A refusal gives nothing back: Try again in tab a still holds it.
+    a.release()
+    expect({ a: a.take(), b: b.take() }).toEqual({ a: true, b: false })
   })
 })
 

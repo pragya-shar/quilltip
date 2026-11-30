@@ -72,8 +72,10 @@ export type TabLock = {
   /** False when another tab is making an account right now. */
   take(): boolean
   release(): void
-  /** When a sheet opens: clears a stamp that no live page holds. */
+  /** When a sheet opens: asks for the lock if it is free, and keeps it. */
   prime?(): void
+  /** The flow ends (sign-out): the lock goes with it. */
+  drop?(): void
 }
 
 type Deps = {
@@ -827,6 +829,7 @@ export function createFlow(deps: Deps) {
       accountExpired = false
       closed = true
       lock.release()
+      lock.drop?.()
       set({ name: 'preparing' })
     },
 

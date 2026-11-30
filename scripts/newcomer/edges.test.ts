@@ -115,7 +115,7 @@ function rig(
   const flow = createFlow({
     services: s as unknown as NewcomerServices,
     ui,
-    lock: tabLock(storage, opts.tab ?? 'tab-a'),
+    lock: tabLock(storage, opts.tab ?? 'tab-a', Date.now, () => null),
   })
   return { flow, services: s, ui, storage }
 }
@@ -129,6 +129,9 @@ let unsubscribe: () => void = () => {}
 beforeEach(() => {
   vi.useFakeTimers()
   vi.stubGlobal('window', { localStorage: memory() })
+  // The stamp the tests read: a browser without Web Locks (the Web Lock is
+  // tested on its own, with its own lock manager).
+  vi.stubGlobal('navigator', {})
   firstTipWriter.set({ phase: 'idle' })
   phases.length = 0
   unsubscribe = firstTip.subscribe(() => phases.push(firstTip.get().phase))

@@ -15,7 +15,6 @@ type Locks = {
     options: { ifAvailable?: boolean },
     callback: (lock: unknown) => Promise<unknown> | unknown
   ): Promise<unknown>
-  query?(): Promise<{ held?: { name?: string }[] }>
 }
 
 const browserLocks = (): Locks | null => {
@@ -29,30 +28,53 @@ const browserLocks = (): Locks | null => {
 
 /**
  * One account at a time per browser: a second tab that presses "Create a
- * passkey" while the first is still making the account is told so, and
- * nothing is sent there.
+ * passkey" while another tab has the first tip is told so, and nothing is
+ * sent there.
  *
- * The press needs its answer at once (the system prompt must be the tap's
- * first await), so the check is a stamp in storage, written and read back:
- * of two tabs that write in the same moment, only the one whose stamp
- * stays goes on. The holder renews it for as long as it holds it, and it
- * holds a Web Lock of the same name meanwhile: when a sheet opens (`prime`),
- * a stamp that no live page holds that lock for (a crash, a tab the phone
- * ended) is cleared, so the next tab is never told "another tab" for a
- * page that is gone. Storage that throws (some private windows) takes no
- * lock and refuses nothing; a browser without Web Locks makes no passkey
- * here at all (`keySupport`). A stamp from the future (a clock moved back,
- * a corrupt value) is stale.
+ * With Web Locks (every browser that makes a passkey here, `keySupport`):
+ * the sheet's opening asks for the lock if it is free (`prime`) and keeps it
+ * while the page is open; the press only reads, at once, whether this tab
+ * holds it, so the system prompt stays the tap's first await. Two tabs can
+ * never both hold it, and a tab that goes away lets it go with the page.
+ *
+ * Without Web Locks (and in tests that give none): a stamp in storage,
+ * renewed while held and read back after its write. Storage that throws
+ * (some private windows) takes no lock and refuses nothing. A stamp from
+ * the future (a clock moved back, a corrupt value) is stale.
  */
 export function tabLock(
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null,
   tab: string = Math.random().toString(36).slice(2),
   now: () => number = () => Date.now(),
   locks: () => Locks | null = browserLocks
-): TabLock & { prime(): void } {
+): TabLock & { prime(): void; drop(): void } {
+  // Web Locks: held from the sheet's opening for as long as the page lives.
+  let holding = false
+  let asking = false
+  let letGo: (() => void) | null = null
+  const ask = () => {
+    const manager = locks()
+    if (!manager || holding || asking) return
+    asking = true
+    manager
+      .request(LOCK_KEY, { ifAvailable: true }, (lock) => {
+        asking = false
+        if (!lock) return undefined
+        holding = true
+        // Kept until the page goes (the browser lets it go with the page)
+        // or this page's flow ends (sign-out).
+        return new Promise<void>((resolve) => {
+          letGo = resolve
+        })
+      })
+      .catch(() => {
+        asking = false
+      })
+  }
+
+  // The stamp, where there are no Web Locks.
   let held = false
   let renew: ReturnType<typeof setInterval> | null = null
-  let letGo: (() => void) | null = null
   const read = (): { tab?: string; at?: number } | null => {
     const raw = storage?.getItem(LOCK_KEY)
     return raw ? (JSON.parse(raw) as { tab?: string; at?: number }) : null
@@ -72,25 +94,17 @@ export function tabLock(
   }
   return {
     take() {
+      if (locks()) {
+        // Asked for when the sheet opened; a press never waits for it.
+        ask()
+        return holding
+      }
       if (!storage) return true
       try {
         if (someoneElse(read())) return false
         stamp()
-        // Read back: another tab that wrote in the same moment wins or
-        // loses here, never both.
         if (read()?.tab !== tab) return false
-        if (!held) {
-          held = true
-          locks()
-            ?.request(LOCK_KEY, { ifAvailable: true }, (lock) =>
-              lock
-                ? new Promise<void>((resolve) => {
-                    letGo = resolve
-                  })
-                : undefined
-            )
-            .catch(() => {})
-        }
+        held = true
         renew ??= setInterval(stamp, LOCK_RENEW_MS)
         return true
       } catch {
@@ -98,10 +112,10 @@ export function tabLock(
       }
     },
     release() {
+      // A Web Lock stays with this page while it is open (the sheet may
+      // offer Try again); only the stamp is given back.
       if (renew) clearInterval(renew)
       renew = null
-      letGo?.()
-      letGo = null
       if (!held || !storage) return
       held = false
       try {
@@ -111,16 +125,12 @@ export function tabLock(
       }
     },
     prime() {
-      const manager = locks()
-      if (!storage || held || !manager?.query) return
-      void manager
-        .query()
-        .then((state) => {
-          const alive = (state.held ?? []).some((l) => l.name === LOCK_KEY)
-          const other = read()
-          if (!alive && other && other.tab !== tab) storage.removeItem(LOCK_KEY)
-        })
-        .catch(() => {})
+      ask()
+    },
+    drop() {
+      holding = false
+      letGo?.()
+      letGo = null
     },
   }
 }
