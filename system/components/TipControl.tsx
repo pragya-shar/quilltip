@@ -529,6 +529,7 @@ export function TipControl({
                 : undefined
             }
             data-early-tip={earlyPress}
+            data-disabled={disabled || undefined}
             onKeyDown={refuseRepeat}
             onClick={press}
           >
