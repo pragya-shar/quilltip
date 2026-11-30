@@ -16,7 +16,11 @@ import {
   TAB,
   WRITER_G,
 } from '../tab/helpers'
-import { createSessionKeyStore, type SubmitTipArgs } from '@/lib/stellar/v2/tab'
+import {
+  createSessionKeyStore,
+  type PreparedTabTip,
+  type SubmitTipArgs,
+} from '@/lib/stellar/v2/tab'
 import { createSigner } from '@/lib/payments/live/signer'
 import { maxAmountFor } from '@/lib/payments/signBounds'
 import type { OutboxEntry } from '@/lib/payments/outbox'
