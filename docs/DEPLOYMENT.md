@@ -27,17 +27,15 @@ with `npm i -g vercel@latest` (or `pnpm add -g vercel@latest`). Never commit tok
 or `.vercel` account linkage. Check protected previews through an authorized
 session rather than weakening deployment protection.
 
-### Token setting for balance tips
+### The token a balance tip moves
 
-Every frontend build with `NEXT_PUBLIC_TAB_CONTRACT_ID` set also needs
-`NEXT_PUBLIC_TOKEN_CONTRACT_ID`, the token contract the Tab moves: it must
-equal the backend's `TOKEN_CONTRACT_ID`. On testnet it is the native XLM asset
-contract on Stellar testnet. Set it in the Vercel preview and production
-projects before a deploy that carries the signing bounds. A build without it,
-or with a value that is not a contract id, stops in `next.config.ts`
-(`lib/payments/tokenSetting.ts`). The browser signs a balance tip only at the
-price the backend lists for that contract id, so a value that differs from the
-backend's refuses every balance tip before it is signed.
+No setting is needed: the browser takes the network's native XLM asset
+contract, committed per network in `lib/payments/tokenSetting.ts`, and signs a
+balance tip only at the price the backend lists for that contract id.
+`NEXT_PUBLIC_TOKEN_CONTRACT_ID` is an override for a Tab that moves another
+token. Set, it must be a contract id (the build stops in `next.config.ts`
+otherwise) and equal the backend's `TOKEN_CONTRACT_ID`; a different id refuses
+every balance tip before it is signed.
 
 ## Convex
 

@@ -6,8 +6,9 @@
  * - The price: the session's price for this build's Tab token, inside a
  *   fixed range, and near the price this browser last tipped or loaded at
  *   (the price memory, kept per reader in this browser's storage).
- * - The token: the price belongs to the token this build names
- *   (`NEXT_PUBLIC_TOKEN_CONTRACT_ID`), the one the Tab contract moves.
+ * - The token: the price belongs to the token the Tab contract moves, the
+ *   network's native asset contract, committed per network
+ *   (lib/payments/tokenSetting.ts).
  * - The amount: at most `AMOUNT_SLACK` times the reader's cents at that
  *   checked price.
  * - The writer: the payout address the article page was rendered with.
@@ -18,14 +19,8 @@
  */
 import type { Cents } from './types'
 import { centsToBaseUnits } from './money'
-import { tokenContractIdOf } from './tokenSetting'
 
-/** The token this build's Tab moves, from the build (inlined at build
- * time), never from a server answer; undefined when unset or malformed
- * (lib/payments/tokenSetting.ts). */
-export function buildTokenContractId(): string | undefined {
-  return tokenContractIdOf(process.env.NEXT_PUBLIC_TOKEN_CONTRACT_ID)
-}
+export { buildTokenContractId } from './tokenSetting'
 
 /** USD per XLM: a price outside this is refused whatever the memory says. */
 export const PRICE_MIN_USD = 0.01

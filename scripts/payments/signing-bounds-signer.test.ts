@@ -27,6 +27,7 @@ import { maxAmountFor, notePrice } from '@/lib/payments/signBounds'
 import type { OutboxEntry } from '@/lib/payments/outbox'
 import type { PreparedTabTip } from '@/lib/stellar/v2/tab'
 
+// The testnet native token: the shared vectors sign under testnet's passphrase.
 const TOKEN = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC'
 const OTHER_TOKEN = 'CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA'
 const PRICE = 0.127328
@@ -42,7 +43,8 @@ beforeEach(() => {
   globalThis.indexedDB = new IDBFactory()
   vi.stubEnv('NEXT_PUBLIC_TAB_CONTRACT_ID', TAB)
   vi.stubEnv('NEXT_PUBLIC_NETWORK_PASSPHRASE', PASSPHRASE)
-  vi.stubEnv('NEXT_PUBLIC_TOKEN_CONTRACT_ID', TOKEN)
+  // No override: the network's native token, committed per network.
+  vi.stubEnv('NEXT_PUBLIC_TOKEN_CONTRACT_ID', '')
   localStorage.clear()
 })
 afterEach(() => {
@@ -194,6 +196,13 @@ for (const { kind, keyId } of KINDS) {
         entryOf({ payTo: undefined })
       )
       expect(outcome).toMatchObject({ kind: 'stopped', reason: 'wrong_writer' })
+      expect(calls.prepare).toBe(0)
+    })
+
+    it('refuses every tip before any prepare when an override names another token than the session prices', async () => {
+      vi.stubEnv('NEXT_PUBLIC_TOKEN_CONTRACT_ID', OTHER_TOKEN)
+      const { outcome, calls } = await send(keyId, entryOf())
+      expect(outcome).toMatchObject({ kind: 'stopped', reason: 'wrong_token' })
       expect(calls.prepare).toBe(0)
     })
 

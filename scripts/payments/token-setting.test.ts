@@ -1,51 +1,82 @@
 /**
- * The build's token setting (lib/payments/tokenSetting.ts): with tips on, a
- * missing or malformed token contract id stops the build; in the browser it
- * reads as none, and the signer then refuses every balance tip.
+ * The token a balance tip moves (lib/payments/tokenSetting.ts): the
+ * network's native asset contract, committed per network and derived here
+ * again from each passphrase; an optional override that must be a contract
+ * id; and the build check for a malformed override.
  */
-import { describe, expect, it } from 'vitest'
+import { Asset, Networks } from '@stellar/stellar-sdk'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  NATIVE_TOKEN_BY_PASSPHRASE,
+  buildTokenContractId,
   checkTokenSetting,
-  tokenContractIdOf,
+  tokenContractIdFor,
 } from '@/lib/payments/tokenSetting'
 
-const TOKEN = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC'
-const TAB = 'CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA'
+const OVERRIDE = 'CA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ'
 
-describe('the token setting', () => {
-  it('is a contract id, or none', () => {
-    expect(tokenContractIdOf(TOKEN)).toBe(TOKEN)
-    expect(tokenContractIdOf(` ${TOKEN} `)).toBe(TOKEN)
-    for (const bad of [
-      undefined,
-      '',
-      'xlm',
-      TOKEN.toLowerCase(),
-      `G${TOKEN.slice(1)}`,
-      TOKEN.slice(0, -1),
+afterEach(() => vi.unstubAllEnvs())
+
+describe('the committed native token per network', () => {
+  it('is the id the SDK derives from each passphrase, for every network listed', () => {
+    for (const passphrase of [
+      Networks.TESTNET,
+      Networks.PUBLIC,
+      Networks.STANDALONE,
     ])
-      expect(tokenContractIdOf(bad)).toBeUndefined()
+      expect(NATIVE_TOKEN_BY_PASSPHRASE[passphrase]).toBe(
+        Asset.native().contractId(passphrase)
+      )
+    expect(Object.keys(NATIVE_TOKEN_BY_PASSPHRASE)).toHaveLength(3)
   })
 
-  it('stops a build with tips on and no valid token', () => {
-    expect(() =>
-      checkTokenSetting({ NEXT_PUBLIC_TAB_CONTRACT_ID: TAB })
-    ).toThrow(/NEXT_PUBLIC_TOKEN_CONTRACT_ID/)
-    expect(() =>
-      checkTokenSetting({
-        NEXT_PUBLIC_TAB_CONTRACT_ID: TAB,
-        NEXT_PUBLIC_TOKEN_CONTRACT_ID: 'xlm',
-      })
-    ).toThrow(/NEXT_PUBLIC_TOKEN_CONTRACT_ID/)
+  it('applies with no override; an unknown network has none', () => {
+    expect(tokenContractIdFor(Networks.TESTNET, undefined)).toBe(
+      Asset.native().contractId(Networks.TESTNET)
+    )
+    expect(tokenContractIdFor(Networks.TESTNET, '  ')).toBe(
+      Asset.native().contractId(Networks.TESTNET)
+    )
+    expect(tokenContractIdFor('Some other network', undefined)).toBeUndefined()
+    expect(tokenContractIdFor(undefined, undefined)).toBeUndefined()
   })
 
-  it('lets a build with tips on and a valid token, or with tips off, through', () => {
+  it('is found from the network name when the build names no passphrase', () => {
+    vi.stubEnv('NEXT_PUBLIC_NETWORK_PASSPHRASE', '')
+    vi.stubEnv('NEXT_PUBLIC_STELLAR_NETWORK', 'TESTNET')
+    vi.stubEnv('NEXT_PUBLIC_TOKEN_CONTRACT_ID', '')
+    expect(buildTokenContractId()).toBe(
+      Asset.native().contractId(Networks.TESTNET)
+    )
+  })
+})
+
+describe('the override', () => {
+  it('replaces the native token when it is a contract id', () => {
+    expect(tokenContractIdFor(Networks.TESTNET, OVERRIDE)).toBe(OVERRIDE)
+    expect(tokenContractIdFor(Networks.TESTNET, ` ${OVERRIDE} `)).toBe(OVERRIDE)
+  })
+
+  it('leaves no token at all when it is malformed: tips are refused', () => {
+    for (const bad of [
+      'xlm',
+      OVERRIDE.toLowerCase(),
+      `G${OVERRIDE.slice(1)}`,
+      OVERRIDE.slice(0, -1),
+    ])
+      expect(tokenContractIdFor(Networks.TESTNET, bad)).toBeUndefined()
+  })
+
+  it('stops the build when set and malformed, and only then', () => {
     expect(() =>
-      checkTokenSetting({
-        NEXT_PUBLIC_TAB_CONTRACT_ID: TAB,
-        NEXT_PUBLIC_TOKEN_CONTRACT_ID: TOKEN,
-      })
-    ).not.toThrow()
+      checkTokenSetting({ NEXT_PUBLIC_TOKEN_CONTRACT_ID: 'xlm' })
+    ).toThrow(/NEXT_PUBLIC_TOKEN_CONTRACT_ID/)
     expect(() => checkTokenSetting({})).not.toThrow()
+    expect(() =>
+      checkTokenSetting({ NEXT_PUBLIC_TOKEN_CONTRACT_ID: '' })
+    ).not.toThrow()
+    expect(() =>
+      checkTokenSetting({ NEXT_PUBLIC_TOKEN_CONTRACT_ID: OVERRIDE })
+    ).not.toThrow()
   })
 })

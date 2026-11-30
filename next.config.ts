@@ -15,9 +15,9 @@ import { checkTokenSetting } from './lib/payments/tokenSetting'
 // the dev server and `next start`.
 walletConnectProjectId(process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID)
 
-// With tips on, the token the Tab moves must be set: the browser signs a
-// balance tip only at that token's price (lib/payments/tokenSetting.ts). A
-// missing or malformed id stops the build, the dev server and `next start`.
+// The token a balance tip moves is the network's native one, committed per
+// network (lib/payments/tokenSetting.ts). An override that is set but is not
+// a contract id stops the build, the dev server and `next start`.
 checkTokenSetting(process.env)
 
 const withBundleAnalyzer = bundleAnalyzer({

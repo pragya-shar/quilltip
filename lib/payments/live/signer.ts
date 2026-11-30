@@ -22,11 +22,11 @@ import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
 import type { OutboxEntry } from '../outbox'
 import {
   SIGN_REFUSAL_MESSAGES,
-  buildTokenContractId,
   notePrice,
   readPriceMemory,
   signingBounds,
 } from '../signBounds'
+import { tokenContractIdFor } from '../tokenSetting'
 import { sendBalanceTip, type BalanceTipDeps } from '../tip'
 
 /** Ledgers close about every 5 seconds. */
@@ -162,7 +162,13 @@ export function createSigner(readerAddress: string): Signer {
       // the amount and the writer against the prepared tip.
       const checked = signingBounds(
         entry,
-        { tokenContractId: buildTokenContractId() },
+        // Keyed by the passphrase this signer signs under.
+        {
+          tokenContractId: tokenContractIdFor(
+            config.networkPassphrase,
+            process.env.NEXT_PUBLIC_TOKEN_CONTRACT_ID
+          ),
+        },
         readPriceMemory(entry.userId),
         Date.now()
       )
