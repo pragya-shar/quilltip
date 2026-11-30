@@ -30,7 +30,7 @@ export function AccountWait({
   return (
     <div className="qt-newcomer" data-view="account-wait">
       <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
-        {words.accountFailedTitle}
+        {words.opening}
       </h3>
       <p className="qt-newcomer__notice">
         {words.notYetLead}
