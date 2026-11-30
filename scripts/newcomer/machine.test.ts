@@ -1140,7 +1140,7 @@ describe("the store names the first tip for another article's bar", () => {
     const opening = firstTip.get()
     gift.calls[0]!.resolve({ ok: true })
     await flush()
-    const about = { writer: one.writer, title: 'The Ledger' }
+    const about = { amount: '$1', writer: one.writer, title: 'The Ledger' }
     expect({ opening, ready: firstTip.get() }).toMatchObject({
       opening: { phase: 'opening', about },
       ready: { phase: 'ready', about },

@@ -7,9 +7,13 @@ import type { IntentAmount, IntentPassage } from '@/lib/auth/intent'
  * change it (timers, hand-off, refusals) live in ./firstTip, which loads
  * only once a first tip starts.
  */
-/** What a bar on another article says of this tip: its writer, and its
- * article's title when known. */
-export type FirstTipAbout = { writer: string; title: string | null }
+/** What a bar on another article says of this tip: its amount as the
+ * button said it, its writer, and its article's title when known. */
+export type FirstTipAbout = {
+  amount: string
+  writer: string
+  title: string | null
+}
 
 export type FirstTipState =
   | { phase: 'idle' }

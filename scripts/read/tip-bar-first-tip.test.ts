@@ -431,7 +431,7 @@ describe('the unsent note says only what is known', () => {
   })
 
   it('on another article: the first tip named, with what is known', async () => {
-    const about = { writer: 'Mara Ito', title: 'Field Notes' }
+    const about = { amount: '$1', writer: 'Mara Ito', title: 'Field Notes' }
     const ready = await drawNote({ articleId: 'a2', about })
     act(() => root.unmount())
     root = createRoot(host)
@@ -443,9 +443,9 @@ describe('the unsent note says only what is known', () => {
     })
     expect({ ready: ready.text, opening: opening.text }).toEqual({
       ready:
-        'Your account is ready. Your first tip to Mara Ito for “Field Notes” was not sent.',
+        'Your account is ready. Your first tip of $1 to Mara Ito for “Field Notes” was not sent.',
       opening:
-        'Your first tip to Mara Ito for “Field Notes” was not sent. You were not charged.',
+        'Your first tip of $1 to Mara Ito for “Field Notes” was not sent. You were not charged.',
     })
   })
 })
@@ -487,7 +487,7 @@ describe('a bar drawn while a first tip is under way', () => {
     const elsewhere = {
       ...opening,
       articleId: 'a2',
-      about: { writer: 'Mara Ito', title: 'Field Notes' },
+      about: { amount: '$1', writer: 'Mara Ito', title: 'Field Notes' },
     }
     await act(async () => firstTipWriter.set(elsewhere))
     render()
@@ -503,7 +503,7 @@ describe('a bar drawn while a first tip is under way', () => {
     expect({ held, text: dockText() }).toMatchObject({
       held: false,
       text: expect.stringContaining(
-        'Your account is ready. Your first tip to Mara Ito for “Field Notes” was not sent.'
+        'Your account is ready. Your first tip of $1 to Mara Ito for “Field Notes” was not sent.'
       ),
     })
   })

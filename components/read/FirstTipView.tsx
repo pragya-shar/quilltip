@@ -2,7 +2,11 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { TipControl } from '@/system/components/TipControl'
-import { firstTipState, type FirstTipState } from '@/shell/firstTipState'
+import {
+  firstTipState,
+  type FirstTipAbout,
+  type FirstTipState,
+} from '@/shell/firstTipState'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
 
@@ -13,13 +17,12 @@ export const FIRST_TIP_NOT_CHARGED =
   'The tip was not sent. You were not charged.'
 /** The same ends, said on another article's bar: the tip named. */
 export const firstTipNotSentElsewhere = (
-  writer: string,
-  title: string | null,
+  { amount, writer, title }: FirstTipAbout,
   unconfirmed: boolean
 ) => {
   const tip = title
-    ? `Your first tip to ${writer} for “${title}” was not sent.`
-    : `Your first tip to ${writer} was not sent.`
+    ? `Your first tip of ${amount} to ${writer} for “${title}” was not sent.`
+    : `Your first tip of ${amount} to ${writer} was not sent.`
   return unconfirmed
     ? `${tip} You were not charged.`
     : `Your account is ready. ${tip}`
@@ -85,11 +88,9 @@ export default function FirstTipView({
       ? ended.unconfirmed
         ? FIRST_TIP_NOT_CHARGED
         : FIRST_TIP_NOT_SENT
-      : firstTipNotSentElsewhere(
-          ended.about?.writer ?? '',
-          ended.about?.title ?? null,
-          !!ended.unconfirmed
-        )
+      : ended.about
+        ? firstTipNotSentElsewhere(ended.about, !!ended.unconfirmed)
+        : FIRST_TIP_NOT_SENT
   const [seen, setSeen] = useState<{
     id: string
     line: number | null

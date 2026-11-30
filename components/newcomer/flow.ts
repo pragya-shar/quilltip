@@ -203,7 +203,11 @@ export function createFlow(deps: Deps) {
       passage: intent.passage,
       amount: intent.amount,
       detail,
-      about: { writer: intent.writer, title: intentTitle },
+      about: {
+        amount: intent.amount.short ?? intent.amount.display,
+        writer: intent.writer,
+        title: intentTitle,
+      },
     })
   }
   /** While the bar waits, the store hears that this attempt goes on, so
@@ -256,7 +260,11 @@ export function createFlow(deps: Deps) {
       // The user the account opened as, or the signed-in reader who
       // pressed: never whoever this page's session is by then.
       account: accountUser,
-      about: { writer: intent.writer, title: intentTitle },
+      about: {
+        amount: intent.amount.short ?? intent.amount.display,
+        writer: intent.writer,
+        title: intentTitle,
+      },
     })
   }
 
