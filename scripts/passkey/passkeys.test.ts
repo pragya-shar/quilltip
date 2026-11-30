@@ -1284,6 +1284,28 @@ describe('the deploy record', () => {
     })
   })
 
+  it('says where the deploy stands and when the account was written, for the grant to judge', async () => {
+    const t = newTest()
+    const { made, row, address } = await fresh(t)
+    const of = () =>
+      t.run((ctx) => passkeyAccountOf(ctx, made.userId, PASSPHRASE))
+    expect(await of()).toEqual({
+      contractId: address,
+      network: PASSPHRASE,
+      deployed: false,
+      stage: 'pending',
+      createdAt: row.createdAt,
+    })
+    await claim(t, row._id)
+    expect((await of())?.stage).toBe('deploying')
+    await finish(t, row._id, address, {
+      kind: 'failed',
+      error: 'SPONSOR_FAILED',
+      retry: false,
+    })
+    expect(await of()).toMatchObject({ stage: 'failed', deployed: false })
+  })
+
   it('pays no grant to an address the sponsor records do not explain, and keeps the deployer of a retired one', async () => {
     const t = newTest()
     const { made, row, address } = await fresh(t)
@@ -1528,10 +1550,11 @@ describe('the account address', () => {
     const address = row!.account!.contractId
     const of = (network = PASSPHRASE) =>
       t.run((ctx) => passkeyAccountOf(ctx, made.userId, network))
-    expect(await of()).toEqual({
+    expect(await of()).toMatchObject({
       contractId: address,
       network: PASSPHRASE,
       deployed: false,
+      stage: 'pending',
     })
     expect(await of('Public Global Stellar Network ; September 2015')).toBe(
       null
@@ -1646,10 +1669,11 @@ describe('the account address', () => {
     )
     expect(
       await t.run((ctx) => passkeyAccountOf(ctx, made.userId, PASSPHRASE))
-    ).toEqual({
+    ).toMatchObject({
       contractId: second.contractId,
       network: PASSPHRASE,
       deployed: false,
+      stage: 'pending',
     })
     // A retired salt is never used again.
     expect(await replace('address_in_use', row0.account!.salt)).toBe(false)

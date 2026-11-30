@@ -39,8 +39,16 @@ export type PasskeyAccount = {
   /** The account's contract address on `network`. */
   contractId: string
   network: string
-  /** True once its creation is confirmed and it is the user's verified address. */
+  /**
+   * True once its creation is confirmed (stage `deployed`). The step that
+   * records it (`markDeployed`) also makes the address the user's verified
+   * address, unless another user holds it, which ends in `conflict` instead.
+   */
   deployed: boolean
+  /** Where its deploy stands: still `pending` or `deploying`, or `failed`. */
+  stage: 'pending' | 'deploying' | 'deployed' | 'failed'
+  /** When the passkey and its account were written, ms since the epoch. */
+  createdAt: number
 }
 
 /**
@@ -92,6 +100,8 @@ export async function passkeyAccountOf(
       contractId: a.contractId,
       network: a.network,
       deployed: a.stage === 'deployed',
+      stage: a.stage,
+      createdAt: row.createdAt,
     }
   }
   return null
