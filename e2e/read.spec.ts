@@ -1606,6 +1606,28 @@ test('the dock keeps its height through Sending, In Balance, the check and Sent'
   expect(await height()).toBe(idle)
 })
 
+test("a tip still not known after a reload: the earlier-tip row takes the balance's place, and goes when the tip is answered", async ({
+  page,
+}) => {
+  await page.request.post(`/api/hold?run=${run}`)
+  await open(page)
+  const dock = page.locator('.qt-read__dock')
+  const height = async () => Math.round((await dock.boundingBox())!.height)
+  const idle = await height()
+  await press(page, tipButton(page))
+  await expect(dock).toContainText('Sending')
+  // Another page view: this bar pressed nothing, so the tip is an earlier one.
+  await page.reload()
+  const row = dock.locator('[data-row="earlier"]')
+  await expect(row).toBeVisible()
+  await expect(row).toContainText('Your earlier tip is still being checked')
+  await expect(row.getByRole('button', { name: 'In Balance' })).toBeVisible()
+  expect(await height()).toBe(idle)
+  await page.request.post(`/api/release?run=${run}`)
+  await expect(row).toHaveCount(0)
+  expect(await height()).toBe(idle)
+})
+
 test('signed out with no sign-in sheet, the link returns to the line and keeps the intent', async ({
   page,
 }) => {

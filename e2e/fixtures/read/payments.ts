@@ -13,6 +13,7 @@
 import { useSyncExternalStore } from 'react'
 import { fakePayments } from '../../../lib/payments/fake'
 import { convertedMoney, money } from '../../../lib/payments/money'
+import { paymentsStore } from '../../../lib/payments/store'
 import type {
   BalanceView,
   OwnTipsView,
@@ -112,7 +113,23 @@ function readOutbox(): Sent[] {
 }
 function writeOutbox(entries: Sent[]) {
   localStorage.setItem(OUTBOX, JSON.stringify(entries))
+  publishPending()
 }
+/** The store's list of this reader's tips with no answer yet, per article,
+ * as the engine publishes it from its outbox: one entry per tip. */
+function publishPending() {
+  const pending: Record<string, string[][]> = {}
+  for (const entry of readOutbox()) {
+    const article = (entry.target as { articleId: string }).articleId
+    ;(pending[article] ??= []).push([entry.requestId])
+  }
+  if (JSON.stringify(paymentsStore.get().pending) !== JSON.stringify(pending))
+    paymentsStore.set({ pending })
+}
+// Kept as the engine keeps it: a change elsewhere (a session read, say)
+// that clears the list is followed by the outbox's own again.
+paymentsStore.subscribe(publishPending)
+publishPending()
 
 async function post(entry: Sent): Promise<boolean> {
   const response = await fetch(`/api/tips?run=${run}`, {
