@@ -14,6 +14,7 @@ import {
 import { findHandleOwner, findHandleOwnerEveryIndex } from './lib/handleOwner'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { openGate } from './lib/passkey/callerGate'
+import { isLocalDeployment, passkeyConfig } from './lib/passkey/config'
 import {
   syncReadingRoomArticle,
   syncReadingRoomWriter,
@@ -50,7 +51,15 @@ export const checkHandle = query({
 /** Checks one caller may make per window, before sign-up (typing pauses). */
 export const SIGNED_OUT_CHECKS_PER_CALLER = 120
 export const SIGNED_OUT_CHECK_WINDOW_MS = 10 * 60_000
-const SIGNED_OUT_CHECK_PREFIX = 'handle-check:'
+/** Its rows are removed a day later by passkeys.pruneLimits. */
+export const SIGNED_OUT_CHECK_PREFIX = 'handle-check:'
+/**
+ * Checks all callers together may make per window. Past it the check has
+ * no answer (`CHECK_UNAVAILABLE`), and the Publish sheet checks the link at
+ * publish instead: many callers cannot use it to read every link.
+ */
+export const SIGNED_OUT_CHECKS_ALL = 3_000
+const SIGNED_OUT_CHECK_ALL_KEY = 'handle-check-all'
 /** Longer than any handle; past it nothing is looked up. */
 const CHECKED_INPUT_MAX = 64
 
@@ -63,11 +72,13 @@ const CHECKED_INPUT_MAX = 64
  * redirect) is taken, as for a change.
  *
  * Called through the site's route (`app/api/handles/check/route.ts`), which
- * signs a caller key (convex/lib/passkey/callerGate). The caller's checks
- * are counted before anything is read; past the limit it throws
- * `RATE_LIMITED`. Without a valid key it throws `CHECK_UNAVAILABLE` (a local
- * site with no gate secret needs none). It ignores who is signed in:
- * signed in, `checkHandle` answers.
+ * signs a caller key for this purpose (convex/lib/passkey/callerGate; a
+ * passkey route's key does not open it). The caller's checks are counted
+ * before anything is read; past the caller's limit it throws `RATE_LIMITED`,
+ * past the limit for all callers `CHECK_UNAVAILABLE`. Without a valid key it
+ * throws `CHECK_UNAVAILABLE`; only a local deployment with no gate secret
+ * needs none (`isLocalDeployment`). It ignores who is signed in: signed in,
+ * `checkHandle` answers.
  *
  * The rules are sign-up's own, imported: `normalizeHandle`,
  * `handleFormatError`, `isReservedHandle` and the owner lookup
@@ -91,8 +102,9 @@ export const checkHandleSignedOut = mutation({
     const opened = await openGate(
       process.env,
       args.gate,
-      isLocalSite(process.env.SITE_URL),
-      Date.now()
+      localDeployment(),
+      Date.now(),
+      'handle-check'
     )
     if (!opened.ok) throw new ConvexError({ code: 'CHECK_UNAVAILABLE' })
     if (opened.caller) {
@@ -104,6 +116,13 @@ export const checkHandleSignedOut = mutation({
       )
       if (!limit.ok) throw new ConvexError({ code: 'RATE_LIMITED' })
     }
+    const all = await consumeFixedWindow(
+      ctx,
+      SIGNED_OUT_CHECK_ALL_KEY,
+      SIGNED_OUT_CHECKS_ALL,
+      SIGNED_OUT_CHECK_WINDOW_MS
+    )
+    if (!all.ok) throw new ConvexError({ code: 'CHECK_UNAVAILABLE' })
     const handle = normalizeHandle(args.handle)
     if (handle.length > CHECKED_INPUT_MAX) return { status: 'invalid' as const }
     // Looked up before the rules decide, so a reserved name costs what a
@@ -115,11 +134,10 @@ export const checkHandleSignedOut = mutation({
   },
 })
 
-/** A site on this machine, where no caller key is needed without a secret. */
-function isLocalSite(siteUrl: string | undefined) {
+/** passkey's rule for a deployment on this machine; unusable config is not. */
+function localDeployment() {
   try {
-    const host = new URL(siteUrl ?? '').hostname
-    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]'
+    return isLocalDeployment(passkeyConfig(process.env), process.env)
   } catch {
     return false
   }

@@ -106,7 +106,8 @@ async function begin(t: T, address: string) {
   const gate = await signGate(
     SECRET,
     await callerKey(SECRET, address),
-    Date.now()
+    Date.now(),
+    'passkey'
   )
   return t.mutation(api.passkeys.beginRegistration, { origin: SITE, gate })
 }
@@ -125,31 +126,75 @@ describe('the signed caller key', () => {
     const now = 1_800_000_000_000
     const caller = await callerKey(SECRET, '203.0.113.7')
     const env = { PASSKEY_GATE_SECRET: SECRET }
-    const gate = await signGate(SECRET, caller, now)
-    expect(await openGate(env, gate, false, now)).toEqual({ ok: true, caller })
-    expect(await openGate(env, gate, false, now + GATE_MAX_AGE_MS + 1)).toEqual(
-      { ok: false }
-    )
+    const gate = await signGate(SECRET, caller, now, 'passkey')
+    expect(await openGate(env, gate, false, now, 'passkey')).toEqual({
+      ok: true,
+      caller,
+    })
+    expect(
+      await openGate(env, gate, false, now + GATE_MAX_AGE_MS + 1, 'passkey')
+    ).toEqual({ ok: false })
     const flip = (x: string) => (x[0] === 'A' ? 'B' : 'A') + x.slice(1)
     expect(
-      await openGate(env, { ...gate, mac: flip(gate.mac) }, false, now)
+      await openGate(
+        env,
+        { ...gate, mac: flip(gate.mac) },
+        false,
+        now,
+        'passkey'
+      )
     ).toEqual({ ok: false })
     expect(
-      await openGate(env, { ...gate, caller: flip(caller) }, false, now)
+      await openGate(
+        env,
+        { ...gate, caller: flip(caller) },
+        false,
+        now,
+        'passkey'
+      )
     ).toEqual({ ok: false })
     expect(
-      await openGate(env, await signGate('wrong', caller, now), false, now)
+      await openGate(
+        env,
+        await signGate('wrong', caller, now, 'passkey'),
+        false,
+        now,
+        'passkey'
+      )
     ).toEqual({ ok: false })
-    expect(await openGate(env, undefined, false, now)).toEqual({ ok: false })
+    expect(await openGate(env, undefined, false, now, 'passkey')).toEqual({
+      ok: false,
+    })
+  })
+
+  it('opens only for the purpose it was signed for', async () => {
+    const now = 1_800_000_000_000
+    const caller = await callerKey(SECRET, '203.0.113.7')
+    const env = { PASSKEY_GATE_SECRET: SECRET }
+    const forPasskey = await signGate(SECRET, caller, now, 'passkey')
+    const forCheck = await signGate(SECRET, caller, now, 'handle-check')
+    expect(forPasskey.mac).not.toBe(forCheck.mac)
+    expect(await openGate(env, forCheck, false, now, 'passkey')).toEqual({
+      ok: false,
+    })
+    expect(await openGate(env, forPasskey, false, now, 'handle-check')).toEqual(
+      { ok: false }
+    )
+    expect(await openGate(env, forCheck, false, now, 'handle-check')).toEqual({
+      ok: true,
+      caller,
+    })
   })
 
   it('without a secret: a local site needs no key; any other site refuses', async () => {
     const now = Date.now()
-    expect(await openGate({}, undefined, true, now)).toEqual({
+    expect(await openGate({}, undefined, true, now, 'passkey')).toEqual({
       ok: true,
       caller: null,
     })
-    expect(await openGate({}, undefined, false, now)).toEqual({ ok: false })
+    expect(await openGate({}, undefined, false, now, 'passkey')).toEqual({
+      ok: false,
+    })
   })
 
   it("names a caller only on Vercel, from Vercel's own header", () => {
@@ -281,6 +326,22 @@ describe('beginRegistration on a hosted deployment', () => {
     const t = newTest()
     expect(
       await code(t.mutation(api.passkeys.beginRegistration, { origin: SITE }))
+    ).toBe('PASSKEY_UNAVAILABLE')
+  })
+
+  it('refuses a key signed for the link check before sign-up', async () => {
+    hosted()
+    const t = newTest()
+    const gate = await signGate(
+      SECRET,
+      await callerKey(SECRET, '203.0.113.7'),
+      Date.now(),
+      'handle-check'
+    )
+    expect(
+      await code(
+        t.mutation(api.passkeys.beginRegistration, { origin: SITE, gate })
+      )
     ).toBe('PASSKEY_UNAVAILABLE')
   })
 
@@ -471,7 +532,12 @@ describe('adding a passkey on a hosted deployment counts the caller', () => {
     address?: string
   ) {
     const gate = address
-      ? await signGate(SECRET, await callerKey(SECRET, address), Date.now())
+      ? await signGate(
+          SECRET,
+          await callerKey(SECRET, address),
+          Date.now(),
+          'passkey'
+        )
       : undefined
     return as.mutation(
       api.passkeys.beginAddPasskey,

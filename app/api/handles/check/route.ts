@@ -1,20 +1,23 @@
 import { NextResponse } from 'next/server'
 import { ConvexHttpClient } from 'convex/browser'
 import { api } from '@/convex/_generated/api'
-import { callerKey, signGate } from '@/convex/lib/passkey/callerGate'
-import { callerAddress, sameOrigin } from '@/lib/passkey/callerAddress'
+import { sameOrigin } from '@/lib/passkey/callerAddress'
+import { gateFor } from '@/lib/passkey/routeGate'
 
 // Whether a link is free, before sign-up (convex/handles.ts
 // checkHandleSignedOut), fetched through this site so the per-caller limit
-// can count the caller. The caller's address is turned into a keyed hash
-// here and goes no further. Same-origin only; nothing is stored here.
+// can count the caller: the passkey routes' signed caller key
+// (lib/passkey/routeGate), signed for this purpose only. The caller's
+// address is turned into a keyed hash here and goes no further. Same-origin
+// only; nothing is stored here.
 //
 // POST { handle } answers 200 { status: 'available' | 'taken' | 'invalid' },
 // or { code } when there is no answer:
 //   403 ORIGIN_NOT_ALLOWED   not this site's own page
 //   400 BAD_REQUEST          not one handle, or a body over MAX_BODY
 //   200 RATE_LIMITED         this caller's window is full
-//   200 CHECK_UNAVAILABLE    no backend, no valid caller key, or a fault
+//   200 CHECK_UNAVAILABLE    no backend, no valid caller key, the limit for
+//                            all callers, or a fault
 // No answer is cached.
 
 /** Longer than any handle; a longer body is refused before it is read. */
@@ -85,14 +88,7 @@ export async function POST(request: Request) {
   }
   const url = process.env.NEXT_PUBLIC_CONVEX_URL
   if (!url) return answer({ code: 'CHECK_UNAVAILABLE' })
-  const secret = process.env.PASSKEY_GATE_SECRET?.trim()
-  const gate = secret
-    ? await signGate(
-        secret,
-        await callerKey(secret, callerAddress(request.headers)),
-        Date.now()
-      )
-    : undefined
+  const gate = await gateFor(request, 'handle-check')
   try {
     const result = await new ConvexHttpClient(url).mutation(
       api.handles.checkHandleSignedOut,

@@ -7,8 +7,9 @@
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import schema from '../../convex/schema'
-import { api } from '../../convex/_generated/api'
+import { api, internal } from '../../convex/_generated/api'
 import {
+  SIGNED_OUT_CHECKS_ALL,
   SIGNED_OUT_CHECKS_PER_CALLER,
   SIGNED_OUT_CHECK_WINDOW_MS,
 } from '../../convex/handles'
@@ -21,13 +22,14 @@ import { callerKey, signGate } from '../../convex/lib/passkey/callerGate'
 const modules = import.meta.glob('../../convex/**/*.ts')
 const SECRET = 'test-gate-secret-0123456789abcdef'
 
-const KEYS = ['SITE_URL', 'PASSKEY_GATE_SECRET']
+const KEYS = ['SITE_URL', 'PASSKEY_GATE_SECRET', 'CONVEX_CLOUD_URL']
 let saved: Record<string, string | undefined> = {}
 beforeEach(() => {
   saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]))
   vi.useFakeTimers({ toFake: ['Date'] })
   process.env.SITE_URL = 'http://localhost:4510'
   delete process.env.PASSKEY_GATE_SECRET
+  delete process.env.CONVEX_CLOUD_URL
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -159,8 +161,64 @@ describe('the caller limit', () => {
     process.env.SITE_URL = 'https://app.example.test'
     process.env.PASSKEY_GATE_SECRET = SECRET
   })
-  const gateFor = async (address: string) =>
-    signGate(SECRET, await callerKey(SECRET, address), Date.now())
+  const gateFor = async (
+    address: string,
+    purpose: 'handle-check' | 'passkey' = 'handle-check'
+  ) => signGate(SECRET, await callerKey(SECRET, address), Date.now(), purpose)
+
+  it('a cloud deployment whose site is localhost is not local: no key, no answer, nothing counted', async () => {
+    process.env.SITE_URL = 'http://localhost:4510'
+    delete process.env.PASSKEY_GATE_SECRET
+    process.env.CONVEX_CLOUD_URL = 'https://some-name.convex.cloud'
+    const { t } = await setup()
+    for (let i = 0; i < 5; i++)
+      expect(await code(check(t, `Mara${i}`))).toBe('CHECK_UNAVAILABLE')
+    expect(await limitRows(t)).toEqual([])
+    // On this machine the same site needs no key.
+    process.env.CONVEX_CLOUD_URL = 'http://127.0.0.1:3210'
+    expect(await check(t, 'Mara')).toEqual({ status: 'available' })
+  })
+
+  it('refuses a key signed for the passkey routes', async () => {
+    const { t } = await setup()
+    expect(
+      await code(check(t, 'Mara', await gateFor('203.0.113.7', 'passkey')))
+    ).toBe('CHECK_UNAVAILABLE')
+    expect(await limitRows(t)).toEqual([])
+  })
+
+  it('has a limit for all callers together: past it there is no answer', async () => {
+    const { t } = await setup()
+    await t.run(async (ctx) => {
+      await ctx.db.insert('rateLimits', {
+        key: 'handle-check-all',
+        windowStart: Date.now(),
+        count: SIGNED_OUT_CHECKS_ALL,
+      })
+    })
+    expect(await code(check(t, 'Mara', await gateFor('203.0.113.7')))).toBe(
+      'CHECK_UNAVAILABLE'
+    )
+  })
+
+  it('its rows are removed a day later', async () => {
+    const { t } = await setup()
+    const old = Date.now() - 24 * 60 * 60_000 - SIGNED_OUT_CHECK_WINDOW_MS
+    await t.run(async (ctx) => {
+      await ctx.db.insert('rateLimits', {
+        key: 'handle-check:old',
+        windowStart: old,
+        count: 1,
+      })
+      await ctx.db.insert('rateLimits', {
+        key: 'handle-check:new',
+        windowStart: Date.now(),
+        count: 1,
+      })
+    })
+    await t.mutation(internal.passkeys.pruneLimits, {})
+    expect((await limitRows(t)).map((r) => r.key)).toEqual(['handle-check:new'])
+  })
 
   it('a hosted site refuses a call with no key, a forged key or an old key, and counts nothing', async () => {
     const { t } = await setup()

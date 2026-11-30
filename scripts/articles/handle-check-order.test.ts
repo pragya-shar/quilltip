@@ -18,6 +18,7 @@ vi.mock('../../convex/lib/fixedWindowLimit', async (original) => {
       ...args: Parameters<typeof real.consumeFixedWindow>
     ) => {
       if (String(args[1]).startsWith('handle-check:')) steps.push('count')
+      if (args[1] === 'handle-check-all') steps.push('count-all')
       return real.consumeFixedWindow(...args)
     },
   }
@@ -82,10 +83,11 @@ describe('the order inside the check', () => {
       const gate = await signGate(
         SECRET,
         await callerKey(SECRET, '203.0.113.7'),
-        Date.now()
+        Date.now(),
+        'handle-check'
       )
       await t.mutation(api.handles.checkHandleSignedOut, { handle, gate })
-      expect(steps).toEqual(['count', 'lookup:every-index'])
+      expect(steps).toEqual(['count', 'count-all', 'lookup:every-index'])
     }
   )
 
@@ -100,7 +102,7 @@ describe('the order inside the check', () => {
       })
     })
     steps.length = 0
-    const gate = await signGate(SECRET, key, Date.now())
+    const gate = await signGate(SECRET, key, Date.now(), 'handle-check')
     await expect(
       t.mutation(api.handles.checkHandleSignedOut, { handle: 'jess', gate })
     ).rejects.toThrow()

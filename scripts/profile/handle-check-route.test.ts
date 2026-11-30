@@ -19,13 +19,16 @@ vi.mock('convex/browser', () => ({
 }))
 
 import { POST } from '../../app/api/handles/check/route'
+import { callerKey, openGate } from '../../convex/lib/passkey/callerGate'
 
-const KEYS = ['NEXT_PUBLIC_CONVEX_URL', 'PASSKEY_GATE_SECRET']
+const SECRET = 'test-gate-secret-0123456789abcdef'
+const KEYS = ['NEXT_PUBLIC_CONVEX_URL', 'PASSKEY_GATE_SECRET', 'VERCEL']
 let saved: Record<string, string | undefined> = {}
 beforeEach(() => {
   saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]))
   process.env.NEXT_PUBLIC_CONVEX_URL = 'https://backend.example.test'
-  process.env.PASSKEY_GATE_SECRET = 'test-gate-secret-0123456789abcdef'
+  process.env.PASSKEY_GATE_SECRET = SECRET
+  process.env.VERCEL = '1'
   sent.calls = []
   sent.answer = async () => ({ status: 'available' })
 })
@@ -67,6 +70,37 @@ describe('POST /api/handles/check', () => {
     const gate = args.gate as { caller: string; at: number; mac: string }
     expect(gate.caller).toMatch(/^[A-Za-z0-9_-]{43}$/)
     expect(JSON.stringify(args)).not.toContain('203.0.113')
+  })
+
+  it('signs the passkey routes’ caller key for this purpose only, IPv6 by its /64', async () => {
+    await POST(
+      request('{"handle":"Mara"}', {
+        'x-vercel-forwarded-for': '2001:db8:1:2:aaaa:bbbb:cccc:dddd',
+      })
+    )
+    await POST(
+      request('{"handle":"Mara"}', {
+        'x-vercel-forwarded-for': '2001:db8:1:2::9',
+      })
+    )
+    const [first, second] = sent.calls.map(
+      (c) => c.args.gate as { caller: string; at: number; mac: string }
+    )
+    expect(first!.caller).toBe(await callerKey(SECRET, 'v6:2001:db8:1:2::/64'))
+    expect(second!.caller).toBe(first!.caller)
+    const env = { PASSKEY_GATE_SECRET: SECRET }
+    expect(
+      await openGate(env, first, false, first!.at, 'handle-check')
+    ).toEqual({ ok: true, caller: first!.caller })
+    expect(await openGate(env, first, false, first!.at, 'passkey')).toEqual({
+      ok: false,
+    })
+  })
+
+  it('off Vercel it signs no caller (a hosted backend then refuses)', async () => {
+    delete process.env.VERCEL
+    await POST(request('{"handle":"Mara"}'))
+    expect(sent.calls[0]!.args).toEqual({ handle: 'Mara' })
   })
 
   it('refuses another origin and asks nothing', async () => {
