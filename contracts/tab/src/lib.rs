@@ -23,10 +23,10 @@ pub use contract::{
 };
 pub use errors::TabError;
 pub use storage::{
-    GiftKey, ReaderAccount, SessionKey, SettleSummary, TabConfig, Voucher, MAX_ACCEPTOR_KEYS,
-    MAX_GRANT_KEY_LIFETIME, MAX_KEY_LIFETIME, MAX_SETTLE_BATCH, SCHEMA_VERSION, SETTLE_GRACE,
-    SKIP_KEY_EXPIRED, SKIP_KEY_UNKNOWN, SKIP_NOT_ACCEPTED, SKIP_SHORTFALL, SKIP_STALE,
-    WITHDRAW_DELAY,
+    GiftKey, GrantDay, GrantLimits, ReaderAccount, SessionKey, SettleSummary, TabConfig, Voucher,
+    GRANT_DAY_SECONDS, MAX_ACCEPTOR_KEYS, MAX_GRANT_KEY_LIFETIME, MAX_KEY_LIFETIME,
+    MAX_SETTLE_BATCH, SCHEMA_VERSION, SETTLE_GRACE, SKIP_KEY_EXPIRED, SKIP_KEY_UNKNOWN,
+    SKIP_NOT_ACCEPTED, SKIP_SHORTFALL, SKIP_STALE, WITHDRAW_DELAY,
 };
 
 soroban_sdk::contractmeta!(key = "name", val = "quilltip-tab");
