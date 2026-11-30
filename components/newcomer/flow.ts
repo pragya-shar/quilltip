@@ -68,6 +68,8 @@ export type TabLock = {
   /** False when another tab is making an account right now. */
   take(): boolean
   release(): void
+  /** When a sheet opens: clears a stamp that no live page holds. */
+  prime?(): void
 }
 
 type Deps = {
@@ -491,6 +493,7 @@ export function createFlow(deps: Deps) {
       stopDispose?.()
       stopDispose = null
       closed = false
+      lock.prime?.()
       // The system's sheet is up: it stays as it is.
       if (view.name === 'prompting') return
       // A first tip that finished (handed to the bar): a later press starts

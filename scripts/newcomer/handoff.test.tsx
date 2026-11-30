@@ -74,8 +74,11 @@ describe('the hand-off', () => {
     await m.render()
     await settle()
     expect({
-      sends: m.props.send.mock.calls.length,
-      line: (m.props.send.mock.calls[0]?.[0] as typeof lineOne)?.text,
+      sends: (m.props.send as ReturnType<typeof vi.fn>).mock.calls.length,
+      line: (
+        (m.props.send as ReturnType<typeof vi.fn>).mock
+          .calls[0]?.[0] as typeof lineOne
+      )?.text,
       store: firstTip.get().phase,
     }).toEqual({ sends: 1, line: 'Line one.', store: 'handed' })
   })

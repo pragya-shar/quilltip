@@ -31,8 +31,6 @@ import {
 } from '@/components/newcomer/services'
 import {
   LOCK_KEY,
-  LOCK_MAX_MS,
-  LOCK_RENEW_MS,
   LOCK_STALE_MS,
   tabLock,
 } from '@/components/newcomer/tabLock'
@@ -919,17 +917,56 @@ describe('the prepared challenge', () => {
   })
 })
 
-describe('the tab lock lives at most LOCK_MAX_MS', () => {
-  it('stops renewing at its cap while the clock runs, so another tab may take it after', async () => {
+describe('the tab lock', () => {
+  it('is renewed for as long as its tab holds it: a slow account keeps it', async () => {
     const storage = memory()
-    const a = tabLock(storage, 'tab-a')
+    const a = tabLock(storage, 'tab-a', Date.now, () => null)
     expect(a.take()).toBe(true)
-    const b = tabLock(storage, 'tab-b')
-    // Renewed while under the cap: the other tab is still refused.
-    await vi.advanceTimersByTimeAsync(LOCK_MAX_MS - LOCK_RENEW_MS)
+    const b = tabLock(storage, 'tab-b', Date.now, () => null)
+    await vi.advanceTimersByTimeAsync(20 * 60_000)
     expect(b.take()).toBe(false)
-    // Past the cap the stamp is no longer renewed, and ages out.
-    await vi.advanceTimersByTimeAsync(LOCK_STALE_MS + 2 * LOCK_RENEW_MS)
+    a.release()
+    expect(b.take()).toBe(true)
+  })
+
+  it('of two tabs that write in the same moment, only one goes on', () => {
+    const storage = memory()
+    const a = tabLock(storage, 'tab-a', Date.now, () => null)
+    // Tab b's write lands between a's write and a's read-back.
+    const write = storage.setItem
+    storage.setItem = (k: string, v: string) => {
+      write(k, v)
+      storage.setItem = write
+      write(k, JSON.stringify({ tab: 'tab-b', at: Date.now() }))
+    }
+    expect(a.take()).toBe(false)
+  })
+
+  it('holds a Web Lock while held, and a sheet opening clears a stamp no live page holds', async () => {
+    const storage = memory()
+    const held = new Set<string>()
+    const locks = {
+      request: vi.fn(
+        async (name: string, _o: unknown, cb: (l: unknown) => unknown) => {
+          held.add(name)
+          await cb({ name })
+          held.delete(name)
+        }
+      ),
+      query: async () => ({ held: [...held].map((name) => ({ name })) }),
+    }
+    const a = tabLock(storage, 'tab-a', Date.now, () => locks)
+    expect(a.take()).toBe(true)
+    await flush()
+    const b = tabLock(storage, 'tab-b', Date.now, () => locks)
+    // Tab a is alive: its stamp stays.
+    b.prime()
+    await flush()
+    expect(b.take()).toBe(false)
+    // Tab a went away without pagehide: its Web Lock is gone with it.
+    held.clear()
+    b.prime()
+    await flush()
     expect(b.take()).toBe(true)
   })
 })
