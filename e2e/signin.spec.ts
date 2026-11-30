@@ -558,7 +558,7 @@ test.describe('the kept intent marks only an account this call made', () => {
         .filter((record) => record.signedIn === true)
       return marked.length === 0
         ? 'unmarked'
-        : marked.at(-1)!.created === true
+        : typeof marked.at(-1)!.createdBy === 'string'
           ? 'created'
           : 'signed in'
     })
