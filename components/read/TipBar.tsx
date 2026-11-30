@@ -87,6 +87,13 @@ type TipBarProps = {
   onKeepChange: (keep: boolean) => void
   /** True while a tip is held, queued or sending: lines must not change. */
   onLockChange: (locked: boolean) => void
+  /**
+   * The line a tip is in flight for (taken, held, sending, being checked,
+   * or Sent until the bar has shown it), else null: the island keeps it as
+   * the bar's target when the chosen line goes (a tipped mark redrawn over
+   * it, a clear), so the bar never swaps to the article mid-tip.
+   */
+  onHoldLine?: (line: ChosenLine | null) => void
   /** Once per accepted tip, with the line captured at the press. */
   onSent: (tip: SentTip) => void
   /** The arrival after a first publish is armed (`liveArrival.ts`). */
@@ -232,6 +239,7 @@ export function TipBar({
   keepPending,
   onKeepChange,
   onLockChange,
+  onHoldLine = () => {},
   onSent,
   arrivalArmed = false,
   onArrivalDone = () => {},
@@ -333,6 +341,16 @@ export function TipBar({
   const pressed = useRef<{ passage: ChosenLine | null; at: number } | null>(
     null
   )
+  // The line its tip is in flight for, through Sent and through a check;
+  // an end that is not known here ('unconfirmed') releases it, with its
+  // words.
+  const holdsTarget = !signedOut && (busy || checking)
+  const heldLine = holdsTarget
+    ? pressed.current
+      ? pressed.current.passage
+      : passage
+    : null
+  useEffect(() => onHoldLine(heldLine), [heldLine, onHoldLine])
   /** Sends through the controller, for the line captured at the press. */
   const send = (line: ChosenLine | null) => {
     pressed.current = { passage: line, at: Date.now() }

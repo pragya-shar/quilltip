@@ -81,6 +81,11 @@ export function ReaderIsland({
 
   // The chosen line, as the engine reports it.
   const [passage, setPassage] = useState<ChosenLine | null>(null)
+  // The bar's target: the chosen line, or while a tip is in flight for a
+  // line that is no longer chosen (redrawn as tipped, cleared), that line,
+  // until the bar lets it go. A line the reader chooses is followed.
+  const [heldLine, setHeldLine] = useState<ChosenLine | null>(null)
+  const barLine = passage ?? heldLine
   const engine = useRef<LineEngineApi>(null)
   const clear = useCallback(() => engine.current?.clear(), [])
   const holdBand = useCallback(
@@ -284,7 +289,7 @@ export function ReaderIsland({
       {/* An id that is not a document id gets no tip control. */}
       {tip.control && Live ? (
         <LiveBoundary key={liveRun} onError={liveThrew}>
-          <Live article={article} passage={passage} onLive={onLive} />
+          <Live article={article} passage={barLine} onLive={onLive} />
         </LiveBoundary>
       ) : null}
       {tip.control ? (
@@ -295,11 +300,12 @@ export function ReaderIsland({
           liveFailed={liveFailed}
           heldPhase={heldPhase}
           onRetryLive={loadLive}
-          passage={passage}
+          passage={barLine}
           kept={Boolean(keptHere)}
           keepPending={keepPending}
           onKeepChange={(next) => void onKeepChange(next)}
           onLockChange={setLocked}
+          onHoldLine={setHeldLine}
           onSent={onSent}
           arrivalArmed={arrivalArmed}
           onArrivalDone={arrivalDone}
