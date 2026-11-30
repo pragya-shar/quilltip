@@ -46,6 +46,7 @@ function mount(over: Partial<Parameters<typeof FirstTipHandoff>[0]> = {}) {
     onState: vi.fn(),
     ready: true,
     passage: lineOne as never,
+    lineOf: (): never => undefined as never,
     tip: {
       target: {
         kind: 'passage',

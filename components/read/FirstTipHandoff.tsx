@@ -20,8 +20,10 @@ type Props = {
   onState: (state: FirstTipState) => void
   /** The bar's controller can send for the signed-in reader now. */
   ready: boolean
-  /** The line the bar holds as chosen. */
+  /** The line the bar shows as chosen. */
   passage: ChosenLine | null
+  /** The line a first tip was pressed on, by the store's copy of it. */
+  lineOf: (state: FirstTipState) => ChosenLine | undefined
   /** The bar's controller: its target, its amount and how to set it. */
   tip: Pick<TipController, 'target' | 'amount' | 'setAmount'>
   /** The controller can send now. */
@@ -48,7 +50,8 @@ export default function FirstTipHandoff({
   article,
   onState,
   ready,
-  passage,
+  passage: shown,
+  lineOf,
   tip,
   sendable: canSend,
   send,
@@ -58,6 +61,16 @@ export default function FirstTipHandoff({
   onSaid,
 }: Props) {
   const newcomer = useFirstTip(article.id)
+  // The tip's own line, from this hand-off's own state: the bar learns the
+  // state from this hand-off, one draw later, and meanwhile may show no
+  // line at all (back on the article, nothing chosen yet).
+  const passage =
+    (newcomer.phase === 'opening' ||
+      newcomer.phase === 'ready' ||
+      newcomer.phase === 'handed') &&
+    lineOf(newcomer)
+      ? lineOf(newcomer)!
+      : shown
   const amountCents = tip.amount?.cents ?? null
   const setAmount = tip.setAmount
   // The controller's target is the line held, and it can send.

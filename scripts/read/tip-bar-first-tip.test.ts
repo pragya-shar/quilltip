@@ -483,6 +483,36 @@ describe('a bar drawn while a first tip is under way', () => {
     paymentsStore.setSession(null)
   })
 
+  it('back on its article while the tip is ready, no line chosen yet: sent once, for its line', async () => {
+    // The press was made on this page earlier (the parts remember its line).
+    const parts = await import('@/components/read/firstTipParts')
+    parts.pressedOn(LINE)
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const signedIn = controller({
+      signedOut: null,
+      target: {
+        kind: 'passage',
+        articleId: ARTICLE_ID,
+        passage: LINE,
+      } as never,
+    })
+    await act(async () =>
+      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+    )
+    render({ live: live(signedIn), passage: null })
+    await flush()
+    render({ live: live(signedIn), passage: null })
+    await flush()
+    expect({
+      sent: (signedIn.tip as ReturnType<typeof vi.fn>).mock.calls.length,
+      line: (signedIn.tip as ReturnType<typeof vi.fn>).mock.calls[0]?.[0],
+      store: firstTip.get().phase,
+    }).toMatchObject({ sent: 1, store: 'handed' })
+    paymentsStore.setSession(null)
+  })
+
   it('the first tip is for another article: when no bar takes it, this bar says so and names it', async () => {
     const elsewhere = {
       ...opening,

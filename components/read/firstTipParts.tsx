@@ -22,6 +22,12 @@ const placeOf = (line: { startOffset: number; endOffset: number }) =>
  * meanwhile and whatever was pressed since. One bar per page. */
 const lines = new Map<string, ChosenLine>()
 
+/** The line the store's tip was pressed on, when this page pressed it. */
+const lineOf = (state: FirstTipState) =>
+  'passage' in state && state.passage
+    ? lines.get(placeOf(state.passage))
+    : undefined
+
 /** A first-tip press on this line. */
 export function pressedOn(passage: ChosenLine | null) {
   if (passage) lines.set(placeOf(passage), passage)
@@ -33,10 +39,7 @@ export function barParts(
   onState: (state: FirstTipState) => void,
   held: boolean
 ): Pick<FirstTipBar, 'line' | 'sending' | 'opening' | 'handoff'> {
-  const tipLine =
-    'passage' in newcomer && newcomer.passage
-      ? lines.get(placeOf(newcomer.passage))
-      : undefined
+  const tipLine = lineOf(newcomer)
   const own = (shown: ChosenLine | null) => (held && tipLine ? tipLine : shown)
   return {
     line: own,
@@ -84,7 +87,8 @@ export function barParts(
           article={article}
           onState={onState}
           ready={ready}
-          passage={own(passage)}
+          passage={passage}
+          lineOf={lineOf}
           tip={tip}
           sendable={sendable}
           send={send}
