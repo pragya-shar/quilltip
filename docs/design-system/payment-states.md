@@ -231,7 +231,15 @@ no key is made there. A new-key operation stops before the wallet, as
 
 A new key is reserved before the wallet opens, with the same note and locks
 as Add money (`lib/addMoney/keyReservation.ts`). While another open tab is
-setting up quick tips for the reader, the operation stops the same way, with:
+setting up quick tips for the reader, the operation stops the same way, and
+says when this browser lets the reader set up here (the time of day, from the
+other setup's deadline, or 15 minutes after a tab this page cannot see was
+first found holding it):
+
+> Quick tips are being set up in another Quilltip tab. Finish there, or try again here after 10:42.
+
+Try again appears at that time, with no countdown, and the sentence then ends
+"try again here now". When the time is not known it stops with:
 
 > Quick tips are being set up in another Quilltip tab. Finish there, or close that tab. Nothing was sent.
 

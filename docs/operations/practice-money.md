@@ -309,3 +309,56 @@ time and the note (`alertAcknowledgedAt`, `alertNote`):
 bunx convex run practiceStore:acknowledgeAlerts '{"eventIds":["<event id>"],"note":"<what was found>"}'
 bunx convex run practiceStore:acknowledgeAlerts '{"txHashes":["<hash>"],"note":"<what was found>"}'
 ```
+
+A sent grant never indexed whose alert is acknowledged counts as landed when
+the reader's next top-up is sized: its amount is added to the gift's tokens,
+so the top-up never sends them again.
+
+### A grant stuck pending
+
+A signed grant normally closes within minutes: the reconciler finishes it if
+its transaction landed and fails it if it failed or provably did not land.
+If the node's history moves past the signing before the reconciler can tell,
+the grant stays `pending` and its reader waits (`PRACTICE_INDEX_WAITING`)
+with no end.
+
+Do not close it while its transaction could still land. When an explorer
+shows that it landed and its event is still in the node's history, the index
+will see the event and the normal path closes it: wait for that. When it
+landed but the node's history has already moved past its event, the index
+can never see it, and this close is the only way out: close it, and say in
+the note that it landed. Its tokens then count as landed, as they did, but
+its cents stay uncredited: that reader's figure is short by that grant. Close it only when the index's ledger clock is past its signed
+time bound (`maxTime`) by more than 10 minutes
+(`STUCK_CLOSE_MARGIN_S`). The call checks this itself, with the current
+epoch's index cursor (`lastLedgerCloseTime`), never the server's clock: a
+ledger that starts before the bound can still include the transaction.
+
+```bash
+bunx convex run practiceStore:closeStuckGrant '{"txHash":"<hash>","note":"<what was found>"}'
+```
+
+The note says what was found ("no transaction in the explorer by ledger N"),
+with no account address, email or other personal data.
+
+A stuck first grant cannot be closed yet: the call refuses it
+(`PRACTICE_BAD_STATE`, "A first grant cannot be closed yet."). Closed as
+unknown, it would lock its reader out, with no first grant again and no
+daily one. Leave it pending: the balance's `grantWaiting` stays true, and
+asking again from the same device answers `PRACTICE_PENDING`. Both tell the
+reader the truth: the outcome is not known yet.
+
+It is internal: no reader can call it. It refuses a grant whose event was
+already seen (the normal path closes that one), a grant with no time bound,
+anything that is not pending, a cursor that is missing or not far enough
+past the bound, and an empty note. It closes the grant as `failed`
+(`PRACTICE_CLOSED_UNKNOWN`, with `closedUnknownAt` and the note), logs
+`PRACTICE_GRANT_CLOSED_UNKNOWN` with the hash, and ends the reader's wait.
+
+The grant counts as landed everywhere: nothing goes back to the budgets; it
+stays in the reader's caps, the day's budget and the totals; and the next
+top-up counts its tokens. Its cents are not credited. If its event never
+comes, the reader is one grant short (later tips can be refused as
+`TAB_GIFT_TOPPING_UP`) and the treasury is whole. If its event is indexed
+later, the indexer reopens it as sent (`failed_landed`), credits only its
+cents (its amount was never given back), and raises the alert.

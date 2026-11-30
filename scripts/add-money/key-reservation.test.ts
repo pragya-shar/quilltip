@@ -372,6 +372,133 @@ describe('one key setup per reader', () => {
     if (typeof setup !== 'string') setup.end()
   })
 
+  it('a record that changes hands during the note check refuses the opener before its wallet', async () => {
+    const page = browser().open()
+    let release: () => void = () => {}
+    const pending = openKeySetup(depsFor(page), {
+      tab: TAB,
+      reader: READER,
+      maxTime: MAX_TIME,
+      ledgerOffset: 0,
+      bound: () =>
+        new Promise<ReadonlySet<string>>(
+          (done) => (release = () => done(new Set()))
+        ),
+    })
+    await tick()
+    await tick()
+    page.storage.setItem(
+      `${SETUP_RECORD_PREFIX}${TAB}|${READER}`,
+      JSON.stringify({ deadline: NOW + 300_000, holder: 'someone-else' })
+    )
+    release()
+    expect(await pending).toBe('busy')
+  })
+
+  it('a holder this page cannot see is taken over at 15 minutes from its sighting, not sooner', async () => {
+    const b = browser()
+    const [old, fresh] = [b.open(), b.open()]
+    expect(await holdCrossTabLock(setupLock(TAB, READER), old.locks)).toBe(
+      'taken'
+    )
+    const now = NOW
+    const at = (ms: number) =>
+      openKeySetup(
+        { ...depsFor(fresh), now: () => ms },
+        {
+          tab: TAB,
+          reader: READER,
+          maxTime: Math.floor(ms / 1000) + 300,
+          ledgerOffset: 0,
+          bound: none,
+        }
+      )
+    expect(await at(now)).toBe('in-progress')
+    expect(SETUP_LONGEST_MS).toBe(15 * 60_000)
+    expect(await at(now + 5 * 60_000)).toBe('in-progress')
+    expect(await at(now + 15 * 60_000 - 1)).toBe('in-progress')
+    const taker = await at(now + 15 * 60_000)
+    expect(taker).not.toBeTypeOf('string')
+    if (typeof taker !== 'string') taker.end()
+  })
+
+  it('a holder that took the lock moments ago is not taken over on a sighting from long before', async () => {
+    const b = browser()
+    const [old1, old2, fresh] = [b.open(), b.open(), b.open()]
+    const name = setupLock(TAB, READER)
+    const at = (ms: number) =>
+      openKeySetup(
+        { ...depsFor(fresh), now: () => ms },
+        {
+          tab: TAB,
+          reader: READER,
+          maxTime: Math.floor(ms / 1000) + 300,
+          ledgerOffset: 0,
+          bound: none,
+        }
+      )
+    // An earlier version's tab holds the lock: it is sighted.
+    expect(await holdCrossTabLock(name, old1.locks)).toBe('taken')
+    expect(await at(NOW)).toBe('in-progress')
+    releaseCrossTabLock(name, old1.locks)
+    await tick()
+    // Hours later another earlier version's tab has just taken the lock.
+    expect(await holdCrossTabLock(name, old2.locks)).toBe('taken')
+    const later = NOW + 3 * 60 * 60_000
+    expect(await at(later)).toBe('in-progress')
+    expect(old2.holding()).toContain(name)
+    // A new sighting, from now.
+    expect(
+      JSON.parse(
+        fresh.storage.getItem(`${SETUP_RECORD_PREFIX}${TAB}|${READER}`)!
+      ).seenHeldUntil
+    ).toBe(later + SETUP_LONGEST_MS)
+  })
+
+  it('a take-over is allowed from the sighting’s end until 15 minutes after it, and not later', async () => {
+    const name = setupLock(TAB, READER)
+    const sighted = async () => {
+      const b = browser()
+      const [old, fresh] = [b.open(), b.open()]
+      expect(await holdCrossTabLock(name, old.locks)).toBe('taken')
+      const at = (ms: number) =>
+        openKeySetup(
+          { ...depsFor(fresh), now: () => ms },
+          {
+            tab: TAB,
+            reader: READER,
+            maxTime: Math.floor(ms / 1000) + 300,
+            ledgerOffset: 0,
+            bound: none,
+          }
+        )
+      expect(await at(NOW)).toBe('in-progress')
+      return { at, old }
+    }
+    const end = NOW + 15 * 60_000
+    // At its end: taken over.
+    {
+      const { at, old } = await sighted()
+      const taker = await at(end)
+      expect(taker).not.toBeTypeOf('string')
+      if (typeof taker !== 'string') taker.end()
+      expect(old.holding()).not.toContain(name)
+    }
+    // The last moment of the window: taken over.
+    {
+      const { at } = await sighted()
+      const taker = await at(end + 15 * 60_000 - 1)
+      expect(taker).not.toBeTypeOf('string')
+      if (typeof taker !== 'string') taker.end()
+    }
+    // Past the window: a new sighting, not a take-over.
+    {
+      const { at, old } = await sighted()
+      expect(await at(end + 15 * 60_000)).toBe('in-progress')
+      expect(old.holding()).toContain(name)
+    }
+  })
+
   it('a failed request clears its note and ends the setup', async () => {
     const page = browser().open()
     const deps = depsFor(page)

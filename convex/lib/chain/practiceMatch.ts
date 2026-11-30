@@ -68,8 +68,11 @@ export async function matchPracticeGrant(
   }
   if (row && reason === 'failed_landed') {
     // A grant closed as failed landed after all: count it again, since it
-    // gave its amount back when it failed, and raise the alert.
-    await addGivenFor(ctx, row.day, BigInt(row.amount))
+    // gave its amount back when it failed, and raise the alert. A grant an
+    // operator closed as unknown never gave it back: only its cents now.
+    if (row.closedUnknownAt === undefined) {
+      await addGivenFor(ctx, row.day, BigInt(row.amount))
+    }
     await ctx.db.patch(row._id, {
       status: 'sent',
       indexedAt: e.now,
