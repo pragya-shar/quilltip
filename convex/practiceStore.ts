@@ -306,6 +306,24 @@ async function grantTokens(
   return need < a.minGrant ? BigInt(0) : need
 }
 
+/**
+ * A money grant the index has not seen yet (pending, or sent and not
+ * indexed) and no operator accounted for: while a reader has one, a top-up
+ * would be sized from a mirror that lacks its tokens, so the next money
+ * grant waits (`PRACTICE_INDEX_WAITING`). `balance.session`'s
+ * `practice.grantWaiting` reads the same rule.
+ */
+export function waitsForIndex(g: Doc<'practiceGrants'>): boolean {
+  return (
+    g.status !== 'failed' &&
+    g.kind !== 'key' &&
+    BigInt(g.amount) > BigInt(0) &&
+    g.indexedAt === undefined &&
+    // An operator closed its never-indexed alert: counted as landed.
+    g.alertAcknowledgedAt === undefined
+  )
+}
+
 /** A renewal challenge lives this long. */
 export const CHALLENGE_TTL_MS = 5 * 60_000
 
@@ -572,16 +590,7 @@ export const reserve = internalMutation({
       // would send them again. Nothing is held; ask again once it is seen
       // (`PRACTICE_INDEX_WAITING`, never `PRACTICE_PENDING`, which means a
       // reservation the server sends).
-      if (
-        mine.some(
-          (g) =>
-            g.kind !== 'key' &&
-            BigInt(g.amount) > BigInt(0) &&
-            g.indexedAt === undefined &&
-            // An operator closed its never-indexed alert: accounted for.
-            g.alertAcknowledgedAt === undefined
-        )
-      ) {
+      if (mine.some(waitsForIndex)) {
         practiceError(
           'PRACTICE_INDEX_WAITING',
           'Waiting for Stellar testnet to confirm your last practice money.'
