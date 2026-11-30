@@ -22,6 +22,11 @@ describe('reserved words without a page', () => {
     }
   })
 
+  it('leaves framework and route-handler paths to the not-found', () => {
+    for (const path of ['api', 'API', '_next', '_vercel'])
+      expect(reservedWordRedirect(path), path).toBeNull()
+  })
+
   it('leaves a writer’s handle to the writer page', () => {
     expect(reservedWordRedirect('noor')).toBeNull()
     expect(reservedWordRedirect('today-writer')).toBeNull()

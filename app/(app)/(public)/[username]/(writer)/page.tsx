@@ -19,6 +19,7 @@ import {
   proxyAnsweredMissing,
 } from '@/lib/seo/publicContent'
 import { publicQuery } from '@/lib/seo/publicQuery'
+import { isReservedFirstSegment } from '@/lib/routing/publicContentPath'
 import { reservedWordRedirect } from '@/lib/routing/reservedWordRedirect'
 import {
   SITE_NAME,
@@ -66,8 +67,9 @@ export async function generateMetadata({
   const home = handle && reservedWordRedirect(handle)
   if (home) redirect(home)
   // The same title as this route's not-found (its static metadata is the
-  // one the first response carries): one name for every miss here.
-  if (!handle)
+  // one the first response carries): one name for every miss here. A
+  // framework or route-handler path (`api`) is never a writer.
+  if (!handle || isReservedFirstSegment(handle))
     return {
       title: { absolute: WRITER_NOT_FOUND_TITLE },
       robots: { index: false },
@@ -155,6 +157,8 @@ export default async function WriterPage({
   // A reserved word with no page of its own: never "Writer not found".
   const home = reservedWordRedirect(handle)
   if (home) redirect(home)
+  // A framework or route-handler path: no backend read.
+  if (isReservedFirstSegment(handle)) notFound()
   if (await proxyAnsweredMissing()) notFound()
   const query = await searchParams
   const shown = shownFrom(query.shown)
