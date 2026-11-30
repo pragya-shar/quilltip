@@ -298,6 +298,23 @@ describe('the grant, when its answer is late', () => {
     })
   })
 
+  it('a ready account still waiting for its grant: answered at once, the flow paces the asks', async () => {
+    const m = await load()
+    const c = convexWith({
+      grantFirst: async () => {
+        throw refusal('PRACTICE_PENDING')
+      },
+    })
+    c.setStage('ready')
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    vi.useFakeTimers()
+    const answer = m.liveServices().grantGift({ devicePublicKey: KEY })
+    // No timer is waited on: no stage change can come.
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await answer).toEqual({ ok: 'pending' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('waiting for the index is waiting, not a refusal', async () => {
     const m = await load()
     const c = convexWith({

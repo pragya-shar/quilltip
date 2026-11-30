@@ -399,10 +399,12 @@ export function liveServices(): NewcomerServices {
           const code = codeOf(error)
           if (code && WAITING.has(code)) {
             // The grant may still land: the setup is kept for the next
-            // ask. Nothing is asked on a timer: the next ask waits for
-            // the account's stage to change, or a bound.
+            // ask. While the account is still setting up, the next ask
+            // waits for its stage to change, or a bound; once it is
+            // ready, the flow paces the asks (the server answers the
+            // same grant again).
             const from = (await myPasskey())?.account?.stage ?? null
-            await stageChange(from, 30_000)
+            if (from === 'setting-up') await stageChange(from, 30_000)
             return { ok: 'pending' }
           }
           // No answer: not a refusal; the flow asks again with this key,
