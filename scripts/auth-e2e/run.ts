@@ -110,6 +110,8 @@ export function startUntil(
   label: string
 ): Promise<ChildProcess> {
   return new Promise((done, reject) => {
+    // The end of the output, kept so a caller can tell why a start failed.
+    let tail = ''
     // Its own process group, so stopping it also stops `convex dev`'s local
     // backend and the Next.js server it starts.
     const child = spawn(process.execPath, args, {
@@ -125,6 +127,7 @@ export function startUntil(
     const onData = (chunk: Buffer) => {
       const text = chunk.toString()
       process.stdout.write(`[${label}] ${text}`)
+      tail = (tail + text).slice(-OUTPUT_TAIL_CHARS)
       if (ready.test(text)) {
         clearTimeout(timer)
         done(child)
@@ -134,9 +137,80 @@ export function startUntil(
     child.stderr?.on('data', onData)
     child.on('exit', (code) => {
       clearTimeout(timer)
-      reject(new Error(`${label} exited with ${code}`))
+      reject(new StartExitError(`${label} exited with ${code}`, child, tail))
     })
   })
+}
+
+const OUTPUT_TAIL_CHARS = 8_000
+
+/** A start whose process exited before it was ready, with its last output. */
+export class StartExitError extends Error {
+  readonly child: ChildProcess
+  readonly output: string
+  constructor(message: string, child: ChildProcess, output: string) {
+    super(message)
+    this.child = child
+    this.output = output
+  }
+}
+
+/**
+ * `convex dev` fetches the local dashboard from the backend's GitHub release
+ * on each run with an anonymous deployment, with no retry and no option to
+ * skip it (CLI 1.48 to 1.51). Any answer but 200 stops it with this line,
+ * although the file exists. It is the only failure the start retries.
+ */
+export const DASHBOARD_DOWNLOAD_FAILED =
+  /File not found at https:\/\/github\.com\/convex\/convex-backend\/releases\/download\/[^/\s]+\/dashboard\.zip/
+
+export const DASHBOARD_START_TRIES = 3
+
+/**
+ * Starts the backend and tries again, up to DASHBOARD_START_TRIES times in
+ * all, only when it exited after the dashboard download failed. Any other
+ * failure (another exit, a start that does not get ready) stops at once
+ * with its own error. Before a new try, the exited start's process group is
+ * stopped, so its backend no longer holds the ports.
+ */
+export async function startBackendWithRetry(
+  start: () => Promise<ChildProcess>,
+  options: {
+    tries?: number
+    pauseMs?: number
+    log?: (line: string) => void
+    stopGroup?: (child: ChildProcess) => Promise<void>
+  } = {}
+): Promise<ChildProcess> {
+  const tries = options.tries ?? DASHBOARD_START_TRIES
+  const pauseMs = options.pauseMs ?? 5_000
+  const log = options.log ?? ((line: string) => console.log(line))
+  const stopGroup = options.stopGroup ?? stopProcessGroup
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await start()
+    } catch (error) {
+      const dashboardFailed =
+        error instanceof StartExitError &&
+        DASHBOARD_DOWNLOAD_FAILED.test(error.output)
+      if (!dashboardFailed || attempt >= tries) throw error
+      log(
+        `auth e2e: the Convex dashboard download failed (try ${attempt} of ${tries}); starting the backend again in ${(pauseMs * attempt) / 1000} s`
+      )
+      await stopGroup(error.child)
+      await new Promise((wait) => setTimeout(wait, pauseMs * attempt))
+    }
+  }
+}
+
+/** Stops what is left of a detached child's process group. */
+async function stopProcessGroup(child: ChildProcess): Promise<void> {
+  if (child.pid === undefined) return
+  try {
+    process.kill(-child.pid, 'SIGTERM')
+  } catch {
+    // The group is already gone.
+  }
 }
 
 function sha256(path: string): string {
@@ -348,30 +422,32 @@ async function main(): Promise<number> {
   const children: ChildProcess[] = []
   try {
     children.push(
-      await startUntil(
-        [
-          'x',
-          'convex',
-          'dev',
-          '--typecheck',
-          'disable',
-          '--tail-logs',
-          'always',
-          '--local-backend-version',
-          LOCAL_BACKEND_VERSION,
-          // A shared machine may give each run its own ports.
-          ...(process.env.AUTH_E2E_CONVEX_PORT
-            ? [
-                '--local-cloud-port',
-                process.env.AUTH_E2E_CONVEX_PORT,
-                '--local-site-port',
-                String(Number(process.env.AUTH_E2E_CONVEX_PORT) + 1),
-              ]
-            : []),
-        ],
-        convexEnv,
-        /Convex functions ready/,
-        'convex'
+      await startBackendWithRetry(() =>
+        startUntil(
+          [
+            'x',
+            'convex',
+            'dev',
+            '--typecheck',
+            'disable',
+            '--tail-logs',
+            'always',
+            '--local-backend-version',
+            LOCAL_BACKEND_VERSION,
+            // A shared machine may give each run its own ports.
+            ...(process.env.AUTH_E2E_CONVEX_PORT
+              ? [
+                  '--local-cloud-port',
+                  process.env.AUTH_E2E_CONVEX_PORT,
+                  '--local-site-port',
+                  String(Number(process.env.AUTH_E2E_CONVEX_PORT) + 1),
+                ]
+              : []),
+          ],
+          convexEnv,
+          /Convex functions ready/,
+          'convex'
+        )
       )
     )
     const convexUrl = readEnvLocal().NEXT_PUBLIC_CONVEX_URL
