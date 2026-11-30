@@ -647,6 +647,12 @@ export const recordRegistrationRefusal = internalMutation({
 
 /** When to ask again about an answer that is being handled right now. */
 export const LOST_OUTCOME_RETRY_MS = 10_000
+/**
+ * How long past a challenge's end a use that began before it may still
+ * commit: Convex's `Date.now()` is wall-clock time and does not follow commit
+ * order, so `none` waits this long past `expiresAt`.
+ */
+export const LATE_COMMIT_MARGIN_MS = 60_000
 
 /**
  * What became of a passkey whose answer was lost, judged by this backend's
@@ -696,12 +702,13 @@ export const lostPasskeyOutcome = mutation({
     if (row.outcome === 'account') return { outcome: 'account' as const }
     const now = Date.now()
     if (row.usedAt === undefined) {
-      // consumeChallenge takes no answer after expiresAt.
-      if (now > row.expiresAt) return { outcome: 'none' as const }
-      return {
-        outcome: 'wait' as const,
-        retryInMs: row.expiresAt - now + 1_000,
-      }
+      // consumeChallenge takes no answer after expiresAt, but by the time of
+      // its own transaction: wall-clock time does not follow commit order, so
+      // a use that began just before the end can commit after this read.
+      // None only once that margin has passed too.
+      const settled = row.expiresAt + LATE_COMMIT_MARGIN_MS
+      if (now > settled) return { outcome: 'none' as const }
+      return { outcome: 'wait' as const, retryInMs: settled - now + 1_000 }
     }
     if (row.outcome === 'refused') return { outcome: 'none' as const }
     return { outcome: 'wait' as const, retryInMs: LOST_OUTCOME_RETRY_MS }

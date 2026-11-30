@@ -28,6 +28,7 @@ import { passkeyAccountOf } from '../../convex/lib/passkey/accountOf'
 import {
   ACCOUNTS_PER_DAY,
   ACCOUNTS_PER_HOUR,
+  LATE_COMMIT_MARGIN_MS,
   LOST_OUTCOME_RETRY_MS,
   ADD_PASSKEY_SESSION_MAX_AGE_MS,
   CHALLENGES_PER_WINDOW,
@@ -623,17 +624,22 @@ describe('what became of a lost passkey (lostPasskeyOutcome)', () => {
     try {
       const t = newTest()
       const r = await registration(t)
+      expect(LATE_COMMIT_MARGIN_MS).toBe(60_000)
       const ends = r.begun.expiresAt
       vi.setSystemTime(ends - 60_000)
       expect(await outcome(t, r.begun.challengeId, r.credential.id)).toEqual({
         outcome: 'wait',
-        retryInMs: 61_000,
+        retryInMs: 121_000,
       })
-      vi.setSystemTime(ends)
-      expect(
-        (await outcome(t, r.begun.challengeId, r.credential.id)).outcome
-      ).toBe('wait')
-      vi.setSystemTime(ends + 1)
+      // At the end, and for a minute after it, a use that began before the
+      // end may still commit: wait.
+      for (const at of [ends, ends + 59_000, ends + LATE_COMMIT_MARGIN_MS]) {
+        vi.setSystemTime(at)
+        expect(
+          (await outcome(t, r.begun.challengeId, r.credential.id)).outcome
+        ).toBe('wait')
+      }
+      vi.setSystemTime(ends + 61_000)
       expect(await outcome(t, r.begun.challengeId, r.credential.id)).toEqual({
         outcome: 'none',
       })
@@ -675,6 +681,7 @@ describe('what became of a lost passkey (lostPasskeyOutcome)', () => {
     await t.run((ctx) =>
       ctx.db.patch(r.begun.challengeId, { usedAt: Date.now() })
     )
+    expect(LOST_OUTCOME_RETRY_MS).toBe(10_000)
     expect(await outcome(t, r.begun.challengeId, r.credential.id)).toEqual({
       outcome: 'wait',
       retryInMs: LOST_OUTCOME_RETRY_MS,
