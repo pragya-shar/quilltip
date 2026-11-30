@@ -172,3 +172,39 @@ describe('the hand-off', () => {
     expect(firstTip.get().phase).toBe('idle')
   })
 })
+
+describe('an earlier first tip that was not sent', () => {
+  const ended = {
+    phase: 'refused' as const,
+    id: 'first-tip-1',
+    articleId: 'a1',
+    notSent: true as const,
+    about: { amount: '$1', writer: 'Mara Quinn', title: 'Hold Luggage' },
+  }
+
+  it('is over once this reader sends a tip: no bar says it again', async () => {
+    firstTipWriter.set(ended)
+    const m = mount()
+    await m.render()
+    await settle()
+    expect(firstTip.get()).toMatchObject({ phase: 'refused' })
+    await m.render({ phase: 'sending' })
+    expect(firstTip.get()).toMatchObject({ phase: 'refused' })
+    await m.render({ phase: 'sent' })
+    await settle()
+    expect(firstTip.get()).toEqual({ phase: 'idle' })
+    expect(
+      document.documentElement.hasAttribute('data-first-tip-end')
+    ).toBe(false)
+  })
+
+  it("another reader's end is not theirs to close", async () => {
+    firstTipWriter.set(ended)
+    // Signed in as someone else since the end was written.
+    vi.spyOn(firstTip, 'endIsForReader').mockReturnValue(false)
+    const m = mount()
+    await m.render({ phase: 'sent' })
+    await settle()
+    expect(firstTip.get()).toMatchObject({ phase: 'refused' })
+  })
+})

@@ -202,6 +202,14 @@ export const firstTip = {
       ...(state.about ? { about: state.about } : {}),
     })
   },
+  /** The bar sent a tip: an earlier first tip's "not sent" end for this
+   * reader is over, so no bar says it again. */
+  tipSent() {
+    const state = firstTipState.get()
+    if (state.phase !== 'refused' || !state.notSent) return
+    if (!firstTip.endIsForReader()) return
+    set(IDLE)
+  },
   /** Whether the store's end is this page's reader's to hear (the reader
    * it was written for): another reader is never told of it. */
   endIsForReader(): boolean {
