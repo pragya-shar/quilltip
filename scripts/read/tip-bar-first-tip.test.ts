@@ -10,7 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.hoisted(() => {
   process.env.NEXT_PUBLIC_FIRST_TIP = 'passkey'
 })
-vi.mock('next/navigation', () => ({ usePathname: () => '/tomas/ledger' }))
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/tomas/ledger',
+  useRouter: () => ({ push() {}, replace() {}, prefetch() {}, back() {} }),
+}))
 // The hand-off is loaded with next/dynamic in the page: the real one here.
 vi.mock('next/dynamic', async () => {
   const Handoff = (await import('@/components/read/FirstTipHandoff')).default

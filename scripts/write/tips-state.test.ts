@@ -175,8 +175,8 @@ describe('the account’s state of the step', () => {
       payoutOutdated: true,
     })
     expect(paused).toEqual({ kind: 'paused', address: null })
-    expect(view(paused).words).toMatch(
-      /^Paused\. Tips for this article go to the address you confirmed when you turned them on, which is no longer your confirmed receiving address\./
+    expect(view(paused).words).toBe(
+      'Tips for this article are paused. They go to an address that is no longer your confirmed address for earnings, and it cannot be confirmed here yet.'
     )
     // Pending before its record arrives: not known yet.
     expect(tipsState({ state: 'pending', published })).toEqual({
@@ -202,8 +202,9 @@ describe('the account’s state of the step', () => {
       needsRequestDetail({ state: 'not_registered', published, next: 'retry' })
     ).toBe(false)
     expect(needsRequestDetail(undefined)).toBe(false)
-    // No receiving address: says so, with the way to confirm one.
-    expect(view({ kind: 'no-address' }).fix?.href).toBe('/dashboard/wallet')
+    // No receiving address: says so; no link to the earlier pages while
+    // the new app has no step to add one.
+    expect(view({ kind: 'no-address' }).fix).toBeNull()
   })
 })
 
@@ -303,15 +304,12 @@ describe('what the step says and offers', () => {
     expect(signing.words).toMatch(/on Stellar mainnet\.$/)
   })
 
-  it('paused: says why and gives the way to confirm the address, with no action here', () => {
+  it('paused: says why, with no link to the earlier pages and no action here', () => {
     const shown = view({ kind: 'paused', address: `G${'A'.repeat(51)}WXYZ` })
-    expect(shown.words).toMatch(
-      /^Paused\. Tips for this article go to GAAA…WXYZ/
+    expect(shown.words).toBe(
+      'Tips for this article are paused. They go to GAAA…WXYZ, which is no longer your confirmed address for earnings, and it cannot be confirmed here yet.'
     )
-    expect(shown.fix).toEqual({
-      label: 'Confirm your receiving address',
-      href: '/dashboard/wallet',
-    })
+    expect(shown.fix).toBeNull()
     expect(shown.action).toBeNull()
   })
 

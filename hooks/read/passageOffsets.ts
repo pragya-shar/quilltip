@@ -14,6 +14,14 @@ export const SKIP_SELECTOR = 'figcaption, [data-read-skip]'
 /** Blocks a reader can choose a line in. Headings and code are not lines. */
 export const LINE_BLOCK_SELECTOR = 'p, li'
 
+/**
+ * Every block that holds its own text: a line block, or a heading or code
+ * block, which are not lines. Text belongs to the nearest of them, so a
+ * heading or code block inside a list item is its own block, as it is in
+ * the document, and never part of the item's line.
+ */
+const TEXT_BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, pre'
+
 export type Passage = {
   text: string
   startOffset: number
@@ -253,9 +261,11 @@ export function rangeAt(root: Element, start: number, end: number): Range {
 export function lineBlockOf(root: Element, node: Node): HTMLElement | null {
   const element =
     node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement
-  const block = element?.closest<HTMLElement>(LINE_BLOCK_SELECTOR)
+  // The nearest block holding text: a paragraph inside a list item is the
+  // block; a heading or code block, wherever it sits, is no line.
+  const block = element?.closest<HTMLElement>(TEXT_BLOCK_SELECTOR)
   if (!block || !root.contains(block) || skipped(block, root)) return null
-  // A list item holding paragraphs: the paragraph is the block.
+  if (!block.matches(LINE_BLOCK_SELECTOR)) return null
   return block
 }
 
@@ -264,6 +274,12 @@ export function blockText(
   root: Element,
   block: Element
 ): { start: number; text: string; gaps: number[] } {
+  // Text of another block inside this one (a paragraph, heading or code
+  // block in a list item) is that block's, not this one's. Checked only for
+  // a block that holds blocks: a paragraph never does.
+  const holdsBlocks = block.querySelector(TEXT_BLOCK_SELECTOR) !== null
+  const own = (node: Node) =>
+    !holdsBlocks || node.parentElement?.closest(TEXT_BLOCK_SELECTOR) === block
   // Where the block starts: its first indexed text node's offset.
   const index = textIndex(root)
   let start = index.total
@@ -272,6 +288,7 @@ export function blockText(
     NodeFilter.SHOW_TEXT
   )
   for (let node = inBlock.nextNode(); node; node = inBlock.nextNode()) {
+    if (!own(node)) continue
     const place = index.at.get(node)
     if (place !== undefined) {
       start = index.starts[place]!
@@ -295,6 +312,7 @@ export function blockText(
       continue
     }
     if (skipped(node, root) || !(node as Text).length) continue
+    if (!own(node)) continue
     if (pendingGap && text) gaps.push(text.length)
     pendingGap = false
     text += (node as Text).data
