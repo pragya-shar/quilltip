@@ -44,26 +44,54 @@ export type EarlyTip = { at: number; cents: number; path: string }
 export const EARLY_TIP_LIMIT_MS = 3000
 
 /**
- * Runs inline in the shell's pre-paint script tag (with its nonce), before
- * the dock is parsed. Plain ES5; never throws. Keep it small. It holds a
- * press only on a button that states an amount and is not marked
- * unavailable (`aria-disabled`).
+ * The largest amount a held press can state, in cents: the server's own
+ * ceiling for one tip (convex/lib/chain/tabLedger MAX_TIP_CENTS). The bar's
+ * amount check, against what it would send, still decides.
  */
-export const EARLY_TIP_SCRIPT = `(function(){var a="${EARLY_TIP_ATTRIBUTE}",k="${EARLY_TIP_TAKEN_ATTRIBUTE}",p="${EARLY_TIP_PROPERTY}",L=${EARLY_TIP_LIMIT_MS};function look(){var b=document.querySelectorAll("["+k+"]");for(var i=0;i<b.length;i++){b[i].removeAttribute(k);b[i].removeAttribute("aria-busy")}}function clear(){self[p]=null;look()}document.addEventListener("click",function(e){var t=e.target,b=t&&t.closest?t.closest("button["+a+"]"):null;if(!b||b.getAttribute("aria-disabled")==="true")return;e.preventDefault();e.stopPropagation();var r=self[p];if(r&&Date.now()-r.at<L)return;var c=parseInt(b.getAttribute(a),10);if(!(c>0))return;var n={at:Date.now(),cents:c,path:location.pathname};self[p]=n;b.setAttribute(k,"");b.setAttribute("aria-busy","true");setTimeout(function(){if(self[p]===n)look()},L)},true);addEventListener("pagehide",clear);addEventListener("pageshow",function(e){if(e.persisted)clear()})})();`
+export const EARLY_TIP_MAX_CENTS = 1_000_000
 
-/** Whether a value is a record the script made. */
+/**
+ * Runs inline in the shell's pre-paint script tag (with its nonce), before
+ * the dock is parsed. Plain ES5; never throws. Keep it small.
+ * - It acts only on a button that states an amount (digits only, at most
+ *   `EARLY_TIP_MAX_CENTS`) and is not marked unavailable (`aria-disabled`);
+ *   any other click goes on as it would.
+ * - It holds one press at a time: a second within the limit goes no
+ *   further, so taps do not stack.
+ * - At the limit it gives back only its own press's look.
+ */
+export const EARLY_TIP_SCRIPT = `(function(){var a="${EARLY_TIP_ATTRIBUTE}",k="${EARLY_TIP_TAKEN_ATTRIBUTE}",p="${EARLY_TIP_PROPERTY}",L=${EARLY_TIP_LIMIT_MS},M=${EARLY_TIP_MAX_CENTS};function look(b){b.removeAttribute(k);b.removeAttribute("aria-busy")}function clear(){self[p]=null;var b=document.querySelectorAll("["+k+"]");for(var i=0;i<b.length;i++)look(b[i])}document.addEventListener("click",function(e){var t=e.target,b=t&&t.closest?t.closest("button["+a+"]"):null;if(!b||b.getAttribute("aria-disabled")==="true")return;var v=b.getAttribute(a)||"";if(!/^[1-9][0-9]{0,6}$/.test(v))return;var c=+v;if(c>M)return;e.preventDefault();e.stopPropagation();var r=self[p];if(r&&Date.now()-r.at<L)return;var n={at:Date.now(),cents:c,path:location.pathname};self[p]=n;b.setAttribute(k,"");b.setAttribute("aria-busy","true");setTimeout(function(){if(self[p]===n)look(b)},L)},true);addEventListener("pagehide",clear);addEventListener("pageshow",function(e){if(e.persisted)clear()})})();`
+
+/** Whether `path` is exactly a pathname of this origin: no query, no
+ * hash, no other host. */
+function isOwnPathname(path: string): boolean {
+  if (!path.startsWith('/') || path.startsWith('//')) return false
+  if (typeof location === 'undefined') return false
+  try {
+    const url = new URL(path, location.origin)
+    return url.origin === location.origin && url.pathname === path
+  } catch {
+    return false
+  }
+}
+
+/** Whether a value is a record the script made, in this document, now. */
 function isEarlyTip(value: unknown): value is EarlyTip {
   if (!value || typeof value !== 'object') return false
   const { at, cents, path } = value as Record<string, unknown>
+  const pageStart =
+    typeof performance === 'undefined' ? 0 : performance.timeOrigin
   return (
     typeof at === 'number' &&
     Number.isFinite(at) &&
-    at > 0 &&
+    at <= Date.now() &&
+    at >= Math.floor(pageStart) &&
     typeof cents === 'number' &&
-    Number.isInteger(cents) &&
+    Number.isSafeInteger(cents) &&
     cents > 0 &&
+    cents <= EARLY_TIP_MAX_CENTS &&
     typeof path === 'string' &&
-    path.startsWith('/')
+    isOwnPathname(path)
   )
 }
 
