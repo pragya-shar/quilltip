@@ -314,7 +314,7 @@ describe('an intent is validated, bounded and expires', () => {
       }
     })
 
-    it('a session from another tab before the take: not created (Q4)', () => {
+    it('a session from another tab before the take: not created', () => {
       saveIntent(tip, 1_000)
       markIntentSignedIn(1_100, { created: true })
       onStorageChange({ key: '__convexAuthJWT_backend' })
@@ -330,7 +330,7 @@ describe('an intent is validated, bounded and expires', () => {
       expect(takeIntentWithOrigin('tip', tip.path, 3_200)?.created).toBe(false)
     })
 
-    it('a cleared intent ends the create: a record planted after it, even with the old token, is not created (Q5)', () => {
+    it('a cleared intent ends the create: a record planted after it, even with the old token, is not created', () => {
       saveIntent(tip, 1_000)
       markIntentSignedIn(1_100, { created: true })
       const token = kept().createdBy
@@ -340,7 +340,7 @@ describe('an intent is validated, bounded and expires', () => {
       expect(takeIntentWithOrigin('tip', tip.path, 1_300)?.created).toBe(false)
     })
 
-    it('a take that finds nothing uses the create up (Q6)', () => {
+    it('a take that finds nothing uses the create up', () => {
       saveIntent(tip, 1_000)
       markIntentSignedIn(1_100, { created: true })
       expect(takeIntentWithOrigin('keep', tip.path, 1_200)).toBeNull()
