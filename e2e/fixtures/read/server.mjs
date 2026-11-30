@@ -10,6 +10,7 @@ import path from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { buildIconSprite } from '../../../system/iconSprite.ts'
 import { READING_INPUT_SCRIPT } from '../../../components/read/readingInput.ts'
+import { EARLY_TIP_SCRIPT } from '../../../shell/earlyTip.ts'
 
 const PORT = Number(process.env.READ_FIXTURE_PORT ?? 4220)
 const here = import.meta.dirname
@@ -88,6 +89,17 @@ const jsName = [...outputs.keys()].find((n) => n.endsWith('.js'))
 const cssName = [...outputs.keys()].find((n) => n.endsWith('.css'))
 
 const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>Quilltip read fixture</title><script>${READING_INPUT_SCRIPT}</script><link rel="stylesheet" href="/${cssName}"></head><body><div id="root"></div><script>window.__READ_BODY__=${JSON.stringify(body)}</script><script type="module" src="/${jsName}"></script></body></html>`
+
+// `?early=1`: the page as the server sends it before the scripts run. The
+// dock's tip button is in the HTML with the amount the first paint states,
+// and the shell's early-tip script holds a press on it (shell/earlyTip.ts)
+// until the bar mounts and takes it.
+const earlyPage = page
+  .replace('</head>', `<script>${EARLY_TIP_SCRIPT}</script></head>`)
+  .replace(
+    '<div id="root"></div>',
+    '<div id="root"><div class="qt-read__dock"><div class="qt-read__control"><div class="qt-tip"><button type="button" class="qt-tip__button" data-early-tip="100">Tip Tomás $1</button></div></div></div></div>'
+  )
 
 // The sentence vectors page (`/vectors`): each case, and the rendered HTML
 // of the cases with one block, for the view's path in the browser.
@@ -214,9 +226,12 @@ Bun.serve({
         },
       })
     if (url.pathname === '/' || url.pathname === ARTICLE_PATH)
-      return new Response(page, {
-        headers: { 'Content-Type': 'text/html; charset=utf-8' },
-      })
+      return new Response(
+        url.searchParams.get('early') === '1' ? earlyPage : page,
+        {
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        }
+      )
     return new Response('Not found', { status: 404 })
   },
 })

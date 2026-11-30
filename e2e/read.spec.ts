@@ -2867,3 +2867,75 @@ test('a failed kept-lines read keeps the article and tipping', async ({
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
   await expect(page.locator('mark.qt-mark[data-state="kept"]')).toHaveCount(0)
 })
+
+/** Opens the page as the server sends it, with its script held back until
+ * `release` is called: the dock's tip button is there, React is not. */
+async function openBeforeScripts(page: Page) {
+  let release!: () => void
+  const gate = new Promise<void>((done) => (release = done))
+  await page.route(VIDEO_HOST, (route) => route.abort())
+  await page.route(/\/[^/?]+\.js(\?|$)/, async (route) => {
+    await gate
+    await route.continue()
+  })
+  // A module script runs before DOMContentLoaded, so held back it holds
+  // that event too: wait for the navigation only.
+  await page.goto(`${ARTICLE_PATH}?run=${run}&early=1`, { waitUntil: 'commit' })
+  const button = page.locator('.qt-tip__button[data-early-tip]')
+  await expect(button).toBeVisible()
+  // A real press at the button, with no wait for animation frames: WebKit
+  // gives none while the page's script is held back.
+  const tap = async () => {
+    const box = (await button.boundingBox())!
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  }
+  return { button, release, tap }
+}
+
+test('a tip pressed before the page scripts run is held, looks taken, and is sent once', async ({
+  page,
+}) => {
+  const { button, release, tap } = await openBeforeScripts(page)
+  await tap()
+  // Taken from the press: a second tap cannot stack.
+  await expect(button).toHaveAttribute('data-early-taken', '')
+  await expect(button).toHaveAttribute('aria-busy', 'true')
+  await tap()
+  release()
+  await expect(
+    page.getByRole('heading', { level: 1, name: TITLE })
+  ).toBeVisible()
+  await expect
+    .poll(async () => (await server(page)).accepted.length, { timeout: 8000 })
+    .toBe(1)
+  await page.waitForTimeout(500)
+  expect((await server(page)).accepted).toHaveLength(1)
+  expect((await server(page)).accepted[0]!.cents).toBe(100)
+})
+
+test('a tip pressed before the scripts, with the scripts later than its limit, is not sent and the bar says so', async ({
+  page,
+}) => {
+  const { release, tap } = await openBeforeScripts(page)
+  await tap()
+  await page.waitForTimeout(3200)
+  release()
+  await expect(page.locator('.qt-read__dock')).toContainText('Nothing sent', {
+    timeout: 8000,
+  })
+  expect((await server(page)).accepted).toHaveLength(0)
+})
+
+test('a tip pressed before the scripts for another amount is not sent and the bar says so', async ({
+  page,
+}) => {
+  const { button, release, tap } = await openBeforeScripts(page)
+  // The server's page stated $2; by the time the bar is ready it states $1.
+  await button.evaluate((b) => b.setAttribute('data-early-tip', '200'))
+  await tap()
+  release()
+  await expect(page.locator('.qt-read__dock')).toContainText('Nothing sent', {
+    timeout: 8000,
+  })
+  expect((await server(page)).accepted).toHaveLength(0)
+})

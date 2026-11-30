@@ -23,7 +23,8 @@ import { openSignIn, signInHref } from '@/shell/signIn'
 import { preloadSheet } from '@/shell/sheets/loadSheet'
 import { warmSheet } from '@/shell/sheets/preload'
 import { useBalanceReading } from '@/shell/balance'
-import { useEarlyPress } from '@/hooks/read/useEarlyPress'
+import { EARLY_PRESS_LIMIT_MS, useEarlyPress } from '@/hooks/read/useEarlyPress'
+import { takeEarlyTip } from '@/shell/earlyTip'
 // The store only (a first load may hold it): the session a press is made in.
 import { formatMoney } from '@/lib/payments/money'
 import { paymentsStore } from '@/lib/payments/store'
@@ -214,13 +215,10 @@ function sameLine(a: ChosenLine | null, b: ChosenLine | null) {
 
 /** The Pocket's add-money sheet (`ADD_MONEY_SHEET`), with the tip it is
  * for; the balance until the Pocket has registered it. */
-function openAddMoney(need: Money | null, keepLine: (() => void) | null) {
+function openAddMoney(need: Money | null) {
   // Registered or declared lazily (shell/sheets/pocket.ts): either opens.
   if (sheetFor('add-money') || declaredSheet('add-money'))
-    sheetStack.open('add-money', {
-      ...(need ? { need } : {}),
-      ...(keepLine ? { keepLine } : {}),
-    })
+    sheetStack.open('add-money', need ? { need } : {})
   else sheetStack.open('pocket')
 }
 
@@ -260,6 +258,8 @@ export function TipBar({
   // then handed to it once (`early.take`), or dropped (`useEarlyPress`).
   const early = useEarlyPress<ChosenLine | null>()
   const router = useRouter()
+  // Mounted: a press held before the page scripts ran has been taken.
+  const [wired, setWired] = useState(false)
   // Until the money layer's code has loaded, the server's first paint.
   const firstTip = useMemo(
     () => firstPaintTip(firstPaint, early.missed),
@@ -353,6 +353,23 @@ export function TipBar({
   // account that signed out in another tab locks nothing.
   const locks = busy && !signedOut
   useEffect(() => onLockChange(locks), [locks, onLockChange])
+
+  // The amount the first paint's button carries for the shell's hold of a
+  // press made before the page scripts ran: only in the server and the
+  // hydration render (before the live code and before mount, so both
+  // renders agree), only on the idle face of a reader not signed out, and
+  // only a positive whole number of cents, the amount the bar would send.
+  const firstCents = tip.amount?.cents
+  const earlyCents =
+    !wired &&
+    !live &&
+    !signedOut &&
+    state.phase === 'idle' &&
+    typeof firstCents === 'number' &&
+    Number.isInteger(firstCents) &&
+    firstCents > 0
+      ? firstCents
+      : undefined
 
   const pressed = useRef<{ passage: ChosenLine | null; at: number } | null>(
     null
@@ -523,14 +540,6 @@ export function TipBar({
   useEffect(() => {
     if (signedOut) void intents().catch(() => {})
   }, [signedOut])
-  // Add money's "Keep this line": the same as Keep under the line.
-  const keepFromSheet =
-    passage && !kept
-      ? () => {
-          if (!signedOut) return onKeepChange(true)
-          signInWith('keep', signInHref(returnTo))
-        }
-      : null
   const linePassage = passage
     ? {
         text: passage.text,
@@ -819,7 +828,7 @@ export function TipBar({
         variant="primary"
         icon={TipIcon}
         block
-        onClick={() => openAddMoney(need, keepFromSheet)}
+        onClick={() => openAddMoney(need)}
       >
         {need ? `Add money to tip ${short(need).display}` : 'Add money'}
       </Button>
@@ -847,6 +856,9 @@ export function TipBar({
         amounts={tip.amounts.map(short)}
         onAmountChange={tip.setAmount}
         onTip={press}
+        // Until the bar is mounted, a press before the page scripts is held
+        // by the shell for the amount the first paint states.
+        earlyPress={earlyCents}
         // After a tip that could not be confirmed here: the main button
         // opens Balance, and tipping again is the reader's separate choice.
         onShowBalance={() => sheetStack.open('pocket')}
@@ -856,7 +868,7 @@ export function TipBar({
           void tip.tipAgain?.()
           if (tip.amount) press(tip.amount)
         }}
-        onAddMoney={() => openAddMoney(need, keepFromSheet)}
+        onAddMoney={() => openAddMoney(need)}
         recipient={article.writer.name}
         recipientFirstName={article.writer.firstName}
         target={passage ? 'passage' : 'article'}
@@ -950,6 +962,44 @@ export function TipBar({
     // `drop` is stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session])
+  // A press the shell held before the page scripts ran (shell/earlyTip.ts):
+  // taken once, on mount, through the early-press path, so every guard of
+  // a press applies, with its limit counted from the real press. From here
+  // the button is the bar's own (`wired`). A press on the first paint is
+  // an article tip: it is recorded with no line, so a line chosen by the
+  // hand-over (a restored selection) ends it in words, never a line tip.
+  useEffect(() => {
+    // On every mount, whatever the bar shows: the shell's hold is taken,
+    // and the first paint's button stops carrying the amount.
+    const held = takeEarlyTip()
+    setWired(true)
+    if (!held) return
+    const now = Date.now()
+    // Only a press on this article's page, made in this document (not
+    // before it began, not in the future): anything else is not this
+    // press, and is let go without a word.
+    if (
+      held.path !== window.location.pathname ||
+      held.path !== article.href ||
+      held.at > now ||
+      held.at < performance.timeOrigin
+    )
+      return
+    // Made here, but past the early-press limit: nothing is sent, and the
+    // bar says so.
+    if (now - held.at > EARLY_PRESS_LIMIT_MS) {
+      early.miss()
+      return
+    }
+    // The session as it is now, at the take.
+    paymentsStore.readSession()
+    const pair = paymentsStore.get().session
+    if (early.record(null, held.cents, pair, held.at))
+      pressed.current = { passage: null, at: held.at }
+    // Once, on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   // The money layer did not load: a taken press is dropped.
   useEffect(() => {
     if (liveFailed) early.drop()
@@ -977,7 +1027,12 @@ export function TipBar({
   // Tomás." (the button's own status may be out of view or not focused).
   const sentId = state.phase === 'sent' ? state.requestId : null
   useEffect(() => {
-    if (!sentId || state.phase !== 'sent') return
+    // Sent has given way: its words go, so the next accepted tip (the same
+    // words, the same amount) changes the region again and is said.
+    if (!sentId || state.phase !== 'sent') {
+      setSaid((now) => (now.startsWith('Sent ') ? '' : now))
+      return
+    }
     setSaid(
       `Sent ${formatMoney(state.amount.cents, { short: true })}. You tipped ${article.writer.firstName}.`
     )
@@ -987,6 +1042,10 @@ export function TipBar({
 
   const showsMoney =
     !signedOut && reading.auth === 'signed-in' && reading.status === 'ready'
+  // Away from the article the bar draws no testnet line of its own: with
+  // no note given, the note is the testnet line, so amounts never show
+  // without it.
+  const dockNote = note ?? (away ? TESTNET_SENTENCE : null)
   const available = reading.available
 
   return (
@@ -1096,7 +1155,7 @@ export function TipBar({
           {control}
         </div>
       </div>
-      {note ? <p className="qt-read__dock-note">{note}</p> : null}
+      {dockNote ? <p className="qt-read__dock-note">{dockNote}</p> : null}
       <p className="qt-visually-hidden qt-read__said" role="status">
         {said}
       </p>
