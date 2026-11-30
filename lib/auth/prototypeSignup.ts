@@ -1,5 +1,6 @@
 import { z } from '@/lib/zod'
 import { registerSchema } from '@/lib/validations/auth'
+import { PROFILE_NAME_MAX_LENGTH } from '@/lib/profile/profileRules'
 
 const existingFields = registerSchema.shape
 export const prototypeSignupSchema = z.object({
@@ -7,7 +8,10 @@ export const prototypeSignupSchema = z.object({
     .string()
     .trim()
     .min(1, 'Add the name you’d like people to see.')
-    .max(80, 'Use at most 80 characters.'),
+    .max(
+      PROFILE_NAME_MAX_LENGTH,
+      `Use at most ${PROFILE_NAME_MAX_LENGTH} characters.`
+    ),
   email: existingFields.email,
   password: existingFields.password,
 })

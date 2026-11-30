@@ -2,6 +2,7 @@ import { v } from 'convex/values'
 import { internal } from './_generated/api'
 import { internalAction, internalQuery } from './_generated/server'
 import { articleEmbedSources, articleImageSources } from './lib/articleImages'
+import { requireCompletePage } from './lib/completePage'
 import { youtubeVideoId } from '../lib/articles/youtubeVideo'
 import {
   isAllowedImageSource,
@@ -27,7 +28,15 @@ import {
  * argument.
  */
 
-const PAGE_SIZE = 10
+/**
+ * Rows per page, for articles and for users. A row is at most 1 MiB, and a
+ * query may read 16 MiB. Eight rows of the maximum size take at most half of
+ * that, which leaves the other half for the query's own other reads (index
+ * entries, the page cursor) and for a read added later, the same rule as the
+ * user text counts (#946). A page Convex did not read in full stops the
+ * count (`requireCompletePage`).
+ */
+export const IMAGE_HOST_PAGE_SIZE = 8
 
 const counts = v.array(
   v.object({
@@ -118,7 +127,11 @@ export const avatarHostPage = internalQuery({
     isDone: v.boolean(),
   }),
   handler: async (ctx, { cursor }) => {
-    const page = await ctx.db.query('users').paginate({ cursor, numItems: 100 })
+    const page = requireCompletePage(
+      await ctx.db
+        .query('users')
+        .paginate({ cursor, numItems: IMAGE_HOST_PAGE_SIZE })
+    )
     const tally = new Map<string, { allowed: number; refused: number }>()
     for (const user of page.page) {
       if (!user.avatar?.trim()) continue
@@ -150,9 +163,11 @@ export const imageHostPage = internalQuery({
     isDone: v.boolean(),
   }),
   handler: async (ctx, { cursor }) => {
-    const page = await ctx.db
-      .query('articles')
-      .paginate({ cursor, numItems: PAGE_SIZE })
+    const page = requireCompletePage(
+      await ctx.db
+        .query('articles')
+        .paginate({ cursor, numItems: IMAGE_HOST_PAGE_SIZE })
+    )
     const images: Tally = new Map()
     const covers: Tally = new Map()
     let published = 0
