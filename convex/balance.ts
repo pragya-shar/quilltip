@@ -14,7 +14,7 @@ import type { Id } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
 import { practiceConfig } from './lib/practiceConfig'
-import { countsAsGiven } from './lib/practiceTotals'
+import { openedPractice } from './lib/practiceTotals'
 import { waitsForIndex } from './practiceStore'
 import { cachedChainConfig, tabStateClock } from './lib/chain/tabReadiness'
 import {
@@ -89,10 +89,9 @@ async function practiceStatus(
     .query('practiceGrants')
     .withIndex('by_user', (q) => q.eq('userId', userId))
   for await (const g of grants) {
-    // A first grant closed as unknown counts as landed (`countsAsGiven`).
-    if (g.kind === 'session' && g.status !== 'pending' && countsAsGiven(g)) {
-      started = true
-    }
+    // Sent, or closed as unknown and proven by the Tab (`openedPractice`):
+    // what the daily and key grants accept as started.
+    if (openedPractice(g)) started = true
     if (waitsForIndex(g)) grantWaiting = true
   }
   let grantsOn = true
