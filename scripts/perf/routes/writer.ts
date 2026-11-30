@@ -6,15 +6,16 @@ export const routes: PerfRoutes = {
   // The writer page. It replaces the legacy writer page; its first load
   // carries the article view's tip bar for the dock. Its budget is its
   // account (FirstLoadAccount in ./types): the base measured on a local
-  // production build of 8651d2b1 (merged with the base at e21569ae, whose
-  // tip bar grew this route by 1 KB), and 1 KB of room. CI's first-load job
-  // checks it on every push.
+  // production build of 6fc0940c: merged with the base at 8c5f4dd7, whose
+  // tip bar and money layer grew this route, and with the dock's payout
+  // address. Plus 1 KB of room. CI's first-load job checks it on every
+  // push.
   firstLoad: [
     {
       route: '/[username]',
-      budgetKb: 193.5,
+      budgetKb: 194.4,
       access: 'public',
-      account: { baseKb: 192.5, measuredAt: '8651d2b1' },
+      account: { baseKb: 193.4, measuredAt: '6fc0940c' },
     },
   ],
   // A pushed screen: the shell's back link (a plain link to Today) is its
