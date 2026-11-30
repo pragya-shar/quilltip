@@ -316,6 +316,13 @@ export function TipBar({
   // pause, not a refusal with Try again, until the next press or the pause
   // ends.
   const paused = tip.unavailable === 'price-paused'
+  const newTipsOff = stopped || paused
+  const showDisabledTip =
+    newTipsOff &&
+    (state.phase === 'idle' ||
+      state.phase === 'needs-funds' ||
+      state.phase === 'offline' ||
+      (state.phase === 'failed' && !checking))
   const pausedAtPress = state.phase === 'failed' && state.code === PRICE_STOP
   const [pauseMet, setPauseMet] = useState(false)
   // The shell's store knows the session and the balance before the layer
@@ -421,6 +428,7 @@ export function TipBar({
   const lastRequest = useRef<string | null>(null)
   /** Sends through the controller, for the line captured at the press. */
   const send = (line: ChosenLine | null) => {
+    if (newTipsOff) return
     pressed.current = { passage: line, at: Date.now() }
     setPauseMet(false)
     lastRequest.current = null
@@ -437,7 +445,7 @@ export function TipBar({
     if (early.pending) return
     // Nothing new while the article's state is unknown (a "Try again"
     // after a refusal included).
-    if (closed) return
+    if (closed || newTipsOff) return
     // A double press is not two tips. (The second tap of a double tap that
     // closed a sheet above the bar is held by the shell's press guard.)
     if (pressed.current && now - pressed.current.at < PRESS_GUARD_MS) return
@@ -839,7 +847,7 @@ export function TipBar({
         </button>
       </p>
     )
-  } else if (tip.unavailable === 'device') {
+  } else if (!showDisabledTip && tip.unavailable === 'device') {
     // A balance, and this device is not set up to tip from it: one press,
     // never a control that cannot be pressed. It leads to the set-up, or,
     // on a browser that cannot hold a protected key (`keyHold` 'no'), to
@@ -869,7 +877,10 @@ export function TipBar({
           : `${balance?.deviceKind === 'expired' ? 'Renew to tip' : 'Set up to tip'}${amount ? ` ${short(amount).display}` : ''}`}
       </Button>
     )
-  } else if (tip.unavailable === 'no-balance' || tip.blocked === 'balance') {
+  } else if (
+    !showDisabledTip &&
+    (tip.unavailable === 'no-balance' || tip.blocked === 'balance')
+  ) {
     // Not enough balance, before any press: a way forward, with the need.
     held = (
       <Button
@@ -881,7 +892,7 @@ export function TipBar({
         {need ? `Add money to tip ${short(need).display}` : 'Add money'}
       </Button>
     )
-  } else if (tip.blocked === 'price') {
+  } else if (!showDisabledTip && tip.blocked === 'price') {
     held = (
       <p className="qt-read__dock-line">
         Dollar amounts are not available right now, so tipping is paused.
@@ -903,9 +914,9 @@ export function TipBar({
           if (state.phase === 'failed' && state.final) setStoppedOn(article.id)
           tip.reset()
         }}
-        state={shownState}
+        state={showDisabledTip ? { phase: 'idle' } : shownState}
         // After Keep reading: the usual button, which takes no press.
-        disabled={(stopped || paused) && state.phase === 'idle'}
+        disabled={showDisabledTip}
         hold={state.phase === 'holding' ? (tip.hold ?? null) : null}
         amount={tip.amount ? short(tip.amount) : null}
         amounts={tip.amounts.map(short)}
@@ -919,15 +930,19 @@ export function TipBar({
         onShowBalance={() => sheetStack.open('pocket')}
         // Tipping again is an ordinary press: the bar's guard, target
         // check and line capture all apply.
-        onTipAgain={() => {
-          void tip.tipAgain?.()
-          if (tip.amount) press(tip.amount)
-        }}
+        onTipAgain={
+          newTipsOff
+            ? undefined
+            : () => {
+                void tip.tipAgain?.()
+                if (tip.amount) press(tip.amount)
+              }
+        }
         onAddMoney={() => openAddMoney(need)}
         recipient={article.writer.name}
         recipientFirstName={article.writer.firstName}
         target={passage ? 'passage' : 'article'}
-        unavailable={words}
+        unavailable={showDisabledTip ? null : words}
         // Before the layer has loaded there is one amount and no other.
         allowOther={live !== null}
       />
@@ -953,6 +968,7 @@ export function TipBar({
   // is: through the same path as a press now, if the bar would send one,
   // and only for the amount and the line the button stated at the press.
   const sendable =
+    !newTipsOff &&
     !signedOut &&
     !notTippable &&
     !closed &&
@@ -965,7 +981,7 @@ export function TipBar({
     // This device is not set up: the press was the device button's, so it
     // gets that button's one end (a wait for the key check, the choices, or
     // the set-up), never a silent drop.
-    if (tip.unavailable === 'device' && !signedOut && !closed) {
+    if (tip.unavailable === 'device' && !newTipsOff && !signedOut && !closed) {
       paymentsStore.readSession()
       if (!early.take(paymentsStore.get().session)) return
       if (live.keyHold === 'checking') waitForKey()
@@ -1097,7 +1113,14 @@ export function TipBar({
     const before = wasPaused.current
     wasPaused.current = paused
     if (paused && !before && pauseWords) setSaid(pauseWords.before)
-    if (!paused && before) setPauseMet(false)
+    if (!paused && before) {
+      setPauseMet(false)
+      setSaid((message) =>
+        message === pauseWords?.before || message === pauseWords?.atPress
+          ? ''
+          : message
+      )
+    }
   }, [paused, pauseWords])
   // An accepted tip is said once in the same region: "Sent $1. You tipped
   // Tomás." (the button's own status may be out of view or not focused).
@@ -1127,11 +1150,11 @@ export function TipBar({
   // can change (after Keep reading), or the price pause.
   const offSaid = signedOut
     ? null
-    : stopped && state.phase === 'idle'
+    : stopped && showDisabledTip
       ? TIP_FINAL_REFUSAL_SHORT
       : pauseMet
         ? (pauseWords?.atPress ?? null)
-        : paused && state.phase === 'idle'
+        : paused && showDisabledTip
           ? (pauseWords?.before ?? null)
           : null
   const balanceOffered =

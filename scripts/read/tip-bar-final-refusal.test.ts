@@ -299,7 +299,7 @@ describe('the price pause', () => {
     const back = controller({ target: ARTICLE_TARGET })
     render({ live: live(back) })
     expect(stoppedLine()).toBeNull()
-    expect(said()).toBe(PRICE_PAUSE_WORDS)
+    expect(said()).toBe('')
     expect(tipButton().getAttribute('aria-disabled')).toBeNull()
     act(() => tipButton().click())
     expect(back.tip).toHaveBeenCalledTimes(1)
@@ -352,4 +352,41 @@ describe('the price pause', () => {
     render({ live: live(controller({ target: ARTICLE_TARGET })) })
     expect(stoppedLine()).toBeNull()
   })
+})
+
+it('keeps an earlier failed line from retrying after Keep reading stops this article', () => {
+  const failedLine = controller({ target: lineTarget(LINE), state: ORDINARY })
+  render({ chosen: LINE, live: live(failedLine) })
+  const failedArticle = controller({
+    target: { kind: 'article', articleId: ARTICLE_ID } as never,
+    state: FINAL,
+  })
+  render({ chosen: null, live: live(failedArticle) })
+  keepReading(failedArticle)
+  render({ chosen: LINE, live: live(failedLine) })
+  act(() => vi.advanceTimersByTime(2000))
+  act(() => tipButton().click())
+  expect(failedLine.tip).not.toHaveBeenCalled()
+})
+
+it('updates the live region for a second pause after recovery on the same article', () => {
+  const idle = controller({
+    target: { kind: 'article', articleId: ARTICLE_ID } as never,
+  })
+  const paused = controller({ ...idle, unavailable: 'price-paused' as never })
+  render({ live: live(paused) })
+  const region = host.querySelector('.qt-read__said')!
+  expect(region.textContent).toBe(PRICE_PAUSE_WORDS)
+  render({ live: live(idle) })
+  expect(stoppedLine()).toBeNull()
+  const changes = new MutationObserver(() => {})
+  changes.observe(region, {
+    childList: true,
+    characterData: true,
+    subtree: true,
+  })
+  render({ live: live(paused) })
+  expect(stoppedLine()?.textContent).toBe(PRICE_PAUSE_WORDS)
+  expect(changes.takeRecords().length).toBeGreaterThan(0)
+  changes.disconnect()
 })

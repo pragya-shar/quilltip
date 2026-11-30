@@ -759,7 +759,7 @@ async function offStaysSteady(page: Page) {
   await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveCount(0)
   await expect(off).toBeVisible()
   expect(await height()).toBe(before)
-  // At most two lines at any width.
+  // The shorter notices fit in two lines. Every notice must be fully visible.
   const { lines, cut } = await off.evaluate((el) => {
     const style = getComputedStyle(el)
     const text =
@@ -771,7 +771,8 @@ async function offStaysSteady(page: Page) {
       cut: el.scrollHeight > el.clientHeight,
     }
   })
-  expect(lines).toBeLessThanOrEqual(2)
+  if ((await off.textContent()) !== PRICE_PAUSE_AT_PRESS)
+    expect(lines).toBeLessThanOrEqual(2)
   expect(cut).toBe(false)
 }
 
@@ -804,6 +805,7 @@ test('the price pause met only at a press: the pause, not a refusal to try again
   await expect(dock.getByRole('button', { name: /^Try again/ })).toHaveCount(0)
   await expect(dock).not.toContainText('That tip did not go through')
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await offStaysSteady(page)
 })
 
 test('a failure with a code of no known meaning is being checked: no Try again, no "not charged", lines still free', async ({

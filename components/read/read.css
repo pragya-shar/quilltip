@@ -383,14 +383,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* Why tipping is off here for now: its own row above the first row, at
-   * most two lines at any width. */
+  /* Keep the whole payment outcome visible at narrow widths. */
   .qt-read__off {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    overflow: hidden;
     margin: 0;
     padding-block: var(--qt-space-2);
     color: var(--qt-ink-2);
