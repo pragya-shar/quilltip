@@ -161,11 +161,54 @@ still say `grant` when the grant then refuses. The sheet's words for each:
 | The passkey account's deploy takes more than 10 minutes                                                                 | The session window starts at the passkey step                                                          | `SIGN_IN_AGAIN`: a second passkey prompt                                     |
 | A time-based condition changes while nothing is written: the price becomes stale, or a sent grant passes the index wait | A query is rerun when its data or settings change, not by the clock, so a cached `grant` can stay      | `PRACTICE_PRICE_UNAVAILABLE` or `PRACTICE_NOT_READY`                         |
 
+## Practice money in cents
+
+A reader's practice money is counted in US cents (`practiceCents`): cents
+from confirmed grants, less the cents of granted-key tips accepted, settled,
+or the paid part of one not paid. The balance shows that figure exactly.
+The tokens behind it carry a margin for price moves:
+
+- The first grant sends the gift's cents plus `PRACTICE_PRICE_MARGIN_PCT`
+  (default 20, a whole number from 0 to 100) at that moment's price.
+- A daily grant sets the gift's tokens to all the cents left plus the
+  margin at that moment's price, reusing the tokens already there. It sends
+  the difference, or nothing when the tokens already cover it or the
+  difference is below `PRACTICE_MIN_GRANT_STROOPS` (default 10000000, the
+  Tab's `min_deposit`). A grant that sends nothing still adds its cents,
+  and closes with nothing to index (no never-indexed alert).
+- Readiness fails (`min_grant_below_min_deposit`) when
+  `PRACTICE_MIN_GRANT_STROOPS` is below the Tab's `min_deposit`, since the
+  Tab would refuse a top-up between the two.
+- A granted tip must fit both the cents left and the gift's tokens. A tip
+  within the cents whose tokens no longer fit (the price fell past the
+  margin) is refused with `TAB_GIFT_TOPPING_UP` until the next grant.
+- The budgets and caps above count the stroops actually sent, and the
+  readiness checks and the signed-out offer size a first grant as the gift
+  plus the margin.
+- A money grant waits while one of the reader's money grants is not yet
+  seen by the index (pending, or sent and not indexed): the gift's mirror
+  does not show those tokens yet, so a top-up would send them again. The
+  answer is `PRACTICE_INDEX_WAITING` ("Waiting for Stellar testnet to
+  confirm your last practice money."): nothing is held, so ask again once
+  the last grant is seen. It is never `PRACTICE_PENDING`, which means a
+  reservation the server sends. Only a daily grant can meet this: a first
+  grant has no grant before it.
+- A sent grant never indexed whose alert an operator acknowledged no longer
+  makes the reader wait. It is counted as landed, the safe side for the
+  treasury: its amount is added to the gift's tokens when the next top-up
+  is sized, so the top-up does not send those tokens again.
+- A grant that was closed as failed and then found to have landed (its
+  event seen) closes as sent and counts its cents, on both paths: the
+  reconciler's `fail` and the indexer's match.
+- Precision. Spent cents sit on a 1/10,000-cent grid computed in floating
+  point (`roundCents`). `tokensFor` rounds the price to millionths of a dollar: at most half a millionth, so about 4 parts per million of the tokens at a price near 0.13 USD (more at a lower price), well inside the margin.
+
 ## The gift and the Tab's minimum deposit
 
 The Tab refuses a gift below its `min_deposit` (1 XLM on testnet). Readiness
-reads `config()` and fails (`gift_below_min_deposit`) when
-`PRACTICE_GIFT_CENTS` at the cached price is below it, and warns
+reads `config()` and fails (`gift_below_min_deposit`) when the first
+grant's tokens (`PRACTICE_GIFT_CENTS` plus the margin) at the cached price
+are below it, and warns
 (`gift_near_min_deposit`) when it is less than 25% above it, since a rise in
 the price makes the gift smaller in XLM. An unreadable `config` fails
 readiness (`config_unreadable`). For a first contact, set

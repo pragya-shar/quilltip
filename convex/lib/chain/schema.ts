@@ -415,6 +415,10 @@ export const tabTables = {
     acceptanceSignature: v.string(),
     acceptedAt: v.number(),
     settledEventId: v.optional(v.string()),
+    /** Signed by a granted key: its cents are practice money. */
+    granted: v.optional(v.boolean()),
+    /** The practice cents this receipt last counted as spent. */
+    giftCentsApplied: v.optional(v.number()),
     /**
      * The tip's US cents as the reader chose them, copied from the tip row at
      * acceptance so the money views read one table. Unset on receipts

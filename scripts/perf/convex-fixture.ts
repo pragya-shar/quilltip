@@ -3,6 +3,7 @@
 // without a backend or secrets. All text here is written for the fixture.
 
 import {
+  fallbackOpeningOf,
   firstSentence,
   minutesLeft,
   openingOf,
@@ -355,8 +356,55 @@ export function answerFixtureQuery(
     }
     case 'articles:getReadNextArticles':
       return { value: readNextFixture(args) }
+    case 'writerPage:page':
+      return { value: writerPageFixture(args) }
+    // No line of the fixture articles has a public count.
+    case 'passages:byWriter':
+      return { value: [] }
     default:
       return undefined
+  }
+}
+
+// --- The writer package's answers (writer page) ------------------------
+// `writerPage.page` for /fixture-writer: the writer's public fields and the
+// published fixture articles, newest first, in the query's shape.
+function writerPageFixture(args: QueryArgs) {
+  if (args.username !== writerHandle) return null
+  const limit = Math.max(1, Math.min(100, Number(args.limit) || 10))
+  const rows = [...publishedRows()].sort(
+    (a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0)
+  )
+  return {
+    writer: {
+      userId: FIXTURE_AUTHOR.id,
+      username: FIXTURE_WRITER,
+      name: FIXTURE_AUTHOR.name,
+      bio: 'Writes short stories about streets and the people on them.',
+      avatar: null,
+      // As its user read: no verified address.
+      payTo: null,
+    },
+    articles: rows.slice(0, limit).map((article) => {
+      // As the query: the opening, else the fallback, else no sentence.
+      const lead = (
+        openingOf(article.content) ?? fallbackOpeningOf(article.content)
+      )?.paragraphs[0]
+      return {
+        articleId: article._id,
+        slug: article.slug,
+        title: article.title,
+        href: `/${FIXTURE_WRITER}/${article.slug}`,
+        first: lead ? firstSentence(lead) : '',
+        readMinutes: article.readTime,
+        publishedAt: article.publishedAt ?? 0,
+        updatedAt: article.updatedAt,
+        ...(article.contentVersion !== undefined
+          ? { contentVersion: article.contentVersion }
+          : {}),
+      }
+    }),
+    more: rows.length > limit,
   }
 }
 

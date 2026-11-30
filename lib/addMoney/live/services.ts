@@ -59,18 +59,16 @@ import { FEE_CEILING_STROOPS } from '../fee'
 import { deviceKeyFor, deviceKeyStore } from '../deviceKey'
 import { readingFromSession } from '../operation'
 import { retiredKeyIds } from '../forgetKeys'
-import { clearSentHash, keysThatCount, sentKeyRequests } from '../keyRequests'
+import { keysThatCount, sentKeyRequests } from '../keyRequests'
 import {
   browserReservationDeps,
-  ScopeMismatch,
-  cancelReservation,
-  promoteReservation,
   keysNotToReuse,
-  releaseBound,
-  requestSettled,
-  reserveKey,
-  setupCheck,
-  type Reservation,
+  openKeySetup,
+  requestFailed,
+  scopeKeysBound,
+  type KeySetup,
+  type ScopeRefusal,
+  type SendAnswer,
 } from '../keyReservation'
 import { retireAfterBind } from '../retire'
 import type { LockManagerLike } from '@/lib/browser/crossTabLock'
@@ -323,7 +321,7 @@ export async function readDevice(
     serverKeys.map((k) => ({ keyId: k.keyId, publicKey: k.publicKey }))
   )
   // A key bound now needs no hold: its note guards it until it is cleared.
-  releaseBound(deps, tab, address, await boundKeys(deps, scope))
+  scopeKeysBound(tab, address, await boundKeys(deps, scope))
   const now = deps.now()
   await retireAfterBind({
     scope,
@@ -494,7 +492,7 @@ function useLiveReading(
   }, [session, tab, address, device, passkey, now, deps])
 }
 
-export { readerKeysLock, sentKeyLock } from '../keyReservation'
+export { readerKeysLock, setupLock } from '../keyReservation'
 
 /** Another page of this browser sent, or is sending, a device key. No Try
  * again: a new key now would be a second approval. */
@@ -505,15 +503,34 @@ const BUSY = 'Another Quilltip tab is busy with quick tips.'
 /** A request of this reader's may still register its key. */
 const CONFIRMING =
   'Quick tips on this device are still being confirmed. This usually takes a few minutes.'
+/** Another request of this page is setting up quick tips. */
+const THIS_PAGE =
+  'Quick tips are already being set up on this page. Finish that first.'
+/** The wallet's approval came back after the request's time bound (the
+ * setup ended at its deadline, or another page took it over after it):
+ * nothing was sent, and a new request may be. */
+const TOO_LATE =
+  'The approval came back too late, so nothing was sent. Try again and approve within a few minutes.'
+/** The note could not be saved: nothing was sent. Trying again may work;
+ * a second failure reads as a browser that cannot save (`noKeyHere`). */
+const NOT_NOTED =
+  'This browser could not save what quick tips need, so nothing was sent.'
 
-/** `cause`, for `cannot-keep`: no Web Locks, or a note that could not be
- * kept (no storage here). */
+/** `cause`, for `cannot-keep`: no Web Locks, or no storage here. `joined`:
+ * the attempt joined another one of this page. */
 function refusal(
-  result: Exclude<Reservation, 'reserved'>,
-  cause: 'no-lock' | 'no-storage' = 'no-lock'
+  result: ScopeRefusal | Exclude<SendAnswer, 'sent'>,
+  cause: 'no-lock' | 'no-storage' = 'no-lock',
+  joined = false
 ): StepError {
+  // Trying again may work: a lock not had, a request that ran out of time
+  // before it was sent, a note that could not be written.
   if (result === 'busy')
     return new StepError({ kind: 'refused', message: BUSY })
+  if (result === 'ended')
+    return new StepError({ kind: 'refused', message: TOO_LATE })
+  if (result === 'not-noted')
+    return new StepError({ kind: 'refused', message: NOT_NOTED })
   return new StepError({
     kind: 'refused',
     message:
@@ -521,7 +538,9 @@ function refusal(
         ? noKeyHere(cause)
         : result === 'confirming'
           ? CONFIRMING
-          : IN_PROGRESS,
+          : joined || result === 'this-page'
+            ? THIS_PAGE
+            : IN_PROGRESS,
     retry: false,
   })
 }
@@ -563,14 +582,7 @@ async function prepareOnServer(
   // No key is made where none can be reserved across pages, and nothing is
   // read for it.
   if (makesKey && !deps.locks()) throw refusal('cannot-keep')
-  // One setup at a time across open pages.
-  if (makesKey) {
-    const check = await setupCheck(deps, c.tabContractId, address, () =>
-      boundKeys(deps, scope)
-    )
-    if (check !== 'free')
-      throw refusal(check, deps.locks() ? 'no-storage' : 'no-lock')
-  }
+  if (makesKey && !deps.storage()) throw refusal('cannot-keep', 'no-storage')
   const clock = await deps.clock(c)
   if (op.kind === 'turn-off') {
     // Nothing is asked of the server here: turning off starts on the
@@ -647,59 +659,40 @@ export function createLiveServices(
   const { wallet } = deps
   const stopOnServer = (keyId: number) =>
     convex.mutation(api.tabs.prepareRevokeKey, { keyId })
-  /** Requests this page reserved a key for, by hash. A page whose sheet
-   * closed keeps the key's lock until the key is bound or the page closes:
-   * other pages are refused that key. */
-  const reserved = new Map<string, { key: string; reader: string }>()
-  /**
-   * Per request (by hash): the approvals still open for it, and whether
-   * its send has started. A request is let go only when neither holds: a
-   * stale wallet prompt that ends late never frees a request that a later
-   * attempt sent.
-   */
-  const flights = new Map<string, { approves: number; sending: boolean }>()
-  const flight = (hash: string) => {
-    let f = flights.get(hash)
-    if (!f) flights.set(hash, (f = { approves: 0, sending: false }))
-    return f
+  /** Each approval's place in the reader's key setup, kept with the
+   * signed call it returns (one scope per reader: `keyReservation.ts`). */
+  const setups = new WeakMap<object, KeySetup>()
+  /** The last setup step of this page could not save its note or record:
+   * a second failure in a row reads as a browser that cannot save. */
+  let notNotedBefore = false
+  const refuse = (
+    answer: ScopeRefusal | Exclude<SendAnswer, 'sent'>,
+    cause: 'no-lock' | 'no-storage',
+    joined = false
+  ): StepError => {
+    if (answer !== 'not-noted') return refusal(answer, cause, joined)
+    const twice = notNotedBefore
+    notNotedBefore = true
+    return twice ? refusal('cannot-keep', 'no-storage') : refusal(answer)
   }
-  /** Lets go of the request's reservation, unless it may still be sent. */
-  const releaseIfIdle = (hash: string, reader: string, publicKey: string) => {
-    const f = flights.get(hash)
-    if (f && (f.approves > 0 || f.sending)) return
-    flights.delete(hash)
-    if (!reserved.has(hash)) return
-    reserved.delete(hash)
-    cancelReservation(deps, deps.config().tabContractId, reader, publicKey)
-  }
-  /** Reserves a key for one request, or throws the refusal. */
-  const reserve = async (
+  /** Opens the reader's key setup for this request, or joins this page's
+   * open one, or throws the refusal. */
+  const openSetup = async (
     tab: string,
     reader: string,
-    source: string,
-    publicKey: string,
-    hash: string,
-    maxTime: number
-  ) => {
-    let result: Reservation
-    try {
-      result = await reserveKey(deps, {
-        tab,
-        reader,
-        source,
-        // Not sent yet: it counts only while this page holds the key.
-        request: { publicKey, hash, maxTime, approving: true },
-        bound: () =>
-          boundKeys(deps, { tabContractId: tab, readerAddress: reader }),
-      })
-    } catch (error) {
-      if (error instanceof ScopeMismatch)
-        throw new StepError({ kind: 'not-ours' })
-      throw error
-    }
-    if (result !== 'reserved')
-      throw refusal(result, deps.locks() ? 'no-storage' : 'no-lock')
-    reserved.set(hash, { key: publicKey.toLowerCase(), reader })
+    prepared: PreparedRequest
+  ): Promise<KeySetup> => {
+    const opened = await openKeySetup(deps, {
+      tab,
+      reader,
+      maxTime: prepared.maxTime,
+      ledgerOffset: prepared.ledgerOffset ?? 0,
+      bound: () =>
+        boundKeys(deps, { tabContractId: tab, readerAddress: reader }),
+    })
+    if (typeof opened === 'string')
+      throw refuse(opened, deps.locks() ? 'no-storage' : 'no-lock')
+    return opened
   }
   return {
     signer: 'wallet',
@@ -774,7 +767,10 @@ export function createLiveServices(
             kind: 'refused',
             message: 'Quilltip’s answer did not match this site’s network.',
           })
-        const maxTime = Math.floor(deps.now() / 1000) + OPERATION_TTL_SECONDS
+        // The time bound follows the ledger, as the network checks it.
+        const ledgerOffset = server.clock.closedAt - deps.now()
+        const maxTime =
+          Math.floor((deps.now() + ledgerOffset) / 1000) + OPERATION_TTL_SECONDS
         const built = await deps.assemble(
           tabContractCall({
             call: server.call,
@@ -800,6 +796,7 @@ export function createLiveServices(
           clock: server.clock,
           fee: { stroops: built.fee, paidBy: 'wallet' },
           maxTime,
+          ledgerOffset,
           payload: { kind: 'tx', xdr: built.xdr, hash: built.hash },
         }
       } catch (error) {
@@ -824,14 +821,6 @@ export function createLiveServices(
       // registration of the same public key a new key id with its own cap,
       // and until the indexer lists the first, the server cannot tell
       // (another tab, say, prepared with the same unsent key).
-      if (
-        prepared.key &&
-        keysNotToReuse(deps, c.tabContractId, address).has(
-          prepared.key.publicKey.toLowerCase()
-        ) &&
-        !reserved.has(payload.hash)
-      )
-        throw refusal('sent-elsewhere')
       if (prepared.key) {
         const held = await deps
           .keys()
@@ -841,6 +830,9 @@ export function createLiveServices(
           )
           .catch(() => null)
         if (!held) throw new StepError({ kind: 'not-ours' })
+        // Bound already: registered by an earlier request. The key store is
+        // shared by every tab at once, unlike the notes.
+        if (held.info.keyIds.length > 0) throw refusal('sent-elsewhere')
       }
       const current = wallet.getConnection()
       if (!current)
@@ -853,9 +845,10 @@ export function createLiveServices(
           expected: address,
           actual: current.address,
         })
-      // The key is reserved for this request before the wallet opens, so a
-      // reader never approves a key another page is sending.
+      // The reader's key setup opens here, before the wallet: one setup at
+      // a time per reader, in every tab.
       const key = prepared.key
+      let setup: KeySetup | null = null
       if (key) {
         // The envelope's own source: the reader the key is registered for.
         let source: string
@@ -865,36 +858,25 @@ export function createLiveServices(
           throw new StepError({ kind: 'envelope-changed' })
         }
         if (source !== address) throw new StepError({ kind: 'not-ours' })
-        await reserve(
-          c.tabContractId,
-          address,
-          source,
-          key.publicKey,
-          payload.hash,
-          prepared.maxTime
-        )
-      }
-      // This approval is open until it ends, one way or the other.
-      const open = key ? flight(payload.hash) : null
-      if (open) open.approves++
-      let ended = false
-      const end = () => {
-        if (!open || ended) return
-        ended = true
-        open.approves--
-      }
-      // Not sent after all: the reservation goes with it, unless another
-      // attempt still uses it.
-      const unreserve = () => {
-        end()
-        if (key) releaseIfIdle(payload.hash, address, key.publicKey)
+        setup = await openSetup(c.tabContractId, address, prepared)
+        // The key was made at prepare: another request may have sent it
+        // since.
+        if (
+          keysNotToReuse(deps, c.tabContractId, address).has(
+            key.publicKey.toLowerCase()
+          )
+        ) {
+          const joined = setup.joined
+          setup.leave()
+          throw refusal('sent-elsewhere', 'no-lock', joined)
+        }
       }
       let signedXdr: string
       try {
         signedXdr = (await wallet.signTransaction(payload.xdr, { address }))
           .signedTxXdr
       } catch (error) {
-        unreserve()
+        setup?.leave()
         throw asStep(error, address)
       }
       // Exactly what was shown, its fee included, or nothing is sent.
@@ -902,51 +884,52 @@ export function createLiveServices(
       try {
         hash = deps.parse(signedXdr, c).hash
       } catch {
-        unreserve()
+        setup?.leave()
         throw new StepError({ kind: 'envelope-changed' })
       }
       if (hash !== payload.hash) {
-        unreserve()
+        setup?.leave()
         throw new StepError({ kind: 'envelope-changed' })
       }
-      end()
-      return { requestId: prepared.requestId, kind: 'tx', signedXdr }
+      const signed = {
+        requestId: prepared.requestId,
+        kind: 'tx' as const,
+        signedXdr,
+      }
+      if (setup) setups.set(signed, setup)
+      return signed
     },
     async submit(signedCall, prepared) {
       const c = deps.config()
       if (signedCall.kind !== 'tx') throw new StepError({ kind: 'not-ours' })
       const { hash, source } = deps.parse(signedCall.signedXdr, c)
-      // From here the request may be sent: nothing lets it go but its own
-      // refusal or failure.
-      if (prepared.key) flight(hash).sending = true
-      // Reserved at the approval; a call that skipped it reserves now.
-      if (prepared.key && !reserved.has(hash))
-        await reserve(
-          c.tabContractId,
-          source,
-          source,
-          prepared.key.publicKey,
+      const key = prepared.key
+      let setup = setups.get(signedCall) ?? null
+      // Approved elsewhere in this page: the setup opens, or is joined, now.
+      if (key && !setup)
+        setup = await openSetup(c.tabContractId, source, prepared)
+      // One step before the send: the setup is still open, and the note is
+      // written. Nothing is sent otherwise.
+      if (key && setup) {
+        const answer = await setup.sent({
+          publicKey: key.publicKey,
           hash,
-          prepared.maxTime
-        )
-      const refused = () => {
-        if (!prepared.key) return
-        flights.delete(hash)
-        reserved.delete(hash)
-        cancelReservation(deps, c.tabContractId, source, prepared.key.publicKey)
+          maxTime: prepared.maxTime,
+        })
+        if (answer !== 'sent') {
+          const joined = setup.joined
+          setup.leave()
+          setups.delete(signedCall)
+          throw refuse(answer, 'no-lock', joined)
+        }
+        notNotedBefore = false
       }
-      // Sent from here on: the note counts even if this page closes.
-      if (
-        prepared.key &&
-        !promoteReservation(
-          deps,
-          c.tabContractId,
-          source,
-          prepared.key.publicKey
-        )
-      ) {
-        refused()
-        throw refusal('busy')
+      // A definite non-send: the note goes, and the setup ends.
+      const refused = () => {
+        if (!key || !setup) return
+        setup.notSent(key.publicKey)
+        setup.end()
+        setups.delete(signedCall)
       }
       for (let attempt = 0; attempt < 6; attempt++) {
         let result: { status: string; hash?: string }
@@ -962,7 +945,8 @@ export function createLiveServices(
           refused()
           throw new StepError({ kind: 'failed' })
         }
-        if (deps.now() + 2_000 > prepared.maxTime * 1000) break
+        const ledgerNow = deps.now() + (prepared.ledgerOffset ?? 0)
+        if (ledgerNow + 2_000 > prepared.maxTime * 1000) break
         await deps.wait(2_000)
       }
       refused()
@@ -986,12 +970,12 @@ export function createLiveServices(
         // Stopped in Quilltip either way.
       }
     },
-    drop(prepared, address) {
-      // A signature that came after the reader left is never sent: the
-      // key, and the reader's setup, are free again.
-      // Unless another attempt still approves or sends the same request.
-      if (!prepared.key || prepared.payload.kind !== 'tx') return
-      releaseIfIdle(prepared.payload.hash, address, prepared.key.publicKey)
+    drop(signed) {
+      // A signature that came after the reader left is never sent: this
+      // attempt leaves the setup, which ends with its last attempt.
+      const setup = setups.get(signed)
+      setups.delete(signed)
+      setup?.leave()
     },
     async retireAfterBind(address) {
       // A bound key needs no hold: its note guards it until it is cleared.
@@ -1001,9 +985,7 @@ export function createLiveServices(
           tabContractId: tab,
           readerAddress: address,
         })
-        for (const [hash, r] of reserved)
-          if (r.reader === address && bound.has(r.key)) reserved.delete(hash)
-        releaseBound(deps, tab, address, bound)
+        scopeKeysBound(tab, address, bound)
       } catch {
         // Kept until the page closes.
       }
@@ -1038,18 +1020,10 @@ export function createLiveServices(
       // Failed on the network: it never registered its key. A time-out only
       // means it was not seen by its time bound, so the note stays and the
       // key reads as confirming; a retry then uses a new key.
-      const r = reserved.get(hash)
-      if (result === 'FAILED' && !signal.aborted) {
-        clearSentHash(c.tabContractId, hash, deps.storage())
-        flights.delete(hash)
-        reserved.delete(hash)
-        if (r) cancelReservation(deps, c.tabContractId, r.reader, r.key)
-      }
-      // Confirmed, or no longer confirmable after a time-out: the setup is
-      // over, and other tabs may set up again. The key's hold stays until
-      // it is bound.
-      if (r && !signal.aborted && result !== 'FAILED')
-        requestSettled(deps, r.key, result)
+      // Confirmed: the setup stays open until the key is bound here.
+      // Timed out: until its deadline. Failed: it ends now.
+      if (result === 'FAILED' && !signal.aborted)
+        requestFailed(deps, c.tabContractId, hash)
       return result
     },
     now: () => deps.now(),
