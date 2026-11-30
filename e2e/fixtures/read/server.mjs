@@ -10,7 +10,7 @@ import path from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { buildIconSprite } from '../../../system/iconSprite.ts'
 import { READING_INPUT_SCRIPT } from '../../../components/read/readingInput.ts'
-import { EARLY_TIP_SCRIPT } from '../../../shell/earlyTip.ts'
+import { EARLY_TIP_SCRIPT } from '../../../shell/earlyTipScript.ts'
 
 const PORT = Number(process.env.READ_FIXTURE_PORT ?? 4220)
 const here = import.meta.dirname

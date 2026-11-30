@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { TAB_REFUSAL_CODES } from '@/lib/payments/failures'
+import { tipButtonLabel, tipNote } from '@/system/money/tip'
 import {
   phaseAfterReceipt,
   type AcceptedReceipt,
-  tipButtonLabel,
-  tipNote,
-} from '@/system/money/tip'
+} from '@/system/money/tipReceipt'
 import {
   TIP_OUTCOMES,
   phaseAfterFailure,

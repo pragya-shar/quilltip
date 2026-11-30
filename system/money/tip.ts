@@ -252,45 +252,6 @@ export const TIP_FINAL_REFUSAL_WORDS = `${TIP_FINAL_REFUSAL_SHORT} This tip did 
 export const TIP_UNCONFIRMED_WORDS =
   'This tip could not be confirmed here. It may have gone through. Balance lists every tip that went through.'
 
-/** The tip the reader chose, by identity: what a receipt must match. */
-export type TipIntent = { cents: number; writer: string; target: string }
-
-/** A receipt accepted for a tip's reference (the money layer reads it). */
-export type AcceptedReceipt = {
-  amount: MoneyValue
-  writer: string
-  target: string
-  /** How the screen names them: "Mara", "a line of “Twenty grams”". */
-  writerName: string
-  targetLabel: string | null
-}
-
-/**
- * After a duplicate reference, the receipt accepted for it decides. The
- * same amount, writer and article or line: Sent, with that receipt. Else
- * 'found': the receipt's own facts, nothing marked here and nothing shown
- * as sent to this article's writer.
- */
-export function phaseAfterReceipt(
-  intent: TipIntent,
-  receipt: AcceptedReceipt
-): TipControlPhase {
-  const same =
-    Math.round(receipt.amount.cents * 1e6) === Math.round(intent.cents * 1e6) &&
-    receipt.writer === intent.writer &&
-    receipt.target === intent.target
-  return same
-    ? { phase: 'sent', amount: receipt.amount }
-    : {
-        phase: 'found',
-        receipt: {
-          amount: receipt.amount,
-          writerName: receipt.writerName,
-          targetLabel: receipt.targetLabel,
-        },
-      }
-}
-
 /**
  * The phase the control draws: a `failed` phase that carries a code is
  * drawn by that code's outcome, so `state` can be the money layer's phase
@@ -319,17 +280,3 @@ export function phaseShown(
 
 /** Said once when the reader cancels a hold. */
 export const HOLD_CANCELLED = 'Cancelled. Nothing was sent.'
-
-/**
- * Cents from what a reader typed in "Other": "2", "2.5", "2.50", "$2.50",
- * and the decimal comma ("2,50"). Null for anything else, and for a
- * thousands separator ("1,000"), which would read as a decimal comma.
- * Limits are the money layer's to check.
- */
-export function centsFromInput(text: string): number | null {
-  const match = /^\$?\s*(\d{1,6})(?:[.,](\d{1,2}))?$/.exec(text.trim())
-  if (!match) return null
-  const cents =
-    Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0') || 0)
-  return cents > 0 ? cents : null
-}
