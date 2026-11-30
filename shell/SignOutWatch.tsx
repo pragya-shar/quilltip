@@ -20,22 +20,10 @@ const storage = () => {
  */
 export function SignOutWatch() {
   const { isAuthenticated, isLoading } = useConvexAuth()
-  const convex = useConvex()
   useEffect(() => {
     if (isLoading) return
     if (isAuthenticated) {
       markSignedIn(storage())
-      // A passkey reader's practice key, renewed quietly at app open (at
-      // most every 10 minutes). Only with the first tip on: the build
-      // constant keeps it, and its code, out of the build when off.
-      if (process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey')
-        void Promise.all([
-          import('./firstTipBar'),
-          import('@/components/newcomer/live/services'),
-        ]).then(([bar, live]) => {
-          live.joinLiveServices({ convex })
-          bar.renewPracticeKeyQuietly()
-        })
       return
     }
     let alive = true
@@ -45,6 +33,30 @@ export function SignOutWatch() {
     return () => {
       alive = false
     }
-  }, [isAuthenticated, isLoading, convex])
+  }, [isAuthenticated, isLoading])
+  // With the first tip on, a signed-in reader's practice key is renewed
+  // quietly. The switch is a build constant: with it off this is `null`,
+  // and nothing below is in the build.
+  return process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey' && isAuthenticated ? (
+    <QuietRenewal />
+  ) : null
+}
+
+/**
+ * A passkey reader's practice key, renewed quietly when the app opens
+ * signed in (at most every 10 minutes, shell/firstTipBar.ts). Mounted only
+ * with the first tip on; its code loads after it mounts.
+ */
+function QuietRenewal() {
+  const convex = useConvex()
+  useEffect(() => {
+    void Promise.all([
+      import('./firstTipBar'),
+      import('@/components/newcomer/live/services'),
+    ]).then(([bar, live]) => {
+      live.joinLiveServices({ convex })
+      bar.renewPracticeKeyQuietly()
+    })
+  }, [convex])
   return null
 }
