@@ -38,6 +38,48 @@ The Tab also limits grants made through it, per reader, per key and per UTC
 day (below). A granted key lives at most 7 days. How many keys a reader gets,
 and re-keying a gift with no money, are limited by the server only.
 
+## A grant before the passkey account is deployed
+
+A first grant can be reserved while the reader's passkey account is still
+being deployed; `practice.sendWhenDeployed` sends it once the deploy is
+recorded, checking every 15 seconds, 36 times (9 minutes, inside the
+reconciler's 10 minutes for a grant never signed).
+
+Two answers, two meanings:
+
+- `PRACTICE_PENDING`: the grant is reserved and the server sends it once
+  the deploy is recorded. The same device asking again gets the same answer
+  until it is sent or closed.
+- `PRACTICE_ACCOUNT_WAITING` ("Your account is still being set up."):
+  nothing is held. Ask again once the account is deployed.
+
+- Only for an account whose deploy is `pending` or `deploying` and that was
+  written at most 10 minutes ago (`UNDEPLOYED_ACCOUNT_MS`). An older one has
+  stalled: `PRACTICE_ACCOUNT_WAITING`.
+- At most 3 such grants are pending at once (`UNDEPLOYED_RESERVATIONS`).
+  Past that, `PRACTICE_ACCOUNT_WAITING`. With the default daily
+  budget (about 12 gifts), at least 9 stay for readers whose account is
+  deployed.
+- A deploy that failed with no automatic retry left gets
+  `PRACTICE_ACCOUNT_FAILED` ("Your account did not open. Try again."). A
+  waiting send whose deploy fails that way closes at the next check with the
+  same code and gives its amount back.
+- A failed deploy with an automatic retry still to come (`willRetry`; the
+  retries come after 5 s, 30 s, 2 min and 10 min) is not the end: a new
+  request gets `PRACTICE_ACCOUNT_WAITING` and holds nothing, and a waiting
+  send keeps waiting. The retries can take longer than the send's 9 minutes:
+  then the send closes as `PRACTICE_DEPLOY_WAIT` and gives its amount back,
+  and the caller sees no change (the sheet follows the account's stage).
+  Once the retry opens the account, a new request is sent at once (a
+  deployed account has no age limit), if its session still passes the
+  passkey's session rule below; otherwise it gets `SIGN_IN_AGAIN`.
+- At the send, the server checks again what may have changed while it
+  waited: practice money switched off, the Tab's old setting, a shared
+  treasury key, open alerts (read directly, not from the readiness row), the
+  treasury's floor, the account's address, and the session that consented
+  to the new key: if the reader signed out meanwhile, the reservation closes
+  with `SIGN_IN_AGAIN`, its amount goes back, and nothing is sent.
+
 ## A new device key: the passkey's session
 
 A grant that registers a new device key lets that key spend the gift
@@ -58,14 +100,16 @@ key only from a session the reader's passkey has just made:
 Anything else gets `SIGN_IN_AGAIN`, with nothing reserved or counted. A
 passkey sign-in makes a new session that passes. Two consequences:
 
-- The 10 minutes include the passkey account's deploy, since the grant needs
-  the deployed address. A deploy slower than 10 minutes costs the newcomer a
+- The rule is checked when the grant is reserved, which can be before the
+  account's deploy (above). A request answered `PRACTICE_ACCOUNT_WAITING`,
+  or a reservation closed before its deploy, is asked again later; if that
+  is more than 10 minutes after the passkey step, it gets `SIGN_IN_AGAIN`: a
   second passkey prompt.
 - A synced passkey used on a second device moves its last use, so the first
   device's session no longer passes. It signs in with the passkey again.
 
-The grant row keeps the passkey's credential id (`credentialId`) next to the
-user, the device key, the amount (the key's cap), the key's end
+The grant row keeps the passkey's credential id (`credentialId`) and the
+session (`sessionId`) next to the user, the device key, the amount (the key's cap), the key's end
 (`validUntil`) and the request time (`createdAt`).
 
 A gift that raises a live granted key registers no key, and a proven renewal

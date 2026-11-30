@@ -47,6 +47,24 @@ import {
   tabKey,
 } from './lib/chain/tabLedger'
 import { verifiedStellarAddress } from './lib/walletVerification'
+import { passkeyAccountOf } from './lib/passkey/accountOf'
+
+/**
+ * A grant is reserved before the deploy only for an account written this
+ * recently (ten minutes, the time the newcomer's first tip waits for it).
+ * An older account that is still not deployed has stalled: the reader gets
+ * `PRACTICE_ACCOUNT_WAITING` (nothing held; ask again once the account is
+ * deployed), never `PRACTICE_PENDING` (held, and the server sends it).
+ */
+export const UNDEPLOYED_ACCOUNT_MS = 10 * 60_000
+/**
+ * At most this many grants are held at once for accounts not deployed
+ * yet, so accounts whose deploy fails or stalls cannot hold the day's
+ * budget: with the default budget (about 12 gifts) at least 9 stay for
+ * deployed readers. Past it, `PRACTICE_ACCOUNT_WAITING`, and nothing is held.
+ */
+export const UNDEPLOYED_RESERVATIONS = 3
+const ACCOUNT_WAIT = 'Your account is still being set up.'
 import { SIGN_IN_AGAIN } from './lib/signInAgain'
 import { PASSKEY_PROVIDER } from './passkeys'
 
@@ -353,17 +371,56 @@ export const reserve = internalMutation({
         raiseKeyId: number | null
         /** True when the call registers a new granted key for `devicePublicKey`. */
         newKey: boolean
+        /** False while the passkey account's deploy is not recorded yet. */
+        deployed: boolean
       }
     /** Answered without throwing, so what it used up stays used. */
     | { refused: 'PRACTICE_RENEWAL_INVALID' }
   > => {
     const user = await ctx.db.get(args.userId)
-    const reader = verifiedStellarAddress(user, args.passphrase)
+    // The reader is the user's passkey account: its verified address once
+    // the deploy is recorded, or the account row before that, so the grant
+    // is reserved at once and sent once the account is deployed.
+    const verified = verifiedStellarAddress(user, args.passphrase)
+    const passkey =
+      verified && StrKey.isValidContract(verified)
+        ? null
+        : await passkeyAccountOf(ctx, args.userId, args.passphrase)
+    const reader =
+      verified && StrKey.isValidContract(verified)
+        ? verified
+        : (passkey?.contractId ?? null)
+    const deployed = passkey === null || passkey.deployed
     if (!reader || !StrKey.isValidContract(reader)) {
       practiceError(
         'PRACTICE_NOT_PASSKEY',
         'Practice money goes to a passkey account.'
       )
+    }
+    // Before the deploy, only for an account whose deploy is under way and
+    // was written minutes ago, and only while few such grants are held.
+    if (!deployed) {
+      // A failure with an automatic retry to come is not the end yet.
+      if (passkey!.stage === 'failed' && passkey!.willRetry) {
+        practiceError('PRACTICE_ACCOUNT_WAITING', ACCOUNT_WAIT)
+      }
+      if (passkey!.stage === 'failed') {
+        practiceError(
+          'PRACTICE_ACCOUNT_FAILED',
+          'Your account did not open. Try again.'
+        )
+      }
+      if (args.now - passkey!.createdAt > UNDEPLOYED_ACCOUNT_MS) {
+        practiceError('PRACTICE_ACCOUNT_WAITING', ACCOUNT_WAIT)
+      }
+      const held = await ctx.db
+        .query('practiceGrants')
+        .withIndex('by_status_updated', (q) => q.eq('status', 'pending'))
+        .filter((q) => q.eq(q.field('beforeDeploy'), true))
+        .take(UNDEPLOYED_RESERVATIONS)
+      if (held.length >= UNDEPLOYED_RESERVATIONS) {
+        practiceError('PRACTICE_ACCOUNT_WAITING', ACCOUNT_WAIT)
+      }
     }
     // An unexplained grant on chain, or a sent grant never seen there,
     // stops practice money until an operator acknowledges it.
@@ -559,6 +616,11 @@ export const reserve = internalMutation({
         : {}),
       ...(raiseKeyId !== null ? { keyId: raiseKeyId } : {}),
       ...(renews !== null ? { replaces: renews } : {}),
+      ...(!deployed ? { beforeDeploy: true } : {}),
+      // The session that consented to a new key, checked again at the send.
+      ...(keyCredentialId !== null && args.sessionId
+        ? { sessionId: args.sessionId }
+        : {}),
       ...(keyCredentialId !== null ? { credentialId: keyCredentialId } : {}),
       expectedEvent: raiseKeyId !== null ? 'gift_granted' : 'session_granted',
       day,
@@ -566,7 +628,7 @@ export const reserve = internalMutation({
       createdAt: args.now,
       updatedAt: args.now,
     })
-    return { grantId, reader, raiseKeyId, newKey }
+    return { grantId, reader, raiseKeyId, newKey, deployed }
   },
 })
 
@@ -748,6 +810,53 @@ export const deviceReplay = internalQuery({
       keyId: row.keyId ?? null,
       validUntil: row.validUntil ?? null,
     }
+  },
+})
+
+/**
+ * A grant reserved while the passkey account was not deployed yet, as the
+ * continuation needs it (internal): null unless it is still pending and
+ * unsigned.
+ */
+export const reservedGrant = internalQuery({
+  args: { grantId: v.id('practiceGrants'), passphrase: v.string() },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.grantId)
+    if (!row || row.status !== 'pending' || row.txHash) return null
+    const account = await passkeyAccountOf(ctx, row.userId, args.passphrase)
+    return {
+      kind: row.kind,
+      reader: row.reader,
+      amount: row.amount,
+      devicePublicKey: row.devicePublicKey ?? null,
+      raiseKeyId: row.keyId ?? null,
+      // The account row must still name the reserved address.
+      deployed:
+        account !== null &&
+        account.contractId === row.reader &&
+        account.deployed,
+      gone: account === null || account.contractId !== row.reader,
+      // Failed with no retry left; a retry to come keeps the send waiting.
+      failed:
+        account !== null &&
+        account.contractId === row.reader &&
+        account.stage === 'failed' &&
+        !account.willRetry,
+    }
+  },
+})
+
+/**
+ * False when the grant was asked from a session that no longer exists (the
+ * reader signed out); true when it still does, or when the grant records
+ * none (gifts and keys that need no session).
+ */
+export const grantSessionLive = internalQuery({
+  args: { grantId: v.id('practiceGrants') },
+  handler: async (ctx, args): Promise<boolean> => {
+    const row = await ctx.db.get(args.grantId)
+    if (!row?.sessionId) return true
+    return (await ctx.db.get(row.sessionId)) !== null
   },
 })
 
