@@ -30,7 +30,7 @@ use quilltip_shared::fee::tab_fee;
 use quilltip_shared::DAY;
 use soroban_sdk::Error;
 
-const GIFT: i128 = 5 * XLM;
+pub(super) const GIFT: i128 = 5 * XLM;
 const TIP: i128 = XLM;
 
 fn grantor(f: &Fixture) -> Address {
@@ -42,13 +42,15 @@ fn grantor(f: &Fixture) -> Address {
         (funder.clone(), ROLE_GRANTOR, f.admin.clone()).into_val(&f.e),
     );
     f.client().grant_role(&funder, &ROLE_GRANTOR, &f.admin);
+    // Grant limits are tested in `grant_limits.rs`; here they are out of reach.
+    f.open_grant_limits();
     funder
 }
 
-type TryGrant =
+pub(super) type TryGrant =
     Result<Result<u32, soroban_sdk::ConversionError>, Result<Error, soroban_sdk::InvokeError>>;
 
-fn try_grant(
+pub(super) fn try_grant(
     f: &Fixture,
     funder: &Address,
     reader: &Address,
@@ -72,7 +74,7 @@ fn try_grant(
         .try_grant_session(funder, reader, &amount, &pk, &valid_until, &cap)
 }
 
-fn grant(
+pub(super) fn grant(
     f: &Fixture,
     funder: &Address,
     reader: &Address,
@@ -86,15 +88,15 @@ fn grant(
         .expect("key id")
 }
 
-type TryGift =
+pub(super) type TryGift =
     Result<Result<u32, soroban_sdk::ConversionError>, Result<Error, soroban_sdk::InvokeError>>;
 
 /// A gift that raises the reader's first granted key (id 0).
-fn try_gift(f: &Fixture, funder: &Address, reader: &Address, amount: i128) -> TryGift {
+pub(super) fn try_gift(f: &Fixture, funder: &Address, reader: &Address, amount: i128) -> TryGift {
     try_gift_key(f, funder, reader, amount, GiftKey::Raise(0))
 }
 
-fn try_gift_key(
+pub(super) fn try_gift_key(
     f: &Fixture,
     funder: &Address,
     reader: &Address,
@@ -111,11 +113,11 @@ fn try_gift_key(
 }
 
 /// `GiftKey::New` with `key`, living `life` ledgers.
-fn new_key(f: &Fixture, key: &ed25519_dalek::SigningKey, life: u32) -> GiftKey {
+pub(super) fn new_key(f: &Fixture, key: &ed25519_dalek::SigningKey, life: u32) -> GiftKey {
     GiftKey::New(public_key(&f.e, key), f.now() + life)
 }
 
-fn revoke(f: &Fixture, reader: &Address, key_id: u32) {
+pub(super) fn revoke(f: &Fixture, reader: &Address, key_id: u32) {
     f.auth(
         reader,
         "revoke_key",
@@ -135,7 +137,7 @@ fn own_key(
     (k, id)
 }
 
-fn tip(
+pub(super) fn tip(
     f: &Fixture,
     reader: &Address,
     writer: &Address,
@@ -149,7 +151,7 @@ fn tip(
     ))
 }
 
-fn unauthorized() -> Option<Result<Error, soroban_sdk::InvokeError>> {
+pub(super) fn unauthorized() -> Option<Result<Error, soroban_sdk::InvokeError>> {
     Some(Ok(Error::from_contract_error(2000)))
 }
 
@@ -439,7 +441,7 @@ fn g7_a_raise_is_taken_at_the_last_valid_ledger_and_not_after() {
 }
 
 /// The data fields of the last event named `name` in the last invocation.
-fn event_fields(
+pub(super) fn event_fields(
     f: &Fixture,
     name: &str,
 ) -> std::collections::BTreeMap<std::string::String, soroban_sdk::xdr::ScVal> {
@@ -471,7 +473,7 @@ fn event_fields(
         .collect()
 }
 
-fn i128_of(v: &soroban_sdk::xdr::ScVal) -> i128 {
+pub(super) fn i128_of(v: &soroban_sdk::xdr::ScVal) -> i128 {
     match v {
         soroban_sdk::xdr::ScVal::I128(p) => ((p.hi as i128) << 64) | p.lo as i128,
         other => panic!("not an i128: {other:?}"),

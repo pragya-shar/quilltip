@@ -6,6 +6,8 @@
  */
 export const CONFIRM_MS = 15_000
 
+import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
+
 let signedInAt: number | null = null
 const listeners = new Set<() => void>()
 const emit = () => listeners.forEach((listener) => listener())
@@ -14,6 +16,8 @@ export const signInSession = {
   /** A sign-in just succeeded: hold "confirming" until auth agrees. */
   markSignedIn(now = Date.now()) {
     signedInAt = now
+    // A passkey lost before this sign-in is not this person's to recover.
+    forgetLostPasskey()
     emit()
   },
   /** Auth answered, or the sign-in is abandoned. */
