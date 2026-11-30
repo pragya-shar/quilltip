@@ -12,7 +12,8 @@ import {
 import type { Doc, Id } from './_generated/dataModel'
 import { markWaitlistJoined } from './waitlist'
 import { classifyNewAccount } from './lib/internalAccounts'
-import { deliveryEmail, emailKey } from './lib/email'
+import { EMAIL_MAX_LENGTH, deliveryEmail, emailKey } from './lib/email'
+import { SIGN_UP_NAME_MAX_LENGTH } from '../lib/profile/profileRules'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import {
   PASSWORD_MIN_LENGTH,
@@ -31,6 +32,30 @@ export const PASSWORD_RESET_INVALID_CODE = 'PASSWORD_RESET_INVALID_CODE'
 // text of a plain error with a generic one, so the form reads codes.
 export const EMAIL_IN_USE = 'EMAIL_IN_USE'
 export const SIGN_UP_RATE_LIMITED = 'SIGN_UP_RATE_LIMITED'
+/** Sign-up refusals for a name or an email above its limit (#930). */
+export const SIGN_UP_NAME_TOO_LONG = 'SIGN_UP_NAME_TOO_LONG'
+export const SIGN_UP_EMAIL_TOO_LONG = 'SIGN_UP_EMAIL_TOO_LONG'
+
+/**
+ * The limits sign-up holds the name and the email to, as written to the
+ * user row (trimmed). Null when both fit.
+ */
+export function signUpFieldRefusal(params: {
+  name?: unknown
+  email?: unknown
+}): string | null {
+  if (
+    typeof params.name === 'string' &&
+    params.name.trim().length > SIGN_UP_NAME_MAX_LENGTH
+  )
+    return SIGN_UP_NAME_TOO_LONG
+  if (
+    typeof params.email === 'string' &&
+    deliveryEmail(params.email).length > EMAIL_MAX_LENGTH
+  )
+    return SIGN_UP_EMAIL_TOO_LONG
+  return null
+}
 
 // Sign-up refusals per lookup key (`emailKey`): only answers for an email that
 // already has an account (or is being created), never a new account's
@@ -307,7 +332,10 @@ const password = Password({
     const handle = `q${crypto.randomUUID().replaceAll('-', '').slice(0, 19)}`
     return {
       email: params.email as string,
-      name: params.name as string,
+      // Trimmed, as the limit counts it (#930).
+      name: (typeof params.name === 'string'
+        ? params.name.trim()
+        : params.name) as string,
       // Generated here, not taken from the request, so signup cannot claim
       // a handle that belongs to someone (including an earlier handle).
       // Writers choose their own handle later from their profile.
@@ -399,6 +427,9 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
             if (!passwordMeetsRule(secret)) {
               throw new ConvexError('INVALID_PASSWORD')
             }
+            // Then the field limits, before the count and any write (#930).
+            const tooLong = signUpFieldRefusal(params)
+            if (tooLong) throw new ConvexError(tooLong)
             const email = typeof params.email === 'string' ? params.email : ''
             const state = await ctx.runMutation(internal.auth.beginSignUp, {
               email,
