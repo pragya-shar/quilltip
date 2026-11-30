@@ -39,11 +39,18 @@ const holdsText = (v: Validator): boolean =>
 /**
  * A text field outside `users` whose name says it comes from a person: a
  * user, author, tipper, writer, reader, owner, minter, creator, recipient
- * or sender prefix; `Author` inside the name; an `Avatar`, `Name` or
- * `Username` ending; a handle; or search grams built from those.
+ * or sender prefix; `Author` inside the name; `avatar` or `handle` in any
+ * case and position; a `Name` ending; `username` in either case; or search
+ * grams built from those.
  */
 const FROM_A_PERSON =
-  /^(user|author|tipper|writer|reader|owner|minter|creator|recipient|sender)|Author|Avatar|Name$|[Uu]sername|^grams$/
+  /^(user|author|tipper|writer|reader|owner|minter|creator|recipient|sender)|Author|[Aa]vatar|[Hh]andle|Name$|[Uu]sername|^grams$/
+
+/** The text fields of one table that the rule finds, as `table.field`. */
+const fromAPerson = (table: string, fields: Record<string, Validator>) =>
+  Object.entries(fields)
+    .filter(([field, v]) => holdsText(v) && FROM_A_PERSON.test(field))
+    .map(([field]) => `${table}.${field}`)
 
 /**
  * Fields that match FROM_A_PERSON but are not a stored copy of user-row
@@ -89,9 +96,7 @@ describe('the copy tables (#930 follow-up)', () => {
     const named = Object.keys(tables)
       .filter((table) => table !== 'users')
       .flatMap((table) =>
-        Object.entries(tables[table]!.validator.fields ?? {})
-          .filter(([field, v]) => holdsText(v) && FROM_A_PERSON.test(field))
-          .map(([field]) => `${table}.${field}`)
+        fromAPerson(table, tables[table]!.validator.fields ?? {})
       )
     for (const name of named)
       expect(counted.has(name) || name in NOT_COPIES, name).toBe(true)
@@ -107,6 +112,25 @@ describe('the copy tables (#930 follow-up)', () => {
       'usernameHistory.usernameLower',
     ])
       expect(named, name).toContain(name)
+  })
+
+  test('the rule finds a photo address or a handle in any case and position', () => {
+    const text: Validator = { kind: 'string' }
+    // Invented fields, in no table: each must be flagged.
+    expect(
+      fromAPerson('invented', {
+        avatarUrl: text,
+        handle: text,
+        userHandle: text,
+        previousHandle: { kind: 'union', members: [text, { kind: 'null' }] },
+        count: { kind: 'float64' },
+      })
+    ).toEqual([
+      'invented.avatarUrl',
+      'invented.handle',
+      'invented.userHandle',
+      'invented.previousHandle',
+    ])
   })
 
   test('the pages and the actions are internal, and nothing in the module is public', async () => {
