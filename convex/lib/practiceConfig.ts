@@ -1,0 +1,91 @@
+/**
+ * The practice money settings (`convex/practice.ts`), in the default
+ * runtime, so the signed-out offer (`convex/practiceOffer.ts`) reads the
+ * same rules as the grants.
+ */
+import { StrKey } from '@stellar/stellar-sdk'
+import { assertBackendTestnet } from './networkGuard'
+import { refuse } from './sponsor/policy'
+
+export type EnvLike = Record<string, string | undefined>
+
+/** The Tab's `MAX_GRANT_KEY_LIFETIME`: a granted key lives at most 7 days. */
+const MAX_KEY_DAYS = 7
+
+function intSetting(env: EnvLike, name: string, fallback: number): number {
+  const raw = env[name]?.trim()
+  if (!raw) return fallback
+  const n = /^\d+$/.test(raw) ? Number(raw) : NaN
+  if (!Number.isSafeInteger(n) || n <= 0)
+    refuse('PRACTICE_CONFIG_INVALID', `${name} must be a positive integer.`)
+  return n
+}
+
+/**
+ * The settings, checked in order: testnet only, `PRACTICE_GRANTS_ENABLED`
+ * (else `PRACTICE_PAUSED`), then each value (else `PRACTICE_CONFIG_INVALID`).
+ */
+export function practiceConfig(env: EnvLike = process.env) {
+  assertBackendTestnet(env)
+  if (env.PRACTICE_GRANTS_ENABLED?.trim() !== 'true') {
+    refuse('PRACTICE_PAUSED', 'Practice money is paused for now.')
+  }
+  const tab = env.TAB_CONTRACT_ID?.trim() ?? ''
+  if (!StrKey.isValidContract(tab))
+    refuse('PRACTICE_CONFIG_INVALID', 'TAB_CONTRACT_ID is not set.')
+  const treasuryPublicKey = env.PRACTICE_TREASURY_PUBLIC_KEY?.trim() ?? ''
+  if (!StrKey.isValidEd25519PublicKey(treasuryPublicKey))
+    refuse(
+      'PRACTICE_CONFIG_INVALID',
+      'PRACTICE_TREASURY_PUBLIC_KEY is not an account address.'
+    )
+  const keyDays = intSetting(env, 'PRACTICE_KEY_DAYS', 7)
+  if (keyDays > MAX_KEY_DAYS)
+    refuse(
+      'PRACTICE_CONFIG_INVALID',
+      `PRACTICE_KEY_DAYS must be at most ${MAX_KEY_DAYS}.`
+    )
+  const stroops = (name: string, fallback: number) =>
+    BigInt(intSetting(env, name, fallback))
+  const cfg = {
+    tabContractId: tab,
+    treasuryPublicKey,
+    giftCents: intSetting(env, 'PRACTICE_GIFT_CENTS', 500),
+    keyDays,
+    /** Practice money given per UTC day, for everyone. Default 500 XLM. */
+    dailyBudgetStroops: stroops('PRACTICE_DAILY_BUDGET_STROOPS', 5_000_000_000),
+    /** Practice money given in all, ever. Default 2,000 XLM. */
+    totalBudgetStroops: stroops(
+      'PRACTICE_TOTAL_BUDGET_STROOPS',
+      20_000_000_000
+    ),
+    /** One reader's practice money per UTC day. Default 100 XLM. */
+    readerDailyStroops: stroops('PRACTICE_READER_DAILY_STROOPS', 1_000_000_000),
+    /** One reader's practice money in all, ever. Default 300 XLM. */
+    readerTotalStroops: stroops('PRACTICE_READER_TOTAL_STROOPS', 3_000_000_000),
+    /** The treasury's floor. Default 10 XLM. */
+    minTreasury: stroops('PRACTICE_MIN_TREASURY_STROOPS', 100_000_000),
+    /**
+     * The treasury's ceiling: above it readiness warns (`above_ceiling`) and
+     * the operator sends the excess back, since the balance is what a stolen
+     * treasury key can take. Default 500 XLM.
+     */
+    maxTreasury: stroops('PRACTICE_MAX_TREASURY_STROOPS', 5_000_000_000),
+  }
+  if (cfg.maxTreasury <= cfg.minTreasury)
+    refuse(
+      'PRACTICE_CONFIG_INVALID',
+      'PRACTICE_MAX_TREASURY_STROOPS must be above PRACTICE_MIN_TREASURY_STROOPS.'
+    )
+  if (cfg.readerDailyStroops > cfg.readerTotalStroops)
+    refuse(
+      'PRACTICE_CONFIG_INVALID',
+      'PRACTICE_READER_DAILY_STROOPS must be at most PRACTICE_READER_TOTAL_STROOPS.'
+    )
+  if (cfg.dailyBudgetStroops > cfg.totalBudgetStroops)
+    refuse(
+      'PRACTICE_CONFIG_INVALID',
+      'PRACTICE_DAILY_BUDGET_STROOPS must be at most PRACTICE_TOTAL_BUDGET_STROOPS.'
+    )
+  return cfg
+}

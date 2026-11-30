@@ -38,6 +38,40 @@ The Tab also limits grants made through it, per reader, per key and per UTC
 day (below). A granted key lives at most 7 days. How many keys a reader gets,
 and re-keying a gift with no money, are limited by the server only.
 
+## The first grant: the passkey's session and the Tab's settlement
+
+The first grant (`practice.grantFirst`) registers a device key that spends
+the gift without the reader's own signature. The server takes that key only
+from a session the reader's passkey has just made:
+
+- the passkey controls the reader's account on this network (otherwise
+  `PRACTICE_NOT_PASSKEY`);
+- the caller's session started at, or up to 2 minutes after, the passkey's
+  last use: its registration, or a sign-in with it;
+- the session is at most 10 minutes old.
+
+Anything else gets `SIGN_IN_AGAIN`, with nothing reserved or counted. A
+passkey sign-in makes a new session that passes. The grant row keeps the
+passkey's credential id (`credentialId`) next to the user, the device key,
+the amount (the key's cap), the key's end (`validUntil`) and the request
+time (`createdAt`).
+
+The first grant is also refused (`PRACTICE_PAUSED`) while the Tab's
+settlement is off (`SETTLEMENT_ENABLED` is not `true`, the readiness cause
+`settlement_off`). Later gifts and new keys for an unspent gift do not check
+the session or the settlement.
+
+## The signed-out offer
+
+`practiceOffer.offer` is a public query for the first-tip sheet, before any
+account exists. It answers `{ mode: 'grant', giftCents }` when practice
+money is on and its settings hold (testnet only), `SPONSOR_ENABLED` and
+`SETTLEMENT_ENABLED` are `true`, and `TAB_PRE_GRANT_WASM` is not set.
+Otherwise it answers `{ mode: 'none', giftCents: null }`. It reads settings
+only: no secret, and no figure about the treasury. A `grant` answer is an
+offer, not a promise; the grant still checks the price, the caps and the
+treasury's readiness.
+
 ## The gift and the Tab's minimum deposit
 
 The Tab refuses a gift below its `min_deposit` (1 XLM on testnet). Readiness

@@ -211,6 +211,7 @@ function env(over: Record<string, string | undefined>) {
     PRACTICE_TREASURY_PUBLIC_KEY: treasury.publicKey(),
     PRACTICE_TREASURY_SECRET: treasury.secret(),
     SPONSOR_ENABLED: 'true',
+    SETTLEMENT_ENABLED: 'true',
     ...over,
   }
   for (const [k, v] of Object.entries(base)) vi.stubEnv(k, v ?? '')
@@ -242,7 +243,44 @@ async function setup(over: Record<string, string | undefined> = {}) {
       updatedAt: now,
     })
   )
-  return { t, as: t.withIdentity({ subject: `${id}|s1` }) }
+  // The session the reader's passkey has just made (registration).
+  const sessionId = await t.run(async (ctx) => {
+    const sid = await ctx.db.insert('authSessions', {
+      userId: id,
+      expirationTime: now + 86_400_000,
+    })
+    const made = (await ctx.db.get(sid))!._creationTime
+    await ctx.db.insert('passkeyCredentials', {
+      userId: id,
+      credentialId: 'cred-reader1',
+      publicKey: 'pk',
+      publicKeyRaw: '04'.padEnd(130, '0'),
+      userHandle: 'handle',
+      rpId: 'localhost',
+      counter: 0,
+      backupEligible: true,
+      backedUp: true,
+      aaguid: '00000000-0000-0000-0000-000000000000',
+      account: {
+        contractId: READER,
+        salt: '00'.repeat(32),
+        deployer: 'G',
+        network: PASSPHRASE,
+        stage: 'deployed',
+        attempts: 1,
+        updatedAt: made,
+      },
+      createdAt: made,
+      lastUsedAt: made,
+    })
+    return sid
+  })
+  return {
+    t,
+    id,
+    sessionId,
+    as: t.withIdentity({ subject: `${id}|${sessionId}` }),
+  }
 }
 
 async function outcome(p: Promise<unknown>) {
@@ -1067,6 +1105,113 @@ describe('"not found" proves nothing outside the node history window', () => {
     node.get = 'success'
     await s.t.action(internal.practice.reconcile, {})
     expect((await grants(s.t))[0]).toMatchObject({ status: 'sent', keyId: 0 })
+  })
+})
+
+describe("the first grant's session and the Tab's settlement", () => {
+  it('records the credential id of the passkey that made the session', async () => {
+    const { t, as } = await setup()
+    expect((await first(as)).code).toBe('ALLOWED')
+    const [row] = await grants(t)
+    expect(row!.credentialId).toBe('cred-reader1')
+  })
+
+  it.each([
+    ['off', 'false'],
+    ['unset', undefined],
+  ])(
+    'settlement %s: the first grant is PRACTICE_PAUSED, with nothing reserved, read or sent',
+    async (_name, value) => {
+      const { t, as } = await setup({ SETTLEMENT_ENABLED: value })
+      const g = await first(as)
+      expect(g.code).toBe('PRACTICE_PAUSED')
+      expect(g.message).toBe('Practice money is paused for now.')
+      expect(await grants(t)).toEqual([])
+      expect(node.ledgerReads).toBe(0)
+      expect(node.simulated).toEqual([])
+      expect(node.sent).toEqual([])
+    }
+  )
+
+  it('a caller with no session id: SIGN_IN_AGAIN, with nothing reserved, read or sent', async () => {
+    const { t, id } = await setup()
+    const g = await first(t.withIdentity({ subject: `${id}` }))
+    expect(g.code).toBe('SIGN_IN_AGAIN')
+    expect(g.message).toBe('Sign in again with your passkey.')
+    expect(await grants(t)).toEqual([])
+    expect(node.ledgerReads).toBe(0)
+    expect(node.sent).toEqual([])
+  })
+
+  it('a session the passkey did not make (a later passkey use): SIGN_IN_AGAIN', async () => {
+    const { t, as, id } = await setup()
+    await t.run(async (ctx) => {
+      const c = (await ctx.db
+        .query('passkeyCredentials')
+        .withIndex('by_user', (q) => q.eq('userId', id))
+        .first())!
+      await ctx.db.patch(c._id, { lastUsedAt: c.lastUsedAt + 1 })
+    })
+    expect((await first(as)).code).toBe('SIGN_IN_AGAIN')
+    expect(await grants(t)).toEqual([])
+    expect(node.sent).toEqual([])
+  })
+})
+
+describe('the signed-out offer', () => {
+  it.each([
+    ['everything on', {}, { mode: 'grant', giftCents: 500 }],
+    [
+      'another gift',
+      { PRACTICE_GIFT_CENTS: '250' },
+      { mode: 'grant', giftCents: 250 },
+    ],
+    [
+      'grants off',
+      { PRACTICE_GRANTS_ENABLED: 'false' },
+      { mode: 'none', giftCents: null },
+    ],
+    [
+      'the sponsor off',
+      { SPONSOR_ENABLED: undefined },
+      { mode: 'none', giftCents: null },
+    ],
+    [
+      'settlement off',
+      { SETTLEMENT_ENABLED: 'false' },
+      { mode: 'none', giftCents: null },
+    ],
+    [
+      'settlement unset',
+      { SETTLEMENT_ENABLED: undefined },
+      { mode: 'none', giftCents: null },
+    ],
+    [
+      'the old Tab setting set',
+      { TAB_PRE_GRANT_WASM: 'a'.repeat(64) },
+      { mode: 'none', giftCents: null },
+    ],
+    [
+      'settings that cannot hold',
+      { PRACTICE_GIFT_CENTS: '5e2' },
+      { mode: 'none', giftCents: null },
+    ],
+    [
+      'not testnet',
+      { STELLAR_NETWORK: 'PUBLIC' },
+      { mode: 'none', giftCents: null },
+    ],
+  ])('%s', async (_name, over, expected) => {
+    const { t } = await setup(over)
+    // Signed out: no identity.
+    expect(await t.query(api.practiceOffer.offer, {})).toEqual(expected)
+  })
+
+  it('carries nothing but the mode and the gift', async () => {
+    const { t } = await setup()
+    expect(
+      Object.keys(await t.query(api.practiceOffer.offer, {})).sort()
+    ).toEqual(['giftCents', 'mode'])
   })
 })
 
