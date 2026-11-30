@@ -26,7 +26,7 @@ import { useBalanceReading } from '@/shell/balance'
 import { EARLY_PRESS_LIMIT_MS, useEarlyPress } from '@/hooks/read/useEarlyPress'
 import { takeEarlyTip } from '@/shell/earlyTip'
 // The store only (a first load may hold it): the session a press is made in.
-import { labelAmount } from '@/system/money/tip'
+import { labelAmount, TIP_FINAL_REFUSAL_SHORT } from '@/system/money/tip'
 import { paymentsStore } from '@/lib/payments/store'
 // The target key alone (no runtime): which target a controller sends for.
 import { targetsShown } from './targetsShown'
@@ -300,6 +300,12 @@ export function TipBar({
   // takes no press (no new tip for that press, nothing promised either
   // way), and the reader goes on reading, choosing and keeping lines.
   const checking = state.phase === 'failed' && live?.outcome !== 'refused'
+  // A refusal no retry can change (`final`): once the reader leaves it
+  // (Keep reading), tipping stays off on this article for this page view,
+  // so the same refusal is never met again. Keyed by the article, so
+  // another article's bar starts fresh.
+  const [stoppedOn, setStoppedOn] = useState<string | null>(null)
+  const stopped = stoppedOn === article.id
   // The shell's store knows the session and the balance before the layer
   // loads, so the balance row does not wait for it.
   const reading = useBalanceReading()
@@ -872,36 +878,50 @@ export function TipBar({
         ? BLOCKED_WORDS[tip.blocked]
         : null
     held = (
-      <TipControl
-        // The hold is the controller's: its phase and controls pass
-        // through. Until the money layer holds a tip, it sends at once.
-        onNotNow={tip.reset}
-        state={shownState}
-        hold={state.phase === 'holding' ? (tip.hold ?? null) : null}
-        amount={tip.amount ? short(tip.amount) : null}
-        amounts={tip.amounts.map(short)}
-        onAmountChange={tip.setAmount}
-        onTip={press}
-        // Until the bar is mounted, a press before the page scripts is held
-        // by the shell for the amount the first paint states.
-        earlyPress={earlyCents}
-        // After a tip that could not be confirmed here: the main button
-        // opens Balance, and tipping again is the reader's separate choice.
-        onShowBalance={() => sheetStack.open('pocket')}
-        // Tipping again is an ordinary press: the bar's guard, target
-        // check and line capture all apply.
-        onTipAgain={() => {
-          void tip.tipAgain?.()
-          if (tip.amount) press(tip.amount)
-        }}
-        onAddMoney={() => openAddMoney(need)}
-        recipient={article.writer.name}
-        recipientFirstName={article.writer.firstName}
-        target={passage ? 'passage' : 'article'}
-        unavailable={words}
-        // Before the layer has loaded there is one amount and no other.
-        allowOther={live !== null}
-      />
+      <>
+        {stopped && state.phase === 'idle' ? (
+          <p className="qt-read__dock-line" data-row="stopped">
+            {TIP_FINAL_REFUSAL_SHORT}
+          </p>
+        ) : null}
+        <TipControl
+          // The hold is the controller's: its phase and controls pass
+          // through. Until the money layer holds a tip, it sends at once.
+          onNotNow={() => {
+            // Keep reading, after a refusal no retry can change.
+            if (state.phase === 'failed' && state.final)
+              setStoppedOn(article.id)
+            tip.reset()
+          }}
+          state={shownState}
+          // After Keep reading: the usual button, which takes no press.
+          disabled={stopped && state.phase === 'idle'}
+          hold={state.phase === 'holding' ? (tip.hold ?? null) : null}
+          amount={tip.amount ? short(tip.amount) : null}
+          amounts={tip.amounts.map(short)}
+          onAmountChange={tip.setAmount}
+          onTip={press}
+          // Until the bar is mounted, a press before the page scripts is held
+          // by the shell for the amount the first paint states.
+          earlyPress={earlyCents}
+          // After a tip that could not be confirmed here: the main button
+          // opens Balance, and tipping again is the reader's separate choice.
+          onShowBalance={() => sheetStack.open('pocket')}
+          // Tipping again is an ordinary press: the bar's guard, target
+          // check and line capture all apply.
+          onTipAgain={() => {
+            void tip.tipAgain?.()
+            if (tip.amount) press(tip.amount)
+          }}
+          onAddMoney={() => openAddMoney(need)}
+          recipient={article.writer.name}
+          recipientFirstName={article.writer.firstName}
+          target={passage ? 'passage' : 'article'}
+          unavailable={words}
+          // Before the layer has loaded there is one amount and no other.
+          allowOther={live !== null}
+        />
+      </>
     )
   }
   // Always both, in every state, and the session marker on <html> shows
