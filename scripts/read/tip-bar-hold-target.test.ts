@@ -381,3 +381,54 @@ describe("the money layer's check of a late answer", () => {
     expect(host.querySelector('.qt-read__peek')).toBeNull()
   })
 })
+
+describe('while a tip is not known, Balance is one tap away', () => {
+  let opened: string[]
+  beforeEach(async () => {
+    opened = []
+    const { sheetStack } = await import('@/shell/sheetStack')
+    vi.spyOn(sheetStack, 'open').mockImplementation(((id: string) => {
+      opened.push(id)
+      return true
+    }) as never)
+  })
+  afterEach(() => vi.restoreAllMocks())
+  const inBalance = () =>
+    [...host.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent === 'In Balance'
+    )
+
+  it('sending: not at once, and after 4 s it is offered', () => {
+    render({
+      live: lineState({
+        phase: 'sending',
+        requestId: 'r1',
+        amount: money(100),
+      }),
+    })
+    expect(inBalance()).toBeUndefined()
+    act(() => vi.advanceTimersByTime(4100))
+    expect(inBalance()).toBeDefined()
+    act(() => inBalance()!.click())
+    expect(opened).toEqual(['pocket'])
+  })
+
+  for (const [name, state] of [
+    [
+      "the money layer's check",
+      { phase: 'checking', requestId: 'r1', amount: money(100) },
+    ],
+    [
+      'a failure that proves nothing',
+      { phase: 'failed', code: 'UNCONFIRMED', amount: money(100) },
+    ],
+  ] as const)
+    it(`${name}: offered, and it opens Balance`, () => {
+      render({ live: lineState(state as never) })
+      expect(inBalance()).toBeDefined()
+      // A tap target at least the size of the shared hit.
+      expect(inBalance()!.className).toContain('qt-read__chip')
+      act(() => inBalance()!.click())
+      expect(opened).toEqual(['pocket'])
+    })
+})

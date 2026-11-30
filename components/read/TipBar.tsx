@@ -143,6 +143,9 @@ const PEEK_MS = 6000
  */
 const SENT_HOLD_MS = 3000
 
+/** A tip still sending after this long offers Balance, one tap away. */
+export const SENDING_LONG_MS = 4000
+
 /** A tip still sending after this long has waited (the money layer's
  * shared limit for a call that does not answer). */
 export const WAITED_MS = 15_000
@@ -435,6 +438,15 @@ export function TipBar({
     band.current ??= holdBand(bandLine)
   }, [state.phase, bandLine, holdBand])
   useEffect(() => () => band.current?.release(), [])
+
+  // A tip still sending after a few seconds: Balance is offered, one tap
+  // away, while it is not known.
+  const [sendingLong, setSendingLong] = useState(false)
+  useEffect(() => {
+    if (state.phase !== 'sending') return setSendingLong(false)
+    const long = setTimeout(() => setSendingLong(true), SENDING_LONG_MS)
+    return () => clearTimeout(long)
+  }, [state.phase])
 
   // A tip that waited (it was checked, or it sent for longer than the
   // shared limit): its end is shown until the reader acts, not on a timer.
@@ -1059,9 +1071,10 @@ export function TipBar({
           ) : null}
         </div>
       ) : null}
-      {checking && !signedOut ? (
-        // The one quiet way to see the tip being checked (signed in: the
-        // balance it would be in is this reader's).
+      {(checking || state.phase === 'checking' || sendingLong) && !signedOut ? (
+        // While a tip is not known (being checked, or sending past a few
+        // seconds), Balance is one tap away (signed in: the balance it
+        // would be in is this reader's).
         <p className="qt-read__dock-line qt-read__checking">
           <button
             type="button"
