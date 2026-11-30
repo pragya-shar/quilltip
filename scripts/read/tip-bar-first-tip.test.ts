@@ -223,23 +223,26 @@ describe('the tip bar with the first tip on', () => {
     })
   })
 
-  it("a signed-out bar loads the first tip's code before any press; a signed-in one does not", async () => {
-    const preload = vi.fn()
+  it('the bar tells the kit whether its reader is signed out (the kit then loads the code before any press)', async () => {
+    const seen: boolean[] = []
     const kit = {
-      useBar: () => ({ ...firstTipKit!.useBar(), preload }),
+      useBar: (signedOut: boolean) => {
+        seen.push(signedOut)
+        return firstTipKit!.useBar(signedOut)
+      },
     }
     render({ newcomerKit: kit })
     await flush()
-    const signedOut = preload.mock.calls.length
+    const signedOut = seen.at(-1)
     act(() => root.unmount())
     root = createRoot(host)
     reading.value = { auth: 'signed-in', available: null, status: 'ready' }
     render({ newcomerKit: kit, live: live(controller({ signedOut: null })) })
     await flush()
-    expect({
-      signedOut,
-      signedIn: preload.mock.calls.length - signedOut,
-    }).toEqual({ signedOut: 1, signedIn: 0 })
+    expect({ signedOut, signedIn: seen.at(-1) }).toEqual({
+      signedOut: true,
+      signedIn: false,
+    })
   })
 
   it("the dock's balance waits while the first tip is under way, and comes back after", async () => {

@@ -67,7 +67,7 @@ export function ReaderIsland({
   note?: ReactNode
   /** A newcomer's first tip for the tip bar: the article view passes it;
    * no other page imports it. */
-  newcomerKit?: { useBar: () => FirstTipBar }
+  newcomerKit?: { useBar: (signedOut: boolean) => FirstTipBar }
 }) {
   // Lines tipped on this visit, marked from the press, and the reader's
   // earlier tips on this article, from the money layer's read.

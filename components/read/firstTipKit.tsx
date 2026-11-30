@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { SignInIntent } from '@/lib/auth/intent'
 import type { Money } from '@/lib/payments/types'
 import { holdPressedLook } from '@/shell/sheets/pressedOpener'
@@ -23,10 +23,10 @@ const load = () =>
   Promise.all([import('@/shell/firstTipBar'), import('./firstTipParts')])
 
 /** Until a press opened the sheet: the bar draws nothing of a first tip. */
-const NONE: Pick<FirstTipBar, 'line' | 'sending' | 'view' | 'handoff'> = {
+const NONE: Pick<FirstTipBar, 'line' | 'sending' | 'opening' | 'handoff'> = {
   line: (shown) => shown,
   sending: () => null,
-  view: () => null,
+  opening: () => null,
   handoff: () => null,
 }
 
@@ -51,8 +51,6 @@ export type FirstTipBar = {
   /** From the tap: the press drawn as pressed (and busy, for assistive
    * technology) until it is answered. */
   hold: (opener: Element | null) => () => void
-  /** For a signed-out reader: the first tip's code, before any press. */
-  preload: () => void
   /** True when the first-tip sheet takes this press (it answers it). */
   open: (
     intent: SignInIntent,
@@ -61,17 +59,12 @@ export type FirstTipBar = {
     toSignIn: () => void,
     release: () => void
   ) => boolean
-  /** In the control's place while the account opens (`opening`), or the
-   * unsent note above the usual button (`note`). */
-  view: (
-    part: 'opening' | 'note',
-    article: IslandArticle,
-    passage: ChosenLine | null,
-    phase: string,
-    onSaid: (words: string) => void,
-    peek: boolean
-  ) => ReactNode
-  /** The hand-off of a ready tip to the bar's controller. */
+  /** In the control's place while the account opens, and while the ready
+   * tip waits for this bar's balance. */
+  opening: (article: IslandArticle) => ReactNode
+  /** The hand-off of a ready tip to the bar's controller (it draws
+   * nothing), and the unsent note above the usual button, unless a receipt
+   * shows (`peek`). */
   handoff: (
     article: IslandArticle,
     passage: ChosenLine | null,
@@ -82,7 +75,8 @@ export type FirstTipBar = {
     sendable: boolean,
     send: (line: ChosenLine | null) => void,
     onHanded: () => void,
-    onSaid: (words: string) => void
+    onSaid: (words: string) => void,
+    peek: boolean
   ) => ReactNode
 }
 
@@ -90,7 +84,7 @@ export type FirstTipBar = {
  * (components/read/ArticleIsland.tsx); no other page imports it. Only the
  * state, the press's hold and the loading are here: the rest loads with the
  * press. */
-function useFirstTipBar(): FirstTipBar {
+function useFirstTipBar(signedOut: boolean): FirstTipBar {
   // The store's state, reported by the hand-off (mounted from the press).
   const [newcomer, setNewcomer] = useState(IDLE)
   const [parts, setParts] = useState<typeof import('./firstTipParts') | null>(
@@ -100,6 +94,11 @@ function useFirstTipBar(): FirstTipBar {
     newcomer.phase === 'opening' ||
     newcomer.phase === 'ready' ||
     newcomer.phase === 'handed'
+  // A signed-out reader may press: the first tip's code loads now, after
+  // the page, so its press opens the sheet at once.
+  useEffect(() => {
+    if (signedOut) void load().catch(() => {})
+  }, [signedOut])
   return {
     held,
     ...(parts ? parts.barParts(newcomer, setNewcomer, held) : NONE),
@@ -110,9 +109,6 @@ function useFirstTipBar(): FirstTipBar {
         release()
         opener?.removeAttribute('aria-busy')
       }
-    },
-    preload: () => {
-      void load().catch(() => {})
     },
     open(intent, passage, title, toSignIn, release) {
       // Answered once: by the sheet, or by sign-in when the first tip's
@@ -145,6 +141,6 @@ function useFirstTipBar(): FirstTipBar {
 
 /** The first-tip kit, for the article's tip bar; undefined with the path
  * off, so a build with it off carries none of this module's code. */
-export const firstTipKit: { useBar: () => FirstTipBar } | undefined = FIRST_TIP
-  ? { useBar: useFirstTipBar }
-  : undefined
+export const firstTipKit:
+  | { useBar: (signedOut: boolean) => FirstTipBar }
+  | undefined = FIRST_TIP ? { useBar: useFirstTipBar } : undefined

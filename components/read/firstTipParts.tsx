@@ -32,7 +32,7 @@ export function barParts(
   newcomer: FirstTipState,
   onState: (state: FirstTipState) => void,
   held: boolean
-): Pick<FirstTipBar, 'line' | 'sending' | 'view' | 'handoff'> {
+): Pick<FirstTipBar, 'line' | 'sending' | 'opening' | 'handoff'> {
   const tipLine =
     'passage' in newcomer && newcomer.passage
       ? lines.get(placeOf(newcomer.passage))
@@ -53,21 +53,17 @@ export function barParts(
             detail: newcomer.detail,
           }
         : null,
-    view: (part, article, passage, phase, onSaid, peek) =>
-      (
-        part === 'note'
-          ? !peek
-          : // And while the ready tip waits for this bar's balance (up to
-            // the store's READY_WAIT_MS): never a still button, no words.
-            newcomer.phase === 'opening' || newcomer.phase === 'ready'
-      ) ? (
+    // And while the ready tip waits for this bar's balance (up to the
+    // store's READY_WAIT_MS): never a still button, no words.
+    opening: (article) =>
+      newcomer.phase === 'opening' || newcomer.phase === 'ready' ? (
         <FirstTipView
-          part={part}
+          part="opening"
           newcomer={newcomer}
           article={article}
-          passage={passage}
-          phase={phase}
-          onSaid={onSaid}
+          passage={null}
+          phase="idle"
+          onSaid={() => {}}
         />
       ) : null,
     handoff: (
@@ -80,21 +76,34 @@ export function barParts(
       sendable,
       send,
       onHanded,
-      onSaid
+      onSaid,
+      peek
     ) => (
-      <FirstTipHandoff
-        article={article}
-        onState={onState}
-        ready={ready}
-        passage={own(passage)}
-        tip={tip}
-        sendable={sendable}
-        send={send}
-        onHanded={onHanded}
-        phase={phase}
-        checking={checking}
-        onSaid={onSaid}
-      />
+      <>
+        <FirstTipHandoff
+          article={article}
+          onState={onState}
+          ready={ready}
+          passage={own(passage)}
+          tip={tip}
+          sendable={sendable}
+          send={send}
+          onHanded={onHanded}
+          phase={phase}
+          checking={checking}
+          onSaid={onSaid}
+        />
+        {peek ? null : (
+          <FirstTipView
+            part="note"
+            newcomer={newcomer}
+            article={article}
+            passage={passage}
+            phase={phase}
+            onSaid={onSaid}
+          />
+        )}
+      </>
     ),
   }
 }

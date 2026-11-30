@@ -28,15 +28,14 @@ const barModule = () => {
 }
 
 type Kit = typeof import('@/components/read/firstTipKit')
-type Bar =
-  NonNullable<Kit['firstTipKit']> extends { useBar: () => infer B } ? B : never
+type Bar = import('@/components/read/firstTipKit').FirstTipBar
 
 let root: Root
 let bar: Bar
-async function mountKit(): Promise<Kit> {
+async function mountKit(signedOut = false): Promise<Kit> {
   const kit = await import('@/components/read/firstTipKit')
   function Host() {
-    bar = kit.firstTipKit!.useBar()
+    bar = kit.firstTipKit!.useBar(signedOut)
     return null
   }
   const el = document.createElement('div')
@@ -118,14 +117,23 @@ describe("the kit's loading of the first tip's code", () => {
     }).toEqual({ before: 0, signIn: 1, release: 1, opened: 0 })
   })
 
-  it("the preload asks for the first tip's code, and a failed one is quiet", async () => {
+  it("signed out, the kit asks for the first tip's code before any press, and a failed load is quiet; signed in, it does not", async () => {
     vi.doMock(PARTS, () => {
       loads.parts += 1
       throw new Error('[test] chunk')
     })
-    await mountKit()
-    bar.preload()
+    await mountKit(false)
     await settle()
-    expect({ bar: loads.bar, parts: loads.parts }).toEqual({ bar: 1, parts: 1 })
+    const signedIn = { bar: loads.bar, parts: loads.parts }
+    act(() => root.unmount())
+    await mountKit(true)
+    await settle()
+    expect({
+      signedIn,
+      signedOut: { bar: loads.bar, parts: loads.parts },
+    }).toEqual({
+      signedIn: { bar: 0, parts: 0 },
+      signedOut: { bar: 1, parts: 1 },
+    })
   })
 })

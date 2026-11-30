@@ -61,7 +61,7 @@ const LiveArrivalSlot = dynamic(
  * build constant, so a build with it off drops every use of the kit below. */
 const FIRST_TIP = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
 /** No first tip on this bar: every page but the article. */
-const useNoFirstTip = (): FirstTipBar | null => null
+const useNoFirstTip = (_signedOut: boolean): FirstTipBar | null => null
 
 /** The sign-in intent builders and store: loaded on a signed-out press. */
 const intents = () => import('./signInIntent')
@@ -126,7 +126,7 @@ type TipBarProps = {
   away?: boolean
   /** A newcomer's first tip (components/read/firstTipKit.tsx): passed by the
    * article view only, so no other page loads any of it. */
-  newcomerKit?: { useBar: () => FirstTipBar }
+  newcomerKit?: { useBar: (signedOut: boolean) => FirstTipBar }
   /**
    * The article's state is not known now (its live read failed): no new
    * tip is offered. A tip already on its way keeps its own phase.
@@ -323,12 +323,6 @@ export function TipBar({
   // What the bar says once, in a region mounted empty (its own tips, and a
   // first tip's end).
   const [said, setSaid] = useState('')
-  // The same hook on every draw: the kit is a page's own, never swapped
-  // (it is a module constant, components/read/firstTipKit.tsx: never build
-  // one per render).
-  const useNewcomer = (FIRST_TIP && newcomerKit?.useBar) || useNoFirstTip
-  const newcomer = useNewcomer()
-  const newcomerHeld = FIRST_TIP && !!newcomer?.held
 
   // Set while a handed-over press waits for the controller's first phase,
   // so the bar does not flash idle between the two.
@@ -369,6 +363,13 @@ export function TipBar({
     tip.unavailable === 'signed-out' ||
     balance?.status === 'signed-out' ||
     auth === 'signed-out'
+  // The same hook on every draw: the kit is a page's own, never swapped
+  // (it is a module constant, components/read/firstTipKit.tsx: never build
+  // one per render). Signed out, it loads the first tip's code before any
+  // press.
+  const useNewcomer = (FIRST_TIP && newcomerKit?.useBar) || useNoFirstTip
+  const newcomer = useNewcomer(signedOut)
+  const newcomerHeld = FIRST_TIP && !!newcomer?.held
 
   // While a tip is taken, held, queued, sending or checked by the money
   // layer (its answer is late; the check ends as sent, found or refused),
@@ -596,13 +597,7 @@ export function TipBar({
   // A signed-out reader may press: the intent code loads now, after the
   // page, so a press never waits for it.
   useEffect(() => {
-    if (signedOut) {
-      void intents().catch(() => {})
-      // And a first tip's own code, so its press opens the sheet at once.
-      if (FIRST_TIP) newcomer?.preload()
-    }
-    // Once per sign-out: the kit's preload is the page's own.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (signedOut) void intents().catch(() => {})
   }, [signedOut])
   const linePassage = passage
     ? {
@@ -812,9 +807,7 @@ export function TipBar({
   // While a first tip opens, the bar shows it as taken, not sent: its
   // amount, "Sending", and the wait's words, in both of the bar's places.
   // The view loads with the first tip (the sheet opens long before).
-  const newcomerOpening = FIRST_TIP
-    ? newcomer?.view('opening', article, passage, state.phase, setSaid, false)
-    : null
+  const newcomerOpening = FIRST_TIP ? newcomer?.opening(article) : null
   // The device state's amount: the tip's, else the default, else the
   // server's offer.
   const deviceAmount =
@@ -1210,6 +1203,15 @@ export function TipBar({
           {TESTNET_SENTENCE}
         </p>
       ) : null}
+      {arrivalArmed ? (
+        <LiveArrivalSlot
+          article={article}
+          armed={arrivalArmed}
+          own={tip.unavailable === 'own-article'}
+          onDone={onArrivalDone}
+        />
+      ) : null}
+      {/* The hand-off draws nothing; the unsent note shows here. */}
       {FIRST_TIP
         ? newcomer?.handoff(
             article,
@@ -1221,23 +1223,6 @@ export function TipBar({
             sendable,
             send,
             () => setHandedOver(true),
-            setSaid
-          )
-        : null}
-      {arrivalArmed ? (
-        <LiveArrivalSlot
-          article={article}
-          armed={arrivalArmed}
-          own={tip.unavailable === 'own-article'}
-          onDone={onArrivalDone}
-        />
-      ) : null}
-      {FIRST_TIP
-        ? newcomer?.view(
-            'note',
-            article,
-            passage,
-            state.phase,
             setSaid,
             peek !== null
           )
