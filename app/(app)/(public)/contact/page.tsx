@@ -1,5 +1,7 @@
 import type { Metadata } from 'next'
-import { ResourcePageLayout } from '@/components/layout/ResourcePageLayout'
+import '@/components/resources/resources.css'
+import { ResourceAnchor } from '@/components/resources/ResourceAnchor'
+import { ResourcePage } from '@/components/resources/ResourcePage'
 import {
   contactChannels,
   contactIntro,
@@ -7,16 +9,18 @@ import {
 } from '@/lib/copy/contact-page'
 
 export const metadata: Metadata = {
-  title: 'Contact | Quilltip',
+  title: 'Contact',
   description:
     'Contact Quilltip for legal, privacy, and security questions about the Stellar testnet platform.',
+  alternates: { canonical: '/contact' },
 }
 
+/** Contact: the same text as before, on the reading typography. */
 export default function ContactPage() {
   return (
-    <ResourcePageLayout
+    <ResourcePage
       title="Contact"
-      description={contactIntro}
+      intro={contactIntro}
       navigationTitle="On this page"
       links={[
         ...contactChannels.map((channel) => ({
@@ -27,21 +31,26 @@ export default function ContactPage() {
       ]}
     >
       {contactChannels.map((channel) => (
-        <section key={channel.id} id={channel.id}>
-          <h2>{channel.title}</h2>
+        <section
+          key={channel.id}
+          id={channel.id}
+          aria-labelledby={`${channel.id}-title`}
+        >
+          <h2 id={`${channel.id}-title`}>{channel.title}</h2>
           <p>{channel.description}</p>
-          <a href={`mailto:${channel.email}`} className="resource-action">
-            {channel.email}
-          </a>
+          <p>
+            <ResourceAnchor
+              link={{ label: channel.email, href: `mailto:${channel.email}` }}
+            />
+          </p>
         </section>
       ))}
-
-      <section id="notes">
-        <h2>Important notes</h2>
+      <section id="notes" aria-labelledby="notes-title">
+        <h2 id="notes-title">Important notes</h2>
         {contactNotes.map((note, index) => (
           <p key={`note-${index}`}>{note}</p>
         ))}
       </section>
-    </ResourcePageLayout>
+    </ResourcePage>
   )
 }

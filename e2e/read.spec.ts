@@ -1,6 +1,14 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { SKIP_SELECTOR } from '../hooks/read/passageOffsets'
 import { ARTICLE, ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
+import {
+  TIP_FINAL_REFUSAL_SHORT,
+  TIP_FINAL_REFUSAL_WORDS,
+} from '../system/money/tip'
+import {
+  PRICE_PAUSE_AT_PRESS,
+  PRICE_PAUSE_WORDS,
+} from '../lib/payments/pricePause'
 
 // The article view on the application shell, on a fake payments runtime
 // (e2e/fixtures/read). Real input only: touch taps on touch contexts, keys
@@ -702,6 +710,105 @@ test('a failed tip says nothing was charged and takes focus', async ({
   await expect(
     page.locator('.qt-read__dock').getByRole('button', { name: /^Try again/ })
   ).toHaveAccessibleName('Try again: tip $1')
+})
+
+test('a refusal no retry can change: Keep reading alone, then tipping stays off for the page view', async ({
+  page,
+}) => {
+  await open(page, '&pay=failed-final')
+  const dock = page.locator('.qt-read__dock')
+  await press(page, tipButton(page))
+  // Said once in the control's status, and shown in its note.
+  await expect(dock.locator('.qt-tip__note')).toHaveText(
+    TIP_FINAL_REFUSAL_WORDS
+  )
+  await expect(dock.getByRole('button', { name: /^Try again/ })).toHaveCount(0)
+  await expect(dock.getByRole('button', { name: 'Not now' })).toHaveCount(0)
+  const keep = dock.getByRole('button', { name: 'Keep reading' })
+  // A button that now means another action holds presses for 500 ms
+  // (pressHoldAfter), so the second tap of a double tap is not taken.
+  await page.waitForTimeout(600)
+  await press(page, keep)
+  await expect(dock.locator('[data-row="stopped"]')).toHaveText(
+    TIP_FINAL_REFUSAL_SHORT
+  )
+  const button = tipButton(page)
+  await expect(button).toHaveAccessibleName(/^Tip Tomás/)
+  await expect(button).toHaveAttribute('aria-disabled', 'true')
+  // A press anyway (aria-disabled still takes clicks) sends nothing.
+  await button.click({ force: true })
+  await expect(dock.locator('[data-row="stopped"]')).toBeVisible()
+  expect((await server(page)).requests).toBe(0)
+  await offStaysSteady(page)
+})
+
+/** While tipping is off, its sentence keeps its own row whether a line is
+ * chosen or not: choosing and letting go change neither it nor the dock's
+ * height, and the button keeps its words and takes no press. */
+async function offStaysSteady(page: Page, disabled = true) {
+  const dock = page.locator('.qt-read__dock')
+  const off = dock.locator('[data-row="stopped"]')
+  const height = async () => Math.round((await dock.boundingBox())!.height)
+  const before = await height()
+  await tapLine(page, 'person next to')
+  await expect(dock.getByRole('button', { name: /^Keep/ })).toBeVisible()
+  await expect(off).toBeVisible()
+  if (disabled)
+    await expect(tipButton(page)).toHaveAttribute('aria-disabled', 'true')
+  else
+    await expect(tipButton(page)).not.toHaveAttribute('aria-disabled', 'true')
+  expect(await height()).toBe(before)
+  await tapLine(page, 'person next to')
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveCount(0)
+  await expect(off).toBeVisible()
+  expect(await height()).toBe(before)
+  // The shorter notices fit in two lines. Every notice must be fully visible.
+  const { lines, cut } = await off.evaluate((el) => {
+    const style = getComputedStyle(el)
+    const text =
+      el.scrollHeight -
+      parseFloat(style.paddingTop) -
+      parseFloat(style.paddingBottom)
+    return {
+      lines: Math.round(text / parseFloat(style.lineHeight)),
+      cut: el.scrollHeight > el.clientHeight,
+    }
+  })
+  if ((await off.textContent()) !== PRICE_PAUSE_AT_PRESS)
+    expect(lines).toBeLessThanOrEqual(2)
+  expect(cut).toBe(false)
+}
+
+test('the price pause found on load: why, on its own row; the button keeps its words and takes no press', async ({
+  page,
+}) => {
+  await open(page, '&pay=price-paused')
+  const dock = page.locator('.qt-read__dock')
+  await expect(dock.locator('[data-row="stopped"]')).toHaveText(
+    PRICE_PAUSE_WORDS
+  )
+  const button = tipButton(page)
+  await expect(button).toHaveAccessibleName('Tip Tomás $1')
+  await expect(button).toHaveAttribute('aria-disabled', 'true')
+  await expect(dock).not.toContainText('Tipping is not available now')
+  await button.click({ force: true })
+  expect((await server(page)).requests).toBe(0)
+  await offStaysSteady(page)
+})
+
+test('the price pause met only at a press: the pause, not a refusal to try again', async ({
+  page,
+}) => {
+  await open(page, '&pay=price-at-press')
+  const dock = page.locator('.qt-read__dock')
+  await press(page, tipButton(page))
+  await expect(dock.locator('[data-row="stopped"]')).toHaveText(
+    PRICE_PAUSE_AT_PRESS
+  )
+  await expect(dock.getByRole('button', { name: /^Try again/ })).toHaveCount(0)
+  await expect(dock).not.toContainText('That tip did not go through')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await offStaysSteady(page, false)
 })
 
 test('a failure with a code of no known meaning is being checked: no Try again, no "not charged", lines still free', async ({

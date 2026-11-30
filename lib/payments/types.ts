@@ -175,6 +175,23 @@ export type BalanceView = {
    * device, while the price moved too far from the remembered one
    * (lib/payments/signBounds.ts). Null otherwise. */
   pricePausedUntil?: number | null
+  /**
+   * Practice money for this reader (convex/balance.ts `practice`): whether
+   * it started (the first grant was sent, or a granted key is indexed; never
+   * undone), whether this browser holds a live practice key, whether grants
+   * are on, and whether a grant waits for the index. Null with no balance
+   * session.
+   */
+  practice?: {
+    started: boolean
+    keyHere: boolean
+    /** Grants are on for this deployment (testnet, switched on, settings
+     * valid). False: nothing offers or promises practice money. */
+    grantsOn: boolean
+    /** One of the reader's money grants waits for Stellar testnet's index:
+     * the daily gift is asked for again only once this turns false. */
+    grantWaiting: boolean
+  } | null
   limits: {
     perTip: Money
     dailyLeft: Money

@@ -29,6 +29,8 @@ const ALLOWED: Record<string, string> = {
     'Try again must work with no script',
   'system/components/AppLink.tsx: <a href=':
     'a page a legacy layout serves: crossing root layouts is a full load (the routes are listed below)',
+  'components/resources/ResourceAnchor.tsx: <a href=':
+    'a mail address or an external site; site paths use AppLink',
   'system/components/TextLink.tsx: <a href=': 'another site, in a new tab',
   'components/pocket/money/WalletChoice.tsx: <a href=':
     "a wallet's install page, another site, in a new tab",
@@ -58,7 +60,7 @@ const KNOWN: Record<string, string> = {
 const LEGACY_LINKS: Record<string, string> = {
   '/dashboard/stats': 'earnings',
   '/dashboard/tab': 'the tab page',
-  '/terms': 'terms of use',
+  '/wallet/practice': 'the existing wallet setup guide linked from Help',
 }
 
 /** Modules whose path strings are not links. */
@@ -146,6 +148,9 @@ describe('moving between pages of the new app', () => {
           true
         )
     }
+    expect([...new Set(found.get('/wallet/practice'))]).toEqual([
+      'lib/copy/support-page.ts',
+    ])
     // The writer's page is the new app's: no listed full load to it.
     expect(tree.writer).toBe(false)
   })

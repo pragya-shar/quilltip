@@ -8,7 +8,7 @@ export const suites: readonly FixtureSuite[] = [
     // 412 in light and dark.
     name: 'newcomer',
     server: 'e2e/fixtures/newcomer/server.mjs',
-    port: 4270,
+    port: 4290,
     spec: 'e2e/newcomer.spec.ts',
     config: 'e2e/fixtures/newcomer/playwright.config.ts',
     env: {},

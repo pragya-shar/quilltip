@@ -206,6 +206,8 @@ export function balanceViewOf(input: {
    * refuses to sign at.
    */
   pausedPriceUsd?: number | null
+  pricePausedUntil?: number | null
+  practiceKeyHere?: boolean
 }): BalanceView {
   const { session } = input
   const base: BalanceView = {
@@ -245,6 +247,12 @@ export function balanceViewOf(input: {
   if (!input.signedIn || session === null)
     return { ...base, status: 'signed-out' }
   if (session === undefined) return base
+  base.practice = session.practice
+    ? {
+        ...session.practice,
+        keyHere: session.status === 'open' && input.practiceKeyHere === true,
+      }
+    : null
   // The price the conversion uses, the same one the server's figure used.
   // Floored to four decimals of a dollar, as every conversion is.
   const server =
@@ -327,6 +335,9 @@ export function balanceViewOf(input: {
   return {
     ...base,
     status: session.status === 'closing' ? 'closing' : 'ready',
+    ...(session.status === 'open' && {
+      pricePausedUntil: input.pricePausedUntil ?? null,
+    }),
     // Converted from the token at today's price: an estimate. With no price
     // there is no dollar figure, never "≈ $0.00": `exact` holds the amount.
     // An empty balance is an exact zero, never "≈ $0.00".

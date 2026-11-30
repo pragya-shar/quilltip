@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { Button } from '@/system/components/Button'
 import {
   CONSENT_EVENT,
   browserOptsOut,
@@ -9,8 +10,11 @@ import {
   type AnalyticsConsent,
 } from '@/lib/analytics/consent'
 
-/** Lets a visitor change their analytics choice from the privacy page. */
-export function AnalyticsPreferences({ enabled }: { enabled: boolean }) {
+/**
+ * The visitor's analytics choice on the privacy page, with the same words
+ * as before. With no script it says that analytics stays off until allowed.
+ */
+export function AnalyticsChoice({ enabled }: { enabled: boolean }) {
   const [consent, setConsent] = useState<AnalyticsConsent | null>(null)
   const [optedOut, setOptedOut] = useState(false)
 
@@ -34,7 +38,7 @@ export function AnalyticsPreferences({ enabled }: { enabled: boolean }) {
     )
   }
   return (
-    <div className="legal-analytics">
+    <div className="qt-resource__analytics">
       <p role="status">
         {consent === 'granted'
           ? 'Product analytics is on for this browser.'
@@ -42,22 +46,22 @@ export function AnalyticsPreferences({ enabled }: { enabled: boolean }) {
             ? 'Product analytics is off for this browser.'
             : 'You haven’t chosen yet. Product analytics is off until you allow it.'}
       </p>
-      <div className="legal-analytics-actions">
-        <button
-          type="button"
+      <p className="qt-resource__actions">
+        <Button
+          variant="secondary"
           aria-pressed={consent === 'granted'}
           onClick={() => writeConsent('granted')}
         >
           Allow analytics
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant="secondary"
           aria-pressed={consent === 'denied'}
           onClick={() => writeConsent('denied')}
         >
           Turn analytics off
-        </button>
-      </div>
+        </Button>
+      </p>
     </div>
   )
 }

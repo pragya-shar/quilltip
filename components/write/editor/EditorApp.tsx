@@ -469,7 +469,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   return (
     <EditorFrame
       onClose={storeAndLeave}
-      status={<EditorStatus status={status} />}
+      status={<EditorStatus status={status} signedIn={!!auth.userId} />}
       actions={actions}
     >
       {rowWatch}
@@ -489,6 +489,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
           onKeepEditing={() => void session.keepEditing()}
           onClose={() => void close()}
           onSignIn={signIn}
+          signedIn={!!auth.userId}
           onStopUpload={upload.stop}
           onDismissUpload={upload.dismiss}
         />

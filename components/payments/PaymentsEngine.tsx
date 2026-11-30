@@ -35,6 +35,7 @@ import { stopClassOf } from '@/system/money/tipOutcome'
 import type { Id } from '@/convex/_generated/dataModel'
 import { centsToBaseUnits } from '@/lib/payments/money'
 import {
+  NO_ANSWER_MS,
   OUTBOX_TTL_MS,
   createOutbox,
   waitsForReader,
@@ -80,6 +81,7 @@ import type {
   TipTarget,
   UnavailableReason,
 } from '@/lib/payments/types'
+import { estimateLedgerTime } from '@/lib/payments/format'
 import type { DeviceReading, Signer } from '@/lib/payments/live/signer'
 import {
   createSendQueue,
@@ -398,6 +400,7 @@ export function PaymentsEngine() {
   } | null>(null)
   const [readingState, setReadingState] = useState<{
     key: string
+    devicesKey: string
     reading: DeviceReading
   } | null>(null)
   const [loadFailed, setLoadFailed] = useState<string | null>(null)
@@ -429,7 +432,10 @@ export function PaymentsEngine() {
   }, [bindingKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const devicesKey = (session?.devices ?? [])
-    .map((d) => `${d.keyId}:${d.publicKey}:${d.revoked}:${d.validUntilLedger}`)
+    .map(
+      (d) =>
+        `${d.keyId}:${d.publicKey}:${d.revoked}:${d.validUntilLedger}:${d.granted === true}`
+    )
     .join(',')
 
   // Before a sign-out, Quilltip stops accepting tips under this browser's
@@ -465,7 +471,7 @@ export function PaymentsEngine() {
       .then((reading) => {
         // A late answer for a reader no longer bound acts on nothing.
         if (!alive) return
-        setReadingState({ key, reading })
+        setReadingState({ key, devicesKey, reading })
         if (reading.state === 'checking') {
           again = window.setTimeout(
             () => setReadAgain((n) => n + 1),
@@ -482,7 +488,13 @@ export function PaymentsEngine() {
       alive = false
       window.clearTimeout(again)
     }
-  }, [signer, devicesKey, session?.ledger?.sequence, readAgain]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [
+    signer,
+    devicesKey,
+    session?.ledger?.sequence,
+    session?.ledger?.closedAt,
+    readAgain,
+  ]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const device: DeviceState = !hasBalance
     ? 'unavailable'
@@ -615,27 +627,37 @@ export function PaymentsEngine() {
   const checkKey = checkIds.length
     ? `${checkIds.join(',')}|${listedAsked.join(',')}`
     : ''
-  const checking = useRef(false)
   const checkMutation = useRef(checkTipRequests)
   checkMutation.current = checkTipRequests
   /** The server's answers for these ids, asked in groups the server takes
-   * whole; null when any group could not be asked. */
+   * whole; null when any group could not be asked, or went unanswered for
+   * NO_ANSWER_MS. A question lost on the way never settles: given up, it
+   * frees the next one, and a late answer is never read. */
   const askInGroups = useCallback(
     async (ids: string[]): Promise<Map<string, RequestAnswer> | null> => {
       const out = new Map<string, RequestAnswer>()
+      let limit = 0
       try {
         for (let i = 0; i < ids.length; i += ASK_GROUP) {
           const group = ids.slice(i, i + ASK_GROUP)
-          const part: RequestAnswer[] = await checkMutation.current({
-            requestIds: group.filter((id) => !id.startsWith(PREPARE_KEY)),
-            prepareIds: group
-              .filter((id) => id.startsWith(PREPARE_KEY))
-              .map((id) => id.slice(PREPARE_KEY.length)),
-          })
-          for (const a of part) out.set(a.requestId, a)
+          const part = await Promise.race([
+            checkMutation.current({
+              requestIds: group.filter((id) => !id.startsWith(PREPARE_KEY)),
+              prepareIds: group
+                .filter((id) => id.startsWith(PREPARE_KEY))
+                .map((id) => id.slice(PREPARE_KEY.length)),
+            }),
+            new Promise<null>((resolve) => {
+              limit = window.setTimeout(() => resolve(null), NO_ANSWER_MS)
+            }),
+          ])
+          window.clearTimeout(limit)
+          if (!part) return null
+          for (const a of part as RequestAnswer[]) out.set(a.requestId, a)
         }
         return out
       } catch {
+        window.clearTimeout(limit)
         return null
       }
     },
@@ -648,6 +670,11 @@ export function PaymentsEngine() {
     let alive = true
     let timer = 0
     let wait = RESUME_EVERY_MS / 2
+    // One question at a time for these ids. A new set (another tip, or one
+    // the session now lists as accepted) asks at once, never behind an
+    // older question that may have been lost on the way; that one's answer
+    // is not read (`alive`).
+    let checking = false
     const check = () => {
       if (!alive) return
       window.clearTimeout(timer)
@@ -658,8 +685,8 @@ export function PaymentsEngine() {
       // once right after it ends; then up to every 5 minutes.
       wait = nextAskIn(asked, Date.now(), wait)
       timer = window.setTimeout(check, wait)
-      if (checking.current || !paymentsStore.bound(pair)) return
-      checking.current = true
+      if (checking || !paymentsStore.bound(pair)) return
+      checking = true
       void askInGroups(ids)
         .then((byId) => {
           if (!byId || !alive || !paymentsStore.bound(pair)) return
@@ -685,7 +712,7 @@ export function PaymentsEngine() {
           }
         })
         .finally(() => {
-          checking.current = false
+          checking = false
         })
     }
     // A page shown again asks at once.
@@ -825,7 +852,38 @@ export function PaymentsEngine() {
       : null
 
   const asOf = useAsOf(online && session !== undefined, now)
-  const balanceBase = useMemo(
+  const practiceCutoff = reading?.practiceCutoffLedger
+  const ledger = session?.ledger
+  const practiceDeadline =
+    reading?.practiceKeyHere &&
+    readingState?.devicesKey === devicesKey &&
+    ledger &&
+    practiceCutoff !== undefined &&
+    ledger.sequence < practiceCutoff
+      ? estimateLedgerTime(practiceCutoff, ledger).getTime()
+      : null
+  // The displayed approval keeps its own deadline while IndexedDB reads
+  // the replacement. Ledger updates may bring that deadline forward.
+  useEffect(() => {
+    if (practiceDeadline === null) return
+    let timer: number
+    const schedule = () => {
+      const delay = Math.max(0, practiceDeadline - Date.now())
+      timer = window.setTimeout(
+        () => {
+          if (Date.now() < practiceDeadline) return schedule()
+          setNow(Date.now())
+          setReadAgain((n) => n + 1)
+        },
+        Math.min(delay, 2_147_483_647)
+      )
+    }
+    schedule()
+    return () => window.clearTimeout(timer)
+  }, [practiceDeadline])
+  const practiceKeyHere =
+    practiceDeadline !== null && Date.now() < practiceDeadline
+  const balance = useMemo(
     () =>
       balanceViewOf({
         authLoading: isLoading,
@@ -839,6 +897,8 @@ export function PaymentsEngine() {
         now,
         asOf,
         pausedPriceUsd: pausedPrice,
+        pricePausedUntil: pausedUntil,
+        practiceKeyHere,
       }),
     [
       isLoading,
@@ -847,18 +907,13 @@ export function PaymentsEngine() {
       entries,
       device,
       reading,
+      practiceKeyHere,
       online,
       now,
       asOf,
       pausedPrice,
+      pausedUntil,
     ]
-  )
-  const balance = useMemo(
-    () =>
-      balanceBase.status === 'ready'
-        ? { ...balanceBase, pricePausedUntil: pausedUntil }
-        : balanceBase,
-    [balanceBase, pausedUntil]
   )
   const publicAmounts = useMemo(() => publicChoices(publicTerms), [publicTerms])
   const readerActivity = useMemo(

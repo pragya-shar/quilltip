@@ -9,6 +9,7 @@ import { CoverImage } from './CoverImage'
 import { ArticleIsland } from './ArticleIsland'
 import { tipFirstPaint } from './tipFirstPaint'
 import type { PublicTerms } from '@/lib/payments/views'
+import type { SharedLanding } from '@/lib/share/landing'
 import { ReadingProgress } from './ReadingProgress'
 import {
   READ_BODY_ID,
@@ -28,6 +29,9 @@ type ArticleViewProps = {
   /** The money layer's public tip terms, for the tip bar's first paint;
    * undefined when not read in time. */
   tipTerms?: PublicTerms
+  /** On a shared line's page (/p/<code>): the line chosen before paint, or
+   * the changed notice. */
+  shared?: SharedLanding
 }
 
 /**

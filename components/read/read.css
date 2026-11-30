@@ -389,6 +389,15 @@
     overflow-wrap: anywhere;
     text-wrap: pretty;
   }
+  /* Keep the whole payment outcome visible at narrow widths. */
+  .qt-read__off {
+    margin: 0;
+    padding-block: var(--qt-space-2);
+    color: var(--qt-ink-2);
+    font-family: var(--qt-font-ui);
+    font-size: var(--qt-text-ui);
+    line-height: 1.25;
+  }
   .qt-read__line-actions {
     display: flex;
     align-items: center;
