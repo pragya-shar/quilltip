@@ -885,6 +885,104 @@ describe('a top-up waits for the index, and every grant that landed counts its c
     expect(g2.amount).toBe(AMOUNT.toString())
   })
 
+  it('an acknowledged grant indexed later counts once: the next top-up still sends one gift', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    const g1 = await reserve(t, args(id, { now: lateToday }))
+    await t.mutation(internal.practiceStore.finish, {
+      grantId: g1.grantId,
+      txHash: 'late-seen',
+      keyId: 0,
+      now: lateToday,
+    })
+    await t.mutation(internal.practiceStore.acknowledgeAlerts, {
+      txHashes: ['late-seen'],
+      note: 'looked into',
+    })
+    // Its event arrives after all: the index marks it and the mirror holds
+    // its tokens, so it must not be counted a second time.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(g1.grantId, { indexedAt: lateToday })
+      const acct = (await ctx.db.query('tabAccounts').first())!
+      const two = (AMOUNT * BigInt(2)).toString()
+      await ctx.db.patch(acct._id, { gift: two, confirmedBalance: two })
+    })
+    const g2 = await reserve(t, args(id, { now: earlyTomorrow }))
+    expect(g2.amount).toBe(AMOUNT.toString())
+  })
+
+  describe('an operator closes a grant stuck pending past its time bound', () => {
+    /** A grant signed with a time bound now passed, never resolved. */
+    async function stuck(t: T, id: Id<'users'>) {
+      const g = await reserve(t, args(id, { now: lateToday }))
+      await t.mutation(internal.practiceStore.markSigned, {
+        grantId: g.grantId,
+        txHash: 'stuck',
+        maxTime: Math.floor(NOW / 1000),
+        now: lateToday,
+      })
+      return g
+    }
+    const close = (t: T, txHash = 'stuck', note = 'history moved on') =>
+      t.mutation(internal.practiceStore.closeStuckGrant, { txHash, note })
+
+    it('closes it as failed with an unknown outcome, gives its amount back once, and ends the wait', async () => {
+      const t = convexTest(schema, modules)
+      const id = await started(t)
+      const g = await stuck(t, id)
+      const dayOf = async () =>
+        (await t.run((ctx) => ctx.db.query('practiceDays').collect())).find(
+          (d) => d.day === new Date(lateToday).toISOString().slice(0, 10)
+        )?.givenStroops
+      expect(await dayOf()).toBe(AMOUNT.toString())
+      // The reader waits while it is pending.
+      expect(await code(reserve(t, args(id, { now: earlyTomorrow })))).toBe(
+        'PRACTICE_INDEX_WAITING'
+      )
+      expect(await close(t)).toEqual({ closed: true })
+      expect(await t.run((ctx) => ctx.db.get(g.grantId))).toMatchObject({
+        status: 'failed',
+        error: 'PRACTICE_CLOSED_UNKNOWN',
+        alertNote: 'history moved on',
+      })
+      expect(await dayOf()).toBe('0')
+      // Once only.
+      expect(await code(close(t))).toBe('PRACTICE_BAD_STATE')
+      expect(await dayOf()).toBe('0')
+      // The wait is over, and its tokens count as landed: the cents left
+      // (500, its own were never confirmed) plus the gift need two gifts,
+      // and the mirror's one plus this one cover them, so nothing is sent.
+      const next = await reserve(t, args(id, { now: earlyTomorrow }))
+      expect(next.amount).toBe('0')
+    })
+
+    it('refuses before the time bound, a grant already sent, an unknown hash, and an empty note', async () => {
+      const t = convexTest(schema, modules)
+      const id = await started(t)
+      const g = await reserve(t, args(id, { now: lateToday }))
+      await t.mutation(internal.practiceStore.markSigned, {
+        grantId: g.grantId,
+        txHash: 'not-yet',
+        maxTime: Math.floor(Date.now() / 1000) + 3600,
+        now: lateToday,
+      })
+      expect(await code(close(t, 'not-yet'))).toBe('PRACTICE_BAD_STATE')
+      expect(await code(close(t, 'first'))).toBe('PRACTICE_BAD_STATE')
+      expect(await code(close(t, 'no-such-hash'))).toBe('PRACTICE_BAD_STATE')
+      expect(await code(close(t, 'not-yet', '  '))).toBe('PRACTICE_INVALID')
+      expect((await t.run((ctx) => ctx.db.get(g.grantId)))?.status).toBe(
+        'pending'
+      )
+    })
+
+    it('is internal: no reader can call it', async () => {
+      const store = await import('../../convex/practiceStore')
+      expect(
+        (store.closeStuckGrant as unknown as { isInternal: boolean }).isInternal
+      ).toBe(true)
+    })
+  })
+
   it('a grant failed after its event was seen closes as sent and counts its cents', async () => {
     const t = convexTest(schema, modules)
     const id = await started(t)

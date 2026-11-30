@@ -605,15 +605,17 @@ export const reserve = internalMutation({
         priceUsd: args.priceUsd,
         marginPct: args.marginPct,
         minGrant: BigInt(args.minGrantStroops),
-        // Acknowledged and never indexed: counted as landed (the safe side
-        // for the treasury), since the mirror never shows its tokens.
-        unseen: mine
+        // Counted as landed (the safe side for the treasury), since the
+        // mirror never shows their tokens: a sent grant never indexed whose
+        // alert was acknowledged, and a stuck grant an operator closed
+        // (`closeStuckGrant`).
+        unseen: allMine
           .filter(
             (g) =>
               g.kind !== 'key' &&
-              g.status === 'sent' &&
               g.indexedAt === undefined &&
-              g.alertAcknowledgedAt !== undefined
+              ((g.status === 'sent' && g.alertAcknowledgedAt !== undefined) ||
+                (g.status === 'failed' && g.closedUnknownAt !== undefined))
           )
           .reduce((n, g) => n + BigInt(g.amount), BigInt(0)),
       })
@@ -1044,6 +1046,58 @@ export const alertState = internalQuery({
  *
  *   bunx convex run practiceStore:acknowledgeAlerts '{"eventIds":["…"],"note":"…"}'
  */
+/**
+ * Closes a grant that stays pending after its time bound, because the
+ * network's history moved past it before the reconciler could prove an
+ * outcome (internal, for an operator; never callable by a reader). It
+ * closes as failed with an unknown outcome (`PRACTICE_CLOSED_UNKNOWN`),
+ * gives its amount back to the budgets once, and stops the reader's wait.
+ * The next top-up counts its tokens as landed, the safe side for the
+ * treasury. If its event is indexed later, the indexer reopens it as sent
+ * (`failed_landed`) and counts it again.
+ *
+ *   bunx convex run practiceStore:closeStuckGrant '{"txHash":"…","note":"…"}'
+ */
+export const closeStuckGrant = internalMutation({
+  args: { txHash: v.string(), note: v.string() },
+  handler: async (ctx, args) => {
+    const note = args.note.trim().slice(0, 500)
+    if (!note) practiceError('PRACTICE_INVALID', 'A note is required.')
+    const row = await ctx.db
+      .query('practiceGrants')
+      .withIndex('by_tx_hash', (q) => q.eq('txHash', args.txHash))
+      .first()
+    const now = Date.now()
+    if (
+      !row ||
+      row.status !== 'pending' ||
+      row.maxTime === undefined ||
+      now <= row.maxTime * 1000
+    ) {
+      practiceError(
+        'PRACTICE_BAD_STATE',
+        'Only a pending grant past its time bound can be closed.'
+      )
+    }
+    // Before the status changes, so a first seeding of the total counts it.
+    await addGiven(ctx, row.day, -BigInt(row.amount))
+    await ctx.db.patch(row._id, {
+      status: 'failed',
+      error: 'PRACTICE_CLOSED_UNKNOWN',
+      closedUnknownAt: now,
+      alertNote: note,
+      updatedAt: now,
+    })
+    console.log(
+      JSON.stringify({
+        code: 'PRACTICE_GRANT_CLOSED_UNKNOWN',
+        txHash: args.txHash,
+      })
+    )
+    return { closed: true }
+  },
+})
+
 export const acknowledgeAlerts = internalMutation({
   args: {
     eventIds: v.optional(v.array(v.string())),
