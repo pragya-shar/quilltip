@@ -27,7 +27,12 @@ import {
   receiptLeafHex,
 } from '@/lib/stellar/v2/tab'
 import { createSigner } from '@/lib/payments/live/signer'
-import { maxAmountFor, notePrice } from '@/lib/payments/signBounds'
+import {
+  maxAmountFor,
+  minAmountFor,
+  notePrice,
+} from '@/lib/payments/signBounds'
+import { centsToBaseUnits } from '@/lib/payments/money'
 import {
   createOutbox,
   type OutboxEntry,
@@ -186,6 +191,54 @@ for (const { kind, keyId } of KINDS) {
         (fair) => ({ ...fair, amount: maxAmountFor(CENTS, PRICE) + BigInt(1) })
       )
       expect(outcome).toMatchObject({ kind: 'stopped', reason: 'above_limit' })
+      expect(calls.submit).toBe(0)
+      expect(calls.saved).toBe(0)
+      expect(moved).toBe(BigInt(0))
+    })
+
+    it('signs at the floor itself', async () => {
+      const { outcome } = await send(keyId, entryOf(), (fair) => ({
+        ...fair,
+        amount: minAmountFor(CENTS, PRICE),
+      }))
+      expect(outcome).toMatchObject({ kind: 'accepted' })
+    })
+
+    it('refuses a prepare below the floor before signing, as the price; nothing moves', async () => {
+      const { outcome, calls, moved } = await send(
+        keyId,
+        entryOf(),
+        (fair) => ({ ...fair, amount: minAmountFor(CENTS, PRICE) - BigInt(1) })
+      )
+      expect(outcome).toMatchObject({
+        kind: 'stopped',
+        reason: 'price_out_of_bounds',
+      })
+      expect(calls.submit).toBe(0)
+      expect(calls.saved).toBe(0)
+      expect(calls.bases).toHaveLength(0)
+      expect(moved).toBe(BigInt(0))
+    })
+
+    it('a press at the remembered price whose prepare comes back at three times it: nothing is signed', async () => {
+      // The press is made at the price this page shows and remembers; the
+      // session's new price arrives before the prepare's answer, and the
+      // server prices the $1 at it: a third of the lumens pressed for.
+      const pressed = 0.121279
+      const atPrepare = 0.363837
+      notePrice(READER, pressed, Date.now() - 1_000)
+      const { outcome, calls, moved } = await send(
+        keyId,
+        entryOf({ priceUsd: pressed }),
+        (fair) => ({ ...fair, amount: centsToBaseUnits(CENTS, atPrepare) })
+      )
+      expect(centsToBaseUnits(CENTS, atPrepare)).toBe(BigInt(27_484_835))
+      expect(centsToBaseUnits(CENTS, pressed)).toBe(BigInt(82_454_505))
+      expect(outcome).toMatchObject({
+        kind: 'stopped',
+        reason: 'price_out_of_bounds',
+      })
+      expect(calls.prepare).toBe(1)
       expect(calls.submit).toBe(0)
       expect(calls.saved).toBe(0)
       expect(moved).toBe(BigInt(0))

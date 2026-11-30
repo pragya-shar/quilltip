@@ -9,6 +9,7 @@ import {
   PRICE_MIN_USD,
   allowedFactor,
   maxAmountFor,
+  minAmountFor,
   notePrice,
   priceForBuildToken,
   priceRefusal,
@@ -181,13 +182,16 @@ describe('the bounds for a press', () => {
   }
   const build = { tokenContractId: TOKEN }
 
-  it('are the writer from the page and 1.1× the cents at the checked price', () => {
+  it('are the writer from the page and 1.1× the cents at the checked price, either way', () => {
     expect(signingBounds(entry, build, null, NOW)).toEqual({
       maxAmount: maxAmountFor(100, 0.12),
+      minAmount: minAmountFor(100, 0.12),
       writer: 'GWRITER',
     })
     // 1.1 × $1.00 at the checked price, floored.
     expect(baseUnitsToCents(maxAmountFor(100, 0.12), 0.12)).toBe(109)
+    // $1.00 ÷ 1.1 at the checked price, floored.
+    expect(baseUnitsToCents(minAmountFor(100, 0.12), 0.12)).toBe(90)
   })
 
   it('refuse an entry missing any fact (one an earlier build saved)', () => {
