@@ -1226,6 +1226,19 @@ test.describe('the order of the ways in follows the passkey switch', () => {
     expect((await email.boundingBox())!.y).toBe(before)
   })
 
+  test('open at the first paint of a create form: "I have an account" gives the open order', async ({
+    page,
+  }) => {
+    await page.goto(
+      '/signin?mode=create&first-paint=open&passkey-registration=open'
+    )
+    await press(page.getByRole('button', { name: 'I have an account' }))
+    await expect(passkey(page)).toHaveAttribute('data-variant', 'primary')
+    expect(await above(page, passkey(page), page.getByLabel('Email'))).toBe(
+      true
+    )
+  })
+
   test('an open answer that arrives after the first paint moves nothing, and a press meanwhile runs one ceremony', async ({
     page,
   }) => {
