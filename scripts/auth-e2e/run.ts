@@ -170,8 +170,10 @@ export const DASHBOARD_START_TRIES = 3
  * Starts the backend and tries again, up to DASHBOARD_START_TRIES times in
  * all, only when it exited after the dashboard download failed. Any other
  * failure (another exit, a start that does not get ready) stops at once
- * with its own error. Before a new try, the exited start's process group is
- * stopped, so its backend no longer holds the ports.
+ * with its own error. Before a new try, the failed try is stopped with
+ * `child.kill()`, which stopWithThisProcess makes a kill of its process group
+ * that also removes its exit listeners. A start after a retry and a run out
+ * of tries each log a line, so retries can be counted in the job logs.
  */
 export async function startBackendWithRetry(
   start: () => Promise<ChildProcess>,
@@ -179,37 +181,41 @@ export async function startBackendWithRetry(
     tries?: number
     pauseMs?: number
     log?: (line: string) => void
-    stopGroup?: (child: ChildProcess) => Promise<void>
+    stopTry?: (child: ChildProcess) => void
   } = {}
 ): Promise<ChildProcess> {
   const tries = options.tries ?? DASHBOARD_START_TRIES
   const pauseMs = options.pauseMs ?? 5_000
   const log = options.log ?? ((line: string) => console.log(line))
-  const stopGroup = options.stopGroup ?? stopProcessGroup
+  const stopTry =
+    options.stopTry ??
+    ((child: ChildProcess) => {
+      child.kill()
+    })
   for (let attempt = 1; ; attempt++) {
     try {
-      return await start()
+      const child = await start()
+      if (attempt > 1) {
+        log(`auth e2e: the backend started on try ${attempt} of ${tries}`)
+      }
+      return child
     } catch (error) {
       const dashboardFailed =
         error instanceof StartExitError &&
         DASHBOARD_DOWNLOAD_FAILED.test(error.output)
-      if (!dashboardFailed || attempt >= tries) throw error
+      if (!dashboardFailed) throw error
+      if (attempt >= tries) {
+        log(
+          `auth e2e: the Convex dashboard download failed on all ${tries} tries; the backend did not start`
+        )
+        throw error
+      }
       log(
         `auth e2e: the Convex dashboard download failed (try ${attempt} of ${tries}); starting the backend again in ${(pauseMs * attempt) / 1000} s`
       )
-      await stopGroup(error.child)
+      stopTry(error.child)
       await new Promise((wait) => setTimeout(wait, pauseMs * attempt))
     }
-  }
-}
-
-/** Stops what is left of a detached child's process group. */
-async function stopProcessGroup(child: ChildProcess): Promise<void> {
-  if (child.pid === undefined) return
-  try {
-    process.kill(-child.pid, 'SIGTERM')
-  } catch {
-    // The group is already gone.
   }
 }
 

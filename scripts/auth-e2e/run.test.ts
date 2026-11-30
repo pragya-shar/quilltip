@@ -204,7 +204,7 @@ function retryHarness(results: Array<ChildProcess | Error>) {
       {
         pauseMs: 1,
         log: (line) => log.push(line),
-        stopGroup: async (child) => {
+        stopTry: (child) => {
           stopped.push(child)
         },
       }
@@ -239,6 +239,7 @@ test('the backend starts again after a failed dashboard download', async () => {
   expect(h.stopped).toEqual([fakeChild])
   expect(h.log).toEqual([
     expect.stringContaining('dashboard download failed (try 1 of 3)'),
+    'auth e2e: the backend started on try 2 of 3',
   ])
 })
 
@@ -247,7 +248,12 @@ test('the dashboard retry stops after three tries with the last error', async ()
   const h = retryHarness([...errors, { pid: 42 } as unknown as ChildProcess])
   await expect(h.run()).rejects.toBe(errors[2])
   expect(h.calls()).toBe(3)
-  expect(h.log).toHaveLength(2)
+  expect(h.stopped).toHaveLength(2)
+  expect(h.log).toEqual([
+    expect.stringContaining('dashboard download failed (try 1 of 3)'),
+    expect.stringContaining('dashboard download failed (try 2 of 3)'),
+    'auth e2e: the Convex dashboard download failed on all 3 tries; the backend did not start',
+  ])
 })
 
 test('any other backend start failure stops at once with its own error', async () => {
@@ -262,4 +268,34 @@ test('any other backend start failure stops at once with its own error', async (
     expect(h.log).toEqual([])
     expect(h.stopped).toEqual([])
   }
+})
+
+test('a start that needs no retry logs nothing', async () => {
+  const ready = { pid: 42 } as unknown as ChildProcess
+  const h = retryHarness([ready])
+  await expect(h.run()).resolves.toBe(ready)
+  expect(h.log).toEqual([])
+})
+
+test('a failed try is stopped with its own kill by default', async () => {
+  let killed = 0
+  const failed = { pid: undefined, kill: () => (killed++, true) }
+  const ready = { pid: 42 } as unknown as ChildProcess
+  let calls = 0
+  await expect(
+    startBackendWithRetry(
+      async () => {
+        if (calls++ === 0) {
+          throw new StartExitError(
+            'convex exited with 1',
+            failed as unknown as ChildProcess,
+            DASHBOARD_LINES.join('\n')
+          )
+        }
+        return ready
+      },
+      { pauseMs: 1, log: () => {} }
+    )
+  ).resolves.toBe(ready)
+  expect(killed).toBe(1)
 })
