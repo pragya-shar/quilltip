@@ -50,6 +50,19 @@ function openFromOpener() {
 }
 
 describe('the end of a sheet’s exit', () => {
+  it('does nothing, and does not throw, when it ends after the page is gone', () => {
+    openFromOpener()
+    // Unmounted during the exit's delay, and then the document is torn down
+    // (a test environment between files): the delayed end must not throw.
+    act(() => root.render(null))
+    vi.stubGlobal('document', undefined)
+    try {
+      expect(() => vi.runAllTimers()).not.toThrow()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('returns focus to the opener on the same page', () => {
     openFromOpener()
     act(() => root.render(sheet(false)))

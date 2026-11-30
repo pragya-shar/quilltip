@@ -19,6 +19,7 @@ use crate::{QuillTipTab, QuillTipTabClient, Voucher};
 mod admin;
 mod edge;
 mod grant;
+mod grant_limits;
 mod props;
 mod reader;
 mod resource;
@@ -187,6 +188,23 @@ impl Fixture {
                 sub_invokes: &transfer,
             },
         }]);
+    }
+
+    /// The admin sets the grant limits.
+    pub fn set_grant_limits(&self, daily_cap: i128, reader_cap: i128, key_cap: i128) {
+        self.auth(
+            &self.admin,
+            "set_grant_limits",
+            (daily_cap, reader_cap, key_cap).into_val(&self.e),
+        );
+        self.client()
+            .set_grant_limits(&daily_cap, &reader_cap, &key_cap);
+    }
+
+    /// Grant limits that no test of other grant rules reaches.
+    pub fn open_grant_limits(&self) {
+        let wide = MAX_BALANCE * 1_000;
+        self.set_grant_limits(wide, wide, wide);
     }
 
     pub fn mint(&self, to: &Address, amount: i128) {

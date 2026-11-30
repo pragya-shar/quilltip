@@ -7,6 +7,7 @@
  */
 
 import { clearIntent } from '@/lib/auth/intent'
+import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
 import { signInSession } from '@/lib/auth/session'
 import { forgetAllRememberedWallets } from '@/lib/wallet/remembered-wallet'
 import { hasAuthToken } from '../prePaint'
@@ -189,6 +190,7 @@ async function endOnce(
   // next shell page runs the cleanups.
   signInSession.settle()
   clearIntent()
+  forgetLostPasskey()
   if (storage && hasAuthToken(storage)) markSignedIn(storage)
   forgetAllRememberedWallets(storage)
   const answered = signOut ? await settlesWithin(signOut, limitMs) : false

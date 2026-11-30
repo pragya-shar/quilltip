@@ -5,6 +5,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import {
+  BUSY_RETRY_MS,
   LOAD_TIMEOUT_MS,
   createFlowLoader,
   type LoadedFlow,
@@ -215,11 +216,7 @@ describe('createFlowLoader', () => {
   })
 
   it('a permanent refusal is unavailable, and no tap asks again', async () => {
-    for (const code of [
-      'PASSKEY_UNAVAILABLE',
-      'ORIGIN_NOT_ALLOWED',
-      'PASSKEY_BUSY_NETWORK',
-    ]) {
+    for (const code of ['PASSKEY_UNAVAILABLE', 'ORIGIN_NOT_ALLOWED']) {
       const flow = {
         ...fakeFlow(),
         prepare: vi.fn(async () => {
@@ -234,6 +231,101 @@ describe('createFlowLoader', () => {
       await tick()
       expect(loader.state()).toBe('unavailable')
       expect(flow.prepare).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('every busy answer reads busy, never unavailable', async () => {
+    for (const code of [
+      'PASSKEY_BUSY_NETWORK',
+      'PASSKEY_BUSY_REQUESTS',
+      'PASSKEY_BUSY',
+    ]) {
+      const flow = {
+        ...fakeFlow(),
+        prepare: vi.fn(async () => {
+          throw Object.assign(new Error('x'), { data: { code } })
+        }),
+      }
+      const loader = createFlowLoader(async () => flow as LoadedFlow)
+      loader.start()
+      await tick()
+      expect(loader.state()).toBe('busy')
+      loader.dispose()
+    }
+  })
+
+  it('a busy network is not permanent: asked again by itself later, or at once on a tap', async () => {
+    expect(BUSY_RETRY_MS).toBe(5 * 60_000)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let busy = true
+      const flow = {
+        ...fakeFlow(),
+        prepare: vi.fn(async () => {
+          if (busy) {
+            throw Object.assign(new Error('x'), {
+              data: { code: 'PASSKEY_BUSY_NETWORK' },
+            })
+          }
+          return {}
+        }),
+      }
+      const loader = createFlowLoader(async () => flow as LoadedFlow)
+      loader.start()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(loader.state()).toBe('busy')
+      // Not before its time.
+      await vi.advanceTimersByTimeAsync(BUSY_RETRY_MS - 1)
+      expect(flow.prepare).toHaveBeenCalledTimes(1)
+      busy = false
+      await vi.advanceTimersByTimeAsync(1)
+      expect(flow.prepare).toHaveBeenCalledTimes(2)
+      expect(loader.state()).toBe('ready')
+
+      // A tap while busy asks again at once.
+      busy = true
+      const tapped = {
+        ...fakeFlow(),
+        prepare: vi.fn(async () => {
+          if (busy) {
+            throw Object.assign(new Error('x'), {
+              data: { code: 'PASSKEY_BUSY_NETWORK' },
+            })
+          }
+          return {}
+        }),
+      }
+      const other = createFlowLoader(async () => tapped as LoadedFlow)
+      other.start()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(other.state()).toBe('busy')
+      busy = false
+      expect(other.run()).toBeNull()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(tapped.prepare).toHaveBeenCalledTimes(2)
+      expect(other.state()).toBe('ready')
+      // The pending retry finds it ready and asks nothing more.
+      await vi.advanceTimersByTimeAsync(BUSY_RETRY_MS)
+      expect(tapped.prepare).toHaveBeenCalledTimes(2)
+
+      // Disposed while busy: the retry never asks.
+      busy = true
+      const gone = {
+        ...fakeFlow(),
+        prepare: vi.fn(async () => {
+          throw Object.assign(new Error('x'), {
+            data: { code: 'PASSKEY_BUSY_NETWORK' },
+          })
+        }),
+      }
+      const third = createFlowLoader(async () => gone as LoadedFlow)
+      third.start()
+      await vi.advanceTimersByTimeAsync(0)
+      third.dispose()
+      await vi.advanceTimersByTimeAsync(BUSY_RETRY_MS)
+      expect(gone.prepare).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
     }
   })
 

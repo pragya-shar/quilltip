@@ -27,6 +27,12 @@ export const passkeyTables = {
      * name its passkey is saved under (`reader_` and five characters).
      */
     username: v.optional(v.string()),
+    /**
+     * Registration only: the caller key that asked (an HMAC of its network
+     * group, `lib/passkey/callerGate`), so the account it makes is counted
+     * per caller. Never the address itself.
+     */
+    caller: v.optional(v.string()),
     /** Adding a passkey: the account and the session that asked. */
     userId: v.optional(v.id('users')),
     sessionId: v.optional(v.id('authSessions')),

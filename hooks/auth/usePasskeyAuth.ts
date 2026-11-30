@@ -39,8 +39,10 @@ const idle = (): LoaderState => 'idle'
  * cannot use would only spend the server's shared challenge window.
  *
  * `state` is for the button: busy while `idle` or `loading`; after
- * `failed`, a tap loads again; `unavailable` means the server refuses
- * passkeys on this page, so no tap is offered. `run` returns null unless
+ * `failed`, a tap loads again; `busy` (creating) means this network has
+ * made enough accounts for now, asked again later by itself or on a tap;
+ * `unavailable` means the server refuses passkeys on this page, so no tap
+ * is offered. `run` returns null unless
  * `ready` with a fresh challenge.
  *
  * The challenge goes over plain HTTP with no session, not through the
@@ -75,7 +77,8 @@ export function usePasskeyAuth(kind: PasskeyKind) {
             convex: {
               mutation: async (fn, args) => {
                 http ??= new ConvexHttpClient(convex.url)
-                return http.mutation(fn, args)
+                // A pass-through: the flow pairs each function with its args.
+                return http.mutation(fn, args as never)
               },
             },
             signIn: (provider, params) => signInRef.current(provider, params),

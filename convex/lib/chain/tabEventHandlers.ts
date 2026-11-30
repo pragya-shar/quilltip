@@ -25,6 +25,7 @@
  *   (`releaseIncludedReserves`); the late event then neither debits nor
  *   releases again.
  */
+import { matchPracticeGrant } from './practiceMatch'
 import { StrKey } from '@stellar/stellar-sdk'
 import type { Doc } from '../../_generated/dataModel'
 import type { MutationCtx } from '../../_generated/server'
@@ -714,6 +715,28 @@ async function setGiftFromEvent(
   }
 }
 
+/** Checks a grant event against the server's grant record. */
+async function checkGrant(
+  ctx: Parameters<ChainEventHandler>[0],
+  event: Parameters<ChainEventHandler>[1],
+  name: 'session_granted' | 'gift_granted',
+  reader: string,
+  amount: bigint,
+  keyId?: number
+): Promise<void> {
+  await matchPracticeGrant(ctx, {
+    event: name,
+    eventId: event.doc.eventId,
+    txHash: event.doc.txHash,
+    ledger: event.doc.ledger,
+    funder: address(event.doc.topics[1], 'funder'),
+    reader,
+    amount,
+    ...(keyId !== undefined ? { keyId } : {}),
+    now: event.now,
+  })
+}
+
 /**
  * `SessionGranted`: the gift, and the key it registered spends gift only.
  * From `grant_session` (a first grant) or `grant_gift` with a new key (an
@@ -736,8 +759,10 @@ const sessionGranted: ChainEventHandler = async (ctx, event) => {
   const d = data(event)
   const keyId = u32(d.key_id, 'key_id')
   const giftAfter = int(d.gift_after, 'gift_after')
-  int(d.amount, 'amount')
+  const amount = int(d.amount, 'amount')
   int(d.spend_limit, 'spend_limit')
+  // Before the account: a grant to a reader with no tab account is checked too.
+  await checkGrant(ctx, event, 'session_granted', reader, amount, keyId)
   const account = await accountFor(ctx, event, reader, true)
   if (!account) return 'orphan'
   await markGrantSeen(ctx, account, event.now)
@@ -762,7 +787,8 @@ const giftGranted: ChainEventHandler = async (ctx, event) => {
   const reader = address(event.doc.topics[2], 'reader')
   const d = data(event)
   const giftAfter = int(d.gift_after, 'gift_after')
-  int(d.amount, 'amount')
+  const amount = int(d.amount, 'amount')
+  await checkGrant(ctx, event, 'gift_granted', reader, amount)
   const account = await accountFor(ctx, event, reader, true)
   if (!account) return 'orphan'
   await markGrantSeen(ctx, account, event.now)

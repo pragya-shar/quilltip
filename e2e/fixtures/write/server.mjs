@@ -173,7 +173,9 @@ Bun.serve({
     if (url.pathname === '/__refuse') {
       const code = url.searchParams.get('code')
       const name = url.searchParams.get('name') ?? ''
-      if (code) s.refusals.set(name, code)
+      // The refusal's own fields, as the account sends them (`part`).
+      const part = url.searchParams.get('part')
+      if (code) s.refusals.set(name, part ? { code, part } : code)
       else s.refusals.delete(name)
       return json({ ok: true })
     }

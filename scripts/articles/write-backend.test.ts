@@ -959,38 +959,81 @@ describe('what a publish stores', () => {
     ],
   }
 
-  test('a draft is stored as sent; published, it is stored in its reading form', async () => {
+  // Only normalised: an attribute outside the allowlist, a heading level the
+  // reader reads as 2, a dimension as digits.
+  const normalised = {
+    type: 'doc',
+    content: [
+      {
+        type: 'heading',
+        attrs: { level: 6, onclick: 'x' },
+        content: [{ type: 'text', text: 'The ferry' }],
+      },
+      {
+        type: 'paragraph',
+        attrs: { textAlign: 'left' },
+        content: [{ type: 'text', text: 'It leaves at seven.' }],
+      },
+    ],
+  }
+
+  test('a draft is stored as sent; a publish that would lose content is refused, one that only normalises is stored in its reading form', async () => {
     const w = await setup()
     const d = await w.writer.mutation(api.write.saveDraft, {
       title: 'The Ferry Timetable',
       content: crafted,
     })
     expect((await row(w, d.id))!.content).toEqual(crafted)
+    expect(
+      await errorCode(
+        w.writer.mutation(api.write.publish, {
+          shown: { cover: null, tags: [] },
+          id: d.id,
+          baseUpdatedAt: d.updatedAt,
+        })
+      )
+    ).toBe('document-not-readable')
+    const kept = (await row(w, d.id))!
+    expect(kept.published).toBe(false)
+    expect(kept.content).toEqual(crafted)
+
+    const n = await w.writer.mutation(api.write.saveDraft, {
+      title: 'The Ferry Again',
+      content: normalised,
+    })
     await w.writer.mutation(api.write.publish, {
       shown: { cover: null, tags: [] },
-      id: d.id,
-      baseUpdatedAt: d.updatedAt,
+      id: n.id,
+      baseUpdatedAt: n.updatedAt,
     })
-    const published = (await row(w, d.id))!
+    const published = (await row(w, n.id))!
     expect(published.published).toBe(true)
-    const stored = JSON.stringify(published.content)
-    expect(stored).not.toContain('javascript:')
-    expect(stored).not.toContain('iframe')
-    expect(stored).toContain('click')
+    expect(JSON.stringify(published.content)).not.toContain('onclick')
     expect(published.content).toEqual(
-      sanitizeReadingDoc(crafted as never, { storageOrigin: null })
+      sanitizeReadingDoc(normalised as never, { storageOrigin: null })
     )
   })
 
-  test('the earlier publish paths store the reading form too', async () => {
+  test('the earlier publish paths refuse a loss too, and store the reading form', async () => {
     const w = await setup()
-    const reading = sanitizeReadingDoc(crafted as never, {
-      storageOrigin: null,
-    })
     // articles.publishArticle
-    const legacy = await w.writer.mutation(api.write.saveDraft, {
+    const lossy = await w.writer.mutation(api.write.saveDraft, {
       title: 'The Ferry Timetable',
       content: crafted,
+    })
+    await w.t.run((ctx) =>
+      ctx.db.patch(lossy.id, { excerpt: 'A morning crossing.' })
+    )
+    await expect(
+      w.writer.mutation(api.articles.publishArticle, { id: lossy.id })
+    ).rejects.toThrow(/readers would not see/)
+    expect((await row(w, lossy.id))!.published).toBe(false)
+    const reading = sanitizeReadingDoc(normalised as never, {
+      storageOrigin: null,
+    })
+    const legacy = await w.writer.mutation(api.write.saveDraft, {
+      title: 'The Ferry Again',
+      content: normalised,
     })
     await w.t.run((ctx) =>
       ctx.db.patch(legacy.id, { excerpt: 'A morning crossing.' })
@@ -1000,14 +1043,21 @@ describe('what a publish stores', () => {
     expect(viaPublish.published).toBe(true)
     expect(viaPublish.content).toEqual(reading)
     // articles.createArticle, published
+    await expect(
+      w.writer.mutation(api.articles.createArticle, {
+        title: 'The Ferry Once More',
+        content: crafted,
+        excerpt: 'A morning crossing.',
+        published: true,
+      })
+    ).rejects.toThrow(/readers would not see/)
     const created = await w.writer.mutation(api.articles.createArticle, {
       title: 'The Ferry Once More',
-      content: crafted,
+      content: normalised,
       excerpt: 'A morning crossing.',
       published: true,
     })
     expect((await row(w, created))!.content).toEqual(reading)
-    expect(JSON.stringify(reading)).not.toContain('javascript:')
   })
 
   test('the excerpt comes from the words; tags and the cover are kept', async () => {
@@ -1827,5 +1877,415 @@ describe('publishing without a receiving address', () => {
       shareReconciles: 1,
     })
     expect(without.searchText).toContain('The lamps come on at dusk.')
+  })
+})
+
+describe('a publish loses nothing a reader would see', () => {
+  const STORAGE = 'https://quiet-otter-123.convex.cloud'
+  const upload = (id: string) => `${STORAGE}/api/storage/${id}`
+  const sources = { storageOrigin: STORAGE }
+
+  /** A document with every node the reader shows, written the editor's way. */
+  const everyNode = () => ({
+    type: 'doc',
+    content: [
+      {
+        type: 'heading',
+        attrs: { level: 2 },
+        content: [{ type: 'text', text: 'Morning crossing' }],
+      },
+      {
+        type: 'paragraph',
+        content: [
+          { type: 'text', text: 'The ferry leaves at ' },
+          { type: 'text', text: 'seven', marks: [{ type: 'bold' }] },
+          { type: 'text', text: '. ' },
+          {
+            type: 'text',
+            text: 'The timetable',
+            marks: [
+              { type: 'link', attrs: { href: 'https://example.org/ferry' } },
+              { type: 'italic' },
+            ],
+          },
+          { type: 'hardBreak' },
+          { type: 'text', text: 'is on the pier.' },
+        ],
+      },
+      { type: 'paragraph' },
+      {
+        type: 'bulletList',
+        content: [
+          {
+            type: 'listItem',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'Tea' }] },
+            ],
+          },
+        ],
+      },
+      {
+        type: 'orderedList',
+        attrs: { start: 1, type: null },
+        content: [
+          {
+            type: 'listItem',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'One' }] },
+            ],
+          },
+        ],
+      },
+      {
+        type: 'blockquote',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'Quoted.' }] },
+        ],
+      },
+      {
+        type: 'codeBlock',
+        attrs: { language: null },
+        content: [{ type: 'text', text: 'leave()' }],
+      },
+      { type: 'horizontalRule' },
+      {
+        type: 'resizableImage',
+        attrs: { src: upload('a'), alt: 'Pier', width: '640', height: 480 },
+      },
+      { type: 'image', attrs: { src: upload('b'), alt: null, title: null } },
+      {
+        type: 'youtube',
+        attrs: { src: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', start: 0 },
+      },
+    ],
+  })
+  /** `everyNode` with its empty paragraph replaced by `node`. */
+  const withNode = (node: unknown) => {
+    const d = everyNode()
+    d.content.splice(2, 1, node as (typeof d.content)[number])
+    return d
+  }
+
+  test('every node the editor writes publishes, normalised but whole', () => {
+    expect(publishedDocument(everyNode(), sources).ok).toBe(true)
+    // Attributes outside the allowlist are dropped, not refused.
+    expect(
+      publishedDocument(
+        withNode({
+          type: 'paragraph',
+          attrs: { onclick: 'x', textAlign: 'left' },
+          content: [{ type: 'text', text: 'Kept.' }],
+        }),
+        sources
+      ).ok
+    ).toBe(true)
+  })
+
+  test.each([
+    [
+      'a node the reader does not render',
+      {
+        type: 'table',
+        content: [
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'x' }] },
+            ],
+          },
+        ],
+      },
+    ],
+    ['an empty unknown node', { type: 'mention', attrs: { id: 'u1' } }],
+    [
+      'a node where the reader does not take it',
+      {
+        type: 'listItem',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'Loose' }] },
+        ],
+      },
+    ],
+    [
+      'an embed that is not a video',
+      { type: 'youtube', attrs: { src: 'https://example.org/embed/x' } },
+    ],
+    [
+      'a link to a script address',
+      {
+        type: 'paragraph',
+        content: [
+          {
+            type: 'text',
+            text: 'Click',
+            marks: [{ type: 'link', attrs: { href: 'javascript:alert(1)' } }],
+          },
+        ],
+      },
+    ],
+    [
+      'a mark the reader does not render',
+      {
+        type: 'paragraph',
+        content: [
+          { type: 'text', text: 'Bright', marks: [{ type: 'highlight' }] },
+        ],
+      },
+    ],
+    [
+      'marks inside code',
+      {
+        type: 'codeBlock',
+        content: [{ type: 'text', text: 'x', marks: [{ type: 'bold' }] }],
+      },
+    ],
+  ])('%s is refused as not readable, the part named', (_name, node) => {
+    const result = publishedDocument(withNode(node), sources)
+    expect(result).toMatchObject({ ok: false, code: 'document-not-readable' })
+    expect((result as { part?: string }).part).toMatch(/\S/)
+  })
+
+  test('line ends and control characters the reader drops are no loss', () => {
+    expect(
+      publishedDocument(
+        withNode({
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'Two\r\nlines\u0007' }],
+        }),
+        sources
+      ).ok
+    ).toBe(true)
+  })
+
+  test('a direction control in a link’s words is stripped by the reader, so it is refused', () => {
+    const result = publishedDocument(
+      withNode({
+        type: 'paragraph',
+        content: [
+          {
+            type: 'text',
+            text: '\u202Eflipped\u202C',
+            marks: [{ type: 'link', attrs: { href: 'https://example.org/' } }],
+          },
+        ],
+      }),
+      sources
+    )
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'document-not-readable',
+      problem:
+        "Readers would see the words “flipped” in a different order. Type the link's words again, then publish.",
+    })
+  })
+
+  test('a type named like a built-in gives a coded refusal in words, never a function', async () => {
+    vi.stubEnv('CONVEX_CLOUD_URL', STORAGE)
+    const w = await setup()
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Morning crossing',
+      content: withNode({ type: 'constructor' }),
+    })
+    const refusal = await refusalOf(
+      w.writer.mutation(api.write.publish, {
+        shown: { cover: null, tags: [] },
+        id: d.id,
+        baseUpdatedAt: d.updatedAt,
+      })
+    )
+    expect(refusal).toMatchObject({
+      code: 'document-not-readable',
+      part: 'a part readers cannot show',
+    })
+    await w.t.run((ctx) => ctx.db.patch(d.id, { excerpt: 'A crossing.' }))
+    await expect(
+      w.writer.mutation(api.articles.publishArticle, { id: d.id })
+    ).rejects.toThrow(
+      'Cannot publish: readers would not see a part readers cannot show. Remove it, then publish. Nothing was published.'
+    )
+  })
+
+  test('a numbered list from 0 (the earlier editor made one) publishes, and reads from 1 as the editor shows it', async () => {
+    vi.stubEnv('CONVEX_CLOUD_URL', STORAGE)
+    const w = await setup()
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Morning crossing',
+      content: withNode({
+        type: 'orderedList',
+        attrs: { start: 0 },
+        content: [
+          {
+            type: 'listItem',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'One' }] },
+            ],
+          },
+        ],
+      }),
+    })
+    await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
+      id: d.id,
+      baseUpdatedAt: d.updatedAt,
+    })
+    const published = (await row(w, d.id))!
+    expect(published.published).toBe(true)
+    const list = (
+      published.content as { content: { type: string; attrs?: unknown }[] }
+    ).content.find((node) => node.type === 'orderedList')!
+    expect(list.attrs).toBeUndefined()
+  })
+
+  test('what the reader would change refuses with its own sentence, also through publishArticle; a refused picture keeps its own refusal', async () => {
+    vi.stubEnv('CONVEX_CLOUD_URL', STORAGE)
+    const w = await setup()
+    const caption = withNode({
+      type: 'resizableImage',
+      attrs: { src: upload('c'), title: 'c'.repeat(501) },
+    })
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Morning crossing',
+      content: caption,
+    })
+    expect(
+      await refusalOf(
+        w.writer.mutation(api.write.publish, {
+          shown: { cover: null, tags: [] },
+          id: d.id,
+          baseUpdatedAt: d.updatedAt,
+        })
+      )
+    ).toMatchObject({
+      code: 'document-not-readable',
+      problem:
+        'A caption is longer than 500 characters. Shorten it, then publish.',
+    })
+    await w.t.run((ctx) => ctx.db.patch(d.id, { excerpt: 'A crossing.' }))
+    await expect(
+      w.writer.mutation(api.articles.publishArticle, { id: d.id })
+    ).rejects.toThrow(
+      'Cannot publish: A caption is longer than 500 characters. Shorten it, then publish. Nothing was published.'
+    )
+    // A picture from another site with a long caption: its own refusal.
+    expect(
+      publishedDocument(
+        withNode({
+          type: 'resizableImage',
+          attrs: {
+            src: 'https://tracker.example/p.png',
+            title: 'c'.repeat(501),
+          },
+        }),
+        sources
+      )
+    ).toEqual({ ok: false, code: 'image-not-allowed' })
+  })
+
+  test('a picture from another host keeps its own refusal', () => {
+    expect(
+      publishedDocument(
+        withNode({
+          type: 'resizableImage',
+          attrs: { src: 'https://tracker.example/p.png' },
+        }),
+        sources
+      )
+    ).toEqual({ ok: false, code: 'image-not-allowed' })
+  })
+
+  test('write.publish refuses it by name, and nothing is published', async () => {
+    vi.stubEnv('CONVEX_CLOUD_URL', STORAGE)
+    const w = await setup()
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Morning crossing',
+      content: withNode({ type: 'mention', attrs: { id: 'u1' } }),
+    })
+    const before = await row(w, d.id)
+    expect(
+      await errorCode(
+        w.writer.mutation(api.write.publish, {
+          shown: { cover: null, tags: [] },
+          id: d.id,
+          baseUpdatedAt: d.updatedAt,
+        })
+      )
+    ).toBe('document-not-readable')
+    expect(await row(w, d.id)).toEqual(before)
+    // Saved without it, the draft publishes.
+    vi.advanceTimersByTime(10)
+    const fixed = await w.writer.mutation(api.write.saveDraft, {
+      id: d.id,
+      baseUpdatedAt: d.updatedAt,
+      title: 'Morning crossing',
+      content: everyNode(),
+    })
+    await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
+      id: d.id,
+      baseUpdatedAt: fixed.updatedAt,
+    })
+    expect((await row(w, d.id))!.published).toBe(true)
+  })
+
+  test('an article published lossy, back to a draft: an unchanged publish names the part; without it, it publishes', async () => {
+    vi.stubEnv('CONVEX_CLOUD_URL', STORAGE)
+    const w = await setup()
+    const lossy = withNode({
+      type: 'table',
+      content: [
+        {
+          type: 'tableRow',
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'x' }] },
+          ],
+        },
+      ],
+    })
+    // Published by an earlier path, stored as sent, then made a draft
+    // again (a maintenance step can do it).
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Morning crossing',
+      content: lossy,
+    })
+    await w.t.run((ctx) =>
+      ctx.db.patch(d.id, { published: true, publishedAt: 1 })
+    )
+    await w.t.run((ctx) => ctx.db.patch(d.id, { published: false }))
+    const base = (await row(w, d.id))!.updatedAt
+    const refusal = await refusalOf(
+      w.writer.mutation(api.write.publish, {
+        shown: { cover: null, tags: [] },
+        id: d.id,
+        baseUpdatedAt: base,
+      })
+    )
+    expect(refusal).toMatchObject({
+      code: 'document-not-readable',
+      part: 'a table',
+    })
+    await w.t.run((ctx) =>
+      ctx.db.patch(d.id, { excerpt: 'A morning crossing.' })
+    )
+    await expect(
+      w.writer.mutation(api.articles.publishArticle, { id: d.id })
+    ).rejects.toThrow(
+      'Cannot publish: readers would not see a table. Remove it, then publish. Nothing was published.'
+    )
+    expect((await row(w, d.id))!.published).toBe(false)
+    // The writer removes the table (Keep editing saves what the editor
+    // shows), and the draft publishes.
+    vi.advanceTimersByTime(10)
+    const fixed = await w.writer.mutation(api.write.saveDraft, {
+      id: d.id,
+      baseUpdatedAt: (await row(w, d.id))!.updatedAt,
+      title: 'Morning crossing',
+      content: everyNode(),
+    })
+    await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
+      id: d.id,
+      baseUpdatedAt: fixed.updatedAt,
+    })
+    expect((await row(w, d.id))!.published).toBe(true)
   })
 })

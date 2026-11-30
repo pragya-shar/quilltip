@@ -113,6 +113,102 @@ describe("a press before the bar's first effects have run", () => {
   })
 })
 
+describe('a change of reader drops a waiting press at once', () => {
+  const tapAfterInsert = (after?: () => void, before?: () => void) =>
+    new Promise<void>((done) => {
+      const watch = new MutationObserver(() => {
+        const button = host.querySelector<HTMLElement>(
+          '[data-when="held"] .qt-tip__button'
+        )
+        if (!button) return
+        watch.disconnect()
+        before?.()
+        button.click()
+        after?.()
+        done()
+      })
+      watch.observe(host, { childList: true, subtree: true })
+    })
+  const settle = () => new Promise((done) => setTimeout(done, 50))
+  const held = () => host.querySelector('[data-when="held"]')!.textContent
+
+  it('another reader in the same moment, before the first effects: dropped, with Nothing sent', async () => {
+    localStorage.setItem(KEY, token('u1|s1'))
+    paymentsStore.setSession(null)
+    const root = createRoot(host)
+    const tapped = tapAfterInsert(() => {
+      // Another reader's token, read right after the tap.
+      localStorage.setItem(KEY, token('u2|s2'))
+      paymentsStore.readSession()
+    })
+    root.render(createElement(TipBar, props()))
+    await tapped
+    await settle()
+    expect(held()).toContain('Nothing sent')
+    expect(host.querySelector('[data-taken]')).toBeNull()
+    root.unmount()
+  })
+
+  it("the bar first drew for another reader, and the press is this one's for a moment: dropped", async () => {
+    // The store holds the other reader when the bar first draws, so its
+    // session never changes between the bar's renders.
+    localStorage.setItem(KEY, token('u2|s2'))
+    paymentsStore.readSession()
+    const root = createRoot(host)
+    // The tap reads this tab's token, then the other reader's is back.
+    const tapped = tapAfterInsert(
+      () => {
+        localStorage.setItem(KEY, token('u2|s2'))
+        paymentsStore.readSession()
+      },
+      () => localStorage.setItem(KEY, token('u1|s1'))
+    )
+    root.render(createElement(TipBar, props()))
+    await tapped
+    await settle()
+    expect(held()).toContain('Nothing sent')
+    expect(host.querySelector('[data-taken]')).toBeNull()
+    root.unmount()
+  })
+
+  it('another reader while the press waits: dropped before any hand-over or limit', async () => {
+    localStorage.setItem(KEY, token('u1|s1'))
+    paymentsStore.readSession()
+    const root = createRoot(host)
+    root.render(createElement(TipBar, props()))
+    await settle()
+    host
+      .querySelector<HTMLElement>('[data-when="held"] .qt-tip__button')!
+      .click()
+    await settle()
+    expect(host.querySelector('[data-taken]')).not.toBeNull()
+    localStorage.setItem(KEY, token('u2|s2'))
+    paymentsStore.readSession()
+    await settle()
+    expect(held()).toContain('Nothing sent')
+    expect(host.querySelector('[data-taken]')).toBeNull()
+    root.unmount()
+  })
+
+  it('the same reader read again while the press waits: kept', async () => {
+    localStorage.setItem(KEY, token('u1|s1'))
+    paymentsStore.readSession()
+    const root = createRoot(host)
+    root.render(createElement(TipBar, props()))
+    await settle()
+    host
+      .querySelector<HTMLElement>('[data-when="held"] .qt-tip__button')!
+      .click()
+    await settle()
+    paymentsStore.setSession(null)
+    paymentsStore.readSession()
+    await settle()
+    expect(held()).not.toContain('Nothing sent')
+    expect(host.querySelector('[data-taken]')).not.toBeNull()
+    root.unmount()
+  })
+})
+
 describe('a press while the bar hydrates', () => {
   it('the store knew the session before hydration: the press is kept', async () => {
     // The server render: no session.
