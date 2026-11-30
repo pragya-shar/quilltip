@@ -185,6 +185,20 @@ describe('the tip bar with the first tip on', () => {
     expect(dockText()).toContain('Opening your account')
   })
 
+  it('while the ready tip waits for the balance, the bar keeps its words', async () => {
+    render()
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    reading.value = { auth: 'signed-in', available: null, status: 'loading' }
+    // Signed in, the controller not ready yet (no balance): it waits.
+    render({ live: live(controller({ signedOut: null, ready: false })) })
+    await act(async () => firstTipWriter.set({ ...opening, phase: 'ready' }))
+    await flush()
+    expect(dockText()).toContain('Sending')
+    expect(dockText()).toContain('Opening your account')
+  })
+
   it('the store ends it unsent: the bar says the account is ready and the tip was not sent, under the usual button', async () => {
     render()
     await pressSignedOut()

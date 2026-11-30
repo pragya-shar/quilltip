@@ -707,7 +707,10 @@ export function TipBar({
   // amount, "Sending", and the wait's words, in both of the bar's places.
   // The view loads with the first tip (the sheet opens long before).
   const newcomerOpening =
-    FIRST_TIP && newcomer.phase === 'opening' ? (
+    // And while the ready tip waits for this bar's balance (up to the
+    // store's READY_WAIT_MS): never a still button with no words.
+    FIRST_TIP &&
+    (newcomer.phase === 'opening' || newcomer.phase === 'ready') ? (
       <TipControl
         state={{
           phase: 'other',
