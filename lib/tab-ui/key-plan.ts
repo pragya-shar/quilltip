@@ -50,7 +50,9 @@ export function keyPlan(input: {
   }
 }
 
-/** The last ledger at which Convex accepts tips under a key. */
+/** The first ledger at which Convex refuses tips under a key
+ * (convex/lib/chain/tabLedger.ts: `ledger + ACCEPT_MARGIN_LEDGERS >=
+ * validUntilLedger`); it accepts them up to the ledger before. */
 export function acceptsUntilLedger(validUntilLedger: number): number {
   return validUntilLedger - ACCEPT_MARGIN_LEDGERS
 }
