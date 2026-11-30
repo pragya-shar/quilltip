@@ -27,6 +27,7 @@ const rejectedCheck = () => {
 function run(results: Array<boolean | Error>) {
   const notes: string[] = []
   const printed: string[] = []
+  const repeats: string[] = []
   const check = vi.fn(async () => {
     const next = results.shift()
     if (next instanceof Error) throw next
@@ -36,9 +37,10 @@ function run(results: Array<boolean | Error>) {
     check,
     note: (s) => notes.push(s),
     print: (l) => printed.push(l),
+    onRetry: (attempt, name) => repeats.push(`${attempt} ${name}`),
     pauseMs: 0,
   })
-  return { answer, check, notes, printed }
+  return { answer, check, notes, printed, repeats }
 }
 
 describe('the fixtures’ Ed25519 support check', () => {
@@ -53,13 +55,16 @@ describe('the fixtures’ Ed25519 support check', () => {
   })
 
   it('tries a rejected check again and prints one countable line per retried failure', async () => {
-    const { answer, check, notes, printed } = run([
+    const { answer, check, notes, printed, repeats } = run([
       rejectedCheck(),
       rejectedCheck(),
       true,
     ])
     expect(await answer).toBe(true)
     expect(check).toHaveBeenCalledTimes(3)
+    // Each repeat is reported apart, so a caller can count the checks it
+    // asked for (#905).
+    expect(repeats).toEqual(['1 OperationError', '2 OperationError'])
     expect(printed).toEqual([
       'FIXTURE-KEYGEN-CHECK-RETRIED attempt=1 error=OperationError',
       'FIXTURE-KEYGEN-CHECK-RETRIED attempt=2 error=OperationError',

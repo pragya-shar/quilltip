@@ -33,6 +33,8 @@ export type SupportCheckOptions = {
   /** Where the countable line goes; the page's console by default. */
   print?: (line: string) => void
   pauseMs?: number
+  /** Called for each rejected check that is tried again (#905). */
+  onRetry?: (attempt: number, name: string) => void
 }
 
 /**
@@ -57,6 +59,7 @@ export async function supportsEd25519WithRetry(
       if (attempt < SUPPORT_CHECK_ATTEMPTS) {
         note(`key support check attempt ${attempt} failed (${name}), retried`)
         print(`FIXTURE-KEYGEN-CHECK-RETRIED attempt=${attempt} error=${name}`)
+        options.onRetry?.(attempt, name)
         await new Promise((r) => setTimeout(r, pauseMs))
       }
     }
