@@ -41,7 +41,12 @@ import { renewalMessage } from '../lib/balance/renewal'
 import { verifyEd25519 } from './lib/chain/voucher'
 import { tokensFor } from './lib/practiceTokens'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
-import { addGiven, dayRow, ensureTotal } from './lib/practiceTotals'
+import {
+  addGiven,
+  addGrantedCents,
+  dayRow,
+  ensureTotal,
+} from './lib/practiceTotals'
 import {
   currentLedgerEstimate,
   potsOf,
@@ -556,6 +561,24 @@ export const reserve = internalMutation({
           'Practice money comes once a day. Come back tomorrow.'
         )
       }
+      // A money grant of this reader not indexed yet (pending, or sent and
+      // not seen): the gift's mirror lacks its tokens, so a top-up now
+      // would send them again. Nothing is held; ask again once it is seen.
+      if (
+        mine.some(
+          (g) =>
+            g.kind !== 'key' &&
+            BigInt(g.amount) > BigInt(0) &&
+            g.indexedAt === undefined &&
+            // An operator closed its never-indexed alert: accounted for.
+            g.alertAcknowledgedAt === undefined
+        )
+      ) {
+        practiceError(
+          'PRACTICE_PENDING',
+          'Waiting for Stellar testnet to confirm your last practice money.'
+        )
+      }
       amount = await grantTokens(ctx, {
         kind: args.kind,
         userId: args.userId,
@@ -766,7 +789,15 @@ export const finish = internalMutation({
     if (!args.noSend && !args.txHash) {
       practiceError('PRACTICE_BAD_STATE', 'A sent grant needs its transaction.')
     }
-    if (args.noSend && (BigInt(row.amount) !== BigInt(0) || row.txHash)) {
+    // Only a gift that raises a live key sends nothing: no money, no hash,
+    // no new device key, and the raised key's id.
+    if (
+      args.noSend &&
+      (BigInt(row.amount) !== BigInt(0) ||
+        row.txHash ||
+        row.devicePublicKey ||
+        row.keyId === undefined)
+    ) {
       practiceError('PRACTICE_BAD_STATE', 'This grant sends money.')
     }
     await ctx.db.patch(args.grantId, {
@@ -802,31 +833,6 @@ async function ensurePracticeCents(
   }
 }
 
-async function addGrantedCents(
-  ctx: MutationCtx,
-  userId: Id<'users'>,
-  cents: number,
-  now: number
-) {
-  const row = await ctx.db
-    .query('practiceCents')
-    .withIndex('by_user', (q) => q.eq('userId', userId))
-    .unique()
-  if (row) {
-    await ctx.db.patch(row._id, {
-      grantedCents: row.grantedCents + cents,
-      updatedAt: now,
-    })
-  } else {
-    await ctx.db.insert('practiceCents', {
-      userId,
-      grantedCents: cents,
-      spentCents: 0,
-      updatedAt: now,
-    })
-  }
-}
-
 /**
  * Closes a grant as failed and returns its amount to the day's budget. A
  * grant with a hash may still land, so it stays pending unless `force` (the
@@ -853,6 +859,8 @@ export const fail = internalMutation({
         })
       )
       await ctx.db.patch(args.grantId, { status: 'sent', updatedAt: args.now })
+      // It landed: its cents count, as `finish` would have counted them.
+      if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
       return
     }
     // Before the status changes, so a first seeding of the total counts it.
@@ -1063,13 +1071,16 @@ export const acknowledgeAlerts = internalMutation({
 
 /** True when the index has applied every event up to `ledger`. */
 export const indexedThrough = internalQuery({
-  args: { ledger: v.number() },
+  args: { ledger: v.number(), chainEpoch: v.string() },
   handler: async (ctx, args): Promise<boolean> => {
-    // Practice money is testnet only (`practiceConfig`).
-    const cursor = await ctx.db
-      .query('chainCursor')
-      .withIndex('by_network', (q) => q.eq('network', 'TESTNET'))
-      .first()
-    return cursor !== null && cursor.lastLedger >= args.ledger
+    // Practice money is testnet only (`practiceConfig`); the current
+    // epoch's cursor, never another epoch's.
+    const cursor = (
+      await ctx.db
+        .query('chainCursor')
+        .withIndex('by_network', (q) => q.eq('network', 'TESTNET'))
+        .collect()
+    ).find((c) => c.chainEpoch === args.chainEpoch)
+    return cursor !== undefined && cursor.lastLedger >= args.ledger
   },
 })

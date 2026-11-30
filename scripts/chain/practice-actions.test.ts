@@ -1197,6 +1197,32 @@ describe("the gift against the Tab's min_deposit", () => {
   // own, so these tests raise it with the deposit.
   const high = { PRACTICE_MIN_GRANT_STROOPS: '1000000000000' }
 
+  it('the treasury floor is checked against the floor plus the first grant with its margin', async () => {
+    // Floor 100,000,000 plus 471,327,572 stroops of the first grant.
+    const { t } = await setup()
+    node.balance = '571327572'
+    let r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.failed).not.toContain('below_floor_plus_gift')
+    node.balance = '571327571'
+    r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.failed).toContain('below_floor_plus_gift')
+  })
+
+  it('the margin is a whole number from 0 to 100', async () => {
+    for (const [value, ok] of [
+      ['0', true],
+      ['100', true],
+      ['101', false],
+      ['-1', false],
+      ['2.5', false],
+    ] as const) {
+      const { as } = await setup({ PRACTICE_PRICE_MARGIN_PCT: value })
+      const g = await first(as)
+      if (ok) expect(g.code).toBe('ALLOWED')
+      else expect(g.code).toBe('PRACTICE_CONFIG_INVALID')
+    }
+  })
+
   it("a minimum grant below the Tab's minimum deposit fails readiness: a top-up between the two would be refused", async () => {
     const { t } = await setup({ PRACTICE_MIN_GRANT_STROOPS: '9999999' })
     const r = await t.action(internal.practice.checkReadiness, {})
@@ -2351,6 +2377,12 @@ describe('a daily grant whose tokens are already there', () => {
   it('sends nothing and counts its cents', async () => {
     const s = await setup()
     await first(s.as)
+    // The first grant's event was seen.
+    await s.t.run(async (ctx) => {
+      for (const g of await ctx.db.query('practiceGrants').collect()) {
+        await ctx.db.patch(g._id, { indexedAt: Date.now() })
+      }
+    })
     const chain = readChainEnv()
     await s.t.run(async (ctx) => {
       const user = (await ctx.db.query('users').first())!

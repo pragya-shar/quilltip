@@ -567,6 +567,36 @@ describe('practice money in cents (a 20% margin in tokens)', () => {
     expect(await receipts(t)).toBe(4)
   })
 
+  it("a granted tip within the cents and the gift's tokens but past the key's cap is topping up", async () => {
+    const t = convexTest(schema, modules)
+    const s = await grantedInCents(t)
+    await t.run(async (ctx) => {
+      const k = (await ctx.db.query('tabSessionKeys').collect()).find(
+        (r) => r.keyId === 0
+      )!
+      await ctx.db.patch(k._id, { spendLimit: (XLM / BigInt(2)).toString() })
+    })
+    expect(await errorCode(tip(t, s, { cents: 100 }))).toBe(
+      'TAB_GIFT_TOPPING_UP'
+    )
+    expect(await receipts(t)).toBe(0)
+  })
+
+  it("a granted tip within the cents and the gift's tokens but past the tab's balance is topping up", async () => {
+    const t = convexTest(schema, modules)
+    const s = await grantedInCents(t)
+    // Most of the balance already owed: less than $1 of it can be spent.
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.patch(a._id, {
+        outstanding: (BigInt(a.confirmedBalance) - XLM / BigInt(2)).toString(),
+      })
+    })
+    expect(await errorCode(tip(t, s, { cents: 100 }))).toBe(
+      'TAB_GIFT_TOPPING_UP'
+    )
+  })
+
   it('after a rise the figure is the cents left, never more, and never converted', async () => {
     const t = convexTest(schema, modules)
     const s = await grantedInCents(t)

@@ -637,14 +637,20 @@ async function waitForIndex(ctx: ActionCtx, ledger: number): Promise<boolean> {
   for (;;) {
     try {
       if (
-        await ctx.runQuery(internal.practiceStore.indexedThrough, { ledger })
+        await ctx.runQuery(internal.practiceStore.indexedThrough, {
+          ledger,
+          chainEpoch: readChainEnv().chainEpoch,
+        })
       ) {
         return true
       }
       if (Date.now() >= deadline) return false
       await ctx.runAction(internal.chain.indexer.pollEvents, {})
       if (
-        await ctx.runQuery(internal.practiceStore.indexedThrough, { ledger })
+        await ctx.runQuery(internal.practiceStore.indexedThrough, {
+          ledger,
+          chainEpoch: readChainEnv().chainEpoch,
+        })
       ) {
         return true
       }

@@ -146,6 +146,17 @@ const args = (
   now: o.now ?? NOW,
 })
 
+/** Every grant so far seen by the index, as the indexer marks them. */
+async function seenAll(t: T) {
+  await t.run(async (ctx) => {
+    for (const g of await ctx.db.query('practiceGrants').collect()) {
+      if (g.indexedAt === undefined) {
+        await ctx.db.patch(g._id, { indexedAt: g.createdAt })
+      }
+    }
+  })
+}
+
 /** The indexer's clock at `LEDGER`, as of `NOW`. */
 async function cursor(t: T) {
   await t.run(async (ctx) => {
@@ -367,6 +378,7 @@ describe('practice money limits', () => {
     const id = await started(t)
     expect(await code(reserve(t, args(id)))).toBe('ALLOWED')
     expect(await code(reserve(t, args(id)))).toBe('PRACTICE_TODAY_USED')
+    await seenAll(t)
     expect(await code(reserve(t, args(id, { now: NOW + DAY })))).toBe('ALLOWED')
   })
 
@@ -374,6 +386,7 @@ describe('practice money limits', () => {
     const t = convexTest(schema, modules)
     const id = await started(t)
     for (let d = 0; d < 40; d++) {
+      await seenAll(t)
       // A device key each day: after the granted key ends, the gift comes
       // with a new one.
       expect(
@@ -795,6 +808,161 @@ describe('a daily grant whose tokens are already there sends nothing', () => {
     expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.status).toBe(
       'pending'
     )
+  })
+})
+
+describe('a top-up waits for the index, and every grant that landed counts its cents', () => {
+  const HOUR = 3_600_000
+  const lateToday = NOW + 11 * HOUR + 59 * 60_000
+  const earlyTomorrow = NOW + 12 * HOUR + 60_000
+  const centsOf = (t: T, id: Id<'users'>) =>
+    t.run(
+      async (ctx) =>
+        (
+          await ctx.db
+            .query('practiceCents')
+            .filter((q) => q.eq(q.field('userId'), id))
+            .unique()
+        )?.grantedCents ?? 0
+    )
+  const days = (t: T) => t.run((ctx) => ctx.db.query('practiceDays').collect())
+
+  for (const finished of [true, false]) {
+    it(`a grant at 23:59 ${finished ? 'sent' : 'still pending'} and not indexed: one at 00:01 is PRACTICE_PENDING and holds nothing; once seen, it goes`, async () => {
+      const t = convexTest(schema, modules)
+      const id = await started(t)
+      const late = await reserve(t, args(id, { now: lateToday }))
+      if (finished) {
+        await t.mutation(internal.practiceStore.finish, {
+          grantId: late.grantId,
+          txHash: 'late',
+          keyId: 0,
+          now: lateToday,
+        })
+      }
+      const before = await days(t)
+      const rows = (
+        await t.run((ctx) => ctx.db.query('practiceGrants').collect())
+      ).length
+      expect(
+        await outcome(reserve(t, args(id, { now: earlyTomorrow })))
+      ).toEqual({
+        code: 'PRACTICE_PENDING',
+        message:
+          'Waiting for Stellar testnet to confirm your last practice money.',
+      })
+      expect(await days(t)).toEqual(before)
+      expect(
+        (await t.run((ctx) => ctx.db.query('practiceGrants').collect())).length
+      ).toBe(rows)
+      await seenAll(t)
+      expect(await code(reserve(t, args(id, { now: earlyTomorrow })))).toBe(
+        'ALLOWED'
+      )
+    })
+  }
+
+  it('a grant failed after its event was seen closes as sent and counts its cents', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    const before = await centsOf(t, id)
+    const r = await reserve(t, args(id))
+    await t.run((ctx) => ctx.db.patch(r.grantId, { indexedAt: NOW }))
+    await t.mutation(internal.practiceStore.fail, {
+      grantId: r.grantId,
+      error: 'SPONSOR_TX_FAILED',
+      force: true,
+      now: NOW,
+    })
+    expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.status).toBe('sent')
+    expect(await centsOf(t, id)).toBe(before + 500)
+  })
+
+  it('a grant closed as failed whose event then arrives is sent again and counts its cents', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    const before = await centsOf(t, id)
+    const r = await reserve(t, args(id))
+    await t.mutation(internal.practiceStore.fail, {
+      grantId: r.grantId,
+      error: 'PRACTICE_NOT_LANDED',
+      force: true,
+      now: NOW,
+    })
+    await t.run((ctx) => ctx.db.patch(r.grantId, { txHash: 'h-landed' }))
+    await t.run((ctx) =>
+      matchPracticeGrant(ctx, {
+        event: 'gift_granted',
+        eventId: 'e-landed',
+        txHash: 'h-landed',
+        ledger: LEDGER,
+        funder: Keypair.random().publicKey(),
+        reader: r.reader,
+        amount: BigInt(r.amount),
+        now: NOW,
+      })
+    )
+    expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.status).toBe('sent')
+    expect(await centsOf(t, id)).toBe(before + 500)
+  })
+
+  it('a no-send close is refused on a grant with a hash, with a new device key, or with no key id', async () => {
+    for (const patch of [
+      { txHash: 'x' },
+      { devicePublicKey: 'ab'.repeat(32) },
+      { keyId: undefined },
+    ]) {
+      const t = convexTest(schema, modules)
+      const id = await started(t)
+      await t.run(async (ctx) => {
+        const acct = (await ctx.db.query('tabAccounts').first())!
+        const ten = (AMOUNT * BigInt(10)).toString()
+        await ctx.db.patch(acct._id, { gift: ten, confirmedBalance: ten })
+      })
+      const r = await reserve(t, args(id))
+      expect(r.amount).toBe('0')
+      await t.run((ctx) => ctx.db.patch(r.grantId, patch))
+      expect(
+        await code(
+          t.mutation(internal.practiceStore.finish, {
+            grantId: r.grantId,
+            noSend: true,
+            keyId: 0,
+            now: NOW,
+          })
+        )
+      ).toBe('PRACTICE_BAD_STATE')
+      expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.status).toBe(
+        'pending'
+      )
+    }
+  })
+
+  it("the index wait reads the current epoch's cursor, never another epoch's", async () => {
+    const t = convexTest(schema, modules)
+    const cursorAt = (chainEpoch: string, lastLedger: number) =>
+      t.run((ctx) =>
+        ctx.db.insert('chainCursor', {
+          network: 'TESTNET',
+          chainEpoch,
+          lastLedger,
+          lastLedgerCloseTime: Math.floor(NOW / 1000),
+          latestLedger: lastLedger,
+          oldestLedger: 1,
+          lagLedgers: 0,
+          status: 'OK',
+          updatedAt: NOW,
+        })
+      )
+    await cursorAt('an-older-epoch', LEDGER + 1000)
+    await cursorAt(EPOCH, LEDGER)
+    const through = (ledger: number) =>
+      t.query(internal.practiceStore.indexedThrough, {
+        ledger,
+        chainEpoch: EPOCH,
+      })
+    expect(await through(LEDGER)).toBe(true)
+    expect(await through(LEDGER + 1)).toBe(false)
   })
 })
 
@@ -1415,9 +1583,11 @@ describe('the caps on practice money (per reader, per day, in all)', () => {
       now: NOW,
     })
     expect(await code(reserve(t, args(id, { readerTotal })))).toBe('ALLOWED')
+    await seenAll(t)
     expect(
       await code(reserve(t, args(id, { readerTotal, now: NOW + DAY })))
     ).toBe('ALLOWED')
+    await seenAll(t)
     expect(
       await code(reserve(t, args(id, { readerTotal, now: NOW + 2 * DAY })))
     ).toBe('PRACTICE_CAP_REACHED')
@@ -1566,7 +1736,8 @@ describe('the caps on practice money (per reader, per day, in all)', () => {
       note: 'test',
     })
     expect(await code(reserve(t, args(id)))).toBe('ALLOWED')
-    // Still closed a day later.
+    // Still closed a day later, once that day's grant was seen.
+    await seenAll(t)
     expect(await code(reserve(t, args(id, { now: NOW + DAY })))).toBe('ALLOWED')
   })
 })
