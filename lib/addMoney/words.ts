@@ -73,6 +73,11 @@ export function addedToast(
   }
 }
 
+/** A set-up was confirmed, and its approval is not this device's working
+ * one (turned off meanwhile, or replaced): never "on". */
+export const QUICK_TIPS_NOT_ON =
+  'Quick tips did not turn on for this device. Nothing was sent.'
+
 /** The toast when quick tips are on and the sheet closes over the tip. */
 export function quickTipsOnToast(until: string): {
   title: string

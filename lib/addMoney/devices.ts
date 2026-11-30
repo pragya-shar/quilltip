@@ -89,3 +89,29 @@ export function shortQuickTipsRows(
   const short = live.slice(0, limit)
   return { rows: short, more: rows.length > short.length }
 }
+
+/**
+ * Whether the key a request of this sheet registered (`publicKey`, lower
+ * case hex) is the key this device tips with now. `on`: listed, not
+ * stopped or replaced, and this device reads it as its working key.
+ * `waiting`: not listed yet, or this device is still being read. `off`:
+ * anything else (stopped, replaced, or another key is this device's): the
+ * sheet never says quick tips are on for it.
+ */
+export function sentKeyState(
+  reading: Reading,
+  publicKey: string
+): 'on' | 'off' | 'waiting' {
+  const key = reading.keys.find((k) => k.publicKey?.toLowerCase() === publicKey)
+  if (!key) return 'waiting'
+  if (key.revoked || key.retired) return 'off'
+  if (
+    reading.device === null ||
+    reading.device === 'pending' ||
+    reading.device === 'unchecked'
+  )
+    return 'waiting'
+  return reading.device === 'ready' && reading.deviceKeyId === key.keyId
+    ? 'on'
+    : 'off'
+}

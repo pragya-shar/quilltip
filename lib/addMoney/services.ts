@@ -75,6 +75,16 @@ export type Reading = {
   passkeyTipAvailable?: boolean
 }
 
+/** The reader's own deposit, once the index applied it to their balance
+ * (`balance.depositReceipt`). */
+export type DepositReceipt = {
+  txHash: string
+  /** The wallet it came from: the reader's verified address. */
+  address: string
+  /** Stroops. */
+  amount: string
+}
+
 export type WalletRow = {
   id: string
   name: string
@@ -161,6 +171,12 @@ export type AddMoneyServices = {
   signer: 'wallet' | 'passkey'
   /** The reader's money, reactive; undefined while loading. */
   useReading(): Reading | undefined
+  /**
+   * This reader's deposit made by `txHash`, reactive: null until the index
+   * has applied it to the signed-in reader's balance (never for another
+   * reader's), undefined while loading or with no hash.
+   */
+  useDepositReceipt(txHash: string | null): DepositReceipt | null | undefined
   /** The wallet's spendable funds and the contract's deposit limits. */
   facts(address: string): Promise<ChainFacts>
   /** The wallets this browser can use, in the picker's order. */

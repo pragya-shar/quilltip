@@ -23,11 +23,18 @@
  * `window.__wallet.next`: approve (default), slow, decline, close, blocked,
  * wrong-network, wrong-account, offline, fail, locked, poll-fail (sent, then
  * the network reports it failed: nothing is read back).
+ *
+ * `window.__chain` steers the index: `withhold` keeps the next confirmed
+ * request out of the balance until `release()`; `revokeSent` lists the next
+ * key the network confirms as already turned off; `move(stroops, reader)`
+ * changes the balance by something that is not this sheet's request (a
+ * tip or another deposit, or another reader signing in here).
  */
 import type { DeviceKind } from '../../../lib/addMoney/plan'
 import {
   StepError,
   type AddMoneyServices,
+  type DepositReceipt,
   type DeviceKey,
   type Operation,
   type PreparedRequest,
@@ -81,6 +88,12 @@ type Log = {
 declare global {
   interface Window {
     __wallet: { next: Next; log: Log }
+    __chain: {
+      withhold: boolean
+      revokeSent: boolean
+      release: () => void
+      move: (stroops: number, reader?: 'same' | 'other') => void
+    }
   }
 }
 window.__wallet = {
@@ -190,6 +203,35 @@ export function subscribe(listener: () => void) {
   listeners.add(listener)
   return () => listeners.delete(listener)
 }
+/** Deposits the index applied, by transaction (the reader's own only). */
+const receipts = new Map<string, DepositReceipt>()
+function useReceipt(txHash: string | null): DepositReceipt | null | undefined {
+  const r = useSyncExternalStore(subscribe, readingNow)
+  if (!txHash) return undefined
+  const receipt = receipts.get(txHash) ?? null
+  return receipt && receipt.address === r.address ? receipt : null
+}
+/** Confirmed requests the index has not applied yet (`withhold`). */
+const withheld: Array<() => void> = []
+window.__chain = {
+  withhold: false,
+  revokeSent: false,
+  release() {
+    window.__chain.withhold = false
+    withheld.splice(0).forEach((apply) => apply())
+  },
+  move(stroops, reader = 'same') {
+    const by = BigInt(stroops)
+    set({
+      confirmed: (BigInt(reading.confirmed) + by).toString(),
+      available: (BigInt(reading.available) + by).toString(),
+      ...(reader === 'other'
+        ? { userId: 'another-reader', address: OTHER }
+        : {}),
+    })
+  },
+}
+
 /** The fixture's tip, for the article's button: counted, never sent. */
 export function recordTip() {
   window.__wallet.log.tips += 1
@@ -245,6 +287,7 @@ const WALLETS: WalletRow[] = [
 export const emulatedServices: AddMoneyServices = {
   signer: 'wallet',
   useReading: () => useSyncExternalStore(subscribe, readingNow),
+  useDepositReceipt: useReceipt,
   async facts() {
     await pause(150)
     // The deployed testnet contract's limits (config(), read 2026-11-28):
@@ -376,52 +419,68 @@ export const emulatedServices: AddMoneyServices = {
       failNextPoll = true
       return `tx-${xdr}`
     }
-    // The indexer reads it back a moment later (or much later with ?slow).
-    setTimeout(
-      () => {
-        const amount = BigInt(prepared.amount)
-        const confirmed = (BigInt(reading.confirmed) + amount).toString()
-        const available = (BigInt(reading.available) + amount).toString()
-        let keys = reading.keys
-        let next: Partial<Reading> = {}
-        if (xdr.startsWith('revoke_key')) {
-          const id = Number(xdr.split(':')[1])
-          keys = keys.map((k) =>
-            k.keyId === id
-              ? { ...k, revoked: true, validUntilLedger: ledger.sequence }
-              : k
-          )
-          if (id === reading.deviceKeyId)
-            next = { device: 'revoked', deviceKeyId: null }
-        } else if (prepared.key) {
-          const keyId = keys.length + 10
-          keys = [
-            ...keys,
-            {
-              keyId,
-              publicKey: prepared.key.publicKey,
-              validUntilLedger: prepared.key.validUntil,
-              revoked: false,
-              spendLimit: prepared.key.spendLimit,
-              acceptedTotal: '0',
-              here: true,
-              retired: false,
-            },
-          ]
-          next = { device: 'ready', deviceKeyId: keyId }
-        }
-        set({
-          confirmed,
-          available,
-          keys,
-          // A deposit cancels a withdrawal under way (the contract).
-          status: BigInt(confirmed) > BigInt(0) ? 'open' : reading.status,
-          ...next,
+    // The indexer reads it back a moment later (or much later with ?slow),
+    // unless the test withholds it.
+    const hash = `tx-${xdr}`
+    const apply = () => {
+      const amount = BigInt(prepared.amount)
+      const confirmed = (BigInt(reading.confirmed) + amount).toString()
+      const available = (BigInt(reading.available) + amount).toString()
+      let keys = reading.keys
+      let next: Partial<Reading> = {}
+      if (xdr.startsWith('revoke_key')) {
+        const id = Number(xdr.split(':')[1])
+        keys = keys.map((k) =>
+          k.keyId === id
+            ? { ...k, revoked: true, validUntilLedger: ledger.sequence }
+            : k
+        )
+        if (id === reading.deviceKeyId)
+          next = { device: 'revoked', deviceKeyId: null }
+      } else if (prepared.key) {
+        const keyId = keys.length + 10
+        const revoked = window.__chain.revokeSent
+        window.__chain.revokeSent = false
+        keys = [
+          ...keys,
+          {
+            keyId,
+            publicKey: prepared.key.publicKey,
+            validUntilLedger: prepared.key.validUntil,
+            revoked,
+            spendLimit: prepared.key.spendLimit,
+            acceptedTotal: '0',
+            here: true,
+            retired: false,
+          },
+        ]
+        next = revoked
+          ? { device: 'revoked', deviceKeyId: null }
+          : { device: 'ready', deviceKeyId: keyId }
+      }
+      if (amount > BigInt(0) && reading.address)
+        receipts.set(hash, {
+          txHash: hash,
+          address: reading.address,
+          amount: prepared.amount,
         })
-      },
+      set({
+        confirmed,
+        available,
+        keys,
+        // A deposit cancels a withdrawal under way (the contract).
+        status: BigInt(confirmed) > BigInt(0) ? 'open' : reading.status,
+        ...next,
+      })
+      // The balance and the keys are two reads: the second lands a
+      // moment after the first, as the live queries do.
+      setTimeout(() => set({}), 80)
+    }
+    setTimeout(
+      () => (window.__chain.withhold ? withheld.push(apply) : apply()),
       params.has('slow') ? 25_000 : 600
     )
-    return `tx-${xdr}`
+    return hash
   },
   async poll() {
     await pause(params.has('slow') ? 26_000 : 500)

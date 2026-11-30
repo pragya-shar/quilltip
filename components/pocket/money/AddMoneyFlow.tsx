@@ -18,6 +18,7 @@ import { shortAddress } from '@/lib/payments/format'
 import { amountOffer, type AmountOffer } from '@/lib/addMoney/amounts'
 import { consentFigures, keyUntilDate } from '@/lib/addMoney/consent'
 import { addOperation } from '@/lib/addMoney/operation'
+import { sentKeyState } from '@/lib/addMoney/devices'
 import { needsNewRequest } from '@/lib/addMoney/freshness'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import {
@@ -64,6 +65,9 @@ type Request = {
   withQuickTips: boolean
 }
 
+/** The reader and the wallet a deposit was sent for. */
+type Sender = { userId: string | null; address: string }
+
 type Step =
   | { at: 'checking' }
   | {
@@ -97,6 +101,8 @@ type Step =
       polled: 'SUCCESS' | null
       before: string
       slow: boolean
+      /** Who sent it, from which wallet: the return to the tip is theirs. */
+      sender: Sender
     }
   | {
       at: 'added'
@@ -106,6 +112,12 @@ type Step =
       publicKey: string | null
       /** What the balance could tip with before: the figure waits for it. */
       before: string
+      /** The deposit's transaction: the return to a tip waits for its
+       * receipt. */
+      hash: string | null
+      /** Stroops deposited. */
+      amount: string
+      sender: Sender
     }
   | { at: 'problem'; view: FailureView; request: Request | null }
 
@@ -295,6 +307,7 @@ export function AddMoneyFlow({
             polled: null,
             before: reading.available,
             slow: false,
+            sender: { userId: reading.userId, address: reading.address! },
           })
           const hash = await services.submit(signed, prepared)
           // The poll starts even when the sheet closed during the send: a
@@ -362,31 +375,49 @@ export function AddMoneyFlow({
         until,
         publicKey: step.prepared.key?.publicKey ?? null,
         before: step.before,
+        hash: step.hash,
+        amount: step.prepared.amount,
+        sender: step.sender,
       })
     }
   }, [step, reading, services])
-  // From a tip, once the balance reads this deposit back (and the device's
-  // key is listed, when one was set up), the sheet closes over the same
-  // line, still chosen, nothing sent; focus returns to the tip button. A
-  // deposit not yet confirmed keeps the sheet open on its waiting state.
+  // From a tip, the sheet closes over the same line (still chosen, nothing
+  // sent, focus back on the tip button) once, and only on this deposit:
+  // its own transaction, applied by the index to the balance of the reader
+  // who sent it, from the wallet that approved it. A balance that moves for
+  // any other reason (another deposit, a tip, another reader) is not it.
+  // With quick tips, it also waits for this device to read the new key, and
+  // says quick tips are on only when it is this device's working key.
+  const receipt = services.useDepositReceipt(
+    entry === 'tip' && step.at === 'added' ? step.hash : null
+  )
+  const finished = useRef(false)
   useEffect(() => {
-    if (entry !== 'tip' || step.at !== 'added' || !reading) return
-    if (reading.available === step.before) return
-    const keyOn =
-      step.publicKey !== null &&
-      reading.keys.some((k) => k.publicKey?.toLowerCase() === step.publicKey)
-    if (step.publicKey !== null && !keyOn) return
+    if (entry !== 'tip' || step.at !== 'added' || !reading || !receipt) return
+    if (finished.current || left.current) return
+    const { sender } = step
+    if (
+      receipt.txHash !== step.hash ||
+      receipt.address !== sender.address ||
+      receipt.amount !== step.amount ||
+      reading.userId !== sender.userId ||
+      reading.address !== sender.address
+    )
+      return
+    const key = step.publicKey ? sentKeyState(reading, step.publicKey) : 'off'
+    if (key === 'waiting') return
+    finished.current = true
     left.current = true
     close()
     showToast({
       ...addedToast(
         formatMoney(step.request.cents),
-        keyOn ? step.until : null,
-        keyOn || reading.device === 'ready'
+        key === 'on' ? step.until : null,
+        key === 'on' || reading.device === 'ready'
       ),
       tone: 'done',
     })
-  }, [entry, step, reading, close])
+  }, [entry, step, reading, receipt, close])
   useEffect(() => {
     if (step.at !== 'adding' || step.slow) return
     const timer = setTimeout(
