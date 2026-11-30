@@ -8,7 +8,6 @@ import {
   PROFILE_AVATAR_MAX_LENGTH,
   PROFILE_BIO_MAX_LENGTH,
   PROFILE_NAME_MAX_LENGTH,
-  SIGN_UP_NAME_MAX_LENGTH,
 } from '../lib/profile/profileRules'
 import { HANDLE_MAX_LENGTH } from '../lib/profile/handleRules'
 
@@ -25,8 +24,9 @@ import { HANDLE_MAX_LENGTH } from '../lib/profile/handleRules'
  */
 
 /**
- * Rows per page. A row is at most 1 MiB, so a page stays under the 16 MiB
- * a query may read even when every row on it is that large.
+ * Rows per page. A row is at most 1 MiB and a query may read 16 MiB; eight
+ * rows of the maximum size take at most half of that, which leaves the
+ * other half for the query's own other reads and for a read added later.
  */
 export const USER_LIMIT_PAGE_SIZE = 8
 
@@ -34,7 +34,6 @@ export const USER_LIMIT_PAGE_SIZE = 8
 export const USER_FIELD_LIMITS = {
   avatar: PROFILE_AVATAR_MAX_LENGTH,
   name: PROFILE_NAME_MAX_LENGTH,
-  nameSignUp: SIGN_UP_NAME_MAX_LENGTH,
   bio: PROFILE_BIO_MAX_LENGTH,
   username: HANDLE_MAX_LENGTH,
   usernameLower: HANDLE_MAX_LENGTH,
@@ -45,7 +44,6 @@ type Key = keyof typeof USER_FIELD_LIMITS
 const FIELD: Record<Key, keyof Doc<'users'>> = {
   avatar: 'avatar',
   name: 'name',
-  nameSignUp: 'name',
   bio: 'bio',
   username: 'username',
   usernameLower: 'usernameLower',
@@ -57,7 +55,6 @@ const countsValidator = v.object({
   rows: v.number(),
   avatar: v.number(),
   name: v.number(),
-  nameSignUp: v.number(),
   bio: v.number(),
   username: v.number(),
   usernameLower: v.number(),
@@ -70,7 +67,6 @@ const zero = (): UserFieldCounts => ({
   rows: 0,
   avatar: 0,
   name: 0,
-  nameSignUp: 0,
   bio: 0,
   username: 0,
   usernameLower: 0,
@@ -119,7 +115,6 @@ export const countUserFieldsOverLimit = internalAction({
     limits: v.object({
       avatar: v.number(),
       name: v.number(),
-      nameSignUp: v.number(),
       bio: v.number(),
       username: v.number(),
       usernameLower: v.number(),
@@ -153,7 +148,7 @@ export const countUserFieldsOverLimit = internalAction({
  * article's copy, when its row is written, so a copy is as long as the
  * source was then. `avatar` copies are held to the profile photo limit;
  * `name` copies (`name`, or the handle when there is no name) to the
- * sign-up name limit, the longest any write accepts; `handle` copies, and
+ * name limit, which holds at sign-up and in the profile; `handle` copies, and
  * the old handles kept after a rename, to the handle limit.
  * docs/security/user-field-limits.md lists the copy sites.
  */
@@ -200,7 +195,7 @@ export const USER_COPY_FIELDS = {
 
 export const USER_COPY_LIMITS = {
   avatar: PROFILE_AVATAR_MAX_LENGTH,
-  name: SIGN_UP_NAME_MAX_LENGTH,
+  name: PROFILE_NAME_MAX_LENGTH,
   handle: HANDLE_MAX_LENGTH,
 } as const
 
