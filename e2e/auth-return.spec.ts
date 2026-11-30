@@ -909,12 +909,15 @@ test('a sign-out whose navigation is slow still lands on sign in without a retur
   await page.goto('/dashboard/stats')
   await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
   // Hold that navigation to plain /login, so the sign-out completes and the
-  // dashboard's guard runs while the navigation is pending.
+  // dashboard's guard runs while the navigation is pending. The router
+  // fetches it, or, when no route of its tree matches /login, loads it as a
+  // document: either is held.
   let held = 0
   await page.route(
     (url) => url.pathname === '/login' && !url.searchParams.has('returnTo'),
     async (route) => {
-      if (route.request().headers()['rsc'] === '1') {
+      const request = route.request()
+      if (request.headers()['rsc'] === '1' || request.isNavigationRequest()) {
         held++
         await new Promise((r) => setTimeout(r, SIGN_OUT_NAVIGATION_HOLD_MS))
       }
