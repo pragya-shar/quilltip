@@ -94,6 +94,8 @@ export const PRACTICE_REFUSALS = [
   'PRACTICE_RATE_LIMITED',
   'PRACTICE_RENEWAL_INVALID',
   'PRACTICE_CAP_REACHED',
+  'PRACTICE_ACCOUNT_FAILED',
+  'PRACTICE_ACCOUNT_WAITING',
   'SIGN_IN_AGAIN',
 ] as const
 
@@ -131,6 +133,8 @@ const CLIENT_CODES = new Set([
   'PRACTICE_RATE_LIMITED',
   'PRACTICE_RENEWAL_INVALID',
   'PRACTICE_CAP_REACHED',
+  'PRACTICE_ACCOUNT_FAILED',
+  'PRACTICE_ACCOUNT_WAITING',
   'SIGN_IN_AGAIN',
   // PRACTICE_EMPTY is not here: its refusal carries figures for operators,
   // so the caller gets the fixed "not available right now".
@@ -738,7 +742,54 @@ async function grantSteps(
       message: 'This renewal could not be checked. Try again.',
     })
   }
-  const { grantId, reader, raiseKeyId, newKey } = reserved
+  const { grantId, reader, raiseKeyId, newKey, deployed } = reserved
+  const reservation: Reservation = {
+    grantId,
+    kind: g.kind,
+    reader,
+    amount,
+    raiseKeyId,
+    newKey,
+    devicePublicKey: device ?? null,
+  }
+  if (!deployed) {
+    // Reserved now; sent once the passkey account's deploy is recorded
+    // (the sponsor's own confirmed submit), never before it.
+    await ctx.scheduler.runAfter(
+      DEPLOY_WAIT_STEP_MS,
+      internal.practice.sendWhenDeployed,
+      { grantId, attempt: 1 }
+    )
+    throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
+  }
+  return sendGrant(ctx, cfg, reservation, state)
+}
+
+/** A reservation the treasury signs and sends (`sendGrant`). */
+type Reservation = {
+  grantId: Id<'practiceGrants'>
+  kind: GrantArgs['kind']
+  reader: string
+  amount: bigint
+  raiseKeyId: number | null
+  newKey: boolean
+  devicePublicKey: string | null
+}
+
+/** Sends a reserved grant: the key's life, readiness, then the treasury's signed call. */
+async function sendGrant(
+  ctx: ActionCtx,
+  cfg: Config,
+  r: Reservation,
+  state: { signed: boolean }
+): Promise<GrantResult> {
+  const { grantId, reader, raiseKeyId, newKey, amount } = r
+  const device = r.devicePublicKey ?? undefined
+  const g = { kind: r.kind, devicePublicKey: device } as {
+    kind: GrantArgs['kind']
+    devicePublicKey: string
+  }
+  const chain = readChainEnv()
   const hooks: SendHooks = {
     onSigned: async (hash, _fee, maxTime) => {
       await ctx.runMutation(internal.practiceStore.markSigned, {
@@ -752,6 +803,30 @@ async function grantSteps(
   }
   let validUntil: number | undefined
   try {
+    // Again at the send: a send deferred until the deploy
+    // (`sendWhenDeployed`) runs minutes after the reservation's checks.
+    // Inside the `try`, so a refusal here closes the reservation at once.
+    if (preGrantWasmSet() || sharedKey(cfg.treasuryPublicKey)) {
+      refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
+    }
+    // Open alerts, read now: readiness can come from a row checked up to
+    // `READINESS_TTL_MS` ago, before an alert opened.
+    const alerts = await ctx.runQuery(internal.practiceStore.alertState, {
+      now: Date.now(),
+    })
+    if (alerts.unexplained > 0 || alerts.unindexed > 0) {
+      refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
+    }
+    // The session the grant was asked from, still there: a reader who
+    // signed out meanwhile has no device key left in that browser. The gift
+    // comes with a new key at their next passkey sign-in.
+    if (
+      !(await ctx.runQuery(internal.practiceStore.grantSessionLive, {
+        grantId,
+      }))
+    ) {
+      refuse('SIGN_IN_AGAIN', 'Sign in again with your passkey.')
+    }
     const server = rpcServer(chain.rpcUrl)
     if (newKey) {
       const latestLedger = (await server.getLatestLedger()).sequence
@@ -855,6 +930,12 @@ async function grantSteps(
       code === 'SPONSOR_TX_FAILED' ||
       !state.signed
     ) {
+      // `force` closes a reservation that has a hash. Safe only because one
+      // call at a time works on a reservation: the action that reserved it
+      // (it sends at once, or schedules one continuation and returns), and
+      // then that one continuation, which schedules the next only when it
+      // is done. A second call that had not signed itself could otherwise
+      // close a grant another call signed and that may still land.
       await ctx.runMutation(internal.practiceStore.fail, {
         grantId,
         error: keyCap ? 'PRACTICE_KEY_CAP' : (code ?? 'PRACTICE_FAILED'),
@@ -891,6 +972,81 @@ async function grantSteps(
     throw error
   }
 }
+
+/** The wait between checks for a passkey account's recorded deploy. */
+export const DEPLOY_WAIT_STEP_MS = 15_000
+/**
+ * Checks before a grant reserved for an account that is not deployed is
+ * closed as failed: 36 checks, 9 minutes, inside the reconciler's
+ * 10-minute limit for a grant that was never signed.
+ */
+export const DEPLOY_WAIT_CHECKS = 36
+
+/**
+ * Sends a grant reserved before its passkey account's deploy was recorded
+ * (internal, scheduled by the grant): once `passkeyAccountOf` reports the
+ * account deployed at the reserved address. A reservation that was signed,
+ * finished or failed meanwhile is left alone. An account row that no
+ * longer names the address, or a deploy that is not recorded within the
+ * wait, closes the reservation as failed and gives its amount back.
+ */
+export const sendWhenDeployed = internalAction({
+  args: { grantId: v.id('practiceGrants'), attempt: v.number() },
+  handler: async (ctx, args): Promise<void> => {
+    const state = { signed: false }
+    // `force`: safe only while this is the reservation's one continuation
+    // (see `sendGrant`); each run schedules at most the next one.
+    const fail = (error: string) =>
+      ctx.runMutation(internal.practiceStore.fail, {
+        grantId: args.grantId,
+        error,
+        force: true,
+        now: Date.now(),
+      })
+    try {
+      const chain = readChainEnv()
+      const r = await ctx.runQuery(internal.practiceStore.reservedGrant, {
+        grantId: args.grantId,
+        passphrase: chain.passphrase,
+      })
+      if (!r) return
+      if (r.gone) return void (await fail('PRACTICE_NOT_PASSKEY'))
+      // A deploy that failed: closed now, not after the whole wait.
+      if (r.failed) return void (await fail('PRACTICE_ACCOUNT_FAILED'))
+      if (!r.deployed) {
+        if (args.attempt >= DEPLOY_WAIT_CHECKS) {
+          return void (await fail('PRACTICE_DEPLOY_WAIT'))
+        }
+        await ctx.scheduler.runAfter(
+          DEPLOY_WAIT_STEP_MS,
+          internal.practice.sendWhenDeployed,
+          { grantId: args.grantId, attempt: args.attempt + 1 }
+        )
+        return
+      }
+      await sendGrant(
+        ctx,
+        practiceConfig(),
+        {
+          grantId: args.grantId,
+          kind: r.kind,
+          reader: r.reader,
+          amount: BigInt(r.amount),
+          raiseKeyId: r.raiseKeyId,
+          newKey:
+            r.kind !== 'gift' ||
+            (r.devicePublicKey !== null && r.raiseKeyId === null),
+          devicePublicKey: r.devicePublicKey,
+        },
+        state
+      )
+    } catch (error) {
+      // `sendGrant` closes what it knows; the rest is for the operator log.
+      if (!state.signed) await fail(codeOf(error) ?? 'PRACTICE_FAILED')
+      await report(ctx, error, state.signed)
+    }
+  },
+})
 
 /**
  * The Tab's grant refusals (`TabError` 53 to 57) as the server's own: what
@@ -1002,7 +1158,7 @@ export const grantKey = action({
 })
 
 /** A pending grant with no hash after this long was never signed. */
-const NO_HASH_AFTER_MS = 10 * 60_000
+export const NO_HASH_AFTER_MS = 10 * 60_000
 
 /**
  * Closes open grants from the network's answer: SUCCESS finishes it; FAILED

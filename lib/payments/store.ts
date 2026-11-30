@@ -109,6 +109,13 @@ export type PaymentsState = {
   earnings: EarningsView | null
   /** The reader's own tips, by article id, for articles with a control. */
   ownTips: Record<string, OwnTipsView>
+  /**
+   * Per article id, the signed-in reader's tips with no outcome yet, one
+   * entry per tip holding its request ids (first, past, current;
+   * `pendingByArticle`), written by the engine from the outbox. Read-only
+   * for every surface.
+   */
+  pending: Record<string, readonly (readonly string[])[]>
   /** Controllers the engine computed, by control id. */
   tips: Record<string, TipController>
   /** Live controls and what they tip, for the engine. */
@@ -141,6 +148,7 @@ const CLEARED = {
   writerActivity: null,
   earnings: null,
   ownTips: {},
+  pending: {},
   tips: {},
   queuedTaps: {},
   missedTaps: {},
