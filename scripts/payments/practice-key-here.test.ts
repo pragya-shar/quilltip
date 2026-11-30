@@ -66,9 +66,12 @@ describe('a practice key on this device', () => {
     expect((await signer.deviceState(devices, null, NOW)).practiceKeyHere).toBe(
       false
     )
-    expect(
-      (await signer.deviceState(devices, clock, NOW)).practiceKeyHere
-    ).toBe(true)
+    const live = await signer.deviceState(devices, clock, NOW)
+    expect(live.practiceKeyHere).toBe(true)
+    // The first ledger that refuses a tip from it, as Convex counts it.
+    expect(live.practiceCutoffLedger).toBe(
+      devices[0]!.validUntilLedger - ACCEPT_MARGIN_LEDGERS
+    )
     expect(
       (await signer.deviceState(devices, clock, NOW + 5_000)).practiceKeyHere
     ).toBe(false)

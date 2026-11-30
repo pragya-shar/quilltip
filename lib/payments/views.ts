@@ -261,11 +261,16 @@ export function balanceViewOf(input: {
     Number.isFinite(session.prices[0].usd)
       ? session.prices[0]
       : null
-  // Paused: the last price this device accepts, not the session's.
+  // Paused: the last price this device accepts, not the session's; with
+  // none remembered, no dollar figure at all, never one at a price this
+  // device refuses to sign at.
+  const paused = session.status === 'open' && !!input.pricePausedUntil
   const read =
     server && input.pausedPriceUsd
       ? { ...server, usd: input.pausedPriceUsd }
-      : server
+      : paused
+        ? null
+        : server
   const priceView = read
     ? {
         perToken: money(Math.floor(read.usd * 10_000 + 1e-6) / 100),

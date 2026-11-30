@@ -133,17 +133,27 @@ export function notePrice(
 }
 
 /**
- * When the remembered price lets tips be signed again, while a plausible
- * price is refused against it: the memory's day ends then. Null when the
- * price is not refused, or refused for another reason.
+ * Whether a tip pressed now at the loaded price `usd` would meet the
+ * price checks of `signingBounds`, from the same inputs, and until when.
+ * Null when it would be signed. While a plausible price is refused against
+ * a memory that holds: the end of the memory's day. Otherwise no end is
+ * known here (Infinity): an implausible price, or a memory past its day
+ * (a new note moves it; the engine notes again when the day ends).
  */
 export function pricePausedUntil(
   usd: number,
   memory: PriceMemory | null,
   now: number
 ): number | null {
-  if (!memory || !plausible(usd) || !holds(memory, now)) return null
-  return priceRefusal(usd, memory, now) ? memory.at + DAY_MS : null
+  if (!priceRefusal(usd, memory, now)) return null
+  return memory && plausible(usd) && holds(memory, now)
+    ? memory.at + DAY_MS
+    : Number.POSITIVE_INFINITY
+}
+
+/** When `memory` stops holding, so a note may move it. */
+export function priceMemoryEnds(memory: PriceMemory): number {
+  return memory.at + DAY_MS
 }
 
 /** Why `usd` is refused, or null when it may be signed at. */

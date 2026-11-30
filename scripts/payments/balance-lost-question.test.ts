@@ -32,6 +32,8 @@ const fake = vi.hoisted(() => ({
   answers: new Map<string, unknown>(),
   checks: [] as string[][],
   sends: [] as string[],
+  /** Vouchers this view saved (each one a new signature). */
+  saves: 0,
   recent: [] as string[],
   mode: 'hang' as 'hang' | 'lost',
   askedAt: [] as number[],
@@ -169,7 +171,8 @@ vi.mock('@/lib/payments/live/signer', () => ({
     ) => {
       fake.sends.push(entry.requestId)
       if (fake.mode !== 'lost') return new Promise(() => {})
-      if (!entry.submit)
+      if (!entry.submit) {
+        fake.saves++
         deps.saveSubmit(entry.requestId, {
           prepareId: `prep-${entry.requestId}`,
           receipt: {
@@ -183,6 +186,7 @@ vi.mock('@/lib/payments/live/signer', () => ({
           },
           signature: 'sig-1',
         })
+      }
       return { kind: 'unconfirmed' }
     },
   }),
@@ -208,6 +212,7 @@ function start() {
   fake.answers = new Map()
   fake.checks = []
   fake.sends = []
+  fake.saves = 0
   fake.recent = []
   fake.mode = 'hang'
   fake.askedAt = []
@@ -295,6 +300,21 @@ function acceptedElsewhere() {
   fake.answers.set('prepare:prep-pressed-1', accepted('prepare:prep-pressed-1'))
   fake.recent = ['pressed-1']
 }
+
+function setShown(state: 'visible' | 'hidden') {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    get: () => state,
+  })
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+
+const storedIds = () =>
+  (
+    JSON.parse(
+      window.localStorage.getItem('quilltip-balance-outbox') ?? '[]'
+    ) as { requestId: string }[]
+  ).map((e) => e.requestId)
 
 describe('a view whose question about its tip was lost', () => {
   it('shows Sent within seconds once the send of another view is accepted', async () => {
@@ -405,5 +425,64 @@ describe('a view whose question about its tip was lost', () => {
     expect(asked.length).toBeGreaterThan(2)
     for (let i = 1; i < asked.length; i++)
       expect(asked[i]! - asked[i - 1]!).toBeGreaterThanOrEqual(10_000)
+  }, 60000)
+
+  it('a page shown again asks at once, while the lost question is still out', async () => {
+    await pressAndLoseTheAnswer()
+    // The server answers for the id; its listing does not change.
+    fake.answers.set('pressed-1', accepted('pressed-1'))
+    fake.answers.set(
+      'prepare:prep-pressed-1',
+      accepted('prepare:prep-pressed-1')
+    )
+    await act(async () => setShown('hidden'))
+    await tick(2_000)
+    const before = fake.checks.length
+    await act(async () => setShown('visible'))
+    await tick(100)
+    expect(fake.checks.length).toBe(before + 1)
+    await tick(500)
+    expect(show().phase).toBe('sent')
+    expect(storedIds()).not.toContain('pressed-1')
+    await act(async () => setShown('visible'))
+  }, 60000)
+
+  it('keeps the tip and its Checking when storage refuses the removal, and signs nothing new', async () => {
+    await pressAndLoseTheAnswer(0)
+    expect(fake.saves).toBe(1)
+    // Storage refuses any write that removes the entry.
+    const write = window.localStorage.setItem.bind(window.localStorage)
+    let refused = 0
+    vi.spyOn(window.localStorage, 'setItem').mockImplementation(
+      (key: string, value: string) => {
+        if (
+          key === 'quilltip-balance-outbox' &&
+          storedIds().includes('pressed-1') &&
+          !value.includes('"pressed-1"')
+        ) {
+          refused++
+          throw new Error('storage refuses the write')
+        }
+        write(key, value)
+      }
+    )
+    fake.answers.set('pressed-1', accepted('pressed-1'))
+    fake.answers.set(
+      'prepare:prep-pressed-1',
+      accepted('prepare:prep-pressed-1')
+    )
+    for (let i = 0; i < 40; i++) await tick(1_000)
+    // The answer came, the removal was refused: no end is shown for a tip
+    // still kept, and it is not sent again as a new tip.
+    expect(refused).toBeGreaterThan(0)
+    expect(show().phase).toBe('checking')
+    expect(storedIds()).toContain('pressed-1')
+    expect(fake.saves).toBe(1)
+    // Storage takes the removal again: the next question ends it.
+    vi.mocked(window.localStorage.setItem).mockRestore()
+    for (let i = 0; i < 40; i++) await tick(1_000)
+    expect(show().phase).toBe('sent')
+    expect(storedIds()).not.toContain('pressed-1')
+    expect(fake.saves).toBe(1)
   }, 60000)
 })
