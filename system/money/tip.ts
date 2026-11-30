@@ -54,8 +54,16 @@ export type TipControlPhase =
    * is), the control draws it by the code's outcome (`phaseShown`): only a
    * confirmed refusal says nothing was paid; any other code is `checking`.
    * Without a code, the caller has already decided it is a refusal.
+   * `final`: a refusal no retry can change (the prepared tip does not
+   * match the article, writer, tab or token: `mismatch`). The control
+   * then offers no Try again, only Keep reading.
    */
-  | { phase: 'failed'; amount: MoneyValue; code?: string }
+  | {
+      phase: 'failed'
+      amount: MoneyValue
+      code?: string
+      final?: 'mismatch'
+    }
   /** Sent, and its answer lost: it may have been accepted. The page
    * reconciles it with the same request; nothing new is sent meanwhile. */
   | {
@@ -97,7 +105,9 @@ export function buttonAmount(
     case 'found':
     case 'unconfirmed':
       return amount
+    // A refusal no retry can change sends nothing.
     case 'failed':
+      return state.final ? null : (amount ?? state.amount)
     case 'needs-funds':
       return amount ?? state.amount
     default:
@@ -136,7 +146,7 @@ export function amountChoosable(state: TipControlPhase): boolean {
     state.phase === 'idle' ||
     state.phase === 'found' ||
     state.phase === 'unconfirmed' ||
-    state.phase === 'failed' ||
+    (state.phase === 'failed' && !state.final) ||
     state.phase === 'needs-funds'
   )
 }
@@ -166,6 +176,8 @@ export function tipButtonParts(
     // After a refusal the reader may choose another amount: the button
     // states the amount it will send now, as the amount control does.
     case 'failed':
+      // A refusal no retry can change: nothing to try again.
+      if (state.final) return { words: 'Keep reading', amount: null }
       return {
         words: 'Try again: tip',
         amount: labelAmount(buttonAmount(state, amount)!),
@@ -212,7 +224,7 @@ export function tipButtonLabel(
 /** The line that explains a refusal (it takes focus), if any. */
 export function tipNote(state: TipControlPhase): string | null {
   if (state.phase === 'failed')
-    return `That tip did not go through. Your ${labelAmount(state.amount)} is back in your balance. You were not charged.`
+    return state.final ? TIP_FINAL_REFUSAL_WORDS : TIP_REFUSED_WORDS
   if (state.phase === 'found') {
     const { amount, writerName, targetLabel } = state.receipt
     return `Previous tip found: ${labelAmount(amount)} to ${writerName}${
@@ -222,6 +234,18 @@ export function tipNote(state: TipControlPhase): string | null {
   if (state.phase === 'unconfirmed') return TIP_UNCONFIRMED_WORDS
   return null
 }
+
+/** The note for a refused tip the reader can try again. */
+export const TIP_REFUSED_WORDS =
+  'That tip did not go through. You were not charged.'
+
+/** A refusal no retry can change (`final`), in short: what a page shows
+ * after the reader moved on (Keep reading), in its own place. */
+export const TIP_FINAL_REFUSAL_SHORT =
+  'Tips on this article are not working right now.'
+
+/** The note for a refusal no retry can change (`final`). */
+export const TIP_FINAL_REFUSAL_WORDS = `${TIP_FINAL_REFUSAL_SHORT} Nothing was sent. You were not charged.`
 
 /** The note for a tip whose outcome could not be confirmed here. */
 export const TIP_UNCONFIRMED_WORDS =
@@ -282,7 +306,11 @@ export function phaseShown(
   if (state.phase !== 'failed' || state.code === undefined) return state
   const outcome = outcomeOf ? outcomeOf(state.code) : 'unknown'
   return outcome === 'refused'
-    ? { phase: 'failed', amount: state.amount }
+    ? {
+        phase: 'failed',
+        amount: state.amount,
+        ...(state.final ? { final: state.final } : {}),
+      }
     : outcome === 'sent'
       ? { phase: 'sent', amount: state.amount }
       : { phase: 'checking', amount: state.amount }
