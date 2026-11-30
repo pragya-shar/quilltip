@@ -708,12 +708,26 @@ describe('user reads of the ranking stay inside the budget (#923)', () => {
     ).toBe(0)
   })
 
-  it('counts nothing when the read metrics fail, before or during an article (S9)', async () => {
+  it('counts nothing when the read metrics fail, before or during an article', async () => {
     const t = newTest()
     const writer = await user(t, 'writer')
-    const id = await article(t, writer, 'one', 1)
-    await tips(t, id, await user(t, 'reader'), PAID, 2)
-    for (const failAfter of [0, 1]) {
+    const reader = await user(t, 'reader')
+    const paid = await article(t, writer, 'paid', 2)
+    await tips(t, paid, reader, PAID, 2)
+    // Tips that do not count: no user read, so only the article check runs.
+    const unpaid = await article(t, writer, 'unpaid', 1)
+    await tips(
+      t,
+      unpaid,
+      reader,
+      KINDS.find((k) => k.name === 'v2 prepared')!,
+      2
+    )
+    for (const [id, failAfter] of [
+      [paid, 0],
+      [paid, 1],
+      [unpaid, 0],
+    ] as const) {
       const r = await t.run(async (ctx) => {
         let calls = 0
         const meta = {
@@ -728,8 +742,9 @@ describe('user reads of the ranking stay inside the budget (#923)', () => {
         )
         return { counted: tallies.size, meta: m }
       })
-      expect(r.counted, `fail after ${failAfter}`).toBe(0)
-      expect(r.meta.rankingWindowShort, `fail after ${failAfter}`).toBe(true)
+      const label = `${id === paid ? 'paid' : 'unpaid'}, fail after ${failAfter}`
+      expect(r.counted, label).toBe(0)
+      expect(r.meta.rankingWindowShort, label).toBe(true)
     }
   })
 
