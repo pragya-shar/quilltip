@@ -93,9 +93,9 @@ const outcomes = {
   ERROR: 'unknown',
   // Refusals the payment layer reports (lib/payments/send-queue.ts):
   // the send threw before the submit was called, so it never left this
-  // device. Known gap: today the payment layer can also report it after a
-  // submit the server accepted, when saving the voucher again for a resend
-  // fails; that is a payment-layer defect, not a rule of this table;
+  // device. A rule the payment layer keeps: it reports NOT_SENT only when
+  // no signed submit of the tip may have left (a voucher saved before its
+  // submit is checked instead, never reported as not sent);
   NOT_SENT: 'refused',
   // the server answered, for this request id, that it was not accepted and
   // its window has ended, so the signed voucher can no longer be accepted.
@@ -111,6 +111,66 @@ const outcomes = {
   Record<string, TipOutcome>
 
 export const TIP_OUTCOMES: Readonly<Record<string, TipOutcome>> = outcomes
+
+/**
+ * What a signer's stop (`STOPPED_<reason>`, a confirmed refusal: nothing
+ * was signed) means for the reader's next press:
+ * - `retry`: a new press can succeed (the price moved between the press and
+ *   the prepare; the new press prices at the current price).
+ * - `pause`: the price is too far from the one this device remembers; a
+ *   retry now meets the same bound.
+ * - `device`: this device's key cannot sign; a retry from this device
+ *   cannot succeed.
+ * - `limit`: this device's key holds as many receipts for this writer as
+ *   a key can. The key still signs for other writers, so the device reads
+ *   ready, and a retry meets the same stop: final for this page view, with
+ *   no Try again. Nothing was signed.
+ * - `mismatch`: the prepared tip does not match what the page was rendered
+ *   with, or is not a well-formed tip: the server and the page disagree. A
+ *   retry meets the same server, so the refusal is final for this page
+ *   view, with no Try again.
+ */
+export type StopClass = 'retry' | 'pause' | 'device' | 'limit' | 'mismatch'
+
+const STOP_CLASSES = {
+  above_limit: 'retry',
+  price_out_of_bounds: 'pause',
+  key_missing: 'device',
+  key_unusable: 'device',
+  ledger_mismatch: 'device',
+  pair_full: 'limit',
+  wrong_tab: 'mismatch',
+  wrong_reader: 'mismatch',
+  wrong_writer: 'mismatch',
+  wrong_token: 'mismatch',
+  wrong_key: 'mismatch',
+  wrong_article: 'mismatch',
+  malformed: 'mismatch',
+  inconsistent: 'mismatch',
+} satisfies Record<StopReason, StopClass>
+
+/**
+ * Whether a confirmed refusal is final for this page view: a retry can
+ * never succeed. A signer's stop of the `mismatch` or `limit` class, or the
+ * server's own configuration refusals (the Tab contract or the acceptor key
+ * the server holds does not match the Tab), which pause tips until an
+ * operator acts.
+ */
+export function refusalIsFinal(code: string): boolean {
+  const stop = stopClassOf(code)
+  return stop === 'mismatch' || stop === 'limit' || SERVER_FINAL.has(code)
+}
+
+const SERVER_FINAL = new Set(['TAB_CONTRACT_MISMATCH', 'TAB_ACCEPTOR_MISMATCH'])
+
+/** The class of a signer's stop, or null for any other code. */
+export function stopClassOf(code: string): StopClass | null {
+  if (!code.startsWith('STOPPED_')) return null
+  const reason = code.slice('STOPPED_'.length)
+  return Object.hasOwn(STOP_CLASSES, reason)
+    ? STOP_CLASSES[reason as StopReason]
+    : null
+}
 
 /** The outcome of a failure code: its row, else 'unknown'. */
 export function tipOutcome(code: string): TipOutcome {
