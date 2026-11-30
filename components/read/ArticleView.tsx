@@ -6,7 +6,7 @@ import { TextLink } from '@/system/components/TextLink'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
 import { CoverImage } from './CoverImage'
-import { ReaderIsland } from './ReaderIsland'
+import { ArticleIsland } from './ArticleIsland'
 import { tipFirstPaint } from './tipFirstPaint'
 import type { PublicTerms } from '@/lib/payments/views'
 import { ReadingProgress } from './ReadingProgress'
@@ -154,7 +154,7 @@ export function ArticleView({
         ) : null}
         {/* The tip bar's first paint, from the server: no payments code
             loads with the page. */}
-        <ReaderIsland
+        <ArticleIsland
           article={islandArticle(article)}
           tip={tipFirstPaint(article.id, tipTerms)}
         />

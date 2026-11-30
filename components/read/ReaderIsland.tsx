@@ -1,5 +1,6 @@
 'use client'
 
+import type { FirstTipBar } from './firstTipKit'
 import type { Id } from '@/convex/_generated/dataModel'
 import dynamic from 'next/dynamic'
 import {
@@ -54,6 +55,7 @@ export function ReaderIsland({
   tip,
   lines = true,
   note,
+  newcomerKit,
 }: {
   article: IslandArticle
   /** The tip bar's first paint, from the server. */
@@ -63,6 +65,9 @@ export function ReaderIsland({
   lines?: boolean
   /** One fine line under the tip bar's row. */
   note?: ReactNode
+  /** A newcomer's first tip for the tip bar: the article view passes it;
+   * no other page imports it. */
+  newcomerKit?: { useBar: () => FirstTipBar }
 }) {
   // Lines tipped on this visit, marked from the press, and the reader's
   // earlier tips on this article, from the money layer's read.
@@ -311,6 +316,7 @@ export function ReaderIsland({
           holdBand={holdBand}
           note={note}
           away={!lines}
+          newcomerKit={newcomerKit}
           closed={status === 'unknown'}
         />
       ) : null}

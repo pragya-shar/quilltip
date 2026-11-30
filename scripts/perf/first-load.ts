@@ -107,6 +107,20 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
     label: 'v2 payment code (lib/stellar/v2: bindings, wallet kit)',
     pattern: /\[project\]\/lib\/stellar\/v2\//,
   },
+  {
+    // A newcomer's first tip loads from its press: its sheet and flow, its
+    // store and the tip bar's parts of it, on no page's first load.
+    label: 'the first tip (components/newcomer, its store, the bar parts)',
+    pattern:
+      /\[project\]\/(?:components\/newcomer\/|shell\/firstTip(?:Bar)?\.ts\b|components\/read\/FirstTip(?:Handoff|View)\.tsx\b)/,
+  },
+  {
+    // The tip bar's half of a first tip: the article page only (passed by
+    // components/read/ArticleIsland.tsx), never the writer page's dock.
+    label: "the first tip's kit (components/read/firstTipKit)",
+    pattern: /\[project\]\/components\/read\/firstTipKit\.tsx\b/,
+    allowedOn: ['/[username]/[slug]'],
+  },
 ]
 
 /** Text that marks IndexedDB use in built code; a global name survives minification. */

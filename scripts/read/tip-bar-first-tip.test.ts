@@ -56,6 +56,7 @@ const reading = vi.hoisted(() => ({
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
 import { TipBar } from '@/components/read/TipBar'
+import { firstTipKit } from '@/components/read/firstTipKit'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
@@ -180,6 +181,8 @@ beforeEach(() => {
     onKeepChange: () => {},
     onLockChange: (locked) => void locks.push(locked),
     onSent: () => {},
+    // As the article page passes it (components/read/ArticleIsland.tsx).
+    newcomerKit: firstTipKit,
   }
 })
 afterEach(() => {
@@ -242,6 +245,12 @@ describe('the tip bar with the first tip on', () => {
     expect(signedIn.tip).toHaveBeenCalledTimes(1)
     expect(firstTip.get().phase).toBe('handed')
     paymentsStore.setSession(null)
+  })
+
+  it('without the kit (every page but the article), a press opens sign-in, never a first tip', async () => {
+    render({ newcomerKit: undefined })
+    await pressSignedOut()
+    expect(opened.calls).toBe(0)
   })
 
   it('the bar away from the article never starts a first tip', async () => {
