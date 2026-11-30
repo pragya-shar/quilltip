@@ -7,7 +7,7 @@ import {
 import { figureHold } from './figureHold'
 import { paymentsStore } from '@/lib/payments/store'
 import { showToast } from '@/system/toast'
-import { firstTipNotSentElsewhere } from './firstTipWords'
+import { firstTipEndNotice } from './firstTipWords'
 import { declareSheets } from './declareLater'
 import { sheets as newcomerSheets } from './sheets/newcomer'
 
@@ -32,7 +32,7 @@ export const FIRST_TIP_END_ATTR = 'data-first-tip-end'
 function endedUnsaid(state: FirstTipState) {
   if (listening > 0 || state.phase !== 'refused' || !state.about) return
   showToast({
-    title: firstTipNotSentElsewhere(state.about, !!state.unconfirmed),
+    ...firstTipEndNotice(state.about, !!state.unconfirmed),
     tone: 'info',
   })
   if (typeof document !== 'undefined')

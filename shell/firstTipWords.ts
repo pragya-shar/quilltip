@@ -30,6 +30,21 @@ export function firstTipNotSentElsewhere(
     : `Your account is ready. ${tip}`
 }
 
+/** The same end in the shell's notice, which leaves after a few seconds:
+ * a short title ("your first tip" is unique, so no writer or title) and a
+ * quiet second line. */
+export function firstTipEndNotice(
+  { amount }: Pick<FirstTipAbout, 'amount'>,
+  unconfirmed: boolean
+) {
+  return {
+    title: `Your first tip of ${amount} was not sent.`,
+    description: unconfirmed
+      ? 'You were not charged.'
+      : 'Your account is ready.',
+  }
+}
+
 /** The way to the first tip's article. */
 export function goToFirstTipArticle(title: string | null) {
   const shown = named(title)
