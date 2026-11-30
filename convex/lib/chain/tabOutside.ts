@@ -11,7 +11,10 @@
  * - `settled_above_accepted`: a `TabSettled` above the cumulative amount this
  *   deployment accepted for the pair;
  * - `key_undeclared`: a new `KeyRegistered` for an account of this site that
- *   the app did not declare (`pendingKeys`).
+ *   the app did not declare (`pendingKeys`);
+ * - `settled_not_sent`: a `TabSettled` by the settler role (`byWriter`
+ *   false) of a voucher of this site, within the accepted amount, in a
+ *   transaction this deployment did not send (`settledHere` is false).
  *
  * Each settlement needs an acceptor signature or the settler role, so none of
  * these occurs while one deployment uses the contract and holds its keys.
@@ -21,12 +24,14 @@
  * written only by the mutation that inserts the row, so a replay, a
  * re-dispatch, a backfill or rebuilt `chainEvents` rows raise nothing new.
  *
- * A `settled_no_account` or `settled_no_voucher` with `byWriter` false came
- * from the Tab's `settle`, which only a holder of the `settler` role may
- * call (the event names no signer; `chainConfig.tabSettlers` lists the
- * holders). So a key of this deployment's settler paid a voucher that this
- * deployment's ledger did not send: the record also writes the operator
- * alert `CHAIN_TAB_SETTLER_UNRECORDED`, once, like the record itself.
+ * A settlement kind with `byWriter` false came from the Tab's `settle`,
+ * which only a holder of the `settler` role may call (the event names no
+ * signer; `chainConfig.tabSettlers` lists the holders). This deployment's
+ * settler sends only vouchers it holds, within the accepted amount, so each
+ * of these is a settlement by a settler key that this deployment's ledger
+ * did not send: the record also writes the operator alert
+ * `CHAIN_TAB_SETTLER_UNRECORDED`, once, like the record itself. An event
+ * stored without `by_writer` (`byWriter` unset) raises no alert.
  */
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx } from '../../_generated/server'
@@ -36,11 +41,38 @@ import type { TabOutsideKind } from './schema'
 export const TAB_OUTSIDE_LOG_CODE = 'CHAIN_TAB_OUTSIDE_EVENT'
 export const TAB_SETTLER_UNRECORDED_LOG_CODE = 'CHAIN_TAB_SETTLER_UNRECORDED'
 
-/** Kinds for which this deployment has no voucher to settle. */
+/** Settlement kinds this deployment's settler never sends. */
 const NOT_OURS: ReadonlySet<TabOutsideKind> = new Set([
   'settled_no_account',
   'settled_no_voucher',
+  'settled_above_accepted',
+  'settled_not_sent',
 ])
+
+/**
+ * Whether a settlement of this site's voucher on chain is one this
+ * deployment sent: a `tabSettlements` row of the epoch has the event's
+ * transaction hash (any status: an expired attempt can still land), or the
+ * voucher is in a settlement still open (`PREPARED` or `SUBMITTED`), whose
+ * hash a relayer may not have reported yet. The local-key submitter stores
+ * the hash before it sends.
+ */
+export async function settledHere(
+  ctx: MutationCtx,
+  doc: Pick<Doc<'chainEvents'>, 'chainEpoch' | 'txHash'>,
+  voucher: Pick<Doc<'tabVouchers'>, 'settlementId'>
+): Promise<boolean> {
+  const sent = await ctx.db
+    .query('tabSettlements')
+    .withIndex('by_epoch_tx', (q) =>
+      q.eq('chainEpoch', doc.chainEpoch).eq('txHash', doc.txHash)
+    )
+    .first()
+  if (sent) return true
+  if (!voucher.settlementId) return false
+  const open = await ctx.db.get(voucher.settlementId)
+  return open?.status === 'PREPARED' || open?.status === 'SUBMITTED'
+}
 
 export type OutsideEventFields = {
   kind: TabOutsideKind
@@ -90,7 +122,8 @@ export async function recordOutsideEvent(
       tabAccountId: row.tabAccountId ? String(row.tabAccountId) : null,
       keyId: row.keyId,
       gross: row.gross ?? null,
-      ...(row.kind === 'settled_above_accepted'
+      ...(row.kind === 'settled_above_accepted' ||
+      row.kind === 'settled_not_sent'
         ? {
             cumulative: row.cumulative,
             acceptedCumulative: row.acceptedCumulative,
