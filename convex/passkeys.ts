@@ -67,6 +67,7 @@ import {
 } from './lib/passkey/callerGate'
 import { WALLET_LINKED } from './passkeyAccountStore'
 import { readChainEnv } from './lib/chain/env'
+import { passkeyAccountOf } from './lib/passkey/accountOf'
 import { isStellarAddressVerified } from './lib/walletVerification'
 import {
   READER_HANDLE_ALPHABET,
@@ -1267,6 +1268,20 @@ export const myPasskey = query({
             v.literal('failed')
           ),
           birth: v.union(v.null(), birthValidator),
+          /**
+           * The account's address from the moment it is written, for one
+           * use only: the scope this browser's device key is kept under, so
+           * a gift can reach the key before the deploy. Never show it, and
+           * never store it as a receiving address (that is `contractId`, once
+           * deployed). Null when the account is not this person's on this
+           * network (`passkeyAccountOf`). It can change once, after a
+           * proven conflict gives the passkey a new address: read it again
+           * when `stage` changes.
+           */
+          keyScope: v.union(
+            v.null(),
+            v.object({ contractId: v.string(), network: v.string() })
+          ),
         })
       ),
     })
@@ -1299,6 +1314,20 @@ export const myPasskey = query({
     // A wallet linked before the deploy made this passkey sign-in only
     // (passkeyAccountStore WALLET_LINKED): there is no account to retry.
     const signInOnly = a?.stage === 'conflict' && a.error === WALLET_LINKED
+    // The network this deployment runs on; unreadable, no scope.
+    let network: string | null = null
+    try {
+      network = readChainEnv().passphrase
+    } catch {
+      network = null
+    }
+    const scoped =
+      a && !signInOnly && network
+        ? await passkeyAccountOf(ctx, userId, network)
+        : null
+    const keyScope = scoped
+      ? { contractId: scoped.contractId, network: scoped.network }
+      : null
     return {
       backedUp: row.backedUp,
       account:
@@ -1312,6 +1341,7 @@ export const myPasskey = query({
                     ? ('failed' as const)
                     : ('setting-up' as const),
               birth,
+              keyScope,
             }
           : null,
     }

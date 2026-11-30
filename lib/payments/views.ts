@@ -152,6 +152,35 @@ export function unansweredEntries(
   return outbox.filter((e) => !accepted.has(e.requestId))
 }
 
+/**
+ * Per article, the reader's tips with no outcome yet, one entry per tip: an
+ * outbox entry the server does not list as accepted, with no end reported
+ * for any of its ids, and not waiting for its reader's press. Each entry
+ * holds that tip's ids (its first, the ids between, its current one), so a
+ * surface can drop its own control's tip by any id and count the rest.
+ */
+export function pendingByArticle(
+  entries: OutboxEntry[],
+  acceptedIds: readonly string[],
+  ended: (requestId: string) => boolean
+): Record<string, string[][]> {
+  const accepted = new Set(acceptedIds)
+  const out: Record<string, string[][]> = {}
+  for (const entry of entries) {
+    if (entry.waiting) continue
+    const ids = [
+      ...new Set([
+        ...(entry.originId ? [entry.originId] : []),
+        ...(entry.pastIds ?? []),
+        entry.requestId,
+      ]),
+    ]
+    if (ids.some((id) => accepted.has(id) || ended(id))) continue
+    ;(out[entry.articleId] ??= []).push(ids)
+  }
+  return out
+}
+
 function utcDay(now: number): string {
   return new Date(now).toISOString().slice(0, 10)
 }
