@@ -14,6 +14,7 @@ import { useSyncExternalStore } from 'react'
 import { fakePayments } from '../../../lib/payments/fake'
 import { convertedMoney, money } from '../../../lib/payments/money'
 import { paymentsStore } from '../../../lib/payments/store'
+import { targetKey } from '../../../lib/payments/target'
 import type {
   BalanceView,
   OwnTipsView,
@@ -84,6 +85,9 @@ let state = {
   phase: { phase: 'idle' } as TipPhase,
   /** `device`: quick tips were set up here (the quick-tips stand-in). */
   setUp: false,
+  /** `failed-final`: the target whose controller holds the refusal; the
+   * engine keeps one controller per target, so every other is idle. */
+  finalFor: null as string | null,
 }
 const listeners = new Set<() => void>()
 const emit = () => listeners.forEach((listener) => listener())
@@ -257,6 +261,7 @@ async function tip(target: TipTarget) {
   // `failed-final`: a refusal no retry can change, as the engine marks it.
   if (!ok)
     return set({
+      finalFor: scenario === 'failed-final' ? targetKey(target) : null,
       phase:
         scenario === 'price-at-press'
           ? { phase: 'failed', code: 'STOPPED_price_out_of_bounds', amount }
@@ -283,13 +288,16 @@ function controller(target: TipTarget): TipController {
   return {
     // As the engine's: the target this controller sends for.
     target,
-    state: state.phase,
+    state:
+      state.finalFor !== null && state.finalFor !== targetKey(target)
+        ? { phase: 'idle' }
+        : state.phase,
     amount: noAmount ? null : money(state.cents),
     blocked,
     amounts: noAmount ? [] : AMOUNTS,
     setAmount: (cents) => set({ cents }),
     tip: () => tip(target),
-    reset: () => set({ phase: { phase: 'idle' } }),
+    reset: () => set({ phase: { phase: 'idle' }, finalFor: null }),
     ready: scenario !== 'loading',
     warming: false,
     queued: false,
