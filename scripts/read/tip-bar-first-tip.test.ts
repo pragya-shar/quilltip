@@ -556,6 +556,24 @@ describe('the other-article sentence', () => {
       'Your first tip of $1 to Mara Ito was not sent. You were not charged.',
     ])
   })
+
+  it("the shell's notice: a short title and one quiet line, either end", async () => {
+    const { firstTipEndNotice } = await import('@/shell/firstTipWords')
+    const about = { amount: '$1', writer: 'Mara Ito', title: 'Field Notes' }
+    expect([
+      firstTipEndNotice(about, false),
+      firstTipEndNotice(about, true),
+    ]).toEqual([
+      {
+        title: 'Your first tip of $1 was not sent.',
+        description: 'Your account is ready.',
+      },
+      {
+        title: 'Your first tip of $1 was not sent.',
+        description: 'You were not charged.',
+      },
+    ])
+  })
 })
 
 describe('a bar drawn while a first tip is under way', () => {
@@ -689,12 +707,15 @@ describe('an end with no article bar to say it', () => {
     render()
     await flush()
     expect({
-      notices: notice.map((t) => [t.title, t.action ?? null]),
+      notices: notice.map((t) => [t.title, t.description, t.action ?? null]),
       first,
       again: dockText().includes(sentence),
       marker: document.documentElement.hasAttribute('data-first-tip-end'),
     }).toEqual({
-      notices: [[sentence, null]],
+      // Short enough to read before it leaves; the bar says the rest.
+      notices: [
+        ['Your first tip of $1 was not sent.', 'Your account is ready.', null],
+      ],
       first: true,
       again: false,
       marker: false,
