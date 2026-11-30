@@ -27,6 +27,37 @@ describe('the publish intent handed to the sign-in sheet', () => {
     ).toBeNull()
   })
 
+  it("carries a newcomer's name and link, both or neither, each by the profile's rule", () => {
+    const id = 'l-0f8fad5b-d9cb-469f-a165-70867728950e'
+    const at = { path: `/write/${id}`, draftId: id }
+    expect(
+      publishIntent({ ...at, name: 'Noor Haddad', handle: 'noor_writes' })
+    ).toEqual({
+      kind: 'publish',
+      ...at,
+      name: 'Noor Haddad',
+      handle: 'noor_writes',
+    })
+    // One without the other, or a value the profile would refuse, drops the
+    // whole intent: nothing is kept half.
+    expect(publishIntent({ ...at, name: 'Noor Haddad' })).toBeNull()
+    expect(publishIntent({ ...at, handle: 'noor_writes' })).toBeNull()
+    expect(
+      publishIntent({ ...at, name: '   ', handle: 'noor_writes' })
+    ).toBeNull()
+    expect(
+      publishIntent({ ...at, name: 'N'.repeat(51), handle: 'noor_writes' })
+    ).toBeNull()
+    expect(
+      publishIntent({ ...at, name: 'Noor', handle: 'noor writes' })
+    ).toBeNull()
+    expect(publishIntent({ ...at, name: 'Noor', handle: 'x' })).toBeNull()
+    // A name the account would save empty (direction controls only).
+    expect(
+      publishIntent({ ...at, name: '\u202E\u2066\u202C', handle: 'noor' })
+    ).toBeNull()
+  })
+
   it('the draft intent: the same fields, its own kind', () => {
     expect(draftIntent({ path: '/write/k123', draftId: 'k123' })).toEqual({
       kind: 'draft',

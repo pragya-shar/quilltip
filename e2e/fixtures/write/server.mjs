@@ -139,6 +139,21 @@ Bun.serve({
       const answer = await call(kind, run, user, name, args, ORIGIN)
       return json(answer.body, answer.status)
     }
+    // The site's signed-out link check (app/api/handles/check/route.ts):
+    // a status, or a code when there is no answer.
+    if (url.pathname === '/api/handles/check' && request.method === 'POST') {
+      const { handle } = await request.json()
+      const answer = await call(
+        'mutation',
+        run,
+        null,
+        'handles:checkHandleSignedOut',
+        { handle }
+      )
+      return answer.status === 200
+        ? json({ status: answer.body.value.status })
+        : json({ code: answer.body.data?.code ?? 'CHECK_UNAVAILABLE' })
+    }
     if (url.pathname === '/__upload' && request.method === 'POST') {
       const bytes = await request.arrayBuffer()
       const wait = s.delays.get('upload') ?? 0

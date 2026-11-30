@@ -1,16 +1,24 @@
 import { ConvexError, v } from 'convex/values'
-import { internalMutation, mutation, query } from './_generated/server'
+import {
+  internalMutation,
+  mutation,
+  query,
+  type MutationCtx,
+} from './_generated/server'
+import type { Doc, Id } from './_generated/dataModel'
 import { internal } from './_generated/api'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import {
   MAX_RETIRED_HANDLES,
   handleBaseFromName,
   handleFormatError,
+  FIRST_PROFILE_WINDOW_MS,
   handleKey,
   isGeneratedHandle,
   isReservedHandle,
   normalizeHandle,
 } from '../lib/profile/handleRules'
+import { cleanProfileText, profileNameError } from '../lib/profile/profileRules'
 import { findHandleOwner, findHandleOwnerEveryIndex } from './lib/handleOwner'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { openGate } from './lib/passkey/callerGate'
@@ -184,62 +192,123 @@ export const changeHandle = mutation({
     if (!userId) throw new Error('Not authenticated')
     const user = await ctx.db.get(userId)
     if (!user) throw new Error('User not found')
-
-    const handle = normalizeHandle(args.handle)
-    if (handle === user.username) return { username: handle }
-    const message = handleFormatError(handle)
-    if (message) throw new ConvexError(message)
-
-    const owner = await findHandleOwner(ctx, handle)
-    if (owner && owner.userId !== userId) {
-      throw new ConvexError('That handle is taken.')
-    }
-
-    const key = handleKey(handle)
-    const oldKey = handleKey(user.username)
-    const history = await ctx.db
-      .query('usernameHistory')
-      .withIndex('by_user', (q) => q.eq('userId', userId))
-      .collect()
-    // Switching back to one of the writer's own earlier handles.
-    const reclaimed = history.find((row) => row.usernameLower === key)
-    const now = Date.now()
-
-    if (oldKey !== key) {
-      const remaining = history.length - (reclaimed ? 1 : 0)
-      if (remaining >= MAX_RETIRED_HANDLES) {
-        throw new ConvexError(
-          `You can keep up to ${MAX_RETIRED_HANDLES} earlier handles. Switch back to one of them instead.`
-        )
-      }
-      await ctx.db.insert('usernameHistory', {
-        userId,
-        username: user.username,
-        usernameLower: oldKey,
-        retiredAt: now,
-      })
-    }
-    if (reclaimed) await ctx.db.delete(reclaimed._id)
-
-    await ctx.db.patch(userId, {
-      username: handle,
-      usernameLower: key,
-      updatedAt: now,
-    })
-
-    const updated = await ctx.db.get(userId)
-    if (updated) await syncReadingRoomWriter(ctx, updated)
-    // Articles keep a copy of the handle for links and search. Update them in
-    // small batches so a large archive cannot exceed transaction limits;
-    // until then, links with the old copy go through the redirect.
-    await ctx.scheduler.runAfter(0, internal.handles.syncAuthorHandle, {
-      userId,
-      cursor: null,
-    })
-
-    return { username: handle }
+    return await applyHandle(ctx, user, normalizeHandle(args.handle))
   },
 })
+
+/**
+ * Saves the name and the link a newcomer typed before signing up, for the
+ * Publish that follows with no second press. Refused (nothing saved)
+ * unless the account was made in the last few minutes and still has the
+ * handle Quilltip generated: no other account takes words typed before it
+ * signed in, whatever the browser kept. A refusal is an answer, not an
+ * error: the writer then presses Publish.
+ */
+export const keepFirstProfile = mutation({
+  args: { name: v.string(), handle: v.string() },
+  returns: v.union(
+    v.object({ kept: v.literal(true), username: v.string() }),
+    v.object({
+      kept: v.literal(false),
+      reason: v.union(
+        v.literal('not-new'),
+        v.literal('has-link'),
+        v.literal('name'),
+        v.literal('link'),
+        v.literal('taken')
+      ),
+    })
+  ),
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx)
+    if (!userId) throw new Error('Not authenticated')
+    const user = await ctx.db.get(userId)
+    if (!user) throw new Error('User not found')
+    const refuse = (
+      reason: 'not-new' | 'has-link' | 'name' | 'link' | 'taken'
+    ) => ({ kept: false as const, reason })
+
+    if (Date.now() - user._creationTime > FIRST_PROFILE_WINDOW_MS)
+      return refuse('not-new')
+    if (!isGeneratedHandle(user.username)) return refuse('has-link')
+    const name = cleanProfileText(args.name)
+    if (profileNameError(name)) return refuse('name')
+    const handle = normalizeHandle(args.handle)
+    if (handleFormatError(handle) || isGeneratedHandle(handle))
+      return refuse('link')
+    const owner = await findHandleOwner(ctx, handle)
+    if (owner && owner.userId !== userId) return refuse('taken')
+
+    await ctx.db.patch(userId, { name, updatedAt: Date.now() })
+    const named = await ctx.db.get(userId)
+    if (!named) throw new Error('User not found')
+    const { username } = await applyHandle(ctx, named, handle)
+    return { kept: true as const, username }
+  },
+})
+
+/** The handle change itself, for a caller that has checked who asks. The
+ * old handle stays reserved for the writer and redirects; their articles
+ * and Reading Room rows get the new one. */
+async function applyHandle(
+  ctx: MutationCtx,
+  user: Doc<'users'>,
+  handle: string
+): Promise<{ username: string }> {
+  const userId: Id<'users'> = user._id
+  if (handle === user.username) return { username: handle }
+  const message = handleFormatError(handle)
+  if (message) throw new ConvexError(message)
+
+  const owner = await findHandleOwner(ctx, handle)
+  if (owner && owner.userId !== userId) {
+    throw new ConvexError('That handle is taken.')
+  }
+
+  const key = handleKey(handle)
+  const oldKey = handleKey(user.username)
+  const history = await ctx.db
+    .query('usernameHistory')
+    .withIndex('by_user', (q) => q.eq('userId', userId))
+    .collect()
+  // Switching back to one of the writer's own earlier handles.
+  const reclaimed = history.find((row) => row.usernameLower === key)
+  const now = Date.now()
+
+  if (oldKey !== key) {
+    const remaining = history.length - (reclaimed ? 1 : 0)
+    if (remaining >= MAX_RETIRED_HANDLES) {
+      throw new ConvexError(
+        `You can keep up to ${MAX_RETIRED_HANDLES} earlier handles. Switch back to one of them instead.`
+      )
+    }
+    await ctx.db.insert('usernameHistory', {
+      userId,
+      username: user.username,
+      usernameLower: oldKey,
+      retiredAt: now,
+    })
+  }
+  if (reclaimed) await ctx.db.delete(reclaimed._id)
+
+  await ctx.db.patch(userId, {
+    username: handle,
+    usernameLower: key,
+    updatedAt: now,
+  })
+
+  const updated = await ctx.db.get(userId)
+  if (updated) await syncReadingRoomWriter(ctx, updated)
+  // Articles keep a copy of the handle for links and search. Update them in
+  // small batches so a large archive cannot exceed transaction limits;
+  // until then, links with the old copy go through the redirect.
+  await ctx.scheduler.runAfter(0, internal.handles.syncAuthorHandle, {
+    userId,
+    cursor: null,
+  })
+
+  return { username: handle }
+}
 
 const HANDLE_SYNC_BATCH = 25
 

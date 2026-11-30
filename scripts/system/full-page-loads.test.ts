@@ -57,8 +57,6 @@ const KNOWN: Record<string, string> = {
  */
 const LEGACY_LINKS: Record<string, string> = {
   '/dashboard/stats': 'earnings',
-  '/dashboard/wallet':
-    "confirming the receiving address (Write's tips, lib/drafts/tipsRegistrar): only the wallet page does it yet",
   '/dashboard/tab': 'the tab page',
   '/terms': 'terms of use',
   '/{handle}': "a writer's page",

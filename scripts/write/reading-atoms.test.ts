@@ -203,7 +203,7 @@ describe('what the reader would quietly change, said', () => {
       'A caption is longer than 500 characters. Shorten it, then publish.'
     )
     expect(readingProblem(picture({ alt: 'd'.repeat(501) }))).toBe(
-      "A picture's description is longer than 500 characters, and it cannot be edited here. Remove the picture, then publish."
+      "A picture's description is longer than 500 characters. Shorten it, then publish."
     )
     expect(readingProblem(picture({ title: 'c'.repeat(500) }))).toBeNull()
     // Spaces are not words: only spaces, or a caption padded past 500.
@@ -243,7 +243,29 @@ describe('what the reader would quietly change, said', () => {
       )
     )
     expect(firstUnseen(doc, read(doc))?.sentence).toBe(
-      "Readers would see the words “flipped” in a different order. Type the link's words again, then publish."
+      "Readers may see the words “flipped” in a different order. Type the link's words again, then publish."
+    )
+    // Link words of direction controls only: nothing to quote.
+    const only = of(
+      para(
+        text('\u202E\u202C', [
+          { type: 'link', attrs: { href: 'https://example.org/' } },
+        ])
+      )
+    )
+    expect(firstUnseen(only, read(only))?.sentence).toBe(
+      'A link has no visible words. Type its words, then publish.'
+    )
+    // A control and a zero-width space: nothing to the eye, so no quote.
+    const unseen = of(
+      para(
+        text('\u202E\u200B', [
+          { type: 'link', attrs: { href: 'https://example.org/' } },
+        ])
+      )
+    )
+    expect(firstUnseen(unseen, read(unseen))?.sentence).toBe(
+      'A link has no visible words. Type its words, then publish.'
     )
   })
 })
