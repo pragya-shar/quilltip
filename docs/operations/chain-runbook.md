@@ -762,6 +762,29 @@ bunx convex run chain/tabOutside:listOpen '{}'
    expected: acknowledge it with that note. More than 8 key declarations
    before one registration also gives `key_undeclared` for the oldest.
 
+### Settler alert: `CHAIN_TAB_SETTLER_UNRECORDED`
+
+The indexer writes this alert next to `CHAIN_TAB_OUTSIDE_EVENT` when a
+`settled_no_account` or `settled_no_voucher` record has `byWriter` false.
+Such a settlement came through the Tab's `settle`, which only a holder of
+the `settler` role can call, so a settler key of this contract set paid a
+voucher that this deployment's ledger did not send. The event does not
+name the signer. `settlers` in the line is how many accounts hold the role
+(`chainConfig.tabSettlers`, from the last refresh of the epoch), or null
+when no refresh of the epoch is stored.
+
+The line has the kind, `keyId`, `gross`, `ledger`, `eventId`, `chainEpoch`,
+`txHash` and `settlers`. It contains no address and no account id.
+
+It is written once per event, by the mutation that inserts the record. A
+replay or re-dispatch adds nothing, and events handled before the alert
+existed raise nothing. On testnet, a local or test backend that holds this
+contract set's settler key gives the same alert.
+
+What to do: treat it as a `byWriter` false case of step 2 below. Find every
+place that holds the settler key of this contract set, and keep it only on
+this deployment. If a holder is unknown, rotate the settler (step 3).
+
 ### First actions (settlement kinds)
 
 1. **Stop tab tips for the reader with the existing controls.** If the

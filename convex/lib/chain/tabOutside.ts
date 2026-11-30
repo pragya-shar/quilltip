@@ -20,6 +20,13 @@
  * One row per (`chainEpoch`, `eventId`), kept for good: the log line is
  * written only by the mutation that inserts the row, so a replay, a
  * re-dispatch, a backfill or rebuilt `chainEvents` rows raise nothing new.
+ *
+ * A `settled_no_account` or `settled_no_voucher` with `byWriter` false came
+ * from the Tab's `settle`, which only a holder of the `settler` role may
+ * call (the event names no signer; `chainConfig.tabSettlers` lists the
+ * holders). So a key of this deployment's settler paid a voucher that this
+ * deployment's ledger did not send: the record also writes the operator
+ * alert `CHAIN_TAB_SETTLER_UNRECORDED`, once, like the record itself.
  */
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx } from '../../_generated/server'
@@ -27,6 +34,13 @@ import type { IndexedEvent } from './indexerStore'
 import type { TabOutsideKind } from './schema'
 
 export const TAB_OUTSIDE_LOG_CODE = 'CHAIN_TAB_OUTSIDE_EVENT'
+export const TAB_SETTLER_UNRECORDED_LOG_CODE = 'CHAIN_TAB_SETTLER_UNRECORDED'
+
+/** Kinds for which this deployment has no voucher to settle. */
+const NOT_OURS: ReadonlySet<TabOutsideKind> = new Set([
+  'settled_no_account',
+  'settled_no_voucher',
+])
 
 export type OutsideEventFields = {
   kind: TabOutsideKind
@@ -89,5 +103,38 @@ export async function recordOutsideEvent(
       txHash: row.txHash,
     })
   )
+  if (row.byWriter === false && NOT_OURS.has(row.kind)) {
+    await alertSettlerUnrecorded(ctx, row)
+  }
   return true
+}
+
+/**
+ * The alert for a settlement by a holder of this deployment's settler role
+ * that this deployment did not send. Public ids and counts only.
+ */
+async function alertSettlerUnrecorded(
+  ctx: MutationCtx,
+  row: Omit<Doc<'tabOutsideEvents'>, '_id' | '_creationTime'>
+): Promise<void> {
+  const config = await ctx.db
+    .query('chainConfig')
+    .withIndex('by_network', (q) => q.eq('network', row.network))
+    .first()
+  const current = config?.chainEpoch === row.chainEpoch
+  console.error(
+    JSON.stringify({
+      code: TAB_SETTLER_UNRECORDED_LOG_CODE,
+      kind: row.kind,
+      keyId: row.keyId,
+      gross: row.gross ?? null,
+      ledger: row.ledger,
+      eventId: row.eventId,
+      chainEpoch: row.chainEpoch,
+      txHash: row.txHash,
+      // How many accounts hold the settler role, as the last refresh of this
+      // epoch read them; null when no refresh of this epoch is stored.
+      settlers: current ? (config?.tabSettlers?.length ?? null) : null,
+    })
+  )
 }
