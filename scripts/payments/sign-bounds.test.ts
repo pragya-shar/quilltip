@@ -16,6 +16,7 @@ import {
   pricePausedUntil,
   readPriceMemory,
   signingBounds,
+  type PriceMemory,
 } from '@/lib/payments/signBounds'
 import { baseUnitsToCents } from '@/lib/payments/money'
 
@@ -241,5 +242,68 @@ describe('the worst case per press', () => {
     expect(baseUnitsToCents(maxAmountFor(100, PRICE_MIN_USD), truePrice)).toBe(
       1400
     )
+  })
+})
+
+describe('the pause before a press agrees with the signer', () => {
+  const sign = (
+    usd: number | undefined,
+    memory: PriceMemory | null,
+    at: number
+  ) =>
+    signingBounds(
+      {
+        amountCents: 100,
+        priceToken: TOKEN,
+        payTo: 'GWRITER',
+        ...(usd === undefined ? {} : { priceUsd: usd }),
+      },
+      { tokenContractId: TOKEN },
+      memory,
+      at
+    )
+
+  it('pauses exactly when the signer refuses the price, at every age of the memory', () => {
+    const prices = [
+      0.005,
+      0.01,
+      0.03,
+      0.06,
+      0.08,
+      0.1,
+      0.12,
+      0.17,
+      0.19,
+      0.25,
+      0.3,
+      0.5,
+      9,
+      10,
+      11,
+      Number.NaN,
+    ]
+    const memories: (PriceMemory | null)[] = [null, { usd: 0.12, at: NOW }]
+    const ages = [0, 1, DAY - 1, DAY, DAY + 1, 7 * DAY, 7 * DAY + 1, 30 * DAY]
+    for (const usd of prices)
+      for (const memory of memories)
+        for (const age of ages) {
+          const refused = 'refused' in sign(usd, memory, NOW + age)
+          expect(
+            pricePausedUntil(usd, memory, NOW + age) !== null,
+            `${usd} against ${memory?.usd ?? 'none'} at ${age} ms`
+          ).toBe(refused)
+        }
+  })
+
+  it('names the memory’s day end only while the memory holds', () => {
+    const memory = { usd: 0.12, at: NOW }
+    expect(pricePausedUntil(0.3, memory, NOW + 1)).toBe(NOW + DAY)
+    // Past its day: 2.5 times is still refused, with no end known here.
+    expect(pricePausedUntil(0.3, memory, NOW + DAY + 1)).toBe(
+      Number.POSITIVE_INFINITY
+    )
+    // An implausible price, with or without a memory.
+    expect(pricePausedUntil(20, memory, NOW + 1)).toBe(Number.POSITIVE_INFINITY)
+    expect(pricePausedUntil(20, null, NOW)).toBe(Number.POSITIVE_INFINITY)
   })
 })

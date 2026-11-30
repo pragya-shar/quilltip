@@ -1,14 +1,10 @@
 'use client'
 
 import '../signin.css'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { SheetBodyProps } from '@/shell/sheets/types'
-import {
-  clearIntent,
-  parseIntent,
-  saveIntent,
-  type SignInIntent,
-} from '@/lib/auth/intent'
+import { clearIntent, parseIntent, saveIntent } from '@/lib/auth/intent'
+import { lead, publishesOnCreate } from './signInLead'
 import { SignInForm } from '../SignInForm'
 
 export type SignInProps =
@@ -16,28 +12,13 @@ export type SignInProps =
   | null
   | undefined
 
-function lead(intent: SignInIntent | null): string | null {
-  switch (intent?.kind) {
-    case 'tip':
-      return 'First, sign in or create a Quilltip account. Nothing is sent until you tap Tip again.'
-    case 'keep':
-      return 'Sign in to keep this line on every device.'
-    case 'publish':
-      return 'Sign in to publish. Your draft stays where it is.'
-    case 'draft':
-      return 'Sign in and it goes to your account. Until then it stays on this device.'
-    case 'follow':
-      return 'Sign in to follow. You can stop following at any time.'
-    default:
-      return null
-  }
-}
-
 /**
  * The sign-in sheet (declared in shell/sheets/signin.ts; any surface opens
  * it with `openSignIn(intent)`). It keeps what the person was doing for
  * after sign-in, shows it at the top, signs in or creates an account, and
- * closes, leaving them where they were. It never acts on the intent: a tip
+ * closes, leaving them where they were. It never acts on the intent, with
+ * one exception it says on the sheet: a newcomer's publish that carries a
+ * name and link is published when the account is created here. A tip
  * needs its own press afterwards.
  */
 export default function SignInBody({
@@ -67,8 +48,12 @@ export default function SignInBody({
         'openSignIn: that intent is not valid. Build it with tipIntent, keepIntent, publishIntent, followIntent or draftIntent from lib/auth/intent.'
       )
   }, [intent, props])
+  const [mode, setMode] = useState<'sign-in' | 'create'>(
+    () =>
+      props?.mode ?? (intent && intent.kind !== 'draft' ? 'create' : 'sign-in')
+  )
   const line = intent && 'passage' in intent ? intent.passage : null
-  const words = lead(intent)
+  const words = lead(intent, mode)
   return (
     <div className="qt-signin-sheet">
       {line ? (
@@ -83,9 +68,10 @@ export default function SignInBody({
         // person is most likely new: the sheet starts with creating an
         // account. Opened plainly, or to save a draft whose session ended,
         // it starts with signing in.
-        initialMode={
-          props?.mode ??
-          (intent && intent.kind !== 'draft' ? 'create' : 'sign-in')
+        initialMode={mode}
+        onModeChange={setMode}
+        createLabel={
+          publishesOnCreate(intent) ? 'Create account and publish' : undefined
         }
         onSignedIn={close}
         returnTo={`${window.location.pathname}${window.location.search}`}

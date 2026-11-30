@@ -24,6 +24,11 @@ import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from './freshLocks'
 import { tokenNames } from './sessionToken'
 import { writeTipIds } from '../../lib/payments/tipEnds'
+import 'fake-indexeddb/auto'
+import { IDBFactory } from 'fake-indexeddb'
+import { PASSPHRASE, READER, SCOPE, TAB } from '../tab/helpers'
+import { createSessionKeyStore } from '../../lib/stellar/v2/tab'
+import { ACCEPT_MARGIN_LEDGERS } from '../../lib/stellar/v2/tab/session-key'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -43,6 +48,10 @@ const fake = vi.hoisted(() => ({
   coldRenders: 0,
   /** Holds every answer until released. */
   hold: null as Promise<void> | null,
+  /** When set, device readings come from this real signer. */
+  real: null as null | {
+    deviceState: (...args: never[]) => Promise<DeviceReading>
+  },
 }))
 
 const answers = vi.hoisted(() => {
@@ -155,7 +164,11 @@ vi.mock('convex/react', () => ({
 vi.mock('@/lib/payments/live/signer', () => ({
   createSigner: (readerAddress: string) => ({
     scope: { tabContractId: 'CTAB', readerAddress },
-    deviceState: async () => {
+    deviceState: async (...args: never[]) => {
+      if (fake.real) {
+        fake.reads++
+        return fake.real.deviceState(...args)
+      }
       const r =
         fake.readings[Math.min(fake.reads, fake.readings.length - 1)] ??
         ({ state: 'ready', keyId: 1, view: 'ready' } as const)
@@ -188,6 +201,7 @@ function start() {
   fake.recent = []
   fake.coldRenders = 0
   fake.hold = null
+  fake.real = null
   detach = paymentsStore.attachShell()
   tokenNames(`${fake.user}|session-${fake.user}`)
   paymentsStore.setAuth('signed-in')
@@ -355,6 +369,83 @@ describe('a practice key reaching its signing cutoff', () => {
     // has gone past the acceptance boundary for that approval.
     fake.readings[1] = fake.readings[0]!
     session.ledger = { sequence: 111, closedAt: Date.now() }
+    await act(async () => root!.render(h(PaymentsEngine)))
+    expect(paymentsStore.get().balance?.practice?.keyHere).toBe(false)
+  })
+
+  it('with the real signer, ends the practice key at its cutoff while the indexer stays still', async () => {
+    vi.stubEnv('NEXT_PUBLIC_TAB_CONTRACT_ID', TAB)
+    vi.stubEnv('NEXT_PUBLIC_NETWORK_PASSPHRASE', PASSPHRASE)
+    globalThis.indexedDB = new IDBFactory()
+    try {
+      const held = await createSessionKeyStore().generate(SCOPE)
+      const actual = await vi.importActual<
+        typeof import('../../lib/payments/live/signer')
+      >('../../lib/payments/live/signer')
+      const session = practiceSession()
+      // IndexedDB's own tasks run on real time; the engine's clock is fake.
+      vi.useRealTimers()
+      vi.useFakeTimers({
+        shouldAdvanceTime: true,
+        toFake: [
+          'setTimeout',
+          'clearTimeout',
+          'setInterval',
+          'clearInterval',
+          'Date',
+        ],
+      })
+      session.ledger = { sequence: 100, closedAt: Date.now() }
+      fake.real = actual.createSigner(READER)
+      // The indexer stopped at ledger 100; Convex refuses from ledger 110,
+      // about 50 s on, and the session never changes again.
+      ;(session as unknown as { devices: unknown[] }).devices = [
+        {
+          keyId: 1,
+          publicKey: held.info.publicKey,
+          granted: true,
+          revoked: false,
+          validUntilLedger: 100 + ACCEPT_MARGIN_LEDGERS + 10,
+        },
+      ]
+      await mountEngine()
+      await vi.waitFor(() =>
+        expect(paymentsStore.get().balance?.practice?.keyHere).toBe(true)
+      )
+      await tick(45_000)
+      expect(paymentsStore.get().balance?.practice?.keyHere).toBe(true)
+      const reads = fake.reads
+      await tick(10_000)
+      await vi.waitFor(() => expect(fake.reads).toBeGreaterThan(reads))
+      expect(paymentsStore.get().balance?.practice?.keyHere).toBe(false)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('drops the approval at once when the server revokes the key, before the new read ends', async () => {
+    const session = practiceSession() as ReturnType<typeof practiceSession> & {
+      devices: { revoked: boolean }[]
+    }
+    // The read after the change never ends (storage busy).
+    fake.readings[1] = new Promise<DeviceReading>(() => {})
+    await mountEngine()
+    await vi.waitFor(() =>
+      expect(paymentsStore.get().balance?.practice?.keyHere).toBe(true)
+    )
+    session.devices = session.devices.map((d) => ({ ...d, revoked: true }))
+    await act(async () => root!.render(h(PaymentsEngine)))
+    expect(paymentsStore.get().balance?.practice?.keyHere).toBe(false)
+  })
+
+  it('drops the approval when a ledger at its cutoff comes with a server clock ahead of this one', async () => {
+    const session = practiceSession()
+    await mountEngine()
+    await vi.waitFor(() =>
+      expect(paymentsStore.get().balance?.practice?.keyHere).toBe(true)
+    )
+    fake.readings[1] = fake.readings[0]!
+    session.ledger = { sequence: 110, closedAt: Date.now() + 90_000 }
     await act(async () => root!.render(h(PaymentsEngine)))
     expect(paymentsStore.get().balance?.practice?.keyHere).toBe(false)
   })

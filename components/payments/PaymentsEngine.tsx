@@ -50,6 +50,7 @@ import {
   buildTokenContractId,
   notePrice,
   priceForBuildToken,
+  priceMemoryEnds,
   pricePausedUntil,
   readPriceMemory,
 } from '@/lib/payments/signBounds'
@@ -673,9 +674,11 @@ export function PaymentsEngine() {
     // One question at a time for these ids. A new set (another tip, or one
     // the session now lists as accepted) asks at once, never behind an
     // older question that may have been lost on the way; that one's answer
-    // is not read (`alive`).
-    let checking = false
-    const check = () => {
+    // is not read (`alive`). A page shown again also asks at once: the
+    // question still out is then given up, and its answer is not read.
+    let asking = 0
+    let questions = 0
+    const check = (fresh = false) => {
       if (!alive) return
       window.clearTimeout(timer)
       // The tips asked about, as they were when asked: one another tab
@@ -685,11 +688,13 @@ export function PaymentsEngine() {
       // once right after it ends; then up to every 5 minutes.
       wait = nextAskIn(asked, Date.now(), wait)
       timer = window.setTimeout(check, wait)
-      if (checking || !paymentsStore.bound(pair)) return
-      checking = true
+      if ((asking && !fresh) || !paymentsStore.bound(pair)) return
+      const mine = ++questions
+      asking = mine
       void askInGroups(ids)
         .then((byId) => {
-          if (!byId || !alive || !paymentsStore.bound(pair)) return
+          if (!byId || !alive || asking !== mine) return
+          if (!paymentsStore.bound(pair)) return
           const now = Date.now()
           for (const entry of asked) {
             let ended = conclude(entry, byId, now)
@@ -712,12 +717,12 @@ export function PaymentsEngine() {
           }
         })
         .finally(() => {
-          checking = false
+          if (asking === mine) asking = 0
         })
     }
-    // A page shown again asks at once.
+    // A page shown again asks at once, even while a question is out.
     const onShow = () => {
-      if (document.visibilityState === 'visible') check()
+      if (document.visibilityState === 'visible') check(true)
     }
     document.addEventListener('visibilitychange', onShow)
     check()
@@ -827,12 +832,32 @@ export function PaymentsEngine() {
   const loadedUsd = loadedPrice && 'usd' in loadedPrice ? loadedPrice.usd : null
   // Keyed by the reader's address, as the signer reads it.
   const memoryReader = binding?.readerAddress ?? null
+  // Noted again when the memory's day ends, as a new page would: the
+  // signer allows more against an older memory, and the note moves it at
+  // most 1.5× (signBounds.ts). Each note draws again, so the pause below
+  // is read from the memory as it is now.
+  const [noteRound, setNoteRound] = useState(0)
   useEffect(() => {
-    if (memoryReader && loadedUsd !== null)
-      notePrice(memoryReader, loadedUsd, Date.now())
-  }, [memoryReader, loadedUsd])
-  // While the price is too far from the remembered one, tips from the
-  // balance are paused on this device until the memory's day ends.
+    if (!memoryReader || loadedUsd === null) return
+    notePrice(memoryReader, loadedUsd, Date.now())
+    setNow(Date.now())
+    const memory = readPriceMemory(memoryReader)
+    // Only a memory that still holds has a day's end to wait for. One the
+    // note could not move (an implausible price, or storage that refuses
+    // writes) is noted again on the next price or mount, never in a loop.
+    if (!memory || priceMemoryEnds(memory) <= Date.now()) return
+    const timer = window.setTimeout(
+      () => setNoteRound((n) => n + 1),
+      Math.min(
+        Math.max(0, priceMemoryEnds(memory) - Date.now()) + 1,
+        2_147_483_647
+      )
+    )
+    return () => window.clearTimeout(timer)
+  }, [memoryReader, loadedUsd, noteRound])
+  // Tips from the balance are paused on this device whenever the signer
+  // would refuse the price at a press (signBounds.ts, the same inputs):
+  // too far from the remembered price, or implausible.
   const pausedUntil =
     memoryReader && loadedUsd !== null
       ? // This moment, as the memory was written with it: the engine's

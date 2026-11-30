@@ -22,6 +22,7 @@ import {
 import { tipOutcome, type TipOutcome } from './tipOutcome'
 import {
   PRICE_PAUSE_AT_PRESS,
+  PRICE_PAUSE_FIGURE,
   PRICE_PAUSE_WORDS,
 } from '@/lib/payments/pricePause'
 import type { ChosenLine } from './LineEngine'
@@ -50,10 +51,15 @@ export type LiveTipValue = {
    * The price pause's words for the bar, loaded with this code, not with
    * the page: before a press, and when the pause is met only at a press.
    */
-  pause?: { before: string; atPress: string }
+  pause?: { before: string; atPress: string; figure: string }
 }
 
-const PAUSE = { before: PRICE_PAUSE_WORDS, atPress: PRICE_PAUSE_AT_PRESS }
+const PAUSE = {
+  before: PRICE_PAUSE_WORDS,
+  atPress: PRICE_PAUSE_AT_PRESS,
+  // Beside the bar's balance figure, drawn at the remembered price.
+  figure: PRICE_PAUSE_FIGURE,
+}
 
 export type LiveTipProps = {
   article: IslandArticle

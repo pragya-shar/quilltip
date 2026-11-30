@@ -440,6 +440,27 @@ describe('an intent is validated, bounded and expires', () => {
     expect(takeIntent('tip', tip.path)).toEqual(tip)
   })
 
+  it('a publish handed to a sign-in page keeps no name and link: a create there publishes nothing without a press', () => {
+    const draft = '/write/l-0b8a2c4e-5f61-4a7b-9c3d-2e1f0a9b8c7d'
+    const withFields = publishIntent({
+      path: draft,
+      draftId: draft.slice('/write/'.length),
+      name: 'Noor Haddad',
+      handle: 'noor_haddad',
+    })!
+    saveIntent(withFields)
+    handOverIntent()
+    keepHandedIntent({ consume: true })
+    markIntentSignedIn(undefined, { created: true })
+    const taken = takeIntentWithOrigin('publish', draft)
+    expect(taken?.created).toBe(true)
+    expect(taken?.intent).toEqual({
+      kind: 'publish',
+      path: draft,
+      draftId: withFields.draftId,
+    })
+  })
+
   it('lives 30 minutes', () => {
     expect(INTENT_TTL_MS).toBe(30 * 60 * 1000)
     saveIntent(tip, 0)
