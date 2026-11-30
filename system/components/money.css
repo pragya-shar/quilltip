@@ -290,16 +290,22 @@
   .qt-tip[data-phase='failed'] .qt-tip__nib {
     color: var(--qt-danger);
   }
+  /* Off: offline, unavailable, and a button disabled for the page view
+   * (TipControl `disabled`). The same look, so a button that takes no
+   * press never reads as one that does. */
   .qt-tip:is([data-phase='offline'], [data-phase='unavailable'])
-    .qt-tip__button {
+    .qt-tip__button,
+  .qt-tip__button[data-disabled] {
     background: var(--qt-sunk);
     border-color: var(--qt-line);
     color: var(--qt-ink-2);
   }
-  .qt-tip:is([data-phase='offline'], [data-phase='unavailable']) .qt-tip__nib {
+  .qt-tip:is([data-phase='offline'], [data-phase='unavailable']) .qt-tip__nib,
+  .qt-tip__button[data-disabled] .qt-tip__nib {
     color: var(--qt-ink-3);
   }
-  .qt-tip[data-phase='unavailable'] .qt-tip__button {
+  .qt-tip[data-phase='unavailable'] .qt-tip__button,
+  .qt-tip__button[data-disabled] {
     cursor: not-allowed;
   }
   .qt-tip__note {
