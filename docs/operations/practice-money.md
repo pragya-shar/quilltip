@@ -320,47 +320,34 @@ A signed grant normally closes within minutes: the reconciler finishes it if
 its transaction landed and fails it if it failed or provably did not land.
 If the node's history moves past the signing before the reconciler can tell,
 the grant stays `pending` and its reader waits (`PRACTICE_INDEX_WAITING`)
-with no end. Once its signed time bound (`maxTime`) has passed, an operator
-closes it, after checking the transaction in an explorer:
+with no end.
+
+Do not close it while its transaction could still land, or when an explorer
+shows that it landed: then the index will see its event and the normal path
+closes it. Close it only when the index's ledger clock is past its signed
+time bound (`maxTime`) by more than 10 minutes
+(`STUCK_CLOSE_MARGIN_S`). The call checks this itself, with the current
+epoch's index cursor (`lastLedgerCloseTime`), never the server's clock: a
+ledger that starts before the bound can still include the transaction.
 
 ```bash
 bunx convex run practiceStore:closeStuckGrant '{"txHash":"<hash>","note":"<what was found>"}'
 ```
 
-It is internal: no reader can call it. It refuses anything but a pending
-grant past its time bound. It closes the grant as `failed`
-(`PRACTICE_CLOSED_UNKNOWN`, with `closedUnknownAt` and the note), gives its
-amount back to the budgets once, logs `PRACTICE_GRANT_CLOSED_UNKNOWN`, and
-ends the reader's wait. The reader's cents for it are not added, since it may
-not have landed. Its tokens count as landed when the next top-up is sized,
-the safe side for the treasury: if it truly did not land, that reader's
-tokens stay short by one grant, and later tips can be refused as
-`TAB_GIFT_TOPPING_UP`. If its event is indexed later, the indexer reopens it
-as sent (`failed_landed`), counts it and its cents again, and raises the
-alert.
+The note says what was found ("no transaction in the explorer by ledger N"),
+with no account address, email or other personal data.
 
-Use it only when all of these hold:
+It is internal: no reader can call it. It refuses a grant whose event was
+already seen (the normal path closes that one), a grant with no time bound,
+anything that is not pending, a cursor that is missing or not far enough
+past the bound, and an empty note. It closes the grant as `failed`
+(`PRACTICE_CLOSED_UNKNOWN`, with `closedUnknownAt` and the note), logs
+`PRACTICE_GRANT_CLOSED_UNKNOWN` with the hash, and ends the reader's wait.
 
-- the grant is `pending`, and its signed time bound (`maxTime`) has passed;
-- the reconciler has run since that time and left the grant `pending`;
-- an explorer shows no transaction with that hash, or the node's history no
-  longer reaches the ledger it was signed for.
-
-On the live deployment it is a window operation, with a new window approval
-([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
-`bun scripts/live-window.ts run convex-run practiceStore:closeStuckGrant '{"txHash":"<hash>","note":"<what was found>"}'`.
-The window accepts exactly these two arguments:
-
-- the hash is 64 lower-case hex characters;
-- the note is printable ASCII, 1 to 500 characters. It says what was found
-  (for example "no tx in the explorer by ledger N"), with no account
-  address, email or other personal data.
-
-It refuses every other function shape. After the call:
-
-- the practice counts show one `pending` grant fewer and one `failed` more;
-- the day's total given is lower by the grant's amount;
-- the logs hold one `PRACTICE_GRANT_CLOSED_UNKNOWN`.
-
-The next grant for that reader is sized as if this one landed. If it did
-not, the reader is short by one grant's tokens until a later top-up.
+The grant counts as landed everywhere: nothing goes back to the budgets; it
+stays in the reader's caps, the day's budget and the totals; and the next
+top-up counts its tokens. Its cents are not credited. If its event never
+comes, the reader is one grant short (later tips can be refused as
+`TAB_GIFT_TOPPING_UP`) and the treasury is whole. If its event is indexed
+later, the indexer reopens it as sent (`failed_landed`), credits only its
+cents (its amount was never given back), and raises the alert.

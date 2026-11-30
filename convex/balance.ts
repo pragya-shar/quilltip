@@ -14,6 +14,7 @@ import type { Id } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
 import { practiceConfig } from './lib/practiceConfig'
+import { countsAsGiven } from './lib/practiceTotals'
 import { waitsForIndex } from './practiceStore'
 import { cachedChainConfig, tabStateClock } from './lib/chain/tabReadiness'
 import {
@@ -67,9 +68,11 @@ async function cursorClock(
  *   and the budgets are checked by the grant itself.
  * - `grantWaiting`: one of the reader's money grants is not seen by the
  *   index yet (`practiceStore.waitsForIndex`, the rule the reservation
- *   uses): a daily grant answers `PRACTICE_INDEX_WAITING` exactly then,
- *   unless a refusal checked before it answers first (practice money
- *   paused, an open alert, today's grant already given).
+ *   uses). Whenever a daily grant answers `PRACTICE_INDEX_WAITING`, it is
+ *   true; the reverse holds unless any refusal checked before the wait
+ *   answers first (practice money paused or not ready, an open alert, not
+ *   started, a malformed or used device key, a replay of the same request,
+ *   no price, not a passkey account, or today's grant already given).
  *
  * Only the signed-in reader's own grants are read; `grantsOn` tells the
  * reader only what their own grant would answer (`PRACTICE_PAUSED` or
@@ -86,7 +89,10 @@ async function practiceStatus(
     .query('practiceGrants')
     .withIndex('by_user', (q) => q.eq('userId', userId))
   for await (const g of grants) {
-    if (g.kind === 'session' && g.status === 'sent') started = true
+    // A first grant closed as unknown counts as landed (`countsAsGiven`).
+    if (g.kind === 'session' && g.status !== 'pending' && countsAsGiven(g)) {
+      started = true
+    }
     if (waitsForIndex(g)) grantWaiting = true
   }
   let grantsOn = true
