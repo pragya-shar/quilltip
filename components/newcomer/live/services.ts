@@ -13,6 +13,7 @@ import {
 } from '@/lib/addMoney/keyReservation'
 import { clearSentKey, sentKeyRequests } from '@/lib/addMoney/keyRequests'
 import { renewalMessage } from '@/lib/balance/renewal'
+import { notePrice } from '@/lib/payments/signBounds'
 import { paymentsStore } from '@/lib/payments/store'
 import { tabConfig } from '@/lib/stellar/v2/tab/config'
 import type { SessionKeyScope } from '@/lib/stellar/v2/tab'
@@ -132,6 +133,8 @@ export function liveServices(): NewcomerServices {
   // ask for the same key sends through it again (the server answers the
   // same grant), never a second key.
   let grant: { key: string; maxTime: number; setup: KeySetup } | null = null
+  /** The price at the press that made the passkey, as the server cached it. */
+  let pressPrice: Promise<{ usd: number; at: number } | null> | null = null
   let http: ConvexHttpClient | null = null
   const passkeyConvex = {
     mutation: async (fn: never, args: Record<string, string>) => {
@@ -270,6 +273,17 @@ export function liveServices(): NewcomerServices {
       // The system prompt: the first thing this call does.
       const started = flow.run()
       if (!started) return Promise.reject(new NewcomerError('expired'))
+      // The price this tip is offered at: the reader's press. It becomes
+      // the new account's price memory once its address is known
+      // (deviceKey), so the engine and the signer judge a later price
+      // against it, as for any tip (lib/payments/signBounds.ts).
+      const at = Date.now()
+      pressPrice = deps()
+        .then(({ convex }) => convex.query(api.xlmPrice.getCachedXlmPrice, {}))
+        .then((price) =>
+          price && price.priceUsd > 0 ? { usd: price.priceUsd, at } : null
+        )
+        .catch(() => null)
       return started.then((result): CreatedPasskey => {
         if (result.ok || result.failure.kind === 'unknown')
           return { passkey: { result, flow } satisfies Made }
@@ -364,6 +378,10 @@ export function liveServices(): NewcomerServices {
 
     async deviceKey() {
       const scope = await scopeOf()
+      // Before the account's session opens: the engine's first note of the
+      // session price never stands in for the press's price.
+      const offered = await pressPrice
+      if (offered) notePrice(scope.readerAddress, offered.usd, offered.at)
       const reservation = browserReservationDeps()
       // No locks or notes here: this browser cannot keep the key. Another
       // tab's setup is met at the grant (its key setup), never twice.

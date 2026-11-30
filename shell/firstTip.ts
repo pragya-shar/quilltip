@@ -182,8 +182,10 @@ export const firstTip = {
       id,
       articleId: state.articleId,
       notSent: true,
-      // Ended while the account opened: whether it opened is not known.
-      ...(state.phase === 'opening' ? { unconfirmed: true as const } : {}),
+      // Nothing was signed: said as "The tip was not sent. You were not
+      // charged.", whether the account was still opening (it may not be
+      // known to have opened) or ready.
+      unconfirmed: true,
       ...(state.about ? { about: state.about } : {}),
     })
   },

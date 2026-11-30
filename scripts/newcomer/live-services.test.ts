@@ -110,6 +110,8 @@ vi.mock('@/components/newcomer/keySupport', () => ({
 }))
 
 const KEY = 'ab'.repeat(32)
+/** The server's cached XLM price, USD. */
+let cachedUsd = 0.123271
 const refusal = (code: string) =>
   Object.assign(new Error(code), { data: { code, message: code } })
 
@@ -126,6 +128,8 @@ function convexWith(answers: { grantFirst: () => Promise<unknown> }) {
       const name = getFunctionName(fn as never)
       if (name.includes('offer')) return { mode: 'grant', giftCents: 500 }
       if (name.includes('publicTipTerms')) return { perTipCents: 500 }
+      if (name.includes('getCachedXlmPrice'))
+        return { priceUsd: cachedUsd, source: 'test', fetchedAt: 0 }
       return myPasskey()
     }),
     action: vi.fn(async () => answers.grantFirst()),
@@ -410,6 +414,55 @@ describe('the grant, when its answer is late', () => {
       m.liveServices().grantGift({ devicePublicKey: KEY })
     ).rejects.toMatchObject({ kind: 'failed' })
     expect(c.convex.action).not.toHaveBeenCalled()
+  })
+})
+
+describe("the price a first tip was offered at (the lab's step G)", () => {
+  it("a price that moves while the account opens pauses the tip by the engine's own rule", async () => {
+    const items = new Map<string, string>()
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (k: string) => items.get(k) ?? null,
+        setItem: (k: string, v: string) => void items.set(k, v),
+      },
+    })
+    const { readPriceMemory, notePrice, pricePausedUntil } =
+      await import('@/lib/payments/signBounds')
+    const m = await load()
+    cachedUsd = 0.123271
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const prepared = await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    register.run.mockResolvedValueOnce({ ok: true, credentialId: 'cred-1' })
+    // The press, at the price the sheet offered the tip at.
+    const pressedAt = Date.now()
+    const made = await live.createPasskey(prepared.create)
+    await live.openAccount(made)
+    // "Opening your account", +4 s: the price moves three times over.
+    cachedUsd = 0.123271 * 3
+    await live.deviceKey()
+    try {
+      const memory = readPriceMemory('CREADER')
+      expect(memory?.usd).toBe(0.123271)
+      expect(memory!.at).toBeGreaterThanOrEqual(pressedAt)
+      // The session opens with the grant: the engine notes its own price,
+      // which inside the day changes nothing, and pauses tips at it.
+      const now = Date.now()
+      notePrice('CREADER', cachedUsd, now)
+      expect(readPriceMemory('CREADER')?.usd).toBe(0.123271)
+      expect(
+        pricePausedUntil(cachedUsd, readPriceMemory('CREADER'), now)
+      ).not.toBeNull()
+      // At the offered price, nothing pauses.
+      expect(pricePausedUntil(0.123271, readPriceMemory('CREADER'), now)).toBe(
+        null
+      )
+    } finally {
+      cachedUsd = 0.123271
+      vi.unstubAllGlobals()
+    }
   })
 })
 

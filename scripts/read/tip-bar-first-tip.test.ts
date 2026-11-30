@@ -436,7 +436,8 @@ describe('tipping goes off on the bar while a first tip is under way', () => {
     expect({
       sent: (off.tip as ReturnType<typeof vi.fn>).mock.calls.length,
       store: firstTip.get().phase,
-      said: dockText().includes('Your account is ready. The tip was not sent.'),
+      // Nothing was signed: not charged, whatever the account's state.
+      said: dockText().includes('The tip was not sent. You were not charged.'),
     }).toEqual({ sent: 0, store: 'refused', said: true })
     paymentsStore.setSession(null)
   })

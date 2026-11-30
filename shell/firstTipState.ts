@@ -54,8 +54,9 @@ export type FirstTipState =
       id: string
       articleId: string
       notSent?: true
-      /** Ended while the account was still opening: whether it opened is
-       * not known (only that the tip was not sent). */
+      /** Said as "You were not charged.", never "Your account is ready.":
+       * ended while the account was still opening (whether it opened is
+       * not known), or by tipping going off before the tip was taken. */
       unconfirmed?: true
       about?: FirstTipAbout
     }
