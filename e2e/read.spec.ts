@@ -2554,6 +2554,71 @@ test('a funded reader with no line chosen copies the article address', async ({
   expect(new URL(href).pathname).toBe(ARTICLE_PATH)
 })
 
+// The band under the line while its tip is on its way (the engine's
+// holdBand): drawn behind the text, never moving it, flooded on Sent.
+
+test('a line being tipped holds a band that floods on Sent, and the text never moves', async ({
+  page,
+}) => {
+  await open(page)
+  await page.request.post(`/api/hold?run=${run}`)
+  await tapLine(page, 'person next to')
+  const mark = page.locator('mark.qt-mark[data-state="chosen"]')
+  const box = await mark.boundingBox()
+  await press(page, tipButton(page))
+  const status = page.locator('.qt-read__dock .qt-tip__button')
+  await expect(status).toContainText('Sending')
+  const band = page.locator('#read-body > .qt-line-motion')
+  await expect(band).toHaveCount(1)
+  await expect(band).toHaveAttribute('aria-hidden', 'true')
+  // One bar per line box of the mark, and the text where it was.
+  const lines = await mark.evaluate((m) => m.getClientRects().length)
+  await expect(band.locator('.qt-line-motion__bar')).toHaveCount(lines)
+  expect(await mark.boundingBox()).toEqual(box)
+  await expect(band).not.toHaveAttribute('data-flood', '')
+  await page.request.post(`/api/release?run=${run}`)
+  await expect(status).toContainText('Sent')
+  // The flood, then the band leaves the line to its own tipped fill.
+  await expect(band).toHaveCount(0, { timeout: 3000 })
+  await expect(page.locator('mark.qt-mark[data-state="mine"]')).toHaveText(
+    LINES.gate
+  )
+})
+
+test('a refused tip releases the band without a flood', async ({ page }) => {
+  await open(page, '&pay=failed')
+  await page.request.post(`/api/hold?run=${run}`)
+  await tapLine(page, 'person next to')
+  // Every band drawn, and whether it flooded.
+  await page.evaluate(() => {
+    const seen = { drawn: 0, flooded: 0 }
+    Object.defineProperty(window, '__bands', { value: seen })
+    new MutationObserver((records) => {
+      for (const r of records)
+        for (const node of r.addedNodes)
+          if (node instanceof HTMLElement && node.matches('.qt-line-motion')) {
+            seen.drawn += 1
+            new MutationObserver(() => {
+              if (node.hasAttribute('data-flood')) seen.flooded += 1
+            }).observe(node, { attributes: true })
+          }
+    }).observe(document.getElementById('read-body')!, { childList: true })
+  })
+  await press(page, tipButton(page))
+  await expect(page.locator('#read-body > .qt-line-motion')).toHaveCount(1)
+  await page.request.post(`/api/release?run=${run}`)
+  await expect(page.locator('.qt-read__dock')).toContainText(/Try again/)
+  const bands = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { __bands: { drawn: number; flooded: number } })
+          .__bands
+    )
+  expect((await bands()).drawn).toBeGreaterThanOrEqual(1)
+  await expect(page.locator('#read-body > .qt-line-motion')).toHaveCount(0)
+  expect((await bands()).flooded).toBe(0)
+})
+
 test('one storage error on a browser that can hold a key keeps the set-up', async ({
   page,
 }) => {

@@ -23,6 +23,7 @@
  *    outcome.
  */
 import { clearIntent } from '@/lib/auth/intent'
+import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
 import { signInSession } from '@/lib/auth/session'
 import {
   browserStorage,
@@ -187,6 +188,7 @@ export async function signOutEverywhere(
 ): Promise<SignOutOutcome> {
   signInSession.settle()
   clearIntent()
+  forgetLostPasskey()
   if (storage && hasAuthToken(storage)) markSignedIn(storage)
   const outcome = await signOutHere(signOut, storage, { userId }, run)
   if (outcome === 'this-device') noteSignedOutThisDevice()

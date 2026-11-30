@@ -59,6 +59,16 @@ const nextConfig: NextConfig = {
   // Put page metadata in <head> for every client, not only Next's built-in bot
   // list, so all crawlers and link previews see article titles and tags. Pages
   // that set metadata already await the same data, so nothing is delayed.
+  // Today and the Shelf read the article route's client-reference manifest
+  // on the server (shell/articleRouteFiles.ts), so it ships with them.
+  outputFileTracingIncludes: {
+    '/': [
+      '.next/server/app/(app)/(public)/[[]username]/[[]slug]/page_client-reference-manifest.js',
+    ],
+    '/shelf': [
+      '.next/server/app/(app)/(public)/[[]username]/[[]slug]/page_client-reference-manifest.js',
+    ],
+  },
   htmlLimitedBots: /.*/,
   // Playwright's default base URL is http://127.0.0.1:3100. `next dev` serves
   // its client bundles only to allowed hosts, so without this a page opened on

@@ -77,6 +77,13 @@ export function useEarlyPress<Line>() {
     [drop]
   )
 
+  /** The session (pair) the waiting press was made in, or undefined when
+   * no press waits: read from the record itself, never from a render. */
+  const waitingPair = useCallback(
+    (): string | null | undefined => recorded.current?.pair,
+    []
+  )
+
   const clearMissed = useCallback(() => setMissed(false), [])
   /** A press taken but not sent (another amount or line by then): the bar
    * says nothing was sent. */
@@ -114,5 +121,14 @@ export function useEarlyPress<Line>() {
     }
   }, [drop])
 
-  return { pending, missed, record, take, drop, miss, clearMissed }
+  return {
+    pending,
+    missed,
+    record,
+    take,
+    drop,
+    miss,
+    clearMissed,
+    waitingPair,
+  }
 }
