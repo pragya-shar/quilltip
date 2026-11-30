@@ -277,4 +277,31 @@ describe('the pause before a press, wherever the signer refuses the price', () =
       vi.useRealTimers()
     }
   })
+
+  it('an implausible price against a memory past its day: paused, and the engine settles', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      at(TRUE_PRICE, Date.now() - 2 * DAY)
+      const read = window.localStorage.getItem.bind(window.localStorage)
+      let reads = 0
+      vi.spyOn(window.localStorage, 'getItem').mockImplementation((key) => {
+        if (key === 'quilltip-price-memory:GREADER') reads++
+        return read(key)
+      })
+      await mountAt(20)
+      expect(balance().pricePausedUntil).toBe(Number.POSITIVE_INFINITY)
+      expect(paymentsStore.get().tips.control!.unavailable).toBe('price-paused')
+      // The note cannot move the memory; the engine notes again only on a
+      // new price or a new mount, never round after round.
+      const from = reads
+      for (let i = 0; i < 10; i++)
+        await act(async () => {
+          vi.advanceTimersByTime(100)
+        })
+      expect(reads - from).toBeLessThanOrEqual(6)
+      expect(fake.sends).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

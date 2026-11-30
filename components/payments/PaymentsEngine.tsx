@@ -842,7 +842,10 @@ export function PaymentsEngine() {
     notePrice(memoryReader, loadedUsd, Date.now())
     setNow(Date.now())
     const memory = readPriceMemory(memoryReader)
-    if (!memory) return
+    // Only a memory that still holds has a day's end to wait for. One the
+    // note could not move (an implausible price, or storage that refuses
+    // writes) is noted again on the next price or mount, never in a loop.
+    if (!memory || priceMemoryEnds(memory) <= Date.now()) return
     const timer = window.setTimeout(
       () => setNoteRound((n) => n + 1),
       Math.min(

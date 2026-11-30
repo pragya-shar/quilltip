@@ -1,6 +1,7 @@
 /**
- * The words for tips paused on this device because the price is too far
- * from the one it remembers (`BalanceView.pricePausedUntil`,
+ * The words for tips paused on this device because it would refuse to sign
+ * at the session's price: too far from the one it remembers, or outside
+ * the plausible range (`BalanceView.pricePausedUntil`,
  * lib/payments/signBounds.ts). They name no time and no cause, and no word
  * that reads as a loss or a gain.
  */
