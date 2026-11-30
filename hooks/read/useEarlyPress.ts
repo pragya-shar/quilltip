@@ -49,15 +49,23 @@ export function useEarlyPress<Line>() {
     if (miss) setMissed(true)
   }, [])
 
-  /** Records a press; false when one is already recorded. */
+  /** Records a press; false when one is already recorded. `at` is when
+   * it was made: a press the shell held before the page scripts ran
+   * (shell/earlyTip.ts) counts its limit from then, and one already past
+   * it is a miss at once. */
   const record = useCallback(
-    (line: Line, cents: number, pair: string | null) => {
+    (line: Line, cents: number, pair: string | null, at = Date.now()) => {
       if (recorded.current) return false
-      recorded.current = { at: Date.now(), line, cents, pair }
+      const left = EARLY_PRESS_LIMIT_MS - (Date.now() - at)
+      if (left <= 0) {
+        setMissed(true)
+        return false
+      }
+      recorded.current = { at, line, cents, pair }
       setPending(true)
       setMissed(false)
       clearTimeout(timer.current)
-      timer.current = setTimeout(() => drop(true), EARLY_PRESS_LIMIT_MS)
+      timer.current = setTimeout(() => drop(true), left)
       return true
     },
     [drop]

@@ -41,7 +41,7 @@ async function user(
       createdAt: NOW,
       updatedAt: NOW,
     })
-    // The passkey that controls the account (`firstGrantPasskey`).
+    // The passkey that controls the account (`passkeySessionCredential`).
     if (address && StrKey.isValidContract(address)) {
       await ctx.db.insert('passkeyCredentials', credentialRow(userId, address))
       await ctx.db.insert('authAccounts', {
@@ -190,12 +190,11 @@ const reserve = async (
     sessionId?: Id<'authSessions'>
   }
 ) => {
-  // A first grant comes from a session its passkey just made, unless the
-  // test names one.
-  const withSession =
-    a.kind === 'session' && !('sessionId' in a)
-      ? { ...a, sessionId: await passkeySession(t, a.userId, a.now) }
-      : a
+  // Every call comes from a session its passkey just made, unless the test
+  // names one (`sessionId: undefined` for none).
+  const withSession = !('sessionId' in a)
+    ? { ...a, sessionId: await passkeySession(t, a.userId, a.now) }
+    : a
   const r = await t.mutation(internal.practiceStore.reserve, withSession)
   if ('refused' in r) {
     throw Object.assign(new Error(r.refused), { data: { code: r.refused } })
@@ -736,6 +735,145 @@ describe('a gift raises the granted key', () => {
   })
 })
 
+describe("a new device key needs the passkey's new session; a raise and a proven renewal do not", () => {
+  const MIN = 60_000
+  const none = { sessionId: undefined }
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+  // Later than any real clock in the test, so the session keeps its time.
+  const LATER = Date.now() + 365 * DAY
+  /** The call at `LATER` from a session 11 minutes old, right after a passkey use. */
+  async function stale<A extends { now: number }>(t: T, id: Id<'users'>, a: A) {
+    return {
+      ...a,
+      now: LATER,
+      sessionId: await passkeySession(t, id, LATER - 11 * MIN),
+    }
+  }
+  const rows = (t: T) =>
+    t.run((ctx) => ctx.db.query('practiceGrants').collect())
+  const credentialOf = (t: T, id: Id<'users'>) =>
+    t.run(
+      async (ctx) =>
+        (await ctx.db
+          .query('passkeyCredentials')
+          .filter((q) => q.eq(q.field('userId'), id))
+          .first())!.credentialId
+    )
+
+  it('a gift with a new key (no live key): SIGN_IN_AGAIN with no session or an old one, nothing counted; a new one passes and is recorded', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t, { revoked: true })
+    const before = (await rows(t)).length
+    const gift = args(id, { devicePublicKey: device() })
+    expect(await code(reserve(t, { ...gift, ...none }))).toBe('SIGN_IN_AGAIN')
+    expect(await code(reserve(t, await stale(t, id, gift)))).toBe(
+      'SIGN_IN_AGAIN'
+    )
+    expect(await rows(t)).toHaveLength(before)
+    const r = await reserve(t, gift)
+    expect(r.newKey).toBe(true)
+    const row = await t.run((ctx) => ctx.db.get(r.grantId))
+    expect(row!.credentialId).toBe(await credentialOf(t, id))
+  })
+
+  it('a gift that raises a live key needs no session, and records no credential', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    const r = await reserve(t, { ...args(id), ...none })
+    expect(r.raiseKeyId).toBe(0)
+    const row = await t.run((ctx) => ctx.db.get(r.grantId))
+    expect(row!.credentialId).toBeUndefined()
+  })
+
+  it('a key for a new phone: SIGN_IN_AGAIN with no session or an old one; a new one passes and is recorded', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    const key = args(id, { kind: 'key', devicePublicKey: device() })
+    expect(await code(reserve(t, { ...key, ...none }))).toBe('SIGN_IN_AGAIN')
+    expect(await code(reserve(t, await stale(t, id, key)))).toBe(
+      'SIGN_IN_AGAIN'
+    )
+    const r = await reserve(t, key)
+    const row = await t.run((ctx) => ctx.db.get(r.grantId))
+    expect(row!.credentialId).toBe(await credentialOf(t, id))
+  })
+
+  it('a key for a new phone on an account with a password as well: PRACTICE_NOT_PASSKEY', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    await t.run((ctx) =>
+      ctx.db.insert('authAccounts', {
+        userId: id,
+        provider: 'password',
+        providerAccountId: 'someone@example.test',
+      })
+    )
+    expect(
+      await code(
+        reserve(t, args(id, { kind: 'key', devicePublicKey: device() }))
+      )
+    ).toBe('PRACTICE_NOT_PASSKEY')
+  })
+
+  it('a proven renewal needs no session; a proof of a key that is not ending is a new phone and needs one', async () => {
+    vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'true')
+    const t = convexTest(schema, modules)
+    const old = Keypair.random()
+    const ending = await started(t, {
+      validUntilLedger: LEDGER + 30,
+      publicKey: Buffer.from(old.rawPublicKey()).toString('hex'),
+    })
+    const proofFor = async (id: Id<'users'>, signer: Keypair, d: string) => {
+      const { nonce } = await t
+        .withIdentity({ subject: `${id}|s1` })
+        .mutation(api.practiceStore.renewalChallenge, {})
+      const reader = await t.run(
+        async (ctx) => (await ctx.db.get(id))!.stellarAddress!
+      )
+      const message = renewalMessage({
+        passphrase: PASSPHRASE,
+        reader,
+        replaces: 0,
+        newKey: d,
+        nonce,
+      })
+      return {
+        replaces: 0,
+        nonce,
+        signature: Buffer.from(signer.sign(Buffer.from(message))).toString(
+          'hex'
+        ),
+      }
+    }
+    const d = device()
+    const r = await reserve(t, {
+      ...args(ending, { kind: 'key', devicePublicKey: d }),
+      renewal: await proofFor(ending, old, d),
+      ...none,
+    })
+    const row = await t.run((ctx) => ctx.db.get(r.grantId))
+    expect(row!.replaces).toBe(0)
+    expect(row!.credentialId).toBeUndefined()
+
+    const old2 = Keypair.random()
+    const live = await started(t, {
+      publicKey: Buffer.from(old2.rawPublicKey()).toString('hex'),
+    })
+    const d2 = device()
+    expect(
+      await code(
+        reserve(t, {
+          ...args(live, { kind: 'key', devicePublicKey: d2 }),
+          renewal: await proofFor(live, old2, d2),
+          ...none,
+        })
+      )
+    ).toBe('SIGN_IN_AGAIN')
+  })
+})
+
 describe('a new granted key for an unspent gift', () => {
   it('only after the first grant, only with an unspent gift, and moves no money', async () => {
     const t = convexTest(schema, modules)
@@ -908,6 +1046,49 @@ describe('a renewal is not a new phone', () => {
         t.mutation(api.practiceStore.renewalChallenge, {}) as Promise<unknown>
       )
     ).toBe('NOT_SIGNED_IN')
+  })
+
+  it.each([
+    ['in the app', { revoked: true, revokedInApp: true }],
+    ['on chain', { revoked: true, validUntilLedger: LEDGER }],
+  ])(
+    'a key revoked %s that reaches its registered end is not renewable: the old browser alone gets SIGN_IN_AGAIN, and with the passkey it is a new phone',
+    async (_name, patch) => {
+      const t = convexTest(schema, modules)
+      // Registered to end within a day: renewable, were it not revoked.
+      const { id, old } = await withOldKey(t)
+      await t.run(async (ctx) => {
+        const k = (await ctx.db.query('tabSessionKeys').first())!
+        await ctx.db.patch(k._id, patch)
+      })
+      const d = device()
+      expect(
+        await code(
+          reserve(t, {
+            ...args(id, { kind: 'key', devicePublicKey: d }),
+            renewal: await proof(t, id, old, d),
+            sessionId: undefined,
+          })
+        )
+      ).toBe('SIGN_IN_AGAIN')
+      const d2 = device()
+      const r = await key(t, id, d2, await proof(t, id, old, d2))
+      const row = await t.run((ctx) => ctx.db.get(r.grantId))
+      expect(row?.replaces).toBeUndefined()
+      expect(row?.credentialId).toBeDefined()
+    }
+  )
+
+  it('the same key not revoked, at the same end, renews with no session', async () => {
+    const t = convexTest(schema, modules)
+    const { id, old } = await withOldKey(t)
+    const d = device()
+    const r = await reserve(t, {
+      ...args(id, { kind: 'key', devicePublicKey: d }),
+      renewal: await proof(t, id, old, d),
+      sessionId: undefined,
+    })
+    expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.replaces).toBe(0)
   })
 
   it('a key revoked in the app with days left is not renewable: its renewal counts as a new phone', async () => {
