@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { tipIntent } from '@/lib/auth/intent'
+import { paymentsStore } from '@/lib/payments/store'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import {
   RENEW_EVERY_MS,
@@ -395,5 +396,37 @@ describe('the practice key kept live out of sight', () => {
     await vi.waitFor(() =>
       expect(services.registerGiftKey).toHaveBeenCalledTimes(2)
     )
+  })
+
+  it('another reader on this page renews at once: the throttle and the ask are per reader', async () => {
+    resetQuietRenewal()
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    let reader = 'reader-a'
+    const asked: string[] = []
+    const services = {
+      account: () => reader,
+      forgetGiftKey: async () => {},
+      // Reader A's ask is still open when B signs in.
+      registerGiftKey: vi.fn(async (): Promise<GiftKeyResult> => {
+        asked.push(reader)
+        return reader === 'reader-a'
+          ? new Promise<GiftKeyResult>(() => {})
+          : { ok: true }
+      }),
+      giftKey: vi.fn(async () => ({ held: true, endsAt: -60_000 }) as const),
+    }
+    installNewcomerServices(services as unknown as NewcomerServices)
+    firstTip.setEnabled(true)
+    giftMark.set('reader-a')
+    paymentsStore.setSession('reader-a|s1')
+    renewPracticeKeyQuietly(0)
+    await vi.waitFor(() => expect(asked).toEqual(['reader-a']))
+    // Reader B signs in on the same page, a moment later.
+    reader = 'reader-b'
+    giftMark.set('reader-b')
+    paymentsStore.setSession('reader-b|s2')
+    renewPracticeKeyQuietly(1_000)
+    await vi.waitFor(() => expect(asked).toEqual(['reader-a', 'reader-b']))
+    paymentsStore.setSession(null)
   })
 })

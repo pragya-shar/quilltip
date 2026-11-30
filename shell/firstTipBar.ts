@@ -93,8 +93,9 @@ export function tipFromPracticeHere(
   return true
 }
 
-let renewing = false
-let lastRenewal = Number.NEGATIVE_INFINITY
+/** The last quiet renewal, for the reader it was for (the session pair):
+ * another reader on this page starts with none. */
+let renewal: { reader: string; renewing: boolean; at: number } | null = null
 /** One quiet renewal at most this often, however often it is asked. */
 export const RENEW_EVERY_MS = 10 * 60_000
 
@@ -108,10 +109,13 @@ export const RENEW_EVERY_MS = 10 * 60_000
  * which say so once.
  */
 export function renewPracticeKeyQuietly(now = Date.now()): void {
-  if (!firstTip.enabled() || renewing || now - lastRenewal < RENEW_EVERY_MS)
-    return
-  renewing = true
-  lastRenewal = now
+  if (!firstTip.enabled()) return
+  paymentsStore.readSession()
+  const reader = paymentsStore.get().session ?? ''
+  const last = renewal?.reader === reader ? renewal : null
+  if (last && (last.renewing || now - last.at < RENEW_EVERY_MS)) return
+  const mine = { reader, renewing: true, at: now }
+  renewal = mine
   Promise.all([
     import('@/components/newcomer/practiceHere'),
     import('@/components/newcomer/services'),
@@ -123,12 +127,11 @@ export function renewPracticeKeyQuietly(now = Date.now()): void {
       // Nothing to say: the press is the fallback.
     })
     .finally(() => {
-      renewing = false
+      mine.renewing = false
     })
 }
 
-/** For tests: forget the last quiet renewal. */
+/** Forget the last quiet renewal (sign-out; tests). */
 export function resetQuietRenewal() {
-  renewing = false
-  lastRenewal = Number.NEGATIVE_INFINITY
+  renewal = null
 }
