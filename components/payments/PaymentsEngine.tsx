@@ -477,28 +477,7 @@ export function PaymentsEngine() {
             readWait.current
           )
           readWait.current = Math.min(readWait.current * 2, 300_000)
-        } else {
-          readWait.current = READ_AGAIN_MS
-          // Re-evaluate all granted keys when this key ages out, even if
-          // the indexer has not sent another ledger in the meantime.
-          if (
-            reading.practiceCutoffLedger !== undefined &&
-            session.ledger &&
-            session.ledger.sequence < reading.practiceCutoffLedger
-          ) {
-            const end = estimateLedgerTime(
-              reading.practiceCutoffLedger,
-              session.ledger
-            ).getTime()
-            again = window.setTimeout(
-              () => {
-                setNow(Date.now())
-                setReadAgain((n) => n + 1)
-              },
-              Math.min(2_147_483_647, Math.max(0, end - Date.now()))
-            )
-          }
-        }
+        } else readWait.current = READ_AGAIN_MS
         // A new approval this browser sent is bound now: its older keys
         // go, even when the sheet that sent it was closed meanwhile.
         return signer.retireAfterBind?.((keyId) => stopKey({ keyId }))
@@ -859,14 +838,35 @@ export function PaymentsEngine() {
   const asOf = useAsOf(online && session !== undefined, now)
   const practiceCutoff = reading?.practiceCutoffLedger
   const ledger = session?.ledger
-  const practiceKeyHere = !!(
+  const practiceDeadline =
     reading?.practiceKeyHere &&
     readingState?.devicesKey === devicesKey &&
     ledger &&
     practiceCutoff !== undefined &&
-    ledger.sequence < practiceCutoff &&
-    Date.now() < estimateLedgerTime(practiceCutoff, ledger).getTime()
-  )
+    ledger.sequence < practiceCutoff
+      ? estimateLedgerTime(practiceCutoff, ledger).getTime()
+      : null
+  // The displayed approval keeps its own deadline while IndexedDB reads
+  // the replacement. Ledger updates may bring that deadline forward.
+  useEffect(() => {
+    if (practiceDeadline === null) return
+    let timer: number
+    const schedule = () => {
+      const delay = Math.max(0, practiceDeadline - Date.now())
+      timer = window.setTimeout(
+        () => {
+          if (Date.now() < practiceDeadline) return schedule()
+          setNow(Date.now())
+          setReadAgain((n) => n + 1)
+        },
+        Math.min(delay, 2_147_483_647)
+      )
+    }
+    schedule()
+    return () => window.clearTimeout(timer)
+  }, [practiceDeadline])
+  const practiceKeyHere =
+    practiceDeadline !== null && Date.now() < practiceDeadline
   const balance = useMemo(
     () =>
       balanceViewOf({

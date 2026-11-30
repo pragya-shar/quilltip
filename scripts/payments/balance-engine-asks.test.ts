@@ -35,7 +35,7 @@ const fake = vi.hoisted(() => ({
   questions: [] as string[][],
   answers: new Map<string, unknown>(),
   /** The device readings the signer gives, in order; the last repeats. */
-  readings: [] as DeviceReading[],
+  readings: [] as (DeviceReading | Promise<DeviceReading>)[],
   reads: 0,
   /** Request ids the session lists as accepted. */
   recent: [] as string[],
@@ -323,6 +323,28 @@ describe('a practice key reaching its signing cutoff', () => {
     expect(fake.reads).toBeGreaterThan(reads)
   })
 
+  it('expires the cached approval while the newer ledger’s device read is pending', async () => {
+    const session = practiceSession()
+    let finish!: (reading: DeviceReading) => void
+    fake.readings[1] = new Promise<DeviceReading>((resolve) => {
+      finish = resolve
+    })
+    await mountEngine()
+    await vi.waitFor(() =>
+      expect(paymentsStore.get().balance?.practice?.keyHere).toBe(true)
+    )
+    await tick(3_000)
+    session.ledger = { sequence: 109, closedAt: Date.now() }
+    await act(async () => root!.render(h(PaymentsEngine)))
+    expect(fake.reads).toBe(2)
+    await tick(5_100)
+    expect(paymentsStore.get().balance?.practice?.keyHere).toBe(false)
+    await act(async () =>
+      finish({ state: 'needs-setup', keyId: null, view: 'expired' })
+    )
+    expect(paymentsStore.get().balance?.practice?.keyHere).toBe(false)
+  })
+
   it('drops a cached practice approval when a new ledger reaches its cutoff early', async () => {
     const session = practiceSession()
     await mountEngine()
@@ -331,7 +353,7 @@ describe('a practice key reaching its signing cutoff', () => {
     )
     // Even if the next device read repeats the old result, the new ledger
     // has gone past the acceptance boundary for that approval.
-    fake.readings[1] = { ...fake.readings[0] }
+    fake.readings[1] = fake.readings[0]
     session.ledger = { sequence: 111, closedAt: Date.now() }
     await act(async () => root!.render(h(PaymentsEngine)))
     expect(paymentsStore.get().balance?.practice?.keyHere).toBe(false)
