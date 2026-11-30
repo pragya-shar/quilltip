@@ -1,4 +1,4 @@
-import { goToFirstTipArticle } from '@/shell/firstTipWords'
+import { firstTipTitle, goToFirstTipArticle } from '@/shell/firstTipWords'
 
 /**
  * Every sentence of a newcomer's first tip, in one place. Amounts come in
@@ -110,8 +110,8 @@ export const words = {
   // A press while a first tip is under way: the tip that will be sent is
   // named, never this press.
   stillSendingElsewhere: (tip: string, writer: string, title: string | null) =>
-    title
-      ? `Your first tip, ${tip} to ${writer} for “${title}”, is still being sent.`
+    firstTipTitle(title)
+      ? `Your first tip, ${tip} to ${writer} for “${firstTipTitle(title)}”, is still being sent.`
       : `Your first tip, ${tip} to ${writer}, is still being sent.`,
   stillSendingLine: (tip: string) =>
     `Your first tip, ${tip} for the line you chose first, is still being sent.`,
@@ -119,8 +119,8 @@ export const words = {
   // A view after a press on another article: the tip it is about, named,
   // and the way to the article that tip is for (its bar shows it).
   tipFor: (tip: string, writer: string, title: string | null) =>
-    title
-      ? `Your first tip: ${tip} to ${writer} for “${title}”`
+    firstTipTitle(title)
+      ? `Your first tip: ${tip} to ${writer} for “${firstTipTitle(title)}”`
       : `Your first tip: ${tip} to ${writer}`,
   backTo: goToFirstTipArticle,
   // The line above has named the tip: a reused sentence says which.
@@ -181,6 +181,8 @@ export const words = {
       'Practice money could not be checked right now, so the tip was not sent.',
     refused:
       'Practice money could not be given to your account, so the tip was not sent.',
+    'account-in-use':
+      'Practice money is not available for this account, so the tip was not sent.',
     'run-out': "Today's practice money has run out, so the tip was not sent.",
     'had-today':
       "This account already had today's practice money, so the tip was not sent.",
@@ -189,7 +191,7 @@ export const words = {
       'Practice money works on two new phones a day, and this is the third today, so the tip was not sent.',
     paused: 'Practice money is paused right now, so the tip was not sent.',
     device:
-      'This browser cannot tip with practice money, so the tip was not sent. If this is a private window, a normal one may work.',
+      'This browser cannot tip with practice money, so the tip was not sent.',
     unanswered: 'The tip was not sent.',
     'rate-limited':
       'Too many tries just now, so the tip was not sent. Try again in a few minutes.',

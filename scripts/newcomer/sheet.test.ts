@@ -268,6 +268,7 @@ describe('true words on every view', () => {
     await settle()
     const seen = {
       view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+      title: el.querySelector('.qt-newcomer__title')?.textContent,
       notice: notice(el),
       buttons: buttons(el),
     }
@@ -275,6 +276,7 @@ describe('true words on every view', () => {
     await settle()
     expect({ ...seen, asks }).toEqual({
       view: 'refused',
+      title: 'Your account is ready',
       notice:
         'Practice money could not be checked right now, so the tip was not sent.',
       buttons: ['Try again: tip $1', 'Keep reading'],
@@ -292,6 +294,30 @@ describe('true words on every view', () => {
         'Practice money is not available for this account, so the tip was not sent.',
       buttons: ['Keep reading'],
     })
+  })
+
+  it('practice money not for this account: its own final sentence, Keep reading only', async () => {
+    answer.grantGift = async () => ({ ok: false, reason: 'account-in-use' })
+    const el = await show(100)
+    await act(async () => pageFlow(services).create())
+    await settle()
+    expect({
+      title: el.querySelector('.qt-newcomer__title')?.textContent,
+      notice: notice(el),
+      buttons: buttons(el),
+    }).toEqual({
+      title: 'Your account is ready',
+      notice:
+        'Practice money is not available for this account, so the tip was not sent.',
+      buttons: ['Keep reading'],
+    })
+  })
+
+  it('a browser that cannot keep the key: one sentence, no promise about another window', async () => {
+    const { words } = await import('@/components/newcomer/words')
+    expect(words.refused.device).toBe(
+      'This browser cannot tip with practice money, so the tip was not sent.'
+    )
   })
 
   it('no answer from the account: the waiting words, its title, Try again, one testnet sentence', async () => {
@@ -530,7 +556,7 @@ describe('a view about the first tip, opened from another article', () => {
     await pressAgain(elsewhere)
     expect({
       view: el.querySelector('[data-view]')?.getAttribute('data-view'),
-      named: el.querySelector('.qt-newcomer__to')?.textContent,
+      named: el.querySelector('.qt-newcomer__named')?.textContent,
       buttons: buttons(el),
       links: links(el),
     }).toEqual({
@@ -549,7 +575,7 @@ describe('a view about the first tip, opened from another article', () => {
     await pressAgain(elsewhere)
     expect({
       view: el.querySelector('[data-view]')?.getAttribute('data-view'),
-      named: el.querySelector('.qt-newcomer__to')?.textContent,
+      named: el.querySelector('.qt-newcomer__named')?.textContent,
       notice: notice(el),
       buttons: buttons(el),
       links: links(el),
@@ -568,7 +594,7 @@ describe('a view about the first tip, opened from another article', () => {
     await act(async () => pageFlow(services).create())
     await settle()
     expect({
-      named: el.querySelector('.qt-newcomer__to'),
+      named: el.querySelector('.qt-newcomer__named'),
       buttons: buttons(el),
       links: links(el),
     }).toEqual({
@@ -597,5 +623,31 @@ describe("the way to the first tip's article", () => {
       'Your first tip was not sent.',
       'Too many tries, so your first tip was not sent.',
     ])
+  })
+
+  it('every sentence naming the first tip keeps one title rule: the title up to 32 characters, else none', async () => {
+    const { words } = await import('@/components/newcomer/words')
+    const fits = 'x'.repeat(32)
+    const long = 'x'.repeat(33)
+    expect([
+      words.tipFor('$1', 'Tomás Reyes', fits),
+      words.tipFor('$1', 'Tomás Reyes', long),
+      words.stillSendingElsewhere('$1', 'Tomás Reyes', fits),
+      words.stillSendingElsewhere('$1', 'Tomás Reyes', long),
+    ]).toEqual([
+      `Your first tip: $1 to Tomás Reyes for “${fits}”`,
+      'Your first tip: $1 to Tomás Reyes',
+      `Your first tip, $1 to Tomás Reyes for “${fits}”, is still being sent.`,
+      'Your first tip, $1 to Tomás Reyes, is still being sent.',
+    ])
+  })
+
+  it('the named first tip has its own line, never clamped', () => {
+    const css = readFileSync('components/newcomer/newcomer.css', 'utf8')
+    const rule = css.match(/\.qt-newcomer__named \{[^}]*\}/)?.[0] ?? ''
+    expect({
+      found: rule !== '',
+      clamped: /clamp|ellipsis|overflow: hidden/.test(rule),
+    }).toEqual({ found: true, clamped: false })
   })
 })

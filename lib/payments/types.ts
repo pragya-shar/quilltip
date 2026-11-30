@@ -84,8 +84,9 @@ export type UnavailableReason =
   | 'not-loaded'
   /** No payments shell on this page: other tip paths stay as they are. */
   | 'absent'
-  /** The price moved too far from the one this device remembers: tips from
-   * the balance are paused here until `BalanceView.pricePausedUntil`. */
+  /** This device would refuse to sign at the session's price (too far from
+   * the one it remembers, or outside the plausible range): tips from the
+   * balance are paused here while `BalanceView.pricePausedUntil` is set. */
   | 'price-paused'
 
 /**
@@ -171,9 +172,11 @@ export type BalanceView = {
   /** Why this browser cannot hold a key for tipping, when it cannot:
    * no lock across tabs, or no storage. Null otherwise. */
   deviceCause?: 'no-lock' | 'no-storage' | null
-  /** Unix ms when tips from the balance may be signed again on this
-   * device, while the price moved too far from the remembered one
-   * (lib/payments/signBounds.ts). Null otherwise. */
+  /** Set while this device would refuse to sign at the session's price
+   * (lib/payments/signBounds.ts `pricePausedUntil`): the Unix ms when the
+   * remembered price's day ends, or Infinity when no end is known here (an
+   * implausible price, or a memory past its day). Null otherwise. Read it
+   * as a flag; it is never shown as a time. */
   pricePausedUntil?: number | null
   /**
    * Practice money for this reader (convex/balance.ts `practice`): whether

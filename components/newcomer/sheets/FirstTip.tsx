@@ -208,7 +208,7 @@ export default function FirstTipBody({
   // names it, and its way on is that article, whose bar shows the tip.
   const elsewhere = pressed !== null && pressed.articleId !== intent.articleId
   const named = elsewhere ? (
-    <p className="qt-newcomer__to">
+    <p className="qt-newcomer__named">
       {words.tipFor(tip, intent.writer, flow.intentTitle())}
     </p>
   ) : null
@@ -522,9 +522,9 @@ export default function FirstTipBody({
       const refusedWords = elsewhere
         ? words.yourFirstTip(words.refused[view.reason])
         : words.refused[view.reason]
-      // Nothing to add or retry here: the next tip press brings the way on
-      // (practice money on another phone: this phone gets its key on that
-      // press, with no prompt).
+      // Nothing to add or retry here. (Practice money on another phone: this
+      // phone gets its key after a passkey sign-in from this sheet; the
+      // article bar's own press does not ask for it.)
       if (
         view.reason === 'device' ||
         view.reason === 'elsewhere' ||
@@ -532,7 +532,8 @@ export default function FirstTipBody({
         view.reason === 'price' ||
         view.reason === 'empty' ||
         view.reason === 'not-passkey' ||
-        view.reason === 'refused'
+        view.reason === 'refused' ||
+        view.reason === 'account-in-use'
       )
         return (
           <div className="qt-newcomer" data-view="refused">

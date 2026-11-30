@@ -38,17 +38,26 @@ const realClock: Clock = { now: () => Date.now(), wait: sleep, after: sleep }
  * sign-in step) waits for the same answer instead of asking for a second
  * key. Each ask is a new device key on the server, so two would be two
  * keys. */
-let asking: Promise<GiftKeyResult> | null = null
+let asking: { account: string | null; answer: Promise<GiftKeyResult> } | null =
+  null
 
 function registerKey(
   services: Pick<PracticeKeyServices, 'registerGiftKey' | 'account'>,
   limitMs: number,
   clock: Clock
 ): Promise<GiftKeyResult> {
-  asking ??= askForKey(services, limitMs, clock).finally(() => {
-    asking = null
-  })
-  return asking
+  // Shared only by the same account: another reader on this page asks for
+  // their own key.
+  const account = services.account()
+  if (asking?.account === account) return asking.answer
+  const mine = {
+    account,
+    answer: askForKey(services, limitMs, clock).finally(() => {
+      if (asking === mine) asking = null
+    }),
+  }
+  asking = mine
+  return mine.answer
 }
 
 /** The key, asked again while the answer is pending, within `limitMs`. */

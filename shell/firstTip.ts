@@ -7,7 +7,7 @@ import {
 import { figureHold } from './figureHold'
 import { paymentsStore } from '@/lib/payments/store'
 import { showToast } from '@/system/toast'
-import { firstTipNotSentElsewhere } from './firstTipWords'
+import { firstTipEndNotice } from './firstTipWords'
 import { declareSheets } from './declareLater'
 import { sheets as newcomerSheets } from './sheets/newcomer'
 
@@ -32,7 +32,7 @@ export const FIRST_TIP_END_ATTR = 'data-first-tip-end'
 function endedUnsaid(state: FirstTipState) {
   if (listening > 0 || state.phase !== 'refused' || !state.about) return
   showToast({
-    title: firstTipNotSentElsewhere(state.about, !!state.unconfirmed),
+    ...firstTipEndNotice(state.about, !!state.unconfirmed),
     tone: 'info',
   })
   if (typeof document !== 'undefined')
@@ -164,6 +164,28 @@ export const firstTip = {
     if (handedTimer) clearTimeout(handedTimer)
     handedTimer = null
     set(IDLE)
+  },
+  /** Tipping is off on the bar (a final refusal, or the price pause)
+   * before the tip was taken: it ends now, unsent, as the bar says. Never
+   * once taken: a tip the bar is sending is not ended here. */
+  endedOff(id: string) {
+    const state = firstTipState.get()
+    if (
+      (state.phase !== 'opening' && state.phase !== 'ready') ||
+      state.id !== id
+    )
+      return
+    if (untakenTimer) clearTimeout(untakenTimer)
+    untakenTimer = null
+    set({
+      phase: 'refused',
+      id,
+      articleId: state.articleId,
+      notSent: true,
+      // Ended while the account opened: whether it opened is not known.
+      ...(state.phase === 'opening' ? { unconfirmed: true as const } : {}),
+      ...(state.about ? { about: state.about } : {}),
+    })
   },
   /** The bar could not send it (another line, another user's session):
    * nothing was sent, and the bar says so. */

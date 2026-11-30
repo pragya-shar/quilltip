@@ -80,7 +80,8 @@ export function barParts(
       send,
       onHanded,
       onSaid,
-      peek
+      peek,
+      off
     ) => (
       <>
         <FirstTipHandoff
@@ -91,6 +92,7 @@ export function barParts(
           lineOf={lineOf}
           tip={tip}
           sendable={sendable}
+          off={off}
           send={send}
           onHanded={onHanded}
           phase={phase}

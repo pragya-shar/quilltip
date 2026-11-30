@@ -20,6 +20,7 @@ import {
   EPOCH,
   LEDGER,
   READER,
+  SESSION_PUBLIC,
   as,
   type Seeded,
   VALID_UNTIL,
@@ -979,4 +980,83 @@ describe('practice money started, in the balance session', () => {
     expect((await account(t)).gift).toBe('0')
     expect(await started(t, s)).toBe(true)
   })
+})
+
+describe("a practice grant's device key is declared by its grant row", () => {
+  /** The grant row `practice.ts` keeps for the treasury's `grant_session`. */
+  async function grantRow(
+    t: ReturnType<typeof convexTest>,
+    o: { txHash?: string; devicePublicKey?: string; reader?: string } = {}
+  ) {
+    await t.run(async (ctx) => {
+      const userId = (await ctx.db.query('users').first())!._id
+      await ctx.db.insert('practiceGrants', {
+        userId,
+        reader: o.reader ?? READER,
+        kind: 'session',
+        amount: GIFT.toString(),
+        devicePublicKey: o.devicePublicKey ?? SESSION_PUBLIC,
+        day: new Date(Date.now()).toISOString().slice(0, 10),
+        status: 'sent',
+        // `tabEvent`'s transaction hash.
+        txHash: o.txHash ?? 'ab'.repeat(32),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    })
+  }
+  const outside = (t: ReturnType<typeof convexTest>) =>
+    t.run(async (ctx) =>
+      (await ctx.db.query('tabOutsideEvents').collect()).map((r) => r.kind)
+    )
+  async function grantEvents(t: ReturnType<typeof convexTest>) {
+    await ingest(
+      t,
+      ev.deposited(READER, GIFT, GIFT),
+      ev.keyRegistered(READER, 0, VALID_UNTIL, CAP),
+      sessionGranted(0, GIFT, GIFT)
+    )
+  }
+
+  it('the key of a grant sent here, in the same transaction: no outside record, no log line, the key granted', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t, { open: false })
+    await grantRow(t)
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await grantEvents(t)
+    expect(await outside(t)).toEqual([])
+    expect(
+      log.mock.calls.filter((c) => String(c[0]).includes('key_undeclared'))
+    ).toEqual([])
+    const key = await keyRow(t, 0)
+    expect(key).toMatchObject({ granted: true, extractable: false })
+    expect(key.publicKey).toBe(SESSION_PUBLIC)
+  })
+
+  it("the same key in upper case on the grant row is still the grant's key", async () => {
+    const t = convexTest(schema, modules)
+    await seed(t, { open: false })
+    await grantRow(t, { devicePublicKey: SESSION_PUBLIC.toUpperCase() })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await grantEvents(t)
+    expect(await outside(t)).toEqual([])
+  })
+
+  it.each([
+    ['another transaction', { txHash: 'cd'.repeat(32) }],
+    ['another device key', { devicePublicKey: '11'.repeat(32) }],
+    ['another reader', { reader: FUNDER }],
+  ])(
+    'a grant row for %s does not declare the key: key_undeclared is recorded',
+    async (_name, o) => {
+      const t = convexTest(schema, modules)
+      await seed(t, { open: false })
+      await grantRow(t, o)
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      await grantEvents(t)
+      expect(await outside(t)).toEqual(['key_undeclared'])
+      // The record changes no figure: the key is still there and granted.
+      expect(await keyRow(t, 0)).toMatchObject({ granted: true })
+    }
+  )
 })

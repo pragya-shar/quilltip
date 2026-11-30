@@ -10,8 +10,11 @@ import type { FirstTipAbout } from './firstTipState'
  * several, at 390 px: the words without it. */
 const TITLE_MAX = 32
 
-const named = (title: string | null) =>
+/** One title rule for every first-tip sentence: the title when it fits,
+ * else none (never cut). */
+export const firstTipTitle = (title: string | null) =>
   title && title.length <= TITLE_MAX ? title : null
+const named = firstTipTitle
 
 /** The end of a first tip the store let go unsent, with what is known. */
 export function firstTipNotSentElsewhere(
@@ -25,6 +28,21 @@ export function firstTipNotSentElsewhere(
   return unconfirmed
     ? `${tip} You were not charged.`
     : `Your account is ready. ${tip}`
+}
+
+/** The same end in the shell's notice, which leaves after a few seconds:
+ * a short title ("your first tip" is unique, so no writer or title) and a
+ * quiet second line. */
+export function firstTipEndNotice(
+  { amount }: Pick<FirstTipAbout, 'amount'>,
+  unconfirmed: boolean
+) {
+  return {
+    title: `Your first tip of ${amount} was not sent.`,
+    description: unconfirmed
+      ? 'You were not charged.'
+      : 'Your account is ready.',
+  }
 }
 
 /** The way to the first tip's article. */

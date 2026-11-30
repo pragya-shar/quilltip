@@ -143,4 +143,16 @@ describe('a page that renames its own address in place', () => {
     expect(seen.at(-1)).toEqual({ intent: kept, created: true })
     await act(async () => root.unmount())
   })
+  it('the plain hook takes the intent saved at the address, whatever the router says', async () => {
+    const page = '/theo/leave-it-overnight'
+    // The router still says where the page was before it renamed itself.
+    at.pathname = '/theo/an-earlier-address'
+    window.history.replaceState(null, '', page)
+    expect(saveIntent(intent)).toBe(true)
+    markIntentSignedIn()
+    auth.isAuthenticated = true
+    const { seen, root } = await mount()
+    expect(seen.at(-1)).toEqual(intent)
+    await act(async () => root.unmount())
+  })
 })

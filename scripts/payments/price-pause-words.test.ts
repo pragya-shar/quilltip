@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import {
   PRICE_PAUSE_AT_PRESS,
   PRICE_PAUSE_BALANCE_WORDS,
+  PRICE_PAUSE_FIGURE,
   PRICE_PAUSE_NOT_SENT,
   PRICE_PAUSE_WORDS,
 } from '@/lib/payments/pricePause'
@@ -15,12 +16,16 @@ const ALL = [
   PRICE_PAUSE_BALANCE_WORDS,
   PRICE_PAUSE_AT_PRESS,
   PRICE_PAUSE_NOT_SENT,
+  PRICE_PAUSE_FIGURE,
 ]
 
 describe('the price pause words', () => {
   it('are the ruled sentences', () => {
     expect(PRICE_PAUSE_WORDS).toBe(
-      'Tips from your balance are paused on this device for now. Nothing was sent.'
+      'Tips from your balance are paused on this device for now.'
+    )
+    expect(PRICE_PAUSE_FIGURE).toBe(
+      'This figure uses the last price this device accepted.'
     )
     expect(PRICE_PAUSE_BALANCE_WORDS).toBe(
       'Tips from your balance are paused on this device for now. This figure uses the last price this device accepted.'
@@ -28,6 +33,10 @@ describe('the price pause words', () => {
     expect(PRICE_PAUSE_AT_PRESS).toBe(
       'Tips from your balance are paused on this device for now. Nothing was sent. You were not charged.'
     )
+  })
+
+  it('say nothing about sending before a press', () => {
+    expect(PRICE_PAUSE_WORDS).not.toMatch(/sent|charged/i)
   })
 
   it('name no time, no cause, and no word of loss or gain', () => {

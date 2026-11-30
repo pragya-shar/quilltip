@@ -506,6 +506,31 @@ describe('one press, at most one account, one grant request, one tip', () => {
 })
 
 describe('the waits and their races', () => {
+  it('the bar ends the opening tip (tipping went off there): the run writes no more of it, the slow words and ready included', async () => {
+    const oa = manual<OpenedAccount>()
+    const r = rig({ openAccount: oa.fn })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    const id = (firstTip.get() as { id: string }).id
+    firstTip.endedOff(id)
+    const ended = firstTip.get()
+    await vi.advanceTimersByTimeAsync(SLOW_AFTER_MS)
+    const at8 = firstTip.get()
+    oa.calls[0]!.resolve({ account: 'acct' })
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      ended: ended.phase,
+      at8: at8.phase,
+      after: firstTip.get(),
+    }).toMatchObject({
+      ended: 'refused',
+      at8: 'refused',
+      after: { phase: 'refused', id, notSent: true, unconfirmed: true },
+    })
+  })
+
   it('slow words at 8 s; past 30 s and for minutes after, still waiting, never refused', async () => {
     const oa = manual<OpenedAccount>()
     const r = rig({ openAccount: oa.fn })

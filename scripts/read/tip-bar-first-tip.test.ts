@@ -395,6 +395,93 @@ describe('the tip bar with the first tip on', () => {
   })
 })
 
+describe('tipping goes off on the bar while a first tip is under way', () => {
+  const paused = (over: Partial<TipController> = {}) =>
+    controller({ unavailable: 'price-paused', ...over })
+
+  it('while the account opens: the tip ends now, unsent, and "Sending" goes', async () => {
+    render()
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    const sending = dockText().includes('Sending')
+    render({ live: live(paused()) })
+    await flush()
+    expect({
+      sending,
+      store: firstTip.get(),
+      sendingAfter: dockText().includes('Sending'),
+      said: dockText().includes('The tip was not sent. You were not charged.'),
+    }).toMatchObject({
+      sending: true,
+      store: { phase: 'refused', notSent: true, unconfirmed: true },
+      sendingAfter: false,
+      said: true,
+    })
+  })
+
+  it('ready and not yet taken: not sent, and said at once, not after the wait', async () => {
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const off = paused({ signedOut: null })
+    await act(async () =>
+      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+    )
+    render({ live: live(off) })
+    await flush()
+    render({ live: live(off) })
+    await flush()
+    expect({
+      sent: (off.tip as ReturnType<typeof vi.fn>).mock.calls.length,
+      store: firstTip.get().phase,
+      said: dockText().includes('Your account is ready. The tip was not sent.'),
+    }).toEqual({ sent: 0, store: 'refused', said: true })
+    paymentsStore.setSession(null)
+  })
+
+  it('a tip already taken is never ended by the pause, nor called not sent', async () => {
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const parts = await import('@/components/read/firstTipParts')
+    parts.pressedOn(LINE)
+    const target = {
+      kind: 'passage',
+      articleId: ARTICLE_ID,
+      passage: LINE,
+    } as never
+    const on = controller({ signedOut: null, target })
+    await act(async () =>
+      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+    )
+    render({ live: live(on), passage: null })
+    await flush()
+    render({ live: live(on), passage: null })
+    await flush()
+    const taken = firstTip.get().phase
+    // Sending through the controller, then the pause begins.
+    render({
+      live: live(
+        paused({
+          signedOut: null,
+          target,
+          state: { phase: 'sending', amount: money(100) } as never,
+        })
+      ),
+      passage: null,
+    })
+    await flush()
+    expect({
+      sent: (on.tip as ReturnType<typeof vi.fn>).mock.calls.length,
+      taken,
+      store: firstTip.get().phase,
+      notSent: /not sent/.test(dockText()),
+    }).toEqual({ sent: 1, taken: 'handed', store: 'handed', notSent: false })
+    paymentsStore.setSession(null)
+  })
+})
+
 describe('the unsent note says only what is known', () => {
   const drawNote = async (end: Record<string, unknown>) => {
     const View = (await import('@/components/read/FirstTipView')).default
@@ -467,6 +554,24 @@ describe('the other-article sentence', () => {
     expect([at('x'.repeat(32)), at('x'.repeat(120))]).toEqual([
       `Your first tip of $1 to Mara Ito for “${'x'.repeat(32)}” was not sent. You were not charged.`,
       'Your first tip of $1 to Mara Ito was not sent. You were not charged.',
+    ])
+  })
+
+  it("the shell's notice: a short title and one quiet line, either end", async () => {
+    const { firstTipEndNotice } = await import('@/shell/firstTipWords')
+    const about = { amount: '$1', writer: 'Mara Ito', title: 'Field Notes' }
+    expect([
+      firstTipEndNotice(about, false),
+      firstTipEndNotice(about, true),
+    ]).toEqual([
+      {
+        title: 'Your first tip of $1 was not sent.',
+        description: 'Your account is ready.',
+      },
+      {
+        title: 'Your first tip of $1 was not sent.',
+        description: 'You were not charged.',
+      },
     ])
   })
 })
@@ -602,12 +707,15 @@ describe('an end with no article bar to say it', () => {
     render()
     await flush()
     expect({
-      notices: notice.map((t) => [t.title, t.action ?? null]),
+      notices: notice.map((t) => [t.title, t.description, t.action ?? null]),
       first,
       again: dockText().includes(sentence),
       marker: document.documentElement.hasAttribute('data-first-tip-end'),
     }).toEqual({
-      notices: [[sentence, null]],
+      // Short enough to read before it leaves; the bar says the rest.
+      notices: [
+        ['Your first tip of $1 was not sent.', 'Your account is ready.', null],
+      ],
       first: true,
       again: false,
       marker: false,

@@ -95,8 +95,8 @@ const REFUSED: Record<string, GiftRefusal> = {
   PRACTICE_PRICE_UNAVAILABLE: 'price',
   PRACTICE_ACCOUNT_FAILED: 'account-failed',
   PRACTICE_NOT_PASSKEY: 'not-passkey',
-  // Final, with one wording for both: no cause the reader can act on.
-  PRACTICE_ACCOUNT_IN_USE: 'not-passkey',
+  // Final: its own sentence, Keep reading only.
+  PRACTICE_ACCOUNT_IN_USE: 'account-in-use',
   PRACTICE_RETRY_LATER: 'retry-later',
   // This account's practice money was given before (another phone): a
   // definite answer, never asked again as if there were none.
