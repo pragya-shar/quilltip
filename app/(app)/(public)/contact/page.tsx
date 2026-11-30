@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import '@/components/resources/resources.css'
+import { ResourceAnchor } from '@/components/resources/ResourceAnchor'
 import { ResourcePage } from '@/components/resources/ResourcePage'
 import {
   contactChannels,
@@ -38,7 +39,9 @@ export default function ContactPage() {
           <h2 id={`${channel.id}-title`}>{channel.title}</h2>
           <p>{channel.description}</p>
           <p>
-            <a href={`mailto:${channel.email}`}>{channel.email}</a>
+            <ResourceAnchor
+              link={{ label: channel.email, href: `mailto:${channel.email}` }}
+            />
           </p>
         </section>
       ))}

@@ -45,12 +45,27 @@ beforeAll(async () => {
 
 test('a link to a page the old layout serves never prefetches', () => {
   expect(tree.segments).toContain('wallet')
-  // A plain link (no next/link, so no prefetch at all).
-  for (const href of ['/wallet/practice', '/tomas']) {
-    const html = render(href)
-    expect(html, href).toContain(`href="${href}"`)
-    expect(html, href).not.toContain('data-prefetch')
-  }
+  const html = render('/wallet/practice#wallet-help')
+  expect(html).toContain('href="/wallet/practice#wallet-help"')
+  expect(html).not.toContain('data-prefetch')
+})
+
+test('a writer page uses client navigation with prefetch disabled', () => {
+  expect(tree.writer).toBe(false)
+  const html = render('/tomas')
+  expect(html).toContain('href="/tomas"')
+  expect(html).toContain('data-prefetch="false"')
+})
+
+test('native resource links open a mail client or an external site', () => {
+  const mail = render('mailto:writer@example.com')
+  expect(mail).toContain('href="mailto:writer@example.com"')
+  expect(mail).not.toContain('target=')
+  expect(mail).not.toContain('data-prefetch')
+  const external = render('https://example.com/help')
+  expect(external).toContain('target="_blank"')
+  expect(external).toContain('rel="noopener noreferrer"')
+  expect(external).not.toContain('data-prefetch')
 })
 
 test('a link to a page of the application keeps the default', () => {
