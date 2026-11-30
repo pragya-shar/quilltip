@@ -127,6 +127,10 @@ type TipBarProps = {
  * renew quick tips on this device, `{ need, verb }`. */
 const QUICK_TIPS_SHEET = 'quick-tips'
 
+/** A press held before the page scripts and older than this is let go
+ * without words: "Nothing sent" is for a press the reader just made. */
+export const EARLY_PRESS_WORDS_MS = 10_000
+
 /** The longest a press on the set-up waits for the key check. */
 export const KEY_WAIT_MS = 5000
 
@@ -985,6 +989,9 @@ export function TipBar({
       held.at < performance.timeOrigin
     )
       return
+    // Made here, but long ago (a reader back on the page after a while):
+    // no words about a press they no longer think of.
+    if (now - held.at > EARLY_PRESS_WORDS_MS) return
     // Made here, but past the early-press limit: nothing is sent, and the
     // bar says so.
     if (now - held.at > EARLY_PRESS_LIMIT_MS) {

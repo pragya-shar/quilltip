@@ -181,6 +181,21 @@ describe('a tip pressed before the page scripts ran', () => {
     expect(text()).toContain('Nothing sent')
   })
 
+  it('older than 10 s: let go without a word; at 9 s it still says Nothing sent', () => {
+    held({ at: Date.now() - 9_000 })
+    render({ live: null })
+    expect(text()).toContain('Nothing sent')
+    act(() => root.unmount())
+    root = createRoot(host)
+    ;(globalThis as Record<string, unknown>).__qtEarlyTip = null
+    held({ at: Date.now() - 11_000 })
+    render({ live: null })
+    expect(text()).not.toContain('Nothing sent')
+    const tip = controller()
+    render({ live: live(tip) })
+    expect(tip.tip).not.toHaveBeenCalled()
+  })
+
   it('is dropped with words when the layer is ready only after the limit', () => {
     held({ at: Date.now() - 2500 })
     render({ live: null })
