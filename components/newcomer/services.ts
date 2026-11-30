@@ -65,6 +65,11 @@ export type GiftRefusal =
   | 'elsewhere'
   | 'rate-limited'
   | 'price'
+  /** Practice money is not for this account (an earlier grant of it was
+   * closed): final. */
+  | 'account-in-use'
+  /** Practice money could not be checked this time: Try again. */
+  | 'retry-later'
 
 export type GiftResult =
   | { ok: true }

@@ -148,6 +148,10 @@ export const words = {
     'The time to open your account ran out. Make a new passkey to try again.',
   readyTitle: 'Your account is ready',
   refused: {
+    'account-in-use':
+      'Practice money is not available for this account, so the tip was not sent.',
+    'retry-later':
+      'Practice money could not be checked right now, so the tip was not sent.',
     'run-out': "Today's practice money has run out, so the tip was not sent.",
     'had-today':
       "This account already had today's practice money, so the tip was not sent.",
@@ -156,7 +160,7 @@ export const words = {
       'Practice money works on two new phones a day, and this is the third today, so the tip was not sent.',
     paused: 'Practice money is paused right now, so the tip was not sent.',
     device:
-      'This browser cannot tip with practice money, so the tip was not sent. If this is a private window, a normal one may work.',
+      'This browser cannot tip with practice money, so the tip was not sent.',
     unanswered: 'The tip was not sent.',
     'rate-limited':
       'Too many tries just now, so the tip was not sent. Try again in a few minutes.',
