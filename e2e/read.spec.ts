@@ -7,6 +7,7 @@ import {
 } from '../system/money/tip'
 import {
   PRICE_PAUSE_AT_PRESS,
+  PRICE_PAUSE_FIGURE,
   PRICE_PAUSE_WORDS,
 } from '../lib/payments/pricePause'
 
@@ -742,6 +743,31 @@ test('a refusal no retry can change: Keep reading alone, then tipping stays off 
   await offStaysSteady(page)
 })
 
+test('a refusal no retry can change stops the article at once: a line chosen before Keep reading sends nothing', async ({
+  page,
+}) => {
+  await open(page, '&pay=failed-final')
+  const dock = page.locator('.qt-read__dock')
+  await press(page, tipButton(page))
+  await expect(dock.locator('.qt-tip__note')).toHaveText(
+    TIP_FINAL_REFUSAL_WORDS
+  )
+  // Another line, with Keep reading not pressed.
+  await tapLine(page, 'rarely remembers')
+  const off = dock.locator('[data-row="stopped"]')
+  await expect(off).toHaveText(TIP_FINAL_REFUSAL_SHORT)
+  const button = tipButton(page)
+  await expect(button).toHaveAccessibleName(/^Tip this line/)
+  await expect(button).toHaveAttribute('aria-disabled', 'true')
+  await expect(button).toHaveAttribute(
+    'aria-describedby',
+    (await off.getAttribute('id'))!
+  )
+  await button.click({ force: true })
+  await page.waitForTimeout(300)
+  expect((await server(page)).requests).toBe(0)
+})
+
 /** While tipping is off, its sentence keeps its own row whether a line is
  * chosen or not: choosing and letting go change neither it nor the dock's
  * height, and the button keeps its words and takes no press. */
@@ -774,7 +800,8 @@ async function offStaysSteady(page: Page, disabled = true) {
       cut: el.scrollHeight > el.clientHeight,
     }
   })
-  if ((await off.textContent()) !== PRICE_PAUSE_AT_PRESS)
+  const shortWords = [TIP_FINAL_REFUSAL_SHORT, PRICE_PAUSE_WORDS]
+  if (shortWords.includes((await off.textContent()) ?? ''))
     expect(lines).toBeLessThanOrEqual(2)
   expect(cut).toBe(false)
 }
@@ -784,9 +811,15 @@ test('the price pause found on load: why, on its own row; the button keeps its w
 }) => {
   await open(page, '&pay=price-paused')
   const dock = page.locator('.qt-read__dock')
-  await expect(dock.locator('[data-row="stopped"]')).toHaveText(
-    PRICE_PAUSE_WORDS
+  // Nothing about sending before a press; beside the balance figure, the
+  // price it is drawn at, in Balance's words.
+  const off = dock.locator('[data-row="stopped"]')
+  await expect(off).toHaveText(
+    (await dock.locator('.qt-balance-caption').count())
+      ? `${PRICE_PAUSE_WORDS} ${PRICE_PAUSE_FIGURE}`
+      : PRICE_PAUSE_WORDS
   )
+  await expect(off).not.toContainText('Nothing was sent')
   const button = tipButton(page)
   await expect(button).toHaveAccessibleName('Tip Tomás $1')
   await expect(button).toHaveAttribute('aria-disabled', 'true')
