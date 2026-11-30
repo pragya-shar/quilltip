@@ -3,6 +3,8 @@ import { liveKeyGuards } from '@/lib/tab-ui/liveKeyGuards'
 import { deviceCauseOf } from '@/lib/addMoney/live/services'
 import {
   READER_LOCK_WAIT_MS,
+  SETUP_LONGEST_MS,
+  SETUP_RECORD_PREFIX,
   browserReservationDeps,
   openKeySetup,
   openScopes,
@@ -209,6 +211,167 @@ describe('one key setup per reader', () => {
     setup.end()
   })
 
+  it('a second attempt of one page, once the first sent a key, is refused on this page and sends no second key', async () => {
+    const page = browser().open()
+    const deps = depsFor(page)
+    const first = await open(deps)
+    if (typeof first === 'string') throw new Error(first)
+    expect(await first.sent(request)).toBe('sent')
+    expect(await open(deps)).toBe('this-page')
+    // An attempt that joined before the send cannot send another key.
+    const other = {
+      ...request,
+      publicKey: 'cd'.repeat(32),
+      hash: 'cc'.repeat(32),
+    }
+    expect(await first.sent(other)).toBe('sent-elsewhere')
+    expect(sentKeyRequests(TAB, READER, page.storage)).toHaveLength(1)
+  })
+
+  it('a lock held with a stale record from a closed page, by a holder that wrote none, is not taken over before the longest a setup can last', async () => {
+    const b = browser()
+    const [old, fresh] = [b.open(), b.open()]
+    // A page that reloaded left its record; its deadline has passed.
+    old.storage.setItem(
+      `${SETUP_RECORD_PREFIX}${TAB}|${READER}`,
+      JSON.stringify({ deadline: NOW - 60_000, holder: 'gone' })
+    )
+    // An earlier version takes the lock and writes no record.
+    expect(await holdCrossTabLock(setupLock(TAB, READER), old.locks)).toBe(
+      'taken'
+    )
+    fresh.sync()
+    let now = NOW
+    const deps = { ...depsFor(fresh), now: () => now }
+    expect(await open(deps)).toBe('in-progress')
+    now += SETUP_LONGEST_MS - 1
+    expect(await open(deps)).toBe('in-progress')
+    expect(old.holding()).toContain(setupLock(TAB, READER))
+  })
+
+  it('a frozen holder that thaws after a take-over neither clears the new record nor sends', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const b = browser()
+      const [one, two] = [b.open(), b.open()]
+      // A frozen page: the take-over's rejection reaches it only later.
+      const frozen: LockManagerLike = {
+        request: (name, options, callback) => {
+          const asked = one.locks.request(name, options, callback)
+          return name === setupLock(TAB, READER)
+            ? asked.catch(() => new Promise(() => {}))
+            : asked
+        },
+      }
+      let now = NOW
+      const first = await open({
+        ...depsFor(one),
+        locks: () => frozen,
+        now: () => now,
+      })
+      if (typeof first === 'string') throw new Error(first)
+      two.sync()
+      now = MAX_TIME * 1000 + 1
+      expect(await open({ ...depsFor(two), now: () => now })).toBe(
+        'in-progress'
+      )
+      now += SETUP_LONGEST_MS
+      // The taker's own request is a fresh one: its bound is ten minutes on.
+      const takerBound = Math.floor(now / 1000) + 600
+      const taker = await openKeySetup(
+        { ...depsFor(two), now: () => now },
+        {
+          tab: TAB,
+          reader: READER,
+          maxTime: takerBound,
+          ledgerOffset: 0,
+          bound: none,
+        }
+      )
+      if (typeof taker === 'string') throw new Error(taker)
+      one.sync()
+      // It thaws: its sent() refuses, its overdue timer runs.
+      expect(first.signal.aborted).toBe(false)
+      expect(await first.sent(request)).toBe('ended')
+      await vi.advanceTimersByTimeAsync(300_000 + 1)
+      expect(first.signal.aborted).toBe(true)
+      two.sync()
+      expect(
+        JSON.parse(
+          two.storage.getItem(`${SETUP_RECORD_PREFIX}${TAB}|${READER}`)!
+        )
+      ).toMatchObject({ deadline: takerBound * 1000 })
+      taker.end()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a take-over during the note check refuses the opener before its wallet is asked', async () => {
+    const b = browser()
+    const [one, two] = [b.open(), b.open()]
+    let release: () => void = () => {}
+    const slow = () =>
+      new Promise<ReadonlySet<string>>(
+        (done) => (release = () => done(new Set()))
+      )
+    const first = openKeySetup(depsFor(one), {
+      tab: TAB,
+      reader: READER,
+      maxTime: MAX_TIME,
+      ledgerOffset: 0,
+      bound: slow,
+    })
+    await tick()
+    await tick()
+    two.sync()
+    // The other page's ledger is well past the opener's deadline.
+    const late = (offset: number) =>
+      openKeySetup(depsFor(two), {
+        tab: TAB,
+        reader: READER,
+        maxTime: MAX_TIME + offset / 1000,
+        ledgerOffset: offset,
+        bound: none,
+      })
+    expect(await late(301_000)).toBe('in-progress')
+    // The take-over waits for the reader's lock the opener holds.
+    const taking = late(301_000 + SETUP_LONGEST_MS)
+    await tick()
+    release()
+    expect(await first).toBe('busy')
+    const taker = await taking
+    expect(typeof taker).not.toBe('string')
+    if (typeof taker !== 'string') taker.end()
+  })
+
+  it('binding a key other than the one this setup sent leaves the setup open', async () => {
+    const page = browser().open()
+    const setup = await open(depsFor(page))
+    if (typeof setup === 'string') throw new Error(setup)
+    await setup.sent(request)
+    scopeKeysBound(TAB, READER, new Set(['ee'.repeat(32)]))
+    expect(openScopes(page.locks)).toHaveLength(1)
+    scopeKeysBound(TAB, READER, new Set([KEY]))
+    expect(openScopes(page.locks)).toEqual([])
+  })
+
+  it('a confirming note for a key already bound here does not hold up a new setup', async () => {
+    const page = browser().open()
+    noteSentKey(TAB, READER, { ...request, maxTime: MAX_TIME }, page.storage)
+    const blocked = await open(depsFor(page))
+    expect(blocked).toBe('confirming')
+    const setup = await openKeySetup(depsFor(page), {
+      tab: TAB,
+      reader: READER,
+      maxTime: MAX_TIME,
+      ledgerOffset: 0,
+      bound: async () => new Set([KEY]),
+    })
+    expect(setup).not.toBeTypeOf('string')
+    if (typeof setup !== 'string') setup.end()
+  })
+
   it('a failed request clears its note and ends the setup', async () => {
     const page = browser().open()
     const deps = depsFor(page)
@@ -266,7 +429,7 @@ describe('one key setup per reader', () => {
     expect(await open(deps)).toBe('confirming')
   })
 
-  it('a holder past its recorded deadline is taken over, and its sent() refuses', async () => {
+  it('a holder past its recorded deadline is taken over only after the longest a setup can last, and its sent() refuses', async () => {
     const b = browser()
     const [one, two] = [b.open(), b.open()]
     let now = NOW
@@ -274,6 +437,12 @@ describe('one key setup per reader', () => {
     if (typeof first === 'string') throw new Error(first)
     two.sync()
     now = MAX_TIME * 1000 + 1
+    // Past its deadline, the holder may be one this page cannot see: it is
+    // marked as seen held, not taken over.
+    expect(await open({ ...depsFor(two), now: () => now })).toBe('in-progress')
+    now += SETUP_LONGEST_MS - 1
+    expect(await open({ ...depsFor(two), now: () => now })).toBe('in-progress')
+    now += 1
     const taker = await open({ ...depsFor(two), now: () => now })
     expect(typeof taker).not.toBe('string')
     await tick()

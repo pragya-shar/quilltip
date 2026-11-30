@@ -58,12 +58,15 @@ export type ReservationDeps = {
 /**
  * - `in-progress`: another open tab is setting up quick tips for the reader.
  * - `confirming`: a request of this reader's may still register its key.
+ * - `this-page`: this page's open setup already sent a key that may land.
+ * - `not-noted`: the scope record could not be saved.
  * - `busy`: a lock was not had this time. Trying again may work.
  * - `cannot-keep`: no Web Locks, or no storage for the notes.
  */
 export type ScopeRefusal =
   | 'in-progress'
   | 'confirming'
+  | 'this-page'
   | 'busy'
   | 'cannot-keep'
   | 'not-noted'
@@ -117,34 +120,64 @@ function stillSettingUp(
   )
 }
 
-function readDeadline(
+/**
+ * The scope record: the open scope's deadline (ledger ms) and its holder's
+ * token, written right after the lock is taken. `seenHeldUntil` is written
+ * by a page that found the lock held with no live record: a holder it
+ * cannot see (an earlier version, or a page whose record went stale). That
+ * lock is never taken over before this time.
+ */
+type SetupRecord = {
+  deadline: number | null
+  holder: string | null
+  seenHeldUntil?: number
+}
+
+function readRecord(
   storage: Storage,
   tab: string,
   reader: string
-): number | null {
+): SetupRecord | null {
   try {
     const raw = storage.getItem(recordKey(tab, reader))
-    const value = raw ? (JSON.parse(raw) as { deadline?: unknown }) : null
-    return typeof value?.deadline === 'number' ? value.deadline : null
+    const value = raw ? (JSON.parse(raw) as Record<string, unknown>) : null
+    if (!value || typeof value !== 'object') return null
+    return {
+      deadline: typeof value.deadline === 'number' ? value.deadline : null,
+      holder: typeof value.holder === 'string' ? value.holder : null,
+      ...(typeof value.seenHeldUntil === 'number'
+        ? { seenHeldUntil: value.seenHeldUntil }
+        : {}),
+    }
   } catch {
     return null
   }
 }
 
-function writeDeadline(
+function writeRecord(
   storage: Storage,
   tab: string,
   reader: string,
-  deadline: number | null
+  record: SetupRecord | null
 ): boolean {
   try {
-    if (deadline === null) storage.removeItem(recordKey(tab, reader))
-    else storage.setItem(recordKey(tab, reader), JSON.stringify({ deadline }))
+    if (record === null) storage.removeItem(recordKey(tab, reader))
+    else storage.setItem(recordKey(tab, reader), JSON.stringify(record))
     return true
   } catch {
     return false
   }
 }
+
+/** The longest a setup can last: the request's time bound (about five
+ * minutes from prepare) plus the grace. A lock held by a holder this page
+ * cannot see is never taken over sooner. */
+export const SETUP_LONGEST_MS = 5 * 60_000 + CONFIRM_GRACE_MS
+
+const newToken = () =>
+  typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 
 /** A scope this page holds, as one attempt sees it. */
 export type KeySetup = {
@@ -189,11 +222,21 @@ type Scope = {
   sentKey: string | null
   /** Taken over by another page: the record is no longer this scope's. */
   lost: boolean
+  /** This scope's token in the record. */
+  token: string
 }
 
 /** This page's open scopes, by lock name: its handles to the locks it
  * holds. */
 const open = new Set<Scope>()
+
+/** A closed scope's lock, until the browser has released it: a new setup
+ * of this page waits for it, so it never reads its own lock as another
+ * tab's. */
+const releasing = new Map<
+  string,
+  { locks: LockManagerLike; done: Promise<void> }
+>()
 
 /** This page's open scope for the reader, under this lock manager. */
 function openFor(
@@ -214,19 +257,32 @@ function close(scope: Scope): void {
   open.delete(scope)
   if (scope.timer) clearTimeout(scope.timer)
   scope.timer = undefined
-  if (!scope.lost) writeDeadline(scope.storage, scope.tab, scope.reader, null)
+  // Only this scope's own record: never a record another page wrote after
+  // taking the lock over, even when this page's overdue timer runs first.
+  if (!scope.lost && ownsRecord(scope))
+    writeRecord(scope.storage, scope.tab, scope.reader, null)
   scope.controller.abort()
   scope.release()
 }
 
+/** The record still carries this scope's token. */
+function ownsRecord(scope: Scope): boolean {
+  return (
+    readRecord(scope.storage, scope.tab, scope.reader)?.holder === scope.token
+  )
+}
+
 /** The deadline, in ledger ms, becomes this page's timer, then is recorded
- * for other pages. The timer is set whether or not the record is written;
- * the answer says whether it was. */
+ * for other pages with this scope's token. The timer is set whether or not
+ * the record is written; the answer says whether it was. */
 function arm(scope: Scope, ledgerDeadline: number): boolean {
   if (scope.timer) clearTimeout(scope.timer)
   const wait = ledgerDeadline - (scope.now() + scope.offset)
   scope.timer = setTimeout(() => close(scope), Math.max(0, wait))
-  return writeDeadline(scope.storage, scope.tab, scope.reader, ledgerDeadline)
+  return writeRecord(scope.storage, scope.tab, scope.reader, {
+    deadline: ledgerDeadline,
+    holder: scope.token,
+  })
 }
 
 function handle(scope: Scope, joined: boolean): KeySetup {
@@ -244,8 +300,13 @@ function handle(scope: Scope, joined: boolean): KeySetup {
           // Checked again under the lock: the deadline may have passed, or
           // another page taken the scope over, while this one waited.
           if (scope.controller.signal.aborted) return 'ended'
+          // Taken over while this page was frozen: the record is another's.
+          if (!ownsRecord(scope)) return 'ended'
           if (scope.now() + scope.offset >= request.maxTime * 1000)
             return 'ended'
+          // One key per setup: once it sent one, no other.
+          if (scope.sentKey !== null && scope.sentKey !== key)
+            return 'sent-elsewhere'
           const elsewhere = sentKeyRequests(
             scope.tab,
             scope.reader,
@@ -312,17 +373,26 @@ export async function openKeySetup(
   if (!locks || !storage) return 'cannot-keep'
   const name = setupLock(tab, reader)
   const mine = openFor(locks, tab, reader)
-  if (mine && !mine.controller.signal.aborted) return handle(mine, true)
+  if (mine && !mine.controller.signal.aborted) {
+    // This page already sent a key that may still land: no second one.
+    if (mine.sentKey !== null) return 'this-page'
+    return handle(mine, true)
+  }
 
-  // Take the scope lock and keep it until the scope closes. A holder past
-  // its recorded deadline is taken over.
+  // This page's own lock, released a moment ago, is not another tab's.
+  const ours = releasing.get(name)
+  if (ours?.locks === locks) await ours.done
+
+  // Take the scope lock and keep it until the scope closes. A holder is
+  // taken over only past its recorded deadline, and a holder this page
+  // cannot see only past `SETUP_LONGEST_MS` from when it was first seen.
   const take = (steal: boolean) =>
     new Promise<Scope | 'held' | 'failed'>((resolve) => {
       const controller = new AbortController()
       let release = () => {}
       const held = new Promise<void>((done) => (release = done))
       let scope: Scope | null = null
-      locks
+      const asked = locks
         .request(
           name,
           steal ? { mode: 'exclusive', steal: true } : { ifAvailable: true },
@@ -343,6 +413,7 @@ export async function openKeySetup(
               attempts: 0,
               sentKey: null,
               lost: false,
+              token: newToken(),
             }
             resolve(scope)
             return held
@@ -356,17 +427,46 @@ export async function openKeySetup(
           lost.lost = true
           close(lost)
         })
+      const done = asked.then(() => {})
+      releasing.set(name, { locks, done })
+      void done.then(() => {
+        if (releasing.get(name)?.done === done) releasing.delete(name)
+      })
     })
   let got = await take(false)
   if (got === 'held') {
-    const deadline = readDeadline(storage, tab, reader)
+    const record = readRecord(storage, tab, reader)
     const ledgerNow = deps.now() + input.ledgerOffset
-    if (deadline === null || ledgerNow < deadline) return 'in-progress'
+    // A holder with a live record: it is setting up.
+    if (
+      record?.holder &&
+      record.deadline !== null &&
+      ledgerNow < record.deadline
+    )
+      return 'in-progress'
+    // No live record: a holder this page cannot see. The first page to see
+    // it held notes when it may be taken over; a note from an earlier,
+    // ended sighting starts again.
+    const until = record?.seenHeldUntil
+    if (until === undefined || ledgerNow >= until + SETUP_LONGEST_MS) {
+      writeRecord(storage, tab, reader, {
+        deadline: record?.deadline ?? null,
+        holder: record?.holder ?? null,
+        seenHeldUntil: ledgerNow + SETUP_LONGEST_MS,
+      })
+      return 'in-progress'
+    }
+    if (ledgerNow < until) return 'in-progress'
     got = await take(true)
   }
   if (got === 'held' || got === 'failed') return 'busy'
   const scope = got
   open.add(scope)
+  // The record, with this scope's token, right after the lock is taken.
+  if (!arm(scope, input.maxTime * 1000)) {
+    close(scope)
+    return 'not-noted'
+  }
 
   // Inside the scope: a sent request that may still land refuses a new key.
   const settling = await withCrossTabLock(
@@ -386,10 +486,10 @@ export async function openKeySetup(
     close(scope)
     return settling.ran ? 'confirming' : 'busy'
   }
-  // The deadline could not be recorded: this browser cannot save now.
-  if (!arm(scope, input.maxTime * 1000)) {
+  // Taken over, or ended, during the check: nothing may be asked.
+  if (scope.controller.signal.aborted || !ownsRecord(scope)) {
     close(scope)
-    return 'not-noted'
+    return 'busy'
   }
   return handle(scope, false)
 }

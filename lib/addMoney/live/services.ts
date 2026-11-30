@@ -531,7 +531,7 @@ function refusal(
         ? noKeyHere(cause)
         : result === 'confirming'
           ? CONFIRMING
-          : joined
+          : joined || result === 'this-page'
             ? THIS_PAGE
             : IN_PROGRESS,
     retry: false,

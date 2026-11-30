@@ -27,6 +27,7 @@ import { ADD_MONEY_REFUSAL_CODES, refusalWords } from '@/lib/addMoney/refusals'
 import type { LockManagerLike } from '@/lib/browser/crossTabLock'
 import { browser } from './stand-ins'
 import {
+  SETUP_LONGEST_MS,
   openScopes,
   settleKeySetups,
   setupLock,
@@ -469,6 +470,8 @@ describe('this device’s state', () => {
     // The old key still works while the new one is confirmed.
     expect(confirming.kind).toBe('ready')
     expect(stop).not.toHaveBeenCalled()
+    // The setup stays until the sent key is bound.
+    expect(openScopes(h.deps.locks())).toHaveLength(1)
     const listed = await readDevice(h.deps, stop, {
       address: READER,
       serverKeys: server([
@@ -479,6 +482,8 @@ describe('this device’s state', () => {
     })
     expect(stop).toHaveBeenCalledWith(1)
     expect(listed).toMatchObject({ kind: 'ready', keyId: 2 })
+    // Bound here: the setup ends.
+    expect(openScopes(h.deps.locks())).toEqual([])
     expect(await h.store.get(h.scope, 1)).toBeNull()
     expect(sentKeyRequests(TAB, READER, h.storage)).toEqual([])
   })
@@ -877,7 +882,7 @@ describe('one key setup at a time per reader', () => {
     expect(t.a.sent.length + t.c.sent.length).toBe(1)
   })
 
-  it('a frozen holder past its recorded deadline is taken over, and its own send is refused', async () => {
+  it('a frozen holder past its recorded deadline is taken over after the longest a setup can last, and its own send is refused', async () => {
     let now = NOW
     const t = twoTabs()
     t.a.deps.now = () => now
@@ -889,6 +894,10 @@ describe('one key setup at a time per reader', () => {
     // Tab one froze: its timers never ran. The recorded deadline passes.
     now = pa.maxTime * 1000 + 1
     t.two.sync()
+    // First seen held past its deadline: not taken over yet.
+    const early = await t.c.services.prepare(addWithKey, READER)
+    expect(await code(t.c.services.approve(early, READER))).toBe('refused')
+    now += SETUP_LONGEST_MS
     const pc = await t.c.services.prepare(addWithKey, READER)
     await t.c.services.submit(await t.c.services.approve(pc, READER), pc)
     expect(t.c.sent).toHaveLength(1)
@@ -921,6 +930,51 @@ describe('one key setup at a time per reader', () => {
     expect(later.key!.publicKey).not.toBe(pa.key!.publicKey)
     await t.c.services.submit(await t.c.services.approve(later, READER), later)
     expect(t.c.sent).toHaveLength(1)
+  })
+
+  it('a second flow of one page, after the first sent a key, is refused on this page and sends no second key', async () => {
+    const page = browser().open()
+    const store = createSessionKeyStore({ indexedDB: new IDBFactory() })
+    const a = harness({ locks: page.locks, storage: page.storage, store })
+    const b = harness({
+      locks: page.locks,
+      storage: page.storage,
+      store,
+      hash: 'b2'.repeat(32),
+    })
+    const pa = await a.services.prepare(addWithKey, READER)
+    await a.services.submit(await a.services.approve(pa, READER), pa)
+    // A reading of this page that is behind offers the setup again.
+    const pb = await b.services.prepare(addWithKey, READER)
+    expect(await refusedWith(b.services.approve(pb, READER))).toEqual({
+      kind: 'refused',
+      message:
+        'Quick tips are already being set up on this page. Finish that first.',
+      retry: false,
+    })
+    expect(b.deps.wallet.signTransaction).not.toHaveBeenCalled()
+    expect(a.sent.length + b.sent.length).toBe(1)
+    expect(sentKeyRequests(TAB, READER, page.storage)).toHaveLength(1)
+  })
+
+  it('a request approved by another flow of this page opens the setup at the send, and notes it', async () => {
+    const page = browser().open()
+    const store = createSessionKeyStore({ indexedDB: new IDBFactory() })
+    const a = harness({ locks: page.locks, storage: page.storage, store })
+    const b = harness({ locks: page.locks, storage: page.storage, store })
+    const p = await a.services.prepare(addWithKey, READER)
+    const signed = await a.services.approve(p, READER)
+    a.services.drop(signed)
+    await tick()
+    // Sent by a flow that did not approve it: its setup opens now.
+    await b.services.submit(signed, p)
+    expect(b.sent).toHaveLength(1)
+    expect(sentKeyRequests(TAB, READER, page.storage)).toEqual([
+      expect.objectContaining({ publicKey: p.key!.publicKey.toLowerCase() }),
+    ])
+    expect(openScopes(page.locks)).toEqual([
+      { tab: TAB, reader: READER, sent: true },
+    ])
   })
 
   it('a key noted by another request after prepare is refused before the wallet opens', async () => {

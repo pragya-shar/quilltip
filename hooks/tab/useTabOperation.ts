@@ -590,7 +590,8 @@ export function useTabOperation(ctx: TabOperationContext) {
                 ? FAILURE_COPY.quickTipsBusy
                 : error.result === 'not-noted'
                   ? FAILURE_COPY.quickTipsNotSaved
-                  : error.result === 'confirming'
+                  : error.result === 'confirming' ||
+                      error.result === 'this-page'
                     ? FAILURE_COPY.quickTipsConfirming
                     : FAILURE_COPY.quickTipsInProgress,
           // A busy lock, a request out of time, or a note not saved may work
