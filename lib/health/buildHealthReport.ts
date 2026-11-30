@@ -1,3 +1,5 @@
+import { convexDeploymentName } from '../deploy/previewBackend'
+
 export type BackendStatus = 'ok' | 'unreachable' | 'unconfigured'
 
 export type HealthReport = {
@@ -6,6 +8,12 @@ export type HealthReport = {
   environment: string
   network: string
   backend: BackendStatus
+  /**
+   * The Convex deployment this build uses, by its public name (`local` for a
+   * backend on this machine, `other` for another host, `unset`), so a preview
+   * states which backend it writes to (#959).
+   */
+  backendDeployment: string
   /**
    * Tab tips can be offered (Stellar testnet). False while payments v2 keys
    * or settlement are not ready, including when tab tips are not set up at
@@ -93,6 +101,8 @@ export function buildHealthReport(input: {
   env: EnvLike
   network: string
   backend: BackendStatus
+  /** The backend URL the build uses (`NEXT_PUBLIC_CONVEX_URL`). */
+  convexUrl?: string
   /** `checkTabReady`; does not change `status`. */
   tabReady?: boolean | null
   now?: Date
@@ -103,6 +113,9 @@ export function buildHealthReport(input: {
     environment: resolveDeploymentEnvironment(input.env),
     network: input.network,
     backend: input.backend,
+    backendDeployment:
+      convexDeploymentName(input.convexUrl) ??
+      (input.convexUrl?.trim() ? 'other' : 'unset'),
     tabReady: input.tabReady ?? null,
     checkedAt: (input.now ?? new Date()).toISOString(),
   }
