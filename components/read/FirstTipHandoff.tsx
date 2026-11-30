@@ -29,6 +29,8 @@ type Props = {
   tip: Pick<TipController, 'target' | 'amount' | 'setAmount'>
   /** The controller can send now. */
   sendable: boolean
+  /** Tipping is off on this bar (a final refusal, or the price pause). */
+  off: boolean
   /** Sends through the bar's controller, as its own press does. */
   send: (line: ChosenLine | null) => void
   onHanded: () => void
@@ -55,6 +57,7 @@ export default function FirstTipHandoff({
   lineOf,
   tip,
   sendable: canSend,
+  off,
   send,
   onHanded,
   phase,
@@ -83,6 +86,15 @@ export default function FirstTipHandoff({
       ? targetsShown(tip.target, article.id, passage)
       : passage === null) && canSend
   useEffect(() => onState(newcomer), [newcomer, onState])
+  // Tipping off here before the tip was taken: it ends now, unsent, and
+  // never waits under "Sending". A tip already taken is not touched.
+  const offId =
+    off && (newcomer.phase === 'opening' || newcomer.phase === 'ready')
+      ? newcomer.id
+      : null
+  useEffect(() => {
+    if (offId) firstTip.endedOff(offId)
+  }, [offId])
   const sent = useRef<{ id: string; note: string | null } | null>(null)
   useEffect(() => {
     if (newcomer.phase !== 'ready' || !ready) return

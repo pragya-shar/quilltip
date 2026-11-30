@@ -57,6 +57,7 @@ function mount(over: Partial<Parameters<typeof FirstTipHandoff>[0]> = {}) {
       setAmount: vi.fn(),
     },
     sendable: true,
+    off: false,
     send: vi.fn(),
     onHanded: vi.fn(),
     phase: 'idle',

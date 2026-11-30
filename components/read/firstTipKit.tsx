@@ -76,7 +76,9 @@ export type FirstTipBar = {
     send: (line: ChosenLine | null) => void,
     onHanded: () => void,
     onSaid: (words: string) => void,
-    peek: boolean
+    peek: boolean,
+    /** Tipping is off on this bar: a tip not yet taken ends unsent. */
+    off: boolean
   ) => ReactNode
 }
 

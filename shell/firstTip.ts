@@ -165,6 +165,28 @@ export const firstTip = {
     handedTimer = null
     set(IDLE)
   },
+  /** Tipping is off on the bar (a final refusal, or the price pause)
+   * before the tip was taken: it ends now, unsent, as the bar says. Never
+   * once taken: a tip the bar is sending is not ended here. */
+  endedOff(id: string) {
+    const state = firstTipState.get()
+    if (
+      (state.phase !== 'opening' && state.phase !== 'ready') ||
+      state.id !== id
+    )
+      return
+    if (untakenTimer) clearTimeout(untakenTimer)
+    untakenTimer = null
+    set({
+      phase: 'refused',
+      id,
+      articleId: state.articleId,
+      notSent: true,
+      // Ended while the account opened: whether it opened is not known.
+      ...(state.phase === 'opening' ? { unconfirmed: true as const } : {}),
+      ...(state.about ? { about: state.about } : {}),
+    })
+  },
   /** The bar could not send it (another line, another user's session):
    * nothing was sent, and the bar says so. */
   dropped(id: string) {
