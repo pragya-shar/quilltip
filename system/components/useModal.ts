@@ -156,6 +156,9 @@ export function useModal(
       // places focus; the press hold and the history entry were settled
       // above, in the close itself.
       const finish = () => {
+        // The document is gone (a test environment torn down while the
+        // exit waited): nothing to close or focus.
+        if (typeof document === 'undefined') return
         // Opened again before the exit finished: keep it open.
         if (dialog.dataset.closing === undefined) return
         delete dialog.dataset.closing
