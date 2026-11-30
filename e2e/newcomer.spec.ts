@@ -151,6 +151,40 @@ async function createPasskey(
 const line = (page: Page, index = 4) =>
   page.locator(`[data-line="${index}"] .qt-mark`)
 
+/**
+ * The passkey library accepts a browser only where PublicKeyCredential is a
+ * function (lib/passkey/support.ts). WebKit on Linux, where CI runs it, has
+ * an object there, and its virtual authenticator makes passkeys all the
+ * same: the fixture gives the page a function with the same methods, as
+ * e2e/signin.spec.ts does, so the suite runs the same path on every
+ * platform. A browser with no PublicKeyCredential at all is left as it is.
+ */
+function webAuthnAsFunction() {
+  const original = (window as unknown as { PublicKeyCredential?: unknown })
+    .PublicKeyCredential
+  if (typeof original !== 'object' || original === null) return
+  const stand = function PublicKeyCredential() {} as unknown as Record<
+    string,
+    unknown
+  >
+  for (let at: object | null = original; at; at = Object.getPrototypeOf(at))
+    for (const key of Object.getOwnPropertyNames(at)) {
+      if (key === 'constructor' || key in stand) continue
+      const value = (original as Record<string, unknown>)[key]
+      if (typeof value === 'function')
+        stand[key] = (value as (...a: unknown[]) => unknown).bind(original)
+    }
+  Object.defineProperty(window, 'PublicKeyCredential', {
+    configurable: true,
+    writable: true,
+    value: stand,
+  })
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(webAuthnAsFunction)
+})
+
 test.describe('the main path: one prompt', () => {
   test('a passkey and nothing else: the tip is sent and the line marked', async ({
     page,

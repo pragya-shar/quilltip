@@ -11,15 +11,17 @@ export type WebAuthnScope = {
 }
 
 /**
- * WebAuthn is here when the page has `PublicKeyCredential` and
- * `navigator.credentials.create`. `PublicKeyCredential` is a function in
- * most engines and an object in WebKit on Linux, where passkeys work the
- * same: only its absence says no.
+ * A passkey is offered only where the whole ceremony can run: the page has
+ * `navigator.credentials.create`, and `PublicKeyCredential` is a function,
+ * which is the passkey library's own rule before any prompt
+ * (`@simplewebauthn/browser` `browserSupportsWebAuthn`). WebKit on Linux
+ * has an object there and passkeys work, but the library refuses: until the
+ * ceremony runs without that check, such a browser is told it has no
+ * passkeys, with the ways on that go with it.
  */
 export function hasWebAuthn(scope: WebAuthnScope): boolean {
-  const pkc = scope.PublicKeyCredential
   return (
-    (typeof pkc === 'function' || (typeof pkc === 'object' && pkc !== null)) &&
+    typeof scope.PublicKeyCredential === 'function' &&
     typeof (scope.navigator?.credentials as { create?: unknown } | null)
       ?.create === 'function'
   )
