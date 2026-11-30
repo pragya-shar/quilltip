@@ -382,6 +382,8 @@ function writerPageFixture(args: QueryArgs) {
       name: FIXTURE_AUTHOR.name,
       bio: 'Writes short stories about streets and the people on them.',
       avatar: null,
+      // As its user read: no verified address.
+      payTo: null,
     },
     articles: rows.slice(0, limit).map((article) => {
       // As the query: the opening, else the fallback, else no sentence.

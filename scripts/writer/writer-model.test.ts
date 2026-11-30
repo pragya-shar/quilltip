@@ -29,6 +29,7 @@ describe('what the writer typed', () => {
         name: 'Noor Qasim',
         bio: '  ',
         avatar: 'https://elsewhere.example/a.png',
+        payTo: null,
       },
       SOURCES
     )
@@ -71,13 +72,14 @@ describe('an article row', () => {
         name: 'Noor Qasim',
         bio: null,
         avatar: null,
+        payTo: 'GPAYTO',
       },
       SOURCES
     )
     expect(dockArticle(page, row)).toMatchObject({
       id: 'a1',
       tippable: true,
-      writer: { firstName: 'Noor', username: 'noor' },
+      writer: { firstName: 'Noor', username: 'noor', payTo: 'GPAYTO' },
     })
   })
 })

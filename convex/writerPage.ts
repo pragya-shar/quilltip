@@ -3,6 +3,7 @@ import { getAuthUserId } from '@convex-dev/auth/server'
 import { query } from './_generated/server'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
 import { isArticleListingReady } from './lib/articleListingReady'
+import { verifiedStellarAddress } from './lib/walletVerification'
 import { fallbackOpeningOf, firstSentence, openingOf } from './lib/todayOpening'
 
 /** The most articles one read returns; "Show more articles" adds 10. */
@@ -25,8 +26,10 @@ const rowValidator = v.object({
 
 /**
  * The writer page's one public read: who the writer is (name, bio,
- * picture) and their newest published articles. Nothing else: no wallet
- * address, no counts, no NFT fields. Read on the server with no account,
+ * picture), the verified payout address a tip from the page's dock is
+ * signed to (as the article read gives it; null when none, and never
+ * shown), and their newest published articles. No counts, no NFT fields.
+ * Read on the server with no account,
  * so it is the same for every reader. Null for an unknown handle (the page
  * then checks for a moved one).
  */
@@ -41,6 +44,7 @@ export const page = query({
         name: v.string(),
         bio: v.union(v.string(), v.null()),
         avatar: v.union(v.string(), v.null()),
+        payTo: v.union(v.string(), v.null()),
       }),
       articles: v.array(rowValidator),
       /** More published articles exist past `limit`. */
@@ -101,6 +105,7 @@ export const page = query({
         name: user.name?.trim() || username,
         bio: user.bio?.trim() || null,
         avatar: user.avatar ?? null,
+        payTo: verifiedStellarAddress(user),
       },
       articles: rows.slice(0, limit),
       more: docs.length > limit,

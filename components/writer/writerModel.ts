@@ -34,6 +34,9 @@ export type WriterPage = {
   avatar: string | null
   /** `/{username}`: the canonical page. */
   href: string
+  /** The verified payout address the dock's tip is signed to; null when
+   * none. Page data for the tip only, never shown. */
+  payTo: string | null
 }
 
 export type WriterArticle = {
@@ -58,6 +61,7 @@ export type PageRead = {
     name: string
     bio: string | null
     avatar: string | null
+    payTo: string | null
   }
   articles: {
     articleId: Id<'articles'>
@@ -91,6 +95,7 @@ export function toWriterPage(
     bio: plainText(read.bio, MAX_BIO) || null,
     avatar: safeImageSrc(read.avatar, sources),
     href: `/${encodeURIComponent(read.username)}`,
+    payTo: read.payTo,
   }
 }
 
@@ -126,12 +131,14 @@ export function dockArticle(
     slug: article.slug,
     title: article.title,
     href: article.href,
-    tippable: true,
+    // No verified payout address: nothing could be signed, so no tip.
+    tippable: writer.payTo !== null,
     version: article.version,
     writer: {
       name: writer.name,
       firstName: writer.firstName,
       username: writer.username,
+      payTo: writer.payTo,
     },
   }
 }

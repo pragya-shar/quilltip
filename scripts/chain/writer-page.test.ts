@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
+import { walletNetworkPassphrase } from '../../convex/lib/walletVerification'
 import { as, modules } from './tab-kit'
 
 const doc = (text: string) => ({
@@ -59,7 +60,7 @@ async function writer(
 }
 
 describe('the writer page read', () => {
-  it('gives the writer and published articles only, newest first, and no address, count or NFT field', async () => {
+  it('gives the writer and published articles only, newest first, and no unverified address, count or NFT field', async () => {
     const t = convexTest(schema, modules)
     await writer(t, [
       { slug: 'old', publishedAt: 1_000 },
@@ -73,11 +74,14 @@ describe('the writer page read', () => {
       name: 'Noor Qasim',
       bio: 'Lighthouses and tides.',
       avatar: null,
+      // Linked but not proved on this network: no payout address.
+      payTo: null,
     })
     expect(Object.keys(page!.writer).sort()).toEqual([
       'avatar',
       'bio',
       'name',
+      'payTo',
       'userId',
       'username',
     ])
@@ -88,6 +92,19 @@ describe('the writer page read', () => {
       readMinutes: 9,
     })
     expect(page!.more).toBe(false)
+  })
+
+  it('gives the verified payout address the article read gives, for the dock’s tip', async () => {
+    const t = convexTest(schema, modules)
+    const { authorId } = await writer(t, [{ slug: 'one', publishedAt: 1_000 }])
+    await t.run((ctx) =>
+      ctx.db.patch(authorId, {
+        stellarAddressVerifiedAt: 2,
+        stellarAddressVerifiedNetwork: walletNetworkPassphrase(),
+      })
+    )
+    const page = await t.query(api.writerPage.page, { username: 'noor' })
+    expect(page!.writer.payTo).toBe('G'.padEnd(56, 'A'))
   })
 
   it('cuts the list at the limit and says there are more', async () => {

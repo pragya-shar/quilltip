@@ -12,7 +12,6 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LiveTipProps, LiveTipValue } from '@/components/read/LiveTip'
 import type { TipController } from '@/hooks/read/payments'
-import type { IslandArticle } from '@/components/read/readModel'
 import { formatMoney } from '@/lib/payments/money'
 
 const world = vi.hoisted(() => ({
@@ -23,6 +22,8 @@ const world = vi.hoisted(() => ({
   },
   /** Article ids, one per tip sent. */
   tips: [] as string[],
+  /** The payout address each sent tip was signed to. */
+  paidTo: [] as string[],
   engineRenders: 0,
   /** Resolves the money layer's code; pending until a test lets it. */
   release: (() => {}) as () => void,
@@ -105,7 +106,10 @@ vi.mock('@/components/read/liveTipLoader', async () => {
         amounts: [100, 200, 300, 500].map(money),
         setAmount: () => {},
         tip: async () => {
+          // As the balance signer: no payout address, no tip (wrong_writer).
+          if (!article.writer.payTo) return
           world.tips.push(article.id)
+          world.paidTo.push(article.writer.payTo)
         },
         reset: () => {},
         ready: true,
@@ -143,6 +147,7 @@ vi.mock('@/components/read/liveTipLoader', async () => {
 })
 
 import { WriterDock } from '@/components/writer/WriterDock'
+import { dockArticle, toWriterPage } from '@/components/writer/writerModel'
 
 const FIRST = {
   control: true,
@@ -152,25 +157,39 @@ const FIRST = {
     short: { cents: 100, display: '$1' },
   },
 }
-const writer = (name: string, id: string) => ({
-  userId: `user-${name}` as never,
-  firstName: name,
-  newest: true,
-  tip: FIRST as never,
-  article: {
-    id: id as never,
-    slug: `${name.toLowerCase()}-piece`,
-    title: `${name}'s piece`,
-    href: `/${name.toLowerCase()}/${name.toLowerCase()}-piece`,
-    tippable: true,
-    version: {},
-    writer: {
-      name: `${name} Writer`,
-      firstName: name,
-      username: name.toLowerCase(),
-    },
-  } as unknown as IslandArticle,
-})
+// Built as the page builds it, from the server read through the model.
+const writer = (
+  name: string,
+  id: string,
+  payTo: string | null = `G${name.toUpperCase()}PAYOUT`
+) => {
+  const page = toWriterPage({
+    userId: `user-${name}` as never,
+    username: name.toLowerCase(),
+    name: `${name} Writer`,
+    bio: null,
+    avatar: null,
+    payTo,
+  })
+  const slug = `${name.toLowerCase()}-piece`
+  return {
+    userId: page.userId,
+    firstName: name,
+    newest: true,
+    tip: FIRST as never,
+    article: dockArticle(page, {
+      id: id as never,
+      slug,
+      title: `${name}'s piece`,
+      href: `/${name.toLowerCase()}/${slug}`,
+      first: null,
+      minutes: '3 min',
+      published: 'Nov 19',
+      publishedIso: '2026-11-19T00:00:00.000Z',
+      version: {},
+    }),
+  }
+}
 const A = writer('Noor', 'k17a8bcd9efgh0jkmnpqrstvwxyz1234a')
 const B = writer('Ama', 'k17a8bcd9efgh0jkmnpqrstvwxyz1234b')
 
@@ -193,6 +212,7 @@ beforeEach(() => {
   ).IS_REACT_ACT_ENVIRONMENT = true
   world.reading = { auth: 'signed-in', available: null, status: 'ready' }
   world.tips = []
+  world.paidTo = []
   world.engineRenders = 0
   world.held = false
   world.signIn = []
@@ -221,6 +241,16 @@ describe("the writer page's dock", () => {
     await act(async () => button!.click())
     await flush()
     expect(world.tips).toEqual([A.article.id])
+    // Signed to the writer's verified payout address, from the server read.
+    expect(world.paidTo).toEqual(['GNOORPAYOUT'])
+  })
+
+  it('offers no tip for a writer with no verified payout address', async () => {
+    const C = writer('Lin', 'k17a8bcd9efgh0jkmnpqrstvwxyz1234c', null)
+    render(C)
+    await flush()
+    expect(tipButton()).toBeUndefined()
+    expect(world.tips).toEqual([])
   })
 
   it('never sends a press held for one writer’s article for another’s', async () => {
