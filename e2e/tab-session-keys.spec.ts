@@ -148,9 +148,12 @@ for (const call of ['support', 'plantVectorKey'] as const) {
       const planted = await window.tabFixture.plantVectorKey()
       return { supported: null, backend: planted.backend }
     }, call)
-    expect(lines).toEqual([
-      'FIXTURE-KEYGEN-CHECK-RETRIED attempt=1 error=OperationError',
-    ])
+    // The injected rejection first; the engine may reject a later check
+    // too (#905), and the check still never gives up.
+    expect(lines[0]).toBe(
+      'FIXTURE-KEYGEN-CHECK-RETRIED attempt=1 error=OperationError'
+    )
+    expect(lines.filter((l) => l.includes('-FAILED'))).toEqual([])
     if (call === 'support') expect(typeof supported).toBe('boolean')
     else expect(['webcrypto', 'noble']).toContain(backend)
   })

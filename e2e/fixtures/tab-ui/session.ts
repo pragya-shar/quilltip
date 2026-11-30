@@ -13,6 +13,7 @@ import {
 import { noteSeenKeyIds } from '../../../lib/tab-ui/device-memory'
 import { supportsEd25519WithRetry } from '../key-support'
 import { FIXTURE_READER, FIXTURE_TAB } from './constants'
+import { supportCheckFaults } from './key-store'
 import { traceKeyCalls } from './key-steps'
 import { SCENARIOS, type DeviceSetup } from './scenarios'
 import { createFixtureServices } from './services'
@@ -180,6 +181,10 @@ services.useMyTab = useFixtureMyTab
   /** The operations' key store calls, and the keys this browser holds (#700). */
   keyStepLog: () => services.keyStepLog,
   keyCalls: () => services.keyCalls,
+  /** The next `count` support checks after the stalled one reject (#905). */
+  rejectSupportChecks: (count: number) => {
+    supportCheckFaults.reject = count
+  },
   localKeys: async () =>
     (await services.keyStore().list(scope)).map((k) => k.info.publicKey),
   control: (patch: Record<string, unknown>) =>
