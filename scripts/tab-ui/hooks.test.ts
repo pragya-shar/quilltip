@@ -527,9 +527,44 @@ describe('useTabOperation', () => {
       const out = await newKey(world, createSessionKeyStore(db))
       expect(world.calls).toEqual([])
       expect(world.delivered).toBe(0)
-      expect(JSON.stringify(out.op!.view)).toContain(
-        FAILURE_COPY.quickTipsInProgress.detail
+      // Held by a tab this page cannot see: 15 minutes, then Try again.
+      expect(out.op!.view).toMatchObject({
+        kind: 'progress',
+        failure: {
+          title: 'Not sent',
+          detail: expect.stringMatching(
+            /^Quick tips are being set up in another Quilltip tab\. Finish there, or try again here after \d\d:\d\d\.$/
+          ),
+        },
+        retryAllowed: false,
+      })
+    })
+
+    it('offers Try again once the other tab’s time has passed, and says now', async () => {
+      const world = newWorld(openTab())
+      const other = world.browser.open()
+      expect(await holdCrossTabLock(setupLock(TAB, READER), other.locks)).toBe(
+        'taken'
       )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      try {
+        const out = await newKey(world, createSessionKeyStore(db))
+        expect(out.op!.view).toMatchObject({ retryAllowed: false })
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(15 * 60_000 + 1)
+        })
+        expect(out.op!.view).toMatchObject({
+          kind: 'progress',
+          failure: {
+            title: 'Not sent',
+            detail:
+              'Quick tips are being set up in another Quilltip tab. Finish there, or try again here now.',
+          },
+          retryAllowed: true,
+        })
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('notes the key it sends, so Add money never chooses it again', async () => {
