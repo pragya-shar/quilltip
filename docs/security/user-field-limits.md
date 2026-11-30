@@ -43,3 +43,43 @@ What to do with a count above zero:
   profile form asks for a shorter one at the next save.
 - Any other count: report it before any change; no write path can produce
   it today.
+
+## Copies in other tables
+
+Some rows keep a copy of a user's profile photo address or name, taken
+from the user row when the row is written. A copy is never written from a
+request value.
+
+| Table                                      | Copied fields                                              | Written by                                                                                                                                                                          |
+| ------------------------------------------ | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `articles`                                 | `authorAvatar`, `authorName`                               | `articles:createArticle` and the draft path in `convex/articles.ts`, from the author's row                                                                                          |
+| `readingRoomArticles`                      | `authorName`                                               | `convex/lib/readingRoomIndex.ts`, from the article's copy                                                                                                                           |
+| `highlights`                               | `userAvatar`, `userName`                                   | `highlights:createHighlight`, from the reader's row                                                                                                                                 |
+| `tips`, `highlightTips`                    | `tipperAvatar`, `tipperName`, `authorAvatar`, `authorName` | tip preparation (`convex/lib/chain/tipPrepare.ts`) and tab tips (`convex/lib/chain/tabLedger.ts`), from both users' rows; a name copy is the name, or the handle when there is none |
+| `articleTipIntents`, `highlightTipIntents` | the same four                                              | No current write path; older rows only                                                                                                                                              |
+
+`userFieldLimits:countUserCopiesOverLimit` is a read-only check of these
+copies. Per table, it counts the rows and the rows whose copy is above the
+limit: 512 characters for a photo address, 80 for a name (the longest a
+current write accepts). It prints counts and the limits only: no value, id,
+name or address.
+
+```bash
+npx convex run userFieldLimits:countUserCopiesOverLimit
+```
+
+The same rules apply as for the user row check: the owner decides who runs
+it and on which deployment.
+
+### Are new copies bounded?
+
+Only when the user row they come from is. Every copy site reads the
+current user row, and the limits apply when a user row is written. A user
+row stored before the limits can still hold a longer photo address or
+name, and a copy taken from it today is as long. So new copies are bounded
+once no user row is above a limit: run `countUserFieldsOverLimit` first.
+
+The smallest fix, if that count is above zero: one approved data step that
+clears each user row's photo address above the limit (the user uploads it
+again), and names above 80 are shortened only with the owner's decision.
+A copy already stored keeps its value until its row is written again.

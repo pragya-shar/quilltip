@@ -142,3 +142,134 @@ export const countUserFieldsOverLimit = internalAction({
     return { limits: { ...USER_FIELD_LIMITS }, counts }
   },
 })
+
+/**
+ * Copies of a user's profile photo address or name kept in other tables
+ * (#930 follow-up). Each copy is taken from the user row when its row is
+ * written, so a copy is as long as the user row was then. `avatar` copies
+ * are held to the profile photo limit; `name` copies (`name`, or the handle
+ * when there is no name) to the sign-up name limit, the longest any write
+ * accepts. docs/security/user-field-limits.md lists the copy sites.
+ */
+export const USER_COPY_FIELDS = {
+  articles: { authorAvatar: 'avatar', authorName: 'name' },
+  readingRoomArticles: { authorName: 'name' },
+  highlights: { userAvatar: 'avatar', userName: 'name' },
+  articleTipIntents: {
+    tipperAvatar: 'avatar',
+    authorAvatar: 'avatar',
+    tipperName: 'name',
+    authorName: 'name',
+  },
+  highlightTipIntents: {
+    tipperAvatar: 'avatar',
+    authorAvatar: 'avatar',
+    tipperName: 'name',
+    authorName: 'name',
+  },
+  tips: {
+    tipperAvatar: 'avatar',
+    authorAvatar: 'avatar',
+    tipperName: 'name',
+    authorName: 'name',
+  },
+  highlightTips: {
+    tipperAvatar: 'avatar',
+    authorAvatar: 'avatar',
+    tipperName: 'name',
+    authorName: 'name',
+  },
+} as const satisfies Record<string, Record<string, 'avatar' | 'name'>>
+
+export const USER_COPY_LIMITS = {
+  avatar: PROFILE_AVATAR_MAX_LENGTH,
+  name: SIGN_UP_NAME_MAX_LENGTH,
+} as const
+
+type CopyTable = keyof typeof USER_COPY_FIELDS
+const COPY_TABLES = Object.keys(USER_COPY_FIELDS) as CopyTable[]
+const copyTable = v.union(
+  v.literal('articles'),
+  v.literal('readingRoomArticles'),
+  v.literal('highlights'),
+  v.literal('articleTipIntents'),
+  v.literal('highlightTipIntents'),
+  v.literal('tips'),
+  v.literal('highlightTips')
+)
+const copyCounts = v.object({
+  rows: v.number(),
+  over: v.record(v.string(), v.number()),
+})
+type CopyCounts = typeof copyCounts.type
+
+/** One page of one copy table, counted. Called by `countUserCopiesOverLimit`. */
+export const userCopyLimitPage = internalQuery({
+  args: { table: copyTable, cursor: v.union(v.string(), v.null()) },
+  returns: v.object({
+    counts: copyCounts,
+    continueCursor: v.string(),
+    isDone: v.boolean(),
+  }),
+  handler: async (ctx, { table, cursor }) => {
+    const fields = USER_COPY_FIELDS[table] as Record<string, 'avatar' | 'name'>
+    const page = await ctx.db
+      .query(table)
+      .paginate({ cursor, numItems: USER_LIMIT_PAGE_SIZE })
+    const counts: CopyCounts = {
+      rows: 0,
+      over: Object.fromEntries(Object.keys(fields).map((f) => [f, 0])),
+    }
+    for (const row of page.page) {
+      counts.rows += 1
+      for (const [field, kind] of Object.entries(fields)) {
+        const value = (row as Record<string, unknown>)[field]
+        if (typeof value === 'string' && value.length > USER_COPY_LIMITS[kind])
+          counts.over[field]! += 1
+      }
+    }
+    return {
+      counts,
+      continueCursor: page.continueCursor,
+      isDone: page.isDone,
+    }
+  },
+})
+
+/**
+ * Every copy table, page by page: per table, its rows and the rows above
+ * the limit in each copied field. Counts and limits only.
+ *
+ *   npx convex run userFieldLimits:countUserCopiesOverLimit
+ */
+export const countUserCopiesOverLimit = internalAction({
+  args: {},
+  returns: v.object({
+    limits: v.object({ avatar: v.number(), name: v.number() }),
+    tables: v.record(v.string(), copyCounts),
+  }),
+  handler: async (ctx) => {
+    const tables: Record<string, CopyCounts> = {}
+    for (const table of COPY_TABLES) {
+      const total: CopyCounts = { rows: 0, over: {} }
+      let cursor: string | null = null
+      for (;;) {
+        const page: {
+          counts: CopyCounts
+          continueCursor: string
+          isDone: boolean
+        } = await ctx.runQuery(internal.userFieldLimits.userCopyLimitPage, {
+          table,
+          cursor,
+        })
+        total.rows += page.counts.rows
+        for (const [field, n] of Object.entries(page.counts.over))
+          total.over[field] = (total.over[field] ?? 0) + n
+        if (page.isDone) break
+        cursor = page.continueCursor
+      }
+      tables[table] = total
+    }
+    return { limits: { ...USER_COPY_LIMITS }, tables }
+  },
+})
