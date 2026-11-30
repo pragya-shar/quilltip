@@ -9,7 +9,7 @@
  * - The token: the price belongs to the token the Tab contract moves, the
  *   network's native asset contract, committed per network
  *   (lib/payments/tokenSetting.ts).
- * - The amount: at most `AMOUNT_SLACK` times the reader's cents at that
+ * - The amount: at most 1.1 times (`AMOUNT_SLACK_TENTHS`) the reader's cents at that
  *   checked price.
  * - The writer: the payout address the article page was rendered with.
  *
