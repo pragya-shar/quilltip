@@ -547,12 +547,17 @@ test.describe('when it stops', () => {
   }) => {
     await authenticator(page, context, browserName)
     await open(page)
-    await page.evaluate(() =>
+    // Another tab, alive: its stamp, and the Web Lock it holds meanwhile.
+    await page.evaluate(() => {
       localStorage.setItem(
         'quilltip:first-tip',
         JSON.stringify({ tab: 'another-tab', at: Date.now() })
       )
-    )
+      void navigator.locks.request(
+        'quilltip:first-tip',
+        () => new Promise(() => {})
+      )
+    })
     await pressTip(page)
     await createPasskey(page)
     await expect(sheet(page)).toContainText(

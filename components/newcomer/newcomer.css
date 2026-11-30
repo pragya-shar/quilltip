@@ -88,6 +88,18 @@
   /* What stopped the last try, and that nothing was sent: neutral, never
    * the danger colour. It sits above the primary and takes no space until
    * it has words, so nothing moves under the reader's finger. */
+  /* The link to copy by hand, when copying did not work. 16px: no zoom on
+     iOS when it takes focus. */
+  .qt-newcomer__link-field {
+    width: 100%;
+    min-height: var(--qt-hit);
+    padding: 0 var(--qt-space-3);
+    font-size: 16px;
+    color: var(--qt-ink);
+    background: var(--qt-sunk);
+    border: 1px solid var(--qt-line);
+    border-radius: var(--qt-radius-control);
+  }
   .qt-newcomer__note {
     margin: 0;
     font-size: var(--qt-text-ui-s);

@@ -32,6 +32,10 @@ export type StartNote =
   | 'lost'
   /** The passkey's registration ran out of time: a new one is needed. */
   | 'timed-out'
+  /** The sheet could not start the tip (not the network): asks again. */
+  | 'not-started'
+  /** The challenge aged out and a new one came: one more tap. */
+  | 'tap-again'
 
 /** What the sheet shows. */
 export type View =
@@ -281,7 +285,7 @@ export function createFlow(deps: Deps) {
   /** Why prepare() failed, as the start sheet says it: offline only when
    * the network did not answer. */
   const prepareNote = (error: unknown): StartNote =>
-    failureOf(error) === 'network' ? 'offline' : 'failed'
+    failureOf(error) === 'network' ? 'offline' : 'not-started'
 
   /** The start sheet, or what stands in for it before the press. */
   const showStart = (note: StartNote | null) => {
@@ -378,12 +382,13 @@ export function createFlow(deps: Deps) {
       let gift = await askGift()
       // Sent, not yet confirmed: the bar keeps waiting, and the grant is
       // asked again until the server answers, less often past the limit.
+      let unanswered = false
       while (gift.ok === 'pending') {
         if (id !== runId) return
         // Asked long enough: the bar never sent this tip, so "not sent" is
         // true; Try again asks once more with the same key.
         if (now() - startedAt > GRANT_ASK_LIMIT_MS) {
-          gift = { ok: false, reason: 'network' }
+          unanswered = true
           break
         }
         if (barWaiting) barOpening(words.slow)
@@ -404,7 +409,10 @@ export function createFlow(deps: Deps) {
         return
       }
       barRefused()
-      set({ name: 'refused', reason: gift.reason })
+      set({
+        name: 'refused',
+        reason: unanswered || gift.ok !== false ? 'unanswered' : gift.reason,
+      })
       ui.open(intent!)
     } catch (error) {
       if (id !== runId) return
@@ -570,13 +578,17 @@ export function createFlow(deps: Deps) {
     create() {
       if (view.name !== 'start') return
       // Aged past what the server keeps: ask again; no prompt this press.
-      if (prepared && !signedInStart && now() - preparedAt > PREPARED_MAX_MS)
-        disposePrepared()
+      const aged =
+        Boolean(prepared) &&
+        !signedInStart &&
+        now() - preparedAt > PREPARED_MAX_MS
+      if (aged) disposePrepared()
       if (!prepared) {
         // Offline at open: this press asks again; no prompt without it.
         set({ name: 'preparing' })
         prepare().then(
-          () => showStart(null),
+          // This tap's permission went on the new challenge: one more tap.
+          () => showStart(aged ? 'tap-again' : null),
           (error) => set({ name: 'start', note: prepareNote(error) })
         )
         return

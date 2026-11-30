@@ -982,7 +982,8 @@ describe('the prepared challenge at the press', () => {
     await flush()
     expect(r.services.createPasskey).not.toHaveBeenCalled()
     expect(r.services.prepare).toHaveBeenCalledTimes(2)
-    expect(r.flow.get()).toEqual({ name: 'start', note: null })
+    // This tap went on the new challenge: one more tap, said so.
+    expect(r.flow.get()).toEqual({ name: 'start', note: 'tap-again' })
   })
 })
 
@@ -1059,7 +1060,7 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     }
     expect(seen).toEqual([
       { name: 'start', note: 'offline' },
-      { name: 'start', note: 'failed' },
+      { name: 'start', note: 'not-started' },
     ])
   })
 
@@ -1105,7 +1106,7 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
       bar: firstTip.get().phase,
       askedAfter: r.services.grantGift.mock.calls.length - asks,
     }).toEqual({
-      view: { name: 'refused', reason: 'network' },
+      view: { name: 'refused', reason: 'unanswered' },
       bar: 'refused',
       askedAfter: 0,
     })

@@ -382,7 +382,7 @@ export default function FirstTipBody({
             </div>
           </div>
         )
-      const network = view.reason === 'network'
+      const network = view.reason === 'network' || view.reason === 'unanswered'
       const phones = view.reason === 'phones-today'
       const tomorrow =
         view.reason === 'run-out' || view.reason === 'had-today' || phones
@@ -455,7 +455,7 @@ export default function FirstTipBody({
       // No challenge yet (offline, or another failure): the primary asks
       // again.
       const offlineFirst =
-        (note === 'offline' || note === 'failed') && !flow.prepared()
+        (note === 'offline' || note === 'not-started') && !flow.prepared()
       const waiting = view.name === 'preparing' || view.name === 'prompting'
       // Above what a first tip can be (an old link, a stale tab): the
       // amount stays as asked, the primary is off, and one sentence says
@@ -506,11 +506,15 @@ export default function FirstTipBody({
                         ? 'createFailed'
                         : note === 'exists'
                           ? 'exists'
-                          : note === 'lost'
-                            ? 'lost'
-                            : note === 'timed-out'
-                              ? 'timedOut'
-                              : 'offline'
+                          : note === 'not-started'
+                            ? 'notStarted'
+                            : note === 'tap-again'
+                              ? 'tapAgain'
+                              : note === 'lost'
+                                ? 'lost'
+                                : note === 'timed-out'
+                                  ? 'timedOut'
+                                  : 'offline'
                   ]
                 : ''}
             </p>
@@ -543,6 +547,11 @@ export default function FirstTipBody({
             {over ? (
               <Button variant="quiet" size="l" block onClick={close}>
                 {words.changeAmount}
+              </Button>
+            ) : null}
+            {note === 'not-started' ? (
+              <Button variant="quiet" size="l" block onClick={close}>
+                {words.keepReading}
               </Button>
             ) : null}
             {/* Signed in already: no sign-in, no other account to make. */}

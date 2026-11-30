@@ -6,7 +6,9 @@
 import type { GiftRefusal } from './services'
 
 /** Why the account is ready but the tip was not sent. */
-export type Refusal = GiftRefusal | 'device'
+/** 'unanswered': the grant had no answer within its bound; the tip never
+ * left this browser. */
+export type Refusal = GiftRefusal | 'device' | 'unanswered'
 
 export const words = {
   to: (writer: string) => `to ${writer}`,
@@ -71,6 +73,12 @@ export const words = {
   createFailed: 'That did not work. Nothing was sent.',
   exists: 'This phone has a passkey. Nothing was sent.',
   offline: 'You are offline. Nothing was sent.',
+  // A prepare refused for a reason that is not the network.
+  notStarted: 'This tip could not be started, so nothing was sent.',
+  // The challenge aged out: a new one came; WebKit needs a second tap.
+  tapAgain: 'Tap once more to create your passkey.',
+  // The in-app view's Copy link, when copying did not work.
+  copyFailed: 'Copying did not work. Copy this link:',
   // The sign-in found no account for the passkey made before.
   lost: 'This passkey is not linked to a Quilltip account. Make a new one to tip.',
   otherTabLead: 'Your account is opening in another tab.',
@@ -128,6 +136,7 @@ export const words = {
     paused: 'Practice money is paused right now, so the tip was not sent.',
     device:
       'This browser cannot tip with practice money, so the tip was not sent. If this is a private window, a normal one may work.',
+    unanswered: 'The tip was not sent.',
     'rate-limited':
       'Too many tries just now, so the tip was not sent. Try again in a few minutes.',
     price:

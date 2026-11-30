@@ -61,6 +61,8 @@ const FirstTipHandoff = FIRST_TIP
   ? dynamic(() => import('./FirstTipHandoff'), { ssr: false })
   : null
 const NO_FIRST_TIP: FirstTipState = { phase: 'idle' }
+/** A first tip the store ended unsent, its account made. */
+const FIRST_TIP_NOT_SENT = 'Your account is ready. The tip was not sent.'
 
 /** The sign-in intent builders and store: loaded on a signed-out press. */
 const intents = () => import('./signInIntent')
@@ -286,11 +288,22 @@ export function TipBar({
   // The store ended this article's first tip with nothing sent (no bar took
   // it in time, another line, another user's session): the bar says so
   // until the next press, which tips as usual.
-  const newcomerMissed =
+  const newcomerMissedNow =
     FIRST_TIP &&
     newcomer.phase === 'refused' &&
     newcomer.notSent === true &&
     newcomer.articleId === article.id
+  // Until the next tap or another line.
+  const [missedLine, setMissedLine] = useState<number | null>(null)
+  const lineAt = passage?.startOffset ?? null
+  useEffect(() => {
+    if (newcomerMissedNow) setMissedLine((at) => at ?? lineAt ?? -1)
+    else setMissedLine(null)
+    // Only when the store's end arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newcomerMissedNow])
+  const newcomerMissed =
+    newcomerMissedNow && (missedLine === null || missedLine === (lineAt ?? -1))
 
   // Set while a handed-over press waits for the controller's first phase,
   // so the bar does not flash idle between the two.
@@ -659,8 +672,7 @@ export function TipBar({
       ? state
       : taken
         ? { phase: 'other', words: label, amount: NO_AMOUNT, busy: false }
-        : (early.missed || tip.missed || newcomerMissed) &&
-            state.phase === 'idle'
+        : (early.missed || tip.missed) && state.phase === 'idle'
           ? {
               phase: 'other',
               words: MISSED_WORDS,
@@ -1047,7 +1059,7 @@ export function TipBar({
   useEffect(() => {
     setSaid(
       newcomerMissed
-        ? 'Your account is ready. The tip was not sent.'
+        ? FIRST_TIP_NOT_SENT
         : early.missed
           ? 'Nothing was sent. Tap to tip again.'
           : ''
@@ -1105,6 +1117,13 @@ export function TipBar({
           own={tip.unavailable === 'own-article'}
           onDone={onArrivalDone}
         />
+      ) : null}
+      {newcomerMissed && !peek ? (
+        // A first tip the store ended: the account and its practice money
+        // are there, the tip is not. The usual button stays under it.
+        <div className="qt-read__peek">
+          <span className="qt-read__peek-words">{FIRST_TIP_NOT_SENT}</span>
+        </div>
       ) : null}
       {peek ? (
         // The receipt peek: a quiet row, not an announcement. The tip
