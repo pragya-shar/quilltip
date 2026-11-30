@@ -54,6 +54,11 @@ export type TipControlProps = {
   /** Sends the chosen amount, or retries after a failure: the amount is
    * the one the button states (`buttonAmount`). */
   onTip: (amount: MoneyValue) => void
+  /** The amount (cents) a press made before the page scripts run may be
+   * held for (shell/earlyTip.ts): rendered as `data-early-tip` on the
+   * button. Only for the first paint; the caller stops passing it once it
+   * has taken any such press. */
+  earlyPress?: number
   /** After a tip that could not be confirmed here: the reader chose to
    * tip again (a new tip). Without it, no "Tip again" is offered. */
   onTipAgain?: () => void
@@ -124,6 +129,7 @@ export function TipControl({
   amounts,
   onAmountChange,
   onTip,
+  earlyPress,
   onTipAgain,
   onShowBalance,
   onAddMoney,
@@ -500,6 +506,7 @@ export function TipControl({
             className="qt-tip__button"
             aria-disabled={inert || undefined}
             aria-describedby={noteText ? noteId : undefined}
+            data-early-tip={earlyPress}
             onKeyDown={refuseRepeat}
             onClick={press}
           >
