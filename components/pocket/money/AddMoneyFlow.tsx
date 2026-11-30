@@ -284,7 +284,7 @@ export function AddMoneyFlow({
         .then(async (signed) => {
           // Cancelled while the wallet was open: never sent, and its
           // reservation goes.
-          if (!isCurrent(n)) return services.drop(prepared, reading.address!)
+          if (!isCurrent(n)) return services.drop(signed)
           setStep({
             at: 'adding',
             request,

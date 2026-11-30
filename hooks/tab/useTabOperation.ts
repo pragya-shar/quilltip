@@ -19,12 +19,10 @@
  */
 import {
   KeyReservationRefused,
-  cancelReservation,
   keysNotToReuse,
-  promoteReservation,
-  requestSettled,
-  reserveKey,
-  setupCheck,
+  openKeySetup,
+  requestFailed,
+  type KeySetup,
 } from '@/lib/addMoney/keyReservation'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -316,6 +314,8 @@ export function useTabOperation(ctx: TabOperationContext) {
       let sendsKey: string | null = null
       /** This browser's keys that are bound to an id. */
       let bound: ReadonlySet<string> = new Set()
+      /** Ledger time minus device time, ms, for a key setup. */
+      let ledgerOffset = 0
       switch (request.flow) {
         case 'tab-open':
         case 'tab-new-key': {
@@ -331,7 +331,8 @@ export function useTabOperation(ctx: TabOperationContext) {
             })
             return
           }
-          // One setup at a time across open pages, shared with Add money.
+          // The setup itself opens at the send, before the wallet: one setup
+          // at a time per reader, shared with Add money.
           const reservations = services.reservations()
           const localKeys = device.localKeys ?? []
           bound = new Set(
@@ -339,13 +340,6 @@ export function useTabOperation(ctx: TabOperationContext) {
               .filter((k) => k.keyIds.length > 0)
               .map((k) => k.publicKey.toLowerCase())
           )
-          const check = await setupCheck(
-            reservations,
-            config.tabContractId,
-            address,
-            async () => bound
-          )
-          if (check !== 'free') throw new KeyReservationRefused(check)
           // Never a key a request was sent for, from any path.
           const avoid = keysNotToReuse(
             reservations,
@@ -364,6 +358,8 @@ export function useTabOperation(ctx: TabOperationContext) {
             limitMs: services.keyStepLimitMs,
           })
           const latest = await services.latestLedger()
+          // The time bound and the setup's deadline follow the ledger.
+          ledgerOffset = latest.closedAt - services.now()
           const balanceAfter =
             request.flow === 'tab-open'
               ? addUnits(tab?.confirmedBalance ?? '0', request.amount)
@@ -436,69 +432,68 @@ export function useTabOperation(ctx: TabOperationContext) {
         },
         send: async (req, onStep) => {
           if (!sendsKey) return services.send(req, onStep)
-          // Reserved before the wallet opens, with the same note and lock
-          // as Add money: a key noted as sent is never sent again.
+          // The reader's key setup opens before the wallet, shared with Add
+          // money: one setup at a time per reader, in every tab.
           const deps = services.reservations()
-          const reserved = await reserveKey(deps, {
+          const opened = await openKeySetup(deps, {
             tab: config.tabContractId,
             reader: address,
-            source: req.source,
+            maxTime: req.maxTime,
+            ledgerOffset,
             bound: async () => bound,
-            request: {
-              publicKey: sendsKey,
-              hash: `request:${services.newRequestId()}`,
-              maxTime: req.maxTime,
-              // Not sent yet: it counts only while this page holds the key.
-              approving: true,
-            },
           })
-          if (reserved !== 'reserved') throw new KeyReservationRefused(reserved)
+          if (typeof opened === 'string')
+            throw new KeyReservationRefused(opened)
+          const setup: KeySetup = opened
           const key = sendsKey
-          let outcome: Awaited<ReturnType<TabServices['send']>>
-          let started = false
+          if (
+            keysNotToReuse(deps, config.tabContractId, address).has(
+              key.toLowerCase()
+            )
+          ) {
+            setup.leave()
+            throw new KeyReservationRefused('sent-elsewhere')
+          }
+          let sent = false
           try {
-            outcome = await services.send(req, (step) => {
-              // Sent from here on: the note counts even if this page
-              // closes. A note that cannot be marked stops the send here,
-              // before anything leaves.
-              if (step === 'sending') {
-                if (
-                  !promoteReservation(deps, config.tabContractId, address, key)
-                )
-                  throw new KeyReservationRefused('busy')
-                started = true
-              }
-              onStep?.(step)
+            const outcome = await services.send(req, onStep, async (hash) => {
+              // One step before the send: the setup is still open, and the
+              // note is written. Nothing is sent otherwise.
+              const answer = await setup.sent({
+                publicKey: key,
+                hash,
+                maxTime: req.maxTime,
+              })
+              if (answer !== 'sent') throw new KeyReservationRefused(answer)
+              sent = true
             })
+            if (outcome.status !== 'sent') {
+              // Refused before the network took it: definitely not sent.
+              if (sent) {
+                setup.notSent(key)
+                setup.end()
+              } else setup.leave()
+            }
+            return outcome
           } catch (error) {
-            // Stopped before the send (a refusal, or an error before it):
-            // the key is free again. After the send started it may have
-            // left: the note stays.
-            if (!started)
-              cancelReservation(deps, config.tabContractId, address, key)
+            // Stopped before the send: this attempt leaves the setup. After
+            // the note it may have left: the setup stays until its key is
+            // bound, or its deadline.
+            if (!sent) setup.leave()
             throw error
           }
-          // Not sent: the key is free again. Sent: the note stays until
-          // the key is bound or its request can no longer be confirmed.
-          if (outcome.status !== 'sent')
-            cancelReservation(deps, config.tabContractId, address, sendsKey)
-          return outcome
         },
         poll: async (hash, maxTime) => {
           const controller = new AbortController()
           abort.current = controller
           const result = await services.poll(hash, maxTime, controller.signal)
-          if (sendsKey && !controller.signal.aborted) {
-            const deps = services.reservations()
-            // Failed: never registered, so the key and the setup are free.
-            // Confirmed, or past its time bound: the setup is over.
-            if (result === 'FAILED')
-              cancelReservation(deps, config.tabContractId, address, sendsKey)
-            else requestSettled(deps, sendsKey, result)
-          }
+          // Failed: never registered. Its note goes and the setup ends.
+          if (sendsKey && result === 'FAILED' && !controller.signal.aborted)
+            requestFailed(services.reservations(), config.tabContractId, hash)
           return result
         },
-        nowSeconds: () => Math.floor(services.now() / 1000),
+        nowSeconds: () =>
+          Math.floor((services.now() + (sendsKey ? ledgerOffset : 0)) / 1000),
         onStep: (step) =>
           setRunning((r) =>
             r ? { ...r, step: step === 'preparing' ? 'simulating' : step } : r
@@ -593,11 +588,20 @@ export function useTabOperation(ctx: TabOperationContext) {
               ? FAILURE_COPY.noQuickTipsHere
               : error.result === 'busy'
                 ? FAILURE_COPY.quickTipsBusy
-                : error.result === 'confirming'
-                  ? FAILURE_COPY.quickTipsConfirming
-                  : FAILURE_COPY.quickTipsInProgress,
-          // Only a busy lock may work on a second try.
-          final: error.result !== 'busy',
+                : error.result === 'ended'
+                  ? FAILURE_COPY.quickTipsTooLate
+                  : error.result === 'not-noted'
+                    ? FAILURE_COPY.quickTipsNotSaved
+                    : error.result === 'confirming' ||
+                        error.result === 'this-page'
+                      ? FAILURE_COPY.quickTipsConfirming
+                      : FAILURE_COPY.quickTipsInProgress,
+          // A busy lock, a request out of time, or a note not saved may work
+          // on a second try.
+          final:
+            error.result !== 'busy' &&
+            error.result !== 'ended' &&
+            error.result !== 'not-noted',
         })
         return
       }
