@@ -38,11 +38,14 @@ The Tab also limits grants made through it, per reader, per key and per UTC
 day (below). A granted key lives at most 7 days. How many keys a reader gets,
 and re-keying a gift with no money, are limited by the server only.
 
-## The first grant: the passkey's session and the Tab's settlement
+## A new device key: the passkey's session
 
-The first grant (`practice.grantFirst`) registers a device key that spends
-the gift without the reader's own signature. The server takes that key only
-from a session the reader's passkey has just made:
+A grant that registers a new device key lets that key spend the gift
+without the reader's own signature. That is the first grant
+(`practice.grantFirst`), a gift that comes with a new key
+(`practice.grantDaily` with no live key), and a new key for the unspent gift
+(`practice.grantKey`) that is not a proven renewal. The server takes such a
+key only from a session the reader's passkey has just made:
 
 - the passkey controls the reader's account on this network, and the
   account signs in with that passkey only: no password or other sign-in
@@ -59,15 +62,21 @@ passkey sign-in makes a new session that passes. Two consequences:
   the deployed address. A deploy slower than 10 minutes costs the newcomer a
   second passkey prompt.
 - A synced passkey used on a second device moves its last use, so the first
-  device's session no longer passes. It signs in with the passkey again. The grant row keeps the
-  passkey's credential id (`credentialId`) next to the user, the device key,
-  the amount (the key's cap), the key's end (`validUntil`) and the request
-  time (`createdAt`).
+  device's session no longer passes. It signs in with the passkey again.
+
+The grant row keeps the passkey's credential id (`credentialId`) next to the
+user, the device key, the amount (the key's cap), the key's end
+(`validUntil`) and the request time (`createdAt`).
+
+A gift that raises a live granted key registers no key, and a proven renewal
+carries the old key's own signature, so neither needs this session.
+
+## The first grant and the Tab's settlement
 
 The first grant is also refused (`PRACTICE_PAUSED`) while the Tab's
 settlement is off (`SETTLEMENT_ENABLED` is not `true`, the readiness cause
 `settlement_off`). Later gifts and new keys for an unspent gift do not check
-the session or the settlement.
+the settlement.
 
 ## The signed-out offer
 

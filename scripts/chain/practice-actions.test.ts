@@ -1479,6 +1479,19 @@ describe('a new granted key for the unspent gift', () => {
     })
   }
 
+  it('a caller with no session id: a key for a new phone is SIGN_IN_AGAIN, with nothing sent', async () => {
+    const s = await setup()
+    await first(s.as)
+    await withGift(s)
+    const sent = node.sent.length
+    const bare = s.t.withIdentity({ subject: `${s.id}` })
+    const key = await outcome(
+      bare.action(api.practice.grantKey, { devicePublicKey: 'cd'.repeat(32) })
+    )
+    expect(key.code).toBe('SIGN_IN_AGAIN')
+    expect(node.sent.length).toBe(sent)
+  })
+
   it("keys the signed-in reader's own account with the presented device key, moves no money, and answers again with the same grant", async () => {
     const s = await setup()
     await first(s.as)
