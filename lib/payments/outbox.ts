@@ -34,6 +34,9 @@ export type SignedSubmit = {
   shareCode?: string
 }
 
+/** The pair state before a press's first signature (lib/payments/tip.ts). */
+export type SignBase = { keyId: number; writer: string; cumulative: string }
+
 export type OutboxEntry = {
   requestId: string
   userId: string
@@ -42,6 +45,17 @@ export type OutboxEntry = {
   amountCents: number
   /** Base units at the cached price, for the optimistic balance. */
   estimate: string
+  /** The price the press checked (lib/payments/signBounds.ts), and the
+   * contract id of the token it is for: the bounds the signer applies. */
+  priceUsd?: number
+  priceToken?: string
+  /** The payout address the article page was rendered with: the only
+   * writer this tip may be signed to. */
+  payTo?: string
+  /** The pair's cumulative before this press's first signature, with its
+   * key and writer: no later signature for this press goes above it plus
+   * the press's bound. */
+  signBase?: SignBase
   createdAt: number
   meta: TipMeta
   /** The share link the reader came from, saved at the press and sent
@@ -259,7 +273,8 @@ export function createOutbox(
           .filter((e) => e.submit)
           .map((e) => {
             // The share code goes too: it says whose link the reader came by.
-            const { shareCode: _code, ...rest } = e
+            // So does the payout address: nothing more is signed for it.
+            const { shareCode: _code, payTo: _payTo, ...rest } = e
             const submit = e.submit
               ? (({ shareCode: _c, ...s }) => s)(e.submit)
               : undefined

@@ -33,7 +33,7 @@ import { syncCollectedCents } from './balanceFigures'
 import { readChainEnv } from './env'
 import { isHexOfLength } from './ids'
 import type { ChainEventHandler, IndexedEvent } from './indexerStore'
-import { recordOutsideEvent } from './tabOutside'
+import { recordOutsideEvent, settledHere } from './tabOutside'
 import type { DebitBudget } from './tabLedger'
 import {
   adjustBaseUnitEarnings,
@@ -519,6 +519,21 @@ const tabSettled: ChainEventHandler = async (ctx, event) => {
   if (cumulative > accepted) {
     await recordOutsideEvent(ctx, event, {
       kind: 'settled_above_accepted',
+      tabAccountId: account._id,
+      keyId,
+      gross,
+      cumulative,
+      acceptedCumulative: accepted,
+      byWriter,
+    })
+  } else if (
+    byWriter === false &&
+    // The voucher as it was before this event: a settlement that is open
+    // for it keeps its link until the settler records the outcome.
+    !(await settledHere(ctx, event.doc, voucher))
+  ) {
+    await recordOutsideEvent(ctx, event, {
+      kind: 'settled_not_sent',
       tabAccountId: account._id,
       keyId,
       gross,

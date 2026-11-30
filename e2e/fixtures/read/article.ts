@@ -121,5 +121,10 @@ export const ARTICLE = {
   readTime: 6,
   updatedAt: Date.UTC(2026, 10, 26),
   contentVersion: 1,
-  author: { name: 'Tomás Reyes', username: WRITER, avatar: null },
+  author: {
+    name: 'Tomás Reyes',
+    username: WRITER,
+    avatar: null,
+    stellarAddress: 'GAJ3FMWXZYAD2CVD5MQSQNDRR6DQS3VBYXTCNKSLJVBX6NFE2KYAZMRH',
+  },
 }

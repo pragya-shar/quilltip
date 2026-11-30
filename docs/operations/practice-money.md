@@ -38,11 +38,56 @@ The Tab also limits grants made through it, per reader, per key and per UTC
 day (below). A granted key lives at most 7 days. How many keys a reader gets,
 and re-keying a gift with no money, are limited by the server only.
 
-## The first grant: the passkey's session and the Tab's settlement
+## A grant before the passkey account is deployed
 
-The first grant (`practice.grantFirst`) registers a device key that spends
-the gift without the reader's own signature. The server takes that key only
-from a session the reader's passkey has just made:
+A first grant can be reserved while the reader's passkey account is still
+being deployed; `practice.sendWhenDeployed` sends it once the deploy is
+recorded, checking every 15 seconds, 36 times (9 minutes, inside the
+reconciler's 10 minutes for a grant never signed).
+
+Two answers, two meanings:
+
+- `PRACTICE_PENDING`: the grant is reserved and the server sends it once
+  the deploy is recorded. The same device asking again gets the same answer
+  until it is sent or closed.
+- `PRACTICE_ACCOUNT_WAITING` ("Your account is still being set up."):
+  nothing is held. Ask again once the account is deployed.
+
+- Only for an account whose deploy is `pending` or `deploying` and that was
+  written at most 10 minutes ago (`UNDEPLOYED_ACCOUNT_MS`). An older one has
+  stalled: `PRACTICE_ACCOUNT_WAITING`.
+- At most 3 such grants are pending at once (`UNDEPLOYED_RESERVATIONS`).
+  Past that, `PRACTICE_ACCOUNT_WAITING`. With the default daily
+  budget (about 12 gifts), at least 9 stay for readers whose account is
+  deployed.
+- A deploy that failed with no automatic retry left gets
+  `PRACTICE_ACCOUNT_FAILED` ("Your account did not open. Try again."). A
+  waiting send whose deploy fails that way closes at the next check with the
+  same code and gives its amount back.
+- A failed deploy with an automatic retry still to come (`willRetry`; the
+  retries come after 5 s, 30 s, 2 min and 10 min) is not the end: a new
+  request gets `PRACTICE_ACCOUNT_WAITING` and holds nothing, and a waiting
+  send keeps waiting. The retries can take longer than the send's 9 minutes:
+  then the send closes as `PRACTICE_DEPLOY_WAIT` and gives its amount back,
+  and the caller sees no change (the sheet follows the account's stage).
+  Once the retry opens the account, a new request is sent at once (a
+  deployed account has no age limit), if its session still passes the
+  passkey's session rule below; otherwise it gets `SIGN_IN_AGAIN`.
+- At the send, the server checks again what may have changed while it
+  waited: practice money switched off, the Tab's old setting, a shared
+  treasury key, open alerts (read directly, not from the readiness row), the
+  treasury's floor, the account's address, and the session that consented
+  to the new key: if the reader signed out meanwhile, the reservation closes
+  with `SIGN_IN_AGAIN`, its amount goes back, and nothing is sent.
+
+## A new device key: the passkey's session
+
+A grant that registers a new device key lets that key spend the gift
+without the reader's own signature. That is the first grant
+(`practice.grantFirst`), a gift that comes with a new key
+(`practice.grantDaily` with no live key), and a new key for the unspent gift
+(`practice.grantKey`) that is not a proven renewal. The server takes such a
+key only from a session the reader's passkey has just made:
 
 - the passkey controls the reader's account on this network, and the
   account signs in with that passkey only: no password or other sign-in
@@ -55,19 +100,27 @@ from a session the reader's passkey has just made:
 Anything else gets `SIGN_IN_AGAIN`, with nothing reserved or counted. A
 passkey sign-in makes a new session that passes. Two consequences:
 
-- The 10 minutes include the passkey account's deploy, since the grant needs
-  the deployed address. A deploy slower than 10 minutes costs the newcomer a
+- The rule is checked when the grant is reserved, which can be before the
+  account's deploy (above). A request answered `PRACTICE_ACCOUNT_WAITING`,
+  or a reservation closed before its deploy, is asked again later; if that
+  is more than 10 minutes after the passkey step, it gets `SIGN_IN_AGAIN`: a
   second passkey prompt.
 - A synced passkey used on a second device moves its last use, so the first
-  device's session no longer passes. It signs in with the passkey again. The grant row keeps the
-  passkey's credential id (`credentialId`) next to the user, the device key,
-  the amount (the key's cap), the key's end (`validUntil`) and the request
-  time (`createdAt`).
+  device's session no longer passes. It signs in with the passkey again.
+
+The grant row keeps the passkey's credential id (`credentialId`) and the
+session (`sessionId`) next to the user, the device key, the amount (the key's cap), the key's end
+(`validUntil`) and the request time (`createdAt`).
+
+A gift that raises a live granted key registers no key, and a proven renewal
+carries the old key's own signature, so neither needs this session.
+
+## The first grant and the Tab's settlement
 
 The first grant is also refused (`PRACTICE_PAUSED`) while the Tab's
 settlement is off (`SETTLEMENT_ENABLED` is not `true`, the readiness cause
 `settlement_off`). Later gifts and new keys for an unspent gift do not check
-the session or the settlement.
+the settlement.
 
 ## The signed-out offer
 
@@ -85,12 +138,28 @@ first grant would pass the checks that do not depend on the reader:
   below the Tab's minimum deposit;
 - no practice alert is open;
 - there is a current price, and room for one gift in today's budget, the
-  total budget and one reader's caps.
+  total budget and one reader's daily cap;
+- signed in, the reader has not had a first grant (one that did not fail).
 
 Otherwise it answers `{ mode: 'none', giftCents: null }`. Of the Tab's
 readiness, the offer and the first grant read only `settlement_off`, from
 the setting on every call. The Tab's other readiness causes (its cached
 state, the settler, the acceptor) are checked by the tip itself.
+
+### When the offer says `grant` and the first grant still refuses
+
+The offer reads the stored state that does not depend on the reader. It can
+still say `grant` when the grant then refuses. The sheet's words for each:
+
+| Case                                                                                                                    | Why the offer cannot see it                                                                            | What the grant answers                                                       |
+| ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| The practice readiness row was computed for older settings or another treasury key                                      | The offer reads `ready` only; the grant also compares the row's fingerprint and age, then checks again | `PRACTICE_NOT_READY` if the new check fails                                  |
+| The treasury falls below its floor between checks                                                                       | The balance is read at send time only                                                                  | `PRACTICE_EMPTY`, said as "not available right now"                          |
+| The account is not made or not deployed: the per-caller sign-up limits (`passkeys`), or the sponsor's budget            | The offer is global and reads none of the sponsor's or the caller's counts                             | Sign-up refuses, or the deploy does not complete and the grant is never sent |
+| Two newcomers race for the last gift of the day                                                                         | The offer reads the budget; the reservation takes it                                                   | `PRACTICE_BUSY` for the second                                               |
+| The Tab's own daily grant cap is used up                                                                                | The offer does not read the contract                                                                   | `PRACTICE_BUSY` (the Tab's refusal 54)                                       |
+| The passkey account's deploy takes more than 10 minutes                                                                 | The session window starts at the passkey step                                                          | `SIGN_IN_AGAIN`: a second passkey prompt                                     |
+| A time-based condition changes while nothing is written: the price becomes stale, or a sent grant passes the index wait | A query is rerun when its data or settings change, not by the clock, so a cached `grant` can stay      | `PRACTICE_PRICE_UNAVAILABLE` or `PRACTICE_NOT_READY`                         |
 
 ## The gift and the Tab's minimum deposit
 

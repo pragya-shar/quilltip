@@ -55,6 +55,49 @@ const node = vi.hoisted(() => ({
   },
 }))
 
+/** When on, the send's own read of the open alerts sees one; the reservation's does not. */
+const alertAtSend = vi.hoisted(() => ({ on: false }))
+/** Runs right after a reservation is written, before the send's own checks. */
+const afterReserve = vi.hoisted(() => ({
+  run: null as
+    | null
+    | ((ctx: {
+        db: { delete: (id: never) => Promise<void> }
+      }) => unknown | Promise<unknown>),
+}))
+vi.mock('../../convex/practiceStore', async (importOriginal) => {
+  const m = (await importOriginal()) as Record<string, unknown>
+  const { internalMutation, internalQuery } =
+    await import('../../convex/_generated/server')
+  const { v } = await import('convex/values')
+  const real = (m.alertState as { _handler: (...a: unknown[]) => unknown })
+    ._handler
+  const realReserve = (m.reserve as { _handler: (...a: unknown[]) => unknown })
+    ._handler
+  return {
+    ...m,
+    reserve: internalMutation({
+      handler: async (ctx, args: never) => {
+        const r = await realReserve(ctx, args)
+        await afterReserve.run?.(ctx as never)
+        return r as never
+      },
+    }),
+    alertState: internalQuery({
+      args: { now: v.number() },
+      handler: async (ctx, args) =>
+        alertAtSend.on
+          ? {
+              unexplained: 1,
+              unindexed: 0,
+              unexplainedEvents: ['e1'],
+              unindexedHashes: [],
+            }
+          : (real(ctx, args) as never),
+    }),
+  }
+})
+
 /** Passkey registration's switch, as `passkeys.isRegistrationOpen` answers it. */
 const registration = vi.hoisted(() => ({ open: true }))
 vi.mock('../../convex/passkeys', async (importOriginal) => ({
@@ -327,6 +370,630 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
+})
+
+describe('a grant before the passkey account is deployed', () => {
+  /** The user has a passkey account row at READER, not yet deployed. */
+  async function notDeployed(
+    t: T,
+    stage: 'pending' | 'deploying' | 'failed' = 'pending',
+    createdAt = Date.now()
+  ) {
+    await t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      await ctx.db.patch(user._id, {
+        stellarAddress: null,
+        stellarAddressVerifiedAt: undefined,
+        stellarAddressVerifiedNetwork: undefined,
+      })
+      // The reader's own passkey row (`setup`), now not deployed.
+      const row = (await ctx.db
+        .query('passkeyCredentials')
+        .filter((q) => q.eq(q.field('userId'), user._id))
+        .first())!
+      await ctx.db.patch(row._id, {
+        account: {
+          ...row.account!,
+          contractId: READER,
+          stage,
+          attempts: 1,
+          updatedAt: Date.now(),
+        },
+        createdAt,
+      })
+    })
+  }
+  /** The deploy is recorded: the account is the user's verified address. */
+  async function deployed(t: T) {
+    await t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      const row = (await ctx.db.query('passkeyCredentials').first())!
+      await ctx.db.patch(row._id, {
+        account: { ...row.account!, stage: 'deployed' },
+      })
+      await ctx.db.patch(user._id, {
+        stellarAddress: READER,
+        stellarAddressVerifiedAt: Date.now(),
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+      })
+    })
+  }
+  const continuations = (t: T) =>
+    t.run(async (ctx) =>
+      (await ctx.db.system.query('_scheduled_functions').collect()).filter(
+        (f) => f.name.includes('sendWhenDeployed')
+      )
+    )
+
+  it('reserves at once, sends nothing, answers pending, and schedules the send', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t)
+    const g = await first(as)
+    expect(g.code).toBe('PRACTICE_PENDING')
+    const rows = await grants(t)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ status: 'pending', reader: READER })
+    expect(rows[0]!.txHash).toBeUndefined()
+    expect(node.sent).toEqual([])
+    expect(node.simulated).toEqual([])
+    expect(await continuations(t)).toHaveLength(1)
+    // Asking again: still pending, no second reservation, and still one
+    // continuation (the forced close depends on it).
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    expect(await grants(t)).toHaveLength(1)
+    expect(await continuations(t)).toHaveLength(1)
+  })
+
+  it('the session gone while the send waits: SIGN_IN_AGAIN on the row, its amount given back, nothing sent', async () => {
+    const { t, as, sessionId } = await setup()
+    await notDeployed(t)
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    const grantId = (await grants(t))[0]!._id
+    // The reader signs out: Convex Auth deletes the session.
+    await t.run((ctx) => ctx.db.delete(sessionId))
+    await deployed(t)
+    await t.action(internal.practice.sendWhenDeployed, {
+      grantId,
+      attempt: 2,
+    })
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'SIGN_IN_AGAIN',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
+  })
+
+  it('the continuation is scheduled 15 s after the reservation, and 15 s after each check that finds no deploy', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t)
+    await first(as)
+    const steps = async () =>
+      (await continuations(t)).map(
+        (f) =>
+          (f as unknown as { scheduledTime: number }).scheduledTime -
+          f._creationTime
+      )
+    const firstSteps = await steps()
+    expect(firstSteps).toHaveLength(1)
+    expect(Math.abs(firstSteps[0]! - 15_000)).toBeLessThan(1_000)
+    const grantId = (await grants(t))[0]!._id
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 1 })
+    const all = await steps()
+    expect(all).toHaveLength(2)
+    for (const d of all) expect(Math.abs(d - 15_000)).toBeLessThan(1_000)
+  })
+
+  it('the continuation sends only once the deploy is recorded, then the grant answers again', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t)
+    await first(as)
+    const grantId = (await grants(t))[0]!._id
+    // Not deployed yet: it waits and checks again.
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 1 })
+    expect(node.sent).toEqual([])
+    expect((await continuations(t)).length).toBeGreaterThanOrEqual(2)
+    await deployed(t)
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 2 })
+    expect(node.sent).toHaveLength(1)
+    expect(node.calls.find((c) => c.name === 'grant_session')).toBeDefined()
+    const row = (await grants(t))[0]!
+    expect(row.status).toBe('sent')
+    // The same browser asking again gets that grant.
+    const again = await first(as)
+    expect(again.code).toBe('ALLOWED')
+    expect(node.sent).toHaveLength(1)
+  })
+
+  it('a deploy that is not recorded within the wait closes the reservation and gives its amount back', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t, 'deploying')
+    await first(as)
+    const grantId = (await grants(t))[0]!._id
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 36 })
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_DEPLOY_WAIT',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
+  })
+
+  it('an account row that no longer names the reserved address closes it', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t)
+    await first(as)
+    const grantId = (await grants(t))[0]!._id
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('passkeyCredentials').first())!
+      await ctx.db.patch(row._id, {
+        account: { ...row.account!, stage: 'conflict' },
+      })
+    })
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 1 })
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_NOT_PASSKEY',
+    })
+    expect(node.sent).toEqual([])
+  })
+
+  it.each([
+    ['still being deployed', false],
+    ['deployed there, and verified', true],
+  ])(
+    'the account row moves to a new address while the send waits (%s): closed, nothing sent to either address',
+    async (_name, deployedThere) => {
+      const { t, as } = await setup()
+      await notDeployed(t)
+      await first(as)
+      const grantId = (await grants(t))[0]!._id
+      const moved = StrKey.encodeContract(Buffer.alloc(32, 8))
+      await t.run(async (ctx) => {
+        const row = (await ctx.db.query('passkeyCredentials').first())!
+        await ctx.db.patch(row._id, {
+          account: {
+            ...row.account!,
+            contractId: moved,
+            stage: deployedThere ? 'deployed' : 'pending',
+          },
+        })
+        if (deployedThere) {
+          const user = (await ctx.db.query('users').first())!
+          await ctx.db.patch(user._id, {
+            stellarAddress: moved,
+            stellarAddressVerifiedAt: Date.now(),
+            stellarAddressVerifiedNetwork: PASSPHRASE,
+          })
+        }
+      })
+      await t.action(internal.practice.sendWhenDeployed, {
+        grantId,
+        attempt: 2,
+      })
+      expect(await t.run((ctx) => ctx.db.get(grantId))).toMatchObject({
+        status: 'failed',
+        error: 'PRACTICE_NOT_PASSKEY',
+      })
+      expect(node.sent).toEqual([])
+      expect(node.calls.filter((c) => c.name === 'grant_session')).toEqual([])
+      expect(await given(t)).toEqual(['0'])
+    }
+  )
+
+  it.each([
+    ['the old Tab setting', 'TAB_PRE_GRANT_WASM', () => 'a'.repeat(64)],
+    [
+      'a treasury key shared with the settler',
+      'TAB_SETTLER_SECRET',
+      () => treasury.secret(),
+    ],
+  ])(
+    '%s set while the send waits for the deploy: the send is refused and the reservation closes',
+    async (_name, setting, value) => {
+      const { t, as } = await setup()
+      await notDeployed(t)
+      await first(as)
+      const grantId = (await grants(t))[0]!._id
+      await deployed(t)
+      vi.stubEnv(setting, value())
+      await t.action(internal.practice.sendWhenDeployed, {
+        grantId,
+        attempt: 2,
+      })
+      expect(node.sent).toEqual([])
+      expect(node.simulated).toEqual([])
+      expect((await grants(t))[0]).toMatchObject({
+        status: 'failed',
+        error: 'PRACTICE_NOT_READY',
+      })
+      expect(await given(t)).toEqual(['0'])
+    }
+  )
+
+  it.each([
+    [
+      'an unexplained grant on chain',
+      async (t: T) => {
+        await t.run((ctx) =>
+          ctx.db.insert('practiceUnexplained', {
+            eventId: 'e1',
+            txHash: 'f'.repeat(64),
+            event: 'gift_granted',
+            funder: treasury.publicKey(),
+            reader: READER,
+            amount: '1',
+            ledger: 1,
+            reason: 'no_record',
+            seenAt: Date.now(),
+          })
+        )
+      },
+    ],
+    [
+      'a sent grant never indexed past the wait',
+      async (t: T) => {
+        await t.run(async (ctx) => {
+          const user = (await ctx.db.query('users').first())!
+          const old = Date.now() - 31 * 60_000
+          await ctx.db.insert('practiceGrants', {
+            userId: user._id,
+            reader: READER,
+            kind: 'gift',
+            amount: '1',
+            day: new Date(old).toISOString().slice(0, 10),
+            status: 'sent',
+            txHash: 'e'.repeat(64),
+            createdAt: old,
+            updatedAt: old,
+          })
+        })
+      },
+    ],
+  ])(
+    '%s opened while the send waits, after a passing readiness check: the send is refused and the reservation closes',
+    async (_name, open) => {
+      const { t, as } = await setup()
+      expect(
+        (await t.action(internal.practice.checkReadiness, {}))?.ready
+      ).toBe(true)
+      await notDeployed(t)
+      expect((await first(as)).code).toBe('PRACTICE_PENDING')
+      const grantId = (await grants(t))[0]!._id
+      await open(t)
+      await deployed(t)
+      const simulated = node.simulated.length
+      await t.action(internal.practice.sendWhenDeployed, {
+        grantId,
+        attempt: 2,
+      })
+      expect(node.sent).toEqual([])
+      expect(node.simulated).toHaveLength(simulated)
+      expect(await t.run((ctx) => ctx.db.get(grantId))).toMatchObject({
+        status: 'failed',
+        error: 'PRACTICE_NOT_READY',
+      })
+    }
+  )
+})
+
+describe('the send checks again, and closes the reservation when it refuses', () => {
+  it('on the immediate path an alert seen at the send: PRACTICE_NOT_READY, the reservation closed at once and its amount given back', async () => {
+    const { t, as } = await setup()
+    alertAtSend.on = true
+    try {
+      const g = await first(as)
+      expect(g.code).toBe('PRACTICE_NOT_READY')
+    } finally {
+      alertAtSend.on = false
+    }
+    expect(await grants(t)).toHaveLength(1)
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_NOT_READY',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
+  })
+
+  it.each([
+    ['the old Tab setting', 'TAB_PRE_GRANT_WASM', () => 'a'.repeat(64)],
+    [
+      'a treasury key shared with the settler',
+      'TAB_SETTLER_SECRET',
+      () => treasury.secret(),
+    ],
+  ])(
+    'on the immediate path %s set after the reservation: PRACTICE_NOT_READY, the reservation closed at once',
+    async (_name, setting, value) => {
+      const { t, as } = await setup()
+      afterReserve.run = () => vi.stubEnv(setting, value())
+      try {
+        expect((await first(as)).code).toBe('PRACTICE_NOT_READY')
+      } finally {
+        afterReserve.run = null
+      }
+      expect((await grants(t))[0]).toMatchObject({
+        status: 'failed',
+        error: 'PRACTICE_NOT_READY',
+      })
+      expect(await given(t)).toEqual(['0'])
+      expect(node.sent).toEqual([])
+    }
+  )
+
+  it('the grant records the session it was asked from', async () => {
+    const { t, as, sessionId } = await setup()
+    expect((await first(as)).code).toBe('ALLOWED')
+    expect((await grants(t))[0]!.sessionId).toBe(sessionId)
+  })
+
+  it('on the immediate path the session gone before the send: SIGN_IN_AGAIN, the reservation closed, its amount given back, nothing sent', async () => {
+    const { t, as, sessionId } = await setup()
+    afterReserve.run = (ctx) => ctx.db.delete(sessionId as never)
+    try {
+      expect((await first(as)).code).toBe('SIGN_IN_AGAIN')
+    } finally {
+      afterReserve.run = null
+    }
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'SIGN_IN_AGAIN',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
+  })
+
+  it('the wait is pinned: a check every 15 s, 36 checks, inside the 10 minutes after which an unsigned grant is failed', async () => {
+    const p = await import('../../convex/practice')
+    expect(p.DEPLOY_WAIT_STEP_MS).toBe(15_000)
+    expect(p.DEPLOY_WAIT_CHECKS).toBe(36)
+    expect(p.DEPLOY_WAIT_STEP_MS * p.DEPLOY_WAIT_CHECKS).toBeLessThan(
+      p.NO_HASH_AFTER_MS
+    )
+  })
+})
+
+describe('only a deploy under way, written minutes ago, holds a grant before the deploy', () => {
+  const MIN = 60_000
+  async function account(
+    t: T,
+    stage: 'pending' | 'deploying' | 'failed',
+    createdAt = Date.now(),
+    retrying?: boolean
+  ) {
+    await t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      await ctx.db.patch(user._id, {
+        stellarAddress: null,
+        stellarAddressVerifiedAt: undefined,
+        stellarAddressVerifiedNetwork: undefined,
+      })
+      // The reader's own passkey row (`setup`), now not deployed.
+      const row = (await ctx.db
+        .query('passkeyCredentials')
+        .filter((q) => q.eq(q.field('userId'), user._id))
+        .first())!
+      await ctx.db.patch(row._id, {
+        account: {
+          ...row.account!,
+          contractId: READER,
+          stage,
+          attempts: 1,
+          ...(retrying !== undefined ? { retrying } : {}),
+          updatedAt: createdAt,
+        },
+        createdAt,
+      })
+    })
+  }
+  /** `n` grants already held for other accounts that are not deployed. */
+  async function heldBeforeDeploy(t: T, n: number) {
+    await t.run(async (ctx) => {
+      for (let i = 0; i < n; i++) {
+        const other = await ctx.db.insert('users', {
+          username: `waiting${i}`,
+          email: `waiting${i}@example.test`,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+        await ctx.db.insert('practiceGrants', {
+          userId: other,
+          reader: StrKey.encodeContract(Buffer.alloc(32, 20 + i)),
+          kind: 'session',
+          amount: '392772977',
+          day: new Date().toISOString().slice(0, 10),
+          status: 'pending',
+          beforeDeploy: true,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+      }
+    })
+  }
+  const mine = (t: T) =>
+    t.run(async (ctx) =>
+      (await ctx.db.query('practiceGrants').collect()).filter(
+        (g) => g.reader === READER
+      )
+    )
+
+  it('the settings are pinned: ten minutes, three held', async () => {
+    const store = await import('../../convex/practiceStore')
+    expect(store.UNDEPLOYED_ACCOUNT_MS).toBe(10 * 60_000)
+    expect(store.UNDEPLOYED_RESERVATIONS).toBe(3)
+  })
+
+  it('a deploy that failed: PRACTICE_ACCOUNT_FAILED, nothing reserved or held', async () => {
+    const { t, as } = await setup()
+    await account(t, 'failed')
+    const g = await first(as)
+    expect(g.code).toBe('PRACTICE_ACCOUNT_FAILED')
+    expect(g.message).toBe('Your account did not open. Try again.')
+    expect(await grants(t)).toEqual([])
+    expect(await given(t)).toEqual([])
+  })
+
+  it('an account written more than ten minutes ago and still not deployed: told to wait, nothing held; just under: reserved', async () => {
+    const { t, as } = await setup()
+    await account(t, 'pending', Date.now() - 10 * MIN - 5_000)
+    const g = await first(as)
+    expect(g).toMatchObject({
+      code: 'PRACTICE_ACCOUNT_WAITING',
+      message: 'Your account is still being set up.',
+    })
+    expect(await grants(t)).toEqual([])
+    const s2 = await setup()
+    await account(s2.t, 'deploying', Date.now() - 10 * MIN + 5_000)
+    expect((await first(s2.as)).code).toBe('PRACTICE_PENDING')
+    expect(await grants(s2.t)).toHaveLength(1)
+    expect((await grants(s2.t))[0]!.beforeDeploy).toBe(true)
+  })
+
+  it('three grants held before their deploys: a fourth is told to wait and holds nothing; two: it is reserved', async () => {
+    const { t, as } = await setup()
+    await account(t, 'pending')
+    await heldBeforeDeploy(t, 3)
+    expect((await first(as)).code).toBe('PRACTICE_ACCOUNT_WAITING')
+    expect(await mine(t)).toEqual([])
+    const s2 = await setup()
+    await account(s2.t, 'pending')
+    await heldBeforeDeploy(s2.t, 2)
+    expect((await first(s2.as)).code).toBe('PRACTICE_PENDING')
+    expect(await mine(s2.t)).toHaveLength(1)
+  })
+
+  it('three pending grants of deployed readers do not count toward the cap: an account not deployed is still reserved', async () => {
+    const { t, as } = await setup()
+    await account(t, 'pending')
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 3; i++) {
+        const other = await ctx.db.insert('users', {
+          username: `deployed${i}`,
+          email: `deployed${i}@example.test`,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+        await ctx.db.insert('practiceGrants', {
+          userId: other,
+          reader: StrKey.encodeContract(Buffer.alloc(32, 40 + i)),
+          kind: 'session',
+          amount: '392772977',
+          day: new Date().toISOString().slice(0, 10),
+          status: 'pending',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+      }
+    })
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    expect(await mine(t)).toHaveLength(1)
+  })
+
+  it('with three held before their deploys, a deployed newcomer still gets the first grant within the budget', async () => {
+    // The budget is four gifts: three held, one left.
+    const { t, as } = await setup({
+      PRACTICE_DAILY_BUDGET_STROOPS: (392_772_977 * 4).toString(),
+    })
+    await heldBeforeDeploy(t, 3)
+    await t.run(async (ctx) => {
+      await ctx.db.insert('practiceDays', {
+        day: new Date().toISOString().slice(0, 10),
+        givenStroops: (392_772_977 * 3).toString(),
+      })
+    })
+    expect((await first(as)).code).toBe('ALLOWED')
+  })
+
+  it("before the deploy too, the first grant takes the key only from the passkey's own session", async () => {
+    const { t, as, id } = await setup()
+    await account(t, 'pending')
+    await t.run(async (ctx) => {
+      const row = (await ctx.db
+        .query('passkeyCredentials')
+        .filter((q) => q.eq(q.field('userId'), id))
+        .first())!
+      await ctx.db.patch(row._id, { lastUsedAt: row.lastUsedAt + 1 })
+    })
+    expect((await first(as)).code).toBe('SIGN_IN_AGAIN')
+    expect(await grants(t)).toEqual([])
+    const bare = await first(t.withIdentity({ subject: `${id}` }))
+    expect(bare.code).toBe('SIGN_IN_AGAIN')
+  })
+
+  it('before the deploy, a reservation records the passkey that made the session', async () => {
+    const { t, as } = await setup()
+    await account(t, 'pending')
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    expect((await grants(t))[0]).toMatchObject({
+      beforeDeploy: true,
+      credentialId: 'cred-reader1',
+    })
+  })
+
+  it('a failed deploy with a retry to come: PRACTICE_ACCOUNT_WAITING, nothing held; with none left: PRACTICE_ACCOUNT_FAILED', async () => {
+    const { t, as } = await setup()
+    await account(t, 'failed', Date.now(), true)
+    const g = await first(as)
+    expect(g).toMatchObject({
+      code: 'PRACTICE_ACCOUNT_WAITING',
+      message: 'Your account is still being set up.',
+    })
+    expect(await grants(t)).toEqual([])
+    expect(await given(t)).toEqual([])
+    const s2 = await setup()
+    await account(s2.t, 'failed', Date.now(), false)
+    expect((await first(s2.as)).code).toBe('PRACTICE_ACCOUNT_FAILED')
+  })
+
+  it('a waiting send whose deploy fails with a retry to come keeps waiting, and sends once the retry opens the account', async () => {
+    const { t, as } = await setup()
+    await account(t, 'pending')
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    const grantId = (await grants(t))[0]!._id
+    const setAccount = (patch: Record<string, unknown>) =>
+      t.run(async (ctx) => {
+        const row = (await ctx.db.query('passkeyCredentials').first())!
+        await ctx.db.patch(row._id, { account: { ...row.account!, ...patch } })
+      })
+    await setAccount({ stage: 'failed', retrying: true })
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 2 })
+    expect((await grants(t))[0]!.status).toBe('pending')
+    expect(node.sent).toEqual([])
+    await setAccount({ stage: 'deployed', retrying: false })
+    await t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      await ctx.db.patch(user._id, {
+        stellarAddress: READER,
+        stellarAddressVerifiedAt: Date.now(),
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+      })
+    })
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 3 })
+    expect(node.sent).toHaveLength(1)
+    expect((await grants(t))[0]!.status).toBe('sent')
+  })
+
+  it('a deploy that fails while the send waits: closed at the next check, its amount given back, and asked again: PRACTICE_ACCOUNT_FAILED', async () => {
+    const { t, as } = await setup()
+    await account(t, 'pending')
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    const grantId = (await grants(t))[0]!._id
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('passkeyCredentials').first())!
+      await ctx.db.patch(row._id, {
+        account: { ...row.account!, stage: 'failed' },
+      })
+    })
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 2 })
+    expect(await t.run((ctx) => ctx.db.get(grantId))).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_ACCOUNT_FAILED',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
+    expect((await first(as)).code).toBe('PRACTICE_ACCOUNT_FAILED')
+  })
 })
 
 describe('the treasury key is its own, and open alerts stop grants', () => {
@@ -1346,11 +2013,54 @@ describe('the signed-out offer', () => {
     expect(await offer(t)).toEqual(NONE)
   })
 
-  it("a reader's cap below one gift: none", async () => {
+  it("a reader's daily cap of exactly one gift: grant; one stroop less: none", async () => {
     const { t } = await ready({
+      PRACTICE_READER_DAILY_STROOPS: GIFT.toString(),
+    })
+    expect((await offer(t)).mode).toBe('grant')
+    const { t: t2 } = await ready({
       PRACTICE_READER_DAILY_STROOPS: (GIFT - BigInt(1)).toString(),
     })
+    expect(await offer(t2)).toEqual(NONE)
+  })
+
+  it('a sent grant never indexed past the wait: none; before the wait, or acknowledged: grant', async () => {
+    const { t, id } = await ready()
+    const at = (ms: number) =>
+      t.run((ctx) =>
+        ctx.db.insert('practiceGrants', {
+          userId: id,
+          reader: READER,
+          kind: 'gift',
+          amount: '1',
+          day: today(),
+          status: 'sent',
+          txHash: 'a'.repeat(64),
+          createdAt: ms,
+          updatedAt: ms,
+        })
+      )
+    const young = await at(Date.now() - 60_000)
+    expect((await offer(t)).mode).toBe('grant')
+    await t.run((ctx) => ctx.db.delete(young))
+    const old = await at(Date.now() - 31 * 60_000)
     expect(await offer(t)).toEqual(NONE)
+    await t.run((ctx) => ctx.db.patch(old, { alertAcknowledgedAt: Date.now() }))
+    expect((await offer(t)).mode).toBe('grant')
+  })
+
+  it('a signed-in reader who has had the first grant: none; signed out, or after a failed first grant: grant', async () => {
+    const { t, as } = await ready()
+    expect((await as.query(api.practiceOffer.offer, {})).mode).toBe('grant')
+    expect((await first(as)).code).toBe('ALLOWED')
+    expect(await as.query(api.practiceOffer.offer, {})).toEqual(NONE)
+    expect((await offer(t)).mode).toBe('grant')
+    await t.run(async (ctx) => {
+      for (const g of await ctx.db.query('practiceGrants').collect()) {
+        await ctx.db.patch(g._id, { status: 'failed' })
+      }
+    })
+    expect((await as.query(api.practiceOffer.offer, {})).mode).toBe('grant')
   })
 
   // The offer and the first grant read the same state the same way: a
@@ -1478,6 +2188,42 @@ describe('a new granted key for the unspent gift', () => {
       })
     })
   }
+
+  it('a key for a new phone records the session that consented, and is refused at the send once it is gone', async () => {
+    const s = await setup()
+    await first(s.as)
+    await withGift(s)
+    const ok = await outcome(
+      s.as.action(api.practice.grantKey, { devicePublicKey: 'cd'.repeat(32) })
+    )
+    expect(ok.code).toBe('ALLOWED')
+    const keyRow = (await grants(s.t)).find((g) => g.kind === 'key')!
+    expect(keyRow.sessionId).toBe(s.sessionId)
+    const sent = node.sent.length
+    afterReserve.run = (ctx) => ctx.db.delete(s.sessionId as never)
+    try {
+      const gone = await outcome(
+        s.as.action(api.practice.grantKey, { devicePublicKey: 'ce'.repeat(32) })
+      )
+      expect(gone.code).toBe('SIGN_IN_AGAIN')
+    } finally {
+      afterReserve.run = null
+    }
+    expect(node.sent.length).toBe(sent)
+  })
+
+  it('a caller with no session id: a key for a new phone is SIGN_IN_AGAIN, with nothing sent', async () => {
+    const s = await setup()
+    await first(s.as)
+    await withGift(s)
+    const sent = node.sent.length
+    const bare = s.t.withIdentity({ subject: `${s.id}` })
+    const key = await outcome(
+      bare.action(api.practice.grantKey, { devicePublicKey: 'cd'.repeat(32) })
+    )
+    expect(key.code).toBe('SIGN_IN_AGAIN')
+    expect(node.sent.length).toBe(sent)
+  })
 
   it("keys the signed-in reader's own account with the presented device key, moves no money, and answers again with the same grant", async () => {
     const s = await setup()
