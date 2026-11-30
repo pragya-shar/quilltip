@@ -25,7 +25,6 @@ import {
 import { isArticleListingReady } from '../../convex/lib/articleListingReady'
 import {
   RANKING_ROWS_PER_ARTICLE,
-  TEST_ACCOUNT_LIMIT,
   rankingWindow,
   type RankingKey,
   type RankingRules,
@@ -177,10 +176,8 @@ export function compare818(files: CompareFiles): string[] {
     `Articles listed: ${articles.length}. Tip rows: ${tipRows.length} article, ${passageRows.length} passage. Test accounts: ${flagged.length}.`,
   ]
   for (const [variant, rules] of VARIANTS) {
-    const testIds =
-      rules.excludeTestAccounts && flagged.length <= TEST_ACCOUNT_LIMIT
-        ? new Set(flagged)
-        : null
+    // Rule T holds at any number of flagged accounts (#923).
+    const testIds = rules.excludeTestAccounts ? new Set(flagged) : null
     const tallies = new Map<string, RankingTally>()
     const detail = new Map<string, string>()
     for (const a of rankingWindow(articles, keyOf)) {

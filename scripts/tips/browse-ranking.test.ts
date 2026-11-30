@@ -18,7 +18,6 @@ import type { Id } from '../../convex/_generated/dataModel'
 import {
   RANKING_ROWS_PER_ARTICLE,
   RANKING_WINDOW,
-  TEST_ACCOUNT_LIMIT,
 } from '../../convex/lib/browseRanking'
 import {
   CONVEX_BYTES_READ_LIMIT,
@@ -26,6 +25,8 @@ import {
   RANKING_BYTE_BUDGET,
   RANKING_BYTE_RESERVE,
   RANKING_DOCUMENT_RESERVE,
+  RANKING_DOCUMENTS_PER_ARTICLE,
+  RANKING_USERS_PER_ARTICLE,
   readRankingTallies,
 } from '../../convex/lib/rankingReads'
 import { COUNTED, KINDS, type Kind } from '../ranking/tipKinds'
@@ -357,27 +358,50 @@ describe('browse ranking through the listing (#818)', () => {
     })
   })
 
-  it('drops rule T visibly above 200 flagged accounts', async () => {
+  it('keeps rule T at any number of flagged accounts (#923)', async () => {
     const t = newTest()
+    const writer = await user(t, 'writer')
     const qa = await user(t, 'qa', true)
-    for (let i = 0; i < TEST_ACCOUNT_LIMIT; i++) await user(t, `qa${i}`, true)
-    const id = await article(t, qa, 'qa-article', 1)
-    await tips(t, id, qa, PAID)
+    // Far more flagged accounts than the old limit of 200.
+    for (let i = 0; i < 250; i++) await user(t, `qa${i}`, true)
+    const own = await article(t, qa, 'qa-article', 1)
+    await tips(t, own, writer, PAID)
+    const tipped = await article(t, writer, 'qa-tipped', 2)
+    await tips(t, tipped, qa, PAID, 3)
     const featured = await list(t, { view: 'featured' })
-    expect(slugs(featured)).toEqual(['qa-article'])
-    expect(featured.browseMeta).toEqual({ testAccountsIncomplete: true })
+    // Neither counts: the fallback list, and no flag that drops the rule.
+    expect(featured.browseMeta).toEqual({ featuredFallback: true })
+    expect(
+      await t.query(api.articles.getRankingOrder, {
+        articleIds: [own, tipped],
+        view: 'featured',
+        sort: 'newest',
+      })
+    ).toEqual({ order: [], featured: [] })
   })
 
-  it('keeps rule T at exactly 200 flagged accounts', async () => {
-    const t = newTest()
-    const qa = await user(t, 'qa', true)
-    for (let i = 0; i < TEST_ACCOUNT_LIMIT - 1; i++)
-      await user(t, `qa${i}`, true)
-    const id = await article(t, qa, 'qa-article', 1)
-    await tips(t, id, qa, PAID)
+  it('reads no user before the budget check (#923)', async () => {
+    // Flagged accounts whose rows alone pass the whole read limit: read up
+    // front, they would fail the listing.
+    const t = newTest({ bytesRead: RANKING_BYTE_RESERVE + 64 * 1024 })
+    const big = 'x'.repeat(60 * 1024)
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 150; i++)
+        await ctx.db.insert('users', {
+          username: `qa${i}`,
+          email: `qa${i}@example.test`,
+          bio: big,
+          isTestAccount: true,
+          createdAt: T0,
+          updatedAt: T0,
+        })
+    })
+    const writer = await user(t, 'writer')
+    const id = await article(t, writer, 'only', 1)
+    await tips(t, id, await user(t, 'reader'), PAID)
     const featured = await list(t, { view: 'featured' })
-    expect(slugs(featured)).toEqual(['qa-article']) // the fallback list
-    expect(featured.browseMeta).toEqual({ featuredFallback: true })
+    expect(slugs(featured)).toEqual(['only'])
+    expect(featured.browseMeta).toEqual({})
   })
 
   it('the listing loads when the read budget runs low; the rest is outside the window', async () => {
@@ -842,7 +866,7 @@ describe('the read budget of the ranking (#818)', () => {
     expect(RANKING_BYTE_RESERVE).toBe(8 * MiB)
   })
 
-  it('fits the worst case of both tables and the flagged users in the budget', () => {
+  it('fits the worst case of both tables and the users it checks in the budget', () => {
     // Full rows as the schema defines them today; a schema change moves
     // these numbers and fails here until the pin is checked again.
     const tipRow = getConvexSize(
@@ -861,13 +885,22 @@ describe('the read budget of the ranking (#818)', () => {
     })
     expect([RANKING_WINDOW, RANKING_ROWS_PER_ARTICLE]).toEqual([20, 50])
     const rowsPerArticle = RANKING_ROWS_PER_ARTICLE + 1
+    // Rule T reads the writer and one tipper per row, each by ID (#923).
+    expect(RANKING_USERS_PER_ARTICLE).toBe(rowsPerArticle + 1)
+    expect(RANKING_DOCUMENTS_PER_ARTICLE).toBe(
+      rowsPerArticle + RANKING_USERS_PER_ARTICLE
+    )
     const worst =
-      RANKING_WINDOW * rowsPerArticle * Math.max(tipRow, passageRow) +
-      (TEST_ACCOUNT_LIMIT + 1) * userRow
-    expect(worst).toBe(6_406_956)
+      RANKING_WINDOW *
+      (rowsPerArticle * Math.max(tipRow, passageRow) +
+        RANKING_USERS_PER_ARTICLE * userRow)
+    expect(worst).toBe(7_225_820)
     expect(worst).toBeLessThanOrEqual(RANKING_BYTE_BUDGET)
-    const documents =
-      RANKING_WINDOW * rowsPerArticle + TEST_ACCOUNT_LIMIT + 1 + RANKING_WINDOW
+    // The guard lets one more article start while the reserve is left.
+    expect(RANKING_DOCUMENT_RESERVE).toBeGreaterThanOrEqual(
+      RANKING_DOCUMENTS_PER_ARTICLE
+    )
+    const documents = RANKING_WINDOW * RANKING_DOCUMENTS_PER_ARTICLE
     expect(documents).toBeLessThanOrEqual(
       CONVEX_DOCUMENTS_READ_LIMIT - RANKING_DOCUMENT_RESERVE
     )

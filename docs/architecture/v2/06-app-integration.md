@@ -318,12 +318,14 @@ of the trending score count tips by `countsAsPaid`, with these settings:
 The listing sets flags in `browseMeta` when a count is not exact: the read
 budget cut the window short (`rankingWindowShort`; the articles left out sort
 as outside the window), an article has more than 50 tip rows
-(`rankingIncomplete`), or more than 200 test accounts are flagged
-(`testAccountsIncomplete`; test accounts then count for that request). The
+(`rankingIncomplete`). The
 flags reach the client; no screen shows them to the reader today (not built).
 Listing cards show no tip count.
 
-Ranking ignores test accounts, so an article's place in a ranked view can
+Test accounts are left out at any number of them: the ranking reads the flag of
+the writer and of each tipper of the rows it reads, by ID and inside the read
+budget. The `testAccountsIncomplete` field stays in the answer's shape and is
+no longer set. Because ranking ignores test accounts, an article's place in a ranked view can
 differ from what its own tip figure suggests. The reading-room scan gets the
 window's order from `articles.getRankingOrder`, which returns article IDs
 only, never a count or a score, and applies it with the same function as the

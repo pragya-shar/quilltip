@@ -26,8 +26,6 @@
 export const RANKING_WINDOW = 20
 /** Tip rows counted per article, across `tips` and `highlightTips`. */
 export const RANKING_ROWS_PER_ARTICLE = 50
-/** Flagged test accounts read per request; above it rule T is dropped. */
-export const TEST_ACCOUNT_LIMIT = 200
 
 export type RankingRules = {
   /** Rule T: ignore test accounts as writers and as tippers. */
@@ -60,7 +58,10 @@ export type RankingMeta = {
   rankingWindowShort?: boolean
   /** At least one article has more tip rows than the bound. */
   rankingIncomplete?: boolean
-  /** More flagged accounts than TEST_ACCOUNT_LIMIT: rule T was dropped. */
+  /**
+   * No longer set (#923): rule T is checked per row and holds at any number
+   * of flagged accounts. Kept so the answer's shape does not change.
+   */
   testAccountsIncomplete?: boolean
 }
 

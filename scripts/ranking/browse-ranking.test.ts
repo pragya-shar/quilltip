@@ -12,7 +12,6 @@ import {
   RANKING_ROWS_PER_ARTICLE,
   RANKING_WINDOW,
   SHIPPED_RANKING_RULES,
-  TEST_ACCOUNT_LIMIT,
   compareNewest,
   needsTipRanking,
   rankingWindow,
@@ -76,11 +75,7 @@ describe('which tips rank an article', () => {
       includePassageTips: true,
     })
     expect(Object.isFrozen(SHIPPED_RANKING_RULES)).toBe(true)
-    expect([
-      RANKING_WINDOW,
-      RANKING_ROWS_PER_ARTICLE,
-      TEST_ACCOUNT_LIMIT,
-    ]).toEqual([20, 50, 200])
+    expect([RANKING_WINDOW, RANKING_ROWS_PER_ARTICLE]).toEqual([20, 50])
   })
 
   it('counts exactly the kinds the article page counts, in either table', () => {

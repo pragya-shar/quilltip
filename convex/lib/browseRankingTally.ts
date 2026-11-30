@@ -13,9 +13,10 @@ export type RankingTipRow = PaidFields & { tipperId: string }
 
 /**
  * Count one article's tips. `articleRows` and `passageRows` are the rows as
- * read (at most RANKING_ROWS_PER_ARTICLE + 1 together); `testAccountIds` is
- * null when the flagged set could not be read in full, which drops rule T.
- * A tipper not in the set counts, also when the user no longer exists.
+ * read (at most RANKING_ROWS_PER_ARTICLE + 1 together); `testAccountIds` holds
+ * the flagged accounts among the writer and these rows' tippers, or is null
+ * when rule T is off. A tipper not in the set counts, also when the user no
+ * longer exists.
  */
 export function tallyArticleTips(input: {
   authorId: string
