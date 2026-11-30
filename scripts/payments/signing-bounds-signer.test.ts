@@ -1,0 +1,615 @@
+// @vitest-environment happy-dom
+/**
+ * The real balance signer (`createSigner(...).send`) with a stand-in tab
+ * server, for the two kinds of reader: one whose balance is their own
+ * deposited money, and a practice reader spending a gift. In the browser
+ * both are the same path to the signer: a session key in this browser's
+ * key store, with an id the server names. Only the server knows which money
+ * a key spends, so the bounds cannot depend on it, and these tests show
+ * they do not: a prepare naming more than the bound or another writer, and
+ * a press priced for another token or at a price this browser refuses, are
+ * refused before anything is signed, and nothing reaches the server.
+ */
+import { IDBFactory } from 'fake-indexeddb'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  FakeTabServer,
+  PASSPHRASE,
+  READER,
+  SCOPE,
+  TAB,
+  WRITER_C,
+  WRITER_G,
+} from '../tab/helpers'
+import {
+  createLocalLedger,
+  createSessionKeyStore,
+  receiptLeafHex,
+} from '@/lib/stellar/v2/tab'
+import { createSigner } from '@/lib/payments/live/signer'
+import { maxAmountFor, notePrice } from '@/lib/payments/signBounds'
+import {
+  createOutbox,
+  type OutboxEntry,
+  type SignBase,
+} from '@/lib/payments/outbox'
+import { createSendQueue } from '@/lib/payments/send-queue'
+import type { JobStatus } from '@/lib/payments/tip-machine'
+import type { PreparedTabTip, SubmitTipArgs } from '@/lib/stellar/v2/tab'
+import { bytesToHex } from '@/lib/stellar/v2/tab/bytes'
+import { articleId, articleRef } from '@/lib/stellar/v2/ids'
+
+// The testnet native token: the shared vectors sign under testnet's passphrase.
+const TOKEN = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC'
+const OTHER_TOKEN = 'CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA'
+const PRICE = 0.127328
+const CENTS = 100
+const BOUND = maxAmountFor(CENTS, PRICE)
+/** The receipt's article, as Core derives it for the page's writer. */
+const ARTICLE = bytesToHex(articleId(WRITER_G, articleRef('article-1')))
+/** A refusal shaped as Convex sends it. */
+const refusal = (code: string) =>
+  Object.assign(new Error(code), { data: { code, message: null } })
+
+const KINDS = [
+  { kind: 'a reader spending their own deposited money', keyId: 0 },
+  { kind: 'a practice reader spending a gift', keyId: 1 },
+] as const
+
+beforeEach(() => {
+  // A fresh key store for each reader: keys never carry over.
+  globalThis.indexedDB = new IDBFactory()
+  vi.stubEnv('NEXT_PUBLIC_TAB_CONTRACT_ID', TAB)
+  vi.stubEnv('NEXT_PUBLIC_NETWORK_PASSPHRASE', PASSPHRASE)
+  // No override: the network's native token, committed per network.
+  vi.stubEnv('NEXT_PUBLIC_TOKEN_CONTRACT_ID', '')
+  localStorage.clear()
+})
+afterEach(() => {
+  vi.unstubAllEnvs()
+  localStorage.clear()
+})
+
+let n = 0
+function entryOf(over: Partial<OutboxEntry> = {}): OutboxEntry {
+  n += 1
+  return {
+    requestId: `req-${n}`,
+    userId: 'reader-user',
+    articleId: 'article-1',
+    passage: null,
+    amountCents: CENTS,
+    estimate: '0',
+    priceUsd: PRICE,
+    priceToken: TOKEN,
+    payTo: WRITER_G,
+    createdAt: Date.now(),
+    meta: { articleTitle: 'A', writerName: 'W', href: null },
+    ...over,
+  }
+}
+
+async function readerWithKey(keyId: number) {
+  const keys = createSessionKeyStore()
+  const key = await keys.generate(SCOPE)
+  await keys.bindKeyIds(SCOPE, [{ keyId, publicKey: key.info.publicKey }])
+  const server = new FakeTabServer(new Map([[keyId, key.info.publicKey]]))
+  return { server, signer: createSigner(READER) }
+}
+
+async function readerWithKeys(keyIds: number[]) {
+  const keys = createSessionKeyStore()
+  const map = new Map<number, string>()
+  for (const keyId of keyIds) {
+    const key = await keys.generate(SCOPE)
+    await keys.bindKeyIds(SCOPE, [{ keyId, publicKey: key.info.publicKey }])
+    map.set(keyId, key.info.publicKey)
+  }
+  return { server: new FakeTabServer(map), signer: createSigner(READER) }
+}
+
+const movedBy = (server: FakeTabServer) =>
+  [...server.pairs.values()].reduce((sum, p) => sum + p.cumulative, BigInt(0))
+
+/** The stand-in server's prepare, with what a server could name instead. */
+async function send(
+  keyId: number,
+  entry: OutboxEntry,
+  names: (fair: { amount: bigint; writer: string }) => {
+    amount: bigint
+    writer: string
+    articleId?: string
+    keyId?: number
+  } = (fair) => fair
+) {
+  const { server, signer } = await readerWithKey(keyId)
+  const calls = { prepare: 0, submit: 0, saved: 0, bases: [] as SignBase[] }
+  const fair = {
+    amount: (BOUND * BigInt(10)) / BigInt(11),
+    writer: WRITER_G,
+  }
+  const outcome = await signer.send(entry, keyId, {
+    prepareTip: async (): Promise<PreparedTabTip> => {
+      calls.prepare += 1
+      const named = names(fair)
+      return server.prepare({
+        keyId: named.keyId ?? keyId,
+        amount: named.amount,
+        writer: named.writer,
+        articleId: named.articleId ?? ARTICLE,
+      })
+    },
+    submitTip: async (args) => {
+      calls.submit += 1
+      return server.submit(args)
+    },
+    newRequestId: () => `req-next-${n}`,
+    saveSubmit: () => {
+      calls.saved += 1
+      return true
+    },
+    noteSignBase: (base) => {
+      calls.bases.push(base)
+      return true
+    },
+    renameRequest: () => {},
+    sleep: async () => {},
+  })
+  const moved = [...server.pairs.values()].reduce(
+    (sum, pair) => sum + pair.cumulative,
+    BigInt(0)
+  )
+  return { outcome, calls, moved }
+}
+
+for (const { kind, keyId } of KINDS) {
+  describe(`what the browser signs for ${kind}`, () => {
+    it('signs a tip inside the bounds, and it is accepted', async () => {
+      const { outcome, calls, moved } = await send(keyId, entryOf())
+      expect(outcome.kind).toBe('accepted')
+      expect(calls.submit).toBe(1)
+      expect(moved > BigInt(0)).toBe(true)
+    })
+
+    it('signs at the bound itself', async () => {
+      const { outcome } = await send(keyId, entryOf(), (fair) => ({
+        ...fair,
+        amount: maxAmountFor(CENTS, PRICE),
+      }))
+      expect(outcome).toMatchObject({ kind: 'accepted' })
+    })
+
+    it('refuses a prepare above the bound before signing; nothing moves', async () => {
+      const { outcome, calls, moved } = await send(
+        keyId,
+        entryOf(),
+        (fair) => ({ ...fair, amount: maxAmountFor(CENTS, PRICE) + BigInt(1) })
+      )
+      expect(outcome).toMatchObject({ kind: 'stopped', reason: 'above_limit' })
+      expect(calls.submit).toBe(0)
+      expect(calls.saved).toBe(0)
+      expect(moved).toBe(BigInt(0))
+    })
+
+    it('refuses a prepare to another writer before signing; nothing moves', async () => {
+      const { outcome, calls, moved } = await send(
+        keyId,
+        entryOf(),
+        (fair) => ({ ...fair, writer: WRITER_C })
+      )
+      expect(outcome).toMatchObject({ kind: 'stopped', reason: 'wrong_writer' })
+      expect(calls.submit).toBe(0)
+      expect(moved).toBe(BigInt(0))
+    })
+
+    it('refuses a press priced for another token before any prepare', async () => {
+      const { outcome, calls, moved } = await send(
+        keyId,
+        entryOf({ priceToken: OTHER_TOKEN })
+      )
+      expect(outcome).toMatchObject({ kind: 'stopped', reason: 'wrong_token' })
+      expect(calls.prepare).toBe(0)
+      expect(moved).toBe(BigInt(0))
+    })
+
+    it('refuses a price outside the fixed range before any prepare', async () => {
+      const { outcome, calls } = await send(keyId, entryOf({ priceUsd: 0.005 }))
+      expect(outcome).toMatchObject({
+        kind: 'stopped',
+        reason: 'price_out_of_bounds',
+      })
+      expect(calls.prepare).toBe(0)
+    })
+
+    it('refuses a price far from the one this browser remembers before any prepare', async () => {
+      notePrice(READER, PRICE, Date.now())
+      const { outcome, calls } = await send(
+        keyId,
+        entryOf({ priceUsd: PRICE / 1.6 })
+      )
+      expect(outcome).toMatchObject({
+        kind: 'stopped',
+        reason: 'price_out_of_bounds',
+      })
+      expect(calls.prepare).toBe(0)
+    })
+
+    it('refuses an entry with no writer from the page (an earlier build’s) before any prepare', async () => {
+      const { outcome, calls } = await send(
+        keyId,
+        entryOf({ payTo: undefined })
+      )
+      expect(outcome).toMatchObject({ kind: 'stopped', reason: 'wrong_writer' })
+      expect(calls.prepare).toBe(0)
+    })
+
+    it('refuses every tip before any prepare when an override names another token than the session prices', async () => {
+      vi.stubEnv('NEXT_PUBLIC_TOKEN_CONTRACT_ID', OTHER_TOKEN)
+      const { outcome, calls } = await send(keyId, entryOf())
+      expect(outcome).toMatchObject({ kind: 'stopped', reason: 'wrong_token' })
+      expect(calls.prepare).toBe(0)
+    })
+
+    it('refuses every tip before any prepare when the build’s token setting is malformed', async () => {
+      vi.stubEnv('NEXT_PUBLIC_TOKEN_CONTRACT_ID', 'xlm')
+      const { outcome, calls } = await send(keyId, entryOf())
+      expect(outcome).toMatchObject({ kind: 'stopped', reason: 'wrong_token' })
+      expect(calls.prepare).toBe(0)
+    })
+
+    it('signs one voucher for a press: a submit the server keeps but refuses never leads to a second', async () => {
+      const { server, signer } = await readerWithKey(keyId)
+      let prepares = 0
+      const outcome = await signer.send(entryOf(), keyId, {
+        prepareTip: async () => {
+          prepares += 1
+          return server.prepare({
+            keyId,
+            writer: WRITER_G,
+            amount: BOUND,
+            articleId: ARTICLE,
+          })
+        },
+        submitTip: async (args: SubmitTipArgs) => {
+          // Kept by the server, refused to the browser.
+          server.submit(args)
+          throw refusal('TAB_STALE_PREPARE')
+        },
+        newRequestId: () => `req-next-${n}`,
+        saveSubmit: () => true,
+        noteSignBase: () => true,
+        renameRequest: () => {},
+        sleep: async () => {},
+      })
+      expect(outcome).toMatchObject({
+        kind: 'refused',
+        code: 'TAB_STALE_PREPARE',
+      })
+      expect(prepares).toBe(1)
+      expect(movedBy(server) <= BOUND).toBe(true)
+    })
+
+    it('forgets a refused voucher: a later prepare that shows it as accepted stops the key', async () => {
+      const { server, signer } = await readerWithKey(keyId)
+      const deps = (submit: (args: SubmitTipArgs) => Promise<never>) => ({
+        prepareTip: async () =>
+          server.prepare({
+            keyId,
+            writer: WRITER_G,
+            amount: BOUND,
+            articleId: ARTICLE,
+          }),
+        submitTip: submit,
+        newRequestId: () => `req-next-${++n}`,
+        saveSubmit: () => true,
+        noteSignBase: () => true,
+        renameRequest: () => {},
+        sleep: async () => {},
+      })
+      await signer.send(
+        entryOf(),
+        keyId,
+        deps(async (args) => {
+          server.submit(args)
+          throw refusal('TAB_STALE_PREPARE')
+        })
+      )
+      const kept = movedBy(server)
+      const second = await signer.send(
+        entryOf(),
+        keyId,
+        deps(async (args) => server.submit(args) as never)
+      )
+      // The server's state holds a voucher this browser was told was
+      // refused: nothing more is signed on top of it.
+      expect(second.kind).not.toBe('accepted')
+      expect(movedBy(server)).toBe(kept)
+    })
+
+    it('resumes a press without a new signature: the same voucher, at most one', async () => {
+      const { server, signer } = await readerWithKey(keyId)
+      const outbox = createOutbox()
+      const reports: Array<[string, JobStatus]> = []
+      const binding = { userId: 'reader-user', readerAddress: READER }
+      let signedSubmits = 0
+      const q = createSendQueue(binding, {
+        context: () => ({ binding, signer, keyId }),
+        outbox,
+        convex: {
+          prepareTip: (async () =>
+            server.prepare({
+              keyId,
+              writer: WRITER_G,
+              amount: BOUND,
+              articleId: ARTICLE,
+            })) as never,
+          submitTip: (async (args: SubmitTipArgs) => {
+            signedSubmits += 1
+            try {
+              server.submit(args)
+            } catch {
+              // The same voucher again: already kept.
+            }
+            // Kept, then refused with a code this browser does not list.
+            throw refusal('TAB_TRY_LATER')
+          }) as never,
+        },
+        newRequestId: () => `fresh-${++n}`,
+        report: (id, job) => reports.push([id, job]),
+        lock: async (_name, fn) => ({ ran: true, value: await fn() }),
+        locksSupported: () => true,
+      })
+      const press = entryOf()
+      outbox.put(press)
+      for (let resume = 0; resume < 5; resume++) {
+        const current = outbox.list(binding.userId)[0]
+        if (!current) break
+        q.enqueue(current)
+        await q.idle()
+      }
+      // Every resume sent the one saved voucher again; none signed another.
+      expect(signedSubmits).toBeGreaterThan(1)
+      expect(movedBy(server) <= BOUND).toBe(true)
+      expect(reports.at(-1)?.[1]).toEqual({ status: 'checking' })
+    })
+
+    it('refuses a later signature for a press above its saved base plus the bound', async () => {
+      const { outcome, calls, moved } = await send(
+        keyId,
+        entryOf({
+          // A resumed press: its first signature was at cumulative 0.
+          signBase: { keyId, writer: WRITER_G, cumulative: '0' },
+        }),
+        (fair) => ({ ...fair, amount: BOUND + BigInt(1) })
+      )
+      expect(outcome).toMatchObject({ kind: 'stopped', reason: 'above_limit' })
+      expect(calls.submit).toBe(0)
+      expect(moved).toBe(BigInt(0))
+    })
+
+    it('saves the pair before the press’s first signature, from the ledger’s matched state', async () => {
+      const ok = await send(keyId, entryOf())
+      expect(ok.calls.bases).toEqual([
+        { keyId, writer: WRITER_G, cumulative: '0' },
+      ])
+    })
+
+    it('signs nothing when the press’s base cannot be saved', async () => {
+      const { server, signer } = await readerWithKey(keyId)
+      let submits = 0
+      const unsaved = await signer
+        .send(entryOf(), keyId, {
+          prepareTip: async () =>
+            server.prepare({
+              keyId,
+              writer: WRITER_G,
+              amount: BOUND,
+              articleId: ARTICLE,
+            }),
+          submitTip: async (args) => {
+            submits += 1
+            return server.submit(args)
+          },
+          newRequestId: () => `req-next-${n}`,
+          saveSubmit: () => true,
+          noteSignBase: () => false,
+          renameRequest: () => {},
+          sleep: async () => {},
+        })
+        .catch((error: { data?: { code?: string } }) => error.data?.code)
+      expect(unsaved).toBe('NOT_SENT')
+      expect(submits).toBe(0)
+    })
+
+    it('refuses a prepare under another key this browser holds than the press asked for', async () => {
+      const other = keyId === 0 ? 1 : 0
+      const { server, signer } = await readerWithKeys([keyId, other])
+      let submits = 0
+      const outcome = await signer.send(entryOf(), keyId, {
+        prepareTip: async () =>
+          server.prepare({
+            keyId: other,
+            writer: WRITER_G,
+            amount: BOUND,
+            articleId: ARTICLE,
+          }),
+        submitTip: async (args) => {
+          submits += 1
+          return server.submit(args)
+        },
+        newRequestId: () => `req-next-${n}`,
+        saveSubmit: () => true,
+        noteSignBase: () => true,
+        renameRequest: () => {},
+        sleep: async () => {},
+      })
+      expect(outcome).toMatchObject({ kind: 'stopped', reason: 'wrong_key' })
+      expect(submits).toBe(0)
+    })
+
+    it('refuses a receipt for another article than the one pressed', async () => {
+      const { outcome, calls } = await send(keyId, entryOf(), (fair) => ({
+        ...fair,
+        articleId: 'ab'.repeat(32),
+      }))
+      expect(outcome).toMatchObject({
+        kind: 'stopped',
+        reason: 'wrong_article',
+      })
+      expect(calls.submit).toBe(0)
+    })
+
+    for (const falseBase of [false, true])
+      it(`pays one bound when the page reloads between signing and saving (first prepare ${falseBase ? 'names a false base' : 'is honest'})`, async () => {
+        const { server, signer } = await readerWithKey(keyId)
+        const binding = { userId: 'reader-user', readerAddress: READER }
+        const press = entryOf()
+        const shared = createOutbox()
+        shared.put(press)
+        let poisoned = falseBase
+        let signedPrepare: PreparedTabTip | null = null
+        const prepare = () => {
+          const p = server.prepare({
+            keyId,
+            writer: WRITER_G,
+            amount: BOUND,
+            articleId: ARTICLE,
+          })
+          if (poisoned) {
+            poisoned = false
+            // A cumulative this browser never signed.
+            const before = BigInt(10) ** BigInt(12)
+            return {
+              ...p,
+              cumulativeBefore: before.toString(),
+              receipt: {
+                ...p.receipt,
+                cumulativeAfter: (before + BOUND).toString(),
+              },
+            }
+          }
+          signedPrepare = p
+          return p
+        }
+        const queueOver = (outbox: ReturnType<typeof createOutbox>) =>
+          createSendQueue(binding, {
+            context: () => ({ binding, signer, keyId }),
+            outbox,
+            convex: {
+              prepareTip: (async () => prepare()) as never,
+              submitTip: (async (args: SubmitTipArgs) =>
+                server.submit(args)) as never,
+            },
+            newRequestId: () => `fresh-${++n}`,
+            report: () => {},
+            lock: async (_name, fn) => ({ ran: true, value: await fn() }),
+            locksSupported: () => true,
+          })
+        // The first page signs, then goes away before the submit is saved:
+        // its saves of the submit fail, and nothing it removes is removed.
+        const dying = {
+          ...shared,
+          update: (id: string, patch: Partial<OutboxEntry>) => {
+            if (patch.submit) throw new Error('page closed')
+            return shared.update(id, patch)
+          },
+          remove: () => true,
+        } as ReturnType<typeof createOutbox>
+        const first = queueOver(dying)
+        first.enqueue(shared.list(binding.userId)[0]!)
+        await first.idle()
+        // The server shows the voucher it prepared as accepted, and
+        // prepares one more bound on top.
+        const leaf = receiptLeafHex(signedPrepare!.receipt)
+        const pair = server.pairs.get(`${keyId}|${WRITER_G}`)!
+        pair.leaves = [leaf]
+        pair.cumulative = BigInt(signedPrepare!.receipt.cumulativeAfter)
+        pair.seq = 1
+        // After the reload: a new page, the same stored entry.
+        const resumed = queueOver(createOutbox())
+        const kept = shared.list(binding.userId)[0]
+        expect(kept?.signBase).toEqual({
+          keyId,
+          writer: WRITER_G,
+          cumulative: '0',
+        })
+        resumed.enqueue(kept!)
+        await resumed.idle()
+        const settleable = [...server.accepted.values()].reduce(
+          (m, a) =>
+            BigInt(a.voucher.cumulative) > m ? BigInt(a.voucher.cumulative) : m,
+          BigInt(0)
+        )
+        expect(settleable <= BOUND).toBe(true)
+      })
+
+    it('refuses a resumed press under another key than its base', async () => {
+      const other = keyId === 0 ? 1 : 0
+      const { outcome, calls } = await send(
+        keyId,
+        entryOf({
+          signBase: { keyId: other, writer: WRITER_G, cumulative: '0' },
+        })
+      )
+      expect(outcome).toMatchObject({ kind: 'stopped', reason: 'above_limit' })
+      expect(calls.submit).toBe(0)
+    })
+
+    it('forgets a voucher only on a confirmed refusal: one the server may have accepted stays', async () => {
+      const { server, signer } = await readerWithKey(keyId)
+      const deps = (submit: (args: SubmitTipArgs) => Promise<never>) => ({
+        prepareTip: async () =>
+          server.prepare({
+            keyId,
+            writer: WRITER_G,
+            amount: BOUND,
+            articleId: ARTICLE,
+          }),
+        submitTip: submit,
+        newRequestId: () => `req-next-${++n}`,
+        saveSubmit: () => true,
+        noteSignBase: () => true,
+        renameRequest: () => {},
+        sleep: async () => {},
+      })
+      await signer.send(
+        entryOf(),
+        keyId,
+        deps(async (args) => {
+          server.submit(args)
+          // Not a confirmed refusal: a receipt exists for this reference.
+          throw refusal('TAB_DUPLICATE_REFERENCE')
+        })
+      )
+      // The next press, on top of the voucher the server did accept.
+      const second = await signer.send(
+        entryOf(),
+        keyId,
+        deps(async (args) => server.submit(args) as never)
+      )
+      expect(second.kind).toBe('accepted')
+    })
+
+    it('never forgets a committed voucher', async () => {
+      const ok = await send(keyId, entryOf())
+      expect(ok.outcome.kind).toBe('accepted')
+      const ledger = createLocalLedger()
+      const before = await ledger.read(SCOPE, keyId, WRITER_G)
+      const prepareId = before!.signed[0]!.prepareId
+      await ledger.forgetPending(SCOPE, keyId, WRITER_G, prepareId)
+      const after = await ledger.read(SCOPE, keyId, WRITER_G)
+      expect(after!.signed.map((e) => e.prepareId)).toContain(prepareId)
+      expect(after!.committed).toEqual(before!.committed)
+    })
+
+    it('refuses an override whose checksum is wrong, though it looks like a contract id', async () => {
+      const last = TOKEN.at(-1) === 'A' ? 'B' : 'A'
+      const bad = TOKEN.slice(0, -1) + last
+      vi.stubEnv('NEXT_PUBLIC_TOKEN_CONTRACT_ID', bad)
+      // The session priced that same id, and the press recorded it.
+      const { outcome, calls } = await send(keyId, entryOf({ priceToken: bad }))
+      expect(outcome).toMatchObject({ kind: 'stopped', reason: 'wrong_token' })
+      expect(calls.prepare).toBe(0)
+    })
+  })
+}
