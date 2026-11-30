@@ -15,23 +15,62 @@ import {
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 
+type Validator = {
+  kind: string
+  members?: Validator[]
+  element?: Validator
+}
+const tables = schema.tables as Record<
+  string,
+  { validator: { fields?: Record<string, Validator> } }
+>
+
 /** Field names of a schema table, from its validator. */
 function fieldsOf(table: string): string[] {
-  const def = (
-    schema.tables as Record<
-      string,
-      { validator: { fields?: Record<string, unknown> } }
-    >
-  )[table]
-  return Object.keys(def?.validator.fields ?? {})
+  return Object.keys(tables[table]?.validator.fields ?? {})
 }
 
+/** Whether a field can hold text: a string, or a union or array with one. */
+const holdsText = (v: Validator): boolean =>
+  v.kind === 'string' ||
+  (v.kind === 'union' && !!v.members?.some(holdsText)) ||
+  (v.kind === 'array' && !!v.element && holdsText(v.element))
+
 /**
- * Fields named like a copy that are not one, each with the reason. Anything
- * else named `…Avatar` or `…Name` outside `users` must be counted.
+ * A text field outside `users` whose name says it comes from a person: a
+ * user, author, tipper, writer, reader, owner, minter, creator, recipient
+ * or sender prefix; `Author` inside the name; an `Avatar`, `Name` or
+ * `Username` ending; a handle; or search grams built from those.
+ */
+const FROM_A_PERSON =
+  /^(user|author|tipper|writer|reader|owner|minter|creator|recipient|sender)|Author|Avatar|Name$|[Uu]sername|^grams$/
+
+/**
+ * Fields that match FROM_A_PERSON but are not a stored copy of user-row
+ * text, each with the reason. Anything else must be counted.
  */
 const NOT_COPIES: Record<string, string> = {
   'fileUploads.fileName': 'the uploaded file name, not a profile field',
+  'articles.writerNotes':
+    'the writer’s own notes on a draft, not user-row text',
+  'readingRoomArticles.grams':
+    'search grams derived from title, name and handle; empty above 1,024 characters (readingRoomIndex.ts)',
+  'readingRoomWriters.grams':
+    'search grams derived from name and handle; empty above 1,024 characters (readingRoomIndex.ts)',
+  'tips.onChainAuthorAddress': 'a Stellar address from the chain',
+  'tips.expectedAuthorAddress': 'a verified Stellar address',
+  'highlightTips.onChainAuthorAddress': 'a Stellar address from the chain',
+  'highlightTips.expectedAuthorAddress': 'a verified Stellar address',
+  'articleNFTs.ownerAddress': 'a Stellar address',
+  'articleNFTs.minterAddress': 'a Stellar address',
+  'articleNFTs.ownerEventId': 'a chain event id',
+  'chainArticles.authorAddress': 'a Stellar address',
+  'chainArticles.pendingAuthor': 'a Stellar address',
+  'tabAccounts.readerAddress': 'a Stellar address',
+  'tabReceipts.writerAddress': 'a Stellar address',
+  'tabVouchers.readerAddress': 'a Stellar address',
+  'tabVouchers.writerAddress': 'a Stellar address',
+  'tabClaims.recipient': 'a Stellar address',
 }
 
 describe('the copy tables (#930 follow-up)', () => {
@@ -41,22 +80,49 @@ describe('the copy tables (#930 follow-up)', () => {
         expect(fieldsOf(table), `${table}.${field}`).toContain(field)
   })
 
-  test('every field named like a copy of a photo or a name is counted', () => {
+  test('every text field that comes from a person is counted or listed with a reason', () => {
     const counted = new Set(
       Object.entries(USER_COPY_FIELDS).flatMap(([table, fields]) =>
         Object.keys(fields).map((field) => `${table}.${field}`)
       )
     )
-    const named = Object.keys(schema.tables)
+    const named = Object.keys(tables)
       .filter((table) => table !== 'users')
       .flatMap((table) =>
-        fieldsOf(table)
-          .filter((field) => /(Avatar|Name)$/.test(field))
-          .map((field) => `${table}.${field}`)
+        Object.entries(tables[table]!.validator.fields ?? {})
+          .filter(([field, v]) => holdsText(v) && FROM_A_PERSON.test(field))
+          .map(([field]) => `${table}.${field}`)
       )
-    expect(named.length).toBeGreaterThan(0)
     for (const name of named)
       expect(counted.has(name) || name in NOT_COPIES, name).toBe(true)
+    // Each exception is still in the schema and still matches the rule.
+    for (const name of Object.keys(NOT_COPIES))
+      expect(named, name).toContain(name)
+    // The rule finds the handle copies and the old handles.
+    for (const name of [
+      'articles.authorUsername',
+      'readingRoomArticles.authorUsername',
+      'highlights.articleAuthor',
+      'usernameHistory.username',
+      'usernameHistory.usernameLower',
+    ])
+      expect(named, name).toContain(name)
+  })
+
+  test('the pages and the actions are internal, and nothing in the module is public', async () => {
+    const exported = await import('../../convex/userFieldLimits')
+    const exposure: Record<string, string> = {}
+    for (const [name, value] of Object.entries(exported)) {
+      const fn = value as { isPublic?: boolean; isInternal?: boolean }
+      if (fn?.isPublic) exposure[name] = 'public'
+      else if (fn?.isInternal) exposure[name] = 'internal'
+    }
+    expect(exposure).toEqual({
+      userFieldLimitPage: 'internal',
+      countUserFieldsOverLimit: 'internal',
+      userCopyLimitPage: 'internal',
+      countUserCopiesOverLimit: 'internal',
+    })
   })
 })
 
@@ -68,10 +134,32 @@ describe('countUserCopiesOverLimit (#930 follow-up)', () => {
     // No schema: the rows hold only the fields the count reads.
     const t = convexTest({ modules, transactionLimits: true })
     const rows: Array<[string, Record<string, string>]> = [
-      ['articles', { authorAvatar: long(513), authorName: long(80) }],
-      ['articles', { authorAvatar: long(512), authorName: long(81) }],
-      ['readingRoomArticles', { authorName: long(81) }],
-      ['highlights', { userAvatar: long(513), userName: 'Reader' }],
+      [
+        'articles',
+        {
+          authorAvatar: long(513),
+          authorName: long(80),
+          authorUsername: long(30),
+        },
+      ],
+      [
+        'articles',
+        {
+          authorAvatar: long(512),
+          authorName: long(81),
+          authorUsername: long(31),
+        },
+      ],
+      [
+        'readingRoomArticles',
+        { authorName: long(81), authorUsername: long(31) },
+      ],
+      [
+        'highlights',
+        { userAvatar: long(513), userName: 'Reader', articleAuthor: long(31) },
+      ],
+      ['usernameHistory', { username: long(31), usernameLower: long(30) }],
+      ['usernameHistory', { username: long(30), usernameLower: long(31) }],
       ['tips', { tipperAvatar: long(513), authorAvatar: long(513) }],
       ['tips', { tipperName: long(81), authorName: long(81) }],
       ['tips', { tipperAvatar: long(512), tipperName: long(80) }],
@@ -85,11 +173,21 @@ describe('countUserCopiesOverLimit (#930 follow-up)', () => {
       internal.userFieldLimits.countUserCopiesOverLimit,
       {}
     )
-    expect(result.limits).toEqual({ avatar: 512, name: 80 })
+    expect(result.limits).toEqual({ avatar: 512, name: 80, handle: 30 })
     expect(result.tables).toEqual({
-      articles: { rows: 2, over: { authorAvatar: 1, authorName: 1 } },
-      readingRoomArticles: { rows: 1, over: { authorName: 1 } },
-      highlights: { rows: 1, over: { userAvatar: 1, userName: 0 } },
+      articles: {
+        rows: 2,
+        over: { authorAvatar: 1, authorName: 1, authorUsername: 1 },
+      },
+      readingRoomArticles: {
+        rows: 1,
+        over: { authorName: 1, authorUsername: 1 },
+      },
+      highlights: {
+        rows: 1,
+        over: { userAvatar: 1, userName: 0, articleAuthor: 1 },
+      },
+      usernameHistory: { rows: 2, over: { username: 1, usernameLower: 1 } },
       articleTipIntents: {
         rows: 1,
         over: {

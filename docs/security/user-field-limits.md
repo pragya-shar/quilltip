@@ -46,23 +46,24 @@ What to do with a count above zero:
 
 ## Copies in other tables
 
-Some rows keep a copy of a user's profile photo address or name, taken
-from the user row when the row is written. A copy is never written from a
-request value.
+Some rows keep a copy of a user's profile photo address, name or handle,
+taken from the user row, or from an article's copy, when the row is
+written. A copy is never written from a request value.
 
-| Table                                      | Copied fields                                              | Written by                                                                                                                                                                          |
-| ------------------------------------------ | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `articles`                                 | `authorAvatar`, `authorName`                               | `articles:createArticle` and the draft path in `convex/articles.ts`, from the author's row                                                                                          |
-| `readingRoomArticles`                      | `authorName`                                               | `convex/lib/readingRoomIndex.ts`, from the article's copy                                                                                                                           |
-| `highlights`                               | `userAvatar`, `userName`                                   | `highlights:createHighlight`, from the reader's row                                                                                                                                 |
-| `tips`, `highlightTips`                    | `tipperAvatar`, `tipperName`, `authorAvatar`, `authorName` | tip preparation (`convex/lib/chain/tipPrepare.ts`) and tab tips (`convex/lib/chain/tabLedger.ts`), from both users' rows; a name copy is the name, or the handle when there is none |
-| `articleTipIntents`, `highlightTipIntents` | the same four                                              | No current write path; older rows only                                                                                                                                              |
+| Table                                      | Copied fields                                                    | Written by                                                                                                                                                                          |
+| ------------------------------------------ | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `articles`                                 | `authorAvatar`, `authorName`, `authorUsername`                   | `articles:createArticle` and `articles:saveDraft`, from the author's row; `handles:changeHandle` rewrites `authorUsername`                                                          |
+| `readingRoomArticles`                      | `authorName`, `authorUsername`                                   | `convex/lib/readingRoomIndex.ts`, from the article's copies                                                                                                                         |
+| `highlights`                               | `userAvatar`, `userName`, `articleAuthor` (the article's handle) | `highlights:createHighlight`, from the reader's row and the article's copy                                                                                                          |
+| `tips`, `highlightTips`                    | `tipperAvatar`, `tipperName`, `authorAvatar`, `authorName`       | tip preparation (`convex/lib/chain/tipPrepare.ts`) and tab tips (`convex/lib/chain/tabLedger.ts`), from both users' rows; a name copy is the name, or the handle when there is none |
+| `articleTipIntents`, `highlightTipIntents` | the same four                                                    | No current write path; older rows only                                                                                                                                              |
+| `usernameHistory`                          | `username`, `usernameLower`                                      | `handles:changeHandle`: the handle a writer had before a rename, kept after the user row changes                                                                                    |
 
 `userFieldLimits:countUserCopiesOverLimit` is a read-only check of these
 copies. Per table, it counts the rows and the rows whose copy is above the
 limit: 512 characters for a photo address, 80 for a name (the longest a
-current write accepts). It prints counts and the limits only: no value, id,
-name or address.
+current write accepts) and 30 for a handle. It prints counts and the
+limits only: no value, id, name or address.
 
 ```bash
 npx convex run userFieldLimits:countUserCopiesOverLimit
@@ -71,15 +72,43 @@ npx convex run userFieldLimits:countUserCopiesOverLimit
 The same rules apply as for the user row check: the owner decides who runs
 it and on which deployment.
 
+Derived text, not counted:
+
+- `readingRoomArticles.grams` and `readingRoomWriters.grams` are search
+  tokens built from the title, the name and the handle
+  (`convex/lib/readingRoomIndex.ts`). Text above 1,024 characters gives no
+  grams and marks the row `oversized`, so they are capped at 1,024.
+
+Outside this check:
+
+- `authAccounts.providerAccountId` and the sign-up and reset rate-limit keys
+  hold the email as typed at sign-in, written by the auth library from the
+  request, not copied from the user row.
+- The Arweave record of a published article carries `authorUsername`. It
+  is stored outside the database and is permanent.
+
 ### Are new copies bounded?
 
-Only when the user row they come from is. Every copy site reads the
-current user row, and the limits apply when a user row is written. A user
-row stored before the limits can still hold a longer photo address or
-name, and a copy taken from it today is as long. So new copies are bounded
-once no user row is above a limit: run `countUserFieldsOverLimit` first.
+Only when the source they come from is. Every copy site reads the current
+user row, or an article's copy of it, and the limits apply when a user row
+is written. A user row stored before the limits can still hold a longer
+photo address, name or handle, and a copy taken from it today is as long.
+`usernameHistory` keeps old handles by design, so a user row within the
+limit now does not bound it. New copies are bounded once no user row is
+above a limit: run `countUserFieldsOverLimit` first.
 
 The smallest fix, if that count is above zero: one approved data step that
 clears each user row's photo address above the limit (the user uploads it
-again), and names above 80 are shortened only with the owner's decision.
-A copy already stored keeps its value until its row is written again.
+again). Names above 80 and handles above 30 are changed only with the
+owner's decision. A copy already stored keeps its value until its row is
+written again.
+
+### What to do with the copy counts
+
+- Two copies are read back where a reader sees them:
+  `readingRoomArticles.authorName` is copied from the article's copy, and
+  `highlights.userName` is shown when the user row has no name
+  (`convex/highlights.ts`, where highlights are listed). Both counts must be
+  zero, and that holds only after the limits are deployed and the user row
+  counts are zero; check them in that order.
+- Any other count above zero: report it before any change.

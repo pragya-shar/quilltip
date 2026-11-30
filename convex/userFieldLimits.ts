@@ -144,17 +144,30 @@ export const countUserFieldsOverLimit = internalAction({
 })
 
 /**
- * Copies of a user's profile photo address or name kept in other tables
- * (#930 follow-up). Each copy is taken from the user row when its row is
- * written, so a copy is as long as the user row was then. `avatar` copies
- * are held to the profile photo limit; `name` copies (`name`, or the handle
- * when there is no name) to the sign-up name limit, the longest any write
- * accepts. docs/security/user-field-limits.md lists the copy sites.
+ * Copies of a user's profile photo address, name or handle kept in other
+ * tables (#930 follow-up). Each copy is taken from the user row, or from an
+ * article's copy, when its row is written, so a copy is as long as the
+ * source was then. `avatar` copies are held to the profile photo limit;
+ * `name` copies (`name`, or the handle when there is no name) to the
+ * sign-up name limit, the longest any write accepts; `handle` copies, and
+ * the old handles kept after a rename, to the handle limit.
+ * docs/security/user-field-limits.md lists the copy sites.
  */
+type CopyKind = 'avatar' | 'name' | 'handle'
+
 export const USER_COPY_FIELDS = {
-  articles: { authorAvatar: 'avatar', authorName: 'name' },
-  readingRoomArticles: { authorName: 'name' },
-  highlights: { userAvatar: 'avatar', userName: 'name' },
+  articles: {
+    authorAvatar: 'avatar',
+    authorName: 'name',
+    authorUsername: 'handle',
+  },
+  readingRoomArticles: { authorName: 'name', authorUsername: 'handle' },
+  highlights: {
+    userAvatar: 'avatar',
+    userName: 'name',
+    articleAuthor: 'handle',
+  },
+  usernameHistory: { username: 'handle', usernameLower: 'handle' },
   articleTipIntents: {
     tipperAvatar: 'avatar',
     authorAvatar: 'avatar',
@@ -179,11 +192,12 @@ export const USER_COPY_FIELDS = {
     tipperName: 'name',
     authorName: 'name',
   },
-} as const satisfies Record<string, Record<string, 'avatar' | 'name'>>
+} as const satisfies Record<string, Record<string, CopyKind>>
 
 export const USER_COPY_LIMITS = {
   avatar: PROFILE_AVATAR_MAX_LENGTH,
   name: SIGN_UP_NAME_MAX_LENGTH,
+  handle: HANDLE_MAX_LENGTH,
 } as const
 
 type CopyTable = keyof typeof USER_COPY_FIELDS
@@ -192,6 +206,7 @@ const copyTable = v.union(
   v.literal('articles'),
   v.literal('readingRoomArticles'),
   v.literal('highlights'),
+  v.literal('usernameHistory'),
   v.literal('articleTipIntents'),
   v.literal('highlightTipIntents'),
   v.literal('tips'),
@@ -212,7 +227,7 @@ export const userCopyLimitPage = internalQuery({
     isDone: v.boolean(),
   }),
   handler: async (ctx, { table, cursor }) => {
-    const fields = USER_COPY_FIELDS[table] as Record<string, 'avatar' | 'name'>
+    const fields = USER_COPY_FIELDS[table] as Record<string, CopyKind>
     const page = await ctx.db
       .query(table)
       .paginate({ cursor, numItems: USER_LIMIT_PAGE_SIZE })
@@ -245,7 +260,11 @@ export const userCopyLimitPage = internalQuery({
 export const countUserCopiesOverLimit = internalAction({
   args: {},
   returns: v.object({
-    limits: v.object({ avatar: v.number(), name: v.number() }),
+    limits: v.object({
+      avatar: v.number(),
+      name: v.number(),
+      handle: v.number(),
+    }),
     tables: v.record(v.string(), copyCounts),
   }),
   handler: async (ctx) => {
