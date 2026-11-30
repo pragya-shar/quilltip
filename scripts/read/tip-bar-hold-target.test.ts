@@ -624,6 +624,48 @@ describe("the bar's own tip and its words", () => {
       )
     })
 
+  it('a new press clears the remembered id: a refused next tip does not take an earlier one for its own', () => {
+    // The bar's earlier tip is still being checked by the money layer.
+    render({ chosen: null, live: articleState({ phase: 'idle' }) })
+    act(() => vi.advanceTimersByTime(2000))
+    press()
+    render({
+      live: articleState({
+        phase: 'checking',
+        requestId: 'b1',
+        amount: money(100),
+      } as never),
+    })
+    act(() =>
+      paymentsStore.set({ pending: { [ARTICLE_ID as string]: [['b1']] } })
+    )
+    // The bar moves on; a new tip is refused before it gets an id.
+    render({ live: articleState({ phase: 'idle' }) })
+    act(() => vi.advanceTimersByTime(2000))
+    press()
+    render({
+      live: articleState({
+        phase: 'failed',
+        code: 'TAB_DAILY_LIMIT',
+        amount: money(100),
+      }),
+    })
+    expect(row()?.textContent).toContain(
+      'Your earlier tip is still being checked'
+    )
+  })
+
+  it("Sent's 3 s timer is cleared when the bar leaves", () => {
+    const tip = controller({
+      state: { phase: 'sent', requestId: 'r6', amount: money(100) },
+    })
+    render({ chosen: null, live: live(tip) })
+    act(() => root.unmount())
+    act(() => vi.advanceTimersByTime(4000))
+    expect(tip.reset).not.toHaveBeenCalled()
+    root = createRoot(host)
+  })
+
   it('one In Balance at a time, while the money layer checks and another tip is pending', () => {
     render({
       chosen: null,
