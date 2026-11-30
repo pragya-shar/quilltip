@@ -66,7 +66,9 @@ describe('replaceAddressInView', () => {
   })
 
   it('refuses another site’s address', () => {
-    expect(() => replaceAddressInView('https://example.org/write/k17')).toThrow()
+    expect(() =>
+      replaceAddressInView('https://example.org/write/k17')
+    ).toThrow()
     expect(window.location.pathname).toBe('/write/l-1')
   })
 })
