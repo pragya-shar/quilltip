@@ -15,8 +15,18 @@ import { READING_NODES, READING_NODE_ALIASES } from './sanitizeReadingDoc'
 
 type Json = Record<string, unknown>
 
-/** The largest list start the reader keeps (its dimension rule). */
-const READING_LIST_START_MAX = 10_000
+/** Bidirectional embedding, override and isolate characters. */
+const DIRECTION_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/g
+
+/** Sentences for what the reader would quietly change. */
+export const CAPTION_TOO_LONG =
+  'A caption is longer than 500 characters. Shorten it, then publish.'
+export const DESCRIPTION_TOO_LONG =
+  "A picture's description is longer than 500 characters, and it cannot be edited here. Remove the picture, then publish."
+/** Link words whose direction controls the reader strips: the same words,
+ * in another order. */
+export const reorderedSentence = (words: string) =>
+  `Readers would see the words “${words}” in a different order. Type the link's words again, then publish.`
 
 const isJson = (value: unknown): value is Json =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -185,7 +195,7 @@ const STYLES = new Map<string, string>([
 
 /** At most 40 characters, cut at a space where there is one. */
 export function snippet(text: string): string {
-  const flat = text.replace(/\s+/g, ' ').trim()
+  const flat = text.replace(DIRECTION_CONTROLS, '').replace(/\s+/g, ' ').trim()
   if (flat.length <= 40) return flat
   const cut = flat.slice(0, 39)
   const space = cut.lastIndexOf(' ')
@@ -249,7 +259,7 @@ function markWords(atom: Atom, kept: Set<string>): string {
 export function firstUnseen(
   content: unknown,
   reading: unknown
-): { words: string; picture: boolean } | null {
+): { words: string; picture: boolean; sentence?: string } | null {
   const a = atomsOf(content)
   const b = atomsOf(reading)
   let i = 0
@@ -277,8 +287,20 @@ export function firstUnseen(
   const other = at === i ? b[i] : undefined
   // The same words with fewer styles: the style is what is lost. Other
   // words, or none: the words are.
-  if (!other || other.type !== 'text' || other.text !== atom.text)
-    return { words: `the words “${snippet(atom.text ?? '')}”`, picture: false }
+  if (!other || other.type !== 'text' || other.text !== atom.text) {
+    // The same letters without their direction controls: readers see the
+    // words, in another order.
+    const reordered =
+      other?.type === 'text' &&
+      (atom.text ?? '').replace(DIRECTION_CONTROLS, '') === other.text
+    return reordered
+      ? {
+          words: `the words “${snippet(atom.text ?? '')}”`,
+          picture: false,
+          sentence: reorderedSentence(snippet(atom.text ?? '')),
+        }
+      : { words: `the words “${snippet(atom.text ?? '')}”`, picture: false }
+  }
   return { words: markWords(atom, new Set(other.marks)), picture: false }
 }
 
@@ -293,8 +315,8 @@ export function firstUnseenPart(
 /**
  * What a document asks that the reader would quietly change, in its own
  * sentence, or null: a caption or a description cut at 500
- * characters, a numbered list starting outside 1 to 10,000, or two links
- * on the same words.
+ * characters, or two links on the same words. (A list start the reader
+ * cannot use reads as 1 in the editor and on the page alike: no loss.)
  */
 export function readingProblem(content: unknown): string | null {
   const max = 500
@@ -305,29 +327,13 @@ export function readingProblem(content: unknown): string | null {
     const type = nodeType(node.type)
     const attrs = isJson(node.attrs) ? node.attrs : {}
     if (type === 'resizableImage') {
-      if (typeof attrs.title === 'string' && attrs.title.length > max)
-        return 'A caption is longer than 500 characters. Shorten it, then publish.'
-      if (typeof attrs.alt === 'string' && attrs.alt.length > max)
-        return 'The description is longer than 500 characters. Shorten it, then publish.'
-    }
-    if (
-      type === 'orderedList' &&
-      attrs.start !== undefined &&
-      attrs.start !== null &&
-      attrs.start !== 1
-    ) {
-      const start = attrs.start
-      const n =
-        typeof start === 'string' && /^\d{1,5}$/.test(start)
-          ? Number(start)
-          : start
-      if (
-        typeof n !== 'number' ||
-        !Number.isInteger(n) ||
-        n < 1 ||
-        n > READING_LIST_START_MAX
-      )
-        return `A numbered list starts at ${typeof start === 'number' || typeof start === 'string' ? snippet(String(start)) : 'a number it cannot use'}. Start it at a number from 1 to ${READING_LIST_START_MAX.toLocaleString('en-US')}, then publish.`
+      // Cut as the reader cuts (at 500); only words lost count, not spaces.
+      const cut = (value: unknown) =>
+        typeof value === 'string' &&
+        value.trim() !== '' &&
+        value.slice(0, max).trimEnd() !== value.trimEnd()
+      if (cut(attrs.title)) return CAPTION_TOO_LONG
+      if (cut(attrs.alt)) return DESCRIPTION_TOO_LONG
     }
     if (type === 'text' && Array.isArray(node.marks)) {
       const links = node.marks.filter(

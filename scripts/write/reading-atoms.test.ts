@@ -198,28 +198,27 @@ describe('what the reader would quietly change, said', () => {
       content: [{ type: 'listItem', content: [para(text('One'))] }],
     })
 
-  it('a caption or a description longer than 500 characters', () => {
+  it('a caption or a description longer than 500 characters, measured without its spaces', () => {
     expect(readingProblem(picture({ title: 'c'.repeat(501) }))).toBe(
       'A caption is longer than 500 characters. Shorten it, then publish.'
     )
     expect(readingProblem(picture({ alt: 'd'.repeat(501) }))).toBe(
-      'The description is longer than 500 characters. Shorten it, then publish.'
+      "A picture's description is longer than 500 characters, and it cannot be edited here. Remove the picture, then publish."
     )
     expect(readingProblem(picture({ title: 'c'.repeat(500) }))).toBeNull()
+    // Spaces are not words: only spaces, or a caption padded past 500.
+    expect(readingProblem(picture({ title: ' '.repeat(900) }))).toBeNull()
+    expect(
+      readingProblem(picture({ title: `${'c'.repeat(400)}${' '.repeat(400)}` }))
+    ).toBeNull()
   })
 
-  it('a numbered list starting outside 1 to 10,000', () => {
-    for (const [start, words] of [
-      [0, '0'],
-      [-3, '-3'],
-      [20_000, '20000'],
-      ['20000', '20000'],
-    ] as const)
-      expect(readingProblem(list(start))).toBe(
-        `A numbered list starts at ${words}. Start it at a number from 1 to 10,000, then publish.`
-      )
-    for (const start of [1, 3, '7', 10_000, null, undefined])
-      expect(readingProblem(list(start)), String(start)).toBeNull()
+  it('a numbered list from any start reads from 1 in the editor and on the page: not refused', () => {
+    for (const start of [0, -3, 20_000, '20000', 1, 3, null, undefined]) {
+      const doc = list(start)
+      expect(readingProblem(doc), String(start)).toBeNull()
+      expect(part(doc), String(start)).toBeNull()
+    }
   })
 
   it('two links on the same words', () => {
@@ -235,14 +234,16 @@ describe('what the reader would quietly change, said', () => {
     ).toBe('“Here” has two links. Keep one, then publish.')
   })
 
-  it('a link whose words hold a direction control changes the words readers see', () => {
+  it('a link whose words hold direction controls: readers see them in another order, said in its own sentence, quoted without the controls', () => {
     const doc = of(
       para(
-        text('‮flipped', [
+        text('\u202Eflipped\u202C', [
           { type: 'link', attrs: { href: 'https://example.org/' } },
         ])
       )
     )
-    expect(part(doc)).toBe('the words “‮flipped”')
+    expect(firstUnseen(doc, read(doc))?.sentence).toBe(
+      "Readers would see the words “flipped” in a different order. Type the link's words again, then publish."
+    )
   })
 })

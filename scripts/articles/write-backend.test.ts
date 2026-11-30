@@ -2071,8 +2071,12 @@ describe('a publish loses nothing a reader would see', () => {
       }),
       sources
     )
-    expect(result).toMatchObject({ ok: false, code: 'document-not-readable' })
-    expect((result as { part?: string }).part).toMatch(/^the words “/)
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'document-not-readable',
+      problem:
+        "Readers would see the words “flipped” in a different order. Type the link's words again, then publish.",
+    })
   })
 
   test('a type named like a built-in gives a coded refusal in words, never a function', async () => {
@@ -2101,7 +2105,7 @@ describe('a publish loses nothing a reader would see', () => {
     )
   })
 
-  test('what the reader would change refuses with its own sentence, through write.publish', async () => {
+  test('a numbered list from 0 (the earlier editor made one) publishes, and reads from 1 as the editor shows it', async () => {
     vi.stubEnv('CONVEX_CLOUD_URL', STORAGE)
     const w = await setup()
     const d = await w.writer.mutation(api.write.saveDraft, {
@@ -2119,6 +2123,30 @@ describe('a publish loses nothing a reader would see', () => {
         ],
       }),
     })
+    await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
+      id: d.id,
+      baseUpdatedAt: d.updatedAt,
+    })
+    const published = (await row(w, d.id))!
+    expect(published.published).toBe(true)
+    const list = (
+      published.content as { content: { type: string; attrs?: unknown }[] }
+    ).content.find((node) => node.type === 'orderedList')!
+    expect(list.attrs).toBeUndefined()
+  })
+
+  test('what the reader would change refuses with its own sentence, also through publishArticle; a refused picture keeps its own refusal', async () => {
+    vi.stubEnv('CONVEX_CLOUD_URL', STORAGE)
+    const w = await setup()
+    const caption = withNode({
+      type: 'resizableImage',
+      attrs: { src: upload('c'), title: 'c'.repeat(501) },
+    })
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Morning crossing',
+      content: caption,
+    })
     expect(
       await refusalOf(
         w.writer.mutation(api.write.publish, {
@@ -2130,9 +2158,27 @@ describe('a publish loses nothing a reader would see', () => {
     ).toMatchObject({
       code: 'document-not-readable',
       problem:
-        'A numbered list starts at 0. Start it at a number from 1 to 10,000, then publish.',
+        'A caption is longer than 500 characters. Shorten it, then publish.',
     })
-    expect((await row(w, d.id))!.published).toBe(false)
+    await w.t.run((ctx) => ctx.db.patch(d.id, { excerpt: 'A crossing.' }))
+    await expect(
+      w.writer.mutation(api.articles.publishArticle, { id: d.id })
+    ).rejects.toThrow(
+      'Cannot publish: A caption is longer than 500 characters. Shorten it, then publish. Nothing was published.'
+    )
+    // A picture from another site with a long caption: its own refusal.
+    expect(
+      publishedDocument(
+        withNode({
+          type: 'resizableImage',
+          attrs: {
+            src: 'https://tracker.example/p.png',
+            title: 'c'.repeat(501),
+          },
+        }),
+        sources
+      )
+    ).toEqual({ ok: false, code: 'image-not-allowed' })
   })
 
   test('a picture from another host keeps its own refusal', () => {

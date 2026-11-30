@@ -24,7 +24,7 @@ import {
   type ReadingSources,
 } from '@/lib/tiptap/sanitizeReadingDoc'
 import { canonicalJson } from './record'
-import { firstUnseenPart, readingProblem } from '@/lib/tiptap/readingAtoms'
+import { firstUnseen, readingProblem } from '@/lib/tiptap/readingAtoms'
 import { withoutDerivedAttrs } from './session'
 import { checkLimits, limitReason } from './limits'
 
@@ -85,9 +85,9 @@ export function readerShowsExactly(
 export function unseenPart(
   doc: JSONContent,
   sources: ReadingSources
-): string | null | 'too-large' {
+): ReturnType<typeof firstUnseen> | 'too-large' {
   try {
-    return firstUnseenPart(doc, sanitizeReadingDoc(doc, sources))
+    return firstUnseen(doc, sanitizeReadingDoc(doc, sources))
   } catch (error) {
     if (error instanceof DocumentTooLarge) return 'too-large'
     throw error
@@ -121,10 +121,15 @@ export function publishCheck(input: PublishInput): PublishCheck {
     const unseen = problem ? null : unseenPart(input.doc, input.sources)
     if (problem) say('not-readable', problem)
     else if (unseen === 'too-large') say('too-large', limitReason('nodes'))
+    else if (unseen?.sentence)
+      say(
+        'not-readable',
+        `${unseen.sentence} Open Read it to see what they would get.`
+      )
     else if (unseen)
       say(
         'not-readable',
-        `Readers would not see ${unseen}. Remove it, then publish. Open Read it to see what they would get.`
+        `Readers would not see ${unseen.words}. Remove it, then publish. Open Read it to see what they would get.`
       )
   }
 

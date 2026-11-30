@@ -186,15 +186,11 @@ export function publishedDocument(
     if (tooLargeError(error)) return { ok: false, code: 'document-too-large' }
     throw error
   }
-  // What the reader would quietly change (a cut caption, a list start it
-  // cannot use, two links on the same words), in its own sentence.
-  const problem = readingProblem(content)
-  if (problem) return { ok: false, code: 'document-not-readable', problem }
-  // The first part readers would not get. A picture dropped for its address:
-  // an upload with no storage origin to show it from is a missing setting;
-  // anything else is a picture the image rule (lib/security/imageSources)
-  // would not show. A listed host's picture needs no storage origin. Any
-  // other part (a picture in a table goes with the table): named.
+  // The first part readers would not get. A picture dropped for its address
+  // keeps its own refusal, whatever else is wrong with it: an upload with no
+  // storage origin to show it from is a missing setting; anything else is a
+  // picture the image rule (lib/security/imageSources) would not show. A
+  // listed host's picture needs no storage origin.
   const unseen = firstUnseen(content, reading)
   if (unseen?.picture)
     return {
@@ -203,6 +199,18 @@ export function publishedDocument(
         ? 'image-not-allowed'
         : 'storage-not-configured',
     }
+  // What the reader would quietly change (a cut caption, two links on the
+  // same words), in its own sentence.
+  const problem = readingProblem(content)
+  if (problem) return { ok: false, code: 'document-not-readable', problem }
+  // Words readers would see in another order: their own sentence.
+  if (unseen?.sentence)
+    return {
+      ok: false,
+      code: 'document-not-readable',
+      problem: unseen.sentence,
+    }
+  // Any other part (a picture in a table goes with the table): named.
   if (unseen)
     return { ok: false, code: 'document-not-readable', part: unseen.words }
   return { ok: true, content: reading }
