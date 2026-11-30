@@ -828,7 +828,7 @@ describe('a top-up waits for the index, and every grant that landed counts its c
   const days = (t: T) => t.run((ctx) => ctx.db.query('practiceDays').collect())
 
   for (const finished of [true, false]) {
-    it(`a grant at 23:59 ${finished ? 'sent' : 'still pending'} and not indexed: one at 00:01 is PRACTICE_PENDING and holds nothing; once seen, it goes`, async () => {
+    it(`a grant at 23:59 ${finished ? 'sent' : 'still pending'} and not indexed: one at 00:01 is PRACTICE_INDEX_WAITING and holds nothing; once seen, it goes`, async () => {
       const t = convexTest(schema, modules)
       const id = await started(t)
       const late = await reserve(t, args(id, { now: lateToday }))
@@ -847,7 +847,7 @@ describe('a top-up waits for the index, and every grant that landed counts its c
       expect(
         await outcome(reserve(t, args(id, { now: earlyTomorrow })))
       ).toEqual({
-        code: 'PRACTICE_PENDING',
+        code: 'PRACTICE_INDEX_WAITING',
         message:
           'Waiting for Stellar testnet to confirm your last practice money.',
       })
@@ -861,6 +861,29 @@ describe('a top-up waits for the index, and every grant that landed counts its c
       )
     })
   }
+
+  it('an acknowledged, never-indexed grant stops blocking and counts as landed: the next top-up sends one gift, not two', async () => {
+    const t = convexTest(schema, modules)
+    // The first grant (one gift, at margin 0) is seen; the mirror holds it.
+    const id = await started(t)
+    const g1 = await reserve(t, args(id, { now: lateToday }))
+    // The cents left (500) plus the gift (500), less the mirror's one gift.
+    expect(g1.amount).toBe(AMOUNT.toString())
+    await t.mutation(internal.practiceStore.finish, {
+      grantId: g1.grantId,
+      txHash: 'never-seen',
+      keyId: 0,
+      now: lateToday,
+    })
+    await t.mutation(internal.practiceStore.acknowledgeAlerts, {
+      txHashes: ['never-seen'],
+      note: 'looked into',
+    })
+    // The mirror never shows g1's tokens. The target is 1,000 cents left
+    // plus 500: three gifts. Counting g1 as landed, one gift is missing.
+    const g2 = await reserve(t, args(id, { now: earlyTomorrow }))
+    expect(g2.amount).toBe(AMOUNT.toString())
+  })
 
   it('a grant failed after its event was seen closes as sent and counts its cents', async () => {
     const t = convexTest(schema, modules)

@@ -96,6 +96,7 @@ export const PRACTICE_REFUSALS = [
   'PRACTICE_CAP_REACHED',
   'PRACTICE_ACCOUNT_FAILED',
   'PRACTICE_ACCOUNT_WAITING',
+  'PRACTICE_INDEX_WAITING',
   'SIGN_IN_AGAIN',
 ] as const
 
@@ -135,6 +136,7 @@ const CLIENT_CODES = new Set([
   'PRACTICE_CAP_REACHED',
   'PRACTICE_ACCOUNT_FAILED',
   'PRACTICE_ACCOUNT_WAITING',
+  'PRACTICE_INDEX_WAITING',
   'SIGN_IN_AGAIN',
   // PRACTICE_EMPTY is not here: its refusal carries figures for operators,
   // so the caller gets the fixed "not available right now".

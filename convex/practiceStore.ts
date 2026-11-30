@@ -289,14 +289,20 @@ async function grantTokens(
     priceUsd: number
     marginPct: number
     minGrant: bigint
+    /**
+     * Tokens sent to the reader that the mirror does not show: money
+     * grants never indexed whose alert an operator acknowledged.
+     */
+    unseen: bigint
   }
 ): Promise<bigint> {
   if (a.kind === 'session') return tokensFor(a.cents, a.priceUsd, a.marginPct)
   const left = (await practiceCentsLeft(ctx, a.userId)) ?? 0
   const target = tokensFor(left + a.cents, a.priceUsd, a.marginPct)
   const account = await tabAccountForReader(ctx, a.reader, a.chainEpoch)
-  const pot = account ? (await potsOf(ctx, account)).gift : BigInt(0)
-  const need = target - (pot > BigInt(0) ? pot : BigInt(0))
+  const mirrored = account ? (await potsOf(ctx, account)).gift : BigInt(0)
+  const pot = (mirrored > BigInt(0) ? mirrored : BigInt(0)) + a.unseen
+  const need = target - pot
   return need < a.minGrant ? BigInt(0) : need
 }
 
@@ -563,7 +569,9 @@ export const reserve = internalMutation({
       }
       // A money grant of this reader not indexed yet (pending, or sent and
       // not seen): the gift's mirror lacks its tokens, so a top-up now
-      // would send them again. Nothing is held; ask again once it is seen.
+      // would send them again. Nothing is held; ask again once it is seen
+      // (`PRACTICE_INDEX_WAITING`, never `PRACTICE_PENDING`, which means a
+      // reservation the server sends).
       if (
         mine.some(
           (g) =>
@@ -575,7 +583,7 @@ export const reserve = internalMutation({
         )
       ) {
         practiceError(
-          'PRACTICE_PENDING',
+          'PRACTICE_INDEX_WAITING',
           'Waiting for Stellar testnet to confirm your last practice money.'
         )
       }
@@ -588,6 +596,17 @@ export const reserve = internalMutation({
         priceUsd: args.priceUsd,
         marginPct: args.marginPct,
         minGrant: BigInt(args.minGrantStroops),
+        // Acknowledged and never indexed: counted as landed (the safe side
+        // for the treasury), since the mirror never shows its tokens.
+        unseen: mine
+          .filter(
+            (g) =>
+              g.kind !== 'key' &&
+              g.status === 'sent' &&
+              g.indexedAt === undefined &&
+              g.alertAcknowledgedAt !== undefined
+          )
+          .reduce((n, g) => n + BigInt(g.amount), BigInt(0)),
       })
       const given = await dayRow(ctx, day)
       if (
