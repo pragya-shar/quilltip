@@ -98,6 +98,8 @@ function rig(
     tab?: string
     storage?: ReturnType<typeof memory>
     sessionUser?: () => string | null
+    /** This tab's Web Lock manager (none: the stamp). */
+    locks?: Parameters<typeof tabLock>[3]
   } = {}
 ) {
   const services = {
@@ -133,7 +135,12 @@ function rig(
   const flow = createFlow({
     services: services as unknown as NewcomerServices,
     ui,
-    lock: tabLock(storage, opts.tab ?? 'tab-a', Date.now, () => null),
+    lock: tabLock(
+      storage,
+      opts.tab ?? 'tab-a',
+      Date.now,
+      opts.locks ?? (() => null)
+    ),
     ...(opts.sessionUser ? { sessionUser: opts.sessionUser } : {}),
   })
   return { flow, services, ui, storage }
@@ -963,6 +970,111 @@ describe('the tab lock', () => {
     // A refusal gives nothing back: Try again in tab a still holds it.
     a.release()
     expect({ a: a.take(), b: b.take() }).toEqual({ a: true, b: false })
+  })
+})
+
+/** Web Locks shared by the tabs of one browser: a lock is held until its
+ * holder's promise settles, as a browser does. */
+function browserLocks() {
+  const held = new Set<string>()
+  return () => ({
+    async request(
+      name: string,
+      _options: unknown,
+      callback: (lock: unknown) => unknown
+    ) {
+      if (held.has(name)) return callback(null)
+      held.add(name)
+      try {
+        return await callback({ name })
+      } finally {
+        held.delete(name)
+      }
+    },
+  })
+}
+
+describe('the Web Lock goes when no first tip is under way or offered', () => {
+  // The view after a press: 'away' when it went on (the passkey made),
+  // 'other-tab' when another tab holds the lock.
+  const pressIn = async (r: ReturnType<typeof rig>) => {
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    return r.flow.get().name
+  }
+
+  it('a sheet opened and closed before a passkey: another tab may start after a moment, not during a remount', async () => {
+    const locks = browserLocks()
+    const a = rig({}, { tab: 'tab-a', locks })
+    const b = rig({}, { tab: 'tab-b', locks })
+    a.flow.open(one)
+    await flush()
+    // A remount: closed and opened again at once. Tab a keeps the lock.
+    a.flow.dismiss()
+    a.flow.open(one)
+    await vi.advanceTimersByTimeAsync(DISPOSE_AFTER_MS)
+    const duringRemount = await pressIn(b)
+    b.flow.dismiss()
+    // Closed for good, before a passkey: the lock goes.
+    a.flow.dismiss()
+    await vi.advanceTimersByTimeAsync(DISPOSE_AFTER_MS)
+    expect({ duringRemount, closed: await pressIn(b) }).toEqual({
+      duringRemount: 'other-tab',
+      closed: 'away',
+    })
+  })
+
+  it('a sheet closed while its run is under way: the lock stays', async () => {
+    const locks = browserLocks()
+    const a = rig(
+      { grantGift: vi.fn(() => new Promise<GiftResult>(() => {})) },
+      { tab: 'tab-a', locks }
+    )
+    const b = rig({}, { tab: 'tab-b', locks })
+    expect(await pressIn(a)).toBe('away')
+    a.flow.dismiss()
+    await vi.advanceTimersByTimeAsync(DISPOSE_AFTER_MS)
+    expect(await pressIn(b)).toBe('other-tab')
+  })
+
+  it('a run that ended ready: another tab may start', async () => {
+    const locks = browserLocks()
+    const a = rig({}, { tab: 'tab-a', locks })
+    const b = rig({}, { tab: 'tab-b', locks })
+    await pressIn(a)
+    await vi.advanceTimersByTimeAsync(0)
+    expect({ a: firstTip.get().phase, b: await pressIn(b) }).toEqual({
+      a: 'ready',
+      b: 'away',
+    })
+  })
+
+  it('a run refused: kept while its sheet offers Try again, and let go when the reader closes it', async () => {
+    const locks = browserLocks()
+    const a = rig(
+      {
+        grantGift: vi.fn(
+          async (): Promise<GiftResult> => ({ ok: false, reason: 'network' })
+        ),
+      },
+      { tab: 'tab-a', locks }
+    )
+    const b = rig({}, { tab: 'tab-b', locks })
+    await pressIn(a)
+    // The refusal reopens the sheet, with Try again.
+    a.flow.open(one)
+    await flush()
+    expect(a.flow.get()).toMatchObject({ name: 'refused', reason: 'network' })
+    const offered = await pressIn(b)
+    b.flow.dismiss()
+    a.flow.dismiss()
+    await vi.advanceTimersByTimeAsync(DISPOSE_AFTER_MS)
+    expect({ offered, closed: await pressIn(b) }).toEqual({
+      offered: 'other-tab',
+      closed: 'away',
+    })
   })
 })
 

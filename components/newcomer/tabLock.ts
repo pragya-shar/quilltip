@@ -33,7 +33,8 @@ const browserLocks = (): Locks | null => {
  *
  * With Web Locks (every browser that makes a passkey here, `keySupport`):
  * the sheet's opening asks for the lock if it is free (`prime`) and keeps it
- * while the page is open; the press only reads, at once, whether this tab
+ * until the flow lets it go (`drop`: the sheet closed before a passkey, the
+ * run ended, sign-out); the press only reads, at once, whether this tab
  * holds it, so the system prompt stays the tap's first await. Two tabs can
  * never both hold it, and a tab that goes away lets it go with the page.
  *
@@ -61,8 +62,7 @@ export function tabLock(
         asking = false
         if (!lock) return undefined
         holding = true
-        // Kept until the page goes (the browser lets it go with the page)
-        // or this page's flow ends (sign-out).
+        // Kept until the flow lets it go (`drop`), or the page goes.
         return new Promise<void>((resolve) => {
           letGo = resolve
         })
@@ -112,8 +112,8 @@ export function tabLock(
       }
     },
     release() {
-      // A Web Lock stays with this page while it is open (the sheet may
-      // offer Try again); only the stamp is given back.
+      // A Web Lock stays while the sheet may offer Try again (`drop` lets
+      // it go); only the stamp is given back.
       if (renew) clearInterval(renew)
       renew = null
       if (!held || !storage) return

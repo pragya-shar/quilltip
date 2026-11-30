@@ -74,7 +74,8 @@ export type TabLock = {
   release(): void
   /** When a sheet opens: asks for the lock if it is free, and keeps it. */
   prime?(): void
-  /** The flow ends (sign-out): the lock goes with it. */
+  /** Lets the lock go: no first tip is under way or offered here (the
+   * reader closed the sheet before a passkey, the run ended, sign-out). */
   drop?(): void
 }
 
@@ -168,6 +169,7 @@ export function createFlow(deps: Deps) {
   let preparedAt = 0
   let stopRefresh: (() => void) | null = null
   let stopDispose: (() => void) | null = null
+  let stopLetGo: (() => void) | null = null
   let runId = 0
   let stopTimer: (() => void) | null = null
   let stopLimit: (() => void) | null = null
@@ -409,6 +411,8 @@ export function createFlow(deps: Deps) {
       if (id !== runId) return
       lock.release()
       if (gift.ok === true) {
+        // The run is over: another tab may start a first tip now.
+        lock.drop?.()
         // This browser now holds the practice money's key.
         giftMark.set(services.account())
         barReady()
@@ -512,7 +516,8 @@ export function createFlow(deps: Deps) {
       options: { signedIn?: boolean; articleTitle?: string } = {}
     ) {
       stopDispose?.()
-      stopDispose = null
+      stopLetGo?.()
+      stopDispose = stopLetGo = null
       closed = false
       lock.prime?.()
       // The system's sheet is up: it stays as it is.
@@ -721,18 +726,9 @@ export function createFlow(deps: Deps) {
         set({ name: 'other-tab' })
         return
       }
+      // The tip is the press that made the passkey (`shown`), which was
+      // checked against the first tip's limit at that press.
       const go = () => {
-        // Never more than a first tip can be: the limit the press stated.
-        const limit = run ?? prepared
-        if (
-          intent &&
-          limit &&
-          limit.mode !== 'none' &&
-          intent.amount.cents > Math.min(limit.gift.cents, limit.perTip.cents)
-        ) {
-          lock.release()
-          return
-        }
         runId += 1
         set({ name: 'away' })
         barOpening()
@@ -831,7 +827,8 @@ export function createFlow(deps: Deps) {
       stopLimit?.()
       stopRefresh?.()
       stopDispose?.()
-      stopTimer = stopLimit = stopRefresh = stopDispose = null
+      stopLetGo?.()
+      stopTimer = stopLimit = stopRefresh = stopDispose = stopLetGo = null
       barWaiting = false
       if (prepared) services.dispose?.(prepared.create)
       prepared = null
@@ -851,6 +848,21 @@ export function createFlow(deps: Deps) {
 
     /** "Not now", or the sheet closed by the reader. */
     dismiss() {
+      // Nothing under way here (no prompt, no run): the lock goes, so
+      // another tab is not told a first tip is being set up in this one.
+      // Not at once: a remount opens the sheet again straight away.
+      const underWay =
+        view.name === 'prompting' ||
+        view.name === 'away' ||
+        view.name === 'still-opening'
+      if (!underWay) {
+        stopLetGo?.()
+        stopLetGo = after(DISPOSE_AFTER_MS, () => {
+          stopLetGo = null
+          lock.release()
+          lock.drop?.()
+        })
+      }
       if (view.name === 'still-opening') set({ name: 'away' })
       if (view.name === 'refused' || view.name === 'account-failed') {
         firstTipWriter.set({ phase: 'idle' })
