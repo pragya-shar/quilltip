@@ -21,6 +21,7 @@ import { openSignIn, signInHref } from '@/shell/signIn'
 import { preloadSheet } from '@/shell/sheets/loadSheet'
 import { useBalanceReading } from '@/shell/balance'
 import { useEarlyPress } from '@/hooks/read/useEarlyPress'
+import { takeEarlyTip } from '@/shell/earlyTip'
 // The store only (a first load may hold it): the session a press is made in.
 import { paymentsStore } from '@/lib/payments/store'
 // The target key alone (no runtime): which target a controller sends for.
@@ -227,6 +228,8 @@ export function TipBar({
   // A press before the controller is ready is recorded and shown as taken,
   // then handed to it once (`early.take`), or dropped (`useEarlyPress`).
   const early = useEarlyPress<ChosenLine | null>()
+  // Mounted: a press held before the page scripts ran has been taken.
+  const [wired, setWired] = useState(false)
   // Until the money layer's code has loaded, the server's first paint.
   const firstTip = useMemo(
     () => firstPaintTip(firstPaint, early.missed),
@@ -750,6 +753,9 @@ export function TipBar({
         amounts={tip.amounts.map(short)}
         onAmountChange={tip.setAmount}
         onTip={press}
+        // Until the bar is mounted, a press before the page scripts is held
+        // by the shell for the amount the first paint states.
+        earlyPress={!wired && !live ? tip.amount?.cents : undefined}
         // After a tip that could not be confirmed here: the main button
         // opens Balance, and tipping again is the reader's separate choice.
         onShowBalance={() => sheetStack.open('pocket')}
@@ -853,6 +859,29 @@ export function TipBar({
     // `drop` is stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session])
+  // A press the shell held before the page scripts ran (shell/earlyTip.ts):
+  // taken once, on mount, through the early-press path, so every guard of
+  // a press applies, with its limit counted from the real press. From here
+  // the button is the bar's own (`wired`). A press on the first paint is
+  // an article tip: it is recorded with no line, so a line chosen by the
+  // hand-over (a restored selection) ends it in words, never a line tip.
+  useEffect(() => {
+    const held = takeEarlyTip()
+    setWired(true)
+    if (!held) return
+    // Pressed on another page: nothing is sent, and the bar says so.
+    if (held.path !== window.location.pathname) {
+      early.miss()
+      return
+    }
+    paymentsStore.readSession()
+    const pair = paymentsStore.get().session
+    if (early.record(null, held.cents, pair, held.at))
+      pressed.current = { passage: null, at: held.at }
+    // Once, on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   // The money layer did not load: a taken press is dropped.
   useEffect(() => {
     if (liveFailed) early.drop()
