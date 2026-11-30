@@ -461,7 +461,11 @@ export function liveServices(): NewcomerServices {
         grant = { key, maxTime, setup: opened }
       }
       const { setup, maxTime } = grant!
-      const sent = await setup.sent({ publicKey: devicePublicKey, hash, maxTime })
+      const sent = await setup.sent({
+        publicKey: devicePublicKey,
+        hash,
+        maxTime,
+      })
       if (sent !== 'sent') {
         setup.leave()
         if (grant?.setup === setup) grant = null

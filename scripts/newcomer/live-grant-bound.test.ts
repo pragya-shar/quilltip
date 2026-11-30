@@ -21,8 +21,7 @@ vi.mock('convex/browser', () => ({
   ConvexHttpClient: vi.fn(() => ({ mutation: vi.fn() })),
 }))
 vi.mock('@/lib/addMoney/keyReservation', async (original) => {
-  const real =
-    await original<typeof import('@/lib/addMoney/keyReservation')>()
+  const real = await original<typeof import('@/lib/addMoney/keyReservation')>()
   return {
     ...real,
     // This test's page: its locks and its storage.

@@ -165,9 +165,9 @@ describe('an earlier first tip that was not sent', () => {
     await m.render({ phase: 'sent' })
     await settle()
     expect(firstTip.get()).toEqual({ phase: 'idle' })
-    expect(
-      document.documentElement.hasAttribute('data-first-tip-end')
-    ).toBe(false)
+    expect(document.documentElement.hasAttribute('data-first-tip-end')).toBe(
+      false
+    )
   })
 
   it("another reader's end is not theirs to close", async () => {
