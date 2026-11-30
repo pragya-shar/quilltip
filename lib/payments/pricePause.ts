@@ -1,21 +1,22 @@
 /**
- * The words for tips paused on this device because the price moved too far
+ * The words for tips paused on this device because the price is too far
  * from the one it remembers (`BalanceView.pricePausedUntil`,
- * lib/payments/signBounds.ts): the tip control and Balance say the same.
- * The pause ends within a day, so it ends today or tomorrow, in the
- * reader's own time.
+ * lib/payments/signBounds.ts). They name no time and no cause, and no word
+ * that reads as a loss or a gain.
  */
-export function pricePauseWords(until: number, now: number): string {
-  const end = new Date(until)
-  const time = new Intl.DateTimeFormat(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(end)
-  const today = end.toDateString() === new Date(now).toDateString()
-  return `Tips from your balance are paused on this device until ${time}${
-    today ? '' : ' tomorrow'
-  }, because the XLM price moved sharply.`
-}
 
-/** Said after a press that met the pause. */
+/** In the tip bar, before a press. */
+export const PRICE_PAUSE_WORDS =
+  'Tips from your balance are paused on this device for now. Nothing was sent.'
+
+/** In Balance, under the figure, which is drawn at the last price this
+ * device accepted while the pause holds. */
+export const PRICE_PAUSE_BALANCE_WORDS =
+  'Tips from your balance are paused on this device for now. This figure uses the last price this device accepted.'
+
+/** Said after a press that met the pause, in place of PRICE_PAUSE_WORDS's
+ * "Nothing was sent." */
 export const PRICE_PAUSE_NOT_SENT = 'Nothing was sent. You were not charged.'
+
+/** The bar's words after a press that met the pause. */
+export const PRICE_PAUSE_AT_PRESS = `Tips from your balance are paused on this device for now. ${PRICE_PAUSE_NOT_SENT}`
