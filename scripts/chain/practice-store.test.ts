@@ -18,6 +18,7 @@ import { renewalMessage } from '../../lib/balance/renewal'
 import { matchPracticeGrant } from '../../convex/lib/chain/practiceMatch'
 import { readChainEnv } from '../../convex/lib/chain/env'
 import { tokensFor } from '../../convex/lib/practiceTokens'
+import { GRANT_FEE_CAP } from '../../convex/practice'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const PASSPHRASE = 'Test SDF Network ; September 2015'
@@ -117,6 +118,8 @@ const PRICE = 0.1273
 const AMOUNT = BigInt(392_772_977)
 const LEDGER = 1_000_000
 const EPOCH = 'testnet-epoch'
+/** The grant fee cap plus the inclusion fee: what one grant commits. */
+const FEE = GRANT_FEE_CAP + BigInt(100)
 
 const args = (
   userId: Id<'users'>,
@@ -127,6 +130,7 @@ const args = (
     total?: bigint
     readerDaily?: bigint
     readerTotal?: bigint
+    feeBudget?: bigint
     devicePublicKey?: string
     marginPct?: number
   } = {}
@@ -144,6 +148,8 @@ const args = (
   totalBudgetStroops: (o.total ?? AMOUNT * BigInt(1000)).toString(),
   readerDailyStroops: (o.readerDaily ?? AMOUNT * BigInt(10)).toString(),
   readerTotalStroops: (o.readerTotal ?? AMOUNT * BigInt(100)).toString(),
+  dailyFeeBudgetStroops: (o.feeBudget ?? FEE * BigInt(1000)).toString(),
+  feeCommitStroops: FEE.toString(),
   now: o.now ?? NOW,
 })
 
@@ -2371,5 +2377,113 @@ describe('a grant made by the reservation matches the event it publishes', () =>
       (await t.run((ctx) => ctx.db.query('practiceTotals').collect()))[0]
         ?.givenStroops
     ).toBe(AMOUNT.toString())
+  })
+})
+
+describe('a daily fee budget counts every grant that signs', () => {
+  const grantCount = (t: T) =>
+    t.run(
+      async (ctx) => (await ctx.db.query('practiceGrants').collect()).length
+    )
+  const dayFee = (t: T, now = NOW) =>
+    t.run(async (ctx) => {
+      const day = new Date(now).toISOString().slice(0, 10)
+      const row = await ctx.db
+        .query('practiceDays')
+        .withIndex('by_day', (q) => q.eq('day', day))
+        .unique()
+      return row?.feeStroops ?? '0'
+    })
+
+  it('commits the cap plus the inclusion fee per grant, key grants included', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    const r = await reserve(
+      t,
+      args(id, { kind: 'key', devicePublicKey: device() })
+    )
+    expect(FEE).toBe(BigInt(5_000_100))
+    expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.feeStroops).toBe(
+      FEE.toString()
+    )
+    expect(await dayFee(t)).toBe(FEE.toString())
+  })
+
+  it('the third grant of the day under a two-grant fee budget is refused before any network call; the next UTC day is open', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    const budget = FEE * BigInt(2)
+    for (let i = 0; i < 2; i++) {
+      expect(
+        await code(
+          reserve(
+            t,
+            args(id, {
+              kind: 'key',
+              devicePublicKey: device(),
+              feeBudget: budget,
+            })
+          )
+        )
+      ).toBe('ALLOWED')
+    }
+    const before = await grantCount(t)
+    // A money grant, which its own budgets allow, is refused on the fees.
+    expect(await code(reserve(t, args(id, { feeBudget: budget })))).toBe(
+      'PRACTICE_BUSY'
+    )
+    expect(await grantCount(t)).toBe(before)
+    expect(await dayFee(t)).toBe(budget.toString())
+    expect(
+      await code(reserve(t, args(id, { feeBudget: budget, now: NOW + DAY })))
+    ).toBe('ALLOWED')
+  })
+
+  it('a grant closed before it was signed gives its fee back; one closed by force after signing keeps it', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    const unsigned = await reserve(
+      t,
+      args(id, { kind: 'key', devicePublicKey: device() })
+    )
+    await t.mutation(internal.practiceStore.fail, {
+      grantId: unsigned.grantId,
+      error: 'SPONSOR_FEE_OVER_CAP',
+      now: NOW,
+    })
+    expect(await dayFee(t)).toBe('0')
+
+    const signed = await reserve(
+      t,
+      args(id, { kind: 'key', devicePublicKey: device() })
+    )
+    await t.run((ctx) =>
+      ctx.db.patch(signed.grantId, { txHash: 'cd'.repeat(32), maxTime: 1 })
+    )
+    await t.mutation(internal.practiceStore.fail, {
+      grantId: signed.grantId,
+      error: 'SPONSOR_TX_FAILED',
+      force: true,
+      now: NOW,
+    })
+    expect(await dayFee(t)).toBe(FEE.toString())
+  })
+
+  it('a daily grant whose tokens are already there sends nothing and commits no fee', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    await t.run(async (ctx) => {
+      const acct = (await ctx.db.query('tabAccounts').first())!
+      const ten = (AMOUNT * BigInt(10)).toString()
+      await ctx.db.patch(acct._id, { gift: ten, confirmedBalance: ten })
+    })
+    // Even with no fee budget left, a grant that sends nothing goes on.
+    const r = await reserve(t, args(id, { feeBudget: BigInt(0) }))
+    expect(r.amount).toBe('0')
+    expect(r.raiseKeyId).toBe(0)
+    expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.feeStroops).toBe(
+      undefined
+    )
+    expect(await dayFee(t)).toBe('0')
   })
 })
