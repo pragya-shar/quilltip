@@ -61,17 +61,7 @@ const LiveArrivalSlot = dynamic(
  * build constant, so a build with it off drops every use of the kit below. */
 const FIRST_TIP = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
 /** No first tip on this bar: every page but the article. */
-const NO_FIRST_TIP: FirstTipBar = {
-  held: false,
-  line: (shown) => shown,
-  sending: () => null,
-  hold: () => () => {},
-  preload: () => {},
-  open: () => false,
-  view: () => null,
-  handoff: () => null,
-}
-const useNoFirstTip = () => NO_FIRST_TIP
+const useNoFirstTip = (): FirstTipBar | null => null
 
 /** The sign-in intent builders and store: loaded on a signed-out press. */
 const intents = () => import('./signInIntent')
@@ -338,7 +328,7 @@ export function TipBar({
   // one per render).
   const useNewcomer = (FIRST_TIP && newcomerKit?.useBar) || useNoFirstTip
   const newcomer = useNewcomer()
-  const newcomerHeld = FIRST_TIP && newcomer.held
+  const newcomerHeld = FIRST_TIP && !!newcomer?.held
 
   // Set while a handed-over press waits for the controller's first phase,
   // so the bar does not flash idle between the two.
@@ -432,7 +422,7 @@ export function TipBar({
   // the article.
   const holdsTarget = (busy || checking) && (!signedOut || newcomerHeld)
   // A first tip's own line, from its press, while it is under way.
-  const firstTipShown = FIRST_TIP ? newcomer.line(passage) : passage
+  const firstTipShown = FIRST_TIP && newcomer ? newcomer.line(passage) : passage
   const heldLine = holdsTarget
     ? pressed.current
       ? pressed.current.passage
@@ -609,7 +599,7 @@ export function TipBar({
     if (signedOut) {
       void intents().catch(() => {})
       // And a first tip's own code, so its press opens the sheet at once.
-      if (FIRST_TIP) newcomer.preload()
+      if (FIRST_TIP) newcomer?.preload()
     }
     // Once per sign-out: the kit's preload is the page's own.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -634,7 +624,7 @@ export function TipBar({
     // A first tip's press: drawn as pressed from the tap until its sheet
     // (or, if its code does not load, sign-in) answers.
     const release =
-      FIRST_TIP && kind === 'tip' ? newcomer.hold(opener) : () => {}
+      (FIRST_TIP && kind === 'tip' && newcomer?.hold(opener)) || (() => {})
     void intents().then(
       ({ tipIntent, keepIntent, saveIntent }) => {
         const ceiling = offer?.amount ?? firstPaint.offer?.amount ?? null
@@ -683,7 +673,7 @@ export function TipBar({
           FIRST_TIP &&
           kind === 'tip' &&
           intent &&
-          newcomer.open(intent, passage, article.title, toSignIn, release)
+          newcomer?.open(intent, passage, article.title, toSignIn, release)
         )
           return
         release()
@@ -818,12 +808,12 @@ export function TipBar({
                   busy: true,
                 }
               : // A first tip: the wait keeps its words until Sent.
-                (FIRST_TIP && newcomer.sending(state)) || state
+                (FIRST_TIP && newcomer?.sending(state)) || state
   // While a first tip opens, the bar shows it as taken, not sent: its
   // amount, "Sending", and the wait's words, in both of the bar's places.
   // The view loads with the first tip (the sheet opens long before).
   const newcomerOpening = FIRST_TIP
-    ? newcomer.view('opening', article, passage, state.phase, setSaid, false)
+    ? newcomer?.view('opening', article, passage, state.phase, setSaid, false)
     : null
   // The device state's amount: the tip's, else the default, else the
   // server's offer.
@@ -1221,7 +1211,7 @@ export function TipBar({
         </p>
       ) : null}
       {FIRST_TIP
-        ? newcomer.handoff(
+        ? newcomer?.handoff(
             article,
             passage,
             state.phase,
@@ -1243,7 +1233,7 @@ export function TipBar({
         />
       ) : null}
       {FIRST_TIP
-        ? newcomer.view(
+        ? newcomer?.view(
             'note',
             article,
             passage,
