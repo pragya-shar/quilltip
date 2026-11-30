@@ -74,6 +74,33 @@ fn v3_state_reads_as_no_gift_after_an_in_place_upgrade() {
         (funder.clone(), ROLE_GRANTOR, f.admin.clone()).into_val(&f.e),
     );
     f.client().grant_role(&funder, &ROLE_GRANTOR, &f.admin);
+    // The old state has no grant limits: every grant is refused until the
+    // admin sets them.
+    assert_eq!(f.client().grant_limits(), None);
+    let probe_reader = Address::generate(&f.e);
+    let probe_pk = public_key(&f.e, &signing_key("v3-probe"));
+    let probe_until = f.now() + 7 * DAY;
+    let args = (
+        funder.clone(),
+        probe_reader.clone(),
+        5 * XLM,
+        probe_pk.clone(),
+        probe_until,
+        5 * XLM,
+    );
+    f.auth_with_transfer(&funder, "grant_session", args.into_val(&f.e), 5 * XLM);
+    assert_tab_err!(
+        f.client().try_grant_session(
+            &funder,
+            &probe_reader,
+            &(5 * XLM),
+            &probe_pk,
+            &probe_until,
+            &(5 * XLM)
+        ),
+        TabError::GrantLimitsUnset
+    );
+    f.open_grant_limits();
     // Not onto a reader with a v3 key.
     let pk = public_key(&f.e, &signing_key("v3-new"));
     let until = f.now() + 7 * DAY;
@@ -143,6 +170,7 @@ fn a_gift_left_stale_by_a_rollback_never_exceeds_the_balance_after_upgrading_aga
         (funder.clone(), ROLE_GRANTOR, f.admin.clone()).into_val(&f.e),
     );
     f.client().grant_role(&funder, &ROLE_GRANTOR, &f.admin);
+    f.open_grant_limits();
     let writer = Address::generate(&f.e);
     let gift = 5 * XLM;
     let grant = |reader: &Address, key: &ed25519_dalek::SigningKey| -> u32 {

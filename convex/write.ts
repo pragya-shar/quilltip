@@ -409,7 +409,12 @@ export const publish = mutation({
     // stored article gets a node, mark, link or image the reading view
     // would not show. A draft stays as it was sent.
     const reading = publishedDocument(article.content)
-    if (!reading.ok) throw new ConvexError({ code: reading.code })
+    if (!reading.ok)
+      throw new ConvexError({
+        code: reading.code,
+        ...(reading.part ? { part: reading.part } : {}),
+        ...(reading.problem ? { problem: reading.problem } : {}),
+      })
     const content = reading.content
     // The cover by the rule the Publish sheet and the article page draw it
     // with: a cover the sheet says cannot be shown is never published.

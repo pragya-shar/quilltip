@@ -188,9 +188,11 @@ async function tip(target: TipTarget) {
   set({ phase: { phase: 'sending', requestId, amount } })
   let ok: boolean
   try {
+    // A refusal comes back from the server too: one round trip (held by
+    // `/api/hold` like an answer), so "Sending" shows first, as it does.
     ok =
       scenario === 'failed' || scenario === 'failed-unknown'
-        ? false
+        ? await fetch(`/api/wait?run=${run}`).then(() => false)
         : await post(entry)
   } catch {
     // No answer (a reload, a lost connection): the outcome is unknown, so
