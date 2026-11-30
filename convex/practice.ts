@@ -806,6 +806,16 @@ async function sendGrant(
     if (alerts.unexplained > 0 || alerts.unindexed > 0) {
       refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
     }
+    // The session the grant was asked from, still there: a reader who
+    // signed out meanwhile has no device key left in that browser. The gift
+    // comes with a new key at their next passkey sign-in.
+    if (
+      !(await ctx.runQuery(internal.practiceStore.grantSessionLive, {
+        grantId,
+      }))
+    ) {
+      refuse('SIGN_IN_AGAIN', 'Sign in again with your passkey.')
+    }
     const server = rpcServer(chain.rpcUrl)
     if (newKey) {
       const latestLedger = (await server.getLatestLedger()).sequence

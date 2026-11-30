@@ -599,6 +599,9 @@ export const reserve = internalMutation({
       ...(raiseKeyId !== null ? { keyId: raiseKeyId } : {}),
       ...(renews !== null ? { replaces: renews } : {}),
       ...(!deployed ? { beforeDeploy: true } : {}),
+      ...(args.kind === 'session' && args.sessionId
+        ? { sessionId: args.sessionId }
+        : {}),
       ...(credentialId !== null ? { credentialId } : {}),
       expectedEvent: raiseKeyId !== null ? 'gift_granted' : 'session_granted',
       day,
@@ -821,6 +824,20 @@ export const reservedGrant = internalQuery({
         account.stage === 'failed' &&
         !account.willRetry,
     }
+  },
+})
+
+/**
+ * False when the grant was asked from a session that no longer exists (the
+ * reader signed out); true when it still does, or when the grant records
+ * none (gifts and keys that need no session).
+ */
+export const grantSessionLive = internalQuery({
+  args: { grantId: v.id('practiceGrants') },
+  handler: async (ctx, args): Promise<boolean> => {
+    const row = await ctx.db.get(args.grantId)
+    if (!row?.sessionId) return true
+    return (await ctx.db.get(row.sessionId)) !== null
   },
 })
 

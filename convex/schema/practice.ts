@@ -36,6 +36,12 @@ export const practiceTables = {
      */
     beforeDeploy: v.optional(v.boolean()),
     /**
+     * The session the grant was asked from (`session` grants). The send is
+     * refused if it is gone by then: the reader signed out, so the device
+     * key in that browser is gone too.
+     */
+    sessionId: v.optional(v.id('authSessions')),
+    /**
      * `session` grants: the credential id of the passkey that controls
      * `reader` and made the caller's session (`practiceStore.reserve`).
      */

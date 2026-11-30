@@ -58,7 +58,13 @@ const node = vi.hoisted(() => ({
 /** When on, the send's own read of the open alerts sees one; the reservation's does not. */
 const alertAtSend = vi.hoisted(() => ({ on: false }))
 /** Runs right after a reservation is written, before the send's own checks. */
-const afterReserve = vi.hoisted(() => ({ run: null as null | (() => void) }))
+const afterReserve = vi.hoisted(() => ({
+  run: null as
+    | null
+    | ((ctx: {
+        db: { delete: (id: never) => Promise<void> }
+      }) => unknown | Promise<unknown>),
+}))
 vi.mock('../../convex/practiceStore', async (importOriginal) => {
   const m = (await importOriginal()) as Record<string, unknown>
   const { internalMutation, internalQuery } =
@@ -73,7 +79,7 @@ vi.mock('../../convex/practiceStore', async (importOriginal) => {
     reserve: internalMutation({
       handler: async (ctx, args: never) => {
         const r = await realReserve(ctx, args)
-        afterReserve.run?.()
+        await afterReserve.run?.(ctx as never)
         return r as never
       },
     }),
@@ -436,6 +442,26 @@ describe('a grant before the passkey account is deployed', () => {
     expect(await grants(t)).toHaveLength(1)
   })
 
+  it('the session gone while the send waits: SIGN_IN_AGAIN on the row, its amount given back, nothing sent', async () => {
+    const { t, as, sessionId } = await setup()
+    await notDeployed(t)
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    const grantId = (await grants(t))[0]!._id
+    // The reader signs out: Convex Auth deletes the session.
+    await t.run((ctx) => ctx.db.delete(sessionId))
+    await deployed(t)
+    await t.action(internal.practice.sendWhenDeployed, {
+      grantId,
+      attempt: 2,
+    })
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'SIGN_IN_AGAIN',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
+  })
+
   it('the continuation is scheduled 15 s after the reservation, and 15 s after each check that finds no deploy', async () => {
     const { t, as } = await setup()
     await notDeployed(t)
@@ -693,6 +719,28 @@ describe('the send checks again, and closes the reservation when it refuses', ()
       expect(node.sent).toEqual([])
     }
   )
+
+  it('the grant records the session it was asked from', async () => {
+    const { t, as, sessionId } = await setup()
+    expect((await first(as)).code).toBe('ALLOWED')
+    expect((await grants(t))[0]!.sessionId).toBe(sessionId)
+  })
+
+  it('on the immediate path the session gone before the send: SIGN_IN_AGAIN, the reservation closed, its amount given back, nothing sent', async () => {
+    const { t, as, sessionId } = await setup()
+    afterReserve.run = (ctx) => ctx.db.delete(sessionId as never)
+    try {
+      expect((await first(as)).code).toBe('SIGN_IN_AGAIN')
+    } finally {
+      afterReserve.run = null
+    }
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'SIGN_IN_AGAIN',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
+  })
 
   it('the wait is pinned: a check every 15 s, 36 checks, inside the 10 minutes after which an unsigned grant is failed', async () => {
     const p = await import('../../convex/practice')
