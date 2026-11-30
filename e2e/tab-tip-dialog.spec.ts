@@ -1362,6 +1362,16 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
     // geometry (it changes when only the words do).
     const phases: string[] = []
     ;(window as unknown as { __tabPhases: typeof phases }).__tabPhases = phases
+    // The title's layout height on each painted frame, and whether its font
+    // had loaded, kept apart from the geometry too (#888).
+    const titles: { height: number; font: boolean }[] = []
+    ;(window as unknown as { __titles: typeof titles }).__titles = titles
+    const titleFontLoaded = () =>
+      [...document.fonts].some(
+        (face) =>
+          face.family.replace(/["']/g, '') === 'Tip Alegreya' &&
+          face.status === 'loaded'
+      )
     const tick = () => {
       sample()
       const phase =
@@ -1369,6 +1379,13 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
           .querySelector('.tip-dialog .tip-v2-form > .tip-tab')
           ?.getAttribute('data-phase') ?? ''
       if (phase && phases[phases.length - 1] !== phase) phases.push(phase)
+      const title = document.querySelector<HTMLElement>('.tip-dialog h2')
+      if (title) {
+        const now = { height: title.offsetHeight, font: titleFontLoaded() }
+        const before = titles[titles.length - 1]
+        if (before?.height !== now.height || before.font !== now.font)
+          titles.push(now)
+      }
       requestAnimationFrame(tick)
     }
     requestAnimationFrame(tick)
@@ -1562,6 +1579,83 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
             // One top in every frame, from the bars to the result.
             expect([...new Set(all.map((g) => g.dialog))]).toEqual([
               all[0]!.dialog,
+            ])
+            expect(errors).toEqual([])
+          })
+        }
+      }
+
+      /**
+       * The title font's file, held back as a slow network would, until the
+       * title has been recorded in its fallback face: both faces are seen on
+       * every run. Polled, with a time limit.
+       */
+      const holdTitleFont = async (page: Page) => {
+        const gate = {
+          released: '' as '' | 'after a fallback frame' | 'timed out',
+        }
+        await page.route(
+          /\/landing\/fonts\/alegreya-latin-400-normal\.woff2$/,
+          async (route) => {
+            const until = Date.now() + 10_000
+            while (!gate.released && Date.now() < until) {
+              const seen = await page
+                .evaluate(() =>
+                  (
+                    (
+                      window as unknown as {
+                        __titles?: { font: boolean }[]
+                      }
+                    ).__titles ?? []
+                  ).some((t) => !t.font)
+                )
+                .catch(() => false)
+              if (seen) gate.released = 'after a fallback frame'
+              else await new Promise((resolve) => setTimeout(resolve, 50))
+            }
+            gate.released ||= 'timed out'
+            await route.continue()
+          }
+        )
+        return gate
+      }
+
+      if (width === 320) {
+        for (const variant of ['article', 'passage'] as const) {
+          test(`${variant}: the title keeps its lines when its font loads (#888)`, async ({
+            page,
+          }) => {
+            const gate = await holdTitleFont(page)
+            const { errors, dialog } = await start(
+              page,
+              'tip-ready',
+              '',
+              variant
+            )
+            await expect(tabSection(dialog)).toBeVisible({ timeout: 15_000 })
+            await page.waitForFunction(() =>
+              [...document.fonts].some(
+                (face) =>
+                  face.family.replace(/["']/g, '') === 'Tip Alegreya' &&
+                  face.status === 'loaded'
+              )
+            )
+            await paintedFrames(page)
+            const titles = await page.evaluate(
+              () =>
+                (
+                  window as unknown as {
+                    __titles: { height: number; font: boolean }[]
+                  }
+                ).__titles
+            )
+            expect(gate.released).toBe('after a fallback frame')
+            // The title was painted in its fallback face and in its font.
+            expect(titles.some((t) => !t.font)).toBe(true)
+            expect(titles.some((t) => t.font)).toBe(true)
+            // One height in both, so the same lines and nothing below moves.
+            expect([...new Set(titles.map((t) => t.height))]).toEqual([
+              titles[0]!.height,
             ])
             expect(errors).toEqual([])
           })

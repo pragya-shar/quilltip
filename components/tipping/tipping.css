@@ -86,9 +86,13 @@
   text-align: left;
   padding-right: 24px;
 }
+/* Until the title font loads, the title is drawn in its metric-matched
+   fallback (app/font-fallbacks.css), so it keeps its lines when the font
+   arrives and nothing under it moves (#888). */
 .tip-dialog h2 {
   font:
     400 42px/1.08 'Tip Alegreya',
+    'Alegreya Fallback',
     Georgia,
     serif;
   letter-spacing: -0.025em;
