@@ -164,6 +164,26 @@ describe('the held phase after a throw in the tip code', () => {
     return r
   }
 
+  // An amount as the layer may give it in a phase: no short text of its
+  // own. The held line must still read in the short form.
+  const plain = (cents: number) =>
+    ({ cents, display: formatMoney(cents) }) as never
+  for (const [cents, words] of [
+    [100, '$1'],
+    [50, '$0.50'],
+    [123456, '$1,234.56'],
+  ] as const)
+    it(`the held line reads ${words} for ${cents} cents, as before`, () => {
+      const r = heldFrom({
+        phase: 'sending',
+        requestId: 'r1',
+        amount: plain(cents),
+      })
+      render({ live: null, liveFailed: true, heldPhase: api.phase })
+      expect(held()).toContain(`Checking your tip ${words}.`)
+      act(() => r.unmount())
+    })
+
   it('a throw while sending: Checking, no Try again, no tip button', () => {
     const r = heldFrom({
       phase: 'sending',
@@ -277,6 +297,29 @@ describe('Sent is said', () => {
     expect(said.getAttribute('role')).toBe('status')
     expect(said.textContent).toBe('Sent $1. You tipped Tomás.')
   })
+
+  for (const [cents, words] of [
+    [100, '$1'],
+    [50, '$0.50'],
+    [123456, '$1,234.56'],
+  ] as const)
+    it(`Sent reads ${words} for ${cents} cents, as before`, () => {
+      render({
+        live: live(
+          controller({
+            state: {
+              phase: 'sent',
+              requestId: `r${cents}`,
+              // As the layer may give it: no short text of its own.
+              amount: { cents, display: formatMoney(cents) } as never,
+            },
+          })
+        ),
+      })
+      expect(host.querySelector('.qt-read__said')!.textContent).toBe(
+        `Sent ${words}. You tipped Tomás.`
+      )
+    })
 
   it('a second tip of the same amount is said again: the region changes', () => {
     const sentAs = (requestId: string) =>

@@ -77,10 +77,16 @@ export function useHeldTip(report: (value: LiveTipValue | null) => void) {
         letGo()
         return
       }
+      // The amount is kept in the label form the live code gives now
+      // ("$1", "$0.50"), since the held line is drawn once that code is gone.
       onTheWay.current =
         state.phase === 'sending' ||
         (state.phase === 'failed' && value.outcome !== 'refused')
-          ? { state, target, pair }
+          ? {
+              state: { ...state, amount: value.short(state.amount) },
+              target,
+              pair,
+            }
           : null
     },
     [report, letGo]
