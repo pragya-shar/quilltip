@@ -132,6 +132,9 @@ export type StepFailure =
       /** false: trying again cannot help; the sheet offers no Try again. */
       retry?: false
     }
+  /** Another tab holds the reader's quick tips setup until `until` (device
+   * ms); Try again opens after it. */
+  | { kind: 'held-elsewhere'; until: number }
   /** Sent, and the network reported a failure. */
   | { kind: 'failed' }
   /** Sent, and not confirmed within the request's time bound. */

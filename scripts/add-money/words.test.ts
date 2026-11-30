@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { consentFigures, keyUntil } from '@/lib/addMoney/consent'
 import { failureView } from '@/lib/addMoney/failures'
 import {
+  heldElsewhereWords,
   balanceQuickTipsLine,
   noKeyReviewLine,
   capWords,
@@ -229,5 +230,26 @@ describe('a refusal that cannot be tried again', () => {
         { balance: null, verb: 'add' }
       )
     ).toEqual({ body: 'Busy. Nothing was sent.', action: 'try-again' })
+  })
+})
+
+describe('a quick tips setup another tab holds', () => {
+  const until = Date.UTC(2026, 10, 30, 10, 42)
+  it('says when to try again, as a time of day, then "now"', () => {
+    expect(heldElsewhereWords(until, until - 60_000, 'UTC')).toBe(
+      'Quick tips are being set up in another Quilltip tab. Finish there, or try again here after 10:42.'
+    )
+    expect(heldElsewhereWords(until, until, 'UTC')).toBe(
+      'Quick tips are being set up in another Quilltip tab. Finish there, or try again here now.'
+    )
+  })
+
+  it('offers Try again, which opens at that time', () => {
+    expect(
+      failureView(
+        { kind: 'held-elsewhere', until },
+        { balance: null, verb: 'approve', now: until - 1 }
+      )
+    ).toMatchObject({ action: 'try-again', retryAt: until })
   })
 })
