@@ -710,6 +710,13 @@ describe('one key setup at a time per reader', () => {
     for (let i = 0; i < 100 && !asked(); i++)
       await vi.advanceTimersByTimeAsync(0)
   }
+  /** With real timers: waits until the wallet was asked `n` times in all. */
+  async function asked(h: ReturnType<typeof harness>, n = 1) {
+    const calls = () =>
+      vi.mocked(h.deps.wallet.signTransaction).mock.calls.length
+    for (let i = 0; i < 500 && calls() < n; i++) await tick()
+    expect(calls()).toBeGreaterThanOrEqual(n)
+  }
   /** Moves past `ms`, then lets timers set on the way run too. */
   async function pass(ms: number) {
     await vi.advanceTimersByTimeAsync(ms)
@@ -724,7 +731,7 @@ describe('one key setup at a time per reader', () => {
     const pc = await t.c.services.prepare(addWithKey, READER)
     heldWallet(t.a)
     void t.a.services.approve(pa, READER)
-    await tick()
+    await asked(t.a)
     expect(await refusedWith(t.c.services.approve(pc, READER))).toMatchObject({
       kind: 'refused',
       message: expect.stringMatching(/another Quilltip tab/),
@@ -761,7 +768,7 @@ describe('one key setup at a time per reader', () => {
     const pa = await t.a.services.prepare(addWithKey, READER)
     heldWallet(t.a)
     void t.a.services.approve(pa, READER).catch(() => {})
-    await tick()
+    await asked(t.a)
     t.one.close()
     t.two.sync()
     expect(sentKeyRequests(TAB, READER, t.two.storage)).toEqual([])
@@ -878,7 +885,7 @@ describe('one key setup at a time per reader', () => {
     const pa = await t.a.services.prepare(addWithKey, READER)
     const wallet = heldWallet(t.a)
     const approving = t.a.services.approve(pa, READER)
-    await tick()
+    await asked(t.a)
     // Tab one froze: its timers never ran. The recorded deadline passes.
     now = pa.maxTime * 1000 + 1
     t.two.sync()
@@ -953,7 +960,7 @@ describe('one key setup at a time per reader', () => {
       const p = await h.services.prepare(addWithKey, READER)
       const wallet = heldWallet(h)
       const first = h.services.approve(p, READER)
-      await tick()
+      await asked(h)
       const signed = await h.services.approve(p, READER)
       await h.services.submit(signed, p)
       if (late === 'signs') {
@@ -975,10 +982,10 @@ describe('one key setup at a time per reader', () => {
     const p = await h.services.prepare(addWithKey, READER)
     const w1 = heldWallet(h)
     const one = h.services.approve(p, READER)
-    await tick()
+    await asked(h, 1)
     const w2 = heldWallet(h)
     const two = h.services.approve(p, READER)
-    await tick()
+    await asked(h, 2)
     await h.services.submit(await h.services.approve(p, READER), p)
     w1.decline()
     w2.sign()
@@ -1005,7 +1012,7 @@ describe('one key setup at a time per reader', () => {
     const p1 = await one.services.prepare(addWithKey, READER)
     heldWallet(one)
     void one.services.approve(p1, READER).catch(() => {})
-    await tick()
+    await asked(one)
     const p2 = await two.services.prepare(addWithKey, OTHER)
     await two.services.submit(await two.services.approve(p2, OTHER), p2)
     expect(two.sent).toHaveLength(1)
@@ -1060,7 +1067,7 @@ describe('one key setup at a time per reader', () => {
     const q = await h.services.prepare(addWithKey, READER)
     heldWallet(h)
     void h.services.approve(q, READER).catch(() => {})
-    await tick()
+    await asked(h)
     expect(await settleKeySetups(5_000, page.locks)).toEqual([])
     expect(openScopes(page.locks)).toEqual([])
   })
