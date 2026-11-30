@@ -148,6 +148,8 @@ export function createFlow(deps: Deps) {
   let preparing: Promise<void> | null = null
   let passkey: CreatedPasskey | null = null
   let account: OpenedAccount | null = null
+  /** The title of the article the tip under way is for. */
+  let intentTitle: string | null = null
   /** The user the opened account signed in as (the bar's check). */
   let accountUser: string | null = null
   /** The one openAccount call in flight. */
@@ -450,6 +452,8 @@ export function createFlow(deps: Deps) {
       }
     },
     intent: () => intent,
+    /** The article title of the tip under way, as its press stated it. */
+    intentTitle: () => intentTitle,
     /** What the sheet shows for this press: the tip under way, if one
      * is, else this press. The same intent is the one sent. */
     shown: (next: TipIntent): TipIntent =>
@@ -503,7 +507,10 @@ export function createFlow(deps: Deps) {
      * in with a passkey account whose practice money never started (the
      * account opened, the gift did not): the same start, with no passkey.
      */
-    open(next: TipIntent, options: { signedIn?: boolean } = {}) {
+    open(
+      next: TipIntent,
+      options: { signedIn?: boolean; articleTitle?: string } = {}
+    ) {
       stopDispose?.()
       stopDispose = null
       closed = false
@@ -532,7 +539,10 @@ export function createFlow(deps: Deps) {
       // otherwise this press is the one the sheet shows and sends.
       // Once a passkey exists the tip is the press that made it: a press
       // elsewhere never replaces what Try again sends.
-      if (!inFlight() && !passkey && !run) intent = next
+      if (!inFlight() && !passkey && !run) {
+        intent = next
+        intentTitle = options.articleTitle ?? null
+      }
       if (options.signedIn && !passkey && !signedInStart) {
         signedInStart = true
         account = { account: services.account() }

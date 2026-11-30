@@ -79,6 +79,7 @@ export type FirstTipBar = {
   open: (
     intent: SignInIntent,
     passage: ChosenLine | null,
+    title: string,
     toSignIn: () => void,
     release: () => void
   ) => boolean
@@ -153,11 +154,14 @@ function useFirstTipBar(): FirstTipBar {
     preload: () => {
       void import('@/shell/firstTipBar').catch(() => {})
     },
-    open(intent, passage, toSignIn, release) {
+    open(intent, passage, title, toSignIn, release) {
       if (passage) lines.current.set(placeOf(passage), passage)
       void import('@/shell/firstTipBar')
         .then((m) =>
-          m.openFirstTip(intent, { anchor: passage?.anchor ?? null })
+          m.openFirstTip(intent, {
+            anchor: passage?.anchor ?? null,
+            articleTitle: title,
+          })
         )
         .then((opened) => {
           if (opened) setOn(true)

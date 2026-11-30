@@ -377,3 +377,34 @@ describe('a first-tip part whose code does not load', () => {
     ]).toEqual(['Opening your account', 'The tip was not sent.'])
   })
 })
+
+describe('the unsent note says only what is known', () => {
+  it('at the opening limit: the tip was not sent, and nothing about the account', async () => {
+    const View = (await import('@/components/read/FirstTipView')).default
+    const said: string[] = []
+    act(() =>
+      root.render(
+        createElement(View, {
+          part: 'note',
+          newcomer: {
+            phase: 'refused',
+            id: 'x',
+            articleId: 'a1',
+            notSent: true,
+            unconfirmed: true,
+          },
+          articleId: 'a1',
+          writer: { name: 'Tomás Reyes', firstName: 'Tomás' },
+          passage: null,
+          phase: 'idle',
+          onSaid: (w: string) => void said.push(w),
+        })
+      )
+    )
+    await flush()
+    expect({ text: host.textContent, said }).toEqual({
+      text: 'The tip was not sent. You were not charged.',
+      said: ['The tip was not sent. You were not charged.'],
+    })
+  })
+})

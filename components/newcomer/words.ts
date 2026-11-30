@@ -81,9 +81,16 @@ export const words = {
   copyFailed: 'Copying did not work. Copy this link:',
   // The sign-in found no account for the passkey made before.
   lost: 'This passkey is not linked to a Quilltip account. Make a new one to tip.',
-  otherTabLead: 'Your account is opening in another tab.',
+  otherTabLead: 'A first tip is being set up in another Quilltip tab.',
   otherTabRest: ' Nothing is sent from this one.',
-  stillOpeningLead: 'Your account is still opening.',
+  // A press while a first tip is under way: the tip that will be sent is
+  // named, never this press.
+  stillSendingElsewhere: (tip: string, writer: string, title: string | null) =>
+    title
+      ? `Your first tip, ${tip} to ${writer} for “${title}”, is still being sent.`
+      : `Your first tip, ${tip} to ${writer}, is still being sent.`,
+  stillSendingLine: (tip: string) =>
+    `Your first tip, ${tip} for the line you chose first, is still being sent.`,
   stillOpeningRest: ' Nothing is sent from this press.',
   keepReading: 'Keep reading',
   tryAgain: 'Try again',

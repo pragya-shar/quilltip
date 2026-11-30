@@ -25,6 +25,8 @@ export type FirstTipProps =
       intent?: unknown
       /** The line's anchor (`s-{p}-{k}`), when the tip is for a line. */
       anchor?: unknown
+      /** The article's title: the sheet names a tip under way by it. */
+      articleTitle?: unknown
       /** Opened for a signed-in press whose practice key was refused. */
       refused?: unknown
       /** A signed-in passkey reader whose practice money never started:
@@ -99,11 +101,17 @@ export default function FirstTipBody({
 
   const refusedHere = hereRefusal(props?.refused)
   const signedIn = props?.signedIn === true
+  const articleTitle =
+    typeof props?.articleTitle === 'string' ? props.articleTitle : null
   useEffect(() => {
     if (!pressed) return
     if (refusedHere) flow.refusedHere(pressed, refusedHere)
-    else flow.open(pressed, { signedIn })
-  }, [flow, pressed, refusedHere, signedIn])
+    else
+      flow.open(pressed, {
+        signedIn,
+        ...(articleTitle ? { articleTitle } : {}),
+      })
+  }, [flow, pressed, refusedHere, signedIn, articleTitle])
   // What the sheet shows and what is sent are one thing: a tip under way
   // keeps its own line and amount; otherwise this press.
   const intent = pressed ? flow.shown(pressed) : null
@@ -219,13 +227,24 @@ export default function FirstTipBody({
   )
 
   switch (view.name) {
-    case 'still-opening':
+    case 'still-opening': {
+      // The tip under way, named; never this press.
+      const first = flow.intent() ?? intent
+      const firstTip = short(first.amount)
+      const stillSending =
+        first.passage && pressed?.articleId === first.articleId
+          ? words.stillSendingLine(firstTip)
+          : words.stillSendingElsewhere(
+              firstTip,
+              first.writer,
+              flow.intentTitle()
+            )
       return (
         <div className="qt-newcomer" data-view="still-opening">
           {/* Read with the button focus lands on: a live region that
               mounts with its words may not be announced. */}
           <p className="qt-newcomer__notice" id="qt-newcomer-still">
-            <strong>{words.stillOpeningLead}</strong>
+            <strong>{stillSending}</strong>
             {words.stillOpeningRest}
           </p>
           <div className="qt-newcomer__actions">
@@ -242,6 +261,7 @@ export default function FirstTipBody({
           </div>
         </div>
       )
+    }
 
     case 'other-tab':
       return (
@@ -306,7 +326,9 @@ export default function FirstTipBody({
         <div className="qt-newcomer" data-view="account-failed">
           <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
             {/* Not known yet is never a failure: the wait's own name. */}
-            {view.reason === 'unknown' || flow.retrySignsIn()
+            {view.reason === 'unknown' ||
+            view.reason === 'expired' ||
+            flow.retrySignsIn()
               ? words.opening
               : words.accountFailedTitle}
           </h3>

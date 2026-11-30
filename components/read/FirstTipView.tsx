@@ -7,6 +7,9 @@ import type { ChosenLine } from './LineEngine'
 
 /** A first tip the store ended unsent, its account made. */
 export const FIRST_TIP_NOT_SENT = 'Your account is ready. The tip was not sent.'
+/** Ended while the account was still opening: only the tip is known. */
+export const FIRST_TIP_NOT_CHARGED =
+  'The tip was not sent. You were not charged.'
 
 type Props = {
   /** Where the bar draws it: in the control's place while the account opens,
@@ -59,6 +62,10 @@ export default function FirstTipView({
     newcomer.notSent === true &&
     newcomer.articleId === articleId
   const endId = missed && 'id' in newcomer ? newcomer.id : null
+  const words =
+    newcomer.phase === 'refused' && newcomer.unconfirmed
+      ? FIRST_TIP_NOT_CHARGED
+      : FIRST_TIP_NOT_SENT
   const [seen, setSeen] = useState<{
     id: string
     line: number | null
@@ -70,7 +77,7 @@ export default function FirstTipView({
     if (part !== 'note' || !endId) return
     if (!current) {
       setSeen({ id: endId, line: lineAt, over: false })
-      onSaid(FIRST_TIP_NOT_SENT)
+      onSaid(words)
       return
     }
     if (!current.over && (phase !== 'idle' || lineAt !== current.line))
@@ -82,7 +89,7 @@ export default function FirstTipView({
   if (part === 'note')
     return current && !current.over ? (
       <div className="qt-read__peek">
-        <span className="qt-read__peek-words">{FIRST_TIP_NOT_SENT}</span>
+        <span className="qt-read__peek-words">{words}</span>
       </div>
     ) : null
 

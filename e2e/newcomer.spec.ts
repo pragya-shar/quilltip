@@ -561,7 +561,7 @@ test.describe('when it stops', () => {
     await pressTip(page)
     await createPasskey(page)
     await expect(sheet(page)).toContainText(
-      'Your account is opening in another tab. Nothing is sent from this one.'
+      'A first tip is being set up in another Quilltip tab. Nothing is sent from this one.'
     )
     expect(await prompts(page)).toEqual([])
     // When the other tab finishes, this tab is signed in: the sheet closes

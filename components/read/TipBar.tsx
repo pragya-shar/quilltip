@@ -681,7 +681,7 @@ export function TipBar({
           FIRST_TIP &&
           kind === 'tip' &&
           intent &&
-          newcomer.open(intent, passage, toSignIn, release)
+          newcomer.open(intent, passage, article.title, toSignIn, release)
         )
           return
         release()

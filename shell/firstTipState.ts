@@ -39,7 +39,15 @@ export type FirstTipState =
   /** Nothing was sent. `notSent`: the store ended it (no bar took it in
    * time, or the bar's session was another user's), not the sheet: the bar
    * says so, on this article, until the next press. */
-  | { phase: 'refused'; id: string; articleId: string; notSent?: true }
+  | {
+      phase: 'refused'
+      id: string
+      articleId: string
+      notSent?: true
+      /** Ended while the account was still opening: whether it opened is
+       * not known (only that the tip was not sent). */
+      unconfirmed?: true
+    }
 
 type Listener = () => void
 

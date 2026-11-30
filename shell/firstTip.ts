@@ -173,7 +173,13 @@ function armUntaken(
       const state = firstTipState.get()
       if (state.phase !== phase || !('id' in state) || state.id !== id) return
       // Nothing was sent: the bar says so, as for any refusal.
-      set({ phase: 'refused', id, articleId, notSent: true })
+      set({
+        phase: 'refused',
+        id,
+        articleId,
+        notSent: true,
+        ...(phase === 'opening' ? { unconfirmed: true as const } : {}),
+      })
     },
     phase === 'ready' ? READY_WAIT_MS : OPENING_LIMIT_MS
   )

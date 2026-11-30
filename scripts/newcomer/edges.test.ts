@@ -330,6 +330,37 @@ describe('one tip, one account, one passkey: the edges', () => {
     })
   })
 
+  it("the store's own ends: unsent, and at the opening limit not known whether the account opened", async () => {
+    firstTipWriter.set({
+      phase: 'opening',
+      id: 'o1',
+      articleId: 'a1',
+      passage: null,
+      amount: one.amount,
+      detail: '',
+    })
+    await vi.advanceTimersByTimeAsync(OPENING_LIMIT_MS)
+    const atOpening = firstTip.get()
+    firstTipWriter.set({
+      phase: 'ready',
+      id: 'r1',
+      articleId: 'a1',
+      passage: null,
+      amount: one.amount,
+    })
+    await vi.advanceTimersByTimeAsync(READY_WAIT_MS)
+    expect({ atOpening, atReady: firstTip.get() }).toEqual({
+      atOpening: {
+        phase: 'refused',
+        id: 'o1',
+        articleId: 'a1',
+        notSent: true,
+        unconfirmed: true,
+      },
+      atReady: { phase: 'refused', id: 'r1', articleId: 'a1', notSent: true },
+    })
+  })
+
   it('an opening that nothing ends is ended by the store at OPENING_LIMIT_MS', async () => {
     firstTipWriter.set({
       phase: 'opening',

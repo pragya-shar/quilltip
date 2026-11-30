@@ -406,3 +406,35 @@ describe("an app's own browser: the link says only what it opens", () => {
     ])
   })
 })
+
+describe('a press while a first tip is under way names that tip', () => {
+  it('on another article: the first tip, its writer and its title; Keep reading only', async () => {
+    // The account is still opening: the first tip is under way.
+    answer.openAccount = () => new Promise(() => {})
+    const el = await show(100, { articleTitle: 'The Ledger' })
+    await act(async () => pageFlow(services).create())
+    await settle()
+    const elsewhere = tipIntent({
+      path: '/mara/notes',
+      articleId: 'a2',
+      passage: null,
+      amount: money(1000),
+      writer: 'Mara Ito',
+    })!
+    await act(async () =>
+      root!.render(
+        h(
+          Suspense,
+          { fallback: null },
+          h(FirstTip, { props: { intent: elsewhere }, close: vi.fn() })
+        )
+      )
+    )
+    await settle()
+    expect({ notice: notice(el), buttons: buttons(el) }).toEqual({
+      notice:
+        'Your first tip, $1 to Tomás Reyes for “The Ledger”, is still being sent. Nothing is sent from this press.',
+      buttons: ['Keep reading'],
+    })
+  })
+})
