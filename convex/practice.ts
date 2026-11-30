@@ -20,6 +20,10 @@
  *   registers the device key the browser presents as a new granted key for
  *   the unspent gift (a new phone, or a key that ended).
  *   Every granted key spends the gift only.
+ * - A new device key, from any of the three (other than a proven renewal),
+ *   is taken only from a session the reader's passkey made in the last ten
+ *   minutes, on an account that signs in with it only; the grant row keeps
+ *   that passkey's credential id. A gift that raises a live key needs none.
  * - `reconcile` (internal, cron): closes open grants from the network's
  *   answer, from any day, while grants are off too.
  * - `checkReadiness` (internal, cron): the treasury's readiness check.
@@ -575,11 +579,18 @@ type GrantArgs =
       /** The caller's session: `reserve` checks the passkey made it. */
       sessionId: Id<'authSessions'> | null
     }
-  | { kind: 'gift'; devicePublicKey?: string }
+  | {
+      kind: 'gift'
+      devicePublicKey?: string
+      /** For a gift that comes with a new key (`reserve`). */
+      sessionId: Id<'authSessions'> | null
+    }
   | {
       kind: 'key'
       devicePublicKey: string
       renewal?: { replaces: number; nonce: string; signature: string }
+      /** For a key that is not a proven renewal (`reserve`). */
+      sessionId: Id<'authSessions'> | null
     }
 
 export type GrantResult = {
@@ -712,7 +723,7 @@ async function grantSteps(
     amount: amount.toString(),
     ...(device ? { devicePublicKey: device } : {}),
     ...(g.kind === 'key' && g.renewal ? { renewal: g.renewal } : {}),
-    ...(g.kind === 'session' && g.sessionId ? { sessionId: g.sessionId } : {}),
+    ...(g.sessionId ? { sessionId: g.sessionId } : {}),
     passphrase: chain.passphrase,
     chainEpoch: chain.chainEpoch,
     dailyBudgetStroops: cfg.dailyBudgetStroops.toString(),
@@ -955,6 +966,7 @@ export const grantDaily = action({
       ...(args.devicePublicKey
         ? { devicePublicKey: args.devicePublicKey }
         : {}),
+      sessionId: await getAuthSessionId(ctx),
     })
   },
 })
@@ -984,6 +996,7 @@ export const grantKey = action({
       kind: 'key',
       devicePublicKey: args.devicePublicKey,
       ...(args.renewal ? { renewal: args.renewal } : {}),
+      sessionId: await getAuthSessionId(ctx),
     })
   },
 })

@@ -706,12 +706,13 @@ that this deployment did not originate. It records each event once, in
 `tabOutsideEvents`, and changes no figure: the handler applied the event as
 it always does.
 
-| Kind                     | Meaning                                                                                  |
-| ------------------------ | ---------------------------------------------------------------------------------------- |
-| `settled_no_voucher`     | A `TabSettled` for an account of this site, with no voucher for that key and writer      |
-| `settled_above_accepted` | A `TabSettled` of a voucher of this site, above the cumulative amount this site accepted |
-| `settled_no_account`     | A `TabSettled` for a reader with no account on this site in this epoch                   |
-| `key_undeclared`         | A new session key for an account of this site that the app did not declare               |
+| Kind                     | Meaning                                                                                      |
+| ------------------------ | -------------------------------------------------------------------------------------------- |
+| `settled_no_voucher`     | A `TabSettled` for an account of this site, with no voucher for that key and writer          |
+| `settled_above_accepted` | A `TabSettled` of a voucher of this site, above the cumulative amount this site accepted     |
+| `settled_no_account`     | A `TabSettled` for a reader with no account on this site in this epoch                       |
+| `key_undeclared`         | A new session key for an account of this site that the app did not declare                   |
+| `settled_not_sent`       | A `TabSettled` by the settler role of a voucher of this site, in a transaction not sent here |
 
 For the settlement kinds, the indexer has already applied the debit, so the
 reader's balance and available amount are the chain's figures. A
@@ -728,8 +729,24 @@ deployment uses the same contract set, the settlement kinds do not occur.
 
 Each record has the reader's account id (`tabAccountId`, none for
 `settled_no_account`), `keyId`, `gross`, `ledger`, `eventId`, `chainEpoch`,
-`byWriter` and `txHash`. `settled_above_accepted` also has `cumulative` and
-`acceptedCumulative`. No record or log line contains an address.
+`byWriter` and `txHash`. `settled_above_accepted` and `settled_not_sent` also
+have `cumulative` and `acceptedCumulative`. No record or log line contains an
+address.
+
+`settled_not_sent` is checked only for `byWriter` false, within the accepted
+amount. The transaction counts as sent here when a `tabSettlements` row of the
+epoch has its hash, in any status (an expired attempt can still land). It
+also counts as sent here while a settlement that lists the voucher is open
+(`PREPARED` or `SUBMITTED`) and has no hash yet, because a relayer may report
+the hash only when it confirms. The local-key submitter stores its hash
+before it sends, so its open settlement covers only that transaction: another
+key holder's settlement of the same voucher is recorded.
+
+Known limit, for a relayer submitter (none is configured today): a first
+attempt that expires without a hash, a retry that closes, and then the first
+attempt landing give one `settled_not_sent` record for a settlement this
+deployment sent. Check the voucher's earlier `tabSettlements` rows before
+acting on it.
 
 From the command line (owner credentials for the deployment):
 
@@ -765,10 +782,13 @@ bunx convex run chain/tabOutside:listOpen '{}'
 ### Settler alert: `CHAIN_TAB_SETTLER_UNRECORDED`
 
 The indexer writes this alert next to `CHAIN_TAB_OUTSIDE_EVENT` when a
-`settled_no_account` or `settled_no_voucher` record has `byWriter` false.
-Such a settlement came through the Tab's `settle`, which only a holder of
-the `settler` role can call, so a settler key of this contract set paid a
-voucher that this deployment's ledger did not send. The event does not
+settlement record (`settled_no_account`, `settled_no_voucher`,
+`settled_above_accepted` or `settled_not_sent`) has `byWriter` false. Such a
+settlement came through the Tab's `settle`, which only a holder of the
+`settler` role can call. This deployment's settler sends only vouchers it
+holds, within the accepted amount, in a transaction it records, so a settler
+key of this contract set paid a voucher that this deployment's ledger did not
+send. A record stored without `byWriter` raises no alert. The event does not
 name the signer. `settlers` in the line is how many accounts hold the role
 (`chainConfig.tabSettlers`, from the last refresh of the epoch), or null
 when no refresh of the epoch is stored.
@@ -780,6 +800,20 @@ It is written once per event, by the mutation that inserts the record. A
 replay or re-dispatch adds nothing, and events handled before the alert
 existed raise nothing. On testnet, a local or test backend that holds this
 contract set's settler key gives the same alert.
+
+Expected alerts, not a second key holder:
+
+- `CHAIN_EPOCH` changed while one of this deployment's settlements was in
+  flight. The settlement lands under the new epoch, where the reader has no
+  account, so it is recorded as `settled_no_account` and alerts. Check that
+  `txHash` is a `tabSettlements` row of the old epoch.
+- A database restore that lost `tabSettlements` rows. Settlements this
+  deployment sent before the restore point find no row and are recorded as
+  `settled_not_sent`. Treat them as in step 4 above.
+- An alert line with no `tabOutsideEvents` row for its `eventId` and
+  `chainEpoch`. A mutation attempt can print its line and then roll back.
+  The indexer retries the event, and the retry writes the row and its own
+  line. A line without a row means "retried", not "unrecorded".
 
 What to do: treat it as a `byWriter` false case of step 2 below. Find every
 place that holds the settler key of this contract set, and keep it only on

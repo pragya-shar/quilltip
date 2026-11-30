@@ -25,6 +25,9 @@ export type ReadArticle = {
     username: string
     href: string
     avatar: string | null
+    /** The writer's verified payout address, as the server read gives it:
+     * the browser signs a tip to this address only. Public. */
+    payTo: string | null
   }
   /** "6 min read". */
   readTime: string | null
@@ -50,7 +53,12 @@ export type ReadArticle = {
 export type IslandArticle = Pick<
   ReadArticle,
   'id' | 'slug' | 'title' | 'href' | 'tippable' | 'version'
-> & { writer: Pick<ReadArticle['writer'], 'name' | 'firstName' | 'username'> }
+> & {
+  writer: Pick<
+    ReadArticle['writer'],
+    'name' | 'firstName' | 'username' | 'payTo'
+  >
+}
 
 export function islandArticle(article: ReadArticle): IslandArticle {
   const { id, slug, title, href, tippable, version, writer } = article
@@ -65,6 +73,7 @@ export function islandArticle(article: ReadArticle): IslandArticle {
       name: writer.name,
       firstName: writer.firstName,
       username: writer.username,
+      payTo: writer.payTo,
     },
   }
 }
@@ -85,7 +94,12 @@ type PublishedArticle = {
   readTime?: number | null
   updatedAt?: number
   contentVersion?: number
-  author: { name?: string | null; username: string; avatar?: string | null }
+  author: {
+    name?: string | null
+    username: string
+    avatar?: string | null
+    stellarAddress?: string | null
+  }
 }
 
 /** "Nov 26", with the year when it is not `now`'s year. UTC, so the server
@@ -133,6 +147,7 @@ export function toReadArticle(
       // Under the image rule: this deployment's storage or the site's own
       // image paths; anything else shows initials.
       avatar: safeImageSrc(article.author.avatar, sources),
+      payTo: article.author.stellarAddress ?? null,
     },
     readTime:
       article.readTime && article.readTime > 0

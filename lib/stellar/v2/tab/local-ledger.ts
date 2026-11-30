@@ -260,6 +260,18 @@ export type LocalLedger = {
     entry: SignedEntry
   ): Promise<boolean>
   /**
+   * After the server refused a submit (a confirmed refusal): forgets the
+   * pending entry signed for `prepareId`, so it is never promoted. A later
+   * prepare that shows its leaf as accepted is then a mismatch, which stops
+   * the key. Committed entries are never touched.
+   */
+  forgetPending(
+    scope: SessionKeyScope,
+    keyId: number,
+    writer: string,
+    prepareId: string
+  ): Promise<void>
+  /**
    * After `tabs.submitTip` accepts: appends the accepted leaf in one
    * transaction. Safe to repeat and safe with other browser tabs. Throws
    * `LEDGER_CONFLICT` when the accepted leaves do not extend what this
@@ -334,6 +346,23 @@ export function createLocalLedger(
           (await readIn(store, scope, keyId, writer)) ??
           emptyRecord(scope, keyId, writer, now())
         record.mismatchAt = now()
+        record.updatedAt = now()
+        await request(store.put(record))
+      })
+    },
+
+    async forgetPending(scope, keyId, writer, prepareId) {
+      checkPair(keyId, writer)
+      await inTransaction(options, [LEDGER_STORE], 'readwrite', async (tx) => {
+        const store = tx.objectStore(LEDGER_STORE)
+        const record = await readIn(store, scope, keyId, writer)
+        if (!record) return
+        const committedSeq = record.committed?.seq ?? 0
+        const kept = record.signed.filter(
+          (e) => !(e.prepareId === prepareId && e.seq > committedSeq)
+        )
+        if (kept.length === record.signed.length) return
+        record.signed = kept
         record.updatedAt = now()
         await request(store.put(record))
       })

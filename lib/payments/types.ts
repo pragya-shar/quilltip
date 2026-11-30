@@ -84,6 +84,9 @@ export type UnavailableReason =
   | 'not-loaded'
   /** No payments shell on this page: other tip paths stay as they are. */
   | 'absent'
+  /** The price moved too far from the one this device remembers: tips from
+   * the balance are paused here until `BalanceView.pricePausedUntil`. */
+  | 'price-paused'
 
 /**
  * A tip's phases. A short `holding` phase before sending (a few seconds in
@@ -152,6 +155,10 @@ export type BalanceView = {
   /** Why this browser cannot hold a key for tipping, when it cannot:
    * no lock across tabs, or no storage. Null otherwise. */
   deviceCause?: 'no-lock' | 'no-storage' | null
+  /** Unix ms when tips from the balance may be signed again on this
+   * device, while the price moved too far from the remembered one
+   * (lib/payments/signBounds.ts). Null otherwise. */
+  pricePausedUntil?: number | null
   limits: {
     perTip: Money
     dailyLeft: Money
@@ -371,4 +378,7 @@ export type TipMeta = {
   /** The share code of the link the reader arrived by (`/p/<code>`): sent
    * with the tip so the sharer's count sees it. Never changes the tip. */
   shareCode?: string
+  /** The writer's payout address, as the article page was rendered with:
+   * the browser signs a tip to this address only. */
+  payTo?: string
 }
