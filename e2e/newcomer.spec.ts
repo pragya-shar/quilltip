@@ -427,7 +427,7 @@ test.describe('when it stops', () => {
     await pressTip(page)
     await createPasskey(page)
     await expect(
-      sheet(page).getByRole('heading', { name: 'Your account did not open' })
+      sheet(page).getByRole('heading', { name: 'Opening your account' })
     ).toBeVisible()
     await expect(sheet(page).locator('.qt-newcomer__notice')).toHaveText(
       'Stellar testnet has not confirmed your account yet. Your passkey is saved. Nothing was sent.'
