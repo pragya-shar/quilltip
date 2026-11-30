@@ -44,7 +44,12 @@ import {
   type NetworkGuardRefusal,
   type NetworkGuardResult,
 } from '../../convex/lib/networkGuard'
-import { isAccountAddress, pageOptions, type ArgCheck } from './live-window'
+import {
+  isAccountAddress,
+  logSafeArgs,
+  pageOptions,
+  type ArgCheck,
+} from './live-window'
 import { assertScriptTestnetOnly } from './network-guard'
 
 export { LIVE_BACKEND_APPROVAL_ENV }
@@ -152,7 +157,7 @@ export type LiveReadRequest = {
   argsJson: string
   /** Convex CLI arguments. `run` without `--push`: nothing is deployed. */
   convexArgs: string[]
-  /** Log-safe description: function and arguments, no credential. */
+  /** Log-safe description: function, argument keys and closed values. */
   detail: string
 }
 
@@ -207,8 +212,9 @@ export function parseLiveReadRequest(
   for (const name of Object.keys(given)) {
     const check = Object.hasOwn(entry.args, name) ? entry.args[name] : undefined
     if (!check) {
+      // The name is not echoed: an unknown key can itself be a value.
       return refuse(
-        `Argument ${/^[A-Za-z][A-Za-z0-9]{0,40}$/.test(name) ? `"${name}"` : '<name>'} is not allowed for ${fn} (allowed: ${allowed.length ? allowed.join(', ') : 'none'}).`
+        `Argument <name> is not allowed for ${fn} (allowed: ${allowed.length ? allowed.join(', ') : 'none'}).`
       )
     }
     const reason = check(given[name])
@@ -229,7 +235,7 @@ export function parseLiveReadRequest(
       fn,
       argsJson,
       convexArgs: ['run', fn, argsJson],
-      detail: `read ${fn} ${argsJson}`,
+      detail: `read ${fn} ${logSafeArgs(entry.args, canonical)}`,
     },
   }
 }

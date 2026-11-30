@@ -14,6 +14,7 @@ import { CompactEarningsFigures } from '../../../components/dashboard/CompactEar
 import { TabHome } from '../../../components/tab/TabHome'
 import { TabTipAction } from '../../../components/tab/TabTipAction'
 import { WalletActivityView } from '../../../components/dashboard/WalletActivityView'
+import { ActivityBoundary } from '../../../components/account/ActivityBoundary'
 import { useTabServices } from '../../../hooks/tab/TabServicesContext'
 import type { TipActivityItem } from '../../../lib/account/tipActivity'
 import type { MyTabTips } from '../../../lib/tab-ui/types'
@@ -97,7 +98,10 @@ function Fixture() {
             </div>
           ) : view === 'wallet' ? (
             <div className="tab-ui" style={{ paddingTop: 24 }}>
-              <WalletFixture />
+              {/* The wallet page's "Tip history" section, as the app has it. */}
+              <ActivityBoundary resetKey="fixture">
+                <WalletFixture />
+              </ActivityBoundary>
             </div>
           ) : view === 'stats' && scenario?.stats ? (
             <div className="tab-ui" style={{ paddingTop: 24 }}>

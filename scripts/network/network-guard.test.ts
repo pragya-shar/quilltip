@@ -3,6 +3,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 
+import { StrKey } from '@stellar/stellar-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -46,8 +47,16 @@ import {
   evaluateLiveWindow,
   formatLiveWindowLogLine,
   isAllowedUntrackedPath,
+  LIVE_WINDOW_ENV_SET,
   liveWindowLogPath,
+  envSetDetail,
+  integer,
   liveWindowWarning,
+  logSafeArgs,
+  oneOf,
+  UNKNOWN_FORM_PLACEHOLDER,
+  type ArgCheck,
+  type EnvCheck,
   parseLiveWindowApproval,
   parseLiveWindowRequest,
   readLiveWindowFacts,
@@ -56,6 +65,7 @@ import {
   type LiveWindowFacts,
   type LiveWindowLogEntry,
 } from '../lib/live-window'
+import { LIVE_READ_FUNCTIONS } from '../lib/live-read'
 import {
   assertScriptConvexDeployAllowed,
   assertScriptStellarTestnetOnly,
@@ -1553,17 +1563,248 @@ describe('window approval: every runbook command', () => {
     )
     const expected = JSON.stringify(json === undefined ? {} : JSON.parse(json))
     expect(decision.request?.convexArgs).toEqual(['run', fn, expected])
-    // The detail shows these arguments as given, byte for byte.
-    expect(decision.request?.detail).toBe(`convex-run ${fn} ${expected}`)
+    expect(decision.request?.detail.startsWith(`convex-run ${fn} {`)).toBe(true)
     expect(decision.guard.liveWindowApproved).toBe(true)
   })
 
-  it('hides the arguments in the detail for the test flag only', () => {
+  it('logs a public chain number only for ledger arguments (#859)', () => {
+    // Extend this list only for an argument that is a ledger number.
+    const ALLOWED = ['chain/indexer:replayFrom.fromLedger']
+    const chainNumbers = [
+      ...Object.entries(LIVE_WINDOW_FUNCTION_SHAPES).map(
+        ([fn, shape]) => [fn, shape.args] as const
+      ),
+      ...Object.entries(LIVE_READ_FUNCTIONS).map(
+        ([fn, entry]) => [fn, entry.args] as const
+      ),
+    ].flatMap(([fn, args]) =>
+      Object.entries(args)
+        .filter(([, check]) => check.logForm.kind === 'chain-number')
+        .map(([name]) => `${fn}.${name}`)
+    )
+    expect(chainNumbers).toEqual(ALLOWED)
+  })
+
+  it('gives every env-set variable a log form: the value for a switch only (#859)', () => {
     expect(
-      Object.entries(LIVE_WINDOW_FUNCTION_SHAPES)
-        .filter(([, shape]) => shape.detail)
-        .map(([fn]) => fn)
-    ).toEqual(['testAccounts:setTestAccount'])
+      Object.fromEntries(
+        Object.entries(LIVE_WINDOW_ENV_SET).map(([name, check]) => [
+          name,
+          check.logForm,
+        ])
+      )
+    ).toEqual({
+      NETWORK_PASSPHRASE: 'value',
+      STELLAR_RPC_URL: 'name',
+      CHAIN_V2_ENABLED: 'value',
+      CHAIN_V1_PREPARES_ENABLED: 'value',
+      SETTLEMENT_ENABLED: 'value',
+      CHAIN_EPOCH: 'epoch',
+      CORE_CONTRACT_ID: 'contract-id',
+      TAB_CONTRACT_ID: 'contract-id',
+      NFT_CONTRACT_ID: 'contract-id',
+      TOKEN_CONTRACT_ID: 'contract-id',
+      INDEXER_START_LEDGER: 'ledger-number',
+      TAB_DAILY_LIMIT: 'amount-limit',
+      TAB_TIP_MAX: 'amount-limit',
+      OPS_USER_IDS: 'name',
+      EARNINGS_TOTALS_REBUILD_ENABLED: 'value',
+      INTERNAL_ACCOUNT_EMAIL_DOMAINS: 'name',
+    })
+  })
+
+  it('fails closed on a log form it does not know (#859)', () => {
+    const withForm = (logForm: unknown) =>
+      Object.assign(() => null, { logForm }) as unknown as ArgCheck
+    const shape = {
+      known: withForm({ kind: 'value' }),
+      ledger: withForm({ kind: 'chain-number' }),
+      hidden: withForm({ kind: 'placeholder', text: '<id>' }),
+      // Only a cast can make a form the type does not list.
+      unknown: withForm({ kind: 'future-form' }),
+      missing: withForm({}),
+    }
+    expect(
+      logSafeArgs(shape, {
+        known: true,
+        ledger: 4123456,
+        hidden: 'MARKER-ID',
+        unknown: 'MARKER-UNKNOWN',
+        missing: 'MARKER-MISSING',
+      })
+    ).toBe(
+      JSON.stringify({
+        known: true,
+        ledger: 4123456,
+        hidden: '<id>',
+        unknown: UNKNOWN_FORM_PLACEHOLDER,
+        missing: UNKNOWN_FORM_PLACEHOLDER,
+      })
+    )
+    expect(UNKNOWN_FORM_PLACEHOLDER).toBe('<hidden>')
+    expect(envSetDetail('SETTLEMENT_ENABLED', 'true', 'value')).toBe(
+      'env-set SETTLEMENT_ENABLED=true'
+    )
+    expect(envSetDetail('OPS_USER_IDS', 'markerid', 'name')).toBe(
+      'env-set OPS_USER_IDS'
+    )
+    expect(
+      envSetDetail(
+        'OPS_USER_IDS',
+        'markerid',
+        'future-form' as unknown as EnvCheck['logForm']
+      )
+    ).toBe('env-set OPS_USER_IDS')
+  })
+
+  it('never gives a secret a value form (#859)', () => {
+    // The tab secrets stay in the dashboard. If either is ever listed here,
+    // it must log its name only; so must anything that looks secret.
+    for (const name of ['TAB_SETTLER_SECRET', 'TAB_ACCEPTOR_SECRET']) {
+      expect(LIVE_WINDOW_ENV_SET[name]?.logForm ?? 'name', name).toBe('name')
+    }
+    for (const [name, check] of Object.entries(LIVE_WINDOW_ENV_SET)) {
+      if (/SECRET|PASSWORD|PRIVATE|_KEY$/.test(name)) {
+        expect(check.logForm, name).toBe('name')
+      }
+    }
+  })
+
+  it('logs a public env value only in its strict shape (#859)', () => {
+    const contract = StrKey.encodeContract(Buffer.alloc(32, 7))
+    const account = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 7))
+    const badChecksum = `${contract.slice(0, -1)}${contract.endsWith('A') ? 'B' : 'A'}`
+    const cases: Array<[EnvCheck['logForm'], string, boolean]> = [
+      ['contract-id', contract, true],
+      ['contract-id', badChecksum, false],
+      ['contract-id', `CMARKER${'A'.repeat(49)}`, false],
+      ['contract-id', account, false],
+      ['contract-id', contract.toLowerCase(), false],
+      ['ledger-number', '4123456', true],
+      ['ledger-number', '0', false],
+      ['ledger-number', '007', false],
+      ['ledger-number', '+7', false],
+      ['ledger-number', '-7', false],
+      ['ledger-number', '1e5', false],
+      ['ledger-number', ' 7', false],
+      ['ledger-number', '7.0', false],
+      ['ledger-number', '1'.repeat(20), false],
+      ['amount-limit', '5000', true],
+      ['amount-limit', '05000', false],
+      ['amount-limit', '5,000', false],
+      ['epoch', 'testnet-2026-12-15', true],
+      ['epoch', 'mainnet-2026', false],
+      ['epoch', 'testnet-Upper', false],
+      ['epoch', `testnet-${'a'.repeat(41)}`, false],
+    ]
+    for (const [form, value, logged] of cases) {
+      expect(envSetDetail('VAR', value, form), `${form} ${value}`).toBe(
+        logged ? `env-set VAR=${value}` : 'env-set VAR'
+      )
+    }
+  })
+
+  it('logs an integer only when its range is small (#859)', () => {
+    expect(integer(1, 500).logForm).toEqual({ kind: 'value' })
+    expect(integer(1, 1000).logForm).toEqual({ kind: 'value' })
+    expect(integer(1, 1001).logForm).toEqual({
+      kind: 'placeholder',
+      text: '<number>',
+    })
+    expect(integer(1, 2 ** 32 - 1).logForm).toEqual({
+      kind: 'placeholder',
+      text: '<number>',
+    })
+  })
+
+  it('logs a choice list only when it is small (#859)', () => {
+    const choices = (n: number) =>
+      Array.from({ length: n }, (_, i) => `choice${i}`)
+    expect(oneOf(...choices(16)).logForm).toEqual({ kind: 'value' })
+    expect(() => oneOf(...choices(17))).toThrow('1 to 16 values')
+    expect(() => oneOf()).toThrow('1 to 16 values')
+  })
+
+  it('gives every argument of both tools a log form, and logs closed values only (#859)', () => {
+    // A new entry or argument fails here until its log form is listed.
+    const forms = (args: Record<string, { logForm: unknown }>) =>
+      Object.fromEntries(
+        Object.entries(args).map(([name, check]) => [name, check.logForm])
+      )
+    const value = { kind: 'value' }
+    const shown = (text: string) => ({ kind: 'placeholder', text })
+    expect(
+      Object.fromEntries(
+        Object.entries(LIVE_WINDOW_FUNCTION_SHAPES).map(([fn, shape]) => [
+          fn,
+          forms(shape.args),
+        ])
+      )
+    ).toEqual({
+      'legacyTipCleanup:run': {
+        table: value,
+        apply: value,
+        cursor: shown('<cursor>'),
+      },
+      'authorEarningsBackfill:run': { dryRun: value },
+      'chain/config:getChainConfig': {},
+      'articleImageHosts:countImageHosts': {},
+      'chain/config:refreshChainConfig': {},
+      'chain/tabReadiness:read': {},
+      'chain/indexer:redispatch': { limit: value },
+      'chain/backfill:setContractVersionV1': {
+        table: value,
+        apply: value,
+        cursor: shown('<cursor>'),
+      },
+      'chain/tabClaims:seedClaimRecords': {
+        apply: value,
+        cursor: shown('<cursor>'),
+      },
+      'chain/tabClaims:recomputeCollected': {
+        apply: value,
+        note: shown('<note>'),
+        userId: shown('<id>'),
+        cursor: shown('<cursor>'),
+      },
+      'chain/tabReconcile:run': {
+        reader: shown('<address>'),
+        apply: value,
+        note: shown('<note>'),
+      },
+      'earningsTotalsBackfill:dryRun': {
+        cursor: shown('<cursor>'),
+        limit: value,
+      },
+      'earningsTotalsBackfill:progress': {},
+      'earningsTotalsBackfill:retryFailed': { id: shown('<id>') },
+      'earningsTotalsBackfill:reset': { mode: value },
+      'chain/indexer:replayFrom': {
+        fromLedger: { kind: 'chain-number' },
+        gapBackfilled: value,
+      },
+      'chain/indexer:ingestBackfill': { events: shown('<events>') },
+      'auth:applyEmailKey': { accountId: shown('<id>') },
+      'testAccounts:setTestAccount': {
+        userId: shown('<id>'),
+        email: shown('<address>'),
+        isTestAccount: value,
+      },
+    })
+    expect(
+      Object.fromEntries(
+        Object.entries(LIVE_READ_FUNCTIONS).map(([fn, entry]) => [
+          fn,
+          forms(entry.args),
+        ])
+      )
+    ).toEqual({
+      'chain/tabReconcile:run': { reader: shown('<address>') },
+      'chain/config:getChainConfig': {},
+      'earningsTotalsBackfill:progress': {},
+      'auth:planEmailKeys': { paginationOpts: shown('<page>') },
+      'articleImageHosts:countImageHosts': {},
+    })
   })
 
   it('allows the writer totals rebuild switch, as true or false only', () => {
@@ -1802,11 +2043,11 @@ describe('window approval: the test account flag', () => {
     // No other key.
     [
       `{"userId":"${QA_USER}","isTestAccount":true,"note":"QA"}`,
-      'argument "note" is not allowed',
+      'argument <name> is not allowed',
     ],
     [
       `{"accountId":"${QA_USER}","isTestAccount":true}`,
-      'argument "accountId" is not allowed',
+      'argument <name> is not allowed',
     ],
     // A string ID and a well-formed address only.
     ['{"userId":42,"isTestAccount":true}', 'must be a document ID'],
@@ -2221,7 +2462,8 @@ describe('window approval: restore archive binding', () => {
     )
     expect(decision.request).toMatchObject({
       sha256: RESTORE_DIGEST,
-      detail: `import ${EXISTING_RESTORE} sha256:${RESTORE_DIGEST}`,
+      // The base name only, never the folder.
+      detail: `import restore.zip sha256:${RESTORE_DIGEST}`,
     })
   })
 
@@ -2592,6 +2834,7 @@ describe('window CLI', () => {
     for (const text of [
       LIVE,
       RELEASE,
+      // A switch logs its value (#859).
       'env-set CHAIN_V2_ENABLED=true',
       '2026-12-15T05:00:00.000Z',
     ]) {
@@ -2862,6 +3105,289 @@ describe('window CLI', () => {
           ])
           expectNoSecret(rendered(result))
         }
+      }
+    })
+  })
+
+  describe('run log: no open value in any output (#859)', () => {
+    // Every open value below carries "marker" (or is READER or the ledger
+    // 987654321), so one search finds any that leaks.
+    const MARK_ID = 'markeridzz00000000000000000000zz'
+    const MARK_NOTE = 'MARKER note 42'
+    const MARK_CURSOR = 'MARKERCURSOR'
+    const MARK_LEDGER = 987654321
+    const MARK_EMAIL = 'marker-mail@example.test'
+    const dirs: string[] = []
+    afterEach(() => {
+      for (const dir of dirs.splice(0)) {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    function markerDir() {
+      const dir = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'markerdir-'))
+      )
+      dirs.push(dir)
+      return dir
+    }
+
+    /** Every line the run printed, logged (as written) or locked with. */
+    function rendered(result: ReturnType<typeof cli>): string {
+      return [
+        result.out,
+        ...result.logged.map((entry) =>
+          formatLiveWindowLogLine(entry, WINDOW_FACTS.now)
+        ),
+        ...result.locked,
+      ].join('\n')
+    }
+
+    function expectNoMarker(text: string, label: string) {
+      expect(text.toLowerCase(), label).not.toContain('marker')
+      expect(text, label).not.toContain(READER)
+      expect(text, label).not.toContain(String(MARK_LEDGER))
+      expect(text, label).not.toContain('example.test')
+    }
+
+    /** check, run, a busy lock, a takeover and a failed build. */
+    function everySink(
+      argv: string[],
+      options: Parameters<typeof cli>[1] = {}
+    ) {
+      return {
+        check: cli(['check', ...argv], options),
+        run: cli(['run', ...argv], options),
+        busy: cli(['run', ...argv], { ...options, lock: 'busy' }),
+        takeover: cli(['run', '--take-over-lock', ...argv], {
+          ...options,
+          lock: 'takeover',
+        }),
+        buildFails: cli(['run', ...argv], { ...options, buildFails: true }),
+      }
+    }
+
+    const RUNS: Array<[string, string | undefined, string]> = [
+      [
+        'legacyTipCleanup:run',
+        `{"cursor":"${MARK_CURSOR}","apply":true,"table":"tips"}`,
+        '{"table":"tips","apply":true,"cursor":"<cursor>"}',
+      ],
+      ['authorEarningsBackfill:run', '{"dryRun":false}', '{"dryRun":false}'],
+      ['chain/config:getChainConfig', undefined, '{}'],
+      ['articleImageHosts:countImageHosts', '{}', '{}'],
+      ['chain/config:refreshChainConfig', undefined, '{}'],
+      ['chain/tabReadiness:read', undefined, '{}'],
+      ['chain/indexer:redispatch', '{"limit":500}', '{"limit":500}'],
+      [
+        'chain/backfill:setContractVersionV1',
+        `{"cursor":"${MARK_CURSOR}","table":"articleNFTs","apply":false}`,
+        '{"table":"articleNFTs","apply":false,"cursor":"<cursor>"}',
+      ],
+      [
+        'chain/tabClaims:seedClaimRecords',
+        `{"apply":true,"cursor":"${MARK_CURSOR}"}`,
+        '{"apply":true,"cursor":"<cursor>"}',
+      ],
+      [
+        'chain/tabClaims:recomputeCollected',
+        `{"userId":"${MARK_ID}","cursor":"${MARK_CURSOR}","note":"${MARK_NOTE}","apply":true}`,
+        '{"apply":true,"note":"<note>","userId":"<id>","cursor":"<cursor>"}',
+      ],
+      [
+        'chain/tabReconcile:run',
+        `{"note":"${MARK_NOTE}","apply":true,"reader":"${READER}"}`,
+        '{"reader":"<address>","apply":true,"note":"<note>"}',
+      ],
+      [
+        'earningsTotalsBackfill:dryRun',
+        `{"limit":50,"cursor":"${MARK_CURSOR}"}`,
+        '{"cursor":"<cursor>","limit":50}',
+      ],
+      ['earningsTotalsBackfill:progress', undefined, '{}'],
+      [
+        'earningsTotalsBackfill:retryFailed',
+        `{"id":"${MARK_ID}"}`,
+        '{"id":"<id>"}',
+      ],
+      [
+        'earningsTotalsBackfill:reset',
+        '{"mode":"restart"}',
+        '{"mode":"restart"}',
+      ],
+      [
+        'chain/indexer:replayFrom',
+        // A ledger number is public chain data: logged.
+        '{"gapBackfilled":true,"fromLedger":4123456}',
+        '{"fromLedger":4123456,"gapBackfilled":true}',
+      ],
+      [
+        'chain/indexer:ingestBackfill',
+        '{"events":[{"id":"MARKEREVENT","note":"marker"}]}',
+        '{"events":"<events>"}',
+      ],
+      [
+        'auth:applyEmailKey',
+        `{"accountId":"${MARK_ID}"}`,
+        '{"accountId":"<id>"}',
+      ],
+      [
+        'testAccounts:setTestAccount',
+        `{"isTestAccount":true,"email":"${MARK_EMAIL}"}`,
+        '{"email":"<address>","isTestAccount":true}',
+      ],
+      [
+        'testAccounts:setTestAccount',
+        `{"userId":"${MARK_ID}","isTestAccount":true}`,
+        '{"userId":"<id>","isTestAccount":true}',
+      ],
+    ]
+
+    it('covers every listed function', () => {
+      expect([...new Set(RUNS.map(([fn]) => fn))].sort()).toEqual(
+        [...LIVE_WINDOW_FUNCTIONS].sort()
+      )
+    })
+
+    it.each(RUNS)('convex-run %s %s', (fn, json, shown) => {
+      const argv =
+        json === undefined ? ['convex-run', fn] : ['convex-run', fn, json]
+      const detail = `convex-run ${fn} ${shown}`
+      const runs = everySink(argv)
+      for (const [name, result] of Object.entries(runs)) {
+        expectNoMarker(rendered(result), name)
+        for (const entry of result.logged) {
+          expect([detail, `convex-run ${fn}`], name).toContain(entry.operation)
+        }
+      }
+      expect(runs.check.out).toContain(`Operation allowed: ${detail}`)
+      expect(runs.run.out).toContain(`Operation:  ${detail}`)
+      expect(runs.run.logged.map((e) => [e.event, e.operation])).toEqual([
+        ['allowed', detail],
+        ['built', detail],
+        ['finished', detail],
+      ])
+      expect(runs.busy.logged.map((e) => e.operation)).toEqual([detail])
+      expect(runs.takeover.logged.map((e) => e.event)).toContain('takeover')
+      // Only the Convex call carries the arguments as given.
+      expect(runs.run.spawned).toEqual([
+        ['run', fn, JSON.stringify(json === undefined ? {} : JSON.parse(json))],
+      ])
+    })
+
+    it.each([
+      ['STELLAR_RPC_URL', 'https://soroban-testnet.stellar.org'],
+      // Accepted by today's check, but its checksum is wrong: name only.
+      ['CORE_CONTRACT_ID', `CMARKER${'A'.repeat(49)}`],
+      ['OPS_USER_IDS', 'markeruserid1,markeruserid2'],
+      ['INTERNAL_ACCOUNT_EMAIL_DOMAINS', 'marker-domain.example'],
+    ])('env-set %s logs the name only', (name, value) => {
+      expect(Object.keys(LIVE_WINDOW_ENV_SET)).toContain(name)
+      const runs = everySink(['env-set', name, value])
+      for (const [label, result] of Object.entries(runs)) {
+        const text = rendered(result)
+        expectNoMarker(text, label)
+        expect(text, label).not.toContain(value)
+        expect(text, label).not.toContain(`${name}=`)
+      }
+      expect(runs.check.out).toContain(`Operation allowed: env-set ${name}\n`)
+      expect(runs.run.spawned).toEqual([['env', 'set', name, value]])
+    })
+
+    it.each([
+      ['CHAIN_V2_ENABLED', 'false'],
+      ['CHAIN_V1_PREPARES_ENABLED', 'true'],
+      ['SETTLEMENT_ENABLED', 'true'],
+      ['EARNINGS_TOTALS_REBUILD_ENABLED', 'false'],
+      ['NETWORK_PASSPHRASE', TESTNET_PASSPHRASE],
+      // Public chain data and money limits, in their strict shape.
+      ['CHAIN_EPOCH', 'testnet-2026-12-15'],
+      ['CORE_CONTRACT_ID', StrKey.encodeContract(Buffer.alloc(32, 1))],
+      ['TAB_CONTRACT_ID', StrKey.encodeContract(Buffer.alloc(32, 2))],
+      ['NFT_CONTRACT_ID', StrKey.encodeContract(Buffer.alloc(32, 3))],
+      ['TOKEN_CONTRACT_ID', StrKey.encodeContract(Buffer.alloc(32, 4))],
+      ['INDEXER_START_LEDGER', '4123456'],
+      ['TAB_DAILY_LIMIT', '5000'],
+      ['TAB_TIP_MAX', '1000'],
+    ])('env-set %s logs the value of a closed check', (name, value) => {
+      const detail = `env-set ${name}=${value}`
+      const runs = everySink(['env-set', name, value])
+      for (const [label, result] of Object.entries(runs)) {
+        for (const entry of result.logged) {
+          expect([detail, `env-set ${name}`], label).toContain(entry.operation)
+        }
+      }
+      expect(runs.check.out).toContain(`Operation allowed: ${detail}\n`)
+      expect(runs.run.out).toContain(`Operation:  ${detail}`)
+      expect(runs.run.logged.map((e) => [e.event, e.operation])).toEqual([
+        ['allowed', detail],
+        ['built', detail],
+        ['finished', detail],
+      ])
+    })
+
+    it('export logs the base name, never the folder', () => {
+      const dir = markerDir()
+      const target = path.join(dir, 'after-incident.zip')
+      const check = cli(['check', 'export', target])
+      const run = cli(['run', 'export', target], {
+        spawn: (args) => fs.writeFileSync(args[3] as string, 'PK export\n'),
+      })
+      for (const result of [check, run]) {
+        expectNoMarker(rendered(result), 'export')
+        expect(rendered(result)).not.toContain(dir)
+      }
+      expect(check.out).toContain(
+        'Operation allowed: export after-incident.zip\n'
+      )
+      expect(run.logged.map((e) => e.operation)).toEqual([
+        'export after-incident.zip',
+        'export after-incident.zip',
+        'export after-incident.zip',
+      ])
+      expect(run.spawned[0]?.at(-1)).toBe(target)
+    })
+
+    it('import logs the base name and the digest, never the folder', () => {
+      const dir = markerDir()
+      const file = path.join(dir, 'restore.zip')
+      fs.writeFileSync(file, 'PK synthetic restore\n')
+      const digest = sha256File(file)
+      const env = { [LIVE_WINDOW_RESTORE_ENV]: `${LIVE}@sha256:${digest}` }
+      const check = cli(['check', 'import', file], { env })
+      const run = cli(['run', 'import', file], { env })
+      for (const result of [check, run]) {
+        expectNoMarker(rendered(result), 'import')
+        expect(rendered(result)).not.toContain(dir)
+      }
+      const detail = `import restore.zip sha256:${digest}`
+      expect(check.out).toContain(`Operation allowed: ${detail}\n`)
+      expect(run.logged[0]).toMatchObject({
+        event: 'allowed',
+        operation: detail,
+      })
+    })
+
+    it.each([
+      `{"table":"tips","${MARK_ID}":1}`,
+      `{"table":"tips","${MARK_EMAIL}":true}`,
+      `{"table":"tips","MarkerKey":"${MARK_NOTE}"}`,
+      `{"table":"${MARK_NOTE}"}`,
+      `{"table":"tips","cursor":42,"note":"${MARK_NOTE}"}`,
+    ])('a refused request echoes no key or value: %s', (json) => {
+      for (const command of ['check', 'run']) {
+        const result = cli([
+          command,
+          'convex-run',
+          'legacyTipCleanup:run',
+          json,
+        ])
+        expect(result.code).toBe(1)
+        expect(result.spawned).toEqual([])
+        expect(result.logged.map((e) => [e.event, e.operation])).toEqual([
+          ['refused', 'convex-run legacyTipCleanup:run'],
+        ])
+        expectNoMarker(rendered(result), command)
       }
     })
   })

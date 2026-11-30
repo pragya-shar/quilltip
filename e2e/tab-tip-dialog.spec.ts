@@ -1305,6 +1305,12 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
    * Before the page loads: the tip dialog's geometry on every animation
    * frame, kept when it changes. Positions are in the dialog's content (its
    * scroll aside); the dialog's own top is in the viewport.
+   *
+   * Only painted frames count: a layout read on a change to the page can be
+   * one the browser never paints (two changes a few milliseconds apart, or
+   * a layout before the fonts apply while WebKit has stopped painting). So a
+   * test reads the record only after the browser has painted again
+   * (`paintedFrames`).
    */
   function recordFrames() {
     const frames: { t: number; g: Geometry }[] = []
@@ -1344,30 +1350,71 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
         walletTitle: at(form?.querySelector('.tip-wallet-title')),
       }
     }
-    const tick = () => {
+    const sample = () => {
       const g = read()
       const key = JSON.stringify(g)
       if (key !== last) {
         frames.push({ t: performance.now(), g })
         last = key
       }
+    }
+    // The tab section's phase on each painted frame, kept apart from the
+    // geometry (it changes when only the words do).
+    const phases: string[] = []
+    ;(window as unknown as { __tabPhases: typeof phases }).__tabPhases = phases
+    const tick = () => {
+      sample()
+      const phase =
+        document
+          .querySelector('.tip-dialog .tip-v2-form > .tip-tab')
+          ?.getAttribute('data-phase') ?? ''
+      if (phase && phases[phases.length - 1] !== phase) phases.push(phase)
       requestAnimationFrame(tick)
     }
     requestAnimationFrame(tick)
   }
+  /**
+   * Waits until the browser has painted two more frames, so the record holds
+   * what a reader saw when the test looked (#878). A check of the page can
+   * see a change before the next frame paints it, and WebKit can stop
+   * painting for a second or more (seen in the Linux image). If no frame is
+   * painted within 5 s the test fails here.
+   */
+  const paintedFrames = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          const limit = setTimeout(
+            () => reject(new Error('No frame was painted within 5 s.')),
+            5_000
+          )
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              clearTimeout(limit)
+              resolve()
+            })
+          )
+        })
+    )
   /** The frames since the form first showed. */
-  const formFrames = async (page: Page) =>
-    (
+  const formFrames = async (page: Page) => {
+    await paintedFrames(page)
+    return (
       await page.evaluate(
         () => (window as unknown as { __frames: { g: Geometry }[] }).__frames
       )
     )
       .map((f) => f.g)
       .filter((g): g is NonNullable<Geometry> => !!g && g.field >= 0)
+  }
 
   const DOUBLE = 'html{font-size:32px!important}'
 
   for (const [width, large] of [
+    // The no-tab line wraps to three lines here on macOS too, and to two
+    // without its link, so a placeholder of the wrong height fails on every
+    // engine, not only with Linux font metrics.
+    [300, true],
     [320, true],
     [375, false],
     [768, false],
@@ -1376,20 +1423,49 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
     test.describe(`at ${width} px${large ? ' with doubled text' : ''}`, () => {
       test.use({ viewport: { width, height: width < 768 ? 812 : 900 } })
 
-      /** The tab section's code, held back as a slow network would. */
-      const slowTabCode = (page: Page) =>
-        page.route(/\/chunk-[^/]+\.js$/, async (route) => {
+      /**
+       * The tab section's code, held back as a slow network would, until the
+       * form has been recorded with the section's placeholder: both phases
+       * are seen on every run. Polled, with a time limit.
+       */
+      const holdTabCode = async (page: Page) => {
+        const gate = { released: '' as '' | 'after a form frame' | 'timed out' }
+        await page.route(/\/chunk-[^/]+\.js$/, async (route) => {
           const response = await route.fetch()
           const body = await response.text()
           if (
             body.includes('TabTipDialogSection') &&
             !body.includes('TipDialogV2')
-          )
-            await new Promise((resolve) => setTimeout(resolve, 1500))
+          ) {
+            const until = Date.now() + 10_000
+            while (!gate.released && Date.now() < until) {
+              const seen = await page
+                .evaluate(() =>
+                  (
+                    (
+                      window as unknown as {
+                        __frames?: { g: { field: number } | null }[]
+                      }
+                    ).__frames ?? []
+                  ).some((f) => !!f.g && f.g.field >= 0)
+                )
+                .catch(() => false)
+              if (seen) gate.released = 'after a form frame'
+              else await new Promise((resolve) => setTimeout(resolve, 50))
+            }
+            gate.released ||= 'timed out'
+          }
           await route.fulfill({ response, body })
         })
+        return gate
+      }
 
-      const start = async (page: Page, state: string, query = '') => {
+      const start = async (
+        page: Page,
+        state: string,
+        query = '',
+        variant: Variant = 'article'
+      ) => {
         await page.addInitScript(recordFrames)
         if (large) {
           await page.addInitScript((css) => {
@@ -1401,7 +1477,95 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
           }, DOUBLE)
         }
         const errors = await open(page, state, query)
-        return { errors, dialog: await openDialog(page, 'article') }
+        return { errors, dialog: await openDialog(page, variant) }
+      }
+
+      /**
+       * The tip form's code, held back until the recorder has a frame of the
+       * dialog with its loading bars: the loading phase is seen on every run.
+       * Polled, with a time limit.
+       */
+      const holdFormCode = async (page: Page) => {
+        const gate = {
+          released: '' as '' | 'after a loading frame' | 'timed out',
+        }
+        await page.route(/\/chunk-[^/]+\.js$/, async (route) => {
+          const response = await route.fetch()
+          const body = await response.text()
+          if (body.includes('tip-v2-body')) {
+            const until = Date.now() + 10_000
+            while (!gate.released && Date.now() < until) {
+              const seen = await page
+                .evaluate(() =>
+                  (
+                    (
+                      window as unknown as {
+                        __frames?: { g: { loading: boolean } | null }[]
+                      }
+                    ).__frames ?? []
+                  ).some((f) => !!f.g?.loading)
+                )
+                .catch(() => false)
+              if (seen) gate.released = 'after a loading frame'
+              else await new Promise((resolve) => setTimeout(resolve, 50))
+            }
+            gate.released ||= 'timed out'
+          }
+          await route.fulfill({ response, body })
+        })
+        return gate
+      }
+
+      if (width === 320 || width === 375 || width === 768) {
+        for (const variant of ['article', 'passage'] as const) {
+          test(`${variant}: the dialog's top holds from the loading bars to the result (#855)`, async ({
+            page,
+          }) => {
+            const gate = await holdFormCode(page)
+            const { errors, dialog } = await start(
+              page,
+              'tip-ready',
+              '',
+              variant
+            )
+            const send = tabSection(dialog).getByRole('button', {
+              name: /from your tab$/,
+            })
+            await expect(send).toBeVisible({ timeout: 15_000 })
+            await send.click()
+            await expect(
+              tabSection(dialog).getByText('Tip sent from your tab', {
+                exact: true,
+              })
+            ).toBeVisible({ timeout: 15_000 })
+            await page.waitForTimeout(300)
+            await paintedFrames(page)
+            const all = (
+              await page.evaluate(
+                () =>
+                  (window as unknown as { __frames: { g: Geometry }[] })
+                    .__frames
+              )
+            )
+              .map((f) => f.g)
+              .filter((g): g is NonNullable<Geometry> => !!g)
+            expect(gate.released).toBe('after a loading frame')
+            // The loading bars, the form and the result were all painted.
+            expect(all.some((g) => g.loading)).toBe(true)
+            expect(all.some((g) => g.field >= 0)).toBe(true)
+            expect(
+              await page.evaluate(
+                () =>
+                  (window as unknown as { __tabPhases: string[] }).__tabPhases
+              )
+            ).toContain('result')
+            // One top in every frame, from the bars to the result.
+            expect([...new Set(all.map((g) => g.dialog))]).toEqual([
+              all[0]!.dialog,
+            ])
+            expect(errors).toEqual([])
+          })
+        }
       }
 
       for (const state of ['tip-ready', 'tip-no-tab']) {
@@ -1431,13 +1595,14 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
       test('tip-ready, the tab code late: one shape from the first paint (#701)', async ({
         page,
       }) => {
-        await slowTabCode(page)
+        const gate = await holdTabCode(page)
         const { errors, dialog } = await start(page, 'tip-ready')
-        await expect(tabSection(dialog)).toBeVisible({ timeout: 10_000 })
+        await expect(tabSection(dialog)).toBeVisible({ timeout: 15_000 })
         await page.waitForTimeout(300)
         const frames = await formFrames(page)
         // The form showed before the section's code: its placeholder, and
         // the wallet's heading, were there first.
+        expect(gate.released).toBe('after a form frame')
         expect(frames.length).toBeGreaterThan(0)
         expect(frames[0]!.walletTitle).toBeGreaterThan(0)
         expect(new Set(frames.map((g) => JSON.stringify(g))).size).toBe(1)
@@ -1507,6 +1672,7 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
         await expect(
           dialog.getByRole('button', { name: /Sign in/ })
         ).toBeVisible()
+        await paintedFrames(page)
         const all = await page.evaluate(
           () => (window as unknown as { __frames: { g: Geometry }[] }).__frames
         )

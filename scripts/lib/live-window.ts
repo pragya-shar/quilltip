@@ -193,7 +193,55 @@ export const LIVE_WINDOW_OPERATIONS = [
 export type LiveWindowOperation = (typeof LIVE_WINDOW_OPERATIONS)[number]
 
 /** One argument check: null when the value is allowed, else the reason. */
-export type ArgCheck = (value: unknown) => string | null
+/**
+ * The text a log line shows in place of an open value. Fixed words: no
+ * length, shape or part of the value.
+ */
+export type Placeholder =
+  | '<id>'
+  | '<address>'
+  | '<note>'
+  | '<cursor>'
+  | '<page>'
+  | '<events>'
+  | '<number>'
+
+/**
+ * How an argument appears in the request detail (run log, warning, check
+ * output). `value` only for a closed check: true or false, a fixed choice
+ * list, or an integer with a small range. `chain-number` for a public chain
+ * number (ledgerNumber); it is logged too. Every other check is open and
+ * shows its placeholder.
+ */
+export type LogForm =
+  | { readonly kind: 'value' }
+  | { readonly kind: 'chain-number' }
+  | { readonly kind: 'placeholder'; readonly text: Placeholder }
+
+/**
+ * One argument check: null when the value is allowed, else the reason. The
+ * log form is part of the type, so a check without one does not compile.
+ */
+export type ArgCheck = ((value: unknown) => string | null) & {
+  readonly logForm: LogForm
+}
+
+type Check = (value: unknown) => string | null
+
+/** Only the closed constructors below call this. */
+function closed(check: Check): ArgCheck {
+  return Object.assign(check, { logForm: { kind: 'value' } as const })
+}
+
+function open(check: Check, text: Placeholder): ArgCheck {
+  return Object.assign(check, {
+    logForm: { kind: 'placeholder', text } as const,
+  })
+}
+
+/** Largest choice list and integer range a log line may show as a value. */
+const MAX_LOGGED_CHOICES = 16
+const MAX_LOGGED_RANGE = 1000
 
 type FunctionShape = {
   /** Arguments the function may take, each with a value check. */
@@ -202,55 +250,86 @@ type FunctionShape = {
   required?: readonly string[]
   /** Extra rule across arguments, for example a note with every apply. */
   rule?: (args: Readonly<Record<string, unknown>>) => string | null
-  /**
-   * Log-safe stand-in for the JSON arguments in the request detail (window
-   * log, warning, check output). Only for a function whose arguments name a
-   * person; every other function shows its arguments as given.
-   */
-  detail?: (args: Readonly<Record<string, unknown>>) => string
 }
 
-const isBoolean: ArgCheck = (v) =>
+const isBoolean: ArgCheck = closed((v) =>
   typeof v === 'boolean' ? null : 'must be true or false'
+)
 
-const isCursor: ArgCheck = (v) =>
-  v === null || (typeof v === 'string' && /^[\x21-\x7e]{1,2048}$/.test(v))
-    ? null
-    : 'must be a page cursor or null'
+const isCursor: ArgCheck = open(
+  (v) =>
+    v === null || (typeof v === 'string' && /^[\x21-\x7e]{1,2048}$/.test(v))
+      ? null
+      : 'must be a page cursor or null',
+  '<cursor>'
+)
 
-function oneOf(...values: readonly string[]): ArgCheck {
-  return (v) =>
+/** A fixed choice list: closed, so the chosen value is logged. */
+export function oneOf(...values: readonly string[]): ArgCheck {
+  if (values.length < 1 || values.length > MAX_LOGGED_CHOICES) {
+    throw new Error(`oneOf takes 1 to ${MAX_LOGGED_CHOICES} values.`)
+  }
+  return closed((v) =>
     typeof v === 'string' && values.includes(v)
       ? null
       : `must be one of ${values.join(', ')}`
+  )
 }
 
-function integer(min: number, max: number): ArgCheck {
-  return (v) =>
+/**
+ * An integer. Logged as a value only when its range is at most
+ * MAX_LOGGED_RANGE wide, too small to carry an identifier. The integer
+ * arguments today: `limit` of chain/indexer:redispatch (1 to 500) and of
+ * earningsTotalsBackfill:dryRun (1 to 50), logged. `fromLedger` of
+ * chain/indexer:replayFrom is a ledger number (ledgerNumber), not this rule.
+ */
+export function integer(min: number, max: number): ArgCheck {
+  const check: Check = (v) =>
     typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max
       ? null
       : `must be an integer from ${min} to ${max}`
+  return max - min < MAX_LOGGED_RANGE ? closed(check) : open(check, '<number>')
+}
+
+/**
+ * A Stellar ledger sequence number (1 to 2^32 - 1), logged as is. A ledger
+ * number is public chain data: it names a point in the chain's history, not
+ * a person, and the log must say where a replay started. Used only by
+ * `fromLedger` of chain/indexer:replayFrom; a test pins that list. Other
+ * integers keep the range rule of integer().
+ */
+function ledgerNumber(): ArgCheck {
+  const check = integer(1, 2 ** 32 - 1)
+  return Object.assign((v: unknown) => check(v), {
+    logForm: { kind: 'chain-number' } as const,
+  })
 }
 
 /** A Convex document ID (lower-case letters and digits). */
-const isDocumentId: ArgCheck = (v) =>
-  typeof v === 'string' && /^[a-z0-9]{16,64}$/.test(v)
-    ? null
-    : 'must be a document ID'
+const isDocumentId: ArgCheck = open(
+  (v) =>
+    typeof v === 'string' && /^[a-z0-9]{16,64}$/.test(v)
+      ? null
+      : 'must be a document ID',
+  '<id>'
+)
 
 /**
  * An email address: printable ASCII without spaces, one "@" between a
  * local part and a domain with a dot, at most 254 characters. Only
  * testAccounts:setTestAccount takes one; the refusal never echoes it.
  */
-const isEmailAddress: ArgCheck = (v) =>
-  typeof v === 'string' &&
-  v.length <= 254 &&
-  /^[\x21-\x3f\x41-\x7e]+@[\x21-\x2d\x2f-\x3f\x41-\x7e]+(\.[\x21-\x2d\x2f-\x3f\x41-\x7e]+)+$/.test(
-    v
-  )
-    ? null
-    : 'must be an email address'
+const isEmailAddress: ArgCheck = open(
+  (v) =>
+    typeof v === 'string' &&
+    v.length <= 254 &&
+    /^[\x21-\x3f\x41-\x7e]+@[\x21-\x2d\x2f-\x3f\x41-\x7e]+(\.[\x21-\x2d\x2f-\x3f\x41-\x7e]+)+$/.test(
+      v
+    )
+      ? null
+      : 'must be an email address',
+  '<address>'
+)
 
 /**
  * Convex pagination options with exactly `numItems` (1 to `max`) and
@@ -259,7 +338,7 @@ const isEmailAddress: ArgCheck = (v) =>
  */
 export function pageOptions(max: number): ArgCheck {
   const count = integer(1, max)
-  return (v) => {
+  return open((v) => {
     if (
       !v ||
       typeof v !== 'object' ||
@@ -274,13 +353,16 @@ export function pageOptions(max: number): ArgCheck {
     }
     const o = v as { numItems: unknown; cursor: unknown }
     return count(o.numItems) ?? isCursor(o.cursor)
-  }
+  }, '<page>')
 }
 
-export const isNote: ArgCheck = (v) =>
-  typeof v === 'string' && /^[\x20-\x7e]{1,500}$/.test(v)
-    ? null
-    : 'must be a printable note of up to 500 characters'
+export const isNote: ArgCheck = open(
+  (v) =>
+    typeof v === 'string' && /^[\x20-\x7e]{1,500}$/.test(v)
+      ? null
+      : 'must be a printable note of up to 500 characters',
+  '<note>'
+)
 
 const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
 
@@ -297,12 +379,16 @@ function crc16Xmodem(bytes: Uint8Array): number {
 }
 
 /**
- * True for a Stellar account address (`G…`): 56 base32 characters that
- * decode to the account version byte, 32 key bytes and a matching CRC16
- * checksum (SEP-23). Decoded here, so the guard loads no package code.
+ * True for a Stellar strkey of one kind: 56 base32 characters that decode
+ * to that kind's version byte, 32 key bytes and a matching CRC16 checksum
+ * (SEP-23). Decoded here, so the guard loads no package code.
  */
-export function isStellarAccountAddress(value: string): boolean {
-  if (!/^G[A-Z2-7]{55}$/.test(value)) return false
+function isStellarStrkey(
+  value: string,
+  prefix: 'G' | 'C',
+  versionByte: number
+): boolean {
+  if (value[0] !== prefix || !/^[A-Z2-7]{56}$/.test(value)) return false
   const bytes: number[] = []
   let buffer = 0
   let bits = 0
@@ -316,31 +402,47 @@ export function isStellarAccountAddress(value: string): boolean {
   }
   // 56 characters are 280 bits: 35 bytes and no bits left over.
   if (bytes.length !== 35 || (buffer & ((1 << bits) - 1)) !== 0) return false
-  if (bytes[0] !== 6 << 3) return false
+  if (bytes[0] !== versionByte) return false
   const body = Uint8Array.from(bytes.slice(0, 33))
   const checksum = (bytes[33] as number) | ((bytes[34] as number) << 8)
   return crc16Xmodem(body) === checksum
+}
+
+/** A Stellar account address (`G…`, version byte 6 << 3). */
+export function isStellarAccountAddress(value: string): boolean {
+  return isStellarStrkey(value, 'G', 6 << 3)
+}
+
+/** A Stellar contract address (`C…`, version byte 2 << 3). */
+export function isStellarContractId(value: string): boolean {
+  return isStellarStrkey(value, 'C', 2 << 3)
 }
 
 /**
  * A Stellar account address. Muxed (`M…`), contract (`C…`) and secret
  * (`S…`) keys, lower case and a wrong checksum are refused.
  */
-export const isAccountAddress: ArgCheck = (v) =>
-  typeof v === 'string' && isStellarAccountAddress(v)
-    ? null
-    : 'must be a Stellar account address (G…)'
+export const isAccountAddress: ArgCheck = open(
+  (v) =>
+    typeof v === 'string' && isStellarAccountAddress(v)
+      ? null
+      : 'must be a Stellar account address (G…)',
+  '<address>'
+)
 
 /** Exactly `true`: an apply that must be asked for in so many words. */
-const isTrue: ArgCheck = (v) => (v === true ? null : 'must be true')
+const isTrue: ArgCheck = closed((v) => (v === true ? null : 'must be true'))
 
-const isEventList: ArgCheck = (v) =>
-  Array.isArray(v) &&
-  v.length >= 1 &&
-  v.length <= 1000 &&
-  v.every((e) => e !== null && typeof e === 'object' && !Array.isArray(e))
-    ? null
-    : 'must be a list of 1 to 1000 event objects'
+const isEventList: ArgCheck = open(
+  (v) =>
+    Array.isArray(v) &&
+    v.length >= 1 &&
+    v.length <= 1000 &&
+    v.every((e) => e !== null && typeof e === 'object' && !Array.isArray(e))
+      ? null
+      : 'must be a list of 1 to 1000 event objects',
+  '<events>'
+)
 
 const NO_ARGS: FunctionShape = { args: {} }
 
@@ -420,7 +522,7 @@ export const LIVE_WINDOW_FUNCTION_SHAPES: Readonly<
   },
   // Section 6.2 rebuild of chain events.
   'chain/indexer:replayFrom': {
-    args: { fromLedger: integer(1, 2 ** 32 - 1), gapBackfilled: isBoolean },
+    args: { fromLedger: ledgerNumber(), gapBackfilled: isBoolean },
     required: ['fromLedger'],
   },
   'chain/indexer:ingestBackfill': {
@@ -435,7 +537,7 @@ export const LIVE_WINDOW_FUNCTION_SHAPES: Readonly<
   },
   // QA: set the server-side test flag on one account, by user ID or by
   // address. Setting only: the flag must be literally true, so this tool
-  // cannot clear it. The detail names the key, never the ID or address.
+  // cannot clear it.
   'testAccounts:setTestAccount': {
     args: {
       userId: isDocumentId,
@@ -447,10 +549,6 @@ export const LIVE_WINDOW_FUNCTION_SHAPES: Readonly<
       (a.userId === undefined) === (a.email === undefined)
         ? 'needs exactly one of userId and email'
         : null,
-    detail: (a) =>
-      a.userId !== undefined
-        ? '{"userId":"<id>","isTestAccount":true}'
-        : '{"email":"<address>","isTestAccount":true}',
   },
 }
 
@@ -458,6 +556,81 @@ export const LIVE_WINDOW_FUNCTION_SHAPES: Readonly<
 export const LIVE_WINDOW_FUNCTIONS: readonly string[] = Object.keys(
   LIVE_WINDOW_FUNCTION_SHAPES
 )
+
+/**
+ * Log-safe form of checked arguments: the keys in the order of the shape,
+ * with the value of a closed check and the placeholder of an open one.
+ * Call it only after the arguments passed their checks.
+ */
+export function logSafeArgs(
+  shape: Readonly<Record<string, ArgCheck>>,
+  args: Readonly<Record<string, unknown>>
+): string {
+  const shown: Record<string, unknown> = {}
+  for (const [name, check] of Object.entries(shape)) {
+    if (!Object.hasOwn(args, name)) continue
+    shown[name] = loggedArg(check.logForm, args[name])
+  }
+  return JSON.stringify(shown)
+}
+
+/** What a log line shows for a form unknown at run time: never the value. */
+export const UNKNOWN_FORM_PLACEHOLDER = '<hidden>'
+
+/**
+ * One argument as a log line shows it. Every form is listed; a new form
+ * fails to compile here until it is added, and at run time an unknown form
+ * shows UNKNOWN_FORM_PLACEHOLDER, never the value.
+ */
+function loggedArg(form: LogForm, value: unknown): unknown {
+  switch (form.kind) {
+    case 'value':
+    case 'chain-number':
+      return value
+    case 'placeholder':
+      return form.text
+    default: {
+      const unknownForm: never = form
+      void unknownForm
+      return UNKNOWN_FORM_PLACEHOLDER
+    }
+  }
+}
+
+/**
+ * The request detail of env-set: the value for `value`, the value in its
+ * strict shape for a public kind (else the name), the name for `name`.
+ * Every env log form is listed; a new form fails to compile here, and at
+ * run time an unknown form logs the name only, never the value.
+ */
+export function envSetDetail(
+  variable: string,
+  value: string,
+  form: EnvCheck['logForm']
+): string {
+  const withValue = `env-set ${variable}=${value}`
+  const nameOnly = `env-set ${variable}`
+  // The kinds below log the value only in its strict shape, exactly as
+  // checked; anything else the check accepts logs the name only.
+  switch (form) {
+    case 'value':
+      return withValue
+    case 'ledger-number':
+    case 'amount-limit':
+      return CANONICAL_INTEGER.test(value) ? withValue : nameOnly
+    case 'contract-id':
+      return isStellarContractId(value) ? withValue : nameOnly
+    case 'epoch':
+      return EPOCH.test(value) ? withValue : nameOnly
+    case 'name':
+      return nameOnly
+    default: {
+      const unknownForm: never = form
+      void unknownForm
+      return `env-set ${variable}`
+    }
+  }
+}
 
 /**
  * Check JSON arguments against a function's shape. Returns the reason for a
@@ -472,8 +645,9 @@ export function functionArgsRefusal(
   for (const name of Object.keys(args)) {
     const check = Object.hasOwn(shape.args, name) ? shape.args[name] : undefined
     if (!check) {
+      // The name is not echoed: an unknown key can itself be a value.
       const allowed = Object.keys(shape.args)
-      return `argument ${/^[A-Za-z][A-Za-z0-9]{0,40}$/.test(name) ? `"${name}"` : '<name>'} is not allowed for ${fn} (allowed: ${allowed.length ? allowed.join(', ') : 'none'})`
+      return `argument <name> is not allowed for ${fn} (allowed: ${allowed.length ? allowed.join(', ') : 'none'})`
     }
     const reason = check(args[name])
     if (reason) return `argument "${name}" of ${fn} ${reason}`
@@ -520,40 +694,111 @@ function matches(pattern: RegExp, description: string) {
 }
 
 /**
+ * A variable check and how its value appears in the request detail. The
+ * type requires the form, so a new variable cannot be listed without one.
+ * - `value`: the check accepts a fixed set (a switch, one exact value).
+ * - `ledger-number`, `amount-limit`, `contract-id`, `epoch`: public chain
+ *   data or a money limit, logged only in its strict shape (envSetDetail).
+ * - `name`: everything else, including anything personal or secret.
+ */
+export type EnvCheck = ((value: string) => string | null) & {
+  readonly logForm:
+    | 'value'
+    | 'ledger-number'
+    | 'amount-limit'
+    | 'contract-id'
+    | 'epoch'
+    | 'name'
+}
+
+/** Canonical decimal: no sign, no leading zero, no space, no exponent. */
+const CANONICAL_INTEGER = /^[1-9]\d{0,18}$/
+const EPOCH = /^testnet-[a-z0-9-]{1,40}$/
+
+/** A public value of one kind; the check that accepts it is unchanged. */
+function envPublic(
+  check: (value: string) => string | null,
+  logForm: 'ledger-number' | 'amount-limit' | 'contract-id' | 'epoch'
+): EnvCheck {
+  return Object.assign((v: string) => check(v), { logForm })
+}
+
+/** true or false: the value is logged (`env-set SETTLEMENT_ENABLED=true`). */
+function envSwitch(): EnvCheck {
+  return Object.assign(matches(BOOLEAN, 'must be true or false'), {
+    logForm: 'value' as const,
+  })
+}
+
+/** Exactly one accepted value, which is public: logged. */
+function envExactly(expected: string): EnvCheck {
+  return Object.assign(
+    (v: string) => (v === expected ? null : `must be "${expected}"`),
+    { logForm: 'value' as const }
+  )
+}
+
+/** Any other accepted value: the name only. */
+function envOpen(check: (value: string) => string | null): EnvCheck {
+  return Object.assign((v: string) => check(v), { logForm: 'name' as const })
+}
+
+/**
  * Non-secret variables of runbook section 3.1 that the window may set, with a
  * check of each value. Secrets (TAB_ACCEPTOR_SECRET, TAB_SETTLER_SECRET,
  * ARWEAVE_WALLET_KEY) stay in the dashboard, and ARWEAVE_ENABLED is not
  * changed in the window. STELLAR_NETWORK (already TESTNET, checked only) and
  * HORIZON_URL (unchanged) are not set by the runbook, so they are not listed.
  */
-export const LIVE_WINDOW_ENV_SET: Readonly<
-  Record<string, (value: string) => string | null>
-> = {
-  NETWORK_PASSPHRASE: (v) =>
-    v === TESTNET_PASSPHRASE ? null : `must be "${TESTNET_PASSPHRASE}"`,
-  STELLAR_RPC_URL: httpsTestnetUrl,
-  CHAIN_V2_ENABLED: matches(BOOLEAN, 'must be true or false'),
-  CHAIN_V1_PREPARES_ENABLED: matches(BOOLEAN, 'must be true or false'),
-  SETTLEMENT_ENABLED: matches(BOOLEAN, 'must be true or false'),
-  CHAIN_EPOCH: matches(
-    /^testnet-[a-z0-9-]{1,40}$/,
-    'must start with "testnet-"'
+export const LIVE_WINDOW_ENV_SET: Readonly<Record<string, EnvCheck>> = {
+  NETWORK_PASSPHRASE: envExactly(TESTNET_PASSPHRASE),
+  STELLAR_RPC_URL: envOpen(httpsTestnetUrl),
+  CHAIN_V2_ENABLED: envSwitch(),
+  CHAIN_V1_PREPARES_ENABLED: envSwitch(),
+  SETTLEMENT_ENABLED: envSwitch(),
+  CHAIN_EPOCH: envPublic(matches(EPOCH, 'must start with "testnet-"'), 'epoch'),
+  // Today's check takes C and 55 base32 characters without a checksum;
+  // the value is logged only when the checksum is valid too.
+  CORE_CONTRACT_ID: envPublic(
+    matches(CONTRACT_ID, 'must be a contract address'),
+    'contract-id'
   ),
-  CORE_CONTRACT_ID: matches(CONTRACT_ID, 'must be a contract address'),
-  TAB_CONTRACT_ID: matches(CONTRACT_ID, 'must be a contract address'),
-  NFT_CONTRACT_ID: matches(CONTRACT_ID, 'must be a contract address'),
-  TOKEN_CONTRACT_ID: matches(CONTRACT_ID, 'must be a contract address'),
-  INDEXER_START_LEDGER: matches(POSITIVE_INTEGER, 'must be a ledger number'),
-  TAB_DAILY_LIMIT: matches(POSITIVE_INTEGER, 'must be a positive integer'),
-  TAB_TIP_MAX: matches(POSITIVE_INTEGER, 'must be a positive integer'),
-  OPS_USER_IDS: matches(
-    /^[a-z0-9]{1,64}(,[a-z0-9]{1,64}){0,49}$/,
-    'must be comma-separated Convex user IDs'
+  TAB_CONTRACT_ID: envPublic(
+    matches(CONTRACT_ID, 'must be a contract address'),
+    'contract-id'
   ),
-  EARNINGS_TOTALS_REBUILD_ENABLED: matches(BOOLEAN, 'must be true or false'),
-  INTERNAL_ACCOUNT_EMAIL_DOMAINS: matches(
-    /^[a-z0-9.-]{1,253}(,[a-z0-9.-]{1,253}){0,49}$/,
-    'must be comma-separated lower-case domains'
+  NFT_CONTRACT_ID: envPublic(
+    matches(CONTRACT_ID, 'must be a contract address'),
+    'contract-id'
+  ),
+  TOKEN_CONTRACT_ID: envPublic(
+    matches(CONTRACT_ID, 'must be a contract address'),
+    'contract-id'
+  ),
+  INDEXER_START_LEDGER: envPublic(
+    matches(POSITIVE_INTEGER, 'must be a ledger number'),
+    'ledger-number'
+  ),
+  TAB_DAILY_LIMIT: envPublic(
+    matches(POSITIVE_INTEGER, 'must be a positive integer'),
+    'amount-limit'
+  ),
+  TAB_TIP_MAX: envPublic(
+    matches(POSITIVE_INTEGER, 'must be a positive integer'),
+    'amount-limit'
+  ),
+  OPS_USER_IDS: envOpen(
+    matches(
+      /^[a-z0-9]{1,64}(,[a-z0-9]{1,64}){0,49}$/,
+      'must be comma-separated Convex user IDs'
+    )
+  ),
+  EARNINGS_TOTALS_REBUILD_ENABLED: envSwitch(),
+  INTERNAL_ACCOUNT_EMAIL_DOMAINS: envOpen(
+    matches(
+      /^[a-z0-9.-]{1,253}(,[a-z0-9.-]{1,253}){0,49}$/,
+      'must be comma-separated lower-case domains'
+    )
   ),
 }
 
@@ -570,7 +815,11 @@ export type LiveWindowRequest = {
   operation: LiveWindowOperation
   /** Convex CLI arguments, or null for a dashboard step (pause, resume). */
   convexArgs: string[] | null
-  /** Log-safe description: no credential, no secret value. */
+  /**
+   * Log-safe description: the operation, a variable name or file base name,
+   * and for convex-run the argument keys with closed values only
+   * (logSafeArgs). No credential, path or open value.
+   */
   detail: string
   /** export and import: the archive path. */
   file?: string
@@ -661,7 +910,8 @@ export function parseLiveWindowRequest(
         request: {
           operation,
           convexArgs,
-          detail: `${operation} ${file}`,
+          // The base name only: the folder can name a person.
+          detail: `${operation} ${path.basename(file)}`,
           file,
         },
       }
@@ -682,7 +932,8 @@ export function parseLiveWindowRequest(
         request: {
           operation,
           convexArgs: ['env', 'set', variable, value],
-          detail: `env-set ${variable}=${value}`,
+          // The value only for a closed check (a switch, one exact value).
+          detail: envSetDetail(variable, value, check.logForm),
         },
       }
     }
@@ -733,16 +984,14 @@ export function parseLiveWindowRequest(
         JSON.parse(argsJson) as Record<string, unknown>
       )
       if (shapeRefusal) return refuse(`convex-run: ${shapeRefusal}.`)
-      const safeArgs = LIVE_WINDOW_FUNCTION_SHAPES[fn]?.detail
       return {
         request: {
           operation,
           convexArgs: ['run', fn, argsJson],
-          detail: `convex-run ${fn} ${
-            safeArgs
-              ? safeArgs(JSON.parse(argsJson) as Record<string, unknown>)
-              : argsJson
-          }`,
+          detail: `convex-run ${fn} ${logSafeArgs(
+            LIVE_WINDOW_FUNCTION_SHAPES[fn]?.args ?? {},
+            JSON.parse(argsJson) as Record<string, unknown>
+          )}`,
         },
       }
     }
