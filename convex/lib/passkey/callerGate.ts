@@ -17,6 +17,14 @@ import { isoBase64URL } from '@simplewebauthn/server/helpers'
 
 export type CallerGate = { caller: string; at: number; mac: string }
 
+/**
+ * What a signed key is for, inside the signed text: a key signed for one
+ * route opens no other. 'passkey': the passkey routes (registration and
+ * adding a passkey share one per-caller count). 'handle-check': the link
+ * check before sign-up (app/api/handles/check).
+ */
+export type GatePurpose = 'passkey' | 'handle-check'
+
 /** A signed key is accepted for this long after it was signed. */
 export const GATE_MAX_AGE_MS = 60_000
 
@@ -65,16 +73,17 @@ export function callerKey(secret: string, address: string): Promise<string> {
   return hmac(secret, CALLER_LABEL, address)
 }
 
-/** Signs a caller key with the time (the site's route). */
+/** Signs a caller key with the time, for one purpose (the site's route). */
 export async function signGate(
   secret: string,
   caller: string,
-  now: number
+  now: number,
+  purpose: GatePurpose
 ): Promise<CallerGate> {
   return {
     caller,
     at: now,
-    mac: await hmac(secret, GATE_LABEL, `${caller}.${now}`),
+    mac: await hmac(secret, GATE_LABEL, `${purpose}.${caller}.${now}`),
   }
 }
 
@@ -93,7 +102,8 @@ export async function openGate(
   env: Record<string, string | undefined>,
   gate: CallerGate | undefined,
   local: boolean,
-  now: number
+  now: number,
+  purpose: GatePurpose
 ): Promise<{ ok: true; caller: string | null } | { ok: false }> {
   const secret = env.PASSKEY_GATE_SECRET?.trim()
   if (!secret)
@@ -103,7 +113,11 @@ export async function openGate(
   if (!Number.isFinite(gate.at) || Math.abs(now - gate.at) > GATE_MAX_AGE_MS) {
     return { ok: false }
   }
-  const expected = await hmac(secret, GATE_LABEL, `${gate.caller}.${gate.at}`)
+  const expected = await hmac(
+    secret,
+    GATE_LABEL,
+    `${purpose}.${gate.caller}.${gate.at}`
+  )
   return sameText(expected, gate.mac)
     ? { ok: true, caller: gate.caller }
     : { ok: false }
