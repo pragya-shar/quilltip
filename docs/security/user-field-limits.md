@@ -154,3 +154,9 @@ No step that corrects existing values exists. One is built only if a count
 is above zero after the limits are deployed, and it then gets its own
 window. The offline read of a live snapshot on 30 November found zero for
 every count.
+
+If a count prints "A page was not read in full, so the count stops without
+a result." instead of the counts and limits, it gave no result. Convex read
+too much data for one page and could not promise the page was complete, so
+the count stopped rather than report numbers that might miss rows. Treat it
+as not zero: report it, and do not go on as if the count were clean.
