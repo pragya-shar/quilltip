@@ -353,7 +353,7 @@ describe('a practice key reaching its signing cutoff', () => {
     )
     // Even if the next device read repeats the old result, the new ledger
     // has gone past the acceptance boundary for that approval.
-    fake.readings[1] = fake.readings[0]
+    fake.readings[1] = fake.readings[0]!
     session.ledger = { sequence: 111, closedAt: Date.now() }
     await act(async () => root!.render(h(PaymentsEngine)))
     expect(paymentsStore.get().balance?.practice?.keyHere).toBe(false)
