@@ -26,5 +26,11 @@ export function hasWebAuthn(scope: WebAuthnScope): boolean {
 }
 
 export function passkeysSupported(): boolean {
-  return typeof window !== 'undefined' && hasWebAuthn(window as WebAuthnScope)
+  return (
+    typeof window !== 'undefined' &&
+    hasWebAuthn({
+      PublicKeyCredential: window.PublicKeyCredential,
+      navigator: typeof navigator === 'undefined' ? undefined : navigator,
+    })
+  )
 }
