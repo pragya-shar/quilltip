@@ -10,11 +10,13 @@ import {
 } from 'vitest'
 import {
   EARLY_TIP_ATTRIBUTE,
+  EARLY_TIP_LIMIT_MS,
   EARLY_TIP_PROPERTY,
   EARLY_TIP_SCRIPT,
   EARLY_TIP_TAKEN_ATTRIBUTE,
   takeEarlyTip,
 } from '@/shell/earlyTip'
+import { EARLY_PRESS_LIMIT_MS } from '@/hooks/read/useEarlyPress'
 
 const win = globalThis as unknown as Record<string, unknown>
 
@@ -61,6 +63,35 @@ describe('a tip pressed before the page scripts run', () => {
     button.click()
     expect((win[EARLY_TIP_PROPERTY] as { at: number }).at).toBe(1_000)
     expect(reached).toBe(0)
+  })
+
+  it('gives the button back after the limit when the bar never takes it, and keeps the record for a late bar', () => {
+    vi.useFakeTimers({ now: 10_000 })
+    button.click()
+    vi.advanceTimersByTime(EARLY_TIP_LIMIT_MS - 1)
+    expect(button.getAttribute('aria-busy')).toBe('true')
+    vi.advanceTimersByTime(1)
+    expect(button.hasAttribute(EARLY_TIP_TAKEN_ATTRIBUTE)).toBe(false)
+    expect(button.getAttribute('aria-busy')).toBeNull()
+    // Kept: a bar that mounts now finds it past the limit and says so.
+    expect((win[EARLY_TIP_PROPERTY] as { at: number }).at).toBe(10_000)
+    // A new press replaces the stale record.
+    button.click()
+    expect((win[EARLY_TIP_PROPERTY] as { at: number }).at).toBe(
+      10_000 + EARLY_TIP_LIMIT_MS
+    )
+    expect(button.getAttribute('aria-busy')).toBe('true')
+  })
+
+  it('is not held on a button marked unavailable', () => {
+    button.setAttribute('aria-disabled', 'true')
+    button.click()
+    expect(win[EARLY_TIP_PROPERTY]).toBeNull()
+    expect(reached).toBe(1)
+  })
+
+  it('has the tip bar’s early-press limit', () => {
+    expect(EARLY_TIP_LIMIT_MS).toBe(EARLY_PRESS_LIMIT_MS)
   })
 
   it('is not recorded for a button that states no amount', () => {
