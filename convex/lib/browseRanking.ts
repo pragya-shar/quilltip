@@ -13,9 +13,12 @@
  *   Featured, has no tip term in trending, and sorts by date after the
  *   window in "most tipped".
  * - **Bound.** Each article reads at most RANKING_ROWS_PER_ARTICLE + 1 rows
- *   across both tip tables. Above the bound the count is a lower bound
+ *   across both tip tables, newest rows first in each (article tips, then
+ *   passage tips). Above the bound the count is a lower bound
  *   (`complete: false`); it sorts as its value.
- * - **Ties.** Newest first: publishedAt, then createdAt, then id.
+ * - **Ties.** Newest first: publishedAt, then creation time, then id. The
+ *   key's `createdAt` is the article's `_creationTime` on every path (#923):
+ *   the listing, the reading-room index and scan, and the comparison.
  *
  * The stored `articles.tipCount` and `totalTipsUsd` are not read.
  *
@@ -26,8 +29,6 @@
 export const RANKING_WINDOW = 20
 /** Tip rows counted per article, across `tips` and `highlightTips`. */
 export const RANKING_ROWS_PER_ARTICLE = 50
-/** Flagged test accounts read per request; above it rule T is dropped. */
-export const TEST_ACCOUNT_LIMIT = 200
 
 export type RankingRules = {
   /** Rule T: ignore test accounts as writers and as tippers. */
@@ -60,7 +61,11 @@ export type RankingMeta = {
   rankingWindowShort?: boolean
   /** At least one article has more tip rows than the bound. */
   rankingIncomplete?: boolean
-  /** More flagged accounts than TEST_ACCOUNT_LIMIT: rule T was dropped. */
+  /**
+   * The read budget ran out while checking a test flag (#923): counting
+   * stopped there, and `rankingWindowShort` is set too. Rule T itself holds
+   * at any number of flagged accounts.
+   */
   testAccountsIncomplete?: boolean
 }
 
