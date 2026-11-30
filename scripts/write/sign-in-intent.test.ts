@@ -52,6 +52,10 @@ describe('the publish intent handed to the sign-in sheet', () => {
       publishIntent({ ...at, name: 'Noor', handle: 'noor writes' })
     ).toBeNull()
     expect(publishIntent({ ...at, name: 'Noor', handle: 'x' })).toBeNull()
+    // A name the account would save empty (direction controls only).
+    expect(
+      publishIntent({ ...at, name: '\u202E\u2066\u202C', handle: 'noor' })
+    ).toBeNull()
   })
 
   it('the draft intent: the same fields, its own kind', () => {

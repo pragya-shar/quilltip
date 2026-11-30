@@ -30,8 +30,10 @@ import {
   type JustPublishedLine,
 } from '@/lib/drafts/justPublished'
 import { firstFullSentence } from '@/lib/drafts/shareLine'
-import { tipsBeforePublishing } from '@/lib/drafts/tipsRegistrar'
-import { WRITER_SHARE } from '@/lib/drafts/writerShare'
+import {
+  SIGNED_OUT_TIPS,
+  tipsBeforePublishing,
+} from '@/lib/drafts/tipsRegistrar'
 import { publishWhenSaved, retryBase } from '@/lib/drafts/publishWhenSaved'
 import type { DraftSession } from '@/lib/drafts/session'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
@@ -119,11 +121,11 @@ export function usePublish(props: PublishProps) {
     api.publishing.registrationState,
     serverId ? { articleId: serverId as Id<'articles'> } : 'skip'
   )
-  // Signed out, the account is not known yet: the one line true for every
-  // writer (design: the Publish sheet keeps it).
+  // Signed out, the account is not known yet, and whether this deployment
+  // takes tips is said with the account's state: no promise until then.
   const signedOut = user === null
   const tipsWords = signedOut
-    ? `You keep ${WRITER_SHARE} of every tip.`
+    ? SIGNED_OUT_TIPS
     : tipsBeforePublishing(
         serverId ? registration : undefined,
         link === undefined ? undefined : link?.state === 'verified'

@@ -224,6 +224,9 @@ const CHECKING = 'Checking that tips are on. This can take a minute.'
 const REVIEW =
   'Quilltip is checking this request. Tips stay off until it is done.'
 const KEEP = `You keep ${WRITER_SHARE} of every tip.`
+/** The Tips row while signed out: whether tips work here, and for this
+ * writer, is known only with an account, so no share is promised yet. */
+export const SIGNED_OUT_TIPS = 'Shown after you sign up'
 /** Where this deployment cannot register articles for tips: before
  * publishing (the Tips row) and after (no promise, no date, no share). */
 export const TIPS_NOT_HERE = 'Not available right now'

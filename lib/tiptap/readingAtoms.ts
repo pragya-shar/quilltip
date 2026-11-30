@@ -294,13 +294,19 @@ export function firstUnseen(
     // The same letters without their direction controls: readers see the
     // words, in another order.
     const visible = (atom.text ?? '').replace(DIRECTION_CONTROLS, '')
+    // Format characters alone (zero-width spaces, joiners) show nothing.
     const reordered =
-      visible === '' || (other?.type === 'text' && visible === other.text)
+      visible.replace(/\p{Cf}/gu, '') === '' ||
+      (other?.type === 'text' && visible === other.text)
     return reordered
       ? {
           words: `the words “${snippet(atom.text ?? '')}”`,
           picture: false,
-          sentence: reorderedSentence(snippet(atom.text ?? '')),
+          sentence: reorderedSentence(
+            snippet(atom.text ?? '').replace(/\p{Cf}/gu, '') === ''
+              ? ''
+              : snippet(atom.text ?? '')
+          ),
         }
       : { words: `the words “${snippet(atom.text ?? '')}”`, picture: false }
   }

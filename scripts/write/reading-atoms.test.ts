@@ -256,5 +256,16 @@ describe('what the reader would quietly change, said', () => {
     expect(firstUnseen(only, read(only))?.sentence).toBe(
       'A link has no visible words. Type its words, then publish.'
     )
+    // A control and a zero-width space: nothing to the eye, so no quote.
+    const unseen = of(
+      para(
+        text('\u202E\u200B', [
+          { type: 'link', attrs: { href: 'https://example.org/' } },
+        ])
+      )
+    )
+    expect(firstUnseen(unseen, read(unseen))?.sentence).toBe(
+      'A link has no visible words. Type its words, then publish.'
+    )
   })
 })

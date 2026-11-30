@@ -2290,7 +2290,12 @@ test.describe('publishing', () => {
         path: new URL(page.url()).pathname,
         draftId: new URL(page.url()).pathname.split('/').pop(),
       },
+      // "I have an account" opens on signing in, not on a new account.
+      mode: 'sign-in',
     })
+    await expect(
+      page.getByRole('button', { name: 'Create an account' })
+    ).toHaveCount(0)
     await page.getByRole('button', { name: 'Sign in as Kim' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
     await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible({
@@ -2388,7 +2393,12 @@ test.describe('publishing', () => {
         path: new URL(page.url()).pathname,
         draftId: new URL(page.url()).pathname.split('/').pop(),
       },
+      // "I have an account" opens on signing in, not on a new account.
+      mode: 'sign-in',
     })
+    await expect(
+      page.getByRole('button', { name: 'Create an account' })
+    ).toHaveCount(0)
     await page.getByRole('button', { name: 'Sign in as Kim' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
     await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible({
@@ -3334,6 +3344,14 @@ test.describe('a newcomer publishes with one press', () => {
       name: 'Noor Haddad',
       handle: 'noor_haddad',
     })
+    // A newcomer's Publish opens on making an account.
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __signInProps: { mode?: string } })
+            .__signInProps.mode
+      )
+    ).toBe('create')
     await page.getByRole('button', { name: 'Create an account' }).click()
     // No second press: Published.
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
@@ -3356,7 +3374,7 @@ test.describe('a newcomer publishes with one press', () => {
     await page.getByRole('button', { name: 'Create an account' }).click()
     await expect(
       sheet.getByText(
-        'kim was taken, so your link is now kim_2. You can change it before you publish.'
+        'kim is taken. kim_2 is free and filled in; change it if you like, then publish.'
       )
     ).toBeVisible({ timeout: 15_000 })
     await expect(sheet.getByLabel('Your link')).toHaveValue('kim_2')
@@ -3391,6 +3409,26 @@ test.describe('a newcomer publishes with one press', () => {
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     expect((await users()).find((u) => u._id === 'u1')!.username).toBe('kim')
+  })
+
+  test('an existing account with no link yet, signing in, takes none of the name and link typed before', async ({
+    page,
+  }) => {
+    const sheet = await signedOutSheet(page)
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    // Signing in, not making an account: the same account as a newcomer's
+    // (no name, no chosen link), but not made by this sign-in.
+    await page.getByRole('button', { name: 'Sign in with no link yet' }).click()
+    await expect(sheet.getByLabel('Name')).toBeVisible({ timeout: 15_000 })
+    await expect(sheet.getByLabel('Name')).toHaveValue('')
+    await expect(sheet.getByLabel('Your link')).toHaveValue('')
+    await page.waitForTimeout(1_000)
+    const calls = (await account()).calls.map((c) => c.name)
+    expect(calls).not.toContain('write:publish')
+    expect(calls).not.toContain('users:updateProfile')
+    expect(calls).not.toContain('handles:changeHandle')
+    expect((await account()).articles[0]!.published).toBe(false)
   })
 })
 

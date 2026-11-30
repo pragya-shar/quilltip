@@ -1,0 +1,235 @@
+// @vitest-environment happy-dom
+/**
+ * The first-article form of the Publish sheet: Publish is held, with its
+ * reason said once and carried by the button, until the name is given and
+ * the link is checked free; a check with no answer says so; a name and link
+ * kept through sign-up publish with no second press, and a taken one stops
+ * with a free one filled in, never over what the writer typed meanwhile.
+ */
+import { createElement } from 'react'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+const h = vi.hoisted(() => ({
+  /** `handles.checkHandle` per link: undefined is no answer yet. */
+  check: {} as Record<string, 'available' | 'taken' | undefined>,
+  /** What `convex.query` answers for the nearest free link, held until
+   * `release` is called. */
+  release: null as null | (() => void),
+  calls: [] as string[],
+}))
+vi.mock('convex/react', async () => {
+  const { getFunctionName } = await import('convex/server')
+  return {
+    useConvex: () => ({
+      query: (_ref: never, args: { handle: string }) =>
+        new Promise((resolve) => {
+          h.release = () =>
+            resolve({
+              status: args.handle.endsWith('_2') ? 'available' : 'taken',
+            })
+        }),
+    }),
+    useQuery: (ref: never, args: unknown) => {
+      const name = getFunctionName(ref)
+      if (name === 'users:getCurrentUser') return { _id: 'u5' }
+      if (name === 'walletLink:getMyWalletLink') return { state: 'none' }
+      if (name === 'publishing:registrationState')
+        return { state: 'unavailable', published: false }
+      if (name === 'articles:getArticleById') return {}
+      if (name === 'handles:checkHandle') {
+        if (args === 'skip') return undefined
+        const status = h.check[(args as { handle: string }).handle]
+        return status ? { status } : undefined
+      }
+      return undefined
+    },
+    useMutation: (ref: never) => {
+      const name = getFunctionName(ref)
+      return async () => {
+        h.calls.push(name)
+        return null
+      }
+    },
+  }
+})
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: () => {} }) }))
+vi.mock('@/shell/sheetStack', () => ({
+  sheetStack: {
+    get: () => [{ id: 'write-publish', open: true }],
+    subscribe: () => () => {},
+    open: () => true,
+  },
+}))
+
+import PublishSheet from '@/components/write/sheets/PublishSheet'
+import type { DraftSession } from '@/lib/drafts/session'
+
+const session = {
+  subscribe: () => () => {},
+  version: 1,
+  editorDoc: {
+    type: 'doc',
+    content: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Oak shelves.' }] },
+    ],
+  },
+  record: {
+    title: 'The shelf',
+    shareLine: null,
+    baseUpdatedAt: 1,
+    baseFingerprint: 'f1',
+  },
+  status: { kind: 'saved' },
+  held: false,
+  serverId: 'a1',
+  saveNow: async () => {},
+  settled: async () => {},
+  forget: async () => {},
+} as unknown as DraftSession
+
+let host: HTMLDivElement
+let root: Root
+const draw = (kept?: { name: string; handle: string }) =>
+  act(async () =>
+    root.render(
+      createElement(PublishSheet, {
+        props: { session, shareLineLost: false, ...(kept ? { kept } : {}) },
+        close: () => {},
+      })
+    )
+  )
+const wait = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms)
+  })
+const publishButton = () =>
+  [...host.querySelectorAll('button')].find(
+    (button) => button.textContent?.trim() === 'Publish'
+  )!
+const field = (label: string) =>
+  [...host.querySelectorAll('label')]
+    .find((node) => node.textContent?.includes(label))
+    ?.closest('.qt-field, div')
+    ?.querySelector('input') as HTMLInputElement
+const type = (input: HTMLInputElement, value: string) =>
+  act(async () => {
+    const set = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value'
+    )!.set!
+    set.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+const reasonLine = () =>
+  host.querySelector('.qt-write-publish__reason')?.textContent ?? ''
+const buttonReason = () => {
+  const ids = publishButton().getAttribute('aria-describedby') ?? ''
+  return ids
+    .split(' ')
+    .map((id) => document.getElementById(id)?.textContent ?? '')
+    .join(' ')
+}
+
+beforeEach(() => {
+  ;(session as unknown as { status: unknown }).status = { kind: 'saved' }
+  vi.useFakeTimers()
+  h.check = {}
+  h.release = null
+  h.calls = []
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  host.remove()
+  vi.useRealTimers()
+})
+
+describe('Publish held until it can work', () => {
+  it('no name: held, with the reason once under it and on the button', async () => {
+    await draw()
+    expect(publishButton().getAttribute('aria-disabled')).toBe('true')
+    expect(reasonLine()).not.toBe('')
+    expect(buttonReason()).toBe(reasonLine())
+  })
+
+  it('checking, then free: held while checking, pressable once free', async () => {
+    await draw()
+    await type(field('Name'), 'Noor Haddad')
+    await wait(400)
+    expect(publishButton().getAttribute('aria-disabled')).toBe('true')
+    expect(reasonLine()).toBe('Checking that the link is free…')
+    h.check.noor_haddad = 'available'
+    await draw()
+    expect(publishButton().getAttribute('aria-disabled')).toBeNull()
+    expect(reasonLine()).toBe('')
+  })
+
+  it('a check with no answer says the link cannot be checked now, and stays held', async () => {
+    await draw()
+    await type(field('Name'), 'Noor Haddad')
+    await wait(8_000)
+    expect(publishButton().getAttribute('aria-disabled')).toBe('true')
+    expect(reasonLine()).toMatch(/cannot be checked right now/)
+  })
+
+  it('taken: held, and the reason is said once (the field says it)', async () => {
+    h.check.noor_haddad = 'taken'
+    await draw()
+    await type(field('Name'), 'Noor Haddad')
+    await wait(400)
+    expect(publishButton().getAttribute('aria-disabled')).toBe('true')
+    expect(host.textContent).toContain('That link is taken. Try another.')
+    expect(reasonLine()).toBe('')
+  })
+})
+
+describe('kept through sign-up', () => {
+  it('free: saves the name and the link and publishes, with no press', async () => {
+    h.check.noor = 'available'
+    await draw({ name: 'Noor', handle: 'noor' })
+    await wait(400)
+    await draw({ name: 'Noor', handle: 'noor' })
+    await wait(100)
+    expect(h.calls).toContain('handles:changeHandle')
+  })
+
+  it('free, with the draft still saving: the same press goes on (the publish waits for the save)', async () => {
+    ;(session as unknown as { status: unknown }).status = { kind: 'saving' }
+    h.check.noor = 'available'
+    await draw({ name: 'Noor', handle: 'noor' })
+    await wait(400)
+    await draw({ name: 'Noor', handle: 'noor' })
+    await wait(100)
+    expect(h.calls).toContain('handles:changeHandle')
+  })
+
+  it('taken: a free one is filled in, not saved, and the words do not say it is yours', async () => {
+    h.check.noor = 'taken'
+    await draw({ name: 'Noor', handle: 'noor' })
+    await wait(400)
+    await draw({ name: 'Noor', handle: 'noor' })
+    await act(async () => h.release?.())
+    await wait(10)
+    expect(field('Your link').value).toBe('noor_2')
+    expect(host.textContent).not.toMatch(/your link is now/)
+    expect(h.calls).not.toContain('handles:changeHandle')
+  })
+
+  it('taken: a link typed while the free one is looked up is kept', async () => {
+    h.check.noor = 'taken'
+    await draw({ name: 'Noor', handle: 'noor' })
+    await wait(400)
+    await draw({ name: 'Noor', handle: 'noor' })
+    await type(field('Your link'), 'my_own_link')
+    await act(async () => h.release?.())
+    await wait(10)
+    expect(field('Your link').value).toBe('my_own_link')
+  })
+})

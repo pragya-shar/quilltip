@@ -63,6 +63,18 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
     !publish.loading && !publish.signedOut && publish.check.needsNameAndLink
   const [carried, setCarried] = useState<'no' | 'filled' | 'done'>('no')
   const [takenLine, setTakenLine] = useState<string | null>(null)
+  // The link as it is now, for an answer that arrives later.
+  const linkValue = useRef(handle.value)
+  linkValue.current = handle.value
+  // A check with no answer (offline, say) is said, not left as checking.
+  const [slowCheck, setSlowCheck] = useState(false)
+  const checking = handle.status === 'checking'
+  useEffect(() => {
+    setSlowCheck(false)
+    if (!checking) return
+    const timer = setTimeout(() => setSlowCheck(true), SLOW_CHECK_MS)
+    return () => clearTimeout(timer)
+  }, [checking, handle.handle])
   useEffect(() => {
     if (!kept || !newAccount || carried !== 'no') return
     setName(kept.name)
@@ -75,18 +87,25 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
     if (handle.handle !== kept.handle) return
     if (handle.status === 'available') {
       setCarried('done')
-      if (!profileNameError(name) && publish.check.refusals.length === 0)
+      // A draft still saving is no reason to stop: the publish waits for
+      // the save (publishWhenSaved).
+      const refused = publish.check.refusals.some(
+        (refusal) => refusal.reason !== 'not-saved'
+      )
+      if (!profileNameError(name) && !refused)
         void publish.publish({ name, saveHandle: handle.save })
       return
     }
     if (handle.status !== 'taken') return
     setCarried('done')
     void nearestFree(convex, kept.handle).then((free) => {
+      // The writer typed meanwhile: what they typed stays.
+      if (linkValue.current.trim() !== kept.handle) return
       if (free) handle.setValue(free)
       setTakenLine(
         free
-          ? `${kept.handle} was taken, so your link is now ${free}. You can change it before you publish.`
-          : `${kept.handle} was taken. Choose another link before you publish.`
+          ? `${kept.handle} is taken. ${free} is free and filled in; change it if you like, then publish.`
+          : `${kept.handle} is taken. Choose another link, then publish.`
       )
       linkField.current?.focus()
     })
@@ -154,7 +173,9 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
       (linkReady
         ? null
         : handle.status === 'checking'
-          ? 'Checking that the link is free…'
+          ? slowCheck
+            ? 'The link cannot be checked right now. Check your connection; Publish works once it is checked.'
+            : 'Checking that the link is free…'
           : handle.status === 'empty'
             ? 'Add your link.'
             : (handle.error ?? 'Choose another link.')))
@@ -381,6 +402,9 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
     </form>
   )
 }
+
+/** How long a link check may go unanswered before the sheet says so. */
+const SLOW_CHECK_MS = 6_000
 
 /** The nearest free form of a link that was taken (`link_2`, `link_3`…),
  * by the account's own check; null when none of the first few is free. */

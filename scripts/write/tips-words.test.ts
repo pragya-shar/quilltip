@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   NO_WALLET,
+  SIGNED_OUT_TIPS,
   TIPS_NOT_HERE,
   TIPS_NOT_HERE_STEP,
   tipsBeforePublishing,
@@ -132,6 +133,10 @@ describe('the Tips words before and after publishing', () => {
     expect(step.foot).toBe(
       step.action ? 'Stellar testnet. No cash value.' : null
     )
+  })
+
+  it('signed out, promises no share: whether tips work is known with the account', () => {
+    expect(SIGNED_OUT_TIPS).not.toMatch(/%|keep|tip/i)
   })
 
   it('says nothing about tips until the account and the address are known', () => {

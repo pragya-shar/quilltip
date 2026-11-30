@@ -1,6 +1,7 @@
 import { sameSitePath } from './returnPath'
 import {
   PROFILE_NAME_MAX_LENGTH,
+  cleanProfileText,
   profileNameError,
 } from '@/lib/profile/profileRules'
 import { HANDLE_MAX_LENGTH, handleFormatError } from '@/lib/profile/handleRules'
@@ -206,6 +207,8 @@ export function parseIntent(value: unknown): SignInIntent | null {
         if (
           !shortString(value.name, PROFILE_NAME_MAX_LENGTH) ||
           profileNameError(value.name) !== null ||
+          // As the account saves it: a name of controls only is no name.
+          profileNameError(cleanProfileText(value.name)) !== null ||
           !shortString(value.handle, HANDLE_MAX_LENGTH) ||
           handleFormatError(value.handle) !== null
         )
