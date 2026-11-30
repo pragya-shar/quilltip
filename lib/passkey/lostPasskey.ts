@@ -20,7 +20,29 @@ export type KeptPasskey = {
    * that answer may still reach the server, late, and make the account.
    */
   answerExpiresAt: number
+  /**
+   * The registration challenge the lost answer used, to ask the server what
+   * became of it (`lostPasskeyOutcome`); null when not known.
+   */
+  challengeId: string | null
 }
+
+/** A Convex document id, as the challenge's is. */
+const isChallengeIdText = (id: unknown): id is string =>
+  typeof id === 'string' && /^[a-z0-9]{16,64}$/.test(id)
+
+/**
+ * What the server says became of a lost passkey (`lostPasskeyOutcome`), with
+ * the passkey it is about.
+ */
+export type LostOutcome = {
+  credentialId: string
+} & (
+  | { outcome: 'account' }
+  | { outcome: 'none' }
+  | { outcome: 'wait'; retryInMs: number }
+  | { outcome: 'unknown' }
+)
 
 /** A registration challenge's life on the server (`CHALLENGE_TTL_MS`). */
 export const CHALLENGE_LIFE_MS = 5 * 60_000
@@ -82,8 +104,9 @@ export function sessionLostStore(
           id?: unknown
           until?: unknown
           at?: unknown
+          c?: unknown
         }
-        const { id, until, at } = kept
+        const { id, until, at, c } = kept
         // No end past what one challenge could have: a stored record that a
         // script wrote cannot hold the sign-in back for longer.
         if (
@@ -94,7 +117,11 @@ export function sessionLostStore(
           isTime(until) &&
           until <= at + LONGEST_WAIT_MS
         ) {
-          return { credentialId: id, answerExpiresAt: until }
+          return {
+            credentialId: id,
+            answerExpiresAt: until,
+            challengeId: isChallengeIdText(c) ? c : null,
+          }
         }
       } catch {
         // Unreadable: dropped below.
@@ -113,6 +140,9 @@ export function sessionLostStore(
             id: kept.credentialId,
             until: kept.answerExpiresAt,
             at: now(),
+            ...(isChallengeIdText(kept.challengeId)
+              ? { c: kept.challengeId }
+              : {}),
           })
         )
       } catch {

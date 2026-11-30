@@ -33,6 +33,7 @@ import { passkeysSupported } from './support'
 import {
   CHALLENGE_LIFE_MS,
   type KeptPasskey,
+  type LostOutcome,
   type LostStore,
 } from './lostPasskey'
 
@@ -234,6 +235,7 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
       deps.lost?.write({
         credentialId: next.credentialId,
         answerExpiresAt: next.answerExpiresAt,
+        challengeId: next.challengeId,
       })
     } else deps.lost?.clear()
   }
@@ -333,6 +335,7 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
               keepLost({
                 credentialId: a.credentialId,
                 answerExpiresAt: endsHere.get(a.p) ?? now() + CHALLENGE_LIFE_MS,
+                challengeId: a.p.challengeId,
                 answer: null,
               })
               return lostResult(a.credentialId)
@@ -341,6 +344,7 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
               keepLost({
                 credentialId: a.credentialId,
                 answerExpiresAt: endsHere.get(a.p) ?? now() + CHALLENGE_LIFE_MS,
+                challengeId: a.p.challengeId,
                 // Sent once more at most, while its challenge lasts.
                 answer: again ? null : a,
               })
@@ -429,20 +433,26 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
         ? {
             credentialId: lost.credentialId,
             answerExpiresAt: lost.answerExpiresAt,
+            challengeId: lost.challengeId,
           }
         : null,
     /**
      * Creating: forget the lost passkey (here and across a reload) so the
      * next tap may make a new one; a challenge is fetched for it. Only with
-     * the bound sign-in's answer that this passkey made no account here
-     * (`noAccount`, which comes only once the lost answer can no longer
-     * arrive): without it, the lost answer may have made the account, and a
-     * new passkey would make a second one. Returns whether it forgot.
+     * an answer that this passkey made no account here: the bound sign-in's
+     * `noAccount` (which comes only once the lost answer can no longer
+     * arrive), or the server's `none` (`lostPasskeyOutcome`). Without one,
+     * the lost answer may have made the account, and a new passkey would make
+     * a second one. Returns whether it forgot.
      */
-    forgetLost(answer: PasskeyResult): boolean {
+    forgetLost(answer: PasskeyResult | LostOutcome): boolean {
       if (kind !== 'register' || !lost) return false
-      if (answer.ok || answer.noAccount !== true) return false
       if (answer.credentialId !== lost.credentialId) return false
+      const none =
+        'outcome' in answer
+          ? answer.outcome === 'none'
+          : !answer.ok && answer.noAccount === true
+      if (!none) return false
       keepLost(null)
       lostPrepared = null
       if (!disposed) void prepare().catch(() => deps.onStale?.())

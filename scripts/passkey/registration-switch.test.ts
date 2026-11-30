@@ -228,6 +228,7 @@ describe('the registration switch', () => {
           userHandle: 'h',
           username: null,
           caller: null,
+          challengeId: 'unknown-challenge',
           rpId: RP,
           salt: newAccountSalt(),
         })
