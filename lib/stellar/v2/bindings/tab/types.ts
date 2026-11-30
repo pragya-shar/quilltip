@@ -115,7 +115,10 @@ export const TabError = {
    */
   55 : { message: "GrantReaderCapReached" },
   /**
-   * A grant that would give a granted key a `spend_limit` above `key_cap`.
+   * `key_cap` reached. From `grant_session`: the gift's `amount` or its
+   * `spend_limit` is above `key_cap` (a settings mismatch). From
+   * `grant_gift` with `Raise`: the live key is already at `key_cap`, and a
+   * `New` key is the way on. A `New` key is capped, never refused.
    */
   56 : { message: "GrantKeyCapExceeded" },
   /**
