@@ -93,9 +93,9 @@ const outcomes = {
   ERROR: 'unknown',
   // Refusals the payment layer reports (lib/payments/send-queue.ts):
   // the send threw before the submit was called, so it never left this
-  // device. Known gap: today the payment layer can also report it after a
-  // submit the server accepted, when saving the voucher again for a resend
-  // fails; that is a payment-layer defect, not a rule of this table;
+  // device. A rule the payment layer keeps: it reports NOT_SENT only when
+  // no signed submit of the tip may have left (a voucher saved before its
+  // submit is checked instead, never reported as not sent);
   NOT_SENT: 'refused',
   // the server answered, for this request id, that it was not accepted and
   // its window has ended, so the signed voucher can no longer be accepted.
