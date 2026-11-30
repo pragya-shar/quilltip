@@ -398,6 +398,9 @@ export default function FirstTipBody({
       )
 
     case 'refused': {
+      const refusedWords = elsewhere
+        ? words.yourFirstTip(words.refused[view.reason])
+        : words.refused[view.reason]
       // Nothing to add or retry here: the next tip press brings the way on
       // (practice money on another phone: this phone gets its key on that
       // press, with no prompt).
@@ -413,7 +416,7 @@ export default function FirstTipBody({
               {words.readyTitle}
             </h3>
             {named}
-            <p className="qt-newcomer__notice">{words.refused[view.reason]}</p>
+            <p className="qt-newcomer__notice">{refusedWords}</p>
             <div className="qt-newcomer__actions">
               <Button variant="primary" size="l" block onClick={close}>
                 {words.keepReading}
@@ -432,7 +435,7 @@ export default function FirstTipBody({
           </h3>
           {named}
           <p className="qt-newcomer__notice">
-            {words.refused[view.reason]}
+            {refusedWords}
             {tomorrow ? (
               <> {phones ? words.worksTomorrow : words.comesTomorrow}</>
             ) : null}
@@ -444,7 +447,7 @@ export default function FirstTipBody({
               <>
                 {back}
                 <Button variant="quiet" size="l" block onClick={close}>
-                  {words.notNow}
+                  {words.keepReading}
                 </Button>
               </>
             ) : network ? (

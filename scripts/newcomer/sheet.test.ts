@@ -512,12 +512,14 @@ describe('a view about the first tip, opened from another article', () => {
     expect({
       view: el.querySelector('[data-view]')?.getAttribute('data-view'),
       named: el.querySelector('.qt-newcomer__to')?.textContent,
+      notice: notice(el),
       buttons: buttons(el),
       links: links(el),
     }).toEqual({
       view: 'refused',
       named: 'Your first tip: $1 to Tomás Reyes for “The Ledger”',
-      buttons: ['Not now'],
+      notice: 'Stellar testnet did not answer, so your first tip was not sent.',
+      buttons: ['Keep reading'],
       links: [{ text: 'Go to “The Ledger”', href: '/tomas/ledger' }],
     })
   })
@@ -536,5 +538,26 @@ describe('a view about the first tip, opened from another article', () => {
       buttons: ['Try again', 'Keep reading'],
       links: [],
     })
+  })
+})
+
+describe("the way to the first tip's article", () => {
+  it('names a title of up to 32 characters; a longer one or none says "that article"', async () => {
+    const { words } = await import('@/components/newcomer/words')
+    expect([
+      words.backTo('The Ledger'),
+      words.backTo('x'.repeat(32)),
+      words.backTo('x'.repeat(33)),
+      words.backTo(null),
+      words.yourFirstTip('The tip was not sent.'),
+      words.yourFirstTip('Too many tries, so the tip was not sent.'),
+    ]).toEqual([
+      'Go to “The Ledger”',
+      `Go to “${'x'.repeat(32)}”`,
+      'Go to that article',
+      'Go to that article',
+      'Your first tip was not sent.',
+      'Too many tries, so your first tip was not sent.',
+    ])
   })
 })
