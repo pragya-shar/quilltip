@@ -91,6 +91,7 @@ import type * as lib_testAccounts from "../lib/testAccounts.js";
 import type * as lib_tipArticleSummary from "../lib/tipArticleSummary.js";
 import type * as lib_tipReads from "../lib/tipReads.js";
 import type * as lib_tiptapContent from "../lib/tiptapContent.js";
+import type * as lib_unacceptedTabTips from "../lib/unacceptedTabTips.js";
 import type * as lib_uploadReferences from "../lib/uploadReferences.js";
 import type * as lib_v2Earnings from "../lib/v2Earnings.js";
 import type * as lib_verifiedTips from "../lib/verifiedTips.js";
@@ -211,6 +212,7 @@ declare const fullApi: ApiFromModules<{
   "lib/tipArticleSummary": typeof lib_tipArticleSummary;
   "lib/tipReads": typeof lib_tipReads;
   "lib/tiptapContent": typeof lib_tiptapContent;
+  "lib/unacceptedTabTips": typeof lib_unacceptedTabTips;
   "lib/uploadReferences": typeof lib_uploadReferences;
   "lib/v2Earnings": typeof lib_v2Earnings;
   "lib/verifiedTips": typeof lib_verifiedTips;

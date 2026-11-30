@@ -1,4 +1,7 @@
-/** Limits shared by the profile forms and the backend that enforces them. */
+/**
+ * Limits shared by the profile forms and the backend that enforces them.
+ * The name limit holds at sign-up too, in the form and on the server.
+ */
 export const PROFILE_NAME_MAX_LENGTH = 50
 export const PROFILE_BIO_MAX_LENGTH = 500
 /**
@@ -7,8 +10,6 @@ export const PROFILE_BIO_MAX_LENGTH = 500
  * characters). 512 leaves room for a longer self-hosted host name (#930).
  */
 export const PROFILE_AVATAR_MAX_LENGTH = 512
-/** The sign-up form's name limit (lib/auth/prototypeSignup.ts), held on the server too (#930). */
-export const SIGN_UP_NAME_MAX_LENGTH = 80
 
 /** Returns a message to show the writer, or null when the name is allowed. */
 export function profileNameError(name: string): string | null {
