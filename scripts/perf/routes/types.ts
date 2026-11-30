@@ -50,6 +50,18 @@ export function accountBudgetKb(account: FirstLoadAccount): number {
   return Math.ceil(Math.round(sum * 1000) / 100) / 10
 }
 
+/**
+ * The budget an account gives a route of this access: the account's sum,
+ * held to the ceiling (`FIRST_LOAD_CEILING_KB`). A base measured within
+ * 1 KB of the ceiling gets the ceiling, never more.
+ */
+export function accountBudgetWithinKb(
+  account: FirstLoadAccount,
+  access: keyof typeof FIRST_LOAD_CEILING_KB
+): number {
+  return Math.min(accountBudgetKb(account), FIRST_LOAD_CEILING_KB[access])
+}
+
 /** The account in words, for a failing check. */
 export function accountText(account: FirstLoadAccount): string {
   return [
