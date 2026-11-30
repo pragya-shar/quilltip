@@ -78,6 +78,7 @@ export function usePublish(props: PublishProps) {
   const user = useQuery(api.users.getCurrentUser)
   const link = useQuery(api.walletLink.getMyWalletLink)
   const updateProfile = useMutation(api.users.updateProfile)
+  const keepFirst = useMutation(api.handles.keepFirstProfile)
   const publishDraft = useMutation(api.write.publish)
   const [busy, setBusy] = useState(false)
   const running = useRef(false)
@@ -161,13 +162,18 @@ export function usePublish(props: PublishProps) {
       (link === undefined || !tipsWords || (!!serverId && row === undefined)))
   const line = session.record.shareLine?.text ?? firstFullSentence(doc)
 
-  /** Publishes; `profile` when the first-article form was shown. */
+  /** Publishes; `profile` when the first-article form was shown, or
+   * `saved` when the account already took the name and link
+   * (`keepFirstProfile`). */
   const publish = useCallback(
     async (
-      profile: {
-        name: string
-        saveHandle: () => Promise<{ username: string } | { error: string }>
-      } | null
+      profile:
+        | {
+            name: string
+            saveHandle: () => Promise<{ username: string } | { error: string }>
+          }
+        | { saved: { name: string; username: string } }
+        | null
     ) => {
       // One publish per press, however fast the presses come: the ref
       // holds before React has drawn the busy state.
@@ -178,7 +184,10 @@ export function usePublish(props: PublishProps) {
       try {
         let username = user?.username ?? ''
         let name = user?.name ?? ''
-        if (profile) {
+        if (profile && 'saved' in profile) {
+          name = profile.saved.name
+          username = profile.saved.username
+        } else if (profile) {
           await updateProfile({ name: profile.name.trim() })
           name = profile.name.trim()
           const saved = await profile.saveHandle()
@@ -328,9 +337,19 @@ export function usePublish(props: PublishProps) {
     router.push(`${path}?live=1`)
   }, [published, router])
 
+  /** The name and link typed before signing up, saved by the account
+   * only for an account made minutes ago with no chosen link (null: not
+   * reached, nothing saved). */
+  const keepFirstProfile = useCallback(
+    (fields: { name: string; handle: string }) =>
+      keepFirst(fields).catch(() => null),
+    [keepFirst]
+  )
+
   return {
     loading,
     signedOut,
+    keepFirstProfile,
     signIn: props.signIn ?? null,
     kept: props.kept ?? null,
     check,

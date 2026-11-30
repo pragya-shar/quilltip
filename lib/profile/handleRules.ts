@@ -43,6 +43,11 @@ const READER_HANDLE_PATTERN = new RegExp(
   `^${READER_HANDLE_PREFIX}[${READER_HANDLE_ALPHABET}]{${READER_HANDLE_SUFFIX_LENGTH}}$`
 )
 
+/** How long after it is made an account may take a name and a link typed
+ * before it existed (convex/handles.ts keepFirstProfile), by the server's
+ * clock. */
+export const FIRST_PROFILE_WINDOW_MS = 10 * 60 * 1000
+
 /** True for a handle Quilltip generated at signup, not one the writer chose. */
 export function isGeneratedHandle(handle: string) {
   return GENERATED_HANDLE_PATTERN.test(handle) || isReaderHandle(handle)

@@ -55,8 +55,9 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   const linkField = useRef<HTMLInputElement>(null)
 
   // Back from signing up with the name and link typed before it, on an
-  // account made just now (no name or chosen link yet): the same press
-  // publishes once the link is checked free. A taken link stops here with
+  // account this sign-in made (no name or chosen link yet): the same press
+  // publishes once the link is checked free and the account has taken
+  // them (keepFirstProfile). A taken link stops here with
   // the nearest free one filled in; the writer presses once more.
   const kept = publish.kept
   const newAccount =
@@ -85,30 +86,44 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   useEffect(() => {
     if (!kept || carried !== 'filled') return
     if (handle.handle !== kept.handle) return
-    if (handle.status === 'available') {
+    const taken = () =>
+      void nearestFree(convex, kept.handle).then((free) => {
+        // The writer typed meanwhile: what they typed stays.
+        if (linkValue.current.trim() !== kept.handle) return
+        if (free) handle.setValue(free)
+        setTakenLine(
+          free
+            ? `${kept.handle} is taken. ${free} is free and filled in; change it if you like, then publish.`
+            : `${kept.handle} is taken. Choose another link, then publish.`
+        )
+        linkField.current?.focus()
+      })
+    if (handle.status === 'taken') {
       setCarried('done')
-      // A draft still saving is no reason to stop: the publish waits for
-      // the save (publishWhenSaved).
-      const refused = publish.check.refusals.some(
-        (refusal) => refusal.reason !== 'not-saved'
-      )
-      if (!profileNameError(name) && !refused)
-        void publish.publish({ name, saveHandle: handle.save })
+      taken()
       return
     }
-    if (handle.status !== 'taken') return
+    if (handle.status !== 'available') return
     setCarried('done')
-    void nearestFree(convex, kept.handle).then((free) => {
-      // The writer typed meanwhile: what they typed stays.
-      if (linkValue.current.trim() !== kept.handle) return
-      if (free) handle.setValue(free)
-      setTakenLine(
-        free
-          ? `${kept.handle} is taken. ${free} is free and filled in; change it if you like, then publish.`
-          : `${kept.handle} is taken. Choose another link, then publish.`
-      )
-      linkField.current?.focus()
-    })
+    // A draft still saving is no reason to stop: the publish waits for
+    // the save (publishWhenSaved).
+    const refused = publish.check.refusals.some(
+      (refusal) => refusal.reason !== 'not-saved'
+    )
+    if (profileNameError(name) || refused) return
+    // The account saves the name and link only for an account made
+    // minutes ago with no chosen link; only then does Publish follow with
+    // no press. Any refusal leaves them filled in, for the writer's press.
+    void publish
+      .keepFirstProfile({ name: name.trim(), handle: handle.handle })
+      .then((answer) => {
+        if (!answer) return
+        if (answer.kept)
+          void publish.publish({
+            saved: { name: name.trim(), username: answer.username },
+          })
+        else if (answer.reason === 'taken') taken()
+      })
   }, [kept, carried, handle, name, publish, convex])
   // Every tag that is published is shown: past the first few, behind a
   // count the writer opens.

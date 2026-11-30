@@ -21,6 +21,8 @@ const h = vi.hoisted(() => ({
    * `release` is called. */
   release: null as null | (() => void),
   calls: [] as string[],
+  /** What `handles.keepFirstProfile` answers. */
+  keep: null as null | { kept: true } | { kept: false; reason: string },
 }))
 vi.mock('convex/react', async () => {
   const { getFunctionName } = await import('convex/server')
@@ -50,8 +52,10 @@ vi.mock('convex/react', async () => {
     },
     useMutation: (ref: never) => {
       const name = getFunctionName(ref)
-      return async () => {
+      return async (args: { handle?: string }) => {
         h.calls.push(name)
+        if (name === 'handles:keepFirstProfile')
+          return h.keep?.kept ? { kept: true, username: args.handle } : h.keep
         return null
       }
     },
@@ -141,6 +145,7 @@ beforeEach(() => {
   h.check = {}
   h.release = null
   h.calls = []
+  h.keep = { kept: true }
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -191,13 +196,35 @@ describe('Publish held until it can work', () => {
 })
 
 describe('kept through sign-up', () => {
-  it('free: saves the name and the link and publishes, with no press', async () => {
+  it('free: the account takes the name and the link, and Publish follows with no press', async () => {
     h.check.noor = 'available'
     await draw({ name: 'Noor', handle: 'noor' })
     await wait(400)
     await draw({ name: 'Noor', handle: 'noor' })
     await wait(100)
-    expect(h.calls).toContain('handles:changeHandle')
+    expect(h.calls[0]).toBe('handles:keepFirstProfile')
+    expect(h.calls).toContain('write:publish')
+    // Saved once, by the account's own rule: not again by the press path.
+    expect(h.calls).not.toContain('users:updateProfile')
+    expect(h.calls).not.toContain('handles:changeHandle')
+  })
+
+  it('refused by the account (not new, or a chosen link): nothing saved or published, the fields filled in', async () => {
+    for (const reason of ['not-new', 'has-link']) {
+      h.calls = []
+      h.keep = { kept: false, reason }
+      h.check.noor = 'available'
+      await act(async () => root.unmount())
+      root = createRoot(host)
+      await draw({ name: 'Noor', handle: 'noor' })
+      await wait(400)
+      await draw({ name: 'Noor', handle: 'noor' })
+      await wait(100)
+      expect(h.calls, reason).toEqual(['handles:keepFirstProfile'])
+      expect(field('Name').value).toBe('Noor')
+      expect(field('Your link').value).toBe('noor')
+      expect(publishButton().getAttribute('aria-disabled')).toBeNull()
+    }
   })
 
   it('free, with the draft still saving: the same press goes on (the publish waits for the save)', async () => {
@@ -207,7 +234,9 @@ describe('kept through sign-up', () => {
     await wait(400)
     await draw({ name: 'Noor', handle: 'noor' })
     await wait(100)
-    expect(h.calls).toContain('handles:changeHandle')
+    // Not stopped: the account takes the fields, and the publish waits for
+    // the save.
+    expect(h.calls).toContain('handles:keepFirstProfile')
   })
 
   it('taken: a free one is filled in, not saved, and the words do not say it is yours', async () => {
