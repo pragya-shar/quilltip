@@ -57,6 +57,8 @@ const node = vi.hoisted(() => ({
 
 /** When on, the send's own read of the open alerts sees one; the reservation's does not. */
 const alertAtSend = vi.hoisted(() => ({ on: false }))
+/** When on, the send's signed record carries no upper time bound. */
+const noTimeBound = vi.hoisted(() => ({ on: false }))
 /** Runs right after a reservation is written, before the send's own checks. */
 const afterReserve = vi.hoisted(() => ({
   run: null as
@@ -74,8 +76,18 @@ vi.mock('../../convex/practiceStore', async (importOriginal) => {
     ._handler
   const realReserve = (m.reserve as { _handler: (...a: unknown[]) => unknown })
     ._handler
+  const realMarkSigned = (
+    m.markSigned as { _handler: (...a: unknown[]) => unknown }
+  )._handler
   return {
     ...m,
+    markSigned: internalMutation({
+      handler: async (ctx, args: { maxTime: number }) =>
+        realMarkSigned(ctx, {
+          ...args,
+          ...(noTimeBound.on ? { maxTime: 0 } : {}),
+        }) as never,
+    }),
     reserve: internalMutation({
       handler: async (ctx, args: never) => {
         const r = await realReserve(ctx, args)
@@ -744,6 +756,24 @@ describe('the send checks again, and closes the reservation when it refuses', ()
     })
     expect(await given(t)).toEqual(['0'])
     expect(node.sent).toEqual([])
+  })
+
+  it('a signed grant with no upper time bound is refused before the send: nothing sent, the reservation closed', async () => {
+    const { t, as } = await setup()
+    noTimeBound.on = true
+    try {
+      const g = await first(as)
+      expect(g.code).not.toBe('ALLOWED')
+    } finally {
+      noTimeBound.on = false
+    }
+    expect(node.sent).toEqual([])
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_NO_TIME_BOUND',
+    })
+    expect((await grants(t))[0]!.txHash).toBeUndefined()
+    expect(await given(t)).toEqual(['0'])
   })
 
   it('the wait is pinned: a check every 15 s, 36 checks, inside the 10 minutes after which an unsigned grant is failed', async () => {
