@@ -39,13 +39,8 @@ export const SHEET_DECLARATIONS: SheetDeclarations = Object.assign(
   ...Object.values(SHEET_PACKAGES)
 )
 
-/** Declared by code that loads after the page (shell/declareLater.ts): a
- * package whose sheets only one press opens keeps them out of every first
- * load. */
-export const LATER_SHEETS: SheetDeclarations = {}
-
 export function declaredSheet(
   id: string
 ): SheetDeclaration<unknown> | undefined {
-  return SHEET_DECLARATIONS[id] ?? LATER_SHEETS[id]
+  return SHEET_DECLARATIONS[id]
 }

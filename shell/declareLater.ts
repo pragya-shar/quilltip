@@ -1,4 +1,4 @@
-import { LATER_SHEETS, SHEET_DECLARATIONS } from './sheets'
+import { SHEET_DECLARATIONS } from './sheets'
 import type { SheetDeclarations } from './sheets/types'
 
 /**
@@ -8,9 +8,9 @@ import type { SheetDeclarations } from './sheets/types'
  */
 export function declareSheets(sheets: SheetDeclarations) {
   for (const [id, declaration] of Object.entries(sheets)) {
-    const later = LATER_SHEETS[id]
-    if (SHEET_DECLARATIONS[id] || (later && later !== declaration))
+    const known = SHEET_DECLARATIONS[id]
+    if (known && known !== declaration)
       throw new Error(`A sheet "${id}" is already declared`)
-    LATER_SHEETS[id] = declaration
+    SHEET_DECLARATIONS[id] = declaration
   }
 }

@@ -483,7 +483,7 @@ export function TipBar({
     }
     early.clearMissed()
     // A first tip's "not sent" ends with the next press.
-    if (newcomerMissed) setNewcomer(NO_FIRST_TIP)
+    if (FIRST_TIP && newcomerMissed) setNewcomer(NO_FIRST_TIP)
     send(passage)
   }
 
@@ -1112,7 +1112,7 @@ export function TipBar({
   const [said, setSaid] = useState('')
   useEffect(() => {
     setSaid(
-      newcomerMissed
+      FIRST_TIP && newcomerMissed
         ? FIRST_TIP_NOT_SENT
         : early.missed
           ? 'Nothing was sent. Tap to tip again.'
@@ -1193,7 +1193,7 @@ export function TipBar({
           onDone={onArrivalDone}
         />
       ) : null}
-      {newcomerMissed && !peek ? (
+      {FIRST_TIP && newcomerMissed && !peek ? (
         // A first tip the store ended: the account and its practice money
         // are there, the tip is not. The usual button stays under it.
         <div className="qt-read__peek">
