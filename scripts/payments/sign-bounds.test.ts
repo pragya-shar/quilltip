@@ -12,6 +12,7 @@ import {
   notePrice,
   priceForBuildToken,
   priceRefusal,
+  pricePausedUntil,
   readPriceMemory,
   signingBounds,
 } from '@/lib/payments/signBounds'
@@ -54,15 +55,63 @@ describe('the price', () => {
     expect(allowedFactor(0)).toBe(1.5)
   })
 
-  it('is remembered per reader only when it passes; a refused price never moves the memory', () => {
+  it('holds its value and time for a day: a note inside the day changes nothing', () => {
     const store = memoryStore()
-    notePrice('u', 0.1, NOW, store)
-    expect(readPriceMemory('u', store)).toEqual({ usd: 0.1, at: NOW })
-    notePrice('u', 0.01, NOW + 1, store)
-    expect(readPriceMemory('u', store)).toEqual({ usd: 0.1, at: NOW })
-    notePrice('u', 0.12, NOW + 2, store)
-    expect(readPriceMemory('u', store)).toEqual({ usd: 0.12, at: NOW + 2 })
-    expect(readPriceMemory('v', store)).toBeNull()
+    notePrice('GREADER', 0.1, NOW, store)
+    expect(readPriceMemory('GREADER', store)).toEqual({ usd: 0.1, at: NOW })
+    notePrice('GREADER', 0.12, NOW + DAY - 1, store)
+    expect(readPriceMemory('GREADER', store)).toEqual({ usd: 0.1, at: NOW })
+    // A day on, a price that passes the check against it takes its place.
+    notePrice('GREADER', 0.12, NOW + DAY, store)
+    expect(readPriceMemory('GREADER', store)).toEqual({
+      usd: 0.12,
+      at: NOW + DAY,
+    })
+    // A refused price never moves it.
+    notePrice('GREADER', 0.01, NOW + 3 * DAY, store)
+    expect(readPriceMemory('GREADER', store)?.usd).toBe(0.12)
+  })
+
+  it('cannot be walked down by many answers in a day', () => {
+    const store = memoryStore()
+    notePrice('GREADER', 0.127328, NOW, store)
+    let usd = 0.127328
+    for (let k = 1; k <= 7; k++) {
+      usd = Math.max(PRICE_MIN_USD, usd / 1.5)
+      notePrice('GREADER', usd, NOW + k * 1000, store)
+    }
+    const memory = readPriceMemory('GREADER', store)
+    expect(memory).toEqual({ usd: 0.127328, at: NOW })
+    // A press at the walked price is refused.
+    expect(
+      signingBounds(
+        {
+          amountCents: 100,
+          priceUsd: usd,
+          priceToken: TOKEN,
+          payTo: 'GWRITER',
+        },
+        { tokenContractId: TOKEN },
+        memory,
+        NOW + 8000
+      )
+    ).toEqual({ refused: 'price_out_of_bounds' })
+  })
+
+  it('is kept per reader address: another address finds none', () => {
+    const store = memoryStore()
+    notePrice('GREADER', 0.1, NOW, store)
+    expect(readPriceMemory('GOTHER', store)).toBeNull()
+  })
+
+  it('pauses tips until the memory’s day ends when an honest price moves too far, then lets them through', () => {
+    const memory = { usd: 0.12, at: NOW }
+    for (const hours of [1, 12, 23.9])
+      expect(pricePausedUntil(0.07, memory, NOW + hours * 3_600_000)).toBe(
+        NOW + DAY
+      )
+    expect(pricePausedUntil(0.07, memory, NOW + DAY + 1)).toBeNull()
+    expect(pricePausedUntil(0.11, memory, NOW + 1)).toBeNull()
   })
 
   it('reads a stored memory that is not a plausible price as none', () => {
@@ -129,40 +178,27 @@ describe('the bounds for a press', () => {
 })
 
 /**
- * The worst a single press can cost, in cents at the true price, when the
- * server names the lowest price this browser still accepts and the largest
- * amount the bound allows. The reader chose $1.00; the true price is the
- * one remembered.
+ * What bounds one press when every server answer is chosen against the
+ * reader: the memory, which the server's answers can move at most once a
+ * day, and with no memory the fixed range alone.
  */
-describe('the worst case per press', () => {
+describe('the bound per press', () => {
   const truePrice = 0.12
-  const worst = (lowestAccepted: number) =>
-    baseUnitsToCents(maxAmountFor(100, lowestAccepted), truePrice)
+  const worth = (price: number) =>
+    baseUnitsToCents(maxAmountFor(100, price), truePrice)
 
-  it('with a memory from today: at most $1.65 for a $1.00 tip', () => {
-    const memory = { usd: truePrice, at: NOW - DAY }
-    const lowest = truePrice / 1.5
-    expect(priceRefusal(lowest, memory, NOW)).toBeNull()
-    expect(worst(lowest)).toBeLessThanOrEqual(165)
+  it('with a memory from today, a price 1.5× lower is the lowest accepted: $1.65 for a $1.00 tip', () => {
+    const memory = { usd: truePrice, at: NOW - 1000 }
+    expect(priceRefusal(truePrice / 1.5, memory, NOW)).toBeNull()
+    expect(priceRefusal(truePrice / 1.51, memory, NOW)).toBe(
+      'price_out_of_bounds'
+    )
+    expect(worth(truePrice / 1.5)).toBeLessThanOrEqual(165)
   })
 
-  it('with a memory from this week: at most $2.20', () => {
-    const memory = { usd: truePrice, at: NOW - 7 * DAY }
-    const lowest = truePrice / 2
-    expect(priceRefusal(lowest, memory, NOW)).toBeNull()
-    expect(worst(lowest)).toBeLessThanOrEqual(220)
-  })
-
-  it('with an older memory: at most $4.40', () => {
-    const memory = { usd: truePrice, at: NOW - 30 * DAY }
-    const lowest = truePrice / 4
-    expect(priceRefusal(lowest, memory, NOW)).toBeNull()
-    expect(worst(lowest)).toBeLessThanOrEqual(440)
-  })
-
-  it('with no memory: the fixed range alone, at most 1.1 × true price / $0.01', () => {
+  it('with no memory, the fixed range alone: 1.1 × true price ÷ $0.01', () => {
     expect(priceRefusal(PRICE_MIN_USD, null, NOW)).toBeNull()
     // At $0.12 per XLM: $13.20 for a $1.00 tip.
-    expect(worst(PRICE_MIN_USD)).toBeLessThanOrEqual(1320)
+    expect(worth(PRICE_MIN_USD)).toBeLessThanOrEqual(1320)
   })
 })

@@ -48,6 +48,8 @@ import {
   buildTokenContractId,
   notePrice,
   priceForBuildToken,
+  pricePausedUntil,
+  readPriceMemory,
 } from '@/lib/payments/signBounds'
 import {
   PREPARE_KEY,
@@ -782,14 +784,21 @@ export function PaymentsEngine() {
     ? priceForBuildToken(session, buildTokenContractId())
     : null
   const loadedUsd = loadedPrice && 'usd' in loadedPrice ? loadedPrice.usd : null
-  const memoryUser = binding?.userId ?? null
+  // Keyed by the reader's address, as the signer reads it.
+  const memoryReader = binding?.readerAddress ?? null
   useEffect(() => {
-    if (memoryUser && loadedUsd !== null)
-      notePrice(memoryUser, loadedUsd, Date.now())
-  }, [memoryUser, loadedUsd])
+    if (memoryReader && loadedUsd !== null)
+      notePrice(memoryReader, loadedUsd, Date.now())
+  }, [memoryReader, loadedUsd])
+  // While the price is too far from the remembered one, tips from the
+  // balance are paused on this device until the memory's day ends.
+  const pausedUntil =
+    memoryReader && loadedUsd !== null
+      ? pricePausedUntil(loadedUsd, readPriceMemory(memoryReader), now)
+      : null
 
   const asOf = useAsOf(online && session !== undefined, now)
-  const balance = useMemo(
+  const balanceBase = useMemo(
     () =>
       balanceViewOf({
         authLoading: isLoading,
@@ -814,6 +823,13 @@ export function PaymentsEngine() {
       now,
       asOf,
     ]
+  )
+  const balance = useMemo(
+    () =>
+      balanceBase.status === 'ready'
+        ? { ...balanceBase, pricePausedUntil: pausedUntil }
+        : balanceBase,
+    [balanceBase, pausedUntil]
   )
   const publicAmounts = useMemo(() => publicChoices(publicTerms), [publicTerms])
   const readerActivity = useMemo(
@@ -1407,6 +1423,7 @@ function unavailableOf(
   // before a press (the server would refuse with TAB_NOT_READY).
   if (!balance.settlement.enabled || balance.settlement.accepting === false)
     return 'settlement-off'
+  if (balance.pricePausedUntil) return 'price-paused'
   if (balance.device === 'checking') return 'device-checking'
   if (!balance.deviceReady) return 'device'
   return null

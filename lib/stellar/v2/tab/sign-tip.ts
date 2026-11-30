@@ -55,6 +55,10 @@ export type SignTabTipDeps = {
   maxAmount?: bigint
   /** Optional: the only writer address this tip may name. */
   writer?: string
+  /** Optional: the only key id this tip may be signed under. */
+  keyId?: number
+  /** Optional: the only article id (hex) the receipt may name. */
+  articleId?: string
   /** Timestamps for local records only; never compared with `expiresAt`. */
   now?: () => number
 }
@@ -124,6 +128,8 @@ const STOP_MESSAGES: Record<StopReason, string> = {
   pair_full: 'This key reached its receipt limit for this writer.',
   above_limit: 'The tip is above the allowed amount.',
   wrong_writer: 'The prepared tip names another writer.',
+  wrong_key: 'The prepared tip names another key.',
+  wrong_article: 'The prepared tip names another article.',
   price_out_of_bounds: 'The price to sign at failed this browser’s check.',
   wrong_token: 'The price is for another token than this build’s Tab token.',
   key_missing: "This device's quick-tip key is gone.",
@@ -163,6 +169,8 @@ export async function signTabTip<Id extends string>(
       readerAddress: deps.readerAddress,
       maxAmount: deps.maxAmount,
       writer: deps.writer,
+      keyId: deps.keyId,
+      articleId: deps.articleId,
     })
   } catch (error) {
     if (error instanceof PrepareCheckError) return stop(error.problem)

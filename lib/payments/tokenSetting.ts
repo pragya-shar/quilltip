@@ -78,11 +78,17 @@ export function buildTokenContractId(): string | undefined {
   )
 }
 
-/** For next.config.ts: throws for an override that is not a contract id. */
-export function checkTokenSetting(env: {
-  NEXT_PUBLIC_TOKEN_CONTRACT_ID?: string
-}): void {
-  if (overrideOf(env.NEXT_PUBLIC_TOKEN_CONTRACT_ID) !== null) return
+/**
+ * For next.config.ts: throws for an override that is not a contract id.
+ * `isContract` is the SDK's full check (with its checksum) where the SDK
+ * is loaded; the pattern alone otherwise.
+ */
+export function checkTokenSetting(
+  env: { NEXT_PUBLIC_TOKEN_CONTRACT_ID?: string },
+  isContract: (id: string) => boolean = (id) => CONTRACT_ID_PATTERN.test(id)
+): void {
+  const set = overrideOf(env.NEXT_PUBLIC_TOKEN_CONTRACT_ID)
+  if (set === undefined || (set && isContract(set))) return
   console.error(`[payments] ${TOKEN_SETTING_MESSAGE}`)
   throw new Error(TOKEN_SETTING_MESSAGE)
 }

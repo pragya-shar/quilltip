@@ -34,6 +34,9 @@ export type SignedSubmit = {
   shareCode?: string
 }
 
+/** The pair state before a press's first signature (lib/payments/tip.ts). */
+export type SignBase = { keyId: number; writer: string; cumulative: string }
+
 export type OutboxEntry = {
   requestId: string
   userId: string
@@ -49,6 +52,10 @@ export type OutboxEntry = {
   /** The payout address the article page was rendered with: the only
    * writer this tip may be signed to. */
   payTo?: string
+  /** The pair's cumulative before this press's first signature, with its
+   * key and writer: no later signature for this press goes above it plus
+   * the press's bound. */
+  signBase?: SignBase
   createdAt: number
   meta: TipMeta
   /** The share link the reader came from, saved at the press and sent

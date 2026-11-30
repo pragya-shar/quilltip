@@ -66,13 +66,17 @@ function plausible(usd: unknown): usd is number {
   )
 }
 
-/** The price this reader last tipped or loaded at, in this browser. */
+/**
+ * The price this reader's browser holds, keyed by the reader's address: the
+ * address the device key store holds keys for, so a server that names
+ * another reader finds no key to sign with either.
+ */
 export function readPriceMemory(
-  userId: string,
+  readerAddress: string,
   store: Store | null = storage()
 ): PriceMemory | null {
   try {
-    const raw = store?.getItem(MEMORY_KEY + userId)
+    const raw = store?.getItem(MEMORY_KEY + readerAddress)
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<PriceMemory>
     return plausible(parsed.usd) &&
@@ -85,22 +89,48 @@ export function readPriceMemory(
   }
 }
 
+/** Whether `memory` still holds at `now`: for a day from when it was set. */
+function holds(memory: PriceMemory, now: number): boolean {
+  const age = now - memory.at
+  // A memory set more than a day "ahead" (a clock set back far) holds no
+  // longer than a day either.
+  return age < DAY_MS && age > -DAY_MS
+}
+
 /**
- * Remembers `usd` as this reader's price, only when it passes the check
- * against the memory itself: a price that was refused never moves it.
+ * Remembers `usd` as this reader's price. A memory holds its value and its
+ * time for a day: a note inside that day changes nothing, so the server's
+ * answers can move it at most once a day, and then only to a price that
+ * passes the check against it. A refused price never moves it.
  */
 export function notePrice(
-  userId: string,
+  readerAddress: string,
   usd: number,
   now: number,
   store: Store | null = storage()
 ): void {
-  if (priceRefusal(usd, readPriceMemory(userId, store), now) !== null) return
+  const memory = readPriceMemory(readerAddress, store)
+  if (memory && holds(memory, now)) return
+  if (priceRefusal(usd, memory, now) !== null) return
   try {
-    store?.setItem(MEMORY_KEY + userId, JSON.stringify({ usd, at: now }))
+    store?.setItem(MEMORY_KEY + readerAddress, JSON.stringify({ usd, at: now }))
   } catch {
     // Storage refused: the fixed range still holds.
   }
+}
+
+/**
+ * When the remembered price lets tips be signed again, while a plausible
+ * price is refused against it: the memory's day ends then. Null when the
+ * price is not refused, or refused for another reason.
+ */
+export function pricePausedUntil(
+  usd: number,
+  memory: PriceMemory | null,
+  now: number
+): number | null {
+  if (!memory || !plausible(usd) || !holds(memory, now)) return null
+  return priceRefusal(usd, memory, now) ? memory.at + DAY_MS : null
 }
 
 /** Why `usd` is refused, or null when it may be signed at. */

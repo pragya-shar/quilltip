@@ -8,6 +8,7 @@ import {
 } from './lib/routing/legacyWriterPage'
 import { signInPathFromRoutes } from './lib/routing/signInPath'
 import { walletConnectProjectId } from './lib/stellar/v2/walletconnect-gate'
+import { StrKey } from '@stellar/stellar-sdk'
 import { checkTokenSetting } from './lib/payments/tokenSetting'
 
 // WalletConnect is on with a Reown project ID and off without one
@@ -18,9 +19,10 @@ walletConnectProjectId(process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID)
 // The token a balance tip moves is the network's native one, committed per
 // network (lib/payments/tokenSetting.ts). An override that is set but is not
 // a contract id stops the build, the dev server and `next start`.
-checkTokenSetting({
-  NEXT_PUBLIC_TOKEN_CONTRACT_ID: process.env.NEXT_PUBLIC_TOKEN_CONTRACT_ID,
-})
+checkTokenSetting(
+  { NEXT_PUBLIC_TOKEN_CONTRACT_ID: process.env.NEXT_PUBLIC_TOKEN_CONTRACT_ID },
+  (id) => StrKey.isValidContract(id)
+)
 
 const withBundleAnalyzer = bundleAnalyzer({
   enabled: process.env.ANALYZE === 'true',
