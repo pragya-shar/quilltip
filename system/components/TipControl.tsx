@@ -247,6 +247,10 @@ export function TipControl({
       // it follows only while it is still the control's.
       if (started) owned.current = true
       if (owned.current) focusDestination(status.current)
+    } else if (state.phase === 'failed' && state.final) {
+      // Said once, politely (the status below); focus on the one way on.
+      owned.current = true
+      focusDestination(tipButton.current)
     } else if (
       state.phase === 'failed' ||
       state.phase === 'found' ||
@@ -325,6 +329,12 @@ export function TipControl({
     setCancelled(false)
     if (state.phase === 'needs-funds') {
       onAddMoney?.()
+      return
+    }
+    // A refusal no retry can change: the one button leaves it, and sends
+    // nothing (Keep reading).
+    if (state.phase === 'failed' && state.final) {
+      onNotNow?.()
       return
     }
     // Could not be confirmed: the main button opens Balance, never a tip.
@@ -505,7 +515,12 @@ export function TipControl({
             type="button"
             className="qt-tip__button"
             aria-disabled={inert || undefined}
-            aria-describedby={noteText ? noteId : undefined}
+            // A final refusal's note is said once, by the status below.
+            aria-describedby={
+              noteText && !(state.phase === 'failed' && state.final)
+                ? noteId
+                : undefined
+            }
             data-early-tip={earlyPress}
             onKeyDown={refuseRepeat}
             onClick={press}
@@ -546,7 +561,7 @@ export function TipControl({
             +$1
           </button>
         ) : null}
-        {state.phase === 'failed' && onNotNow ? (
+        {state.phase === 'failed' && !state.final && onNotNow ? (
           <button
             type="button"
             className="qt-tip__round"
@@ -559,7 +574,11 @@ export function TipControl({
         ) : null}
       </div>
       <span className="qt-visually-hidden" role="status">
-        {cancelled && !busy ? HOLD_CANCELLED : ''}
+        {cancelled && !busy
+          ? HOLD_CANCELLED
+          : state.phase === 'failed' && state.final
+            ? (noteText ?? '')
+            : ''}
       </span>
     </div>
   )

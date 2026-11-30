@@ -362,9 +362,7 @@ test('a refused tip moves focus to the reason, and Try again is there', async ({
   await expect(group.getByRole('button', { name: 'Not now' })).toBeVisible()
   await expect
     .poll(async () => (await focused(page)).text)
-    .toBe(
-      'That tip did not go through. Your $1 is back in your balance. You were not charged.'
-    )
+    .toBe('That tip did not go through. You were not charged.')
   await expect(
     group.getByRole('button', { name: 'Try again: tip $1' })
   ).toHaveAttribute('aria-describedby', /.+/)

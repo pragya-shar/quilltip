@@ -5,6 +5,7 @@ import {
   pressHoldAfter,
   centsFromInput,
   firstName,
+  phaseShown,
   tipButtonLabel,
   tipButtonParts,
   tipNote,
@@ -101,10 +102,36 @@ describe('tip button words', () => {
 
   it('explains a refusal and being offline, and nothing else', () => {
     expect(tipNote({ phase: 'failed', amount: three })).toBe(
-      'That tip did not go through. Your $3 is back in your balance. You were not charged.'
+      'That tip did not go through. You were not charged.'
     )
     expect(tipNote({ phase: 'offline', amount: three })).toBeNull()
     expect(tipNote({ phase: 'sent', amount: three })).toBeNull()
+  })
+})
+
+describe('a refusal no retry can change (final)', () => {
+  const final = { phase: 'failed', amount: three, final: 'mismatch' } as const
+
+  it('says so, offers only Keep reading, and sends nothing', () => {
+    expect(tipNote(final)).toBe(
+      'Tips on this article are not working right now. Nothing was sent. You were not charged.'
+    )
+    expect(tipButtonParts(final, three, 'article', 'Ama')).toEqual({
+      words: 'Keep reading',
+      amount: null,
+    })
+    expect(buttonAmount(final, three)).toBeNull()
+    expect(amountChoosable(final)).toBe(false)
+  })
+
+  it('stays final when drawn by its code as a confirmed refusal', () => {
+    expect(
+      phaseShown({ ...final, code: 'STOPPED_wrong_tab' }, () => 'refused')
+    ).toEqual(final)
+    // An ordinary refusal is not made final.
+    expect(
+      phaseShown({ phase: 'failed', amount: three, code: 'X' }, () => 'refused')
+    ).toEqual({ phase: 'failed', amount: three })
   })
 })
 
