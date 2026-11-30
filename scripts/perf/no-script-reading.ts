@@ -128,8 +128,11 @@ async function newPage(browser: Browser, mode: Mode): Promise<Page> {
 }
 
 /** Visible within 2 s (no script needed: the HTML must already show it). */
+// The first visible match: a header title shown only after a scroll may
+// come first in the page.
 const shown = (locator: ReturnType<Page['locator']>) =>
   locator
+    .filter({ visible: true })
     .first()
     .waitFor({ state: 'visible', timeout: 2000 })
     .then(() => true)
