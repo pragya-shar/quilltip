@@ -51,8 +51,13 @@ const hereRefusal = (value: unknown): HereRefusal | null =>
   HERE_REFUSALS.find((r) => r === value) ?? null
 
 let services: ReturnType<typeof newcomerServices> | null = null
-/** Loaded once per page; the sheet suspends on it the first time. */
-const servicesOnce = () => (services ??= newcomerServices())
+/** Loaded once per page; the sheet suspends on it the first time. A load
+ * that failed is not kept: the next open asks again. */
+const servicesOnce = () =>
+  (services ??= newcomerServices().catch((error: unknown) => {
+    services = null
+    throw error
+  }))
 
 const IDLE_VIEW: View = { name: 'preparing' }
 
@@ -217,7 +222,9 @@ export default function FirstTipBody({
     case 'still-opening':
       return (
         <div className="qt-newcomer" data-view="still-opening">
-          <p className="qt-newcomer__notice" role="status">
+          {/* Read with the button focus lands on: a live region that
+              mounts with its words may not be announced. */}
+          <p className="qt-newcomer__notice" id="qt-newcomer-still">
             <strong>{words.stillOpeningLead}</strong>
             {words.stillOpeningRest}
           </p>
@@ -227,6 +234,7 @@ export default function FirstTipBody({
               size="l"
               block
               data-autofocus
+              aria-describedby="qt-newcomer-still"
               onClick={close}
             >
               {words.keepReading}
@@ -240,7 +248,7 @@ export default function FirstTipBody({
         <div className="qt-newcomer" data-view="other-tab">
           {to}
           {line}
-          <p className="qt-newcomer__notice" role="status">
+          <p className="qt-newcomer__notice" id="qt-newcomer-other-tab">
             <strong>{words.otherTabLead}</strong>
             {words.otherTabRest}
           </p>
@@ -250,6 +258,7 @@ export default function FirstTipBody({
               size="l"
               block
               data-autofocus
+              aria-describedby="qt-newcomer-other-tab"
               onClick={close}
             >
               {words.keepReading}

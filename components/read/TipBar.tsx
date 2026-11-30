@@ -1018,6 +1018,22 @@ export function TipBar({
   // The tip button while a press waits: busy, for assistive technology
   // (the system's control has no prop for it).
   const controlBox = useRef<HTMLDivElement>(null)
+  // The sheet closes over a first tip's press: the tip button it opened
+  // from is now the opening control, so focus has nowhere to return. It
+  // goes to the control the reader pressed, in its new state.
+  const opening = FIRST_TIP && newcomer.phase === 'opening'
+  useEffect(() => {
+    if (!opening) return
+    const id = setTimeout(() => {
+      const active = document.activeElement
+      if (active && active !== document.body) return
+      for (const button of controlBox.current?.querySelectorAll<HTMLButtonElement>(
+        'button'
+      ) ?? [])
+        if (button.offsetParent !== null) return button.focus()
+    }, 0)
+    return () => clearTimeout(id)
+  }, [opening])
   useEffect(() => {
     const button = controlBox.current?.querySelector<HTMLButtonElement>(
       'button.qt-tip__button'

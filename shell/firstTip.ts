@@ -67,8 +67,10 @@ export const READY_WAIT_MS = 30_000
 /** From this long after the passkey, the wait says so. */
 export const SLOW_AFTER_MS = 8_000
 
-/** A handed tip the bar never settles stops holding the figures. */
-export const HANDED_LIMIT_MS = 30_000
+/** A handed tip the bar never settles stops holding the figures: a
+ * backstop past the bar's own outcome (which may check for minutes), so
+ * the figure never shows before Sent while the bar is still sending. */
+export const HANDED_LIMIT_MS = 5 * 60_000
 
 /** The backstop for a tip still opening whose flow went quiet: the flow
  * says it is alive while it waits (`firstTipWriter.alive`), so only an
