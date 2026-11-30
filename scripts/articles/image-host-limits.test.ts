@@ -70,6 +70,12 @@ async function rows(t: ReturnType<typeof convexTest>, size: 'large' | 'small') {
 }
 
 describe('countImageHosts pages (#946)', () => {
+  test('a page of the largest rows takes at most half the read limit', () => {
+    const MiB = 1024 * 1024
+    // Convex: a document is at most 1 MiB; a query reads at most 16 MiB.
+    expect(IMAGE_HOST_PAGE_SIZE * MiB).toBeLessThanOrEqual((16 * MiB) / 2)
+  })
+
   test('a page stays under the read limit with rows of almost 1 MiB', async () => {
     const t = convexTest({ modules, transactionLimits: true })
     await rows(t, 'large')
@@ -81,7 +87,6 @@ describe('countImageHosts pages (#946)', () => {
     expect(result.avatars).toEqual([
       { host: 'own-deployment-123.convex.cloud', allowed: ROWS, refused: 0 },
     ])
-    expect(IMAGE_HOST_PAGE_SIZE * 1024 * 1024).toBeLessThan(16 * 1024 * 1024)
   }, 120_000)
 
   test.each(['articles', 'users'] as const)(

@@ -29,10 +29,12 @@ import {
  */
 
 /**
- * Rows per page, for articles and for users. A row is at most 1 MiB, so a
- * page stays under the 16 MiB a query may read even when every row on it is
- * that large (#946). A page Convex did not read in full stops the count
- * (`requireCompletePage`).
+ * Rows per page, for articles and for users. A row is at most 1 MiB, and a
+ * query may read 16 MiB. Eight rows of the maximum size take at most half of
+ * that, which leaves the other half for the query's own other reads (index
+ * entries, the page cursor) and for a read added later, the same rule as the
+ * user text counts (#946). A page Convex did not read in full stops the
+ * count (`requireCompletePage`).
  */
 export const IMAGE_HOST_PAGE_SIZE = 8
 

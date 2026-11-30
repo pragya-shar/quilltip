@@ -20,6 +20,7 @@ type Validator = {
   members?: Validator[]
   element?: Validator
   fields?: Record<string, Validator>
+  key?: Validator
   value?: Validator
 }
 const tables = schema.tables as unknown as Record<
@@ -45,7 +46,8 @@ const FROM_A_PERSON =
 /**
  * The text fields of one table that the rule finds, at any depth: inside an
  * object (`table.field.sub`), an array (`table.field[]`), a union or a
- * record (`table.field.<key>`). The rule reads the nearest field name.
+ * record (`table.field.<key>` for a value, `table.field.<key name>` for the
+ * key itself). The rule reads the nearest field name.
  */
 function fromAPerson(table: string, fields: Record<string, Validator>) {
   const found = new Set<string>()
@@ -56,8 +58,12 @@ function fromAPerson(table: string, fields: Record<string, Validator>) {
     else if (v.kind === 'union')
       for (const member of v.members ?? []) walk(member, at, field)
     else if (v.kind === 'array' && v.element) walk(v.element, `${at}[]`, field)
-    else if (v.kind === 'record' && v.value) walk(v.value, `${at}.<key>`, field)
-    else if (v.kind === 'string' && FROM_A_PERSON.test(field)) found.add(at)
+    else if (v.kind === 'record') {
+      // A record's keys are text too: walk the key type under the field's
+      // own name, and the value under `<key>`.
+      if (v.key) walk(v.key, `${at}.<key name>`, field)
+      if (v.value) walk(v.value, `${at}.<key>`, field)
+    } else if (v.kind === 'string' && FROM_A_PERSON.test(field)) found.add(at)
   }
   for (const [field, v] of Object.entries(fields))
     walk(v, `${table}.${field}`, field)
@@ -160,7 +166,13 @@ describe('the copy tables (#930 follow-up)', () => {
         },
         byWriter: {
           kind: 'record',
+          key: text,
           value: { kind: 'object', fields: { name: text } },
+        },
+        authorTotals: {
+          kind: 'record',
+          key: text,
+          value: { kind: 'float64' },
         },
         maybe: {
           kind: 'union',
@@ -180,6 +192,7 @@ describe('the copy tables (#930 follow-up)', () => {
       'invented.reader.avatar',
       'invented.readers[].displayName',
       'invented.byWriter.<key>.name',
+      'invented.authorTotals.<key name>',
       'invented.maybe.userName',
     ])
   })
@@ -332,7 +345,10 @@ describe('countUserCopiesOverLimit (#930 follow-up)', () => {
       rows: ROWS,
       over: { tipperAvatar: ROWS },
     })
-    expect(USER_LIMIT_PAGE_SIZE * 1024 * 1024).toBeLessThan(16 * 1024 * 1024)
+    // At most half the 16 MiB read limit, as for the image host count.
+    expect(USER_LIMIT_PAGE_SIZE * 1024 * 1024).toBeLessThanOrEqual(
+      (16 * 1024 * 1024) / 2
+    )
     expect(USER_COPY_LIMITS.avatar).toBe(512)
   }, 120_000)
 })

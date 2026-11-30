@@ -278,7 +278,10 @@ describe('countUserFieldsOverLimit: existing rows (#930)', () => {
     )
     expect(result.counts).toMatchObject({ rows: ROWS, bio: ROWS })
     // The arithmetic the page size rests on: a row is at most 1 MiB.
-    expect(USER_LIMIT_PAGE_SIZE * 1024 * 1024).toBeLessThan(16 * 1024 * 1024)
+    // At most half the 16 MiB read limit, as for the image host count.
+    expect(USER_LIMIT_PAGE_SIZE * 1024 * 1024).toBeLessThanOrEqual(
+      (16 * 1024 * 1024) / 2
+    )
   }, 120_000)
 
   test('counts rows above each limit, and prints no value or id', async () => {

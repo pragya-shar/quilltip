@@ -24,8 +24,9 @@ import { HANDLE_MAX_LENGTH } from '../lib/profile/handleRules'
  */
 
 /**
- * Rows per page. A row is at most 1 MiB, so a page stays under the 16 MiB
- * a query may read even when every row on it is that large.
+ * Rows per page. A row is at most 1 MiB and a query may read 16 MiB; eight
+ * rows of the maximum size take at most half of that, which leaves the
+ * other half for the query's own other reads and for a read added later.
  */
 export const USER_LIMIT_PAGE_SIZE = 8
 
