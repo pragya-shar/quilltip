@@ -1,0 +1,86 @@
+/* Resource pages (Help & Support, Contact, Privacy, Terms). Tokens only. */
+@layer base, components, surfaces;
+
+@layer surfaces {
+  .qt-resource {
+    padding-block-end: var(--qt-space-10);
+  }
+  .qt-resource article > .qt-heading {
+    margin: 0 0 var(--qt-space-4);
+    overflow-wrap: break-word;
+  }
+  .qt-resource__eyebrow {
+    margin: 0 0 var(--qt-space-2);
+    font-size: var(--qt-text-ui-s);
+    color: var(--qt-ink-3);
+  }
+  .qt-resource__intro {
+    margin: 0 0 var(--qt-space-6);
+    font-size: var(--qt-text-ui-l);
+    line-height: var(--qt-lh-ui-l);
+    color: var(--qt-ink-2);
+  }
+  .qt-resource__links {
+    margin: 0 0 var(--qt-space-8);
+    padding: var(--qt-space-4);
+    border: 1px solid var(--qt-line);
+    border-radius: var(--qt-radius-card);
+  }
+  .qt-resource__links > .qt-heading {
+    margin: 0 0 var(--qt-space-2);
+    color: var(--qt-ink-2);
+  }
+  .qt-resource__links ul {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .qt-resource__links a {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--qt-hit);
+    color: var(--qt-ink);
+    overflow-wrap: anywhere;
+  }
+  .qt-resource__body {
+    overflow-wrap: break-word;
+  }
+  .qt-resource__body section {
+    scroll-margin-block-start: var(--qt-space-6);
+  }
+  /* Prose spaces its direct children; a section's own paragraphs get the
+   * same rhythm. */
+  .qt-resource__body section > * {
+    margin-block: 0;
+  }
+  .qt-resource__body section > * + * {
+    margin-block-start: 0.9em;
+  }
+  .qt-resource__body a {
+    overflow-wrap: anywhere;
+  }
+  .qt-resource__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--qt-space-2);
+  }
+  .qt-resource__footer {
+    margin-block-start: var(--qt-space-10);
+    padding-block-start: var(--qt-space-4);
+    border-block-start: 1px solid var(--qt-line);
+    font-size: var(--qt-text-ui);
+    color: var(--qt-ink-2);
+  }
+  .qt-resource__footer p {
+    margin: 0 0 var(--qt-space-2);
+  }
+  .qt-resource__footer a {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--qt-hit);
+    color: var(--qt-ink);
+  }
+}

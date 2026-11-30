@@ -1,0 +1,135 @@
+import { expect, test } from '@playwright/test'
+import {
+  contactChannels,
+  contactIntro,
+  contactNotes,
+} from '../lib/copy/contact-page'
+import { privacySections } from '../lib/copy/legal-privacy'
+import { termsSections } from '../lib/copy/legal-terms'
+import { supportIntro, supportSections } from '../lib/copy/support-page'
+
+// The resource pages on their fixture server: the real route components,
+// server-rendered and hydrated in the real shell. The text must be the
+// copy files' text, word for word.
+
+const noScript = (name: string) => name.endsWith('-no-script')
+
+const PAGES = [
+  {
+    path: '/support',
+    title: 'Help & Support',
+    paragraphs: [supportIntro, ...supportSections.flatMap((s) => s.paragraphs)],
+  },
+  {
+    path: '/contact',
+    title: 'Contact',
+    paragraphs: [
+      contactIntro,
+      ...contactChannels.map((c) => c.description),
+      ...contactNotes,
+    ],
+  },
+  {
+    path: '/privacy',
+    title: 'Privacy Policy',
+    paragraphs: privacySections.flatMap((s) => s.paragraphs),
+  },
+  {
+    path: '/terms',
+    title: 'Terms of Service',
+    paragraphs: termsSections.flatMap((s) => s.paragraphs),
+  },
+]
+
+for (const { path, title, paragraphs } of PAGES) {
+  test(`${path}: the heading and every paragraph, word for word`, async ({
+    page,
+  }) => {
+    await page.goto(path)
+    await expect(
+      page.getByRole('heading', { level: 1, name: title })
+    ).toBeVisible()
+    const text = (await page.locator('main').innerText()).replace(/\s+/g, ' ')
+    for (const paragraph of paragraphs)
+      expect(text, paragraph.slice(0, 40)).toContain(
+        paragraph.replace(/\s+/g, ' ')
+      )
+    await expect(
+      page.getByRole('link', { name: 'Back to Today' })
+    ).toHaveAttribute('href', '/')
+  })
+}
+
+test('contact keeps its private mail addresses', async ({ page }) => {
+  await page.goto('/contact')
+  for (const channel of contactChannels)
+    await expect(
+      page.getByRole('link', { name: channel.email })
+    ).toHaveAttribute('href', `mailto:${channel.email}`)
+  await expect(
+    page.getByRole('navigation', { name: 'On this page' }).getByRole('link', {
+      name: 'Important notes',
+    })
+  ).toHaveAttribute('href', '#notes')
+})
+
+test('each policy links the other, and names its date', async ({ page }) => {
+  await page.goto('/privacy')
+  await expect(page.getByText(/^Last updated: /)).toBeVisible()
+  await expect(
+    page.getByRole('link', { name: 'Terms of Service' })
+  ).toHaveAttribute('href', '/terms')
+  await page.goto('/terms')
+  await expect(
+    page.getByRole('link', { name: 'Privacy Policy' })
+  ).toHaveAttribute('href', '/privacy')
+})
+
+test.describe('with script', () => {
+  test.beforeEach(({}, info) => {
+    test.skip(noScript(info.project.name), 'Runs with JavaScript on')
+  })
+
+  test('landmarks: one main, no banner, the Main navigation', async ({
+    page,
+  }) => {
+    await page.goto('/support')
+    await expect(page.getByRole('main')).toHaveCount(1)
+    await expect(page.getByRole('banner')).toHaveCount(0)
+    await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible()
+    await expect(
+      page.getByRole('navigation', { name: 'Quick links' })
+    ).toBeVisible()
+  })
+
+  for (const width of [360, 375, 390]) {
+    test(`no horizontal page scroll at ${width}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 })
+      for (const { path } of PAGES) {
+        await page.goto(path)
+        expect(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth - innerWidth
+          ),
+          path
+        ).toBeLessThanOrEqual(0)
+      }
+    })
+  }
+})
+
+test.describe('with no script', () => {
+  test.beforeEach(({}, info) => {
+    test.skip(!noScript(info.project.name), 'Runs with JavaScript off')
+  })
+
+  test('the policies read in full with no script', async ({ page }) => {
+    await page.goto('/terms')
+    await expect(
+      page.getByRole('heading', { level: 1, name: 'Terms of Service' })
+    ).toBeVisible()
+    await expect(
+      page.getByText(termsSections.at(-1)!.paragraphs.at(-1)!)
+    ).toBeVisible()
+  })
+})

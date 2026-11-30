@@ -202,16 +202,6 @@ test('a signed-out reader is sent to sign in and sees no dashboard', async ({
 /** Well within TOKEN_CONFIRMATION_TIMEOUT_MS: no wait for an answered token. */
 const PROMPT_MS = 5_000
 
-/**
- * A public page that still renders the old header and its navigation menu.
- * `/articles` now redirects to Today, which has the application shell's
- * bar instead. `/support` keeps the old header until the resource pages
- * move to the shell. An unknown writer's page has the header too, but here
- * its not-found answer is a 500: the proxy rewrites it to `localhost` while
- * this server listens on 127.0.0.1.
- */
-const OLD_HEADER_PAGE = '/support'
-
 test('a stored token the backend rejects does not hold a signed-out reader', async ({
   page,
 }) => {
@@ -227,13 +217,8 @@ test('a stored token the backend rejects does not hold a signed-out reader', asy
     timeout: PROMPT_MS,
   })
 
-  await page.goto(OLD_HEADER_PAGE)
-  await page.getByRole('button', { name: 'Open navigation menu' }).click()
-  await expect(
-    page
-      .getByRole('dialog', { name: 'Find your way' })
-      .getByRole('link', { name: 'Log in', exact: true })
-  ).toBeVisible({ timeout: PROMPT_MS })
+  // The public pages show the shell's bar now; its version of this check
+  // is the next test, on Today.
   expect(
     await page.evaluate(
       () => (window as unknown as { __sawProtected?: boolean }).__sawProtected
@@ -993,7 +978,9 @@ test('a session ended in another tab keeps the return path', async ({
   await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
   // This tab did not sign out: its guard keeps the reader's place.
   const other = await context.newPage()
-  await other.goto(OLD_HEADER_PAGE)
+  // Sign out in the dashboard's account menu, leaving the first tab open.
+  await other.goto('/dashboard/stats')
+  await expect(PROTECTED[0]!.signedIn(other)).toBeVisible()
   await other.getByRole('button', { name: 'Open navigation menu' }).click()
   await other
     .getByRole('dialog', { name: 'Find your way' })
