@@ -201,13 +201,10 @@ function sameLine(a: ChosenLine | null, b: ChosenLine | null) {
 
 /** The Pocket's add-money sheet (`ADD_MONEY_SHEET`), with the tip it is
  * for; the balance until the Pocket has registered it. */
-function openAddMoney(need: Money | null, keepLine: (() => void) | null) {
+function openAddMoney(need: Money | null) {
   // Registered or declared lazily (shell/sheets/pocket.ts): either opens.
   if (sheetFor('add-money') || declaredSheet('add-money'))
-    sheetStack.open('add-money', {
-      ...(need ? { need } : {}),
-      ...(keepLine ? { keepLine } : {}),
-    })
+    sheetStack.open('add-money', need ? { need } : {})
   else sheetStack.open('pocket')
 }
 
@@ -459,14 +456,6 @@ export function TipBar({
   useEffect(() => {
     if (signedOut) void intents().catch(() => {})
   }, [signedOut])
-  // Add money's "Keep this line": the same as Keep under the line.
-  const keepFromSheet =
-    passage && !kept
-      ? () => {
-          if (!signedOut) return onKeepChange(true)
-          signInWith('keep', signInHref(returnTo))
-        }
-      : null
   const linePassage = passage
     ? {
         text: passage.text,
@@ -755,7 +744,7 @@ export function TipBar({
         variant="primary"
         icon={TipIcon}
         block
-        onClick={() => openAddMoney(need, keepFromSheet)}
+        onClick={() => openAddMoney(need)}
       >
         {need ? `Add money to tip ${short(need).display}` : 'Add money'}
       </Button>
@@ -795,7 +784,7 @@ export function TipBar({
           void tip.tipAgain?.()
           if (tip.amount) press(tip.amount)
         }}
-        onAddMoney={() => openAddMoney(need, keepFromSheet)}
+        onAddMoney={() => openAddMoney(need)}
         recipient={article.writer.name}
         recipientFirstName={article.writer.firstName}
         target={passage ? 'passage' : 'article'}
@@ -954,7 +943,12 @@ export function TipBar({
   // Tomás." (the button's own status may be out of view or not focused).
   const sentId = state.phase === 'sent' ? state.requestId : null
   useEffect(() => {
-    if (!sentId || state.phase !== 'sent') return
+    // Sent has given way: its words go, so the next accepted tip (the same
+    // words, the same amount) changes the region again and is said.
+    if (!sentId || state.phase !== 'sent') {
+      setSaid((now) => (now.startsWith('Sent ') ? '' : now))
+      return
+    }
     setSaid(
       `Sent ${formatMoney(state.amount.cents, { short: true })}. You tipped ${article.writer.firstName}.`
     )
@@ -964,6 +958,10 @@ export function TipBar({
 
   const showsMoney =
     !signedOut && reading.auth === 'signed-in' && reading.status === 'ready'
+  // Away from the article the bar draws no testnet line of its own: with
+  // no note given, the note is the testnet line, so amounts never show
+  // without it.
+  const dockNote = note ?? (away ? TESTNET_SENTENCE : null)
   const available = reading.available
 
   return (
@@ -1065,7 +1063,7 @@ export function TipBar({
           {control}
         </div>
       </div>
-      {note ? <p className="qt-read__dock-note">{note}</p> : null}
+      {dockNote ? <p className="qt-read__dock-note">{dockNote}</p> : null}
       <p className="qt-visually-hidden qt-read__said" role="status">
         {said}
       </p>

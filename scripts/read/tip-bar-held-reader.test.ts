@@ -176,7 +176,7 @@ describe('the held phase after a throw in the tip code', () => {
     act(() => r.unmount())
   })
 
-  it('a throw while sending for line 1, then the reader chooses line 2 and reloads: the bar can tip line 2', () => {
+  it('a throw while sending for line 1, then line 2 chosen and reloaded: the bar tips line 2, and the first tip is not shown here (a known gap)', () => {
     const r = heldFrom({
       phase: 'sending',
       requestId: 'r1',
@@ -192,6 +192,9 @@ describe('the held phase after a throw in the tip code', () => {
     render({ live: live(forL2), liveFailed: false, heldPhase: api.phase })
     act(() => vi.advanceTimersByTime(60_000))
     render({})
+    // A known gap, closed by a quiet row for an earlier tip still being
+    // checked: until then the first tip, still not known, is not on the
+    // bar for line 2 (Balance lists it).
     expect(held()).not.toContain('Checking your tip')
     act(() => r.unmount())
   })
@@ -274,53 +277,76 @@ describe('Sent is said', () => {
     expect(said.getAttribute('role')).toBe('status')
     expect(said.textContent).toBe('Sent $1. You tipped Tomás.')
   })
+
+  it('a second tip of the same amount is said again: the region changes', () => {
+    const sentAs = (requestId: string) =>
+      live(
+        controller({
+          state: { phase: 'sent', requestId, amount: money(100) },
+        })
+      )
+    const said = () => host.querySelector('.qt-read__said')!.textContent
+    render({ live: sentAs('r1') })
+    expect(said()).toBe('Sent $1. You tipped Tomás.')
+    // Sent gives way to the idle bar: its words go.
+    render({ live: live(controller()) })
+    expect(said()).toBe('')
+    render({ live: sentAs('r2') })
+    expect(said()).toBe('Sent $1. You tipped Tomás.')
+  })
 })
 
-describe("Add money carries the chosen line's Keep", () => {
-  let opened: { id: string; props: Record<string, unknown> }[]
-  beforeEach(async () => {
-    opened = []
+describe('words that guard a rule', () => {
+  it('an approval that ended: "Renew to tip", and the sheet opens to renew', async () => {
     const { sheetStack } = await import('@/shell/sheetStack')
+    const opened: { id: string; props: Record<string, unknown> }[] = []
     vi.spyOn(sheetStack, 'open').mockImplementation(((
       id: string,
       props: Record<string, unknown>
     ) => {
       opened.push({ id, props })
+      return true
     }) as never)
+    render({
+      live: {
+        ...live(controller({ unavailable: 'device' })),
+        balance: {
+          status: 'ready',
+          limits: null,
+          deviceKind: 'expired',
+        } as never,
+      },
+    })
+    const button = [...host.querySelectorAll('[data-when="held"] button')].find(
+      (b) => b.textContent?.startsWith('Renew to tip')
+    ) as HTMLElement
+    expect(button).toBeDefined()
+    act(() => button.click())
+    expect(opened[0]).toMatchObject({
+      id: 'quick-tips',
+      props: { verb: 'renew' },
+    })
+    vi.restoreAllMocks()
   })
-  afterEach(() => vi.restoreAllMocks())
-  const addMoney = () =>
-    act(() =>
-      (
-        [...host.querySelectorAll('[data-when="held"] button')].find((b) =>
-          b.textContent?.startsWith('Add money')
-        ) as HTMLElement
-      ).click()
+
+  it("Add money names the server's offer when the layer states no amount", () => {
+    render({
+      live: live(
+        controller({ unavailable: 'no-balance', amount: null as never })
+      ),
+    })
+    const button = [...host.querySelectorAll('[data-when="held"] button')].find(
+      (b) => b.textContent?.startsWith('Add money')
     )
-
-  it('a chosen line not kept: the sheet gets keepLine, which keeps the line', () => {
-    const onKeepChange = vi.fn()
-    render({
-      live: live(controller({ unavailable: 'no-balance' })),
-      onKeepChange,
-    })
-    addMoney()
-    expect(opened.map((o) => o.id)).toEqual(['add-money'])
-    const keepLine = opened[0]!.props.keepLine as () => void
-    expect(typeof keepLine).toBe('function')
-    keepLine()
-    expect(onKeepChange).toHaveBeenCalledWith(true)
+    expect(button?.textContent).toBe('Add money to tip $1')
   })
 
-  it('a kept line, or no line: no keepLine', () => {
-    render({
-      live: live(controller({ unavailable: 'no-balance' })),
-      kept: true,
-    })
-    addMoney()
-    render({ kept: false, passage: null })
-    addMoney()
-    expect(opened.map((o) => 'keepLine' in o.props)).toEqual([false, false])
+  it('away from the article with no note given, the note is the testnet line', async () => {
+    const { TESTNET_SENTENCE } = await import('@/components/read/testnet')
+    render({ away: true, note: null })
+    expect(host.querySelector('.qt-read__dock-note')?.textContent).toBe(
+      TESTNET_SENTENCE
+    )
   })
 })
 

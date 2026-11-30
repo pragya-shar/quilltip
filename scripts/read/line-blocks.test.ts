@@ -40,3 +40,48 @@ describe('blocks inside a list item', () => {
       )
     })
 })
+
+describe('each half of the rule on its own', () => {
+  it("the item's line starts at its own words when a heading comes first", async () => {
+    const { blockText, lineSentences } =
+      await import('@/hooks/read/passageOffsets')
+    document.body.innerHTML =
+      '<div id="read-body"><ul><li><h3>A heading</h3>Item words.</li></ul></div>'
+    const root = document.getElementById('read-body')!
+    const item = root.querySelector('li')!
+    const { start, text } = blockText(root, item)
+    expect(text).toBe('Item words.')
+    // The heading's 9 characters come first in the body's text.
+    expect(start).toBe('A heading'.length)
+    expect(lineSentences(root).map((l) => l.startOffset)).toEqual([start])
+  })
+
+  const mountItem = (inner: string) => {
+    document.body.innerHTML = `<div id="read-body"><ul><li>Item words. ${inner}</li></ul></div>`
+    return document.getElementById('read-body')!
+  }
+
+  for (const [name, inner, nested] of [
+    ['a heading', '<h3>A heading</h3>', 'h3'],
+    ['a code block', '<pre>let x = 1</pre>', 'pre'],
+  ] as const) {
+    it(`the text of ${name} in a list item is no line (lineBlockOf)`, async () => {
+      const { lineBlockOf } = await import('@/hooks/read/passageOffsets')
+      const root = mountItem(inner)
+      const text = root.querySelector(nested)!.firstChild!
+      expect(lineBlockOf(root, text)).toBeNull()
+      // The item's own words are its line.
+      const own = root.querySelector('li')!.firstChild!
+      expect(lineBlockOf(root, own)?.tagName).toBe('LI')
+    })
+
+    it(`the list item's line leaves out ${name} inside it (blockText)`, async () => {
+      const { blockText } = await import('@/hooks/read/passageOffsets')
+      const root = mountItem(inner)
+      const item = root.querySelector('li')!
+      const { text } = blockText(root, item)
+      expect(text).toContain('Item words.')
+      expect(text).not.toContain(root.querySelector(nested)!.textContent!)
+    })
+  }
+})
