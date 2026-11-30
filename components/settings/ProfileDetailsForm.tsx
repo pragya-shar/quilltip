@@ -15,6 +15,21 @@ import {
 type Errors = { name?: string; bio?: string; form?: string }
 type Changed = { name: boolean; bio: boolean }
 
+/**
+ * The account as it reads after a save, for the optimistic update: a field
+ * the save does not send keeps its value; an empty bio removes it.
+ */
+export function withProfileUpdate<T extends { name?: string; bio?: string }>(
+  current: T,
+  args: { name?: string; bio?: string }
+): T {
+  return {
+    ...current,
+    name: args.name?.trim() ?? current.name,
+    bio: args.bio === undefined ? current.bio : args.bio.trim() || undefined,
+  }
+}
+
 /** Checks the fields that changed; an unchanged field is not saved. */
 function validate(name: string, bio: string, changed: Changed): Errors {
   const errors: Errors = {}
@@ -68,12 +83,7 @@ export function ProfileDetailsForm({
     store.setQuery(
       api.users.getCurrentUser,
       {},
-      {
-        ...current,
-        name: args.name?.trim() ?? current.name,
-        bio:
-          args.bio === undefined ? current.bio : args.bio.trim() || undefined,
-      }
+      withProfileUpdate(current, args)
     )
   })
 
@@ -108,13 +118,20 @@ export function ProfileDetailsForm({
     }
 
     setSaving(true)
+    // The edits as they were sent. Text typed while the save runs is newer
+    // and stays.
+    const sent = edits
     try {
       await updateProfile({
         ...(changed.name ? { name } : {}),
         ...(changed.bio ? { bio } : {}),
       })
-      // The fields follow the live values again, which now hold the save.
-      setEdits({ name: null, bio: null })
+      // A field still holding what was saved follows the live values again,
+      // which now hold the save.
+      setEdits((current) => ({
+        name: current.name === sent.name ? null : current.name,
+        bio: current.bio === sent.bio ? null : current.bio,
+      }))
       setSubmitted(false)
       toast.success('Profile saved')
     } catch (error) {

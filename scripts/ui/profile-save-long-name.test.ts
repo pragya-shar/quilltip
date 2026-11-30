@@ -17,12 +17,15 @@ const state = vi.hoisted(() => ({
   calls: [] as Record<string, string>[],
   live: { name: '', bio: '' },
   toasts: [] as string[],
+  // When set, a save waits for it: the save is in flight.
+  gate: null as Promise<void> | null,
 }))
 
 vi.mock('convex/react', () => ({
   useMutation: () => {
     const mutate = async (args: Record<string, string>) => {
       state.calls.push(args)
+      if (state.gate) await state.gate
       state.live = {
         name: args.name?.trim() ?? state.live.name,
         bio: args.bio?.trim() ?? state.live.bio,
@@ -39,7 +42,7 @@ vi.mock('sonner', () => ({
   }),
 }))
 
-const { ProfileDetailsForm } =
+const { ProfileDetailsForm, withProfileUpdate } =
   await import('../../components/settings/ProfileDetailsForm')
 
 ;(
@@ -53,6 +56,7 @@ let container: HTMLElement
 beforeEach(() => {
   state.calls = []
   state.toasts = []
+  state.gate = null
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -172,6 +176,38 @@ describe('profile settings with a name stored before the single limit', () => {
     expect(state.calls).toEqual([{ name: 'Reader Two' }, { bio: 'New bio' }])
   })
 
+  test('a bio that differs only by spaces around it is not a change', async () => {
+    await mount('Reader', 'Old bio')
+    await type('#settings-bio', '   Old bio  ')
+    await save()
+    expect(state.calls).toEqual([])
+    expect(state.toasts).toEqual(['No changes to save'])
+  })
+
+  test('text typed while a save runs stays, and the next save sends it', async () => {
+    await mount('Reader', 'Old bio')
+    let release!: () => void
+    state.gate = new Promise<void>((resolve) => (release = resolve))
+    await type('#settings-bio', 'First')
+    // Submit; the save waits at the gate.
+    await act(async () => {
+      container
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(state.calls).toEqual([{ bio: 'First' }])
+    await type('#settings-bio', 'First, and more')
+    await act(async () => {
+      release()
+      await state.gate
+    })
+    state.gate = null
+    await render()
+    expect(shown('#settings-bio')).toBe('First, and more')
+    await save()
+    expect(state.calls).toEqual([{ bio: 'First' }, { bio: 'First, and more' }])
+  })
+
   test('with nothing changed, nothing is sent and the form says so', async () => {
     await mount(LONG_NAME, 'Old bio')
     await save()
@@ -234,5 +270,27 @@ describe('profile settings when the row changes elsewhere', () => {
     await save()
     expect(state.calls).toEqual([])
     expect(state.toasts).toEqual(['No changes to save'])
+  })
+})
+
+describe('the optimistic profile update', () => {
+  const account = { _id: 'u1', name: 'Reader', bio: 'Old bio', username: 'r' }
+
+  test('a bio-only save keeps the name', () => {
+    expect(withProfileUpdate(account, { bio: '  New bio ' })).toEqual({
+      ...account,
+      bio: 'New bio',
+    })
+  })
+
+  test('a name-only save keeps the bio', () => {
+    expect(withProfileUpdate(account, { name: ' Reader Two ' })).toEqual({
+      ...account,
+      name: 'Reader Two',
+    })
+  })
+
+  test('an empty bio removes it', () => {
+    expect(withProfileUpdate(account, { bio: '   ' }).bio).toBeUndefined()
   })
 })
