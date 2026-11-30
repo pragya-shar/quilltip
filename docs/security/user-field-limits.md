@@ -117,24 +117,38 @@ Each takes no argument; the tool refuses any argument before it takes the
 lock, builds or runs anything, and its log names the function only. The
 tool prints what the function returns: the counts and the limits.
 
-In the shell set up as the runbook shows:
+The order:
+
+1. Deploy the limits: a deployed commit that contains the limits, both
+   count actions and their entries in the read-only tool. A commit of
+   staging from before this change has neither the copy count nor the
+   entries, so the tool refuses both functions there.
+2. Run the user row count, `countUserFieldsOverLimit`.
+3. Run the copy count, `countUserCopiesOverLimit`.
+
+For each count, the dry mode first, then the run, in the shell set up as
+the runbook shows. `check` evaluates the approval and the operation from
+local state and sends nothing; `run` calls the function.
 
 ```bash
 CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+  npx bun@1.4.4 scripts/live-read.ts check userFieldLimits:countUserFieldsOverLimit
+CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
   npx bun@1.4.4 scripts/live-read.ts run userFieldLimits:countUserFieldsOverLimit
+CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+  npx bun@1.4.4 scripts/live-read.ts check userFieldLimits:countUserCopiesOverLimit
 CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
   npx bun@1.4.4 scripts/live-read.ts run userFieldLimits:countUserCopiesOverLimit
 ```
 
-The order:
+Which numbers must be zero:
 
-1. Deploy the limits.
-2. Run the user row count, `countUserFieldsOverLimit`.
-3. Run the copy count, `countUserCopiesOverLimit`.
-
-Every count must be zero, except `name` in the user row count (names
-above 50 and at most 80, from sign-up; `nameSignUp`, above 80, must be
-zero).
+- In the user row count, every number in `counts` except `rows` and
+  `name`. `name` counts names above 50, which sign-up allows up to 80;
+  `nameSignUp`, names above 80, must be zero.
+- In the copy count, every number in each table's `over`.
+- `rows`, in either count, is the number of rows read, not a count above a
+  limit, and is expected to be above zero.
 
 No step that corrects existing values exists. One is built only if a count
 is above zero after the limits are deployed, and it then gets its own
