@@ -24,6 +24,13 @@ export function TipStandIn({ place }: { place: 'article' | 'balance' }) {
         <Button variant="primary" onClick={() => sheetStack.open('add-money')}>
           Add money
         </Button>
+        {/* The quick tips sheet as a tip opens it, whatever Balance offers. */}
+        <Button
+          variant="quiet"
+          onClick={() => sheetStack.open('quick-tips', { verb: 'set-up' })}
+        >
+          Open the quick tips sheet
+        </Button>
         <QuickTipsSection />
       </main>
     )

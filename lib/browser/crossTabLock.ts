@@ -73,6 +73,11 @@ export function crossTabLocksSupported(): boolean {
   return lockManager() !== null
 }
 
+/** This browser's lock manager, or null when it has none. */
+export function crossTabLocks(): LockManagerLike | null {
+  return lockManager()
+}
+
 export async function withCrossTabLock<T>(
   name: string,
   fn: () => Promise<T>,
@@ -138,4 +143,62 @@ export async function withCrossTabLock<T>(
   // The request ended before `fn` did: the lock was not held to the end.
   if (!done) return { ran: false, reason: 'lost' }
   return { ran: true, value: value as T }
+}
+
+/** Names this page holds, per lock manager (one per page in a browser). */
+const holdings = new WeakMap<LockManagerLike, Map<string, () => void>>()
+
+function heldBy(locks: LockManagerLike): Map<string, () => void> {
+  let names = holdings.get(locks)
+  if (!names) holdings.set(locks, (names = new Map()))
+  return names
+}
+
+/**
+ * Takes `name` if no other tab holds it, and keeps it until this page
+ * closes or `releaseCrossTabLock(name)`: a claim between open pages.
+ * - `taken`: this call took it. Only such a caller may release it.
+ * - `mine`: this page held it already, from an earlier call.
+ * - `held`: another page holds it.
+ * - `unsupported`: no Web Locks, or the request failed.
+ * A closed page's claim must be kept elsewhere (storage). Never waits.
+ */
+export async function holdCrossTabLock(
+  name: string,
+  locks: LockManagerLike | null = lockManager()
+): Promise<'taken' | 'mine' | 'held' | 'unsupported'> {
+  if (!locks || typeof locks.request !== 'function') return 'unsupported'
+  const holding = heldBy(locks)
+  if (holding.has(name)) return 'mine'
+  return new Promise((resolve) => {
+    try {
+      locks
+        .request(name, { mode: 'exclusive', ifAvailable: true }, (lock) => {
+          if (lock === null) return resolve('held')
+          return new Promise<void>((release) => {
+            holding.set(name, release)
+            resolve('taken')
+          })
+        })
+        .catch(() => {
+          // Refused before it was granted, or taken away since.
+          holding.delete(name)
+          resolve('unsupported')
+        })
+    } catch {
+      resolve('unsupported')
+    }
+  })
+}
+
+/** Frees a name this page holds with `holdCrossTabLock`. */
+export function releaseCrossTabLock(
+  name: string,
+  locks: LockManagerLike | null = lockManager()
+): void {
+  if (!locks) return
+  const holding = heldBy(locks)
+  const release = holding.get(name)
+  holding.delete(name)
+  release?.()
 }
