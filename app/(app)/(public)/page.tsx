@@ -8,6 +8,8 @@ import {
   skipList,
 } from '@/components/today/finished'
 import { TodayView } from '@/components/today/TodayView'
+import { ArticleRouteWarmup } from '@/shell/ArticleRouteWarmup'
+import { articleRouteFiles } from '@/shell/articleRouteFiles'
 import { NONCE_HEADER } from '@/lib/security/contentSecurityPolicy'
 import { retryHrefFor } from '@/shell/public/boundedRead'
 import { SITE_NAME } from '@/lib/seo/siteMetadata'
@@ -50,10 +52,13 @@ export default async function TodayPage({
   )
   const data = await readToday(Date.now(), skip)
   return (
-    <TodayView
-      data={data}
-      nonce={headerList.get(NONCE_HEADER) ?? undefined}
-      retryHref={retryHrefFor('/', await searchParams)}
-    />
+    <>
+      <TodayView
+        data={data}
+        nonce={headerList.get(NONCE_HEADER) ?? undefined}
+        retryHref={retryHrefFor('/', await searchParams)}
+      />
+      <ArticleRouteWarmup files={articleRouteFiles()} />
+    </>
   )
 }

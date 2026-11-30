@@ -1,0 +1,1852 @@
+/**
+ * One open draft and the three places its words live: memory (the editor),
+ * this device (the device store) and the account. A writer's words are
+ * never lost:
+ *
+ * - a change reaches the device on the next task (`deviceDelayMs`, 0 by
+ *   default: writes queue one at a time and a queued one skips a revision
+ *   already stored), and synchronously in the emergency slot on hide,
+ *   Close, Publish and sign-out, so "On this device" is true when shown;
+ * - the account is asked only for what the device has stored (or, when the
+ *   device refuses every write, for what memory holds);
+ * - every update names the account's `updatedAt` its text started from, and
+ *   the account refuses a stale one, so a change made somewhere else is
+ *   never overwritten: this editor's text becomes a draft of its own
+ *   ("Keep both");
+ * - every create carries this device's id for the draft, so a create sent
+ *   again after a lost answer returns the draft it made;
+ * - a save that times out stays pending, and the next save waits for it,
+ *   so a retry never lands out of order;
+ * - a stored document that the editor would cut short is opened read-only
+ *   until the writer chooses, and its original stays on the device.
+ *
+ * No React here; `hooks/write/useDraft` binds it to the editor.
+ */
+import type { JSONContent } from '@tiptap/core'
+import {
+  DocumentTooLarge,
+  READING_DERIVED_ATTRS,
+  deploymentSources,
+  sanitizeReadingDoc,
+  type ReadingSources,
+} from '@/lib/tiptap/sanitizeReadingDoc'
+import {
+  clearEmergency,
+  emergencyWrite,
+  readEmergency,
+  type DeviceStore,
+} from './deviceStore'
+import { documentSignature } from './documentText'
+import {
+  LEGACY_BASE,
+  backupHoldsUnsavedWords,
+  keptOnlyHere,
+} from './legacyBackup'
+import { checkLimits, type LimitName } from './limits'
+import { publishedAs, rememberPublished } from './publishedDrafts'
+import {
+  EMERGENCY_KEY,
+  EMPTY_DOC,
+  accountTitle,
+  editorTitle,
+  fingerprint,
+  hasUnsyncedWords,
+  isLocalId,
+  localIdForServer,
+  newLocalId,
+  type DraftCaret,
+  type DraftRecord,
+} from './record'
+
+// ---------------------------------------------------------------------------
+// The account, as the session needs it (lib/drafts/accountErrors.ts)
+
+import {
+  DraftChangedError,
+  DraftGoneError,
+  DraftLockedError,
+  DraftRefusedError,
+  SaveFaultError,
+  SignedOutError,
+  type AccountPort,
+  type AccountRow,
+  type SaveRequest,
+  type SaveResult,
+} from './accountErrors'
+export {
+  DraftChangedError,
+  DraftGoneError,
+  DraftLockedError,
+  DraftRefusedError,
+  SaveFaultError,
+  SignedOutError,
+  type AccountPort,
+  type AccountRow,
+  type SaveRequest,
+  type SaveResult,
+}
+
+// ---------------------------------------------------------------------------
+// Status (lib/drafts/status.ts)
+
+import type { DraftNotice, DraftStatus } from './status'
+export {
+  STATUS_WORDS,
+  announcedKind,
+  statusSentence,
+  statusWords,
+  type DraftNotice,
+  type DraftStatus,
+} from './status'
+
+// ---------------------------------------------------------------------------
+
+export type Timers = {
+  setTimeout: (run: () => void, ms: number) => unknown
+  clearTimeout: (handle: unknown) => void
+}
+
+const realTimers: Timers = {
+  setTimeout: (run, ms) => setTimeout(run, ms),
+  clearTimeout: (handle) =>
+    clearTimeout(handle as ReturnType<typeof setTimeout>),
+}
+
+export type SessionOptions = {
+  store: DeviceStore
+  /** The signed-in writer, or null. */
+  userId: string | null
+  /** The account, while signed in. */
+  account: AccountPort | null
+  storage?: Storage | null
+  /** Where article images may come from (this deployment's storage). */
+  sources?: ReadingSources
+  timers?: Timers
+  now?: () => number
+  deviceDelayMs?: number
+  accountDelayMs?: number
+  /** How long a save may take before the status says it is not there yet;
+   * the save itself is kept and awaited. */
+  timeoutMs?: number
+  /** Something visible changed (status, ids, notice). */
+  onChange?: () => void
+  /** The editor must show another version (the account's newer text, or a
+   * later copy another tab stored). */
+  onReplace?: (doc: JSONContent, title: string) => void
+  /** Marks a draft open in this tab until the returned function is called
+   * (`holdOpen`), so the desk in another tab neither removes nor sends
+   * it. The session holds it until its last save has settled. */
+  hold?: (localId: string) => () => void
+}
+
+export type OpenTarget =
+  | { kind: 'local'; localId: string }
+  | { kind: 'account'; serverId: string }
+
+const RETRY_MS = [2_000, 4_000, 8_000, 16_000, 30_000]
+/** Server refusals of one text tried before the session stops trying on
+ * its own (the next change, or coming back online, tries again). */
+const MAX_FAILURES = 6
+/** Sent texts kept to tell this device's own saves (see `pushLoop`). */
+const MAX_SENT = 50
+/** How long the caret rests before its place is written on its own. */
+const CARET_DELAY_MS = 1_000
+/** A save answered within this says nothing: the bar keeps "On this
+ * device" until the account confirms. A slower one says "Saving…". */
+export const SLOW_SAVE_MS = 1_000
+const FORK_SUFFIX = ' (this device)'
+
+function forkTitle(title: string): string {
+  const base = title.trim() || 'Untitled'
+  return base.endsWith(FORK_SUFFIX) ? base : `${base}${FORK_SUFFIX}`
+}
+
+/** The document as the editor holds it, or null when it cannot be opened
+ * at all (past the reading limits). */
+export function editorVersion(
+  doc: JSONContent,
+  sources: ReadingSources = deploymentSources()
+): JSONContent | null {
+  try {
+    return withoutDerivedAttrs(sanitizeReadingDoc(doc, sources))
+  } catch (error) {
+    if (error instanceof DocumentTooLarge) return null
+    throw error
+  }
+}
+
+/** Removes what the reading renderer sets itself (lazy image loading),
+ * which is never part of what the writer made. */
+export function withoutDerivedAttrs(doc: JSONContent): JSONContent {
+  const strip = (node: JSONContent): JSONContent => {
+    const derived =
+      READING_DERIVED_ATTRS[node.type as keyof typeof READING_DERIVED_ATTRS]
+    let out = node
+    if (derived && node.attrs && derived.some((a) => a in node.attrs!)) {
+      const attrs = { ...node.attrs }
+      for (const name of derived) delete attrs[name]
+      out = { ...node }
+      if (Object.keys(attrs).length) out.attrs = attrs
+      else delete out.attrs
+    }
+    if (Array.isArray(node.content))
+      out = { ...out, content: node.content.map(strip) }
+    return out
+  }
+  return strip(doc)
+}
+
+/** Whether opening `stored` in the editor would lose words or media. */
+export function wouldLoseContent(
+  stored: JSONContent,
+  sources: ReadingSources = deploymentSources()
+): boolean {
+  const version = editorVersion(stored, sources)
+  return (
+    version === null || documentSignature(version) !== documentSignature(stored)
+  )
+}
+
+function hasWords(record: DraftRecord): boolean {
+  return (
+    record.title.trim() !== '' ||
+    documentSignature(record.doc) !== '' ||
+    record.original !== undefined
+  )
+}
+
+type Pending = {
+  /** The answer, or the account's copy showing this text, whichever is
+   * first. */
+  promise: Promise<SaveResult>
+  rev: number
+  fingerprint: string
+  forLocalId: string
+  /** Sent as a create (no article id yet). */
+  create: boolean
+  /** Settles `promise` from the account's copy. */
+  byRow: (result: SaveResult) => void
+  /** When it was sent. */
+  since: number
+}
+
+export class DraftSession {
+  private readonly store: DeviceStore
+  private readonly storage: Storage | null
+  private readonly sources: ReadingSources
+  private readonly timers: Timers
+  private readonly now: () => number
+  private readonly deviceDelayMs: number
+  private readonly accountDelayMs: number
+  private readonly timeoutMs: number
+  private readonly onChange: () => void
+  private onReplace: (doc: JSONContent, title: string) => void
+  private readonly markOpen: ((localId: string) => () => void) | null
+  private readonly releases = new Map<string, () => void>()
+
+  private userId: string | null
+  private account: AccountPort | null
+
+  /** The draft as memory holds it. `rev` rises with every change. */
+  record: DraftRecord
+  /** What the editor shows: the record's document, or the editor's
+   * version of it while `held`. */
+  editorDoc: JSONContent
+  /** The revision the device store holds for this draft, as this session
+   * last wrote or read it (the compare value for the next write). */
+  private storedRev: number | null
+  /** The highest revision safe on this device (store or emergency copy). */
+  private safeRev: number
+  /** The snapshot last made safe on this device: what the account is sent. */
+  private safeSnapshot: { rev: number; title: string; doc: JSONContent }
+  private deviceFailedAt: number | null = null
+  private deviceChain: Promise<void> = Promise.resolve()
+  private deviceTimer: unknown = null
+  private accountTimer: unknown = null
+  private caretTimer: unknown = null
+  private retryTimer: unknown = null
+  private retryIndex = 0
+  private pending: Pending | null = null
+  private pushing: Promise<void> | null = null
+  private pushAgain = false
+  private accountTrouble: 'offline' | 'failed' | null = null
+  /** Server refusals of the latest text in a row; at `MAX_FAILURES` the
+   * session stops trying on its own. */
+  private failures = 0
+  private stopped = false
+  /** Fingerprints of the texts this device sent since the account last
+   * confirmed one (the record's `sentFingerprints`): any of them may have
+   * landed. */
+  private sent = new Set<string>()
+  private reconciled = false
+  /** This session heard from the account (its copy, or a save's answer):
+   * until then the base this device kept may be stale. */
+  private heard = false
+  private closed = false
+  private closing: Promise<void> | null = null
+  /** Closed with words not yet sent: one more save goes. */
+  private finalPush = false
+  /** Published and removed from this device: nothing is written again. */
+  /** The earlier editor's backup, not this writer's (or not known to be):
+   * nothing of it is shown, written or sent. */
+  /** The account said no one is signed in; nothing is sent until a
+   * sign-in. */
+  private accountSignedOut = false
+  /** The account refused a save as malformed (its code); nothing is sent
+   * again from this page. */
+  private fault: string | null = null
+  private backupHidden = false
+  private forgotten = false
+  /** The writer's latest change here that the device has not stored yet
+   * (0: none). */
+  private ownRev = 0
+  /** Revisions up to here were stored by another tab, which sends them. */
+  private foreignRev = -1
+  /** The emergency slot refused this draft for another draft's words. */
+  private slotTaken = false
+
+  /** Rises whenever something visible changes (see `subscribe`). */
+  version = 0
+  private listeners = new Set<() => void>()
+  loading: boolean
+  held = false
+  locked = false
+  gone = false
+  limitOver: LimitName | null = null
+  notice: DraftNotice | null = null
+  /** The account's copy could not be read (not the same as absent). */
+  rowTrouble = false
+
+  private constructor(
+    options: SessionOptions,
+    record: DraftRecord,
+    storedRev: number | null,
+    safe: boolean,
+    loading: boolean
+  ) {
+    this.store = options.store
+    this.storage = options.storage ?? null
+    this.sources = options.sources ?? deploymentSources()
+    this.timers = options.timers ?? realTimers
+    this.now = options.now ?? Date.now
+    this.deviceDelayMs = options.deviceDelayMs ?? 0
+    this.accountDelayMs = options.accountDelayMs ?? 2_000
+    this.timeoutMs = options.timeoutMs ?? 30_000
+    const outer = options.onChange ?? (() => {})
+    this.onChange = () => {
+      this.version++
+      outer()
+      for (const listener of this.listeners) listener()
+    }
+    this.onReplace = options.onReplace ?? (() => {})
+    this.markOpen = options.hold ?? null
+    this.userId = options.userId
+    this.account = options.account
+    this.record = record
+    this.editorDoc = record.doc
+    this.storedRev = storedRev
+    this.safeRev = safe ? record.rev : 0
+    this.safeSnapshot = {
+      rev: this.safeRev,
+      title: record.title,
+      doc: record.doc,
+    }
+    this.loading = loading
+    this.learn(record)
+    this.holdOpen(record.localId)
+  }
+
+  /**
+   * Opens a draft from this device (or from the emergency slot, when it
+   * holds a later copy the store refused). For an article id, the device
+   * copy shows at once if there is one; `applyAccountRow` then reconciles
+   * it with the account's copy (and is required when there is none).
+   */
+  static async open(
+    options: SessionOptions,
+    target: OpenTarget
+  ): Promise<DraftSession> {
+    const found =
+      target.kind === 'local'
+        ? await options.store.get(target.localId)
+        : await options.store.findByServerId(target.serverId)
+    const slot =
+      options.store.kind === 'indexeddb'
+        ? readEmergency(options.storage ?? null)
+        : null
+    const slotIsLater =
+      slot !== null &&
+      (found
+        ? slot.localId === found.localId && slot.rev > found.rev
+        : target.kind === 'local'
+          ? slot.localId === target.localId
+          : slot.serverId === target.serverId)
+    if (slot && slotIsLater) {
+      const session = new DraftSession(
+        options,
+        slot,
+        found?.rev ?? null,
+        true,
+        false
+      )
+      session.checkOpening(slot.doc)
+      return session
+    }
+    if (found?.awaitsOwner !== undefined) {
+      // The earlier editor's backup: nothing of it shows until the account
+      // says the article is the signed-in writer's. Without an article to
+      // ask about, only the desk can tell.
+      const session = new DraftSession(
+        options,
+        found,
+        found.rev,
+        true,
+        found.serverId !== null
+      )
+      session.editorDoc = EMPTY_DOC
+      if (found.serverId === null) session.backupHidden = true
+      return session
+    }
+    if (found) {
+      const session = new DraftSession(options, found, found.rev, true, false)
+      session.checkOpening(found.doc)
+      return session
+    }
+    // A draft this browser published: its article, from the account.
+    const published =
+      target.kind === 'local'
+        ? publishedAs(target.localId, options.storage ?? null)
+        : null
+    if (published) target = { kind: 'account', serverId: published }
+    const fresh: DraftRecord = {
+      localId:
+        target.kind === 'local'
+          ? target.localId
+          : localIdForServer(target.serverId),
+      serverId: target.kind === 'account' ? target.serverId : null,
+      ownerId: options.userId,
+      title: '',
+      doc: EMPTY_DOC,
+      rev: 0,
+      baseUpdatedAt: null,
+      baseFingerprint: null,
+      shareLine: null,
+      savedAt: (options.now ?? Date.now)(),
+      syncedRev: null,
+    }
+    return new DraftSession(
+      options,
+      fresh,
+      null,
+      false,
+      target.kind === 'account'
+    )
+  }
+
+  /** Remembers the texts a record says this device sent. */
+  private learn(record: DraftRecord) {
+    for (const fp of record.sentFingerprints ?? []) this.sent.add(fp)
+  }
+
+  /** Whether the account's copy is older than the one this editor's base
+   * comes from (a late answer, not a change). */
+  private olderThanBase(row: AccountRow): boolean {
+    const base = this.record.baseUpdatedAt
+    return base !== null && row.updatedAt < base
+  }
+
+  /**
+   * Whether the account's copy holds nothing made elsewhere: the text on
+   * the way, one this device sent since the last confirmed one, or the
+   * last confirmed text itself, as long as that is the very save this
+   * device started from. The base text saved again after one of this
+   * device's texts may have landed (an undo on another device) is a change
+   * made elsewhere, as is an earlier text put back.
+   */
+  private ownRow(
+    row: AccountRow,
+    fp: string = fingerprint(row.title, row.content)
+  ): boolean {
+    if (fp === this.pending?.fingerprint || this.sent.has(fp)) return true
+    if (fp !== this.record.baseFingerprint || fp === LEGACY_BASE) return false
+    return this.sent.size === 0 || row.updatedAt === this.record.baseUpdatedAt
+  }
+
+  /** Writes the sent texts to the record (before a save goes, and when
+   * the account confirms one). */
+  private async keepSent(localId = this.record.localId) {
+    const list = [...this.sent]
+    this.record.sentFingerprints = list
+    await this.store.update(localId, (r) => ({ ...r, sentFingerprints: list }))
+  }
+
+  private holdOpen(localId: string) {
+    if (this.markOpen && !this.releases.has(localId))
+      this.releases.set(localId, this.markOpen(localId))
+  }
+
+  private release(localId?: string) {
+    for (const [id, release] of [...this.releases])
+      if (localId === undefined || id === localId) {
+        release()
+        this.releases.delete(id)
+      }
+  }
+
+  // -------------------------------------------------------------------------
+  // What the screen reads
+
+  /** The writer may sync this draft with the signed-in account. */
+  get syncs(): boolean {
+    return (
+      this.account !== null &&
+      this.userId !== null &&
+      this.record.ownerId === this.userId
+    )
+  }
+
+  /** The draft is a writer's, and no one is signed in now (the session
+   * ended while it was open): its words stay on this device, not shown,
+   * until that writer signs in again. */
+  get ownerSignedOut(): boolean {
+    return (
+      !this.backupHidden && this.record.ownerId !== null && this.userId === null
+    )
+  }
+
+  /** Whether this device's draft was written by another account than the
+   * one signed in now (or by an account while no one is). */
+  private get ownedByAnother(): boolean {
+    return this.record.ownerId !== null && this.record.ownerId !== this.userId
+  }
+
+  /** Whether the draft belongs to someone other than who is signed in
+   * (or to an account while no one is): it is not shown. */
+  get foreign(): boolean {
+    return (
+      this.backupHidden ||
+      (this.record.ownerId !== null && this.record.ownerId !== this.userId)
+    )
+  }
+
+  get status(): DraftStatus {
+    if (this.loading) return { kind: 'loading' }
+    if (this.gone) return { kind: 'gone' }
+    if (this.locked) return { kind: 'locked' }
+    if (this.held) return { kind: 'device-only', reason: 'held' }
+    const latest = this.record.rev
+    const accountHas = (this.record.syncedRev ?? -1) >= latest
+    if (this.safeRev < latest && this.deviceFailedAt !== null && !accountHas)
+      return this.slotTaken
+        ? { kind: 'not-saved', oneSlot: true }
+        : { kind: 'not-saved' }
+    if (latest === 0 && !this.record.serverId) return { kind: 'new' }
+    if (!this.syncs) return { kind: 'device' }
+    if (this.limitOver)
+      return { kind: 'device-only', reason: 'too-large', limit: this.limitOver }
+    if (accountHas) return { kind: 'saved' }
+    if (this.accountSignedOut)
+      return { kind: 'device-only', reason: 'signed-out' }
+    if (this.fault) return { kind: 'device-only', reason: 'fault' }
+    if (this.accountTrouble)
+      return { kind: 'device-only', reason: this.accountTrouble }
+    // Nothing goes from here yet: another tab sends these words, or the
+    // account's copy has not been heard of (offline, after a reload).
+    if (latest <= this.foreignRev || (this.record.serverId && !this.heard))
+      return { kind: 'device-only', reason: 'waiting' }
+    // Never "Saved" before the account confirms these words; "Saving…"
+    // only for a save that is slow, so typing does not keep saying it.
+    const pending = this.pending
+    if (pending && this.now() - pending.since >= SLOW_SAVE_MS)
+      return { kind: 'saving' }
+    return { kind: 'unsent' }
+  }
+
+  /** True while leaving could lose words: a device write is waiting or has
+   * failed and the account does not hold the latest words. */
+  get needsLeaveGuard(): boolean {
+    if (this.held || this.locked || this.gone) return false
+    const latest = this.record.rev
+    if ((this.record.syncedRev ?? -1) >= latest) return false
+    return this.safeRev < latest
+  }
+
+  get localId(): string {
+    return this.record.localId
+  }
+
+  get serverId(): string | null {
+    return this.record.serverId
+  }
+
+  /** Calls `listener` whenever something visible changes. */
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  setReplaceHandler(handler: (doc: JSONContent, title: string) => void) {
+    this.onReplace = handler
+  }
+
+  // -------------------------------------------------------------------------
+  // Changes
+
+  /** The writer changed the title or the body. */
+  change(next: { title?: string; doc?: JSONContent }) {
+    if (this.closed || this.held || this.locked || this.gone || this.loading)
+      return
+    if (this.record.awaitsOwner !== undefined) return
+    if (next.title !== undefined) this.record.title = next.title
+    if (next.doc !== undefined) {
+      this.record.doc = next.doc
+      this.editorDoc = next.doc
+    }
+    this.record.rev += 1
+    this.ownRev = this.record.rev
+    this.record.savedAt = this.now()
+    this.limitOver = null
+    this.failures = 0
+    this.stopped = false
+    this.scheduleDevice()
+    this.scheduleAccount(this.accountDelayMs)
+    this.onChange()
+  }
+
+  /** Where the caret is (kept on this device, never sent, no new
+   * revision): written with the next device write, or on its own within a
+   * second, and when the page hides or the draft closes. */
+  setCaret(caret: DraftCaret) {
+    if (this.closed || this.loading || this.gone || this.forgotten) return
+    const now = this.record.caret
+    if (
+      now &&
+      now.pos === caret.pos &&
+      now.rev === caret.rev &&
+      now.block === caret.block &&
+      now.size === caret.size
+    )
+      return
+    this.record.caret = caret
+    if (this.caretTimer !== null) this.timers.clearTimeout(this.caretTimer)
+    this.caretTimer = this.timers.setTimeout(() => {
+      this.caretTimer = null
+      void this.writeCaret()
+    }, CARET_DELAY_MS)
+  }
+
+  /** Writes the caret place alone, leaving every other field as stored. */
+  private async writeCaret(): Promise<void> {
+    const caret = this.record.caret
+    if (!caret || this.forgotten) return
+    if (this.record.awaitsOwner !== undefined) return
+    await this.store.update(this.record.localId, (stored) => ({
+      ...stored,
+      caret,
+    }))
+  }
+
+  /** The sentence chosen in Read it (kept on this device). */
+  setShareLine(shareLine: { text: string } | null) {
+    if (this.closed || this.locked || this.gone) return
+    this.record.shareLine = shareLine
+    this.record.rev += 1
+    this.ownRev = this.record.rev
+    this.scheduleDevice()
+    // The text did not change: the account is asked for nothing new, and
+    // the status comes back to Saved at once.
+    this.scheduleAccount(0)
+    this.onChange()
+  }
+
+  /** The writer chose to save this device's draft to their account. */
+  async addToAccount(): Promise<void> {
+    if (!this.userId || !this.account) return
+    if (this.record.ownerId !== null && this.record.ownerId !== this.userId)
+      return
+    this.record.ownerId = this.userId
+    this.record.rev += 1
+    this.ownRev = this.record.rev
+    await this.flushDevice()
+    this.onChange()
+    await this.push()
+  }
+
+  /** The writer chose to edit the part of the draft the editor can hold;
+   * the original stays on this device. */
+  async keepEditing(): Promise<void> {
+    if (!this.held) return
+    this.held = false
+    this.notice = null
+    if (!this.record.original) this.record.original = this.record.doc
+    this.record.doc = this.editorDoc
+    this.record.rev += 1
+    this.ownRev = this.record.rev
+    this.onChange()
+    await this.flushDevice()
+    this.scheduleAccount(0)
+  }
+
+  /** Sign-in or sign-out while the draft is open. */
+  setAccount(userId: string | null, account: AccountPort | null) {
+    this.userId = userId
+    this.account = account
+    // A new sign-in: the account is asked again.
+    this.accountSignedOut = false
+    if (!account) this.cancelAccountTimers()
+    this.onChange()
+    if (this.syncs) this.scheduleAccount(0)
+  }
+
+  // -------------------------------------------------------------------------
+  // The device
+
+  private scheduleDevice() {
+    if (this.deviceTimer !== null) this.timers.clearTimeout(this.deviceTimer)
+    this.deviceTimer = this.timers.setTimeout(() => {
+      this.deviceTimer = null
+      void this.flushDevice()
+    }, this.deviceDelayMs)
+  }
+
+  /**
+   * Writes memory to the device now. Resolves once that revision is safe
+   * on this device, or the device refused it (then the status says so).
+   */
+  flushDevice(): Promise<void> {
+    if (this.deviceTimer !== null) {
+      this.timers.clearTimeout(this.deviceTimer)
+      this.deviceTimer = null
+    }
+    const run = this.deviceChain.then(() => this.writeDevice())
+    this.deviceChain = run.catch(() => {})
+    return run
+  }
+
+  private async writeDevice(): Promise<void> {
+    if (this.forgotten) return
+    // A backup waiting for its writer is never written over.
+    if (this.record.awaitsOwner !== undefined) return
+    if (this.held && this.storedRev !== null) return
+    const snapshot: DraftRecord = {
+      ...this.record,
+      doc: this.record.doc,
+      savedAt: this.now(),
+    }
+    if (snapshot.rev === 0 && !snapshot.serverId) return
+    if (this.storedRev === snapshot.rev && this.safeRev >= snapshot.rev) return
+    const result = await this.store.write(snapshot, this.storedRev)
+    if (result.ok) {
+      this.storedRev = result.record.rev
+      if (this.ownRev <= snapshot.rev) this.ownRev = 0
+      this.markSafe(snapshot)
+      if (!this.record.serverId && result.record.serverId)
+        this.record.serverId = result.record.serverId
+      // The slot is a second copy only while IndexedDB holds the draft; as
+      // the only store it is the copy itself.
+      if (this.store.kind === 'indexeddb')
+        clearEmergencyUpTo(this.storage, snapshot)
+    } else if (result.reason === 'conflict') {
+      // Another tab stored this draft. With nothing of this editor's own
+      // missing from that copy, it is this draft's latest: it is shown.
+      if (this.ownRev === 0 && !this.pending) {
+        this.takeStored(result.stored)
+        return
+      }
+      await this.fork('device-changed')
+      return
+    } else {
+      const slot = emergencyWrite(snapshot, this.storage)
+      if (slot === 'written') this.markSafe(snapshot)
+      else {
+        this.deviceFailedAt = snapshot.rev
+        this.slotTaken = slot === 'taken'
+      }
+    }
+    this.onChange()
+  }
+
+  /** Shows the copy another tab stored, which holds everything of this
+   * editor's. Its words that the account lacks are that tab's to send. */
+  private takeStored(stored: DraftRecord) {
+    this.record = { ...stored }
+    this.storedRev = stored.rev
+    this.safeRev = stored.rev
+    this.safeSnapshot = {
+      rev: stored.rev,
+      title: stored.title,
+      doc: stored.doc,
+    }
+    this.deviceFailedAt = null
+    this.slotTaken = false
+    this.ownRev = 0
+    this.foreignRev = stored.rev
+    this.learn(stored)
+    this.checkOpening(stored.doc)
+    this.onReplace(this.editorDoc, this.record.title)
+    this.onChange()
+  }
+
+  /** Before acting on a change made elsewhere: another tab may have
+   * stored a later copy of this draft. */
+  private async refreshFromDevice() {
+    if (this.pending || this.ownRev !== 0) return
+    const stored = await this.store.get(this.record.localId)
+    if (stored && stored.rev !== this.storedRev) this.takeStored(stored)
+  }
+
+  private markSafe(snapshot: DraftRecord) {
+    this.slotTaken = false
+    if (snapshot.rev >= this.safeRev) {
+      this.safeRev = snapshot.rev
+      this.safeSnapshot = {
+        rev: snapshot.rev,
+        title: snapshot.title,
+        doc: snapshot.doc,
+      }
+    }
+    if (this.deviceFailedAt !== null && snapshot.rev >= this.deviceFailedAt)
+      this.deviceFailedAt = null
+  }
+
+  /**
+   * The page is being hidden or closed: write the open draft to the
+   * emergency slot synchronously (IndexedDB may not finish), and start the
+   * device write. Returns whether the latest words are safe: on this
+   * device, or in the account.
+   */
+  pageHidden(): boolean {
+    if (this.held || this.locked || this.gone || this.loading || this.forgotten)
+      return true
+    if (this.record.awaitsOwner !== undefined) return true
+    const latest = this.record.rev
+    if (latest === 0 && !this.record.serverId) return true
+    let safe = this.safeRev >= latest
+    if (!safe) {
+      const snapshot = { ...this.record, savedAt: this.now() }
+      const slot = emergencyWrite(snapshot, this.storage)
+      if (slot === 'written') {
+        this.markSafe(snapshot)
+        safe = true
+      } else if (slot === 'taken') this.slotTaken = true
+    }
+    void this.flushDevice().then(() => this.writeCaret())
+    if (this.syncs) void this.push()
+    return safe || (this.record.syncedRev ?? -1) >= latest
+  }
+
+  // -------------------------------------------------------------------------
+  // The account
+
+  private scheduleAccount(ms: number) {
+    if (!this.syncs || this.closed) return
+    if (this.accountTimer !== null) this.timers.clearTimeout(this.accountTimer)
+    this.accountTimer = this.timers.setTimeout(() => {
+      this.accountTimer = null
+      void this.push()
+    }, ms)
+  }
+
+  private cancelAccountTimers() {
+    if (this.accountTimer !== null) this.timers.clearTimeout(this.accountTimer)
+    if (this.retryTimer !== null) this.timers.clearTimeout(this.retryTimer)
+    this.accountTimer = null
+    this.retryTimer = null
+  }
+
+  private scheduleRetry() {
+    if (this.retryTimer !== null) return
+    const ms =
+      RETRY_MS[Math.min(this.retryIndex, RETRY_MS.length - 1)] ?? 30_000
+    this.retryIndex++
+    this.retryTimer = this.timers.setTimeout(() => {
+      this.retryTimer = null
+      void this.push()
+    }, ms)
+  }
+
+  /** Back online, or the writer asked: try the account now. */
+  retryNow() {
+    // After a sign-in, a session the account said had ended is asked again.
+    this.accountSignedOut = false
+    if (this.retryTimer !== null) this.timers.clearTimeout(this.retryTimer)
+    this.retryTimer = null
+    this.retryIndex = 0
+    this.failures = 0
+    this.stopped = false
+    void this.push()
+  }
+
+  /** Close, Read it and Publish: store on the device, then ask the
+   * account, without waiting for its answer unless awaited. */
+  saveNow(): Promise<void> {
+    if (this.accountTimer !== null) this.timers.clearTimeout(this.accountTimer)
+    this.accountTimer = null
+    return this.flushDevice().then(() => this.push())
+  }
+
+  /**
+   * Sends the device's latest revision to the account, one save at a time.
+   * A save that timed out stays pending and is awaited again before any
+   * other is sent.
+   */
+  push(): Promise<void> {
+    if (this.pushing) {
+      this.pushAgain = true
+      return this.pushing
+    }
+    const run = this.pushLoop().finally(() => {
+      this.pushing = null
+      if (this.pushAgain) {
+        this.pushAgain = false
+        void this.push()
+      }
+    })
+    this.pushing = run
+    return run
+  }
+
+  private async pushLoop(): Promise<void> {
+    for (let round = 0; round < 50; round++) {
+      // A closed session still records the answer to a save it sent, and
+      // sends once more what was typed while that save was on its way.
+      if (this.closed && !this.pending && !this.finalPush) return
+      if (!this.syncs || this.held || this.locked || this.gone) return
+      if (this.loading) return
+      if (this.accountSignedOut || this.fault) return
+      await this.flushDevice()
+      // What the account may be sent: what the device holds, or memory
+      // when the device refuses every write.
+      const deviceDown =
+        this.deviceFailedAt !== null && this.safeRev < this.record.rev
+      const snap = deviceDown
+        ? {
+            rev: this.record.rev,
+            title: this.record.title,
+            doc: this.record.doc,
+          }
+        : this.safeSnapshot
+      const synced = this.record.syncedRev ?? -1
+
+      if (!this.pending) {
+        if (synced >= snap.rev) return
+        if (snap.rev === 0 && !this.record.serverId) return
+        // Another tab's words: that tab sends them.
+        if (snap.rev <= this.foreignRev) return
+        if (this.stopped) return
+        // A draft this device kept, whose account copy this session has not
+        // heard of: its base may be stale (a save that landed before a
+        // reload). The account's copy decides first.
+        if (this.record.serverId && !this.heard) return
+        const fp = fingerprint(snap.title, snap.doc)
+        // Nothing the account lacks: the change was not to the text.
+        if (
+          this.record.serverId &&
+          this.record.baseUpdatedAt !== null &&
+          fp === this.record.baseFingerprint
+        ) {
+          await this.confirmed(
+            snap.rev,
+            fp,
+            this.record.baseUpdatedAt,
+            this.record.serverId
+          )
+          continue
+        }
+        const limits = checkLimits(
+          accountTitle(snap.title),
+          snap.doc,
+          this.sources
+        )
+        if (limits.over) {
+          this.limitOver = limits.over
+          this.onChange()
+          return
+        }
+        this.limitOver = null
+        // An update names its base; without one, the account's copy is
+        // read first.
+        if (this.record.serverId && this.record.baseUpdatedAt === null) {
+          if (await this.findBase()) continue
+          return
+        }
+        const localId = this.record.localId
+        const serverId = this.record.serverId
+        const base = this.record.baseUpdatedAt
+        // Kept before the save goes: after a reload, the account's copy
+        // with any text sent since the last confirmed one is known as this
+        // device's own save.
+        this.sent.add(fp)
+        // The newest fifty are kept: a text sent fifty unanswered saves
+        // ago (each one a reload while the account could not be reached)
+        // is too old to be what lands, and the record stays small.
+        while (this.sent.size > MAX_SENT)
+          this.sent.delete(this.sent.values().next().value!)
+        if (this.closed) this.finalPush = false
+        await this.keepSent(localId)
+        if (this.record.localId !== localId || this.pending) continue
+        const account = this.account
+        if (!account || !this.syncs || this.locked || this.gone) return
+        let byRow!: (result: SaveResult) => void
+        const viaRow = new Promise<SaveResult>((resolve) => (byRow = resolve))
+        const sent = account.save({
+          localId,
+          id: serverId,
+          baseUpdatedAt: serverId ? base : null,
+          clientId: serverId || !isLocalId(localId) ? null : localId,
+          title: accountTitle(snap.title),
+          content: snap.doc,
+        })
+        const pending: Pending = {
+          promise: Promise.race([sent, viaRow]),
+          rev: snap.rev,
+          fingerprint: fp,
+          forLocalId: localId,
+          create: serverId === null,
+          byRow,
+          since: this.now(),
+        }
+        this.pending = pending
+        // Still unanswered when it counts as slow: the bar says Saving….
+        this.timers.setTimeout(() => {
+          if (this.pending === pending && !this.closed) this.onChange()
+        }, SLOW_SAVE_MS)
+        // An answer that arrives after a timeout is applied straight away.
+        const wake = () => {
+          if (this.pending === pending && !this.pushing) void this.push()
+        }
+        pending.promise.then(wake, wake)
+        if (this.accountTrouble === null) this.onChange()
+      }
+
+      const pending = this.pending
+      const outcome = await this.within(pending.promise)
+      if (this.pending !== pending) continue
+      if (outcome.kind === 'timeout') {
+        this.accountTrouble = 'offline'
+        this.onChange()
+        this.scheduleRetry()
+        return
+      }
+      this.pending = null
+      if (pending.forLocalId !== this.record.localId) continue
+      if (outcome.kind === 'error') {
+        await this.refused(outcome.error, pending)
+        return
+      }
+      this.retryIndex = 0
+      this.failures = 0
+      this.accountTrouble = null
+      if (pending.create && !outcome.value.created) {
+        // An earlier create made the draft this device's id names: it may
+        // hold that create's words, or a change made since. These are not
+        // in it. Its copy says what is.
+        const id = outcome.value.id
+        this.record.serverId = id
+        this.record.baseUpdatedAt = null
+        this.heard = true
+        await this.store.update(this.record.localId, (r) => ({
+          ...r,
+          serverId: id,
+          baseUpdatedAt: null,
+        }))
+        this.onChange()
+        continue
+      }
+      await this.confirmed(
+        pending.rev,
+        pending.fingerprint,
+        outcome.value.updatedAt,
+        outcome.value.id
+      )
+    }
+  }
+
+  /**
+   * Reads the account's copy to learn the base for the next update. False
+   * when nothing may be sent now: the copy changed elsewhere (both are
+   * kept), is gone, is published, or could not be read (tried later).
+   */
+  private async findBase(): Promise<boolean> {
+    const read = this.account?.readRow
+    const id = this.record.serverId
+    if (!read || !id) {
+      this.accountTrouble = 'failed'
+      this.onChange()
+      return false
+    }
+    let row: AccountRow | null
+    try {
+      row = await read(id)
+    } catch {
+      this.accountTrouble = 'failed'
+      this.onChange()
+      this.scheduleRetry()
+      return false
+    }
+    if (this.record.serverId !== id) return false
+    if (!row) {
+      await this.fork('account-gone')
+      return false
+    }
+    if (row.published) {
+      await this.publishedElsewhere()
+      return false
+    }
+    // An answer older than the base this editor holds: read again later.
+    if (this.olderThanBase(row)) {
+      this.scheduleRetry()
+      return false
+    }
+    const fp = fingerprint(row.title, row.content)
+    if (!this.ownRow(row, fp)) {
+      // Changed somewhere else. When the only text this device ever sent
+      // is the one it holds (it made the draft), nothing of this device's
+      // is missing from the account's copy: that copy is shown. Otherwise
+      // (more words here, typed since or sent and refused) both are kept.
+      const current = fingerprint(this.record.title, this.record.doc)
+      if (this.sent.size === 1 && this.sent.has(current) && !this.pending)
+        await this.adopt(row)
+      else await this.fork('account-changed')
+      return false
+    }
+    const updatedAt = row.updatedAt
+    this.heard = true
+    this.record.baseFingerprint = fp
+    this.record.baseUpdatedAt = updatedAt
+    this.sent.clear()
+    this.record.sentFingerprints = []
+    await this.store.update(this.record.localId, (r) => ({
+      ...r,
+      baseFingerprint: fp,
+      baseUpdatedAt: updatedAt,
+      sentFingerprints: [],
+    }))
+    return true
+  }
+
+  private within(
+    promise: Promise<SaveResult>
+  ): Promise<
+    | { kind: 'ok'; value: SaveResult }
+    | { kind: 'error'; error: unknown }
+    | { kind: 'timeout' }
+  > {
+    return new Promise((resolve) => {
+      const timer = this.timers.setTimeout(
+        () => resolve({ kind: 'timeout' }),
+        this.timeoutMs
+      )
+      promise.then(
+        (value) => {
+          this.timers.clearTimeout(timer)
+          resolve({ kind: 'ok', value })
+        },
+        (error) => {
+          this.timers.clearTimeout(timer)
+          resolve({ kind: 'error', error })
+        }
+      )
+    })
+  }
+
+  private async confirmed(
+    rev: number,
+    fp: string,
+    updatedAt: number,
+    id: string
+  ) {
+    this.heard = true
+    this.sent.clear()
+    this.record.serverId = id
+    this.record.syncedRev = Math.max(this.record.syncedRev ?? 0, rev)
+    this.record.baseFingerprint = fp
+    this.record.baseUpdatedAt = updatedAt
+    this.record.sentFingerprints = []
+    const synced = this.record.syncedRev
+    await this.store.update(this.record.localId, (r) => ({
+      ...r,
+      serverId: id,
+      syncedRev: Math.min(Math.max(r.syncedRev ?? 0, synced), r.rev),
+      baseFingerprint: fp,
+      baseUpdatedAt: updatedAt,
+      sentFingerprints: [],
+    }))
+    this.onChange()
+  }
+
+  /**
+   * An update refused as stale: the account's copy decides. When it holds
+   * the very text sent (another desk or tab sent the same waiting words
+   * first), that text is saved. A failed read is tried again later; any
+   * other text means a change made elsewhere: both are kept.
+   */
+  private async changedElsewhere(pending: Pending): Promise<void> {
+    const read = this.account?.readRow
+    const id = this.record.serverId
+    let row: AccountRow | null = null
+    if (read && id) {
+      try {
+        row = await read(id)
+      } catch {
+        this.accountTrouble = 'failed'
+        this.onChange()
+        this.scheduleRetry()
+        return
+      }
+    }
+    if (this.record.serverId !== id) return
+    if (row && !row.published) {
+      const fp = fingerprint(row.title, row.content)
+      if (fp === pending.fingerprint) {
+        await this.confirmed(pending.rev, fp, row.updatedAt, row.id)
+        this.scheduleAccount(0)
+        return
+      }
+      if (this.sent.has(fp)) {
+        // Another of this device's texts landed first (the desk, another
+        // tab): it is the base, and these words go again on top of it.
+        this.record.baseFingerprint = fp
+        this.record.baseUpdatedAt = row.updatedAt
+        await this.store.update(this.record.localId, (r) => ({
+          ...r,
+          baseFingerprint: fp,
+          baseUpdatedAt: row.updatedAt,
+        }))
+        this.scheduleAccount(0)
+        return
+      }
+    }
+    if (row?.published) {
+      await this.publishedElsewhere()
+      return
+    }
+    await this.fork(row ? 'account-changed' : 'account-gone')
+  }
+
+  private async refused(error: unknown, pending: Pending) {
+    if (error instanceof DraftChangedError) {
+      await this.changedElsewhere(pending)
+      return
+    }
+    if (error instanceof DraftGoneError) {
+      await this.fork('account-gone')
+      return
+    }
+    if (error instanceof DraftLockedError) {
+      // A save, or a create whose device id made a draft that is
+      // published now.
+      await this.publishedElsewhere()
+      return
+    }
+    if (error instanceof DraftRefusedError) {
+      // Kept on this device; the editor says why. The next change tries.
+      this.limitOver = error.limit
+      this.onChange()
+      return
+    }
+    if (error instanceof SignedOutError) {
+      // Nothing is sent until the writer signs in again; the editor says so.
+      this.accountSignedOut = true
+      this.cancelAccountTimers()
+      this.onChange()
+      return
+    }
+    if (error instanceof SaveFaultError) {
+      // A fault in this code: never sent again from this page. The words
+      // stay on this device; one line for whoever looks, with no words.
+      if (!this.fault)
+        console.error(
+          `Write: the account refused a save as malformed (${error.code}). The draft is kept on this device.`
+        )
+      this.fault = error.code
+      this.cancelAccountTimers()
+      this.onChange()
+      return
+    }
+    this.accountTrouble = 'failed'
+    this.failures++
+    if (this.failures >= MAX_FAILURES) this.stopped = true
+    else this.scheduleRetry()
+    this.onChange()
+  }
+
+  // -------------------------------------------------------------------------
+  // The account's copy
+
+  /**
+   * The account's copy of this draft, each time the subscription delivers
+   * it (null: the account has no such draft for this writer). The first
+   * call reconciles it with the device copy; later calls notice a change
+   * made somewhere else.
+   */
+  async applyAccountRow(row: AccountRow | null): Promise<void> {
+    if (this.closed) return
+    // A draft on this device belongs to the account that wrote it (or to
+    // nobody, written signed out). Another account's answer, even "no such
+    // draft for me", never reads, forks or removes it: it stays as it is
+    // for its writer.
+    // It is not reconciled either: when its writer signs in in this tab,
+    // their account's first copy is heard as a first copy.
+    if (this.ownedByAnother) {
+      if (this.loading) {
+        this.loading = false
+        this.onChange()
+      }
+      return
+    }
+    this.rowTrouble = false
+    if (!this.reconciled) {
+      this.reconciled = true
+      await this.reconcile(row)
+      this.loading = false
+      this.onChange()
+      return
+    }
+    if (!row) {
+      if (this.record.serverId && hasWords(this.record))
+        await this.fork('account-gone')
+      return
+    }
+    if (row.id !== this.record.serverId) return
+    if (row.published) {
+      await this.publishedElsewhere()
+      return
+    }
+    // A copy older than one this editor has already heard or been answered
+    // with arrived late: the account's time for a draft only moves forward,
+    // so it is never a change made somewhere else, and never shown over the
+    // writer's words.
+    if (this.olderThanBase(row)) return
+    const fp = fingerprint(row.title, row.content)
+    const pending = this.pending
+    if (pending && fp === pending.fingerprint && !pending.create) {
+      // This editor's save landed; its answer may still be on the way.
+      pending.byRow({ id: row.id, updatedAt: row.updatedAt, created: false })
+      return
+    }
+    if (this.ownRow(row, fp)) {
+      await this.knownRow(row, fp)
+      return
+    }
+    // A change made somewhere else.
+    if (this.dirty) {
+      await this.fork('account-changed')
+      return
+    }
+    // Another tab may hold a later copy (it may have made this change).
+    await this.refreshFromDevice()
+    // The writer typed while the device was read: both are kept.
+    if (this.dirty) {
+      await this.fork('account-changed')
+      return
+    }
+    if (this.ownRow(row, fp)) {
+      await this.knownRow(row, fp)
+      return
+    }
+    // Another tab's words the account lacks: that tab decides.
+    if (hasUnsyncedWords(this.record)) return
+    await this.adopt(row)
+  }
+
+  /**
+   * The account holds text this device sent or started from: nothing made
+   * elsewhere is in it, so it is the base for the next update (only a later
+   * copy moves the base). When it is exactly the words here (another tab
+   * sent them), they are saved.
+   */
+  private async knownRow(row: AccountRow, fp: string) {
+    if (row.updatedAt <= (this.record.baseUpdatedAt ?? -Infinity)) return
+    this.record.baseFingerprint = fp
+    this.record.baseUpdatedAt = row.updatedAt
+    if (fp !== fingerprint(this.record.title, this.record.doc)) return
+    this.record.syncedRev = this.record.rev
+    this.sent.clear()
+    this.record.sentFingerprints = []
+    await this.store.update(this.record.localId, (r) => ({
+      ...r,
+      syncedRev: Math.max(r.syncedRev ?? 0, Math.min(this.record.rev, r.rev)),
+      baseFingerprint: fp,
+      baseUpdatedAt: row.updatedAt,
+      sentFingerprints: [],
+    }))
+    this.onChange()
+  }
+
+  /**
+   * The account says the article is published (in another tab, on another
+   * device, or here before a reload). Words this device holds that it
+   * lacks become a draft of their own, and the writer is told; otherwise
+   * the editor shows it published. Either way nothing is sent again.
+   */
+  private async publishedElsewhere() {
+    // A record opened from the account alone (rev 0) holds no words of
+    // its own, whatever its synced mark says.
+    const unsynced = this.record.rev > 0 && hasUnsyncedWords(this.record)
+    if (this.pending === null && !unsynced) {
+      this.locked = true
+      this.onChange()
+      return
+    }
+    await this.fork('published')
+  }
+
+  /**
+   * The account's copy could not be read (an account error). Not the same
+   * as "the account has no such draft": nothing is forked or hidden, and
+   * the screen says the copy could not be read.
+   */
+  accountUnreadable() {
+    this.rowTrouble = true
+    this.onChange()
+  }
+
+  /**
+   * No account copy can be read (signed out): the device copy shows as it
+   * is; a draft with no device copy is not here.
+   */
+  accountUnknown() {
+    if (this.reconciled) return
+    this.reconciled = true
+    // Signed out, whose backup it is cannot be known.
+    if (this.record.awaitsOwner !== undefined) this.backupHidden = true
+    if (this.storedRev === null && this.safeRev === 0 && this.record.serverId)
+      this.gone = true
+    this.loading = false
+    this.onChange()
+  }
+
+  /** Words this editor has that the account has not confirmed (another
+   * tab's are that tab's). */
+  private get dirty(): boolean {
+    return (
+      this.pending !== null ||
+      ((this.record.syncedRev ?? -1) < this.record.rev &&
+        this.record.rev > this.foreignRev)
+    )
+  }
+
+  private async reconcile(row: AccountRow | null) {
+    if (this.record.awaitsOwner !== undefined) {
+      // The earlier editor's backup is shown only to the article's writer.
+      if (!row || !this.userId || row.authorId !== this.userId) {
+        this.backupHidden = true
+        return
+      }
+      await this.claimBackup(this.userId)
+    }
+    const stored = this.storedRev !== null || this.safeRev > 0
+    if (!row) {
+      if (stored && this.record.serverId && hasWords(this.record)) {
+        this.loading = false
+        await this.fork('account-gone')
+      } else if (!stored) {
+        this.gone = true
+      }
+      return
+    }
+    if (row.published) {
+      if (stored && hasUnsyncedWords(this.record)) {
+        this.loading = false
+        await this.publishedElsewhere()
+        return
+      }
+      this.locked = true
+      this.record.title = editorTitle(row.title)
+      this.editorDoc =
+        editorVersion(row.content ?? EMPTY_DOC, this.sources) ?? EMPTY_DOC
+      return
+    }
+    // The first copy heard can be a late answer too: older than the base
+    // this device already has from a newer answer. It says nothing new.
+    if (stored && this.olderThanBase(row)) {
+      this.heard = true
+      return
+    }
+    this.heard = true
+    const fpRow = fingerprint(row.title, row.content)
+    // The account's last confirmed text, or one this device sent since
+    // (its answer may never have arrived).
+    const ours = this.ownRow(row, fpRow)
+    if (!stored) {
+      this.record = {
+        ...this.record,
+        serverId: row.id,
+        ownerId: row.authorId,
+        title: editorTitle(row.title),
+        doc: row.content ?? EMPTY_DOC,
+        rev: 1,
+        syncedRev: 1,
+        baseFingerprint: fpRow,
+        baseUpdatedAt: row.updatedAt,
+      }
+      this.editorDoc = this.record.doc
+      this.checkOpening(this.record.doc)
+      await this.flushDevice()
+      return
+    }
+    if (this.record.baseFingerprint === LEGACY_BASE) {
+      await this.reconcileBackup(row, fpRow)
+      return
+    }
+    const fpRecord = fingerprint(this.record.title, this.record.doc)
+    if (fpRecord === fpRow || ours) {
+      // The account holds this device's words, or the text its changes
+      // started from (then the device's are newer and are sent).
+      if (fpRecord === fpRow) this.record.syncedRev = this.record.rev
+      this.record.baseFingerprint = fpRow
+      this.record.baseUpdatedAt = row.updatedAt
+      const synced = fpRecord === fpRow
+      // A copy with one of the texts sent confirms it; the base text alone
+      // confirms none of them (they may still land: a desk sending them).
+      const confirms = synced || this.sent.has(fpRow)
+      if (confirms) {
+        this.sent.clear()
+        this.record.sentFingerprints = []
+      }
+      await this.store.update(this.record.localId, (r) => ({
+        ...r,
+        syncedRev: synced ? r.rev : r.syncedRev,
+        baseFingerprint: fpRow,
+        baseUpdatedAt: row.updatedAt,
+        ...(confirms ? { sentFingerprints: [] } : {}),
+      }))
+      if (!synced) this.scheduleAccount(0)
+      return
+    }
+    if (!hasUnsyncedWords(this.record)) {
+      await this.adopt(row)
+      return
+    }
+    await this.fork('account-changed')
+  }
+
+  /**
+   * The earlier editor's backup against the account's copy: compared by
+   * every field. Words the account lacks become a draft of their own on
+   * this device; fields this editor does not show (notes, tags, excerpt,
+   * cover) stay on this device with the record. The record joins the
+   * signed-in writer's account only when the account's copy is theirs and
+   * the backup's words are all in it.
+   */
+  private async reconcileBackup(row: AccountRow, fpRow: string) {
+    const record = this.record
+    const unsaved = backupHoldsUnsavedWords(
+      {
+        title: record.title,
+        content: record.doc,
+        ...record.kept,
+        savedAt: record.savedAt,
+      },
+      { ...row, ...row.kept }
+    )
+    const sameWords = fingerprint(record.title, record.doc) === fpRow
+    if (!sameWords && unsaved) {
+      await this.fork('account-changed')
+      return
+    }
+    const onlyHere = keptOnlyHere(record.kept, row.kept)
+    if (onlyHere) record.kept = onlyHere
+    else delete record.kept
+    if (row.authorId === this.userId) record.ownerId = row.authorId
+    if (!sameWords) {
+      await this.adopt(row)
+      return
+    }
+    record.syncedRev = record.rev
+    record.baseFingerprint = fpRow
+    record.baseUpdatedAt = row.updatedAt
+    const { ownerId, kept } = record
+    await this.store.update(record.localId, (r) => {
+      const next: DraftRecord = {
+        ...r,
+        ownerId,
+        syncedRev: r.rev,
+        baseFingerprint: fpRow,
+        baseUpdatedAt: row.updatedAt,
+      }
+      if (kept) next.kept = kept
+      else delete next.kept
+      return next
+    })
+    this.onChange()
+  }
+
+  /** Shows the account's newer text; nothing here was unsaved. The editor
+   * shows it before anything else happens, so typing goes on top of it. */
+  private async adopt(row: AccountRow) {
+    const fp = fingerprint(row.title, row.content)
+    this.sent.clear()
+    this.record.title = editorTitle(row.title)
+    this.record.doc = row.content ?? EMPTY_DOC
+    this.record.rev += 1
+    this.record.syncedRev = this.record.rev
+    this.record.baseFingerprint = fp
+    this.record.baseUpdatedAt = row.updatedAt
+    this.record.sentFingerprints = []
+    this.editorDoc = this.record.doc
+    this.checkOpening(this.record.doc)
+    this.onReplace(this.editorDoc, this.record.title)
+    this.onChange()
+    await this.flushDevice()
+  }
+
+  /**
+   * Rule for opening: hold a document the editor would cut short. The
+   * reader's sanitiser shows what the editor keeps; past the reading limits
+   * it cannot say, and the editor's own parse decides (`editorParsed`).
+   */
+  /** The account says the backup's article is this writer's: theirs now. */
+  private async claimBackup(userId: string) {
+    this.record.ownerId = userId
+    delete this.record.awaitsOwner
+    await this.store.update(this.record.localId, (stored) => {
+      const mine: DraftRecord = { ...stored, ownerId: userId }
+      delete mine.awaitsOwner
+      return mine
+    })
+    this.editorDoc = this.record.doc
+    this.checkOpening(this.record.doc)
+  }
+
+  private checkOpening(stored: JSONContent) {
+    const version = editorVersion(stored, this.sources)
+    if (version === null) {
+      this.editorDoc = stored
+      return
+    }
+    if (documentSignature(version) !== documentSignature(stored)) {
+      this.hold(stored, version)
+    } else {
+      this.editorDoc = version
+    }
+  }
+
+  private hold(stored: JSONContent, version: JSONContent) {
+    this.held = true
+    this.notice = { kind: 'held' }
+    this.editorDoc = version
+    if (!this.record.original) this.record.original = stored
+  }
+
+  /**
+   * The editor's parse of the document it was given. When words or media
+   * would go (possible only for a document past the reading limits, which
+   * the sanitiser cannot measure), the draft is held as on opening.
+   */
+  editorParsed(parsed: JSONContent) {
+    if (this.held || this.locked || this.loading) return
+    if (documentSignature(parsed) === documentSignature(this.editorDoc)) return
+    this.hold(this.record.doc, parsed)
+    this.onChange()
+  }
+
+  /**
+   * Keep both: this editor's words become a draft of their own, and the
+   * other copy is left as it is. `account-changed`: the account has other
+   * words, and this device's copy of them goes (it is this text). Other
+   * reasons keep whatever is stored.
+   */
+  private async fork(
+    reason: 'account-changed' | 'device-changed' | 'account-gone' | 'published'
+  ) {
+    const old = this.record
+    const copy: DraftRecord = {
+      localId: newLocalId(),
+      serverId: null,
+      ownerId: old.ownerId,
+      title: forkTitle(old.title),
+      doc: old.doc,
+      rev: 1,
+      baseUpdatedAt: null,
+      baseFingerprint: null,
+      shareLine: old.shareLine,
+      savedAt: this.now(),
+      syncedRev: null,
+    }
+    if (old.kept) copy.kept = old.kept
+    if (old.original) copy.original = old.original
+    this.holdOpen(copy.localId)
+    const drop =
+      reason !== 'device-changed' && this.storedRev !== null
+        ? [{ localId: old.localId, ifRev: this.storedRev }]
+        : []
+    let stored = await this.store.commit({ put: [copy], remove: drop })
+    if (!stored && drop.length)
+      stored = await this.store.commit({ put: [copy] })
+    this.pending = null
+    this.sent.clear()
+    this.accountTrouble = null
+    this.retryIndex = 0
+    this.failures = 0
+    this.stopped = false
+    this.foreignRev = -1
+    this.record = copy
+    this.editorDoc = copy.doc
+    this.storedRev = stored ? copy.rev : null
+    this.safeRev = 0
+    this.ownRev = stored ? 0 : copy.rev
+    if (stored) this.markSafe(copy)
+    else {
+      const slot = emergencyWrite(copy, this.storage)
+      if (slot === 'written') this.markSafe(copy)
+      else {
+        this.deviceFailedAt = copy.rev
+        this.slotTaken = slot === 'taken'
+      }
+    }
+    this.release(old.localId)
+    this.notice =
+      reason === 'account-gone'
+        ? { kind: 'account-gone' }
+        : reason === 'published'
+          ? { kind: 'published-elsewhere', title: copy.title }
+          : { kind: 'kept-both', title: copy.title }
+    this.onChange()
+    this.scheduleAccount(0)
+  }
+
+  /** Resolves once no save is being sent or awaited (a save cut off
+   * offline may keep this waiting until it lands). Until then another tab
+   * must not send this draft. */
+  async settled(): Promise<void> {
+    for (
+      let round = 0;
+      round < 100 && (this.pushing || this.pending);
+      round++
+    ) {
+      if (this.pushing) await this.pushing
+      else if (this.pending) await this.pending.promise.catch(() => {})
+      await Promise.resolve()
+    }
+  }
+
+  /**
+   * The draft is published: the account holds it, so this device's copy is
+   * removed and the session stops. Only after the account confirmed the
+   * latest revision; otherwise the copy stays.
+   */
+  async forget(): Promise<void> {
+    this.closed = true
+    this.forgotten = true
+    this.locked = true
+    // Its address may be opened again (Back, a reload): it shows the
+    // published article, never a new empty draft.
+    if (this.record.serverId)
+      rememberPublished(this.record.localId, this.record.serverId, this.storage)
+    this.cancelAccountTimers()
+    if (this.deviceTimer !== null) this.timers.clearTimeout(this.deviceTimer)
+    if ((this.record.syncedRev ?? -1) < this.record.rev) {
+      this.release()
+      return
+    }
+    await this.store.remove(this.record.localId, this.record.rev)
+    clearEmergency(this.record.localId, this.storage)
+    this.storedRev = null
+    this.release()
+    this.onChange()
+  }
+
+  /**
+   * The writer left the editor: store everything, ask the account, and
+   * stop. Resolves once the device holds the words (not the account). The
+   * draft stays marked open in this tab until the last save has settled,
+   * so the desk never sends it a second time. Calling it again returns the
+   * same promise.
+   */
+  close(): Promise<void> {
+    this.closing ??= (async () => {
+      try {
+        await this.flushDevice()
+        if (this.caretTimer !== null) {
+          this.timers.clearTimeout(this.caretTimer)
+          this.caretTimer = null
+        }
+        await this.writeCaret()
+        // Once more after closing: the words typed while a save was on
+        // its way go once it is answered.
+        this.finalPush = true
+        if (this.syncs && !this.held) void this.push()
+      } finally {
+        this.closed = true
+        if (this.deviceTimer !== null)
+          this.timers.clearTimeout(this.deviceTimer)
+        if (this.accountTimer !== null)
+          this.timers.clearTimeout(this.accountTimer)
+        void this.settled().finally(() => this.release())
+      }
+    })()
+    return this.closing
+  }
+}
+
+/**
+ * Sends the signed-in writer's drafts whose words reached this device but
+ * not the account (a tab closed before its save went out), each after
+ * reading the account's copy so nothing made elsewhere is overwritten.
+ * Skips drafts open in a tab, and does nothing when that cannot be known.
+ */
+export async function sendWaitingDrafts(options: {
+  store: DeviceStore
+  userId: string
+  account: AccountPort
+  readRow: (serverId: string) => Promise<AccountRow | null>
+  open: Set<string> | null
+  storage?: Storage | null
+  timers?: Timers
+  now?: () => number
+}): Promise<number> {
+  if (!options.open) return 0
+  let sent = 0
+  const waiting = (await options.store.list()).filter(
+    (r) =>
+      r.ownerId === options.userId &&
+      hasUnsyncedWords(r) &&
+      !options.open!.has(r.localId)
+  )
+  for (const record of waiting) {
+    const session = await DraftSession.open(
+      {
+        store: options.store,
+        userId: options.userId,
+        account: options.account,
+        storage: options.storage,
+        timers: options.timers,
+        now: options.now,
+      },
+      { kind: 'local', localId: record.localId }
+    )
+    if (session.held) continue
+    if (session.serverId) {
+      let row: AccountRow | null
+      try {
+        row = await options.readRow(session.serverId)
+      } catch {
+        continue
+      }
+      await session.applyAccountRow(row)
+    }
+    await session.push()
+    if ((session.record.syncedRev ?? -1) >= session.record.rev) sent++
+    await session.close()
+  }
+  return sent
+}
+
+/** Clears the emergency slot once the store holds its revision of this
+ * draft or a later one; a later revision in the slot stays. */
+function clearEmergencyUpTo(storage: Storage | null, snapshot: DraftRecord) {
+  if (!storage) return
+  try {
+    const raw = storage.getItem(EMERGENCY_KEY)
+    if (!raw) return
+    const held = JSON.parse(raw) as { localId?: string; rev?: number }
+    if (held.localId === snapshot.localId && (held.rev ?? 0) <= snapshot.rev)
+      clearEmergency(snapshot.localId, storage)
+  } catch {
+    // A damaged slot is left for recovery to read.
+  }
+}

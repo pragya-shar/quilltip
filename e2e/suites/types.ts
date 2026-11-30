@@ -17,6 +17,8 @@ export type FixtureSuite = {
   config?: string
   /** Extra environment for the specs. */
   env: Record<string, string>
+  /** Extra environment for the server alone (its port, for one). */
+  serverEnv?: Record<string, string>
   /**
    * A shard of its own in `scripts/ci/shards.ts`, outside `@surfaces`: for
    * a suite too long to share the surfaces shard's time. That shard must

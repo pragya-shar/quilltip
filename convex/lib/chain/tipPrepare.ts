@@ -25,6 +25,7 @@ import {
   type PrepareTipItem,
 } from './submissionStore'
 import { tipFee } from './verify'
+import { readingForm } from '../readingForm'
 
 // ---------------------------------------------------------------------------
 // Error codes
@@ -813,7 +814,8 @@ export async function prepareTips(
   return preparedResponse(ctx, submission, chain, false)
 }
 
-function canonicalPassage(
+/** A line tip's passage, resolved on the article's reading form. */
+export function canonicalPassage(
   article: Doc<'articles'>,
   highlight: HighlightInput,
   itemIndex?: number
@@ -827,8 +829,16 @@ function canonicalPassage(
   ) {
     tipError('HIGHLIGHT_INVALID', 'The highlighted passage is not valid.', at)
   }
+  // Resolved on the reading form: the document the page cut the line from.
+  const form = readingForm(article.content)
+  if (!form)
+    tipError(
+      'HIGHLIGHT_INVALID',
+      'This article is too large to show, so a line in it cannot be tipped.',
+      at
+    )
   try {
-    return resolveCanonicalHighlightPassage(article.content, {
+    return resolveCanonicalHighlightPassage(form, {
       highlightText: highlight.text,
       startOffset: highlight.startOffset,
       endOffset: highlight.endOffset,

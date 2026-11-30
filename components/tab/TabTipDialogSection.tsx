@@ -60,6 +60,11 @@ export type TabTipDialogProps = TabTipTarget & {
   /** Closes the dialog after a result. */
   onDone?: () => void
   onAccepted?: (receiptId: string) => void
+  /**
+   * Moves to the dialog's wallet tip, keeping the amount and passage; it
+   * opens no wallet prompt. Offered where no quick tip can be made here.
+   */
+  onTipFromWallet?: () => void
 }
 
 function limitCopy(
@@ -104,6 +109,7 @@ export function TabTipDialogSection({
   onInvalidAmount,
   onDone,
   onAccepted,
+  onTipFromWallet,
   ...target
 }: TabTipDialogProps) {
   const tip = useTabTip(target)
@@ -287,6 +293,15 @@ export function TabTipDialogSection({
         <TabTipAvailabilityNotice
           availability={availability}
           manageHref={manageHref}
+          walletAction={
+            // This browser cannot hold a protected key (#764): the wallet
+            // tip below is the way, with the same amount.
+            availability.kind === 'key' &&
+            availability.device.kind === 'unprotected' &&
+            onTipFromWallet
+              ? { onClick: onTipFromWallet, label: TAB_TIP.tipFromWallet }
+              : undefined
+          }
         />
       )}
 

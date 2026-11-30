@@ -35,11 +35,13 @@ import {
   Account,
   Address,
   Contract,
+  StrKey,
   TransactionBuilder,
   nativeToScVal,
   scValToNative,
   xdr,
 } from '@stellar/stellar-sdk'
+import { Buffer } from 'buffer'
 import { internal } from '../_generated/api'
 import type { Doc, Id } from '../_generated/dataModel'
 import {
@@ -121,6 +123,9 @@ function stateDigest(
       account.settledUnindexed ?? '0',
       account.balanceEventId ?? null,
       account.settledSinceBalance,
+      // A gift that moved since the snapshot makes the read's gift stale.
+      account.gift ?? '0',
+      account.giftEventId ?? null,
     ],
     v: vouchers
       .map((row) => [
@@ -133,6 +138,24 @@ function stateDigest(
       .sort((x, y) => (String(x[0]) < String(y[0]) ? -1 : 1)),
   })
 }
+
+/**
+ * The reader's account and its contract now: what a `resume` must name
+ * before `run` goes on with it.
+ */
+export const resumeAccountOf = internalQuery({
+  args: { reader: v.string() },
+  handler: async (ctx, args) => {
+    const account = await tabAccountForReader(
+      ctx,
+      args.reader,
+      readChainEnv().chainEpoch
+    )
+    return account
+      ? { tabAccountId: account._id, tabContractId: account.tabContractId }
+      : null
+  },
+})
 
 /** Step 1: the account to reconcile, its pairs, and a digest of its state. */
 export const snapshot = internalQuery({
@@ -166,9 +189,32 @@ export const snapshot = internalQuery({
       })),
       /** Keys the server holds unmarked: the only marks worth reading. */
       unmarkedKeyIds: await unmarkedKeys(ctx, account._id),
+      hasGrants: await serverHasGrants(ctx, account),
     }
   },
 })
+
+/**
+ * Whether the server's copy shows that a grant reached this reader: a gift,
+ * a grant event handled (`grantSeenAt`, set only by the grant handlers; a
+ * reconciliation's own `giftEventId` does not count), or a granted key.
+ * Not covered: grant events missing from the server's copy together with a
+ * node that misreports the old code; and a revoked granted key keeps its
+ * mark, so it still counts.
+ */
+async function serverHasGrants(
+  ctx: QueryCtx,
+  account: Doc<'tabAccounts'>
+): Promise<boolean> {
+  if (BigInt(account.gift ?? '0') > BigInt(0)) return true
+  if (account.grantSeenAt !== undefined) return true
+  const granted = await ctx.db
+    .query('tabSessionKeys')
+    .withIndex('by_account_key', (q) => q.eq('tabAccountId', account._id))
+    .filter((q) => q.eq(q.field('granted'), true))
+    .first()
+  return granted !== null
+}
 
 async function unmarkedKeys(
   ctx: QueryCtx,
@@ -217,6 +263,14 @@ export type ChainRead = {
 /** View calls in one invocation of `run`; the rest continue in another. */
 export const CALLS_PER_RUN = 50
 
+/**
+ * Time one invocation spends on view calls before it continues in the next
+ * one. With one call in flight (`RPC_TIMEOUT_MS`) and the wait for the
+ * indexer (`INDEXER_WAIT_MS`) it stays below Convex's 10-minute action
+ * limit, so the invocation can still write its result line.
+ */
+export const READ_TIME_MS = 300_000
+
 /** Account reads that change, or pairs read before L0, before `run` stops. */
 export const READ_ATTEMPTS = 3
 
@@ -239,6 +293,12 @@ export type ReadProgress = {
    * work has neither; it reads as no gift and no marks.
    */
   grantViews?: boolean
+  /**
+   * The server's copy shows a gift, a gift event or a granted key: the Tab
+   * then cannot be the code from before grants, so missing grant views stop
+   * the read. Set from the snapshot at each step.
+   */
+  serverHasGrants?: boolean
 }
 
 export const NEW_READ: ReadProgress = {
@@ -263,35 +323,191 @@ const readProgressValidator = v.object({
   pairLedger: v.number(),
   restarts: v.number(),
   grantViews: v.optional(v.boolean()),
+  serverHasGrants: v.optional(v.boolean()),
 })
 
-/** A view call to a function the deployed contract does not have. */
-export function isMissingFunction(error: unknown): boolean {
-  const text = error instanceof Error ? error.message : String(error)
-  return /non-existent contract function/i.test(text)
+/** A view call the RPC refused: its text, ledger and diagnostic events. */
+export class ViewError extends Error {
+  constructor(
+    readonly method: string,
+    readonly rpcError: string,
+    readonly latestLedger: number,
+    readonly events: string[]
+  ) {
+    super(`${method}: ${rpcError}`)
+    this.name = 'ViewError'
+  }
+}
+
+const NO_FUNCTION = 'trying to invoke non-existent contract function'
+
+/** Whether a diagnostic event is the host's error for `method` missing on `contractId`. */
+function namesMissing(
+  event: string,
+  method: string,
+  contractId: string
+): boolean {
+  try {
+    const e = xdr.DiagnosticEvent.fromXDR(event, 'base64').event
+    if (!e.contractId) return false
+    const from = StrKey.encodeContract(
+      Buffer.from(
+        (e.contractId as unknown as { value: Uint8Array }).value ?? e.contractId
+      )
+    )
+    if (from !== contractId) return false
+    const body = e.body.v0
+    const topic = body.topics[0]
+    if (!topic || scValToNative(topic) !== 'error') return false
+    const data = scValToNative(body.data)
+    return (
+      Array.isArray(data) &&
+      data[0] === NO_FUNCTION &&
+      String(data[1]) === method
+    )
+  } catch {
+    return false
+  }
 }
 
 /**
- * A grant view (`gift`, `is_granted_key`), or null when the contract has
- * none: `p.grantViews` records the answer for the rest of the read.
+ * A view call that the host refused because the contract's code has no
+ * function `method`. The testnet RPC answers a simulation of `gift` on the
+ * Tab from before the grant work with `HostError: Error(WasmVm, MissingValue)`
+ * in `error`, and names the function in a diagnostic event of that Tab:
+ * `["trying to invoke non-existent contract function", "gift"]`. Both are
+ * required: the same error code also comes from other faults, and only the
+ * event names the contract. A missing storage entry is
+ * `Error(Storage, MissingValue)` and never matches.
+ */
+export function isMissingFunction(
+  error: unknown,
+  method: string,
+  contractId: string
+): boolean {
+  const text = error instanceof Error ? error.message : String(error)
+  if (!/Error\(WasmVm, MissingValue\)/.test(text)) return false
+  return (
+    error instanceof ViewError &&
+    error.events.some((e) => namesMissing(e, method, contractId))
+  )
+}
+
+/**
+ * Whether the contract is the Tab from before the grant work, after one
+ * grant view was refused as missing: `config` answers (the contract and
+ * its code are there) and the other grant view is refused as missing too.
+ * Anything else is a fault and the read stops, so a fault is never read as
+ * no gift.
+ */
+async function isPreGrantTab(
+  view: View,
+  missing: 'gift' | 'is_granted_key',
+  readerArg: xdr.ScVal,
+  contractId: string
+): Promise<boolean> {
+  let config: { codeHashes: string[] }
+  try {
+    config = await view('config', [])
+  } catch {
+    return false
+  }
+  // The answer must have run the code the setting names: its footprint
+  // reads that contract code.
+  if (!config.codeHashes.includes(PRE_GRANT_TAB_WASM)) {
+    throw new Error(
+      `The Tab has no grant views, but its config answer did not run the code ${PRE_GRANT_TAB_WASM.slice(0, 8)}…; the read stops.`
+    )
+  }
+  try {
+    if (missing === 'gift') {
+      await view('is_granted_key', [
+        readerArg,
+        nativeToScVal(0, { type: 'u32' }),
+      ])
+    } else {
+      await view('gift', [readerArg])
+    }
+    return false
+  } catch (error) {
+    const other = missing === 'gift' ? 'is_granted_key' : 'gift'
+    return isMissingFunction(error, other, contractId)
+  }
+}
+
+/**
+ * SHA-256 of the Tab's Wasm from before the grant work (the deployed
+ * testnet code; `contracts/tab/testdata/tab_v3_2773ff1e.wasm`).
+ */
+export const PRE_GRANT_TAB_WASM =
+  '2773ff1ef9c979a69f3977056da0a7339b600c620c9e1b44cdfd1ecc96cc207f'
+
+/**
+ * Whether the operator declared that the Tab runs the code from before the
+ * grant work: `TAB_PRE_GRANT_WASM` is exactly `PRE_GRANT_TAB_WASM`. Only
+ * then may missing grant views read as no gift and no marks; otherwise the
+ * read stops. Unset it before the Tab is upgraded, so that an RPC answer
+ * from the old code after the upgrade can never lift a fence.
+ */
+export function preGrantTabDeclared(): boolean {
+  return process.env.TAB_PRE_GRANT_WASM?.trim() === PRE_GRANT_TAB_WASM
+}
+
+/**
+ * A grant view (`gift`, `is_granted_key`), or null when the contract is the
+ * Tab from before the grant work (`isPreGrantTab`, checked once per read,
+ * and `preGrantTabDeclared`): `p.grantViews` records the answer for the
+ * rest of the read.
  */
 async function grantView(
   view: View,
   p: ReadProgress,
   method: 'gift' | 'is_granted_key',
-  args: xdr.ScVal[]
+  args: xdr.ScVal[],
+  contractId: string
 ): Promise<{ value: unknown; ledger: number } | null> {
   if (p.grantViews === false) return null
   try {
     const read = await view(method, args)
+    if (p.grantViews === undefined && preGrantTabDeclared()) {
+      // The Tab answers the grant views, so it runs newer code, while the
+      // setting still says it does not: unset TAB_PRE_GRANT_WASM.
+      console.error(
+        JSON.stringify({
+          code: 'CHAIN_TAB_PRE_GRANT_WASM_STALE',
+          method,
+          contractId,
+        })
+      )
+    }
     p.grantViews = true
     return read
   } catch (error) {
-    if (p.grantViews === undefined && isMissingFunction(error)) {
-      p.grantViews = false
-      return null
+    if (
+      p.grantViews === undefined &&
+      isMissingFunction(error, method, contractId)
+    ) {
+      requirePreGrantDeclared()
+      if (p.serverHasGrants) {
+        throw new Error(
+          "The Tab answers that it has no grant views, but the server's copy of this reader shows a gift or a granted key; the read stops."
+        )
+      }
+      if (await isPreGrantTab(view, method, args[0]!, contractId)) {
+        p.grantViews = false
+        return null
+      }
     }
     throw error
+  }
+}
+
+/** Stops the read unless `preGrantTabDeclared`. */
+function requirePreGrantDeclared(): void {
+  if (!preGrantTabDeclared()) {
+    throw new Error(
+      `The Tab has no grant views and TAB_PRE_GRANT_WASM is not ${PRE_GRANT_TAB_WASM.slice(0, 8)}… (the code from before them); the read stops.`
+    )
   }
 }
 
@@ -301,7 +517,7 @@ async function viewAt(
   contractId: string,
   method: string,
   args: xdr.ScVal[]
-): Promise<{ value: unknown; ledger: number }> {
+): Promise<{ value: unknown; ledger: number; codeHashes: string[] }> {
   const tx = new TransactionBuilder(new Account(VIEW_SOURCE, '0'), {
     fee: '100',
     networkPassphrase: passphrase,
@@ -311,27 +527,59 @@ async function viewAt(
     .build()
   const result = await rpc.simulateTransaction(tx.toXdr())
   if (result.error || !result.retvalXdr) {
-    throw new Error(`${method}: ${result.error ?? 'no return value'}`)
+    throw new ViewError(
+      method,
+      result.error ?? 'no return value',
+      result.latestLedger,
+      result.events ?? []
+    )
   }
   return {
     value: scValToNative(xdr.ScVal.fromXdr(result.retvalXdr, 'base64')),
     ledger: result.latestLedger,
+    codeHashes: codeHashesOf(result.transactionData ?? null),
+  }
+}
+
+/**
+ * The contract code hashes (lowercase hex) a simulation's footprint reads:
+ * the code the contract ran. Empty when the answer carries no footprint.
+ */
+export function codeHashesOf(transactionData: string | null): string[] {
+  if (!transactionData) return []
+  try {
+    const data = xdr.SorobanTransactionData.fromXDR(transactionData, 'base64')
+    const footprint = data.resources.footprint
+    return [...footprint.readOnly, ...footprint.readWrite]
+      .filter((key) => key.type === 'contractCode')
+      .map((key) =>
+        Buffer.from(
+          (
+            key as unknown as {
+              contractCode: { hash: { toXDR(): Uint8Array } }
+            }
+          ).contractCode.hash.toXDR()
+        ).toString('hex')
+      )
+  } catch {
+    return []
   }
 }
 
 type View = (
   method: string,
   args: xdr.ScVal[]
-) => Promise<{ value: unknown; ledger: number }>
+) => Promise<{ value: unknown; ledger: number; codeHashes: string[] }>
 
 /** `account(reader)` and `gift(reader)`, or null when their ledgers differ. */
 async function readAccountAndGift(
   view: View,
   readerArg: xdr.ScVal,
-  p: ReadProgress
+  p: ReadProgress,
+  contractId: string
 ): Promise<{ ledger: number; balance: string; gift: string } | null> {
   const account = await view('account', [readerArg])
-  const gift = await grantView(view, p, 'gift', [readerArg])
+  const gift = await grantView(view, p, 'gift', [readerArg], contractId)
   if (gift && account.ledger !== gift.ledger) return null
   const value = account.value as { balance?: bigint } | null | undefined
   return {
@@ -349,11 +597,26 @@ function restart(p: ReadProgress): ReadProgress {
     throw new Error('The chain moved during every read; try again.')
   }
   return {
-    ...p,
+    ...forgetCodeDecision(p),
     start: null,
     paid: [],
     pairLedger: 0,
     restarts: p.restarts + 1,
+  }
+}
+
+/**
+ * The progress with no decision on whether the contract has the grant
+ * views: the next read asks again. Marks skipped because the views were
+ * missing are read again too, so a key granted under newer code is never
+ * left unmarked. Used at a restart and when a read resumes in another
+ * invocation (a decision never crosses invocations).
+ */
+export function forgetCodeDecision(p: ReadProgress): ReadProgress {
+  return {
+    ...p,
+    ...(p.grantViews === false ? { marksRead: 0, granted: [] } : {}),
+    grantViews: undefined,
   }
 }
 
@@ -378,23 +641,35 @@ export async function advanceRead(
   pairs: Pair[],
   unmarkedKeyIds: number[],
   progress: ReadProgress,
-  budget: number = CALLS_PER_RUN
+  budget: number = CALLS_PER_RUN,
+  /** Epoch ms after which no new call starts (`READ_TIME_MS`). */
+  deadline: number = Infinity,
+  /** The server's copy shows a gift, a gift event or a granted key. */
+  hasGrants: boolean = false
 ): Promise<{ progress: ReadProgress } | { read: ChainRead }> {
   if (budget < 2) throw new Error('advanceRead: the budget is below 2 calls')
   let calls = 0
+  const timeLeft = () => Date.now() < deadline
   const view: View = (method, args) => {
     calls++
     return viewAt(rpc, chain.passphrase, tabContractId, method, args)
   }
   const readerArg = new Address(reader).toScVal()
-  const p: ReadProgress = { ...progress, granted: [...progress.granted] }
+  const p: ReadProgress = {
+    ...progress,
+    granted: [...progress.granted],
+    serverHasGrants: hasGrants,
+  }
 
-  while (p.marksRead < unmarkedKeyIds.length && calls < budget) {
+  while (p.marksRead < unmarkedKeyIds.length && calls < budget && timeLeft()) {
     const keyId = unmarkedKeyIds[p.marksRead]!
-    const read = await grantView(view, p, 'is_granted_key', [
-      readerArg,
-      nativeToScVal(keyId, { type: 'u32' }),
-    ])
+    const read = await grantView(
+      view,
+      p,
+      'is_granted_key',
+      [readerArg, nativeToScVal(keyId, { type: 'u32' })],
+      tabContractId
+    )
     // A contract without the grant views marks no key.
     if (!read) {
       p.marksRead = unmarkedKeyIds.length
@@ -406,13 +681,13 @@ export async function advanceRead(
   if (p.marksRead < unmarkedKeyIds.length) return { progress: p }
 
   if (!p.start) {
-    if (budget - calls < 2) return { progress: p }
-    const start = await readAccountAndGift(view, readerArg, p)
+    if (budget - calls < 2 || !timeLeft()) return { progress: p }
+    const start = await readAccountAndGift(view, readerArg, p, tabContractId)
     if (!start) return { progress: restart(p) }
     p.start = start
   }
 
-  while (p.paid.length < pairs.length && calls < budget) {
+  while (p.paid.length < pairs.length && calls < budget && timeLeft()) {
     const pair = pairs[p.paid.length]!
     const read = await view('paid', [
       readerArg,
@@ -428,8 +703,27 @@ export async function advanceRead(
   }
   if (p.paid.length < pairs.length) return { progress: p }
 
-  if (budget - calls < 2) return { progress: p }
-  const end = await readAccountAndGift(view, readerArg, p)
+  const closing = p.grantViews === false ? 3 : 2
+  if (budget - calls < closing || !timeLeft()) return { progress: p }
+  const end = await readAccountAndGift(view, readerArg, p, tabContractId)
+  // Read as a Tab without the grant views: that holds only if `gift` is
+  // still missing at or after the closing read's ledger. A contract
+  // upgraded since answers it, and a node behind the closing ledger proves
+  // nothing; either way the reads start again.
+  if (end && p.grantViews === false) {
+    // The setting is checked again at the close: unset meanwhile, the read
+    // stops.
+    requirePreGrantDeclared()
+    try {
+      await view('gift', [readerArg])
+      return { progress: restart(p) }
+    } catch (error) {
+      if (!isMissingFunction(error, 'gift', tabContractId)) throw error
+      if (!(error instanceof ViewError) || error.latestLedger < end.ledger) {
+        return { progress: restart(p) }
+      }
+    }
+  }
   if (
     !end ||
     end.ledger < p.pairLedger ||
@@ -485,14 +779,19 @@ export type ReconcileResult =
         | 'MISSING_READ'
         | 'MISMATCH_PAID'
         | 'BALANCE_MISMATCH'
+        | 'RESUME_MISMATCH'
       detail: string
     }
   | {
-      /** `run` read part of the chain and continues in another invocation. */
+      /**
+       * `run` read part of the chain: call it again with `resume` (a dry
+       * run's caller does; `runApply` schedules it for an applying run).
+       */
       status: 'continuing'
       invocation: number
       marksRead: number
       pairsRead: number
+      resume: Resume
     }
   | {
       status: 'nothing_to_do' | 'dry_run' | 'applied'
@@ -519,6 +818,9 @@ function namesReader(
     eventReader(row) === account.readerAddress
   )
 }
+
+/** `pending` or `error` events one reconciliation reads, per state. */
+export const UNHANDLED_SCAN = 5000
 
 const refuse = (
   reason: Extract<ReconcileResult, { status: 'refused' }>['reason'],
@@ -595,18 +897,37 @@ export const reconcile = internalMutation({
         `The indexer has not applied ledger ${L} (cursor ${cursor?.lastLedger ?? 'none'}).`
       )
     }
+    // A `pending` event at or before L is missing from the state the read
+    // is compared with. An `error` event of the reader blocks at any ledger:
+    // part of its writes may stand, and lifting the fence would let tips go
+    // on against a mirror that lacks it. A full page that names no such
+    // event refuses too, since an event past the page could.
     for (const handled of ['pending', 'error'] as const) {
+      // Only this account's epoch and Tab: events of an old epoch or of
+      // another contract can never name this account.
       const rows = await ctx.db
         .query('chainEvents')
-        .withIndex('by_handled', (q) => q.eq('handled', handled))
-        .take(1000)
+        .withIndex('by_handled_contract', (q) =>
+          q
+            .eq('handled', handled)
+            .eq('chainEpoch', account.chainEpoch)
+            .eq('contractId', account.tabContractId)
+        )
+        .take(UNHANDLED_SCAN)
       const blocking = rows.find(
-        (row) => row.ledger <= L && namesReader(row, account)
+        (row) =>
+          (handled === 'error' || row.ledger <= L) && namesReader(row, account)
       )
       if (blocking) {
         return refuse(
           'EVENTS_UNHANDLED',
           `Event ${blocking.eventId} (${blocking.type}) is ${handled}; dispatch it first.`
+        )
+      }
+      if (rows.length === UNHANDLED_SCAN) {
+        return refuse(
+          'EVENTS_UNHANDLED',
+          `More than ${UNHANDLED_SCAN} events are ${handled}; resolve them first.`
         )
       }
     }
@@ -899,9 +1220,41 @@ type Snapshot = {
   pairs: Pair[]
   /** Keys the server holds unmarked: the only marks worth reading. */
   unmarkedKeyIds: number[]
+  /** The server's copy shows a gift, a gift event or a granted key. */
+  hasGrants?: boolean
 }
 
 type Continuing = Extract<ReconcileResult, { status: 'continuing' }>
+
+/** Where a read that goes on in another invocation of `run` continues. */
+type Resume = {
+  snapshot: Snapshot
+  progress: ReadProgress
+  invocation: number
+  /** Snapshots taken before this one (`RECONCILE_ATTEMPTS`). */
+  attempt: number
+  /** The pair limit of the run it continues; a call must repeat it. */
+  scope: { keyId?: number; writer?: string }
+}
+
+const resumeValidator = v.object({
+  snapshot: v.object({
+    tabAccountId: v.id('tabAccounts'),
+    readerAddress: v.string(),
+    tabContractId: v.string(),
+    digest: v.string(),
+    pairs: v.array(pairValidator),
+    unmarkedKeyIds: v.array(v.number()),
+    hasGrants: v.optional(v.boolean()),
+  }),
+  progress: readProgressValidator,
+  invocation: v.number(),
+  attempt: v.number(),
+  scope: v.object({
+    keyId: v.optional(v.number()),
+    writer: v.optional(v.string()),
+  }),
+})
 
 export type ReconcileSteps = {
   snapshot: () => Promise<Snapshot | null>
@@ -956,13 +1309,16 @@ export async function reconcileWhenIndexed(
     attempts: RECONCILE_ATTEMPTS,
   }
 ): Promise<ReconcileResult> {
-  const deadline = steps.now() + limits.waitMs
+  // The wait for the indexer starts when the first read is in, so a slow
+  // read does not use it up.
+  let deadline: number | null = null
   let result: ReconcileResult = refuse('NOT_FOUND', 'No attempt was made.')
   for (let attempt = 0; attempt < limits.attempts; attempt++) {
     const snap = await steps.snapshot()
     if (!snap) return refuse('NOT_FOUND', 'No tab account for this reader.')
     const read = await steps.readChain(snap)
     if ('status' in read) return read
+    deadline ??= steps.now() + limits.waitMs
     for (;;) {
       const covered = await steps.coveredLedger()
       if (covered === null || covered >= read.ledger) break
@@ -984,13 +1340,14 @@ export async function reconcileWhenIndexed(
  *   bunx convex run chain/tabReconcile:run '{"reader":"G…"}'
  *   bunx convex run chain/tabReconcile:run '{"reader":"G…","apply":true,"note":"…"}'
  *
- * `keyId` and `writer` limit it to one pair. Without `apply` it is a dry run.
- * One invocation makes at most `CALLS_PER_RUN` view calls. A reader with
- * more keys and pairs returns `continuing`, and the read goes on in a
- * scheduled invocation from the same snapshot; the result of the last one
- * is in the function logs (`tabReconcile.run result`). The invocation that
- * finishes the read can take up to `INDEXER_WAIT_MS` while it waits for the
- * indexer.
+ * `keyId` and `writer` limit it to one pair. Without `apply` it is a dry run
+ * and writes nothing. One invocation makes at most `CALLS_PER_RUN` view
+ * calls and never schedules anything. A reader with more keys and pairs
+ * gets `continuing` with a `resume` value: call `run` again with the same
+ * arguments plus that `resume`, until another status comes back. For an
+ * applying run, `runApply` does that through the scheduler. The invocation
+ * that finishes the read can take up to `INDEXER_WAIT_MS` while it waits
+ * for the indexer.
  */
 export const run = internalAction({
   args: {
@@ -999,54 +1356,100 @@ export const run = internalAction({
     writer: v.optional(v.string()),
     apply: v.optional(v.boolean()),
     note: v.optional(v.string()),
-    /** Set by `run` itself when it continues a read. */
-    resume: v.optional(
-      v.object({
-        snapshot: v.object({
-          tabAccountId: v.id('tabAccounts'),
-          readerAddress: v.string(),
-          tabContractId: v.string(),
-          digest: v.string(),
-          pairs: v.array(pairValidator),
-          unmarkedKeyIds: v.array(v.number()),
-        }),
-        progress: readProgressValidator,
-        invocation: v.number(),
-        /** Snapshots taken before this one (`RECONCILE_ATTEMPTS`). */
-        attempt: v.number(),
-      })
-    ),
+    /** The `resume` of the previous invocation's `continuing` answer. */
+    resume: v.optional(resumeValidator),
   },
   handler: async (ctx, args): Promise<ReconcileResult> => {
-    const chain = readChainEnv()
-    const rpc = createBackendRpcClient()
+    const startedAt = Date.now()
     const resume = args.resume
+    // A refused resume ends a chain (runApply) in a later invocation, so it
+    // writes the result line too: every result after the first invocation
+    // is in the logs.
+    const mismatch = (detail: string): ReconcileResult => {
+      const result: ReconcileResult = {
+        status: 'refused',
+        reason: 'RESUME_MISMATCH',
+        detail,
+      }
+      console.log(
+        'tabReconcile.run result',
+        JSON.stringify({
+          reader: args.reader,
+          invocation: (resume?.invocation ?? 0) + 1,
+          result,
+        })
+      )
+      return result
+    }
+    // A resume continues one read: the same reader and the same pair limit.
+    if (
+      resume &&
+      (resume.snapshot.readerAddress !== args.reader ||
+        resume.scope.keyId !== args.keyId ||
+        resume.scope.writer !== args.writer)
+    ) {
+      return mismatch(
+        'The resume value belongs to another reader or pair limit.'
+      )
+    }
     const invocation = (resume?.invocation ?? 0) + 1
+    let chain: ChainEnv
+    let rpc: RpcClient
+    try {
+      chain = readChainEnv()
+      rpc = createBackendRpcClient()
+    } catch (error) {
+      console.log(
+        'tabReconcile.run result',
+        JSON.stringify({
+          reader: args.reader,
+          invocation,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      )
+      throw error
+    }
+    // It must also name the reader's account and contract as they are now:
+    // a value of another account, or from before a restore, goes no further.
+    if (resume) {
+      const now = await ctx.runQuery(
+        internal.chain.tabReconcile.resumeAccountOf,
+        { reader: args.reader }
+      )
+      if (
+        !now ||
+        now.tabAccountId !== resume.snapshot.tabAccountId ||
+        now.tabContractId !== resume.snapshot.tabContractId
+      ) {
+        return mismatch(
+          "The resume value does not name the reader's account and contract."
+        )
+      }
+    }
     // A snapshot after the first is a new attempt; reads in one invocation
     // after the first wait for the next invocation, so it keeps its budget.
     let attempt = resume?.attempt ?? 0
     let snapshots = 0
     let reads = 0
-    const continueWith = async (
+    const continueWith = (
       snap: Snapshot,
       progress: ReadProgress
-    ): Promise<Continuing> => {
-      await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.run, {
-        reader: args.reader,
-        // A run limited to one pair stays limited to it.
-        ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
-        ...(args.writer !== undefined ? { writer: args.writer } : {}),
-        ...(args.apply !== undefined ? { apply: args.apply } : {}),
-        ...(args.note ? { note: args.note } : {}),
-        resume: { snapshot: snap, progress, invocation, attempt },
-      })
-      return {
-        status: 'continuing',
+    ): Continuing => ({
+      status: 'continuing',
+      invocation,
+      marksRead: progress.marksRead,
+      pairsRead: progress.paid.length,
+      resume: {
+        snapshot: snap,
+        progress,
         invocation,
-        marksRead: progress.marksRead,
-        pairsRead: progress.paid.length,
-      }
-    }
+        attempt,
+        scope: {
+          ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
+          ...(args.writer !== undefined ? { writer: args.writer } : {}),
+        },
+      },
+    })
     let result: ReconcileResult
     try {
       result = await reconcileWhenIndexed(
@@ -1071,6 +1474,7 @@ export const run = internalAction({
                   digest: snap.digest,
                   pairs: snap.pairs,
                   unmarkedKeyIds: snap.unmarkedKeyIds,
+                  hasGrants: snap.hasGrants,
                 }
               : null
           },
@@ -1078,7 +1482,7 @@ export const run = internalAction({
             reads++
             const from =
               reads === 1 && snapshots === 1 && resume
-                ? resume.progress
+                ? forgetCodeDecision(resume.progress)
                 : NEW_READ
             if (reads > 1) return continueWith(snap, from)
             const step = await advanceRead(
@@ -1088,7 +1492,10 @@ export const run = internalAction({
               snap.readerAddress,
               snap.pairs,
               snap.unmarkedKeyIds,
-              from
+              from,
+              CALLS_PER_RUN,
+              startedAt + READ_TIME_MS,
+              snap.hasGrants === true
             )
             return 'progress' in step
               ? continueWith(snap, step.progress)
@@ -1135,6 +1542,336 @@ export const run = internalAction({
         'tabReconcile.run result',
         JSON.stringify({ reader: args.reader, invocation, result })
       )
+    }
+    return result
+  },
+})
+
+/** Automatic reconciliations of one fence before it is left to an operator. */
+export const AUTO_TRIES = 6
+/** The wait after the first automatic try; it doubles after each later one. */
+export const AUTO_BACKOFF_MS = 10 * 60 * 1000
+/** Readers one `reconcileFenced` call starts. */
+export const AUTO_PER_CALL = 5
+/**
+ * How long an automatic try holds its fence from the next try
+ * (`orderFence.autoRunUntil`). Each invocation of the try renews the hold;
+ * the try's end releases it. One invocation lasts at most about 6 minutes.
+ */
+export const AUTO_HOLD_MS = 15 * 60 * 1000
+/**
+ * Due fences of the current network and chain epoch one call reads, the
+ * earliest due first. A full page is logged
+ * (`CHAIN_TAB_FENCE_AUTO_BACKLOG`): fences wait longer than their backoff.
+ */
+export const AUTO_SCAN = 100
+
+type OrderFence = NonNullable<Doc<'tabAccounts'>['orderFence']>
+
+/**
+ * When the next automatic try of a fence is due after `tries` tries (at
+ * least one), the last started at `at`; 0 when no try is left.
+ */
+export function nextAutoDue(tries: number, at: number): number {
+  if (tries >= AUTO_TRIES) return 0
+  return at + AUTO_BACKOFF_MS * 2 ** (tries - 1)
+}
+
+/**
+ * When a fence's next automatic try is due (0: no try left). A fence
+ * written before due times gets it from its tries; untried, it is due.
+ */
+export function autoDueOf(fence: OrderFence): number {
+  if (fence.autoDue !== undefined) return fence.autoDue
+  const tries = fence.autoTries ?? 0
+  if (tries === 0) return Math.max(fence.since, 1)
+  return nextAutoDue(tries, fence.autoAt ?? 0)
+}
+
+/** Whether an automatic reconciliation of this fence is due at `now`. */
+export function autoReconcileDue(fence: OrderFence, now: number): boolean {
+  if (fence.autoRunUntil !== undefined && fence.autoRunUntil > now) {
+    return false
+  }
+  const due = autoDueOf(fence)
+  return due > 0 && due <= now
+}
+
+/**
+ * Cron: starts `runApply` for fenced readers of the current network and
+ * chain epoch whose next try is due (`orderFence.autoDue`), the earliest
+ * due first, at most `AUTO_PER_CALL` a call, each fence at most
+ * `AUTO_TRIES` times with a doubling wait. A fence whose try still runs
+ * (`autoRunUntil`) waits for that try. A reconciliation refuses what it
+ * cannot prove and then writes nothing, so a try that is refused (an event
+ * of the reader still `pending` or `error`, an account that moved) only
+ * leaves the fence. The try is counted on the fence before `run` starts.
+ * `chain/indexer:returnErrors` gives a fence its tries back. Accounts
+ * marked `reconcileRequired` alone are left to an operator. A fence with
+ * no due time (written before due times) is read in a second range and
+ * gets one.
+ * It runs only while `TAB_FENCE_AUTO_RECONCILE` is exactly `on`; unset, it
+ * starts nothing.
+ */
+export const reconcileFenced = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    if (process.env.TAB_FENCE_AUTO_RECONCILE?.trim() !== 'on') {
+      return { off: true, started: [] as string[] }
+    }
+    const started: string[] = []
+    const anyFenced = await ctx.db
+      .query('tabAccounts')
+      .withIndex('by_order_fence', (q) => q.gt('orderFence.since', 0))
+      .first()
+    if (!anyFenced) return { off: false, started }
+    const chain = readChainEnv()
+    const now = Date.now()
+    const due = await ctx.db
+      .query('tabAccounts')
+      .withIndex('by_epoch_auto_due', (q) =>
+        q
+          .eq('network', chain.network)
+          .eq('chainEpoch', chain.chainEpoch)
+          .gt('orderFence.autoDue', 0)
+          .lte('orderFence.autoDue', now)
+      )
+      .take(AUTO_SCAN)
+    const undated = await ctx.db
+      .query('tabAccounts')
+      .withIndex('by_epoch_auto_due', (q) =>
+        q
+          .eq('network', chain.network)
+          .eq('chainEpoch', chain.chainEpoch)
+          .eq('orderFence.autoDue', undefined)
+          .gt('orderFence.since', 0)
+      )
+      .take(AUTO_SCAN)
+    for (const account of [...due, ...undated]) {
+      const fence = account.orderFence
+      if (!fence) continue
+      if (started.length >= AUTO_PER_CALL || !autoReconcileDue(fence, now)) {
+        // Leave the due range until the try that runs ends; give a fence
+        // from before due times its due time.
+        const dueAt = autoDueOf(fence)
+        const held =
+          fence.autoRunUntil !== undefined && fence.autoRunUntil > now
+        const next =
+          held && dueAt !== 0 ? Math.max(dueAt, fence.autoRunUntil!) : dueAt
+        if (next !== fence.autoDue) {
+          await ctx.db.patch(account._id, {
+            orderFence: { ...fence, autoDue: next },
+          })
+        }
+        continue
+      }
+      const tries = (fence.autoTries ?? 0) + 1
+      await ctx.db.patch(account._id, {
+        orderFence: {
+          ...fence,
+          autoTries: tries,
+          autoAt: now,
+          autoDue: nextAutoDue(tries, now),
+          autoRunUntil: now + AUTO_HOLD_MS,
+          autoRunStart: now,
+        },
+      })
+      await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.runApply, {
+        reader: account.readerAddress,
+        automatic: true,
+        autoRunStart: now,
+        ...(tries === AUTO_TRIES ? { lastTry: true } : {}),
+        note: `automatic, order fence ${fence.reason}, try ${tries}`,
+      })
+      started.push(account.readerAddress)
+    }
+    if (due.length === AUTO_SCAN) {
+      console.error(
+        JSON.stringify({ code: 'CHAIN_TAB_FENCE_AUTO_BACKLOG', AUTO_SCAN })
+      )
+    }
+    return { off: false, started }
+  },
+})
+
+/**
+ * Renews (`until`) or releases (no `until`) the hold of the automatic try
+ * that started at `autoRunStart` on the reader's fence (internal; `runApply`
+ * calls it). A fence the try lifted, one with no hold, or one held by a try
+ * that started at another time is left as it is.
+ */
+export const holdAutoRun = internalMutation({
+  args: {
+    reader: v.string(),
+    autoRunStart: v.number(),
+    until: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const chain = readChainEnv()
+    const accounts = await ctx.db
+      .query('tabAccounts')
+      .withIndex('by_reader', (q) => q.eq('readerAddress', args.reader))
+      .collect()
+    for (const account of accounts) {
+      if (
+        account.network !== chain.network ||
+        account.chainEpoch !== chain.chainEpoch
+      ) {
+        continue
+      }
+      const fence = account.orderFence
+      if (!fence || fence.autoRunUntil === undefined) continue
+      if (fence.autoRunStart !== args.autoRunStart) continue
+      const { autoRunUntil: _held, autoRunStart: _try, ...rest } = fence
+      await ctx.db.patch(account._id, {
+        orderFence:
+          args.until === undefined
+            ? rest
+            : {
+                ...rest,
+                autoRunUntil: args.until,
+                autoRunStart: args.autoRunStart,
+              },
+      })
+    }
+  },
+})
+
+/**
+ * Before a rollback to code from before the automatic reconciliation
+ * (internal): removes `orderFence.autoTries`, `autoAt`, `autoDue`,
+ * `autoRunUntil` and `autoRunStart` from fenced accounts, which older code refuses when its
+ * schema is pushed. The
+ * fence itself stays. Without `apply` it is a dry run that counts them.
+ * One page per call; repeat with `cursor` until `isDone`.
+ *
+ *   bunx convex run chain/tabReconcile:clearAutoTries '{}'
+ *   bunx convex run chain/tabReconcile:clearAutoTries '{"apply":true}'
+ */
+export const clearAutoTries = internalMutation({
+  args: {
+    apply: v.optional(v.boolean()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+  },
+  handler: async (ctx, args) => {
+    const page = await ctx.db
+      .query('tabAccounts')
+      .withIndex('by_order_fence', (q) => q.gt('orderFence.since', 0))
+      .paginate({ numItems: 500, cursor: args.cursor ?? null })
+    let withFields = 0
+    for (const account of page.page) {
+      const fence = account.orderFence
+      if (!fence) continue
+      if (
+        fence.autoTries === undefined &&
+        fence.autoAt === undefined &&
+        fence.autoDue === undefined &&
+        fence.autoRunUntil === undefined &&
+        fence.autoRunStart === undefined
+      ) {
+        continue
+      }
+      withFields++
+      if (args.apply === true) {
+        await ctx.db.patch(account._id, {
+          orderFence: { since: fence.since, reason: fence.reason },
+        })
+      }
+    }
+    return {
+      apply: args.apply === true,
+      fenced: page.page.length,
+      withFields,
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    }
+  },
+})
+
+/**
+ * An applying reconciliation of any size (internal):
+ *
+ *   bunx convex run chain/tabReconcile:runApply '{"reader":"G…","note":"…"}'
+ *
+ * Runs `run` with `apply` and, while it answers `continuing`, schedules
+ * itself with that `resume`, so a read with more keys and pairs than one
+ * invocation goes on from the same snapshot. A run limited to one pair
+ * (`keyId`, `writer`) stays limited to it. The last invocation's result is
+ * in the function logs (`tabReconcile.run result`).
+ */
+export const runApply = internalAction({
+  args: {
+    reader: v.string(),
+    keyId: v.optional(v.number()),
+    writer: v.optional(v.string()),
+    note: v.optional(v.string()),
+    /**
+     * Started by `reconcileFenced`: the first invocation's result goes to
+     * the logs too (`run` logs the later ones), since nobody reads it.
+     */
+    automatic: v.optional(v.boolean()),
+    /** The fence's last automatic try: its failure is logged as an alert. */
+    lastTry: v.optional(v.boolean()),
+    /** When the automatic try started: only its own hold is renewed or released. */
+    autoRunStart: v.optional(v.number()),
+    resume: v.optional(resumeValidator),
+  },
+  handler: async (ctx, args): Promise<ReconcileResult> => {
+    const { automatic, lastTry, autoRunStart, ...rest } = args
+    const lastTryFailed = () =>
+      console.error(
+        JSON.stringify({
+          code: 'CHAIN_TAB_FENCE_AUTO_LAST_TRY',
+          reader: args.reader,
+        })
+      )
+    // An automatic try releases its hold on the fence when it ends.
+    const release = async () => {
+      if (automatic && autoRunStart !== undefined) {
+        await ctx.runMutation(internal.chain.tabReconcile.holdAutoRun, {
+          reader: args.reader,
+          autoRunStart,
+        })
+      }
+    }
+    let result: ReconcileResult
+    try {
+      result = await ctx.runAction(internal.chain.tabReconcile.run, {
+        ...rest,
+        apply: true,
+      })
+    } catch (error) {
+      if (lastTry) lastTryFailed()
+      await release()
+      throw error
+    }
+    if (automatic && !args.resume && result.status !== 'continuing') {
+      console.log(
+        'tabReconcile.run result',
+        JSON.stringify({ reader: args.reader, invocation: 1, result })
+      )
+    }
+    if (lastTry && result.status === 'refused') lastTryFailed()
+    if (result.status !== 'continuing') {
+      await release()
+    } else {
+      if (automatic && autoRunStart !== undefined) {
+        await ctx.runMutation(internal.chain.tabReconcile.holdAutoRun, {
+          reader: args.reader,
+          autoRunStart,
+          until: Date.now() + AUTO_HOLD_MS,
+        })
+      }
+      await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.runApply, {
+        reader: args.reader,
+        ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
+        ...(args.writer !== undefined ? { writer: args.writer } : {}),
+        ...(args.note ? { note: args.note } : {}),
+        ...(automatic ? { automatic: true } : {}),
+        ...(autoRunStart !== undefined ? { autoRunStart } : {}),
+        ...(lastTry ? { lastTry: true } : {}),
+        resume: result.resume,
+      })
     }
     return result
   },
@@ -1206,6 +1943,8 @@ async function reconcileRequired(ctx: QueryCtx, limit: number) {
       ledger: account.reconcileRequired?.ledger ?? null,
       /** Why the account is fenced (`orderFence.reason`), or null. */
       fence: account.orderFence?.reason ?? null,
+      /** Automatic reconciliations started for the fence (`reconcileFenced`). */
+      autoTries: account.orderFence?.autoTries ?? 0,
       since: Math.min(
         account.reconcileRequired?.since ?? Infinity,
         account.orderFence?.since ?? Infinity

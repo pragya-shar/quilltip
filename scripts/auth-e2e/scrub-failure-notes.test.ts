@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import { spawn, spawnSync } from 'child_process'
 import { randomBytes } from 'crypto'
 import {
@@ -14,6 +14,11 @@ import {
 import { tmpdir } from 'os'
 import { join, relative } from 'path'
 import { copyCleanNotes, type SuiteSecrets } from './scrub-failure-notes'
+
+// Each test runs the CI step in its own Bun process: at most 0.15 s at load
+// 19 (2026-11-28). The ceiling is for a busy machine; a hung step stops at
+// the step's own 10 s limit.
+vi.setConfig({ testTimeout: 15_000 })
 
 /**
  * CI uploads the sign-in suite's failure notes only from the folder this
@@ -90,7 +95,10 @@ function readFileSyncSafe(path: string) {
 function step(output: string, clean: string, secretsFile: string) {
   const run = spawnSync('bun', [SCRIPT, output, clean, secretsFile], {
     encoding: 'utf8',
+    // spawnSync blocks the test's own timeout, so a hung step ends here.
+    timeout: 10_000,
   })
+  if (run.error) throw run.error
   const uploaded =
     run.status === 0
       ? filesUnder(clean)

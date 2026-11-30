@@ -39,6 +39,7 @@ import {
 import { useReadingPosition } from '@/hooks/read/useReadingPosition'
 import { useResumedIntent } from '@/hooks/read/useResumedIntent'
 import { takeLiveArrival } from './liveArrival'
+import { holdBandIn, loadMotion, type BandHold } from './bandHold'
 import { paintPassages, type PaintedSpan } from './paintPassages'
 import { READ_BODY_ID, READ_KEYS_ID, READ_MARGIN_ID } from './readIds'
 import type { IslandArticle } from './readModel'
@@ -55,6 +56,13 @@ export type ChosenLine = ChosenPassage & { anchor: string | null }
 export type LineEngineApi = {
   clear(): void
   keepInView(span: PaintedSpan): void
+  /**
+   * Holds the band under a drawn line while a tip is on its way
+   * (`bandHold.ts`): one handle from the first hold to Sent, `flood()` on
+   * acceptance, `release()` otherwise. Null when the line has no mark
+   * drawn: the caller works as without a band. `ms`: the expected wait.
+   */
+  holdBand(span: PaintedSpan, options?: { ms?: number }): BandHold | null
 }
 
 /** The space kept between a line and the top of the tip bar. */
@@ -235,10 +243,24 @@ export function LineEngine({
   useEffect(() => {
     if (!passage) stopFollowing?.()
   }, [passage])
+  // A chosen line may be tipped next: the band's motion loads now, so it
+  // is there by the press.
+  useEffect(() => {
+    if (passage) void loadMotion().catch(() => {})
+  }, [passage])
   useEffect(() => () => stopFollowing?.(), [])
-  useImperativeHandle(api, () => ({ clear, keepInView: keepInViewSoon }), [
-    clear,
-  ])
+  useImperativeHandle(
+    api,
+    () => ({
+      clear,
+      keepInView: keepInViewSoon,
+      holdBand: (span, options) => {
+        const root = body()
+        return root ? holdBandIn(root, span, options) : null
+      },
+    }),
+    [clear]
+  )
 
   // The island holds the chosen line for the tip bar, with its anchor.
   const lineOf = useCallback((chosen: ChosenPassage): ChosenLine => {

@@ -34,6 +34,7 @@ import type { SessionKeyStore } from '@/lib/stellar/v2/tab'
 import { noteSeenKeyIds, seenKeyIds } from '@/lib/tab-ui/device-memory'
 import { deviceKeyView, keyPlan, localKeyIds } from '@/lib/tab-ui/key-plan'
 import { convexErrorCode } from '@/lib/tab-ui/tip-flow'
+import { tabTipsStopAt } from '@/lib/payments/tab-state'
 import {
   readTabLimits,
   readWalletFunds,
@@ -45,6 +46,7 @@ import {
   StepError,
   type AddMoneyServices,
   type ChainFacts,
+  type DeviceCause,
   type LedgerClock,
   type Operation,
   type PreparedRequest,
@@ -57,16 +59,22 @@ import { FEE_CEILING_STROOPS } from '../fee'
 import { deviceKeyFor, deviceKeyStore } from '../deviceKey'
 import { readingFromSession } from '../operation'
 import { retiredKeyIds } from '../forgetKeys'
+import { keysThatCount, sentKeyRequests } from '../keyRequests'
 import {
-  clearSentHash,
-  clearSentKey,
-  keysThatCount,
-  noteSentKey,
-  sentKeyRequests,
-  sentPublicKeys,
-} from '../keyRequests'
+  browserReservationDeps,
+  keysNotToReuse,
+  openKeySetup,
+  requestFailed,
+  scopeKeysBound,
+  setupHeldUntil,
+  type KeySetup,
+  type ScopeRefusal,
+  type SendAnswer,
+} from '../keyReservation'
 import { retireAfterBind } from '../retire'
+import type { LockManagerLike } from '@/lib/browser/crossTabLock'
 import { refusalWords } from '../refusals'
+import { noKeyHere } from '../words'
 
 /** Ledgers close about every 5 seconds. */
 const LEDGER_MS = 5_000
@@ -107,6 +115,13 @@ export type LiveDeps = {
   keys(): SessionKeyStore
   /** Where the per-reader notes are kept (sent requests, retired keys). */
   storage(): Storage | null
+  /**
+   * The locks every page of this site shares, or null: without them a key
+   * cannot be reserved across pages, so this browser adds money only.
+   */
+  locks(): LockManagerLike | null
+  /** Ends a wait for the reader's lock: another page froze inside it. */
+  lockWait(): AbortSignal
   now(): number
   /** Waits before a send is tried again. */
   wait(ms: number): Promise<void>
@@ -197,6 +212,9 @@ export function liveDeps(): LiveDeps {
     wallet: walletKit,
     keys: deviceKeyStore,
     storage: safeLocalStorage,
+    // The same locks and bounded wait as every path that sends a key.
+    locks: browserReservationDeps().locks,
+    lockWait: () => browserReservationDeps().lockWait(),
     now: () => Date.now(),
     wait: (ms) => new Promise((r) => setTimeout(r, ms)),
   }
@@ -252,6 +270,14 @@ type ServerKey = {
   revoked: boolean
 }
 
+type DeviceRead = {
+  kind: DeviceKind
+  keyId: number | null
+  here: number[]
+  /** Why no key can be kept, with `storage-unavailable`. */
+  cause?: DeviceCause
+}
+
 /**
  * This device's quick-tips state from the server's list and this browser's
  * keys. A key prepared for a review that was never sent counts as nothing;
@@ -259,6 +285,17 @@ type ServerKey = {
  * (confirming). Once a sent key is bound, the older keys are retired here
  * too, so closing the sheet while the network confirms skips nothing.
  */
+/** Why this browser keeps no key, for the reading: the device read's own
+ * cause (no locks, or no storage). */
+export function deviceCauseOf(
+  device: Reading['device'],
+  read: Pick<DeviceRead, 'cause'>
+): Pick<Reading, 'deviceCause'> {
+  return device === 'storage-unavailable'
+    ? { deviceCause: read.cause ?? 'no-storage' }
+    : {}
+}
+
 export async function readDevice(
   deps: LiveDeps,
   stop: (keyId: number) => Promise<unknown>,
@@ -267,8 +304,16 @@ export async function readDevice(
     serverKeys: ServerKey[]
     ledger: LedgerClock | null
   }
-): Promise<{ kind: DeviceKind; keyId: number | null; here: number[] }> {
+): Promise<DeviceRead> {
   const tab = deps.config().tabContractId
+  // Without locks no page can reserve a key: money only.
+  if (!deps.locks())
+    return {
+      kind: 'storage-unavailable',
+      keyId: null,
+      here: [],
+      cause: 'no-lock',
+    }
   const { address, serverKeys, ledger } = input
   const scope = { tabContractId: tab, readerAddress: address }
   const store = deps.keys()
@@ -276,6 +321,8 @@ export async function readDevice(
     scope,
     serverKeys.map((k) => ({ keyId: k.keyId, publicKey: k.publicKey }))
   )
+  // A key bound now needs no hold: its note guards it until it is cleared.
+  scopeKeysBound(tab, address, await boundKeys(deps, scope))
   const now = deps.now()
   await retireAfterBind({
     scope,
@@ -320,13 +367,10 @@ function useDevice(
   address: string | null,
   serverKeys: ServerKey[] | undefined,
   ledger: LedgerClock | null
-): { kind: DeviceKind | null; keyId: number | null; here: number[] } {
-  const [state, setState] = useState<{
-    key: string
-    kind: DeviceKind
-    keyId: number | null
-    here: number[]
-  } | null>(null)
+): Omit<DeviceRead, 'kind'> & { kind: DeviceKind | null } {
+  const [state, setState] = useState<(DeviceRead & { key: string }) | null>(
+    null
+  )
   const signature = `${address}|${(serverKeys ?? [])
     .map((k) => `${k.keyId}:${k.publicKey}:${k.revoked}:${k.validUntilLedger}`)
     .join(',')}|${ledger?.sequence ?? 'none'}`
@@ -352,6 +396,7 @@ function useDevice(
             kind: 'storage-unavailable',
             keyId: null,
             here: [],
+            cause: 'no-storage',
           })
       )
     return () => {
@@ -388,10 +433,14 @@ function useLiveReading(
   const serverKeys = tab === undefined ? undefined : (tab?.keys ?? [])
   const device = useDevice(deps, convex, address, serverKeys, ledger)
   const quote = session?.prices.find((p) => p.token === 'xlm') ?? null
-  // The price converts nothing past the age a tip's price may have.
-  const now = useNowAfter(
-    quote && session ? quote.at + session.priceMaxAgeMs : null
-  )
+  // The price converts nothing past the age a tip's price may have, and no
+  // top-up is accepted once the Tab state is too old (`tabTipsStopAt`):
+  // wake at the next of the two still ahead.
+  const wakes = [
+    quote && session ? quote.at + session.priceMaxAgeMs : Infinity,
+    session ? tabTipsStopAt(session.settlement, Date.now()) : Infinity,
+  ].filter((at) => at > Date.now())
+  const now = useNowAfter(wakes.length > 0 ? Math.min(...wakes) : null)
   return useMemo(() => {
     if (session === undefined || tab === undefined) return undefined
     if (session === null)
@@ -436,8 +485,78 @@ function useLiveReading(
       },
       Math.max(now, Date.now())
     )
-    return { ...reading, passkeyTipAvailable: passkey === true }
+    return {
+      ...reading,
+      ...deviceCauseOf(reading.device, device),
+      passkeyTipAvailable: passkey === true,
+    }
   }, [session, tab, address, device, passkey, now, deps])
+}
+
+export { readerKeysLock, setupLock } from '../keyReservation'
+
+/** Another page of this browser sent, or is sending, a device key. No Try
+ * again: a new key now would be a second approval. */
+const IN_PROGRESS =
+  'Quick tips are being set up in another Quilltip tab. Finish there, or close that tab.'
+/** The locks were not had this time; trying again may work. */
+const BUSY = 'Another Quilltip tab is busy with quick tips.'
+/** A request of this reader's may still register its key. */
+const CONFIRMING =
+  'Quick tips on this device are still being confirmed. This usually takes a few minutes.'
+/** Another request of this page is setting up quick tips. */
+const THIS_PAGE =
+  'Quick tips are already being set up on this page. Finish that first.'
+/** The wallet's approval came back after the request's time bound (the
+ * setup ended at its deadline, or another page took it over after it):
+ * nothing was sent, and a new request may be. */
+const TOO_LATE =
+  'The approval came back too late, so nothing was sent. Try again and approve within a few minutes.'
+/** The note could not be saved: nothing was sent. Trying again may work;
+ * a second failure reads as a browser that cannot save (`noKeyHere`). */
+const NOT_NOTED =
+  'This browser could not save what quick tips need, so nothing was sent.'
+
+/** `cause`, for `cannot-keep`: no Web Locks, or no storage here. `joined`:
+ * the attempt joined another one of this page. */
+function refusal(
+  result: ScopeRefusal | Exclude<SendAnswer, 'sent'>,
+  cause: 'no-lock' | 'no-storage' = 'no-lock',
+  joined = false
+): StepError {
+  // Trying again may work: a lock not had, a request that ran out of time
+  // before it was sent, a note that could not be written.
+  if (result === 'busy')
+    return new StepError({ kind: 'refused', message: BUSY })
+  if (result === 'ended')
+    return new StepError({ kind: 'refused', message: TOO_LATE })
+  if (result === 'not-noted')
+    return new StepError({ kind: 'refused', message: NOT_NOTED })
+  return new StepError({
+    kind: 'refused',
+    message:
+      result === 'cannot-keep'
+        ? noKeyHere(cause)
+        : result === 'confirming'
+          ? CONFIRMING
+          : joined || result === 'this-page'
+            ? THIS_PAGE
+            : IN_PROGRESS,
+    retry: false,
+  })
+}
+
+/** This browser's keys for the reader that are bound to an id. */
+async function boundKeys(
+  deps: LiveDeps,
+  scope: { tabContractId: string; readerAddress: string }
+): Promise<Set<string>> {
+  const held = await deps.keys().list(scope)
+  return new Set(
+    held
+      .filter((k) => k.info.keyIds.length > 0)
+      .map((k) => k.info.publicKey.toLowerCase())
+  )
 }
 
 /** The Tab call for an operation, with the server's prepare. */
@@ -458,8 +577,14 @@ async function prepareOnServer(
   }
   clock: LedgerClock
 }> {
-  const clock = await deps.clock(c)
   const scope = { tabContractId: c.tabContractId, readerAddress: address }
+  const makesKey =
+    op.kind !== 'turn-off' && !(op.kind === 'add' && !op.withQuickTips)
+  // No key is made where none can be reserved across pages, and nothing is
+  // read for it.
+  if (makesKey && !deps.locks()) throw refusal('cannot-keep')
+  if (makesKey && !deps.storage()) throw refusal('cannot-keep', 'no-storage')
+  const clock = await deps.clock(c)
   if (op.kind === 'turn-off') {
     // Nothing is asked of the server here: turning off starts on the
     // reader's press (`stopKey`). The envelope names this site's own
@@ -488,11 +613,12 @@ async function prepareOnServer(
       clock,
     }
   }
-  // Never a key a request was already sent for.
+  // Never a key a request was already sent for, from any path.
   const device = await deviceKeyFor(
     scope,
     deps.keys(),
-    sentPublicKeys(sentKeyRequests(c.tabContractId, address, deps.storage()))
+    keysNotToReuse(deps, c.tabContractId, address),
+    deps.locks()
   )
   const plan = keyPlan({
     latestLedger: clock.sequence,
@@ -534,6 +660,51 @@ export function createLiveServices(
   const { wallet } = deps
   const stopOnServer = (keyId: number) =>
     convex.mutation(api.tabs.prepareRevokeKey, { keyId })
+  /** Each approval's place in the reader's key setup, kept with the
+   * signed call it returns (one scope per reader: `keyReservation.ts`). */
+  const setups = new WeakMap<object, KeySetup>()
+  /** The last setup step of this page could not save its note or record:
+   * a second failure in a row reads as a browser that cannot save. */
+  let notNotedBefore = false
+  const refuse = (
+    answer: ScopeRefusal | Exclude<SendAnswer, 'sent'>,
+    cause: 'no-lock' | 'no-storage',
+    joined = false
+  ): StepError => {
+    if (answer !== 'not-noted') return refusal(answer, cause, joined)
+    const twice = notNotedBefore
+    notNotedBefore = true
+    return twice ? refusal('cannot-keep', 'no-storage') : refusal(answer)
+  }
+  /** Opens the reader's key setup for this request, or joins this page's
+   * open one, or throws the refusal. */
+  const openSetup = async (
+    tab: string,
+    reader: string,
+    prepared: PreparedRequest
+  ): Promise<KeySetup> => {
+    const opened = await openKeySetup(deps, {
+      tab,
+      reader,
+      maxTime: prepared.maxTime,
+      ledgerOffset: prepared.ledgerOffset ?? 0,
+      bound: () =>
+        boundKeys(deps, { tabContractId: tab, readerAddress: reader }),
+    })
+    if (opened === 'in-progress') {
+      // Another tab holds the setup: say when this browser lets it go.
+      const until = setupHeldUntil(
+        deps,
+        tab,
+        reader,
+        prepared.ledgerOffset ?? 0
+      )
+      if (until !== null) throw new StepError({ kind: 'held-elsewhere', until })
+    }
+    if (typeof opened === 'string')
+      throw refuse(opened, deps.locks() ? 'no-storage' : 'no-lock')
+    return opened
+  }
   return {
     signer: 'wallet',
     useReading: () => useLiveReading(deps, convex),
@@ -607,7 +778,10 @@ export function createLiveServices(
             kind: 'refused',
             message: 'Quilltip’s answer did not match this site’s network.',
           })
-        const maxTime = Math.floor(deps.now() / 1000) + OPERATION_TTL_SECONDS
+        // The time bound follows the ledger, as the network checks it.
+        const ledgerOffset = server.clock.closedAt - deps.now()
+        const maxTime =
+          Math.floor((deps.now() + ledgerOffset) / 1000) + OPERATION_TTL_SECONDS
         const built = await deps.assemble(
           tabContractCall({
             call: server.call,
@@ -633,6 +807,7 @@ export function createLiveServices(
           clock: server.clock,
           fee: { stroops: built.fee, paidBy: 'wallet' },
           maxTime,
+          ledgerOffset,
           payload: { kind: 'tx', xdr: built.xdr, hash: built.hash },
         }
       } catch (error) {
@@ -657,17 +832,6 @@ export function createLiveServices(
       // registration of the same public key a new key id with its own cap,
       // and until the indexer lists the first, the server cannot tell
       // (another tab, say, prepared with the same unsent key).
-      if (
-        prepared.key &&
-        sentPublicKeys(
-          sentKeyRequests(c.tabContractId, address, deps.storage())
-        ).has(prepared.key.publicKey.toLowerCase())
-      )
-        throw new StepError({
-          kind: 'refused',
-          message:
-            'This device’s approval was already sent from another page. Try again for a new request.',
-        })
       if (prepared.key) {
         const held = await deps
           .keys()
@@ -677,6 +841,9 @@ export function createLiveServices(
           )
           .catch(() => null)
         if (!held) throw new StepError({ kind: 'not-ours' })
+        // Bound already: registered by an earlier request. The key store is
+        // shared by every tab at once, unlike the notes.
+        if (held.info.keyIds.length > 0) throw refusal('sent-elsewhere')
       }
       const current = wallet.getConnection()
       if (!current)
@@ -689,11 +856,38 @@ export function createLiveServices(
           expected: address,
           actual: current.address,
         })
+      // The reader's key setup opens here, before the wallet: one setup at
+      // a time per reader, in every tab.
+      const key = prepared.key
+      let setup: KeySetup | null = null
+      if (key) {
+        // The envelope's own source: the reader the key is registered for.
+        let source: string
+        try {
+          source = deps.parse(payload.xdr, c).source
+        } catch {
+          throw new StepError({ kind: 'envelope-changed' })
+        }
+        if (source !== address) throw new StepError({ kind: 'not-ours' })
+        setup = await openSetup(c.tabContractId, address, prepared)
+        // The key was made at prepare: another request may have sent it
+        // since.
+        if (
+          keysNotToReuse(deps, c.tabContractId, address).has(
+            key.publicKey.toLowerCase()
+          )
+        ) {
+          const joined = setup.joined
+          setup.leave()
+          throw refusal('sent-elsewhere', 'no-lock', joined)
+        }
+      }
       let signedXdr: string
       try {
         signedXdr = (await wallet.signTransaction(payload.xdr, { address }))
           .signedTxXdr
       } catch (error) {
+        setup?.leave()
         throw asStep(error, address)
       }
       // Exactly what was shown, its fee included, or nothing is sent.
@@ -701,62 +895,52 @@ export function createLiveServices(
       try {
         hash = deps.parse(signedXdr, c).hash
       } catch {
+        setup?.leave()
         throw new StepError({ kind: 'envelope-changed' })
       }
-      if (hash !== payload.hash)
+      if (hash !== payload.hash) {
+        setup?.leave()
         throw new StepError({ kind: 'envelope-changed' })
-      return { requestId: prepared.requestId, kind: 'tx', signedXdr }
+      }
+      const signed = {
+        requestId: prepared.requestId,
+        kind: 'tx' as const,
+        signedXdr,
+      }
+      if (setup) setups.set(signed, setup)
+      return signed
     },
     async submit(signedCall, prepared) {
       const c = deps.config()
       if (signedCall.kind !== 'tx') throw new StepError({ kind: 'not-ours' })
       const { hash, source } = deps.parse(signedCall.signedXdr, c)
-      // Another page may have sent this key since this one was approved
-      // (both wallets were open at once): the earlier request stands, and
-      // this one is never sent.
-      if (
-        prepared.key &&
-        sentKeyRequests(c.tabContractId, source, deps.storage()).some(
-          (r) =>
-            r.publicKey === prepared.key!.publicKey.toLowerCase() &&
-            r.hash !== hash
-        )
-      )
-        throw new StepError({
-          kind: 'refused',
-          message:
-            'This device’s approval was already sent from another page. Try again for a new request.',
+      const key = prepared.key
+      let setup = setups.get(signedCall) ?? null
+      // Approved elsewhere in this page: the setup opens, or is joined, now.
+      if (key && !setup)
+        setup = await openSetup(c.tabContractId, source, prepared)
+      // One step before the send: the setup is still open, and the note is
+      // written. Nothing is sent otherwise.
+      if (key && setup) {
+        const answer = await setup.sent({
+          publicKey: key.publicKey,
+          hash,
+          maxTime: prepared.maxTime,
         })
-      // Noted before it is sent: a request that may register this device's
-      // key is confirming from now, even if this page closes. A browser
-      // that cannot keep the note cannot keep quick tips: nothing would
-      // stop it registering one key twice.
-      if (
-        prepared.key &&
-        !noteSentKey(
-          c.tabContractId,
-          source,
-          {
-            publicKey: prepared.key.publicKey,
-            hash,
-            maxTime: prepared.maxTime,
-          },
-          deps.storage()
-        )
-      )
-        throw new StepError({
-          kind: 'refused',
-          message:
-            'This browser cannot keep quick tips. Add money only, or use another browser.',
-        })
+        if (answer !== 'sent') {
+          const joined = setup.joined
+          setup.leave()
+          setups.delete(signedCall)
+          throw refuse(answer, 'no-lock', joined)
+        }
+        notNotedBefore = false
+      }
+      // A definite non-send: the note goes, and the setup ends.
       const refused = () => {
-        if (prepared.key)
-          clearSentKey(
-            c.tabContractId,
-            source,
-            prepared.key.publicKey,
-            deps.storage()
-          )
+        if (!key || !setup) return
+        setup.notSent(key.publicKey)
+        setup.end()
+        setups.delete(signedCall)
       }
       for (let attempt = 0; attempt < 6; attempt++) {
         let result: { status: string; hash?: string }
@@ -772,7 +956,8 @@ export function createLiveServices(
           refused()
           throw new StepError({ kind: 'failed' })
         }
-        if (deps.now() + 2_000 > prepared.maxTime * 1000) break
+        const ledgerNow = deps.now() + (prepared.ledgerOffset ?? 0)
+        if (ledgerNow + 2_000 > prepared.maxTime * 1000) break
         await deps.wait(2_000)
       }
       refused()
@@ -796,7 +981,25 @@ export function createLiveServices(
         // Stopped in Quilltip either way.
       }
     },
+    drop(signed) {
+      // A signature that came after the reader left is never sent: this
+      // attempt leaves the setup, which ends with its last attempt.
+      const setup = setups.get(signed)
+      setups.delete(signed)
+      setup?.leave()
+    },
     async retireAfterBind(address) {
+      // A bound key needs no hold: its note guards it until it is cleared.
+      try {
+        const tab = deps.config().tabContractId
+        const bound = await boundKeys(deps, {
+          tabContractId: tab,
+          readerAddress: address,
+        })
+        scopeKeysBound(tab, address, bound)
+      } catch {
+        // Kept until the page closes.
+      }
       try {
         await retireAfterBind({
           scope: {
@@ -828,8 +1031,10 @@ export function createLiveServices(
       // Failed on the network: it never registered its key. A time-out only
       // means it was not seen by its time bound, so the note stays and the
       // key reads as confirming; a retry then uses a new key.
+      // Confirmed: the setup stays open until the key is bound here.
+      // Timed out: until its deadline. Failed: it ends now.
       if (result === 'FAILED' && !signal.aborted)
-        clearSentHash(c.tabContractId, hash, deps.storage())
+        requestFailed(deps, c.tabContractId, hash)
       return result
     },
     now: () => deps.now(),

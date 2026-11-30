@@ -38,7 +38,11 @@ shared components in `components/payments/` that render them.
    reads "About".
 5. **Every amount and every transaction link carries the testnet label.**
    The fixture suite fails when a state with either has no "Stellar testnet"
-   label.
+   label. Every button on the article page that offers a tip carries it too:
+   the label follows the button in the same group, renders with it, and is
+   the button's accessible description (#691). While the tip area loads, its
+   placeholder draws the button and the label with their classes and their
+   words hidden, so the area keeps its height when they arrive.
 6. **A payment in progress always renders.** Standing conditions (tips
    unavailable, paused, the wallet gate, other notices) only block starting a
    new payment or a retry. With a payment in progress they render above the
@@ -63,7 +67,7 @@ shared components in `components/payments/` that render them.
 | `SessionKeyRow`       | One quick-tip key on the tab page: device, expiry, spend used, revoke, renew | `label`, `expiresAround`, `expired`, `revoked`, `used`, `limit`, `onRevoke`, `onRenew`                                                                                                                                              |
 | `XlmAmount`           | An inline XLM amount with tabular figures, kept on one line                  | `amount`, `estimate`                                                                                                                                                                                                                |
 | `ShortAddress`        | "GBZX…MADI", the full address in the tooltip                                 | `address`                                                                                                                                                                                                                           |
-| `TestnetLabel`        | "Stellar testnet", optionally with "Practice funds only"                     | `detail`                                                                                                                                                                                                                            |
+| `TestnetLabel`        | "Stellar testnet", optionally with "Practice funds only"                     | `detail`, `id`                                                                                                                                                                                                                      |
 | `ExplorerLink`        | "View the transaction" on stellar.expert (testnet), new tab                  | `hash`                                                                                                                                                                                                                              |
 
 `PaymentPanel`, `TransactionSteps`, `PaymentSpinner`, `NoticeActionButton`
@@ -218,6 +222,42 @@ the raising contract is not one of this deployment's, the failure is generic.
 | Tab `KeyNotFound` (35)                                                             | Notice: session key missing                                                       |
 | Tab `WithdrawLocked` (41)                                                          | Notice: withdrawal pending                                                        |
 | Anything else, or an unknown raising contract                                      | `failed`, titled "Not sent", the decoded message, ending "Nothing was sent." once |
+
+A browser without Web Locks cannot reserve a quick-tips key for one page, so
+no key is made there. A new-key operation stops before the wallet, as
+`failed`, titled "Not sent", with:
+
+> This browser cannot use quick tips. An updated browser can. Nothing was sent.
+
+A new key is reserved before the wallet opens, with the same note and locks
+as Add money (`lib/addMoney/keyReservation.ts`). While another open tab is
+setting up quick tips for the reader, the operation stops the same way, and
+says when this browser lets the reader set up here (the time of day, from the
+other setup's deadline, or 15 minutes after a tab this page cannot see was
+first found holding it):
+
+> Quick tips are being set up in another Quilltip tab. Finish there, or try again here after 10:42.
+
+Try again appears at that time, with no countdown, and the sentence then ends
+"try again here now". When the time is not known it stops with:
+
+> Quick tips are being set up in another Quilltip tab. Finish there, or close that tab. Nothing was sent.
+
+While a request of the reader's may still register its key, it stops with:
+
+> Quick tips on this device are still being confirmed. This usually takes a few minutes. Nothing was sent.
+
+These three offer no Try again. When the request's note could not be saved, it stops with Try again:
+
+> This browser could not save what quick tips need. Nothing was sent.
+
+When the wallet's approval came back after the request's time bound, it stops with Try again:
+
+> The approval came back too late, so nothing was sent.
+
+When the locks across pages were not had this time, it stops with:
+
+> Another Quilltip tab is busy with quick tips. Nothing was sent.
 
 ### Transaction outcomes (`viewFromTxOutcome`)
 
@@ -416,6 +456,14 @@ Send and contract failures: "Not sent" with "Nothing was sent.", or for
 `not_sent`, "Stellar testnet is busy" with "Stellar testnet did not accept it.
 Try again in a minute."
 
+A tab open or a new key whose device key step passes its limit (10 s,
+`lib/tab-ui/key-step.ts`, #700) stops before anything is prepared or signed.
+"Try again" starts a new key step:
+
+| Phase  | Title                                         | Detail                                                                                   |
+| ------ | --------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Failed | Quick tips could not be set up on this device | Nothing was sent and no payment was made. Try again. If it fails again, reload the page. |
+
 A tab operation that failed or timed out is known only from the client's own
 RPC polling, so its copy names no money:
 
@@ -433,6 +481,7 @@ Convex tab refusals with no notice of their own (`kind="refused"`):
 | Own article            | You can’t tip your own article               | This tip was not accepted.                                                          |
 | No price               | No XLM price right now                       | Quilltip can’t convert this amount yet. Try again in a minute.                      |
 | Balance being checked  | Your tab balance is being checked            | Quick tips are paused until it matches Stellar again. Tip from your wallet for now. |
+| Practice money short   | Practice money is topping up                 | Try again tomorrow.                                                                 |
 | Took too long          | This tip took too long                       | This tip was not accepted. Send it again.                                           |
 | Already sent           | This tip was already sent                    | Your tab already counts it.                                                         |
 | No withdrawal          | No withdrawal is waiting                     | Close your tab first to start one.                                                  |

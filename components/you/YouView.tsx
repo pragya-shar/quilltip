@@ -27,11 +27,28 @@ import {
 } from './sheetIds'
 
 /**
+ * Said under Account to an account that is not a passkey account (a wallet
+ * or an email account). It holds only money its reader added: a grant of
+ * practice money is refused to it on the server (PRACTICE_NOT_PASSKEY,
+ * pinned by "serves a passkey account only" in
+ * scripts/chain/practice-store.test.ts). Change that rule and this
+ * sentence must change with it. "Send", not "approve": quick tips are not
+ * approved one by one.
+ */
+export const ONLY_YOU = 'Only you can send tips or withdraw from your balance.'
+/** Said to a passkey account instead of ONLY_YOU (its balance holds
+ * practice money granted by Quilltip); still true once a backup exists. */
+export const NO_BACKUP =
+  'If you lose every passkey and have no backup, this balance cannot be recovered.'
+
+/**
  * You: who you are on Quilltip and your account. The profile (photo,
  * name, handle, line) edits in a sheet; Sign out is the shell's control
  * (it says first what sign-out would strand, then runs the cleanups);
- * Delete account opens a sheet that says what deleting means. Send
- * feedback opens a sheet. Only settings that work are listed.
+ * Delete account opens a sheet that says what deleting means; under it,
+ * one sentence on money (ONLY_YOU, or NO_BACKUP for a passkey
+ * account). Send feedback, last, opens a sheet. Only settings that work
+ * are listed.
  *
  * A new account has no name and a handle Quilltip made up: until the
  * person chooses, the page says "Your account" and asks them to choose,
@@ -135,21 +152,10 @@ export function YouView() {
         )}
       </section>
 
-      <section className="qt-you__section" aria-labelledby="you-help">
-        <Heading level={2} variant="section" id="you-help">
-          Quilltip
-        </Heading>
-        <ListRow
-          title="Send feedback"
-          subtitle="What broke, what confused you, or what you’d like next."
-          onPress={() => sheetStack.open(FEEDBACK_SHEET)}
-        />
-      </section>
-
-      {/* A passkey account with no backup gets, here, one plain line on
-          what losing the passkey means, and later a way to add a backup
-          passkey; both arrive with passkey accounts. An email never
-          recovers money, so nothing here may say it does. */}
+      {/* Quilltip never recovers money: an email restores the profile
+          only. A passkey account is told that losing every passkey loses
+          the balance; the row to add a backup passkey arrives with that
+          ceremony. */}
       <section className="qt-you__section" aria-labelledby="you-account">
         <Heading level={2} variant="section" id="you-account">
           Account
@@ -164,7 +170,21 @@ export function YouView() {
           title={<span className="qt-you__danger">Delete account</span>}
           onPress={() => sheetStack.open(DELETE_ACCOUNT_SHEET)}
         />
+        {/* Only when the backend says which kind of account this is: a
+            sentence for the wrong kind would promise what is not true. */}
+        {view.passkeyAccount === null ? null : (
+          <p className="qt-you__plain qt-you__money">
+            {view.passkeyAccount ? NO_BACKUP : ONLY_YOU}
+          </p>
+        )}
       </section>
+
+      {/* No subtitle: the sheet it opens asks the question, and a hint
+          here was cut at 375 px. */}
+      <ListRow
+        title="Send feedback"
+        onPress={() => sheetStack.open(FEEDBACK_SHEET)}
+      />
     </div>
   )
 }

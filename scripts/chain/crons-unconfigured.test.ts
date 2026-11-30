@@ -78,6 +78,8 @@ describe('payments v2 crons without configuration', () => {
       inProgress: 0,
       failed: 0,
     })
+    // The Tab state's age check: off without CHAIN_V2_ENABLED, no line.
+    expect(await t.mutation(internal.chain.tabStateWatch.check, {})).toBe('off')
     // The fee sponsor's reconciler: off without SPONSOR_ENABLED.
     expect(await t.action(internal.sponsor.reconcile, {})).toEqual({
       checked: 0,

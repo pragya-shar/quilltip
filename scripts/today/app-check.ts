@@ -19,7 +19,6 @@ import { startFixtureBackend } from '../perf/fixture-backend'
 import { startProductionApp } from '../perf/production-app'
 
 const CONVEX_PORT = Number(process.env.PERF_CONVEX_PORT ?? 3299)
-const APP_PORT = Number(process.env.TODAY_APP_PORT ?? 3198)
 
 function run(command: string, args: string[], env: NodeJS.ProcessEnv) {
   return new Promise<number>((resolve) => {
@@ -78,9 +77,12 @@ async function main(): Promise<number> {
   const backendUrl = given
     ? process.env.NEXT_PUBLIC_CONVEX_URL!
     : `http://127.0.0.1:${CONVEX_PORT}`
-  const appUrl = given ?? `http://127.0.0.1:${APP_PORT}`
   const backend = given ? null : startFixtureBackend(CONVEX_PORT)
-  const app = given ? undefined : await startProductionApp(APP_PORT, appUrl)
+  // TODAY_APP_PORT names the app's port; unset, the app picks one.
+  const app = given
+    ? undefined
+    : await startProductionApp({ portVar: 'TODAY_APP_PORT', backend: backend! })
+  const appUrl = given ?? app?.baseUrl ?? process.env.PERF_BASE_URL ?? ''
   try {
     if (!(await hasControls(backendUrl)))
       throw new Error(

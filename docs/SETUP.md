@@ -53,7 +53,7 @@ Avoid launching a duplicate backend or stopping another chat's server.
 
 `efficient-tern-39` (`https://efficient-tern-39.convex.cloud`) is the shared
 non-production backend for v2 work. It is configured with `STELLAR_NETWORK=TESTNET`,
-the testnet tipping contract, `ARWEAVE_ENABLED=false`, and its own Auth signing
+the payments v2 testnet contracts, `ARWEAVE_ENABLED=false`, and its own Auth signing
 keys. To target it, put these lines in `.env.local`:
 
 ```bash
@@ -279,19 +279,18 @@ cutover. Its Convex variables, all testnet:
   are set.
 - `OPS_USER_IDS`: comma-separated Convex user IDs that may read the indexer
   status at `/ops/chain`.
-- `CHAIN_V1_PREPARES_ENABLED`: unset (or `true`) keeps v1 tip and NFT
-  preparation running. `false` pauses it for the cutover: the v1 prepare
-  functions refuse new records, while v1 submit, verification, recovery and
-  reads continue, so v1 tips already in flight complete. Any other value also
-  pauses. With v2 off and v1 paused, articles show "Tips are paused for a short
-  time while payments are updated."
 
 The Next.js side reads `NEXT_PUBLIC_CORE_CONTRACT_ID`,
 `NEXT_PUBLIC_TAB_CONTRACT_ID`, `NEXT_PUBLIC_ARTICLE_NFT_CONTRACT_ID` and
 `NEXT_PUBLIC_TOKEN_CONTRACT_ID`. `NEXT_PUBLIC_ARTICLE_NFT_CONTRACT_ID` must name the same contract as
 the backend's `NFT_CONTRACT_ID`; while it is unset or different, the article
 NFT panel says minting and transfers are not available on this site instead
-of offering them. The cutover order is in
+of offering them. The browser signs a balance tip only at the price of the token the Tab
+moves: the network's native XLM asset contract, committed per network
+(`lib/payments/tokenSetting.ts`). `NEXT_PUBLIC_TOKEN_CONTRACT_ID` overrides
+it only for a Tab that moves another token; set, it must be a contract id
+(the build stops otherwise) and equal the backend's `TOKEN_CONTRACT_ID`, or
+every balance tip is refused before it is signed. The cutover order is in
 [payments-v2-cutover.md](operations/payments-v2-cutover.md).
 
 Every function that reads the chain calls `assertBackendTestnet()` first. The

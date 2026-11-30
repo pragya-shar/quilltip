@@ -236,10 +236,8 @@ describe('one job, one outcome', () => {
     }
     // Three attempts at most, then this page stops; the entry stays.
     expect(signer.calls.filter((id) => id === doomed.requestId)).toHaveLength(3)
-    expect(last(reports, doomed.requestId)).toEqual({
-      status: 'failed',
-      code: 'UNCONFIRMED',
-    })
+    // Not known: the server's answer for its request id ends it.
+    expect(last(reports, doomed.requestId)).toEqual({ status: 'checking' })
     expect(q.enqueue(outbox.list(A.userId)[0]!)).toBe(false)
     const other = entry(A)
     outbox.put(other)

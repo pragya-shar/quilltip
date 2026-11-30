@@ -8,7 +8,7 @@ import { sheetStack } from '@/shell/sheetStack'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { usePocketSource } from '@/lib/pocket/source'
 import type { ActivityItem } from '@/lib/pocket/types'
-import { recordHref, rowWords, whenLong } from '../copy'
+import { KEPT_TITLE, recordHref, rowWords, whenLong } from '../copy'
 import { ReceiptFact as Fact } from '../ReceiptFact'
 import { rowAmount } from '../rowAmount'
 import { paymentsStore } from '@/lib/payments/store'
@@ -47,12 +47,14 @@ export default function ReceiptBody({
           size="l"
           tone={words.status === 'failed' ? 'muted' : 'default'}
           label={
-            reader
-              ? `to ${item.counterparty.name} for ${item.passage ? 'this line' : 'the article'}`
-              : `your share of a ${item.amount.display} tip from a reader, for ${item.passage ? 'this line' : 'your article'}`
+            item.kept
+              ? KEPT_TITLE
+              : reader
+                ? `to ${item.counterparty.name} for ${item.passage ? 'this line' : 'the article'}`
+                : `your share of a ${item.amount.display} tip from a reader, for ${item.passage ? 'this line' : 'your article'}`
           }
         />
-        {item.passage ? (
+        {item.passage && !item.kept ? (
           <blockquote className="qt-pocket__quote">{item.passage}</blockquote>
         ) : null}
         <dl className="qt-pocket__facts">

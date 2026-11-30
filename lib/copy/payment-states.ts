@@ -18,13 +18,8 @@ import type {
   WalletGateKind,
 } from '@/lib/payments/ui-state'
 
-/**
- * The kit is testnet-only while the network guard refuses mainnet, so the
- * copy names Stellar testnet directly. A mainnet launch is a reviewed copy
- * change, not a flag.
- */
-export const TESTNET_LABEL = 'Stellar testnet'
-export const TESTNET_LABEL_DETAIL = 'Practice funds only'
+// The testnet label's strings live in a module with no imports (#691).
+export { TESTNET_LABEL, TESTNET_LABEL_DETAIL } from './testnet-label'
 
 /**
  * The cents quote beside a testnet amount: what the same XLM would be worth
@@ -401,11 +396,62 @@ export const HELP_LABEL = 'Get help'
 export const FAILURE_COPY = {
   /** The client knows the transaction never left: simulation or send refused it. */
   notSent: { title: 'Not sent', detail: 'Nothing was sent.' },
+  /** This browser has no Web Locks, so it cannot keep a quick-tips key. */
+  noQuickTipsHere: {
+    title: 'Not sent',
+    detail:
+      'This browser cannot use quick tips. An updated browser can. Nothing was sent.',
+  },
+  /** Another page of this browser is setting up quick tips for the reader. */
+  quickTipsInProgress: {
+    title: 'Not sent',
+    detail:
+      'Quick tips are being set up in another Quilltip tab. Finish there, or close that tab. Nothing was sent.',
+  },
+  /** A request of this reader's may still register its key. */
+  quickTipsConfirming: {
+    title: 'Not sent',
+    detail:
+      'Quick tips on this device are still being confirmed. This usually takes a few minutes. Nothing was sent.',
+  },
+  /** The wallet's approval came back after the request's time bound. */
+  quickTipsTooLate: {
+    title: 'Not sent',
+    detail: 'The approval came back too late, so nothing was sent.',
+  },
+  /** The request's note could not be saved, so it was not sent. */
+  quickTipsNotSaved: {
+    title: 'Not sent',
+    detail:
+      'This browser could not save what quick tips need. Nothing was sent.',
+  },
+  /** The locks across pages were not had this time. */
+  quickTipsBusy: {
+    title: 'Not sent',
+    detail: 'Another Quilltip tab is busy with quick tips. Nothing was sent.',
+  },
   notSentBusy: {
     title: 'Stellar testnet is busy',
     detail: 'Stellar testnet did not accept it. Try again in a minute.',
   },
+  /** The quick-tip key step in this browser ran out of time (#700). */
+  keyTimedOut: {
+    title: 'Quick tips could not be set up on this device',
+    detail:
+      'Nothing was sent and no payment was made. Try again. If it fails again, reload the page.',
+  },
 } as const
+
+/**
+ * Another Quilltip tab holds the reader's quick tips setup: `words` names
+ * when to try again here (`heldElsewhereWords` in lib/addMoney/words.ts).
+ */
+export function quickTipsHeldElsewhere(words: string): {
+  title: string
+  detail: string
+} {
+  return { title: 'Not sent', detail: words }
+}
 
 /**
  * Wallet failures while signing. Titles are fixed; wallet text is never
@@ -504,6 +550,10 @@ export const TAB_REFUSAL_COPY = {
     detail:
       'Quick tips are paused until it matches Stellar again. Tip from your wallet for now.',
   },
+  giftToppingUp: {
+    title: 'Practice money is topping up',
+    detail: 'Try again tomorrow.',
+  },
   duplicate: {
     title: 'This tip was already sent',
     detail: 'Your tab already counts it.',
@@ -551,6 +601,17 @@ export const STATUS_LABEL: Record<PaymentPhase, string> = {
   rejected: 'Not settled',
   'void-reset': 'Cleared by reset',
 }
+
+// Tip kinds in the tip history ------------------------------------------------
+
+/** What was tipped, and how it was paid (#707). */
+export const TIP_KIND_COPY = {
+  article: 'Article tip',
+  passage: 'Passage tip',
+  direct: 'from a wallet',
+  batch: 'in a batch',
+  tab: 'from a tab',
+} as const
 
 // Notices ----------------------------------------------------------------------
 

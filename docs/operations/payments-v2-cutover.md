@@ -757,6 +757,30 @@ development deploy key for that deployment. Mainnet is refused as always.
    rm -rf ~/.quilltip/live-window/builds
    ```
 
+**One live run at a time.** Each `run` of either live tool (this one and
+`scripts/live-read.ts`) that calls the Convex CLI first takes a lock for the
+deployment, `~/.quilltip/locks/live-<deployment>.lock`, and removes it when
+the run ends. A second run is refused (`LIVE_LOCK_BUSY`) with the holder's
+tool, operation, process id, host, user and start time.
+
+- A lock whose process has ended on this host is taken over by the next run
+  and logged (`takeover`), unless a Convex CLI from a live run's build is
+  still running here. Takeovers go one at a time.
+- A lock from another host cannot be checked from here. If you are sure that
+  run has ended, run again with `run --take-over-lock <operation> …`, which
+  is logged. It is refused if a process with the holder's id runs on this
+  machine.
+- An unreadable lock, or a takeover that stopped part-way
+  (`<lock>.takeover`), is refused; remove the file by hand once no live run
+  is going (`ps -p <pid> -o command`).
+- Stop a run with Ctrl-C, never with `kill -9`: Ctrl-C stops the tool and its
+  Convex CLI together. A `kill -9` leaves the CLI running, and the next run
+  waits until it ends.
+
+The lock lives in your home folder on this machine. It cannot see a run on
+another machine or under another OS user, and neither can the log. So one
+named operator runs each window, from one machine and one account.
+
 Outside the approval: the secrets `TAB_ACCEPTOR_SECRET`, `TAB_SETTLER_SECRET`
 and `ARWEAVE_WALLET_KEY` (dashboard only), `ARWEAVE_ENABLED`, reading the
 deployment's variables, the dashboard **Data** and **Schedules** views, the
@@ -873,10 +897,11 @@ the snapshot file opens (`unzip -l <file>.zip` lists one folder per table and
 - Convex dashboard, **Functions**: `chain/indexer:pollEvents`,
   `tabSettler:settleDue` and `tipEarnings:syncV2TipEarnings` exist. Their
   cron logs show that they return without work (no contract configured).
-  Without v2 settings the five v2 crons make no RPC call and write no row
+  Without v2 settings the six v2 crons make no RPC call and write no row
   (`scripts/chain/crons-unconfigured.test.ts`). Together they add about
-  5,100 short function calls a day (indexer, earnings sync and settler every
-  minute, recheck every 2 minutes, config refresh hourly).
+  5,200 short function calls a day (indexer, earnings sync and settler every
+  minute, recheck every 2 minutes, the Tab state's age check every 15
+  minutes, config refresh hourly).
 - A release-only public query answers:
   `bunx convex run chain/config:getChainConfig` returns `"v2Enabled": false`
   and no contract IDs. (`/api/health` ships with the release frontend, so it is checked in
@@ -1839,19 +1864,36 @@ the variables are gone.
 | Indexer status and flagged tips      | Daily                                                                                          | `/ops/chain`; `tabAccounts.settledUnindexed` above 0 for more than an hour (section 7.3); any tab under "Waiting for a reconciliation" (chain runbook); no open record under "Tab activity not accepted here" (chain runbook) |
 | Settler balance and lag alerts       | Daily, and on every `TAB_SETTLER_*` log line                                                   | Convex logs; fund the settler from Friendbot below 50 XLM                                                                                                                                                                     |
 | Settler runs                         | Daily; never 3 days without a run (go/no-go item 8)                                            | `SETTLEMENT_ENABLED=true`; the `settle due tab vouchers` cron has a recent run (dashboard cron jobs list); `/ops/chain` "Last settler run" under 30 min (chain runbook, settler not running)                                  |
-| Tab reconciliation                   | Daily                                                                                          | [Chain runbook](chain-runbook.md#stale-settlement-reserves): a dry run for each tab listed, from the Convex dashboard (see the note below the table). The command waits up to 2.5 minutes for the indexer                     |
+| Tab reconciliation                   | Daily                                                                                          | [Chain runbook](chain-runbook.md#stale-settlement-reserves): a dry run for each tab listed, with `scripts/live-read.ts` (see the note below the table). The command waits up to 2.5 minutes for the indexer                   |
 | Roles report                         | Weekly, and after any role change                                                              | `bun run contracts:roles-v2 --set live --keys-dir <dir>`                                                                                                                                                                      |
 | Live deployment snapshot             | Weekly, and before the v1 backend removal PR is deployed                                       | Convex dashboard snapshot export                                                                                                                                                                                              |
 | Testnet reset check                  | After every announced testnet reset                                                            | [Chain runbook, testnet reset](chain-runbook.md#testnet-reset)                                                                                                                                                                |
 | v1 backend removal PR                | After the release site is live and the stage 5 drain is complete                               | Section 8                                                                                                                                                                                                                     |
-| Writers' lifetime totals             | After a restore or an `earningsTotalsBackfill:reset`, and when `progress.failed` lists a row   | `bunx convex run earningsTotalsBackfill:progress`; `retryFailed` for a failed row (stage 5A)                                                                                                                                  |
+| Writers' lifetime totals             | After a restore or an `earningsTotalsBackfill:reset`, and when `progress.failed` lists a row   | `npx bun@1.4.4 scripts/live-read.ts run earningsTotalsBackfill:progress`; `retryFailed` for a failed row is a window operation (stage 5A)                                                                                     |
 
-**Tab reconciliation on the live deployment.** Outside a window, the network
-guard has no approval that allows the reconciliation dry run and refuses an
-apply: its operational approval does not tell the two apart. The window tool
-(section 5.0.3) refuses `chain/tabReconcile:run` in both forms, because the
-function is not on its list. Until a guard follow-up adds a dry-run-only
-approval, the owner runs the daily dry run from the Convex dashboard
-(**Functions**, `chain/tabReconcile:run`, without `apply`). An apply needs a new
-window approval, after a reviewed change that adds the function, with its
-`apply` and `note` arguments, to the window tool's list.
+**Tab reconciliation on the live deployment.** Run the daily dry run with the
+read-only tool
+([chain runbook, read-only operations](chain-runbook.md#read-only-operations-on-the-live-deployment)):
+
+```bash
+npx bun@1.4.4 scripts/live-read.ts run chain/tabReconcile:run '{"reader":"G…"}'
+```
+
+It needs `QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579`
+and a development deploy key for the live deployment, both given on the
+command line of the run (never exported or in a file). It accepts only
+`reader` and, for a read that answered `continuing`, the `resume` value of
+that answer, so it cannot apply. An apply is a window operation: a new
+window approval (section 5.0.3), then
+`bun scripts/live-window.ts run convex-run chain/tabReconcile:runApply '{"reader":"G…","note":"<ticket or reason>"}'`.
+It goes on by itself through the scheduler until the read is done, so a
+`continuing` answer is expected: do not run the step again. Keep the window
+open until the result shows. That is the answer itself when it is not
+`continuing`, else the `tabReconcile.run result` line in the function logs.
+Before closing the window, check the scheduled functions and cancel a
+pending `runApply` you do not mean to leave running. The chain is bounded by
+count, not time, and the write happens in its last invocation, which
+re-checks everything
+([chain runbook](chain-runbook.md#stale-settlement-reserves), step 3). The
+dry run's resume value is one command-line argument, so on Linux it stops
+at about 450 vouchers (128 KB); the tool has no file or standard-input form.

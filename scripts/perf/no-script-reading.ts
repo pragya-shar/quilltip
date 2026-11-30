@@ -32,11 +32,7 @@ import {
   FIXTURE_WRITER,
 } from './convex-fixture'
 import { startFixtureBackend } from './fixture-backend'
-import {
-  fixtureBackendPort,
-  perfPort,
-  startProductionApp,
-} from './production-app'
+import { fixtureBackendPort, startProductionApp } from './production-app'
 import { SIGNED_OUT_LANDING } from './routes'
 
 import type { WayHome } from './routes/types'
@@ -107,8 +103,11 @@ export const READING = {
 }
 
 const CONVEX_PORT = fixtureBackendPort()
-const APP_PORT = await perfPort('PERF_APP_PORT')
-const BASE_URL = `http://127.0.0.1:${APP_PORT}`
+/**
+ * The app's address: the app this check starts, or PERF_BASE_URL when it
+ * starts none. Set once the app reports its port.
+ */
+let BASE_URL = process.env.PERF_BASE_URL ?? ''
 const ENGINES = (process.env.PERF_READING_ENGINES ?? 'chromium,webkit').split(
   ','
 )
@@ -129,8 +128,11 @@ async function newPage(browser: Browser, mode: Mode): Promise<Page> {
 }
 
 /** Visible within 2 s (no script needed: the HTML must already show it). */
+// The first visible match: a header title shown only after a scroll may
+// come first in the page.
 const shown = (locator: ReturnType<Page['locator']>) =>
   locator
+    .filter({ visible: true })
     .first()
     .waitFor({ state: 'visible', timeout: 2000 })
     .then(() => true)
@@ -177,8 +179,12 @@ async function check(
     fail(`${READING.article} shows no prose ("${READING.prose}")`)
 
   await page.goto(BASE_URL + READING.writer, { waitUntil: 'load' })
-  if (!(await shown(page.getByText(READING.writerName))))
-    fail(`${READING.writer} does not show "${READING.writerName}"`)
+  if (
+    !(await shown(
+      page.getByRole('heading', { level: 1, name: READING.writerName })
+    ))
+  )
+    fail(`${READING.writer} shows no heading "${READING.writerName}"`)
   if (!(await shown(page.getByRole('link', { name: READING.articleTitle }))))
     fail(`${READING.writer} shows no link named "${READING.articleTitle}"`)
 
@@ -263,7 +269,8 @@ async function checkLanding(
 
 async function main() {
   const backend = startFixtureBackend(CONVEX_PORT)
-  const app = await startProductionApp(APP_PORT, BASE_URL, { backend })
+  const app = await startProductionApp({ portVar: 'PERF_APP_PORT', backend })
+  if (app) BASE_URL = app.baseUrl
   const failures: string[] = []
   try {
     // Guards: no article text on a draft or unknown path, and a 404.

@@ -12,6 +12,21 @@ export const cleanups: readonly SignOutCleanup[] = [
       ),
   },
   {
+    // Tips this browser kept for the last reader: one that never left it
+    // goes; a signed one stays (at most a day) so its outcome can still be
+    // answered by the server when its reader returns, without the article
+    // title, the writer's name or the line's text.
+    name: 'unsent tips',
+    run: () =>
+      Promise.all([
+        import('@/lib/payments/outbox'),
+        import('@/lib/payments/tipEnds'),
+      ]).then(([outbox, ends]) => {
+        outbox.createOutbox().leaveAtSignOut()
+        ends.forgetTipIds()
+      }),
+  },
+  {
     // Whether the last person writes.
     name: 'balance writer state',
     run: () =>

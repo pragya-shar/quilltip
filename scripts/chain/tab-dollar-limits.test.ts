@@ -27,8 +27,10 @@ import {
 import {
   centsToStroops,
   checkTabTip,
+  TAB_PRICE_CLOCK_SKEW_MS,
   TAB_PRICE_MAX_AGE_MS,
   tabLimits,
+  tabPriceIsFresh,
 } from '../../convex/lib/chain/tabLedger'
 import { checkTabTipAmount } from '../../lib/tab-ui/tip-limits'
 
@@ -389,5 +391,33 @@ describe('the settings, the guards and the price', () => {
     })
     vi.setSystemTime(Date.now() + 4 * 60 * 1000)
     expect((await submit(t, s, p)).alreadyAccepted).toBe(false)
+  })
+})
+
+describe('the price a tab request may use, at its time boundaries', () => {
+  const NOW = Date.UTC(2026, 10, 29, 12, 0, 0)
+  const at = (fetchedAt: number, priceUsd = 0.12) =>
+    tabPriceIsFresh({ priceUsd, fetchedAt }, NOW)
+
+  it('allows a price stamped up to the clock skew ahead, and no more', () => {
+    expect(TAB_PRICE_CLOCK_SKEW_MS).toBe(5_000)
+    expect(at(NOW)).toBe(true)
+    expect(at(NOW + TAB_PRICE_CLOCK_SKEW_MS)).toBe(true)
+    expect(at(NOW + TAB_PRICE_CLOCK_SKEW_MS + 1)).toBe(false)
+    expect(at(NOW + 24 * 3600_000)).toBe(false)
+  })
+
+  it('allows a price up to its age, and no older', () => {
+    expect(at(NOW - TAB_PRICE_MAX_AGE_MS)).toBe(true)
+    expect(at(NOW - TAB_PRICE_MAX_AGE_MS - 1)).toBe(false)
+  })
+
+  it('refuses a time or a figure that is not a number, and a figure of zero or less', () => {
+    expect(at(Number.NaN)).toBe(false)
+    expect(at(Number.POSITIVE_INFINITY)).toBe(false)
+    expect(at(NOW, 0)).toBe(false)
+    expect(at(NOW, -1)).toBe(false)
+    expect(at(NOW, Number.NaN)).toBe(false)
+    expect(at(NOW, Number.POSITIVE_INFINITY)).toBe(false)
   })
 })

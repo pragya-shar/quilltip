@@ -1,22 +1,14 @@
 // @vitest-environment happy-dom
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
 import type { JSONContent } from '@tiptap/core'
-import { generateHTML } from '@tiptap/html'
-import StarterKit from '@tiptap/starter-kit'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ArticleReadOnlyBody } from '../../components/articles/ArticleReadOnlyBody'
-import { ResizableImage } from '../../components/editor/extensions/ResizableImage'
-import ResizableImageComponent from '../../components/editor/extensions/ResizableImageComponent'
-import { WritingImageView } from '../../components/editor/WritingImage'
+import { checkedImageAttrs } from '../../lib/editor/extensions/ResizableImage'
 import { isAllowedImageSource } from '../../lib/security/imageSources'
 import { imageSourceRefusal } from '../../lib/security/imageSourceRefusal'
-import { renderArticleHtml } from '../../lib/tiptap/renderArticleHtml'
-
-// The writing view's upload client; nothing is uploaded here.
-vi.mock('convex/react', () => ({ useConvex: () => ({}) }))
+import {
+  deploymentSources,
+  safeImageSrc,
+} from '../../lib/tiptap/sanitizeReadingDoc'
+import { readIt, readers, readingPage, writingEditor } from './readers'
 
 const OWN = 'https://own-deployment-123.convex.cloud'
 const own = `${OWN}/api/storage/5c1e2f0a-uploaded`
@@ -166,8 +158,8 @@ function inspect(html: string) {
     images: [...root.querySelectorAll('img')].map((img) =>
       img.getAttribute('src')
     ),
-    hidden: [...root.querySelectorAll('[data-article-image-hidden]')].map(
-      (node) => ({ hidden: node.hasAttribute('hidden'), html: node.innerHTML })
+    refused: [...root.querySelectorAll('[data-refused]')].map(
+      (node) => node.textContent
     ),
     text: root.textContent,
     html,
@@ -175,125 +167,57 @@ function inspect(html: string) {
 }
 
 describe('article images in the readers (#615)', () => {
-  it.each([
-    ['server renderer', () => renderArticleHtml(article)!],
-    [
-      'client body',
-      () =>
-        renderToStaticMarkup(
-          createElement(ArticleReadOnlyBody, { content: article })
-        ),
-    ],
-  ])(
-    'the %s renders own-storage, Unsplash and Arweave images and leaves out the others',
+  it.each(readers)(
+    '%s renders own-storage, Unsplash and Arweave images and leaves out the others',
     (_, render) => {
-      const seen = inspect(render())
+      const seen = inspect(render(article))
       expect(seen.images).toEqual([own, unsplash, arweave])
-      // An empty hidden block in each refused image's place: no layout box.
-      expect(seen.hidden).toEqual([
-        { hidden: true, html: '' },
-        { hidden: true, html: '' },
-      ])
+      // A refused image leaves nothing behind: no box, no address.
+      expect(seen.refused).toEqual([])
       expect(seen.html).not.toContain('someone-else-456')
       expect(seen.text).toBe('Before.After.')
     }
   )
 
-  it('the server HTML and the client body render refused images the same way', () => {
-    const blocked: JSONContent = { type: 'doc', content: [image(otherSite)] }
-    const server = inspect(renderArticleHtml(blocked)!).hidden
-    const client = inspect(
-      renderToStaticMarkup(
-        createElement(ArticleReadOnlyBody, { content: blocked })
-      )
-    ).hidden
-    expect(server).toEqual(client)
+  it('the reading page and Read it render a refused image the same way', () => {
+    const blocked: JSONContent = {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Words.' }] },
+        image(otherSite),
+      ],
+    }
+    expect(readIt(blocked)).toBe(readingPage(blocked))
+    expect(readingPage(blocked)).not.toContain('someone-else-456')
   })
 
-  it("the editors' image node writes HTML only for listed images", () => {
-    // The highlight view and the editors serialise through this node.
-    const seen = inspect(
-      generateHTML(article, [
-        StarterKit.configure({ link: false }),
-        ResizableImage,
-      ])
-    )
+  it('the writing editor shows listed images, and a note with no address in place of the others', () => {
+    const seen = inspect(writingEditor(article).shown)
     expect(seen.images).toEqual([own, unsplash, arweave])
-    expect(seen.hidden).toHaveLength(2)
-  })
-
-  const nodeView = (src: string, isEditable: boolean) =>
-    inspect(
-      renderToStaticMarkup(
-        createElement(ResizableImageComponent, {
-          node: { attrs: { src, alt: 'An image' } },
-          editor: {
-            isEditable,
-            storage: { resizableImage: { shouldFocus: false } },
-          },
-          selected: false,
-          updateAttributes: () => {},
-        } as never)
-      )
-    )
-
-  it('the highlight view shows listed images and nothing for the others', () => {
-    for (const src of [own, unsplash, arweave]) {
-      expect(nodeView(src, false).images).toEqual([src])
-    }
-    for (const src of [otherConvex, otherSite]) {
-      const seen = nodeView(src, false)
-      expect(seen.images).toEqual([])
-      expect(seen.hidden).toEqual([{ hidden: true, html: '' }])
-    }
-  })
-
-  it('an editor shows a note in place of an image from another host', () => {
-    const seen = nodeView(otherConvex, true)
-    expect(seen.images).toEqual([])
-    expect(seen.text).toContain(
-      'This image is not shown. Images must be uploaded or come from an allowed host.'
-    )
-    expect(nodeView(own, true).images).toEqual([own])
-  })
-
-  const writingView = (src: string) =>
-    inspect(
-      renderToStaticMarkup(
-        createElement(WritingImageView, {
-          node: { attrs: { src, alt: 'An image', title: null, width: null } },
-          editor: {
-            isEditable: true,
-            storage: { resizableImage: { shouldFocus: false } },
-            commands: { setNodeSelection: () => true },
-            getJSON: () => ({ type: 'doc', content: [] }),
-          },
-          selected: false,
-          updateAttributes: () => {},
-          deleteNode: () => {},
-          getPos: () => 0,
-        } as never)
-      )
-    )
-
-  it('the writing workspace shows its note, not the image, for another host', () => {
-    const seen = writingView(otherConvex)
-    expect(seen.images).toEqual([])
+    expect(seen.refused).toEqual(['Picture not shown', 'Picture not shown'])
     expect(seen.html).not.toContain('someone-else-456')
-    expect(seen.text).toContain(
-      'This image is not shown. Images must be uploaded or come from an allowed host. Choose it to replace or remove it.'
-    )
-    expect(writingView(own).images).toEqual([own])
   })
 
-  it('the writing editor and its image dialog use the same check', () => {
-    const read = (path: string) =>
-      readFileSync(join(__dirname, '../..', path), 'utf8')
-    expect(read('components/editor/WritingImage.tsx')).toContain(
-      'isArticleImageShown(node.attrs.src) ?'
+  it.each([
+    own,
+    `${OWN}/api/storage/a?w=200`,
+    unsplash,
+    arweave,
+    'https://img.youtube.com/vi/dQw4w9WgXcQ/maxresdefault.jpg',
+    otherConvex,
+    otherSite,
+    `${OWN}/api/query`,
+    `${OWN}/api/storage/../x`,
+    'data:image/png;base64,AAAA',
+  ])('the writing editor shows %j exactly when a reader would', (src) => {
+    const shownToReaders = safeImageSrc(src, deploymentSources())
+    const editor = inspect(
+      writingEditor({ type: 'doc', content: [image(src)] }).shown
     )
-    const media = read('components/editor/WritingMedia.tsx')
-    expect(media).toContain('if (!isArticleImageShown(url.trim())) {')
-    expect(media).toContain('setError(imageSourceRefusal(url.trim()))')
+    expect(editor.images).toEqual(shownToReaders ? [shownToReaders] : [])
+    expect(
+      checkedImageAttrs({ src, alt: 'An image' }, deploymentSources())?.src ??
+        null
+    ).toBe(shownToReaders)
   })
 })

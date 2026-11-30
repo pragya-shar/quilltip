@@ -18,45 +18,60 @@ const fits = (levels: number[]) => levels.join(' ')
 
 /**
  * The opening's paragraphs, with the words a shorter level hides in runs
- * marked `data-l` (hidden from that level on). `cuts[k]` is the number of
- * the body's words level k + 1 shows.
+ * marked `data-l` (hidden from that level on). `cuts[k]` is what level
+ * k + 1 shows: the body's first `words` words and, when that ends inside a
+ * sentence, an "…" shown only at the levels that end there (`data-fit`).
  */
 function Paragraphs({
   paragraphs,
   cuts,
 }: {
   paragraphs: string[]
-  cuts: number[]
+  cuts: { words: number; ellipsis?: boolean }[]
 }) {
   const hiddenFrom = (word: number) => {
-    const level = cuts.findIndex((words) => word >= words)
+    const level = cuts.findIndex(({ words }) => word >= words)
     return level < 0 ? 0 : level + 1
   }
+  /** The levels whose cut ends with an ellipsis after `words` words. */
+  const endingAt = (words: number) =>
+    cuts.flatMap((cut, k) =>
+      cut.ellipsis === true && cut.words === words ? [k + 1] : []
+    )
   let first = 0
   return paragraphs.map((text, index) => {
     const words = text.split(' ')
-    const runs: { level: number; text: string }[] = []
+    type Part = { level: number; text: string } | { ellipsis: number[] }
+    const parts: Part[] = []
     words.forEach((word, i) => {
       const level = hiddenFrom(first + i)
-      const last = runs[runs.length - 1]
-      if (last && last.level === level) last.text += ` ${word}`
-      else runs.push({ level, text: last ? ` ${word}` : word })
+      const last = parts[parts.length - 1]
+      if (last && 'text' in last && last.level === level)
+        last.text += ` ${word}`
+      else parts.push({ level, text: parts.length ? ` ${word}` : word })
+      const ends = endingAt(first + i + 1)
+      if (ends.length && i < words.length - 1) parts.push({ ellipsis: ends })
     })
     first += words.length
-    const whole = runs.length === 1 ? runs[0]!.level : 0
+    const only = parts.length === 1 ? parts[0]! : null
+    const whole = only && 'text' in only ? only.level : 0
     return (
       // Each paragraph takes its direction from its text: the lead-in's
       // first line in WebKit follows dir, not unicode-bidi alone.
       <p key={index} dir="auto" data-l={whole || undefined}>
         {whole
           ? text
-          : runs.map((run, i) =>
-              run.level ? (
-                <span key={i} data-l={run.level}>
-                  {run.text}
+          : parts.map((part, i) =>
+              'ellipsis' in part ? (
+                <span key={i} data-fit={fits(part.ellipsis)} aria-hidden="true">
+                  …
+                </span>
+              ) : part.level ? (
+                <span key={i} data-l={part.level}>
+                  {part.text}
                 </span>
               ) : (
-                run.text
+                part.text
               )
             )}
       </p>
@@ -95,7 +110,25 @@ export function TodayOpening({
   nonce?: string
 }) {
   const writerHref = `/${encodeURIComponent(article.author.username)}`
-  const shorter = article.shorter ?? []
+  // Only well-formed levels whose link stays on this article (its top, or
+  // a place in it): an earlier or malformed backend answer renders the full
+  // opening alone.
+  const own =
+    article.href.startsWith('/') && !article.href.startsWith('//')
+      ? article.href
+      : null
+  const shorter = (
+    Array.isArray(article.shorter) ? article.shorter : []
+  ).filter(
+    (level) =>
+      !!own &&
+      Number.isInteger(level?.words) &&
+      level.words > 0 &&
+      typeof level.peek === 'string' &&
+      typeof level.minutesLeft === 'number' &&
+      typeof level.readMoreHref === 'string' &&
+      (level.readMoreHref === own || level.readMoreHref.startsWith(`${own}#`))
+  )
   const levels = [
     {
       readMoreHref: article.readMoreHref,
@@ -141,10 +174,7 @@ export function TodayOpening({
         data-continues={peeks.length ? '' : undefined}
       >
         <Prose className="qt-today__prose" leadIn>
-          <Paragraphs
-            paragraphs={article.paragraphs}
-            cuts={shorter.map((cut) => cut.words)}
-          />
+          <Paragraphs paragraphs={article.paragraphs} cuts={shorter} />
         </Prose>
         {/* What comes next, faded: a sign the article goes on. Read more
             continues where it starts, so it is not read here. */}

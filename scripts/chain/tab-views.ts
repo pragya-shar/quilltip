@@ -11,6 +11,7 @@ import {
 } from '@stellar/stellar-sdk'
 import type { RpcClient } from '../../convex/lib/chain/rpc'
 import shared from '../../contracts/shared/test-vectors.json'
+import missingView from './fixtures/tab-missing-view-testnet.json'
 
 const PASSPHRASE = shared.network.passphrase
 
@@ -74,10 +75,27 @@ export function answerView(
           ? i128(tab.paid(Number(args[1]), String(args[2]), n))
           : method === 'is_granted_key'
             ? xdr.ScVal.scvBool(tab.granted(Number(args[1])))
-            : (() => {
-                throw new Error(`unexpected view ${method}`)
-              })()
+            : method === 'config'
+              ? xdr.ScVal.scvVoid()
+              : (() => {
+                  throw new Error(`unexpected view ${method}`)
+                })()
   return { method, ledger: tab.ledger(n), value }
+}
+
+/**
+ * The testnet `config` answer's `transactionData`: its footprint reads the
+ * contract code `2773ff1e…`, the Tab from before the grant views.
+ */
+export const OLD_TAB_CONFIG_DATA = (
+  missingView as unknown as {
+    config: { response: { result: { transactionData: string } } }
+  }
+).config.response.result.transactionData
+
+/** An answer's `transactionData` for `method`: the old code's for `config`. */
+export function viewData(method: string): { transactionData?: string } {
+  return method === 'config' ? { transactionData: OLD_TAB_CONFIG_DATA } : {}
 }
 
 /** An RPC client for `tab`; `log` lists each call's method. */
@@ -87,7 +105,13 @@ export function fakeTabRpc(tab: FakeTab) {
     async simulateTransaction(txXdr: string) {
       const { method, ledger, value } = answerView(tab, txXdr, log.length)
       log.push(method)
-      return { latestLedger: ledger, retvalXdr: value.toXDR('base64') }
+      return {
+        latestLedger: ledger,
+        retvalXdr: value.toXDR('base64'),
+        ...(method === 'config'
+          ? { transactionData: OLD_TAB_CONFIG_DATA }
+          : {}),
+      }
     },
   } as unknown as RpcClient
   return { rpc, log }

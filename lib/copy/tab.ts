@@ -96,20 +96,42 @@ export const TAB_FUND_FORM = {
   cancelledWithdrawal: 'Your withdrawal was cancelled because you added funds.',
 } as const
 
+/**
+ * Quick-tip keys are protected only (#764). A browser that cannot make or
+ * keep a protected key gets no quick tips, and the wallet is the way to tip.
+ * An in-page key made here before keeps working until it stops.
+ */
+export const TAB_KEY_PROTECTION = {
+  offTitle: 'Quick tips are off in this browser',
+  offDetail:
+    'This browser can’t keep a quick-tip key safe, so quick tips are off here. You can still tip from your wallet.',
+  /** This browser's in-page key, in a browser that can lock keys away. */
+  inPageCanLock: (date: string) =>
+    `This key was made before Quilltip locked keys away in this browser, so it is stored readable. It stops on ${date}. Replace it to use a locked key.`,
+  replace: 'Replace key',
+  /**
+   * This browser's in-page key, still usable, in a browser that cannot lock
+   * keys away. Once it stops, the general explanation shows instead.
+   */
+  inPageCannotLock: (date: string) =>
+    `This browser can’t lock keys away. This key stops on ${date} and can’t be renewed here.`,
+} as const
+
 export const TAB_KEYS = {
   heading: 'Quick tips on this device',
   intro:
     'A quick-tip key lives in this browser and signs tips from your tab. It can spend only up to its limit, and only until it expires.',
   thisDevice: 'This device',
   otherDevice: 'Another device or browser',
-  extractable:
-    'This browser cannot lock the key away, so it is stored readable. Keep its limit small.',
   renewSoon: (date: string) =>
     `Quick tips here stop around ${date}. Renew to keep tipping without a wallet prompt.`,
   pendingTitle: 'Setting up quick tips',
   pendingDetail:
     'This browser made a key, but its registration is not confirmed. Finish it with one wallet approval, or try again later.',
   pendingAction: 'Finish setting up',
+  /** Its registration was sent from this browser and may still land. */
+  sentDetail:
+    'Stellar testnet is confirming quick tips for this device. This page updates by itself when it is done.',
   stoppedTitle: 'Quick tips are stopped on this device',
   stoppedDetail:
     'This device’s tab history did not match Quilltip’s, so it stopped using its key. Your balance is safe and tips you already sent still settle. Set up quick tips again to keep tipping.',
@@ -138,6 +160,9 @@ export const TAB_HISTORY = {
   readMore: 'Read more',
   /** The settler's rule (convex/lib/chain/settler.ts), not a fixed wait. */
   accepted: 'Settles on Stellar testnet, usually within a minute',
+  /** A tab tip that was prepared but never accepted (#706). */
+  notSent: 'Not sent',
+  notSentDetail: 'Nothing was taken from your tab.',
 } as const
 
 export const TAB_CLOSE = {

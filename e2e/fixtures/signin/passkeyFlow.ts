@@ -6,9 +6,13 @@
 //   ?passkey-load=fail-once  the first load fails, the next succeeds
 //   ?passkey-challenge=gate  the challenge (prepare) waits until the test
 //                            calls window.passkeyFixture.releaseChallenge()
+//   ?passkey-run=ok          a run signs in as the fixture's one account
+//                            (reader@example.com), as a passkey made
+//                            earlier would
 // Otherwise it loads at once. A run counts one ceremony
-// (window.passkeyFixture.ceremonies) and ends as the person closing the
-// system sheet, so the page says nothing and stays.
+// (window.passkeyFixture.ceremonies) and, unless `passkey-run=ok`, ends as
+// the person closing the system sheet, so the page says nothing and stays.
+import { fixtureSignIn } from './fakeAuth'
 type Fixture = {
   loads: number
   challenges: number
@@ -20,6 +24,7 @@ type Fixture = {
 const query = new URLSearchParams(location.search)
 const mode = query.get('passkey-load')
 const challengeGated = query.get('passkey-challenge') === 'gate'
+const runSignsIn = query.get('passkey-run') === 'ok'
 let release = () => {}
 const gate = new Promise<void>((resolve) => {
   release = resolve
@@ -50,10 +55,17 @@ const flow = {
     })
   },
   hasFresh: () => held,
+  lostCredential: () => null,
   run() {
     // A challenge is used once.
     held = false
     fixture.ceremonies += 1
+    if (runSignsIn)
+      return fixtureSignIn('password', {
+        email: 'reader@example.com',
+        password: 'Correct1horse',
+        flow: 'signIn',
+      }).then(() => ({ ok: true }))
     return Promise.resolve({ ok: false, failure: { kind: 'cancelled' } })
   },
   dispose() {},

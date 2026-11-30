@@ -9,13 +9,30 @@ import {
 const at = (path: string) =>
   redirectFor(new URL(path, 'https://www.quilltip.me'))?.toString() ?? null
 
-// Until /search exists, the reading room goes to Today with any query.
+// The reading room goes to Today, or to search with only its query.
 test.each([
   ['/articles', 'https://www.quilltip.me/'],
   ['/articles/', 'https://www.quilltip.me/'],
   ['/articles?page=3&tag=essays', 'https://www.quilltip.me/'],
-  ['/articles?search=lamp%20post', 'https://www.quilltip.me/'],
-  ['/articles?q=lamp%20post', 'https://www.quilltip.me/'],
+  [
+    '/articles?search=lamp%20post',
+    'https://www.quilltip.me/search?q=lamp%20post',
+  ],
+  [
+    '/articles?q=lamp%20post&page=2',
+    'https://www.quilltip.me/search?q=lamp%20post',
+  ],
+  ['/articles?q=%20%20', 'https://www.quilltip.me/'],
+  // An empty q gives way to the older search parameter.
+  ['/articles?q=&search=lamp', 'https://www.quilltip.me/search?q=lamp'],
+  [
+    `/articles?q=${'a'.repeat(300)}`,
+    `https://www.quilltip.me/search?q=${'a'.repeat(100)}`,
+  ],
+  [
+    '/articles?q=%22%3E%3Cscript%3E',
+    'https://www.quilltip.me/search?q=%22%3E%3Cscript%3E',
+  ],
   ['/demo/write', 'https://www.quilltip.me/write'],
   ['/demo/write/', 'https://www.quilltip.me/write'],
 ])('%s moves to %s', (path, expected) => {

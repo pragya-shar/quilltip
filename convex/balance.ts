@@ -10,12 +10,18 @@
  */
 import { getAuthSessionId } from '@convex-dev/auth/server'
 import { v } from 'convex/values'
+import type { Id } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
+import { practiceConfig } from './lib/practiceConfig'
+import { openedPractice } from './lib/practiceTotals'
+import { waitsForIndex } from './practiceStore'
+import { cachedChainConfig, tabStateClock } from './lib/chain/tabReadiness'
 import {
   listedKeys,
   maxCentsWithin,
   potsOf,
+  practiceCentsLeft,
   readerSpendable,
   reservedOf,
   TAB_PRICE_MAX_AGE_MS,
@@ -52,6 +58,52 @@ async function cursorClock(
 }
 
 /**
+ * Practice money for this reader:
+ * - `started`: the first grant was sent (a `session` grant row), or the
+ *   index holds one of the reader's keys as granted. It stays true after
+ *   the gift is spent: neither the row nor the key's mark is ever undone.
+ * - `grantsOn`: practice money is on for this deployment (`practiceConfig`
+ *   holds: testnet, `PRACTICE_GRANTS_ENABLED`, valid settings). False
+ *   exactly when a grant is refused for that reason; readiness, the price
+ *   and the budgets are checked by the grant itself.
+ * - `grantWaiting`: one of the reader's money grants is not seen by the
+ *   index yet (`practiceStore.waitsForIndex`, the rule the reservation
+ *   uses). Whenever a daily grant answers `PRACTICE_INDEX_WAITING`, it is
+ *   true; the reverse holds unless any refusal checked before the wait
+ *   answers first (practice money paused or not ready, an open alert, not
+ *   started, a malformed or used device key, a replay of the same request,
+ *   no price, not a passkey account, or today's grant already given).
+ *
+ * Only the signed-in reader's own grants are read; `grantsOn` tells the
+ * reader only what their own grant would answer (`PRACTICE_PAUSED` or
+ * `PRACTICE_CONFIG_INVALID` exactly when it is false).
+ */
+async function practiceStatus(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  keys: Array<{ granted?: boolean }> = []
+): Promise<{ started: boolean; grantsOn: boolean; grantWaiting: boolean }> {
+  let started = keys.some((k) => k.granted === true)
+  let grantWaiting = false
+  const grants = ctx.db
+    .query('practiceGrants')
+    .withIndex('by_user', (q) => q.eq('userId', userId))
+  for await (const g of grants) {
+    // Sent, or closed as unknown and proven by the Tab (`openedPractice`):
+    // what the daily and key grants accept as started.
+    if (openedPractice(g)) started = true
+    if (waitsForIndex(g)) grantWaiting = true
+  }
+  let grantsOn = true
+  try {
+    practiceConfig(process.env)
+  } catch {
+    grantsOn = false
+  }
+  return { started, grantsOn, grantWaiting }
+}
+
+/**
  * The cached price when prepare would still price a tip with it (younger
  * than `TAB_PRICE_MAX_AGE_MS`), else null: a limit is never stated from a
  * price that no tip can use.
@@ -71,8 +123,16 @@ function priceForTips(
  *   `pendingCents`: accepted tips not yet paid on chain, at their own cents.
  * - `recentRequestIds`: the newest accepted tips' request ids, so the client
  *   drops an optimistic tip from this same snapshot, never counting it twice.
+ * - `practice`: `started` (the first grant was sent, or a granted key is
+ *   indexed; true after it is spent), `grantsOn` (practice money is on) and
+ *   `grantWaiting` (a daily grant would wait for the index now), as
+ *   `practiceStatus` defines them.
  * - `ledger`: the indexer's latest ledger, for device-key expiry without a
  *   Stellar RPC read.
+ * - `settlement`: whether settlement is on and how long it normally takes,
+ *   and `tabReady`, `tabStateReadAt` and `tabStateMaxSilenceMs`
+ *   (`tabStateClock`): tab tips, opening and top-ups are accepted only while
+ *   `tabReady` holds and the client's clock is within the limit of the read.
  * - `sessionId`: the auth session this answer is for. With `userId` it is
  *   the pair the client binds these figures to, and shows them only while
  *   the browser's session token names the same pair.
@@ -84,7 +144,12 @@ export const session = query({
     if (!me) return null
     const { chain } = me
     const price = await cachedPrice(ctx)
-    const settlement = settlementExpectation()
+    // With the Tab state's read time and the clock limit, so the screens say
+    // tips are paused once it passes, by their own clock (no clock here).
+    const settlement = {
+      ...settlementExpectation(),
+      ...tabStateClock(process.env, await cachedChainConfig(ctx)),
+    }
     const ledger = await cursorClock(ctx, chain)
     const sessionId = await getAuthSessionId(ctx)
     const base = {
@@ -119,6 +184,7 @@ export const session = query({
         devices: [],
         recentRequestIds: [] as string[],
         onChain: false,
+        practice: await practiceStatus(ctx, me.userId),
       }
 
     // The one definition of spendable (it can be negative: shown as 0).
@@ -134,8 +200,22 @@ export const session = query({
       return {
         available: units.toString(),
         availableCents: price ? centsFromBaseUnits(units, price.usd) : 0,
+        converted: true,
       }
     }
+    // Practice money is counted in cents: the exact figure, never converted.
+    const practiceCents = await practiceCentsLeft(ctx, me.userId)
+    const giftPot =
+      practiceCents === null
+        ? pot(pots.gift)
+        : {
+            available: (pots.gift > BigInt(0)
+              ? pots.gift
+              : BigInt(0)
+            ).toString(),
+            availableCents: practiceCents,
+            converted: false,
+          }
     // A running figure kept with each receipt's state, never a scan.
     const pendingCents = account.reservedCents ?? 0
 
@@ -205,7 +285,7 @@ export const session = query({
           availableCents,
           /** Unspent gift in `confirmed`; "0" when none. */
           gift: account.gift ?? '0',
-          pots: { gift: pot(pots.gift), own: pot(pots.own) },
+          pots: { gift: giftPot, own: pot(pots.own) },
         },
       ],
       availableCents,
@@ -224,6 +304,7 @@ export const session = query({
       onChain:
         account.balanceEventId !== undefined ||
         account.statusEventId !== undefined,
+      practice: await practiceStatus(ctx, me.userId, keys),
     }
   },
 })

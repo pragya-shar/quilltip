@@ -1,0 +1,159 @@
+import { expect, test, type Page } from '@playwright/test'
+import { FIXTURE_WRITER } from '../scripts/perf/convex-fixture'
+
+/**
+ * The not-found pages (#731): a 404 status, a page title of their own (not
+ * the site default), one h1, and the recovery links. Runs in the Early Taps
+ * suite against a production build with the fixture backend.
+ */
+
+test.use({ reducedMotion: 'reduce' })
+
+async function headings(page: Page) {
+  return page.locator('h1').allInnerTexts()
+}
+
+async function noindex(page: Page) {
+  return page
+    .locator('meta[name="robots"]')
+    .evaluateAll((tags) => tags.map((tag) => tag.getAttribute('content')))
+}
+
+test('without JavaScript, an unknown writer gets 404, a not-found title (not the site default) and noindex', async ({
+  request,
+}) => {
+  // Which not-found title the server HTML has depends on who answers: the
+  // app's server renders the writer segment's not-found ("Writer not found"),
+  // while a host that serves the prerendered site 404 for every missing URL
+  // gives the general one. Never the site default.
+  const response = await request.get('/qzz-not-a-writer-0000')
+  expect(response.status()).toBe(404)
+  const html = await response.text()
+  const titles = [...html.matchAll(/<title>([^<]*)<\/title>/g)].map((m) => m[1])
+  console.log(`unknown writer, server HTML titles: ${JSON.stringify(titles)}`)
+  expect(titles).toHaveLength(1)
+  expect([
+    'Writer not found · Quilltip',
+    'Page not found · Quilltip',
+  ]).toContain(titles[0])
+  // At least one: ours. A server that adds its own to every 404 (next start)
+  // gives a second, identical tag; the deployed host adds none.
+  const robots = html.match(/<meta name="robots" content="[^"]*noindex[^"]*"/g)
+  console.log(
+    `unknown writer, server HTML noindex tags: ${robots?.length ?? 0}`
+  )
+  expect(robots?.length ?? 0).toBeGreaterThanOrEqual(1)
+})
+
+test('an unknown writer: 404, "Writer not found · Quilltip", the shell 404 with one h1, and one way back to reading', async ({
+  page,
+}) => {
+  const response = await page.goto('/qzz-not-a-writer-0000')
+  expect(response?.status()).toBe(404)
+  const main = page.getByRole('main')
+  await expect(
+    main.getByRole('heading', { level: 1, name: 'This page is not here' })
+  ).toBeVisible()
+  await expect(page).toHaveTitle('Writer not found · Quilltip')
+  expect(await headings(page)).toEqual(['This page is not here'])
+  expect(await noindex(page)).toContain('noindex')
+  const links = main.getByRole('link')
+  await expect(links).toHaveText(['Go to reading'])
+  await expect(links).toHaveAttribute('href', '/')
+  await expect(main.getByRole('searchbox')).toHaveCount(0)
+  console.log(`writer 404 tree: ${JSON.stringify(await main.ariaSnapshot())}`)
+
+  await links.click()
+  await expect(page).toHaveURL((url) => url.pathname === '/')
+  await expect(page).not.toHaveTitle(/not found/i)
+})
+
+for (const width of [375, 768, 1440])
+  test(`the unknown writer's one way back is visible and reached by Tab at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto('/qzz-not-a-writer-0000')
+    const main = page.getByRole('main')
+    await expect(
+      main.getByRole('heading', { level: 1, name: 'This page is not here' })
+    ).toBeVisible()
+    const links = await main.getByRole('link').evaluateAll((all) =>
+      all.map((link) => ({
+        name: (link.textContent ?? '').trim(),
+        tabIndex: (link as HTMLElement).tabIndex,
+      }))
+    )
+    expect(links).toEqual([{ name: 'Go to reading', tabIndex: 0 }])
+    await expect(
+      main.getByRole('link', { name: 'Go to reading' })
+    ).toBeInViewport()
+    console.log(`unknown writer links at ${width}px: ${JSON.stringify(links)}`)
+  })
+
+test('an unknown article under a real writer: the shell 404, "Page not found · Quilltip", one h1, noindex', async ({
+  page,
+}) => {
+  const response = await page.goto(`/${FIXTURE_WRITER}/no-such-article-0000`)
+  expect(response?.status()).toBe(404)
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'This page is not here' })
+  ).toBeVisible()
+  await expect(page).toHaveTitle('Page not found · Quilltip')
+  expect(await headings(page)).toEqual(['This page is not here'])
+  expect(await noindex(page)).toContain('noindex')
+  await expect(
+    page.getByRole('main').getByRole('link', { name: 'Go to reading' })
+  ).toHaveAttribute('href', '/')
+})
+
+test('any other unknown address: 404, "Page not found · Quilltip"', async ({
+  page,
+}) => {
+  const response = await page.goto('/qa-missing-route/deep/path')
+  expect(response?.status()).toBe(404)
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'This page is missing.' })
+  ).toBeVisible()
+  await expect(page).toHaveTitle('Page not found · Quilltip')
+})
+
+/** Every <title> in the document, in order: the page must have one. */
+async function titleElements(page: Page) {
+  return page
+    .locator('title')
+    .evaluateAll((tags) => tags.map((tag) => tag.textContent))
+}
+
+test('an unknown writer served the prerendered site 404, as the host serves it: one title, kept after load, and the next page owns its title', async ({
+  page,
+}) => {
+  // A host that answers a missing URL with the prerendered site 404. That
+  // page is server HTML with no client code: at a writer address it keeps
+  // its own words and its one title.
+  await page.route('**/qzz-not-a-writer-0000', async (route) => {
+    const siteNotFound = await route.fetch({
+      url: new URL('/qa-missing-route/deep/path', route.request().url()).href,
+    })
+    await route.fulfill({ response: siteNotFound })
+  })
+  const response = await page.goto('/qzz-not-a-writer-0000')
+  expect(response?.status()).toBe(404)
+  const main = page.getByRole('main')
+  await expect(
+    main.getByRole('heading', { level: 1, name: 'This page is missing.' })
+  ).toBeVisible()
+  await page.waitForLoadState('networkidle')
+  await page.waitForTimeout(2_000)
+  expect(await titleElements(page)).toEqual(['Page not found · Quilltip'])
+  expect(await headings(page)).toEqual(['This page is missing.'])
+
+  // Away from the 404: the destination's title is the only one.
+  await main.getByRole('link', { name: 'Go home', exact: true }).click()
+  await expect(page).toHaveURL((url) => url.pathname === '/')
+  await expect(page).not.toHaveTitle(/not found/i)
+  const destination = await titleElements(page)
+  console.log(`after leaving the site 404: ${JSON.stringify(destination)}`)
+  expect(destination).toHaveLength(1)
+  expect(destination[0]).toBe(await page.title())
+})

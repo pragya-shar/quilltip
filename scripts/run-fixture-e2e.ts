@@ -63,7 +63,10 @@ async function main(): Promise<number> {
     )
   }
   const servers = selected.map((fixture) =>
-    spawn(process.execPath, [fixture.server], { stdio: 'inherit' })
+    spawn(process.execPath, [fixture.server], {
+      stdio: 'inherit',
+      env: { ...process.env, ...fixture.serverEnv },
+    })
   )
   try {
     await Promise.all(

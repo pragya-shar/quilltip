@@ -35,3 +35,22 @@ export const backfill = internalMutation({
     return { complete: batch.isDone }
   },
 })
+
+/**
+ * Starts the index again from the first article: the state row goes back
+ * to incomplete with no cursor, and `backfill` is scheduled. One call, for
+ * a deploy that changes what the index stores. Until `backfill` finishes,
+ * readers of the index see it as incomplete.
+ */
+export const restartBackfill = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    const state = await getReadingRoomIndexState(ctx)
+    const next = { cursor: null, complete: false }
+    if (state) await ctx.db.patch(state._id, next)
+    else await ctx.db.insert('readingRoomIndexState', { version: 1, ...next })
+    await ctx.scheduler.runAfter(0, internal.readingRoomIndex.backfill, {})
+    return null
+  },
+})

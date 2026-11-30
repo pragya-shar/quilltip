@@ -190,7 +190,8 @@
    * stored name or title inside a line of product words is isolated in
    * <bdi>, so it cannot reorder the words around it. A
    * title stops at three lines and a reading sentence at two; it is read
-   * whole on the article. WebKit lays a clamped box out left to right, so
+   * whole on the article; a tipped or kept line stops at three. WebKit lays
+ * a clamped box out left to right, so
    * right-to-left text there is a plain block cut at its last line. */
   .qt-shelf__title,
   .qt-shelf__quote,
@@ -198,12 +199,16 @@
     unicode-bidi: plaintext;
   }
   .qt-shelf__title,
-  .qt-shelf__quote {
+  .qt-shelf__quote,
+  .qt-shelf__line {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
-  .qt-shelf__title {
+  /* A tipped or kept line stops at three lines, with an ellipsis; it is
+   * read whole on its receipt or the article. */
+  .qt-shelf__title,
+  .qt-shelf__line {
     -webkit-line-clamp: 3;
     line-clamp: 3;
   }
@@ -212,12 +217,14 @@
     line-clamp: 2;
   }
   .qt-shelf__title[dir='rtl'],
-  .qt-shelf__quote[dir='rtl'] {
+  .qt-shelf__quote[dir='rtl'],
+  .qt-shelf__line[dir='rtl'] {
     display: block;
     -webkit-line-clamp: none;
     line-clamp: none;
   }
-  .qt-shelf__title[dir='rtl'] {
+  .qt-shelf__title[dir='rtl'],
+  .qt-shelf__line[dir='rtl'] {
     max-height: 3lh;
   }
   .qt-shelf__quote[dir='rtl'] {

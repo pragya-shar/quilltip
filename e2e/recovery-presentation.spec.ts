@@ -1,4 +1,19 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, expectConsoleErrors } from './helpers/consoleGuard'
+
+/**
+ * The console errors each fixture state causes on purpose, by exact text:
+ * React's log of the error a boundary caught, and the boundary's own log
+ * (components/error/ErrorBoundary.tsx). Each test must log its own and no
+ * other (e2e/helpers/consoleGuard.ts).
+ */
+const caught = (name: string) => [
+  new RegExp(`^Error: Controlled ${name} failure\\n\\s+at `),
+  new RegExp(
+    `^ErrorBoundary caught: Error: Controlled ${name} failure\\n\\s+at `
+  ),
+]
+/** app/error.tsx's log of the route failure it shows. */
+const ROUTE_ERROR = /^Route error: Error: Controlled route failure\n\s+at /
 
 // Run `bun e2e/fixtures/recovery/server.mjs`, then RECOVERY_FIXTURES=1.
 test.describe('Failure recovery and route loading', () => {
@@ -8,43 +23,71 @@ test.describe('Failure recovery and route loading', () => {
   )
   test.use({ baseURL: 'http://127.0.0.1:4175' })
 
-  test('reader sections recover independently without replacing healthy content', async ({
-    page,
-  }) => {
-    await page.goto('/')
-    await expect(page.getByText('Healthy content stays visible.')).toBeVisible()
-    const body = page
-      .getByRole('alert')
-      .filter({ hasText: 'Unable to display this article.' })
-    const details = page
-      .getByRole('alert')
-      .filter({ hasText: 'Unable to load this panel.' })
-    await body.getByRole('button', { name: 'Try again' }).click()
-    await expect(page.getByText('Article body recovered')).toBeVisible()
-    await expect(details).toBeVisible()
-    await details.getByRole('button', { name: 'Try again' }).click()
-    await expect(page.getByText('Article details recovered')).toBeVisible()
-    await expect(page.getByText('Healthy content stays visible.')).toBeVisible()
+  // As in the NFT presentation suite, no request may fail either.
+  const failedRequests: string[] = []
+  test.beforeEach(({ page }) => {
+    failedRequests.length = 0
+    page.on('requestfailed', (request) => failedRequests.push(request.url()))
+  })
+  test.afterEach(() => {
+    expect(failedRequests, 'failed requests').toEqual([])
+  })
+
+  test.describe(() => {
+    test.use(
+      expectConsoleErrors(
+        ...caught('Article body'),
+        ...caught('Article details')
+      )
+    )
+    test('reader sections recover independently without replacing healthy content', async ({
+      page,
+    }) => {
+      await page.goto('/')
+      await expect(
+        page.getByText('Healthy content stays visible.')
+      ).toBeVisible()
+      const body = page
+        .getByRole('alert')
+        .filter({ hasText: 'Unable to display this article.' })
+      const details = page
+        .getByRole('alert')
+        .filter({ hasText: 'Unable to load this panel.' })
+      await body.getByRole('button', { name: 'Try again' }).click()
+      await expect(page.getByText('Article body recovered')).toBeVisible()
+      await expect(details).toBeVisible()
+      await details.getByRole('button', { name: 'Try again' }).click()
+      await expect(page.getByText('Article details recovered')).toBeVisible()
+      await expect(
+        page.getByText('Healthy content stays visible.')
+      ).toBeVisible()
+    })
   })
 
   for (const state of ['route', 'wallet']) {
-    test(`${state} fallback retains recovery and navigation`, async ({
-      page,
-    }) => {
-      await page.goto(`/?state=${state}`)
-      await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
-      await expect(page.getByRole('link', { name: 'Go home' })).toHaveAttribute(
-        'href',
-        '/'
+    test.describe(() => {
+      test.use(
+        state === 'route'
+          ? expectConsoleErrors(...caught('Page'), ROUTE_ERROR)
+          : expectConsoleErrors(...caught('Wallet'))
       )
-      if (state === 'wallet')
+      test(`${state} fallback retains recovery and navigation`, async ({
+        page,
+      }) => {
+        await page.goto(`/?state=${state}`)
+        await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
         await expect(
-          page.getByRole('link', { name: 'Browse articles' })
-        ).toHaveAttribute('href', '/articles')
-      await page.getByRole('button', { name: 'Try again' }).click()
-      await expect(
-        page.getByText(`${state === 'route' ? 'Page' : 'Wallet'} recovered`)
-      ).toBeVisible()
+          page.getByRole('link', { name: 'Go home' })
+        ).toHaveAttribute('href', '/')
+        if (state === 'wallet')
+          await expect(
+            page.getByRole('link', { name: 'Browse articles' })
+          ).toHaveAttribute('href', '/articles')
+        await page.getByRole('button', { name: 'Try again' }).click()
+        await expect(
+          page.getByText(`${state === 'route' ? 'Page' : 'Wallet'} recovered`)
+        ).toBeVisible()
+      })
     })
   }
 
@@ -71,19 +114,26 @@ test.describe('Failure recovery and route loading', () => {
     await expect(page.getByRole('status')).toHaveCount(0)
   })
 
-  test('mobile fallback fits and exposes keyboard focus', async ({ page }) => {
-    await page.setViewportSize({ width: 320, height: 640 })
-    await page.goto('/?state=wallet')
-    expect(
-      await page.evaluate(
-        () => document.documentElement.scrollWidth <= window.innerWidth
+  test.describe(() => {
+    test.use(expectConsoleErrors(...caught('Wallet')))
+    test('mobile fallback fits and exposes keyboard focus', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 640 })
+      await page.goto('/?state=wallet')
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= window.innerWidth
+        )
+      ).toBe(true)
+      await page.keyboard.press('Tab')
+      await expect(
+        page.getByRole('button', { name: 'Try again' })
+      ).toBeFocused()
+      await expect(page.getByRole('button', { name: 'Try again' })).toHaveCSS(
+        'outline-style',
+        'solid'
       )
-    ).toBe(true)
-    await page.keyboard.press('Tab')
-    await expect(page.getByRole('button', { name: 'Try again' })).toBeFocused()
-    await expect(page.getByRole('button', { name: 'Try again' })).toHaveCSS(
-      'outline-style',
-      'solid'
-    )
+    })
   })
 })

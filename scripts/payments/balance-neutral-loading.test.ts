@@ -1,0 +1,382 @@
+// @vitest-environment happy-dom
+/**
+ * The real PaymentsEngine with a stand-in Convex client and signer. At a
+ * tip's neutral end the reader's activity is still loading: nothing is
+ * decided from a list that has not loaded. Once it loads with a row under
+ * the tip's own id, the tip is Sent.
+ */
+import { act, createElement as h } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { getFunctionName } from 'convex/server'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Id } from '../../convex/_generated/dataModel'
+import {
+  PaymentsEngine,
+  forgetEngineMemory,
+} from '../../components/payments/PaymentsEngine'
+import { TIP_IDS_MAX_AGE_MS, writeTipIds } from '../../lib/payments/tipEnds'
+import { createOutbox, type SignedSubmit } from '../../lib/payments/outbox'
+import { paymentsStore } from '../../lib/payments/store'
+import type { TipTarget } from '../../lib/payments/types'
+import type { RequestAnswer } from '../../lib/payments/reconcile'
+import { tokenNames } from './sessionToken'
+import { installWebLocks } from '../browser/webLocks'
+import { freshWebLocks } from './freshLocks'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+installWebLocks()
+
+const fake = vi.hoisted(() => ({
+  user: 'reader-o1',
+  answers: new Map<string, unknown>(),
+  checks: [] as string[][],
+  sends: [] as string[],
+  recent: [] as string[],
+  mode: 'hang' as 'hang' | 'lost',
+  askedAt: [] as number[],
+}))
+
+const answers = vi.hoisted(() => {
+  const at = Date.now()
+  const session = (user: string, recent: string[]) => ({
+    userId: user,
+    sessionId: `session-${user}`,
+    accountAddress: 'GREADER',
+    network: 'testnet',
+    wallet: { address: 'GREADER', verifiedAt: 1 },
+    prices: [{ token: 'xlm', usd: 0.127328, at }],
+    ledger: { sequence: 100, closedAt: at },
+    settlement: { enabled: true, expectedWithinMs: 75_000 },
+    status: 'open',
+    tokens: [
+      {
+        token: 'xlm',
+        contractId: 'C',
+        confirmed: '200000000',
+        outstanding: '0',
+        available: '200000000',
+        availableCents: 254,
+      },
+    ],
+    availableCents: 254,
+    pendingCents: 0,
+    limits: {
+      perTipCents: 500,
+      dailyCents: 500,
+      acceptedDay: new Date().toISOString().slice(0, 10),
+      acceptedTodayCents: 0,
+      minTipCents: 10,
+      quickTipMaxCents: 500,
+      defaultTipCents: 100,
+    },
+    devices: [
+      {
+        keyId: 1,
+        publicKey: 'PUBLIC',
+        validUntilLedger: 1_000_000,
+        revoked: false,
+      },
+    ],
+    recentRequestIds: recent,
+    onChain: true,
+  })
+  const cache = new Map<string, unknown>()
+  return {
+    of(name: string, user: string, recent: string[]): unknown {
+      const key = `${name}:${user}:${recent.join(',')}`
+      if (!cache.has(key))
+        cache.set(
+          key,
+          name === 'balance:session'
+            ? session(user, recent)
+            : name === 'balance:acceptedRequests'
+              ? []
+              : name === 'balance:tipContext'
+                ? { tippable: true, reason: null, ownArticle: false }
+                : undefined
+        )
+      return cache.get(key)
+    },
+    page: {
+      results: [] as unknown[],
+      status: 'Exhausted' as string,
+      loadMore: () => {},
+    },
+    auth: { isAuthenticated: true, isLoading: false },
+  }
+})
+
+vi.mock('convex/react', () => ({
+  useConvexAuth: () => answers.auth,
+  useQuery: (fn: unknown, args: unknown) =>
+    args === 'skip'
+      ? undefined
+      : answers.of(getFunctionName(fn as never), fake.user, fake.recent),
+  usePaginatedQuery: () => answers.page,
+  useMutation: (fn: unknown) => {
+    const name = getFunctionName(fn as never)
+    if (name !== 'tabs:checkTipRequests')
+      return async () => {
+        throw new Error('the stand-in signer never calls the server')
+      }
+    return async ({
+      requestIds,
+      prepareIds = [],
+    }: {
+      requestIds: string[]
+      prepareIds?: string[]
+    }) => {
+      fake.checks.push([
+        ...requestIds,
+        ...prepareIds.map((p) => `prepare:${p}`),
+      ])
+      fake.askedAt.push(Date.now())
+      return [...requestIds, ...prepareIds.map((p) => `prepare:${p}`)].map(
+        (requestId): RequestAnswer =>
+          (fake.answers.get(requestId) as RequestAnswer | undefined) ?? {
+            requestId,
+            state: 'none',
+          }
+      )
+    }
+  },
+}))
+
+vi.mock('@/lib/payments/live/signer', () => ({
+  createSigner: (readerAddress: string) => ({
+    scope: { tabContractId: 'CTAB', readerAddress },
+    deviceState: async () => ({ state: 'ready', keyId: 1, view: 'ready' }),
+    retireAfterBind: async () => [],
+    // This tab never gets to run the tip: the other tab holds its lock.
+    send: async (
+      entry: { requestId: string; submit?: unknown },
+      _k: number,
+      deps: { saveSubmit(id: string, s: unknown): boolean }
+    ) => {
+      fake.sends.push(entry.requestId)
+      if (fake.mode !== 'lost') return new Promise(() => {})
+      if (!entry.submit)
+        deps.saveSubmit(entry.requestId, {
+          prepareId: `prep-${entry.requestId}`,
+          receipt: {
+            amount: '7853700',
+            articleId: 'A',
+            clientRef: 'c',
+            contentHash: 'H',
+            cumulativeAfter: '7853700',
+            highlightId: null,
+            seq: 1,
+          },
+          signature: 'sig-1',
+        })
+      return { kind: 'unconfirmed' }
+    },
+  }),
+}))
+
+const ARTICLE = 'jh7777s11fpgcd26ntb8fzy45s8k1jkb' as Id<'articles'>
+const meta = { articleTitle: 'An article', writerName: 'A writer', href: null }
+const LINE: TipTarget = {
+  kind: 'passage',
+  articleId: ARTICLE,
+  passage: { text: 'Line A', startOffset: 4, endOffset: 10 },
+}
+const voucherOf = (requestId: string): SignedSubmit => ({
+  prepareId: `prep-${requestId}`,
+  receipt: {
+    amount: '7853700',
+    articleId: 'A',
+    clientRef: `ref-${requestId}`,
+    contentHash: 'H',
+    cumulativeAfter: '7853700',
+    highlightId: null,
+    seq: 1,
+  },
+  signature: 'sig-1',
+})
+const KEY = 'quilltip-balance-outbox'
+
+let root: Root | null = null
+let detach: (() => void) | null = null
+let users = 0
+let releaseOther: (() => void) | null = null
+
+/** Every test starts at the same time: a clock moved a day ahead by one
+ * test never carries into the next. */
+const START = Date.now()
+function start() {
+  vi.useFakeTimers({ shouldAdvanceTime: true, now: START })
+  fake.user = `reader-o${++users}`
+  fake.answers = new Map()
+  fake.checks = []
+  fake.sends = []
+  fake.recent = []
+  fake.mode = 'hang'
+  fake.askedAt = []
+  detach = paymentsStore.attachShell()
+  tokenNames(`${fake.user}|session-${fake.user}`)
+  paymentsStore.setAuth('signed-in')
+}
+async function mountEngine() {
+  const el = document.createElement('div')
+  document.body.append(el)
+  root = createRoot(el)
+  await act(async () => root!.render(h(PaymentsEngine)))
+}
+async function tick(ms: number) {
+  await act(async () => {
+    vi.advanceTimersByTime(ms)
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+}
+/** The other tab holds this tip's lock until released. */
+function otherTabHolds(requestId: string) {
+  const locks = (
+    navigator as unknown as {
+      locks: {
+        request(
+          name: string,
+          options: object,
+          fn: () => Promise<void>
+        ): Promise<void>
+      }
+    }
+  ).locks
+  void locks.request(
+    `quilltip:tip:${requestId}`,
+    {},
+    () => new Promise<void>((resolve) => (releaseOther = resolve))
+  )
+}
+const control = () => paymentsStore.get().tips.control!
+
+afterEach(async () => {
+  answers.page.results = []
+  answers.page.status = 'Exhausted'
+  releaseOther?.()
+  releaseOther = null
+  forgetEngineMemory()
+  freshWebLocks()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  await act(async () => root?.unmount())
+  root = null
+  for (const id of Object.keys(paymentsStore.get().registrations))
+    paymentsStore.unregister(id)
+  paymentsStore.setAuth('loading')
+  window.localStorage.clear()
+  paymentsStore.setSession(null)
+  detach?.()
+  detach = null
+  document.body.innerHTML = ''
+})
+
+async function pressWhileOtherTabHoldsIt() {
+  start()
+  vi.spyOn(crypto, 'randomUUID').mockReturnValue(
+    'pressed-1' as `${string}-${string}-${string}-${string}-${string}`
+  )
+  otherTabHolds('pressed-1')
+  paymentsStore.register('control', { target: LINE, meta })
+  await mountEngine()
+  await vi.waitFor(() => expect(control()?.ready).toBe(true), {
+    timeout: 3000,
+  })
+  await act(async () => control().tip())
+  await vi.waitFor(() => expect(control().state.phase).toBe('checking'), {
+    timeout: 3000,
+  })
+}
+
+const accepted = (requestId: string) => ({
+  requestId,
+  state: 'accepted',
+  receipt: {
+    receiptId: `receipt-${requestId}`,
+    articleId: ARTICLE,
+    amountCents: 100,
+    passage: { startOffset: 4, endOffset: 10 },
+    writerName: 'A writer',
+    articleTitle: 'An article',
+  },
+})
+
+const DAY = TIP_IDS_MAX_AGE_MS
+/** The other tab, while this tab is frozen: its queue writes the tip's ids
+ * before the prepare and on the rename, signs, is accepted, and its own
+ * check removes the entry. With `writeRecords` false the writes failed. */
+function otherTabRunsWhileFrozen(writeRecords = true) {
+  if (writeRecords) writeTipIds(fake.user, ['pressed-1'])
+  const o = createOutbox()
+  o.update('pressed-1', {
+    requestId: 'renamed-1',
+    originId: 'pressed-1',
+    submit: undefined,
+  })
+  if (writeRecords) writeTipIds(fake.user, ['pressed-1', 'renamed-1'])
+  o.update('renamed-1', { submit: voucherOf('renamed-1') })
+  fake.answers.set('renamed-1', accepted('renamed-1'))
+  fake.answers.set('prepare:prep-renamed-1', accepted('prepare:prep-renamed-1'))
+  fake.answers.set('pressed-1', { requestId: 'pressed-1', state: 'closed' })
+  fake.recent = ['renamed-1']
+  o.remove('renamed-1')
+}
+/** This tab wakes: its clock moved on, one storage event, the page shown. */
+async function wake(after: number) {
+  vi.setSystemTime(Date.now() + after)
+  await act(async () => {
+    window.dispatchEvent(new StorageEvent('storage', { key: KEY }))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await Promise.resolve()
+  })
+  await tick(1_500)
+  for (let i = 0; i < 40; i++) await tick(10_000)
+}
+const show = () => control().state as { phase: string; code?: string }
+
+/** An accepted row in the reader's own activity, to this article's line,
+ * for $1, after the press. */
+const rowOf = (requestId: string | null) => ({
+  id: `row-${requestId ?? 'none'}`,
+  requestId,
+  role: 'reader',
+  counterparty: { name: 'Mara Lind', username: 'mara' },
+  article: { id: ARTICLE, title: 'Twenty grams' },
+  passage: 'Line A',
+  amountCents: 100,
+  at: Date.now() + 1,
+})
+
+const setup = async () => {
+  await pressWhileOtherTabHoldsIt()
+  otherTabRunsWhileFrozen()
+  releaseOther?.()
+}
+const unconfirmed = () => expect(show().phase).toBe('unconfirmed')
+
+describe('the neutral end, while the activity loads', () => {
+  it('waits for the list, then decides by its own id', async () => {
+    answers.page.status = 'LoadingFirstPage'
+    await setup()
+    vi.setSystemTime(Date.now() + DAY + 1_000)
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: KEY }))
+      document.dispatchEvent(new Event('visibilitychange'))
+      await Promise.resolve()
+    })
+    for (let i = 0; i < 4; i++) await tick(10_000)
+    expect(show().phase).toBe('checking')
+    answers.page.status = 'Exhausted'
+    answers.page.results = [rowOf('pressed-1')]
+    // A render first, as the list's own update makes one; then a question.
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: KEY }))
+      await Promise.resolve()
+    })
+    // The next question, at most five minutes on.
+    for (let i = 0; i < 36; i++) await tick(10_000)
+    expect(show().phase).toBe('sent')
+  }, 60000)
+})

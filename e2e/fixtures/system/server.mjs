@@ -14,6 +14,9 @@ const root = path.resolve(here, '../../..')
 const result = await Bun.build({
   entrypoints: [path.join(here, 'page.tsx')],
   target: 'browser',
+  // Lazy imports in their own files, as in the app's build, so a test can
+  // delay one (the parts that load after the page).
+  splitting: true,
   define: {
     'process.env.NODE_ENV': '"production"',
     // As next.config.ts sets it from the route tree.
@@ -58,11 +61,15 @@ const outputs = new Map(
   )
 )
 const sprite = buildIconSprite()
-const jsName = [...outputs.keys()].find((n) => n.endsWith('.js'))
-const cssName = [...outputs.keys()].find((n) => n.endsWith('.css'))
+// The page's own script (its lazy imports are files beside it), and every
+// stylesheet the build wrote.
+const jsName = path.basename(
+  result.outputs.find((o) => o.kind === 'entry-point').path
+)
+const cssNames = [...outputs.keys()].filter((n) => n.endsWith('.css'))
 
 const html = (title) =>
-  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>${title}</title><link rel="preload" href="/fonts/literata-latin-normal.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/${cssName}"></head><body><div id="root"></div><script type="module" src="/${jsName}"></script></body></html>`
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>${title}</title><link rel="preload" href="/fonts/literata-latin-normal.woff2" as="font" type="font/woff2" crossorigin>${cssNames.map((n) => `<link rel="stylesheet" href="/${n}">`).join('')}</head><body><div id="root"></div><script type="module" src="/${jsName}"></script></body></html>`
 
 Bun.serve({
   hostname: '127.0.0.1',

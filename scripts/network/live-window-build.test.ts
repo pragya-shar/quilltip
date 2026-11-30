@@ -8,7 +8,7 @@ import { execFileSync } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { NetworkGuardError } from '../../convex/lib/networkGuard'
 import {
@@ -27,6 +27,9 @@ import {
   type ObjectReader,
 } from '../lib/live-window-build'
 import { checkoutChanges } from '../lib/live-window'
+
+// Git repositories per test: up to 4.8 s at load 19 (2026-11-28).
+vi.setConfig({ testTimeout: 30_000 })
 
 const dirs: string[] = []
 afterEach(() => {

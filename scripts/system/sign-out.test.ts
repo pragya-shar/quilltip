@@ -131,7 +131,10 @@ describe('sign-out warnings', () => {
   })
 
   it('has a warnings list in every package file', () => {
-    expect(SIGN_OUT_WARNINGS).toEqual([])
+    // Write: words saved on this device and not yet in the account.
+    expect(SIGN_OUT_WARNINGS.map((warning) => warning.name)).toEqual([
+      'words saved only on this device',
+    ])
   })
 })
 

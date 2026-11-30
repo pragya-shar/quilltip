@@ -361,6 +361,18 @@ describe('signed entries must be the prepared ones', () => {
     ).toBe('ALLOWED')
   })
 
+  it('refuses an address-V2 entry left unsigned, before any simulation', () => {
+    const unsigned = signedLike({ signature: xdr.ScVal.scvVoid() })
+    expect((unsigned.credentials as unknown as { type: string }).type).toBe(
+      'sorobanCredentialsAddressV2'
+    )
+    expect(
+      code(() =>
+        checkSignedMatchesPrepared(p, [unsigned.toXDR('base64')], 1_000)
+      )
+    ).toBe('SPONSOR_SIGNED_MISMATCH')
+  })
+
   it('refuses a changed tree, nonce, address, credential version or count', () => {
     const other = recorded(
       spec({

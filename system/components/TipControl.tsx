@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { cx } from '../cx'
+import { lazyPart, preloadWhenIdle } from '../lazyPart'
 import { focusDestination, watchInputModality } from '../inputModality'
 import { DoneIcon, ExpandIcon, TipIcon } from '../icons'
 import { spokenValue, type MoneyValue } from '../money/figure'
@@ -10,15 +11,16 @@ import {
   amountChoosable,
   buttonAmount,
   labelAmount,
+  phaseShown,
   pressHoldAfter,
   tipButtonParts,
   tipNote,
   type TipControlPhase,
 } from '../money/tip'
-import { AmountTray } from './AmountTray'
+import { loadedOutcomes } from '../money/outcomeRegistry'
+import type { TipOutcome } from '../money/tipOutcome'
 import { Icon } from './Icon'
 import { Spinner } from './Spinner'
-import { TipProjected } from './TipProjected'
 
 /**
  * The hold before sending (the `holding` phase), as the money layer's
@@ -41,7 +43,8 @@ export type TipHold = {
 }
 
 export type TipControlProps = {
-  /** `useTip(...).state` from hooks/payments. */
+  /** `useTip(...).state` from hooks/payments, as it is: a `failed` phase
+   * with a code is drawn by the code's outcome (`phaseShown`). */
   state: TipControlPhase
   /** The amount the button states and sends. Null when none fits. */
   amount: MoneyValue | null
@@ -51,10 +54,26 @@ export type TipControlProps = {
   /** Sends the chosen amount, or retries after a failure: the amount is
    * the one the button states (`buttonAmount`). */
   onTip: (amount: MoneyValue) => void
+  /** The amount (cents) a press made before the page scripts run may be
+   * held for (shell/earlyTip.ts): rendered as `data-early-tip` on the
+   * button. Only for the first paint; the caller stops passing it once it
+   * has taken any such press. */
+  earlyPress?: number
+  /** After a tip that could not be confirmed here: the reader chose to
+   * tip again (a new tip). Without it, no "Tip again" is offered. */
+  onTipAgain?: () => void
+  /** After a tip that could not be confirmed here: the main button opens
+   * Balance with this. */
+  onShowBalance?: () => void
   /** Opens the add-money sheet when the balance is short. */
   onAddMoney?: () => void
-  /** After a failure: leaves it, back to idle ("Not now"). */
+  /** After a failure: leaves it, back to idle ("Not now"; "Keep reading"
+   * after a refusal no retry can change). */
   onNotNow?: () => void
+  /** Draws the idle button with its label, but it takes no press and the
+   * amount control is off: for the rest of a page view after a refusal no
+   * retry can change, while the page says why in its own place. */
+  disabled?: boolean
   /** The writer's full name, for what a screen reader hears. */
   recipient: string
   /** The name on the button ("Tip Tomás $1"); the first word of
@@ -79,6 +98,15 @@ export type TipControlProps = {
   className?: string
 }
 
+// Drawn only after a press (the amounts, a hold's projection): out of the
+// page's first load, loaded when the page is idle after load or on intent.
+const Tray = lazyPart(() =>
+  import('./AmountTray').then((module) => module.AmountTray)
+)
+const Projected = lazyPart(() =>
+  import('./TipProjected').then((module) => module.TipProjected)
+)
+
 /** A held key repeats its keydown; Enter on a button clicks each time. */
 function refuseRepeat(event: KeyboardEvent<HTMLElement>) {
   if (event.repeat) event.preventDefault()
@@ -101,13 +129,17 @@ const PRESS_LATCH_MS = 1000
  * key is refused, and a press waits for the phase to change.
  */
 export function TipControl({
-  state,
+  state: given,
   amount,
   amounts,
   onAmountChange,
   onTip,
+  earlyPress,
+  onTipAgain,
+  onShowBalance,
   onAddMoney,
   onNotNow,
+  disabled = false,
   recipient,
   recipientFirstName,
   target = 'article',
@@ -118,9 +150,49 @@ export function TipControl({
   onOpenBalance,
   className,
 }: TipControlProps) {
+  // Only a confirmed refusal reads "not charged"; any other coded failure
+  // is checking. The outcome table is not in the page's first load: the
+  // money layer that reports a failure has loaded it, else the control
+  // loads it with the first coded failure, reading as checking until then.
+  const [outcomeOf, setOutcomeOf] = useState<
+    ((code: string) => TipOutcome) | null
+  >(loadedOutcomes)
+  const coded = given.phase === 'failed' && given.code !== undefined
+  useEffect(() => {
+    if (!coded || outcomeOf) return
+    let current = true
+    void import('../money/tipOutcome').then((table) => {
+      if (current) setOutcomeOf(() => table.tipOutcome)
+    })
+    return () => {
+      current = false
+    }
+  }, [coded, outcomeOf])
+  const state = phaseShown(given, outcomeOf)
   const trayId = useId()
   const noteId = useId()
   const [trayOpen, setTrayOpen] = useState(false)
+  // A press on the chip before the tray's code is here asks for it and
+  // opens the tray once it arrives, so the tray is never "open" with
+  // nothing drawn. If it does not load, the chip is a chip again and a
+  // second press asks again.
+  const [trayWanted, setTrayWanted] = useState(false)
+  const trayCode = Tray.useStatus()
+  useEffect(() => {
+    if (!trayWanted) return
+    if (trayCode === 'ready') {
+      setTrayWanted(false)
+      setTrayOpen(true)
+    } else if (trayCode === 'failed') setTrayWanted(false)
+  }, [trayWanted, trayCode])
+  useEffect(() => {
+    const tray = preloadWhenIdle(Tray)
+    const projected = preloadWhenIdle(Projected)
+    return () => {
+      tray()
+      projected()
+    }
+  }, [])
   const [cancelled, setCancelled] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   // Whether focus is the control's to move: it put focus on its status or
@@ -150,7 +222,8 @@ export function TipControl({
     state.phase === 'sent' ||
     (state.phase === 'other' && state.busy)
   const stuck = state.phase === 'needs-funds' && !onAddMoney
-  const inert = state.phase === 'offline' || Boolean(unavailable) || stuck
+  const inert =
+    state.phase === 'offline' || Boolean(unavailable) || stuck || disabled
   const parts = unavailable
     ? { words: unavailable, amount: null }
     : tipButtonParts(state, amount, target, recipientFirstName ?? recipient)
@@ -181,7 +254,15 @@ export function TipControl({
       // it follows only while it is still the control's.
       if (started) owned.current = true
       if (owned.current) focusDestination(status.current)
-    } else if (state.phase === 'failed' || state.phase === 'found') {
+    } else if (state.phase === 'failed' && state.final) {
+      // Said once, politely (the status below); focus on the one way on.
+      owned.current = true
+      focusDestination(tipButton.current)
+    } else if (
+      state.phase === 'failed' ||
+      state.phase === 'found' ||
+      state.phase === 'unconfirmed'
+    ) {
       owned.current = true
       focusDestination(note.current)
     } else if (
@@ -195,7 +276,10 @@ export function TipControl({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.phase])
   useEffect(() => {
-    if (busy) setTrayOpen(false)
+    if (busy) {
+      setTrayOpen(false)
+      setTrayWanted(false)
+    }
   }, [busy])
   useEffect(() => () => releaseLatch(), [])
   useEffect(() => {
@@ -252,6 +336,17 @@ export function TipControl({
     setCancelled(false)
     if (state.phase === 'needs-funds') {
       onAddMoney?.()
+      return
+    }
+    // A refusal no retry can change: the one button leaves it, and sends
+    // nothing (Keep reading).
+    if (state.phase === 'failed' && state.final) {
+      onNotNow?.()
+      return
+    }
+    // Could not be confirmed: the main button opens Balance, never a tip.
+    if (state.phase === 'unconfirmed') {
+      ;(onShowBalance ?? onOpenBalance)?.()
       return
     }
     // The amount the button states is the one a press sends.
@@ -332,7 +427,7 @@ export function TipControl({
         </p>
       ) : null}
       {trayOpen ? (
-        <AmountTray
+        <Tray.Part
           id={trayId}
           amounts={amounts}
           value={amount}
@@ -359,7 +454,7 @@ export function TipControl({
             Cancel
           </button>
         ) : null}
-        {!unavailable && !busy && amountChoosable(state) ? (
+        {!unavailable && !disabled && !busy && amountChoosable(state) ? (
           <button
             ref={amountButton}
             type="button"
@@ -372,7 +467,18 @@ export function TipControl({
             }
             aria-expanded={trayOpen}
             aria-controls={trayOpen ? trayId : undefined}
-            onClick={() => setTrayOpen((open) => !open)}
+            onPointerEnter={Tray.preload}
+            onTouchStart={Tray.preload}
+            onFocus={Tray.preload}
+            aria-busy={trayWanted || undefined}
+            onClick={() => {
+              if (trayOpen) setTrayOpen(false)
+              else if (Tray.status() === 'ready') setTrayOpen(true)
+              else {
+                setTrayWanted(true)
+                Tray.preload()
+              }
+            }}
             onKeyDown={(event) => {
               // A held Enter would open and close the tray at key-repeat
               // rate (Enter on an amount closes it onto this button).
@@ -407,7 +513,7 @@ export function TipControl({
               <span className="qt-visually-hidden"> to {recipient}</span>
             ) : null}
             {holding && hold?.projected ? (
-              <TipProjected {...hold.projected} />
+              <Projected.Part {...hold.projected} />
             ) : null}
           </div>
         ) : (
@@ -416,13 +522,34 @@ export function TipControl({
             type="button"
             className="qt-tip__button"
             aria-disabled={inert || undefined}
-            aria-describedby={noteText ? noteId : undefined}
+            // A final refusal's note is said once, by the status below.
+            aria-describedby={
+              noteText && !(state.phase === 'failed' && state.final)
+                ? noteId
+                : undefined
+            }
+            data-early-tip={earlyPress}
+            data-disabled={disabled || undefined}
             onKeyDown={refuseRepeat}
             onClick={press}
           >
             {face}
           </button>
         )}
+        {state.phase === 'unconfirmed' && onTipAgain ? (
+          <button
+            type="button"
+            className="qt-tip__again"
+            onKeyDown={refuseRepeat}
+            onClick={() => {
+              if (latch.current !== null) return
+              latch.current = window.setTimeout(releaseLatch, PRESS_LATCH_MS)
+              onTipAgain()
+            }}
+          >
+            {`Tip ${labelAmount(buttonAmount(state, amount) ?? state.amount)} again`}
+          </button>
+        ) : null}
         {holding && hold ? (
           <button
             type="button"
@@ -442,7 +569,7 @@ export function TipControl({
             +$1
           </button>
         ) : null}
-        {state.phase === 'failed' && onNotNow ? (
+        {state.phase === 'failed' && !state.final && onNotNow ? (
           <button
             type="button"
             className="qt-tip__round"
@@ -455,7 +582,11 @@ export function TipControl({
         ) : null}
       </div>
       <span className="qt-visually-hidden" role="status">
-        {cancelled && !busy ? HOLD_CANCELLED : ''}
+        {cancelled && !busy
+          ? HOLD_CANCELLED
+          : state.phase === 'failed' && state.final
+            ? (noteText ?? '')
+            : ''}
       </span>
     </div>
   )

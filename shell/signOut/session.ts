@@ -15,12 +15,27 @@
  *    (`signInHref` in shell/signIn.ts): the reader asked to leave, not to
  *    come back.
  * 4. If the server cannot confirm sign-out, verify that the stored sign-in
- *    was erased. On success a full page load clears the in-memory token.
- *    On failure the account stays visible and the caller offers a retry.
+ *    was erased, under Convex Auth's refresh lock so a refresh under way
+ *    cannot write it back, and erase it again as the page goes. On success
+ *    a full page load clears the in-memory token. On failure the account
+ *    stays visible and the caller offers a retry.
+ * 5. One sign-out at a time: a second press while one runs gets the same
+ *    outcome.
  */
-import { forgetAllRememberedWallets } from '@/lib/wallet/remembered-wallet'
+import { clearIntent } from '@/lib/auth/intent'
+import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
+import { signInSession } from '@/lib/auth/session'
+import {
+  browserStorage,
+  forgetAllRememberedWallets,
+} from '@/lib/wallet/remembered-wallet'
 import { hasAuthToken } from '../prePaint'
-import { eraseStoredSession } from './thisDevice'
+import {
+  SIGN_OUT_SERVER_LIMIT_MS,
+  eraseAgainOnLeave,
+  eraseUnderRefreshLock,
+  noteSignedOutThisDevice,
+} from './thisDevice'
 import {
   SIGN_OUT_BEFORE,
   SIGN_OUT_CLEANUPS,
@@ -31,6 +46,7 @@ import type { SignOutAfter, SignOutWho } from './types'
 
 import {
   SIGNED_IN_MARKER,
+  markSignedIn,
   marked,
   safely,
   setSigningOut,
@@ -38,15 +54,15 @@ import {
 } from './state'
 
 export { SIGNED_IN_MARKER, isSigningOut, markSignedIn } from './state'
-export { eraseStoredSession } from './thisDevice'
-
-/** How long a sign-out waits for the server before it ends on this device. */
-export const SIGN_OUT_SERVER_LIMIT_MS = 4_000
+export { SIGN_OUT_SERVER_LIMIT_MS, eraseStoredSession } from './thisDevice'
 
 /**
- * How a sign-out ended: 'confirmed' when the server answered in time;
- * 'this-device' when only the local erase was confirmed;
- * 'unverified' when the local erase could not be confirmed either.
+ * How a sign-out ended: 'confirmed' when Convex Auth's `signOut` resolved
+ * in time. That call swallows a server error and then erases the stored
+ * sign-in, so 'confirmed' means the sign-in is gone from this browser and
+ * the server was asked; it does not prove the server ended the session.
+ * 'this-device' when only the local erase was confirmed; 'unverified' when
+ * the local erase could not be confirmed either.
  */
 export type SignOutOutcome = 'confirmed' | 'this-device' | 'unverified'
 
@@ -88,7 +104,19 @@ export async function settleSignedOut(
  * change before the end leaves the marker, so the next shell page finishes
  * the work.
  */
-export async function signOutHere(
+export function signOutHere(
+  ...args: Parameters<typeof signOutOnce>
+): Promise<SignOutOutcome> {
+  if (!inFlight)
+    inFlight = signOutOnce(...args).finally(() => {
+      inFlight = null
+    })
+  return inFlight
+}
+
+let inFlight: Promise<SignOutOutcome> | null = null
+
+async function signOutOnce(
   signOut: () => Promise<void>,
   storage: MarkerStorage | null,
   who: SignOutWho,
@@ -126,7 +154,14 @@ export async function signOutHere(
       }),
     ])
     clearTimeout(timer)
-    if (!answered && !eraseStoredSession(storage)) return 'unverified'
+    if (!answered) {
+      if (!(await eraseUnderRefreshLock(storage))) return 'unverified'
+      eraseAgainOnLeave(storage)
+    } else {
+      // The library erased outside the refresh lock: a refresh in another
+      // tab that answers after it could write a token back.
+      await eraseUnderRefreshLock(storage)
+    }
     await settleSignedOut(storage, run, { unfinished })
     return answered ? 'confirmed' : 'this-device'
   } finally {
@@ -134,4 +169,28 @@ export async function signOutHere(
     target?.removeEventListener('pagehide', forget)
     setSigningOut(false)
   }
+}
+
+/**
+ * The one sign-out every caller uses (the shell's control, the legacy
+ * account menus, the test fixture): nothing the person was about to do
+ * waits for the next person (the sign-in session and the kept intent are
+ * cleared), a legacy page that never showed the shell is marked signed in
+ * so the cleanups run, and a sign-out that ended on this device only is
+ * noted for the sign-in page. The caller moves next: a full page load for
+ * anything but 'confirmed' on a shell page.
+ */
+export async function signOutEverywhere(
+  signOut: () => Promise<void>,
+  userId: string | null,
+  storage: MarkerStorage | null = browserStorage(),
+  run: (after: SignOutAfter) => Promise<unknown> = cleanUp
+): Promise<SignOutOutcome> {
+  signInSession.settle()
+  clearIntent()
+  forgetLostPasskey()
+  if (storage && hasAuthToken(storage)) markSignedIn(storage)
+  const outcome = await signOutHere(signOut, storage, { userId }, run)
+  if (outcome === 'this-device') noteSignedOutThisDevice()
+  return outcome
 }

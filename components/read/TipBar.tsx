@@ -1,12 +1,14 @@
 'use client'
 
 import dynamic from 'next/dynamic'
+import { useRouter } from 'next/navigation'
 import {
   useEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from 'react'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
@@ -19,9 +21,12 @@ import { declaredSheet } from '@/shell/sheets'
 import { sheetStack } from '@/shell/sheetStack'
 import { openSignIn, signInHref } from '@/shell/signIn'
 import { preloadSheet } from '@/shell/sheets/loadSheet'
+import { warmSheet } from '@/shell/sheets/preload'
 import { useBalanceReading } from '@/shell/balance'
-import { useEarlyPress } from '@/hooks/read/useEarlyPress'
+import { EARLY_PRESS_LIMIT_MS, useEarlyPress } from '@/hooks/read/useEarlyPress'
+import { takeEarlyTip } from '@/shell/earlyTip'
 // The store only (a first load may hold it): the session a press is made in.
+import { labelAmount } from '@/system/money/tip'
 import { paymentsStore } from '@/lib/payments/store'
 // The target key alone (no runtime): which target a controller sends for.
 import { targetsShown } from './targetsShown'
@@ -35,12 +40,14 @@ import type {
 import { BalanceCaption } from './BalanceCaption'
 import { RECEIPT_SHEET, type ReceiptProps } from './receipt'
 import type { ChosenLine } from './LineEngine'
+import type { BandHold } from './bandHold'
 import type { LiveTipValue } from './LiveTip'
+import { NO_KEY_TIP_SHEET, type NoKeyTipProps } from './noKeyTip'
 import type { IslandArticle } from './readModel'
 import type { TipFirstPaint } from './tipFirstPaint'
 import { amountWithin } from './amountWithin'
 import { saveReturnTop } from './returnLine'
-import { TESTNET_SENTENCE, markTipAcceptedHere } from './testnet'
+import { TESTNET_SENTENCE } from './testnet'
 
 /** The arrival after a first publish: loaded only when it is armed. */
 const LiveArrivalSlot = dynamic(
@@ -81,6 +88,13 @@ type TipBarProps = {
   onKeepChange: (keep: boolean) => void
   /** True while a tip is held, queued or sending: lines must not change. */
   onLockChange: (locked: boolean) => void
+  /**
+   * The line a tip is in flight for (taken, held, sending, being checked,
+   * or Sent until the bar has shown it), else null: the island keeps it as
+   * the bar's target when the chosen line goes (a tipped mark redrawn over
+   * it, a clear), so the bar never swaps to the article mid-tip.
+   */
+  onHoldLine?: (line: ChosenLine | null) => void
   /** Once per accepted tip, with the line captured at the press. */
   onSent: (tip: SentTip) => void
   /** The arrival after a first publish is armed (`liveArrival.ts`). */
@@ -89,7 +103,42 @@ type TipBarProps = {
   onArrivalDone?: () => void
   /** A resumed tip intent's ceiling, in cents, after sign-in. */
   resumeCeiling?: number | null
+  /** Holds the band under a drawn line (the engine's `holdBand`); `ms`
+   * is the expected wait. */
+  holdBand?: (span: ChosenLine, options?: { ms?: number }) => BandHold | null
+  /** One fine line under the dock's row (the writer page: where the tip
+   * goes). */
+  note?: ReactNode
+  /**
+   * The bar is away from its article (the writer page's dock): no line
+   * engine runs here to resume a signed-out tip, so sign-in carries no
+   * intent, and the note carries the testnet line in place of the bar's
+   * own.
+   */
+  away?: boolean
+  /**
+   * The article's state is not known now (its live read failed): no new
+   * tip is offered. A tip already on its way keeps its own phase.
+   */
+  closed?: boolean
 }
+
+/** The Pocket's quick-tips sheet (shell/sheets/pocket.ts): set up or
+ * renew quick tips on this device, `{ need, verb }`. */
+const QUICK_TIPS_SHEET = 'quick-tips'
+
+/** A press held before the page scripts and older than this is let go
+ * without words: "Nothing sent" is for a press the reader just made. */
+export const EARLY_PRESS_WORDS_MS = 10_000
+
+/** No pending tips (a stable empty list for the store read). */
+const NO_PENDING: readonly (readonly string[])[] = []
+
+/** What the status region says for a press that was not sent. */
+const MISSED_SAID = 'Nothing was sent. Tap to tip again.'
+
+/** The longest a press on the set-up waits for the key check. */
+export const KEY_WAIT_MS = 5000
 
 /** Presses this close together are one. A press just after a sheet or
  * dialog closes is the shell's to hold (its press guard). */
@@ -103,13 +152,14 @@ const PEEK_MS = 6000
  * one; when the money layer's controller owns the tip moment, this reset
  * moves there.
  */
-const SENT_HOLD_MS = 1600
+const SENT_HOLD_MS = 3000
 
-/**
- * Where quick tips are set up on this device today (the balance page's
- * device keys), until the balance's own set-up sheet is in the base.
- */
-const SET_UP_HREF = '/dashboard/tab#tab-keys-title'
+/** A tip still sending after this long offers Balance, one tap away. */
+export const SENDING_LONG_MS = 4000
+
+/** A tip still sending after this long has waited (the money layer's
+ * shared limit for a call that does not answer). */
+export const WAITED_MS = 15_000
 
 /** A few words for a reader who cannot tip here from the balance. */
 const UNAVAILABLE_WORDS: Partial<Record<UnavailableReason, string>> = {
@@ -153,6 +203,7 @@ function firstPaintTip(
     amounts: offer ? [offer] : [],
     setAmount: () => {},
     tip: async () => {},
+    tipAgain: async () => {},
     reset: () => {},
     ready: false,
     warming: false,
@@ -203,20 +254,31 @@ export function TipBar({
   keepPending,
   onKeepChange,
   onLockChange,
+  onHoldLine = () => {},
   onSent,
   arrivalArmed = false,
   onArrivalDone = () => {},
   resumeCeiling = null,
+  holdBand = () => null,
+  note = null,
+  away = false,
+  closed = false,
 }: TipBarProps) {
   // A press before the controller is ready is recorded and shown as taken,
   // then handed to it once (`early.take`), or dropped (`useEarlyPress`).
   const early = useEarlyPress<ChosenLine | null>()
+  const router = useRouter()
+  // Mounted: a press held before the page scripts ran has been taken.
+  const [wired, setWired] = useState(false)
   // Until the money layer's code has loaded, the server's first paint.
   const firstTip = useMemo(
     () => firstPaintTip(firstPaint, early.missed),
     [firstPaint, early.missed]
   )
-  const tip = live?.tip ?? firstTip
+  // Before the payments shell has attached, the live controller reads
+  // 'absent' for a moment: that is not "no tipping here", so the bar keeps
+  // its first-paint face, and a press in that moment is taken early.
+  const tip = live && live.tip.unavailable !== 'absent' ? live.tip : firstTip
   // The controller sends for its own target (`tip.target`), which follows
   // the chosen line a moment after the bar shows it: a press waits until the
   // two agree, so a tip is never sent for a target other than the line the
@@ -256,6 +318,25 @@ export function TipBar({
   }, [handedOver])
   const taken = early.pending || handedOver
 
+  // A press on the set-up while the key check runs: acted on once the
+  // check answers (the set-up, or the choices if this browser cannot).
+  const [waitingKey, setWaitingKey] = useState(false)
+  // The session that press was made in (read when it began to wait).
+  const waitSession = useRef<string | null | undefined>(undefined)
+  const waitForKey = () => {
+    paymentsStore.readSession()
+    waitSession.current = paymentsStore.get().session
+    setWaitingKey(true)
+  }
+  // A check that never answers does not hold the press: past the limit
+  // the press goes on as not known (the set-up).
+  const [keyWaitOver, setKeyWaitOver] = useState(false)
+  useEffect(() => {
+    if (!waitingKey) return setKeyWaitOver(false)
+    const stop = setTimeout(() => setKeyWaitOver(true), KEY_WAIT_MS)
+    return () => clearTimeout(stop)
+  }, [waitingKey])
+
   // A signed-out visitor sees the default amount from public data.
   const offer = tip.signedOut
   const signedOut =
@@ -264,12 +345,18 @@ export function TipBar({
     balance?.status === 'signed-out' ||
     auth === 'signed-out'
 
-  // While a tip is taken, held, queued or sending, the line cannot change:
-  // the press captured it, and the mark and the receipt use that capture.
+  // While a tip is taken, held, queued, sending or checked by the money
+  // layer (its answer is late; the check ends as sent, found or refused),
+  // the line cannot change: the press captured it, and the mark, the band
+  // and the receipt use that capture. A failure that proves nothing (the
+  // bar's "Checking your tip", with no end of its own) leaves the lines
+  // free; the bar still keeps its line as the target (below) until the
+  // reader chooses another.
   const busy =
     taken ||
     state.phase === 'holding' ||
     state.phase === 'sending' ||
+    state.phase === 'checking' ||
     state.phase === 'sent' ||
     tip.queued
   // Signed out, no tip of this reader is on its way: a phase left from an
@@ -277,12 +364,51 @@ export function TipBar({
   const locks = busy && !signedOut
   useEffect(() => onLockChange(locks), [locks, onLockChange])
 
+  // The amount the first paint's button carries for the shell's hold of a
+  // press made before the page scripts ran: only in the server and the
+  // hydration render (before the live code and before mount, so both
+  // renders agree), only on the idle face of a reader not signed out, and
+  // only a positive whole number of cents, the amount the bar would send.
+  const firstCents = tip.amount?.cents
+  // Away from the article (the writer page's dock) the press would be
+  // recorded for another path and let go: the button carries no amount.
+  const earlyCents =
+    !wired &&
+    !live &&
+    !away &&
+    !signedOut &&
+    state.phase === 'idle' &&
+    typeof firstCents === 'number' &&
+    Number.isInteger(firstCents) &&
+    firstCents > 0
+      ? firstCents
+      : undefined
+
   const pressed = useRef<{ passage: ChosenLine | null; at: number } | null>(
     null
   )
+  // The line its tip is in flight for, through Sent and through a check;
+  // an end that is not known here ('unconfirmed') releases it, with its
+  // words.
+  const holdsTarget = !signedOut && (busy || checking)
+  const heldLine = holdsTarget
+    ? pressed.current
+      ? pressed.current.passage
+      : passage
+    : null
+  useEffect(() => onHoldLine(heldLine), [heldLine, onHoldLine])
+  // The bar's own tip, by its request id. A failed or unconfirmed phase
+  // may carry none; the last id the bar saw then stands for it. A new
+  // press starts a new tip: until it has an id, no earlier one stands in.
+  const lastRequest = useRef<string | null>(null)
   /** Sends through the controller, for the line captured at the press. */
   const send = (line: ChosenLine | null) => {
     pressed.current = { passage: line, at: Date.now() }
+    lastRequest.current = null
+    // A new tip: the last one's wait and its staying peek are over.
+    waited.current = false
+    setPeek(null)
+    setPeekStays(false)
     void tip.tip()
   }
   /** A press on the tip button, with the amount the button stated. */
@@ -290,6 +416,9 @@ export function TipBar({
     const now = Date.now()
     // A press already taken waits; a second one does nothing.
     if (early.pending) return
+    // Nothing new while the article's state is unknown (a "Try again"
+    // after a refusal included).
+    if (closed) return
     // A double press is not two tips. (The second tap of a double tap that
     // closed a sheet above the bar is held by the shell's press guard.)
     if (pressed.current && now - pressed.current.at < PRESS_GUARD_MS) return
@@ -314,15 +443,63 @@ export function TipBar({
     if (state.phase === 'sending' && !lineOf.current.has(state.requestId))
       lineOf.current.set(state.requestId, pressed.current?.passage ?? null)
   }, [state])
+  // The band under the line while its tip is taken, held or sending: one
+  // hold for the whole wait, flooded when the tip is accepted, released
+  // when it is not. Before the report below, so the flood starts on the
+  // marks the reader saw, before the line is redrawn as tipped.
+  const band = useRef<BandHold | null>(null)
+  const bandLine = locks
+    ? pressed.current
+      ? pressed.current.passage
+      : passage
+    : null
+  useEffect(() => {
+    if (state.phase === 'sent') {
+      band.current?.flood()
+      band.current = null
+      return
+    }
+    if (!bandLine) {
+      band.current?.release()
+      band.current = null
+      return
+    }
+    // Null when the line has no mark drawn. A press is made on a chosen
+    // line, which is drawn before it can be pressed, so it is not tried
+    // again: the tip goes on, with the bar's own words, without a band.
+    band.current ??= holdBand(bandLine)
+  }, [state.phase, bandLine, holdBand])
+  useEffect(() => () => band.current?.release(), [])
+
+  // A tip still sending after a few seconds: Balance is offered, one tap
+  // away, while it is not known.
+  const [sendingLong, setSendingLong] = useState(false)
+  useEffect(() => {
+    if (state.phase !== 'sending') return setSendingLong(false)
+    const long = setTimeout(() => setSendingLong(true), SENDING_LONG_MS)
+    return () => clearTimeout(long)
+  }, [state.phase])
+
+  // A tip that waited (it was checked, or it sent for longer than the
+  // shared limit): its end is shown until the reader acts, not on a timer.
+  const waited = useRef(false)
+  useEffect(() => {
+    if (checking || state.phase === 'checking') waited.current = true
+    if (state.phase !== 'sending') return
+    const long = setTimeout(() => {
+      waited.current = true
+    }, WAITED_MS)
+    return () => clearTimeout(long)
+  }, [state.phase, checking])
+
   // Report each accepted tip once, with the line captured at the press.
   const reported = useRef<string | null>(null)
   const [peek, setPeek] = useState<ReceiptProps | null>(null)
+  // The peek of an end that waited: no timer clears it.
+  const [peekStays, setPeekStays] = useState(false)
   useEffect(() => {
     if (state.phase !== 'sent' || reported.current === state.requestId) return
     reported.current = state.requestId
-    // This device has had a tip accepted: the first-tip testnet line goes
-    // from the next page load (the shell's pre-paint mark), never now.
-    markTipAcceptedHere()
     const line = lineOf.current.has(state.requestId)
       ? (lineOf.current.get(state.requestId) ?? null)
       : (pressed.current?.passage ?? null)
@@ -335,16 +512,47 @@ export function TipBar({
       articleTitle: article.title,
       line: line?.text ?? null,
     })
-    const reset = setTimeout(() => tip.reset(), SENT_HOLD_MS)
-    return () => clearTimeout(reset)
+    setPeekStays(waited.current)
+    waited.current = false
     // One report per request id; the callbacks are stable enough.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state])
+  // Sent holds 3 s, timed from the tip (its request id), not from the
+  // state object: a new object for the same tip keeps the same hold.
+  const latestTip = useRef(tip)
+  latestTip.current = tip
+  const sentRequest = state.phase === 'sent' ? state.requestId : null
   useEffect(() => {
-    if (!peek) return
+    if (!sentRequest) return
+    const reset = setTimeout(() => latestTip.current.reset(), SENT_HOLD_MS)
+    return () => clearTimeout(reset)
+  }, [sentRequest])
+  useEffect(() => {
+    if (!peek || peekStays) return
     const hide = setTimeout(() => setPeek(null), PEEK_MS)
     return () => clearTimeout(hide)
-  }, [peek])
+  }, [peek, peekStays])
+  // The reader acts: a tap anywhere but on the peek itself (its Receipt
+  // opens and then lets it go) lets a staying peek go. Scrolling does not.
+  useEffect(() => {
+    if (!peekStays) return
+    const onTap = (event: PointerEvent) => {
+      if ((event.target as Element | null)?.closest('.qt-read__peek')) return
+      setPeek(null)
+      setPeekStays(false)
+    }
+    document.addEventListener('pointerdown', onTap, true)
+    return () => document.removeEventListener('pointerdown', onTap, true)
+  }, [peekStays])
+  // The reader acts: a new line chosen lets a staying peek go.
+  const peekLine = useRef(passage)
+  useEffect(() => {
+    if (passage && passage !== peekLine.current && peekStays) {
+      setPeek(null)
+      setPeekStays(false)
+    }
+    peekLine.current = passage
+  }, [passage, peekStays])
 
   // Where sign-in returns: the article, at the chosen line. A line is only
   // chosen in the browser, so this never differs from the server HTML.
@@ -355,10 +563,9 @@ export function TipBar({
   )
   // A signed-out reader may press: the intent code loads now, after the
   // page, so a press never waits for it.
-  const settingUp = tip.unavailable === 'device'
   useEffect(() => {
-    if (signedOut || settingUp) void intents().catch(() => {})
-  }, [signedOut, settingUp])
+    if (signedOut) void intents().catch(() => {})
+  }, [signedOut])
   const linePassage = passage
     ? {
         text: passage.text,
@@ -382,63 +589,49 @@ export function TipBar({
           }
         : null
       const intent =
-        kind === 'tip'
-          ? intentCeiling
-            ? tipIntent({
-                path: article.href,
-                articleId: article.id,
-                passage: linePassage,
-                // A ceiling, never an order: the public offer, or before
-                // the money layer has loaded, the one the server stated.
-                amount: intentCeiling,
-                writer: article.writer.name,
-              })
-            : null
-          : linePassage
-            ? keepIntent({
-                path: article.href,
-                articleId: article.id,
-                passage: linePassage,
-              })
-            : null
+        // Away from the article nothing resumes it: sign in, and tip again.
+        away
+          ? null
+          : kind === 'tip'
+            ? intentCeiling
+              ? tipIntent({
+                  path: article.href,
+                  articleId: article.id,
+                  passage: linePassage,
+                  // A ceiling, never an order: the public offer, or before
+                  // the money layer has loaded, the one the server stated.
+                  amount: intentCeiling,
+                  writer: article.writer.name,
+                })
+              : null
+            : linePassage
+              ? keepIntent({
+                  path: article.href,
+                  articleId: article.id,
+                  passage: linePassage,
+                })
+              : null
       if (openSignIn(intent ?? undefined)) return
       if (intent) {
         saveIntent(intent)
         saveReturnTop(article.href)
       }
-      window.location.assign(href)
+      // The sign-in page is in the app: no page load.
+      router.push(href)
     })
   }
 
   /**
-   * Set up quick tips on this device, carrying the tip the reader meant: the
-   * sign-in contract's tip intent (this line, this amount as a ceiling), kept
-   * for this tab, so the article chooses the line again on return with the
-   * amount ready and sends nothing. The reader is signed in already, so the
-   * intent is marked as held by a signed-in session at once.
+   * Set up quick tips on this device, in place: the Pocket's quick-tips
+   * sheet over the same line, with the tip it is for. It sends nothing;
+   * when it is done ("Back to your tip") the bar offers the tip again and
+   * the next press tips. An approval that ended is renewed instead.
    */
   const setUpToTip = (amount: Money | null) => {
-    void intents()
-      .then(({ tipIntent, saveIntent, markIntentSignedIn }) => {
-        if (!amount) return
-        const intent = tipIntent({
-          path: article.href,
-          articleId: article.id,
-          passage: linePassage,
-          amount: {
-            cents: amount.cents,
-            display: amount.display,
-            short: short(amount).display,
-          },
-          writer: article.writer.name,
-        })
-        if (intent && saveIntent(intent)) {
-          markIntentSignedIn()
-          saveReturnTop(article.href)
-        }
-      })
-      .catch(() => {})
-      .finally(() => window.location.assign(SET_UP_HREF))
+    sheetStack.open(QUICK_TIPS_SHEET, {
+      ...(amount ? { need: amount } : {}),
+      verb: balance?.deviceKind === 'expired' ? 'renew' : 'set-up',
+    })
   }
 
   // After sign-in, once: the resumed tip's amount, within its ceiling.
@@ -461,7 +654,13 @@ export function TipBar({
   }, [resumeCeiling, tip.ready, signedOut, tip.amounts.length])
 
   // What a tip at the default would need, when the balance is short.
-  const need = tip.amount ?? balance?.limits?.defaultTip ?? null
+  // A reader with no balance has no amounts yet: the amount the button
+  // stated before (the server's offer) is what they were about to tip.
+  const need =
+    tip.amount ??
+    balance?.limits?.defaultTip ??
+    firstPaint.offer?.amount ??
+    null
 
   // An article that cannot take a tip offers none, to anyone: known from
   // the server render, or from the money layer once it has loaded.
@@ -536,18 +735,69 @@ export function TipBar({
                   busy: true,
                 }
               : state
+  // The device state's amount: the tip's, else the default, else the
+  // server's offer.
+  const deviceAmount =
+    tip.amount ??
+    balance?.limits?.defaultTip ??
+    firstPaint.offer?.amount ??
+    null
+  /** The choices for a browser that cannot hold a protected key. */
+  const openNoKeyChoices = () => {
+    // A balance above $0, or one whose figure is not read: the balance
+    // words ("Your balance stays as it is"); a $0 balance: add money.
+    const available = balance?.available?.cents ?? null
+    const props: NoKeyTipProps = {
+      amount: deviceAmount ? short(deviceAmount) : null,
+      writerName: article.writer.name,
+      writerFirstName: article.writer.firstName,
+      line: passage?.text ?? null,
+      articleHref: article.href,
+      anchor: passage?.anchor ?? null,
+      funded: available === null || available > 0,
+      cause: live?.keyCause ?? null,
+    }
+    sheetStack.open(NO_KEY_TIP_SHEET, props)
+  }
+  const keyHold = live?.keyHold
+  useEffect(() => {
+    if (!waitingKey || (keyHold === 'checking' && !keyWaitOver)) return
+    setWaitingKey(false)
+    // Only for the reader who pressed: another one signed in since opens
+    // nothing.
+    paymentsStore.readSession()
+    if (paymentsStore.get().session !== waitSession.current) return
+    // Only while the bar still offers it: the reader may have moved on (a
+    // key made in another tab, say). Nothing is sent for that press, and
+    // the bar says so.
+    if (tip.unavailable !== 'device') return early.miss()
+    if (keyHold === 'no') openNoKeyChoices()
+    else setUpToTip(deviceAmount)
+    // Once, when the answer comes (or the wait ends).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waitingKey, keyHold, keyWaitOver])
+
   let held: React.ReactNode
   if (tip.unavailable === 'own-article') {
     // In the bar's place, so the bar keeps its size.
     held = <p className="qt-read__dock-line">This is your article.</p>
   } else if (notTippable) {
     held = notTippableLine
+  } else if (closed && !busy) {
+    // Not on its way (`busy` covers sending and sent): idle, or a refusal
+    // or a stop that would offer Try again.
+    // Fail closed: nothing that moves money while the article is unknown.
+    held = (
+      <p className="qt-read__dock-line" role="status">
+        Tipping is not available now.
+      </p>
+    )
   } else if (signedOut) {
     held = signInLink
   } else if (heldPhase && heldPhase.phase !== 'idle' && 'amount' in heldPhase) {
     held = (
       <p className="qt-read__dock-line qt-read__dock-retry" aria-busy="true">
-        {CHECKING_WORDS} {heldPhase.amount.display}.{' '}
+        {CHECKING_WORDS} {labelAmount(heldPhase.amount)}.{' '}
         {liveFailed && !live ? (
           // Reloads the bar's code only: never a second tip.
           <button type="button" className="qt-read__chip" onClick={onRetryLive}>
@@ -568,21 +818,33 @@ export function TipBar({
       </p>
     )
   } else if (tip.unavailable === 'device') {
-    // A balance, and this device is not set up to tip from it: one press
-    // that leads to the set-up, never a control that cannot be pressed.
-    const amount =
-      tip.amount ??
-      balance?.limits?.defaultTip ??
-      firstPaint.offer?.amount ??
-      null
+    // A balance, and this device is not set up to tip from it: one press,
+    // never a control that cannot be pressed. It leads to the set-up, or,
+    // on a browser that cannot hold a protected key (`keyHold` 'no'), to
+    // the choices (the line's address, Keep reading): a set-up cannot
+    // finish there. Neither sends. A press while the check runs waits for
+    // its answer (`waitingKey`), so it never goes to a set-up that cannot
+    // finish; the words change only when the answer is "no".
+    const amount = deviceAmount
+    const cannot = live?.keyHold === 'no'
     held = (
       <Button
         variant="primary"
         icon={TipIcon}
         block
-        onClick={() => setUpToTip(amount)}
+        loading={waitingKey}
+        {...warmSheet(QUICK_TIPS_SHEET)}
+        onClick={() => {
+          if (live?.keyHold === 'checking') waitForKey()
+          else if (cannot) openNoKeyChoices()
+          else setUpToTip(amount)
+        }}
       >
-        {amount ? `Set up to tip ${short(amount).display}` : 'Set up to tip'}
+        {cannot
+          ? amount
+            ? `${label} ${short(amount).display}`
+            : label
+          : `${balance?.deviceKind === 'expired' ? 'Renew to tip' : 'Set up to tip'}${amount ? ` ${short(amount).display}` : ''}`}
       </Button>
     )
   } else if (tip.unavailable === 'no-balance' || tip.blocked === 'balance') {
@@ -620,6 +882,18 @@ export function TipBar({
         amounts={tip.amounts.map(short)}
         onAmountChange={tip.setAmount}
         onTip={press}
+        // Until the bar is mounted, a press before the page scripts is held
+        // by the shell for the amount the first paint states.
+        earlyPress={earlyCents}
+        // After a tip that could not be confirmed here: the main button
+        // opens Balance, and tipping again is the reader's separate choice.
+        onShowBalance={() => sheetStack.open('pocket')}
+        // Tipping again is an ordinary press: the bar's guard, target
+        // check and line capture all apply.
+        onTipAgain={() => {
+          void tip.tipAgain?.()
+          if (tip.amount) press(tip.amount)
+        }}
         onAddMoney={() => openAddMoney(need)}
         recipient={article.writer.name}
         recipientFirstName={article.writer.firstName}
@@ -652,19 +926,33 @@ export function TipBar({
   const sendable =
     !signedOut &&
     !notTippable &&
+    !closed &&
     tip.unavailable === null &&
     tip.blocked === null &&
     tip.amount !== null &&
     state.phase === 'idle'
   useEffect(() => {
     if (!live || !tip.ready || !aligned) return
+    // This device is not set up: the press was the device button's, so it
+    // gets that button's one end (a wait for the key check, the choices, or
+    // the set-up), never a silent drop.
+    if (tip.unavailable === 'device' && !signedOut && !closed) {
+      paymentsStore.readSession()
+      if (!early.take(paymentsStore.get().session)) return
+      if (live.keyHold === 'checking') waitForKey()
+      else if (live.keyHold === 'no') openNoKeyChoices()
+      else setUpToTip(deviceAmount)
+      return
+    }
+    // Not sendable yet (an answer still settling, or no balance, signed
+    // out, paused): the press keeps waiting, never taken in silence. If it
+    // stays so past the early-press limit, it is dropped and the bar says
+    // nothing was sent, or shows why.
+    if (!sendable) return
     // Only in the session the press was made in (the token is read again).
     paymentsStore.readSession()
     const recorded = early.take(paymentsStore.get().session)
     if (!recorded) return
-    // Not sendable now (no balance, signed out, paused): dropped, and the
-    // bar shows why.
-    if (!sendable) return
     // Another amount or another line by now: nothing is sent, and the bar
     // says so with the amount it states now.
     if (
@@ -685,13 +973,62 @@ export function TipBar({
     () => paymentsStore.get().session,
     () => null
   )
-  const sessionAtPress = useRef(session)
   useEffect(() => {
-    if (sessionAtPress.current !== session && early.pending) early.drop(true)
-    sessionAtPress.current = session
+    // The store's session now, not this render's (a render can carry a
+    // value from before the press: the server's snapshot while hydrating,
+    // or a draw made before the press first read the token), against the
+    // session the waiting press itself was made in.
+    const now = paymentsStore.get().session
+    const waiting = early.waitingPair()
+    if (waiting !== undefined && waiting !== now) early.drop(true)
+    // A press waiting on the key check was another reader's: it opens
+    // nothing for this one.
+    if (waitSession.current !== undefined && waitSession.current !== now)
+      setWaitingKey(false)
     // `drop` is stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session])
+  // A press the shell held before the page scripts ran (shell/earlyTip.ts):
+  // taken once, on mount, through the early-press path, so every guard of
+  // a press applies, with its limit counted from the real press. From here
+  // the button is the bar's own (`wired`). A press on the first paint is
+  // an article tip: it is recorded with no line, so a line chosen by the
+  // hand-over (a restored selection) ends it in words, never a line tip.
+  useEffect(() => {
+    // On every mount, whatever the bar shows: the shell's hold is taken,
+    // and the first paint's button stops carrying the amount.
+    const held = takeEarlyTip()
+    setWired(true)
+    if (!held) return
+    const now = Date.now()
+    // Only a press on this article's page, made in this document (not
+    // before it began, not in the future): anything else is not this
+    // press, and is let go without a word.
+    if (
+      held.path !== window.location.pathname ||
+      held.path !== article.href ||
+      held.at > now ||
+      held.at < performance.timeOrigin
+    )
+      return
+    // Made here, but long ago (a reader back on the page after a while):
+    // no words about a press they no longer think of.
+    if (now - held.at > EARLY_PRESS_WORDS_MS) return
+    // Made here, but past the early-press limit: nothing is sent, and the
+    // bar says so.
+    if (now - held.at > EARLY_PRESS_LIMIT_MS) {
+      early.miss()
+      return
+    }
+    // The session as it is now, at the take.
+    paymentsStore.readSession()
+    const pair = paymentsStore.get().session
+    if (early.record(null, held.cents, pair, held.at))
+      pressed.current = { passage: null, at: held.at }
+    // Once, on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   // The money layer did not load: a taken press is dropped.
   useEffect(() => {
     if (liveFailed) early.drop()
@@ -713,23 +1050,81 @@ export function TipBar({
   // A press that was not sent is said once, in a region mounted empty.
   const [said, setSaid] = useState('')
   useEffect(() => {
-    setSaid(early.missed ? 'Nothing was sent. Tap to tip again.' : '')
+    setSaid(early.missed ? MISSED_SAID : '')
   }, [early.missed])
+  // An accepted tip is said once in the same region: "Sent $1. You tipped
+  // Tomás." (the button's own status may be out of view or not focused).
+  const sentId = state.phase === 'sent' ? state.requestId : null
+  useEffect(() => {
+    // Sent has given way: its words go, so the next accepted tip (the same
+    // words, the same amount) changes the region again and is said.
+    if (!sentId || state.phase !== 'sent') {
+      // A press here that was not sent is still not sent: its words return.
+      setSaid((now) =>
+        now.startsWith('Sent ') ? (early.missed ? MISSED_SAID : '') : now
+      )
+      return
+    }
+    setSaid(
+      `Sent ${labelAmount(live ? live.short(state.amount) : state.amount)}. You tipped ${article.writer.firstName}.`
+    )
+    // Once per accepted tip.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sentId])
 
   const showsMoney =
     !signedOut && reading.auth === 'signed-in' && reading.status === 'ready'
+  // While a tip is not known (being checked, or sending past a few
+  // seconds), Balance is one tap away.
+  const balanceOffered =
+    (checking || state.phase === 'checking' || sendingLong) && !signedOut
+  // It takes the balance figure's place, in the cell the balance holds, so
+  // the dock keeps its height when it comes and goes.
+  const inBalance = (
+    <button
+      type="button"
+      className="qt-read__chip"
+      onClick={() => sheetStack.open('pocket')}
+    >
+      In Balance
+    </button>
+  )
+  // This reader's other tips on this article with no outcome yet (the
+  // money layer's own list, one entry per tip with every id it has had),
+  // less the tip the bar shows now.
+  const pending = useSyncExternalStore(
+    paymentsStore.subscribe,
+    () => paymentsStore.get().pending[article.id] ?? NO_PENDING,
+    () => NO_PENDING
+  )
+  const phaseRequest = 'requestId' in state ? (state.requestId ?? null) : null
+  if (phaseRequest !== null) lastRequest.current = phaseRequest
+  const ownRequest =
+    phaseRequest ??
+    (state.phase === 'failed' || state.phase === 'unconfirmed'
+      ? lastRequest.current
+      : null)
+  const earlier = signedOut
+    ? 0
+    : pending.filter((ids) => ownRequest === null || !ids.includes(ownRequest))
+        .length
+  // Away from the article the bar draws no testnet line of its own: with
+  // no note given, the note is the testnet line, so amounts never show
+  // without it.
+  const dockNote = note ?? (away ? TESTNET_SENTENCE : null)
   const available = reading.available
 
   return (
     // The shell's dock: it reports its height, so toasts sit above the
     // bar and never cover a control the reader needs next.
     <Dock className="qt-read__dock">
-      {/* Before this device's first accepted tip, for a signed-in reader
-          who can tip here: the testnet fact, above the dock's rows, from
-          the first paint (shown or hidden by marks set before paint). On
-          the reader's own article, or once tips prove off, it keeps its
-          room unseen, so the bar never changes size under the reader. */}
-      {article.tippable !== false ? (
+      {/* For a signed-in reader who can tip here: the testnet fact, above
+          the dock's rows, from the first paint (shown or hidden by the
+          session mark set before paint), on every visit. On the reader's
+          own article, or once tips prove off, it keeps its room unseen, so
+          the bar never changes size under the reader. Away from the
+          article (the writer page) its note carries the line. */}
+      {article.tippable !== false && !away ? (
         // The system's testnet line (`TestnetNote`'s class), with marks.
         <p
           className="qt-testnet qt-read__testnet-first"
@@ -748,26 +1143,7 @@ export function TipBar({
           onDone={onArrivalDone}
         />
       ) : null}
-      {peek ? (
-        // The receipt peek: a quiet row, not an announcement. The tip
-        // control's own "Sent $1" (with focus) is the one announcement.
-        <div className="qt-read__peek">
-          <span className="qt-read__peek-tick" aria-hidden="true">
-            <Icon icon={DoneIcon} size={16} />
-          </span>
-          <span className="qt-read__peek-words">
-            {`You tipped ${article.writer.firstName}`}
-          </span>
-          <button
-            type="button"
-            className="qt-read__chip"
-            onClick={() => sheetStack.open(RECEIPT_SHEET, peek)}
-          >
-            Receipt
-          </button>
-        </div>
-      ) : null}
-      {passage && !busy ? (
+      {passage && !locks ? (
         <div className="qt-read__line-actions">
           <KeepButton
             kept={kept}
@@ -780,28 +1156,78 @@ export function TipBar({
               signInWith('keep', signInHref(returnTo))
             }}
           />
-          {showsMoney ? <BalanceCaption available={available} compact /> : null}
+          {balanceOffered ? (
+            inBalance
+          ) : showsMoney ? (
+            <BalanceCaption available={available} compact />
+          ) : null}
         </div>
       ) : null}
-      {showsMoney && !passage ? (
+      {/* Held for every reader who can tip here, whatever it holds now (a
+          balance not read yet included), so nothing that comes into it
+          changes the dock's height. */}
+      {!(passage && !locks) && (!signedOut || peek) ? (
         // The dock's first row: the balance, the way to the balance sheet.
-        <BalanceCaption available={available} />
-      ) : null}
-      {checking && !signedOut ? (
-        // The one quiet way to see the tip being checked (signed in: the
-        // balance it would be in is this reader's).
-        <p className="qt-read__dock-line qt-read__checking">
-          <button
-            type="button"
-            className="qt-read__chip"
-            onClick={() => sheetStack.open('pocket')}
-          >
-            In Balance
-          </button>
-        </p>
+        // For its 6 s the receipt peek takes the balance's place in the
+        // same cell, a cross-fade of the row's contents, so the dock keeps
+        // its height; the balance returns with its new figure.
+        <div
+          className="qt-read__row-one"
+          data-peek={peek || earlier > 0 || balanceOffered ? '' : undefined}
+        >
+          {showsMoney ? <BalanceCaption available={available} /> : null}
+          {peek ? (
+            <div className="qt-read__peek" data-row="peek">
+              <span className="qt-read__peek-tick" aria-hidden="true">
+                <Icon icon={DoneIcon} size={16} />
+              </span>
+              <span className="qt-read__peek-words">
+                {`You tipped ${article.writer.firstName}`}
+              </span>
+              <button
+                type="button"
+                className="qt-read__chip"
+                onClick={() => {
+                  sheetStack.open(RECEIPT_SHEET, peek)
+                  // Acted on: a staying peek goes once its receipt opens.
+                  if (peekStays) {
+                    setPeek(null)
+                    setPeekStays(false)
+                  }
+                }}
+              >
+                Receipt
+              </button>
+            </div>
+          ) : earlier > 0 ? (
+            // An earlier tip of this reader on this article still has no
+            // outcome (the bar has moved on from it): said quietly, with
+            // Balance one tap away. Display only; it goes at zero.
+            <div className="qt-read__peek" data-row="earlier">
+              <span className="qt-read__peek-words">
+                {earlier === 1
+                  ? 'Your earlier tip is still being checked'
+                  : `${earlier} earlier tips are still being checked`}
+              </span>
+              {inBalance}
+            </div>
+          ) : balanceOffered ? (
+            // While a tip is not known (being checked, or sending past a
+            // few seconds), Balance is one tap away (signed in: the balance
+            // it would be in is this reader's).
+            <div className="qt-read__peek" data-row="in-balance">
+              {inBalance}
+            </div>
+          ) : null}
+        </div>
       ) : null}
       {/* data-live: the money layer has reported (tests read it). */}
-      <div className="qt-read__dock-row" data-live={live ? '' : undefined}>
+      <div
+        className="qt-read__dock-row"
+        data-live={live ? '' : undefined}
+        // The key check's answer, for tests: checking, yes, no or unknown.
+        data-key-hold={live?.keyHold}
+      >
         <div
           ref={controlBox}
           className="qt-read__control"
@@ -810,6 +1236,7 @@ export function TipBar({
           {control}
         </div>
       </div>
+      {dockNote ? <p className="qt-read__dock-note">{dockNote}</p> : null}
       <p className="qt-visually-hidden qt-read__said" role="status">
         {said}
       </p>

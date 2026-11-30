@@ -11,8 +11,11 @@ import { Buffer } from 'buffer'
 import { Address, Keypair, nativeToScVal, xdr } from '@stellar/stellar-sdk'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
+import { readChainEnv } from '../../convex/lib/chain/env'
+import { ingestEvents } from '../../convex/lib/chain/indexerStore'
 import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
 import { DAY_LEDGERS } from '../../convex/lib/chain/tabLedger'
+import { PRE_GRANT_TAB_WASM } from '../../convex/chain/tabReconcile'
 import {
   networkIdOf,
   receiptLeafHex,
@@ -73,6 +76,8 @@ export function withTabEnv() {
       SETTLEMENT_ENABLED: 'true',
       TAB_ACCEPTOR_SECRET: shared.keys.acceptor.seed,
       TAB_SETTLER_SECRET: SETTLER.secret(),
+      // The Tab in these suites may be the code from before the grant work.
+      TAB_PRE_GRANT_WASM: PRE_GRANT_TAB_WASM,
     })) {
       vi.stubEnv(k, v)
     }
@@ -236,11 +241,50 @@ export const ev = {
     tabEvent('claimed', [recipient], [['amount', i128(amount)]], o),
 }
 
+/**
+ * A dry `chain/tabReconcile:run` to its end, as an operator runs it: called
+ * again with each `continuing` answer's `resume`.
+ */
+export async function dryRunToEnd(
+  t: T,
+  args: { reader: string; keyId?: number; writer?: string }
+) {
+  let r = await t.action(internal.chain.tabReconcile.run, args)
+  const answers = [r]
+  while (r.status === 'continuing') {
+    r = await t.action(internal.chain.tabReconcile.run, {
+      ...args,
+      resume: r.resume,
+    })
+    answers.push(r)
+  }
+  return answers
+}
+
 export async function ingest(t: T, ...events: RawRpcEvent[]) {
   return t.mutation(internal.chain.indexer.ingestBackfill, {
     inChainOrder: true,
     events,
   })
+}
+
+/**
+ * For handler tests that hand events in any order: the indexer store with
+ * no order check (`anyOrder`), which no Convex function can reach.
+ */
+export async function ingestAnyOrder(t: T, ...events: RawRpcEvent[]) {
+  const chain = readChainEnv()
+  return t.run((ctx) =>
+    ingestEvents(ctx as never, {
+      events,
+      roles: chain.tabContractId ? { tab: chain.tabContractId } : {},
+      network: chain.network,
+      chainEpoch: chain.chainEpoch,
+      now: Date.now(),
+      inChainOrder: true,
+      anyOrder: true,
+    })
+  )
 }
 
 /** `declareKey` in `convex/tabs.ts`: the app declares a key before it is registered. */

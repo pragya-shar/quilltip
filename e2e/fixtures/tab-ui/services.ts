@@ -2,6 +2,7 @@
  * `TabServices` for the fixture page: the stand-in backend over HTTP, a
  * stand-in wallet, and the real browser tab library (IndexedDB, WebCrypto).
  */
+import { browserReservationDeps } from '../../../lib/addMoney/keyReservation'
 import { useSyncExternalStore } from 'react'
 
 import {
@@ -23,6 +24,17 @@ import type {
   WalletFunds,
 } from '../../../lib/tab-ui/types'
 import { FIXTURE_PASSPHRASE, FIXTURE_TAB } from './constants'
+import {
+  countedKeyStore,
+  makeReadyKeys,
+  memoryKeyStore,
+  newKeyStepLog,
+  protectedKeySupport,
+  withoutProtectedKeys,
+  type KeyStepLog,
+  type ReadyKey,
+} from './key-store'
+import type { KeyStepPlan, Scenario } from './scenarios'
 
 type Snapshot = {
   loading?: boolean
@@ -52,7 +64,17 @@ class ConvexLikeError extends Error {
 export function createFixtureServices(params: {
   session: string
   state: string
-}): TabServices & { snapshot(): Snapshot | null } {
+  keyStep?: KeyStepPlan
+  protectedKeys?: Scenario['protectedKeys']
+}): TabServices & {
+  snapshot(): Snapshot | null
+  keyStepLog: KeyStepLog
+  /** Makes the ready keys of a #700 state, during the page's setup. */
+  prepareKeyStep(): Promise<void>
+  /** The key calls after setup in a #700 state (`traceKeyCalls`). */
+  keyCalls: { step: string; ms: number }[]
+  noteKeyCall(step: string): void
+} {
   const query = `session=${encodeURIComponent(params.session)}&state=${encodeURIComponent(params.state)}`
   async function post<T>(path: string, body: unknown): Promise<T> {
     const res = await fetch(`/api/${path}?${query}`, {
@@ -107,13 +129,45 @@ export function createFixtureServices(params: {
     )
   const ready = (s: Snapshot | null) => (s && !s.loading ? s : undefined)
 
+  const keyStepLog = newKeyStepLog()
+  const readyKeys: ReadyKey[] = []
+  const keyCalls: { step: string; ms: number }[] = []
+  const plan = params.keyStep
   let store: SessionKeyStore | null = null
-  const keyStore = () => (store ??= createSessionKeyStore())
+  const keyStore = () =>
+    (store ??= withoutProtectedKeys(
+      params.protectedKeys,
+      !plan
+        ? createSessionKeyStore()
+        : plan.generate === 'real'
+          ? countedKeyStore(createSessionKeyStore(), keyStepLog)
+          : memoryKeyStore(plan, keyStepLog, () => readyKeys),
+      keyStepLog
+    ))
 
   const signer = { current: null as string | null }
 
   return {
     snapshot: () => snapshot,
+    keyStepLog,
+    keyCalls,
+    noteKeyCall: (step) => {
+      keyCalls.push({ step, ms: Math.round(performance.now()) })
+    },
+    prepareKeyStep: async () => {
+      // Two keys: the retry's, and the late key of `late`.
+      if (plan && plan.generate !== 'real')
+        readyKeys.push(...(await makeReadyKeys(2)))
+    },
+    keyStepLimitMs: plan?.limitMs,
+    // The device key hook asks whether this browser can hold a protected key
+    // as the page loads (#764). A #764 state sets its answer. In `probe-hang`
+    // it gets its answer here too, so the library's support check, cached
+    // per page, stays for the key step to make: that is the check this plan
+    // stalls.
+    protectedKeySupport:
+      protectedKeySupport(params.protectedKeys) ??
+      (plan?.generate === 'probe-hang' ? async () => true : undefined),
     config: () => ({
       networkPassphrase: FIXTURE_PASSPHRASE,
       tabContractId: FIXTURE_TAB,
@@ -197,7 +251,7 @@ export function createFixtureServices(params: {
       await refresh()
       return snapshot?.claimable ?? '0'
     },
-    send: async (request, onStep) => {
+    send: async (request, onStep, beforeSend) => {
       onStep?.('simulating')
       await new Promise((r) => setTimeout(r, 120))
       const answer = await post<
@@ -208,11 +262,17 @@ export function createFixtureServices(params: {
       >('send', { call: request.call, signer: request.source })
       if (answer.hang) {
         if (answer.hang !== 'simulating') onStep?.('signing')
-        if (answer.hang === 'sending') onStep?.('sending')
+        if (answer.hang === 'sending') {
+          await beforeSend?.(String(answer.hash ?? request.call.method))
+          onStep?.('sending')
+        }
         return new Promise(() => {})
       }
       if (answer.status === 'sent' || answer.status === 'send_error') {
         onStep?.('signing')
+        // The stand-in network has answered already; the step before the
+        // send still runs here, as the real client runs it.
+        await beforeSend?.(String(answer.hash ?? request.call.method))
         onStep?.('sending')
       } else if (answer.status === 'wallet_failed') {
         onStep?.('signing')
@@ -229,6 +289,8 @@ export function createFixtureServices(params: {
     },
 
     keyStore,
+    locksSupported: () => true,
+    reservations: browserReservationDeps,
     signingDeps: (readerAddress) => ({
       keys: keyStore(),
       ledger: createLocalLedger(),

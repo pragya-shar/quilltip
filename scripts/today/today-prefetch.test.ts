@@ -117,12 +117,103 @@ test('an earlier opening still renders its paragraphs and its continuation link'
   expect(html).not.toContain('data-fits=')
 })
 
-test('the old layout still serves writers and the desk, so the rule applies', () => {
-  expect(tree.writer).toBe(true)
-  expect(tree.segments).toContain('write')
+test('a malformed list of shorter openings renders the full opening alone', async () => {
+  const { TodayOpening } = await import('@/components/today/TodayOpening')
+  const article = {
+    articleId: 'test-article',
+    title: 'Morning at the station',
+    href: '/ada/morning',
+    readMoreHref: '/ada/morning#s-2-0',
+    author: { name: 'Ada', username: 'ada' },
+    publishedAt: Date.UTC(2026, 10, 28),
+    readMinutes: 4,
+    paragraphs: ['The train came early.'],
+    continues: true,
+    peek: 'At the platform',
+    minutesLeft: 3,
+  }
+  for (const shorter of ['level', { words: 3 }, 7]) {
+    const html = renderToStaticMarkup(
+      createElement(TodayOpening, { article: { ...article, shorter } as never })
+    )
+    expect(html).toContain('The train came early.')
+    expect(html).not.toContain('data-fits=')
+  }
+  // A level whose link leaves this article is dropped; the others stay.
+  const html = renderToStaticMarkup(
+    createElement(TodayOpening, {
+      article: {
+        ...article,
+        shorter: [
+          {
+            words: 3,
+            readMoreHref: '/eve/other#s-1-0',
+            minutesLeft: 3,
+            peek: '',
+          },
+          {
+            words: 2,
+            readMoreHref: '/ada/morning#s-1-0',
+            minutesLeft: 3,
+            peek: '',
+          },
+        ],
+      } as never,
+    })
+  )
+  expect(html).not.toContain('/eve/other')
+  expect(html).toContain('data-fits="1"')
+  expect(html).toContain('href="/ada/morning#s-1-0"')
 })
 
-test('a rendered Today links each page the old layout serves with a plain link', () => {
+test('a level that links to the article itself is kept; one from another site or with a broken field is not', async () => {
+  const { TodayOpening } = await import('@/components/today/TodayOpening')
+  const article = {
+    articleId: 'test-article',
+    title: 'Morning at the station',
+    href: '/ada/morning',
+    readMoreHref: '/ada/morning',
+    author: { name: 'Ada', username: 'ada' },
+    publishedAt: Date.UTC(2026, 10, 28),
+    readMinutes: 4,
+    paragraphs: ['The train came early and the platform was empty.'],
+    continues: true,
+    peek: 'At the platform',
+    minutesLeft: 3,
+  }
+  const level = {
+    words: 4,
+    ellipsis: true,
+    readMoreHref: '/ada/morning',
+    minutesLeft: 3,
+    peek: 'early and the',
+  }
+  const render = (over: object) =>
+    renderToStaticMarkup(
+      createElement(TodayOpening, { article: { ...article, ...over } as never })
+    )
+  // The one-paragraph opening: every level goes to the article's top.
+  expect(render({ shorter: [level] })).toContain('data-fits="1"')
+  // A protocol-relative article link keeps no level.
+  const offSite = render({
+    href: '//elsewhere.example',
+    shorter: [{ ...level, readMoreHref: '//elsewhere.example#s-0-0' }],
+  })
+  expect(offSite).not.toContain('data-fits=')
+  expect(offSite).not.toContain('//elsewhere.example#s-0-0')
+  // A field of the wrong kind drops the level and throws nothing.
+  for (const broken of [{ peek: { a: 1 } }, { words: '2' }, { words: 0 }])
+    expect(render({ shorter: [{ ...level, ...broken }] })).not.toContain(
+      'data-fits='
+    )
+})
+
+test('the old layout serves the dashboard, and writers moved to the new app', () => {
+  expect(tree.writer).toBe(false)
+  expect(tree.segments).toContain('dashboard')
+})
+
+test('a rendered Today links the writer page and articles through next/link, never prefetched', () => {
   const links = [...markup.matchAll(/<a\b[^>]*>/g)].map((m) => m[0])
   const pages = links
     .map((tag) => ({
@@ -130,16 +221,13 @@ test('a rendered Today links each page the old layout serves with a plain link',
       prefetch: /data-prefetch="([^"]*)"/.exec(tag)?.[1] ?? 'none',
     }))
     .filter((link) => link.href.startsWith('/'))
-  // The writer, Read more, and the article in More to read.
-  expect(pages.map((p) => p.href)).toEqual(
-    expect.arrayContaining([
-      '/tomas',
-      '/tomas/what-the-ledger-kept#s-7-0',
-      '/ama/noon',
-    ])
-  )
-  // Not drawn by next/link, so no client navigation and no prefetch.
-  for (const link of pages) expect(link.prefetch, link.href).toBe('none')
+  const by = (href: string) => pages.find((p) => p.href === href)
+  // The writer's page is the new app's: next/link, never prefetched.
+  expect(by('/tomas')?.prefetch).toBe('false')
+  // Read more and the article in More to read are the new app's article
+  // view: next/link, so no full page load, and never prefetched.
+  for (const href of ['/tomas/what-the-ledger-kept#s-7-0', '/ama/noon'])
+    expect(by(href)?.prefetch, href).toBe('false')
 })
 
 test('the opening’s Read more is named after its article, in one hidden span', () => {

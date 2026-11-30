@@ -1,13 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
-import type {
-  ComponentProps,
-  FocusEvent,
-  PointerEvent,
-  TouchEvent,
-} from 'react'
+import type { ComponentProps } from 'react'
 import { crossesRootLayout, linkPrefetch } from '@/lib/routing/legacyRoutes'
 
 type AppLinkProps = Omit<ComponentProps<typeof Link>, 'href' | 'prefetch'> & {
@@ -19,9 +13,9 @@ type AppLinkProps = Omit<ComponentProps<typeof Link>, 'href' | 'prefetch'> & {
 /**
  * Every link of the shell and the design system. The shell decides how it
  * prefetches (`linkPrefetch` in lib/routing/legacyRoutes.ts): never a
- * legacy page; a writer's page or an article only on intent (pointer over,
- * touch start, focus), because each prefetch runs the proxy's route check;
- * the shell's own places as Next.js does.
+ * legacy page, a writer's page or an article (each prefetch would run the
+ * proxy's route check and read the page); the shell's own places as
+ * Next.js does.
  *
  * A link to a page a legacy layout serves (`crossesRootLayout`) is a plain
  * link. Crossing root layouts is a full page load: next/link would first
@@ -41,7 +35,6 @@ export function AppLink({
   children,
   ...rest
 }: AppLinkProps) {
-  const router = useRouter()
   if (!rest.replace && crossesRootLayout(href)) {
     // The props only next/link reads stay off the plain link.
     const {
@@ -69,26 +62,14 @@ export function AppLink({
     )
   }
   const policy = prefetch === false ? 'never' : linkPrefetch(href)
-  const intent = () => {
-    if (policy === 'intent') router.prefetch(href)
-  }
   return (
     <Link
       {...rest}
       href={href}
       prefetch={policy === 'default' ? undefined : false}
-      onPointerEnter={(event: PointerEvent<HTMLAnchorElement>) => {
-        intent()
-        onPointerEnter?.(event)
-      }}
-      onTouchStart={(event: TouchEvent<HTMLAnchorElement>) => {
-        intent()
-        onTouchStart?.(event)
-      }}
-      onFocus={(event: FocusEvent<HTMLAnchorElement>) => {
-        intent()
-        onFocus?.(event)
-      }}
+      onPointerEnter={onPointerEnter}
+      onTouchStart={onTouchStart}
+      onFocus={onFocus}
     >
       {children}
     </Link>

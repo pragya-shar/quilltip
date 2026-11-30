@@ -6,19 +6,38 @@
  * No wallet is loaded or asked: a balance tip needs only the verified
  * address, this device's key and the server.
  */
+import { StrKey } from '@stellar/stellar-sdk'
 import {
   commitAcceptedTip,
   createLocalLedger,
   createSessionKeyStore,
   signTabTip,
   tabConfig,
+  receiptLeafHex,
+  type PreparedTabTip,
   type SessionKeyScope,
+  type SignTabTipResult,
+  type SubmitTipArgs,
 } from '@/lib/stellar/v2/tab'
+import { bytesToHex } from '@/lib/stellar/v2/tab/bytes'
+import { articleId, articleRef } from '@/lib/stellar/v2/ids'
+import { convexErrorCode } from '@/lib/tab-ui/tip-flow'
+import { tipOutcome } from '@/system/money/tipOutcome'
 import { noteSeenKeyIds, seenKeyIds } from '@/lib/tab-ui/device-memory'
 import { deviceKeyView, type DeviceKeyView } from '@/lib/tab-ui/key-plan'
 import { keysThatCount, sentKeyRequests } from '@/lib/addMoney/keyRequests'
 import { retireAfterBind } from '@/lib/addMoney/retire'
-import type { OutboxEntry } from '../outbox'
+import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
+import { scopeKeysBound } from '@/lib/addMoney/keyReservation'
+import type { OutboxEntry, SignBase } from '../outbox'
+import {
+  SIGN_REFUSAL_MESSAGES,
+  notePrice,
+  readPriceMemory,
+  signingBounds,
+  type SignRefusal,
+} from '../signBounds'
+import { tokenContractIdFor } from '../tokenSetting'
 import { sendBalanceTip, type BalanceTipDeps } from '../tip'
 
 /** Ledgers close about every 5 seconds. */
@@ -93,12 +112,30 @@ export function createSigner(readerAddress: string): Signer {
   return {
     scope,
     async deviceState(devices, clock, now) {
+      // Without a lock across tabs, two tabs could run one tip: no tip is
+      // sent from this browser (the send queue's rule 5).
+      if (!crossTabLocksSupported())
+        return {
+          state: 'unavailable',
+          keyId: null,
+          view: 'storage-unavailable',
+        }
       try {
         const bound = await keys.bindKeyIds(
           scope,
           devices.map((d) => ({ keyId: d.keyId, publicKey: d.publicKey }))
         )
         const held = await keys.list(scope)
+        // A setup of this page whose key is now bound ends here too.
+        scopeKeysBound(
+          scope.tabContractId,
+          scope.readerAddress,
+          new Set(
+            held
+              .filter((k) => k.info.keyIds.length > 0)
+              .map((k) => k.info.publicKey.toLowerCase())
+          )
+        )
         noteSeenKeyIds(
           scope.tabContractId,
           scope.readerAddress,
@@ -121,12 +158,15 @@ export function createSigner(readerAddress: string): Signer {
           seenKeyIds: seenKeyIds(scope.tabContractId, scope.readerAddress),
         })
         return deviceReading(view)
-      } catch {
-        return {
-          state: 'unavailable',
-          keyId: null,
-          view: 'storage-unavailable',
-        }
+      } catch (error) {
+        // Storage this browser cannot give (no IndexedDB, or one it refuses
+        // with a SecurityError) is unavailable. Any other failed read,
+        // InvalidStateError among them (IndexedDB also throws it in passing
+        // states), is one read: the device reads as being checked, never
+        // as unable to tip, and it is read again (PaymentsEngine).
+        return storageRefused(error)
+          ? { state: 'unavailable', keyId: null, view: 'storage-unavailable' }
+          : { state: 'checking', keyId: null, view: 'unchecked' }
       }
     },
     async heldKeyIds() {
@@ -135,14 +175,250 @@ export function createSigner(readerAddress: string): Signer {
     retireAfterBind(stop) {
       return retireAfterBind({ scope, store: keys, stop, now: Date.now() })
     },
-    send(entry, keyId, deps) {
-      return sendBalanceTip(entry, keyId, {
+    async send(entry, keyId, deps) {
+      // A voucher already signed is only sent again: nothing new is signed.
+      // Anything else is signed only inside this browser's bounds
+      // (lib/payments/signBounds.ts), whichever money the key spends: the
+      // price and the token before the prepare is asked for; the amount,
+      // the writer, the key and the article against the prepared tip; and
+      // the press's base, so one press never signs more than its bound.
+      const now = Date.now()
+      const checked = signingBounds(
+        entry,
+        { tokenContractId: buildToken(config.networkPassphrase) },
+        readPriceMemory(readerAddress),
+        now
+      )
+      // The receipt's article, as Core derives it for the page's writer.
+      const article =
+        'refused' in checked ? null : derivedArticle(checked.writer, entry)
+      const refusal: SignRefusal | null =
+        'refused' in checked
+          ? checked.refused
+          : article === null
+            ? 'wrong_writer'
+            : null
+      if (refusal && !entry.submit) {
+        reportRefusal(refusal)
+        return {
+          kind: 'stopped',
+          reason: refusal,
+          message: SIGN_REFUSAL_MESSAGES[refusal],
+        }
+      }
+      const bounds = 'refused' in checked || !article ? null : checked
+      // The pair before this press's first signature, saved on the entry.
+      let base: SignBase | null = entry.signBase ?? null
+      // The key and writer of the voucher this flow signed (or the saved
+      // one it resends): a confirmed refusal forgets it in the ledger.
+      let signedFor: { keyId: number; writer: string } | null = base
+      // A voucher signed in this flow whose submit was never called: if the
+      // flow ends as not sent (its save failed), it never left the device,
+      // and the ledger forgets it.
+      let unsent: {
+        keyId: number
+        writer: string
+        prepareId: string
+        seq: number
+        leafHash: string
+      } | null = null
+      const forgetRefused = async (
+        pair: { keyId: number; writer: string },
+        args: SubmitTipArgs
+      ) => {
+        let leafHash: string
+        try {
+          leafHash = receiptLeafHex(args.receipt)
+        } catch {
+          return
+        }
+        await ledger.forgetPending(
+          scope,
+          pair.keyId,
+          pair.writer,
+          args.prepareId,
+          { seq: args.receipt.seq, leafHash }
+        )
+      }
+      const sign = async (
+        prepared: PreparedTabTip
+      ): Promise<SignTabTipResult> => {
+        const stop = (reason: 'above_limit') => {
+          reportRefusal(reason)
+          return {
+            kind: 'stop' as const,
+            reason,
+            message: 'The tip is above the allowed amount.',
+          }
+        }
+        // Never unbounded: a signed entry whose facts fail the check (one
+        // saved by an earlier build) is only sent again; a new prepare for
+        // it is not signed.
+        if (!bounds) return stop('above_limit')
+        // A resumed press is bounded on the key and writer it was first
+        // signed for, never on another.
+        if (
+          base &&
+          (base.keyId !== prepared.keyId || base.writer !== prepared.writer)
+        )
+          return stop('above_limit')
+        const result = await signTabTip(prepared, {
+          ...signing,
+          maxAmount: bounds.maxAmount,
+          writer: bounds.writer,
+          keyId,
+          articleId: article!,
+          press: {
+            base: base?.cumulative ?? null,
+            maxAmount: bounds.maxAmount,
+            // Saved before the press's first signature, from the ledger's
+            // matched state: if it cannot be saved, nothing is signed.
+            noteBase: (cumulative) => {
+              const first: SignBase = {
+                keyId: prepared.keyId,
+                writer: prepared.writer,
+                cumulative,
+              }
+              let saved = false
+              try {
+                saved = deps.noteSignBase?.(first) ?? false
+              } catch {
+                saved = false
+              }
+              if (!saved) throw notSavedError()
+              base = first
+            },
+          },
+        })
+        if (result.kind === 'stop') reportRefusal(result.reason)
+        if (result.kind === 'signed') {
+          signedFor = { keyId: prepared.keyId, writer: prepared.writer }
+          // A replay may be a voucher an earlier page sent: never forgotten.
+          unsent = result.replay
+            ? null
+            : {
+                keyId: prepared.keyId,
+                writer: prepared.writer,
+                prepareId: prepared.prepareId,
+                seq: prepared.seq,
+                leafHash: result.voucher.leafHashes.at(-1) ?? '',
+              }
+        }
+        return result
+      }
+      const outcome = await sendBalanceTip(entry, keyId, {
         ...deps,
-        sign: (prepared) => signTabTip(prepared, signing),
+        submitTip: async (args) => {
+          // It may leave the device now: no longer forgotten as unsent.
+          if (unsent?.prepareId === args.prepareId) unsent = null
+          try {
+            return await deps.submitTip(args)
+          } catch (error) {
+            // A confirmed refusal: the voucher was not accepted, so the
+            // ledger forgets it. If the server later shows it as accepted,
+            // that is a mismatch, and the key stops.
+            // Codes only this device makes are never the server's refusal:
+            // from the server, they leave the outcome not known.
+            const code = convexErrorCode(error)?.code
+            if (
+              code &&
+              !DEVICE_CODES.has(code) &&
+              tipOutcome(code) === 'refused' &&
+              signedFor
+            )
+              // Only the refused voucher itself: its sequence and leaf, so a
+              // voucher that left under the same prepare id stays held.
+              await forgetRefused(signedFor, args).catch(() => {})
+            throw error
+          }
+        },
+        sign,
         commit: async (accepted) => {
           await commitAcceptedTip(accepted, signing)
         },
       })
+      // Signed, then not saved, so never sent: the reader reads "Nothing was
+      // sent", and the ledger must not keep it for a later press's base.
+      const left = unsent as {
+        keyId: number
+        writer: string
+        prepareId: string
+        seq: number
+        leafHash: string
+      } | null
+      if (left && outcome.kind === 'refused' && outcome.code === 'NOT_SENT')
+        await ledger
+          .forgetPending(scope, left.keyId, left.writer, left.prepareId, {
+            seq: left.seq,
+            leafHash: left.leafHash,
+          })
+          .catch(() => {})
+      if (outcome.kind === 'accepted' && entry.priceUsd !== undefined)
+        notePrice(readerAddress, entry.priceUsd, Date.now())
+      return outcome
     },
   }
+}
+
+/**
+ * Whether a failed key-store read means this browser has no storage. The
+ * tab database wraps what the browser threw (`TabClientError`, with the
+ * browser's error as its cause), so the causes are read too.
+ */
+export function storageRefused(error: unknown): boolean {
+  if (typeof globalThis.indexedDB === 'undefined') return true
+  let current = error
+  for (let depth = 0; depth < 5 && current; depth++) {
+    if ((current as { name?: unknown }).name === 'SecurityError') return true
+    current = (current as { cause?: unknown }).cause
+  }
+  return false
+}
+
+/**
+ * The token this signer may sign for: the network's native one, or a
+ * valid override, under the passphrase it signs with.
+ */
+function buildToken(passphrase: string): string | undefined {
+  const id = tokenContractIdFor(
+    passphrase,
+    process.env.NEXT_PUBLIC_TOKEN_CONTRACT_ID
+  )
+  return id && StrKey.isValidContract(id) ? id : undefined
+}
+
+/** The receipt's article id (hex) Core derives for `writer`, or null. */
+function derivedArticle(writer: string, entry: OutboxEntry): string | null {
+  try {
+    return bytesToHex(articleId(writer, articleRef(entry.articleId)))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Says, with no reader and no amounts, that this browser refused to sign:
+ * the code, the build and the network, for whoever operates it. Only the
+ * console today: the site's analytics relay sends a visitor id and the page
+ * path, and the backend is what this refusal distrusts.
+ */
+function reportRefusal(reason: string): void {
+  try {
+    console.warn(
+      `[payments] signing refused: STOPPED_${reason} build=${process.env.NEXT_PUBLIC_BUILD_COMMIT ?? 'unknown'} network=${process.env.NEXT_PUBLIC_STELLAR_NETWORK ?? 'unknown'}`
+    )
+  } catch {
+    // Never in the way of the page.
+  }
+}
+
+/** Refusal codes only this device makes (the save, the session check, the
+ * call limit): one sent by the server is not a confirmed refusal. */
+const DEVICE_CODES = new Set(['NOT_SENT', 'NOT_THIS_READER', 'NO_ANSWER'])
+
+/** Shaped as a refusal: nothing was signed, so the tip was not sent. */
+function notSavedError(): Error {
+  return Object.assign(new Error('the tip could not be saved'), {
+    data: { code: 'NOT_SENT', message: 'The tip could not be saved.' },
+  })
 }

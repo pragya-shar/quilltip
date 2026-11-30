@@ -26,7 +26,7 @@ import {
   runTabTip,
   type TabTipOutcome,
 } from '@/lib/tab-ui/tip-flow'
-import type { OutboxEntry, SignedSubmit } from './outbox'
+import type { OutboxEntry, SignBase, SignedSubmit } from './outbox'
 
 export type BalanceTipDeps = {
   prepareTip(args: {
@@ -48,6 +48,13 @@ export type BalanceTipDeps = {
   saveSubmit(requestId: string, submit: SignedSubmit): boolean
   /** The entry now carries another request id (a fresh prepare). */
   renameRequest(from: string, to: string): void
+  /**
+   * Saves, on the entry, the pair's cumulative before the press's first
+   * signature, with its key and writer: every later signature for this
+   * press is bounded by it (lib/payments/live/signer.ts). False (or a
+   * throw) when it could not be saved: then nothing is signed.
+   */
+  noteSignBase?(base: SignBase): boolean
   sleep?(ms: number): Promise<void>
 }
 
@@ -104,22 +111,45 @@ export async function sendBalanceTip(
   // Once a save failed, this flow sends nothing more: no submit, and no new
   // prepare after the refusal.
   let unsaved = false
-  return runTabTip(
+  // The voucher whose save last held: its resends are not saved again.
+  let lastSaved: unknown = null
+  // Once a voucher has gone to the server, no new one is signed for this
+  // press: the flow ends with the submit's own answer, or as not known.
+  let left = false
+  let lastRefusal: { code: string; message: string | null } | null = null
+  const run = runTabTip(
     {
       prepareTip: (args) =>
         unsaved ? Promise.reject(notSaved()) : deps.prepareTip(args),
       submitTip: async (args) => {
-        let saved = false
+        // The share link the reader came from goes inside the signed
+        // argument, so a resume, a resend or a reconciliation sends the same.
+        const submit: SignedSubmit = entry.shareCode
+          ? { ...(args as SignedSubmit), shareCode: entry.shareCode }
+          : (args as SignedSubmit)
+        // A resend of the same voucher is already saved: saving it again
+        // could fail after the first submit left, and must not read as
+        // "never sent".
+        if (args !== lastSaved) {
+          let saved = false
+          try {
+            saved = deps.saveSubmit(current, submit)
+          } catch {
+            saved = false
+          }
+          if (!saved) {
+            unsaved = true
+            throw notSaved()
+          }
+          lastSaved = args
+        }
+        left = true
         try {
-          saved = deps.saveSubmit(current, args as SignedSubmit)
-        } catch {
-          saved = false
+          return await deps.submitTip(submit)
+        } catch (error) {
+          lastRefusal = convexErrorCode(error) ?? lastRefusal
+          throw error
         }
-        if (!saved) {
-          unsaved = true
-          throw notSaved()
-        }
-        return deps.submitTip(args)
       },
       sign: deps.sign,
       commit: deps.commit,
@@ -128,6 +158,9 @@ export async function sendBalanceTip(
           first = false
           return current
         }
+        // A fresh prepare after a voucher left would sign a second one for
+        // the same press: never.
+        if (left) throw NO_NEW_VOUCHER
         const next = deps.newRequestId()
         deps.renameRequest(current, next)
         current = next
@@ -142,4 +175,25 @@ export async function sendBalanceTip(
       highlight: entry.passage,
     }
   )
+  try {
+    return await run
+  } catch (error) {
+    if (error !== NO_NEW_VOUCHER) throw error
+    // The submit's own refusal decides, as for a resend of a saved voucher
+    // (the send queue): a confirmed refusal ends it, anything else leaves
+    // it not known.
+    // Set inside the flow's callbacks, so read it through its declared type.
+    const refusal = lastRefusal as {
+      code: string
+      message: string | null
+    } | null
+    return refusal
+      ? { kind: 'refused', code: refusal.code, message: refusal.message }
+      : { kind: 'unconfirmed' }
+  }
 }
+
+/** Thrown inside the flow when it would sign a second voucher for a press. */
+const NO_NEW_VOUCHER = new Error(
+  'no new voucher for a press whose voucher left'
+)

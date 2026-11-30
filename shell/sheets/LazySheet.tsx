@@ -11,12 +11,14 @@ import {
   preloadSheet,
 } from './loadSheet'
 import { SheetLoadBoundary } from './SheetLoadBoundary'
-import { holdPressedLook, sheetOpener } from './pressedOpener'
+import {
+  FIRST_OPEN_WAIT_MS,
+  holdPressedLook,
+  sheetOpener,
+} from './pressedOpener'
 import { holdPresses } from '@/system/pressGuard'
 
-/** How long a first open waits for the body's code before drawing the
- * sheet with a placeholder. The code usually arrives in a few frames. */
-export const FIRST_OPEN_WAIT_MS = 200
+export { FIRST_OPEN_WAIT_MS }
 
 /**
  * A declared sheet, with its title (so focus lands on it, as on every

@@ -11,6 +11,7 @@ import {
   Account,
   Address,
   Contract,
+  StrKey,
   TransactionBuilder,
   nativeToScVal,
   scValToNative,
@@ -21,12 +22,24 @@ import {
   evaluateTabReadiness,
   readinessLogCode,
 } from '../lib/chain/tabReadiness'
-import { internalAction, internalMutation, query } from '../_generated/server'
+import {
+  internalAction,
+  internalMutation,
+  query,
+  type ActionCtx,
+} from '../_generated/server'
 import { readChainEnv, type ChainEnv } from '../lib/chain/env'
 import { createBackendRpcClient, type RpcClient } from '../lib/chain/rpc'
 import { bytesToHex } from '../lib/chain/ids'
 import { acceptorPublicKeyHex, loadAcceptor } from '../lib/chain/voucher'
 import { assertBackendTestnet } from '../lib/networkGuard'
+import {
+  mergeContractRead,
+  refreshTargets,
+  type ContractRead,
+  type RefreshTarget,
+  type TabContractState,
+} from '../lib/chain/tokenTabState'
 
 /** Any valid account works as the source of a view simulation. */
 const VIEW_SOURCE = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF'
@@ -77,6 +90,7 @@ export const storeChainConfig = internalMutation({
     nftThresholdToken: v.optional(v.string()),
     tabAcceptorKeys: v.optional(v.array(v.string())),
     tabSettlers: v.optional(v.array(v.string())),
+    tabTokenContractId: v.optional(v.string()),
     tabStateReadAt: v.optional(v.number()),
     paused: v.object({
       core: v.optional(v.boolean()),
@@ -183,6 +197,204 @@ export const storeChainConfig = internalMutation({
   },
 })
 
+/** A contract read as the per-contract store takes it. */
+const contractReadValidator = v.object({
+  tabContractId: v.string(),
+  tokenContractId: v.optional(v.string()),
+  acceptorKeys: v.optional(v.array(v.string())),
+  settlers: v.optional(v.array(v.string())),
+  paused: v.optional(v.boolean()),
+  lastError: v.optional(v.string()),
+})
+
+/**
+ * Stores one refresh's reads of every balance contract
+ * (`tabContractStates`), each by `mergeContractRead`: a refresh that began
+ * before the stored one leaves it as it is, a failed read keeps its previous
+ * value, and the state counts as read only when every part was read.
+ * `startedAt` is when the refresh began its reads; a later or non-finite
+ * time counts as now.
+ */
+export const storeTabContractStates = internalMutation({
+  args: {
+    network: v.union(v.literal('TESTNET'), v.literal('MAINNET')),
+    chainEpoch: v.string(),
+    startedAt: v.number(),
+    reads: v.array(contractReadValidator),
+  },
+  returns: v.object({ stored: v.number() }),
+  handler: async (ctx, args) => {
+    const now = Date.now()
+    const startedAt = Number.isFinite(args.startedAt)
+      ? Math.min(args.startedAt, now)
+      : now
+    let stored = 0
+    for (const read of args.reads) {
+      const previous = await ctx.db
+        .query('tabContractStates')
+        .withIndex('by_contract', (q) =>
+          q.eq('network', args.network).eq('tabContractId', read.tabContractId)
+        )
+        .unique()
+      const kept: TabContractState | null = previous
+        ? {
+            network: previous.network,
+            chainEpoch: previous.chainEpoch,
+            tabContractId: previous.tabContractId,
+            ...(previous.tokenContractId === undefined
+              ? {}
+              : { tokenContractId: previous.tokenContractId }),
+            ...(previous.acceptorKeys === undefined
+              ? {}
+              : { acceptorKeys: previous.acceptorKeys }),
+            ...(previous.settlers === undefined
+              ? {}
+              : { settlers: previous.settlers }),
+            ...(previous.paused === undefined
+              ? {}
+              : { paused: previous.paused }),
+            ...(previous.stateReadAt === undefined
+              ? {}
+              : { stateReadAt: previous.stateReadAt }),
+            refreshedAt: previous.refreshedAt,
+            ...(previous.lastError === undefined
+              ? {}
+              : { lastError: previous.lastError }),
+          }
+        : null
+      // A refresh that began before the stored one never replaces it,
+      // whatever epoch either was read for.
+      if (previous && startedAt < previous.refreshedAt) continue
+      const next = mergeContractRead(
+        kept,
+        { tabContractId: read.tabContractId },
+        { network: args.network, chainEpoch: args.chainEpoch },
+        read,
+        startedAt
+      )
+      // An older refresh: the stored row stands.
+      if (next === kept) continue
+      if (previous) await ctx.db.replace(previous._id, next)
+      else await ctx.db.insert('tabContractStates', next)
+      stored++
+    }
+    return { stored }
+  },
+})
+
+/**
+ * Reads every balance contract that `BALANCE_CONTRACTS` lists
+ * (`refreshTargets`) and stores one state per contract. Called only while
+ * that setting is set. The contract named by `TAB_CONTRACT_ID`
+ * takes the values the refresh already read for `chainConfig`; every other
+ * contract is read here: `config()` (acceptor keys and token), its
+ * `settler` role holders and its pause. Settings that disagree with
+ * themselves store nothing and log one fixed line. Nothing on the tip path
+ * reads these rows yet.
+ */
+async function refreshTokenContracts(
+  ctx: ActionCtx,
+  rpc: RpcClient,
+  chain: ChainEnv,
+  startedAt: number,
+  first: {
+    tabConfig: { acceptorKeys: string[]; token: string | undefined } | undefined
+    tabSettlers: string[] | undefined
+    pausedTab: boolean | undefined
+    errors: string[]
+  }
+): Promise<void> {
+  let targets: RefreshTarget[]
+  try {
+    targets = refreshTargets()
+  } catch (error) {
+    // The registry's messages name a token id or a setting, never a value.
+    const data =
+      error instanceof ConvexError
+        ? (error.data as { message?: unknown } | undefined)
+        : undefined
+    console.error(
+      JSON.stringify({
+        code: 'CHAIN_BALANCE_CONTRACTS_INVALID',
+        message: 'The balance contract settings disagree; nothing stored.',
+        ...(typeof data?.message === 'string' ? { cause: data.message } : {}),
+      })
+    )
+    return
+  }
+  if (targets.length === 0) return
+  const reads: ContractRead[] = []
+  for (const target of targets) {
+    if (target.tabContractId === chain.tabContractId) {
+      reads.push({
+        tabContractId: target.tabContractId,
+        ...(first.tabConfig?.token === undefined
+          ? {}
+          : { tokenContractId: first.tabConfig.token }),
+        ...(first.tabConfig === undefined
+          ? {}
+          : { acceptorKeys: first.tabConfig.acceptorKeys }),
+        ...(first.tabSettlers === undefined
+          ? {}
+          : { settlers: first.tabSettlers }),
+        ...(first.pausedTab === undefined ? {} : { paused: first.pausedTab }),
+        ...(first.errors.length ? { lastError: first.errors.join('; ') } : {}),
+      })
+      continue
+    }
+    const errors: string[] = []
+    const attempt = async <T>(fn: () => Promise<T>): Promise<T | undefined> => {
+      try {
+        return await fn()
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error))
+        return undefined
+      }
+    }
+    const id = target.tabContractId
+    const config = await attempt(() => readTabConfig(rpc, chain, id))
+    if (config && config.token === undefined) {
+      errors.push('config: token is not a contract address')
+    }
+    const settlers = await attempt(() =>
+      readRoleMembers(rpc, chain, id, 'settler')
+    )
+    const paused = await attempt(async () =>
+      Boolean(await readView(rpc, chain, id, 'paused'))
+    )
+    reads.push({
+      tabContractId: id,
+      ...(config?.token === undefined ? {} : { tokenContractId: config.token }),
+      ...(config === undefined ? {} : { acceptorKeys: config.acceptorKeys }),
+      ...(settlers === undefined ? {} : { settlers }),
+      ...(paused === undefined ? {} : { paused }),
+      ...(errors.length ? { lastError: errors.join('; ') } : {}),
+    })
+  }
+  await ctx.runMutation(internal.chain.config.storeTabContractStates, {
+    network: chain.network,
+    chainEpoch: chain.chainEpoch,
+    startedAt,
+    reads,
+  })
+  if (chain.v2Enabled) {
+    // One line per token and cause; the first contract's own lines above
+    // stay as they were.
+    const readiness = await ctx.runQuery(internal.chain.tokenReadiness.read, {})
+    for (const token of readiness.tokens) {
+      for (const cause of token.causes) {
+        console.error(
+          JSON.stringify({
+            code: readinessLogCode(cause),
+            source: 'refresh',
+            tokenId: token.tokenId,
+          })
+        )
+      }
+    }
+  }
+}
+
 /** Holders of an OpenZeppelin role, by `get_role_member_count` and index. */
 async function readRoleMembers(
   rpc: RpcClient,
@@ -258,11 +470,18 @@ export const refreshChainConfig = internalAction({
     const startedAt = Date.now()
     const rpc = createBackendRpcClient()
     const errors: string[] = []
-    const attempt = async <T>(fn: () => Promise<T>): Promise<T | undefined> => {
+    // The errors of the Tab contract's own reads, for its per-contract row.
+    const tabErrors: string[] = []
+    const attempt = async <T>(
+      fn: () => Promise<T>,
+      own?: string[]
+    ): Promise<T | undefined> => {
       try {
         return await fn()
       } catch (error) {
-        errors.push(error instanceof Error ? error.message : String(error))
+        const message = error instanceof Error ? error.message : String(error)
+        errors.push(message)
+        own?.push(message)
         return undefined
       }
     }
@@ -286,10 +505,12 @@ export const refreshChainConfig = internalAction({
       ),
       ...(chain.tabContractId
         ? {
-            tab: await attempt(async () =>
-              Boolean(
-                await readView(rpc, chain, chain.tabContractId!, 'paused')
-              )
+            tab: await attempt(
+              async () =>
+                Boolean(
+                  await readView(rpc, chain, chain.tabContractId!, 'paused')
+                ),
+              tabErrors
             ),
           }
         : {}),
@@ -305,8 +526,9 @@ export const refreshChainConfig = internalAction({
     }
     // Tab tip readiness compares TAB_SETTLER_SECRET with these.
     const tabSettlers = chain.tabContractId
-      ? await attempt(() =>
-          readRoleMembers(rpc, chain, chain.tabContractId!, 'settler')
+      ? await attempt(
+          () => readRoleMembers(rpc, chain, chain.tabContractId!, 'settler'),
+          tabErrors
         )
       : undefined
     const threshold = chain.nftContractId
@@ -325,15 +547,32 @@ export const refreshChainConfig = internalAction({
     const nftThreshold = threshold?.amount
     const nftThresholdToken = threshold?.token
 
-    const tabAcceptorKeys = chain.tabContractId
-      ? await attempt(() =>
-          readTabAcceptorKeys(rpc, chain, chain.tabContractId!)
+    const tabConfig = chain.tabContractId
+      ? await attempt(
+          () => readTabConfig(rpc, chain, chain.tabContractId!),
+          tabErrors
         )
       : undefined
+    const tabAcceptorKeys = tabConfig?.acceptorKeys
+    // What the Tab holds, from its own config. Readiness compares it with
+    // TOKEN_CONTRACT_ID (cause `token_mismatch`, logged below with the other
+    // causes), and so does the per-token check (`stateFromChainConfig`).
+    // A view that failed, or answered with a token that is not a contract
+    // address, keeps the stored token. Such a refresh does not count as a
+    // whole read of the Tab (`tabStateReadAt` below), so a kept mismatch
+    // keeps refusing and a kept good token ages out to `config_missing`.
+    const tabTokenContractId = tabConfig?.token
+    const tokenUnread =
+      tabConfig !== undefined && tabTokenContractId === undefined
+    if (tokenUnread) {
+      errors.push('config: token is not a contract address')
+      tabErrors.push('config: token is not a contract address')
+    }
     // Every part of the Tab's state that readiness uses was read in this
     // refresh: it counts as read when the refresh began.
     const tabStateReadAt =
       tabAcceptorKeys !== undefined &&
+      !tokenUnread &&
       tabSettlers !== undefined &&
       paused.tab !== undefined
         ? startedAt
@@ -386,6 +625,7 @@ export const refreshChainConfig = internalAction({
           nftThresholdToken,
           tabAcceptorKeys,
           tabSettlers,
+          tabTokenContractId,
           tabStateReadAt,
           lastError: errors.length
             ? errors.join('; ').slice(0, 500)
@@ -403,28 +643,63 @@ export const refreshChainConfig = internalAction({
         )
       }
     }
+    // Only a deployment that lists its balance contracts keeps a state per
+    // contract: without BALANCE_CONTRACTS nothing more is read or written.
+    // Last, and contained: a fault here never stops the lines above or the
+    // refresh of chainConfig.
+    if (process.env.BALANCE_CONTRACTS?.trim()) {
+      try {
+        // The first contract's values are the ones just read; no view is
+        // read twice.
+        await refreshTokenContracts(ctx, rpc, chain, startedAt, {
+          tabConfig,
+          tabSettlers,
+          pausedTab: paused.tab,
+          errors: tabErrors,
+        })
+      } catch {
+        console.error(
+          JSON.stringify({
+            code: 'CHAIN_CONTRACT_STATES_FAILED',
+            message: 'The per-contract Tab states were not stored.',
+          })
+        )
+      }
+    }
     return { refreshed: true, ...outcome, errors }
   },
 })
 
-/** Tab `config().acceptor_keys`, as lowercase hex (current first). */
-async function readTabAcceptorKeys(
+/**
+ * Tab `config()`: `acceptor_keys` as lowercase hex (current first), and
+ * `token`, the token contract the Tab holds.
+ */
+async function readTabConfig(
   rpc: RpcClient,
   chain: Pick<ChainEnv, 'passphrase'>,
   tabContractId: string
-): Promise<string[]> {
+): Promise<{ acceptorKeys: string[]; token: string | undefined }> {
   const config = (await readView(rpc, chain, tabContractId, 'config')) as {
     acceptor_keys?: unknown
+    token?: unknown
   }
   if (!Array.isArray(config.acceptor_keys)) {
     throw new Error('config: acceptor_keys is not a list')
   }
-  return config.acceptor_keys.map((key) => {
+  const acceptorKeys = config.acceptor_keys.map((key) => {
     if (!(key instanceof Uint8Array) || key.length !== 32) {
       throw new Error('config: acceptor key is not 32 bytes')
     }
     return bytesToHex(key)
   })
+  // A token that does not read as a contract address is left unread. The
+  // refresh then keeps the stored token and does not count the Tab as read
+  // whole.
+  const token =
+    typeof config.token === 'string' && StrKey.isValidContract(config.token)
+      ? config.token
+      : undefined
+  return { acceptorKeys, token }
 }
 
 /** The fixed message of an acceptor refusal; never the secret. */
@@ -501,11 +776,13 @@ export const checkAcceptor = internalAction({
     }
     let acceptorKeys: string[]
     try {
-      acceptorKeys = await readTabAcceptorKeys(
-        createBackendRpcClient(),
-        chain,
-        chain.tabContractId
-      )
+      acceptorKeys = (
+        await readTabConfig(
+          createBackendRpcClient(),
+          chain,
+          chain.tabContractId
+        )
+      ).acceptorKeys
     } catch (error) {
       return {
         status: 'keys_unread' as const,

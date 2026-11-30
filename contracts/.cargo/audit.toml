@@ -27,4 +27,28 @@ ignore = [
   "RUSTSEC-2026-0580",
   "RUSTSEC-2026-0581",
   "RUSTSEC-2026-0582",
+  # curve25519-dalek 4.1.3 and 5.0.0: wrong results from scalar
+  # multiplication in the AVX-512 (IFMA) backend. Not in any contract Wasm:
+  # soroban-sdk 28.0.0 declares curve25519-dalek, ed25519-dalek and
+  # soroban-env-host only for cfg(not(target_family = "wasm")), and
+  # `cargo tree --target wasm32v1-none -e normal,build` finds neither
+  # version. (With dev edges, 4.1.3 appears through our own dev-dependency
+  # ed25519-dalek; dev-dependencies are not in the contract build.)
+  # On the host:
+  # - The workspace builds on stable 1.94.1. 4.1.3 compiles the backend only
+  #   on a nightly compiler, and 5.0.0 only when the target enables
+  #   avx512ifma and avx512vl (no target-cpu or RUSTFLAGS is set), so the
+  #   workspace tests do not compile it.
+  # - The Tab fuzz crate (tab/fuzz) builds on nightly. There 4.1.3 sets
+  #   cfg(nightly) itself and selects the simd backend by default on x86_64,
+  #   so on a CPU with avx512ifma and avx512vl the AVX-512 backend is chosen
+  #   at runtime. This is test-only and no workflow runs it; its run line
+  #   passes RUSTFLAGS='--cfg curve25519_dalek_backend="serial"', the
+  #   advisory's workaround, for any x86_64 run.
+  # No compatible fixed release exists: 4.x has none (4.2.0 is yanked),
+  # soroban-sdk and ed25519-dalek 2.2.0 require ^4, and a request for 5.1.0
+  # resolves soroban-env-host onto 4.1.3. Remove when soroban-sdk and the
+  # ed25519-dalek dev-dependencies (contracts/Cargo.toml, tab/fuzz) move to
+  # curve25519-dalek 5.1 or later, or when a fixed 4.x release exists.
+  "RUSTSEC-2026-0620",
 ]

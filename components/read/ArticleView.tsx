@@ -1,5 +1,5 @@
-import './read.css'
 import { AppLink } from '@/system/components/AppLink'
+import './read.css'
 import { Avatar } from '@/system/components/Avatar'
 import { Heading } from '@/system/components/Heading'
 import { TextLink } from '@/system/components/TextLink'
@@ -66,9 +66,15 @@ export function ArticleView({
                 decorative
               />
               <span className="qt-read__byline-text">
-                <a className="qt-read__writer" href={article.writer.href}>
+                {/* A plain link while the writer page is a legacy page; an
+                    in-app link once it is the app's (AppLink decides). */}
+                <AppLink
+                  className="qt-read__writer"
+                  href={article.writer.href}
+                  prefetch={false}
+                >
                   {article.writer.name}
-                </a>
+                </AppLink>
                 {article.readTime || article.published ? (
                   <span className="qt-read__meta">
                     {article.readTime}

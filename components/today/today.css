@@ -13,6 +13,12 @@
   .qt-today__head {
     padding-inline: var(--qt-space-1);
   }
+  .qt-today__top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--qt-space-2);
+  }
   .qt-today__wordmark {
     margin: 0;
     font-family: var(--qt-font-read);
@@ -214,15 +220,23 @@
    * level 0: the whole opening. The space Read more keeps clear of the bar
    * is the opening's scroll margin, which the script reads. */
   .qt-today__opening {
-    scroll-margin-bottom: calc(
-      var(--qt-nav-h) + var(--qt-space-3) + var(--qt-safe-bottom) +
-        var(--qt-space-2)
-    );
+    /* The bar's whole box, its paper fade included: the shell's own room
+     * for it (shell.css, .qt-shell__main). */
+    scroll-margin-bottom: calc(var(--qt-nav-ground) + var(--qt-safe-bottom));
   }
   @media (min-width: 64rem) {
     .qt-today__opening {
       scroll-margin-bottom: 0;
     }
+  }
+  /* At the floor (20 words) a long title gives up its lines after the
+   * third, so the reading and Read more come first. */
+  :root[data-today-fit='3'] #today-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
   }
   :root:not([data-today-fit])
     .qt-today__opening

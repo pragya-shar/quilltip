@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest'
 /** Each client entry, with one of its own modules the walk must see. */
 const CLIENT_ENTRIES = [
   ['components/read/ReaderIsland.tsx', 'hooks/read/useArticleView.ts'],
-  ['components/profile/ProfilePageClient.tsx', 'hooks/convex/useArticles.ts'],
+  ['components/writer/OwnLinesSection.tsx', 'components/writer/lines.ts'],
 ] as const
 const SERVER_ONLY = [
   'components/articles/ReadingUnavailable.tsx',
