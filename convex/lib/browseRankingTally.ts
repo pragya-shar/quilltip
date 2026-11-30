@@ -26,16 +26,40 @@ export function tallyArticleTips(input: {
   rules: RankingRules
 }): RankingTally {
   const { rules } = input
-  const rows = rules.includePassageTips
-    ? [...input.articleRows, ...input.passageRows]
-    : [...input.articleRows]
+  const rows = rowsOf(input.articleRows, input.passageRows, rules)
   const complete = rows.length <= RANKING_ROWS_PER_ARTICLE
   const testIds = rules.excludeTestAccounts ? input.testAccountIds : null
   if (testIds?.has(input.authorId)) {
     return { count: 0, complete, rowsRead: rows.length }
   }
-  const count = rows
-    .slice(0, RANKING_ROWS_PER_ARTICLE)
-    .filter((row) => countsAsPaid(row) && !testIds?.has(row.tipperId)).length
+  const count = paidRowsInBound(
+    input.articleRows,
+    input.passageRows,
+    rules
+  ).filter((row) => !testIds?.has(row.tipperId)).length
   return { count, complete, rowsRead: rows.length }
+}
+
+function rowsOf<R>(
+  articleRows: readonly R[],
+  passageRows: readonly R[],
+  rules: RankingRules
+): R[] {
+  return rules.includePassageTips
+    ? [...articleRows, ...passageRows]
+    : [...articleRows]
+}
+
+/**
+ * The rows the count looks at: within the bound, and counted by the paid
+ * rule. Only their tippers (and then the writer) need a test-flag read.
+ */
+export function paidRowsInBound<R extends RankingTipRow>(
+  articleRows: readonly R[],
+  passageRows: readonly R[],
+  rules: RankingRules
+): R[] {
+  return rowsOf(articleRows, passageRows, rules)
+    .slice(0, RANKING_ROWS_PER_ARTICLE)
+    .filter((row) => countsAsPaid(row))
 }

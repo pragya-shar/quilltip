@@ -16,10 +16,15 @@
  * so that pin is a bound for rows up to that shape only; the run-time byte
  * guard below is the real protection.
  *
- * Rule T is checked per row (#923): the writer and the tipper of each row
- * read are looked up by ID, once per request, inside the same guard. So the
- * rule holds at any number of flagged accounts, and no read comes before
- * the first budget check.
+ * Rule T is checked per row (#923). A user row is read only for a tip row
+ * that counts by the paid rule (its tipper), and then for the article's
+ * writer; a row that does not count never causes a user read. A user row
+ * has no byte bound of its own, so each user read must leave the reserve
+ * whole even if the row is as large as Convex allows (CONVEX_MAX_DOCUMENT_
+ * BYTES). Each user is read at most once per request. When a user read has
+ * no room, counting stops (fail closed, no throw): that article and the
+ * rest are not counted, and the meta sets `rankingWindowShort` and
+ * `testAccountsIncomplete`. The listing still loads.
  */
 import type { Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
@@ -30,25 +35,27 @@ import {
   type RankingRules,
   type RankingTally,
 } from './browseRanking'
-import { tallyArticleTips } from './browseRankingTally'
+import { paidRowsInBound, tallyArticleTips } from './browseRankingTally'
 
 const MiB = 1024 * 1024
 /** Convex's bytes read per query. */
 export const CONVEX_BYTES_READ_LIMIT = 16 * MiB
 /** Convex's documents read per query. */
 export const CONVEX_DOCUMENTS_READ_LIMIT = 32_000
+/** The largest document Convex stores: the charge for one user read. */
+export const CONVEX_MAX_DOCUMENT_BYTES = 1 * MiB
 /** The ranking's share of the bytes: half, the rest for the listing. */
 export const RANKING_BYTE_BUDGET = 8 * MiB
 /** Counting stops below this many bytes left. */
 export const RANKING_BYTE_RESERVE =
   CONVEX_BYTES_READ_LIMIT - RANKING_BYTE_BUDGET
 /** Tip rows read per article at most, across both tables. */
-const TIP_ROWS_PER_ARTICLE = RANKING_ROWS_PER_ARTICLE + 1
-/** Users read per article at most: the writer and one tipper per row. */
-export const RANKING_USERS_PER_ARTICLE = TIP_ROWS_PER_ARTICLE + 1
+export const RANKING_TIP_ROWS_PER_ARTICLE = RANKING_ROWS_PER_ARTICLE + 1
+/** Users read per article at most: one tipper per counted row, the writer. */
+export const RANKING_USERS_PER_ARTICLE = RANKING_ROWS_PER_ARTICLE + 1
 /** Documents read per article at most. */
 export const RANKING_DOCUMENTS_PER_ARTICLE =
-  TIP_ROWS_PER_ARTICLE + RANKING_USERS_PER_ARTICLE
+  RANKING_TIP_ROWS_PER_ARTICLE + RANKING_USERS_PER_ARTICLE
 /** Counting stops below this many documents left: one article and room. */
 export const RANKING_DOCUMENT_RESERVE = RANKING_DOCUMENTS_PER_ARTICLE + 100
 
@@ -68,36 +75,57 @@ async function hasRankingBudget(ctx: QueryCtx): Promise<boolean> {
   }
 }
 
+/** Room for one more user read of any size, leaving the reserve whole. */
+async function hasUserReadBudget(ctx: QueryCtx): Promise<boolean> {
+  try {
+    const { bytesRead } = await ctx.meta.getTransactionMetrics()
+    return (
+      bytesRead.remaining >= RANKING_BYTE_RESERVE + CONVEX_MAX_DOCUMENT_BYTES
+    )
+  } catch {
+    return false
+  }
+}
+
+/** A user's test flag, or null when there is no room to read the row. */
+type FlagLookup = (id: Id<'users'>) => Promise<boolean | null>
+
 /**
- * Whether a user carries the test flag, read by ID once per request. A user
- * who no longer exists is not flagged (their tips count, as before).
+ * Reads a user's test flag at most once per request, each read charged as
+ * a full-size document. A user who no longer exists is not flagged (their
+ * tips count, as before).
  */
-async function isTestAccount(
-  ctx: QueryCtx,
-  id: Id<'users'>,
-  seen: Map<string, boolean>
-): Promise<boolean> {
-  const known = seen.get(id)
-  if (known !== undefined) return known
-  const flagged = (await ctx.db.get(id))?.isTestAccount === true
-  seen.set(id, flagged)
-  return flagged
+function flagLookup(ctx: QueryCtx): FlagLookup {
+  const seen = new Map<string, boolean>()
+  return async (id) => {
+    const known = seen.get(id)
+    if (known !== undefined) return known
+    if (!(await hasUserReadBudget(ctx))) return null
+    const flagged = (await ctx.db.get(id))?.isTestAccount === true
+    seen.set(id, flagged)
+    return flagged
+  }
 }
 
 /**
- * The flagged accounts among an article's writer and tippers. The tippers
- * are not read when the writer is flagged: the article then counts nothing.
+ * The flagged accounts among an article's writer and the tippers of the
+ * rows that count, or null when the budget ran out first. Nothing is read
+ * when no row counts: the count is then 0 whoever the writer is.
  */
 async function flaggedAmong(
-  ctx: QueryCtx,
+  isFlagged: FlagLookup,
   authorId: Id<'users'>,
-  rows: readonly { tipperId: Id<'users'> }[],
-  seen: Map<string, boolean>
-): Promise<Set<string>> {
-  if (await isTestAccount(ctx, authorId, seen)) return new Set([authorId])
+  paidRows: readonly { tipperId: Id<'users'> }[]
+): Promise<Set<string> | null> {
+  if (paidRows.length === 0) return new Set()
+  const writer = await isFlagged(authorId)
+  if (writer === null) return null
+  if (writer) return new Set([authorId])
   const flagged = new Set<string>()
-  for (const { tipperId } of rows) {
-    if (await isTestAccount(ctx, tipperId, seen)) flagged.add(tipperId)
+  for (const { tipperId } of paidRows) {
+    const tipper = await isFlagged(tipperId)
+    if (tipper === null) return null
+    if (tipper) flagged.add(tipperId)
   }
   return flagged
 }
@@ -115,13 +143,13 @@ export async function readRankingTallies(
 ): Promise<{ tallies: Map<string, RankingTally>; meta: RankingMeta }> {
   const tallies = new Map<string, RankingTally>()
   const meta: RankingMeta = {}
-  const seen = new Map<string, boolean>()
+  const isFlagged = flagLookup(ctx)
   for (const article of window) {
     if (!(await hasRankingBudget(ctx))) {
       meta.rankingWindowShort = true
       break
     }
-    const take = TIP_ROWS_PER_ARTICLE
+    const take = RANKING_TIP_ROWS_PER_ARTICLE
     const articleRows = await ctx.db
       .query('tips')
       .withIndex('by_article', (q) => q.eq('articleId', article.id))
@@ -135,14 +163,21 @@ export async function readRankingTallies(
             .order('desc')
             .take(take - articleRows.length)
         : []
-    const testAccountIds = rules.excludeTestAccounts
-      ? await flaggedAmong(
-          ctx,
-          article.authorId,
-          [...articleRows, ...passageRows],
-          seen
-        )
-      : null
+    let testAccountIds: Set<string> | null = null
+    if (rules.excludeTestAccounts) {
+      testAccountIds = await flaggedAmong(
+        isFlagged,
+        article.authorId,
+        paidRowsInBound(articleRows, passageRows, rules)
+      )
+      if (testAccountIds === null) {
+        // No room to check a flag: this article and the rest stay
+        // uncounted, as outside the window.
+        meta.rankingWindowShort = true
+        meta.testAccountsIncomplete = true
+        break
+      }
+    }
     const tally = tallyArticleTips({
       authorId: article.authorId,
       articleRows,

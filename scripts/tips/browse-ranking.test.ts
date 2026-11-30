@@ -22,10 +22,12 @@ import {
 import {
   CONVEX_BYTES_READ_LIMIT,
   CONVEX_DOCUMENTS_READ_LIMIT,
+  CONVEX_MAX_DOCUMENT_BYTES,
   RANKING_BYTE_BUDGET,
   RANKING_BYTE_RESERVE,
   RANKING_DOCUMENT_RESERVE,
   RANKING_DOCUMENTS_PER_ARTICLE,
+  RANKING_TIP_ROWS_PER_ARTICLE,
   RANKING_USERS_PER_ARTICLE,
   readRankingTallies,
 } from '../../convex/lib/rankingReads'
@@ -426,7 +428,9 @@ describe('browse ranking through the listing (#818)', () => {
   it('reads no user before the budget check (#923)', async () => {
     // Flagged accounts whose rows alone pass the whole read limit: read up
     // front, they would fail the listing.
-    const t = newTest({ bytesRead: RANKING_BYTE_RESERVE + 64 * 1024 })
+    const t = newTest({
+      bytesRead: RANKING_BYTE_RESERVE + CONVEX_MAX_DOCUMENT_BYTES + 64 * 1024,
+    })
     const big = 'x'.repeat(60 * 1024)
     await t.run(async (ctx) => {
       for (let i = 0; i < 150; i++)
@@ -449,9 +453,14 @@ describe('browse ranking through the listing (#818)', () => {
 
   it('the listing loads when the read budget runs low; the rest is outside the window', async () => {
     // Little room: counting stops once less than the reserve is left.
-    const t = newTest({ bytesRead: RANKING_BYTE_RESERVE + 40 * 1024 })
+    // Room for the first article's users (one of them about 1 MB), then
+    // a little more: later articles reuse the cached users.
+    const t = newTest({
+      // Each article's 40 rows are about 15 KB here.
+      bytesRead: RANKING_BYTE_RESERVE + CONVEX_MAX_DOCUMENT_BYTES + 20 * 1024,
+    })
     const writer = await user(t, 'writer')
-    const reader = await user(t, 'reader')
+    const reader = await bigUser(t, 'reader')
     for (let i = 0; i < 6; i++) {
       const id = await article(t, writer, `a${i}`, i + 1)
       await tips(t, id, reader, PAID, 40)
@@ -514,6 +523,173 @@ describe('browse ranking through the listing (#818)', () => {
         sort: 'newest',
       })
     ).rejects.toThrow('Too many article IDs')
+  })
+})
+
+/** A user row near the largest Convex stores: an avatar of 1,000,000 characters. */
+async function bigUser(t: T, username: string) {
+  return t.run((ctx) =>
+    ctx.db.insert('users', {
+      username,
+      email: `${username}@example.test`,
+      avatar: `https://example.test/a?p=${'x'.repeat(1_000_000)}`,
+      createdAt: T0,
+      updatedAt: T0,
+    })
+  )
+}
+
+/** The documents a function read so far in this transaction. */
+async function documentsRead(
+  t: T,
+  read: (ctx: Parameters<Parameters<T['run']>[0]>[0]) => Promise<unknown>
+) {
+  return t.run(async (ctx) => {
+    const before = (await ctx.meta.getTransactionMetrics()).documentsRead.used
+    await read(ctx)
+    return (await ctx.meta.getTransactionMetrics()).documentsRead.used - before
+  })
+}
+
+describe('user reads of the ranking stay inside the budget (#923)', () => {
+  const PREPARED = KINDS.find((k) => k.name === 'v2 prepared')!
+  const VIEWS = [
+    { view: 'featured' },
+    { view: 'latest', sort: 'most_tipped' },
+    { view: 'trending' },
+    { view: 'latest', sort: 'newest' },
+  ] as const
+
+  /** 20 articles with two paid tips each, and a newest target article. */
+  async function shape(t: T) {
+    const writer = await user(t, 'writer')
+    const reader = await user(t, 'reader')
+    for (let i = 0; i < 20; i++) {
+      const id = await article(t, writer, `a${i}`, i + 1)
+      await tips(t, id, reader, PAID, 2)
+    }
+    return { target: await article(t, writer, 'target', 100) }
+  }
+  async function rankings(t: T) {
+    const out = []
+    for (const args of VIEWS) {
+      const r = await list(t, args)
+      out.push({ slugs: slugs(r), meta: r.browseMeta })
+    }
+    const ids = await t.run(async (ctx) =>
+      (await ctx.db.query('articles').order('desc').take(20)).map((a) => a._id)
+    )
+    out.push(
+      await t.query(api.articles.getRankingOrder, {
+        articleIds: ids,
+        view: 'featured',
+        sort: 'newest',
+      })
+    )
+    return out
+  }
+
+  it.each([9, 17])(
+    'n=%i tippers with 1 MB rows and unpaid tips read no user: the ranking is as without them',
+    async (n) => {
+      const control = newTest({ bytesRead: CONVEX_BYTES_READ_LIMIT })
+      await shape(control)
+      const t = newTest({ bytesRead: CONVEX_BYTES_READ_LIMIT })
+      const { target } = await shape(t)
+      for (let i = 0; i < n; i++)
+        await tips(t, target, await bigUser(t, `big${i}`), PREPARED)
+      expect(await rankings(t)).toEqual(await rankings(control))
+    },
+    120_000
+  )
+
+  it('n=17 tippers with 1 MB rows and paid tips: no error, counting stops, flagged', async () => {
+    const t = newTest({ bytesRead: CONVEX_BYTES_READ_LIMIT })
+    const { target } = await shape(t)
+    for (let i = 0; i < 17; i++)
+      await tips(t, target, await bigUser(t, `big${i}`), PAID)
+    for (const args of VIEWS) {
+      const r = await list(t, args)
+      expect(r.articles.length, JSON.stringify(args)).toBe(21)
+      if (args.sort !== 'newest')
+        expect(r.browseMeta, JSON.stringify(args)).toMatchObject({
+          rankingWindowShort: true,
+          testAccountsIncomplete: true,
+        })
+    }
+    // The target is newest and could not be checked: nothing is counted,
+    // so Featured falls back to the newest articles.
+    expect((await list(t, { view: 'featured' })).browseMeta).toEqual({
+      rankingWindowShort: true,
+      testAccountsIncomplete: true,
+      featuredFallback: true,
+    })
+    const ids = await t.run(async (ctx) =>
+      (await ctx.db.query('articles').order('desc').take(20)).map((a) => a._id)
+    )
+    expect(
+      await t.query(api.articles.getRankingOrder, {
+        articleIds: ids,
+        view: 'featured',
+        sort: 'newest',
+      })
+    ).toMatchObject({ rankingWindowShort: true, testAccountsIncomplete: true })
+  }, 120_000)
+
+  it('stops before a user read that might not fit, and reads no tip row once the reserve is reached', async () => {
+    // Room for the article but not for a full-size user read.
+    const t = newTest({
+      bytesRead: RANKING_BYTE_RESERVE + CONVEX_MAX_DOCUMENT_BYTES - 1,
+    })
+    const writer = await user(t, 'writer')
+    const id = await article(t, writer, 'one', 1)
+    await tips(t, id, await user(t, 'reader'), PAID, 3)
+    const r = await t.run(async (ctx) => {
+      const { tallies, meta } = await readRankingTallies(ctx, [
+        { id, authorId: writer },
+      ])
+      return { counted: tallies.size, meta }
+    })
+    expect(r.counted).toBe(0)
+    expect(r.meta).toEqual({
+      rankingWindowShort: true,
+      testAccountsIncomplete: true,
+    })
+    // Three tip rows read, no user.
+    expect(
+      await documentsRead(t, (ctx) =>
+        readRankingTallies(ctx, [{ id, authorId: writer }])
+      )
+    ).toBe(3)
+    // Below the reserve: the article's rows are not read at all.
+    const none = newTest({ bytesRead: RANKING_BYTE_RESERVE - 1 })
+    const w = await user(none, 'writer')
+    const a = await article(none, w, 'one', 1)
+    await tips(none, a, await user(none, 'reader'), PAID, 3)
+    expect(
+      await documentsRead(none, (ctx) =>
+        readRankingTallies(ctx, [{ id: a, authorId: w }])
+      )
+    ).toBe(0)
+  })
+
+  it('reads each user once per request, and none for rows that do not count', async () => {
+    const t = newTest()
+    const writer = await user(t, 'writer')
+    const reader = await user(t, 'reader')
+    const other = await user(t, 'other')
+    const window = []
+    for (let i = 0; i < 3; i++) {
+      const id = await article(t, writer, `a${i}`, i + 1)
+      await tips(t, id, reader, PAID, 2)
+      await tips(t, id, other, PREPARED, 2)
+      window.push({ id, authorId: writer })
+    }
+    // 12 tip rows, then the writer and the paying reader once each; the
+    // unpaid tipper is never read.
+    expect(
+      await documentsRead(t, (ctx) => readRankingTallies(ctx, window))
+    ).toBe(12 + 2)
   })
 })
 
@@ -1024,42 +1200,48 @@ describe('the read budget of the ranking (#818)', () => {
     expect(RANKING_BYTE_RESERVE).toBe(8 * MiB)
   })
 
-  it('fits the worst case of both tables and the users it checks in the budget', () => {
-    // Full rows as the schema defines them today; a schema change moves
-    // these numbers and fails here until the pin is checked again.
+  it('keeps the listing share whole, with every user read charged at 1 MiB', () => {
+    // Full tip rows as the schema defines them today (their strings come
+    // from the server); a schema change moves these and fails here.
     const tipRow = getConvexSize(
       largestRow(schema.tables.tips.validator) as never
     )
     const passageRow = getConvexSize(
       largestRow(schema.tables.highlightTips.validator) as never
     )
-    const userRow = getConvexSize(
-      largestRow(schema.tables.users.validator) as never
-    )
-    expect({ tipRow, passageRow, userRow }).toEqual({
-      tipRow: 5_487,
-      passageRow: 6_089,
-      userRow: 976,
-    })
+    expect({ tipRow, passageRow }).toEqual({ tipRow: 5_487, passageRow: 6_089 })
     expect([RANKING_WINDOW, RANKING_ROWS_PER_ARTICLE]).toEqual([20, 50])
-    const rowsPerArticle = RANKING_ROWS_PER_ARTICLE + 1
-    // Rule T reads the writer and one tipper per row, each by ID (#923).
-    expect(RANKING_USERS_PER_ARTICLE).toBe(rowsPerArticle + 1)
+    // A user row has no byte bound of its own: each read is charged as the
+    // largest document Convex stores, whatever the row holds (#923).
+    expect(CONVEX_MAX_DOCUMENT_BYTES).toBe(1 * MiB)
+    expect(RANKING_TIP_ROWS_PER_ARTICLE).toBe(RANKING_ROWS_PER_ARTICLE + 1)
+    // One tipper per counted row, then the writer.
+    expect(RANKING_USERS_PER_ARTICLE).toBe(RANKING_ROWS_PER_ARTICLE + 1)
     expect(RANKING_DOCUMENTS_PER_ARTICLE).toBe(
-      rowsPerArticle + RANKING_USERS_PER_ARTICLE
+      RANKING_TIP_ROWS_PER_ARTICLE + RANKING_USERS_PER_ARTICLE
     )
-    const worst =
-      RANKING_WINDOW *
-      (rowsPerArticle * Math.max(tipRow, passageRow) +
-        RANKING_USERS_PER_ARTICLE * userRow)
-    expect(worst).toBe(7_225_820)
-    expect(worst).toBeLessThanOrEqual(RANKING_BYTE_BUDGET)
-    // The guard lets one more article start while the reserve is left.
+    // A user read needs the reserve plus one full document left, so user
+    // reads never cut into the reserve. Only an article's tip rows, read
+    // after a passing check, can: the listing keeps at least this much.
+    const tipRowsOfOneArticle =
+      RANKING_TIP_ROWS_PER_ARTICLE * Math.max(tipRow, passageRow)
+    expect(tipRowsOfOneArticle).toBe(310_539)
+    expect(RANKING_BYTE_RESERVE - tipRowsOfOneArticle).toBe(8_078_069)
+    // Full-size user reads one request allows at most, with nothing else
+    // read first. With rows of about 1 KB the window bounds it instead.
+    expect(
+      Math.floor(
+        (CONVEX_BYTES_READ_LIMIT - RANKING_BYTE_RESERVE) /
+          CONVEX_MAX_DOCUMENT_BYTES
+      )
+    ).toBe(8)
+    expect(RANKING_WINDOW * RANKING_USERS_PER_ARTICLE).toBe(1_020)
+    // Documents: the guard lets one more article start while the reserve
+    // is left, and the whole window fits under the limit.
     expect(RANKING_DOCUMENT_RESERVE).toBeGreaterThanOrEqual(
       RANKING_DOCUMENTS_PER_ARTICLE
     )
-    const documents = RANKING_WINDOW * RANKING_DOCUMENTS_PER_ARTICLE
-    expect(documents).toBeLessThanOrEqual(
+    expect(RANKING_WINDOW * RANKING_DOCUMENTS_PER_ARTICLE).toBeLessThanOrEqual(
       CONVEX_DOCUMENTS_READ_LIMIT - RANKING_DOCUMENT_RESERVE
     )
   })

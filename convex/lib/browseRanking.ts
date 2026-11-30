@@ -62,8 +62,9 @@ export type RankingMeta = {
   /** At least one article has more tip rows than the bound. */
   rankingIncomplete?: boolean
   /**
-   * No longer set (#923): rule T is checked per row and holds at any number
-   * of flagged accounts. Kept so the answer's shape does not change.
+   * The read budget ran out while checking a test flag (#923): counting
+   * stopped there, and `rankingWindowShort` is set too. Rule T itself holds
+   * at any number of flagged accounts.
    */
   testAccountsIncomplete?: boolean
 }

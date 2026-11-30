@@ -323,10 +323,14 @@ as outside the window), an article has more than 50 tip rows
 flags reach the client; no screen shows them to the reader today (not built).
 Listing cards show no tip count.
 
-Test accounts are left out at any number of them: the ranking reads the flag of
-the writer and of each tipper of the rows it reads, by ID and inside the read
-budget. The `testAccountsIncomplete` field stays in the answer's shape and is
-no longer set. Because ranking ignores test accounts, an article's place in a ranked view can
+Test accounts are left out at any number of them. The ranking reads a user's
+flag by ID, once per request, and only for a tip that counts (its tipper, then
+the article's writer); a tip that does not count never causes a user read.
+Each user read is charged as the largest document Convex stores (1 MiB), so it
+always leaves the listing's half of the read budget whole. When no room is
+left for a user read, counting stops there without an error: that article and
+the rest sort as outside the window, and the listing sets both
+`rankingWindowShort` and `testAccountsIncomplete`. Because ranking ignores test accounts, an article's place in a ranked view can
 differ from what its own tip figure suggests. The reading-room scan gets the
 window's order from `articles.getRankingOrder`, which returns article IDs
 only, never a count or a score, and applies it with the same function as the
