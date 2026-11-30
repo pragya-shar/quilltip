@@ -47,6 +47,12 @@ export type PasskeyAccount = {
   deployed: boolean
   /** Where its deploy stands: still `pending` or `deploying`, or `failed`. */
   stage: 'pending' | 'deploying' | 'deployed' | 'failed'
+  /**
+   * `failed` with an automatic retry still to come (`recordFailed`): the
+   * deploy is not over, so the account may yet open. False in every other
+   * stage, and for a failure with no retry left.
+   */
+  willRetry: boolean
   /** When the passkey and its account were written, ms since the epoch. */
   createdAt: number
 }
@@ -101,6 +107,7 @@ export async function passkeyAccountOf(
       network: a.network,
       deployed: a.stage === 'deployed',
       stage: a.stage,
+      willRetry: a.stage === 'failed' && a.retrying === true,
       createdAt: row.createdAt,
     }
   }

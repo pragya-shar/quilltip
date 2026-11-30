@@ -1294,6 +1294,7 @@ describe('the deploy record', () => {
       network: PASSPHRASE,
       deployed: false,
       stage: 'pending',
+      willRetry: false,
       createdAt: row.createdAt,
     })
     await claim(t, row._id)
@@ -1303,7 +1304,47 @@ describe('the deploy record', () => {
       error: 'SPONSOR_FAILED',
       retry: false,
     })
-    expect(await of()).toMatchObject({ stage: 'failed', deployed: false })
+    expect(await of()).toMatchObject({
+      stage: 'failed',
+      deployed: false,
+      willRetry: false,
+    })
+  })
+
+  it('says when a failed deploy still has an automatic retry to come, and not once none is left', async () => {
+    const t = newTest()
+    const { made, row, address } = await fresh(t)
+    const of = () =>
+      t.run((ctx) => passkeyAccountOf(ctx, made.userId, PASSPHRASE))
+    await claim(t, row._id)
+    expect((await of())?.willRetry).toBe(false)
+    await finish(t, row._id, address, {
+      kind: 'failed',
+      error: 'RPC_UNREACHABLE',
+      retry: true,
+    })
+    expect(await of()).toMatchObject({ stage: 'failed', willRetry: true })
+    // The retry starts: under way again, no longer a failure.
+    await claim(t, row._id)
+    expect(await of()).toMatchObject({ stage: 'deploying', willRetry: false })
+    // At the ceiling: no retry is left.
+    await t.run(async (ctx) => {
+      const r = await ctx.db.get(row._id)
+      await ctx.db.patch(row._id, {
+        account: {
+          ...r!.account!,
+          stage: 'deploying',
+          attempts: MAX_DEPLOY_ATTEMPTS,
+          updatedAt: Date.now(),
+        },
+      })
+    })
+    await finish(t, row._id, address, {
+      kind: 'failed',
+      error: 'RPC_UNREACHABLE',
+      retry: true,
+    })
+    expect(await of()).toMatchObject({ stage: 'failed', willRetry: false })
   })
 
   it('pays no grant to an address the sponsor records do not explain, and keeps the deployer of a retired one', async () => {
