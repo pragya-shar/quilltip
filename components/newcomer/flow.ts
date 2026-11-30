@@ -206,11 +206,20 @@ export function createFlow(deps: Deps) {
   const failureOf = (error: unknown): NewcomerFailure =>
     error instanceof NewcomerError ? error.kind : 'failed'
   const tipId = () => `first-tip-${runId}`
-  /** The bar ended this run's tip (tipping went off there): the run goes on
-   * for the account, and writes no more of the tip. */
-  const barEnded = () => {
+  /** The run whose tip ended in the store (the bar ended it when tipping
+   * went off there, or the run itself refused it). Kept here: a reader
+   * change that sets the store to idle never makes it writable again. */
+  let endedTip: string | null = null
+  const noteEnded = () => {
     const state = firstTip.get()
-    return state.phase === 'refused' && state.id === tipId()
+    if (state.phase === 'refused' && state.id === tipId()) endedTip = state.id
+  }
+  const stopEndWatch = firstTip.subscribe(noteEnded)
+  /** The bar ended this run's tip: the run goes on for the account, and
+   * writes no more of the tip. */
+  const barEnded = () => {
+    noteEnded()
+    return endedTip === tipId()
   }
 
   /** The bar: the tip is taken, the account is opening. */
@@ -954,6 +963,7 @@ export function createFlow(deps: Deps) {
       stopDispose?.()
       stopLetGo?.()
       stopTimer = stopLimit = stopRefresh = stopDispose = stopLetGo = null
+      stopEndWatch()
       barWaiting = false
       if (prepared) services.dispose?.(prepared.create)
       prepared = null

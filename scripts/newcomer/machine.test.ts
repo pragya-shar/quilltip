@@ -531,6 +531,23 @@ describe('the waits and their races', () => {
     })
   })
 
+  it('an ended tip stays ended when the store goes idle (a reader change): the grant landing later writes nothing', async () => {
+    const oa = manual<OpenedAccount>()
+    const r = rig({ openAccount: oa.fn })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    const id = (firstTip.get() as { id: string }).id
+    firstTip.endedOff(id)
+    // Signed out in another tab: the store lets the end go.
+    firstTipWriter.set({ phase: 'idle' })
+    oa.calls[0]!.resolve({ account: 'acct', user: 'user-new' })
+    for (let i = 0; i < 6; i++) await flush()
+    await vi.advanceTimersByTimeAsync(SLOW_AFTER_MS)
+    expect(firstTip.get()).toEqual({ phase: 'idle' })
+  })
+
   it('slow words at 8 s; past 30 s and for minutes after, still waiting, never refused', async () => {
     const oa = manual<OpenedAccount>()
     const r = rig({ openAccount: oa.fn })
