@@ -90,6 +90,32 @@ describe('one key setup per reader', () => {
     expect(page.holding()).toEqual([])
   })
 
+  it('a deadline record that cannot be moved at the send still ends the setup at the new deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const page = browser().open()
+      const deps = depsFor(page)
+      const setup = await open(deps)
+      if (typeof setup === 'string') throw new Error(setup)
+      // The note is written; the record of the new deadline is not.
+      const setItem = page.storage.setItem.bind(page.storage)
+      page.storage.setItem = (k: string, v: string) => {
+        if (k.startsWith('quilltip-tab-key-setup:')) throw new Error('quota')
+        setItem(k, v)
+      }
+      expect(await setup.sent({ ...request, maxTime: MAX_TIME })).toBe('sent')
+      setup.leave()
+      // Past the time bound the request may still land: the setup stays.
+      await vi.advanceTimersByTimeAsync(300_000 + 1)
+      expect(openScopes(page.locks)).toHaveLength(1)
+      // Past the grace it ends, record or not.
+      await vi.advanceTimersByTimeAsync(CONFIRM_GRACE_MS)
+      expect(openScopes(page.locks)).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a failed request clears its note and ends the setup', async () => {
     const page = browser().open()
     const deps = depsFor(page)

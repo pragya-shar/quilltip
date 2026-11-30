@@ -214,14 +214,14 @@ function close(scope: Scope): void {
   scope.release()
 }
 
-/** The deadline, in ledger ms, is recorded and becomes a timer. */
+/** The deadline, in ledger ms, becomes this page's timer, then is recorded
+ * for other pages. The timer is set whether or not the record is written;
+ * the answer says whether it was. */
 function arm(scope: Scope, ledgerDeadline: number): boolean {
   if (scope.timer) clearTimeout(scope.timer)
-  if (!writeDeadline(scope.storage, scope.tab, scope.reader, ledgerDeadline))
-    return false
   const wait = ledgerDeadline - (scope.now() + scope.offset)
   scope.timer = setTimeout(() => close(scope), Math.max(0, wait))
-  return true
+  return writeDeadline(scope.storage, scope.tab, scope.reader, ledgerDeadline)
 }
 
 function handle(scope: Scope, joined: boolean): KeySetup {
