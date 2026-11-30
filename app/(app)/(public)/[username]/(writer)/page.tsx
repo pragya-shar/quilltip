@@ -1,6 +1,9 @@
 import type { Metadata } from 'next'
 import { notFound, redirect } from 'next/navigation'
-import { WRITER_NOT_FOUND_TITLE } from '@/lib/seo/notFoundTitles'
+import {
+  PAGE_NOT_FOUND_TITLE,
+  WRITER_NOT_FOUND_TITLE,
+} from '@/lib/seo/notFoundTitles'
 import { api } from '@/convex/_generated/api'
 import { loadWriter } from '@/components/writer/loadWriter'
 import { WriterView } from '@/components/writer/WriterView'
@@ -62,9 +65,16 @@ export async function generateMetadata({
 }: WriterPageProps): Promise<Metadata> {
   const { username } = await params
   const handle = decoded(username)
+  // A reserved word is not a writer: the layout sends it to the app's
+  // not-found, with the site's title.
+  if (handle && isReservedFirstSegment(handle))
+    return {
+      title: { absolute: PAGE_NOT_FOUND_TITLE },
+      robots: { index: false },
+    }
   // The same title as this route's not-found (its static metadata is the
   // one the first response carries): one name for every miss here.
-  if (!handle || isReservedFirstSegment(handle))
+  if (!handle)
     return {
       title: { absolute: WRITER_NOT_FOUND_TITLE },
       robots: { index: false },
