@@ -26,9 +26,6 @@ import { freshWebLocks } from './freshLocks'
 ).IS_REACT_ACT_ENVIRONMENT = true
 installWebLocks()
 
-const TESTNET = 'Test SDF Network ; September 2015'
-const TOKEN = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC'
-const TRUE_PRICE = 0.127328
 const WRITER = 'GAJ3FMWXZYAD2CVD5MQSQNDRR6DQS3VBYXTCNKSLJVBX6NFE2KYAZMRH'
 
 const fake = vi.hoisted(() => ({
@@ -211,16 +208,16 @@ describe('the tips with no outcome yet, in the payments store', () => {
       timeout: 3000,
     })
     const pressed = fake.sends[0]!.requestId
-    await vi.waitFor(() => expect(pending()[ARTICLE]).toEqual([pressed]))
+    await vi.waitFor(() => expect(pending()[ARTICLE]).toEqual([[pressed]]))
     // Another tab presses on another article.
     await fromAnotherTab((o) => o.put(other('tab-2')))
-    await vi.waitFor(() => expect(pending()['article-2']).toEqual(['tab-2']))
+    await vi.waitFor(() => expect(pending()['article-2']).toEqual([['tab-2']]))
     // It renames its tip: still one tip, under both ids.
     await fromAnotherTab((o) =>
       o.update('tab-2', { requestId: 'tab-2b', originId: 'tab-2' })
     )
     await vi.waitFor(() =>
-      expect(pending()['article-2']).toEqual(['tab-2', 'tab-2b'])
+      expect(pending()['article-2']).toEqual([['tab-2', 'tab-2b']])
     )
     // Another reader's entry never appears.
     await fromAnotherTab((o) =>
@@ -235,11 +232,11 @@ describe('the tips with no outcome yet, in the payments store', () => {
     // An outcome removes the entry: it is no longer pending.
     await fromAnotherTab((o) => o.remove('tab-2b'))
     await vi.waitFor(() => expect(pending()['article-2']).toBeUndefined())
-    expect(pending()[ARTICLE]).toEqual([pressed])
+    expect(pending()[ARTICLE]).toEqual([[pressed]])
   })
 
   it('is cleared with everything of a reader at sign-out', async () => {
-    paymentsStore.set({ pending: { 'article-1': ['r-1'] } })
+    paymentsStore.set({ pending: { 'article-1': [['r-1']] } })
     paymentsStore.claim('someone|else')
     expect(pending()).toEqual({})
   })

@@ -110,11 +110,12 @@ export type PaymentsState = {
   /** The reader's own tips, by article id, for articles with a control. */
   ownTips: Record<string, OwnTipsView>
   /**
-   * Per article id, the request ids of the signed-in reader's tips with no
-   * outcome yet (`pendingByArticle`), written by the engine from the
-   * outbox. Read-only for every surface.
+   * Per article id, the signed-in reader's tips with no outcome yet, one
+   * entry per tip holding its request ids (first, past, current;
+   * `pendingByArticle`), written by the engine from the outbox. Read-only
+   * for every surface.
    */
-  pending: Record<string, readonly string[]>
+  pending: Record<string, readonly (readonly string[])[]>
   /** Controllers the engine computed, by control id. */
   tips: Record<string, TipController>
   /** Live controls and what they tip, for the engine. */

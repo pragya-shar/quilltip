@@ -153,19 +153,19 @@ export function unansweredEntries(
 }
 
 /**
- * Per article, every request id of the reader's tips with no outcome yet:
- * an outbox entry the server does not list as accepted, with no end
- * reported for any of its ids, and not waiting for its reader's press. A
- * renamed tip lists its first id, the ids between and its current one, so
- * a surface can tell its own control's tip from another.
+ * Per article, the reader's tips with no outcome yet, one entry per tip: an
+ * outbox entry the server does not list as accepted, with no end reported
+ * for any of its ids, and not waiting for its reader's press. Each entry
+ * holds that tip's ids (its first, the ids between, its current one), so a
+ * surface can drop its own control's tip by any id and count the rest.
  */
 export function pendingByArticle(
   entries: OutboxEntry[],
   acceptedIds: readonly string[],
   ended: (requestId: string) => boolean
-): Record<string, string[]> {
+): Record<string, string[][]> {
   const accepted = new Set(acceptedIds)
-  const out: Record<string, string[]> = {}
+  const out: Record<string, string[][]> = {}
   for (const entry of entries) {
     if (entry.waiting) continue
     const ids = [
@@ -176,7 +176,7 @@ export function pendingByArticle(
       ]),
     ]
     if (ids.some((id) => accepted.has(id) || ended(id))) continue
-    ;(out[entry.articleId] ??= []).push(...ids)
+    ;(out[entry.articleId] ??= []).push(ids)
   }
   return out
 }
