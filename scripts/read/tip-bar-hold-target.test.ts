@@ -414,6 +414,24 @@ describe('while a tip is not known, Balance is one tap away', () => {
     expect(opened).toEqual(['pocket'])
   })
 
+  it("it takes the balance's place in the dock's first row: no row of its own", () => {
+    render({
+      live: lineState({
+        phase: 'sending',
+        requestId: 'r1',
+        amount: money(100),
+      }),
+    })
+    const rowOne = () => host.querySelector('.qt-read__row-one')
+    const before = rowOne()
+    act(() => vi.advanceTimersByTime(4100))
+    expect(inBalance()!.closest('.qt-read__row-one')).toBe(rowOne())
+    expect(rowOne()).toBe(before)
+    expect(rowOne()!.hasAttribute('data-peek')).toBe(true)
+    // Its cell is the peek's kind, which the row shows in the balance's place.
+    expect(inBalance()!.closest('.qt-read__peek')).not.toBeNull()
+  })
+
   for (const [name, state] of [
     [
       "the money layer's check",

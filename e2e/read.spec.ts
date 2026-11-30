@@ -1582,6 +1582,30 @@ test('a tip still sending after a few seconds offers Balance, one tap away, at l
   await page.request.post(`/api/release?run=${run}`)
 })
 
+test('the dock keeps its height through Sending, In Balance, the check and Sent', async ({
+  page,
+}) => {
+  await page.request.post(`/api/hold?run=${run}`)
+  await open(page, '&pay=late')
+  await tapLine(page, 'person next to')
+  const dock = page.locator('.qt-read__dock')
+  const height = async () => Math.round((await dock.boundingBox())!.height)
+  const idle = await height()
+  await press(page, tipButton(page))
+  await expect(dock).toContainText('Sending')
+  expect(await height()).toBe(idle)
+  const inBalance = dock.getByRole('button', { name: 'In Balance' })
+  await expect(inBalance).toBeVisible({ timeout: 6000 })
+  expect(await height()).toBe(idle)
+  await expect(dock).toContainText('Checking your tip', { timeout: 6000 })
+  await expect(inBalance).toBeVisible()
+  expect(await height()).toBe(idle)
+  await page.request.post(`/api/release?run=${run}`)
+  await expect(dock).toContainText('Sent')
+  await expect(inBalance).toHaveCount(0)
+  expect(await height()).toBe(idle)
+})
+
 test('signed out with no sign-in sheet, the link returns to the line and keeps the intent', async ({
   page,
 }) => {

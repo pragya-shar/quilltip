@@ -31,6 +31,9 @@ export type Scenario =
   | 'unavailable'
   | 'failed'
   | 'failed-unknown'
+  /** An answer that is late: after 6 s of Sending, the money layer checks
+   * the tip ('checking') until the answer comes. */
+  | 'late'
   | 'needs-funds'
   | 'no-price'
   | 'own-article'
@@ -197,6 +200,14 @@ async function tip(target: TipTarget) {
   const entry: Sent = { requestId, cents: state.cents, target }
   writeOutbox([...readOutbox(), entry])
   set({ phase: { phase: 'sending', requestId, amount } })
+  // A late answer: the money layer checks the tip while it waits.
+  const late =
+    scenario === 'late'
+      ? setTimeout(() => {
+          if (state.phase.phase === 'sending')
+            set({ phase: { phase: 'checking', requestId, amount } })
+        }, 6000)
+      : undefined
   let ok: boolean
   try {
     // A refusal comes back from the server too: one round trip (held by
@@ -209,6 +220,8 @@ async function tip(target: TipTarget) {
     // No answer (a reload, a lost connection): the outcome is unknown, so
     // the tip stays in the outbox and stays "Sending".
     return
+  } finally {
+    clearTimeout(late)
   }
   writeOutbox(readOutbox().filter((e) => e.requestId !== requestId))
   // `failed`: a confirmed refusal (nothing was charged). `failed-unknown`:
