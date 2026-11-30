@@ -437,4 +437,104 @@ describe('a press while a first tip is under way names that tip', () => {
       buttons: ['Keep reading'],
     })
   })
+
+  it('on the same article, another line: the first tip by its line; Keep reading only', async () => {
+    answer.openAccount = () => new Promise(() => {})
+    const el = await show(100, { articleTitle: 'The Ledger' })
+    await act(async () => pageFlow(services).create())
+    await settle()
+    await pressAgain({
+      path: '/tomas/ledger',
+      articleId: 'a1',
+      passage: { text: 'Another line.', startOffset: 40, endOffset: 53 },
+      amount: money(200),
+      writer: 'Tomás Reyes',
+    })
+    expect({ notice: notice(el), buttons: buttons(el) }).toEqual({
+      notice:
+        'Your first tip, $1 for the line you chose first, is still being sent. Nothing is sent from this press.',
+      buttons: ['Keep reading'],
+    })
+  })
+})
+
+const elsewhere = {
+  path: '/mara/notes',
+  articleId: 'a2',
+  passage: null,
+  amount: money(1000),
+  writer: 'Mara Ito',
+}
+async function pressAgain(fields: Parameters<typeof tipIntent>[0]) {
+  await act(async () =>
+    root!.render(
+      h(
+        Suspense,
+        { fallback: null },
+        h(FirstTip, { props: { intent: tipIntent(fields)! }, close: vi.fn() })
+      )
+    )
+  )
+  await settle()
+}
+const links = (el: Element) =>
+  [...el.querySelectorAll('a.qt-button')].map((a) => ({
+    text: a.textContent?.trim(),
+    href: a.getAttribute('href'),
+  }))
+
+describe('a view about the first tip, opened from another article', () => {
+  it('the account not confirmed: the first tip named, and the way to its article instead of Try again', async () => {
+    answer.openAccount = () => Promise.reject(new NewcomerError('network'))
+    const el = await show(100, { articleTitle: 'The Ledger' })
+    await act(async () => pageFlow(services).create())
+    await settle()
+    await pressAgain(elsewhere)
+    expect({
+      view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+      named: el.querySelector('.qt-newcomer__to')?.textContent,
+      buttons: buttons(el),
+      links: links(el),
+    }).toEqual({
+      view: 'account-failed',
+      named: 'Your first tip: $1 to Tomás Reyes for “The Ledger”',
+      buttons: ['Keep reading'],
+      links: [{ text: 'Go to “The Ledger”', href: '/tomas/ledger' }],
+    })
+  })
+
+  it('the practice money not answered: the first tip named, and the way to its article instead of Try again', async () => {
+    answer.grantGift = async () => ({ ok: false, reason: 'network' })
+    const el = await show(100, { articleTitle: 'The Ledger' })
+    await act(async () => pageFlow(services).create())
+    await settle()
+    await pressAgain(elsewhere)
+    expect({
+      view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+      named: el.querySelector('.qt-newcomer__to')?.textContent,
+      buttons: buttons(el),
+      links: links(el),
+    }).toEqual({
+      view: 'refused',
+      named: 'Your first tip: $1 to Tomás Reyes for “The Ledger”',
+      buttons: ['Not now'],
+      links: [{ text: 'Go to “The Ledger”', href: '/tomas/ledger' }],
+    })
+  })
+
+  it('on its own article: Try again, and nothing extra named', async () => {
+    answer.openAccount = () => Promise.reject(new NewcomerError('network'))
+    const el = await show(100, { articleTitle: 'The Ledger' })
+    await act(async () => pageFlow(services).create())
+    await settle()
+    expect({
+      named: el.querySelector('.qt-newcomer__to'),
+      buttons: buttons(el),
+      links: links(el),
+    }).toEqual({
+      named: null,
+      buttons: ['Try again', 'Keep reading'],
+      links: [],
+    })
+  })
 })

@@ -202,6 +202,19 @@ export default function FirstTipBody({
       {words.to(intent.writer)}
     </p>
   )
+  // Pressed on another article than the first tip's: a view about that tip
+  // names it, and its way on is that article, whose bar shows the tip.
+  const elsewhere = pressed !== null && pressed.articleId !== intent.articleId
+  const named = elsewhere ? (
+    <p className="qt-newcomer__to">
+      {words.tipFor(tip, intent.writer, flow.intentTitle())}
+    </p>
+  ) : null
+  const back = (
+    <Button variant="primary" size="l" block href={intent.path} onClick={close}>
+      {words.backTo(flow.intentTitle())}
+    </Button>
+  )
   const fine = (
     <p className="qt-newcomer__fine">
       {words.fine}
@@ -332,6 +345,7 @@ export default function FirstTipBody({
               ? words.opening
               : words.accountFailedTitle}
           </h3>
+          {named}
           <p className="qt-newcomer__notice">
             {view.reason === 'paused'
               ? words.accountsPaused
@@ -357,7 +371,9 @@ export default function FirstTipBody({
                     A registration that Try again cannot send or sign in
                     with offers no Try again: a new passkey could make a
                     second account. */}
-                {flow.retryEnded() ? null : flow.retrySignsIn() ? (
+                {flow.retryEnded() ? null : elsewhere ? (
+                  back
+                ) : flow.retrySignsIn() ? (
                   <Button
                     variant="primary"
                     size="l"
@@ -396,6 +412,7 @@ export default function FirstTipBody({
             <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
               {words.readyTitle}
             </h3>
+            {named}
             <p className="qt-newcomer__notice">{words.refused[view.reason]}</p>
             <div className="qt-newcomer__actions">
               <Button variant="primary" size="l" block onClick={close}>
@@ -413,6 +430,7 @@ export default function FirstTipBody({
           <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
             {words.readyTitle}
           </h3>
+          {named}
           <p className="qt-newcomer__notice">
             {words.refused[view.reason]}
             {tomorrow ? (
@@ -422,7 +440,14 @@ export default function FirstTipBody({
           <div className="qt-newcomer__actions">
             {/* A passkey reader adds no money of their own, and practice
                 money is what was refused: no Add money here. */}
-            {network ? (
+            {network && elsewhere ? (
+              <>
+                {back}
+                <Button variant="quiet" size="l" block onClick={close}>
+                  {words.notNow}
+                </Button>
+              </>
+            ) : network ? (
               <>
                 <Button variant="primary" size="l" block onClick={flow.retry}>
                   {words.tryTip(tip)}

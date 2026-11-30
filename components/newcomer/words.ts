@@ -92,6 +92,14 @@ export const words = {
   stillSendingLine: (tip: string) =>
     `Your first tip, ${tip} for the line you chose first, is still being sent.`,
   stillOpeningRest: ' Nothing is sent from this press.',
+  // A view after a press on another article: the tip it is about, named,
+  // and the way to the article that tip is for (its bar shows it).
+  tipFor: (tip: string, writer: string, title: string | null) =>
+    title
+      ? `Your first tip: ${tip} to ${writer} for “${title}”`
+      : `Your first tip: ${tip} to ${writer}`,
+  backTo: (title: string | null) =>
+    title ? `Go to “${title}”` : 'Go to that article',
   keepReading: 'Keep reading',
   tryAgain: 'Try again',
 
