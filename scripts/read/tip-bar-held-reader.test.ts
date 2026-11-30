@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // The held phase after a throw in the bar's lazy tip code: kept only for
-// the same target and the same reader (from an independent read's tests).
+// the same target and the same reader.
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -150,7 +150,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('r601b finding 3 and the held phase', () => {
+describe('the held phase after a throw in the tip code', () => {
   let api: ReturnType<typeof useHeldTip>
   function Held() {
     api = useHeldTip(() => {})
@@ -164,7 +164,7 @@ describe('r601b finding 3 and the held phase', () => {
     return r
   }
 
-  it('H1 a throw while sending: Checking, no Try again, no tip button; lines locked?', () => {
+  it('a throw while sending: Checking, no Try again, no tip button', () => {
     const r = heldFrom({
       phase: 'sending',
       requestId: 'r1',
@@ -176,14 +176,14 @@ describe('r601b finding 3 and the held phase', () => {
     act(() => r.unmount())
   })
 
-  it('H2 a throw while sending for line 1, then the reader chooses line 2 and reloads: the bar can tip line 2', () => {
+  it('a throw while sending for line 1, then the reader chooses line 2 and reloads: the bar can tip line 2', () => {
     const r = heldFrom({
       phase: 'sending',
       requestId: 'r1',
       amount: money(100),
     })
     render({ live: null, liveFailed: true, heldPhase: api.phase })
-    // Lines are free after the throw (H1), so the reader chooses line 2.
+    // Lines are free after the throw, so the reader chooses line 2.
     render({ passage: L2 })
     // Reload tip details: LiveTip mounts for line 2, a new control id; the
     // engine has no phase for it, so it is idle.
@@ -196,7 +196,7 @@ describe('r601b finding 3 and the held phase', () => {
     act(() => r.unmount())
   })
 
-  it('H3 reader A’s tip held through a throw; reader B signed in after: B is not shown A’s tip', () => {
+  it('reader A’s tip held through a throw; reader B signed in after: B is not shown A’s tip', () => {
     act(() => paymentsStore.setSession('userA|s1'))
     const r = heldFrom({
       phase: 'sending',
@@ -215,7 +215,7 @@ describe('r601b finding 3 and the held phase', () => {
     act(() => paymentsStore.setSession(null))
   })
 
-  it('H4 the same line and reader, reloaded: the tip is still being checked', () => {
+  it('the same line and reader, reloaded: the tip is still being checked', () => {
     act(() => paymentsStore.setSession('userA|s1'))
     const r = heldFrom({
       phase: 'sending',
