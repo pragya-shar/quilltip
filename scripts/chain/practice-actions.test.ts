@@ -1346,11 +1346,54 @@ describe('the signed-out offer', () => {
     expect(await offer(t)).toEqual(NONE)
   })
 
-  it("a reader's cap below one gift: none", async () => {
+  it("a reader's daily cap of exactly one gift: grant; one stroop less: none", async () => {
     const { t } = await ready({
+      PRACTICE_READER_DAILY_STROOPS: GIFT.toString(),
+    })
+    expect((await offer(t)).mode).toBe('grant')
+    const { t: t2 } = await ready({
       PRACTICE_READER_DAILY_STROOPS: (GIFT - BigInt(1)).toString(),
     })
+    expect(await offer(t2)).toEqual(NONE)
+  })
+
+  it('a sent grant never indexed past the wait: none; before the wait, or acknowledged: grant', async () => {
+    const { t, id } = await ready()
+    const at = (ms: number) =>
+      t.run((ctx) =>
+        ctx.db.insert('practiceGrants', {
+          userId: id,
+          reader: READER,
+          kind: 'gift',
+          amount: '1',
+          day: today(),
+          status: 'sent',
+          txHash: 'a'.repeat(64),
+          createdAt: ms,
+          updatedAt: ms,
+        })
+      )
+    const young = await at(Date.now() - 60_000)
+    expect((await offer(t)).mode).toBe('grant')
+    await t.run((ctx) => ctx.db.delete(young))
+    const old = await at(Date.now() - 31 * 60_000)
     expect(await offer(t)).toEqual(NONE)
+    await t.run((ctx) => ctx.db.patch(old, { alertAcknowledgedAt: Date.now() }))
+    expect((await offer(t)).mode).toBe('grant')
+  })
+
+  it('a signed-in reader who has had the first grant: none; signed out, or after a failed first grant: grant', async () => {
+    const { t, as } = await ready()
+    expect((await as.query(api.practiceOffer.offer, {})).mode).toBe('grant')
+    expect((await first(as)).code).toBe('ALLOWED')
+    expect(await as.query(api.practiceOffer.offer, {})).toEqual(NONE)
+    expect((await offer(t)).mode).toBe('grant')
+    await t.run(async (ctx) => {
+      for (const g of await ctx.db.query('practiceGrants').collect()) {
+        await ctx.db.patch(g._id, { status: 'failed' })
+      }
+    })
+    expect((await as.query(api.practiceOffer.offer, {})).mode).toBe('grant')
   })
 
   // The offer and the first grant read the same state the same way: a
@@ -1478,6 +1521,19 @@ describe('a new granted key for the unspent gift', () => {
       })
     })
   }
+
+  it('a caller with no session id: a key for a new phone is SIGN_IN_AGAIN, with nothing sent', async () => {
+    const s = await setup()
+    await first(s.as)
+    await withGift(s)
+    const sent = node.sent.length
+    const bare = s.t.withIdentity({ subject: `${s.id}` })
+    const key = await outcome(
+      bare.action(api.practice.grantKey, { devicePublicKey: 'cd'.repeat(32) })
+    )
+    expect(key.code).toBe('SIGN_IN_AGAIN')
+    expect(node.sent.length).toBe(sent)
+  })
 
   it("keys the signed-in reader's own account with the presented device key, moves no money, and answers again with the same grant", async () => {
     const s = await setup()

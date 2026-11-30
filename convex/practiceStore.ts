@@ -16,11 +16,14 @@
  * Rules of order, not limits: the first grant (`session`) comes once per
  * account; a gift or a new key only after it; a device key gets one granted
  * key, ever.
- * The first grant's consent (`firstGrantPasskey`): the caller's session was
- * made by the passkey that controls the reader's account, at its
- * registration or a sign-in with it, within `FIRST_GRANT_SESSION_MS`, on an
- * account that signs in with that passkey only; the grant row keeps that
- * passkey's credential id.
+ * A new device key's consent (`passkeySessionCredential`): the first grant,
+ * a gift that comes with a new key and a key grant that is not a proven
+ * renewal take the key only from a session made by the passkey that
+ * controls the reader's account, at its registration or a sign-in with it,
+ * within `KEY_SESSION_MS`, on an account that signs in with that passkey
+ * only; the grant row keeps that passkey's credential id. A gift that
+ * raises a live key, and a proven renewal (the old key's own signature),
+ * need no such session.
  * The kill switch, the price and the treasury floor are checked by the action.
  */
 import { ConvexError, v } from 'convex/values'
@@ -47,8 +50,8 @@ import { verifiedStellarAddress } from './lib/walletVerification'
 import { SIGN_IN_AGAIN } from './lib/signInAgain'
 import { PASSKEY_PROVIDER } from './passkeys'
 
-/** How old the caller's session may be for a first grant: ten minutes. */
-export const FIRST_GRANT_SESSION_MS = 10 * 60_000
+/** How old the caller's session may be for a new device key: ten minutes. */
+export const KEY_SESSION_MS = 10 * 60_000
 /**
  * How long after a passkey's use (registration or sign-in) the session it
  * made may start. Convex Auth makes the session right after the passkey
@@ -59,19 +62,19 @@ export const PASSKEY_SESSION_LINK_MS = 2 * 60_000
 /**
  * The credential id of the passkey that controls `reader`, when the
  * caller's session is one that passkey made within
- * `FIRST_GRANT_SESSION_MS` of `now`: the session started at, or up to
+ * `KEY_SESSION_MS` of `now`: the session started at, or up to
  * `PASSKEY_SESSION_LINK_MS` after, the passkey's last use (`lastUsedAt`,
  * set at registration and at each sign-in with it). Anything else is
  * `SIGN_IN_AGAIN`. A reader no passkey controls, or an account with any
  * other way to sign in (a password, another provider), is
  * `PRACTICE_NOT_PASSKEY`: the first-tip sheet makes passkey-only accounts.
  *
- * The first grant registers a key that spends without the reader's own
- * signature, so the server takes it only from the browser that has just
- * used the passkey: not from an older session, a password session, or one
- * made before another use of the passkey.
+ * A new device key spends the gift without the reader's own signature, so
+ * the server takes it only from the browser that has just used the
+ * passkey: not from an older session, a password session, or one made
+ * before another use of the passkey.
  */
-async function firstGrantPasskey(
+async function passkeySessionCredential(
   ctx: QueryCtx,
   o: {
     userId: Id<'users'>
@@ -113,7 +116,7 @@ async function firstGrantPasskey(
     session.userId !== o.userId ||
     !(made >= credential.lastUsedAt) ||
     made - credential.lastUsedAt > PASSKEY_SESSION_LINK_MS ||
-    o.now - made > FIRST_GRANT_SESSION_MS
+    o.now - made > KEY_SESSION_MS
   ) {
     practiceError(SIGN_IN_AGAIN, 'Sign in again with your passkey.')
   }
@@ -205,8 +208,10 @@ async function liveGrantedKey(
 /**
  * Whether `keyId` is a granted key of `account` that has ended, or ends
  * within a day, by the index: a new key for it is a renewal, not a new
- * phone. An unknown clock reads as not renewable; a revocation alone does
- * not make a key renewable.
+ * phone. An unknown clock reads as not renewable. A revoked key, in the
+ * app or on chain, is never renewable, also at or after its registered end:
+ * whoever still holds the old browser cannot keep a key the reader revoked.
+ * A new key for it is a new phone, which needs the passkey's new session.
  */
 async function renewable(
   ctx: MutationCtx,
@@ -216,7 +221,7 @@ async function renewable(
   now: number
 ): Promise<boolean> {
   const key = await tabKey(ctx, account._id, keyId)
-  if (!key?.granted) return false
+  if (!key?.granted || key.revoked) return false
   // The time rule only, by the end the key was registered with (its grant
   // row), never the mirrored end: a revocation, in the app or on chain
   // (which lowers the key's `valid_until`), never opens a renewal outside
@@ -328,7 +333,7 @@ export const reserve = internalMutation({
         signature: v.string(),
       })
     ),
-    /** `session` only: the caller's session (`firstGrantPasskey`). */
+    /** The caller's session, for a new device key (`passkeySessionCredential`). */
     sessionId: v.optional(v.id('authSessions')),
     passphrase: v.string(),
     chainEpoch: v.string(),
@@ -381,7 +386,7 @@ export const reserve = internalMutation({
     }
     const credentialId =
       args.kind === 'session'
-        ? await firstGrantPasskey(ctx, {
+        ? await passkeySessionCredential(ctx, {
             userId: args.userId,
             reader,
             passphrase: args.passphrase,
@@ -517,6 +522,19 @@ export const reserve = internalMutation({
         }
       }
     }
+    // A gift with a new key, or a new key that is not a proven renewal,
+    // registers a key as the first grant does: the same consent.
+    const keyCredentialId =
+      credentialId ??
+      (newKey && renews === null
+        ? await passkeySessionCredential(ctx, {
+            userId: args.userId,
+            reader,
+            passphrase: args.passphrase,
+            sessionId: args.sessionId,
+            now: args.now,
+          })
+        : null)
     // Only calls that passed every rule above reach the network.
     for (const [key, limit, windowMs] of [
       [`practice:hour:${args.userId}`, PER_USER_PER_HOUR, HOUR_MS],
@@ -541,7 +559,7 @@ export const reserve = internalMutation({
         : {}),
       ...(raiseKeyId !== null ? { keyId: raiseKeyId } : {}),
       ...(renews !== null ? { replaces: renews } : {}),
-      ...(credentialId !== null ? { credentialId } : {}),
+      ...(keyCredentialId !== null ? { credentialId: keyCredentialId } : {}),
       expectedEvent: raiseKeyId !== null ? 'gift_granted' : 'session_granted',
       day,
       status: 'pending',

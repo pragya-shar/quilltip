@@ -248,6 +248,13 @@
   .qt-tip__button:not(button) {
     cursor: default;
   }
+  /* A press made before the page scripts ran, held for the tip bar
+   * (shell/earlyTip.ts): pressed until the bar takes it. */
+  .qt-tip__button[data-early-taken] {
+    transform: scale(0.96);
+    box-shadow: inset 0 0 0 2px var(--qt-marker);
+    cursor: progress;
+  }
   @media (hover: hover) and (pointer: fine) {
     .qt-tip:is([data-phase='idle'], [data-phase='failed'])
       .qt-tip__button:hover {
