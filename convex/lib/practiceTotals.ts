@@ -52,10 +52,10 @@ export function openedPractice(g: {
 }
 
 /**
- * A first grant that blocks a new one: any first grant that counts as
- * given, except one closed as unknown and not proven.
+ * A first grant closed as unknown and not proven: still failed (a late
+ * event that reopens it as sent ends this), with no `startProvenAt`.
  */
-export function blocksFirstGrant(g: {
+export function unprovenClosedFirst(g: {
   kind: string
   status: string
   closedUnknownAt?: number
@@ -63,9 +63,23 @@ export function blocksFirstGrant(g: {
 }): boolean {
   return (
     g.kind === 'session' &&
-    countsAsGiven(g) &&
-    !(g.closedUnknownAt !== undefined && g.startProvenAt === undefined)
+    g.status === 'failed' &&
+    g.closedUnknownAt !== undefined &&
+    g.startProvenAt === undefined
   )
+}
+
+/**
+ * A first grant that blocks a new one: any first grant that counts as
+ * given (a sent one always), except one closed as unknown and not proven.
+ */
+export function blocksFirstGrant(g: {
+  kind: string
+  status: string
+  closedUnknownAt?: number
+  startProvenAt?: number
+}): boolean {
+  return g.kind === 'session' && countsAsGiven(g) && !unprovenClosedFirst(g)
 }
 
 /** The total so far, read only: the row, or the sum it would be seeded with. */

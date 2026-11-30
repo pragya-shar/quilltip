@@ -344,18 +344,33 @@ with no account address, email or other personal data.
 A stuck first grant can be closed too. Its reader then counts as not started
 (no daily grant) and may try the first grant again, and the Tab decides:
 
-- If the closed first grant did land, the Tab refuses the retry with
-  `GrantAccountInUse` (its code 49) before anything is sent. That refusal
-  proves the start: the closed grant is marked (`startProvenAt`, logged as
-  `PRACTICE_START_PROVEN`), the reader gets `PRACTICE_ALREADY_STARTED`, and
-  from then on counts as started for the daily and key grants and in the
-  balance (`practice.started`). Nothing is reopened in the budgets.
-- If it did not land, the retry goes through as a new first grant.
+- If the account is already in use, the Tab refuses the retry with
+  `GrantAccountInUse` (its code 49) before anything is sent. That alone does
+  not prove the first grant landed: the Tab raises it for any balance, key or
+  pending withdrawal, such as the reader's own money. So the server then
+  reads the Tab's `is_granted_key(reader, 0)` (a simulation; nothing is
+  sent):
+  - true: the first grant landed. The closed grant is marked
+    (`startProvenAt`, logged as `PRACTICE_START_PROVEN`), the reader gets
+    `PRACTICE_ALREADY_STARTED`, and from then on counts as started for the
+    daily and key grants and in the balance (`practice.started`). Nothing is
+    reopened in the budgets.
+  - false: the account is in use some other way. Nothing is marked, and the
+    reader gets `PRACTICE_ACCOUNT_IN_USE` ("This account is already in use,
+    so practice money cannot start on it.").
+  - no answer (the read fails or the node cannot be reached): nothing is
+    marked, and the reader gets `PRACTICE_RETRY_LATER`. No answer is never a
+    proof.
+- If it did not land and the account is unused, the retry goes through as a
+  new first grant. Its reader caps leave the unproven closed grant out, so a
+  cap of one gift does not lock the reader out; the day's budget and the
+  totals still count it.
 
-The closed grant stays counted as given in the caps and budgets either way,
-the safe side: at worst one reader's first grant is counted twice. A
-`GrantAccountInUse` refusal for a reader with no closed first grant proves
-nothing and is answered as before.
+The closed grant stays counted as given in the budgets and totals either way,
+the safe side: at worst one reader's first grant is counted twice. A closed
+first grant reopened as sent by its late event is a start like any other, and
+blocks a new first grant. A `GrantAccountInUse` refusal for a reader with no
+unproven closed first grant reads nothing and is answered as before.
 
 It is internal: no reader can call it. It refuses a grant whose event was
 already seen (the normal path closes that one), a grant with no time bound,

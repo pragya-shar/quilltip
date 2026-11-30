@@ -49,6 +49,7 @@ import {
   countsAsGiven,
   dayRow,
   openedPractice,
+  unprovenClosedFirst,
   ensureTotal,
 } from './lib/practiceTotals'
 import {
@@ -648,8 +649,15 @@ export const reserve = internalMutation({
           .withIndex('by_reader', (q) => q.eq('reader', reader))
           .collect()
       ).filter(countsAsGiven)
+      // The retry of a first grant: an unproven closed first grant of this
+      // reader stays out of their caps (by user and by address), or a cap of
+      // one gift would lock them out. The day's budget and the totals still
+      // count it, and the Tab refuses a second first grant on an account
+      // that already has a key.
       const counted = new Map(
-        [...mine, ...toReader].map((g) => [String(g._id), g])
+        [...mine, ...toReader]
+          .filter((g) => args.kind !== 'session' || !unprovenClosedFirst(g))
+          .map((g) => [String(g._id), g])
       )
       const sum = (rows: Iterable<{ amount: string }>) =>
         [...rows].reduce((n, g) => n + BigInt(g.amount), BigInt(0))
@@ -1028,13 +1036,25 @@ export const reservedGrant = internalQuery({
   },
 })
 
+/** Whether the reader has a first grant closed as unknown and not proven. */
+export const hasUnprovenClosedFirst = internalQuery({
+  args: { userId: v.id('users') },
+  handler: async (ctx, args): Promise<boolean> =>
+    (
+      await ctx.db
+        .query('practiceGrants')
+        .withIndex('by_user', (q) => q.eq('userId', args.userId))
+        .collect()
+    ).some(unprovenClosedFirst),
+})
+
 /**
- * The Tab refused a first grant with `GrantAccountInUse`: the reader's
- * account already had a grant, so a first grant of theirs closed as unknown
- * did land. Marks it proven (`startProvenAt`), so its reader counts as
- * started; nothing is reopened in the budgets (it counted as given all
- * along). Returns false when the reader has no such grant: then the refusal
- * is a conflict of another kind.
+ * The Tab proved that a first grant of this reader closed as unknown did
+ * land: its key 0 is a granted key (`is_granted_key`), read after the Tab
+ * refused a retry with `GrantAccountInUse`. Marks it proven
+ * (`startProvenAt`), so its reader counts as started; nothing is reopened in
+ * the budgets (it counted as given all along). Returns false when the
+ * reader has no such grant.
  */
 export const recordStartProven = internalMutation({
   args: { userId: v.id('users'), now: v.number() },
@@ -1045,11 +1065,7 @@ export const recordStartProven = internalMutation({
       .collect()
     let proven = false
     for (const g of rows) {
-      if (
-        g.kind === 'session' &&
-        g.closedUnknownAt !== undefined &&
-        g.startProvenAt === undefined
-      ) {
+      if (unprovenClosedFirst(g)) {
         await ctx.db.patch(g._id, { startProvenAt: args.now })
         proven = true
       }

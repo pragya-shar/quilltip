@@ -1144,6 +1144,103 @@ describe('a top-up waits for the index, and every grant that landed counts its c
       ).toBe('ALLOWED')
     })
 
+    it('the retry of a first grant at a reader total of one gift goes: the closed one stays out of the caps, but in the totals', async () => {
+      const t = convexTest(schema, modules)
+      await cursor(t)
+      const id = await user(t)
+      const oneGift = {
+        readerTotal: AMOUNT,
+        readerDaily: AMOUNT,
+      }
+      const first = await reserve(
+        t,
+        args(id, {
+          kind: 'session',
+          now: lateToday,
+          devicePublicKey: device(),
+          ...oneGift,
+        })
+      )
+      await t.mutation(internal.practiceStore.markSigned, {
+        grantId: first.grantId,
+        txHash: 'first-one-gift',
+        maxTime: BOUND,
+        now: lateToday,
+      })
+      await indexAt(t, BOUND + MARGIN + 1)
+      await close(t, 'first-one-gift')
+      expect(
+        await code(
+          reserve(
+            t,
+            args(id, {
+              kind: 'session',
+              now: earlyTomorrow,
+              devicePublicKey: device(),
+              ...oneGift,
+            })
+          )
+        )
+      ).toBe('ALLOWED')
+      // The totals still count both.
+      const total = await t.run(
+        async (ctx) =>
+          (await ctx.db.query('practiceTotals').first())!.givenStroops
+      )
+      expect(BigInt(total)).toBe(AMOUNT * BigInt(2))
+    })
+
+    it('a closed first grant reopened by its late event blocks a new first grant', async () => {
+      const t = convexTest(schema, modules)
+      await cursor(t)
+      const id = await user(t)
+      const first = await reserve(
+        t,
+        args(id, { kind: 'session', now: lateToday, devicePublicKey: device() })
+      )
+      await t.mutation(internal.practiceStore.markSigned, {
+        grantId: first.grantId,
+        txHash: 'first-late',
+        maxTime: BOUND,
+        now: lateToday,
+      })
+      await indexAt(t, BOUND + MARGIN + 1)
+      await close(t, 'first-late')
+      await t.run((ctx) =>
+        matchPracticeGrant(ctx, {
+          event: 'session_granted',
+          eventId: 'e-first-late',
+          txHash: 'first-late',
+          ledger: LEDGER,
+          funder: Keypair.random().publicKey(),
+          reader: first.reader,
+          amount: BigInt(first.amount),
+          keyId: 0,
+          now: NOW,
+        })
+      )
+      expect((await t.run((ctx) => ctx.db.get(first.grantId)))?.status).toBe(
+        'sent'
+      )
+      // The late landing raised its alert; an operator looks and closes it.
+      await t.mutation(internal.practiceStore.acknowledgeAlerts, {
+        eventIds: ['e-first-late'],
+        note: 'landed after the close',
+      })
+      expect(
+        await code(
+          reserve(
+            t,
+            args(id, {
+              kind: 'session',
+              now: earlyTomorrow,
+              devicePublicKey: device(),
+            })
+          )
+        )
+      ).toBe('PRACTICE_ALREADY_STARTED')
+    })
+
     it('once its start is proven, the reader is started: a daily grant goes, and no first grant again', async () => {
       const t = convexTest(schema, modules)
       await cursor(t)

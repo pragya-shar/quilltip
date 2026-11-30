@@ -96,6 +96,8 @@ export const PRACTICE_REFUSALS = [
   'PRACTICE_CAP_REACHED',
   'PRACTICE_ACCOUNT_FAILED',
   'PRACTICE_ACCOUNT_WAITING',
+  'PRACTICE_ACCOUNT_IN_USE',
+  'PRACTICE_RETRY_LATER',
   'PRACTICE_INDEX_WAITING',
   'SIGN_IN_AGAIN',
 ] as const
@@ -136,6 +138,8 @@ const CLIENT_CODES = new Set([
   'PRACTICE_CAP_REACHED',
   'PRACTICE_ACCOUNT_FAILED',
   'PRACTICE_ACCOUNT_WAITING',
+  'PRACTICE_ACCOUNT_IN_USE',
+  'PRACTICE_RETRY_LATER',
   'PRACTICE_INDEX_WAITING',
   'SIGN_IN_AGAIN',
   // PRACTICE_EMPTY is not here: its refusal carries figures for operators,
@@ -1047,20 +1051,40 @@ async function sendGrant(
         })
       )
     }
-    // A first grant the Tab refused because the account already has a grant
-    // (49, nothing sent): proof that an earlier first grant of this reader,
-    // closed as unknown, did land.
+    // A first grant the Tab refused with `GrantAccountInUse` (49, nothing
+    // sent), for a reader whose earlier first grant was closed as unknown.
+    // 49 says only that the account is in use (a balance, a key or a
+    // withdrawal): the Tab's granted key 0 is what proves that first grant
+    // landed. A read; nothing is sent, and no answer is never a proof.
     if (
       tab === 49 &&
       r.kind === 'session' &&
-      (await ctx.runMutation(internal.practiceStore.recordStartProven, {
+      (await ctx.runQuery(internal.practiceStore.hasUnprovenClosedFirst, {
         userId: r.userId,
-        now: Date.now(),
       }))
     ) {
+      const granted = await readGrantedFirstKey(cfg, r.reader)
+      if (granted === true) {
+        await ctx.runMutation(internal.practiceStore.recordStartProven, {
+          userId: r.userId,
+          now: Date.now(),
+        })
+        throw new ConvexError({
+          code: 'PRACTICE_ALREADY_STARTED',
+          message: 'Your practice money was already given.',
+        })
+      }
+      if (granted === false) {
+        throw new ConvexError({
+          code: 'PRACTICE_ACCOUNT_IN_USE',
+          message:
+            'This account is already in use, so practice money cannot start on it.',
+        })
+      }
       throw new ConvexError({
-        code: 'PRACTICE_ALREADY_STARTED',
-        message: 'Your practice money was already given.',
+        code: 'PRACTICE_RETRY_LATER',
+        message:
+          'Practice money could not be checked right now. Try again later.',
       })
     }
     if (keyCap) {
@@ -1079,6 +1103,47 @@ async function sendGrant(
           : undefined
     if (mapped) throw new ConvexError(mapped)
     throw error
+  }
+}
+
+/**
+ * The Tab's `is_granted_key(reader, 0)`, by simulation (nothing is sent):
+ * true when the reader's key 0 was registered by a grant, that is, a first
+ * grant landed. Null when the read fails or the node cannot be reached.
+ */
+async function readGrantedFirstKey(
+  cfg: Config,
+  reader: string
+): Promise<boolean | null> {
+  try {
+    const chain = readChainEnv()
+    const net = rpcServer(chain.rpcUrl)
+    const account = await net.getAccount(cfg.treasuryPublicKey)
+    const tx = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: chain.passphrase,
+    })
+      .addOperation(
+        Operation.invokeContractFunction({
+          contract: cfg.tabContractId,
+          function: 'is_granted_key',
+          args: [
+            new Address(reader).toScVal(),
+            nativeToScVal(0, { type: 'u32' }),
+          ],
+        })
+      )
+      .setTimeout(60)
+      .build()
+    const sim = await net.simulateTransaction(tx)
+    if (rpc.Api.isSimulationError(sim)) return null
+    const retval = (sim as rpc.Api.SimulateTransactionSuccessResponse).result
+      ?.retval
+    if (!retval) return null
+    const value = scValToNative(retval)
+    return value === true ? true : value === false ? false : null
+  } catch {
+    return null
   }
 }
 

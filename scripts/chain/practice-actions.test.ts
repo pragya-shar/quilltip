@@ -29,6 +29,8 @@ const node = vi.hoisted(() => ({
   configThrows: false,
   /** A contract error code for a grant simulation: every one, or raises only. */
   tabRefuses: null as null | { code: number; raiseOnly?: boolean },
+  /** What the Tab's `is_granted_key(reader, 0)` answers. */
+  grantedKeyZero: false as boolean | 'error' | 'throw',
   rpcThrows: '',
   sent: [] as string[],
   simulated: [] as string[],
@@ -47,6 +49,7 @@ const node = vi.hoisted(() => ({
     this.grantLimitsFails = null
     this.configThrows = false
     this.tabRefuses = null
+    this.grantedKeyZero = false
     this.rpcThrows = ''
     this.sent = []
     this.simulated = []
@@ -141,6 +144,25 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
             )
           : 'other'
       node.simulated.push(name)
+      if (name === 'is_granted_key') {
+        if (node.grantedKeyZero === 'throw') throw new Error('socket hang up')
+        if (node.grantedKeyZero === 'error') {
+          return {
+            id: '1',
+            latestLedger: 1000,
+            events: [],
+            _parsed: true,
+            error: 'HostError: Error(WasmVm, MissingValue)',
+          }
+        }
+        return {
+          id: '1',
+          latestLedger: 1000,
+          events: [],
+          _parsed: true,
+          result: { retval: m.nativeToScVal(node.grantedKeyZero) },
+        }
+      }
       if (name === 'config' && node.configThrows) {
         throw new Error('socket hang up')
       }
@@ -2702,10 +2724,11 @@ describe('a first grant closed as unknown: the reader tries again, and the Tab d
     expect((await daily(s, 'cd'.repeat(32))).code).toBe('PRACTICE_NOT_STARTED')
   })
 
-  it('the Tab refuses the retry with GrantAccountInUse: the start is proven, nothing is sent, and the daily grant then goes', async () => {
+  it('the Tab refuses the retry with GrantAccountInUse and its key 0 is a granted key: the start is proven, nothing is sent, and the daily grant then goes', async () => {
     const s = await setup()
     const closed = await closedFirst(s)
     node.tabRefuses = { code: 49 }
+    node.grantedKeyZero = true
     const g = await first(s.as)
     expect(g.code).toBe('PRACTICE_ALREADY_STARTED')
     expect(node.sent).toEqual([])
@@ -2733,6 +2756,45 @@ describe('a first grant closed as unknown: the reader tries again, and the Tab d
     ).toBe('PRACTICE_ALREADY_STARTED')
   })
 
+  it("GrantAccountInUse but key 0 is not a granted key (the reader's own money or key): not proven, PRACTICE_ACCOUNT_IN_USE, and still not started", async () => {
+    const s = await setup()
+    const closed = await closedFirst(s)
+    node.tabRefuses = { code: 49 }
+    node.grantedKeyZero = false
+    const g = await first(s.as)
+    expect(g).toEqual({
+      code: 'PRACTICE_ACCOUNT_IN_USE',
+      message:
+        'This account is already in use, so practice money cannot start on it.',
+      value: null,
+    })
+    expect(node.sent).toEqual([])
+    expect(node.simulated).toContain('is_granted_key')
+    const rows = await grants(s.t)
+    expect(rows.find((r) => r._id === closed)!.startProvenAt).toBeUndefined()
+    expect(await started(s)).toBe(false)
+  })
+
+  it.each([
+    ['answers an error', 'error' as const],
+    ['cannot be reached', 'throw' as const],
+  ])(
+    'GrantAccountInUse and the key read %s: nothing is marked, and the answer is to try again later',
+    async (_name, how) => {
+      const s = await setup()
+      const closed = await closedFirst(s)
+      node.tabRefuses = { code: 49 }
+      node.grantedKeyZero = how
+      const g = await first(s.as)
+      expect(g.code).toBe('PRACTICE_RETRY_LATER')
+      expect(node.sent).toEqual([])
+      expect(
+        (await grants(s.t)).find((r) => r._id === closed)!.startProvenAt
+      ).toBeUndefined()
+      expect(await started(s)).toBe(false)
+    }
+  )
+
   it('the retry lands: the first grant goes through, and the reader is started', async () => {
     const s = await setup()
     await closedFirst(s)
@@ -2741,15 +2803,17 @@ describe('a first grant closed as unknown: the reader tries again, and the Tab d
     expect(await started(s)).toBe(true)
   })
 
-  it('GrantAccountInUse with no closed first grant proves nothing: it is answered as before, and nothing is marked', async () => {
+  it('GrantAccountInUse with no closed first grant proves nothing: it is answered as before, nothing is read or marked', async () => {
     const s = await setup()
     node.tabRefuses = { code: 49 }
+    node.grantedKeyZero = true
     const g = await first(s.as)
     expect(g.code).not.toBe('PRACTICE_ALREADY_STARTED')
     expect(node.sent).toEqual([])
     expect((await grants(s.t)).some((r) => r.startProvenAt !== undefined)).toBe(
       false
     )
+    expect(node.simulated).not.toContain('is_granted_key')
     expect(await started(s)).toBe(false)
   })
 })
