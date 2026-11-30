@@ -29,7 +29,13 @@ import {
   RANKING_USERS_PER_ARTICLE,
   readRankingTallies,
 } from '../../convex/lib/rankingReads'
+import path from 'path'
 import { COUNTED, KINDS, type Kind } from '../ranking/tipKinds'
+import {
+  earningsReadsOnPath,
+  rankingPath,
+  readConvexSources,
+} from './ranking-path'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const T0 = Date.UTC(2026, 11, 1, 12, 0, 0)
@@ -863,11 +869,6 @@ describe('the ranking reads no stored earnings (#818)', () => {
     import: 'default',
     eager: true,
   }) as Record<string, string>
-  const articles = import.meta.glob('../../convex/articles.ts', {
-    query: '?raw',
-    import: 'default',
-    eager: true,
-  }) as Record<string, string>
 
   it('tipReads takes only the pure roundCents helper from the earnings code', () => {
     const source = Object.values(tipReads)[0]!
@@ -884,26 +885,92 @@ describe('the ranking reads no stored earnings (#818)', () => {
     )
   })
 
-  it('the ranking handlers in articles.ts read no stored earnings', () => {
-    const source = Object.values(articles)[0]!
-    const body = (start: string) => {
-      const from = source.indexOf(start)
-      expect(from, start).toBeGreaterThan(-1)
-      const next = source
-        .slice(from + start.length)
-        .search(/\n(export |async function |function )/)
-      return source.slice(from, from + start.length + next)
-    }
-    for (const start of [
-      'export const getRankingOrder = query(',
-      'async function rankArticles(',
+  // Every function on the ranking path, found from the code (#923).
+  const repo = path.resolve(import.meta.dirname, '../..')
+  const real = readConvexSources(repo)
+  const edit = (file: string, from: string, to: string) => {
+    const copy = new Map(real)
+    const source = copy.get(file)!
+    expect(source.split(from), `${file}: ${from}`).toHaveLength(2)
+    copy.set(file, source.replace(from, to))
+    return copy
+  }
+  const edit2 = (
+    sources: ReadonlyMap<string, string>,
+    file: string,
+    from: string,
+    to: string
+  ) => {
+    const source = sources.get(file)!
+    expect(source.split(from), `${file}: ${from}`).toHaveLength(2)
+    return new Map(sources).set(file, source.replace(from, to))
+  }
+
+  it('finds the ranking path from the code: entries, helpers and imports', () => {
+    const onPath = [...rankingPath(real).keys()]
+    for (const name of [
+      'convex/articles.ts#getRankingOrder',
+      'convex/articles.ts#listArticles',
+      'convex/articles.ts#rankArticles',
+      'convex/articles.ts#articleRankingKey',
+      'convex/lib/rankingReads.ts#readRankingTallies',
+      'convex/lib/browseRankingTally.ts#tallyArticleTips',
+      'convex/lib/tipReads.ts#countsAsPaid',
     ]) {
-      const handler = body(start)
-      expect(handler, start).toContain('readRankingTallies(')
-      expect(handler, start).not.toMatch(
-        /[Ee]arnings|totalEarned|earned(Cents|BaseUnits)|totalTipsUsd|\.tipCount\b/
-      )
+      expect(onPath, name).toContain(name)
     }
+  })
+
+  it('no function on the ranking path reads stored earnings', () => {
+    expect(earningsReadsOnPath(real)).toEqual([])
+  })
+
+  it('catches a read in the reading-room tally path of listArticles', () => {
+    const anchor =
+      'const { tallies, meta } = await readRankingTallies(ctx, window)'
+    const sources = edit(
+      'convex/articles.ts',
+      anchor,
+      `${anchor}\n        await ctx.db.query('authorEarnings').first()`
+    )
+    expect(earningsReadsOnPath(sources)).toEqual([
+      'convex/articles.ts#listArticles',
+    ])
+  })
+
+  it('catches a read behind a neutrally named helper', () => {
+    const anchor = '    const ranked = rankWindowOrder(window, view, {'
+    let sources = edit(
+      'convex/articles.ts',
+      anchor,
+      `    await loadPanel(ctx)\n${anchor}`
+    )
+    sources = new Map(sources).set(
+      'convex/articles.ts',
+      `${sources.get('convex/articles.ts')}\nasync function loadPanel(ctx: QueryCtx) {\n  return ctx.db.query('authorEarnings').first()\n}\n`
+    )
+    expect(earningsReadsOnPath(sources)).toEqual([
+      'convex/articles.ts#loadPanel',
+    ])
+  })
+
+  it('catches earnings code reached through an import of a ranking module', () => {
+    const anchor = 'export function countsAsPaid(tip: PaidFields): boolean {'
+    let sources = edit(
+      'convex/lib/tipReads.ts',
+      anchor,
+      `${anchor}\n  void writerShareCents`
+    )
+    sources = edit2(
+      sources,
+      'convex/lib/tipReads.ts',
+      "import { roundCents } from './authorEarnings'",
+      "import { roundCents, writerShareCents } from './authorEarnings'"
+    )
+    const found = earningsReadsOnPath(sources)
+    expect(found).toContain('convex/lib/authorEarnings.ts#writerShareCents')
+    for (const name of found)
+      expect(name).toMatch(/^convex\/lib\/authorEarnings\.ts#/)
   })
 })
 
