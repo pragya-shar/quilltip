@@ -8,11 +8,17 @@ import {
 } from './lib/routing/legacyWriterPage'
 import { signInPathFromRoutes } from './lib/routing/signInPath'
 import { walletConnectProjectId } from './lib/stellar/v2/walletconnect-gate'
+import { checkTokenSetting } from './lib/payments/tokenSetting'
 
 // WalletConnect is on with a Reown project ID and off without one
 // (lib/stellar/v2/walletconnect-gate.ts). A malformed ID stops the build,
 // the dev server and `next start`.
 walletConnectProjectId(process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID)
+
+// With tips on, the token the Tab moves must be set: the browser signs a
+// balance tip only at that token's price (lib/payments/tokenSetting.ts). A
+// missing or malformed id stops the build, the dev server and `next start`.
+checkTokenSetting(process.env)
 
 const withBundleAnalyzer = bundleAnalyzer({
   enabled: process.env.ANALYZE === 'true',

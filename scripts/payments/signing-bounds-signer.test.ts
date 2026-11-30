@@ -196,5 +196,12 @@ for (const { kind, keyId } of KINDS) {
       expect(outcome).toMatchObject({ kind: 'stopped', reason: 'wrong_writer' })
       expect(calls.prepare).toBe(0)
     })
+
+    it('refuses every tip before any prepare when the build’s token setting is malformed', async () => {
+      vi.stubEnv('NEXT_PUBLIC_TOKEN_CONTRACT_ID', 'xlm')
+      const { outcome, calls } = await send(keyId, entryOf())
+      expect(outcome).toMatchObject({ kind: 'stopped', reason: 'wrong_token' })
+      expect(calls.prepare).toBe(0)
+    })
   })
 }

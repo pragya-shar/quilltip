@@ -18,11 +18,13 @@
  */
 import type { Cents } from './types'
 import { centsToBaseUnits } from './money'
+import { tokenContractIdOf } from './tokenSetting'
 
 /** The token this build's Tab moves, from the build (inlined at build
- * time), never from a server answer. */
+ * time), never from a server answer; undefined when unset or malformed
+ * (lib/payments/tokenSetting.ts). */
 export function buildTokenContractId(): string | undefined {
-  return process.env.NEXT_PUBLIC_TOKEN_CONTRACT_ID || undefined
+  return tokenContractIdOf(process.env.NEXT_PUBLIC_TOKEN_CONTRACT_ID)
 }
 
 /** USD per XLM: a price outside this is refused whatever the memory says. */
