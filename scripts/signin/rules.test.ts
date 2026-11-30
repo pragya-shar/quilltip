@@ -363,6 +363,34 @@ describe('an intent is validated, bounded and expires', () => {
       expect(takeIntentWithOrigin('tip', tip.path, 2_300)?.created).toBe(false)
     })
 
+    it('a record whose token differs from this page’s is not created', () => {
+      saveIntent(tip, 1_000)
+      markIntentSignedIn(1_100, { created: true })
+      const token = kept().createdBy as string
+      const other = token.replace(/^./, token[0] === 'a' ? 'b' : 'a')
+      plant({ createdBy: other })
+      expect(takeIntentWithOrigin('tip', tip.path, 1_200)?.created).toBe(false)
+    })
+
+    it('clearIntent ends this page’s create: the same record written back is not created', () => {
+      saveIntent(tip, 1_000)
+      markIntentSignedIn(1_100, { created: true })
+      const record = store.getItem(INTENT_KEY)!
+      clearIntent()
+      // Written back as it was, token and all, with no save in between.
+      store.setItem(INTENT_KEY, record)
+      expect(takeIntentWithOrigin('tip', tip.path, 1_200)?.created).toBe(false)
+    })
+
+    it('saveIntent ends this page’s create: a new record given its token is not created', () => {
+      saveIntent(tip, 1_000)
+      markIntentSignedIn(1_100, { created: true })
+      const token = kept().createdBy
+      saveIntent(tip, 1_200)
+      plant({ signedIn: true, createdBy: token })
+      expect(takeIntentWithOrigin('tip', tip.path, 1_300)?.created).toBe(false)
+    })
+
     it('a mark with no kept intent makes no attempt', () => {
       clearIntent()
       markIntentSignedIn(1_000, { created: true })
