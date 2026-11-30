@@ -118,6 +118,9 @@ export type TipPhase =
        * disagree, or the server's Tab configuration refuses. The control
        * offers no retry. */
       final?: 'mismatch'
+      /** The request the press sent, so a surface knows its own tip after a
+       * remount restores this phase. */
+      requestId?: string
     }
   /** Sent, and its answer lost: it may have been accepted. Nothing new is
    * sent for it; the same request ends it, as sent, found or refused. */
@@ -127,7 +130,12 @@ export type TipPhase =
   | { phase: 'found'; receipt: FoundTip }
   /** It could not be confirmed here whether the tip went through: no
    * promise either way; Balance lists every tip that went through. */
-  | { phase: 'unconfirmed'; amount: Money }
+  | {
+      phase: 'unconfirmed'
+      amount: Money
+      /** The request the press sent, as on `failed`. */
+      requestId?: string
+    }
   /** Checked before sending: nothing was sent. */
   | { phase: 'offline'; amount: Money }
   | { phase: 'needs-funds'; amount: Money; available: Money | null }

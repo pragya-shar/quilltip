@@ -60,6 +60,7 @@ describe('the control after a stop', () => {
       expect(ended.phase).toBe('failed')
       if (ended.phase !== 'failed') continue
       expect(ended.final).toBe(kind === 'mismatch' ? 'mismatch' : undefined)
+      expect(ended.requestId).toBe(sending.requestId)
     }
   })
 
