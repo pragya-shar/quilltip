@@ -257,6 +257,43 @@ describe('true words on every view', () => {
       })
   })
 
+  it('practice money not checked this time: its sentence, Try again, Keep reading; Try again asks once more', async () => {
+    let asks = 0
+    answer.grantGift = async () => {
+      asks += 1
+      return { ok: false, reason: 'retry-later' }
+    }
+    const el = await show(100)
+    await act(async () => pageFlow(services).create())
+    await settle()
+    const seen = {
+      view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+      notice: notice(el),
+      buttons: buttons(el),
+    }
+    await act(async () => pageFlow(services).retry())
+    await settle()
+    expect({ ...seen, asks }).toEqual({
+      view: 'refused',
+      notice:
+        'Practice money could not be checked right now, so the tip was not sent.',
+      buttons: ['Try again: tip $1', 'Keep reading'],
+      asks: 2,
+    })
+  })
+
+  it('practice money not for this account: one final sentence, Keep reading only', async () => {
+    answer.grantGift = async () => ({ ok: false, reason: 'not-passkey' })
+    const el = await show(100)
+    await act(async () => pageFlow(services).create())
+    await settle()
+    expect({ notice: notice(el), buttons: buttons(el) }).toEqual({
+      notice:
+        'Practice money is not available for this account, so the tip was not sent.',
+      buttons: ['Keep reading'],
+    })
+  })
+
   it('no answer from the account: the waiting words, its title, Try again, one testnet sentence', async () => {
     answer.openAccount = () => Promise.reject(new NewcomerError('network'))
     const el = await show(100)

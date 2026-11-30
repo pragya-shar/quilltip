@@ -93,6 +93,9 @@ const REFUSED: Record<string, GiftRefusal> = {
   PRACTICE_PRICE_UNAVAILABLE: 'price',
   PRACTICE_ACCOUNT_FAILED: 'account-failed',
   PRACTICE_NOT_PASSKEY: 'not-passkey',
+  // Final, with one wording for both: no cause the reader can act on.
+  PRACTICE_ACCOUNT_IN_USE: 'not-passkey',
+  PRACTICE_RETRY_LATER: 'retry-later',
   SIGN_IN_AGAIN: 'sign-in-again',
 }
 /** How long a grant's key setup is held for its request, s. */

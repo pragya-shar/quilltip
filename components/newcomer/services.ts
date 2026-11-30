@@ -71,6 +71,9 @@ export type GiftRefusal =
   /** The session is older than the grant allows: a passkey sign-in, then
    * the grant once more. */
   | 'sign-in-again'
+  /** Practice money could not be checked this time (an earlier grant of
+   * this account is still being settled): Try again. */
+  | 'retry-later'
   | 'run-out'
   | 'had-today'
   | 'phones-today'

@@ -230,6 +230,8 @@ describe('the grant, when its answer is late', () => {
       'SIGN_IN_AGAIN',
       'PRACTICE_BUSY',
       'PRACTICE_PAUSED',
+      'PRACTICE_ACCOUNT_IN_USE',
+      'PRACTICE_RETRY_LATER',
     ]) {
       const c = convexWith({
         grantFirst: async () => {
@@ -246,11 +248,14 @@ describe('the grant, when its answer is late', () => {
       SIGN_IN_AGAIN: { ok: false, reason: 'sign-in-again' },
       PRACTICE_BUSY: { ok: false, reason: 'run-out' },
       PRACTICE_PAUSED: { ok: false, reason: 'paused' },
+      // Final, worded as the one above it.
+      PRACTICE_ACCOUNT_IN_USE: { ok: false, reason: 'not-passkey' },
+      PRACTICE_RETRY_LATER: { ok: false, reason: 'retry-later' },
     })
     // Each refusal registered no key: its note goes and its setup ends.
     expect({ notSent: reservation.notSent, ended: reservation.ended }).toEqual({
-      notSent: 6,
-      ended: 6,
+      notSent: 8,
+      ended: 8,
     })
   })
 
