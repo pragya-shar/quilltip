@@ -2388,10 +2388,9 @@ describe('a daily fee budget counts every grant that signs', () => {
   const dayFee = (t: T, now = NOW) =>
     t.run(async (ctx) => {
       const day = new Date(now).toISOString().slice(0, 10)
-      const row = await ctx.db
-        .query('practiceDays')
-        .withIndex('by_day', (q) => q.eq('day', day))
-        .unique()
+      const row = (await ctx.db.query('practiceDays').collect()).find(
+        (r) => r.day === day
+      )
       return row?.feeStroops ?? '0'
     })
 
