@@ -589,6 +589,71 @@ test.describe('the kept intent marks only an account this call made', () => {
     expect(await mark(page)).toBe('signed in')
   })
 
+  const release = (page: Page) =>
+    page.evaluate(() => {
+      const w = window as unknown as { releaseAuth?: () => void }
+      const held = w.releaseAuth!
+      w.releaseAuth = undefined
+      held()
+    })
+  const gateHeld = (page: Page) =>
+    page.waitForFunction(
+      () =>
+        typeof (window as unknown as { releaseAuth?: unknown }).releaseAuth ===
+        'function'
+    )
+
+  test('while a create is on its way, the form cannot switch to signing in', async ({
+    page,
+  }) => {
+    const dialog = await openFromTip(page, '/article?auth-gate', false)
+    await fill(dialog, 'new.reader@example.com', 'Fresh1password')
+    await press(dialog.getByRole('button', { name: 'Create account' }))
+    await gateHeld(page)
+    const other = dialog.getByRole('button', { name: 'I have an account' })
+    await expect(other).toHaveAttribute('aria-disabled', 'true')
+    await press(other)
+    await expect(
+      dialog.getByRole('button', { name: 'Create account' })
+    ).toBeVisible()
+    await release(page)
+    await expect(dialog).toBeHidden()
+    expect(await mark(page)).toBe('created')
+  })
+
+  test('while the create form signs in to the email’s account, no passkey sign-in starts', async ({
+    page,
+  }) => {
+    const dialog = await openFromTip(
+      page,
+      '/article?auth-gate&passkey-run=ok',
+      false
+    )
+    await fill(dialog, EMAIL, PASSWORD)
+    await press(dialog.getByRole('button', { name: 'Create account' }))
+    await gateHeld(page)
+    // The create is refused (the email has an account), and the form signs
+    // in with what was typed, held at the gate again.
+    await release(page)
+    await gateHeld(page)
+    const passkey = dialog.getByRole('button', {
+      name: 'Sign in with a passkey',
+    })
+    await expect(passkey).toBeVisible()
+    await expect(passkey).toHaveAttribute('aria-disabled', 'true')
+    await press(passkey)
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { passkeyFixture: { ceremonies: number } })
+            .passkeyFixture.ceremonies
+      )
+    ).toBe(0)
+    await release(page)
+    await expect(dialog).toBeHidden()
+    expect(await mark(page)).toBe('signed in')
+  })
+
   test('a passkey sign-in does not', async ({ page }) => {
     const dialog = await openFromTip(page, '/article?passkey-run=ok')
     const passkey = dialog.getByRole('button', {

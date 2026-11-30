@@ -307,9 +307,7 @@ function readStored(now: number): Stored | null {
     savedAt: stored.savedAt as number,
     intent,
     ...(stored.signedIn === true ? { signedIn: true as const } : {}),
-    ...(stored.signedIn === true && stored.created === true
-      ? { created: true as const }
-      : {}),
+    ...(stored.created === true ? { created: true as const } : {}),
   }
 }
 

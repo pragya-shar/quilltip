@@ -76,8 +76,10 @@ export function markIntentSignedIn(
   now = Date.now(),
   { created = false }: { created?: boolean } = {}
 ) {
-  createdInThisPage = created
   const record = freshRecord(now)
+  // Only a mark on a kept intent counts as this page's create: with none,
+  // there is nothing for it to belong to.
+  createdInThisPage = created && record !== null
   if (!record) return
   const { created: _earlier, ...rest } = record
   write({ ...rest, signedIn: true, ...(created ? { created: true } : {}) })
