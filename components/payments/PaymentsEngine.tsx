@@ -50,6 +50,7 @@ import {
   buildTokenContractId,
   notePrice,
   priceForBuildToken,
+  priceMemoryEnds,
   pricePausedUntil,
   readPriceMemory,
 } from '@/lib/payments/signBounds'
@@ -831,12 +832,29 @@ export function PaymentsEngine() {
   const loadedUsd = loadedPrice && 'usd' in loadedPrice ? loadedPrice.usd : null
   // Keyed by the reader's address, as the signer reads it.
   const memoryReader = binding?.readerAddress ?? null
+  // Noted again when the memory's day ends, as a new page would: the
+  // signer allows more against an older memory, and the note moves it at
+  // most 1.5× (signBounds.ts). Each note draws again, so the pause below
+  // is read from the memory as it is now.
+  const [noteRound, setNoteRound] = useState(0)
   useEffect(() => {
-    if (memoryReader && loadedUsd !== null)
-      notePrice(memoryReader, loadedUsd, Date.now())
-  }, [memoryReader, loadedUsd])
-  // While the price is too far from the remembered one, tips from the
-  // balance are paused on this device until the memory's day ends.
+    if (!memoryReader || loadedUsd === null) return
+    notePrice(memoryReader, loadedUsd, Date.now())
+    setNow(Date.now())
+    const memory = readPriceMemory(memoryReader)
+    if (!memory) return
+    const timer = window.setTimeout(
+      () => setNoteRound((n) => n + 1),
+      Math.min(
+        Math.max(0, priceMemoryEnds(memory) - Date.now()) + 1,
+        2_147_483_647
+      )
+    )
+    return () => window.clearTimeout(timer)
+  }, [memoryReader, loadedUsd, noteRound])
+  // Tips from the balance are paused on this device whenever the signer
+  // would refuse the price at a press (signBounds.ts, the same inputs):
+  // too far from the remembered price, or implausible.
   const pausedUntil =
     memoryReader && loadedUsd !== null
       ? // This moment, as the memory was written with it: the engine's

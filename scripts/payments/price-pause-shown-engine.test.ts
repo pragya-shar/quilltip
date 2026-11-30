@@ -200,3 +200,81 @@ describe('a price three times the remembered one', () => {
     )
   })
 })
+
+const at = (usd: number, ms: number) =>
+  window.localStorage.setItem(
+    'quilltip-price-memory:GREADER',
+    JSON.stringify({ usd, at: ms })
+  )
+const balance = () => paymentsStore.get().balance!
+
+async function mountAt(
+  usd: number,
+  edit?: (session: Record<string, unknown>) => void
+) {
+  vi.stubEnv('NEXT_PUBLIC_NETWORK_PASSPHRASE', TESTNET)
+  vi.stubEnv('NEXT_PUBLIC_TOKEN_CONTRACT_ID', '')
+  fake.sends.length = 0
+  const session = answers.session(fake.user, usd) as Record<string, unknown>
+  edit?.(session)
+  answers.state.current = session
+  detach = paymentsStore.attachShell()
+  tokenNames(`${fake.user}|session-${fake.user}`)
+  paymentsStore.setAuth('signed-in')
+  paymentsStore.register('control', { target, meta })
+  const el = document.createElement('div')
+  document.body.append(el)
+  root = createRoot(el)
+  await act(async () => root!.render(h(PaymentsEngine)))
+  await vi.waitFor(
+    () => expect(paymentsStore.get().tips.control?.ready).toBe(true),
+    { timeout: 3000 }
+  )
+}
+
+describe('the pause before a press, wherever the signer refuses the price', () => {
+  it('an implausible price: paused, and the figure stays at the remembered price', async () => {
+    at(TRUE_PRICE, Date.now() - 1000)
+    await mountAt(20)
+    expect(balance().pricePausedUntil).toBeTruthy()
+    expect(paymentsStore.get().tips.control!.unavailable).toBe('price-paused')
+    expect(balance().available?.cents).toBe(
+      baseUnitsToCents(BigInt(3_200_000_000), TRUE_PRICE)
+    )
+    expect(fake.sends).toHaveLength(0)
+  })
+
+  it('an implausible price with nothing remembered: paused, and no dollar figure at it', async () => {
+    await mountAt(20)
+    expect(balance().pricePausedUntil).toBeTruthy()
+    expect(paymentsStore.get().tips.control!.unavailable).toBe('price-paused')
+    expect(balance().available?.converted).not.toBe(true)
+    expect(balance().price).toBeNull()
+  })
+
+  it('a memory whose day ends during the visit is noted again, and the pause follows it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const start = Date.now()
+      at(TRUE_PRICE, start - DAY + 10_000)
+      await mountAt(TRUE_PRICE * 3)
+      expect(balance().pricePausedUntil).toBe(start + 10_000)
+      await act(async () => {
+        vi.advanceTimersByTime(11_000)
+      })
+      // Noted again at the day's end: moved 1.5 times, dated now; three
+      // times the old price is still too far, for a new day.
+      await vi.waitFor(() =>
+        expect(readPriceMemory('GREADER')?.usd).toBeCloseTo(TRUE_PRICE * 1.5)
+      )
+      await vi.waitFor(() =>
+        expect(balance().pricePausedUntil).toBeGreaterThan(start + DAY)
+      )
+      expect(balance().pricePausedUntil).toBeLessThan(Infinity)
+      expect(paymentsStore.get().tips.control!.unavailable).toBe('price-paused')
+      expect(fake.sends).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
