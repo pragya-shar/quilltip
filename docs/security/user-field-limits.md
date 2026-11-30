@@ -153,7 +153,9 @@ Which numbers must be zero:
 No step that corrects existing values exists. One is built only if a count
 is above zero after the limits are deployed, and it then gets its own
 window. The offline read of a live snapshot on 30 November found zero for
-every count.
+every count. It held name copies to 80 characters, the limit then; at the
+limit of 50 the result holds, because the longest name it found was 32
+characters.
 
 If a count prints "A page was not read in full, so the count stops without
 a result." instead of the counts and limits, it gave no result. Convex read

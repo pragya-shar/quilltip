@@ -839,7 +839,10 @@ the snapshot file opens (`unzip -l <file>.zip` lists one folder per table and
      deployment's own storage are allowed. A photo on any other host,
      listed stock image hosts included, shows the account's initials.
 
-   It returns no address, article text, title, author, name or ID. The
+   It returns no address, article text, title, author, name or ID. If it
+   prints "A page was not read in full, so the count stops without a
+   result." instead, it gave no result, as for the user text counts: treat
+   it as not zero and report it. The
    function exists only in the release code, so it runs after the push and
    before the merge in step 5.
    - `storageOrigin` must equal the origin of the site's
