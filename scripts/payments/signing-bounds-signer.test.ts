@@ -887,5 +887,76 @@ for (const { kind, keyId } of KINDS) {
       const signed = await held()
       expect(signed.map((e) => e.prepareId)).toEqual([sent.prepareId])
     })
+
+    for (const end of ['refused', 'unsaved'] as const)
+      it(`on a pair with an accepted tip, forgets only the second-sequence voucher that was ${end === 'refused' ? 'refused' : 'never saved'}`, async () => {
+        const { server, signer } = await readerWithKey(keyId)
+        const common = {
+          newRequestId: () => `req-next-${++n}`,
+          noteSignBase: () => true,
+          renameRequest: () => {},
+          sleep: async () => {},
+        }
+        // An accepted tip: the pair's first sequence is committed.
+        const accepted = await signer.send(entryOf(), keyId, {
+          ...common,
+          prepareTip: async () =>
+            server.prepare({
+              keyId,
+              writer: WRITER_G,
+              amount: BOUND,
+              articleId: ARTICLE,
+            }),
+          submitTip: async (args: SubmitTipArgs) => server.submit(args),
+          saveSubmit: () => true,
+        })
+        expect(accepted.kind).toBe('accepted')
+        // Voucher A, at sequence 2, leaves the device; its answer is lost.
+        let sent: PreparedTabTip | null = null
+        await signer.send(entryOf(), keyId, {
+          ...common,
+          prepareTip: async () =>
+            (sent = server.prepare({
+              keyId,
+              writer: WRITER_G,
+              amount: BOUND,
+              articleId: ARTICLE,
+            })),
+          submitTip: async () => {
+            throw new Error('connection lost')
+          },
+          saveSubmit: () => true,
+        })
+        expect(sent!.seq).toBe(2)
+        // Voucher B, also at sequence 2, under A's prepare id: refused at
+        // submit, or never saved.
+        let other: PreparedTabTip | null = null
+        await signer.send(entryOf(), keyId, {
+          ...common,
+          prepareTip: async () => {
+            other = {
+              ...server.prepare({
+                keyId,
+                writer: WRITER_G,
+                amount: BOUND,
+                articleId: ARTICLE,
+                clientRef: 'ee'.repeat(16),
+              }),
+              prepareId: sent!.prepareId,
+            }
+            return other
+          },
+          submitTip: async () => {
+            throw refusal('TAB_STALE_PREPARE')
+          },
+          saveSubmit: () => end === 'refused',
+        })
+        expect(other!.seq).toBe(2)
+        const pending = (await held()).filter((e) => e.seq === 2)
+        // A, which left, stays; B goes.
+        expect(pending.map((e) => e.leafHash)).toEqual([
+          receiptLeafHex(sent!.receipt),
+        ])
+      })
   })
 }
