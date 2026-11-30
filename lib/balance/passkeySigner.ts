@@ -127,19 +127,40 @@ export function createPasskeyBalanceSigner(
     kind: 'passkey',
     address: o.account,
     approve(req: PreparedBalanceCall): Promise<SignedBalanceCall> {
-      try {
-        return approve(o, req)
-      } catch (error) {
-        return Promise.reject(error)
-      }
+      return approvePasskeyRequest(o, req)
     },
+  }
+}
+
+/**
+ * What the passkey signer reads of a prepared request: a balance call, or
+ * an article's registration (`lib/passkey/turnOnTips.ts`). Nothing else of
+ * the server's answer reaches the signature.
+ */
+export type PasskeyRequest = Pick<
+  PreparedBalanceCall,
+  'requestId' | 'clock' | 'maxTime' | 'payload'
+>
+
+/**
+ * The same approval for any request the check has a rule for. Called from
+ * the tap with nothing awaited before it; it rejects, never throws.
+ */
+export function approvePasskeyRequest(
+  o: PasskeySignerOptions,
+  req: PasskeyRequest
+): Promise<SignedBalanceCall> {
+  try {
+    return approve(o, req)
+  } catch (error) {
+    return Promise.reject(error)
   }
 }
 
 /** Synchronous up to the WebAuthn call. */
 function approve(
   o: PasskeySignerOptions,
-  req: PreparedBalanceCall
+  req: PasskeyRequest
 ): Promise<SignedBalanceCall> {
   if (req.payload.kind !== 'auth' || req.payload.entries.length !== 1) {
     refused('ENTRY_SHAPE')
