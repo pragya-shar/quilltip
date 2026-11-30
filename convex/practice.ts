@@ -1077,14 +1077,13 @@ async function sendGrant(
       if (granted === false) {
         throw new ConvexError({
           code: 'PRACTICE_ACCOUNT_IN_USE',
-          message:
-            'This account is already in use, so practice money cannot start on it.',
+          message: 'Practice money is not available for this account.',
         })
       }
       throw new ConvexError({
         code: 'PRACTICE_RETRY_LATER',
         message:
-          'Practice money could not be checked right now. Try again later.',
+          'Practice money could not be checked right now. Nothing was sent.',
       })
     }
     if (keyCap) {

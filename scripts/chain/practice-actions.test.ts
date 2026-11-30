@@ -2764,8 +2764,7 @@ describe('a first grant closed as unknown: the reader tries again, and the Tab d
     const g = await first(s.as)
     expect(g).toEqual({
       code: 'PRACTICE_ACCOUNT_IN_USE',
-      message:
-        'This account is already in use, so practice money cannot start on it.',
+      message: 'Practice money is not available for this account.',
       value: null,
     })
     expect(node.sent).toEqual([])
