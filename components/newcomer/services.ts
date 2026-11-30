@@ -36,6 +36,9 @@ export type Prepared = {
    * (the money layer's own check). 'no': this tip needs a wallet, and the
    * sheet says so before any passkey. Absent means 'yes'. */
   keys?: 'yes' | 'no'
+  /** A passkey made in this tab whose answer was lost (kept across a
+   * reload): no new passkey; the sheet offers the sign-in with this one. */
+  lost?: CreatedPasskey
 }
 
 /** Opaque to the sheet: what `openAccount` needs. */
@@ -52,6 +55,17 @@ export type DeviceKey = { publicKey: string; extractable: boolean }
  * is already on another browser (its key is not this one's).
  * 'phones-today': practice money already went to two new phones today. */
 export type GiftRefusal =
+  /** The practice treasury is low (no day is named: it refills on no
+   * schedule the reader sees). */
+  | 'empty'
+  /** The account's deploy failed with no retry left. */
+  | 'account-failed'
+  /** Practice money does not go to this account (after a proven conflict
+   * moved it, for an account the sheet made). Final. */
+  | 'not-passkey'
+  /** The session is older than the grant allows: a passkey sign-in, then
+   * the grant once more. */
+  | 'sign-in-again'
   | 'run-out'
   | 'had-today'
   | 'phones-today'
@@ -81,12 +95,29 @@ export type NewcomerFailure =
   | 'second-tab' // another tab is already making this account
   | 'accounts-paused' // new accounts are paused on the server
   | 'not-recognized' // signInWithPasskey: the account never opened
+  /** No passkey now, before the prompt: `busy` says which limit. */
+  | 'busy'
+  /** After the prompt: a passkey was saved and no account was made (this
+   * network's account limit). Final for this passkey. */
+  | 'network-full'
+  /** signInWithPasskey: no account yet while a late answer may still make
+   * it; try again at `retryAt`. */
+  | 'not-yet'
+  /** signInWithPasskey: the account exists, with a passkey that is not on
+   * this device. */
+  | 'account-elsewhere'
   | 'failed' // anything else
+
+/** Which limit made `busy`: this network's accounts, this network's
+ * requests, or everyone's. */
+export type BusyCause = 'network' | 'requests' | 'shared'
 
 export class NewcomerError extends Error {
   constructor(
     readonly kind: NewcomerFailure,
-    cause?: unknown
+    cause?: unknown,
+    /** `busy`: which limit; `not-yet`: when to try again (ms). */
+    readonly detail: { busy?: BusyCause; retryAt?: number } = {}
   ) {
     super(kind, cause === undefined ? undefined : { cause })
     this.name = 'NewcomerError'
@@ -120,6 +151,12 @@ export interface NewcomerServices extends PracticeKeyServices {
    * registration was sent once more and still had no answer, or ran out of
    * time. Without it, Try again then tries nothing. */
   signInWithPasskey?(passkey: CreatedPasskey): Promise<OpenedAccount>
+  /** Whether this browser's passkey sheet can offer a nearby phone (the
+   * QR route) for a passkey that is not on this device. */
+  nearbyPhone?(): boolean
+  /** After the account's deploy failed with no retry left: asks the
+   * server to deploy it once more (no prompt). */
+  retryAccount?(): Promise<void>
   /** The prepared challenge is no longer needed (the sheet closed). */
   dispose?(prepared: Prepared['create']): void
   /** This browser's key, from the store the money layer signs with: the
@@ -158,6 +195,11 @@ let loading: Promise<NewcomerServices> | null = null
 export function installNewcomerServices(services: NewcomerServices | null) {
   installed = services
   loading = null
+}
+
+/** Whether a fixture or a test installed its own services. */
+export function servicesInstalled(): boolean {
+  return installed !== null
 }
 
 /** The services: installed ones, else the live ones (loaded once). */

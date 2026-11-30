@@ -32,6 +32,11 @@ export type StartNote =
   | 'lost'
   /** The passkey's registration ran out of time: a new one is needed. */
   | 'timed-out'
+  /** No passkey now, before the prompt: which limit (the primary asks
+   * again). */
+  | 'busy-network'
+  | 'busy-requests'
+  | 'busy-shared'
 
 /** What the sheet shows. */
 export type View =
@@ -55,6 +60,14 @@ export type View =
    * another article or line): nothing is sent from this press. */
   | { name: 'still-opening' }
   | { name: 'refused'; reason: Refusal }
+  /** After the prompt: a passkey was saved, no account was made (this
+   * network's account limit). */
+  | { name: 'network-full' }
+  /** The sign-in with the saved passkey found no account yet while a late
+   * answer may still make it: Try again at `retryAt`, never a new passkey. */
+  | { name: 'account-wait'; retryAt: number }
+  /** The account exists with a passkey that is not on this device. */
+  | { name: 'account-elsewhere' }
   /** The sheet is closed; the tip bar shows the rest. */
   | { name: 'away' }
 
@@ -141,6 +154,8 @@ export function createFlow(deps: Deps) {
   let accountExpired = false
   /** This passkey's registration was sent once more after no answer. */
   let resent = false
+  /** The account's deploy was asked for once more after it failed. */
+  let accountRetried = false
   /** The sheet is closed (dismissed, not reopened). */
   let closed = false
   /** A signed-in reader whose practice money never started: the start
@@ -265,8 +280,28 @@ export function createFlow(deps: Deps) {
     return preparing
   }
 
+  /** Why prepare() failed, as the start sheet says it. */
+  const prepareNote = (error: unknown): StartNote => {
+    if (error instanceof NewcomerError && error.kind === 'busy')
+      return error.detail.busy === 'requests'
+        ? 'busy-requests'
+        : error.detail.busy === 'shared'
+          ? 'busy-shared'
+          : 'busy-network'
+    return 'offline'
+  }
+
   /** The start sheet, or what stands in for it before the press. */
   const showStart = (note: StartNote | null) => {
+    // A passkey made before a reload whose answer was lost: never a new
+    // one; the sign-in with it finds out.
+    if (prepared?.lost && !passkey && !signedInStart) {
+      passkey = prepared.lost
+      accountUnknown = true
+      resent = true
+      set({ name: 'account-failed', reason: 'unknown' })
+      return
+    }
     if (prepared?.keys === 'no') {
       set({ name: 'no-gift', why: 'key' })
       return
@@ -448,6 +483,8 @@ export function createFlow(deps: Deps) {
       (accountExpired || resent) &&
       Boolean(passkey) &&
       Boolean(services.signInWithPasskey),
+    /** Whether the account's one retry was spent. */
+    accountRetried: () => accountRetried,
 
     /**
      * The sheet opened with this intent. `signedIn`: the reader is signed
@@ -508,7 +545,7 @@ export function createFlow(deps: Deps) {
       set({ name: 'preparing' })
       prepare().then(
         () => showStart(null),
-        () => set({ name: 'start', note: 'offline' })
+        (error) => set({ name: 'start', note: prepareNote(error) })
       )
     },
 
@@ -538,7 +575,7 @@ export function createFlow(deps: Deps) {
         set({ name: 'preparing' })
         prepare().then(
           () => showStart(null),
-          () => set({ name: 'start', note: 'offline' })
+          (error) => set({ name: 'start', note: prepareNote(error) })
         )
         return
       }
@@ -608,6 +645,13 @@ export function createFlow(deps: Deps) {
             set({ name: 'other-tab' })
             return
           }
+          if (kind === 'network-full') {
+            // A passkey was saved and no account made: a new challenge for
+            // a later press, and the sheet says so.
+            prepared = null
+            set({ name: 'network-full' })
+            return
+          }
           if (kind === 'expired') {
             // The challenge ran out while the sheet stood open: a new one,
             // and the reader presses again.
@@ -645,8 +689,15 @@ export function createFlow(deps: Deps) {
      * second passkey for the same try.
      */
     retry() {
-      if (view.name !== 'account-failed' && view.name !== 'refused') return
+      if (
+        view.name !== 'account-failed' &&
+        view.name !== 'refused' &&
+        view.name !== 'account-wait'
+      )
+        return
       if (view.name === 'account-failed' && view.reason === 'paused') return
+      // Not yet: the same sign-in, once its time has come.
+      if (view.name === 'account-wait' && now() < view.retryAt) return
       if (!passkey && !signedInStart) return
       if (!lock.take()) {
         set({ name: 'other-tab' })
@@ -660,6 +711,36 @@ export function createFlow(deps: Deps) {
         limitAfter()
         ui.close()
         void runGrant(runId)
+      }
+      // The account is there; the grant needs a fresh session: a sign-in
+      // with this passkey (one prompt), then the gift once more.
+      if (
+        view.name === 'refused' &&
+        view.reason === 'sign-in-again' &&
+        passkey &&
+        services.signInWithPasskey
+      ) {
+        const signing = services.signInWithPasskey(passkey)
+        set({ name: 'prompting' })
+        signing.then(go, () => {
+          lock.release()
+          set({ name: 'refused', reason: 'sign-in-again' })
+        })
+        return
+      }
+      // The account did not open: the server tries its deploy once more,
+      // then the gift. A second failure offers no further try.
+      if (view.name === 'refused' && view.reason === 'account-failed') {
+        if (accountRetried || !services.retryAccount) {
+          lock.release()
+          return
+        }
+        accountRetried = true
+        services.retryAccount().then(go, () => {
+          lock.release()
+          set({ name: 'refused', reason: 'account-failed' })
+        })
+        return
       }
       // The first call is still in flight: this try waits for it, and never
       // signs in while it may still land.
@@ -679,7 +760,7 @@ export function createFlow(deps: Deps) {
         set({ name: 'preparing' })
         prepare().then(
           () => showStart(note),
-          () => set({ name: 'start', note: 'offline' })
+          (error) => set({ name: 'start', note: prepareNote(error) })
         )
       }
       // An expired, used or twice unanswered registration may still have
@@ -718,9 +799,23 @@ export function createFlow(deps: Deps) {
           },
           (error) => {
             lock.release()
-            if (failureOf(error) === 'not-recognized') {
+            const kind = failureOf(error)
+            if (kind === 'not-recognized') {
               // It never opened: a new passkey, with a new prompt, said so.
               startAgain(expired ? 'timed-out' : 'lost')
+              return
+            }
+            if (kind === 'not-yet' && error instanceof NewcomerError) {
+              // A late answer may still make the account: the same sign-in
+              // later, never a new passkey.
+              set({
+                name: 'account-wait',
+                retryAt: error.detail.retryAt ?? now() + 60_000,
+              })
+              return
+            }
+            if (kind === 'account-elsewhere') {
+              set({ name: 'account-elsewhere' })
               return
             }
             // Cancelled or no answer: nothing changed.

@@ -1,30 +1,551 @@
+import type { ConvexReactClient } from 'convex/react'
+import { ConvexHttpClient } from 'convex/browser'
+import { api } from '@/convex/_generated/api'
+import { createPasskeyFlow, type PasskeyFlow } from '@/lib/passkey/flow'
+import type { PasskeyResult } from '@/lib/passkey/ceremony'
+import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
+import { deviceKeyFor, deviceKeyStore } from '@/lib/addMoney/deviceKey'
+import {
+  browserReservationDeps,
+  cancelReservation,
+  keysNotToReuse,
+  requestSettled,
+  reserveKey,
+  setupCheck,
+} from '@/lib/addMoney/keyReservation'
+import { renewalMessage } from '@/lib/balance/renewal'
+import { tabConfig } from '@/lib/stellar/v2/tab/config'
+import { v2Config } from '@/lib/stellar/v2/config'
+import type { SessionKeyScope } from '@/lib/stellar/v2/tab'
+import { keySupport } from '../keySupport'
 import {
   NewcomerError,
   detectSupport,
+  type BusyCause,
+  type CreatedPasskey,
+  type GiftKeyResult,
+  type GiftRefusal,
+  type GiftResult,
+  type Money,
   type NewcomerServices,
+  type OpenedAccount,
+  type Prepared,
 } from '../services'
 
+/** What the live services need from the page's React tree. */
+export type LiveDeps = {
+  /** The page's Convex client (queries and actions, signed in). */
+  convex: ConvexReactClient
+  /** Convex Auth's `signIn` from `useAuthActions`. */
+  signIn: (
+    provider: 'passkey',
+    params: Record<string, string>
+  ) => Promise<unknown>
+}
+
+let joined: LiveDeps | null = null
+let whenJoined: ((deps: LiveDeps) => void) | null = null
+const joining = new Promise<LiveDeps>((resolve) => (whenJoined = resolve))
+
 /**
- * The live services. The passkey account and the gift are built by their
- * own packages; until both are joined here, every call that needs them
- * fails as "failed" (the sheet then offers email), and the path stays off
- * in the build (`NEXT_PUBLIC_FIRST_TIP` unset), so no reader meets this.
+ * Called by the React parts that use the first tip (the sheet body, the
+ * shell's renewal call): the services' calls wait for it. The latest
+ * `signIn` wins, so a remount never keeps a stale one.
+ */
+export function joinLiveServices(deps: LiveDeps) {
+  joined = deps
+  whenJoined?.(deps)
+  whenJoined = null
+}
+
+const deps = (): Promise<LiveDeps> =>
+  joined ? Promise.resolve(joined) : joining
+
+/** A server refusal's code (`ConvexError` `data.code`), or null. */
+function codeOf(error: unknown): string | null {
+  const data = (error as { data?: unknown } | null)?.data
+  const code = (data as { code?: unknown } | null)?.code
+  return typeof code === 'string' ? code : null
+}
+
+const money = (cents: number): Money => ({
+  cents,
+  display: `$${(cents / 100).toFixed(2)}`,
+  short: cents % 100 === 0 ? `$${cents / 100}` : `$${(cents / 100).toFixed(2)}`,
+})
+
+const BUSY: Record<string, BusyCause> = {
+  PASSKEY_BUSY_NETWORK: 'network',
+  PASSKEY_BUSY_REQUESTS: 'requests',
+  PASSKEY_BUSY: 'shared',
+}
+
+/** A grant's refusal codes, as the sheet names them. Pending ones are not
+ * here: they keep the wait. */
+const REFUSED: Record<string, GiftRefusal> = {
+  PRACTICE_PAUSED: 'paused',
+  PRACTICE_NOT_READY: 'paused',
+  PRACTICE_EMPTY: 'empty',
+  PRACTICE_BUSY: 'run-out',
+  PRACTICE_CAP_REACHED: 'run-out',
+  PRACTICE_TODAY_USED: 'had-today',
+  PRACTICE_RATE_LIMITED: 'rate-limited',
+  PRACTICE_PRICE_UNAVAILABLE: 'price',
+  PRACTICE_ACCOUNT_FAILED: 'account-failed',
+  PRACTICE_NOT_PASSKEY: 'not-passkey',
+  SIGN_IN_AGAIN: 'sign-in-again',
+}
+const WAITING = new Set(['PRACTICE_PENDING', 'PRACTICE_ACCOUNT_WAITING'])
+
+/** The run a press made: its result, kept for the account step. */
+type Made = { result: PasskeyResult; flow: PasskeyFlow }
+
+type MyPasskey = {
+  account: {
+    stage: 'setting-up' | 'ready' | 'failed'
+    keyScope: { contractId: string; network: string } | null
+  } | null
+} | null
+
+/**
+ * The live services: the passkey account (`lib/passkey/flow.ts`), the
+ * practice grant (`api.practice`), and this browser's key store and its
+ * reservation (`lib/addMoney`). The path stays off in the build
+ * (`NEXT_PUBLIC_FIRST_TIP` unset) until the owner says otherwise.
  */
 export function liveServices(): NewcomerServices {
-  const notJoined = (what: string) => () =>
-    Promise.reject(
-      new NewcomerError('failed', new Error(`${what} is not joined yet`))
+  let http: ConvexHttpClient | null = null
+  const passkeyConvex = {
+    mutation: async (fn: never, args: Record<string, string>) => {
+      const { convex } = await deps()
+      http ??= new ConvexHttpClient(convex.url)
+      return http.mutation(fn, args as never)
+    },
+  }
+  const signIn = (provider: 'passkey', params: Record<string, string>) =>
+    deps().then((d) => d.signIn(provider, params))
+
+  /** One creating flow for the page; its lost passkey is kept per tab. */
+  let register: PasskeyFlow | null = null
+  const registerFlow = () =>
+    (register ??= createPasskeyFlow('register', {
+      convex: passkeyConvex as never,
+      signIn,
+    }))
+  /** One bound flow per lost passkey (its wait counts from its first
+   * answer), prepared before the tap that runs it. */
+  let bound: { id: string; flow: PasskeyFlow } | null = null
+  const boundFlow = (credentialId: string) => {
+    if (bound?.id === credentialId) return bound.flow
+    bound?.flow.dispose()
+    const flow = createPasskeyFlow('signIn', {
+      convex: passkeyConvex as never,
+      signIn,
+      credentialId,
+      kept: registerFlow().lostPasskey(),
+    })
+    void flow.prepare().catch(() => {})
+    bound = { id: credentialId, flow }
+    return flow
+  }
+
+  const myPasskey = async (): Promise<MyPasskey> => {
+    const { convex } = await deps()
+    return (await convex.query(api.passkeys.myPasskey, {})) as MyPasskey
+  }
+  /** The key's scope: the account's address from its row's creation, on
+   * this build's network only. */
+  const scopeOf = async (): Promise<SessionKeyScope> => {
+    const mine = await myPasskey()
+    const scope = mine?.account?.keyScope
+    const network = String(v2Config().network).toUpperCase()
+    if (!scope || scope.network.toUpperCase() !== network)
+      throw new NewcomerError('failed', 'device')
+    joinedAccount = scope.contractId
+    return {
+      tabContractId: tabConfig().tabContractId,
+      readerAddress: scope.contractId,
+    }
+  }
+  /** Waits until the account's stage changes from `from`, or `ms`. */
+  const stageChange = async (from: string | null, ms: number) => {
+    const { convex } = await deps()
+    return new Promise<string | null>((resolve) => {
+      const watch = convex.watchQuery(api.passkeys.myPasskey, {})
+      let stop = () => {}
+      const timer = setTimeout(() => {
+        stop()
+        resolve(from)
+      }, ms)
+      stop = watch.onUpdate(() => {
+        const now =
+          (watch.localQueryResult() as MyPasskey)?.account?.stage ?? null
+        if (now === from) return
+        clearTimeout(timer)
+        stop()
+        resolve(now)
+      })
+    })
+  }
+
+  /** The created passkey's outcome as the account step reads it. */
+  const accountOf = (result: PasskeyResult): OpenedAccount => {
+    if (result.ok) return { account: result.credentialId ?? 'passkey' }
+    const failure = result.failure
+    if (failure.kind === 'unknown') {
+      // The account may exist: the bound sign-in is made ready now, so
+      // its tap opens the system sheet at once.
+      if (result.credentialId) boundFlow(result.credentialId)
+      throw new NewcomerError('network')
+    }
+    if (failure.kind === 'refused') {
+      if (failure.code === 'ACCOUNTS_PAUSED')
+        throw new NewcomerError('accounts-paused')
+      if (failure.code === 'CHALLENGE_EXPIRED')
+        throw new NewcomerError('expired')
+    }
+    throw new NewcomerError(
+      failure.kind === 'offline' ? 'network' : 'failed',
+      failure
     )
+  }
+
   return {
     support: () => detectSupport(),
-    prepare: notJoined('The passkey account'),
-    createPasskey: notJoined('The passkey account'),
-    openAccount: notJoined('The passkey account'),
-    deviceKey: notJoined('The device key'),
-    grantGift: notJoined('The gift'),
-    registerGiftKey: notJoined('The gift'),
-    giftKey: notJoined('The gift'),
-    account: () => null,
-    forgetGiftKey: () => Promise.resolve(),
+
+    async prepare(): Promise<Prepared> {
+      const { convex } = await deps()
+      const flow = registerFlow()
+      const [challenge, offer, terms, keys] = await Promise.all([
+        flow.prepare().catch((error) => {
+          const cause = BUSY[codeOf(error) ?? '']
+          if (cause) throw new NewcomerError('busy', error, { busy: cause })
+          if (codeOf(error) === 'ACCOUNTS_PAUSED')
+            throw new NewcomerError('accounts-paused', error)
+          throw new NewcomerError('network', error)
+        }),
+        convex.query(api.practiceOffer.offer, {}),
+        convex.query(api.balance.publicTipTerms, {}),
+        keySupport(),
+      ])
+      void challenge
+      const lost = flow.lostCredential()
+      const gift = offer.mode === 'grant' ? money(offer.giftCents) : money(0)
+      return {
+        create: flow,
+        // No per-tip figure or no gift: no first tip with a passkey now.
+        mode: offer.mode === 'grant' && terms ? 'grant' : 'none',
+        gift,
+        perTip: money(terms?.perTipCents ?? 0),
+        keys,
+        ...(lost ? { lost: { passkey: { lost } } } : {}),
+      }
+    },
+
+    createPasskey(create): Promise<CreatedPasskey> {
+      const flow = create as PasskeyFlow
+      // The system prompt: the first thing this call does.
+      const started = flow.run()
+      if (!started) return Promise.reject(new NewcomerError('expired'))
+      return started.then((result): CreatedPasskey => {
+        if (result.ok || result.failure.kind === 'unknown')
+          return { passkey: { result, flow } satisfies Made }
+        const failure = result.failure
+        if (failure.kind === 'cancelled') throw new NewcomerError('cancelled')
+        if (failure.kind === 'unsupported')
+          throw new NewcomerError('unsupported')
+        if (failure.kind === 'offline') throw new NewcomerError('network')
+        if (failure.code === 'PASSKEY_NETWORK_FULL')
+          throw new NewcomerError('network-full')
+        const cause = BUSY[failure.code]
+        if (cause) throw new NewcomerError('busy', failure, { busy: cause })
+        if (failure.code === 'ACCOUNTS_PAUSED')
+          throw new NewcomerError('accounts-paused')
+        if (failure.code === 'CHALLENGE_EXPIRED')
+          throw new NewcomerError('expired')
+        throw new NewcomerError('failed', failure)
+      })
+    },
+
+    async openAccount(passkey): Promise<OpenedAccount> {
+      const made = passkey.passkey as Made | { lost: string }
+      if ('lost' in made) throw new NewcomerError('network')
+      // The first answer is the press's own; a second call is the one
+      // resend while the challenge lasts (the flow's own rule).
+      if (made.result.ok || made.result.failure.kind !== 'unknown')
+        return accountOf(made.result)
+      if (!openedOnce.has(made)) {
+        openedOnce.add(made)
+        return accountOf(made.result)
+      }
+      const again = made.flow.run()
+      if (!again) throw new NewcomerError('network')
+      made.result = await again
+      return accountOf(made.result)
+    },
+
+    signInWithPasskey(passkey): Promise<OpenedAccount> {
+      const made = passkey.passkey as Made | { lost: string }
+      const credentialId = 'lost' in made ? made.lost : made.result.credentialId
+      if (!credentialId) return Promise.reject(new NewcomerError('failed'))
+      const flow = boundFlow(credentialId)
+      // The system prompt: the first thing this call does.
+      const started = flow.run()
+      if (!started) {
+        // Its challenge is not here yet: the tap asks again.
+        void flow.prepare().catch(() => {})
+        return Promise.reject(new NewcomerError('cancelled'))
+      }
+      return started.then(async (result): Promise<OpenedAccount> => {
+        if (result.ok) return { account: credentialId }
+        if (result.notYet)
+          throw new NewcomerError('not-yet', result, {
+            retryAt: result.retryAt,
+          })
+        if (result.noAccount) {
+          registerFlow().forgetLost(result)
+          throw new NewcomerError('not-recognized')
+        }
+        if (result.failure.kind === 'cancelled') {
+          // A passkey that is not on this device can only be cancelled:
+          // the server says what became of it.
+          const outcome = await registerFlow()
+            .checkLost()
+            .catch(() => null)
+          if (outcome?.outcome === 'none') {
+            registerFlow().forgetLost(outcome)
+            throw new NewcomerError('not-recognized')
+          }
+          if (outcome?.outcome === 'wait')
+            throw new NewcomerError('not-yet', outcome, {
+              retryAt: Date.now() + outcome.retryInMs,
+            })
+          if (outcome?.outcome === 'account')
+            throw new NewcomerError('account-elsewhere')
+          throw new NewcomerError('cancelled')
+        }
+        throw new NewcomerError('network', result.failure)
+      })
+    },
+
+    nearbyPhone: () => nearby,
+
+    async retryAccount() {
+      const { convex } = await deps()
+      await convex.mutation(api.passkeyAccountStore.retryMyAccount, {})
+    },
+
+    dispose(create) {
+      ;(create as PasskeyFlow | null)?.dispose()
+    },
+
+    async deviceKey() {
+      const scope = await scopeOf()
+      const reservation = browserReservationDeps()
+      const bound = async () => new Set<string>()
+      const check = await setupCheck(
+        reservation,
+        scope.tabContractId,
+        scope.readerAddress,
+        bound
+      )
+      if (check !== 'free') throw new NewcomerError('failed', 'device')
+      return deviceKeyFor(
+        scope,
+        deviceKeyStore(),
+        keysNotToReuse(reservation, scope.tabContractId, scope.readerAddress)
+      )
+    },
+
+    async grantGift({ devicePublicKey }): Promise<GiftResult> {
+      const { convex } = await deps()
+      const scope = await scopeOf()
+      const reservation = browserReservationDeps()
+      const reserved = await reserveKey(reservation, {
+        tab: scope.tabContractId,
+        reader: scope.readerAddress,
+        source: scope.readerAddress,
+        request: {
+          publicKey: devicePublicKey,
+          hash: `grant:${devicePublicKey}`,
+          maxTime: Math.floor(Date.now() / 1000) + 10 * 60,
+        },
+        bound: async () => new Set<string>(),
+      })
+      if (reserved !== 'reserved' && reserved !== 'sent-elsewhere')
+        return { ok: false, reason: 'device' as GiftRefusal }
+      try {
+        await convex.action(api.practice.grantFirst, { devicePublicKey })
+        requestSettled(reservation, devicePublicKey, 'SUCCESS')
+        return { ok: true }
+      } catch (error) {
+        const code = codeOf(error)
+        if (code && WAITING.has(code)) {
+          // Nothing is asked on a timer: the next ask waits for the
+          // account's stage to change, or a bound.
+          const from = (await myPasskey())?.account?.stage ?? null
+          await stageChange(from, 30_000)
+          return { ok: 'pending' }
+        }
+        const reason = code ? REFUSED[code] : undefined
+        if (reason) {
+          cancelReservation(
+            reservation,
+            scope.tabContractId,
+            scope.readerAddress,
+            devicePublicKey
+          )
+          return { ok: false, reason }
+        }
+        // No answer: not a refusal; the flow asks again with this key.
+        throw error
+      }
+    },
+
+    async registerGiftKey(): Promise<GiftKeyResult> {
+      const { convex } = await deps()
+      const scope = await scopeOf()
+      const store = deviceKeyStore()
+      const session = (await convex.query(api.balance.session, {})) as {
+        devices?: {
+          keyId: number
+          publicKey: string | null
+          granted: boolean
+          revoked: boolean
+        }[]
+      } | null
+      const held = await store.list(scope)
+      const heldKeys = new Set(held.map((k) => k.info.publicKey.toLowerCase()))
+      const previous = (session?.devices ?? []).find(
+        (d) =>
+          d.granted &&
+          !d.revoked &&
+          d.publicKey &&
+          heldKeys.has(d.publicKey.toLowerCase())
+      )
+      const next = await deviceKeyFor(
+        scope,
+        store,
+        keysNotToReuse(
+          browserReservationDeps(),
+          scope.tabContractId,
+          scope.readerAddress
+        )
+      )
+      let renewal:
+        | { replaces: number; nonce: string; signature: string }
+        | undefined
+      if (previous?.publicKey) {
+        const { nonce } = await convex.mutation(
+          api.practiceStore.renewalChallenge,
+          {}
+        )
+        const key = await store.getByPublicKey(scope, previous.publicKey)
+        if (key) {
+          const signed = await key.sign(
+            renewalMessage({
+              passphrase: tabConfig().networkPassphrase,
+              reader: scope.readerAddress,
+              replaces: previous.keyId,
+              newKey: next.publicKey,
+              nonce,
+            })
+          )
+          renewal = {
+            replaces: previous.keyId,
+            nonce,
+            signature: [...signed]
+              .map((b) => b.toString(16).padStart(2, '0'))
+              .join(''),
+          }
+        }
+      }
+      try {
+        await convex.action(api.practice.grantKey, {
+          devicePublicKey: next.publicKey,
+          ...(renewal ? { renewal } : {}),
+        })
+        return { ok: true }
+      } catch (error) {
+        const code = codeOf(error)
+        if (code === 'PRACTICE_NO_GIFT' || code === 'PRACTICE_NOT_STARTED')
+          return { ok: 'none' }
+        if (code === 'PRACTICE_TODAY_USED')
+          return { ok: false, reason: 'phones-today' }
+        if (code && WAITING.has(code)) return { ok: 'pending' }
+        const reason = code ? REFUSED[code] : undefined
+        if (reason) return { ok: false, reason }
+        throw error
+      }
+    },
+
+    async giftKey() {
+      const { convex } = await deps()
+      const scope = await scopeOf()
+      const session = (await convex.query(api.balance.session, {})) as {
+        devices?: {
+          publicKey: string | null
+          granted: boolean
+          revoked: boolean
+          validUntilLedger: number
+        }[]
+        ledger?: { sequence: number; closedAt: number } | null
+      } | null
+      const held = await deviceKeyStore().list(scope)
+      const heldKeys = new Set(held.map((k) => k.info.publicKey.toLowerCase()))
+      const granted = (session?.devices ?? []).find(
+        (d) =>
+          d.granted &&
+          !d.revoked &&
+          d.publicKey &&
+          heldKeys.has(d.publicKey.toLowerCase())
+      )
+      if (!granted) return { held: false }
+      const ledger = session?.ledger
+      // About five seconds a ledger, from the server's latest one.
+      const endsAt = ledger
+        ? ledger.closedAt + (granted.validUntilLedger - ledger.sequence) * 5_000
+        : 0
+      return { held: true, endsAt }
+    },
+
+    account: () => joinedAccount,
+
+    async forgetGiftKey() {
+      forgetLostPasskey()
+      // This browser's keys for the account it last read: the next person
+      // here never signs with them.
+      const reader = joinedAccount
+      joinedAccount = null
+      if (!reader) return
+      const scope = {
+        tabContractId: tabConfig().tabContractId,
+        readerAddress: reader,
+      }
+      const store = deviceKeyStore()
+      for (const key of await store.list(scope))
+        await store.forget(scope, key.info.publicKey)
+    },
   }
 }
+
+/** One answer per made passkey: the press's own, then the one resend. */
+const openedOnce = new WeakSet<object>()
+
+/** The signed-in account this browser's practice mark is tied to. */
+let joinedAccount: string | null = null
+
+/** Whether the passkey sheet can offer a nearby phone (read once). */
+let nearby = false
+void (async () => {
+  try {
+    const caps = await (
+      globalThis.PublicKeyCredential as unknown as {
+        getClientCapabilities?: () => Promise<Record<string, boolean>>
+      }
+    )?.getClientCapabilities?.()
+    nearby = caps?.hybridTransport === true
+  } catch {
+    nearby = false
+  }
+})()

@@ -1,7 +1,7 @@
 'use client'
 
 import '../newcomer.css'
-import { use, useEffect, useMemo, useSyncExternalStore } from 'react'
+import { use, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { parseIntent } from '@/lib/auth/intent'
 import { registerAfterSignIn } from '@/lib/auth/afterSignIn'
 import { afterSignInSheet } from '@/components/signin/afterSignInSheet'
@@ -17,7 +17,11 @@ import type { TipIntent, View } from '../flow'
 import { pageFlow } from '../pageFlow'
 import { practiceHereAfterSignIn } from '../practiceHere'
 import { InAppBrowser } from '../InAppBrowser'
-import { newcomerServices } from '../services'
+import { newcomerServices, servicesInstalled } from '../services'
+import dynamic from 'next/dynamic'
+
+/** The live services' hand-over from React: only with the live services. */
+const LiveBridge = dynamic(() => import('../live/LiveBridge'), { ssr: false })
 import { words } from '../words'
 
 export type FirstTipProps =
@@ -68,10 +72,16 @@ const short = (amount: { display: string; short?: string }) =>
  * the wait and the result. It comes back only when something stopped the
  * tip, and then says that nothing was sent.
  */
-export default function FirstTipBody({
-  props,
-  close,
-}: SheetBodyProps<FirstTipProps>) {
+export default function FirstTipBody(body: SheetBodyProps<FirstTipProps>) {
+  return (
+    <>
+      {servicesInstalled() ? null : <LiveBridge />}
+      <FirstTipView {...body} />
+    </>
+  )
+}
+
+function FirstTipView({ props, close }: SheetBodyProps<FirstTipProps>) {
   const pressed = useMemo(() => {
     try {
       const parsed = parseIntent(props?.intent)
@@ -347,7 +357,117 @@ export default function FirstTipBody({
         </div>
       )
 
+    case 'account-wait':
+      return (
+        <AccountWait
+          retryAt={view.retryAt}
+          tip={tip}
+          onRetry={flow.retry}
+          onClose={close}
+        />
+      )
+
+    case 'account-elsewhere':
+      return (
+        <div className="qt-newcomer" data-view="account-elsewhere">
+          <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
+            {words.readyTitle}
+          </h3>
+          <p className="qt-newcomer__notice">{words.elsewhere}</p>
+          <div className="qt-newcomer__actions">
+            <Button variant="primary" size="l" block onClick={close}>
+              {words.keepReading}
+            </Button>
+            {/* A sign-in with no passkey named: the system may offer a
+                nearby phone, where this browser has that route. */}
+            {live.nearbyPhone?.() ? (
+              <Button
+                variant="quiet"
+                size="l"
+                block
+                icon={FingerprintIcon}
+                onClick={() => {
+                  close()
+                  openSignIn(pressed ?? undefined)
+                }}
+              >
+                {words.signInPasskey}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      )
+
+    case 'network-full':
+      return (
+        <div className="qt-newcomer" data-view="network-full">
+          <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
+            {words.accountFailedTitle}
+          </h3>
+          <p className="qt-newcomer__notice">{words.networkFull}</p>
+          <div className="qt-newcomer__actions">
+            <Button variant="primary" size="l" block onClick={close}>
+              {words.keepReading}
+            </Button>
+          </div>
+        </div>
+      )
+
     case 'refused': {
+      // The account's deploy failed: one Try again (the server deploys it
+      // once more), then only Keep reading.
+      if (view.reason === 'account-failed')
+        return (
+          <div className="qt-newcomer" data-view="refused">
+            <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
+              {words.accountFailedTitle}
+            </h3>
+            <p className="qt-newcomer__notice">
+              {words.refused['account-failed']}
+            </p>
+            <div className="qt-newcomer__actions">
+              {flow.accountRetried() ? null : (
+                <Button variant="primary" size="l" block onClick={flow.retry}>
+                  {words.tryAgain}
+                </Button>
+              )}
+              <Button
+                variant={flow.accountRetried() ? 'primary' : 'quiet'}
+                size="l"
+                block
+                onClick={close}
+              >
+                {words.keepReading}
+              </Button>
+            </div>
+          </div>
+        )
+      // The account is there; this tip needs a fresh sign-in.
+      if (view.reason === 'sign-in-again')
+        return (
+          <div className="qt-newcomer" data-view="refused">
+            <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
+              {words.readyTitle}
+            </h3>
+            <p className="qt-newcomer__notice">
+              {words.refused['sign-in-again']}
+            </p>
+            <div className="qt-newcomer__actions">
+              <Button
+                variant="primary"
+                size="l"
+                block
+                icon={FingerprintIcon}
+                onClick={flow.retry}
+              >
+                {words.signInAndTip(tip)}
+              </Button>
+              <Button variant="quiet" size="l" block onClick={close}>
+                {words.keepReading}
+              </Button>
+            </div>
+          </div>
+        )
       // Nothing to add or retry here: the next tip press brings the way on
       // (practice money on another phone: this phone gets its key on that
       // press, with no prompt).
@@ -355,7 +475,9 @@ export default function FirstTipBody({
         view.reason === 'device' ||
         view.reason === 'elsewhere' ||
         view.reason === 'rate-limited' ||
-        view.reason === 'price'
+        view.reason === 'price' ||
+        view.reason === 'empty' ||
+        view.reason === 'not-passkey'
       )
         return (
           <div className="qt-newcomer" data-view="refused">
@@ -440,7 +562,10 @@ export default function FirstTipBody({
     case 'away':
     default: {
       const note = view.name === 'start' ? view.note : null
-      const offlineFirst = note === 'offline' && !flow.prepared()
+      // No challenge yet (offline, or a limit): the primary asks again.
+      const offlineFirst =
+        (note === 'offline' || Boolean(note?.startsWith('busy-'))) &&
+        !flow.prepared()
       const waiting = view.name === 'preparing' || view.name === 'prompting'
       // Above what a first tip can be (an old link, a stale tab): the
       // amount stays as asked, the primary is off, and one sentence says
@@ -483,21 +608,27 @@ export default function FirstTipBody({
               className="qt-newcomer__note"
               role="status"
             >
-              {note
-                ? words[
-                    note === 'cancelled'
-                      ? 'cancelled'
-                      : note === 'failed'
-                        ? 'createFailed'
-                        : note === 'exists'
-                          ? 'exists'
-                          : note === 'lost'
-                            ? 'lost'
-                            : note === 'timed-out'
-                              ? 'timedOut'
-                              : 'offline'
-                  ]
-                : ''}
+              {note === 'busy-network'
+                ? words.busy.network
+                : note === 'busy-requests'
+                  ? words.busy.requests
+                  : note === 'busy-shared'
+                    ? words.busy.shared
+                    : note
+                      ? words[
+                          note === 'cancelled'
+                            ? 'cancelled'
+                            : note === 'failed'
+                              ? 'createFailed'
+                              : note === 'exists'
+                                ? 'exists'
+                                : note === 'lost'
+                                  ? 'lost'
+                                  : note === 'timed-out'
+                                    ? 'timedOut'
+                                    : 'offline'
+                        ]
+                      : ''}
             </p>
             <Button
               variant="primary"
@@ -539,4 +670,56 @@ export default function FirstTipBody({
       )
     }
   }
+}
+
+/**
+ * The sign-in with the saved passkey found no account yet, while a late
+ * answer may still make it: the same sign-in once its time has come. No
+ * countdown; the change is said once, politely.
+ */
+function AccountWait({
+  retryAt,
+  tip,
+  onRetry,
+  onClose,
+}: {
+  retryAt: number
+  tip: string
+  onRetry: () => void
+  onClose: () => void
+}) {
+  const [ready, setReady] = useState(() => Date.now() >= retryAt)
+  useEffect(() => {
+    if (ready) return
+    const id = setTimeout(() => setReady(true), retryAt - Date.now())
+    return () => clearTimeout(id)
+  }, [ready, retryAt])
+  return (
+    <div className="qt-newcomer" data-view="account-wait">
+      <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
+        {words.accountFailedTitle}
+      </h3>
+      <p className="qt-newcomer__notice">
+        {words.notYetLead}
+        <span role="status" aria-live="polite">
+          {ready ? words.notYetNow : words.notYetWait}
+        </span>
+      </p>
+      <div className="qt-newcomer__actions">
+        <Button
+          variant="primary"
+          size="l"
+          block
+          icon={FingerprintIcon}
+          unavailable={ready ? undefined : words.notYetWait.trim()}
+          onClick={onRetry}
+        >
+          {words.signInAndTip(tip)}
+        </Button>
+        <Button variant="quiet" size="l" block onClick={onClose}>
+          {words.keepReading}
+        </Button>
+      </div>
+    </div>
+  )
 }
