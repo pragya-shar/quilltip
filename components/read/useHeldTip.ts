@@ -9,14 +9,14 @@ import {
   useSyncExternalStore,
 } from 'react'
 import type { TipPhase } from '@/hooks/read/payments'
-import { targetKey } from '@/lib/payments/target'
+import type { TipTarget } from '@/lib/payments/types'
 import { paymentsStore } from '@/lib/payments/store'
 import type { LiveTipValue } from './LiveTip'
 
 /** A tip on its way, with what it was for and whose it was. */
 type OnTheWay = {
   state: TipPhase
-  /** The target it was sent for (`targetKey`), when the control named one. */
+  /** The target it was sent for (`heldKeyOf`), when the control named one. */
   target: string | null
   /** The reader's session (`<userId>|<sessionId>`) when it was held. */
   pair: string | null
@@ -34,6 +34,16 @@ const noSession = () => null
  * change of account or session, lets it go, so the bar never stays stuck
  * on a tip that is not this control's, nor shows one reader another's.
  */
+/** The target a tip was sent for, as the bar tells targets apart (as
+ * `targetsShown` does): the article, and the line by its offsets. Built
+ * here, so no payments code beyond the store and its types loads with the
+ * page. */
+function heldKeyOf(target: TipTarget): string {
+  return target.kind === 'passage'
+    ? `${target.articleId}:${target.passage.startOffset}-${target.passage.endOffset}`
+    : `${target.articleId}:article`
+}
+
 export function useHeldTip(report: (value: LiveTipValue | null) => void) {
   const onTheWay = useRef<OnTheWay | null>(null)
   const [phase, setPhase] = useState<TipPhase | null>(null)
@@ -55,7 +65,7 @@ export function useHeldTip(report: (value: LiveTipValue | null) => void) {
       report(value)
       if (!value) return
       const state = value.tip.state
-      const target = value.tip.target ? targetKey(value.tip.target) : null
+      const target = value.tip.target ? heldKeyOf(value.tip.target) : null
       const pair = sessionOf()
       if (state.phase !== 'idle') setPhase(null)
       else if (onTheWay.current) {

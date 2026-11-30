@@ -26,7 +26,7 @@ import { useBalanceReading } from '@/shell/balance'
 import { EARLY_PRESS_LIMIT_MS, useEarlyPress } from '@/hooks/read/useEarlyPress'
 import { takeEarlyTip } from '@/shell/earlyTip'
 // The store only (a first load may hold it): the session a press is made in.
-import { formatMoney } from '@/lib/payments/money'
+import { labelAmount } from '@/system/money/tip'
 import { paymentsStore } from '@/lib/payments/store'
 // The target key alone (no runtime): which target a controller sends for.
 import { targetsShown } from './targetsShown'
@@ -687,7 +687,7 @@ export function TipBar({
   } else if (heldPhase && heldPhase.phase !== 'idle' && 'amount' in heldPhase) {
     held = (
       <p className="qt-read__dock-line qt-read__dock-retry" aria-busy="true">
-        {CHECKING_WORDS} {formatMoney(heldPhase.amount.cents, { short: true })}.{' '}
+        {CHECKING_WORDS} {labelAmount(heldPhase.amount)}.{' '}
         {liveFailed && !live ? (
           // Reloads the bar's code only: never a second tip.
           <button type="button" className="qt-read__chip" onClick={onRetryLive}>
@@ -950,7 +950,7 @@ export function TipBar({
       return
     }
     setSaid(
-      `Sent ${formatMoney(state.amount.cents, { short: true })}. You tipped ${article.writer.firstName}.`
+      `Sent ${labelAmount(live ? live.short(state.amount) : state.amount)}. You tipped ${article.writer.firstName}.`
     )
     // Once per accepted tip.
     // eslint-disable-next-line react-hooks/exhaustive-deps
