@@ -28,6 +28,13 @@ function validate(name: string, bio: string, changed: Changed): Errors {
 /**
  * Display name and bio. Saves optimistically: the header and writer page show
  * the new values at once and roll back if the server rejects them.
+ *
+ * `initialName` and `initialBio` are the live values of the account
+ * (`getCurrentUser`). A field the reader has not edited shows the live value
+ * and follows it when the row changes elsewhere; an edited field keeps the
+ * edit. A save checks and sends each field that differs from the live value,
+ * and only those, so a name stored when sign-up allowed 80 characters does
+ * not block saving the bio (#953).
  */
 export function ProfileDetailsForm({
   initialName,
@@ -36,18 +43,16 @@ export function ProfileDetailsForm({
   initialName: string
   initialBio: string
 }) {
-  const [name, setName] = useState(initialName)
-  const [bio, setBio] = useState(initialBio)
-  // The values the account holds. Only a field that differs from them is
-  // checked and sent, so a name stored when sign-up allowed 80 characters
-  // does not block saving the bio (#953).
-  const [saved, setSaved] = useState({
-    name: initialName.trim(),
-    bio: initialBio.trim(),
-  })
+  // The reader's edits; null shows the live value.
+  const [edits, setEdits] = useState<{
+    name: string | null
+    bio: string | null
+  }>({ name: null, bio: null })
+  const name = edits.name ?? initialName
+  const bio = edits.bio ?? initialBio
   const changedFields = (n: string, b: string): Changed => ({
-    name: n.trim() !== saved.name,
-    bio: b.trim() !== saved.bio,
+    name: n.trim() !== initialName.trim(),
+    bio: b.trim() !== initialBio.trim(),
   })
   const [errors, setErrors] = useState<Errors>({})
   const [submitted, setSubmitted] = useState(false)
@@ -76,8 +81,7 @@ export function ProfileDetailsForm({
   const bioOver = bioLength > PROFILE_BIO_MAX_LENGTH
 
   function update(field: 'name' | 'bio', value: string) {
-    if (field === 'name') setName(value)
-    else setBio(value)
+    setEdits((current) => ({ ...current, [field]: value }))
     // Reward early: once a field has shown an error, re-check as they type.
     if (submitted) {
       const nextName = field === 'name' ? value : name
@@ -95,8 +99,11 @@ export function ProfileDetailsForm({
     if (found.name) return nameRef.current?.focus()
     if (found.bio) return bioRef.current?.focus()
     if (!changed.name && !changed.bio) {
+      // Nothing differs from the account: nothing is sent, and the toast says
+      // so rather than reporting a save.
       setSubmitted(false)
-      toast.success('Profile saved')
+      setEdits({ name: null, bio: null })
+      toast('No changes to save')
       return
     }
 
@@ -106,12 +113,8 @@ export function ProfileDetailsForm({
         ...(changed.name ? { name } : {}),
         ...(changed.bio ? { bio } : {}),
       })
-      setName(name.trim())
-      setBio(bio.trim())
-      setSaved({
-        name: changed.name ? name.trim() : saved.name,
-        bio: changed.bio ? bio.trim() : saved.bio,
-      })
+      // The fields follow the live values again, which now hold the save.
+      setEdits({ name: null, bio: null })
       setSubmitted(false)
       toast.success('Profile saved')
     } catch (error) {
