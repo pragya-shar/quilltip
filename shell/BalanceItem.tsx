@@ -13,7 +13,6 @@ import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { BalanceIcon } from '@/system/icons'
 import { figureState, spokenValue } from '@/system/money/figure'
 import { useBalanceReading } from './balance'
-import { figureHold } from './figureHold'
 import { POCKET } from './navigation'
 import { warmPocket } from './pocket/loadPocket'
 import { warmPocketFrame } from './pocket/pocketFrame'
@@ -57,14 +56,6 @@ export function BalanceItem({ className }: { className: string }) {
   // neutral) instead of following the sign-in link. False on the server and
   // with no script, where the link is right.
   const held = useSyncExternalStore(noSubscribe, tokenHeld, () => false)
-  // A first tip opening its account: the slot stays, empty and still,
-  // until Sent, then shows the figure (shell/figureHold.ts). Both links stay
-  // rendered, so nothing swaps under a finger.
-  const figureHeld = useSyncExternalStore(
-    figureHold.subscribe,
-    figureHold.held,
-    () => false
-  )
   // Once auth answers, the marker the pre-paint script set from a stored
   // token follows the answer: what shows before auth (this item's word, the
   // /pocket page's prompt or balance) is right after it too.
@@ -129,9 +120,6 @@ export function BalanceItem({ className }: { className: string }) {
       ref={switcher}
       className="qt-balance-switch"
       data-session-switch=""
-      data-figure-held={figureHeld || undefined}
-      inert={figureHeld || undefined}
-      aria-hidden={figureHeld || undefined}
       onPointerDown={marker.pointerDown}
       onPointerUp={marker.pointerEnd}
       onPointerCancel={marker.pointerEnd}

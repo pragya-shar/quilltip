@@ -1,27 +1,27 @@
 /**
- * A hold on the balance figures, plugged in by whatever needs one: a
- * newcomer's first tip holds them while it is on its way (shell/firstTip.ts
- * plugs in when it loads). Until then nothing holds, and this is all a
- * page's first load carries of it.
+ * The hold on the bar's account slot while a newcomer's first tip opens its
+ * account: one attribute on the root element, which shell/shell.css reads
+ * (the slot keeps its width and shows nothing, and nothing in it can be
+ * pressed or focused). Loaded with the first tip's store
+ * (shell/firstTip.ts), so a page's first load carries none of it.
  */
 type Listener = () => void
 
+export const FIGURE_HELD_ATTR = 'data-figure-held'
+
 let held: () => boolean = () => false
-const listeners = new Set<Listener>()
-const changed = () => listeners.forEach((listener) => listener())
+
+const apply = () => {
+  if (typeof document === 'undefined') return
+  document.documentElement.toggleAttribute(FIGURE_HELD_ATTR, held())
+}
 
 export const figureHold = {
   held: () => held(),
-  subscribe(listener: Listener) {
-    listeners.add(listener)
-    return () => {
-      listeners.delete(listener)
-    }
-  },
   /** Plugs in the one hold source, told of each change by `subscribe`. */
   plug(source: () => boolean, subscribe: (listener: Listener) => unknown) {
     held = source
-    subscribe(changed)
-    changed()
+    subscribe(apply)
+    apply()
   },
 }

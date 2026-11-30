@@ -52,12 +52,14 @@ const LiveArrivalSlot = dynamic(
   { ssr: false }
 )
 
-/** A newcomer's first tip handed to this bar: loaded once one exists. */
-const FirstTipHandoff = dynamic(() => import('./FirstTipHandoff'), {
-  ssr: false,
-})
-/** A build with the first-tip path on (NEXT_PUBLIC_FIRST_TIP=passkey). */
+/** A build with the first-tip path on (NEXT_PUBLIC_FIRST_TIP=passkey). A
+ * build constant: with it off, the minifier drops every branch below that
+ * tests it, so the article's first load carries none of the first tip. */
 const FIRST_TIP = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
+/** A newcomer's first tip handed to this bar: loaded once one exists. */
+const FirstTipHandoff = FIRST_TIP
+  ? dynamic(() => import('./FirstTipHandoff'), { ssr: false })
+  : null
 const NO_FIRST_TIP: FirstTipState = { phase: 'idle' }
 
 /** The sign-in intent builders and store: loaded on a signed-out press. */
@@ -277,9 +279,10 @@ export function TipBar({
   const [newcomer, setNewcomer] = useState(NO_FIRST_TIP)
   const [firstTipOn, setFirstTipOn] = useState(false)
   const newcomerHeld =
-    newcomer.phase === 'opening' ||
-    newcomer.phase === 'ready' ||
-    newcomer.phase === 'handed'
+    FIRST_TIP &&
+    (newcomer.phase === 'opening' ||
+      newcomer.phase === 'ready' ||
+      newcomer.phase === 'handed')
 
   // Set while a handed-over press waits for the controller's first phase,
   // so the bar does not flash idle between the two.
@@ -663,7 +666,8 @@ export function TipBar({
                   amount: state.amount,
                   busy: true,
                 }
-              : newcomer.phase === 'handed' &&
+              : FIRST_TIP &&
+                  newcomer.phase === 'handed' &&
                   newcomer.detail &&
                   (state.phase === 'holding' || state.phase === 'sending')
                 ? // A first tip: the wait keeps its words until Sent.
@@ -679,7 +683,7 @@ export function TipBar({
   // amount, "Sending", and the wait's words, in both of the bar's places.
   // The view loads with the first tip (the sheet opens long before).
   const newcomerOpening =
-    newcomer.phase === 'opening' ? (
+    FIRST_TIP && newcomer.phase === 'opening' ? (
       <TipControl
         state={{
           phase: 'other',
@@ -1040,7 +1044,7 @@ export function TipBar({
           {TESTNET_SENTENCE}
         </p>
       ) : null}
-      {firstTipOn ? (
+      {FIRST_TIP && FirstTipHandoff && firstTipOn ? (
         <FirstTipHandoff
           articleId={article.id}
           onState={setNewcomer}

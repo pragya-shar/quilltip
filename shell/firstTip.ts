@@ -5,12 +5,18 @@ import {
   type FirstTipState,
 } from './firstTipState'
 import { figureHold } from './figureHold'
+import { declareSheets } from './sheets'
+import { sheets as newcomerSheets } from './sheets/newcomer'
 
 export { firstTipUnderWay, type FirstTipState }
 
 /** From the press that makes a passkey until the tip is under way. */
 let pressing = false
 let pressChanged: () => void = () => {}
+
+// The first-tip sheet is declared with the first tip's code, so no page's
+// first load carries it.
+declareSheets(newcomerSheets)
 
 // The balance figures, and the bar's account slot, wait from the press of
 // "Create a passkey and tip $1" while a first tip is on its way.

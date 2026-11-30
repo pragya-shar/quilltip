@@ -6,7 +6,6 @@
  * sheet opens. Ids are unique across packages (scripts/system/sheets.test.ts).
  */
 import type { SheetDeclaration, SheetDeclarations } from './types'
-import { sheets as newcomer } from './newcomer'
 import { sheets as ops } from './ops'
 import { sheets as pocket } from './pocket'
 import { sheets as read } from './read'
@@ -22,7 +21,6 @@ import { sheets as you } from './you'
 export type { SheetBodyProps, SheetDeclaration } from './types'
 
 export const SHEET_PACKAGES = {
-  newcomer,
   ops,
   pocket,
   read,
@@ -41,8 +39,21 @@ export const SHEET_DECLARATIONS: SheetDeclarations = Object.assign(
   ...Object.values(SHEET_PACKAGES)
 )
 
+/** Declared by code that loads after the page: a package whose sheets only
+ * one press can open (the first tip) keeps them out of every first load. */
+const later: SheetDeclarations = {}
+
+/** Adds a package's declarations once its code has loaded. */
+export function declareSheets(sheets: SheetDeclarations) {
+  for (const [id, declaration] of Object.entries(sheets)) {
+    if (SHEET_DECLARATIONS[id] || (later[id] && later[id] !== declaration))
+      throw new Error(`A sheet "${id}" is already declared`)
+    later[id] = declaration
+  }
+}
+
 export function declaredSheet(
   id: string
 ): SheetDeclaration<unknown> | undefined {
-  return SHEET_DECLARATIONS[id]
+  return SHEET_DECLARATIONS[id] ?? later[id]
 }
