@@ -29,6 +29,7 @@ import { READ_BODY_ID } from './readIds'
 import type { IslandArticle } from './readModel'
 import { TipBar, type SentTip } from './TipBar'
 import type { TipFirstPaint } from './tipFirstPaint'
+import { useBarLine } from './useBarLine'
 import { useHeldTip } from './useHeldTip'
 
 /**
@@ -81,6 +82,8 @@ export function ReaderIsland({
 
   // The chosen line, as the engine reports it.
   const [passage, setPassage] = useState<ChosenLine | null>(null)
+  // The bar's target: the chosen line, or the line a tip is in flight for.
+  const { barLine, onHoldLine } = useBarLine(passage)
   const engine = useRef<LineEngineApi>(null)
   const clear = useCallback(() => engine.current?.clear(), [])
   const holdBand = useCallback(
@@ -284,7 +287,7 @@ export function ReaderIsland({
       {/* An id that is not a document id gets no tip control. */}
       {tip.control && Live ? (
         <LiveBoundary key={liveRun} onError={liveThrew}>
-          <Live article={article} passage={passage} onLive={onLive} />
+          <Live article={article} passage={barLine} onLive={onLive} />
         </LiveBoundary>
       ) : null}
       {tip.control ? (
@@ -295,11 +298,12 @@ export function ReaderIsland({
           liveFailed={liveFailed}
           heldPhase={heldPhase}
           onRetryLive={loadLive}
-          passage={passage}
+          passage={barLine}
           kept={Boolean(keptHere)}
           keepPending={keepPending}
           onKeepChange={(next) => void onKeepChange(next)}
           onLockChange={setLocked}
+          onHoldLine={onHoldLine}
           onSent={onSent}
           arrivalArmed={arrivalArmed}
           onArrivalDone={arrivalDone}

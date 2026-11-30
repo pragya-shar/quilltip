@@ -248,12 +248,14 @@ describe('rule 1: one press, one tip, for what the button shows', () => {
     expect(sent[0]?.passage).toEqual(LINE)
   })
 
-  it('Sent returns to idle after 1600 ms', () => {
+  it('Sent returns to idle after 3 s', () => {
     const sentTip = controller({
       state: { phase: 'sent', requestId: 'r4', amount: money(100) },
     })
     render({ live: live(sentTip) })
-    act(() => vi.advanceTimersByTime(1600))
+    act(() => vi.advanceTimersByTime(2900))
+    expect(sentTip.reset).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(200))
     expect(sentTip.reset).toHaveBeenCalledTimes(1)
   })
 

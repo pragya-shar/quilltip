@@ -100,8 +100,8 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   // Checked only where it decides something: a reader this device is not
   // set up for. A key that works here needs no check.
   const deviceKind = balance.deviceKind ?? null
-  // The layer's reason, when it gives one (`deviceCause`, a newer field).
-  const deviceCause = (balance as { deviceCause?: DeviceCause }).deviceCause
+  // The layer's reason, when it gives one.
+  const deviceCause: DeviceCause = balance.deviceCause
   const needsCheck = !balance.deviceReady && deviceKind !== null
   // The answer for the device kind it was checked for: a new kind (a key
   // made, a store that opened) is checked again, and reads as checking
