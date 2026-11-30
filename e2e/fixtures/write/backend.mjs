@@ -196,13 +196,20 @@ const queries = {
       mine(s, user)
         .filter((a) => !a.published)
         .sort((a, b) => b.updatedAt - a.updatedAt)
-        .map((a) => ({
-          _id: a._id,
-          title: a.title,
-          firstLine: firstLineOf(a.content),
-          words: wordsOf(a.content),
-          updatedAt: a.updatedAt,
-        })),
+        .map((a) => {
+          // As convex/write.ts: the caller's own device id of the draft.
+          const known = [...s.clientIds].find(
+            ([key, id]) => id === a._id && key.startsWith(`${user}:`)
+          )
+          return {
+            _id: a._id,
+            title: a.title,
+            firstLine: firstLineOf(a.content),
+            words: wordsOf(a.content),
+            updatedAt: a.updatedAt,
+            ...(known ? { clientId: known[0].slice(user.length + 1) } : {}),
+          }
+        }),
       paginationOpts
     ),
   'write:deskPublished': (s, user, { paginationOpts }) => {

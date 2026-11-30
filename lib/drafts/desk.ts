@@ -13,6 +13,8 @@ export type AccountDraft = {
   firstLine: string
   words: number
   updatedAt: number
+  /** The id this draft's making device gave it (`write.deskDrafts`). */
+  clientId?: string
 }
 
 /** One draft on the desk. */
@@ -70,11 +72,22 @@ export function deskDrafts(
   const byServer = new Map(
     visible.filter((r) => r.serverId).map((r) => [r.serverId!, r])
   )
+  // This device's own copies the account may list before the device has
+  // learned their article's id: the account's row carries the id this
+  // device gave the draft. Only this device's records are matched, so a
+  // row can only meet its own copy.
+  const byClient = new Map(
+    visible.filter((r) => !r.serverId).map((r) => [r.localId, r])
+  )
   const listed = new Set<string>()
+  const joined = new Set<DraftRecord>()
   const rows: DeskDraft[] = []
   for (const draft of account ?? []) {
     listed.add(draft._id)
-    const record = byServer.get(draft._id)
+    const record =
+      byServer.get(draft._id) ??
+      (draft.clientId !== undefined ? byClient.get(draft.clientId) : undefined)
+    if (record) joined.add(record)
     if (record && hasUnsyncedWords(record)) {
       rows.push(fromRecord(record))
       continue
@@ -95,6 +108,7 @@ export function deskDrafts(
     })
   }
   for (const record of visible) {
+    if (joined.has(record)) continue
     if (record.serverId && listed.has(record.serverId)) continue
     // A record of an article the account no longer lists as a draft: shown
     // only while it holds words the account lacks.
