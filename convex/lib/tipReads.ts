@@ -25,8 +25,8 @@
  *   docs/architecture/v2/06-app-integration.md lists each figure.
  * - **Not governed here.** `verifiedTipFilter` and `isVerifiedTip`
  *   (`lib/verifiedTips.ts`: `CONFIRMED` with `verifiedAt`) are a separate
- *   rule, kept on purpose for the v1 NFT threshold, the v1 cleanup, the
- *   earnings backfill and `users.getUserStats` (whose tip fields no screen
+ *   rule, kept on purpose for the v1 NFT threshold and
+ *   `users.getUserStats` (whose tip fields no screen
  *   shows). The v2 NFT threshold is decided by the contract from
  *   `Core.article_total`, which tab tips never reach.
  * - **Amounts.** v2 base-unit amounts are the recorded on-chain values
@@ -107,7 +107,7 @@ export function contractVersionOf(tip: {
   return tip.contractVersion ?? 'v1'
 }
 
-type PaidFields = {
+export type PaidFields = {
   status: string
   verifiedAt?: number
   contractVersion?: ContractVersion

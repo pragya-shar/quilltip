@@ -5,7 +5,9 @@ import {
   normalizeBrowsePage,
   paginateReadingRoomMatches,
   rankReadingRoomWriters,
+  readingRoomRankKey,
 } from '@/convex/lib/articleBrowseSort'
+import { needsTipRanking, rankingWindow } from '@/convex/lib/browseRanking'
 import {
   READING_ROOM_HYDRATION_SIZE,
   READING_ROOM_SCAN_SIZE,
@@ -136,20 +138,37 @@ export function useReadingRoomArticles(args: ListArticlesArgs | 'skip') {
   const browse = args === 'skip' ? {} : args
   const { page, limit } = normalizeBrowsePage(browse)
   const { author, bookmarkIds, view, sort } = browse
-  const ranked = useMemo(
+  // A tip view counts the newest matches on the server by the paid rule
+  // (#818); the stored tip count is not part of the scan rows.
+  const rankIds = useMemo(
     () =>
-      results
-        ? paginateReadingRoomMatches(results, {
-            page,
-            limit,
-            author,
-            bookmarkIds,
-            view,
-            sort,
-          })
-        : undefined,
-    [results, page, limit, author, bookmarkIds, view, sort]
+      results && needsTipRanking(view ?? 'latest', sort ?? 'newest')
+        ? rankingWindow(results, readingRoomRankKey).map(
+            ({ articleId }) => articleId
+          )
+        : null,
+    [results, view, sort]
   )
+  const ranking = useQuery(
+    api.articles.getRankingOrder,
+    rankIds
+      ? { articleIds: rankIds, view: view ?? 'latest', sort: sort ?? 'newest' }
+      : 'skip'
+  )
+  const ranked = useMemo(() => {
+    if (!results || (rankIds && !ranking)) return undefined
+    const { order, featured, ...meta } = ranking ?? { order: [], featured: [] }
+    // The server ranks the window; the same function places every row.
+    return paginateReadingRoomMatches(results, {
+      page,
+      limit,
+      author,
+      bookmarkIds,
+      view,
+      sort,
+      browseOrder: { order, featured, meta },
+    })
+  }, [results, rankIds, ranking, page, limit, author, bookmarkIds, view, sort])
 
   const ids = useMemo(
     () => ranked?.slice.map(({ articleId }) => articleId),

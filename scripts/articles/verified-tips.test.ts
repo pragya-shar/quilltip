@@ -2,7 +2,7 @@
 import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
 import schema from '../../convex/schema'
-import { api, internal } from '../../convex/_generated/api'
+import { api } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import {
   confirmedTipPatch,
@@ -180,115 +180,18 @@ test('earnings summary is private to the signed-in writer', async () => {
   expect(await t.query(api.tips.getMyEarningsSummary, {})).toBeNull()
 })
 
-test('legacy cleanup is a dry run by default', async () => {
+test("an unverified tip stays in the tipper's own history", async () => {
+  // Formerly asserted after the retired v1 cleanup set the status.
   const t = newTest()
   const ids = await seed(t)
-  const legacyId = await insertArticleTip(t, ids, { status: 'CONFIRMED' })
-  await insertArticleTip(t, ids, { status: 'CONFIRMED', verifiedAt: ids.now })
-  await t.run(async ({ db }) => {
-    await db.patch(ids.articleId, { tipCount: 2, totalTipsUsd: 2 })
-    await db.patch(ids.authorId, { tipsReceivedCount: 2 })
-    await db.patch(ids.tipperId, { tipsSentCount: 2 })
+  const tipId = await insertArticleTip(t, ids, {
+    status: UNVERIFIED_TIP_STATUS,
   })
-
-  const report = await t.mutation(internal.legacyTipCleanup.run, {
-    table: 'tips',
-  })
-  expect(report.apply).toBe(false)
-  expect(report.unverified.map((row) => row.id)).toEqual([legacyId])
-  expect(report.counterChanges).toEqual(
-    expect.arrayContaining([
-      { id: ids.articleId, field: 'articles.tipCount', before: 2, after: 1 },
-      {
-        id: ids.articleId,
-        field: 'articles.totalTipsUsd',
-        before: 2,
-        after: 1,
-      },
-      {
-        id: ids.authorId,
-        field: 'users.tipsReceivedCount',
-        before: 2,
-        after: 1,
-      },
-      { id: ids.tipperId, field: 'users.tipsSentCount', before: 2, after: 1 },
-    ])
-  )
-
-  const unchanged = await t.run(async ({ db }) => ({
-    tip: await db.get(legacyId),
-    article: await db.get(ids.articleId),
-  }))
-  expect(unchanged.tip?.status).toBe('CONFIRMED')
-  expect(unchanged.article?.tipCount).toBe(2)
-})
-
-test('legacy cleanup applies once and is idempotent', async () => {
-  const t = newTest()
-  const ids = await seed(t)
-  const legacyArticleTip = await insertArticleTip(t, ids, {
-    status: 'CONFIRMED',
-  })
-  const legacyPassageTip = await insertPassageTip(t, ids, {
-    status: 'CONFIRMED',
-  })
-  await insertArticleTip(t, ids, { status: 'CONFIRMED', verifiedAt: ids.now })
-  await t.run(async ({ db }) => {
-    await db.patch(ids.articleId, { tipCount: 3, totalTipsUsd: 4 })
-    await db.patch(ids.authorId, { tipsReceivedCount: 3 })
-  })
-
-  for (const table of ['tips', 'highlightTips'] as const) {
-    const report = await t.mutation(internal.legacyTipCleanup.run, {
-      table,
-      apply: true,
-    })
-    expect(report.unverified).toHaveLength(1)
-    expect(report.isDone).toBe(true)
-  }
-
-  const after = await t.run(async ({ db }) => ({
-    articleTip: await db.get(legacyArticleTip),
-    passageTip: await db.get(legacyPassageTip),
-    article: await db.get(ids.articleId),
-    author: await db.get(ids.authorId),
-  }))
-  expect(after.articleTip?.status).toBe(UNVERIFIED_TIP_STATUS)
-  expect(after.articleTip?.failureReason).toMatch(/before server verification/)
-  expect(after.passageTip?.status).toBe(UNVERIFIED_TIP_STATUS)
-  expect(after.article).toMatchObject({ tipCount: 1, totalTipsUsd: 1 })
-  expect(after.author?.tipsReceivedCount).toBe(1)
-
-  for (const table of ['tips', 'highlightTips'] as const) {
-    const again = await t.mutation(internal.legacyTipCleanup.run, {
-      table,
-      apply: true,
-    })
-    expect(again.unverified).toEqual([])
-    expect(again.counterChanges).toEqual([])
-  }
-
-  // The tipper still sees the row in their own history.
   const tipper = t.withIdentity({ subject: `${ids.tipperId}|session` })
   const sent = await tipper.query(api.tips.getUserSentTips, {})
-  expect(
-    sent.find((tip) => tip._id === (legacyArticleTip as Id<'tips'>))?.status
-  ).toBe(UNVERIFIED_TIP_STATUS)
-})
-
-test('earnings backfill ignores unverified confirmed tips', async () => {
-  const t = newTest()
-  const ids = await seed(t)
-  await insertArticleTip(t, ids, { status: 'CONFIRMED' })
-  const page = await t.query(
-    internal.authorEarningsBackfill.confirmedTipsPage,
-    {
-      authorId: ids.authorId,
-      table: 'tips',
-      cursor: null,
-    }
+  expect(sent.find((tip) => tip._id === (tipId as Id<'tips'>))?.status).toBe(
+    UNVERIFIED_TIP_STATUS
   )
-  expect(page.tips).toEqual([])
 })
 
 const convexSources = import.meta.glob('../../convex/**/*.ts', {
@@ -296,6 +199,19 @@ const convexSources = import.meta.glob('../../convex/**/*.ts', {
   import: 'default',
   eager: true,
 }) as Record<string, string>
+
+test('no module calls the retired v1 jobs (#818)', () => {
+  for (const [path, source] of Object.entries(convexSources)) {
+    if (path.includes('/_generated/')) continue
+    expect(source, path).not.toMatch(/legacyTipCleanup|authorEarningsBackfill/)
+  }
+  expect(Object.keys(convexSources)).not.toContain(
+    '../../convex/legacyTipCleanup.ts'
+  )
+  expect(Object.keys(convexSources)).not.toContain(
+    '../../convex/authorEarningsBackfill.ts'
+  )
+})
 
 test('only confirmedTipPatch writes the CONFIRMED status', () => {
   const offenders = Object.entries(convexSources)
@@ -306,78 +222,6 @@ test('only confirmedTipPatch writes the CONFIRMED status', () => {
     )
     .map(([path]) => path)
   expect(offenders).toEqual([])
-})
-
-test('legacy cleanup is internal and never scheduled', () => {
-  const cleanup = convexSources['../../convex/legacyTipCleanup.ts']
-  expect(cleanup).toMatch(/export const run = internalMutation\(/)
-  const others = Object.entries(convexSources).filter(
-    ([path]) =>
-      !path.includes('/_generated/') && !path.endsWith('/legacyTipCleanup.ts')
-  )
-  for (const [path, source] of others) {
-    expect(source, path).not.toMatch(/legacyTipCleanup/)
-  }
-})
-
-test('legacy cleanup pages through every row and a second pass is empty', async () => {
-  const t = newTest()
-  const ids = await seed(t)
-  const legacy = []
-  for (let i = 0; i < 3; i++) {
-    legacy.push(await insertArticleTip(t, ids, { status: 'CONFIRMED' }))
-    await insertArticleTip(t, ids, {
-      status: 'CONFIRMED',
-      verifiedAt: ids.now,
-    })
-  }
-  await t.run(async ({ db }) => {
-    await db.patch(ids.articleId, { tipCount: 6, totalTipsUsd: 6 })
-    await db.patch(ids.authorId, { tipsReceivedCount: 6 })
-    await db.patch(ids.tipperId, { tipsSentCount: 6 })
-  })
-
-  const pass = async () => {
-    const found: string[] = []
-    let cursor: string | null = null
-    let pages = 0
-    for (;;) {
-      const report: {
-        unverified: { id: string }[]
-        isDone: boolean
-        continueCursor: string
-      } = await t.mutation(internal.legacyTipCleanup.run, {
-        table: 'tips',
-        apply: true,
-        pageSize: 1,
-        cursor,
-      })
-      found.push(...report.unverified.map((row) => row.id))
-      pages += 1
-      if (report.isDone) break
-      cursor = report.continueCursor
-      expect(pages).toBeLessThan(20)
-    }
-    return found
-  }
-
-  expect((await pass()).sort()).toEqual([...legacy].sort())
-  expect(await pass()).toEqual([])
-
-  const after = await t.run(async ({ db }) => ({
-    article: await db.get(ids.articleId),
-    author: await db.get(ids.authorId),
-    tipper: await db.get(ids.tipperId),
-  }))
-  expect(after.article).toMatchObject({ tipCount: 3, totalTipsUsd: 3 })
-  expect(after.author?.tipsReceivedCount).toBe(3)
-  expect(after.tipper?.tipsSentCount).toBe(3)
-
-  const nan = await t.mutation(internal.legacyTipCleanup.run, {
-    table: 'tips',
-    pageSize: Number.NaN,
-  })
-  expect(nan.isDone).toBe(true)
 })
 
 test('XLM amounts format exactly or rounded for display', () => {
