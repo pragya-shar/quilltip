@@ -53,9 +53,11 @@ const NOT_OURS: ReadonlySet<TabOutsideKind> = new Set([
  * Whether a settlement of this site's voucher on chain is one this
  * deployment sent: a `tabSettlements` row of the epoch has the event's
  * transaction hash (any status: an expired attempt can still land), or the
- * voucher is in a settlement still open (`PREPARED` or `SUBMITTED`), whose
- * hash a relayer may not have reported yet. The local-key submitter stores
- * the hash before it sends.
+ * voucher is in a settlement still open (`PREPARED` or `SUBMITTED`) that has
+ * no hash yet, as a relayer may leave it until it confirms. The local-key
+ * submitter stores the hash before it sends, so an open settlement with a
+ * hash is ours only for that hash: another transaction for the same voucher
+ * is not.
  */
 export async function settledHere(
   ctx: MutationCtx,
@@ -71,7 +73,10 @@ export async function settledHere(
   if (sent) return true
   if (!voucher.settlementId) return false
   const open = await ctx.db.get(voucher.settlementId)
-  return open?.status === 'PREPARED' || open?.status === 'SUBMITTED'
+  return (
+    (open?.status === 'PREPARED' || open?.status === 'SUBMITTED') &&
+    !open.txHash
+  )
 }
 
 export type OutsideEventFields = {

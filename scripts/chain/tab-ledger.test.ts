@@ -8918,30 +8918,68 @@ describe('tab activity not accepted here (#647)', () => {
     expect(alerts()).toHaveLength(1)
   })
 
-  it('no record while a settlement that lists the voucher is open, before a relayer reports its hash', async () => {
-    const alerts = settlerAlerts()
-    const t = convexTest(schema, modules)
-    const s = await seed(t)
-    await tip(t, s, { cents: 10 })
+  /** Opens a settlement of the reader's voucher, as the settler run does. */
+  async function openSettlement(t: T) {
     const voucher = await voucherRow(t)
     // Settlement selection waits for the pair to be due.
     await t.run(async (ctx) => {
       await ctx.db.patch(voucher._id, { settleQueue: 'ready' })
     })
-    const settlementId = await t.mutation(internal.tabSettlement.begin, {
+    return t.mutation(internal.tabSettlement.begin, {
       voucherIds: [voucher._id],
       cumulatives: [voucher.cumulative],
       submitter: READER,
       maxTime: Math.floor(T0 / 1000) + 300,
     })
-    // Open and without a transaction hash, as a relayer may leave it.
-    const open = await t.run((ctx) => ctx.db.get(settlementId))
-    expect(open).toMatchObject({ status: 'PREPARED' })
-    expect(open!.txHash).toBeUndefined()
+  }
 
-    await ingest(t, settlerEvent())
-    expect(await outsideRows(t)).toEqual([])
-    expect(alerts()).toEqual([])
+  it('no record while a settlement that lists the voucher is open without a hash, as a relayer may leave it', async () => {
+    for (const status of ['PREPARED', 'SUBMITTED'] as const) {
+      const alerts = settlerAlerts()
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      await tip(t, s, { cents: 10 })
+      const settlementId = await openSettlement(t)
+      await t.run(async (ctx) => {
+        await ctx.db.patch(settlementId, { status })
+      })
+      const open = await t.run((ctx) => ctx.db.get(settlementId))
+      expect(open).toMatchObject({ status })
+      expect(open!.txHash, status).toBeUndefined()
+
+      await ingest(t, settlerEvent())
+      expect(await outsideRows(t), status).toEqual([])
+      expect(alerts(), status).toEqual([])
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('an open settlement with its own hash does not cover another transaction for the same voucher', async () => {
+    for (const status of ['PREPARED', 'SUBMITTED'] as const) {
+      const alerts = settlerAlerts()
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      await tip(t, s, { cents: 10 })
+      const settlementId = await openSettlement(t)
+      // The local-key submitter stores its hash before it sends.
+      await t.run(async (ctx) => {
+        await ctx.db.patch(settlementId, { status, txHash: 'ef'.repeat(32) })
+      })
+
+      // Another holder of the key settles the same voucher in another
+      // transaction (the kit's `ab…`) while ours is open.
+      const other = settlerEvent()
+      await ingest(t, other)
+      expect(
+        (await outsideRows(t)).map((r) => [r.kind, r.eventId]),
+        status
+      ).toEqual([['settled_not_sent', other.id]])
+      expect(
+        alerts().map((a) => a.kind),
+        status
+      ).toEqual(['settled_not_sent'])
+      vi.restoreAllMocks()
+    }
   })
 
   it('a writer settle_own of a voucher held here is not a settler settlement', async () => {

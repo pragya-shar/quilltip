@@ -735,11 +735,18 @@ address.
 
 `settled_not_sent` is checked only for `byWriter` false, within the accepted
 amount. The transaction counts as sent here when a `tabSettlements` row of the
-epoch has its hash, in any status (an expired attempt can still land). While a
-settlement that lists the voucher is open (`PREPARED` or `SUBMITTED`), the
-event counts as sent here too: a relayer may report the hash only when it
-confirms. A settlement by another key holder in that window is therefore not
-recorded.
+epoch has its hash, in any status (an expired attempt can still land). It
+also counts as sent here while a settlement that lists the voucher is open
+(`PREPARED` or `SUBMITTED`) and has no hash yet, because a relayer may report
+the hash only when it confirms. The local-key submitter stores its hash
+before it sends, so its open settlement covers only that transaction: another
+key holder's settlement of the same voucher is recorded.
+
+Known limit, for a relayer submitter (none is configured today): a first
+attempt that expires without a hash, a retry that closes, and then the first
+attempt landing give one `settled_not_sent` record for a settlement this
+deployment sent. Check the voucher's earlier `tabSettlements` rows before
+acting on it.
 
 From the command line (owner credentials for the deployment):
 
