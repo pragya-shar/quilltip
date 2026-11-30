@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 /**
- * A final refusal says "Nothing was sent" only when nothing was: with the
- * real signer, send queue, outbox and tip machine, for both kinds of
- * reader. The server's own Tab configuration refusals are final either
- * way, but when one answers a signed submit (`final: 'server'`) a voucher
- * may have left; when one answers the prepare, nothing was signed
- * (`final: 'mismatch'`).
+ * The server's own Tab configuration refusals are final for the page view,
+ * whether they answer the prepare (nothing was signed) or a signed submit
+ * (a voucher left): with the real signer, send queue, outbox and tip
+ * machine, for both kinds of reader. The control's one sentence for a
+ * final refusal makes no claim about sending, so `final` is 'mismatch'
+ * either way, and the entry leaves the outbox.
  */
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -112,14 +112,18 @@ async function press(keyId: number, code: string, at: 'prepare' | 'submit') {
 for (const keyId of [0, 1]) {
   describe(`a final refusal, key ${keyId}`, () => {
     for (const code of ['TAB_ACCEPTOR_MISMATCH', 'TAB_CONTRACT_MISMATCH'])
-      it(`${code} answering a signed submit is final as 'server', never "nothing was sent"`, async () => {
+      it(`${code} answering a signed submit is final, and ends the tip`, async () => {
         const { left, phase, outbox } = await press(keyId, code, 'submit')
         expect(left).toHaveLength(1)
-        expect(phase).toMatchObject({ phase: 'failed', code, final: 'server' })
+        expect(phase).toMatchObject({
+          phase: 'failed',
+          code,
+          final: 'mismatch',
+        })
         expect(outbox).toHaveLength(0)
       })
 
-    it('TAB_CONTRACT_MISMATCH answering the prepare is final as mismatch: nothing was signed', async () => {
+    it('TAB_CONTRACT_MISMATCH answering the prepare is final, with nothing signed', async () => {
       const { left, phase } = await press(
         keyId,
         'TAB_CONTRACT_MISMATCH',

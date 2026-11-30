@@ -288,16 +288,9 @@ export function createSendQueue(
     }
     // A persisted entry can resume after a reload. Only offer a new tip once
     // the original has been discarded; otherwise keep its existing request.
-    // A refusal after a signed submit was saved says so: one may have left.
     const finishRefusal = (code: string) => {
       const removed = deps.outbox.remove(current)
-      report(
-        removed
-          ? saved
-            ? { status: 'failed', code, submitSaved: true }
-            : { status: 'failed', code }
-          : { status: 'sending' }
-      )
+      report(removed ? { status: 'failed', code } : { status: 'sending' })
     }
     let outcome: TabTipOutcome
     try {

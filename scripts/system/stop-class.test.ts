@@ -67,36 +67,6 @@ describe('the control after a stop', () => {
     }
   })
 
-  it('says a signed submit may have left: final as server, for any final code', () => {
-    for (const code of [
-      'TAB_CONTRACT_MISMATCH',
-      'TAB_ACCEPTOR_MISMATCH',
-      'STOPPED_wrong_writer',
-    ]) {
-      const ended = onJob(sending, {
-        status: 'failed',
-        code,
-        submitSaved: true,
-      })
-      expect(ended).toMatchObject({ phase: 'failed', final: 'server' })
-    }
-    for (const code of ['TAB_CONTRACT_MISMATCH', 'TAB_ACCEPTOR_MISMATCH'])
-      expect(onJob(sending, { status: 'failed', code })).toMatchObject({
-        phase: 'failed',
-        final: 'mismatch',
-      })
-  })
-
-  it('is never final for an ordinary refusal, signed or not', () => {
-    expect(
-      onJob(sending, {
-        status: 'failed',
-        code: 'TAB_STALE_PREPARE',
-        submitSaved: true,
-      })
-    ).not.toHaveProperty('final')
-  })
-
   it('is never final for an ordinary refusal', () => {
     const ended = onJob(sending, {
       status: 'failed',
