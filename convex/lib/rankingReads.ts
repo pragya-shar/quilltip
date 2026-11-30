@@ -7,8 +7,9 @@
  * while the remaining budget is below RANKING_BYTE_RESERVE or the remaining
  * documents below RANKING_DOCUMENT_RESERVE: the candidates not counted then
  * fall outside the window and `rankingWindowShort` is set in the browse
- * meta, which reaches the client. No screen shows the flag today (not
- * built). The listing still loads.
+ * meta, which reaches the client. The reading room's browse line reads it
+ * (getBrowseContextMessage, #939): Featured, trending and "most tipped" then
+ * say that some tips could not be counted. The listing still loads.
  *
  * scripts/tips/browse-ranking.test.ts pins the worst case under the budget
  * for rows of the measured full shape (every field present, strings at 64
@@ -24,7 +25,9 @@
  * BYTES). Each user is read at most once per request. When a user read has
  * no room, counting stops (fail closed, no throw): that article and the
  * rest are not counted, and the meta sets `rankingWindowShort` and
- * `testAccountsIncomplete`. The listing still loads.
+ * `testAccountsIncomplete`. The listing still loads. The browse line reads
+ * `rankingWindowShort`; nothing in the app reads `testAccountsIncomplete`
+ * yet (only the tests do).
  */
 import type { Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'

@@ -54,7 +54,11 @@ export type RankingTally = {
 
 /**
  * Flags of the browse meta (`browseMeta`). They reach the client with the
- * listing; no screen shows them today (not built).
+ * listing and with articles:getRankingOrder. What reads each today:
+ * - `rankingWindowShort`: the reading room's browse line
+ *   (getBrowseContextMessage, #939);
+ * - `rankingIncomplete` and `testAccountsIncomplete`: nothing in the app yet;
+ *   only the tests read them.
  */
 export type RankingMeta = {
   /** The read budget ran low: newer candidates were counted, the rest not. */

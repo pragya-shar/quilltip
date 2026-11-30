@@ -1,5 +1,6 @@
 import type { NextConfig } from 'next'
 import bundleAnalyzer from '@next/bundle-analyzer'
+import { assertPreviewBackend } from './lib/deploy/previewBackend'
 import { imageRemotePatterns } from './lib/security/imageSources'
 import { walletConnectProjectId } from './lib/stellar/v2/walletconnect-gate'
 
@@ -8,12 +9,21 @@ import { walletConnectProjectId } from './lib/stellar/v2/walletconnect-gate'
 // the dev server and `next start`.
 walletConnectProjectId(process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID)
 
+// A preview build that names the live backend stops here, so a sign-up on a
+// branch preview cannot make a real account (lib/deploy/previewBackend.ts,
+// docs/DEPLOYMENT.md "Previews").
+assertPreviewBackend(process.env)
+
 const withBundleAnalyzer = bundleAnalyzer({
   enabled: process.env.ANALYZE === 'true',
   openAnalyzer: false,
 })
 
 const nextConfig: NextConfig = {
+  // `next dev` would otherwise write a managed block of agent instructions
+  // into AGENTS.md whenever it detects a coding agent. AGENTS.md is kept by
+  // hand, so the generated block stays off (Next.js `agentRules`).
+  agentRules: false,
   // Vercel builds with immutable asset paths (`/_next/static/immutable/`).
   // QUILLTIP_IMMUTABLE_ASSETS=1 makes a local build match, for measurements
   // such as scripts/perf/tap-to-visible.ts. Off for every other build.

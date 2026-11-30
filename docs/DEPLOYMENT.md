@@ -21,6 +21,67 @@ otherwise. Use it to confirm which commit a deployment serves.
 it on its public Convex reads (`lib/seo/publicQuery.ts`; see
 [page load](performance/page-load.md#link-prefetches-and-backend-reads-630)).
 
+### Previews
+
+A deployment uses the backend named by the `NEXT_PUBLIC_CONVEX_URL` it was
+built with: Next.js inlines the value into the bundles, so the backend is
+fixed at build time, and a changed setting takes effect only with a new
+build. The Vercel project sets the value per environment (Production,
+Preview, Development) and, where needed, per branch.
+
+A preview must not use the backend of the released site
+(`upbeat-mockingbird-579`). A sign-up, profile change or tip made on a branch
+preview is written to the backend it uses, so on the live backend it makes
+real accounts and rows next to the readers' own (#959). The setup:
+
+| Environment                   | `NEXT_PUBLIC_CONVEX_URL` names                                                                   |
+| ----------------------------- | ------------------------------------------------------------------------------------------------ |
+| Production                    | `upbeat-mockingbird-579`, the live backend                                                       |
+| Preview (every branch)        | a non-production backend: `efficient-tern-39`, the v2 integration backend ([setup](SETUP.md))    |
+| Preview, branch `overhaul/v3` | `tacit-salmon-216`, the v3 testnet backend, with the v3 contract ids in the same branch override |
+
+`next.config.ts` checks it (`lib/deploy/previewBackend.ts`): a build whose
+`VERCEL_ENV` is `preview` and whose backend is a live deployment stops with
+a message that names the branch and the backend. The live deployments are
+the list in `convex/lib/networkGuard.ts` plus
+`QUILLTIP_PRODUCTION_CONVEX_DEPLOYMENTS`. Production, development, local and
+CI builds are not checked. The check reads `VERCEL_ENV`, which Vercel gives
+a build only while the project exposes its system environment variables;
+without them it cannot tell a preview. It also reads the backend by its
+deployment name, so a custom domain in front of a live backend is not
+refused. The rule that follows: the client's backend address is always the
+deployment's own address (`https://<name>.convex.cloud`), never a custom
+domain.
+
+The Preview values that go with the integration backend are the backend
+address and the four contract ids the client reads
+(`NEXT_PUBLIC_CORE_CONTRACT_ID`, `NEXT_PUBLIC_TAB_CONTRACT_ID`,
+`NEXT_PUBLIC_ARTICLE_NFT_CONTRACT_ID`, `NEXT_PUBLIC_TOKEN_CONTRACT_ID`): the
+integration set in
+[the testnet deployment record](contracts/v2-testnet-deployment.md). Change
+them together; with only the backend changed, a preview sends to one
+contract set while its backend records another. The integration backend
+states its set in a public query, `chain/config:getChainConfig`. On
+`efficient-tern-39`, `SITE_URL` and `WALLET_LINK_ORIGINS` name the site
+addresses that may link a wallet; the `overhaul/v2` branch alias belongs
+there for previews.
+
+The order matters. The hosting setting changes first; the check merges after
+it. With the check merged while Preview still names the live backend, every
+preview build stops.
+
+To verify a preview, open `GET /api/health` on it. `backendDeployment` names
+the backend the build uses (the deployment name, `local`, `other` or
+`unset`): on a preview it must be `efficient-tern-39`, or `tacit-salmon-216`
+for `overhaul/v3`, with `environment: preview`.
+
+A preview built before the Preview setting named the integration backend
+keeps the earlier address, because a build is fixed when it is made: a
+sign-up or another write on it still reaches the released site's backend.
+Use only previews built after the change; the health page shows each
+preview's commit and backend. Remove or protect the older previews in the
+hosting project.
+
 For an authorized manual deployment, use the Vercel integration or current CLI
 and confirm whether the target is preview or production. Keep the CLI current
 with `npm i -g vercel@latest` (or `pnpm add -g vercel@latest`). Never commit tokens

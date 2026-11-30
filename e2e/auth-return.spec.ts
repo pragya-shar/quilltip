@@ -640,6 +640,24 @@ test('a session ended in another tab keeps the return path', async ({
 // accessibility tree, which screen readers read, must show the live region
 // before the message. It cannot show what a screen reader speaks, and
 // Playwright cannot read WebKit's accessibility tree.
+test('a save with nothing changed says so in the notifications region', async ({
+  page,
+}) => {
+  await page.goto(loginUrl('/settings'))
+  await signIn(page)
+  await expect(page).toHaveURL('/settings', { timeout: PROMPT_MS })
+  await expect(page.getByLabel('Display name', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Save profile', exact: true }).click()
+  const region = page.getByRole('region', { name: /Notifications/ })
+  await expect(
+    region.getByText('No changes to save', { exact: true })
+  ).toBeVisible()
+  await expect(region).toHaveAttribute('aria-live', 'polite')
+  await expect(region.getByText('Profile saved', { exact: true })).toHaveCount(
+    0
+  )
+})
+
 test('a toast raised before the toaster loads goes into a live region that already exists', async ({
   page,
   browserName,
@@ -698,8 +716,10 @@ test('a toast raised before the toaster loads goes into a live region that alrea
   const region = page.getByRole('region', { name: /Notifications/ })
   await expect(region).toHaveCount(0)
 
-  // Save the current name unchanged, so the account is left as it was. The
-  // form calls toast.success before its button reads "Save profile" again.
+  // Save a new bio: the form sends only a changed field, and says "Profile
+  // saved" only when it sent one. It calls toast.success before its button
+  // reads "Save profile" again.
+  await page.getByLabel(/^Bio/).fill(`Notes from a sign-in run, ${Date.now()}.`)
   const save = page.getByRole('button', { name: 'Save profile', exact: true })
   await save.click()
   await expect(page.getByRole('button', { name: 'Saving…' })).toBeHidden({

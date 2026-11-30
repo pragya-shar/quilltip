@@ -40,10 +40,11 @@ What to do with a count above zero:
   value within the limit. To fix a row now, upload the photo again or clear
   it (`users:clearAvatar` as that user, or an approved data step).
 - `name` (above 50): a name stored when sign-up allowed up to 80. It stays
-  readable and shows as given. The profile form saves the name with the bio,
-  so its next save shows "Display name can be up to 50 characters." and
-  saves nothing until the name is shorter. It does not block a release
-  step; see [Running the counts](#running-the-counts).
+  readable and shows as given. The profile form checks and sends only the
+  fields that changed, so the account can still save its bio, photo and
+  handle. Only when the name itself is edited does the form show "Display
+  name can be up to 50 characters." until it is shorter. It does not block a
+  release step; see [Running the counts](#running-the-counts).
 - Any other count: report it before any change; no write path can produce
   it today.
 
@@ -110,6 +111,10 @@ written again.
   (`convex/highlights.ts`, where highlights are listed). Both counts must be
   zero, and that holds only after the limits are deployed and the user row
   counts are zero; check them in that order.
+- A name copy (`authorName`, `tipperName`, `userName`) keeps a name of 51 to
+  80 after its source is shortened, until the copy's own row is written
+  again. So a name copy count can stay above zero after the user row's
+  `name` count is zero.
 - Any other count above zero: report it before any change.
 
 ## Running the counts
@@ -155,9 +160,14 @@ Which numbers must be zero:
 
 A non-zero `name`, or a non-zero name copy, means a name of 51 to 80
 characters stored when sign-up still allowed 80, or a copy of one. Nothing
-breaks: the name stays readable and shows as given, and the profile form
-asks for a shorter name on its next save. It does not block a release
-step; report the count before any change to those rows.
+breaks: the name stays readable and shows as given, the account saves its
+other fields, and an edit of the name is held to 50. It does not block a
+release step; report the count before any change to those rows.
+
+The counts have no separate number for names above 80. A deployment that
+was never counted before the single limit can hold such a name. Count it
+first with the earlier release, which reported names above 80 apart
+(`nameSignUp`), or read its name lengths by hand.
 
 No step that corrects existing values exists. One is built only if a count
 is above zero after the limits are deployed, and it then gets its own
