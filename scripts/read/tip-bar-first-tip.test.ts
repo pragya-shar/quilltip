@@ -137,6 +137,7 @@ let host: HTMLElement
 type Props = Parameters<typeof TipBar>[0]
 let props: Props
 const locks: boolean[] = []
+const heldLines: (ChosenLine | null)[] = []
 
 function render(over: Partial<Props> = {}) {
   props = { ...props, ...over }
@@ -166,6 +167,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   opened.calls = 0
   locks.length = 0
+  heldLines.length = 0
   reading.value = { auth: 'signed-out', available: null, status: 'signed-out' }
   firstTipWriter.set({ phase: 'idle' })
   host = document.createElement('div')
@@ -180,6 +182,7 @@ beforeEach(() => {
     keepPending: false,
     onKeepChange: () => {},
     onLockChange: (locked) => void locks.push(locked),
+    onHoldLine: (line) => void heldLines.push(line),
     onSent: () => {},
     // As the article page passes it (components/read/ArticleIsland.tsx).
     newcomerKit: firstTipKit,
@@ -257,6 +260,36 @@ describe('the tip bar with the first tip on', () => {
     render({ away: true })
     await pressSignedOut()
     expect(opened.calls).toBe(0)
+  })
+
+  it("signed out while the account opens: the line is held as the bar's target (its band stays)", async () => {
+    render()
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    expect(heldLines.at(-1)).toEqual(LINE)
+  })
+
+  it('the ready tip waits for the balance up to 30 s: still waiting at 10 s and 29 s, then said unsent', async () => {
+    render()
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    reading.value = { auth: 'signed-in', available: null, status: 'loading' }
+    render({ live: live(controller({ signedOut: null, ready: false })) })
+    await act(async () => firstTipWriter.set({ ...opening, phase: 'ready' }))
+    await flush()
+    const at = async (ms: number) => {
+      await act(async () => vi.advanceTimersByTime(ms))
+      await flush()
+      return dockText().includes('Opening your account')
+    }
+    expect({ at10: await at(10_000), at29: await at(19_000) }).toEqual({
+      at10: true,
+      at29: true,
+    })
+    await at(1_500)
+    expect(firstTip.get()).toMatchObject({ phase: 'refused', notSent: true })
   })
 
   it('while the ready tip waits for the balance, the bar keeps its words', async () => {
