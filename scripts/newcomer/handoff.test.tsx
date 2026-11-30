@@ -103,6 +103,33 @@ describe('the hand-off', () => {
     }).toEqual({ sends: 1, line: 'Line one.', store: 'handed' })
   })
 
+  it('tipping off on the bar: a taken tip is left to its send, whoever asks', async () => {
+    const m = mount()
+    await m.render()
+    await act(async () => firstTipWriter.set(ready))
+    await settle()
+    await m.render()
+    await settle()
+    const taken = firstTip.get().phase
+    // The bar asks with tipping off; the store is asked directly, too.
+    await m.render({ off: true })
+    await settle()
+    firstTip.endedOff(ready.id)
+    expect({ taken, after: firstTip.get().phase }).toEqual({
+      taken: 'handed',
+      after: 'handed',
+    })
+  })
+
+  it('tipping off on the bar before the tip is taken: it ends unsent, never sent', async () => {
+    const m = mount({ off: true })
+    await m.render()
+    await act(async () => firstTipWriter.set(ready))
+    await settle()
+    expect(m.props.send).not.toHaveBeenCalled()
+    expect(firstTip.get()).toMatchObject({ phase: 'refused', notSent: true })
+  })
+
   it('another line shown: not sent, and the store says so for the bar', async () => {
     const m = mount({ passage: lineTwo as never })
     await m.render()
