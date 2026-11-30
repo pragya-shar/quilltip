@@ -685,11 +685,46 @@ describe('user reads of the ranking stay inside the budget (#923)', () => {
       await tips(t, id, other, PREPARED, 2)
       window.push({ id, authorId: writer })
     }
-    // 12 tip rows, then the writer and the paying reader once each; the
-    // unpaid tipper is never read.
+    // An article with unpaid tips only: neither its writer nor its tipper.
+    const quiet = await user(t, 'quiet-writer')
+    const q = await article(t, quiet, 'q', 4)
+    await tips(t, q, other, PREPARED, 3)
+    window.push({ id: q, authorId: quiet })
+    // 15 tip rows, then the writer and the paying reader once each; the
+    // unpaid tipper and the quiet writer are never read.
     expect(
       await documentsRead(t, (ctx) => readRankingTallies(ctx, window))
-    ).toBe(12 + 2)
+    ).toBe(15 + 2)
+  })
+
+  it('stops for good when a user read has no room: no later article counts', async () => {
+    // Room for one full-size user read, not two.
+    const t = newTest({
+      bytesRead: RANKING_BYTE_RESERVE + CONVEX_MAX_DOCUMENT_BYTES + 20 * 1024,
+    })
+    const writer = await user(t, 'writer')
+    const big = await bigUser(t, 'big')
+    const reader = await user(t, 'reader')
+    // The newest article: rows are read newest first, so the big tipper
+    // (tipped last) is read first, and then the reader has no room.
+    const newest = await article(t, writer, 'newest', 2)
+    await tips(t, newest, reader, PAID)
+    await tips(t, newest, big, PAID)
+    // An older article whose users are all read by then.
+    const older = await article(t, writer, 'older', 1)
+    await tips(t, older, big, PAID)
+    const r = await t.run(async (ctx) => {
+      const { tallies, meta } = await readRankingTallies(ctx, [
+        { id: newest, authorId: writer },
+        { id: older, authorId: writer },
+      ])
+      return { counted: [...tallies.keys()], meta }
+    })
+    expect(r.counted).toEqual([])
+    expect(r.meta).toEqual({
+      rankingWindowShort: true,
+      testAccountsIncomplete: true,
+    })
   })
 })
 
