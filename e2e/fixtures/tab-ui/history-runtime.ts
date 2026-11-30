@@ -17,6 +17,8 @@
  *   (#830). `window.__history.answer()` answers it, `fail()` fails it. With
  *   `&answer=retry` it answers only a second subscription: what "Try again"
  *   gets when it really asks again.
+ * `pend()` puts the slow read back to waiting, as a read that loses its
+ * answer. `&tab=stalled`: the reader's tab read never answers.
  * `window.__history.switchAccount()` signs in as another account; each read
  * first returns the previous account's cached rows for one render, as a
  * Convex cache can, then the new account's own.
@@ -31,6 +33,7 @@ const OTHER = 'qa-other'
 const params = new URLSearchParams(location.search)
 const state = params.get('state') ?? 'full'
 const answerOnRetry = params.get('answer') === 'retry'
+const tabStalled = params.get('tab') === 'stalled'
 
 /** `api.a.b` is a reference whose string form is "a.b". */
 function reference(path: string): unknown {
@@ -302,6 +305,10 @@ const changed = () => {
     store.slow = 'failed'
     changed()
   },
+  pend: () => {
+    store.slow = 'pending'
+    changed()
+  },
   switchAccount: () => {
     store.user = OTHER
     store.stale = new Set([...Object.keys(READS), 'tabs.getMyTab'])
@@ -343,7 +350,7 @@ export function useQuery(ref: unknown, args?: unknown) {
   if (stale) queueMicrotask(changed)
   const user = stale ? USER : store.user
   // The reader has no tab, so the history does not wait for one.
-  if (name === 'tabs.getMyTab') return null
+  if (name === 'tabs.getMyTab') return tabStalled ? undefined : null
   const read = READS[name]
   if (!read) throw new Error(`The history fixture has no read ${name}.`)
   if (state === 'loading') return undefined

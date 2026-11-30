@@ -17,6 +17,8 @@ const WIDTHS = [375, 768, 1440]
 const UNSENT = ['Unsent prepared tip', 'Unsent expired tip']
 const SLOW =
   'Tip history is taking longer than usual. Your wallet settings are still available.'
+const FAILED =
+  'Tip history couldn’t load. Your wallet settings are still available.'
 const DEADLINE_MS = 15_000
 
 async function open(page: Page, state: string, width: number) {
@@ -56,7 +58,6 @@ async function times(page: Page): Promise<number[]> {
 /** Page and section overflow, and animations still running. */
 async function layout(page: Page) {
   return page.evaluate(() => {
-    // No section while a notice stands in for the history.
     const section = document.querySelector('.account-tip-history')
     return {
       page:
@@ -259,7 +260,10 @@ const seen = (page: Page) =>
       (window as unknown as { __seen: { alerts: string[]; rows: string[] } })
         .__seen
   )
-const control = (page: Page, action: 'answer' | 'fail' | 'switchAccount') =>
+const control = (
+  page: Page,
+  action: 'answer' | 'fail' | 'pend' | 'switchAccount'
+) =>
   page.evaluate(
     (a) =>
       (window as unknown as { __history: Record<string, () => void> })
@@ -287,6 +291,20 @@ const activeId = (page: Page) =>
     text: document.activeElement?.textContent?.trim() ?? '',
   }))
 
+/**
+ * The notice sits in the "Tip history" region, under its one heading, as an
+ * alert with its words and Try again (#830). Returns the region's tree.
+ */
+async function noticeInSection(page: Page, message: string) {
+  const tree = await history(page).ariaSnapshot()
+  expect(tree.match(/heading "Tip history"/g)).toHaveLength(1)
+  const alert = tree.indexOf('- alert')
+  expect(alert).toBeGreaterThan(tree.indexOf('heading "Tip history"'))
+  expect(tree.slice(alert)).toContain(`- paragraph: ${message}`)
+  expect(tree.slice(alert)).toContain('- button "Try again"')
+  return tree
+}
+
 async function openSlow(page: Page, width: number, query = '') {
   await record(page)
   await page.clock.install()
@@ -307,13 +325,10 @@ for (const width of WIDTHS) {
     await page.clock.fastForward(200)
     const alert = page.getByRole('alert')
     await expect(alert).toHaveText(`${SLOW}Try again`)
-    await expect(history(page)).toHaveCount(0)
-    const tree = await alert.ariaSnapshot()
+    const tree = await noticeInSection(page, SLOW)
     console.log(
       `aria tree, slow notice, ${testInfo.project.name}, ${width} px:\n${tree}`
     )
-    expect(tree).toContain(`paragraph: ${SLOW}`)
-    expect(tree).toContain('button "Try again"')
     // The keyboard reaches Try again (WebKit: Option+Tab, as Safari does).
     await page.locator('body').focus()
     await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
@@ -433,7 +448,7 @@ for (const width of WIDTHS) {
     await expect(alert).toHaveText(
       'Tip history couldn’t load. Your wallet settings are still available.Try again'
     )
-    await expect(history(page)).toHaveCount(0)
+    await noticeInSection(page, FAILED)
     await page.locator('body').focus()
     await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
     expect(await activeId(page)).toMatchObject({ text: 'Try again' })
@@ -455,5 +470,127 @@ for (const width of WIDTHS) {
       `${SLOW}Try again`,
       'Tip history couldn’t load. Your wallet settings are still available.Try again',
     ])
+  })
+
+  test(`tip history: with no notice the heading never takes focus, on load or when the reads update (#830, ${width} px)`, async ({
+    page,
+    browserName,
+  }) => {
+    const errors = await open(page, 'full', width)
+    await expect(footer(page)).toContainText('20 of 26 tips')
+    expect(await activeId(page)).not.toMatchObject({ id: 'tip-history-title' })
+    await filter(page, 'All').focus()
+    await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
+    await expect(filter(page, 'Received')).toBeFocused()
+    // The reads answer again (a Convex update): every read re-renders.
+    await control(page, 'answer')
+    await control(page, 'answer')
+    await expect(footer(page)).toContainText('20 of 26 tips')
+    await expect(filter(page, 'Received')).toBeFocused()
+    expect(errors).toEqual([])
+  })
+
+  test(`tip history: a tab read alone that never answers shows the slow notice at 15 s (#830, ${width} px)`, async ({
+    page,
+  }) => {
+    await record(page)
+    await page.clock.install()
+    const errors = await open(page, 'full&tab=stalled', width)
+    await expect(history(page).getByRole('status')).toHaveText(
+      'Loading your tips…'
+    )
+    await page.clock.fastForward(DEADLINE_MS - 100)
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await page.clock.fastForward(200)
+    await expect(page.getByRole('alert')).toHaveText(`${SLOW}Try again`)
+    expect((await seen(page)).rows).toEqual([])
+    expect(errors).toEqual([])
+  })
+
+  test(`tip history: the failure notice's Try again reads again and shows the list (#830, ${width} px)`, async ({
+    page,
+  }) => {
+    await openSlow(page, width)
+    await control(page, 'fail')
+    const alert = page.getByRole('alert')
+    await expect(alert).toContainText('Tip history couldn’t load.')
+    // The backend recovers; only a new attempt reads it.
+    await control(page, 'answer')
+    await expect(alert).toContainText('Tip history couldn’t load.')
+    await alert.getByRole('button', { name: 'Try again' }).focus()
+    await page.keyboard.press('Enter')
+    await expect(footer(page)).toContainText('20 of 26 tips')
+    await expect(page.getByRole('alert')).toHaveCount(0)
+  })
+
+  test(`tip history: a read that waits again within one attempt gets the full 15 s again (#830, ${width} px)`, async ({
+    page,
+  }) => {
+    const errors = await openSlow(page, width)
+    // First wait answered at 10 s; the read waits again from 12 s.
+    await page.clock.fastForward(10_000)
+    await control(page, 'answer')
+    await expect(footer(page)).toContainText('20 of 26 tips')
+    await page.clock.fastForward(2_000)
+    await control(page, 'pend')
+    await expect(history(page).getByRole('status')).toHaveText(
+      'Loading your tips…'
+    )
+    // 15 s after the first wait began: no leftover timer brings the notice.
+    await page.clock.fastForward(3_100)
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await page.clock.fastForward(DEADLINE_MS - 3_100 - 200)
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await page.clock.fastForward(400)
+    await expect(page.getByRole('alert')).toHaveText(`${SLOW}Try again`)
+    expect(errors).toEqual([])
+  })
+
+  test(`tip history: after a late answer, a new wait does not bring the notice back at once (#830, ${width} px)`, async ({
+    page,
+  }) => {
+    const errors = await openSlow(page, width)
+    await page.clock.fastForward(DEADLINE_MS)
+    await expect(page.getByRole('alert')).toHaveText(`${SLOW}Try again`)
+    await control(page, 'answer')
+    await expect(footer(page)).toContainText('20 of 26 tips')
+    await control(page, 'pend')
+    await expect(history(page).getByRole('status')).toHaveText(
+      'Loading your tips…'
+    )
+    await page.clock.fastForward(DEADLINE_MS - 200)
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await page.clock.fastForward(400)
+    await expect(page.getByRole('alert')).toHaveText(`${SLOW}Try again`)
+    expect(errors).toEqual([])
+  })
+
+  test(`tip history: focus on the heading stays through loading, slow, failed and loaded (#830, ${width} px)`, async ({
+    page,
+  }) => {
+    const errors = await openSlow(page, width)
+    const heading = history(page).getByRole('heading', { name: 'Tip history' })
+    await heading.focus()
+    await page.clock.fastForward(DEADLINE_MS)
+    await expect(page.getByRole('alert')).toHaveText(`${SLOW}Try again`)
+    await expect(heading).toBeFocused()
+    await noticeInSection(page, SLOW)
+    await control(page, 'fail')
+    await expect(page.getByRole('alert')).toContainText(FAILED)
+    await expect(heading).toBeFocused()
+    await noticeInSection(page, FAILED)
+    await control(page, 'answer')
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(footer(page)).toContainText('20 of 26 tips')
+    await heading.focus()
+    await control(page, 'pend')
+    await expect(history(page).getByRole('status')).toHaveText(
+      'Loading your tips…'
+    )
+    await expect(heading).toBeFocused()
+    await control(page, 'answer')
+    await expect(footer(page)).toContainText('20 of 26 tips')
+    await expect(heading).toBeFocused()
+    expect(errors).toEqual([])
   })
 }

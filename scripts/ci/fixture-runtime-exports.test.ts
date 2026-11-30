@@ -30,8 +30,8 @@ const fixtures = path.join(root, 'e2e/fixtures')
 
 /**
  * Each build that maps `convex/react` to a runtime: its entry and runtime.
- * `pattern` picks the build's own convex/react pattern, in file order, when
- * a server file has more than one build.
+ * When a server file has several such builds, each uses the pattern in the
+ * `Bun.build` call that names its entry.
  */
 const BUILDS = [
   {
@@ -65,11 +65,9 @@ const BUILDS = [
     runtime: 'tips-v2/runtime.ts',
   },
   {
-    // The second convex/react pattern in the file: the tip history (#830).
     server: 'tab-ui/server.mjs',
     entry: 'tab-ui/history.tsx',
     runtime: 'tab-ui/history-runtime.ts',
-    pattern: 1,
   },
   {
     server: 'tips-v2/server.mjs',
@@ -108,10 +106,20 @@ type Build = (typeof BUILDS)[number]
 
 function standIns(fixture: Build): Plugin {
   const source = readFileSync(path.join(fixtures, fixture.server), 'utf8')
-  const patterns = [...source.matchAll(CONVEX_PATTERN)].map((m) =>
+  const matches = [...source.matchAll(CONVEX_PATTERN)]
+  const entryName = path.basename(fixture.entry)
+  // The build a pattern belongs to names its entry in the `entrypoints:`
+  // nearest before it.
+  const own = matches.filter((m) => {
+    const before = source.slice(0, m.index)
+    const at = before.lastIndexOf('entrypoints:')
+    return before.slice(at, before.indexOf(']', at) + 1).includes(entryName)
+  })
+  const convex = (matches.length === 1 ? matches : own).map((m) =>
     literal(m[0])
   )
-  const convex = [patterns['pattern' in fixture ? fixture.pattern : 0]!]
+  if (convex.length !== 1)
+    throw new Error(`${fixture.server}: no single pattern for ${entryName}`)
   const product = [...source.matchAll(PRODUCT_PATTERN)].map((m) =>
     literal(m[1]!)
   )
