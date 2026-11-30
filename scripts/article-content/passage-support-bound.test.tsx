@@ -142,6 +142,36 @@ describe('the passage support panel at its read bound (#817)', () => {
     )
   })
 
+  it('no paid tip in the rows read: "none" only when the read is complete', async () => {
+    const emptyHeadline = async (complete: boolean) => {
+      stats = {
+        ...statsRead(complete),
+        totalTips: 0,
+        totalAmountCents: 0,
+        totalAmountUsd: 0,
+        uniqueTippers: 0,
+        topHighlights: [],
+      }
+      await act(async () =>
+        root.render(
+          createElement(HighlightHeatmap, {
+            articleId: 'article-1' as Id<'articles'>,
+            embedded: true,
+          })
+        )
+      )
+      return host.querySelector('.highlight-empty p')?.textContent
+    }
+    expect(await emptyHeadline(true)).toBe(
+      'No highlighted passages supported yet'
+    )
+    // The read stopped at its bound with only unpaid rows: older paid tips
+    // may exist, so the panel does not say there are none.
+    expect(await emptyHeadline(false)).toBe(
+      'Some tips could not be counted right now.'
+    )
+  })
+
   it('the lower bound is text in the accessible content, not hidden', async () => {
     await heatmap(false)
     for (const strong of host.querySelectorAll(

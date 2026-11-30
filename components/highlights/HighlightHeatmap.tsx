@@ -108,11 +108,16 @@ export function HighlightHeatmap({
         <div className="highlight-empty">
           <Sparkles aria-hidden />
           <p className="font-semibold text-ui-foreground mb-1">
-            {window === 'all'
-              ? isAuthor
-                ? 'No highlight tips yet'
-                : 'No highlighted passages supported yet'
-              : `No highlight tips in the last ${windowLabel}`}
+            {/* The newest rows read held no paid tip, but the read stopped
+                at its bound: older paid tips may exist, so "none" is not
+                said as a fact (#817). */}
+            {bound
+              ? 'Some tips could not be counted right now.'
+              : window === 'all'
+                ? isAuthor
+                  ? 'No highlight tips yet'
+                  : 'No highlighted passages supported yet'
+                : `No highlight tips in the last ${windowLabel}`}
           </p>
           <p>
             {isAuthor
