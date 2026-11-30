@@ -193,13 +193,4 @@
     color: var(--qt-ink);
     font-weight: var(--qt-weight-ui-strong);
   }
-
-  /* The dock's line under the tip: where the tip goes. */
-  .qt-read__dock-note {
-    margin: 0;
-    padding-block-end: var(--qt-space-2);
-    color: var(--qt-ink-3);
-    font-size: var(--qt-text-ui-xs);
-    overflow-wrap: anywhere;
-  }
 }
