@@ -41,7 +41,7 @@ export type FirstTipState =
        * that user's session. */
       account?: string | null
       about?: FirstTipAbout
-      /** The price the reader pressed at, USD per XLM: the bar's send is
+      /** XLM's price in USD when the reader pressed: the bar's send is
        * judged against it, never against the price when the account is
        * ready. */
       priceUsd?: number

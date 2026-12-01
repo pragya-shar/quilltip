@@ -193,8 +193,7 @@ export const words = {
     device:
       'This browser cannot tip with practice money, so the tip was not sent.',
     unanswered: 'The tip was not sent.',
-    'rate-limited':
-      'Too many tries just now, so the tip was not sent. Try again in a few minutes.',
+    'rate-limited': 'Too many tries just now, so the tip was not sent.',
     price:
       'Dollar amounts are not available right now, so the tip was not sent.',
     elsewhere:

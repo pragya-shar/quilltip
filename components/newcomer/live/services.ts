@@ -88,8 +88,10 @@ const REFUSED: Record<string, GiftRefusal> = {
   PRACTICE_PAUSED: 'paused',
   PRACTICE_NOT_READY: 'paused',
   PRACTICE_EMPTY: 'empty',
-  PRACTICE_BUSY: 'run-out',
-  PRACTICE_CAP_REACHED: 'run-out',
+  // Given out for now: a day's budget, the total budget or this reader's
+  // cap. The code does not say which, so no day is promised.
+  PRACTICE_BUSY: 'empty',
+  PRACTICE_CAP_REACHED: 'empty',
   PRACTICE_TODAY_USED: 'had-today',
   PRACTICE_RATE_LIMITED: 'rate-limited',
   PRACTICE_PRICE_UNAVAILABLE: 'price',
@@ -447,7 +449,9 @@ export function liveServices(): NewcomerServices {
           }
           // No answer: not a refusal; the flow asks again with this key,
           // and the setup is kept for that ask.
-          if (!code) throw error
+          // No answer, or not signed in while an earlier request may still
+          // land: not known, never a refusal.
+          if (!code || code === 'NOT_SIGNED_IN') throw error
           // Any other answer is the server's: definite, so never asked
           // again. This key was not registered; its note goes.
           if (setup) {
@@ -584,7 +588,7 @@ export function liveServices(): NewcomerServices {
           return { ok: false, reason: 'phones-today' }
         if (code && WAITING.has(code)) return { ok: 'pending' }
         // No answer: not a refusal; asked again within the press's wait.
-        if (!code) throw error
+        if (!code || code === 'NOT_SIGNED_IN') throw error
         // Any other answer is the server's: definite, never asked again.
         return { ok: false, reason: REFUSED[code] ?? 'refused' }
       }

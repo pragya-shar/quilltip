@@ -342,7 +342,8 @@ export type TipController = {
   setAmount(cents: Cents): void
   /** Sends the chosen amount from the balance. Ignored while sending,
    * while not known, and when the last tip could not be confirmed.
-   * `pressPriceUsd`: the price the reader pressed at, when that press was
+   * `pressPriceUsd`: XLM's price in USD when the reader pressed, when that
+   * press was
    * earlier than this send (a first tip, handed to the bar once its
    * account is ready). The signer judges the tip against it, never
    * against the price at the send. */

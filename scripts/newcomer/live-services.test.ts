@@ -259,7 +259,8 @@ describe('the grant, when its answer is late', () => {
       PRACTICE_ACCOUNT_FAILED: { ok: false, reason: 'account-failed' },
       PRACTICE_NOT_PASSKEY: { ok: false, reason: 'not-passkey' },
       SIGN_IN_AGAIN: { ok: false, reason: 'sign-in-again' },
-      PRACTICE_BUSY: { ok: false, reason: 'run-out' },
+      // Given out for now: no day is promised.
+      PRACTICE_BUSY: { ok: false, reason: 'empty' },
       PRACTICE_PAUSED: { ok: false, reason: 'paused' },
       PRACTICE_ACCOUNT_IN_USE: { ok: false, reason: 'account-in-use' },
       PRACTICE_RETRY_LATER: { ok: false, reason: 'retry-later' },
@@ -349,6 +350,24 @@ describe('the grant, when its answer is late', () => {
     await expect(m.liveServices().registerGiftKey()).rejects.toThrow(
       'fetch failed'
     )
+  })
+
+  it('not signed in while an earlier request may land is not known, never a refusal', async () => {
+    const m = await load()
+    const c = convexWith({
+      grantFirst: async () => {
+        throw refusal('NOT_SIGNED_IN')
+      },
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    await expect(
+      live.grantGift({ devicePublicKey: KEY })
+    ).rejects.toMatchObject({ data: { code: 'NOT_SIGNED_IN' } })
+    await expect(live.registerGiftKey()).rejects.toMatchObject({
+      data: { code: 'NOT_SIGNED_IN' },
+    })
+    expect(reservation.notSent).toBe(0)
   })
 
   it('waiting for the index is waiting, not a refusal', async () => {
