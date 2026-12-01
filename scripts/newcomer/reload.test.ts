@@ -379,6 +379,22 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     })
   })
 
+  it("a second tab's hold ends when the other tab starts a new tip whose grant is not sent", async () => {
+    await pressedAndAsked('reader-1')
+    lockHeldElsewhere()
+    const tab2 = await page('reader-1')
+    const held = onWay()
+    // The other tab, still holding the lock, starts a new tip.
+    const started = JSON.parse(record()!) as Record<string, unknown>
+    window.localStorage.setItem(
+      'qt:first-tip:started',
+      JSON.stringify({ ...started, id: 'run-2', askedAt: undefined })
+    )
+    await vi.advanceTimersByTimeAsync(tab2.ELSEWHERE_LOOK_MS + 1)
+    await settle()
+    expect({ held, after: onWay() }).toEqual({ held: true, after: false })
+  })
+
   it("a reader change in the second tab ends its hold and leaves the other tab's live record alone", async () => {
     await pressedAndAsked('reader-1')
     lockHeldElsewhere()
