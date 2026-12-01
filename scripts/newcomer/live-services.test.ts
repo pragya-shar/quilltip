@@ -572,6 +572,8 @@ describe('the signed-in account, on every load', () => {
     const live = m.liveServices()
     try {
       paymentsStore.setSession('user-a|s1')
+      // This page already read the account's key scope.
+      await live.giftKey()
       void practiceHereAfterSignIn(live).run()
       await settle()
       paymentsStore.setSession('user-b|s2')
