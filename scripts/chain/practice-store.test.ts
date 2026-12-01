@@ -19,6 +19,7 @@ import { matchPracticeGrant } from '../../convex/lib/chain/practiceMatch'
 import { readChainEnv } from '../../convex/lib/chain/env'
 import { tokensFor } from '../../convex/lib/practiceTokens'
 import { GRANT_FEE_CAP } from '../../convex/practice'
+import { LATER_FEES_PER_DAY } from '../../convex/practiceStore'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const PASSPHRASE = 'Test SDF Network ; September 2015'
@@ -2511,6 +2512,50 @@ describe('a daily fee budget counts every grant that signs', () => {
       )
     ).toBe('PRACTICE_BUSY')
     expect(await laterFee(t)).toBe('0')
+  })
+
+  it("a reader's fourth later grant of the day is refused while the later half has room; one closed unsigned does not count", async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    const day = new Date(NOW).toISOString().slice(0, 10)
+    // Three later grants today that committed a fee: renewals, which no
+    // other daily limit counts.
+    const seeded = await t.run(async (ctx) => {
+      const first = (await ctx.db.query('practiceGrants').first())!
+      const ids = []
+      for (let i = 0; i < LATER_FEES_PER_DAY; i++) {
+        ids.push(
+          await ctx.db.insert('practiceGrants', {
+            userId: id,
+            reader: first.reader,
+            kind: 'key',
+            amount: '0',
+            feeStroops: FEE.toString(),
+            replaces: i,
+            expectedEvent: 'session_granted',
+            day,
+            status: 'sent',
+            txHash: `seed-${i}`,
+            indexedAt: NOW,
+            createdAt: NOW,
+            updatedAt: NOW,
+          })
+        )
+      }
+      return ids
+    })
+    expect(LATER_FEES_PER_DAY).toBe(3)
+    const key = () =>
+      reserve(t, args(id, { kind: 'key', devicePublicKey: device() }))
+    expect(await outcome(key())).toEqual({
+      code: 'PRACTICE_TODAY_USED',
+      message: "You have had today's practice money. Come back tomorrow.",
+    })
+    // One of them closed before it was signed: its fee came back.
+    await t.run((ctx) =>
+      ctx.db.patch(seeded[0]!, { status: 'failed', txHash: undefined })
+    )
+    expect(await code(key())).toBe('ALLOWED')
   })
 
   it('two first grants at once under a one-grant fee budget: exactly one is allowed', async () => {

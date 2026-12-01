@@ -198,6 +198,11 @@ export const PER_USER_PER_HOUR = 6
 export const PER_USER_PER_DAY = 12
 /** New granted keys for an existing gift (`key` grants) per user per UTC day. */
 export const KEYS_PER_DAY = 2
+/**
+ * Later grants (gifts and keys, renewals too) of one reader that may commit
+ * a grant fee per UTC day: a gift and two new keys, or renewals in their place.
+ */
+export const LATER_FEES_PER_DAY = 3
 /** A granted key this close to its end (about a day) may be renewed. */
 export const RENEW_WITHIN_LEDGERS = 17_280
 const HOUR_MS = 60 * 60_000
@@ -729,6 +734,25 @@ export const reserve = internalMutation({
       raiseKeyId !== null
     )
     const fee = sends ? GRANT_FEE_COMMIT : BigInt(0)
+    // One reader's later grants that still commit a fee today: at most
+    // `LATER_FEES_PER_DAY`, so one account cannot take the later half alone.
+    // A grant closed before it was signed gave its fee back and does not count.
+    if (
+      fee > BigInt(0) &&
+      args.kind !== 'session' &&
+      allMine.filter(
+        (g) =>
+          g.kind !== 'session' &&
+          g.day === day &&
+          g.feeStroops !== undefined &&
+          (g.status !== 'failed' || g.txHash !== undefined)
+      ).length >= LATER_FEES_PER_DAY
+    ) {
+      practiceError(
+        'PRACTICE_TODAY_USED',
+        "You have had today's practice money. Come back tomorrow."
+      )
+    }
     if (
       fee > BigInt(0) &&
       !feeBudgetAllows({

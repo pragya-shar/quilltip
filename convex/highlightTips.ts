@@ -1,5 +1,5 @@
 import { getTipArticleSummary } from './lib/tipArticleSummary'
-import { query } from './_generated/server'
+import { internalQuery, query } from './_generated/server'
 import { paginationOptsValidator } from 'convex/server'
 import type { Doc } from './_generated/dataModel'
 import { enrichWithUser } from './lib/enrich'
@@ -20,11 +20,12 @@ import { getAuthUserId } from '@convex-dev/auth/server'
 import { verifiedStellarAddress } from './lib/walletVerification'
 
 /**
- * Public aggregate stats for one highlight: paid v1 and v2 tips. Raw tipper
- * and Stellar data stays in the authenticated history queries below. Reads at
- * most `AGGREGATE_LIMIT` rows; `complete` is false beyond that.
+ * Aggregate stats for one highlight: paid v1 and v2 tips. Reads at most
+ * `AGGREGATE_LIMIT` rows; `complete` is false beyond that. Internal, like the
+ * two below: the totals are amounts, which stay private. Readers see that a
+ * passage resonated through `passages` (counts only).
  */
-export const getByHighlight = query({
+export const getByHighlight = internalQuery({
   args: {
     highlightId: v.string(),
   },
@@ -53,7 +54,7 @@ export const getByHighlight = query({
  * grouped by highlight. Raw tipper or Stellar data is never returned. Reads at
  * most `AGGREGATE_LIMIT` rows (newest first).
  */
-export const getByArticle = query({
+export const getByArticle = internalQuery({
   args: {
     articleId: v.id('articles'),
   },
@@ -197,7 +198,7 @@ export const listMyReceived = query({
  * numbers match what the heatmap displays. Reads at most `AGGREGATE_LIMIT`
  * rows; `complete` is false beyond that.
  */
-export const getArticleStats = query({
+export const getArticleStats = internalQuery({
   args: {
     articleId: v.id('articles'),
     sinceMs: v.optional(v.number()),

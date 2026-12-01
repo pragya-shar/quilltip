@@ -41,8 +41,10 @@ stroops. A grant closed before it was signed gives its fee back. First
 grants may use the whole fee budget. Later grants (a daily gift, a new or
 renewed key) may together commit at most half of it, so an account renewing
 keys, or a few opened accounts, cannot leave the day's newcomers without a
-first grant. The signed-out offer checks the same rule
-(`feeBudgetAllows` in `convex/lib/practiceConfig.ts`).
+first grant. The signed-out offer checks the same rule (`feeBudgetAllows`
+in `convex/lib/practiceConfig.ts`). One reader's later grants may commit a
+fee at most 3 times a UTC day (`LATER_FEES_PER_DAY`); the fourth answers
+`PRACTICE_TODAY_USED`.
 
 The Tab also limits grants made through it, per reader, per key and per UTC
 day (below). A granted key lives at most 7 days. How many keys a reader gets,
