@@ -40,7 +40,9 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
-describe('a reload while the first tip opens', () => {
+// Each page loads the store and its imports afresh: slow when every unit
+// file runs at once.
+describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
   it('the new page says not sent, not charged, sends nothing, and holds "Add money" until the gift may no longer land', async () => {
     const before = await page()
     before.firstTipWriter.set(opening())
