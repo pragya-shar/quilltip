@@ -468,7 +468,7 @@ export function TipBar({
   // press starts a new tip: until it has an id, no earlier one stands in.
   const lastRequest = useRef<string | null>(null)
   /** Sends through the controller, for the line captured at the press. */
-  const send = (line: ChosenLine | null) => {
+  const send = (line: ChosenLine | null, pressPriceUsd?: number) => {
     if (newTipsOff) return
     pressed.current = { passage: line, at: Date.now() }
     setPauseMet(false)
@@ -478,7 +478,7 @@ export function TipBar({
     waited.current = false
     setPeek(null)
     setPeekStays(false)
-    void tip.tip()
+    void tip.tip(pressPriceUsd === undefined ? undefined : { pressPriceUsd })
   }
   /** A press on the tip button, with the amount the button stated. */
   const press = (stated: { cents: number }) => {
@@ -1185,6 +1185,12 @@ export function TipBar({
   const pauseWords = live?.pause
   useEffect(() => {
     if (!pausedAtPress) return
+    // A handed first tip refused at its press's price: its own end says
+    // so ("not sent, not charged"); this reader is not paused.
+    if (FIRST_TIP && newcomer?.held) {
+      latestTip.current.reset()
+      return
+    }
     setPauseMet(true)
     if (pauseWords) setSaid(pauseWords.atPress)
     latestTip.current.reset()
@@ -1353,7 +1359,8 @@ export function TipBar({
             () => setHandedOver(true),
             setSaid,
             peek !== null,
-            newTipsOff
+            newTipsOff,
+            pausedAtPress
           )
         : null}
       {offSaid ? (

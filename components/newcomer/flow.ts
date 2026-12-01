@@ -271,7 +271,7 @@ export function createFlow(deps: Deps) {
       articleId: intent.articleId,
     })
   }
-  const barReady = () => {
+  const barReady = (priceUsd: number | null = null) => {
     stopTimer?.()
     stopLimit?.()
     barWaiting = false
@@ -290,6 +290,7 @@ export function createFlow(deps: Deps) {
       // The user the account opened as, or the signed-in reader who
       // pressed: never whoever this page's session is by then.
       account: accountUser,
+      ...(priceUsd ? { priceUsd } : {}),
       about: {
         amount: intent.amount.short ?? intent.amount.display,
         writer: intent.writer,
@@ -478,7 +479,11 @@ export function createFlow(deps: Deps) {
         lock.drop?.()
         // This browser now holds the practice money's key.
         giftMark.set(services.account())
-        barReady()
+        // The press's price goes with the tip: the bar's send is judged
+        // against it, never against the price now.
+        const priceUsd = await services.pressPriceUsd?.().catch(() => null)
+        if (id !== runId) return
+        barReady(priceUsd ?? null)
         return
       }
       barRefused()
@@ -710,7 +715,8 @@ export function createFlow(deps: Deps) {
       mark('qt:first-tip:press')
       if (signedInStart) {
         // Signed in already: no passkey, only the gift, then the tip, for
-        // the reader who pressed.
+        // the reader who pressed, at the price of this press.
+        services.notePress?.()
         accountUser = deps.sessionUser?.() ?? null
         run = { mode, gift, perTip }
         runId += 1

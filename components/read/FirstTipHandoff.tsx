@@ -31,8 +31,11 @@ type Props = {
   sendable: boolean
   /** Tipping is off on this bar (a final refusal, or the price pause). */
   off: boolean
-  /** Sends through the bar's controller, as its own press does. */
-  send: (line: ChosenLine | null) => void
+  /** The bar's tip was refused at its press's price: nothing was signed. */
+  priceStopped: boolean
+  /** Sends through the bar's controller, as its own press does, judged at
+   * the press's own price when it is known. */
+  send: (line: ChosenLine | null, pressPriceUsd?: number) => void
   onHanded: () => void
   /** The bar's phase, and whether a failure is still being checked. */
   phase: string
@@ -58,6 +61,7 @@ export default function FirstTipHandoff({
   tip,
   sendable: canSend,
   off,
+  priceStopped,
   send,
   onHanded,
   phase,
@@ -119,13 +123,15 @@ export default function FirstTipHandoff({
       return
     }
     if (!sendable) return
-    const { id, note } = newcomer
+    const { id, note, priceUsd } = newcomer
     void store.then((firstTip) => {
       // False when the store let it go, or an earlier run took it.
       if (!firstTip.handed(id)) return
       sent.current = { id, note: note ?? null }
       onHanded()
-      send(passage)
+      // At the press's price: a price that moved while the account opened
+      // is refused by the signer, never signed at the new price.
+      send(passage, priceUsd)
     })
     // `send` and `setAmount` read the bar's current controller.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -142,11 +148,14 @@ export default function FirstTipHandoff({
     // checked keeps the hold; the store ends it at HANDED_LIMIT_MS.
     const refused = phase === 'failed' && !checking
     if (phase !== 'sent' && !refused) return
-    firstTip.settled(handed.id)
+    // Refused at its press's price: not sent, not charged, said so; the
+    // account stays ready, and the next press is an ordinary one.
+    if (refused && priceStopped) firstTip.notSigned(handed.id)
+    else firstTip.settled(handed.id)
     if (phase === 'sent' && handed.note) onSaid(handed.note)
     sent.current = null
     // `onSaid` sets the bar's sentence.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, checking])
+  }, [phase, checking, priceStopped])
   return null
 }

@@ -484,6 +484,112 @@ describe('tipping goes off on the bar while a first tip is under way', () => {
   })
 })
 
+describe("a first tip is judged at its press's price (the lab's step G)", () => {
+  const PRESS_USD = 0.123271
+  const handOver = async () => {
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const parts = await import('@/components/read/firstTipParts')
+    parts.pressedOn(LINE)
+    const target = {
+      kind: 'passage',
+      articleId: ARTICLE_ID,
+      passage: LINE,
+    } as never
+    const on = controller({ signedOut: null, target })
+    // The flow writes the ready tip with the press's price once the account
+    // is ready, after the price moved while it opened.
+    await act(async () =>
+      firstTipWriter.set({
+        ...opening,
+        phase: 'ready',
+        account: 'user-new',
+        priceUsd: PRESS_USD,
+      })
+    )
+    render({ live: live(on), passage: null })
+    await flush()
+    render({ live: live(on), passage: null })
+    await flush()
+    return { on, target }
+  }
+
+  it('price x3 while the account opened: sent at the press price, refused, not sent and not charged', async () => {
+    const { on, target } = await handOver()
+    const asked = (on.tip as ReturnType<typeof vi.fn>).mock.calls
+    // The signer judges the prepare at the press's price and stops before
+    // signing (lib/payments/signBounds.ts): the bar's tip is refused.
+    render({
+      live: {
+        ...live(
+          controller({
+            signedOut: null,
+            target,
+            state: {
+              phase: 'failed',
+              code: 'STOPPED_price_out_of_bounds',
+              amount: money(100),
+            } as never,
+          })
+        ),
+        // As the layer reads this code (system/money/tipOutcome.ts).
+        outcome: 'refused',
+      },
+      passage: null,
+    })
+    await flush()
+    render({
+      live: live(controller({ signedOut: null, target })),
+      passage: null,
+    })
+    await flush()
+    expect({
+      sends: asked.length,
+      price: asked[0]?.[0],
+      store: firstTip.get(),
+      said: dockText().includes('The tip was not sent. You were not charged.'),
+      paused: /paused on this device/.test(dockText()),
+    }).toMatchObject({
+      sends: 1,
+      price: { pressPriceUsd: PRESS_USD },
+      store: { phase: 'refused', notSent: true, unconfirmed: true },
+      said: true,
+      paused: false,
+    })
+    paymentsStore.setSession(null)
+  })
+
+  it('a small move inside the bounds: sent at the press price, and Sent', async () => {
+    const { on, target } = await handOver()
+    render({
+      live: live(
+        controller({
+          signedOut: null,
+          target,
+          state: {
+            phase: 'sent',
+            amount: money(100),
+            requestId: 'r1',
+          } as never,
+        })
+      ),
+      passage: null,
+    })
+    await flush()
+    expect({
+      price: (on.tip as ReturnType<typeof vi.fn>).mock.calls[0]?.[0],
+      store: firstTip.get().phase,
+      notSent: /not sent/.test(dockText()),
+    }).toEqual({
+      price: { pressPriceUsd: PRESS_USD },
+      store: 'idle',
+      notSent: false,
+    })
+    paymentsStore.setSession(null)
+  })
+})
+
 describe('the unsent note says only what is known', () => {
   const drawNote = async (end: Record<string, unknown>) => {
     const View = (await import('@/components/read/FirstTipView')).default

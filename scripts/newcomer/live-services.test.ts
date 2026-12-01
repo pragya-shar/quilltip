@@ -455,50 +455,42 @@ describe('the start, after a sheet closed (defect 2)', () => {
 })
 
 describe("the price a first tip was offered at (the lab's step G)", () => {
-  it("a price that moves while the account opens pauses the tip by the engine's own rule", async () => {
-    const items = new Map<string, string>()
-    vi.stubGlobal('window', {
-      localStorage: {
-        getItem: (k: string) => items.get(k) ?? null,
-        setItem: (k: string, v: string) => void items.set(k, v),
-      },
-    })
-    const { readPriceMemory, notePrice, pricePausedUntil } =
-      await import('@/lib/payments/signBounds')
+  it('is the price at the press, kept when the price moves while the account opens', async () => {
     const m = await load()
     cachedUsd = 0.123271
     const c = convexWith({ grantFirst: async () => ({}) })
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
     const live = m.liveServices()
+    expect(await live.pressPriceUsd?.()).toBeNull()
     const prepared = await live.prepare()
     const register = flows.find((f) => f.kind === 'register')!
     register.run.mockResolvedValueOnce({ ok: true, credentialId: 'cred-1' })
-    // The press, at the price the sheet offered the tip at.
-    const pressedAt = Date.now()
     const made = await live.createPasskey(prepared.create)
-    await live.openAccount(made)
     // "Opening your account", +4 s: the price moves three times over.
     cachedUsd = 0.123271 * 3
+    await live.openAccount(made)
     await live.deviceKey()
     try {
-      const memory = readPriceMemory('CREADER')
-      expect(memory?.usd).toBe(0.123271)
-      expect(memory!.at).toBeGreaterThanOrEqual(pressedAt)
-      // The session opens with the grant: the engine notes its own price,
-      // which inside the day changes nothing, and pauses tips at it.
-      const now = Date.now()
-      notePrice('CREADER', cachedUsd, now)
-      expect(readPriceMemory('CREADER')?.usd).toBe(0.123271)
-      expect(
-        pricePausedUntil(cachedUsd, readPriceMemory('CREADER'), now)
-      ).not.toBeNull()
-      // At the offered price, nothing pauses.
-      expect(pricePausedUntil(0.123271, readPriceMemory('CREADER'), now)).toBe(
-        null
-      )
+      expect(await live.pressPriceUsd?.()).toBe(0.123271)
     } finally {
       cachedUsd = 0.123271
-      vi.unstubAllGlobals()
+    }
+  })
+
+  it('a signed-in start notes its own press', async () => {
+    const m = await load()
+    cachedUsd = 0.2
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    live.notePress?.()
+    // The price is asked for at once; it moves after.
+    await new Promise((r) => setTimeout(r, 0))
+    cachedUsd = 0.6
+    try {
+      expect(await live.pressPriceUsd?.()).toBe(0.2)
+    } finally {
+      cachedUsd = 0.123271
     }
   })
 })

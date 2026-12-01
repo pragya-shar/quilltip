@@ -341,8 +341,12 @@ export type TipController = {
   amounts: Money[]
   setAmount(cents: Cents): void
   /** Sends the chosen amount from the balance. Ignored while sending,
-   * while not known, and when the last tip could not be confirmed. */
-  tip(): Promise<void>
+   * while not known, and when the last tip could not be confirmed.
+   * `pressPriceUsd`: the price the reader pressed at, when that press was
+   * earlier than this send (a first tip, handed to the bar once its
+   * account is ready). The signer judges the tip against it, never
+   * against the price at the send. */
+  tip(options?: { pressPriceUsd?: number }): Promise<void>
   /** After a tip that could not be confirmed here, the reader's separate,
    * deliberate choice to tip again: the control leaves that state, and the
    * surface's ordinary press that follows sends a new tip. Does nothing in
