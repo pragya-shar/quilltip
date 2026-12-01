@@ -313,4 +313,83 @@ test.describe('Profile NFT collections', () => {
       }
     })
   }
+
+  // The read names no article for a collectible whose article is not
+  // published any more (#972): the card says so, with no link to it.
+  for (const width of [375, 768, 1440]) {
+    test(`a collectible whose article is not published names no article and has no link at ${width}px`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.setViewportSize({ width, height: 844 })
+      const errors: string[] = []
+      page.on('pageerror', (error) => errors.push(error.message))
+      page.on('console', (message) => {
+        if (message.type() === 'error') errors.push(message.text())
+      })
+      await page.goto(
+        '/writer?state=profile-pagination&tab=nfts&total=3&unpublished=2'
+      )
+      for (const [name, person] of [
+        ['Owned NFTs', '@writer'],
+        ['Minted NFTs', '@reader'],
+      ] as const) {
+        const collection = page.getByRole('region', { name, exact: true })
+        await expect(collection.getByRole('heading', { level: 3 })).toHaveText([
+          'Article 1',
+          'No longer published',
+          'Article 3',
+        ])
+        const reads = collection.getByRole('link', { name: /^Read more/ })
+        await expect(reads).toHaveCount(2)
+        expect(
+          await reads.evaluateAll((links) =>
+            links.map((link) => link.getAttribute('aria-label'))
+          )
+        ).toEqual(['Read more: Article 1', 'Read more: Article 3'])
+        const card = collection
+          .locator('.nft-card')
+          .filter({ hasText: 'No longer published' })
+        // The person's profile is the card's one link; the article has none.
+        await expect(card.getByRole('link')).toHaveText([person])
+        await expect(card).toMatchAriaSnapshot(`
+          - article:
+            - heading "No longer published" [level=3]
+            - paragraph: Token ID 2
+        `)
+        await expect(card.getByText('Read more')).toHaveCount(0)
+        await expect(card.locator('img')).toHaveCount(0)
+      }
+
+      // Keyboard: the card without an article gives one stop, its person.
+      const owned = page.getByRole('region', {
+        name: 'Owned NFTs',
+        exact: true,
+      })
+      await owned.getByRole('link', { name: 'Read more: Article 1' }).focus()
+      const stops: string[] = []
+      for (let i = 0; i < 5; i++) {
+        stops.push(
+          await page.evaluate(() => {
+            const el = document.activeElement as HTMLElement
+            const card = el.closest('.nft-card')
+            const token = card?.querySelector('.nft-card-token span')
+            return `${token?.textContent}:${el.getAttribute('aria-label') ?? el.textContent?.trim()}`
+          })
+        )
+        await page.keyboard.press('Tab')
+      }
+      expect(stops).toEqual([
+        '1:Read more: Article 1',
+        '1:@writer',
+        '2:@writer',
+        '3:Read more: Article 3',
+        '3:@writer',
+      ])
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth)
+      ).toBeLessThanOrEqual(width)
+      expect(errors).toEqual([])
+    })
+  }
 })

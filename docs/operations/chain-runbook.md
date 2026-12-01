@@ -187,15 +187,27 @@ lag alert.
 functions on the live deployment, outside a maintenance window. It replaces
 the dashboard for the daily reconciliation dry run.
 
-| Function                                   | Arguments                                                  | Used in                                                                             |
-| ------------------------------------------ | ---------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `chain/tabReconcile:run`                   | exactly `{"reader":"G…"}`                                  | [Stale settlement reserves](#stale-settlement-reserves), step 2                     |
-| `chain/config:getChainConfig`              | none                                                       | Cutover stages 1 and 3                                                              |
-| `earningsTotalsBackfill:progress`          | none                                                       | Cutover stage 5A and section 9                                                      |
-| `articleImageHosts:countImageHosts`        | none                                                       | Cutover stage 1, step 4                                                             |
-| `userFieldLimits:countUserFieldsOverLimit` | none                                                       | [User row text limits](../security/user-field-limits.md#running-the-counts), step 2 |
-| `userFieldLimits:countUserCopiesOverLimit` | none                                                       | [User row text limits](../security/user-field-limits.md#running-the-counts), step 3 |
-| `auth:planEmailKeys`                       | exactly `{"paginationOpts":{"numItems":1-200,"cursor":…}}` | [Email lookup key step](#email-lookup-key-step) (its output is private)             |
+| Function                                      | Arguments                                                  | Used in                                                                             |
+| --------------------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `chain/tabReconcile:run`                      | exactly `{"reader":"G…"}`                                  | [Stale settlement reserves](#stale-settlement-reserves), step 2                     |
+| `chain/config:getChainConfig`                 | none                                                       | Cutover stages 1 and 3                                                              |
+| `earningsTotalsBackfill:progress`             | none                                                       | Cutover stage 5A and section 9                                                      |
+| `articleImageHosts:countImageHosts`           | none                                                       | Cutover stage 1, step 4                                                             |
+| `userFieldLimits:countUserFieldsOverLimit`    | none                                                       | [User row text limits](../security/user-field-limits.md#running-the-counts), step 2 |
+| `userFieldLimits:countUserCopiesOverLimit`    | none                                                       | [User row text limits](../security/user-field-limits.md#running-the-counts), step 3 |
+| `unpublishedRows:countUnpublishedArticleRows` | none                                                       | Release check, before and after a deploy (below)                                    |
+| `auth:planEmailKeys`                          | exactly `{"paginationOpts":{"numItems":1-200,"cursor":…}}` | [Email lookup key step](#email-lookup-key-step) (its output is private)             |
+
+`unpublishedRows:countUnpublishedArticleRows` counts the rows whose article
+is not published or no longer exists, for the release check before and after
+a deploy. It reports every highlight, and apart from that the public ones not
+removed, which other people's reads return; every collectible, and apart from
+that the v1 ones the owner reads find through `currentOwner`; and every tip,
+which the sent and received tip reads share. Each kind gives `rows`, the rows
+read, and `notPublished`, those whose article is not published or missing. It
+returns numbers only, and a page not read in full stops it with no result. A
+number above zero is expected data, not a stop: the reads no longer name such
+an article, and the count shows how many rows that affects.
 
 Every other function, argument or value is refused. The tool never sends
 `apply` or `note`: an apply is a [window operation](payments-v2-cutover.md#503-live-window-approval).

@@ -2061,6 +2061,7 @@ describe('window approval: every runbook command', () => {
       'articleImageHosts:countImageHosts': {},
       'userFieldLimits:countUserFieldsOverLimit': {},
       'userFieldLimits:countUserCopiesOverLimit': {},
+      'unpublishedRows:countUnpublishedArticleRows': {},
     })
   })
 

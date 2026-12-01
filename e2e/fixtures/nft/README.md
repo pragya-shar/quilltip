@@ -18,6 +18,8 @@ query results. Use `total` (default `9`), `nftOwnedPage`, and `nftMintedPage` to
 exercise saved URLs, or the shrink button to reduce both collections to 9 items.
 `loading=1` holds the initial query results. Profile pagination links update the
 URL without reloading or remounting the production tab, using its real URL builder.
+`unpublished=2,5` gives those token IDs no article, as the reads do for an
+article that is not published any more.
 
 Add `controlled=1&total=19` to hold each collection's next page result as
 `undefined`. The **Resolve owned/minted page** buttons release only that

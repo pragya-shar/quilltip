@@ -76,6 +76,11 @@ export function receivedReadsAtLimit(
   }
 }
 
+/** One row of any of the four reads, each kept as its own type. */
+type SourceRow = {
+  [K in keyof TipActivitySources]: TipActivitySources[K][number]
+}[keyof TipActivitySources]
+
 /**
  * The rows of the tip history, newest first, without unaccepted tab tips. A
  * tip on an article that is no longer published stays, with no link
@@ -89,7 +94,10 @@ export function normalizeTipActivity(
     ['sent', input.sentArticles, input.sentPassages],
     ['received', input.receivedArticles, input.receivedPassages],
   ] as const) {
-    for (const tip of [...articles, ...passages]) {
+    // Declared, so the sent rows (a subset of the received rows' fields) do
+    // not absorb the received rows and their `tipper` in an inferred union.
+    const tips: SourceRow[] = [...articles, ...passages]
+    for (const tip of tips) {
       const source = tip.sourceArticle
       const base: ActivityBase = {
         key: `${'highlightText' in tip ? 'highlightTips' : 'tips'}:${tip._id}:${direction}`,

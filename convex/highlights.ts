@@ -3,6 +3,7 @@ import { AGGREGATE_LIMIT, countedTipStats } from './lib/tipReads'
 import { v } from 'convex/values'
 import { query, mutation } from './_generated/server'
 import { getAuthUserId } from '@convex-dev/auth/server'
+import { getPublishedArticle } from './lib/publishedArticle'
 import { generateHighlightIdServer } from './lib/highlightHash'
 import type { MutationCtx, QueryCtx } from './_generated/server'
 import type { Doc, Id } from './_generated/dataModel'
@@ -149,10 +150,11 @@ export const getUserHighlights = query({
             .order('desc')
             .collect()
 
-    // Enrich with article data
+    // Enrich with the article while it is published; the row keeps the title,
+    // slug and author stored when it was made (#972).
     const enrichedHighlights = await Promise.all(
       highlights.map(async (highlight) => {
-        const article = await ctx.db.get(highlight.articleId)
+        const article = await getPublishedArticle(ctx, highlight.articleId)
         return {
           ...highlight,
           article: article
@@ -214,10 +216,10 @@ export const getUserHighlightsWithTips = query({
             .order('desc')
             .collect()
 
-    // Enrich with article data and tip statistics
+    // Enrich with the article while it is published (#972) and tip statistics
     const enrichedHighlights = await Promise.all(
       highlights.map(async (highlight) => {
-        const article = await ctx.db.get(highlight.articleId)
+        const article = await getPublishedArticle(ctx, highlight.articleId)
 
         // Passage tips that count (`countsAsPaid`, #712), as
         // `highlightTips.getByHighlight` counts them.

@@ -128,7 +128,9 @@ export const getArticleTipStats = query({
 // (`notUnacceptedTabRow`, #739): it moved no value, so it is not a sent tip.
 // That filter runs inside the indexed scan before the limit, which stops at
 // `LIST_LIMIT` rows to show or `SENT_READ_LIMIT` rows read. Every row is
-// labelled by `contractVersion`. Use `listMySentTips` to page.
+// labelled by `contractVersion`. Use `listMySentTips` to page. The article is
+// named only through `sourceArticle`, which is empty once the article is not
+// published; no current article field is returned beside it (#969).
 export const getUserSentTips = query({
   args: {},
   handler: async (ctx) => {
@@ -147,22 +149,11 @@ export const getUserSentTips = query({
       })
 
     return await Promise.all(
-      tips.map(async (tip) => {
-        const article = await ctx.db.get(tip.articleId)
-        return {
-          ...tip,
-          contractVersion: contractVersionOf(tip),
-          sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
-          article: article
-            ? {
-                id: article._id,
-                title: article.title,
-                slug: article.slug,
-                authorUsername: article.authorUsername,
-              }
-            : null,
-        }
-      })
+      tips.map(async (tip) => ({
+        ...tip,
+        contractVersion: contractVersionOf(tip),
+        sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
+      }))
     )
   },
 })
@@ -198,7 +189,8 @@ export const listMySentTips = query({
 /**
  * The caller's received tips, newest first: paid v1 and v2 rows whose payment
  * reached the caller. A v2 `MISMATCH` row counts only when the on-chain author
- * address is the caller's linked address. At most `LIST_LIMIT` rows.
+ * address is the caller's linked address. At most `LIST_LIMIT` rows. As in
+ * the sent read, the article is named only through `sourceArticle` (#969).
  */
 export const getUserReceivedTips = query({
   args: {},
@@ -217,25 +209,12 @@ export const getUserReceivedTips = query({
       .slice(0, LIST_LIMIT)
 
     return await Promise.all(
-      tips.map(async (tip) => {
-        const [tipper, article] = await Promise.all([
-          enrichWithUser(ctx, tip.tipperId),
-          ctx.db.get(tip.articleId),
-        ])
-        return {
-          ...tip,
-          contractVersion: contractVersionOf(tip),
-          sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
-          tipper,
-          article: article
-            ? {
-                id: article._id,
-                title: article.title,
-                slug: article.slug,
-              }
-            : null,
-        }
-      })
+      tips.map(async (tip) => ({
+        ...tip,
+        contractVersion: contractVersionOf(tip),
+        sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
+        tipper: await enrichWithUser(ctx, tip.tipperId),
+      }))
     )
   },
 })
