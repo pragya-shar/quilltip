@@ -618,6 +618,53 @@ describe('article tip reads with v1 and v2 rows', () => {
     expect(notMine.page).toHaveLength(0)
   })
 
+  it('the sent and received reads name the article only while it is published (#969)', async () => {
+    const t = newTest()
+    const s = await seed(t)
+    await insertV1Tip(t, s)
+    const sent = async () =>
+      (await asUser(t, s.readerId).query(api.tips.getUserSentTips, {}))[0]!
+    const received = async () =>
+      (await asUser(t, s.authorId).query(api.tips.getUserReceivedTips, {}))[0]!
+    const published = {
+      title: 'Words',
+      slug: 'words',
+      authorUsername: 'writer',
+    }
+
+    // Published: the rows are as before, the article named by sourceArticle.
+    for (const row of [await sent(), await received()]) {
+      expect(row).toMatchObject({
+        articleTitle: 'Words',
+        articleSlug: 'words',
+        contractVersion: 'v1',
+        sourceArticle: published,
+      })
+      expect(row).not.toHaveProperty('article')
+    }
+    expect((await received()).tipper).toMatchObject({ username: 'reader' })
+
+    // Unpublished, then renamed: nothing current about the article comes back.
+    await t.run(({ db }) =>
+      db.patch(s.articleId, {
+        published: false,
+        title: 'A title given after unpublishing',
+        slug: 'a-slug-given-after-unpublishing',
+        authorUsername: 'a-handle-given-after-unpublishing',
+      })
+    )
+    for (const row of [await sent(), await received()]) {
+      expect(row.sourceArticle).toBeNull()
+      expect(row).not.toHaveProperty('article')
+      const text = JSON.stringify(row)
+      expect(text).not.toContain('A title given after unpublishing')
+      expect(text).not.toContain('a-slug-given-after-unpublishing')
+      expect(text).not.toContain('a-handle-given-after-unpublishing')
+      // The title stored with the tip stays.
+      expect(row.articleTitle).toBe('Words')
+    }
+  })
+
   it('aggregates report incomplete beyond the read bound', async () => {
     const t = newTest()
     const s = await seed(t)
