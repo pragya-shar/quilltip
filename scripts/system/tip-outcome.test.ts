@@ -98,6 +98,7 @@ describe('the outcome of each failure code', () => {
     'STOPPED_inconsistent',
     'STOPPED_pair_full',
     'STOPPED_above_limit',
+    'STOPPED_below_limit',
     'STOPPED_key_missing',
     'STOPPED_key_unusable',
     'STOPPED_ledger_mismatch',

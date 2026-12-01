@@ -158,6 +158,8 @@ describe('a shared line is the line the reader chose', () => {
     it(`snaps every line alike: ${vector.name}`, () => {
       const content = vector.content as Doc
       const root = mount(content)
+      // Every vector renders: a refused one would pass without a check.
+      expect(root, vector.name).not.toBeNull()
       if (!root) return
       // create refuses an article it will not search (ARTICLE_TOO_LONG):
       // the sheet then shares the article's own link, and no line can snap

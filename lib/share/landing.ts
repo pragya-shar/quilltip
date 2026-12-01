@@ -22,6 +22,18 @@ export function isShareCode(code: string): boolean {
   return SHARE_CODE_PATTERN.test(code)
 }
 
+/**
+ * A path segment read as a share code the way the backend reads one
+ * (`shareCodeOf` in `convex/shares.ts`): trimmed and lowercased. The page
+ * sends any other spelling of a code to this one; null when it cannot be a
+ * code.
+ */
+export function shareCodeOfSegment(segment: string): string | null {
+  if (segment.length > 64) return null
+  const code = segment.trim().toLowerCase()
+  return isShareCode(code) ? code : null
+}
+
 /** What `shares.resolve` returns (its `resolvedValidator`). */
 export type ResolvedShare = {
   status: 'exact' | 'moved' | 'changed'
@@ -31,6 +43,9 @@ export type ResolvedShare = {
     title: string
     writerName: string
     href: string
+    /** The text version the line was found in (absent from an older
+     * deployment). */
+    contentVersion?: number
   }
   passage: {
     passageId: string
@@ -43,10 +58,12 @@ export type ResolvedShare = {
 } | null
 
 /**
- * What the article view gets on a shared line's page. `line`: choose this
- * line before paint and place it at the reading line; `changed`: open at the
- * top with nothing chosen and the notice above the title. `code` goes with
- * a tip made here (it is never shown, logged or counted on the device).
+ * What the article view gets on a shared line's page. `line`: the line is
+ * drawn as the chosen line in the server HTML and placed at the reading
+ * line before paint, and the line engine adopts it; `changed`: open at the
+ * top with nothing chosen and the notice above the title. `code` is kept
+ * for a tip made here to carry later; no tip carries it yet, and it is
+ * never shown, logged or counted on the device.
  */
 export type SharedLanding =
   | {
@@ -55,6 +72,10 @@ export type SharedLanding =
       passage: { startOffset: number; endOffset: number; text: string }
     }
   | { kind: 'changed'; code: string }
+  /** The body is another text version than the line was found in: the
+   * article at the top, nothing chosen, no notice (the line itself may not
+   * have changed). Only `landingForBody` makes it. */
+  | { kind: 'plain'; code: string }
 
 /** The one notice of a `changed` landing. */
 export const SHARE_CHANGED_NOTICE = 'This line has changed since it was shared.'
@@ -85,6 +106,23 @@ export function landingOf(
     return { kind: 'changed', code }
   const { startOffset, endOffset, text } = resolved.passage
   return { kind: 'line', code, passage: { startOffset, endOffset, text } }
+}
+
+/**
+ * The landing the article view gets for the body it renders. A line is
+ * chosen only where that body is the text version the line was found in
+ * (`found`, absent from an older deployment, is then trusted); otherwise
+ * it is `plain`. Any other landing is kept.
+ */
+export function landingForBody(
+  landing: SharedLanding,
+  found: number | undefined,
+  rendered: number | undefined
+): SharedLanding {
+  if (landing.kind !== 'line' || found === undefined) return landing
+  return found === (rendered ?? 0)
+    ? landing
+    : { kind: 'plain', code: landing.code }
 }
 
 /** Directional formatting controls (U+202A to U+202E, U+2066 to U+2069):
