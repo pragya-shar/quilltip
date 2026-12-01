@@ -11,8 +11,10 @@ import { getFunctionName } from 'convex/server'
  */
 
 // The server stores the network passphrase (convex/passkeys.ts myPasskey).
-const { TESTNET } = vi.hoisted(() => ({
+const { TESTNET, held } = vi.hoisted(() => ({
   TESTNET: 'Test SDF Network ; September 2015',
+  /** This browser's practice keys, as its key store lists them. */
+  held: { keys: [] as { info: { publicKey: string } }[] },
 }))
 
 const flows: {
@@ -93,7 +95,11 @@ vi.mock('@/lib/addMoney/keyReservation', () => ({
   },
 }))
 vi.mock('@/lib/addMoney/deviceKey', () => ({
-  deviceKeyStore: () => ({ list: async () => [], forget: async () => {} }),
+  deviceKeyStore: () => ({
+    list: async () => held.keys,
+    forget: async () => {},
+    getByPublicKey: async () => null,
+  }),
   deviceKeyFor: vi.fn(async () => ({
     publicKey: 'ab'.repeat(32),
     extractable: false,
@@ -107,6 +113,8 @@ vi.mock('@/components/newcomer/keySupport', () => ({
 }))
 
 const KEY = 'ab'.repeat(32)
+/** The balance session's answer (its devices and its latest ledger). */
+let balanceSession: unknown = null
 /** The server's cached XLM price, USD. */
 let cachedUsd = 0.123271
 const refusal = (code: string) =>
@@ -125,6 +133,7 @@ function convexWith(answers: { grantFirst: () => Promise<unknown> }) {
       const name = getFunctionName(fn as never)
       if (name.includes('offer')) return { mode: 'grant', giftCents: 500 }
       if (name.includes('publicTipTerms')) return { perTipCents: 500 }
+      if (name === 'balance:session') return balanceSession
       if (name.includes('getCachedXlmPrice'))
         return { priceUsd: cachedUsd, source: 'test', fetchedAt: 0 }
       return myPasskey()
@@ -491,6 +500,86 @@ describe('the price a first tip was offered at', () => {
       expect(await live.pressPriceUsd?.()).toBe(0.2)
     } finally {
       cachedUsd = 0.123271
+    }
+  })
+})
+
+describe('the signed-in account, on every load', () => {
+  const settle = async () => {
+    for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0))
+  }
+  beforeEach(() => {
+    const items = new Map<string, string>()
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (k: string) => items.get(k) ?? null,
+        setItem: (k: string, v: string) => void items.set(k, v),
+        removeItem: (k: string) => void items.delete(k),
+      },
+    })
+  })
+  afterEach(() => {
+    held.keys = []
+    balanceSession = null
+    vi.unstubAllGlobals()
+  })
+
+  it("a fresh load renews the key quietly: the account is the session's, before any key scope is read", async () => {
+    const m = await load()
+    const { paymentsStore } = await import('@/lib/payments/store')
+    const { giftMark } = await import('@/components/newcomer/giftMark')
+    const { renewQuietly } = await import('@/components/newcomer/practiceHere')
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-a|s1')
+    // An earlier load of this browser held the key, which ends in 5 min.
+    giftMark.set('user-a')
+    held.keys = [{ info: { publicKey: KEY } }]
+    balanceSession = {
+      devices: [
+        {
+          keyId: 1,
+          publicKey: KEY,
+          granted: true,
+          revoked: false,
+          validUntilLedger: 1060,
+        },
+      ],
+      ledger: { sequence: 1000, closedAt: Date.now() },
+    }
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never })
+    const live = m.liveServices()
+    try {
+      expect(live.account()).toBe('user-a')
+      expect(await renewQuietly(live)).toBe('renewed')
+      expect(c.convex.action).toHaveBeenCalledTimes(1)
+    } finally {
+      paymentsStore.setSession(null)
+    }
+  })
+
+  it("reader B after reader A on this page asks for their own key, never A's ask", async () => {
+    const m = await load()
+    const { paymentsStore } = await import('@/lib/payments/store')
+    const { practiceHereAfterSignIn } =
+      await import('@/components/newcomer/practiceHere')
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    balanceSession = { devices: [], ledger: null }
+    const c = convexWith({ grantFirst: async () => ({}) })
+    // A's ask stays open: no answer comes.
+    c.convex.action.mockImplementation(() => new Promise(() => {}))
+    m.joinLiveServices({ convex: c.convex as never })
+    const live = m.liveServices()
+    try {
+      paymentsStore.setSession('user-a|s1')
+      void practiceHereAfterSignIn(live).run()
+      await settle()
+      paymentsStore.setSession('user-b|s2')
+      void practiceHereAfterSignIn(live).run()
+      await settle()
+      expect(c.convex.action).toHaveBeenCalledTimes(2)
+    } finally {
+      paymentsStore.setSession(null)
     }
   })
 })

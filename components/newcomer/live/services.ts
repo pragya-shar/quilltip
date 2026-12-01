@@ -607,7 +607,10 @@ export function liveServices(): NewcomerServices {
       return { held: true, endsAt }
     },
 
-    account: () => joinedAccount,
+    // The signed-in account, from this page's session (the user half of
+    // its pair): known on every load, before any call reads the account's
+    // key scope. `joinedAccount` is only for forgetting its keys.
+    account: () => signedInUser().user ?? null,
 
     async forgetGiftKey() {
       forgetLostPasskey()
@@ -642,7 +645,8 @@ function signedInUser(): { user?: string } {
 /** One answer per made passkey: the press's own, then the one resend. */
 const openedOnce = new WeakSet<object>()
 
-/** The signed-in account this browser's practice mark is tied to. */
+/** The key scope's account address this page last read: the keys
+ * `forgetGiftKey` removes at sign-out. Not the signed-in account. */
 let joinedAccount: string | null = null
 
 /** Whether the passkey sheet can offer a nearby phone (read once). */
