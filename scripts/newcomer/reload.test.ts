@@ -109,6 +109,14 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     })
   })
 
+  it('the hold lasts as long as the server may still send the grant: about nine minutes while the account deploys', async () => {
+    await pressedAndAsked()
+    await page('reader-1')
+    // The server checks for the deploy every 15 s, 36 times.
+    vi.advanceTimersByTime(36 * 15_000 + 10_000)
+    expect(onWay()).toBe(true)
+  })
+
   it('before the grant was sent: not sent, not charged, and "Add money" is not held (nothing can land)', async () => {
     const before = await page()
     before.firstTipWriter.set(opening())
