@@ -5,8 +5,16 @@ import { useConvex } from 'convex/react'
 import { useAuthActions, useAuthToken } from '@convex-dev/auth/react'
 import { joinLiveServices } from './services'
 
-/** The session's token as the last mounted bridge saw it. */
+/** The session's token as the mounted bridges see it, and how many are
+ * mounted. With none mounted the getter answers null, so nothing of an
+ * earlier session outlives its bridge: the grant then goes through the
+ * page's client, which follows the live session. */
 let latestToken: string | null = null
+let mounted = 0
+
+/** What the live services read: the token while a bridge is mounted. */
+export const bridgeToken = (): string | null =>
+  mounted > 0 ? latestToken : null
 
 /**
  * Hands the live services what only React holds: the page's Convex client,
@@ -20,13 +28,21 @@ export default function LiveBridge() {
   const { signIn } = useAuthActions()
   const token = useAuthToken()
   useEffect(() => {
+    // Signed out: null at once.
     latestToken = token
   }, [token])
+  useEffect(() => {
+    mounted += 1
+    return () => {
+      mounted -= 1
+      if (mounted === 0) latestToken = null
+    }
+  }, [])
   useEffect(() => {
     joinLiveServices({
       convex,
       signIn: (provider, params) => signIn(provider, params),
-      token: () => latestToken,
+      token: bridgeToken,
     })
   }, [convex, signIn])
   return null

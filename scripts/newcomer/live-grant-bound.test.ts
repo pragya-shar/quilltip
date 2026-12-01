@@ -271,13 +271,22 @@ describe('the grant, signed in with the session token', () => {
         answer,
         pageClient: c.convex.action.mock.calls.length,
         url,
-        auth: (init.headers as Record<string, string>).Authorization,
+        headers: init.headers,
+        redirect: init.redirect,
+        credentials: init.credentials,
         body: JSON.parse(init.body as string),
       }).toEqual({
         answer: { ok: true },
         pageClient: 0,
         url: 'https://example.invalid/api/action',
-        auth: 'Bearer session-token',
+        // Exactly these: the token in one header, nothing else.
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer session-token',
+        },
+        // Never to another address, and no cookie.
+        redirect: 'error',
+        credentials: undefined,
         body: {
           path: getFunctionName(api.practice.grantFirst),
           format: 'convex_encoded_json',
@@ -316,6 +325,28 @@ describe('the grant, signed in with the session token', () => {
       await new Promise((r) => setTimeout(r, 0))
       c.ready()
       expect(await first).toEqual({ ok: 'pending' })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('with no token (signed out, or no bridge mounted) the grant goes through the page client, and nothing is posted', async () => {
+    const { live: m } = await load()
+    const fetchImpl = vi.fn()
+    vi.stubGlobal('fetch', fetchImpl)
+    try {
+      const c = convexWith(async () => ({ txHash: 't' }))
+      m.joinLiveServices({
+        convex: c.convex as never,
+        signIn: vi.fn(),
+        token: () => null,
+      })
+      const answer = await m.liveServices().grantGift({ devicePublicKey: KEY })
+      expect({
+        answer,
+        posted: fetchImpl.mock.calls.length,
+        pageClient: c.convex.action.mock.calls.length,
+      }).toEqual({ answer: { ok: true }, posted: 0, pageClient: 1 })
     } finally {
       vi.unstubAllGlobals()
     }

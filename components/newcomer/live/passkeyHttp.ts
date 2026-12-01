@@ -52,6 +52,8 @@ export async function convexHttp(
   if (typeof path !== 'string') throw new Error('Not a Convex function.')
   const response = await fetchImpl(`${deploymentUrl}/api/${kind}`, {
     method: 'POST',
+    // A redirect is never followed: the token goes to this address only.
+    redirect: 'error',
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
