@@ -32,10 +32,14 @@ vi.mock('@/shell/Dock', async () => {
       createElement('div', { 'data-dock': '' }, children as never),
   }
 })
-const opened = vi.hoisted(() => ({ calls: 0 }))
+const opened = vi.hoisted(() => ({
+  calls: 0,
+  options: null as unknown,
+}))
 vi.mock('@/shell/firstTipBar', () => ({
-  openFirstTip: () => {
+  openFirstTip: (_intent: unknown, options: unknown) => {
     opened.calls += 1
+    opened.options = options
     return true
   },
 }))
@@ -191,6 +195,71 @@ afterEach(() => {
 })
 
 describe('the tip bar with the first tip on', () => {
+  it('an account a reload left without its grant: the press opens the first tip signed in (the grant, then the tip), never "Add money"', async () => {
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    act(() => {
+      document.documentElement.setAttribute('data-gift-unasked', '')
+      window.dispatchEvent(new Event('qt:gift-on-way'))
+    })
+    try {
+      render({
+        live: live(controller({ signedOut: null, unavailable: 'no-balance' })),
+      })
+      await flush()
+      const button = host.querySelector<HTMLElement>(
+        '[data-when="held"] button'
+      )
+      const label = button?.textContent?.trim()
+      act(() => button?.click())
+      await flush()
+      expect({
+        label,
+        addMoney: dockText().includes('Add money'),
+        opened: opened.calls,
+        signedIn: (opened.options as { signedIn?: boolean } | null)?.signedIn,
+      }).toEqual({
+        label: 'Tip $1',
+        addMoney: false,
+        opened: 1,
+        signedIn: true,
+      })
+    } finally {
+      act(() => {
+        document.documentElement.removeAttribute('data-gift-unasked')
+        window.dispatchEvent(new Event('qt:gift-on-way'))
+      })
+    }
+  })
+
+  it('practice money on its way after a reload: no "Add money" until the wait ends', async () => {
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const { GIFT_ON_WAY_ATTR, GIFT_ON_WAY_EVENT } =
+      await import('@/shell/firstTip')
+    const wait = (on: boolean) =>
+      act(() => {
+        if (on) document.documentElement.setAttribute(GIFT_ON_WAY_ATTR, '')
+        else document.documentElement.removeAttribute(GIFT_ON_WAY_ATTR)
+        window.dispatchEvent(new Event(GIFT_ON_WAY_EVENT))
+      })
+    wait(true)
+    render({
+      live: live(controller({ signedOut: null, unavailable: 'no-balance' })),
+    })
+    await flush()
+    const held = (
+      host.querySelector('[data-when="held"]')?.textContent ?? ''
+    ).trim()
+    wait(false)
+    await flush()
+    const after = (
+      host.querySelector('[data-when="held"]')?.textContent ?? ''
+    ).trim()
+    expect({ held, after }).toEqual({
+      held: 'Your practice money is on its way.',
+      after: 'Add money to tip $1',
+    })
+  })
+
   it('a signed-out press opens the first tip; the line stays locked while the account opens', async () => {
     render()
     await pressSignedOut()

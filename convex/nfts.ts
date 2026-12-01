@@ -238,7 +238,10 @@ export const getNFTByArticle = query({
         .withIndex('by_nft', (q) => q.eq('nftId', nft._id))
         .collect()
 
-      // Calculate rarity based on total tips at mint
+      // Calculate rarity based on total tips at mint. It places the
+      // article's tip total in a band ($15, $25, $50, $100), so only the
+      // article's author gets it; everyone else gets null.
+      const isAuthor = (await getAuthUserId(ctx)) === article.authorId
       let rarity: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary' =
         'common'
       const tipAmount = nft.totalTipsAtMint || totalTipsCents
@@ -263,7 +266,7 @@ export const getNFTByArticle = query({
           'Unknown',
         mintedAt: new Date(nft.mintedAt).toISOString(),
         transferCount: transfers.length,
-        rarity,
+        rarity: isAuthor ? rarity : null,
         ownerInfo: owner
           ? {
               id: owner._id,

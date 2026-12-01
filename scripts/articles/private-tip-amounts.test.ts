@@ -257,3 +257,20 @@ test('counts.article, signed out and as someone else, gives the count and no dol
     ).toEqual({ label: 'readers', count: 2 })
   }
 })
+
+test("a minted NFT's rarity, a band of the article's tip total, goes to the article's author only", async () => {
+  const s = await withNftAndCopy()
+  await addLegacyNft(s.t, s)
+  const read = (as: Pick<typeof s.t, 'query'>) =>
+    as.query(api.nfts.getNFTByArticle, { articleId: s.article })
+  for (const as of [
+    s.t,
+    s.t.withIdentity({ subject: `${s.reader}|session` }),
+  ]) {
+    expect(await read(as)).toMatchObject({ isMinted: true, rarity: null })
+  }
+  // $15 of tips at mint: the author sees its band.
+  expect(
+    await read(s.t.withIdentity({ subject: `${s.author}|session` }))
+  ).toMatchObject({ isMinted: true, rarity: 'uncommon' })
+})

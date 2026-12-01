@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getFunctionName } from 'convex/server'
+import { api } from '@/convex/_generated/api'
 import { browser, type Page } from '../add-money/stand-ins'
 
 /**
@@ -10,9 +11,14 @@ import { browser, type Page } from '../add-money/stand-ins'
  * called "not sent".
  */
 
-const { TESTNET, pages } = vi.hoisted(() => ({
+const { TESTNET, pages, held } = vi.hoisted(() => ({
   TESTNET: 'Test SDF Network ; September 2015',
   pages: { current: null as Page | null },
+  /** The keys this browser's key store lists, and the server's devices. */
+  held: {
+    keys: [] as { info: { publicKey: string } }[],
+    session: null as unknown,
+  },
 }))
 
 vi.mock('@/lib/passkey/flow', () => ({ createPasskeyFlow: vi.fn() }))
@@ -32,7 +38,7 @@ vi.mock('@/lib/addMoney/keyReservation', async (original) => {
 })
 vi.mock('@/lib/addMoney/deviceKey', () => ({
   deviceKeyStore: () => ({
-    list: async () => [],
+    list: async () => held.keys,
     forget: async () => {},
     // This browser still holds the key a grant was sent with.
     getByPublicKey: async (_scope: unknown, publicKey: string) =>
@@ -70,6 +76,7 @@ function convexWith(grantFirst: () => Promise<unknown>) {
     query: vi.fn(async (fn: unknown) => {
       const name = getFunctionName(fn as never)
       if (name.includes('offer')) return { mode: 'grant', giftCents: 500 }
+      if (name === 'balance:session') return held.session
       return myPasskey()
     }),
     action: vi.fn(async () => grantFirst()),
@@ -169,5 +176,179 @@ describe('the grant, when the page binds its key first', () => {
       here: KEY,
       reloaded: KEY,
     })
+  })
+
+  it('an answer held open, then the connection drops: Try again asks with the same key before and after the key is bound, and "already started" is granted here', async () => {
+    const { live: m, keys } = await load()
+    const { clearSentKey } = await import('@/lib/addMoney/keyRequests')
+    // The grant is sent with KEY; its answer is held while the connection
+    // stays up, then the connection drops (an error with no code).
+    let drop: (e: Error) => void = () => {}
+    let answer: () => Promise<unknown> = () =>
+      new Promise((_, reject) => {
+        drop = reject
+      })
+    const c = convexWith(() => answer())
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const first = live.grantGift({ devicePublicKey: KEY })
+    await new Promise((r) => setTimeout(r, 0))
+    drop(new Error('Connection lost while action was in flight'))
+    expect(await first.catch(() => 'no answer')).not.toEqual({ ok: true })
+    // Try again before the grant lands: the sent key's note gives KEY.
+    const beforeBound = await live.deviceKey()
+    // The grant lands; the page's signer binds KEY, and its note goes.
+    keys.scopeKeysBound('CTAB', 'CREADER', new Set([KEY]))
+    clearSentKey('CTAB', 'CREADER', KEY, pages.current!.storage)
+    held.keys = [{ info: { publicKey: KEY } }]
+    held.session = {
+      devices: [
+        {
+          keyId: 1,
+          publicKey: KEY,
+          granted: true,
+          revoked: false,
+          validUntilLedger: 2_000,
+        },
+      ],
+      ledger: { sequence: 1_000, closedAt: Date.now() },
+    }
+    answer = async () => {
+      throw Object.assign(new Error('started'), {
+        data: { code: 'PRACTICE_ALREADY_STARTED', message: 'started' },
+      })
+    }
+    try {
+      // Try again after the key was bound: no note left, the same key.
+      const afterBound = await live.deviceKey()
+      expect({
+        beforeBound: beforeBound.publicKey,
+        afterBound: afterBound.publicKey,
+        answer: await live.grantGift({ devicePublicKey: afterBound.publicKey }),
+      }).toEqual({ beforeBound: KEY, afterBound: KEY, answer: { ok: true } })
+      // After a reload, the same key again.
+      const storage = pages.current!.storage
+      pages.current!.close()
+      pages.current = { ...browser().open(), storage }
+      const { live: after } = await load()
+      after.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      expect((await after.liveServices().deviceKey()).publicKey).toBe(KEY)
+      // Without the key here, the same answer is the other phone's.
+      held.keys = []
+      expect(
+        await live.grantGift({ devicePublicKey: 'cd'.repeat(32) })
+      ).toEqual({ ok: false, reason: 'elsewhere' })
+    } finally {
+      held.keys = []
+      held.session = null
+    }
+  })
+})
+
+describe('the grant, signed in with the session token', () => {
+  it('goes over plain HTTP with the token, never through the page client (no "Leave page?" on a reload)', async () => {
+    const { live: m } = await load()
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ status: 'success', value: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+    )
+    vi.stubGlobal('fetch', fetchImpl)
+    try {
+      const c = convexWith(async () => ({ txHash: 't' }))
+      m.joinLiveServices({
+        convex: c.convex as never,
+        signIn: vi.fn(),
+        token: () => 'session-token',
+      })
+      const answer = await m.liveServices().grantGift({ devicePublicKey: KEY })
+      const [url, init] = (
+        fetchImpl.mock.calls as unknown as [string, RequestInit][]
+      )[0]!
+      expect({
+        answer,
+        pageClient: c.convex.action.mock.calls.length,
+        url,
+        headers: init.headers,
+        redirect: init.redirect,
+        credentials: init.credentials,
+        body: JSON.parse(init.body as string),
+      }).toEqual({
+        answer: { ok: true },
+        pageClient: 0,
+        url: 'https://example.invalid/api/action',
+        // Exactly these: the token in one header, nothing else.
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer session-token',
+        },
+        // Never to another address, and no cookie.
+        redirect: 'error',
+        credentials: undefined,
+        body: {
+          path: getFunctionName(api.practice.grantFirst),
+          format: 'convex_encoded_json',
+          args: [{ devicePublicKey: KEY }],
+        },
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('a code the server answers over HTTP reads as through the client: waiting stays pending', async () => {
+    const { live: m } = await load()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              status: 'error',
+              errorMessage: 'Waiting',
+              errorData: { code: 'PRACTICE_PENDING', message: 'Waiting' },
+            }),
+            { status: 560, headers: { 'Content-Type': 'application/json' } }
+          )
+      )
+    )
+    try {
+      const c = convexWith(async () => ({ txHash: 't' }))
+      m.joinLiveServices({
+        convex: c.convex as never,
+        signIn: vi.fn(),
+        token: () => 'session-token',
+      })
+      const first = m.liveServices().grantGift({ devicePublicKey: KEY })
+      await new Promise((r) => setTimeout(r, 0))
+      c.ready()
+      expect(await first).toEqual({ ok: 'pending' })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('with no token (signed out, or no bridge mounted) the grant goes through the page client, and nothing is posted', async () => {
+    const { live: m } = await load()
+    const fetchImpl = vi.fn()
+    vi.stubGlobal('fetch', fetchImpl)
+    try {
+      const c = convexWith(async () => ({ txHash: 't' }))
+      m.joinLiveServices({
+        convex: c.convex as never,
+        signIn: vi.fn(),
+        token: () => null,
+      })
+      const answer = await m.liveServices().grantGift({ devicePublicKey: KEY })
+      expect({
+        answer,
+        posted: fetchImpl.mock.calls.length,
+        pageClient: c.convex.action.mock.calls.length,
+      }).toEqual({ answer: { ok: true }, posted: 0, pageClient: 1 })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

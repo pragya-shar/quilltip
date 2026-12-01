@@ -9,7 +9,10 @@ import {
 import { signInPathFromRoutes } from './lib/routing/signInPath'
 import { walletConnectProjectId } from './lib/stellar/v2/walletconnect-gate'
 import { StrKey } from '@stellar/stellar-sdk'
-import { checkTokenSetting } from './lib/payments/tokenSetting'
+import {
+  checkFirstTipToken,
+  checkTokenSetting,
+} from './lib/payments/tokenSetting'
 
 // WalletConnect is on with a Reown project ID and off without one
 // (lib/stellar/v2/walletconnect-gate.ts). A malformed ID stops the build,
@@ -23,6 +26,14 @@ checkTokenSetting(
   { NEXT_PUBLIC_TOKEN_CONTRACT_ID: process.env.NEXT_PUBLIC_TOKEN_CONTRACT_ID },
   (id) => StrKey.isValidContract(id)
 )
+// The first tip is priced in XLM: its switch is on only with the network's
+// native token, or the build, the dev server and `next start` stop.
+checkFirstTipToken({
+  NEXT_PUBLIC_FIRST_TIP: process.env.NEXT_PUBLIC_FIRST_TIP,
+  NEXT_PUBLIC_TOKEN_CONTRACT_ID: process.env.NEXT_PUBLIC_TOKEN_CONTRACT_ID,
+  NEXT_PUBLIC_NETWORK_PASSPHRASE: process.env.NEXT_PUBLIC_NETWORK_PASSPHRASE,
+  NEXT_PUBLIC_STELLAR_NETWORK: process.env.NEXT_PUBLIC_STELLAR_NETWORK,
+})
 
 const withBundleAnalyzer = bundleAnalyzer({
   enabled: process.env.ANALYZE === 'true',
