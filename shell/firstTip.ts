@@ -361,6 +361,25 @@ async function firstTipElsewhere(): Promise<boolean> {
   }
 }
 
+/** While another tab holds this reader's first tip: how often this tab
+ * looks again whether it let go. */
+export const ELSEWHERE_LOOK_MS = 2_000
+
+/** Looks again until the other tab lets go (or the mark ended): then the
+ * mark ends here and the record, if that tab left one, is read. */
+function watchElsewhere() {
+  const mine = giftTimer
+  setTimeout(() => {
+    if (!giftTimer || giftTimer !== mine) return
+    void firstTipElsewhere().then((busy) => {
+      if (giftTimer !== mine) return
+      if (busy) return watchElsewhere()
+      giftOnWay(false)
+      void restoreStarted()
+    })
+  }, ELSEWHERE_LOOK_MS)
+}
+
 /**
  * A reloaded page whose first tip was opening: nothing of it runs here, so
  * the tip was not sent and the reader was not charged, and the bar says so.
@@ -374,7 +393,18 @@ async function restoreStarted() {
   if (!started || firstTipState.get().phase !== 'idle') return
   // Another tab still works on it: nothing is said, and nothing of its
   // record is touched.
-  if (await firstTipElsewhere()) return
+  if (await firstTipElsewhere()) {
+    // That tab works on this reader's first tip: nothing is said of it
+    // here, and no "Add money" is offered while its practice money may come.
+    // Looked at again until that tab lets go; then what is left is read.
+    paymentsStore.readSession()
+    const now = reader()
+    if (now && started.user === now) {
+      giftOnWay(true, GIFT_WAIT_MS, now)
+      watchElsewhere()
+    }
+    return
+  }
   paymentsStore.readSession()
   const now = reader()
   const age = Date.now() - started.at

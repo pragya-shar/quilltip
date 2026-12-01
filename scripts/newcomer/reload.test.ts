@@ -62,6 +62,14 @@ async function pressedAndAsked(user = 'reader-1') {
 const onWay = () => document.documentElement.hasAttribute('data-gift-on-way')
 const record = () => window.localStorage.getItem('qt:first-tip:started')
 
+/** No tab holds the first tip's Web Lock. */
+function lockFree() {
+  Object.defineProperty(window.navigator, 'locks', {
+    configurable: true,
+    value: { query: async () => ({ held: [] }) },
+  })
+}
+
 /** Another tab holds the first tip's Web Lock. */
 function lockHeldElsewhere() {
   Object.defineProperty(window.navigator, 'locks', {
@@ -145,18 +153,43 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     })
   })
 
-  it("while another tab still works on it (it holds the first tip's lock): this tab says nothing", async () => {
+  it('while another tab still works on it (it holds the first tip\'s lock): this tab says nothing of it, offers no "Add money", and once that tab lets go reads what is left', async () => {
     await pressedAndAsked()
     lockHeldElsewhere()
     const after = await page('reader-1')
-    expect({
+    const during = {
       state: after.firstTip.get().phase,
       held: onWay(),
       kept: record() !== null,
-    }).toEqual({ state: 'idle', held: false, kept: true })
+    }
+    // That tab's run ends: it clears its record, then lets go.
+    window.localStorage.removeItem('qt:first-tip:started')
+    lockFree()
+    await vi.advanceTimersByTimeAsync(after.ELSEWHERE_LOOK_MS + 1)
+    await settle()
+    expect({
+      during,
+      after: { state: after.firstTip.get().phase, held: onWay() },
+    }).toEqual({
+      during: { state: 'idle', held: true, kept: true },
+      after: { state: 'idle', held: false },
+    })
   })
 
-  it("without Web Locks, another tab's fresh stamp keeps this tab quiet too", async () => {
+  it('another tab that went away mid-tip without ending it: once its lock goes, this tab says the tip was not sent', async () => {
+    await pressedAndAsked()
+    lockHeldElsewhere()
+    const after = await page('reader-1')
+    lockFree()
+    await vi.advanceTimersByTimeAsync(after.ELSEWHERE_LOOK_MS + 1)
+    await settle()
+    expect({ state: after.firstTip.get(), held: onWay() }).toEqual({
+      state: NOT_SENT,
+      held: true,
+    })
+  })
+
+  it('without Web Locks, another tab\'s fresh stamp keeps this tab quiet too, with no "Add money"', async () => {
     await pressedAndAsked()
     window.localStorage.setItem(
       'quilltip:first-tip',
@@ -165,7 +198,7 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     const after = await page('reader-1')
     expect({ state: after.firstTip.get().phase, held: onWay() }).toEqual({
       state: 'idle',
-      held: false,
+      held: true,
     })
   })
 
