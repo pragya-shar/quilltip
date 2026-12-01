@@ -1,10 +1,16 @@
 /**
  * A Convex mutation over plain HTTP with no session, for the first tip's
- * passkey calls only (the challenge, the sign-in, the lost passkey's
- * outcome). It is what `ConvexHttpClient.mutation` sends and reads
- * (`convex/browser`, `http_client.js`), with no import of `convex/browser`:
- * importing that client from this lazily loaded code changes how the Convex
- * code every page loads first is packed, about 0.2 KB on every route.
+ * two passkey calls that go to Convex before any session exists: the
+ * sign-in challenge (`api.passkeys.beginSignIn`) and a lost passkey's
+ * outcome (`api.passkeys.lostPasskeyOutcome`). The registration challenge
+ * does not come here: it goes through the site's own route,
+ * `/api/passkey/registration` (`lib/passkey/flow.ts`).
+ *
+ * It sends what `ConvexHttpClient.mutation` sends and reads its answer the
+ * same way (`convex/browser`, `http_client.js`), with no import of
+ * `convex/browser`: importing that client from this lazily loaded code
+ * changes how the Convex code every page loads first is packed, about
+ * 0.2 KB on every route.
  *
  * Plain HTTP, not the page's Convex client: that client counts a request in
  * flight as unsaved, so leaving the page would ask "Leave page?"

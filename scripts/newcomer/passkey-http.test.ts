@@ -22,7 +22,7 @@ describe('a passkey call over plain HTTP', () => {
     )
     const value = await passkeyMutation(
       'https://quiet-fox-123.convex.cloud',
-      api.passkeys.beginRegistration,
+      api.passkeys.beginSignIn,
       { origin: 'https://quilltip.example' },
       fetchImpl as never
     )
@@ -34,12 +34,28 @@ describe('a passkey call over plain HTTP', () => {
     expect(url).toBe('https://quiet-fox-123.convex.cloud/api/mutation')
     expect(init.method).toBe('POST')
     expect(JSON.parse(init.body as string)).toEqual({
-      path: getFunctionName(api.passkeys.beginRegistration),
+      path: getFunctionName(api.passkeys.beginSignIn),
       format: 'convex_encoded_json',
       args: [{ origin: 'https://quilltip.example' }],
     })
     // No session: nothing that would sign the call in.
     expect(init.headers).toEqual({ 'Content-Type': 'application/json' })
+  })
+
+  it("posts a lost passkey's outcome under its own name", async () => {
+    const fetchImpl = vi.fn(async () =>
+      reply(200, { status: 'success', value: { outcome: 'none' } })
+    )
+    await passkeyMutation(
+      'https://quiet-fox-123.convex.cloud',
+      api.passkeys.lostPasskeyOutcome,
+      { challengeId: 'c1', credentialId: 'cred-1' },
+      fetchImpl as never
+    )
+    const [, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit]
+    expect(JSON.parse(init.body as string).path).toBe(
+      getFunctionName(api.passkeys.lostPasskeyOutcome)
+    )
   })
 
   it('a refusal carries its code on data; a failure without data is a plain error', async () => {
