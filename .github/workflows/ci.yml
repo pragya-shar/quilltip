@@ -203,7 +203,8 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Install Chromium and WebKit
-        timeout-minutes: 16
+        id: browsers
+        timeout-minutes: 15
         run: bash scripts/ci/install-playwright-browsers.sh chromium webkit
 
       - name: Build
@@ -229,7 +230,7 @@ jobs:
           NEXT_PUBLIC_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015'
 
       - name: Load the main routes with no CSP violations
-        if: ${{ !cancelled() && steps.fixture-build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.browsers.outcome == 'success' && steps.fixture-build.outcome == 'success' }}
         run: bun run test:e2e:csp
         env:
           NEXT_PUBLIC_HORIZON_URL: 'https://horizon-testnet.stellar.org'
@@ -237,7 +238,7 @@ jobs:
           NEXT_PUBLIC_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015'
 
       - name: Run every production-build check
-        if: ${{ !cancelled() && steps.fixture-build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.browsers.outcome == 'success' && steps.fixture-build.outcome == 'success' }}
         run: bun scripts/app-checks/run.ts
 
       # Vercel's chunk paths (/_next/static/immutable/), so the first-flush
@@ -258,7 +259,7 @@ jobs:
       # Presses made before the page scripts run: a held sign-in submit and
       # the mobile menu opened from the first paint (#554).
       - name: Answer presses made before the page scripts run
-        if: ${{ !cancelled() && steps.immutable-build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.browsers.outcome == 'success' && steps.immutable-build.outcome == 'success' }}
         run: bun run test:e2e:early-taps
         env:
           NEXT_PUBLIC_HORIZON_URL: 'https://horizon-testnet.stellar.org'
@@ -283,8 +284,8 @@ jobs:
   perf-budget:
     name: Page-load Budget
     runs-on: ubuntu-latest
-    # 20 for the checks, plus up to 16 for the browser install's retries.
-    timeout-minutes: 36
+    # 20 for the checks, plus up to 15 for the browser install.
+    timeout-minutes: 35
     permissions:
       contents: read
     needs: changes
@@ -304,7 +305,7 @@ jobs:
 
       # WebKit for the no-script reading check.
       - name: Install Chromium and WebKit
-        timeout-minutes: 16
+        timeout-minutes: 15
         run: bash scripts/ci/install-playwright-browsers.sh chromium webkit
 
       # Fixture data from a local stand-in (scripts/perf/convex-fixture.ts);
@@ -590,8 +591,8 @@ jobs:
     runs-on: ubuntu-latest
     # Per shard; the longest shard took about 9 minutes on 0472be1a. The
     # one job that runs every suite when there is no plan takes about 45.
-    # Each limit includes up to 16 minutes for the browser install's retries.
-    timeout-minutes: ${{ matrix.shard == 'all' && 91 || 31 }}
+    # Each limit includes up to 15 minutes for the browser install.
+    timeout-minutes: ${{ matrix.shard == 'all' && 90 || 30 }}
     permissions:
       contents: read
     needs: changes
@@ -614,7 +615,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Install Playwright browsers
-        timeout-minutes: 16
+        timeout-minutes: 15
         env:
           SHARD_BROWSERS: ${{ matrix.browsers }}
         run: |
@@ -720,8 +721,8 @@ jobs:
   e2e-auth:
     name: Playwright (local auth)
     runs-on: ubuntu-latest
-    # 20 for the suite, plus up to 16 for the browser install's retries.
-    timeout-minutes: 36
+    # 20 for the suite, plus up to 15 for the browser install.
+    timeout-minutes: 35
     permissions:
       contents: read
     needs: changes
@@ -739,7 +740,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Install Playwright browsers
-        timeout-minutes: 16
+        timeout-minutes: 15
         run: bash scripts/ci/install-playwright-browsers.sh chromium webkit
 
       - name: Sign in from protected routes (WebKit and Chromium, phone)

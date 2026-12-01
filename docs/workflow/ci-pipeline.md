@@ -189,12 +189,13 @@ from `import.meta.url`, a template `import()`, a child process.
   own (`shard` in `e2e/suites/<package>.ts`), for a suite too long to share
   that shard's 15 minutes. `@surfaces` then leaves it out; `add-money` is one.
 - Linux jobs install browsers with `scripts/ci/install-playwright-browsers.sh`:
-  the system packages, then the browsers, each with at most three tries of a
-  limited length, and finishes interrupted package installs before a later
-  system-packages try. The step is limited to 16 minutes, and a job that
-  installs browsers has 16 more minutes than its checks need (a shard 31 in
-  place of 15), so a slow package mirror does not take the tests' time. The
-  step passes only when both installs pass.
+  `playwright install --with-deps`, tried a second time only when the first
+  try fails, after `dpkg --configure -a`. A try is never stopped part way, so
+  no apt process is left holding the package lock. The step is limited to 15
+  minutes, and a job that installs browsers has 15 more minutes than its
+  checks need (a shard 30 in place of 15), so a slow package mirror does not
+  take the tests' time. The step passes only when a try passes, and Production
+  build checks run their browser steps only after it passed.
 
 ## Run the same steps locally
 
