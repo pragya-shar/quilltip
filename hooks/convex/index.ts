@@ -24,6 +24,4 @@ export {
 export {
   useArticleHighlightsQuery,
   useUserHighlightsQuery,
-  useArticleHighlightTipStats,
-  useArticleHighlightTipStatsOptional,
 } from './useHighlightQueries'

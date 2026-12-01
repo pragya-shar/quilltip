@@ -116,8 +116,8 @@ export type PerfRoutes = {
   firstLoad?: readonly {
     route: string
     /** At most `FIRST_LOAD_CEILING_KB[access]`. With an `account`, exactly
-     * `accountBudgetKb(account)`; without one, the first CI measurement
-     * plus 2 KB. */
+     * `accountBudgetWithinKb(account, access)`: the account's sum, held to
+     * that ceiling. Without one, the first CI measurement plus 2 KB. */
     budgetKb: number
     access: 'public' | 'signed-in'
     /** Why the budget is what it is. The foundation's routes have one. */

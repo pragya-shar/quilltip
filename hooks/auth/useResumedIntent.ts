@@ -28,10 +28,11 @@ export function useResumedIntent<K extends SignInIntent['kind']>(
   > | null>(null)
   useEffect(() => {
     if (phase !== 'signed-in') return
-    // The address the person is on, which the intent was saved with: a
-    // surface may rename its own address in place (Write's /write/new to
-    // /write/l-…, shell/address.ts) without the router's path following.
-    // The router's path only says when to look again.
+    // The address the person is on, read from the address bar because the
+    // intent was saved with it (`window.location`, as the saves read it).
+    // A surface may rename its own address in place (Write's /write/new to
+    // /write/l-…, shell/address.ts); the router's path follows that rename,
+    // so it changes with it and only says when to look again.
     const taken = takeIntent(kind, window.location.pathname)
     if (taken) setIntent(taken)
   }, [phase, kind, pathname])
@@ -54,10 +55,11 @@ export function useResumedIntentWithOrigin<K extends SignInIntent['kind']>(
   } | null>(null)
   useEffect(() => {
     if (phase !== 'signed-in') return
-    // The address the person is on, which the intent was saved with: a
-    // surface may rename its own address in place (Write's /write/new to
-    // /write/l-…, shell/address.ts) without the router's path following.
-    // The router's path only says when to look again.
+    // The address the person is on, read from the address bar because the
+    // intent was saved with it (`window.location`, as the saves read it).
+    // A surface may rename its own address in place (Write's /write/new to
+    // /write/l-…, shell/address.ts); the router's path follows that rename,
+    // so it changes with it and only says when to look again.
     const found = takeIntentWithOrigin(kind, window.location.pathname)
     if (found) setTaken(found)
   }, [phase, kind, pathname])

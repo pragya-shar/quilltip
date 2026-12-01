@@ -46,6 +46,19 @@ export function modalDepth(state: unknown): number {
   return typeof depth === 'number' ? depth : 0
 }
 
+/**
+ * Only this module's own fields of a history entry (an open or closed
+ * modal's), without any field another layer keeps there: what an entry
+ * carries when the address changes in place (shell/address.ts).
+ */
+export function modalFields(state: unknown): Record<string, unknown> {
+  const all = fields(state)
+  const own: Record<string, unknown> = {}
+  if (DEPTH in all) own[DEPTH] = all[DEPTH]
+  if (CLOSED in all) own[CLOSED] = all[CLOSED]
+  return own
+}
+
 /** Whether a history entry is a modal's that was closed. */
 export function modalClosed(state: unknown): boolean {
   return fields(state)[CLOSED] === true

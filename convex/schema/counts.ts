@@ -128,14 +128,16 @@ export const countsTables = {
 
   /**
    * An article's public figure as of the last daily copy
-   * (`convex/lib/counts/public.ts`): a count with its label and whole
-   * dollars, only from two contributors; no row below that. No cents.
+   * (`convex/lib/counts/public.ts`): a count with its label, only from two
+   * contributors; no row below that. No amount. `dollars` is left from the
+   * earlier design on rows copied before 1 December 2026; the next copy of
+   * the row clears it, and no read returns it.
    */
   articleTipSnapshots: defineTable({
     articleId: v.id('articles'),
     label: labelValidator,
     count: v.number(),
-    dollars: v.number(),
+    dollars: v.optional(v.number()),
     day: v.string(),
   }).index('by_article', ['articleId']),
 

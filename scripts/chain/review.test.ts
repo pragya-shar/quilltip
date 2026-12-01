@@ -194,7 +194,7 @@ async function flagged(t: T, s: Seeded) {
 }
 
 async function articleStats(t: T, s: Seeded) {
-  return t.query(api.tips.getArticleTipStats, { articleId: s.articleId })
+  return t.query(internal.tips.getArticleTipStats, { articleId: s.articleId })
 }
 
 /** The running tip count (`convex/lib/counts/sync.ts`) of the article. */

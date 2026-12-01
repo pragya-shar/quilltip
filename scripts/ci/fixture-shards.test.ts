@@ -202,6 +202,7 @@ describe('suites from e2e/suites/', () => {
       ['newcomer', 'newcomer'],
       ['newcomer-article', 'newcomer'],
       ['add-money', 'add-money'],
+      ['read', 'read'],
       ['signin', 'account'],
       ['write-phone', 'write-phone'],
       ['write-wide', 'write-wide'],

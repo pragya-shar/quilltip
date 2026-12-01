@@ -215,10 +215,12 @@ async function panelFor(
   userId: Id<'users'> | null,
   verifiedAddress: string | null
 ) {
-  const progress = await t.query(api.nftsV2.getMintProgress, {
+  // Each read as the viewer: the progress figures go to the author only.
+  const viewer = userId ? as(userId) : t
+  const progress = await viewer.query(api.nftsV2.getMintProgress, {
     articleId: ids.articleId,
   })
-  const record = await t.query(api.nfts.getNFTByArticle, {
+  const record = await viewer.query(api.nfts.getNFTByArticle, {
     articleId: ids.articleId,
   })
   const isArticleAuthor = userId === ids.authorId

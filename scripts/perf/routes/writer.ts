@@ -10,7 +10,9 @@ export const routes: PerfRoutes = {
   // 6fc0940c (902's follow-ups, 910, 916 and 917) used the room the last
   // base left, with no change to this route's own code. Plus 1 KB of room,
   // held to the public ceiling of 195 KB. CI's first-load job checks it on
-  // every push.
+  // every push. The writer page is the limit for every tip bar change: at
+  // the ceiling, measuring the base again can never add room. A change must
+  // fit the room CI shows, or bring an equal trim.
   firstLoad: [
     {
       route: '/[username]',

@@ -124,7 +124,7 @@ test('public and writer stats count verified tips only', async () => {
   await insertPassageTip(t, ids, { status: 'CONFIRMED', verifiedAt: ids.now })
   await insertPassageTip(t, ids, { status: 'CONFIRMED' })
 
-  const stats = await t.query(api.tips.getArticleTipStats, {
+  const stats = await t.query(internal.tips.getArticleTipStats, {
     articleId: ids.articleId,
   })
   expect(stats).toMatchObject({
@@ -133,22 +133,22 @@ test('public and writer stats count verified tips only', async () => {
     uniqueTippers: 1,
   })
 
-  const tips = await t.query(api.tips.getArticleTips, {
+  const tips = await t.query(internal.tips.getArticleTips, {
     articleId: ids.articleId,
   })
   expect(tips).toHaveLength(1)
 
-  const userStats = await t.query(api.users.getUserStats, {
-    userId: ids.authorId,
-  })
+  const userStats = await t
+    .withIdentity({ subject: `${ids.authorId}|session` })
+    .query(api.users.getUserStats, { userId: ids.authorId })
   expect(userStats).toMatchObject({ totalEarnings: 1, tipsReceivedCount: 1 })
 
-  const passageStats = await t.query(api.highlightTips.getArticleStats, {
+  const passageStats = await t.query(internal.highlightTips.getArticleStats, {
     articleId: ids.articleId,
   })
   expect(passageStats.totalTips).toBe(1)
 
-  const heatmap = await t.query(api.highlightTips.getByArticle, {
+  const heatmap = await t.query(internal.highlightTips.getByArticle, {
     articleId: ids.articleId,
   })
   expect(heatmap).toEqual([

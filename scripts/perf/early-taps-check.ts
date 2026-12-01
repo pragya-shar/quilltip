@@ -58,7 +58,14 @@ async function main(): Promise<number> {
     // A server already running may still be starting.
     await waitForApp()
     // Warm the routes, so a cold start cannot race the first assertions.
-    for (const path of ['/signin', '/signin/reset', '/waitlist', '/articles'])
+    for (const path of [
+      '/signin',
+      '/signin/reset',
+      '/waitlist',
+      '/articles',
+      '/write',
+      '/write/new',
+    ])
       await fetch(`${BASE_URL}${path}`).catch(() => {})
     return await run(
       'bunx',
