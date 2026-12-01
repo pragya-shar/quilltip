@@ -1,6 +1,8 @@
 'use client'
 
+import dynamic from 'next/dynamic'
 import type { FirstTipState } from '@/shell/firstTipState'
+import { servicesInstalled } from '@/components/newcomer/services'
 import type { ChosenLine } from './LineEngine'
 import type { FirstTipBar } from './firstTipKit'
 import FirstTipHandoff from './FirstTipHandoff'
@@ -12,6 +14,14 @@ import FirstTipView from './FirstTipView'
  * first load. The hand-off and the view load with it, so nothing the bar
  * draws of a first tip waits for another file.
  */
+
+/** The live services' hand-over from React, kept while a first tip is
+ * under way on this bar: the sheet that mounted it closed at the passkey,
+ * and the grant is signed in with the session's token after that. */
+const LiveBridge = dynamic(
+  () => import('@/components/newcomer/live/LiveBridge'),
+  { ssr: false }
+)
 
 /** A line's place in the article, the same for the store's copy of it. */
 const placeOf = (line: { startOffset: number; endOffset: number }) =>
@@ -85,6 +95,7 @@ export function barParts(
       priceStopped
     ) => (
       <>
+        {held && !servicesInstalled() ? <LiveBridge /> : null}
         <FirstTipHandoff
           article={article}
           onState={onState}

@@ -1,0 +1,103 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  isAddressInView,
+  noteLeaving,
+  replaceAddressInView,
+  settleAddressInView,
+  settleLeaving,
+} from '@/shell/address'
+import { modalClosed, modalDepth } from '@/system/modalHistory'
+
+// The router's own fields on a history entry (Next.js 16.4.6). A state that
+// carries one of the first two is taken as the router's write and ignored,
+// so the router would not follow the new path.
+const ROUTER_FIELDS = ['__NA', '_N', '__PRIVATE_NEXTJS_INTERNALS_TREE']
+
+let replace: ReturnType<typeof vi.spyOn>
+
+beforeEach(() => {
+  window.history.replaceState(null, '', '/write/l-1')
+  replace = vi.spyOn(window.history, 'replaceState')
+})
+
+afterEach(() => {
+  replace.mockRestore()
+  settleAddressInView()
+  settleLeaving()
+})
+
+const passedState = () =>
+  (replace.mock.calls.at(-1)?.[0] ?? null) as Record<string, unknown> | null
+
+describe('replaceAddressInView', () => {
+  it('passes none of the router’s fields, so the router follows the new path', () => {
+    window.history.replaceState(
+      { __NA: true, _N: 1, __PRIVATE_NEXTJS_INTERNALS_TREE: ['tree'] },
+      ''
+    )
+    replaceAddressInView('/write/k17')
+    const state = passedState() ?? {}
+    for (const field of ROUTER_FIELDS) expect(state).not.toHaveProperty(field)
+    expect(window.location.pathname).toBe('/write/k17')
+  })
+
+  it('keeps an open sheet’s fields on the entry', () => {
+    window.history.replaceState(
+      { __NA: true, qtModal: 2, qtModalClosed: false, other: 'x' },
+      ''
+    )
+    replaceAddressInView('/write/k17')
+    const state = passedState()
+    expect(modalDepth(state)).toBe(2)
+    expect(modalClosed(state)).toBe(false)
+    expect(state).toEqual({ qtModal: 2, qtModalClosed: false })
+  })
+
+  it('adds no history entry', () => {
+    const length = window.history.length
+    replaceAddressInView('/write/k17')
+    expect(window.history.length).toBe(length)
+  })
+
+  it('marks the new path as the same page view until the shell settles it', () => {
+    replaceAddressInView('/write/k17?from=desk')
+    expect(isAddressInView('/write/k17')).toBe(true)
+    expect(isAddressInView('/write/l-1')).toBe(false)
+    settleAddressInView()
+    expect(isAddressInView('/write/k17')).toBe(false)
+  })
+
+  it('refuses another site’s address', () => {
+    expect(() =>
+      replaceAddressInView('https://example.org/write/k17')
+    ).toThrow()
+    expect(window.location.pathname).toBe('/write/l-1')
+  })
+})
+
+describe('while the person is leaving the page', () => {
+  it('makes no rename, until the navigation has arrived', () => {
+    noteLeaving('/shelf')
+    replaceAddressInView('/write/k17')
+    expect(replace).not.toHaveBeenCalled()
+    expect(window.location.pathname).toBe('/write/l-1')
+    expect(isAddressInView('/write/k17')).toBe(false)
+    settleLeaving()
+    replaceAddressInView('/write/k17')
+    expect(window.location.pathname).toBe('/write/k17')
+  })
+
+  it('counts Back, Forward and a push with no known target as leaving', () => {
+    noteLeaving()
+    replaceAddressInView('/write/k17')
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  it('does not count a link to this same path as leaving', () => {
+    noteLeaving('/write/l-1#title')
+    noteLeaving(`${window.location.origin}/write/l-1?again=1`)
+    replaceAddressInView('/write/k17')
+    expect(window.location.pathname).toBe('/write/k17')
+  })
+})

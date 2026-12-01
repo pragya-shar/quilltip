@@ -680,7 +680,11 @@ export function TipBar({
   const signInWith = (
     kind: 'tip' | 'keep',
     href: string,
-    opener: Element | null = null
+    opener: Element | null = null,
+    /** Signed in, with an account whose first grant was never asked (a
+     * reload while it opened): the first tip starts signed in, and if its
+     * code does not load, Add money answers instead of sign-in. */
+    unasked: (() => void) | null = null
   ) => {
     // A first tip's press: drawn as pressed from the tap until its sheet
     // (or, if its code does not load, sign-in) answers.
@@ -720,6 +724,7 @@ export function TipBar({
                   })
                 : null
         const toSignIn = () => {
+          if (unasked) return unasked()
           if (openSignIn(intent ?? undefined)) return
           if (intent) {
             saveIntent(intent)
@@ -734,7 +739,14 @@ export function TipBar({
           FIRST_TIP &&
           kind === 'tip' &&
           intent &&
-          newcomer?.open(intent, passage, article.title, toSignIn, release)
+          newcomer?.open(
+            intent,
+            passage,
+            article.title,
+            toSignIn,
+            release,
+            Boolean(unasked)
+          )
         )
           return
         release()
@@ -744,7 +756,8 @@ export function TipBar({
         // The sign-in code did not load: the press is not left pressed, and
         // the sign-in page answers it.
         release()
-        router.push(href)
+        if (unasked) unasked()
+        else router.push(href)
       }
     )
   }
@@ -1008,16 +1021,36 @@ export function TipBar({
     (tip.unavailable === 'no-balance' || tip.blocked === 'balance')
   ) {
     // Not enough balance, before any press: a way forward, with the need.
-    held = (
-      <Button
-        variant="primary"
-        icon={TipIcon}
-        block
-        onClick={() => openAddMoney(need)}
-      >
-        {need ? `Add money to tip ${short(need).display}` : 'Add money'}
-      </Button>
-    )
+    // Practice money from a first tip left opening (a reload) may still
+    // land: no "Add money" while it may.
+    held =
+      FIRST_TIP && newcomer?.giftUnasked ? (
+        // The account a reload left without its grant: this press asks for
+        // it and tips, signed in, with no passkey.
+        <Button
+          variant="primary"
+          icon={TipIcon}
+          block
+          onClick={(event) =>
+            signInWith('tip', article.href, event.currentTarget, () =>
+              openAddMoney(need)
+            )
+          }
+        >
+          {need ? `Tip ${short(need).display}` : 'Tip'}
+        </Button>
+      ) : FIRST_TIP && newcomer?.giftOnWay ? (
+        <p className="qt-read__dock-line">Your practice money is on its way.</p>
+      ) : (
+        <Button
+          variant="primary"
+          icon={TipIcon}
+          block
+          onClick={() => openAddMoney(need)}
+        >
+          {need ? `Add money to tip ${short(need).display}` : 'Add money'}
+        </Button>
+      )
   } else if (tip.blocked === 'price') {
     // No price known: no button to offer, stopped or paused or not.
     held = (

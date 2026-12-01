@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import type { ComponentProps } from 'react'
 import { crossesRootLayout, linkPrefetch } from '@/lib/routing/legacyRoutes'
+import { noteLeaving } from '@/shell/address'
 
 type AppLinkProps = Omit<ComponentProps<typeof Link>, 'href' | 'prefetch'> & {
   href: string
@@ -62,10 +63,23 @@ export function AppLink({
     )
   }
   const policy = prefetch === false ? 'never' : linkPrefetch(href)
+  const { onNavigate } = rest
   return (
     <Link
       {...rest}
       href={href}
+      onNavigate={(event) => {
+        let prevented = false
+        onNavigate?.({
+          preventDefault: () => {
+            prevented = true
+            event.preventDefault()
+          },
+        })
+        // A navigation the router starts: renames of this page wait
+        // (shell/address.ts).
+        if (!prevented) noteLeaving(href)
+      }}
       prefetch={policy === 'default' ? undefined : false}
       onPointerEnter={onPointerEnter}
       onTouchStart={onTouchStart}

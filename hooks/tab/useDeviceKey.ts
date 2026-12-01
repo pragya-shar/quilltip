@@ -60,9 +60,14 @@ export function useDeviceKey(
         : null,
     [config?.tabContractId, reader] // eslint-disable-line react-hooks/exhaustive-deps
   )
-  const [localKeys, setLocalKeys] = useState<
-    LocalSessionKeyInfo[] | null | undefined
-  >(undefined)
+  /** This browser's keys, with the scope they were read for: keys read for
+   * an earlier reader never show for the next one. */
+  const [read, setRead] = useState<{
+    scope: SessionKeyScope
+    keys: LocalSessionKeyInfo[] | null
+  } | null>(null)
+  const localKeys =
+    read && scope && read.scope === scope ? read.keys : undefined
   const [protection, setProtection] = useState<KeyProtection>(undefined)
   /** Set by markUnprotected: a later check cannot undo the key step's answer. */
   const unprotected = useRef(false)
@@ -120,7 +125,7 @@ export function useDeviceKey(
       // STORAGE_UNAVAILABLE or CRYPTO_UNAVAILABLE: no key can live here.
       keys = null
     }
-    if (reading.current === scope) setLocalKeys(keys)
+    if (reading.current === scope) setRead({ scope, keys })
   }, [scope, services])
 
   const serverKeyIds = tab?.keys
@@ -155,9 +160,9 @@ export function useDeviceKey(
           scope.readerAddress,
           [...bound, ...held].flatMap((k) => k.info.keyIds)
         )
-        if (alive) setLocalKeys(held.map((k) => k.info))
+        if (alive) setRead({ scope, keys: held.map((k) => k.info) })
       } catch {
-        if (alive) setLocalKeys(null)
+        if (alive) setRead({ scope, keys: null })
       }
     })()
     return () => {
