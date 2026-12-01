@@ -1021,6 +1021,42 @@ export function createFlow(deps: Deps) {
     },
 
     /**
+     * "Sign in with a passkey" where the account is known to be elsewhere:
+     * the system's passkey prompt at once, inside this tap, with no
+     * passkey named, so it may offer a nearby phone. Signed in, the gift
+     * and the tip go on as after Try again. Closed, or its challenge not
+     * here yet: the same view, nothing changed.
+     */
+    signInHere() {
+      if (view.name !== 'account-elsewhere' || !services.signInAnyPasskey)
+        return
+      if (!lock.take()) {
+        set({ name: 'other-tab' })
+        return
+      }
+      // The system prompt: first, with nothing awaited before it.
+      const signing = services.signInAnyPasskey()
+      const before = view
+      set({ name: 'prompting' })
+      signing.then(
+        (opened) => {
+          accountOpened(opened)
+          runId += 1
+          set({ name: 'away' })
+          barOpening()
+          barSlowAfter(SLOW_AFTER_MS)
+          limitAfter()
+          ui.close()
+          void runGrant(runId)
+        },
+        () => {
+          lock.release()
+          set(before)
+        }
+      )
+    },
+
+    /**
      * The page's flow is let go (sign-out): its run, its timers and its
      * lock end here, and nothing of it reaches the next person.
      */

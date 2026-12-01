@@ -177,6 +177,19 @@ export function liveServices(): NewcomerServices {
     return flow
   }
 
+  /** A sign-in with no passkey named, kept prepared while the account is
+   * known to be elsewhere. */
+  let anyPasskey: PasskeyFlow | null = null
+  const anyFlow = () => {
+    if (anyPasskey) return anyPasskey
+    anyPasskey = createPasskeyFlow('signIn', {
+      convex: passkeyConvex as never,
+      signIn,
+    })
+    void anyPasskey.prepare().catch(() => {})
+    return anyPasskey
+  }
+
   const myPasskey = async (): Promise<MyPasskey> => {
     const { convex } = await deps()
     return (await convex.query(api.passkeys.myPasskey, {})) as MyPasskey
@@ -400,8 +413,12 @@ export function liveServices(): NewcomerServices {
             throw new NewcomerError('not-yet', outcome, {
               retryAt: Date.now() + outcome.retryInMs,
             })
-          if (outcome?.outcome === 'account')
+          if (outcome?.outcome === 'account') {
+            // Its "Sign in with a passkey" opens the prompt inside its tap:
+            // the challenge is asked for now.
+            if (nearby) anyFlow()
             throw new NewcomerError('account-elsewhere')
+          }
           throw new NewcomerError('cancelled')
         }
         throw new NewcomerError('network', result.failure)
@@ -409,6 +426,31 @@ export function liveServices(): NewcomerServices {
     },
 
     nearbyPhone: () => nearby,
+
+    signInAnyPasskey(): Promise<OpenedAccount> {
+      const flow = anyFlow()
+      // The system prompt: the first thing this call does.
+      const started = flow.run()
+      if (!started) {
+        void flow.prepare().catch(() => {})
+        return Promise.reject(new NewcomerError('not-ready'))
+      }
+      return started.then((result): OpenedAccount => {
+        // Its challenge is used: the next sign-in asks for a new one.
+        anyPasskey = null
+        flow.dispose()
+        if (result.ok)
+          return {
+            account: result.credentialId ?? 'passkey',
+            ...signedInUser(),
+          }
+        if (result.notYet || result.noAccount)
+          throw new NewcomerError('network')
+        if (result.failure.kind === 'cancelled')
+          throw new NewcomerError('cancelled')
+        throw new NewcomerError('network')
+      })
+    },
 
     async retryAccount() {
       const { convex } = await deps()

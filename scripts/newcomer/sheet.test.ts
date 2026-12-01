@@ -770,6 +770,64 @@ describe('recovery: the system passkey sheet closed while the account is known',
     expect(opened.mock.calls.at(-1)?.[1]).toMatchObject({ mode: 'sign-in' })
     opened.mockRestore()
   })
+
+  it('Sign in with a passkey opens the passkey prompt inside its tap, with no form first, and the tip goes on', async () => {
+    answer.nearby = true
+    const { el } = await closedInRecovery()
+    const { sheetStack } = await import('@/shell/sheetStack')
+    const opened = vi.spyOn(sheetStack, 'open')
+    const anyPasskey = vi.fn(async () => ({ account: 'a' }))
+    const grants = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
+    services.signInAnyPasskey = anyPasskey
+    answer.grantGift = grants
+    try {
+      const button = [...el.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Sign in with a passkey'
+      )!
+      let inTap = -1
+      await act(async () => {
+        button.click()
+        inTap = anyPasskey.mock.calls.length
+      })
+      await settle()
+      expect({
+        inTap,
+        signInSheets: opened.mock.calls.filter((c) => c[0] === 'sign-in')
+          .length,
+        passkeysMade: createPasskey.mock.calls.length,
+        grants: grants.mock.calls.length,
+      }).toEqual({ inTap: 1, signInSheets: 0, passkeysMade: 1, grants: 1 })
+    } finally {
+      delete services.signInAnyPasskey
+      opened.mockRestore()
+    }
+  })
+
+  it('Sign in with a passkey closed, or its challenge not here yet: the same view and words', async () => {
+    answer.nearby = true
+    const { el } = await closedInRecovery()
+    const before = { notice: notice(el), buttons: buttons(el) }
+    const seen: unknown[] = []
+    for (const kind of ['cancelled', 'not-ready'] as const) {
+      services.signInAnyPasskey = () => Promise.reject(new NewcomerError(kind))
+      try {
+        const button = [...el.querySelectorAll('button')].find(
+          (b) => b.textContent?.trim() === 'Sign in with a passkey'
+        )!
+        await act(async () => button.click())
+        await settle()
+        seen.push({
+          view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+          notice: notice(el),
+          buttons: buttons(el),
+        })
+      } finally {
+        delete services.signInAnyPasskey
+      }
+    }
+    const same = { view: 'account-elsewhere', ...before }
+    expect(seen).toEqual([same, same])
+  })
 })
 
 describe('a sheet closed and opened again', () => {

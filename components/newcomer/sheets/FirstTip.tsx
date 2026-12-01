@@ -453,6 +453,12 @@ export default function FirstTipBody({
                 block
                 icon={FingerprintIcon}
                 onClick={() => {
+                  // The passkey prompt inside this tap, with no passkey
+                  // named: never a form first.
+                  if (live.signInAnyPasskey) {
+                    flow.signInHere()
+                    return
+                  }
                   close()
                   // Signing in, never creating an account: an account is
                   // known for this reader.
