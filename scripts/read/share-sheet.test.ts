@@ -3,9 +3,9 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// The Share sheet of a line: the code is asked for as it opens; Share and
-// Copy link wait for it, show no spinner for the first 300 ms, and fall
-// back to the article's own link with the line's anchor.
+// The Share sheet of a line: opening it makes nothing; the first Share or
+// Copy link press asks for the code once, waits for it at most 1.5 s, and
+// falls back to the article's own link with the line's anchor.
 let created: {
   resolve: (value: { code: string }) => void
   reject: (error: Error) => void
@@ -13,6 +13,13 @@ let created: {
 }[] = []
 // The unit config has no CSS pipeline.
 vi.mock('@/components/read/sheets/share.css', () => ({}))
+const copied: string[] = []
+vi.mock('@/system/clipboard', () => ({
+  copyText: async (text: string) => {
+    copied.push(text)
+    return true
+  },
+}))
 vi.mock('convex/react', () => ({
   useMutation: () => (args: unknown) =>
     new Promise((resolve, reject) => created.push({ resolve, reject, args })),
@@ -20,7 +27,8 @@ vi.mock('convex/react', () => ({
 
 const { default: ShareLine } =
   await import('@/components/read/sheets/ShareLine')
-const { shareLineText } = await import('@/components/read/shareLine')
+const { shareLineText, SHARE_LINE_NO_LINK, SHARE_LINE_AGAIN } =
+  await import('@/components/read/shareLine')
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -56,6 +64,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   created = []
   shared = []
+  copied.length = 0
   setShare(true)
   history.replaceState(null, '', '/tomas/the-ledger')
   host = document.createElement('div')
@@ -80,14 +89,13 @@ const settle = async () => {
   })
 }
 
+const pathOf = (code: string) => `${location.origin}/p/${code}`
+const fallback = () => `${location.origin}/tomas/the-ledger#s-3-1`
+
 describe('the Share sheet of a line', () => {
-  it('asks for the code as it opens, with the chosen offsets', () => {
+  it('makes nothing as it opens, and takes presses at once', () => {
     open()
-    expect(created).toHaveLength(1)
-    expect(created[0]!.args).toEqual({
-      articleId: 'a1',
-      passage: { startOffset: 120, endOffset: 168 },
-    })
+    expect(created).toHaveLength(0)
     expect(host.textContent).toContain(
       '“She wrote down every coin she ever gave away.”'
     )
@@ -95,54 +103,75 @@ describe('the Share sheet of a line', () => {
     expect(host.textContent).toContain(
       'The link opens the article at this line.'
     )
+    expect(button('Share').getAttribute('aria-disabled')).toBeNull()
+    expect(button('Copy link').getAttribute('aria-disabled')).toBeNull()
   })
 
-  it('waits for the code: busy at once, a spinner only after 300 ms', () => {
+  it('makes the code on the first Share press and shares /p/<code>', async () => {
     open()
-    const share = button('Share')
-    expect(share.getAttribute('aria-disabled')).toBe('true')
-    expect(share.getAttribute('aria-busy')).toBeNull()
-    share.click()
-    expect(shared).toEqual([])
-    act(() => vi.advanceTimersByTime(300))
+    act(() => button('Share').click())
+    expect(created).toHaveLength(1)
+    expect(created[0]!.args).toEqual({
+      articleId: 'a1',
+      passage: { startOffset: 120, endOffset: 168 },
+    })
     expect(button('Share').getAttribute('aria-busy')).toBe('true')
-  })
-
-  it('shares /p/<code> with the line, from the press', async () => {
-    open()
+    // A second press while it is made asks for nothing more.
+    act(() => button('Share').click())
+    expect(created).toHaveLength(1)
     created[0]!.resolve({ code: 'abcd2345' })
     await settle()
-    act(() => button('Share').click())
+    await settle()
     expect(shared).toEqual([
       {
-        url: 'http://localhost:3000/p/abcd2345'.replace(
-          'http://localhost:3000',
-          location.origin
-        ),
+        url: pathOf('abcd2345'),
         text: shareLineText(props.passage.text, props.writerName),
       },
     ])
     expect(shared[0]).not.toHaveProperty('title')
+    // Ready now: a later press shares in the press, with no new code.
+    act(() => button('Share').click())
+    expect(shared[1]!.url).toBe(pathOf('abcd2345'))
+    expect(created).toHaveLength(1)
   })
 
   it('shares the article link with the line’s anchor when no code comes', async () => {
     open()
+    act(() => button('Share').click())
     created[0]!.reject(new Error('offline'))
     await settle()
-    act(() => button('Share').click())
-    expect(shared[0]!.url).toBe(`${location.origin}/tomas/the-ledger#s-3-1`)
+    await settle()
+    expect(shared[0]!.url).toBe(fallback())
   })
 
   it('stops waiting after 1.5 s, with the same fallback', async () => {
     open()
-    act(() => vi.advanceTimersByTime(1500))
     act(() => button('Share').click())
-    expect(shared[0]!.url).toBe(`${location.origin}/tomas/the-ledger#s-3-1`)
+    await act(async () => {
+      vi.advanceTimersByTime(1500)
+      await Promise.resolve()
+    })
+    await settle()
+    expect(shared[0]!.url).toBe(fallback())
     // A code that comes later changes nothing.
     created[0]!.resolve({ code: 'abcd2345' })
     await settle()
     act(() => button('Share').click())
-    expect(shared[1]!.url).toBe(`${location.origin}/tomas/the-ledger#s-3-1`)
+    expect(shared[1]!.url).toBe(fallback())
+  })
+
+  it('makes the code on a Copy link press, once for both buttons', async () => {
+    open()
+    act(() => button('Copy link').click())
+    expect(created).toHaveLength(1)
+    created[0]!.resolve({ code: 'abcd2345' })
+    await settle()
+    await settle()
+    await settle()
+    expect(copied).toEqual([pathOf('abcd2345')])
+    act(() => button('Share').click())
+    expect(shared[0]!.url).toBe(pathOf('abcd2345'))
+    expect(created).toHaveLength(1)
   })
 
   it('has Copy link alone, as the main button, without a share sheet', () => {
@@ -152,12 +181,61 @@ describe('the Share sheet of a line', () => {
     expect(button('Copy link').dataset.variant).toBe('primary')
   })
 
-  it('never shares an address off the site, whatever the fallback says', async () => {
+  it('asks for a second press when the browser refuses a share that came after the wait', async () => {
+    const refusals: string[] = ['NotAllowedError']
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      value: (data: ShareData) => {
+        shared.push(data)
+        const name = refusals.shift()
+        return name
+          ? Promise.reject(Object.assign(new Error(name), { name }))
+          : Promise.resolve()
+      },
+    })
+    open()
+    act(() => button('Share').click())
+    created[0]!.resolve({ code: 'abcd2345' })
+    await settle()
+    await settle()
+    await settle()
+    expect(host.querySelector('[role="status"]')!.textContent).toBe(
+      SHARE_LINE_AGAIN
+    )
+    expect(host.textContent).toContain(SHARE_LINE_AGAIN)
+    // The second press shares at once, with the address made, and the
+    // words go.
+    act(() => button('Share').click())
+    expect(shared).toHaveLength(2)
+    expect(shared[1]!.url).toBe(pathOf('abcd2345'))
+    expect(created).toHaveLength(1)
+    expect(host.querySelector('[role="status"]')!.textContent).toBe('')
+  })
+
+  it('says nothing when the reader cancels the system sheet', async () => {
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      value: () =>
+        Promise.reject(
+          Object.assign(new Error('AbortError'), { name: 'AbortError' })
+        ),
+    })
+    open()
+    act(() => button('Share').click())
+    created[0]!.resolve({ code: 'abcd2345' })
+    await settle()
+    await settle()
+    await settle()
+    expect(host.querySelector('[role="status"]')!.textContent).toBe('')
+  })
+
+  it('never shares an address off the site, and says why', async () => {
     for (const fallbackHref of [
       '//evil.example/x',
       '/\\evil.example/x',
       'javascript:alert(1)',
     ]) {
+      shared = []
       act(() =>
         root.render(
           createElement(ShareLine, {
@@ -166,11 +244,20 @@ describe('the Share sheet of a line', () => {
           })
         )
       )
+      act(() => button('Share').click())
       created.at(-1)!.reject(new Error('offline'))
       await settle()
-      act(() => vi.advanceTimersByTime(1500))
-      act(() => button('Share').click())
+      await settle()
       expect(shared, fallbackHref).toEqual([])
+      expect(host.textContent).toContain(SHARE_LINE_NO_LINK)
+      expect(host.querySelector('[role="status"]')!.textContent).toBe(
+        SHARE_LINE_NO_LINK
+      )
+      expect(button('Share').getAttribute('aria-disabled')).toBe('true')
+      expect(button('Copy link').getAttribute('aria-disabled')).toBe('true')
+      // A reason, not a wait: no spinner on Copy link, however long.
+      act(() => vi.advanceTimersByTime(1000))
+      expect(button('Copy link').getAttribute('aria-busy')).toBeNull()
       act(() => root.render(null))
     }
   })

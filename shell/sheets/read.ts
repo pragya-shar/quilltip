@@ -21,4 +21,11 @@ export const sheets: SheetDeclarations = {
     },
     load: () => import('@/components/read/sheets/NoKeyTip'),
   },
+  // A chosen line's Share sheet (components/read/shareLine.ts names the
+  // id and its props). The title is `SHARE_LINE_TITLE`, written here so
+  // that module stays out of the first load (scripts/read tests both).
+  'read-share': {
+    title: 'Share this line',
+    load: () => import('@/components/read/sheets/ShareLine'),
+  },
 }

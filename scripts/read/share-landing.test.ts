@@ -5,8 +5,10 @@ import {
   addressOnThisSite,
   articleParts,
   isShareCode,
+  landingForBody,
   landingOf,
   shareDescription,
+  shareCodeOfSegment,
   sharePath,
   type ResolvedShare,
 } from '@/lib/share/landing'
@@ -167,5 +169,33 @@ describe('directional controls in the link preview', () => {
         'An \u2067excerpt\u2069.'
       )
     ).toBe('An excerpt.')
+  })
+})
+
+describe('one spelling of a code, and the landing for the rendered body', () => {
+  it('reads a segment as the backend reads a code', () => {
+    expect(shareCodeOfSegment('ABCD2345')).toBe('abcd2345')
+    expect(shareCodeOfSegment(' abcd2345 ')).toBe('abcd2345')
+    expect(shareCodeOfSegment('abcd2345')).toBe('abcd2345')
+    expect(shareCodeOfSegment('abcd234')).toBeNull()
+    expect(shareCodeOfSegment('ABCD234L')).toBeNull()
+    expect(shareCodeOfSegment('a'.repeat(65))).toBeNull()
+  })
+
+  it('chooses the line only in the text version it was found in', () => {
+    const line = {
+      kind: 'line' as const,
+      code: 'abcd2345',
+      passage: { startOffset: 0, endOffset: 3, text: 'One' },
+    }
+    expect(landingForBody(line, 3, 3)).toBe(line)
+    expect(landingForBody(line, 0, undefined)).toBe(line)
+    expect(landingForBody(line, undefined, 7)).toBe(line)
+    expect(landingForBody(line, 2, 3)).toEqual({
+      kind: 'plain',
+      code: 'abcd2345',
+    })
+    const changed = { kind: 'changed' as const, code: 'abcd2345' }
+    expect(landingForBody(changed, 2, 3)).toBe(changed)
   })
 })
