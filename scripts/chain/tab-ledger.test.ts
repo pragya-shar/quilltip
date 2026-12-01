@@ -1030,7 +1030,9 @@ describe('writer earnings summary with tab tips (#552)', () => {
     }
     // The article's tip rows include them; Core's totals never see a tab tip.
     expect(
-      await t.query(api.tips.getArticleTipStats, { articleId: s.articleId })
+      await t.query(internal.tips.getArticleTipStats, {
+        articleId: s.articleId,
+      })
     ).toMatchObject({
       totalTips: 2,
       totalAmountUsd: 0.35,
@@ -2614,13 +2616,13 @@ describe('writer earnings summary with tab tips (#552)', () => {
       const t = convexTest(schema, modules)
       const s = await seed(t)
       await everyKind(t, s)
-      const stats = await t.query(api.highlightTips.getArticleStats, {
+      const stats = await t.query(internal.highlightTips.getArticleStats, {
         articleId: s.articleId,
       })
       expect(stats.totalTips).toBe(2)
       expect(stats.totalAmountCents).toBe(20)
       expect(stats.topHighlights.map((h) => h.tipCount)).toEqual([1, 1])
-      const groups = await t.query(api.highlightTips.getByArticle, {
+      const groups = await t.query(internal.highlightTips.getByArticle, {
         articleId: s.articleId,
       })
       expect(groups.map((g) => g.tipCount)).toEqual([1, 1])
@@ -2630,7 +2632,7 @@ describe('writer earnings summary with tab tips (#552)', () => {
             (r) => r.channel === 'tab'
           )!
       )
-      const one = await t.query(api.highlightTips.getByHighlight, {
+      const one = await t.query(internal.highlightTips.getByHighlight, {
         highlightId: tabPassage.highlightId,
       })
       expect(one).toMatchObject({ tipCount: 1, totalAmountCents: 10 })

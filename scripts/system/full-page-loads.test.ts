@@ -35,6 +35,8 @@ const ALLOWED: Record<string, string> = {
   'components/pocket/money/WalletChoice.tsx: <a href=':
     "a wallet's install page, another site, in a new tab",
   'shell/AppShell.tsx: <a href=': 'the skip link, to #content on this page',
+  'components/newcomer/InAppBrowser.tsx: location.assign(':
+    "out of an app's own browser into the system browser (an intent or x-safari link), the only way to make a passkey there",
   'components/read/TipBar.tsx: <a href=':
     'the sign-in link with no script; with one, every press is handled',
   'system/gallery/Gallery.tsx: <a href=':
@@ -53,7 +55,9 @@ const KNOWN: Record<string, string> = {
 /**
  * Pages a legacy layout serves that the new app links to: each is a full
  * page load until its page moves into the new app. `path` is one address of
- * it. The list only shrinks.
+ * it. The list only shrinks, with one exception: a page that moves into the
+ * new app may keep its link to a legacy page, pinned below to its source
+ * file (Help & Support's link to wallet practice).
  */
 const LEGACY_LINKS: Record<string, string> = {
   '/dashboard/stats': 'earnings',

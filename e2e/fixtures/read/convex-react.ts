@@ -97,7 +97,9 @@ export function useMutation(ref: FunctionReference<'mutation'>) {
       body: JSON.stringify({ name, args }),
     })
     if (!response.ok) throw new Error('Fixture mutation failed')
-    return ((await response.json()) as { id: string }).id
+    const answer = (await response.json()) as { id: string; code?: string }
+    // A share answers with its code; every other mutation with an id.
+    return name === 'shares:create' ? { code: answer.code } : answer.id
   }
 }
 

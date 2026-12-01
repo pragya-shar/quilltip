@@ -20,6 +20,7 @@
  * (`beginSignIn({ credentialId })`), which finds the account if it was made.
  */
 import {
+  browserSupportsWebAuthn,
   startAuthentication,
   startRegistration,
   WebAuthnError,
@@ -382,7 +383,10 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
       }
       return Promise.resolve(lostResult(lost.credentialId))
     }
-    if (!passkeysSupported()) {
+    // The library checks again before any prompt, and only for a function:
+    // where it says no (WebKit on Linux, whose PublicKeyCredential is an
+    // object), this is the same answer as no passkeys, never a failure.
+    if (!passkeysSupported() || !browserSupportsWebAuthn()) {
       return Promise.resolve({ ok: false, failure: { kind: 'unsupported' } })
     }
     if (!usable(held)) {

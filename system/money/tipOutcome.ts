@@ -72,6 +72,7 @@ const outcomes = {
   // before anything was signed.
   STOPPED_wrong_writer: 'refused',
   STOPPED_price_out_of_bounds: 'refused',
+  STOPPED_below_limit: 'refused',
   STOPPED_wrong_token: 'refused',
   STOPPED_wrong_key: 'refused',
   STOPPED_wrong_article: 'refused',
@@ -116,7 +117,8 @@ export const TIP_OUTCOMES: Readonly<Record<string, TipOutcome>> = outcomes
  * What a signer's stop (`STOPPED_<reason>`, a confirmed refusal: nothing
  * was signed) means for the reader's next press:
  * - `retry`: a new press can succeed (the price moved between the press and
- *   the prepare; the new press prices at the current price).
+ *   the prepare, past the most or the least the press allows; the new press
+ *   prices at the current price).
  * - `pause`: the price is too far from the one this device remembers; a
  *   retry now meets the same bound.
  * - `device`: this device's key cannot sign; a retry from this device
@@ -134,6 +136,7 @@ export type StopClass = 'retry' | 'pause' | 'device' | 'limit' | 'mismatch'
 
 const STOP_CLASSES = {
   above_limit: 'retry',
+  below_limit: 'retry',
   price_out_of_bounds: 'pause',
   key_missing: 'device',
   key_unusable: 'device',

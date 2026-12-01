@@ -1,0 +1,51 @@
+/* The fixture's own layout around real components: the article, the
+ * peek above the dock, and the dock. */
+.qt-newcomer-fixture {
+  padding-block: var(--qt-space-6) calc(var(--qt-space-14) * 2);
+}
+.qt-newcomer-fixture__dock {
+  position: sticky;
+  inset-block-end: var(--qt-safe-bottom);
+  z-index: var(--qt-z-sticky);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--qt-space-2);
+  padding: var(--qt-space-2) 0;
+  background: var(--qt-paper);
+}
+.qt-newcomer-fixture__caption {
+  font-size: var(--qt-text-ui-s);
+  color: var(--qt-ink-2);
+}
+.qt-newcomer-fixture__peek {
+  position: fixed;
+  inset-inline: var(--qt-space-4);
+  inset-block-end: calc(var(--qt-dock-h, 6rem) + var(--qt-space-2));
+  z-index: var(--qt-z-toast);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 var(--qt-space-3);
+  padding: var(--qt-space-3) var(--qt-space-4);
+  border-radius: var(--qt-radius-toast);
+  background: var(--qt-toast-bg);
+  color: var(--qt-toast-ink);
+}
+.qt-newcomer-fixture__peek p {
+  grid-column: 1;
+  margin: 0;
+  font-size: var(--qt-text-ui-s);
+}
+.qt-newcomer-fixture__peek .qt-button {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+.qt-newcomer-fixture__not-sent {
+  margin: 0;
+  font-size: var(--qt-text-ui-s);
+  color: var(--qt-ink-2);
+}
+.qt-newcomer-fixture__not-sent:empty {
+  display: none;
+}

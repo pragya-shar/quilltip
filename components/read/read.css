@@ -397,6 +397,16 @@
     align-items: center;
     gap: var(--qt-space-2);
   }
+  /* Share beside Keep: Keep's own pill and height (the hit size), so a
+   * chosen line never changes the dock's height. */
+  .qt-read__share {
+    min-height: var(--qt-hit);
+    padding-inline: var(--qt-space-3) var(--qt-space-4);
+    border-color: transparent;
+    background: var(--qt-sunk);
+    color: var(--qt-ink);
+    font-size: inherit;
+  }
   .qt-read__chip {
     display: inline-flex;
     align-items: center;
@@ -509,7 +519,8 @@
     text-decoration: none;
     transition: transform var(--qt-dur-press) var(--qt-ease-out);
   }
-  .qt-read__signin:active {
+  .qt-read__signin:active,
+  .qt-read__signin[data-opening] {
     transform: scale(0.98);
   }
   /* The words may be cut; the amount never is. */

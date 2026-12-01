@@ -349,6 +349,23 @@ jobs:
       - name: Check that an unpublished article leaves the page
         run: bun run perf:unpublish-refresh
 
+      # The same first-load budgets with the first-tip path switched on, as
+      # a release that turns it on would build. It replaces .next, so it runs
+      # after every step that reads the first build. No tracked config sets
+      # the switch (scripts/newcomer/switch.test.ts).
+      - name: First-load JavaScript, first tip on
+        run: |
+          bun run build
+          bun run perf:first-load
+        env:
+          NEXT_PUBLIC_FIRST_TIP: 'passkey'
+          SKIP_ENV_VALIDATION: '1'
+          NEXT_PUBLIC_CONVEX_URL: 'http://127.0.0.1:3299'
+          NEXT_PUBLIC_STELLAR_NETWORK: 'TESTNET'
+          NEXT_PUBLIC_HORIZON_URL: 'https://horizon-testnet.stellar.org'
+          NEXT_PUBLIC_SOROBAN_RPC_URL: 'https://soroban-testnet.stellar.org'
+          NEXT_PUBLIC_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015'
+
       # A failed test's error, page snapshot and retry trace, without a re-run.
       - name: Summarize failed tests
         if: failure()

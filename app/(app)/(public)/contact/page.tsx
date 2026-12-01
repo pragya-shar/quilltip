@@ -38,7 +38,7 @@ export default function ContactPage() {
         >
           <h2 id={`${channel.id}-title`}>{channel.title}</h2>
           <p>{channel.description}</p>
-          <p>
+          <p className="qt-resource__action">
             <ResourceAnchor
               link={{ label: channel.email, href: `mailto:${channel.email}` }}
             />

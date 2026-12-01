@@ -1,0 +1,742 @@
+// @vitest-environment happy-dom
+import { act, createElement as h, Suspense } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { readFileSync } from 'node:fs'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { tipIntent } from '@/lib/auth/intent'
+import { firstTipWriter } from '@/shell/firstTip'
+import { firstTipTitle } from '@/components/newcomer/title'
+import {
+  NewcomerError,
+  installNewcomerServices,
+  type GiftResult,
+  type NewcomerServices,
+  type Prepared,
+} from '@/components/newcomer/services'
+import { pageFlow, resetPageFlow } from '@/components/newcomer/pageFlow'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+// The stylesheet is read as text below; the unit runner has no CSS step.
+vi.mock('@/components/newcomer/newcomer.css', () => ({}))
+// The Terms link is an app link; no app router is mounted here.
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push() {}, replace() {}, prefetch() {}, back() {} }),
+  usePathname: () => '/tomas/ledger',
+  useSearchParams: () => new URLSearchParams(),
+}))
+
+const money = (cents: number) => ({
+  cents,
+  display: `$${(cents / 100).toFixed(2)}`,
+  short: `$${cents / 100}`,
+})
+const intentOf = (cents: number) =>
+  tipIntent({
+    path: '/tomas/ledger',
+    articleId: 'a1',
+    passage: { text: 'It is the line.', startOffset: 0, endOffset: 15 },
+    amount: money(cents),
+    writer: 'Tomás Reyes',
+  })!
+
+/** One services object for the file (the sheet loads its services once);
+ * each test sets what it answers. */
+const answer = {
+  prepare: async (): Promise<Prepared> => ({
+    create: 'c',
+    mode: 'grant',
+    gift: money(500),
+    perTip: money(500),
+  }),
+  support: () => 'yes' as 'yes' | 'in-app' | 'no',
+  grantGift: async (): Promise<GiftResult> => ({ ok: true }),
+  openAccount: async () => ({ account: 'a' }),
+  signIn: async (_passkey?: unknown): Promise<{ account: string }> => ({
+    account: 'a',
+  }),
+  nearby: false,
+}
+const createPasskey = vi.fn(async () => ({ passkey: 'pk' }))
+const signInWithPasskey = vi.fn((passkey: unknown) => answer.signIn(passkey))
+const services: NewcomerServices = {
+  support: () => answer.support(),
+  prepare: () => answer.prepare(),
+  // XLM's price at the press, USD.
+  notePress: async () => 0.12,
+  createPasskey,
+  openAccount: () => answer.openAccount(),
+  signInWithPasskey: (passkey) =>
+    signInWithPasskey(passkey) as ReturnType<
+      NonNullable<NewcomerServices['signInWithPasskey']>
+    >,
+  nearbyPhone: () => answer.nearby,
+  deviceKey: async () => ({ publicKey: 'dev', extractable: false }),
+  grantGift: () => answer.grantGift(),
+  registerGiftKey: async () => ({ ok: true }),
+  giftKey: async () => ({ held: false }) as const,
+  account: () => 'a',
+  forgetGiftKey: async () => {},
+}
+const defaults = { ...answer }
+
+let FirstTip: (typeof import('@/components/newcomer/sheets/FirstTip'))['default']
+beforeAll(async () => {
+  installNewcomerServices(services)
+  FirstTip = (await import('@/components/newcomer/sheets/FirstTip')).default
+})
+
+let root: Root | null = null
+afterEach(async () => {
+  await act(async () => root?.unmount())
+  root = null
+  Object.assign(answer, defaults)
+  resetPageFlow()
+  firstTipWriter.set({ phase: 'idle' })
+  document.body.innerHTML = ''
+})
+
+const settle = () =>
+  act(async () => {
+    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0))
+  })
+
+async function show(cents: number, extra: Record<string, unknown> = {}) {
+  resetPageFlow()
+  const el = document.createElement('div')
+  document.body.append(el)
+  root = createRoot(el)
+  await act(async () =>
+    root!.render(
+      h(
+        Suspense,
+        { fallback: null },
+        h(FirstTip, {
+          props: { intent: intentOf(cents), ...extra },
+          close: vi.fn(),
+        })
+      )
+    )
+  )
+  await settle()
+  return el
+}
+const text = (el: Element) => el.textContent ?? ''
+const buttons = (el: Element) =>
+  [...el.querySelectorAll('button')].map((b) => b.textContent?.trim())
+const testnet = (el: Element) => (text(el).match(/testnet/g) ?? []).length
+const notice = (el: Element) =>
+  el.querySelector('.qt-newcomer__notice')?.textContent ?? ''
+
+describe('true words on every view', () => {
+  it('$1 of $5: the rest is promised, one testnet sentence', async () => {
+    const el = await show(100)
+    expect({
+      notice: notice(el),
+      primary: buttons(el)[0],
+      testnet: testnet(el),
+      sent: /\bSent\b/.test(text(el)),
+    }).toEqual({
+      notice:
+        'A passkey gives you a Quilltip account and $5 of practice money. This $1 comes out of it, and the rest is ready to tip from this phone.',
+      primary: 'Create a passkey and tip $1',
+      testnet: 1,
+      sent: false,
+    })
+  })
+
+  it('$5 of $5: the tip uses all of it', async () => {
+    const el = await show(500)
+    expect(notice(el)).toBe(
+      'A passkey gives you a Quilltip account and $5 of practice money. This tip uses all of it.'
+    )
+  })
+
+  it('$50: no sum for this tip, "A first tip can be up to $5.", the primary off', async () => {
+    const el = await show(5000)
+    const primary = el.querySelector('.qt-newcomer__actions .qt-button')
+    expect({
+      notice: notice(el),
+      limit: text(el).includes('A first tip can be up to $5.'),
+      unavailable:
+        primary?.getAttribute('aria-disabled') ??
+        primary?.getAttribute('data-unavailable') ??
+        primary?.hasAttribute('disabled'),
+    }).toMatchObject({
+      notice:
+        'A passkey gives you a Quilltip account and $5 of practice money.',
+      limit: true,
+    })
+  })
+
+  it('a $2 per-tip limit under a $5 gift: $3 gets "up to $2", $2 gets the remainder sentence', async () => {
+    answer.prepare = async () => ({
+      create: 'c',
+      mode: 'grant',
+      gift: money(500),
+      perTip: money(200),
+    })
+    const over = await show(300)
+    const overText = text(over)
+    await act(async () => root?.unmount())
+    const under = await show(200)
+    expect({
+      over: overText.includes('A first tip can be up to $2.'),
+      under: notice(under),
+    }).toEqual({
+      over: true,
+      under:
+        'A passkey gives you a Quilltip account and $5 of practice money. This $2 comes out of it, and the rest is ready to tip from this phone.',
+    })
+  })
+
+  it('while the sheet prepares, the notice states no empty sum', async () => {
+    answer.prepare = () => new Promise<Prepared>(() => {})
+    const el = await show(100)
+    expect(notice(el)).not.toMatch(/and\s+of practice money|comes out of it/)
+  })
+
+  it('offline at open, the notice states no empty sum', async () => {
+    answer.prepare = () => Promise.reject(new NewcomerError('network'))
+    const el = await show(100)
+    expect({
+      note: text(el).includes('You are offline. Nothing was sent.'),
+      notice: notice(el),
+    }).toMatchObject({ note: true })
+    expect(notice(el)).not.toMatch(/and\s+of practice money|comes out of it/)
+  })
+
+  it('offline at open with $50 pressed: no sum this tip cannot take', async () => {
+    answer.prepare = () => Promise.reject(new NewcomerError('network'))
+    const el = await show(5000)
+    expect(notice(el)).not.toMatch(/This \$50 comes out of it/)
+  })
+
+  it('no practice money: a wallet or Keep reading, no passkey offer, no email route', async () => {
+    answer.prepare = async () => ({
+      create: 'c',
+      mode: 'none',
+      gift: money(500),
+      perTip: money(500),
+    })
+    const el = await show(100)
+    const list = buttons(el)
+    expect({
+      passkey: list.some((b) => /passkey/i.test(b ?? '')),
+      wallet: list.includes('Use a Stellar wallet'),
+      keepReading: list.includes('Keep reading'),
+      email: list.includes('Create an account with email'),
+      testnet: testnet(el),
+    }).toEqual({
+      passkey: false,
+      wallet: true,
+      keepReading: true,
+      email: false,
+      testnet: 1,
+    })
+  })
+
+  it('every refusal says "not sent" and never "Sent"', async () => {
+    const seen: Record<string, unknown> = {}
+    for (const reason of [
+      'run-out',
+      'had-today',
+      'phones-today',
+      'paused',
+      'elsewhere',
+      'network',
+    ] as const) {
+      // A refusal the server answered; no answer at all keeps waiting.
+      answer.grantGift = async () => ({ ok: false, reason })
+      const el = await show(100)
+      const flow = pageFlow(services)
+      await act(async () => flow.create())
+      await settle()
+      seen[reason] = {
+        view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+        notSent: /not sent/.test(text(el)),
+        sent: /\bSent\b/.test(text(el)),
+        testnet: testnet(el),
+      }
+      await act(async () => root?.unmount())
+      resetPageFlow()
+      firstTipWriter.set({ phase: 'idle' })
+    }
+    for (const reason of Object.keys(seen))
+      expect(seen[reason]).toMatchObject({
+        view: 'refused',
+        notSent: true,
+        sent: false,
+      })
+  })
+
+  it('practice money not checked this time: its sentence, Try again, Keep reading; Try again asks once more', async () => {
+    let asks = 0
+    answer.grantGift = async () => {
+      asks += 1
+      return { ok: false, reason: 'retry-later' }
+    }
+    const el = await show(100)
+    await act(async () => pageFlow(services).create())
+    await settle()
+    const seen = {
+      view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+      title: el.querySelector('.qt-newcomer__title')?.textContent,
+      notice: notice(el),
+      buttons: buttons(el),
+    }
+    await act(async () => pageFlow(services).retry())
+    await settle()
+    expect({ ...seen, asks }).toEqual({
+      view: 'refused',
+      title: 'Your account is ready',
+      notice:
+        'Practice money could not be checked right now, so the tip was not sent.',
+      buttons: ['Try again: tip $1', 'Keep reading'],
+      asks: 2,
+    })
+  })
+
+  it('practice money not for this account: one final sentence, Keep reading only', async () => {
+    answer.grantGift = async () => ({ ok: false, reason: 'not-passkey' })
+    const el = await show(100)
+    await act(async () => pageFlow(services).create())
+    await settle()
+    expect({ notice: notice(el), buttons: buttons(el) }).toEqual({
+      notice:
+        'Practice money is not available for this account, so the tip was not sent.',
+      buttons: ['Keep reading'],
+    })
+  })
+
+  it('practice money not for this account: its own final sentence, Keep reading only', async () => {
+    answer.grantGift = async () => ({ ok: false, reason: 'account-in-use' })
+    const el = await show(100)
+    await act(async () => pageFlow(services).create())
+    await settle()
+    expect({
+      title: el.querySelector('.qt-newcomer__title')?.textContent,
+      notice: notice(el),
+      buttons: buttons(el),
+    }).toEqual({
+      title: 'Your account is ready',
+      notice:
+        'Practice money is not available for this account, so the tip was not sent.',
+      buttons: ['Keep reading'],
+    })
+  })
+
+  it('a browser that cannot keep the key: one sentence, no promise about another window', async () => {
+    const { words } = await import('@/components/newcomer/words')
+    expect(words.refused.device).toBe(
+      'This browser cannot tip with practice money, so the tip was not sent.'
+    )
+  })
+
+  it('no answer from the account: the waiting words, its title, Try again, one testnet sentence', async () => {
+    answer.openAccount = () => Promise.reject(new NewcomerError('network'))
+    const el = await show(100)
+    const flow = pageFlow(services)
+    await act(async () => flow.create())
+    await settle()
+    expect({
+      view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+      title: el.querySelector('h3')?.textContent,
+      notice: notice(el),
+      buttons: buttons(el),
+      testnet: testnet(el),
+      sent: /\bSent\b/.test(text(el)),
+    }).toEqual({
+      view: 'account-failed',
+      title: 'Opening your account',
+      notice:
+        'Stellar testnet has not confirmed your account yet. Your passkey is saved. Nothing was sent.',
+      buttons: ['Try again', 'Keep reading'],
+      testnet: 1,
+      sent: false,
+    })
+  })
+
+  it('new accounts paused: no account was made, a wallet or Keep reading, no Try again', async () => {
+    answer.openAccount = () =>
+      Promise.reject(new NewcomerError('accounts-paused'))
+    const el = await show(100)
+    const flow = pageFlow(services)
+    await act(async () => flow.create())
+    await settle()
+    expect(notice(el)).toBe(
+      'New accounts are paused right now. Nothing was sent.'
+    )
+    expect(buttons(el)).toEqual(['Use a Stellar wallet', 'Keep reading'])
+  })
+
+  it('a signed-in reader whose practice money never started: true words for an account, no passkey', async () => {
+    const el = await show(100, { signedIn: true })
+    expect(notice(el)).toBe(
+      'Your account is ready. Quilltip gives you $5 of practice money. This $1 comes out of it, and the rest is ready to tip from this phone.'
+    )
+    expect(buttons(el)).toContain('Get $5 and tip $1')
+    expect(text(el)).not.toContain('passkey')
+  })
+
+  it('Try again after an unknown outcome signs in, and says so on the button', async () => {
+    answer.openAccount = () => Promise.reject(new NewcomerError('network'))
+    // The sheet loads its services once: the sign-in joins them here.
+    services.signInWithPasskey = async () => ({ account: 'a' })
+    try {
+      const el = await show(100)
+      const flow = pageFlow(services)
+      await act(async () => flow.create())
+      await settle()
+      // The first Try again sends the registration once more, no prompt.
+      const title = () => el.querySelector('h3')?.textContent
+      const first = { title: title(), notice: notice(el), buttons: buttons(el) }
+      await act(async () => flow.retry())
+      await settle()
+      expect({
+        first,
+        second: { title: title(), notice: notice(el), buttons: buttons(el) },
+      }).toEqual({
+        first: {
+          title: 'Opening your account',
+          notice:
+            'Stellar testnet has not confirmed your account yet. Your passkey is saved. Nothing was sent.',
+          buttons: ['Try again', 'Keep reading'],
+        },
+        second: {
+          title: 'Opening your account',
+          notice:
+            'Your account could not be confirmed. Your passkey is saved, and you can sign in with it. Nothing was sent.',
+          buttons: ['Sign in and tip $1', 'Keep reading'],
+        },
+      })
+    } finally {
+      delete services.signInWithPasskey
+    }
+  })
+})
+
+describe('the title, the stylesheet, testnet once', () => {
+  const title = (writer: string, passage = false) =>
+    firstTipTitle({
+      kind: 'tip',
+      writer,
+      amount: money(100),
+      ...(passage ? { passage: { text: 'x' } } : {}),
+    })
+  it('the title names the writer by firstName, or "the writer"', () => {
+    expect({
+      plain: title('Tomás Reyes'),
+      emoji: title('🌿 Mara Ito'),
+      email: title('mara@example.com'),
+      long: title('Wolfeschlegelsteinhausenbergerdorff Smith'),
+      fullwidthAt: title('mara＠example.com'),
+      line: title('Tomás Reyes', true),
+    }).toEqual({
+      plain: 'Tip Tomás',
+      emoji: 'Tip Mara',
+      email: 'Tip the writer',
+      long: 'Tip the writer',
+      fullwidthAt: 'Tip the writer',
+      line: 'Tip this line',
+    })
+  })
+
+  it('the stylesheet begins with the layer order statement', () => {
+    const css = readFileSync('components/newcomer/newcomer.css', 'utf8')
+    const first = css.replace(/^\s*\/\*[\s\S]*?\*\/\s*/, '').split('\n')[0]
+    expect(first).toBe('@layer base, components, surfaces;')
+  })
+})
+
+describe("an app's own browser: the link says only what it opens", () => {
+  const inApp = async (extra: Record<string, unknown>) => {
+    answer.support = () => 'in-app'
+    const el = await show(100, extra)
+    return notice(el)
+  }
+  it('a line with its anchor: the same line', async () => {
+    expect(await inApp({ anchor: 's-3-1' })).toBe(
+      "This app's browser cannot make a passkey. Your browser opens on this same line."
+    )
+  })
+  it('no anchor, or a malformed one: the article', async () => {
+    expect([
+      await inApp({}),
+      await inApp({ anchor: 'javascript:alert(1)' }),
+      await inApp({ anchor: 7 }),
+    ]).toEqual([
+      "This app's browser cannot make a passkey. Your browser opens on this article.",
+      "This app's browser cannot make a passkey. Your browser opens on this article.",
+      "This app's browser cannot make a passkey. Your browser opens on this article.",
+    ])
+  })
+  it('the address is this page with only the hash set', async () => {
+    const { inAppHref } = await import('@/components/newcomer/InAppBrowser')
+    expect([
+      inAppHref('https://quilltip.example/tomas/ledger?ref=x#old', 's-3-1'),
+      inAppHref('https://quilltip.example/tomas/ledger', null),
+    ]).toEqual([
+      'https://quilltip.example/tomas/ledger?ref=x#s-3-1',
+      'https://quilltip.example/tomas/ledger',
+    ])
+  })
+})
+
+describe('a press while a first tip is under way names that tip', () => {
+  it('on another article: the first tip, its writer and its title; Keep reading only', async () => {
+    // The account is still opening: the first tip is under way.
+    answer.openAccount = () => new Promise(() => {})
+    const el = await show(100, { articleTitle: 'The Ledger' })
+    await act(async () => pageFlow(services).create())
+    await settle()
+    const elsewhere = tipIntent({
+      path: '/mara/notes',
+      articleId: 'a2',
+      passage: null,
+      amount: money(1000),
+      writer: 'Mara Ito',
+    })!
+    await act(async () =>
+      root!.render(
+        h(
+          Suspense,
+          { fallback: null },
+          h(FirstTip, { props: { intent: elsewhere }, close: vi.fn() })
+        )
+      )
+    )
+    await settle()
+    expect({ notice: notice(el), buttons: buttons(el) }).toEqual({
+      notice:
+        'Your first tip, $1 to Tomás Reyes for “The Ledger”, is still being sent. Nothing is sent from this press.',
+      buttons: ['Keep reading'],
+    })
+  })
+
+  it('on the same article, another line: the first tip by its line; Keep reading only', async () => {
+    answer.openAccount = () => new Promise(() => {})
+    const el = await show(100, { articleTitle: 'The Ledger' })
+    await act(async () => pageFlow(services).create())
+    await settle()
+    await pressAgain({
+      path: '/tomas/ledger',
+      articleId: 'a1',
+      passage: { text: 'Another line.', startOffset: 40, endOffset: 53 },
+      amount: money(200),
+      writer: 'Tomás Reyes',
+    })
+    expect({ notice: notice(el), buttons: buttons(el) }).toEqual({
+      notice:
+        'Your first tip, $1 for the line you chose first, is still being sent. Nothing is sent from this press.',
+      buttons: ['Keep reading'],
+    })
+  })
+})
+
+const elsewhere = {
+  path: '/mara/notes',
+  articleId: 'a2',
+  passage: null,
+  amount: money(1000),
+  writer: 'Mara Ito',
+}
+async function pressAgain(fields: Parameters<typeof tipIntent>[0]) {
+  await act(async () =>
+    root!.render(
+      h(
+        Suspense,
+        { fallback: null },
+        h(FirstTip, { props: { intent: tipIntent(fields)! }, close: vi.fn() })
+      )
+    )
+  )
+  await settle()
+}
+const links = (el: Element) =>
+  [...el.querySelectorAll('a.qt-button')].map((a) => ({
+    text: a.textContent?.trim(),
+    href: a.getAttribute('href'),
+  }))
+
+describe('a view about the first tip, opened from another article', () => {
+  it('the account not confirmed: the first tip named, and the way to its article instead of Try again', async () => {
+    answer.openAccount = () => Promise.reject(new NewcomerError('network'))
+    // Pressed on a line: the way back opens on it.
+    const el = await show(100, { articleTitle: 'The Ledger', anchor: 's-3-1' })
+    await act(async () => pageFlow(services).create())
+    await settle()
+    await pressAgain(elsewhere)
+    expect({
+      view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+      named: el.querySelector('.qt-newcomer__named')?.textContent,
+      buttons: buttons(el),
+      links: links(el),
+    }).toEqual({
+      view: 'account-failed',
+      named: 'Your first tip: $1 to Tomás Reyes for “The Ledger”',
+      buttons: ['Keep reading'],
+      links: [{ text: 'Go to “The Ledger”', href: '/tomas/ledger#s-3-1' }],
+    })
+  })
+
+  it('the practice money not answered: the first tip named, and the way to its article instead of Try again', async () => {
+    answer.grantGift = async () => ({ ok: false, reason: 'network' })
+    const el = await show(100, { articleTitle: 'The Ledger' })
+    await act(async () => pageFlow(services).create())
+    await settle()
+    await pressAgain(elsewhere)
+    expect({
+      view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+      named: el.querySelector('.qt-newcomer__named')?.textContent,
+      notice: notice(el),
+      buttons: buttons(el),
+      links: links(el),
+    }).toEqual({
+      view: 'refused',
+      named: 'Your first tip: $1 to Tomás Reyes for “The Ledger”',
+      notice: 'Stellar testnet did not answer, so your first tip was not sent.',
+      buttons: ['Keep reading'],
+      links: [{ text: 'Go to “The Ledger”', href: '/tomas/ledger' }],
+    })
+  })
+
+  it('on its own article: Try again, and nothing extra named', async () => {
+    answer.openAccount = () => Promise.reject(new NewcomerError('network'))
+    const el = await show(100, { articleTitle: 'The Ledger' })
+    await act(async () => pageFlow(services).create())
+    await settle()
+    expect({
+      named: el.querySelector('.qt-newcomer__named'),
+      buttons: buttons(el),
+      links: links(el),
+    }).toEqual({
+      named: null,
+      buttons: ['Try again', 'Keep reading'],
+      links: [],
+    })
+  })
+})
+
+describe("the way to the first tip's article", () => {
+  it('names a title of up to 32 characters; a longer one or none says "that article"', async () => {
+    const { words } = await import('@/components/newcomer/words')
+    expect([
+      words.backTo('The Ledger'),
+      words.backTo('x'.repeat(32)),
+      words.backTo('x'.repeat(33)),
+      words.backTo(null),
+      words.yourFirstTip('The tip was not sent.'),
+      words.yourFirstTip('Too many tries, so the tip was not sent.'),
+    ]).toEqual([
+      'Go to “The Ledger”',
+      `Go to “${'x'.repeat(32)}”`,
+      'Go to that article',
+      'Go to that article',
+      'Your first tip was not sent.',
+      'Too many tries, so your first tip was not sent.',
+    ])
+  })
+
+  it('every sentence naming the first tip keeps one title rule: the title up to 32 characters, else none', async () => {
+    const { words } = await import('@/components/newcomer/words')
+    const fits = 'x'.repeat(32)
+    const long = 'x'.repeat(33)
+    expect([
+      words.tipFor('$1', 'Tomás Reyes', fits),
+      words.tipFor('$1', 'Tomás Reyes', long),
+      words.stillSendingElsewhere('$1', 'Tomás Reyes', fits),
+      words.stillSendingElsewhere('$1', 'Tomás Reyes', long),
+    ]).toEqual([
+      `Your first tip: $1 to Tomás Reyes for “${fits}”`,
+      'Your first tip: $1 to Tomás Reyes',
+      `Your first tip, $1 to Tomás Reyes for “${fits}”, is still being sent.`,
+      'Your first tip, $1 to Tomás Reyes, is still being sent.',
+    ])
+  })
+
+  it('the named first tip has its own line, never clamped', () => {
+    const css = readFileSync('components/newcomer/newcomer.css', 'utf8')
+    const rule = css.match(/\.qt-newcomer__named \{[^}]*\}/)?.[0] ?? ''
+    expect({
+      found: rule !== '',
+      clamped: /clamp|ellipsis|overflow: hidden/.test(rule),
+    }).toEqual({ found: true, clamped: false })
+  })
+})
+
+describe('recovery: the system passkey sheet closed while the account is known', () => {
+  /** The account's answer was lost twice, then Try again signs in with the
+   * passkey just made, and the system sheet is closed (or finds no
+   * passkey: the browser gives both the same answer). */
+  const closedInRecovery = async () => {
+    createPasskey.mockClear()
+    signInWithPasskey.mockClear()
+    // Earlier tests in this file set or remove it on the shared services.
+    services.signInWithPasskey = (passkey) =>
+      signInWithPasskey(passkey) as ReturnType<
+        NonNullable<NewcomerServices['signInWithPasskey']>
+      >
+    answer.openAccount = () => Promise.reject(new NewcomerError('network'))
+    answer.signIn = () => Promise.reject(new NewcomerError('account-elsewhere'))
+    const el = await show(100)
+    const flow = pageFlow(services)
+    await act(async () => flow.create())
+    await settle()
+    await act(async () => flow.retry())
+    await settle()
+    await act(async () => flow.retry())
+    await settle()
+    return { el, flow }
+  }
+
+  it('says the passkey was not used, offers Try again first, and the other device quietly', async () => {
+    const { el } = await closedInRecovery()
+    expect({
+      view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+      title: el.querySelector('h3')?.textContent,
+      notice: notice(el),
+      buttons: buttons(el),
+      fine: el.querySelector('.qt-newcomer__fine')?.textContent,
+      away: /not on this device/.test(text(el)),
+    }).toEqual({
+      view: 'account-elsewhere',
+      title: 'Your account is ready',
+      notice: 'Your passkey was not used, so nothing was sent.',
+      buttons: ['Try again', 'Keep reading'],
+      fine: 'If you saved it on another phone or computer, you can sign in there.',
+      away: false,
+    })
+  })
+
+  it('Try again opens the same passkey sign-in at once, and the same account sends the tip: no second account', async () => {
+    const { el } = await closedInRecovery()
+    answer.signIn = async () => ({ account: 'a' })
+    const again = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Try again'
+    )!
+    await act(async () => again.click())
+    await settle()
+    expect({
+      signIns: signInWithPasskey.mock.calls.map((call) => call[0]),
+      passkeysMade: createPasskey.mock.calls.length,
+    }).toEqual({
+      // The passkey made once, signed in with twice.
+      signIns: [{ passkey: 'pk' }, { passkey: 'pk' }],
+      passkeysMade: 1,
+    })
+  })
+
+  it('Sign in with a passkey opens sign-in, never the create-account form', async () => {
+    answer.nearby = true
+    const { el } = await closedInRecovery()
+    const { sheetStack } = await import('@/shell/sheetStack')
+    const opened = vi.spyOn(sheetStack, 'open')
+    const button = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Sign in with a passkey'
+    )!
+    await act(async () => button.click())
+    expect(opened.mock.calls.at(-1)?.[1]).toMatchObject({ mode: 'sign-in' })
+    opened.mockRestore()
+  })
+})

@@ -50,6 +50,7 @@ import {
   buildTokenContractId,
   notePrice,
   priceForBuildToken,
+  priceMemoryEnds,
   pricePausedUntil,
   readPriceMemory,
 } from '@/lib/payments/signBounds'
@@ -673,9 +674,11 @@ export function PaymentsEngine() {
     // One question at a time for these ids. A new set (another tip, or one
     // the session now lists as accepted) asks at once, never behind an
     // older question that may have been lost on the way; that one's answer
-    // is not read (`alive`).
-    let checking = false
-    const check = () => {
+    // is not read (`alive`). A page shown again also asks at once: the
+    // question still out is then given up, and its answer is not read.
+    let asking = 0
+    let questions = 0
+    const check = (fresh = false) => {
       if (!alive) return
       window.clearTimeout(timer)
       // The tips asked about, as they were when asked: one another tab
@@ -685,11 +688,13 @@ export function PaymentsEngine() {
       // once right after it ends; then up to every 5 minutes.
       wait = nextAskIn(asked, Date.now(), wait)
       timer = window.setTimeout(check, wait)
-      if (checking || !paymentsStore.bound(pair)) return
-      checking = true
+      if ((asking && !fresh) || !paymentsStore.bound(pair)) return
+      const mine = ++questions
+      asking = mine
       void askInGroups(ids)
         .then((byId) => {
-          if (!byId || !alive || !paymentsStore.bound(pair)) return
+          if (!byId || !alive || asking !== mine) return
+          if (!paymentsStore.bound(pair)) return
           const now = Date.now()
           for (const entry of asked) {
             let ended = conclude(entry, byId, now)
@@ -712,12 +717,12 @@ export function PaymentsEngine() {
           }
         })
         .finally(() => {
-          checking = false
+          if (asking === mine) asking = 0
         })
     }
-    // A page shown again asks at once.
+    // A page shown again asks at once, even while a question is out.
     const onShow = () => {
-      if (document.visibilityState === 'visible') check()
+      if (document.visibilityState === 'visible') check(true)
     }
     document.addEventListener('visibilitychange', onShow)
     check()
@@ -775,9 +780,15 @@ export function PaymentsEngine() {
   }, [waitingSends, queue, userId, pair, outbox])
 
   const send = useCallback<
-    (target: TipTarget, cents: Cents, meta: TipMeta, requestId: string) => void
+    (
+      target: TipTarget,
+      cents: Cents,
+      meta: TipMeta,
+      requestId: string,
+      pressPriceUsd?: number
+    ) => void
   >(
-    (target, cents, meta, requestId) => {
+    (target, cents, meta, requestId, pressPriceUsd) => {
       // Never for a pair the session token does not name now. Its callers
       // (a controller's tip() and a taken tap) check this first; this is
       // the net under them, so the outbox never holds an entry made under
@@ -800,8 +811,14 @@ export function PaymentsEngine() {
         passage: target.kind === 'passage' ? target.passage : null,
         amountCents: cents,
         estimate: centsToBaseUnits(cents, price).toString(),
+        // A press made earlier than this send (a first tip) is judged at
+        // its own price: the signer's floor, ceiling and price check read
+        // this, so a price that moved since the press is never signed.
         ...('usd' in priced
-          ? { priceUsd: priced.usd, priceToken: priced.contractId }
+          ? {
+              priceUsd: pressPriceUsd ?? priced.usd,
+              priceToken: priced.contractId,
+            }
           : {}),
         ...(payTo ? { payTo } : {}),
         createdAt: Date.now(),
@@ -827,12 +844,32 @@ export function PaymentsEngine() {
   const loadedUsd = loadedPrice && 'usd' in loadedPrice ? loadedPrice.usd : null
   // Keyed by the reader's address, as the signer reads it.
   const memoryReader = binding?.readerAddress ?? null
+  // Noted again when the memory's day ends, as a new page would: the
+  // signer allows more against an older memory, and the note moves it at
+  // most 1.5× (signBounds.ts). Each note draws again, so the pause below
+  // is read from the memory as it is now.
+  const [noteRound, setNoteRound] = useState(0)
   useEffect(() => {
-    if (memoryReader && loadedUsd !== null)
-      notePrice(memoryReader, loadedUsd, Date.now())
-  }, [memoryReader, loadedUsd])
-  // While the price is too far from the remembered one, tips from the
-  // balance are paused on this device until the memory's day ends.
+    if (!memoryReader || loadedUsd === null) return
+    notePrice(memoryReader, loadedUsd, Date.now())
+    setNow(Date.now())
+    const memory = readPriceMemory(memoryReader)
+    // Only a memory that still holds has a day's end to wait for. One the
+    // note could not move (an implausible price, or storage that refuses
+    // writes) is noted again on the next price or mount, never in a loop.
+    if (!memory || priceMemoryEnds(memory) <= Date.now()) return
+    const timer = window.setTimeout(
+      () => setNoteRound((n) => n + 1),
+      Math.min(
+        Math.max(0, priceMemoryEnds(memory) - Date.now()) + 1,
+        2_147_483_647
+      )
+    )
+    return () => window.clearTimeout(timer)
+  }, [memoryReader, loadedUsd, noteRound])
+  // Tips from the balance are paused on this device whenever the signer
+  // would refuse the price at a press (signBounds.ts, the same inputs):
+  // too far from the remembered price, or implausible.
   const pausedUntil =
     memoryReader && loadedUsd !== null
       ? // This moment, as the memory was written with it: the engine's
@@ -1240,14 +1277,19 @@ export function PaymentsEngine() {
     })
   }, [registrations, entries, recent, pair, setTipState]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Job reports move a control from sending or checking to its end.
+  // Job reports move a control from sending or checking to its end. A
+  // press refused because the price rose before its prepare ends as the
+  // price pause met at that press while tips are paused here (`onJob`).
+  // The session that moved the price reaches this engine before the
+  // prepare's answer, so the pause is current when the refusal comes.
+  const pricePaused = pausedUntil !== null
   useEffect(() => {
     setTipState((all) => {
       let changed = false
       const next = { ...all }
       for (const [id, t] of Object.entries(all)) {
         if (!awaitsJob(t.phase)) continue
-        const moved = onJob(t.phase, jobs[t.phase.requestId])
+        const moved = onJob(t.phase, jobs[t.phase.requestId], pricePaused)
         if (moved !== t.phase) {
           next[id] = { ...t, phase: moved }
           changed = true
@@ -1255,7 +1297,7 @@ export function PaymentsEngine() {
       }
       return changed ? next : all
     })
-  }, [jobs, pair, setTipState])
+  }, [jobs, pair, pricePaused, setTipState])
 
   const sendRef = useRef(send)
   sendRef.current = send
@@ -1332,7 +1374,7 @@ export function PaymentsEngine() {
           ...all,
           [id]: { phase, chosen: all[id]?.chosen ?? null },
         }))
-      const tip = async () => {
+      const tip = async (options?: { pressPriceUsd?: number }) => {
         // The engine's own check, whoever holds this controller.
         if (!paymentsStore.bound(pair)) return
         paymentsStore.clearMissed(id)
@@ -1363,7 +1405,13 @@ export function PaymentsEngine() {
         )
         setPhase(decision.phase)
         if (decision.send)
-          sendRef.current(reg.target, cents, reg.meta, requestId)
+          sendRef.current(
+            reg.target,
+            cents,
+            reg.meta,
+            requestId,
+            options?.pressPriceUsd
+          )
       }
       out[id] = {
         // What this controller sends for: a control can tell a controller

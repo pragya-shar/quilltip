@@ -103,7 +103,7 @@ export function SpendableSection({
           Dollar amounts are not available right now, so tipping is paused.
         </p>
       ) : null}
-      {status === 'ready' && balance.pricePausedUntil ? (
+      {status === 'ready' && balance.pricePausedUntil && !noPrice ? (
         <p className="qt-pocket__fine">{PRICE_PAUSE_BALANCE_WORDS}</p>
       ) : null}
       {outgoing ? (

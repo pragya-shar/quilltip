@@ -74,6 +74,38 @@ describe('firstLoadModules', () => {
   })
 })
 
+describe('the first tip in a first load', () => {
+  const kit =
+    '[project]/components/read/firstTipKit.tsx [app-client] (ecmascript)'
+  it("the kit is the article page's only: never the writer page's or any other", () => {
+    expect({
+      article: forbiddenModules([kit], '/[username]/[slug]'),
+      writer: forbiddenModules([kit], '/[username]').length,
+      search: forbiddenModules([kit], '/search').length,
+    }).toEqual({ article: [], writer: 1, search: 1 })
+  })
+
+  it('the first tip itself is on no first load, the article included', () => {
+    for (const path of [
+      '[project]/components/newcomer/flow.ts',
+      '[project]/shell/firstTip.ts',
+      '[project]/shell/firstTipBar.ts',
+      '[project]/shell/firstTipState.ts',
+      '[project]/shell/firstTipWords.ts',
+      '[project]/shell/QuietRenewal.tsx',
+      '[project]/components/read/FirstTipHandoff.tsx',
+      '[project]/components/read/FirstTipView.tsx',
+    ])
+      expect(forbiddenModules([path], '/[username]/[slug]'), path).toHaveLength(
+        1
+      )
+    // The account slot's hold point is not the first tip.
+    expect(
+      forbiddenModules(['[project]/shell/figureHold.ts'], '/[username]/[slug]')
+    ).toEqual([])
+  })
+})
+
 describe('forbiddenModules', () => {
   it('flags wallet, SDK, binding, IndexedDB and editor modules', () => {
     const found = forbiddenModules([

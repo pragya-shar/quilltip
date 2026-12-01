@@ -10,12 +10,14 @@
  *   network's native asset contract, committed per network
  *   (lib/payments/tokenSetting.ts).
  * - The amount: at most 1.1 times (`AMOUNT_SLACK_TENTHS`) the reader's cents at that
- *   checked price.
+ *   checked price, and at least that amount divided by 1.1: a prepare priced
+ *   far above the press's price names too little for the press.
  * - The writer: the payout address the article page was rendered with.
  *
  * The amount and the writer are checked against the prepared tip in
- * `signTabTip` (`maxAmount`, `writer`); the price and the token before the
- * prepare is asked for.
+ * `signTabTip` (`maxAmount`, `minAmount`, `writer`), the least after the
+ * prepare's own checks; the price and the token before the prepare is
+ * asked for.
  */
 import type { Cents } from './types'
 import { centsToBaseUnits } from './money'
@@ -133,17 +135,27 @@ export function notePrice(
 }
 
 /**
- * When the remembered price lets tips be signed again, while a plausible
- * price is refused against it: the memory's day ends then. Null when the
- * price is not refused, or refused for another reason.
+ * Whether a tip pressed now at the loaded price `usd` would meet the
+ * price checks of `signingBounds`, from the same inputs, and until when.
+ * Null when it would be signed. While a plausible price is refused against
+ * a memory that holds: the end of the memory's day. Otherwise no end is
+ * known here (Infinity): an implausible price, or a memory past its day
+ * (a new note moves it; the engine notes again when the day ends).
  */
 export function pricePausedUntil(
   usd: number,
   memory: PriceMemory | null,
   now: number
 ): number | null {
-  if (!memory || !plausible(usd) || !holds(memory, now)) return null
-  return priceRefusal(usd, memory, now) ? memory.at + DAY_MS : null
+  if (!priceRefusal(usd, memory, now)) return null
+  return memory && plausible(usd) && holds(memory, now)
+    ? memory.at + DAY_MS
+    : Number.POSITIVE_INFINITY
+}
+
+/** When `memory` stops holding, so a note may move it. */
+export function priceMemoryEnds(memory: PriceMemory): number {
+  return memory.at + DAY_MS
 }
 
 /** Why `usd` is refused, or null when it may be signed at. */
@@ -187,6 +199,14 @@ export function maxAmountFor(cents: Cents, priceUsd: number): bigint {
   return (estimate * AMOUNT_SLACK_TENTHS) / BigInt(10)
 }
 
+/** The least a prepared tip of `cents` may name, at the checked price: the
+ * same slack the other way, so the price at the prepare is within 1.1
+ * times the press's price in both directions. */
+export function minAmountFor(cents: Cents, priceUsd: number): bigint {
+  const estimate = centsToBaseUnits(cents, priceUsd)
+  return (estimate * BigInt(10)) / AMOUNT_SLACK_TENTHS
+}
+
 export type SignRefusal = 'price_out_of_bounds' | 'wrong_token' | 'wrong_writer'
 
 /** For the report only; the reader sees the refusal's shared words. */
@@ -215,7 +235,9 @@ export function signingBounds(
   build: { tokenContractId: string | undefined },
   memory: PriceMemory | null,
   now: number
-): { refused: SignRefusal } | { maxAmount: bigint; writer: string } {
+):
+  | { refused: SignRefusal }
+  | { maxAmount: bigint; minAmount: bigint; writer: string } {
   if (!build.tokenContractId || entry.priceToken !== build.tokenContractId)
     return { refused: 'wrong_token' }
   if (entry.priceUsd === undefined) return { refused: 'price_out_of_bounds' }
@@ -224,6 +246,7 @@ export function signingBounds(
   if (!entry.payTo) return { refused: 'wrong_writer' }
   return {
     maxAmount: maxAmountFor(entry.amountCents, entry.priceUsd),
+    minAmount: minAmountFor(entry.amountCents, entry.priceUsd),
     writer: entry.payTo,
   }
 }

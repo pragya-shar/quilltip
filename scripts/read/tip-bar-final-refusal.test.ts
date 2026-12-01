@@ -36,8 +36,11 @@ import type { TipController } from '@/hooks/read/payments'
 import { formatMoney } from '@/lib/payments/money'
 import {
   PRICE_PAUSE_AT_PRESS,
+  PRICE_PAUSE_BALANCE_WORDS,
+  PRICE_PAUSE_FIGURE,
   PRICE_PAUSE_WORDS,
 } from '@/lib/payments/pricePause'
+import { tipStops } from '@/components/read/tipStops'
 import { tipOutcome } from '@/components/read/tipOutcome'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
@@ -101,7 +104,11 @@ const live = (tip: TipController): LiveTipValue => ({
   outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
   keyHold: 'unknown',
   keyCause: null,
-  pause: { before: PRICE_PAUSE_WORDS, atPress: PRICE_PAUSE_AT_PRESS },
+  pause: {
+    before: PRICE_PAUSE_WORDS,
+    atPress: PRICE_PAUSE_AT_PRESS,
+    figure: PRICE_PAUSE_FIGURE,
+  },
 })
 
 let root: Root
@@ -173,7 +180,11 @@ const tipButton = () =>
   host.querySelector('[data-when="held"] .qt-tip__button') as HTMLElement
 const stoppedLine = () => host.querySelector('[data-row="stopped"]')
 
+let reader = 0
 beforeEach(() => {
+  // Stops last for the page session: each case is a page session of its own.
+  tipStops.follow(`reader-${++reader}`)
+  paymentsStore.setSession(null)
   ;(
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
@@ -288,7 +299,8 @@ describe('the price pause', () => {
       unavailable: 'price-paused' as never,
     })
     render({ live: live(paused) })
-    expect(stoppedLine()?.textContent).toBe(PRICE_PAUSE_WORDS)
+    // The bar's figure is at the remembered price: said as Balance says it.
+    expect(stoppedLine()?.textContent).toBe(PRICE_PAUSE_BALANCE_WORDS)
     expect(said()).toBe(PRICE_PAUSE_WORDS)
     expect(tipButton().textContent).toContain('Tip Tomás')
     expect(tipButton().getAttribute('aria-disabled')).toBe('true')
@@ -348,7 +360,9 @@ describe('the price pause', () => {
         })
       ),
     })
-    expect(stoppedLine()?.textContent).toBe(PRICE_PAUSE_AT_PRESS)
+    expect(stoppedLine()?.textContent).toBe(
+      `${PRICE_PAUSE_AT_PRESS} ${PRICE_PAUSE_FIGURE}`
+    )
     render({ live: live(controller({ target: ARTICLE_TARGET })) })
     expect(stoppedLine()).toBeNull()
   })
@@ -386,7 +400,7 @@ it('updates the live region for a second pause after recovery on the same articl
     subtree: true,
   })
   render({ live: live(paused) })
-  expect(stoppedLine()?.textContent).toBe(PRICE_PAUSE_WORDS)
+  expect(stoppedLine()?.textContent).toBe(PRICE_PAUSE_BALANCE_WORDS)
   expect(changes.takeRecords().length).toBeGreaterThan(0)
   changes.disconnect()
 })
@@ -446,4 +460,159 @@ it('announces consecutive stops found only on pressing the button', () => {
   expect(stoppedLine()?.textContent).toBe(PRICE_PAUSE_AT_PRESS)
   expect(changes.takeRecords().length).toBeGreaterThan(0)
   changes.disconnect()
+})
+
+describe('a final refusal stops tipping here from when it is shown', () => {
+  const ARTICLE_TARGET = {
+    kind: 'article',
+    articleId: ARTICLE_ID,
+  } as never
+  const said = () => host.querySelector('.qt-read__said')!.textContent
+
+  it('article first: a line chosen before Keep reading takes no press', () => {
+    render({ live: articleState(FINAL) })
+    act(() => vi.advanceTimersByTime(600))
+    // Its own face still draws: Keep reading, no other way on.
+    expect(tipButton().textContent).toContain('Keep reading')
+    const line = controller({ target: lineTarget(LINE) })
+    render({ chosen: LINE, live: live(line) })
+    expect(stoppedLine()?.textContent).toBe(SHORT)
+    expect(tipButton().textContent).toContain('Tip this line')
+    expect(tipButton().getAttribute('aria-disabled')).toBe('true')
+    act(() => vi.advanceTimersByTime(2000))
+    act(() => tipButton().click())
+    expect(line.tip).not.toHaveBeenCalled()
+  })
+
+  it('line first: the article, after the line is let go, takes no press', () => {
+    render({ chosen: LINE, live: lineState(FINAL) })
+    act(() => vi.advanceTimersByTime(600))
+    expect(tipButton().textContent).toContain('Keep reading')
+    const article = controller({ target: ARTICLE_TARGET })
+    render({ chosen: null, live: live(article) })
+    expect(stoppedLine()?.textContent).toBe(SHORT)
+    act(() => vi.advanceTimersByTime(2000))
+    act(() => tipButton().click())
+    expect(article.tip).not.toHaveBeenCalled()
+  })
+
+  it('Keep reading still leaves the refusal', () => {
+    const failed = controller({ target: ARTICLE_TARGET, state: FINAL })
+    keepReading(failed)
+  })
+
+  it('holds for the page session: a bar mounted again stays stopped', () => {
+    render({ live: articleState(FINAL) })
+    act(() => root.unmount())
+    root = createRoot(host)
+    const idle = controller({ target: ARTICLE_TARGET })
+    render({ live: live(idle) })
+    expect(stoppedLine()?.textContent).toBe(SHORT)
+    act(() => vi.advanceTimersByTime(2000))
+    act(() => tipButton().click())
+    expect(idle.tip).not.toHaveBeenCalled()
+  })
+
+  it('goes at a sign-out: the same reader signed in again tips', () => {
+    act(() => paymentsStore.setSession('u1|s1'))
+    render({ live: articleState(FINAL) })
+    const idle = controller({ target: ARTICLE_TARGET })
+    render({ live: live(idle) })
+    expect(stoppedLine()?.textContent).toBe(SHORT)
+    // Signed out, then a new session of the same reader.
+    act(() => paymentsStore.setSession(null))
+    render({ live: live(idle) })
+    expect(tipStops.has(ARTICLE_ID)).toBe(false)
+    act(() => paymentsStore.setSession('u1|s3'))
+    render({ live: live(idle) })
+    expect(stoppedLine()).toBeNull()
+    act(() => vi.advanceTimersByTime(2000))
+    act(() => tipButton().click())
+    expect(idle.tip).toHaveBeenCalledTimes(1)
+  })
+
+  it('goes with another reader', () => {
+    act(() => paymentsStore.setSession('u1|s1'))
+    render({ live: articleState(FINAL) })
+    const idle = controller({ target: ARTICLE_TARGET })
+    render({ live: live(idle) })
+    expect(stoppedLine()?.textContent).toBe(SHORT)
+    act(() => paymentsStore.setSession('u2|s2'))
+    render({ live: live(idle) })
+    expect(stoppedLine()).toBeNull()
+    act(() => vi.advanceTimersByTime(2000))
+    act(() => tipButton().click())
+    expect(idle.tip).toHaveBeenCalledTimes(1)
+  })
+
+  it('says the stop once, and the off row describes the button', () => {
+    const failed = controller({ target: ARTICLE_TARGET, state: FINAL })
+    keepReading(failed)
+    render({ live: live(controller({ target: ARTICLE_TARGET })) })
+    expect(said()).toBe(SHORT)
+    const row = stoppedLine()!
+    expect(row.id).not.toBe('')
+    expect(tipButton().getAttribute('aria-describedby')).toBe(row.id)
+  })
+
+  it('keeps the no-price sentence while stopped, with no button', () => {
+    keepReading(controller({ target: ARTICLE_TARGET, state: FINAL }))
+    render({
+      live: live(
+        controller({ target: ARTICLE_TARGET, blocked: 'price' as never })
+      ),
+    })
+    expect(host.textContent).toContain(
+      'Dollar amounts are not available right now, so tipping is paused.'
+    )
+    expect(host.querySelector('[data-when="held"] .qt-tip__button')).toBeNull()
+  })
+})
+
+describe('a pause that comes after this view sent a tip', () => {
+  it('uses the before-press words, never "Nothing was sent", under the sent line', () => {
+    const sent = controller({
+      target: lineTarget(LINE),
+      state: { phase: 'sent', requestId: 'r1', amount: money(100) } as never,
+    })
+    render({ chosen: LINE, live: live(sent) })
+    expect(host.querySelector('.qt-read__said')!.textContent).toContain(
+      'Sent $1'
+    )
+    // The pause arrives while Sent shows, then the bar is back at idle.
+    render({
+      live: live({ ...sent, unavailable: 'price-paused' as never }),
+    })
+    expect(host.textContent).not.toContain('Nothing was sent')
+    const after = controller({
+      target: lineTarget(LINE),
+      unavailable: 'price-paused' as never,
+    })
+    render({ live: live(after) })
+    expect(stoppedLine()?.textContent).toBe(PRICE_PAUSE_BALANCE_WORDS)
+    expect(host.textContent).not.toContain('Nothing was sent')
+    expect(host.querySelector('.qt-read__said')!.textContent).not.toContain(
+      'Nothing was sent'
+    )
+  })
+})
+
+describe('the pause before a press, with a tip of this reader in flight', () => {
+  it('never says nothing was sent', () => {
+    const checking = controller({
+      target: { kind: 'article', articleId: ARTICLE_ID } as never,
+      state: { phase: 'checking', amount: money(100) } as never,
+    })
+    render({ live: live(checking) })
+    render({
+      live: live({
+        ...checking,
+        unavailable: 'price-paused' as never,
+      }),
+    })
+    expect(host.querySelector('.qt-read__said')!.textContent).toBe(
+      PRICE_PAUSE_WORDS
+    )
+    expect(host.textContent).not.toContain('Nothing was sent')
+  })
 })

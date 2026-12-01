@@ -1,0 +1,141 @@
+'use client'
+
+import './firstTipNote.css'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { TipControl } from '@/system/components/TipControl'
+import { firstTipState, type FirstTipState } from '@/shell/firstTipState'
+import { firstTipNotSentElsewhere } from '@/shell/firstTipWords'
+import { firstTip } from '@/shell/firstTip'
+import type { ChosenLine } from './LineEngine'
+import type { IslandArticle } from './readModel'
+
+/** A first tip the store ended unsent, its account made. */
+export const FIRST_TIP_NOT_SENT = 'Your account is ready. The tip was not sent.'
+/** Ended while the account was still opening: only the tip is known. */
+export const FIRST_TIP_NOT_CHARGED =
+  'The tip was not sent. You were not charged.'
+/** The same ends, said on another article's bar: the tip named. */
+export { firstTipNotSentElsewhere }
+
+type Props = {
+  /** Where the bar draws it: in the control's place while the account opens,
+   * or above the bar once the store ended the tip unsent. */
+  part: 'opening' | 'note'
+  newcomer: FirstTipState
+  article: Pick<IslandArticle, 'id' | 'writer'>
+  passage: ChosenLine | null
+  /** The bar's own phase: a tip of its own ends the note. */
+  phase: string
+  onSaid: (words: string) => void
+}
+
+/**
+ * What the tip bar draws of a newcomer's first tip, loaded from the press
+ * that started it (the bar renders it only once that press opened the
+ * first-tip sheet, so the bar away from an article never loads it):
+ * - `opening`: in the control's place, "Sending $1" over the wait's words,
+ *   while the account opens and while the ready tip waits for this bar's
+ *   balance. The sheet closed over the press: focus comes here.
+ * - `note`: the store ended the tip unsent. The account and its practice
+ *   money are there, the tip is not: said once, and shown above the usual
+ *   button until the next tap or another line.
+ */
+export default function FirstTipView({
+  part,
+  newcomer,
+  article,
+  passage,
+  phase,
+  onSaid,
+}: Props) {
+  const { id: articleId, writer } = article
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (part !== 'opening') return
+    const id = setTimeout(() => {
+      const active = document.activeElement
+      if (active && active !== document.body) return
+      box.current?.querySelector<HTMLButtonElement>('button')?.focus()
+    }, 0)
+    return () => clearTimeout(id)
+  }, [part])
+
+  // The note: from the store's end, until the bar's next tip or another
+  // line, then not again for the same end. Any article's bar says it: on
+  // another article, the tip is named.
+  const store = useSyncExternalStore(
+    firstTipState.subscribe,
+    firstTipState.get,
+    () => firstTipState.get()
+  )
+  // Said only to the reader it is about: a sign-in as someone else since
+  // (another tab) hears nothing of it.
+  const ended =
+    store.phase === 'refused' && store.notSent && firstTip.endIsForReader()
+      ? store
+      : null
+  const here = ended?.articleId === articleId
+  const endId = ended && (here || ended.about) ? ended.id : null
+  const words = !ended
+    ? FIRST_TIP_NOT_SENT
+    : here
+      ? ended.unconfirmed
+        ? FIRST_TIP_NOT_CHARGED
+        : FIRST_TIP_NOT_SENT
+      : ended.about
+        ? firstTipNotSentElsewhere(ended.about, !!ended.unconfirmed)
+        : FIRST_TIP_NOT_SENT
+  const [seen, setSeen] = useState<{
+    id: string
+    line: number | null
+    over: boolean
+  } | null>(null)
+  const lineAt = passage?.startOffset ?? null
+  const current = seen && seen.id === endId ? seen : null
+  useEffect(() => {
+    if (part !== 'note' || !endId) return
+    if (!current) {
+      setSeen({ id: endId, line: lineAt, over: false })
+      onSaid(words)
+      // Said: the next article bar does not say it again.
+      document.documentElement.removeAttribute('data-first-tip-end')
+      return
+    }
+    if (!current.over && (phase !== 'idle' || lineAt !== current.line))
+      setSeen({ ...current, over: true })
+    // `onSaid` sets the bar's sentence.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [part, endId, phase, lineAt, current])
+
+  if (part === 'note')
+    return current && !current.over ? (
+      <div className="qt-read__peek">
+        <span className="qt-read__peek-words" data-wraps="">
+          {words}
+        </span>
+      </div>
+    ) : null
+
+  if (newcomer.phase !== 'opening' && newcomer.phase !== 'ready') return null
+  return (
+    <div ref={box} style={{ display: 'contents' }}>
+      <TipControl
+        state={{
+          phase: 'other',
+          words: 'Sending',
+          amount: newcomer.amount,
+          busy: true,
+          detail: newcomer.detail,
+        }}
+        amount={newcomer.amount}
+        amounts={[]}
+        onAmountChange={() => {}}
+        onTip={() => {}}
+        recipient={writer.name}
+        recipientFirstName={writer.firstName}
+        target={newcomer.passage ? 'passage' : 'article'}
+        allowOther={false}
+      />
+    </div>
+  )
+}

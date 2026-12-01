@@ -287,6 +287,11 @@ export function createSigner(readerAddress: string): Signer {
         const result = await signTabTip(prepared, {
           ...signing,
           maxAmount: bounds.maxAmount,
+          // Priced at the prepare more than 1.1 times above the press's
+          // price, the tip names too little for what the reader pressed:
+          // refused (`below_limit`) after the prepare's own checks, before
+          // anything is signed.
+          minAmount: bounds.minAmount,
           writer: bounds.writer,
           keyId,
           articleId: article!,

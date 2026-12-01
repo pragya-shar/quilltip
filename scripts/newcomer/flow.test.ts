@@ -1,0 +1,699 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { tipIntent } from '@/lib/auth/intent'
+import {
+  firstTip,
+  firstTipUnderWay,
+  firstTipWriter,
+  HANDED_LIMIT_MS,
+  SLOW_AFTER_MS,
+} from '@/shell/firstTip'
+import {
+  createFlow,
+  FLOW_LIMIT_MS,
+  PENDING_RETRY_MS,
+  type TipIntent,
+} from '@/components/newcomer/flow'
+import {
+  NewcomerError,
+  type GiftResult,
+  type NewcomerServices,
+  type Prepared,
+} from '@/components/newcomer/services'
+import { tabLock, LOCK_KEY, LOCK_STALE_MS } from '@/components/newcomer/tabLock'
+import { words } from '@/components/newcomer/words'
+import { figureHold } from '@/shell/figureHold'
+
+const intent = tipIntent({
+  path: '/tomas/ledger',
+  articleId: 'a1',
+  passage: {
+    text: 'You cannot write a person next to a tap at a gate.',
+    startOffset: 10,
+    endOffset: 61,
+  },
+  amount: { cents: 100, display: '$1.00', short: '$1' },
+  writer: 'Tomás Reyes',
+}) as TipIntent
+
+const gift = { cents: 500, display: '$5.00', short: '$5' }
+const perTip = gift
+
+/** A promise the test settles by hand. */
+function later<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0))
+
+function setup(
+  over: Partial<NewcomerServices> = {},
+  mode: Prepared['mode'] = 'grant'
+) {
+  const calls: string[] = []
+  const services: NewcomerServices = {
+    support: () => 'yes',
+    prepare: vi.fn(async () => ({ create: 'challenge', mode, gift, perTip })),
+    // XLM's price at the press, USD.
+    notePress: async () => 0.12,
+    createPasskey: vi.fn(() => {
+      calls.push('createPasskey')
+      return Promise.resolve({ passkey: 'pk' })
+    }),
+    openAccount: vi.fn(async () => {
+      calls.push('openAccount')
+      return { account: 'a' }
+    }),
+    deviceKey: vi.fn(async () => ({ publicKey: 'dev', extractable: false })),
+    grantGift: vi.fn(async (): Promise<GiftResult> => {
+      calls.push('grantGift')
+      return { ok: true }
+    }),
+    registerGiftKey: vi.fn(async () => ({ ok: true }) as const),
+    giftKey: vi.fn(async () => ({ held: false }) as const),
+    account: () => 'acct-1',
+    forgetGiftKey: vi.fn(async () => {}),
+    ...over,
+  }
+  const ui = { open: vi.fn(), close: vi.fn() }
+  const timers: { ms: number; run: () => void }[] = []
+  const store = new Map<string, string>()
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  }
+  const flow = createFlow({
+    services,
+    ui,
+    lock: tabLock(storage, 'tab-a', Date.now, () => null),
+    after: (ms, run) => {
+      const t = { ms, run }
+      timers.push(t)
+      return () => {
+        const i = timers.indexOf(t)
+        if (i >= 0) timers.splice(i, 1)
+      }
+    },
+  })
+  return { flow, services, ui, timers, calls, store, storage }
+}
+
+/** Opens the sheet and waits for the prepared answer. */
+async function opened(s: ReturnType<typeof setup>) {
+  s.flow.open(intent)
+  await tick()
+  return s
+}
+
+beforeEach(() => {
+  firstTipWriter.set({ phase: 'idle' })
+  firstTipWriter.pressing(false)
+})
+afterEach(() => vi.restoreAllMocks())
+
+describe('the start sheet', () => {
+  it('prepares when the sheet opens, then shows the start', async () => {
+    const s = setup()
+    s.flow.open(intent)
+    expect(s.flow.get()).toEqual({ name: 'preparing' })
+    expect(s.services.prepare).toHaveBeenCalledTimes(1)
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'start', note: null })
+  })
+
+  it('calls the system prompt before create() returns: nothing awaited first', async () => {
+    const s = await opened(setup())
+    s.flow.create()
+    // Synchronously, inside the tap.
+    expect(s.services.createPasskey).toHaveBeenCalledWith('challenge')
+    expect(s.flow.get()).toEqual({ name: 'prompting' })
+  })
+
+  it('never gates on the platform check: support comes from the service', async () => {
+    const s = await opened(setup({ support: () => 'in-app' }))
+    expect(s.flow.get()).toEqual({ name: 'unsupported', why: 'in-app' })
+    const t = await opened(setup({ support: () => 'no' }))
+    expect(t.flow.get()).toEqual({ name: 'unsupported', why: 'no' })
+  })
+
+  it('offline at open: the press asks again and makes no prompt', async () => {
+    const prepare = vi
+      .fn()
+      .mockRejectedValueOnce(new NewcomerError('network'))
+      .mockResolvedValueOnce({ create: 'c2', mode: 'grant', gift, perTip })
+    const s = await opened(setup({ prepare }))
+    expect(s.flow.get()).toEqual({ name: 'start', note: 'offline' })
+    s.flow.create()
+    expect(s.services.createPasskey).not.toHaveBeenCalled()
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'start', note: null })
+  })
+
+  it('no first tip with a passkey now: says so before the press, and asks for no passkey', async () => {
+    const prepare = vi.fn(async () => ({
+      create: 'c',
+      mode: 'none' as const,
+      gift,
+      perTip,
+    }))
+    const s = await opened(setup({ prepare }))
+    expect(s.flow.get()).toEqual({ name: 'no-gift', why: 'practice' })
+    s.flow.create()
+    expect(s.services.createPasskey).not.toHaveBeenCalled()
+    expect(firstTip.get().phase).toBe('idle')
+  })
+})
+
+describe('the system sheet', () => {
+  it.each([
+    ['cancelled', 'cancelled'],
+    ['expired', 'cancelled'],
+    ['exists', 'exists'],
+    ['network', 'offline'],
+    ['failed', 'failed'],
+  ] as const)(
+    '%s: back to the same sentence with the note %s, nothing sent',
+    async (kind, note) => {
+      const s = await opened(
+        setup({
+          createPasskey: vi.fn(() => Promise.reject(new NewcomerError(kind))),
+        })
+      )
+      s.flow.create()
+      await tick()
+      expect(s.flow.get()).toEqual({ name: 'start', note })
+      expect(s.services.openAccount).not.toHaveBeenCalled()
+      expect(firstTip.get().phase).toBe('idle')
+      // The lock is free for the next press.
+      expect(s.store.has(LOCK_KEY)).toBe(false)
+    }
+  )
+
+  it('a challenge that ran out is prepared again for the next press', async () => {
+    const s = await opened(
+      setup({
+        createPasskey: vi.fn(() =>
+          Promise.reject(new NewcomerError('expired'))
+        ),
+      })
+    )
+    s.flow.create()
+    await tick()
+    await tick()
+    expect(s.services.prepare).toHaveBeenCalledTimes(2)
+  })
+
+  it('unsupported after all: the no-passkey view', async () => {
+    const s = await opened(
+      setup({
+        createPasskey: vi.fn(() =>
+          Promise.reject(new NewcomerError('unsupported'))
+        ),
+      })
+    )
+    s.flow.create()
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'unsupported', why: 'no' })
+  })
+})
+
+describe('one prompt: the gift', () => {
+  it('closes the sheet at once; the bar takes the tip, then gets it ready to send', async () => {
+    const account = later<{ account: string }>()
+    const s = await opened(setup({ openAccount: vi.fn(() => account.promise) }))
+    s.flow.create()
+    await tick()
+    expect(s.ui.close).toHaveBeenCalledTimes(1)
+    expect(s.flow.get()).toEqual({ name: 'away' })
+    const opening = firstTip.get()
+    expect(opening).toMatchObject({
+      phase: 'opening',
+      articleId: 'a1',
+      amount: intent.amount,
+      passage: intent.passage,
+      detail: words.opening,
+    })
+    account.resolve({ account: 'a' })
+    await tick()
+    await tick()
+    expect(s.services.grantGift).toHaveBeenCalledWith({
+      devicePublicKey: 'dev',
+    })
+    expect(firstTip.get()).toMatchObject({
+      phase: 'ready',
+      articleId: 'a1',
+      amount: intent.amount,
+    })
+    // The bar sends it and says so: the store goes idle.
+    const ready = firstTip.get()
+    if (ready.phase !== 'ready') throw new Error('not ready')
+    firstTip.handed(ready.id)
+    // The bar's controller is sending: still nothing accepted.
+    expect(firstTip.get().phase).toBe('handed')
+    firstTip.settled(ready.id)
+    expect(firstTip.get().phase).toBe('idle')
+  })
+
+  it('says it is still sending from 8 s, without moving anything else', async () => {
+    const s = await opened(
+      setup({ openAccount: vi.fn(() => new Promise<never>(() => {})) })
+    )
+    s.flow.create()
+    await tick()
+    const slow = s.timers.find((t) => t.ms === SLOW_AFTER_MS)
+    expect(slow).toBeDefined()
+    slow!.run()
+    expect(firstTip.get()).toMatchObject({
+      phase: 'opening',
+      detail: words.slow,
+    })
+  })
+
+  it.each(['run-out', 'had-today', 'paused'] as const)(
+    'gift refused (%s): the account is ready, the tip was not sent',
+    async (reason) => {
+      const s = await opened(
+        setup({
+          grantGift: vi.fn(async () => ({ ok: false as const, reason })),
+        })
+      )
+      s.flow.create()
+      await tick()
+      await tick()
+      await tick()
+      expect(firstTip.get().phase).toBe('refused')
+      expect(s.flow.get()).toEqual({ name: 'refused', reason })
+      expect(s.ui.open).toHaveBeenCalledWith(intent)
+      expect(words.refused[reason]).toMatch(/not sent/)
+    }
+  )
+
+  it('no answer from the gift: asked again with the same key, never "not sent"', async () => {
+    const grantGift = vi
+      .fn()
+      .mockRejectedValueOnce(new NewcomerError('network'))
+      .mockResolvedValueOnce({ ok: true })
+    const s = await opened(setup({ grantGift }))
+    s.flow.create()
+    await tick()
+    await tick()
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'away' })
+    expect(firstTip.get().phase).toBe('opening')
+    s.timers.find((t) => t.ms === PENDING_RETRY_MS)!.run()
+    await tick()
+    await tick()
+    expect(firstTip.get().phase).toBe('ready')
+    expect(grantGift.mock.calls.map((c) => c[0])).toEqual([
+      { devicePublicKey: 'dev' },
+      { devicePublicKey: 'dev' },
+    ])
+    expect(s.services.createPasskey).toHaveBeenCalledTimes(1)
+    expect(s.services.openAccount).toHaveBeenCalledTimes(1)
+  })
+
+  it('no answer from the account: Try again signs in with the same passkey', async () => {
+    const openAccount = vi.fn(() =>
+      Promise.reject(new NewcomerError('network'))
+    )
+    const signInWithPasskey = vi.fn(async () => ({ account: 'a' }))
+    const s = await opened(setup({ openAccount, signInWithPasskey }))
+    s.flow.create()
+    await tick()
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'account-failed', reason: 'unknown' })
+    expect(firstTip.get().phase).toBe('refused')
+    // Sent once more with no prompt; no answer again.
+    s.flow.retry()
+    await tick()
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'account-failed', reason: 'unknown' })
+    expect(signInWithPasskey).not.toHaveBeenCalled()
+    s.flow.retry()
+    await tick()
+    await tick()
+    await tick()
+    expect(firstTip.get().phase).toBe('ready')
+    expect(s.services.createPasskey).toHaveBeenCalledTimes(1)
+    expect(openAccount).toHaveBeenCalledTimes(2)
+    expect(signInWithPasskey).toHaveBeenCalledTimes(1)
+  })
+
+  it('Not now after a refusal: the bar is back to idle, nothing sent', async () => {
+    const s = await opened(
+      setup({
+        grantGift: vi.fn(async () => ({
+          ok: false as const,
+          reason: 'run-out' as const,
+        })),
+      })
+    )
+    s.flow.create()
+    await tick()
+    await tick()
+    await tick()
+    s.flow.dismiss()
+    expect(firstTip.get().phase).toBe('idle')
+  })
+
+  it('a second tab making the account: told so, no prompt', async () => {
+    const s = await opened(setup())
+    s.store.set(LOCK_KEY, JSON.stringify({ tab: 'tab-b', at: Date.now() }))
+    s.flow.create()
+    expect(s.services.createPasskey).not.toHaveBeenCalled()
+    expect(s.flow.get()).toEqual({ name: 'other-tab' })
+  })
+
+  it('a lock left by a tab that went away does not block', async () => {
+    const s = await opened(setup())
+    s.store.set(
+      LOCK_KEY,
+      JSON.stringify({ tab: 'tab-b', at: Date.now() - LOCK_STALE_MS - 1 })
+    )
+    s.flow.create()
+    expect(s.services.createPasskey).toHaveBeenCalled()
+  })
+
+  it('counts exactly one system prompt on the main path', async () => {
+    const s = await opened(setup())
+    s.flow.create()
+    await tick()
+    await tick()
+    await tick()
+    expect(firstTip.get().phase).toBe('ready')
+    const prompts = s.calls.filter((c) => c === 'createPasskey')
+    expect(prompts).toEqual(['createPasskey'])
+  })
+})
+
+describe('the tab lock', () => {
+  it('lets the same tab take it again, and storage that throws refuses nothing', () => {
+    const store = new Map<string, string>()
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    }
+    const a = tabLock(storage, 'a', Date.now, () => null)
+    const b = tabLock(storage, 'b', Date.now, () => null)
+    expect(a.take()).toBe(true)
+    expect(a.take()).toBe(true)
+    expect(b.take()).toBe(false)
+    a.release()
+    expect(b.take()).toBe(true)
+    const broken = {
+      getItem: () => {
+        throw new Error('denied')
+      },
+      setItem: () => {},
+      removeItem: () => {},
+    }
+    expect(tabLock(broken, 'c', Date.now, () => null).take()).toBe(true)
+    expect(tabLock(null, 'd', Date.now, () => null).take()).toBe(true)
+  })
+})
+
+describe('after the first tip', () => {
+  it('a later signed-out press starts afresh, never on the old account', async () => {
+    const s = await opened(setup())
+    s.flow.create()
+    for (let i = 0; i < 4; i++) await tick()
+    const ready = firstTip.get()
+    if (ready.phase !== 'ready') throw new Error('not ready')
+    firstTip.handed(ready.id)
+    firstTip.settled(ready.id)
+    // Signed out later, and a new press on this page: a new challenge.
+    s.flow.open(intent)
+    expect(s.flow.get()).toEqual({ name: 'preparing' })
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'start', note: null })
+    expect(s.services.prepare).toHaveBeenCalledTimes(2)
+    s.flow.create()
+    expect(s.services.createPasskey).toHaveBeenCalledTimes(2)
+  })
+
+  it('frees the lock when the account does not open, so another tab may try', async () => {
+    const s = await opened(
+      setup({
+        openAccount: vi.fn(() => Promise.reject(new NewcomerError('network'))),
+      })
+    )
+    s.flow.create()
+    for (let i = 0; i < 3; i++) await tick()
+    expect(s.flow.get()).toEqual({ name: 'account-failed', reason: 'unknown' })
+    expect(s.store.has(LOCK_KEY)).toBe(false)
+  })
+})
+
+describe('a press elsewhere, a late gift, a lost key', () => {
+  const other = tipIntent({
+    path: '/tomas/ledger',
+    articleId: 'a1',
+    passage: { text: 'It is the line.', startOffset: 300, endOffset: 315 },
+    amount: { cents: 500, display: '$5.00', short: '$5' },
+    writer: 'Tomás Reyes',
+  }) as TipIntent
+
+  it('a press elsewhere while the account opens says so, with no dead button', async () => {
+    const s = await opened(
+      setup({ openAccount: vi.fn(() => new Promise<never>(() => {})) })
+    )
+    s.flow.create()
+    await tick()
+    s.flow.open(other)
+    expect(s.flow.get()).toEqual({ name: 'still-opening' })
+    // The tip under way keeps its own line.
+    expect(s.flow.shown(other)).toBe(intent)
+    s.flow.dismiss()
+    expect(s.flow.get()).toEqual({ name: 'away' })
+  })
+
+  it('a gift refused after the account opened never says the account did not open', async () => {
+    const s = await opened(
+      setup({
+        grantGift: vi.fn(async () => ({
+          ok: false as const,
+          reason: 'network' as const,
+        })),
+      })
+    )
+    s.flow.create()
+    for (let i = 0; i < 5; i++) await tick()
+    expect(s.flow.get()).toEqual({ name: 'refused', reason: 'network' })
+  })
+
+  it('a browser that keeps no key is told so, not "testnet did not answer"', async () => {
+    const s = await opened(
+      setup({ deviceKey: vi.fn(() => Promise.reject(new Error('IndexedDB'))) })
+    )
+    s.flow.create()
+    for (let i = 0; i < 4; i++) await tick()
+    expect(s.flow.get()).toEqual({ name: 'refused', reason: 'device' })
+  })
+
+  it('the balance stays hidden while the bar sends, until it settles', () => {
+    firstTipWriter.set({
+      phase: 'ready',
+      id: 'x',
+      articleId: 'a1',
+      passage: null,
+      amount: intent.amount,
+    })
+    firstTip.handed('x')
+    expect(firstTipUnderWay()).toBe(true)
+    firstTip.settled('x')
+    expect(firstTipUnderWay()).toBe(false)
+  })
+})
+
+describe('past the usual wait, nothing ends on a guess', () => {
+  it('no account answer: the bar keeps "Sending", the attempt and its lock are kept', async () => {
+    const s = await opened(
+      setup({ openAccount: vi.fn(() => new Promise<never>(() => {})) })
+    )
+    s.flow.create()
+    await tick()
+    expect(s.timers.some((t) => t.ms === FLOW_LIMIT_MS)).toBe(false)
+    expect({
+      bar: firstTip.get().phase,
+      view: s.flow.get(),
+      reopened: s.ui.open.mock.calls.length,
+      lock: s.store.has(LOCK_KEY),
+    }).toEqual({
+      bar: 'opening',
+      view: { name: 'away' },
+      reopened: 0,
+      lock: true,
+    })
+  })
+
+  it('no gift answer: the bar keeps "Sending", the account is kept', async () => {
+    const s = await opened(
+      setup({ grantGift: vi.fn(() => new Promise<never>(() => {})) })
+    )
+    s.flow.create()
+    for (let i = 0; i < 3; i++) await tick()
+    expect({ bar: firstTip.get().phase, view: s.flow.get() }).toEqual({
+      bar: 'opening',
+      view: { name: 'away' },
+    })
+  })
+})
+
+describe('the figures hold, phase by phase', () => {
+  const base = {
+    id: 'p',
+    articleId: 'a1',
+    passage: null,
+    amount: { cents: 100, display: '$1.00', short: '$1' },
+  }
+  it.each([
+    [{ phase: 'idle' as const }, false],
+    [{ ...base, phase: 'opening' as const, detail: '' }, true],
+    [{ ...base, phase: 'ready' as const }, true],
+    [{ phase: 'handed' as const, id: 'p', articleId: 'a1' }, true],
+    [{ phase: 'refused' as const, id: 'p', articleId: 'a1' }, false],
+  ])('%o holds: %s', (state, held) => {
+    firstTipWriter.set(state)
+    expect(firstTipUnderWay()).toBe(held)
+  })
+
+  it('a handed tip the bar never settles stops holding at its limit', () => {
+    vi.useFakeTimers()
+    try {
+      firstTipWriter.set({ ...base, phase: 'ready' })
+      firstTip.handed('p')
+      expect(firstTipUnderWay()).toBe(true)
+      vi.advanceTimersByTime(HANDED_LIMIT_MS)
+      expect(firstTipUnderWay()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('above what a first tip can be', () => {
+  it('keeps the amount as asked and makes no prompt', async () => {
+    const fifty = tipIntent({
+      path: '/tomas/ledger',
+      articleId: 'a1',
+      passage: null,
+      amount: { cents: 5000, display: '$50.00', short: '$50' },
+      writer: 'Tomás Reyes',
+    }) as TipIntent
+    const s = setup()
+    s.flow.open(fifty)
+    await tick()
+    expect(s.flow.firstTipLimit()).toEqual(gift)
+    s.flow.create()
+    expect(s.services.createPasskey).not.toHaveBeenCalled()
+    expect(s.flow.intent()?.amount).toEqual(fifty.amount)
+  })
+})
+
+describe('a grant sent and not yet confirmed', () => {
+  it('keeps the bar waiting, asks again, and the tip goes when it lands', async () => {
+    const grantGift = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: 'pending' })
+      .mockResolvedValueOnce({ ok: true })
+    const s = await opened(setup({ grantGift }))
+    s.flow.create()
+    for (let i = 0; i < 4; i++) await tick()
+    expect(firstTip.get()).toMatchObject({
+      phase: 'opening',
+      detail: words.slow,
+    })
+    s.timers.find((t) => t.ms === PENDING_RETRY_MS)!.run()
+    for (let i = 0; i < 4; i++) await tick()
+    expect(grantGift).toHaveBeenCalledTimes(2)
+    expect(firstTip.get().phase).toBe('ready')
+  })
+})
+
+describe('the live availability', () => {
+  it('turns the start sheet to the other ways in, and back, before any press', async () => {
+    let tell: (available: boolean) => void = () => {}
+    const s = await opened(
+      setup({
+        watchAvailable: (onChange) => {
+          tell = onChange
+          return () => {}
+        },
+      })
+    )
+    s.flow.watch()
+    expect(s.flow.get()).toEqual({ name: 'start', note: null })
+    tell(false)
+    expect(s.flow.get()).toEqual({ name: 'no-gift', why: 'practice' })
+    tell(true)
+    expect(s.flow.get()).toEqual({ name: 'start', note: null })
+  })
+})
+
+describe('practice money already on another browser', () => {
+  it('is not success: the tip was not sent, and the sheet says where it is', async () => {
+    const s = await opened(
+      setup({
+        grantGift: vi.fn(async () => ({
+          ok: false as const,
+          reason: 'elsewhere' as const,
+        })),
+      })
+    )
+    s.flow.create()
+    for (let i = 0; i < 4; i++) await tick()
+    expect(firstTip.get().phase).toBe('refused')
+    expect(s.flow.get()).toEqual({ name: 'refused', reason: 'elsewhere' })
+    expect(words.refused.elsewhere).toMatch(/not sent/)
+  })
+})
+
+describe('the bar waits from the press that makes a passkey', () => {
+  it('holds the account slot and figures from the press until the tip is under way', async () => {
+    const made = later<{ id: string }>()
+    const s = await opened(
+      setup({ createPasskey: vi.fn(() => made.promise) as never })
+    )
+    expect(figureHold.held()).toBe(false)
+    s.flow.create()
+    // The system prompt is up: nothing of the account yet, and the slot waits.
+    expect(figureHold.held()).toBe(true)
+    made.resolve({ id: 'p' })
+    await tick()
+    expect(firstTipUnderWay()).toBe(true)
+    expect(figureHold.held()).toBe(true)
+  })
+
+  it('lets go when the prompt is cancelled', async () => {
+    const made = later<{ id: string }>()
+    const s = await opened(
+      setup({ createPasskey: vi.fn(() => made.promise) as never })
+    )
+    s.flow.create()
+    expect(figureHold.held()).toBe(true)
+    made.reject(new NewcomerError('cancelled'))
+    await tick()
+    expect(figureHold.held()).toBe(false)
+  })
+
+  it("keeps the wait's words through the hand-off", async () => {
+    const s = await opened(setup())
+    s.flow.create()
+    for (let i = 0; i < 6 && firstTip.get().phase !== 'ready'; i++) await tick()
+    const ready = firstTip.get()
+    expect(ready).toMatchObject({ phase: 'ready', detail: words.opening })
+    if (ready.phase !== 'ready') return
+    expect(firstTip.handed(ready.id)).toBe(true)
+    expect(firstTip.get()).toMatchObject({
+      phase: 'handed',
+      detail: words.opening,
+    })
+  })
+})

@@ -1,15 +1,14 @@
 'use client'
 
-import dynamic from 'next/dynamic'
 import type { ReactNode } from 'react'
 import type { Id } from '@/convex/_generated/dataModel'
+import { lazyPart } from '@/system/lazyPart'
 import { useOwnPage } from './useOwnPage'
 
 /** Loaded only for the writer: no reader's first load carries it. */
-const OwnLinesSection = dynamic(
-  () => import('./OwnLinesSection').then((module) => module.OwnLinesSection),
-  { ssr: false }
-)
+const OwnLinesSection = lazyPart(() =>
+  import('./OwnLinesSection').then((module) => module.OwnLinesSection)
+).Part
 
 /**
  * The lines section: the public lines (server HTML, `children`) for a

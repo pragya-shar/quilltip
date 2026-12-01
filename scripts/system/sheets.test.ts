@@ -35,6 +35,29 @@ describe('declared sheets (shell/sheets)', () => {
   })
 })
 
+describe('sheets declared after the page (declareSheets)', () => {
+  it('the first-tip sheet is declared with the first tip, not with the page', async () => {
+    const { declaredSheet } = await import('@/shell/sheets')
+    expect(SHEET_DECLARATIONS['first-tip']).toBeUndefined()
+    await import('@/shell/firstTip')
+    const sheet = declaredSheet('first-tip')
+    expect(typeof sheet?.title).toBe('function')
+    expect(typeof sheet?.load).toBe('function')
+  })
+
+  it('refuses an id already declared', async () => {
+    const { declareSheets } = await import('@/shell/declareLater')
+    expect(() =>
+      declareSheets({
+        [Object.keys(SHEET_DECLARATIONS)[0]!]: {
+          title: 'x',
+          load: async () => ({ default: () => null }),
+        },
+      } as never)
+    ).toThrow(/already declared/)
+  })
+})
+
 describe('the sheet stack', () => {
   it('refuses an id nobody can draw, so no hidden entry stays open', () => {
     const quiet = vi.spyOn(console, 'warn').mockImplementation(() => {})

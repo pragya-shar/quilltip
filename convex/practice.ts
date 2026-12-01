@@ -30,7 +30,8 @@
  *
  * Order: sign-in, the testnet guard, `PRACTICE_GRANTS_ENABLED`, the price,
  * the limits (`practiceStore.reserve`: once a day per account, a daily
- * treasury budget, a per-user window), and only then the network: the
+ * treasury budget, a daily fee budget, a per-user window), and only then
+ * the network: the
  * latest ledger (for a new key's life), readiness, the treasury key for
  * signing.
  *
@@ -65,7 +66,11 @@ import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
 import { settlementOff } from './lib/chain/tabReadiness'
 import { acceptorPublicKeyHex } from './lib/chain/voucher'
-import { practiceConfig, type EnvLike } from './lib/practiceConfig'
+import {
+  GRANT_FEE_CAP,
+  practiceConfig,
+  type EnvLike,
+} from './lib/practiceConfig'
 import { tokensFor } from './lib/practiceTokens'
 import { codeOf, errorDetail, toClientError } from './lib/sponsor/clientError'
 import { READINESS_TTL_MS, refuse } from './lib/sponsor/policy'
@@ -104,15 +109,9 @@ export const PRACTICE_REFUSALS = [
 
 /** Ledgers per day at about 5 s each. */
 export const DAY_LEDGERS = 17_280
-/**
- * Resource fee cap per grant. Measured on a fresh testnet Tab: 1,870,270
- * stroops charged for the first `grant_session`, 1,337,066 after, 476,535 for
- * a `grant_gift` that raises a key.
- */
-const GRANT_FEE_CAP = BigInt(3_000_000)
 const UNAVAILABLE = 'Practice money is not available right now.'
 
-export { practiceConfig }
+export { GRANT_FEE_CAP, practiceConfig }
 
 type Config = ReturnType<typeof practiceConfig>
 
@@ -801,6 +800,7 @@ async function grantSteps(
     totalBudgetStroops: cfg.totalBudgetStroops.toString(),
     readerDailyStroops: cfg.readerDailyStroops.toString(),
     readerTotalStroops: cfg.readerTotalStroops.toString(),
+    dailyFeeBudgetStroops: cfg.dailyFeeBudgetStroops.toString(),
     now: Date.now(),
   })
   if ('refused' in reserved) {

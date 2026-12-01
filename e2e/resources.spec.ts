@@ -73,6 +73,35 @@ test('contact keeps its private mail addresses', async ({ page }) => {
   ).toHaveAttribute('href', '#notes')
 })
 
+// The system's tap target (--qt-hit), measured on a phone.
+const HIT_PX = 44
+
+test('the action links on Contact and Help are full tap targets at 375 px', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 800 })
+  const actions = [
+    ...contactChannels.map((c) => ({
+      path: '/contact',
+      section: c.id,
+      label: c.email,
+    })),
+    ...supportSections.flatMap((s) =>
+      s.link ? [{ path: '/support', section: s.id, label: s.link.label }] : []
+    ),
+  ]
+  expect(actions.length).toBeGreaterThan(2)
+  for (const { path, section, label } of actions) {
+    if (new URL(page.url(), 'http://x').pathname !== path) await page.goto(path)
+    const link = page
+      .locator(`section#${section}`)
+      .getByRole('link', { name: label, exact: true })
+    const box = await link.boundingBox()
+    expect(box, `${path} ${label}`).not.toBeNull()
+    expect(box!.height, `${path} ${label}`).toBeGreaterThanOrEqual(HIT_PX)
+  }
+})
+
 test('each policy links the other, and names its date', async ({ page }) => {
   await page.goto('/privacy')
   await expect(page.getByText(/^Last updated: /)).toBeVisible()

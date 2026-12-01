@@ -12,3 +12,5 @@ components/analytics/AnalyticsPreferences.tsx
 e2e/support-contact.spec.ts
 app/(legacy)/guide
 app/(legacy)/status
+components/layout/SiteHeader.tsx
+components/layout/InfoPageLayout.tsx

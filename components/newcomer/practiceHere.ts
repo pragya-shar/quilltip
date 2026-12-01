@@ -1,0 +1,201 @@
+import type { AfterSignInStep } from '@/lib/auth/afterSignIn'
+import { FIRST_TIP_SHEET, firstTip, firstTipWriter } from '@/shell/firstTip'
+import { sheetStack } from '@/shell/sheetStack'
+import { firstTipTitle } from './title'
+import { FLOW_LIMIT_MS, PENDING_RETRY_MS, type TipIntent } from './flow'
+import { giftMark } from './giftMark'
+import type {
+  GiftKeyResult,
+  GiftRefusal,
+  PracticeKeyServices,
+} from './services'
+import { words } from './words'
+
+/**
+ * Practice money on a phone without a live key for it: a reader who signed
+ * in on a new phone, or a phone whose key ended. The grantor registers
+ * this browser's key for the unspent gift: no sheet, no prompt, no
+ * transfer. Then the tip the reader presses sends from practice money. A
+ * phone that never had the key is told once; a renewal says nothing.
+ */
+
+/** A key that ends within this is renewed ahead, out of sight. */
+export const RENEW_AHEAD_MS = 24 * 60 * 60_000
+
+type Clock = {
+  now(): number
+  /** Between asks while the answer is pending. */
+  wait(ms: number): Promise<void>
+  /** The bound on one ask. */
+  after(ms: number): Promise<void>
+}
+
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms))
+const realClock: Clock = { now: () => Date.now(), wait: sleep, after: sleep }
+
+/** The ask under way, shared: a press during a quiet renewal (or a
+ * sign-in step) waits for the same answer instead of asking for a second
+ * key. Each ask is a new device key on the server, so two would be two
+ * keys. */
+let asking: { account: string | null; answer: Promise<GiftKeyResult> } | null =
+  null
+
+function registerKey(
+  services: Pick<PracticeKeyServices, 'registerGiftKey' | 'account'>,
+  limitMs: number,
+  clock: Clock
+): Promise<GiftKeyResult> {
+  // Shared only by the same account: another reader on this page asks for
+  // their own key.
+  const account = services.account()
+  if (asking?.account === account) return asking.answer
+  const mine = {
+    account,
+    answer: askForKey(services, limitMs, clock).finally(() => {
+      if (asking === mine) asking = null
+    }),
+  }
+  asking = mine
+  return mine.answer
+}
+
+/** The key, asked again while the answer is pending, within `limitMs`. */
+async function askForKey(
+  services: Pick<PracticeKeyServices, 'registerGiftKey' | 'account'>,
+  limitMs: number,
+  clock: Clock
+): Promise<GiftKeyResult> {
+  const end = clock.now() + limitMs
+  for (;;) {
+    const answer = await Promise.race([
+      services.registerGiftKey(),
+      clock.after(Math.max(0, end - clock.now())).then(() => 'late' as const),
+    ])
+    if (answer === 'late') return { ok: false, reason: 'network' }
+    if (answer.ok === true) giftMark.set(services.account())
+    if (answer.ok !== 'pending') return answer
+    if (clock.now() + PENDING_RETRY_MS > end)
+      return { ok: false, reason: 'network' }
+    await clock.wait(PENDING_RETRY_MS)
+  }
+}
+
+/**
+ * The step after a passkey sign-in from the first-tip sheet ("I have an
+ * account"): this phone gets the gift's key, and the reader is told once,
+ * above the dock. The intent waits for its own press.
+ */
+export function practiceHereAfterSignIn(
+  services: Pick<PracticeKeyServices, 'registerGiftKey' | 'account'>,
+  clock: Clock = realClock
+): AfterSignInStep {
+  return {
+    name: 'first-tip-practice-here',
+    run: async () => {
+      const first = !giftMark.had(services.account())
+      try {
+        const answer = await registerKey(services, FLOW_LIMIT_MS, clock)
+        return answer.ok === true && first ? words.practiceHere : null
+      } catch {
+        // The press asks again (tipFromPracticeHere).
+        return null
+      }
+    },
+  }
+}
+
+/**
+ * A signed-in reader's press on a phone without the gift's key, while
+ * practice money covers the tip (`tipFromPracticeHere` in shell/firstTip,
+ * which has already shown "Sending $1" as `opening` with this `id`): the
+ * key is registered, then the bar sends exactly this tip (`ready`).
+ * Anything else ends in `refused`: the bar says the tip was not sent.
+ */
+export async function tipFromPracticeHere(
+  intent: TipIntent,
+  services: Pick<PracticeKeyServices, 'registerGiftKey' | 'account'>,
+  options: {
+    id: string
+    /** The signed-in reader who pressed: the bar sends only from them. */
+    user?: string | null
+    clock?: Clock
+  }
+): Promise<void> {
+  const { id } = options
+  const clock = options.clock ?? realClock
+  const first = !giftMark.had(services.account())
+  const start = clock.now()
+  const ask = async (): Promise<GiftKeyResult> => {
+    try {
+      return await registerKey(
+        services,
+        Math.max(0, FLOW_LIMIT_MS - (clock.now() - start)),
+        clock
+      )
+    } catch {
+      return { ok: false, reason: 'network' }
+    }
+  }
+  // Joined a quiet renewal that then failed: this press asks once itself.
+  const joined = asking !== null
+  let answer = await ask()
+  if (joined && answer.ok === false) answer = await ask()
+  // Only the press that is still showing.
+  const now = firstTip.get()
+  if (now.phase !== 'opening' || now.id !== id) return
+  if (answer.ok === true) {
+    firstTipWriter.set({
+      phase: 'ready',
+      id,
+      articleId: intent.articleId,
+      passage: intent.passage,
+      amount: intent.amount,
+      account: options.user ?? null,
+      // This phone's first key came with this press: said once, with Sent.
+      ...(first ? { note: words.practiceReady } : {}),
+    })
+    return
+  }
+  firstTipWriter.set({ phase: 'refused', id, articleId: intent.articleId })
+  // The practice money is spent, or today's is out: the first tip's
+  // refusal, with its way on (Add money, or later). No answer: the bar
+  // says the tip was not sent, and the next press asks again.
+  const reason: GiftRefusal =
+    answer.ok === 'none'
+      ? 'run-out'
+      : answer.ok === false
+        ? answer.reason
+        : 'network'
+  if (reason !== 'network')
+    sheetStack.open(FIRST_TIP_SHEET, {
+      intent,
+      title: firstTipTitle(intent),
+      refused: reason,
+    })
+}
+
+/**
+ * Out of sight: this browser had the key, and it has ended or ends within
+ * RENEW_AHEAD_MS. A new key with no prompt and no words; a refusal changes
+ * nothing now (the next press finds it). A phone that never had the key
+ * is not this case.
+ */
+export async function renewQuietly(
+  services: PracticeKeyServices,
+  clock: Clock = realClock
+): Promise<'fresh' | 'renewed' | 'not-renewed' | 'never-had' | 'not-held'> {
+  // Only for the signed-in account whose key this browser held, and only
+  // while this browser still holds that key (the renewal proves it). A
+  // new phone is a visible step: the sign-in or the press.
+  if (!giftMark.had(services.account())) return 'never-had'
+  const key = await services.giftKey()
+  if (!key.held) return 'not-held'
+  if (key.endsAt - clock.now() > RENEW_AHEAD_MS) return 'fresh'
+  try {
+    const answer = await registerKey(services, FLOW_LIMIT_MS, clock)
+    return answer.ok === true ? 'renewed' : 'not-renewed'
+  } catch {
+    return 'not-renewed'
+  }
+}

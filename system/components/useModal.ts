@@ -200,6 +200,11 @@ export function useModal(
           target.tagName === 'MAIN'
         )
           target.tabIndex = -1
+        // WebKit can judge whether an element takes focus from the layout
+        // before the dialog closed, and then drop the call: focus stays on
+        // the body. Reading the layout first updates it (the opener's check
+        // above already reads it; the page content needs its own read).
+        target?.getClientRects()
         target?.focus({ preventScroll: true })
       }
       const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')

@@ -27,7 +27,14 @@ if (!body) throw new Error('The fixture article did not render')
 const result = await Bun.build({
   entrypoints: [path.join(here, 'page.tsx')],
   target: 'browser',
-  define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
+  define: {
+    'process.env.NODE_ENV': '"production"',
+    // READ_FIXTURE_FIRST_TIP=1: the article built with the first-tip path
+    // on (the newcomer-article suite); off for every other suite.
+    'process.env.NEXT_PUBLIC_FIRST_TIP':
+      process.env.READ_FIXTURE_FIRST_TIP === '1' ? '"passkey"' : '""',
+    'process.env': '{}',
+  },
   plugins: [
     {
       name: 'read-collaborators',
@@ -55,6 +62,9 @@ const result = await Bun.build({
             ? { path: path.join(here, 'pocketSheets.ts') }
             : undefined
         )
+        build.onResolve({ filter: /^@convex-dev\/auth\/react$/ }, () => ({
+          path: path.join(system, 'auth-react.ts'),
+        }))
         build.onResolve({ filter: /^convex\/react$/ }, () => ({
           path: path.join(here, 'convex-react.ts'),
         }))
@@ -194,6 +204,8 @@ Bun.serve({
     if (url.pathname === '/api/mutations' && request.method === 'POST') {
       const mutation = await request.json()
       state.mutations.push(mutation)
+      // A shared line's code, in the share code alphabet.
+      if (mutation.name === 'shares:create') return json({ code: 'k7m2p9qa' })
       return json({ id: `h${state.mutations.length}` })
     }
     if (url.pathname === '/api/mutations') return json(state.mutations)

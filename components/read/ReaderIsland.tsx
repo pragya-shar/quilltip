@@ -1,7 +1,7 @@
 'use client'
 
+import type { FirstTipBar } from './firstTipKit'
 import type { Id } from '@/convex/_generated/dataModel'
-import dynamic from 'next/dynamic'
 import {
   useCallback,
   useEffect,
@@ -16,10 +16,11 @@ import { useBalanceReading } from '@/shell/balance'
 import type { KeptLine } from '@/hooks/read/useKeptLines'
 import { EmptyState } from '@/system/components/EmptyState'
 import { showToast } from '@/system/toast'
+import { lazyPart, preloadWhenIdle } from '@/system/lazyPart'
 import { usePassageActions } from '@/hooks/passages/usePassageActions'
 import { useTippedLines } from '@/hooks/read/tippedLines'
 import type { ArticleViewStatus } from '@/hooks/read/useArticleView'
-import type { ChosenLine, LineEngineApi } from './LineEngine'
+import type { ChosenLine, LineEngineApi, SharedLine } from './LineEngine'
 import { LiveBoundary } from './LiveBoundary'
 import { ArticleViewRead, KeptLinesRead } from './LiveReads'
 import type { LiveTipProps, LiveTipValue } from './LiveTip'
@@ -36,12 +37,18 @@ import { useHeldTip } from './useHeldTip'
  * The lines (choosing, marks, the tick, anchors, the place, resumed
  * intents): loaded after the page is interactive, never before the text.
  */
-const LineEngine = dynamic(
-  () => import('./LineEngine').then((module) => module.LineEngine),
-  { ssr: false }
-)
+const LineEngine = lazyPart(() =>
+  import('./LineEngine').then((module) => module.LineEngine)
+).Part
 
 const body = () => document.getElementById(READ_BODY_ID)
+
+/** Share beside Keep, kept out of the page's first load: loaded once the
+ * article page is idle, or when a line is first chosen. The writer page's
+ * dock (no lines) never loads it. */
+const ShareLinePart = lazyPart(() =>
+  import('./ShareLineButton').then((module) => module.ShareLineButton)
+)
 
 /**
  * Everything on the article that needs a script, attached beside the
@@ -54,6 +61,8 @@ export function ReaderIsland({
   tip,
   lines = true,
   note,
+  landing,
+  newcomerKit,
 }: {
   article: IslandArticle
   /** The tip bar's first paint, from the server. */
@@ -63,6 +72,12 @@ export function ReaderIsland({
   lines?: boolean
   /** One fine line under the tip bar's row. */
   note?: ReactNode
+  /** A shared line's page: the line to choose once the lines load, or
+   * null to open at the top with nothing chosen. */
+  landing?: SharedLine | null
+  /** A newcomer's first tip for the tip bar: the article view passes it;
+   * no other page imports it. */
+  newcomerKit?: { useBar: (signedOut: boolean) => FirstTipBar }
 }) {
   // Lines tipped on this visit, marked from the press, and the reader's
   // earlier tips on this article, from the money layer's read.
@@ -84,6 +99,8 @@ export function ReaderIsland({
   const [passage, setPassage] = useState<ChosenLine | null>(null)
   // The bar's target: the chosen line, or the line a tip is in flight for.
   const { barLine, onHoldLine } = useBarLine(passage)
+  // Share is there by the time a reader chooses a line.
+  useEffect(() => (lines ? preloadWhenIdle(ShareLinePart) : undefined), [lines])
   const engine = useRef<LineEngineApi>(null)
   const clear = useCallback(() => engine.current?.clear(), [])
   const holdBand = useCallback(
@@ -281,6 +298,7 @@ export function ReaderIsland({
           onKeep={onResumedKeep}
           onResumeCeiling={setResumeCeiling}
           onArrival={setArrivalArmed}
+          landing={landing}
           api={engine}
         />
       ) : null}
@@ -310,7 +328,13 @@ export function ReaderIsland({
           resumeCeiling={resumeCeiling}
           holdBand={holdBand}
           note={note}
+          lineAction={
+            lines && barLine ? (
+              <ShareLinePart.Part article={article} line={barLine} />
+            ) : undefined
+          }
           away={!lines}
+          newcomerKit={newcomerKit}
           closed={status === 'unknown'}
         />
       ) : null}

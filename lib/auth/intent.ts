@@ -21,9 +21,11 @@ export { INTENT_KEY, INTENT_TTL_MS, clearIntent, markIntentSignedIn }
 /**
  * What a person was doing when they were asked to sign in (a tip, a kept
  * line, a publish, a follow, a draft to save), kept across the sign-in so the page can show
- * it again. Keeping it never acts on it:
- * after sign-in the surface shows the intent ready, and a tip still needs
- * its own press. An intent's amount is a ceiling: a resumed tip may be
+ * it again. Keeping it never acts on it, with one exception: a newcomer's
+ * publish that carries a name and link is published once the account is
+ * created in this tab (the sign-in sheet says so before the press). After
+ * any other sign-in the surface shows the intent ready, and a tip still
+ * needs its own press. An intent's amount is a ceiling: a resumed tip may be
  * smaller, never larger. Account creation never sends money.
  *
  * The contract:

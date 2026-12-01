@@ -1,0 +1,117 @@
+'use client'
+
+import type { FirstTipState } from '@/shell/firstTipState'
+import type { ChosenLine } from './LineEngine'
+import type { FirstTipBar } from './firstTipKit'
+import FirstTipHandoff from './FirstTipHandoff'
+import FirstTipView from './FirstTipView'
+
+/**
+ * The tip bar's half of a first tip once a press opened the sheet: loaded
+ * with that press (or the signed-out bar's preload), never in the page's
+ * first load. The hand-off and the view load with it, so nothing the bar
+ * draws of a first tip waits for another file.
+ */
+
+/** A line's place in the article, the same for the store's copy of it. */
+const placeOf = (line: { startOffset: number; endOffset: number }) =>
+  `${line.startOffset}-${line.endOffset}`
+
+/** The lines first-tip presses were made on, by their place: the line held
+ * and handed over is the one the store's tip names, whatever the page draws
+ * meanwhile and whatever was pressed since. One bar per page. */
+const lines = new Map<string, ChosenLine>()
+
+/** The line the store's tip was pressed on, when this page pressed it. */
+const lineOf = (state: FirstTipState) =>
+  'passage' in state && state.passage
+    ? lines.get(placeOf(state.passage))
+    : undefined
+
+/** A first-tip press on this line. */
+export function pressedOn(passage: ChosenLine | null) {
+  if (passage) lines.set(placeOf(passage), passage)
+}
+
+/** What the bar draws and hands over, for the store's state now. */
+export function barParts(
+  newcomer: FirstTipState,
+  onState: (state: FirstTipState) => void,
+  held: boolean
+): Pick<FirstTipBar, 'line' | 'sending' | 'opening' | 'handoff'> {
+  const tipLine = lineOf(newcomer)
+  const own = (shown: ChosenLine | null) => (held && tipLine ? tipLine : shown)
+  return {
+    line: own,
+    sending: (state) =>
+      newcomer.phase === 'handed' &&
+      newcomer.detail &&
+      state.amount &&
+      (state.phase === 'holding' || state.phase === 'sending')
+        ? {
+            phase: 'other',
+            words: 'Sending',
+            amount: state.amount,
+            busy: true,
+            detail: newcomer.detail,
+          }
+        : null,
+    // And while the ready tip waits for this bar's balance (up to the
+    // store's READY_WAIT_MS): never a still button, no words.
+    opening: (article) =>
+      newcomer.phase === 'opening' || newcomer.phase === 'ready' ? (
+        <FirstTipView
+          part="opening"
+          newcomer={newcomer}
+          article={article}
+          passage={null}
+          phase="idle"
+          onSaid={() => {}}
+        />
+      ) : null,
+    handoff: (
+      article,
+      passage,
+      phase,
+      checking,
+      ready,
+      tip,
+      sendable,
+      send,
+      onHanded,
+      onSaid,
+      peek,
+      off,
+      priceStopped
+    ) => (
+      <>
+        <FirstTipHandoff
+          article={article}
+          onState={onState}
+          ready={ready}
+          passage={passage}
+          lineOf={lineOf}
+          tip={tip}
+          sendable={sendable}
+          off={off}
+          priceStopped={priceStopped}
+          send={send}
+          onHanded={onHanded}
+          phase={phase}
+          checking={checking}
+          onSaid={onSaid}
+        />
+        {peek ? null : (
+          <FirstTipView
+            part="note"
+            newcomer={newcomer}
+            article={article}
+            passage={passage}
+            phase={phase}
+            onSaid={onSaid}
+          />
+        )}
+      </>
+    ),
+  }
+}

@@ -80,6 +80,8 @@ describe('a share snaps to the line the reader chose', () => {
         })
         const resolved = await w.t.query(api.shares.resolve, { code })
         expect(resolved?.status, s.text).toBe('exact')
+        // The page compares this with the body it renders.
+        expect(typeof resolved?.article.contentVersion).toBe('number')
         expect(resolved?.passage?.text, reading.name).toBe(s.text)
       }
     })

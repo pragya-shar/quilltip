@@ -84,8 +84,9 @@ export type UnavailableReason =
   | 'not-loaded'
   /** No payments shell on this page: other tip paths stay as they are. */
   | 'absent'
-  /** The price moved too far from the one this device remembers: tips from
-   * the balance are paused here until `BalanceView.pricePausedUntil`. */
+  /** This device would refuse to sign at the session's price (too far from
+   * the one it remembers, or outside the plausible range): tips from the
+   * balance are paused here while `BalanceView.pricePausedUntil` is set. */
   | 'price-paused'
 
 /**
@@ -171,9 +172,11 @@ export type BalanceView = {
   /** Why this browser cannot hold a key for tipping, when it cannot:
    * no lock across tabs, or no storage. Null otherwise. */
   deviceCause?: 'no-lock' | 'no-storage' | null
-  /** Unix ms when tips from the balance may be signed again on this
-   * device, while the price moved too far from the remembered one
-   * (lib/payments/signBounds.ts). Null otherwise. */
+  /** Set while this device would refuse to sign at the session's price
+   * (lib/payments/signBounds.ts `pricePausedUntil`): the Unix ms when the
+   * remembered price's day ends, or Infinity when no end is known here (an
+   * implausible price, or a memory past its day). Null otherwise. Read it
+   * as a flag; it is never shown as a time. */
   pricePausedUntil?: number | null
   /**
    * Practice money for this reader (convex/balance.ts `practice`): whether
@@ -338,8 +341,13 @@ export type TipController = {
   amounts: Money[]
   setAmount(cents: Cents): void
   /** Sends the chosen amount from the balance. Ignored while sending,
-   * while not known, and when the last tip could not be confirmed. */
-  tip(): Promise<void>
+   * while not known, and when the last tip could not be confirmed.
+   * `pressPriceUsd`: XLM's price in USD when the reader pressed, when that
+   * press was
+   * earlier than this send (a first tip, handed to the bar once its
+   * account is ready). The signer judges the tip against it, never
+   * against the price at the send. */
+  tip(options?: { pressPriceUsd?: number }): Promise<void>
   /** After a tip that could not be confirmed here, the reader's separate,
    * deliberate choice to tip again: the control leaves that state, and the
    * surface's ordinary press that follows sends a new tip. Does nothing in

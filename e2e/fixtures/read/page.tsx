@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import '../../../system/system.css'
 import '../../../shell/shell.css'
@@ -7,12 +8,16 @@ import { AppShell } from '../../../shell/AppShell'
 import { SheetHost } from '../../../shell/SheetHost'
 import { BalanceSourceContext } from '../../../shell/balance'
 import { ArticleView } from '../../../components/read/ArticleView'
+import type { SharedLanding } from '../../../lib/share/landing'
+import { drawSharedLine } from '../../../lib/share/drawSharedLine'
+import { SHARED_LINE_PLACE_SCRIPT } from '../../../lib/share/sharedLinePlace'
 import { toReadArticle } from '../../../components/read/readModel'
 import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
 import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
 import { ARTICLE } from './article'
 import { fakeRuntime, useFakeBalanceReading } from './payments'
 import { useFixtureTippedLines } from './tippedLines'
+import { firstTipWriter } from '../../../shell/firstTip'
 
 // The article view inside the real application shell, with no backend: the
 // body HTML is rendered by the fixture server with the server renderer and
@@ -32,6 +37,25 @@ const query = new URLSearchParams(location.search)
 // holds a session token: every scenario but a signed-out visitor.
 if (query.get('pay') !== 'signed-out')
   document.documentElement.setAttribute('data-session', 'held')
+
+// `?firstTipEnd=elsewhere` (a build with the first-tip path on): a first
+// tip for another article ended unsent while no article bar was shown, with
+// the longest names the sentence takes. This article's bar says it.
+if (query.get('firstTipEnd') === 'elsewhere') {
+  firstTipWriter.set({
+    phase: 'refused',
+    id: 'first-tip-ended',
+    articleId: 'another-article',
+    notSent: true,
+    about: {
+      amount: '$10.25',
+      writer: 'Aleksandra Wiśniewska-Kowalczyk',
+      // 32 characters: the longest title the sentence names.
+      title: 'Notes from the Northwind harbour',
+    },
+  })
+  document.documentElement.setAttribute('data-first-tip-end', '')
+}
 
 /**
  * The money layer's public tip terms as the server read them, for the tip
@@ -66,6 +90,52 @@ const tipTerms =
 // `?signin=sheet`: the sign-in sheet is the system fixture's stand-in,
 // declared in place of shell/sheets/signin.ts (server.mjs).
 
+// `?shared=line`: a shared line's page for the quote's last sentence;
+// `nbsp`: the same, with a no-break space in the page's text and a plain
+// space in the shared text (as `shares.resolve` normalises it); `stale`:
+// the same offsets with text the body no longer reads; `changed`: the line
+// changed since it was shared. Offsets are found in the rendered body's
+// text, as the kept line's are (convex-react.ts). The line is drawn in the
+// body and placed before the first paint, as the server page does.
+const sharedKind = query.get('shared')
+if (sharedKind === 'nbsp')
+  window.__READ_BODY__ = window.__READ_BODY__.replace(
+    'rarely remembers',
+    'rarely\u00a0remembers'
+  )
+function sharedLanding(): SharedLanding | undefined {
+  const kind = sharedKind
+  if (kind === 'changed') return { kind: 'changed', code: 'k7m2p9qa' }
+  if (kind !== 'line' && kind !== 'stale' && kind !== 'nbsp') return undefined
+  const body = document.createElement('div')
+  body.innerHTML = window.__READ_BODY__
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+  const text =
+    kind === 'nbsp'
+      ? 'It rarely\u00a0remembers anyone.'
+      : 'It rarely remembers anyone.'
+  let seen = 0
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.parentElement?.closest('figcaption, [data-read-skip]')) continue
+    const at = node.textContent!.indexOf(text)
+    if (at >= 0)
+      return {
+        kind: 'line',
+        code: 'k7m2p9qa',
+        passage: {
+          startOffset: seen + at,
+          endOffset: seen + at + text.length,
+          text:
+            kind === 'stale'
+              ? 'It seldom remembers anyone.'
+              : 'It rarely remembers anyone.',
+        },
+      }
+    seen += node.textContent!.length
+  }
+  return undefined
+}
+
 const readNext = [
   {
     id: 'next-1',
@@ -76,7 +146,19 @@ const readNext = [
   },
 ]
 
-createRoot(document.getElementById('root')!).render(
+const shared = sharedLanding()
+const marked =
+  shared?.kind === 'line'
+    ? // The server's drawing, in an inert document of the browser's.
+      drawSharedLine(
+        document.implementation.createHTMLDocument(''),
+        window.__READ_BODY__,
+        shared.passage
+      )
+    : null
+
+const root = createRoot(document.getElementById('root')!)
+const page = (
   <BalanceSourceContext.Provider value={useFakeBalanceReading}>
     <PaymentsRuntimeContext.Provider value={fakeRuntime}>
       <TippedLinesSourceContext.Provider value={useFixtureTippedLines}>
@@ -95,12 +177,21 @@ createRoot(document.getElementById('root')!).render(
               // not registered for tips.
               tippable: query.get('tippable') === 'no' ? false : true,
             }}
-            bodyHtml={window.__READ_BODY__}
+            bodyHtml={marked ?? window.__READ_BODY__}
             readNext={readNext}
             tipTerms={tipTerms}
+            shared={shared}
+            placeShared={marked ? {} : undefined}
           />
         </AppShell>
       </TippedLinesSourceContext.Provider>
     </PaymentsRuntimeContext.Provider>
   </BalanceSourceContext.Provider>
 )
+// A script React renders does not run here. With the shared line drawn, the
+// page renders in this task and the place script runs right after it,
+// before the first paint; every other page renders as it always has.
+if (marked) {
+  flushSync(() => root.render(page))
+  new Function(SHARED_LINE_PLACE_SCRIPT)()
+} else root.render(page)

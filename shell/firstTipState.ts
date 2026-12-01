@@ -1,0 +1,121 @@
+import { useSyncExternalStore } from 'react'
+import type { IntentAmount, IntentPassage } from '@/lib/auth/intent'
+
+/**
+ * The first tip's state and its switch, with no logic: what every page may
+ * read in its first load (the balance item, the tip bar). The rules that
+ * change it (timers, hand-off, refusals) live in ./firstTip, which loads
+ * only once a first tip starts.
+ */
+/** What a bar on another article says of this tip: its amount as the
+ * button said it, its writer, and its article's title when known. */
+export type FirstTipAbout = {
+  amount: string
+  writer: string
+  title: string | null
+}
+
+export type FirstTipState =
+  | { phase: 'idle' }
+  | {
+      phase: 'opening'
+      id: string
+      articleId: string
+      passage: IntentPassage | null
+      amount: IntentAmount
+      /** The words under "Sending $1". */
+      detail: string
+      about?: FirstTipAbout
+    }
+  | {
+      phase: 'ready'
+      id: string
+      articleId: string
+      passage: IntentPassage | null
+      amount: IntentAmount
+      /** One sentence the bar shows with the Sent result, once. */
+      note?: string
+      /** The wait's words, kept under "Sending $1" until Sent. */
+      detail?: string
+      /** The user the new account signed in as: the bar sends only from
+       * that user's session. */
+      account?: string | null
+      about?: FirstTipAbout
+      /** XLM's price in USD when the reader pressed: the bar's send is
+       * judged against it, never against the price when the account is
+       * ready. */
+      priceUsd?: number
+    }
+  /** The bar took it and its controller is sending: still not accepted,
+   * so no figure moves yet. Settled by the bar on acceptance or refusal
+   * (`firstTip.settled`), or after HANDED_LIMIT_MS at the latest. */
+  | {
+      phase: 'handed'
+      id: string
+      articleId: string
+      detail?: string
+      about?: FirstTipAbout
+    }
+  /** Nothing was sent. `notSent`: the store ended it (no bar took it in
+   * time, or the bar's session was another user's), not the sheet: the bar
+   * says so, on this article, until the next press. */
+  | {
+      phase: 'refused'
+      id: string
+      articleId: string
+      notSent?: true
+      /** Said as "You were not charged.", never "Your account is ready.":
+       * ended while the account was still opening (whether it opened is
+       * not known), or by tipping going off before the tip was taken. */
+      unconfirmed?: true
+      about?: FirstTipAbout
+    }
+
+type Listener = () => void
+
+export const IDLE: FirstTipState = { phase: 'idle' }
+let state: FirstTipState = IDLE
+const listeners = new Set<Listener>()
+
+/**
+ * Switched on by the build (`NEXT_PUBLIC_FIRST_TIP=passkey`); a page or a
+ * fixture may switch it on or off before any press.
+ */
+let enabled = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
+
+export const firstTipState = {
+  get: (): FirstTipState => state,
+  subscribe(listener: Listener) {
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+    }
+  },
+  enabled: () => enabled,
+  setEnabled(on: boolean) {
+    enabled = on
+  },
+  /** Only ./firstTip calls this. */
+  write(next: FirstTipState) {
+    state = next
+    listeners.forEach((listener) => listener())
+  },
+}
+
+/** Whether figures must wait: a first tip is on its way, not accepted. */
+export function firstTipUnderWay(): boolean {
+  const phase = state.phase
+  return phase === 'opening' || phase === 'ready' || phase === 'handed'
+}
+
+/** The first tip as this article's bar should show it. */
+export function useFirstTip(articleId: string): FirstTipState {
+  const current = useSyncExternalStore(
+    firstTipState.subscribe,
+    firstTipState.get,
+    () => IDLE
+  )
+  return 'articleId' in current && current.articleId === articleId
+    ? current
+    : IDLE
+}

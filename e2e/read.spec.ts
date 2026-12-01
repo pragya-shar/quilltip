@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { SKIP_SELECTOR } from '../hooks/read/passageOffsets'
+import { SHARE_CHANGED_NOTICE } from '../lib/share/landing'
 import { ARTICLE, ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
 import {
   TIP_FINAL_REFUSAL_SHORT,
@@ -7,6 +8,7 @@ import {
 } from '../system/money/tip'
 import {
   PRICE_PAUSE_AT_PRESS,
+  PRICE_PAUSE_FIGURE,
   PRICE_PAUSE_WORDS,
 } from '../lib/payments/pricePause'
 
@@ -696,6 +698,180 @@ test('Keep is a toggle that saves the chosen line privately, never a tip', async
   expect((await server(page)).requests).toBe(0)
 })
 
+test("Share beside Keep opens the chosen line's Share sheet with its own address", async ({
+  page,
+}) => {
+  // The narrowest phone first: Keep and Share sit side by side in the dock.
+  if (page.viewportSize()!.width < 768)
+    await page.setViewportSize({ width: 320, height: 640 })
+  await open(page)
+  await tapLine(page, 'rarely remembers')
+  const dock = page.locator('.qt-read__dock')
+  const share = dock.getByRole('button', { name: 'Share', exact: true })
+  const keep = dock.locator('.qt-keep')
+  await expect(share).toBeVisible()
+  const [keepBox, shareBox, dockBox] = await Promise.all([
+    keep.boundingBox(),
+    share.boundingBox(),
+    dock.boundingBox(),
+  ])
+  expect(Math.abs(keepBox!.y - shareBox!.y)).toBeLessThan(4)
+  expect(shareBox!.x).toBeGreaterThan(keepBox!.x + keepBox!.width - 1)
+  expect(shareBox!.x + shareBox!.width).toBeLessThanOrEqual(
+    dockBox!.x + dockBox!.width
+  )
+  // Keep's height (the hit size), so a chosen line never grows the dock.
+  expect(Math.round(shareBox!.height)).toBe(Math.round(keepBox!.height))
+  expect(shareBox!.height).toBeGreaterThanOrEqual(44)
+
+  await press(page, share)
+  const sheet = page.getByRole('dialog', { name: 'Share this line' })
+  await expect(sheet).toBeVisible()
+  await expect(sheet.locator('blockquote')).toHaveText(`“${LINES.quote}”`)
+  await expect(
+    sheet.getByText('The link opens the article at this line.')
+  ).toBeVisible()
+  const names = async () =>
+    (
+      (await (await page.request.get(`/api/mutations?run=${run}`)).json()) as {
+        name: string
+      }[]
+    ).map((m) => m.name)
+  // Opening the sheet makes nothing.
+  expect(await names()).toEqual([])
+  // Copy link makes the line's code, with the line's offsets, and copies
+  // its address (or shows it for a copy by hand where the browser refuses).
+  await press(page, sheet.getByRole('button', { name: 'Copy link' }))
+  await expect.poll(names).toEqual(['shares:create'])
+  const [made] = (await (
+    await page.request.get(`/api/mutations?run=${run}`)
+  ).json()) as {
+    args: {
+      articleId: string
+      passage: { startOffset: number; endOffset: number }
+    }
+  }[]
+  expect(made!.args.articleId).toBe(ARTICLE._id)
+  expect(made!.args.passage.endOffset - made!.args.passage.startOffset).toBe(
+    LINES.quote.length
+  )
+  await expect
+    .poll(async () => {
+      if (await sheet.getByRole('button', { name: 'Link copied' }).count())
+        return 'copied'
+      const field = sheet.getByRole('textbox', { name: 'Copy this link' })
+      return (await field.count()) ? await field.inputValue() : null
+    })
+    .toMatch(/^(copied|https?:\/\/[^/]+\/p\/k7m2p9qa)$/)
+  await expect(keep).toHaveAttribute('aria-pressed', 'false')
+  expect((await server(page)).requests).toBe(0)
+})
+
+test("a shared line's page chooses its line and places it at the reading line", async ({
+  page,
+}) => {
+  await open(page, '&shared=line')
+  const chosen = page.locator('mark.qt-mark[data-state="chosen"]')
+  await expect(chosen).toHaveText(LINES.quote)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await expect(
+    page
+      .locator('.qt-read__dock')
+      .getByRole('button', { name: 'Share', exact: true })
+  ).toBeVisible()
+  // In view, above the bar.
+  const [mark, dock] = await Promise.all([
+    chosen.first().boundingBox(),
+    page.locator('.qt-read__dock').boundingBox(),
+  ])
+  expect(mark!.y).toBeGreaterThanOrEqual(0)
+  expect(mark!.y + mark!.height).toBeLessThanOrEqual(dock!.y)
+  await expect(page.getByText(SHARE_CHANGED_NOTICE)).toHaveCount(0)
+  expect((await server(page)).requests).toBe(0)
+})
+
+test("a shared line's page draws and places its line before the page's code, and the line engine adopts it", async ({
+  page,
+}) => {
+  await open(page, '&shared=line&hold-lines')
+  await page.waitForFunction(
+    () => typeof window.mountReadFixtureLines === 'function'
+  )
+  // Before the line engine: the server's mark, at the reading line (or
+  // where it already was above it).
+  const served = page.locator('mark[data-shared-line]')
+  await expect(served).toHaveText(LINES.quote)
+  const place = async () =>
+    page.evaluate(() => ({
+      top: document.getElementById('read-shared-line')!.getBoundingClientRect()
+        .top,
+      third: window.innerHeight / 3,
+      y: window.scrollY,
+    }))
+  // Placed again once the fonts are in.
+  await page.evaluate(() => document.fonts.ready)
+  const before = await place()
+  if (before.y > 0) expect(Math.abs(before.top - before.third)).toBeLessThan(2)
+  else expect(before.top).toBeLessThanOrEqual(before.third + 1)
+  await page.evaluate(() => window.mountReadFixtureLines!())
+  const chosen = page.locator('mark.qt-mark[data-state="chosen"]')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await expect(served).toHaveCount(0)
+  await expect(chosen).toHaveText(LINES.quote)
+  expect(
+    Math.abs((await page.evaluate(() => window.scrollY)) - before.y)
+  ).toBeLessThan(4)
+})
+
+test("a shared line's page never moves a reader who scrolled before the line engine came", async ({
+  page,
+}) => {
+  await open(page, '&shared=line&hold-lines')
+  await page.waitForFunction(
+    () => typeof window.mountReadFixtureLines === 'function'
+  )
+  await page.keyboard.press('PageDown')
+  await scrollQuiet(page)
+  const moved = await page.evaluate(() => window.scrollY)
+  await page.evaluate(() => window.mountReadFixtureLines!())
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await expect(page.locator('mark[data-shared-line]')).toHaveCount(0)
+  await page.waitForTimeout(300)
+  expect(await page.evaluate(() => window.scrollY)).toBe(moved)
+})
+
+test("a shared line's page chooses a line the page writes with a no-break space", async ({
+  page,
+}) => {
+  await open(page, '&shared=nbsp')
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    'It rarely\u00a0remembers anyone.'
+  )
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await expect(page.locator('mark[data-shared-line]')).toHaveCount(0)
+})
+
+test("a shared line's page chooses nothing when the text no longer reads the line, and says when it changed", async ({
+  page,
+}) => {
+  await open(page, '&shared=stale')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveCount(0)
+  await expect(page.getByText(SHARE_CHANGED_NOTICE)).toHaveCount(0)
+
+  await open(page, '&shared=changed')
+  const notice = page.getByText(SHARE_CHANGED_NOTICE)
+  await expect(notice).toBeVisible()
+  const [said, title] = await Promise.all([
+    notice.boundingBox(),
+    page.getByRole('heading', { level: 1 }).boundingBox(),
+  ])
+  expect(said!.y).toBeLessThan(title!.y)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveCount(0)
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
+})
+
 test('a failed tip says nothing was charged and takes focus', async ({
   page,
 }) => {
@@ -742,6 +918,31 @@ test('a refusal no retry can change: Keep reading alone, then tipping stays off 
   await offStaysSteady(page)
 })
 
+test('a refusal no retry can change stops the article at once: a line chosen before Keep reading sends nothing', async ({
+  page,
+}) => {
+  await open(page, '&pay=failed-final')
+  const dock = page.locator('.qt-read__dock')
+  await press(page, tipButton(page))
+  await expect(dock.locator('.qt-tip__note')).toHaveText(
+    TIP_FINAL_REFUSAL_WORDS
+  )
+  // Another line, with Keep reading not pressed.
+  await tapLine(page, 'rarely remembers')
+  const off = dock.locator('[data-row="stopped"]')
+  await expect(off).toHaveText(TIP_FINAL_REFUSAL_SHORT)
+  const button = tipButton(page)
+  await expect(button).toHaveAccessibleName(/^Tip this line/)
+  await expect(button).toHaveAttribute('aria-disabled', 'true')
+  await expect(button).toHaveAttribute(
+    'aria-describedby',
+    (await off.getAttribute('id'))!
+  )
+  await button.click({ force: true })
+  await page.waitForTimeout(300)
+  expect((await server(page)).requests).toBe(0)
+})
+
 /** While tipping is off, its sentence keeps its own row whether a line is
  * chosen or not: choosing and letting go change neither it nor the dock's
  * height, and the button keeps its words and takes no press. */
@@ -774,7 +975,8 @@ async function offStaysSteady(page: Page, disabled = true) {
       cut: el.scrollHeight > el.clientHeight,
     }
   })
-  if ((await off.textContent()) !== PRICE_PAUSE_AT_PRESS)
+  const shortWords = [TIP_FINAL_REFUSAL_SHORT, PRICE_PAUSE_WORDS]
+  if (shortWords.includes((await off.textContent()) ?? ''))
     expect(lines).toBeLessThanOrEqual(2)
   expect(cut).toBe(false)
 }
@@ -784,9 +986,15 @@ test('the price pause found on load: why, on its own row; the button keeps its w
 }) => {
   await open(page, '&pay=price-paused')
   const dock = page.locator('.qt-read__dock')
-  await expect(dock.locator('[data-row="stopped"]')).toHaveText(
-    PRICE_PAUSE_WORDS
+  // Nothing about sending before a press; beside the balance figure, the
+  // price it is drawn at, in Balance's words.
+  const off = dock.locator('[data-row="stopped"]')
+  await expect(off).toHaveText(
+    (await dock.locator('.qt-balance-caption').count())
+      ? `${PRICE_PAUSE_WORDS} ${PRICE_PAUSE_FIGURE}`
+      : PRICE_PAUSE_WORDS
   )
+  await expect(off).not.toContainText('Nothing was sent')
   const button = tipButton(page)
   await expect(button).toHaveAccessibleName('Tip Tomás $1')
   await expect(button).toHaveAttribute('aria-disabled', 'true')
@@ -2690,6 +2898,80 @@ test('the receipt peek takes the place of the balance row: the dock keeps its he
   expect(await height()).toBe(withPeek)
   // The balance row is back, with the figure after the tip.
   await expect(dock).toContainText('$17.40')
+})
+
+test('the receipt peek holds its row for its full time, the line chosen after Sent: one node, never back', async ({
+  page,
+}) => {
+  test.skip(touch(page) === false, 'Phone widths')
+  await open(page)
+  // Every change to the dock's first row, as the page draws it: which peek
+  // node is in it (each node numbered once) and whether the line's row is.
+  await page.evaluate(() => {
+    const log: { t: number; peek: number | null; lineRow: boolean }[] = []
+    const ids = new WeakMap<Element, number>()
+    let next = 0
+    const look = () => {
+      const peek = document.querySelector(
+        '.qt-read__dock .qt-read__peek[data-row="peek"]'
+      )
+      if (peek && !ids.has(peek)) ids.set(peek, ++next)
+      const entry = {
+        t: performance.now(),
+        peek: peek ? ids.get(peek)! : null,
+        lineRow:
+          document.querySelector('.qt-read__dock .qt-read__line-actions') !==
+          null,
+      }
+      const last = log.at(-1)
+      if (!last || last.peek !== entry.peek || last.lineRow !== entry.lineRow)
+        log.push(entry)
+    }
+    new MutationObserver(look).observe(document.body, {
+      childList: true,
+      subtree: true,
+    })
+    look()
+    Object.defineProperty(window, '__peekLog', { value: log })
+  })
+  await tapLine(page, 'kept a ledger')
+  await press(page, tipButton(page))
+  await expect(page.locator('.qt-read__dock .qt-tip__button')).toContainText(
+    'Sent'
+  )
+  // Sent gives way (its hold ends, the balance has its new figure), and the
+  // reader chooses the tipped line again while the peek shows.
+  await expect(tipButton(page)).toHaveAccessibleName(/^Tip Tomás/)
+  await tapLine(page, 'kept a ledger', { scroll: false })
+  await expect(page.locator('mark.qt-mark[data-state~="chosen"]')).toHaveCount(
+    1
+  )
+  await expect(page.getByText('You tipped Tomás', { exact: true })).toBeHidden({
+    timeout: 8000,
+  })
+  // Gone: the line's row now, and the peek does not come back.
+  await expect(page.locator('.qt-read__dock .qt-keep')).toBeVisible()
+  await page.waitForTimeout(1500)
+  const log = await page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          __peekLog: { t: number; peek: number | null; lineRow: boolean }[]
+        }
+      ).__peekLog
+  )
+  const nodes = new Set(log.flatMap((entry) => entry.peek ?? []))
+  expect(nodes.size, JSON.stringify(log)).toBe(1)
+  const shown = log.findIndex((entry) => entry.peek !== null)
+  const gone = log.findIndex((entry, i) => i > shown && entry.peek === null)
+  expect(gone, JSON.stringify(log)).toBeGreaterThan(shown)
+  // In the DOM, uninterrupted, for its full time.
+  expect(log[gone]!.t - log[shown]!.t).toBeGreaterThanOrEqual(5900)
+  // Never beside the line's row, and never again once gone.
+  expect(log.filter((entry) => entry.peek !== null && entry.lineRow)).toEqual(
+    []
+  )
+  expect(log.slice(gone).every((entry) => entry.peek === null)).toBe(true)
 })
 
 test('a tipped line chosen again shows its chosen tick, not the check', async ({
