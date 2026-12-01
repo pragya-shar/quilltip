@@ -882,10 +882,13 @@ export function createFlow(deps: Deps) {
         services.signInWithPasskey
       ) {
         const signing = services.signInWithPasskey(passkey)
+        const before = view
         set({ name: 'prompting' })
-        signing.then(go, () => {
+        signing.then(go, (error) => {
           lock.release()
-          set({ name: 'refused', reason: 'sign-in-again' })
+          // No prompt opened yet: the view the reader was on, unchanged.
+          if (failureOf(error) === 'not-ready') set(before)
+          else set({ name: 'refused', reason: 'sign-in-again' })
         })
         return
       }
@@ -952,6 +955,7 @@ export function createFlow(deps: Deps) {
       if (!account && accountUnknown && passkey && services.signInWithPasskey) {
         const expired = accountExpired
         const signing = services.signInWithPasskey(passkey)
+        const before = view
         set({ name: 'prompting' })
         signing.then(
           (opened) => {
@@ -961,6 +965,13 @@ export function createFlow(deps: Deps) {
           (error) => {
             lock.release()
             const kind = failureOf(error)
+            // No prompt opened yet (its challenge was on its way): the view
+            // the reader was on, with its words, unchanged; the next tap
+            // opens the prompt.
+            if (kind === 'not-ready') {
+              set(before)
+              return
+            }
             if (kind === 'not-recognized') {
               // It never opened: a new passkey, with a new prompt, said so.
               startAgain(expired ? 'timed-out' : 'lost')

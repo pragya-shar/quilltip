@@ -363,9 +363,11 @@ export function liveServices(): NewcomerServices {
       // The system prompt: the first thing this call does.
       const started = flow.run()
       if (!started) {
-        // Its challenge is not here yet: the tap asks again.
+        // Its challenge is not here yet: no prompt opened, nothing
+        // changed. Waiting for it inside this tap could outlast the tap's
+        // permission to open the prompt, so the next tap opens it.
         void flow.prepare().catch(() => {})
-        return Promise.reject(new NewcomerError('cancelled'))
+        return Promise.reject(new NewcomerError('not-ready'))
       }
       return started.then(async (result): Promise<OpenedAccount> => {
         if (result.ok) return { account: credentialId, ...signedInUser() }

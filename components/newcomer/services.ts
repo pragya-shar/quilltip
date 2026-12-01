@@ -113,6 +113,9 @@ export type NewcomerFailure =
   | 'second-tab' // another tab is already making this account
   | 'accounts-paused' // new accounts are paused on the server
   | 'not-recognized' // signInWithPasskey: the account never opened
+  /** signInWithPasskey: its challenge is not here yet, so no prompt
+   * opened; nothing changed, and the next tap opens it. */
+  | 'not-ready'
   /** No passkey now, before the prompt: `busy` says which limit. */
   | 'busy'
   /** After the prompt: a passkey was saved and no account was made (this

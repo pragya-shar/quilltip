@@ -727,6 +727,37 @@ describe('recovery: the system passkey sheet closed while the account is known',
     })
   })
 
+  it('Try again before its challenge arrived: the same view and words, and the next tap signs in', async () => {
+    const { el } = await closedInRecovery()
+    const before = { notice: notice(el), buttons: buttons(el) }
+    answer.signIn = () => Promise.reject(new NewcomerError('not-ready'))
+    const tryAgain = () =>
+      [...el.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Try again'
+      )!
+    await act(async () => tryAgain().click())
+    await settle()
+    const early = {
+      view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+      notice: notice(el),
+      buttons: buttons(el),
+    }
+    answer.signIn = async () => ({ account: 'a' })
+    await act(async () => tryAgain().click())
+    await settle()
+    expect({
+      early,
+      notConfirmed: /not confirmed/.test(early.notice),
+      signIns: signInWithPasskey.mock.calls.length,
+      passkeysMade: createPasskey.mock.calls.length,
+    }).toEqual({
+      early: { view: 'account-elsewhere', ...before },
+      notConfirmed: false,
+      signIns: 3,
+      passkeysMade: 1,
+    })
+  })
+
   it('Sign in with a passkey opens sign-in, never the create-account form', async () => {
     answer.nearby = true
     const { el } = await closedInRecovery()
