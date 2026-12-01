@@ -656,6 +656,134 @@ describe('the waits and their races', () => {
     })
   })
 
+  it('a grant answer held open (the connection up, no reply): the wait ends at the limit, not sent, with Try again', async () => {
+    const grantGift = vi.fn(() => new Promise<GiftResult>(() => {}))
+    const r = rig({ grantGift })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    await vi.advanceTimersByTimeAsync(GRANT_ASK_LIMIT_MS + 30_000)
+    const ended = { view: r.flow.get(), bar: firstTip.get().phase }
+    r.flow.retry()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      ended,
+      asks: grantGift.mock.calls.length,
+      keys: grantGift.mock.calls.map((c) => (c as unknown[])[0]),
+    }).toEqual({
+      ended: {
+        view: { name: 'refused', reason: 'unanswered' },
+        bar: 'refused',
+      },
+      asks: 2,
+      keys: [{ devicePublicKey: 'dev-1' }, { devicePublicKey: 'dev-1' }],
+    })
+  })
+
+  it('a key step with no answer (its reads held open): the run ends at the limit, not sent, with Try again, and no grant is asked', async () => {
+    const grantGift = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
+    const r = rig({
+      grantGift,
+      deviceKey: vi.fn(() => new Promise<never>(() => {})),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    await vi.advanceTimersByTimeAsync(GRANT_ASK_LIMIT_MS - 1_000)
+    const before = r.flow.get().name
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect({
+      before,
+      ended: r.flow.get(),
+      bar: firstTip.get().phase,
+      asks: grantGift.mock.calls.length,
+    }).toEqual({
+      before: 'away',
+      ended: { name: 'refused', reason: 'unanswered' },
+      bar: 'refused',
+      asks: 0,
+    })
+  })
+
+  it('the account signed in here is noted for its tip before its grant is asked, so a reload speaks only to that reader', async () => {
+    const order: string[] = []
+    const opened = vi
+      .spyOn(firstTipWriter, 'accountOpened')
+      .mockImplementation(() => void order.push('account'))
+    const asked = vi
+      .spyOn(firstTipWriter, 'grantAsked')
+      .mockImplementation(() => void order.push('grant'))
+    try {
+      const r = rig()
+      r.flow.open(one)
+      await flush()
+      r.flow.create()
+      await flush()
+      expect(order.slice(0, 2)).toEqual(['account', 'grant'])
+    } finally {
+      opened.mockRestore()
+      asked.mockRestore()
+    }
+  })
+
+  it("the grant's send is noted for its tip before it leaves, so a reload knows practice money may land", async () => {
+    const order: string[] = []
+    const noted = vi
+      .spyOn(firstTipWriter, 'grantAsked')
+      .mockImplementation((id: string) => void order.push(`noted ${id}`))
+    const r = rig({
+      grantGift: vi.fn(async (): Promise<GiftResult> => {
+        const state = firstTip.get()
+        order.push(`sent ${'id' in state ? state.id : ''}`)
+        return { ok: true }
+      }),
+    })
+    try {
+      r.flow.open(one)
+      await flush()
+      r.flow.create()
+      await flush()
+      const id = order[0]?.replace('noted ', '') ?? ''
+      expect({ order, named: id.startsWith('first-tip-') }).toEqual({
+        order: [`noted ${id}`, `sent ${id}`],
+        named: true,
+      })
+    } finally {
+      noted.mockRestore()
+    }
+  })
+
+  it("a page told that an earlier page's tip was not sent: its own press still reaches the bar (its id is its own)", async () => {
+    const earlier = rig()
+    earlier.flow.open(one)
+    await flush()
+    earlier.flow.create()
+    await flush()
+    const state = firstTip.get()
+    const earlierId = 'id' in state ? state.id : ''
+    earlier.flow.stop()
+    // The reloaded page says the earlier page's tip was not sent.
+    firstTipWriter.set({
+      phase: 'refused',
+      id: earlierId,
+      articleId: one.articleId,
+      notSent: true,
+      unconfirmed: true,
+    })
+    const page = rig()
+    page.flow.open(one)
+    await flush()
+    page.flow.create()
+    await flush()
+    const now = firstTip.get()
+    expect({
+      phase: now.phase,
+      another: 'id' in now && now.id !== earlierId,
+    }).toEqual({ phase: 'ready', another: true })
+  })
+
   it('a grant that stays pending: asked every 3 s, then every 10 s past 30 s, and never refused', async () => {
     const r = rig({
       grantGift: vi.fn(async () => ({ ok: 'pending' }) as const),
@@ -1101,8 +1229,9 @@ describe('the tab lock', () => {
 
 /** Web Locks shared by the tabs of one browser: a lock is held until its
  * holder's promise settles, and a request that waits is granted then, as a
- * browser does. */
-function browserLocks() {
+ * browser does. `grantLater`: a free lock is granted after the request
+ * returns, as a browser grants it, never inside the call. */
+function browserLocks({ grantLater = false } = {}) {
   const held = new Set<string>()
   const queue: { name: string; grant: () => void }[] = []
   return () => ({
@@ -1111,6 +1240,7 @@ function browserLocks() {
       options: { ifAvailable?: boolean; signal?: AbortSignal },
       callback: (lock: unknown) => unknown
     ) {
+      if (grantLater) await Promise.resolve()
       if (held.has(name)) {
         if (options.ifAvailable) return callback(null)
         await new Promise<void>((resolve, reject) => {
@@ -1203,6 +1333,37 @@ describe('the Web Lock goes when no first tip is under way or offered', () => {
     expect(await pressIn(c)).toBe('away')
   })
 
+  it('a sheet the run closed and opened again: the old body closing after the new one opened lets nothing go, and Try again goes on here', async () => {
+    const locks = browserLocks({ grantLater: true })
+    let asks = 0
+    const a = rig(
+      {
+        grantGift: vi.fn(
+          async (): Promise<GiftResult> =>
+            ++asks === 1 ? { ok: false, reason: 'empty' } : { ok: true }
+        ),
+      },
+      { tab: 'tab-a', locks }
+    )
+    const before = {}
+    a.flow.sheetShown(before)
+    await pressIn(a)
+    await vi.advanceTimersByTimeAsync(0)
+    // The run ended not sent and opened the sheet again: the new body
+    // shows, then the old one unmounts.
+    const after = {}
+    a.flow.sheetShown(after)
+    a.flow.dismiss(before)
+    await vi.advanceTimersByTimeAsync(DISPOSE_AFTER_MS)
+    const shown = a.flow.get().name
+    a.flow.retry()
+    await flush()
+    expect({ shown, retried: a.flow.get().name }).toEqual({
+      shown: 'refused',
+      retried: 'away',
+    })
+  })
+
   it('a sheet closed while its run is under way: the lock stays', async () => {
     const locks = browserLocks()
     const a = rig(
@@ -1214,6 +1375,25 @@ describe('the Web Lock goes when no first tip is under way or offered', () => {
     a.flow.dismiss()
     await vi.advanceTimersByTimeAsync(DISPOSE_AFTER_MS)
     expect(await pressIn(b)).toBe('other-tab')
+  })
+
+  it('a run whose grant landed keeps the lock until its ready tip is written: a tab loading in between cannot start', async () => {
+    const locks = browserLocks({ grantLater: true })
+    const price = deferred<number | null>()
+    const a = rig({ notePress: () => price.promise }, { tab: 'tab-a', locks })
+    const b = rig({}, { tab: 'tab-b', locks })
+    expect(await pressIn(a)).toBe('away')
+    await vi.advanceTimersByTimeAsync(0)
+    // The grant landed; the run waits for its press's price.
+    const during = await pressIn(b)
+    const aDuring = firstTip.get().phase
+    price.resolve(0.12)
+    await vi.advanceTimersByTimeAsync(0)
+    expect({ during, aDuring, aAfter: firstTip.get().phase }).toEqual({
+      during: 'other-tab',
+      aDuring: 'opening',
+      aAfter: 'ready',
+    })
   })
 
   it('a run that ended ready: another tab may start', async () => {
