@@ -101,3 +101,48 @@ describe('while the person is leaving the page', () => {
     expect(window.location.pathname).toBe('/write/k17')
   })
 })
+
+describe('a navigation that ends on this same page', () => {
+  it('makes the rename skipped while leaving', () => {
+    vi.useFakeTimers()
+    try {
+      noteLeaving('/shelf')
+      replaceAddressInView('/write/l-2')
+      expect(window.location.pathname).toBe('/write/l-1')
+      // A Back over an open sheet cancelled the navigation: the person stays.
+      settleLeaving({ stayed: true })
+      vi.runAllTimers()
+      expect(window.location.pathname).toBe('/write/l-2')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops it when the navigation arrived elsewhere', () => {
+    vi.useFakeTimers()
+    try {
+      noteLeaving('/shelf')
+      replaceAddressInView('/write/l-2')
+      settleLeaving()
+      vi.runAllTimers()
+      expect(replace).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops it when the page has another address by then', () => {
+    vi.useFakeTimers()
+    try {
+      noteLeaving('/shelf')
+      replaceAddressInView('/write/l-2')
+      settleLeaving({ stayed: true })
+      window.history.pushState(null, '', '/shelf')
+      replace.mockClear()
+      vi.runAllTimers()
+      expect(replace).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

@@ -81,7 +81,12 @@ export function SheetHost() {
       if (window.location.pathname !== lastPath.current) {
         noteLeaving()
         appHistory.popstate()
-      } else appHistory.step(next - depth.current)
+      } else {
+        // A step on this page ends any navigation still loading: the
+        // router restores this page, so the person stays.
+        settleLeaving({ stayed: true })
+        appHistory.step(next - depth.current)
+      }
       depth.current = next
     }
     window.addEventListener('popstate', onPop, true)

@@ -1,4 +1,4 @@
-import { modalFields } from '@/system/modalHistory'
+import { modalFields, modalHistory } from '@/system/modalHistory'
 
 /**
  * A change of the address inside one page view: a surface that renames its
@@ -28,6 +28,9 @@ let inView: string | null = null
  */
 let leaving = false
 
+/** The last rename skipped while leaving, and the path it was asked on. */
+let skipped: { url: string; on: string } | null = null
+
 /**
  * Notes that the person is leaving this page; `href` is where to, when
  * known. A link to this same path (a hash, the same page again) is not
@@ -45,9 +48,23 @@ export function noteLeaving(href?: string) {
   leaving = true
 }
 
-/** The navigation arrived (SheetHost, at a change of path). */
-export function settleLeaving() {
+/**
+ * The navigation ended. `stayed`: it ended on this same page, with no
+ * change of path (a Back over an open sheet that cancelled it, a redirect
+ * back here), so a rename skipped meanwhile is made now; without it a new
+ * draft would keep the address `new`, which a reload opens empty. After a
+ * change of path the page is gone and so is the rename.
+ */
+export function settleLeaving({ stayed = false }: { stayed?: boolean } = {}) {
   leaving = false
+  const pending = skipped
+  skipped = null
+  if (!stayed || !pending) return
+  // After the router has handled the event that ended the navigation.
+  window.setTimeout(() => {
+    if (!leaving && window.location.pathname === pending.on)
+      replaceAddressInView(pending.url)
+  }, 0)
 }
 
 /**
@@ -70,10 +87,16 @@ export function replaceAddressInView(url: string) {
   const next = new URL(url, window.location.href)
   if (next.origin !== window.location.origin)
     throw new Error('replaceAddressInView: the address must stay on this site')
-  // Leaving: no rename (see `leaving`).
-  if (leaving) return
+  // Leaving: no rename now (see `leaving`); made later if the person stays.
+  if (leaving) {
+    skipped = { url: next.href, on: window.location.pathname }
+    return
+  }
+  const from = window.location.href
   inView = next.pathname
   window.history.replaceState(modalFields(window.history.state), '', next.href)
+  // The same page view at a new address, for the sheets' Back steps.
+  modalHistory()?.renamed(from, window.location.href)
 }
 
 /** Whether the shell sees `pathname` because of replaceAddressInView. */

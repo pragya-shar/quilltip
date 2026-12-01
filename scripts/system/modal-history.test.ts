@@ -56,6 +56,13 @@ function browser({ active = true, href = '/article' } = {}) {
       entries.splice(at + 1, Infinity, { href: to, state: null })
       at += 1
     },
+    /** The address changes in place, as the same page view
+     * (shell/address.ts): only the entry the browser is on. */
+    rename: (to: string) => {
+      const from = entries[at]!.href
+      entries[at] = { ...entries[at]!, href: to }
+      history.renamed(from, to)
+    },
     here: () => entries[at]!,
     length: () => entries.length,
     depth: () => modalDepth(entries[at]!.state),
@@ -206,5 +213,43 @@ describe('a modal is one history entry', () => {
     })
     after.settle()
     expect(modalClosed(replaced[0])).toBe(true)
+  })
+})
+
+describe('an address changed in place under a sheet', () => {
+  it('a sheet renamed while open, closed by its control: one Back leaves', () => {
+    const b = browser({ href: '/before' })
+    b.navigate('/write/l-1')
+    const log: string[] = []
+    const sheet = modal(b, log, 'publish')
+    // The editor renames the sheet's entry; the page entry under it keeps
+    // the old address.
+    b.rename('/write/k1')
+    sheet.close()
+    expect(modalClosed(b.here().state)).toBe(true)
+    b.back()
+    expect(b.here().href).toBe('/before')
+  })
+
+  it('a sheet closed, then the address renamed: one Back leaves', () => {
+    const b = browser({ href: '/before' })
+    b.navigate('/write/l-1')
+    const log: string[] = []
+    const sheet = modal(b, log, 'publish')
+    sheet.close()
+    b.rename('/write/k1')
+    b.back()
+    expect(b.here().href).toBe('/before')
+  })
+
+  it('a sheet opened again on the renamed closed entry takes it over', () => {
+    const b = browser({ href: '/write/l-1' })
+    const log: string[] = []
+    modal(b, log, 'publish').close()
+    b.rename('/write/k1')
+    const length = b.length()
+    modal(b, log, 'publish')
+    expect(b.length()).toBe(length)
+    expect(modalClosed(b.here().state)).toBe(false)
   })
 })
