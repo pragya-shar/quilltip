@@ -123,6 +123,25 @@ export async function addGiven(ctx: MutationCtx, day: string, delta: bigint) {
   await ctx.db.patch(total._id, { givenStroops: all })
 }
 
+/** Grant fees committed on `day`, in stroops. */
+export async function dayFees(ctx: QueryCtx, day: string): Promise<bigint> {
+  const row = await dayRow(ctx, day)
+  return row?.feeStroops ? BigInt(row.feeStroops) : BigInt(0)
+}
+
+/**
+ * Adds `delta` (negative to release) to the grant fees committed on `day`,
+ * never below zero.
+ */
+export async function addDayFees(ctx: MutationCtx, day: string, delta: bigint) {
+  const row = await dayRow(ctx, day)
+  const next = (row?.feeStroops ? BigInt(row.feeStroops) : BigInt(0)) + delta
+  const feeStroops = (next < BigInt(0) ? BigInt(0) : next).toString()
+  if (row) await ctx.db.patch(row._id, { feeStroops })
+  else
+    await ctx.db.insert('practiceDays', { day, givenStroops: '0', feeStroops })
+}
+
 /**
  * Adds a confirmed grant's cents to the reader's practice money, once per
  * grant: when it is finished, or when a grant closed as failed is found to
