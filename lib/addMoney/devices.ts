@@ -115,3 +115,26 @@ export function sentKeyState(
     ? 'on'
     : 'off'
 }
+
+/** Who sent a request: the signed-in reader and the wallet that approved. */
+export type Sender = { userId: string | null; address: string }
+
+/**
+ * Whether the reading is still the reader who sent a request: the same
+ * account and the same wallet. A sheet finishes a request only then.
+ */
+export function isSender(reading: Reading, sender: Sender): boolean {
+  return reading.userId === sender.userId && reading.address === sender.address
+}
+
+/**
+ * Whether another reader (or nobody) is signed in now than the one who
+ * sent a request: the sheet ends that request with nothing said. A wallet
+ * still loading for the same account is not a change.
+ */
+export function readerChanged(reading: Reading, sender: Sender): boolean {
+  return (
+    reading.userId !== sender.userId ||
+    (reading.address !== null && reading.address !== sender.address)
+  )
+}

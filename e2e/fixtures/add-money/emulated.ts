@@ -26,9 +26,12 @@
  *
  * `window.__chain` steers the index: `withhold` keeps the next confirmed
  * request out of the balance until `release()`; `revokeSent` lists the next
- * key the network confirms as already turned off; `move(stroops, reader)`
- * changes the balance by something that is not this sheet's request (a
- * tip or another deposit, or another reader signing in here).
+ * key the network confirms as already turned off; `holdPoll` keeps the next
+ * request's confirmation from the network until `release()`; `deviceLate`
+ * lists the next key before this device has read it (the device reads as
+ * not known yet) until `release()`; `move(stroops, reader)` changes the
+ * balance by something that is not this sheet's request (a tip or another
+ * deposit, or another reader signing in here).
  */
 import type { DeviceKind } from '../../../lib/addMoney/plan'
 import {
@@ -91,6 +94,8 @@ declare global {
     __chain: {
       withhold: boolean
       revokeSent: boolean
+      holdPoll: boolean
+      deviceLate: boolean
       release: () => void
       move: (stroops: number, reader?: 'same' | 'other') => void
     }
@@ -216,8 +221,12 @@ const withheld: Array<() => void> = []
 window.__chain = {
   withhold: false,
   revokeSent: false,
+  holdPoll: false,
+  deviceLate: false,
   release() {
     window.__chain.withhold = false
+    window.__chain.holdPoll = false
+    window.__chain.deviceLate = false
     withheld.splice(0).forEach((apply) => apply())
   },
   move(stroops, reader = 'same') {
@@ -464,14 +473,18 @@ export const emulatedServices: AddMoneyServices = {
           address: reading.address,
           amount: prepared.amount,
         })
+      // A device that has not read the new key yet reads as not known,
+      // as the live reading does while the keys changed under it.
+      const late = window.__chain.deviceLate && !!prepared.key
       set({
         confirmed,
         available,
         keys,
         // A deposit cancels a withdrawal under way (the contract).
         status: BigInt(confirmed) > BigInt(0) ? 'open' : reading.status,
-        ...next,
+        ...(late ? { device: null, deviceKeyId: null } : next),
       })
+      if (late) withheld.push(() => set(next))
       // The balance and the keys are two reads: the second lands a
       // moment after the first, as the live queries do.
       setTimeout(() => set({}), 80)
@@ -484,6 +497,8 @@ export const emulatedServices: AddMoneyServices = {
   },
   async poll() {
     await pause(params.has('slow') ? 26_000 : 500)
+    if (window.__chain.holdPoll)
+      await new Promise<void>((done) => withheld.push(done))
     if (failNextPoll) {
       failNextPoll = false
       return 'FAILED'

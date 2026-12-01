@@ -27,6 +27,13 @@
 /** How long pointer clicks are held after a modal closes. */
 export const PRESS_HOLD_MS = 400
 
+/**
+ * How long pointer clicks are held when a sheet closes by itself (its
+ * request confirmed): a tap the reader aimed at the sheet can land after
+ * it is gone, on the control that was under it.
+ */
+export const SELF_CLOSE_HOLD_MS = 1000
+
 // Holds and opens in the order they happened (a counter, not a time: a
 // modal opened in the same commit as a close is after it).
 let order = 0

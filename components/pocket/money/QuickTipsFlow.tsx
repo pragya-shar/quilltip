@@ -10,7 +10,8 @@ import { baseUnitsToCents, formatMoney } from '@/lib/payments/money'
 import type { Money } from '@/lib/payments/types'
 import { consentFigures } from '@/lib/addMoney/consent'
 import { quickTipsOperation } from '@/lib/addMoney/operation'
-import { sentKeyState } from '@/lib/addMoney/devices'
+import { isSender, readerChanged, sentKeyState } from '@/lib/addMoney/devices'
+import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
 import { needsNewRequest } from '@/lib/addMoney/freshness'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import { quickTipsVariant, type QuickTipsVariant } from '@/lib/addMoney/plan'
@@ -196,11 +197,7 @@ export function QuickTipsFlow({
     if (step.at !== 'setting-up' || step.polled !== 'SUCCESS' || !reading)
       return
     if (finished.current || left.current) return
-    if (
-      reading.userId !== step.sender.userId ||
-      reading.address !== step.sender.address
-    )
-      return
+    if (!isSender(reading, step.sender)) return
     const key = step.prepared.key!
     const listed = reading.keys.some(
       (k) => k.publicKey?.toLowerCase() === key.publicKey
@@ -226,10 +223,19 @@ export function QuickTipsFlow({
     // From Balance it says so here.
     if (tip) {
       left.current = true
+      holdPresses(SELF_CLOSE_HOLD_MS)
       close()
       showToast({ ...quickTipsOnToast(until), tone: 'done' })
     } else setStep({ at: 'done', until })
   }, [step, reading, services, tip, close])
+  // Another reader, or nobody, signed in while quick tips are set up: the
+  // set-up was not theirs, so the sheet ends with nothing said.
+  useEffect(() => {
+    if (step.at !== 'setting-up' || !reading || left.current) return
+    if (!readerChanged(reading, step.sender)) return
+    left.current = true
+    close()
+  }, [step, reading, close])
   useEffect(() => {
     if (step.at !== 'setting-up' || step.slow) return
     const timer = setTimeout(

@@ -75,6 +75,17 @@ export function addedToast(
 
 /** A set-up was confirmed, and its approval is not this device's working
  * one (turned off meanwhile, or replaced): never "on". */
+/** Add money, once added: what quick tips do on this device now. */
+export function quickTipsLine(
+  state: 'on' | 'off' | 'waiting',
+  until: string
+): string {
+  if (state === 'on') return `Quick tips are on for this device until ${until}.`
+  if (state === 'waiting')
+    return 'Quick tips turn on for this device in a moment.'
+  return 'Quick tips did not turn on for this device.'
+}
+
 export const QUICK_TIPS_NOT_ON =
   'Quick tips did not turn on for this device. Nothing was sent.'
 

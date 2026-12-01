@@ -753,8 +753,9 @@ export function TipBar({
   /**
    * Set up quick tips on this device, in place: the Pocket's quick-tips
    * sheet over the same line, with the tip it is for. It sends nothing;
-   * when it is done ("Back to your tip") the bar offers the tip again and
-   * the next press tips. An approval that ended is renewed instead.
+   * when quick tips are on, the sheet closes by itself and the bar offers
+   * the tip again: the next press tips. An approval that ended is renewed
+   * instead.
    */
   const setUpToTip = (amount: Money | null) => {
     sheetStack.open(QUICK_TIPS_SHEET, {
