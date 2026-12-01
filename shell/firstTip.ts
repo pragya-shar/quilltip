@@ -158,6 +158,9 @@ type Started = {
   user: string | null
   /** When the grant was first sent; absent while it was not. */
   askedAt?: number
+  /** The passkey that made the account, once it opened: a signed-in start
+   * from a reloaded page signs in with this passkey only. */
+  credentialId?: string
   about?: FirstTipAbout
 }
 
@@ -187,6 +190,9 @@ function readStarted(): Started | null {
       user: typeof parsed.user === 'string' ? parsed.user : null,
       ...(typeof parsed.askedAt === 'number'
         ? { askedAt: parsed.askedAt }
+        : {}),
+      ...(typeof parsed.credentialId === 'string'
+        ? { credentialId: parsed.credentialId }
         : {}),
       ...(parsed.about ? { about: parsed.about } : {}),
     }
@@ -220,7 +226,8 @@ let recordedId: string | null = null
 /** A reloaded page's account whose grant was never asked: the time of the
  * press that made it. A signed-in start from it keeps that time, so the
  * server's window is never extended by a second reload. */
-let unaskedFrom: { at: number; user: string } | null = null
+let unaskedFrom: { at: number; user: string; credentialId?: string } | null =
+  null
 
 /** The record, if it is still this reader's: a record whose known reader is
  * not the one signed in now (a sign-out and another sign-in, in this tab or
@@ -233,7 +240,7 @@ function stillReaders(started: Started): Started | null {
     forgetStarted(started.id)
     return null
   }
-  return started.user === null && now ? { ...started, user: now } : started
+  return started
 }
 
 /** The record follows the flow's writes: made at a tip's first opening,
@@ -266,11 +273,19 @@ function noteStarted(next: FirstTipState) {
 }
 
 /** The account of this tip signed in here: the record is that reader's. */
-function noteReader(id: string) {
+function noteReader(id: string, credentialId?: string) {
   const started = readStarted()
   if (!started || started.id !== id) return
   const kept = stillReaders(started)
-  if (kept && kept !== started) writeStarted(kept)
+  if (!kept) return
+  // Only here, where the flow knows the session is the one its own passkey
+  // step or sign-in made, does a record with no reader take one.
+  const now = reader()
+  writeStarted({
+    ...kept,
+    user: kept.user ?? now,
+    ...(credentialId ? { credentialId } : {}),
+  })
 }
 
 /** The flow sent this tip's grant: from now its practice money may land,
@@ -326,12 +341,19 @@ export function endGiftWait() {
 // Another reader on this page (a sign-out, a sign-in): the hold and the
 // record were the last reader's.
 paymentsStore.subscribe(() => {
-  if (giftTimer && reader() !== giftFor) endGiftWait()
-  // This tab's own tip, still opening, sees the session its passkey step
-  // made: the record is that reader's from now (a known reader that
-  // changes drops it instead).
+  if (giftTimer && reader() !== giftFor) {
+    // A hold for another tab's tip ends here; that tab's record is its own.
+    if (elsewhereFor) giftOnWay(false)
+    else endGiftWait()
+  }
+  // This tab's own tip, still opening, under another known reader now (a
+  // sign-out and a sign-in in another tab): its record is dropped. A
+  // session seen here never binds a record: another tab may have made it.
   const state = firstTipState.get()
-  if (state.phase === 'opening' && state.id === recordedId) noteReader(state.id)
+  if (state.phase === 'opening' && state.id === recordedId) {
+    const started = readStarted()
+    if (started?.id === state.id) stillReaders(started)
+  }
 })
 
 /** Whether another tab of this browser is working on a first tip now: it
@@ -367,13 +389,44 @@ export const ELSEWHERE_LOOK_MS = 2_000
 
 /** Looks again until the other tab lets go (or the mark ended): then the
  * mark ends here and the record, if that tab left one, is read. */
-function watchElsewhere() {
-  const mine = giftTimer
-  setTimeout(() => {
-    if (!giftTimer || giftTimer !== mine) return
+/** The tip another tab works on that this tab watches, and its reader. */
+let elsewhereFor: { id: string; user: string } | null = null
+let elsewhereTimer: ReturnType<typeof setTimeout> | null = null
+
+/** "On its way" for another tab's tip only once its grant was sent, until
+ * the server's window from that send ends. Before that, this tab's bar is
+ * its ordinary one ("Add money to tip $1"): nothing is promised. */
+function holdForElsewhere(started: Started, user: string) {
+  if (started.askedAt === undefined) return
+  const left = started.askedAt + GIFT_WAIT_MS - Date.now()
+  if (left <= 0 || left > GIFT_WAIT_MS) return
+  if (giftTimer && giftFor === user) return
+  giftOnWay(true, left, user)
+}
+
+/** Looks again every ELSEWHERE_LOOK_MS while another tab holds this
+ * reader's first tip: its grant sent → "on its way"; its record gone or
+ * replaced, or another reader here → the mark ends; the tab let go → the
+ * mark ends and what that tab left is read as on a reload. */
+function watchElsewhere(started: Started, user: string) {
+  elsewhereFor = { id: started.id, user }
+  if (elsewhereTimer) clearTimeout(elsewhereTimer)
+  elsewhereTimer = setTimeout(() => {
+    elsewhereTimer = null
+    const now = readStarted()
+    paymentsStore.readSession()
+    if (!now || now.id !== started.id || reader() !== user) {
+      elsewhereFor = null
+      if (giftFor === user) giftOnWay(false)
+      return
+    }
     void firstTipElsewhere().then((busy) => {
-      if (giftTimer !== mine) return
-      if (busy) return watchElsewhere()
+      if (elsewhereFor?.id !== started.id) return
+      if (busy) {
+        holdForElsewhere(now, user)
+        return watchElsewhere(now, user)
+      }
+      elsewhereFor = null
       giftOnWay(false)
       void restoreStarted()
     })
@@ -400,8 +453,8 @@ async function restoreStarted() {
     paymentsStore.readSession()
     const now = reader()
     if (now && started.user === now) {
-      giftOnWay(true, GIFT_WAIT_MS, now)
-      watchElsewhere()
+      holdForElsewhere(started, now)
+      watchElsewhere(started, now)
     }
     return
   }
@@ -443,7 +496,11 @@ async function restoreStarted() {
   // still take its first grant (the server's window, from the press). The
   // bar's press starts it here, signed in: the grant, then the tip.
   else if (now && started.askedAt === undefined) {
-    unaskedFrom = { at: started.at, user: now }
+    unaskedFrom = {
+      at: started.at,
+      user: now,
+      ...(started.credentialId ? { credentialId: started.credentialId } : {}),
+    }
     giftOnWay(
       true,
       started.at + GIFT_WAIT_MS - Date.now(),
@@ -605,9 +662,15 @@ export const firstTipWriter = {
   grantAsked(id: string) {
     noteGrantAsked(id)
   },
-  /** The run's account signed in here: the record is its reader's. */
-  accountOpened(id: string) {
-    noteReader(id)
+  /** The run's account signed in here (its own passkey step or sign-in):
+   * the record is its reader's, with the passkey that made it. */
+  accountOpened(id: string, credentialId?: string) {
+    noteReader(id, credentialId)
+  },
+  /** The passkey of a reloaded page's account whose grant was never asked:
+   * its signed-in start signs in with this one only. */
+  unaskedCredential(): string | null {
+    return unaskedFrom?.credentialId ?? null
   },
   set(next: FirstTipState) {
     const before = firstTipState.get()

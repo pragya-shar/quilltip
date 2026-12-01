@@ -55,6 +55,7 @@ async function pressedAndAsked(user = 'reader-1') {
   const before = await page()
   before.firstTipWriter.set(opening())
   await signIn(before, user)
+  before.firstTipWriter.accountOpened('run-1')
   before.firstTipWriter.grantAsked('run-1')
   return before
 }
@@ -129,6 +130,7 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     const before = await page()
     before.firstTipWriter.set(opening())
     await signIn(before, 'reader-1')
+    before.firstTipWriter.accountOpened('run-1')
     // The opening's words change once signed in: the record learns its
     // reader, and no grant has left.
     before.firstTipWriter.set({ ...opening(), detail: 'Still opening' })
@@ -208,6 +210,7 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     const before = await page()
     before.firstTipWriter.set(opening())
     await signIn(before, 'reader-1')
+    before.firstTipWriter.accountOpened('run-1')
     const after = await page('reader-1')
     expect({
       restored: after.firstTip.get(),
@@ -234,6 +237,7 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     const before = await page()
     before.firstTipWriter.set(opening())
     await signIn(before, 'reader-1')
+    before.firstTipWriter.accountOpened('run-1')
     vi.advanceTimersByTime(4 * 60_000)
     const after = await page('reader-1')
     // The bar's press starts the first tip signed in: a new tip opens.
@@ -317,6 +321,76 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
       held: true,
       after: false,
       record: null,
+    })
+  })
+
+  it("another tab signs a different reader in while this tab's tip opens: the record is never bound to that reader", async () => {
+    // Pressed signed out; the tip opens with no reader yet.
+    const before = await page()
+    before.firstTipWriter.set(opening())
+    // Reader 2 signs in on another tab: this tab sees that session.
+    await signIn(before, 'reader-2')
+    const unbound = (JSON.parse(record() ?? 'null') as { user: unknown })?.user
+    // This tab goes away; reader 2 opens an article.
+    const asReader2 = await page('reader-2')
+    expect({
+      unbound,
+      state: asReader2.firstTip.get().phase,
+      onWay: onWay(),
+      unasked: document.documentElement.hasAttribute(
+        asReader2.GIFT_UNASKED_ATTR
+      ),
+      record: record(),
+    }).toEqual({
+      unbound: null,
+      state: 'idle',
+      onWay: false,
+      unasked: false,
+      record: null,
+    })
+  })
+
+  it('a second tab says "on its way" only once the other tab\'s grant was sent, and stops when that tab\'s record goes', async () => {
+    // Tab 1: the account opened, no grant asked yet.
+    const tab1 = await page()
+    tab1.firstTipWriter.set(opening())
+    await signIn(tab1, 'reader-1')
+    tab1.firstTipWriter.accountOpened('run-1')
+    lockHeldElsewhere()
+    const tab2 = await page('reader-1')
+    const beforeAsk = onWay()
+    // Tab 1 sends its grant.
+    const started = JSON.parse(record()!) as Record<string, unknown>
+    window.localStorage.setItem(
+      'qt:first-tip:started',
+      JSON.stringify({ ...started, askedAt: Date.now() })
+    )
+    await vi.advanceTimersByTimeAsync(tab2.ELSEWHERE_LOOK_MS + 1)
+    await settle()
+    const afterAsk = onWay()
+    // Tab 1's run ends (its record goes) while it still holds the lock.
+    window.localStorage.removeItem('qt:first-tip:started')
+    await vi.advanceTimersByTimeAsync(tab2.ELSEWHERE_LOOK_MS + 1)
+    await settle()
+    expect({ beforeAsk, afterAsk, afterEnd: onWay() }).toEqual({
+      beforeAsk: false,
+      afterAsk: true,
+      afterEnd: false,
+    })
+  })
+
+  it("a reader change in the second tab ends its hold and leaves the other tab's live record alone", async () => {
+    await pressedAndAsked('reader-1')
+    lockHeldElsewhere()
+    await page('reader-1')
+    const held = onWay()
+    const { paymentsStore } = await import('@/lib/payments/store')
+    writeToken('reader-2|s2')
+    paymentsStore.readSession()
+    expect({ held, after: onWay(), kept: record() !== null }).toEqual({
+      held: true,
+      after: false,
+      kept: true,
     })
   })
 
