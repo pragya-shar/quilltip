@@ -365,13 +365,63 @@ test.describe('an address changed in place while the person leaves', () => {
     await expect(shelf).toBeVisible({ timeout: 20_000 })
 
     await shelf.click()
-    // The draft store opens while the shelf loads: the editor renames its
-    // address to the draft's own name, or would.
+    // The draft store opens while the shelf loads: the editor opens, and
+    // with it the rename to the draft's own name is asked for.
     await releaseStore(page)
-    await page.waitForTimeout(1000)
+    await expect(page.getByRole('textbox', { name: 'Title' })).toBeVisible({
+      timeout: 10_000,
+    })
     answer()
 
     await expect(page).toHaveURL(/\/shelf$/, { timeout: 10_000 })
     await expect.poll(() => routerPath(page, '#content')).toBe('/shelf')
+  })
+
+  test('a navigation that Back cancels on the same page leaves the draft its own address', async ({
+    page,
+  }) => {
+    // The terms answer only at the end: the tap stays pending.
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => (answer = resolve))
+    await page.route(
+      (url) => url.pathname === '/terms',
+      async (route) => {
+        await answered
+        await route.continue().catch(() => {})
+      }
+    )
+    await holdStore(page)
+    await page.goto('/write/new', { waitUntil: 'load' })
+    await page
+      .getByRole('navigation', { name: 'Main' })
+      .getByRole('link', { name: 'Sign in' })
+      .click()
+    const sheet = page.getByRole('dialog', { name: 'Sign in to Quilltip' })
+    await expect(sheet).toBeVisible()
+    await sheet.getByRole('link', { name: 'Terms' }).click()
+    // The editor opens while the terms load: its rename waits.
+    await releaseStore(page)
+    const title = page.getByRole('textbox', { name: 'Title' })
+    await expect(title).toBeAttached({ timeout: 10_000 })
+    expect(new URL(page.url()).pathname).toBe('/write/new')
+
+    // Back closes the sheet on this same page; the router restores the page
+    // and drops the pending navigation. The rename is made now.
+    await page.goBack()
+    await expect(sheet).toBeHidden()
+    await page.waitForURL(/\/write\/l-[0-9a-f-]{36}$/)
+    const renamed = new URL(page.url()).pathname
+    await expect.poll(() => routerPath(page)).toBe(renamed)
+
+    await title.click()
+    await page.keyboard.type('Mine')
+    await expect(title).toHaveValue('Mine')
+    answer()
+    // A reload opens the typed draft, not an empty one.
+    await page.reload({ waitUntil: 'load' })
+    // The hold is installed on every load: let the reloaded store open.
+    await releaseStore(page)
+    expect(new URL(page.url()).pathname).toBe(renamed)
+    await expect(title).toHaveValue('Mine', { timeout: 20_000 })
   })
 })
