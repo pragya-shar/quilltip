@@ -108,7 +108,7 @@ export function WalletTipHistory({
               </div>
               <button
                 className="account-text-link"
-                aria-label={`Receipt for ${item.articleTitle}, ${item.direction === 'sent' ? 'to' : 'from'} ${item.counterpart}`}
+                aria-label={`Receipt for ${item.articleTitle}, ${item.direction === 'sent' ? 'to' : 'from'} ${item.counterpart}${item.articleHref === null ? `. ${TIP_HISTORY.unpublished}` : ''}`}
                 onClick={(event) => {
                   setReturnFocusTo(event.currentTarget)
                   setSelectedKey(item.key)

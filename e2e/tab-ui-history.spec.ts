@@ -243,6 +243,23 @@ for (const width of WIDTHS) {
       await expect(row.getByRole('link')).toHaveCount(0)
       await expect(row.getByText('Testnet', { exact: true })).toBeVisible()
     }
+    // Each row's one control names the state, in both engines.
+    for (const [title, who, count] of [
+      ['A withdrawn essay', 'from Lin Reader', 2],
+      ['A removed piece', 'to Grace Hopper', 1],
+    ] as const)
+      await expect(
+        history(page).getByRole('button', {
+          name: `Receipt for ${title}, ${who}. No longer published`,
+          exact: true,
+        })
+      ).toHaveCount(count)
+    await expect(
+      history(page).getByRole('button', {
+        name: 'Receipt for My first essay, from Lin Reader',
+        exact: true,
+      })
+    ).toHaveCount(1)
     // A published row has no such line.
     await expect(
       rowFor(page, 'My first essay').getByText('No longer published')
@@ -252,7 +269,7 @@ for (const width of WIDTHS) {
     console.log(`aria tree, ${testInfo.project.name}, ${width} px:\n${tree}`)
     expect(tree).toContain('No longer published')
     expect(tree).toContain(
-      'button "Receipt for A removed piece, to Grace Hopper"'
+      'button "Receipt for A removed piece, to Grace Hopper. No longer published"'
     )
 
     // The receipt, by keyboard: the same line and no article link.

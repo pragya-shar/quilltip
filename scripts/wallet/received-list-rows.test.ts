@@ -146,6 +146,16 @@ describe('tips on an article that is no longer published (#707)', () => {
     )
     expect(labelled).toHaveLength(3)
     for (const r of labelled) expect(r.querySelector('a')).toBeNull()
+    // The row's one control names the state too, in the label's words.
+    expect(
+      labelled
+        .map((r) => r.querySelector('button')!.getAttribute('aria-label'))
+        .sort()
+    ).toEqual([
+      `Receipt for A removed piece, to A writer. ${TIP_HISTORY.unpublished}`,
+      `Receipt for A withdrawn essay, from A reader. ${TIP_HISTORY.unpublished}`,
+      `Receipt for A withdrawn essay, from A reader. ${TIP_HISTORY.unpublished}`,
+    ])
     expect(text()).toContain('A withdrawn essay')
     expect(text()).toContain('A removed piece')
     // The published row has no such label.
@@ -153,6 +163,9 @@ describe('tips on an article that is no longer published (#707)', () => {
       (r) => !r.textContent?.includes(TIP_HISTORY.unpublished)
     )!
     expect(published.textContent).toContain('An essay')
+    expect(published.querySelector('button')!.getAttribute('aria-label')).toBe(
+      'Receipt for An essay, from A reader'
+    )
   })
 
   it('open a receipt that says so and offers no article link', () => {
