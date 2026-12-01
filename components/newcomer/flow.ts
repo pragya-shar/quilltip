@@ -195,6 +195,8 @@ export function createFlow(deps: Deps) {
   let stopRefresh: (() => void) | null = null
   let stopDispose: (() => void) | null = null
   let stopLetGo: (() => void) | null = null
+  /** The sheet now showing this flow (`sheetShown`), if it said so. */
+  let shownSheet: object | null = null
   let runId = 0
   let stopTimer: (() => void) | null = null
   let stopLimit: (() => void) | null = null
@@ -1054,8 +1056,17 @@ export function createFlow(deps: Deps) {
       set({ name: 'preparing' })
     },
 
-    /** "Not now", or the sheet closed by the reader. */
-    dismiss() {
+    /** This sheet is the one showing the flow now. */
+    sheetShown(sheet: object) {
+      shownSheet = sheet
+    },
+
+    /** "Not now", or the sheet closed by the reader. A sheet that is no
+     * longer the one showing (a sheet closed and opened again, whose old
+     * body unmounts after the new one opened) closes nothing: the open
+     * sheet keeps its lock, its view and its tip. */
+    dismiss(sheet?: object) {
+      if (sheet && shownSheet && sheet !== shownSheet) return
       // Nothing under way here (no prompt, no run): the lock goes, so
       // another tab is not told a first tip is being set up in this one.
       // Not at once: a remount opens the sheet again straight away.

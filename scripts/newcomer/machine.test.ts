@@ -1228,6 +1228,37 @@ describe('the Web Lock goes when no first tip is under way or offered', () => {
     expect(await pressIn(c)).toBe('away')
   })
 
+  it('a sheet the run closed and opened again: the old body closing after the new one opened lets nothing go, and Try again goes on here', async () => {
+    const locks = browserLocks()
+    let asks = 0
+    const a = rig(
+      {
+        grantGift: vi.fn(
+          async (): Promise<GiftResult> =>
+            ++asks === 1 ? { ok: false, reason: 'empty' } : { ok: true }
+        ),
+      },
+      { tab: 'tab-a', locks }
+    )
+    const before = {}
+    a.flow.sheetShown(before)
+    await pressIn(a)
+    await vi.advanceTimersByTimeAsync(0)
+    // The run ended not sent and opened the sheet again: the new body
+    // shows, then the old one unmounts.
+    const after = {}
+    a.flow.sheetShown(after)
+    a.flow.dismiss(before)
+    await vi.advanceTimersByTimeAsync(DISPOSE_AFTER_MS)
+    const shown = a.flow.get().name
+    a.flow.retry()
+    await flush()
+    expect({ shown, retried: a.flow.get().name }).toEqual({
+      shown: 'refused',
+      retried: 'away',
+    })
+  })
+
   it('a sheet closed while its run is under way: the lock stays', async () => {
     const locks = browserLocks()
     const a = rig(
