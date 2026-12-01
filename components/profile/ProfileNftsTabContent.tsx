@@ -120,6 +120,7 @@ export function ProfileNftsTabContent({
               excerpt={nft.article?.excerpt}
               tokenId={nft.tokenId}
               recordLabel={nft.recordLabel}
+              noLongerPublished={!nft.article}
               footerLabel="Minted by"
               footerUsername={nft.minter?.username}
             />
@@ -153,6 +154,7 @@ export function ProfileNftsTabContent({
               excerpt={nft.article?.excerpt}
               tokenId={nft.tokenId}
               recordLabel={nft.recordLabel}
+              noLongerPublished={!nft.article}
               footerLabel="Owner"
               footerUsername={nft.currentOwnerInfo?.username}
             />

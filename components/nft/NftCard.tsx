@@ -3,6 +3,7 @@ import { ARTICLE_LINK_PREFETCH } from '@/lib/articles/linkPrefetch'
 import Image from 'next/image'
 import { FileText } from 'lucide-react'
 import { shownCoverImage } from '@/lib/tiptap/articleImage'
+import { NO_LONGER_PUBLISHED } from '@/lib/copy/article-state'
 import './nft-card.css'
 
 export interface NftCardProps {
@@ -17,6 +18,12 @@ export interface NftCardProps {
   href?: string
   /** `'v1 record'` for an NFT from the earlier testnet version. */
   recordLabel?: string | null
+  /**
+   * The article is not published any more (the read named no article,
+   * #972): the card says so, with no link, excerpt or handle. A collectible
+   * stores no title of its own.
+   */
+  noLongerPublished?: boolean
 }
 
 function buildArticleHref(
@@ -38,11 +45,18 @@ export function NftCard({
   footerUsername,
   href,
   recordLabel,
+  noLongerPublished = false,
 }: NftCardProps) {
-  const articleHref = href ?? buildArticleHref(authorUsername, slug)
+  const articleHref = noLongerPublished
+    ? undefined
+    : (href ?? buildArticleHref(authorUsername, slug))
   // A cover from another host counts as none (#615).
-  const coverImage = shownCoverImage(storedCover)
-  const displayTitle = title || 'Untitled'
+  const coverImage = noLongerPublished
+    ? undefined
+    : shownCoverImage(storedCover)
+  const displayTitle = noLongerPublished
+    ? NO_LONGER_PUBLISHED
+    : title || 'Untitled'
   const articleContent = (
     <>
       <div className="nft-card-media">
@@ -66,8 +80,12 @@ export function NftCard({
       </div>
       <div className="nft-card-copy">
         <h3 title={displayTitle}>{displayTitle}</h3>
-        {authorUsername && <p className="nft-card-author">@{authorUsername}</p>}
-        {excerpt && <p className="nft-card-excerpt">{excerpt}</p>}
+        {!noLongerPublished && authorUsername && (
+          <p className="nft-card-author">@{authorUsername}</p>
+        )}
+        {!noLongerPublished && excerpt && (
+          <p className="nft-card-excerpt">{excerpt}</p>
+        )}
         {articleHref && (
           <span className="nft-card-read">
             Read more <span aria-hidden="true">↗︎</span>
