@@ -103,15 +103,33 @@ export function onOnline(phase: TipPhase, online: boolean): TipPhase {
   return online && phase.phase === 'offline' ? { phase: 'idle' } : phase
 }
 
+/** The signer's refusal of a press because the price rose between the
+ * press and its prepare (the prepared amount is below the press's least). */
+const PRICE_ROSE = 'STOPPED_below_limit'
+/** The price pause met at a press: the bar says the pause, not a refusal
+ * with Try again. */
+const PRICE_PAUSE = 'STOPPED_price_out_of_bounds'
+
 /**
  * The phase once the runtime reports on the tip in flight. A tip not known
  * yet (`checking`) is ended only by its own request: as sent, as found, or
  * as a confirmed refusal. A code that is not a refusal never reads as one.
+ *
+ * `pricePaused`: tips from the balance are paused on this device now. A
+ * press refused because the price rose before its prepare is then the
+ * pause met at that press, and the button stays off until the pause ends.
+ * Otherwise it is a refusal the next press, at the current price, passes.
  */
-export function onJob(phase: TipPhase, job: JobStatus | undefined): TipPhase {
+export function onJob(
+  phase: TipPhase,
+  job: JobStatus | undefined,
+  pricePaused = false
+): TipPhase {
   if (!job) return phase
   if (phase.phase !== 'sending' && phase.phase !== 'checking') return phase
   const { requestId, amount } = phase
+  if (pricePaused && job.status === 'failed' && job.code === PRICE_ROSE)
+    job = { status: 'failed', code: PRICE_PAUSE }
   switch (job.status) {
     case 'sent':
       return { phase: 'sent', requestId, amount }

@@ -125,7 +125,9 @@ async function send(
     writer: string
     articleId?: string
     keyId?: number
-  } = (fair) => fair
+  } = (fair) => fair,
+  /** The prepare as the server sends it, for fields `names` cannot name. */
+  edit: (prepared: PreparedTabTip) => PreparedTabTip = (prepared) => prepared
 ) {
   const { server, signer } = await readerWithKey(keyId)
   const calls = { prepare: 0, submit: 0, saved: 0, bases: [] as SignBase[] }
@@ -137,12 +139,14 @@ async function send(
     prepareTip: async (): Promise<PreparedTabTip> => {
       calls.prepare += 1
       const named = names(fair)
-      return server.prepare({
-        keyId: named.keyId ?? keyId,
-        amount: named.amount,
-        writer: named.writer,
-        articleId: named.articleId ?? ARTICLE,
-      })
+      return edit(
+        await server.prepare({
+          keyId: named.keyId ?? keyId,
+          amount: named.amount,
+          writer: named.writer,
+          articleId: named.articleId ?? ARTICLE,
+        })
+      )
     },
     submitTip: async (args) => {
       calls.submit += 1
@@ -204,7 +208,7 @@ for (const { kind, keyId } of KINDS) {
       expect(outcome).toMatchObject({ kind: 'accepted' })
     })
 
-    it('refuses a prepare below the floor before signing, as the price; nothing moves', async () => {
+    it('refuses a prepare below the floor before signing, as a price that rose; nothing moves', async () => {
       const { outcome, calls, moved } = await send(
         keyId,
         entryOf(),
@@ -212,11 +216,47 @@ for (const { kind, keyId } of KINDS) {
       )
       expect(outcome).toMatchObject({
         kind: 'stopped',
-        reason: 'price_out_of_bounds',
+        reason: 'below_limit',
       })
       expect(calls.submit).toBe(0)
       expect(calls.saved).toBe(0)
       expect(calls.bases).toHaveLength(0)
+      expect(moved).toBe(BigInt(0))
+    })
+
+    // The floor runs after the prepare's own checks: a prepare that is not
+    // a well-formed tip, or names another writer, keeps its own reason.
+    for (const [amount, reason] of [
+      ['0', 'malformed'],
+      ['', 'malformed'],
+      ['-5', 'malformed'],
+      ['1e3', 'malformed'],
+    ] as const)
+      it(`refuses a prepare naming ${JSON.stringify(amount)} as ${reason}, not as the price; nothing moves`, async () => {
+        const { outcome, calls, moved } = await send(
+          keyId,
+          entryOf(),
+          (fair) => fair,
+          (prepared) => ({ ...prepared, amount })
+        )
+        expect(outcome).toMatchObject({ kind: 'stopped', reason })
+        expect(calls.submit).toBe(0)
+        expect(calls.saved).toBe(0)
+        expect(moved).toBe(BigInt(0))
+      })
+
+    it('refuses a prepare below the floor to another writer as another writer; nothing moves', async () => {
+      const { outcome, calls, moved } = await send(
+        keyId,
+        entryOf(),
+        (fair) => ({
+          ...fair,
+          writer: WRITER_C,
+          amount: minAmountFor(CENTS, PRICE) - BigInt(1),
+        })
+      )
+      expect(outcome).toMatchObject({ kind: 'stopped', reason: 'wrong_writer' })
+      expect(calls.submit).toBe(0)
       expect(moved).toBe(BigInt(0))
     })
 
@@ -236,7 +276,7 @@ for (const { kind, keyId } of KINDS) {
       expect(centsToBaseUnits(CENTS, pressed)).toBe(BigInt(82_454_505))
       expect(outcome).toMatchObject({
         kind: 'stopped',
-        reason: 'price_out_of_bounds',
+        reason: 'below_limit',
       })
       expect(calls.prepare).toBe(1)
       expect(calls.submit).toBe(0)
