@@ -3,11 +3,57 @@
  * runtime, so the signed-out offer (`convex/practiceOffer.ts`) reads the
  * same rules as the grants.
  */
-import { StrKey } from '@stellar/stellar-sdk'
+import { BASE_FEE, StrKey } from '@stellar/stellar-sdk'
 import { assertBackendTestnet } from './networkGuard'
 import { refuse } from './sponsor/policy'
 
 export type EnvLike = Record<string, string | undefined>
+
+/**
+ * Resource fee cap per grant, checked against the simulation's
+ * `minResourceFee`. Measured on testnet on 30 November 2026 with the Tab of
+ * the current contract set, on eight sent `grant_session` calls and 26
+ * simulations, as the envelope's resource fee: 3,503,586 for the first grant
+ * after the Tab's deploy and up to 3,505,274 simulated, then 2,697,269 to
+ * 2,698,571 for each later one (the fees charged were 3,044,728 and 2,343,583
+ * to 2,344,714). A `grant_gift` that only registers a new key simulated at
+ * 643,291 for each of eight readers (not sent). Rent is 86 to 99% of the
+ * fee charged: a grant writes five new persistent entries for the
+ * reader, each kept for 120 days (`TTL_EXTEND_TO`), and a call that finds
+ * the Tab's instance under 30 days left also extends the instance and its
+ * code. The cap is the highest measured figure plus about 40%, for the rent
+ * rate, which changes with the network's state size. At this cap a grant
+ * costs the treasury at most 0.50001 XLM (cap plus the inclusion fee), and
+ * that much is committed against the day's fee budget until the grant is
+ * closed (`practiceStore.reserve`).
+ */
+export const GRANT_FEE_CAP = BigInt(5_000_000)
+
+/** What one grant that signs commits against the day's fee budget. */
+export const GRANT_FEE_COMMIT = GRANT_FEE_CAP + BigInt(BASE_FEE)
+
+/**
+ * Whether a grant fee commitment fits the day's fee budget, for everyone.
+ * A first grant may use the whole budget. Later grants (a daily gift, a new
+ * or renewed key) may together commit at most half of it, so they never
+ * leave the day's first grants less than half: an account renewing keys,
+ * or a few opened accounts, cannot use the newcomers' share. The signed-out
+ * offer (`practiceOffer.ts`) and `practiceStore.reserve` both check it.
+ */
+export function feeBudgetAllows(o: {
+  /** True for a first grant (`kind: 'session'`). */
+  first: boolean
+  /** Fees committed today by every grant. */
+  committed: bigint
+  /** Fees committed today by later grants (`gift` and `key`). */
+  laterCommitted: bigint
+  /** This grant's commitment. */
+  fee: bigint
+  budget: bigint
+}): boolean {
+  if (o.committed + o.fee > o.budget) return false
+  return o.first || o.laterCommitted + o.fee <= o.budget / BigInt(2)
+}
 
 /** The Tab's `MAX_GRANT_KEY_LIFETIME`: a granted key lives at most 7 days. */
 const MAX_KEY_DAYS = 7

@@ -6,11 +6,11 @@
  *
  * Public reads read only the copy tables, which change once a day and hold
  * only public figures (`convex/lib/counts/public.ts`): a count with its
- * label, a line or an article only from two contributors, an article's
- * whole dollars, and no cents. A tip never changes anything a public read
- * returns at the moment it is made. Two copies never name a figure below two
- * contributors; above that, their change can still show one tip's amount to
- * the dollar (`convex/lib/counts/public.ts` lists what it shows).
+ * label, a line or an article only from two contributors, and no amount. A
+ * tip never changes anything a public read returns at the moment it is made.
+ * Two copies never name a figure below two contributors; above that, their
+ * change can still show that someone tipped (`convex/lib/counts/public.ts`
+ * lists what it shows).
  */
 import { v, type Infer } from 'convex/values'
 import { internal } from './_generated/api'
@@ -58,9 +58,9 @@ const resultValidator = v.object({
 
 /**
  * A published article's public tip figure as of the last daily copy: a
- * count with its `label` (`readers` or `tips`), and `dollars`, whole
- * dollars tipped. No cents. Null when the last copy holds no figure for it
- * (fewer than two contributors), and for an unpublished or missing article.
+ * count with its `label` (`readers` or `tips`). No amount. Null when the last
+ * copy holds no figure for it (fewer than two contributors), and for an
+ * unpublished or missing article.
  */
 export const article = query({
   args: { articleId: v.id('articles') },
@@ -69,7 +69,6 @@ export const article = query({
     v.object({
       label: v.union(v.literal('tips'), v.literal('readers')),
       count: v.number(),
-      dollars: v.number(),
     })
   ),
   handler: async (ctx, args) => {
@@ -80,7 +79,7 @@ export const article = query({
       .withIndex('by_article', (q) => q.eq('articleId', args.articleId))
       .unique()
     if (!copy) return null
-    return { label: copy.label, count: copy.count, dollars: copy.dollars }
+    return { label: copy.label, count: copy.count }
   },
 })
 
@@ -201,10 +200,11 @@ async function snapshotArticle(
     copy &&
     copy.label === pub.label &&
     copy.count === pub.count &&
-    copy.dollars === pub.dollars
+    copy.dollars === undefined
   )
     return false
-  if (copy) await ctx.db.patch(copy._id, { ...pub, day })
+  // A row copied before amounts left the figure loses its `dollars` here.
+  if (copy) await ctx.db.patch(copy._id, { ...pub, dollars: undefined, day })
   else
     await ctx.db.insert('articleTipSnapshots', {
       articleId: stats.articleId,

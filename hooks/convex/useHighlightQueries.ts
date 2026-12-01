@@ -18,28 +18,3 @@ export function useUserHighlightsQuery(userId: Id<'users'> | undefined) {
     userId ? { userId } : 'skip'
   )
 }
-
-export function useArticleHighlightTipStats(
-  articleId: Id<'articles'>,
-  opts?: { sinceMs?: number }
-) {
-  return useQuery(api.highlightTips.getArticleStats, {
-    articleId,
-    sinceMs: opts?.sinceMs,
-  })
-}
-
-export function useArticleHighlightTipStatsOptional(
-  articleId: Id<'articles'> | undefined,
-  opts?: { sinceMs?: number }
-) {
-  return useQuery(
-    api.highlightTips.getArticleStats,
-    articleId
-      ? {
-          articleId,
-          sinceMs: opts?.sinceMs,
-        }
-      : 'skip'
-  )
-}

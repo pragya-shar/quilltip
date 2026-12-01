@@ -15,7 +15,8 @@
  *   below the Tab's minimum deposit;
  * - no open practice alert;
  * - a current price, and room for one gift in today's budget, the total
- *   budget and one reader's caps.
+ *   budget and one reader's caps, and for one first grant's fee in today's
+ *   fee budget (`feeBudgetAllows`, as `practiceStore.reserve` checks it).
  * - signed in: the reader has not had a first grant yet (one that did not
  *   fail), since a first grant comes once per account.
  * Anything else is `none`, with `giftCents` null. The answers it can still
@@ -31,8 +32,13 @@ import { query, type QueryCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { settlementOff } from './lib/chain/tabReadiness'
 import { tokensFor } from './lib/practiceTokens'
-import { practiceConfig, type EnvLike } from './lib/practiceConfig'
-import { currentTotal, dayRow } from './lib/practiceTotals'
+import {
+  GRANT_FEE_COMMIT,
+  feeBudgetAllows,
+  practiceConfig,
+  type EnvLike,
+} from './lib/practiceConfig'
+import { currentTotal, dayFees, dayRow } from './lib/practiceTotals'
 import { isRegistrationOpen } from './passkeys'
 import { openAlerts, utcDay } from './practiceStore'
 import { signerReadinessRows } from './sponsorStore'
@@ -59,7 +65,7 @@ export function practiceOffer(env: EnvLike): PracticeOffer {
   return { mode: 'grant', giftCents }
 }
 
-/** The stored state: readiness, alerts, the price and the budgets. */
+/** The stored state: readiness, alerts, the price and the budgets, fees too. */
 async function stateAllows(
   ctx: QueryCtx,
   env: EnvLike,
@@ -81,11 +87,19 @@ async function stateAllows(
   // A newcomer has had nothing yet, so one reader's caps refuse only a gift
   // above the daily cap; the settings hold the daily cap at most the total.
   if (gift > cfg.readerDailyStroops) return false
-  const day = await dayRow(ctx, utcDay(now))
+  const dayKey = utcDay(now)
+  const day = await dayRow(ctx, dayKey)
   const today = day ? BigInt(day.givenStroops) : BigInt(0)
   if (today + gift > cfg.dailyBudgetStroops) return false
   if ((await currentTotal(ctx)) + gift > cfg.totalBudgetStroops) return false
-  return true
+  // The first grant signs, so it commits its fee: a spent fee budget would
+  // refuse it with `PRACTICE_BUSY` after the account was made.
+  return feeBudgetAllows({
+    first: true,
+    ...(await dayFees(ctx, dayKey)),
+    fee: GRANT_FEE_COMMIT,
+    budget: cfg.dailyFeeBudgetStroops,
+  })
 }
 
 /** True when the signed-in reader already has a first grant that did not fail. */

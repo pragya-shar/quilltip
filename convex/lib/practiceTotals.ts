@@ -123,23 +123,45 @@ export async function addGiven(ctx: MutationCtx, day: string, delta: bigint) {
   await ctx.db.patch(total._id, { givenStroops: all })
 }
 
-/** Grant fees committed on `day`, in stroops. */
-export async function dayFees(ctx: QueryCtx, day: string): Promise<bigint> {
+/**
+ * Grant fees committed on `day`, in stroops: by every grant, and by later
+ * grants (`gift` and `key`) alone, which `feeBudgetAllows` holds to half.
+ */
+export async function dayFees(
+  ctx: QueryCtx,
+  day: string
+): Promise<{ committed: bigint; laterCommitted: bigint }> {
   const row = await dayRow(ctx, day)
-  return row?.feeStroops ? BigInt(row.feeStroops) : BigInt(0)
+  return {
+    committed: BigInt(row?.feeStroops ?? '0'),
+    laterCommitted: BigInt(row?.laterFeeStroops ?? '0'),
+  }
 }
 
 /**
  * Adds `delta` (negative to release) to the grant fees committed on `day`,
- * never below zero.
+ * and to the later grants' share unless the grant is a first grant; never
+ * below zero.
  */
-export async function addDayFees(ctx: MutationCtx, day: string, delta: bigint) {
+export async function addDayFees(
+  ctx: MutationCtx,
+  day: string,
+  delta: bigint,
+  kind: string
+) {
   const row = await dayRow(ctx, day)
-  const next = (row?.feeStroops ? BigInt(row.feeStroops) : BigInt(0)) + delta
-  const feeStroops = (next < BigInt(0) ? BigInt(0) : next).toString()
-  if (row) await ctx.db.patch(row._id, { feeStroops })
-  else
-    await ctx.db.insert('practiceDays', { day, givenStroops: '0', feeStroops })
+  const add = (was: string | undefined) => {
+    const next = BigInt(was ?? '0') + delta
+    return (next < BigInt(0) ? BigInt(0) : next).toString()
+  }
+  const fees = {
+    feeStroops: add(row?.feeStroops),
+    ...(kind !== 'session'
+      ? { laterFeeStroops: add(row?.laterFeeStroops) }
+      : {}),
+  }
+  if (row) await ctx.db.patch(row._id, fees)
+  else await ctx.db.insert('practiceDays', { day, givenStroops: '0', ...fees })
 }
 
 /**
