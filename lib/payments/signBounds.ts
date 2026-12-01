@@ -10,7 +10,8 @@
  *   network's native asset contract, committed per network
  *   (lib/payments/tokenSetting.ts).
  * - The amount: at most 1.1 times (`AMOUNT_SLACK_TENTHS`) the reader's cents at that
- *   checked price.
+ *   checked price, and at least that amount divided by 1.1: a prepare priced
+ *   far above the press's price names too little for the press.
  * - The writer: the payout address the article page was rendered with.
  *
  * The amount and the writer are checked against the prepared tip in
@@ -197,6 +198,14 @@ export function maxAmountFor(cents: Cents, priceUsd: number): bigint {
   return (estimate * AMOUNT_SLACK_TENTHS) / BigInt(10)
 }
 
+/** The least a prepared tip of `cents` may name, at the checked price: the
+ * same slack the other way, so the price at the prepare is within 1.1
+ * times the press's price in both directions. */
+export function minAmountFor(cents: Cents, priceUsd: number): bigint {
+  const estimate = centsToBaseUnits(cents, priceUsd)
+  return (estimate * BigInt(10)) / AMOUNT_SLACK_TENTHS
+}
+
 export type SignRefusal = 'price_out_of_bounds' | 'wrong_token' | 'wrong_writer'
 
 /** For the report only; the reader sees the refusal's shared words. */
@@ -225,7 +234,9 @@ export function signingBounds(
   build: { tokenContractId: string | undefined },
   memory: PriceMemory | null,
   now: number
-): { refused: SignRefusal } | { maxAmount: bigint; writer: string } {
+):
+  | { refused: SignRefusal }
+  | { maxAmount: bigint; minAmount: bigint; writer: string } {
   if (!build.tokenContractId || entry.priceToken !== build.tokenContractId)
     return { refused: 'wrong_token' }
   if (entry.priceUsd === undefined) return { refused: 'price_out_of_bounds' }
@@ -234,6 +245,7 @@ export function signingBounds(
   if (!entry.payTo) return { refused: 'wrong_writer' }
   return {
     maxAmount: maxAmountFor(entry.amountCents, entry.priceUsd),
+    minAmount: minAmountFor(entry.amountCents, entry.priceUsd),
     writer: entry.payTo,
   }
 }
