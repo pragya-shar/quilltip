@@ -203,7 +203,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Install Chromium and WebKit
-        timeout-minutes: 13
+        timeout-minutes: 16
         run: bash scripts/ci/install-playwright-browsers.sh chromium webkit
 
       - name: Build
@@ -283,8 +283,8 @@ jobs:
   perf-budget:
     name: Page-load Budget
     runs-on: ubuntu-latest
-    # 20 for the checks, plus up to 13 for the browser install's retries.
-    timeout-minutes: 33
+    # 20 for the checks, plus up to 16 for the browser install's retries.
+    timeout-minutes: 36
     permissions:
       contents: read
     needs: changes
@@ -304,7 +304,7 @@ jobs:
 
       # WebKit for the no-script reading check.
       - name: Install Chromium and WebKit
-        timeout-minutes: 13
+        timeout-minutes: 16
         run: bash scripts/ci/install-playwright-browsers.sh chromium webkit
 
       # Fixture data from a local stand-in (scripts/perf/convex-fixture.ts);
@@ -590,8 +590,8 @@ jobs:
     runs-on: ubuntu-latest
     # Per shard; the longest shard took about 9 minutes on 0472be1a. The
     # one job that runs every suite when there is no plan takes about 45.
-    # Each limit includes up to 13 minutes for the browser install's retries.
-    timeout-minutes: ${{ matrix.shard == 'all' && 88 || 28 }}
+    # Each limit includes up to 16 minutes for the browser install's retries.
+    timeout-minutes: ${{ matrix.shard == 'all' && 91 || 31 }}
     permissions:
       contents: read
     needs: changes
@@ -614,7 +614,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Install Playwright browsers
-        timeout-minutes: 13
+        timeout-minutes: 16
         env:
           SHARD_BROWSERS: ${{ matrix.browsers }}
         run: |
@@ -720,8 +720,8 @@ jobs:
   e2e-auth:
     name: Playwright (local auth)
     runs-on: ubuntu-latest
-    # 20 for the suite, plus up to 13 for the browser install's retries.
-    timeout-minutes: 33
+    # 20 for the suite, plus up to 16 for the browser install's retries.
+    timeout-minutes: 36
     permissions:
       contents: read
     needs: changes
@@ -739,7 +739,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Install Playwright browsers
-        timeout-minutes: 13
+        timeout-minutes: 16
         run: bash scripts/ci/install-playwright-browsers.sh chromium webkit
 
       - name: Sign in from protected routes (WebKit and Chromium, phone)

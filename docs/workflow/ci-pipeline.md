@@ -190,10 +190,11 @@ from `import.meta.url`, a template `import()`, a child process.
   that shard's 15 minutes. `@surfaces` then leaves it out; `add-money` is one.
 - Linux jobs install browsers with `scripts/ci/install-playwright-browsers.sh`:
   the system packages, then the browsers, each with at most three tries of a
-  limited length. The step is limited to 13 minutes, and a job that installs
-  browsers has 13 more minutes than its checks need (a shard 28 in place of
-  15), so a slow package mirror does not take the tests' time. The step passes
-  only when both installs pass.
+  limited length, and finishes interrupted package installs before a later
+  system-packages try. The step is limited to 16 minutes, and a job that
+  installs browsers has 16 more minutes than its checks need (a shard 31 in
+  place of 15), so a slow package mirror does not take the tests' time. The
+  step passes only when both installs pass.
 
 ## Run the same steps locally
 
