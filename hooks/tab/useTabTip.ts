@@ -13,7 +13,7 @@
  * The client never decides a tip is settled: the receipt status from
  * `tabActivity.getMyTabTips` does.
  */
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { refusalFromTabError, type TabRefusal } from '@/lib/payments/failures'
 import type { ProgressSource } from '@/lib/payments/ui-state'
 import { commitAcceptedTip, signTabTip } from '@/lib/stellar/v2/tab'
@@ -68,35 +68,38 @@ export function useTabTip(target: TabTipTarget) {
   const services = useTabServices()
   const reader = useReaderTab(services)
   const availability = availabilityOf(reader, target)
-  const [state, setStateNow] = useState<TabTipState>({ phase: 'idle' })
-  const busy = useRef(false)
+  const [held, setStateNow] = useState<TabTipState>({ phase: 'idle' })
+  /** The run that holds the button: an earlier reader's never blocks. */
+  const busy = useRef<number | null>(null)
   const readerRef = useRef(reader)
   readerRef.current = reader
-  // Another reader (or nobody) signed in: the earlier reader's tip shows
-  // nothing here, and its later steps write nothing (`run` below).
+  // Another reader signed in: the earlier reader's tip shows nothing here,
+  // and its later steps write nothing. The run number changes with the
+  // committed state only; `run` follows it once committed. No reader for a
+  // moment (the sign-in lapsing) hides the tip's state and keeps it.
   const address = reader.access.address
-  const run = useRef(0)
-  const [owner, setOwner] = useState(address)
-  if (owner !== address) {
-    setOwner(address)
+  const [owner, setOwner] = useState({ address, run: 0 })
+  if (address !== null && address !== owner.address) {
+    setOwner({ address, run: owner.run + 1 })
     setStateNow({ phase: 'idle' })
-    run.current += 1
   }
+  const shown = address !== null && address === owner.address
+  const state: TabTipState = shown ? held : { phase: 'idle' }
+  const run = useRef(owner.run)
+  useLayoutEffect(() => {
+    run.current = owner.run
+  }, [owner.run])
 
   const send = useCallback(
     async (amountCents: number) => {
       const current = availabilityOf(readerRef.current, target)
-      if (busy.current || current.kind !== 'ready') return null
-      const address = readerRef.current.access.address!
       const mine = run.current
+      if (busy.current === mine || current.kind !== 'ready') return null
+      const address = readerRef.current.access.address!
       const setState = (next: TabTipState) => {
-        if (
-          run.current === mine &&
-          readerRef.current.access.address === address
-        )
-          setStateNow(next)
+        if (run.current === mine) setStateNow(next)
       }
-      busy.current = true
+      busy.current = mine
       setState({ phase: 'running', step: 'preparing' })
       try {
         const signing = services.signingDeps(address)
@@ -122,7 +125,7 @@ export function useTabTip(target: TabTipTarget) {
         if (outcome.kind === 'stopped') void readerRef.current.device.refresh()
         return outcome
       } finally {
-        busy.current = false
+        if (busy.current === mine) busy.current = null
       }
     },
     [services, target]
