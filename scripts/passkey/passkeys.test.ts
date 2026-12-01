@@ -39,6 +39,8 @@ import {
   WALLET_LINKED,
 } from '../../convex/passkeyAccountStore'
 import { hasPasskeyAccount } from '../../convex/lib/passkey/accountOf'
+import { readV2Config } from '../../lib/stellar/v2/config'
+import { scopeOnThisNetwork } from '../../components/newcomer/live/keyScope'
 import {
   createCredential,
   getAssertion,
@@ -2004,6 +2006,30 @@ describe('the account address', () => {
       // Not a receiving address: the user has none yet.
       const user = await t.run((ctx) => ctx.db.get(made.userId))
       expect(user?.stellarAddress).toBeUndefined()
+    })
+
+    it("is the first tip's scope on a testnet build, and no scope on another network's build", async () => {
+      const t = newTest()
+      const made = await createAccount(t)
+      const row = await rowFor(t, made.userId)
+      const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+      const served = (await as.query(api.passkeys.myPasskey, {}))?.account
+        ?.keyScope
+      // The passphrase each build signs with, from its own settings.
+      const testnet = readV2Config({
+        network: 'TESTNET',
+        convexUrl: 'https://quiet-fox-123.convex.cloud',
+      }).passphrase
+      const local = readV2Config({
+        network: 'LOCAL',
+        rpcUrl: 'http://127.0.0.1:8000/soroban/rpc',
+        convexUrl: 'http://127.0.0.1:3210',
+      }).passphrase
+      expect(scopeOnThisNetwork(served, testnet)).toEqual({
+        contractId: row!.account!.contractId,
+        network: PASSPHRASE,
+      })
+      expect(scopeOnThisNetwork(served, local)).toBeNull()
     })
 
     it('follows the address when the account is given a new one', async () => {

@@ -780,9 +780,15 @@ export function PaymentsEngine() {
   }, [waitingSends, queue, userId, pair, outbox])
 
   const send = useCallback<
-    (target: TipTarget, cents: Cents, meta: TipMeta, requestId: string) => void
+    (
+      target: TipTarget,
+      cents: Cents,
+      meta: TipMeta,
+      requestId: string,
+      pressPriceUsd?: number
+    ) => void
   >(
-    (target, cents, meta, requestId) => {
+    (target, cents, meta, requestId, pressPriceUsd) => {
       // Never for a pair the session token does not name now. Its callers
       // (a controller's tip() and a taken tap) check this first; this is
       // the net under them, so the outbox never holds an entry made under
@@ -805,8 +811,14 @@ export function PaymentsEngine() {
         passage: target.kind === 'passage' ? target.passage : null,
         amountCents: cents,
         estimate: centsToBaseUnits(cents, price).toString(),
+        // A press made earlier than this send (a first tip) is judged at
+        // its own price: the signer's floor, ceiling and price check read
+        // this, so a price that moved since the press is never signed.
         ...('usd' in priced
-          ? { priceUsd: priced.usd, priceToken: priced.contractId }
+          ? {
+              priceUsd: pressPriceUsd ?? priced.usd,
+              priceToken: priced.contractId,
+            }
           : {}),
         ...(payTo ? { payTo } : {}),
         createdAt: Date.now(),
@@ -1265,14 +1277,19 @@ export function PaymentsEngine() {
     })
   }, [registrations, entries, recent, pair, setTipState]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Job reports move a control from sending or checking to its end.
+  // Job reports move a control from sending or checking to its end. A
+  // press refused because the price rose before its prepare ends as the
+  // price pause met at that press while tips are paused here (`onJob`).
+  // The session that moved the price reaches this engine before the
+  // prepare's answer, so the pause is current when the refusal comes.
+  const pricePaused = pausedUntil !== null
   useEffect(() => {
     setTipState((all) => {
       let changed = false
       const next = { ...all }
       for (const [id, t] of Object.entries(all)) {
         if (!awaitsJob(t.phase)) continue
-        const moved = onJob(t.phase, jobs[t.phase.requestId])
+        const moved = onJob(t.phase, jobs[t.phase.requestId], pricePaused)
         if (moved !== t.phase) {
           next[id] = { ...t, phase: moved }
           changed = true
@@ -1280,7 +1297,7 @@ export function PaymentsEngine() {
       }
       return changed ? next : all
     })
-  }, [jobs, pair, setTipState])
+  }, [jobs, pair, pricePaused, setTipState])
 
   const sendRef = useRef(send)
   sendRef.current = send
@@ -1357,7 +1374,7 @@ export function PaymentsEngine() {
           ...all,
           [id]: { phase, chosen: all[id]?.chosen ?? null },
         }))
-      const tip = async () => {
+      const tip = async (options?: { pressPriceUsd?: number }) => {
         // The engine's own check, whoever holds this controller.
         if (!paymentsStore.bound(pair)) return
         paymentsStore.clearMissed(id)
@@ -1388,7 +1405,13 @@ export function PaymentsEngine() {
         )
         setPhase(decision.phase)
         if (decision.send)
-          sendRef.current(reg.target, cents, reg.meta, requestId)
+          sendRef.current(
+            reg.target,
+            cents,
+            reg.meta,
+            requestId,
+            options?.pressPriceUsd
+          )
       }
       out[id] = {
         // What this controller sends for: a control can tell a controller

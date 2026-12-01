@@ -152,10 +152,28 @@ export const firstTip = {
       id,
       articleId: state.articleId,
       ...(state.detail ? { detail: state.detail } : {}),
+      ...(state.about ? { about: state.about } : {}),
     })
     if (handedTimer) clearTimeout(handedTimer)
     handedTimer = setTimeout(() => firstTip.settled(id), HANDED_LIMIT_MS)
     return true
+  },
+  /** The signer refused the handed tip at its press's price (the price
+   * moved since the press): nothing was signed. It ends as not sent, and
+   * the account stays ready for an ordinary press at the new price. */
+  notSigned(id: string) {
+    const state = firstTipState.get()
+    if (state.phase !== 'handed' || state.id !== id) return
+    if (handedTimer) clearTimeout(handedTimer)
+    handedTimer = null
+    set({
+      phase: 'refused',
+      id,
+      articleId: state.articleId,
+      notSent: true,
+      unconfirmed: true,
+      ...(state.about ? { about: state.about } : {}),
+    })
   },
   /** The bar's controller accepted it (Sent) or refused it. */
   settled(id: string) {
@@ -182,8 +200,10 @@ export const firstTip = {
       id,
       articleId: state.articleId,
       notSent: true,
-      // Ended while the account opened: whether it opened is not known.
-      ...(state.phase === 'opening' ? { unconfirmed: true as const } : {}),
+      // Nothing was signed: said as "The tip was not sent. You were not
+      // charged.", whether the account was still opening (it may not be
+      // known to have opened) or ready.
+      unconfirmed: true,
       ...(state.about ? { about: state.about } : {}),
     })
   },

@@ -15,6 +15,7 @@ import { tipAmount } from '@/lib/payments/money'
 
 const CLASSES: Record<string, string> = {
   STOPPED_above_limit: 'retry',
+  STOPPED_below_limit: 'retry',
   STOPPED_price_out_of_bounds: 'pause',
   STOPPED_key_missing: 'device',
   STOPPED_key_unusable: 'device',
@@ -75,6 +76,28 @@ describe('the control after a stop', () => {
     expect(ended).toMatchObject({ phase: 'failed' })
     expect('final' in ended && ended.final).toBeFalsy()
   })
+
+  it('a press refused because the price rose before its prepare is the pause met at that press only while tips are paused', () => {
+    const rose = { status: 'failed' as const, code: 'STOPPED_below_limit' }
+    expect(onJob(sending, rose)).toEqual({
+      phase: 'failed',
+      code: 'STOPPED_below_limit',
+      amount: sending.amount,
+      requestId: sending.requestId,
+    })
+    expect(onJob(sending, rose, true)).toEqual({
+      phase: 'failed',
+      code: 'STOPPED_price_out_of_bounds',
+      amount: sending.amount,
+      requestId: sending.requestId,
+    })
+    // Any other code is shown as it came, paused or not.
+    for (const code of [...Object.keys(CLASSES), 'TAB_STALE_PREPARE'])
+      if (code !== 'STOPPED_below_limit')
+        expect(onJob(sending, { status: 'failed', code }, true)).toEqual(
+          onJob(sending, { status: 'failed', code })
+        )
+  })
 })
 
 describe('a final refusal', () => {
@@ -94,6 +117,7 @@ describe('the edges of the classes', () => {
   it('a retry, pause or device stop is never final', () => {
     for (const code of [
       'STOPPED_above_limit',
+      'STOPPED_below_limit',
       'STOPPED_price_out_of_bounds',
       'STOPPED_key_missing',
     ])

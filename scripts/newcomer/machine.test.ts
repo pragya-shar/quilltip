@@ -112,6 +112,8 @@ function rig(
         perTip: gift,
       })
     ),
+    // XLM's price at the press, USD.
+    notePress: async () => 0.12,
     createPasskey: vi.fn(
       async (): Promise<CreatedPasskey> => ({
         passkey: 'pk',
@@ -505,6 +507,88 @@ describe('one press, at most one account, one grant request, one tip', () => {
   })
 })
 
+describe("the press's price goes with the ready tip", () => {
+  const ready = () => {
+    const state = firstTip.get()
+    return state.phase === 'ready' ? state.priceUsd : state.phase
+  }
+
+  it("the ready tip carries XLM's price at the press", async () => {
+    const r = rig({ notePress: vi.fn(async () => 0.2) })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect(ready()).toBe(0.2)
+  })
+
+  it('no price could be read at the press: never handed, not sent and not charged', async () => {
+    const r = rig({ notePress: vi.fn(async () => null) })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect(firstTip.get()).toMatchObject({
+      phase: 'refused',
+      notSent: true,
+      unconfirmed: true,
+    })
+  })
+
+  it('Try again is a press of its own: its run is judged at its own price', async () => {
+    const notePress = vi
+      .fn()
+      .mockResolvedValueOnce(0.1)
+      .mockResolvedValueOnce(0.3)
+    const r = rig({
+      notePress,
+      openAccount: vi
+        .fn()
+        .mockRejectedValueOnce(new NewcomerError('network'))
+        .mockResolvedValueOnce({ account: 'acct' }),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    r.flow.retry()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({ presses: notePress.mock.calls.length, price: ready() }).toEqual({
+      presses: 2,
+      price: 0.3,
+    })
+  })
+
+  it('after a reload, "Sign in and tip" notes its own press', async () => {
+    // A passkey made before the reload whose answer was lost: the new page
+    // opens on its account, and the reader's press signs in with it.
+    const notePress = vi.fn(async () => 0.25)
+    const r = rig({
+      notePress,
+      prepare: vi.fn(
+        async (): Promise<Prepared> => ({
+          create: 'challenge-1',
+          mode: 'grant',
+          gift,
+          perTip: gift,
+          lost: { passkey: { lost: 'cred-1' } },
+        })
+      ),
+      signInWithPasskey: vi.fn(async () => ({ account: 'acct' })),
+    })
+    r.flow.open(one)
+    for (let i = 0; i < 2; i++) await flush()
+    expect(r.flow.retrySignsIn()).toBe(true)
+    expect(notePress).not.toHaveBeenCalled()
+    r.flow.retry()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({ presses: notePress.mock.calls.length, price: ready() }).toEqual({
+      presses: 1,
+      price: 0.25,
+    })
+  })
+})
+
 describe('the waits and their races', () => {
   it('the bar ends the opening tip (tipping went off there): the run writes no more of it, the slow words and ready included', async () => {
     const oa = manual<OpenedAccount>()
@@ -529,6 +613,23 @@ describe('the waits and their races', () => {
       at8: 'refused',
       after: { phase: 'refused', id, notSent: true, unconfirmed: true },
     })
+  })
+
+  it('an ended tip stays ended when the store goes idle (a reader change): the grant landing later writes nothing', async () => {
+    const oa = manual<OpenedAccount>()
+    const r = rig({ openAccount: oa.fn })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    const id = (firstTip.get() as { id: string }).id
+    firstTip.endedOff(id)
+    // Signed out in another tab: the store lets the end go.
+    firstTipWriter.set({ phase: 'idle' })
+    oa.calls[0]!.resolve({ account: 'acct', user: 'user-new' })
+    for (let i = 0; i < 6; i++) await flush()
+    await vi.advanceTimersByTimeAsync(SLOW_AFTER_MS)
+    expect(firstTip.get()).toEqual({ phase: 'idle' })
   })
 
   it('slow words at 8 s; past 30 s and for minutes after, still waiting, never refused', async () => {

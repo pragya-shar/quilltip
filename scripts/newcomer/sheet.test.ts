@@ -52,12 +52,25 @@ const answer = {
   support: () => 'yes' as 'yes' | 'in-app' | 'no',
   grantGift: async (): Promise<GiftResult> => ({ ok: true }),
   openAccount: async () => ({ account: 'a' }),
+  signIn: async (_passkey?: unknown): Promise<{ account: string }> => ({
+    account: 'a',
+  }),
+  nearby: false,
 }
+const createPasskey = vi.fn(async () => ({ passkey: 'pk' }))
+const signInWithPasskey = vi.fn((passkey: unknown) => answer.signIn(passkey))
 const services: NewcomerServices = {
   support: () => answer.support(),
   prepare: () => answer.prepare(),
-  createPasskey: async () => ({ passkey: 'pk' }),
+  // XLM's price at the press, USD.
+  notePress: async () => 0.12,
+  createPasskey,
   openAccount: () => answer.openAccount(),
+  signInWithPasskey: (passkey) =>
+    signInWithPasskey(passkey) as ReturnType<
+      NonNullable<NewcomerServices['signInWithPasskey']>
+    >,
+  nearbyPhone: () => answer.nearby,
   deviceKey: async () => ({ publicKey: 'dev', extractable: false }),
   grantGift: () => answer.grantGift(),
   registerGiftKey: async () => ({ ok: true }),
@@ -281,6 +294,18 @@ describe('true words on every view', () => {
         'Practice money could not be checked right now, so the tip was not sent.',
       buttons: ['Try again: tip $1', 'Keep reading'],
       asks: 2,
+    })
+  })
+
+  it('practice money not for this account: one final sentence, Keep reading only', async () => {
+    answer.grantGift = async () => ({ ok: false, reason: 'not-passkey' })
+    const el = await show(100)
+    await act(async () => pageFlow(services).create())
+    await settle()
+    expect({ notice: notice(el), buttons: buttons(el) }).toEqual({
+      notice:
+        'Practice money is not available for this account, so the tip was not sent.',
+      buttons: ['Keep reading'],
     })
   })
 
@@ -637,5 +662,81 @@ describe("the way to the first tip's article", () => {
       found: rule !== '',
       clamped: /clamp|ellipsis|overflow: hidden/.test(rule),
     }).toEqual({ found: true, clamped: false })
+  })
+})
+
+describe('recovery: the system passkey sheet closed while the account is known', () => {
+  /** The account's answer was lost twice, then Try again signs in with the
+   * passkey just made, and the system sheet is closed (or finds no
+   * passkey: the browser gives both the same answer). */
+  const closedInRecovery = async () => {
+    createPasskey.mockClear()
+    signInWithPasskey.mockClear()
+    // Earlier tests in this file set or remove it on the shared services.
+    services.signInWithPasskey = (passkey) =>
+      signInWithPasskey(passkey) as ReturnType<
+        NonNullable<NewcomerServices['signInWithPasskey']>
+      >
+    answer.openAccount = () => Promise.reject(new NewcomerError('network'))
+    answer.signIn = () => Promise.reject(new NewcomerError('account-elsewhere'))
+    const el = await show(100)
+    const flow = pageFlow(services)
+    await act(async () => flow.create())
+    await settle()
+    await act(async () => flow.retry())
+    await settle()
+    await act(async () => flow.retry())
+    await settle()
+    return { el, flow }
+  }
+
+  it('says the passkey was not used, offers Try again first, and the other device quietly', async () => {
+    const { el } = await closedInRecovery()
+    expect({
+      view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+      title: el.querySelector('h3')?.textContent,
+      notice: notice(el),
+      buttons: buttons(el),
+      fine: el.querySelector('.qt-newcomer__fine')?.textContent,
+      away: /not on this device/.test(text(el)),
+    }).toEqual({
+      view: 'account-elsewhere',
+      title: 'Your account is ready',
+      notice: 'Your passkey was not used, so nothing was sent.',
+      buttons: ['Try again', 'Keep reading'],
+      fine: 'If you saved it on another phone or computer, you can sign in there.',
+      away: false,
+    })
+  })
+
+  it('Try again opens the same passkey sign-in at once, and the same account sends the tip: no second account', async () => {
+    const { el } = await closedInRecovery()
+    answer.signIn = async () => ({ account: 'a' })
+    const again = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Try again'
+    )!
+    await act(async () => again.click())
+    await settle()
+    expect({
+      signIns: signInWithPasskey.mock.calls.map((call) => call[0]),
+      passkeysMade: createPasskey.mock.calls.length,
+    }).toEqual({
+      // The passkey made once, signed in with twice.
+      signIns: [{ passkey: 'pk' }, { passkey: 'pk' }],
+      passkeysMade: 1,
+    })
+  })
+
+  it('Sign in with a passkey opens sign-in, never the create-account form', async () => {
+    answer.nearby = true
+    const { el } = await closedInRecovery()
+    const { sheetStack } = await import('@/shell/sheetStack')
+    const opened = vi.spyOn(sheetStack, 'open')
+    const button = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Sign in with a passkey'
+    )!
+    await act(async () => button.click())
+    expect(opened.mock.calls.at(-1)?.[1]).toMatchObject({ mode: 'sign-in' })
+    opened.mockRestore()
   })
 })

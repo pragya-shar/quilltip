@@ -118,6 +118,8 @@ type TipBarProps = {
   /** One fine line under the dock's row (the writer page: where the tip
    * goes). */
   note?: ReactNode
+  /** Beside Keep for a chosen line (the article: Share). */
+  lineAction?: ReactNode
   /**
    * The bar is away from its article (the writer page's dock): no line
    * engine runs here to resume a signed-out tip, so sign-in carries no
@@ -158,6 +160,10 @@ const PRESS_GUARD_MS = 400
 /** How long the receipt peek stays above the bar. */
 const PEEK_MS = 6000
 
+/** A line's place in the text: the same line, whatever object carries it. */
+const lineKey = (line: ChosenLine | null) =>
+  line ? `${line.startOffset}:${line.endOffset}` : null
+
 /**
  * How long "Sent $1" stays before the bar returns to idle (the design's
  * `--qt-dur-sent`). Read it from the system's token when the system has
@@ -195,6 +201,14 @@ const CHECKING_WORDS = 'Checking your tip'
 /** The signer's stop for a press whose price moved out of bounds: the
  * price pause, met only at the press. */
 const PRICE_STOP = 'STOPPED_price_out_of_bounds'
+/** A press refused at its price before anything was signed: the price
+ * pause met at the press, or a prepare outside the most or the least that
+ * press allows (lib/payments/signBounds.ts). */
+const PRICE_REFUSALS = new Set([
+  PRICE_STOP,
+  'STOPPED_below_limit',
+  'STOPPED_above_limit',
+])
 
 /** The words after a press that waited too long for the money layer. */
 const MISSED_WORDS = 'Nothing sent. Tap to tip'
@@ -277,6 +291,7 @@ export function TipBar({
   resumeCeiling = null,
   holdBand = () => null,
   note = null,
+  lineAction,
   away = false,
   newcomerKit,
   closed = false,
@@ -344,6 +359,8 @@ export function TipBar({
       state.phase === 'offline' ||
       (state.phase === 'failed' && !checking && !state.final))
   const pausedAtPress = state.phase === 'failed' && state.code === PRICE_STOP
+  const priceRefused =
+    state.phase === 'failed' && PRICE_REFUSALS.has(state.code ?? '')
   const [pauseMet, setPauseMet] = useState(false)
   // The shell's store knows the session and the balance before the layer
   // loads, so the balance row does not wait for it.
@@ -468,7 +485,7 @@ export function TipBar({
   // press starts a new tip: until it has an id, no earlier one stands in.
   const lastRequest = useRef<string | null>(null)
   /** Sends through the controller, for the line captured at the press. */
-  const send = (line: ChosenLine | null) => {
+  const send = (line: ChosenLine | null, pressPriceUsd?: number) => {
     if (newTipsOff) return
     pressed.current = { passage: line, at: Date.now() }
     setPauseMet(false)
@@ -478,7 +495,7 @@ export function TipBar({
     waited.current = false
     setPeek(null)
     setPeekStays(false)
-    void tip.tip()
+    void tip.tip(pressPriceUsd === undefined ? undefined : { pressPriceUsd })
   }
   /** A press on the tip button, with the amount the button stated. */
   const press = (stated: { cents: number }) => {
@@ -566,6 +583,8 @@ export function TipBar({
   const [peek, setPeek] = useState<ReceiptProps | null>(null)
   // The peek of an end that waited: no timer clears it.
   const [peekStays, setPeekStays] = useState(false)
+  // The line the peek is for (null: the article).
+  const peekFor = useRef<string | null>(null)
   useEffect(() => {
     if (state.phase !== 'sent' || reported.current === state.requestId) return
     reported.current = state.requestId
@@ -582,6 +601,7 @@ export function TipBar({
       line: line?.text ?? null,
     })
     setPeekStays(waited.current)
+    peekFor.current = lineKey(line)
     waited.current = false
     // One report per request id; the callbacks are stable enough.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -613,15 +633,25 @@ export function TipBar({
     document.addEventListener('pointerdown', onTap, true)
     return () => document.removeEventListener('pointerdown', onTap, true)
   }, [peekStays])
-  // The reader acts: a new line chosen lets a staying peek go.
-  const peekLine = useRef(passage)
+  // The reader acts: another line chosen lets the peek go, timed or
+  // staying, and the row is that line's. The tipped line, still chosen or
+  // chosen again, and a line let go keep it. Nothing else ends it early:
+  // the Sent hold's end, a balance update or a first tip's end change
+  // neither the peek nor its row.
+  const peekLine = useRef(lineKey(passage))
   useEffect(() => {
-    if (passage && passage !== peekLine.current && peekStays) {
-      setPeek(null)
-      setPeekStays(false)
-    }
-    peekLine.current = passage
-  }, [passage, peekStays])
+    const key = lineKey(passage)
+    const before = peekLine.current
+    peekLine.current = key
+    if (!peek || key === null || key === before) return
+    if (key === peekFor.current) return
+    setPeek(null)
+    setPeekStays(false)
+  }, [passage, peek])
+  // The chosen line's row (Keep, the balance): while a peek shows, the
+  // dock's first row is the peek's, whatever the tip's phase, so it holds
+  // its full time and, once gone, never comes back.
+  const lineRow = !!passage && !locks && !peek
 
   // Where sign-in returns: the article, at the chosen line. A line is only
   // chosen in the browser, so this never differs from the server HTML.
@@ -801,6 +831,14 @@ export function TipBar({
 
   // The signed-in control. A taken press keeps the same button, with the
   // words it stated; one that waited too long says nothing was sent.
+  // A handed first tip refused at its press's price: its own note says the
+  // end. The refusal stays hidden until the control leaves it, also once
+  // the first tip's state has moved on (the reset may come a draw later).
+  const priceEndHidden = useRef(false)
+  if (state.phase !== 'failed') priceEndHidden.current = false
+  else if (FIRST_TIP && newcomer?.held && priceRefused)
+    priceEndHidden.current = true
+  const hidePriceEnd = priceRefused && priceEndHidden.current
   const label = passage ? 'Tip this line' : `Tip ${article.writer.firstName}`
   const shownAmount = tip.amount
     ? short(tip.amount)
@@ -814,35 +852,39 @@ export function TipBar({
         busy: boolean
         detail?: string
       } =
-    // Taken: the control as it was, amount button included, so nothing
-    // moves under the finger; the pressed look and aria-busy say it.
-    taken && (live || firstPaint.known)
-      ? state
-      : taken
-        ? { phase: 'other', words: label, amount: NO_AMOUNT, busy: false }
-        : (early.missed || tip.missed) && state.phase === 'idle'
-          ? {
-              phase: 'other',
-              words: MISSED_WORDS,
-              amount: shownAmount,
-              busy: false,
-            }
-          : !live && !firstPaint.known
-            ? // No amount known yet: the words alone.
-              { phase: 'other', words: label, amount: NO_AMOUNT, busy: false }
-            : checking && state.phase === 'failed'
-              ? // Not known yet: a status, not a button.
-                {
-                  phase: 'other',
-                  words: CHECKING_WORDS,
-                  amount: state.amount,
-                  busy: true,
-                }
-              : pausedAtPress
-                ? // The pause, said in the first row; nothing to try again.
-                  { phase: 'idle' }
-                : // A first tip keeps its pending words until it is sent.
-                  (FIRST_TIP && newcomer?.sending(state)) || state
+    // A handed first tip refused at its press's price: its own note says
+    // the end, and nothing offers to try again at another price.
+    hidePriceEnd
+      ? { phase: 'idle' }
+      : // Taken: the control as it was, amount button included, so nothing
+        // moves under the finger; the pressed look and aria-busy say it.
+        taken && (live || firstPaint.known)
+        ? state
+        : taken
+          ? { phase: 'other', words: label, amount: NO_AMOUNT, busy: false }
+          : (early.missed || tip.missed) && state.phase === 'idle'
+            ? {
+                phase: 'other',
+                words: MISSED_WORDS,
+                amount: shownAmount,
+                busy: false,
+              }
+            : !live && !firstPaint.known
+              ? // No amount known yet: the words alone.
+                { phase: 'other', words: label, amount: NO_AMOUNT, busy: false }
+              : checking && state.phase === 'failed'
+                ? // Not known yet: a status, not a button.
+                  {
+                    phase: 'other',
+                    words: CHECKING_WORDS,
+                    amount: state.amount,
+                    busy: true,
+                  }
+                : pausedAtPress
+                  ? // The pause, said in the first row; nothing to try again.
+                    { phase: 'idle' }
+                  : // A first tip keeps its pending words until it is sent.
+                    (FIRST_TIP && newcomer?.sending(state)) || state
   // While a first tip opens, the bar shows it as taken, not sent: its
   // amount, "Sending", and the wait's words, in both of the bar's places.
   // The view loads with the first tip (the sheet opens long before).
@@ -1184,11 +1226,19 @@ export function TipBar({
   // pause's own words (nothing sent, not charged), said once.
   const pauseWords = live?.pause
   useEffect(() => {
+    if (!priceRefused) return
+    // A handed first tip refused at its press's price: its own end says
+    // so ("not sent, not charged"), with no retry at another price; this
+    // reader is not paused, and the next press is an ordinary one.
+    if (FIRST_TIP && newcomer?.held) {
+      latestTip.current.reset()
+      return
+    }
     if (!pausedAtPress) return
     setPauseMet(true)
     if (pauseWords) setSaid(pauseWords.atPress)
     latestTip.current.reset()
-  }, [pausedAtPress, pauseWords])
+  }, [priceRefused, pausedAtPress, pauseWords])
   // The pause is said once when it begins here; nothing when it ends: the
   // button simply comes back, and words met at a press go with it.
   const wasPaused = useRef(paused)
@@ -1353,7 +1403,8 @@ export function TipBar({
             () => setHandedOver(true),
             setSaid,
             peek !== null,
-            newTipsOff
+            newTipsOff,
+            priceRefused
           )
         : null}
       {offSaid ? (
@@ -1364,7 +1415,7 @@ export function TipBar({
           {offSaid}
         </p>
       ) : null}
-      {passage && !locks ? (
+      {lineRow ? (
         <div className="qt-read__line-actions">
           <KeepButton
             kept={kept}
@@ -1377,6 +1428,7 @@ export function TipBar({
               signInWith('keep', signInHref(returnTo))
             }}
           />
+          {lineAction}
           {balanceOffered ? (
             inBalance
           ) : showsMoney ? (
@@ -1387,7 +1439,7 @@ export function TipBar({
       {/* Held for every reader who can tip here, whatever it holds now (a
           balance not read yet included), so nothing that comes into it
           changes the dock's height. */}
-      {!(passage && !locks) && (!signedOut || peek) ? (
+      {!lineRow && (!signedOut || peek) ? (
         // The dock's first row: the balance, the way to the balance sheet.
         // For its 6 s the receipt peek takes the balance's place in the
         // same cell, a cross-fade of the row's contents, so the dock keeps

@@ -62,6 +62,9 @@ const result = await Bun.build({
             ? { path: path.join(here, 'pocketSheets.ts') }
             : undefined
         )
+        build.onResolve({ filter: /^@convex-dev\/auth\/react$/ }, () => ({
+          path: path.join(system, 'auth-react.ts'),
+        }))
         build.onResolve({ filter: /^convex\/react$/ }, () => ({
           path: path.join(here, 'convex-react.ts'),
         }))
@@ -201,6 +204,8 @@ Bun.serve({
     if (url.pathname === '/api/mutations' && request.method === 'POST') {
       const mutation = await request.json()
       state.mutations.push(mutation)
+      // A shared line's code, in the share code alphabet.
+      if (mutation.name === 'shares:create') return json({ code: 'k7m2p9qa' })
       return json({ id: `h${state.mutations.length}` })
     }
     if (url.pathname === '/api/mutations') return json(state.mutations)

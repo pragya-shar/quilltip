@@ -11,7 +11,9 @@ vi.mock('@simplewebauthn/browser', () => ({
   startRegistration: (o: unknown) => startRegistration(o),
   startAuthentication: (o: unknown) => startAuthentication(o),
   WebAuthnError: class WebAuthnError extends Error {},
+  browserSupportsWebAuthn: () => librarySupports(),
 }))
+let librarySupports = () => true
 
 const {
   createCeremony,
@@ -463,6 +465,30 @@ describe('passkey ceremony', () => {
       failure: { kind: 'unsupported' },
     })
     expect(begin).not.toHaveBeenCalled()
+  })
+
+  it('WebAuthn here, but the library says it is not: no passkeys, never a failure, and no prompt', async () => {
+    // WebKit on Linux: PublicKeyCredential is an object, and the library
+    // checks for a function before any prompt.
+    vi.stubGlobal('window', {
+      location: { origin: 'http://localhost:4505' },
+      PublicKeyCredential: {},
+    })
+    librarySupports = () => false
+    try {
+      for (const kind of ['register', 'signIn'] as const) {
+        const c = ceremony(kind)
+        await c.prepare()
+        expect(await c.run()).toEqual({
+          ok: false,
+          failure: { kind: 'unsupported' },
+        })
+      }
+      expect(startRegistration).not.toHaveBeenCalled()
+      expect(startAuthentication).not.toHaveBeenCalled()
+    } finally {
+      librarySupports = () => true
+    }
   })
 
   it('reports a cancelled system sheet and sends nothing', async () => {

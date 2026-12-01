@@ -43,6 +43,9 @@ const fake = vi.hoisted(() => ({
     articleId: string
     amountCents: number
     passage: unknown
+    priceUsd?: number
+    priceToken?: string
+    payTo?: string
   }[],
 }))
 
@@ -148,6 +151,9 @@ vi.mock('@/lib/payments/live/signer', () => ({
         articleId: entry.articleId,
         amountCents: entry.amountCents,
         passage: entry.passage,
+        priceUsd: entry.priceUsd,
+        priceToken: entry.priceToken,
+        payTo: entry.payTo,
       })
       return new Promise(() => {})
     },
@@ -370,6 +376,61 @@ describe('PaymentsEngine tip()', () => {
     })
     expect(await settle()).toHaveLength(1)
     expect(paymentsStore.get().tips.control!.state.phase).toBe('sending')
+  })
+
+  it("a first tip's press price goes on its entry, and the signer's own bounds refuse a prepare at three times it", async () => {
+    vi.stubEnv('NEXT_PUBLIC_STELLAR_NETWORK', 'TESTNET')
+    const { buildTokenContractId } =
+      await import('../../lib/payments/tokenSetting')
+    const { signingBounds } = await import('../../lib/payments/signBounds')
+    const { centsToBaseUnits } = await import('../../lib/payments/money')
+    start()
+    // The session prices XLM at 3P: the price moved three times over
+    // since the press, which was made at P.
+    const now = 0.127328
+    const pressed = now / 3
+    const token = buildTokenContractId()!
+    const base = answers.of('balance:session', fake.user) as {
+      tokens: { contractId: string }[]
+    }
+    answers.overrides.set('balance:session', {
+      ...base,
+      tokens: base.tokens.map((t) => ({ ...t, contractId: token })),
+    })
+    paymentsStore.register('control', {
+      target: line('Line A', 0),
+      meta: { ...meta, payTo: 'GWRITER' },
+    })
+    await mountEngine()
+    const tip = await readyTip('control')
+    await act(async () => tip.tip({ pressPriceUsd: pressed }))
+    await vi.waitFor(() => expect(fake.sends).toHaveLength(1), {
+      timeout: 3000,
+    })
+    const entry = fake.sends[0]!
+    // What the real signer checks before it signs (lib/payments/live/
+    // signer.ts): the bounds of this entry, then the prepared amount
+    // against them. The server prepares at its price now, 3P.
+    const bounds = signingBounds(
+      {
+        amountCents: entry.amountCents,
+        priceUsd: entry.priceUsd,
+        priceToken: entry.priceToken,
+        payTo: entry.payTo,
+      },
+      { tokenContractId: token },
+      null,
+      Date.now()
+    )
+    const prepared = centsToBaseUnits(entry.amountCents, now)
+    expect({
+      priceUsd: entry.priceUsd,
+      signs:
+        'refused' in bounds
+          ? false
+          : prepared >= bounds.minAmount && prepared <= bounds.maxAmount,
+    }).toEqual({ priceUsd: pressed, signs: false })
+    vi.unstubAllEnvs()
   })
 
   it('sends nothing for a call while the tip is sending', async () => {

@@ -1,7 +1,8 @@
 /**
  * The Share sheet of a line (the sharing loop): the line, its writer and
  * article, Share and Copy link. The line gets its own address, `/p/<code>`,
- * made as the sheet opens. An article or a writer's page has no sheet: its
+ * made on the reader's first Share or Copy link press: opening the sheet
+ * makes nothing. An article or a writer's page has no sheet: its
  * Share calls `shareLink` from `@/system/shareLink` in the press. The body
  * is `sheets/ShareLine.tsx`.
  */
@@ -30,6 +31,14 @@ export function shareLineText(line: string, writerName: string): string {
   return `“${line}” ${writerName} on Quilltip`
 }
 
-/** How long the sheet waits for a line's code before it shares the
+/** How long a press waits for a line's code before it shares the
  * article's own link, with the line's anchor, instead. */
 export const SHARE_CODE_WAIT_MS = 1500
+
+/** Said when no address on this site can be made for the line (the code
+ * failed and the fallback would leave the site). */
+export const SHARE_LINE_NO_LINK = 'A link to this line cannot be made here.'
+
+/** Said when the browser refused a share that came after the wait for the
+ * line's address: the next press shares at once. */
+export const SHARE_LINE_AGAIN = 'The link is ready. Press Share again.'

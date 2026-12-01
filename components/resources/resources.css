@@ -62,6 +62,13 @@
   .qt-resource__body a {
     overflow-wrap: anywhere;
   }
+  /* A paragraph that holds one action (a mail address, a section's link):
+   * the link is a full tap target. */
+  .qt-resource__action a {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--qt-hit);
+  }
   .qt-resource__actions {
     display: flex;
     flex-wrap: wrap;

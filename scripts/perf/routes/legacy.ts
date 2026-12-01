@@ -66,8 +66,9 @@ export const LEGACY_PAGE_LOAD: readonly (PageLoadRoute & Served)[] = [
   },
 ]
 
-/** The four measured routes, and /guide, which uses Landing Syne at 500 and
- * Wallet Syne (the 600 file at every weight). */
+/** The four measured routes, and wallet practice, which uses Wallet Syne (the
+ * 600 file at every weight); /guide redirected there until Help & Support took
+ * that address. */
 export const LEGACY_FONT_FALLBACK: readonly ({
   name: string
   path: string
@@ -95,6 +96,12 @@ export const LEGACY_FONT_FALLBACK: readonly ({
     name: 'article',
     path: FIXTURE_ARTICLE_PATH,
     page: 'app/(legacy)/[username]/[slug]/page.tsx',
+    gateMovement: true,
+  },
+  {
+    name: 'wallet practice',
+    path: '/wallet/practice',
+    page: 'app/(legacy)/wallet/practice/page.tsx',
     gateMovement: true,
   },
 ]
