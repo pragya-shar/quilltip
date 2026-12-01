@@ -31,8 +31,20 @@ vi.mock('@/lib/addMoney/keyReservation', async (original) => {
   }
 })
 vi.mock('@/lib/addMoney/deviceKey', () => ({
-  deviceKeyStore: () => ({ list: async () => [], forget: async () => {} }),
-  deviceKeyFor: vi.fn(),
+  deviceKeyStore: () => ({
+    list: async () => [],
+    forget: async () => {},
+    // This browser still holds the key a grant was sent with.
+    getByPublicKey: async (_scope: unknown, publicKey: string) =>
+      publicKey === 'ab'.repeat(32)
+        ? { info: { publicKey, extractable: false } }
+        : null,
+  }),
+  // A key no grant was sent with.
+  deviceKeyFor: vi.fn(async () => ({
+    publicKey: 'cd'.repeat(32),
+    extractable: false,
+  })),
 }))
 vi.mock('@/lib/stellar/v2/tab/config', () => ({
   tabConfig: () => ({ tabContractId: 'CTAB', networkPassphrase: TESTNET }),
@@ -134,5 +146,28 @@ describe('the grant, when the page binds its key first', () => {
       await after.liveServices().grantGift({ devicePublicKey: KEY })
     ).toEqual({ ok: true })
     expect(again.convex.action).toHaveBeenCalledTimes(1)
+  })
+
+  it('Try again after no answer asks with the same key, on this page and after a reload', async () => {
+    const { live: m } = await load()
+    const c = convexWith(async () => {
+      throw new Error('fetch failed')
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    // The grant was sent with KEY and never answered.
+    await live.grantGift({ devicePublicKey: KEY }).catch(() => {})
+    const here = await live.deviceKey()
+    // The page is opened again: its storage keeps the sent key's note.
+    const storage = pages.current!.storage
+    pages.current!.close()
+    pages.current = { ...browser().open(), storage }
+    const { live: after } = await load()
+    after.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const reloaded = await after.liveServices().deviceKey()
+    expect({ here: here.publicKey, reloaded: reloaded.publicKey }).toEqual({
+      here: KEY,
+      reloaded: KEY,
+    })
   })
 })

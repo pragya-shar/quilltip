@@ -387,6 +387,26 @@ export function liveServices(): NewcomerServices {
       // tab's setup is met at the grant (its key setup), never twice.
       if (!reservation.locks() || !reservation.storage())
         throw new NewcomerError('failed', 'device')
+      // A grant this browser sent with a key, with no definite answer since
+      // (a refusal clears its note): that grant may have landed, so Try
+      // again, on this page or after a reload, asks with the same key, and
+      // the server answers that same grant. Never a second key for it.
+      const sentGrant = sentKeyRequests(
+        scope.tabContractId,
+        scope.readerAddress,
+        reservation.storage()
+      ).find((r) => r.hash.startsWith('grant:'))
+      if (sentGrant) {
+        const same = await deviceKeyStore().getByPublicKey(
+          scope,
+          sentGrant.publicKey
+        )
+        if (same)
+          return {
+            publicKey: same.info.publicKey,
+            extractable: same.info.extractable,
+          }
+      }
       return deviceKeyFor(
         scope,
         deviceKeyStore(),

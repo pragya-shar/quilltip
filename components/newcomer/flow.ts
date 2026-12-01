@@ -485,7 +485,8 @@ export function createFlow(deps: Deps) {
       while (gift.ok === 'pending') {
         if (id !== runId) return
         // Asked long enough: the bar never sent this tip, so "not sent" is
-        // true; Try again asks once more with the same key.
+        // true; Try again asks once more for the same grant, with the same
+        // key (the services' deviceKey reuses the key it was sent with).
         if (now() - startedAt > GRANT_ASK_LIMIT_MS) {
           unanswered = true
           break
