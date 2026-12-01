@@ -223,6 +223,10 @@ New modules:
   - Earnings follow the `authorEarnings` rules.
   - Article totals come from `chainArticles.totals`, which includes tips made
     outside the app.
+  - Since December 2026 the article and passage aggregates (`getArticleTips`,
+    `listArticleTips`, `getArticleTipStats`, and `highlightTips.getByHighlight`,
+    `getByArticle`, `getArticleStats`) are internal: they carry amounts, and
+    amounts stay private to the tipper's receipts and the writer's own reads.
   - `canTip` requires `chainArticles.REGISTERED`.
 - **`convex/articles.ts` `publishArticle`.** Computes `contentHash` from
   `canonicalArticleBytes`, and exposes the registration state.

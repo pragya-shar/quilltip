@@ -1810,7 +1810,8 @@ describe('getMintProgress', () => {
     await t.run(({ db }) =>
       db.patch(s.chainArticleId, { totals: { [TOKEN]: '120000000' } })
     )
-    expect(await progress(t, s)).toEqual({
+    // The article's author gets the figures.
+    expect(await progress(t, s, s.authorId)).toEqual({
       state: 'NOT_MINTED',
       network: 'TESTNET',
       articleId: s.articleId,
@@ -1827,11 +1828,27 @@ describe('getMintProgress', () => {
       configRefreshedAt: T0 - 60_000,
       chainArticleUpdatedAt: T0,
     })
+    // Signed out, or signed in as someone else: whether it is reached, and
+    // no amount of the article's.
+    for (const viewer of [null, s.collectorId]) {
+      expect(await progress(t, s, viewer)).toMatchObject({
+        state: 'NOT_MINTED',
+        threshold: '500000000',
+        total: null,
+        remaining: null,
+        reached: false,
+      })
+    }
     await t.run(({ db }) =>
       db.patch(s.chainArticleId, { totals: { [TOKEN]: '500000000' } })
     )
     expect(await progress(t, s, s.collectorId)).toMatchObject({
       state: 'NOT_MINTED',
+      total: null,
+      remaining: null,
+      reached: true,
+    })
+    expect(await progress(t, s, s.authorId)).toMatchObject({
       remaining: '0',
       reached: true,
     })
@@ -1855,7 +1872,7 @@ describe('getMintProgress', () => {
     )
     expect((await progress(t, s)).threshold).toBeNull()
     await t.run(({ db }) => db.patch(configId, { chainEpoch: EPOCH }))
-    expect(await progress(t, s)).toMatchObject({
+    expect(await progress(t, s, s.authorId)).toMatchObject({
       threshold: '500000000',
       total: '0',
       remaining: '500000000',
@@ -1872,7 +1889,7 @@ describe('getMintProgress', () => {
         totals: { [OTHER_TOKEN]: '900000000', [TOKEN]: '1' },
       })
     )
-    expect(await progress(t, s)).toMatchObject({
+    expect(await progress(t, s, s.authorId)).toMatchObject({
       thresholdToken: TOKEN,
       total: '1',
       remaining: '499999999',
@@ -1881,7 +1898,10 @@ describe('getMintProgress', () => {
     await t.run(({ db }) =>
       db.patch(s.chainArticleId, { totals: { [OTHER_TOKEN]: '900000000' } })
     )
-    expect(await progress(t, s)).toMatchObject({ total: '0', reached: false })
+    expect(await progress(t, s, s.authorId)).toMatchObject({
+      total: '0',
+      reached: false,
+    })
   })
 
   it('reports MINTED from the indexed row, with its owner', async () => {

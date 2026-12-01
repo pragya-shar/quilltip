@@ -187,5 +187,7 @@ export const practiceTables = {
     givenStroops: v.string(),
     /** Grant fees committed this UTC day (`PRACTICE_DAILY_FEE_BUDGET_STROOPS`). */
     feeStroops: v.optional(v.string()),
+    /** The part of `feeStroops` committed by later grants (`gift` and `key`). */
+    laterFeeStroops: v.optional(v.string()),
   }).index('by_day', ['day']),
 }

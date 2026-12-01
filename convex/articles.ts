@@ -88,10 +88,19 @@ const WRITER_NOTES_MAX_LENGTH = 5000
 const PUBLISH_RECEIVING_WALLET_ERROR =
   'Verify your receiving wallet before publishing so readers can tip this article'
 
-function stripWriterNotes<T extends { writerNotes?: string }>(
-  article: T
-): Omit<T, 'writerNotes'> {
-  const { writerNotes: _writerNotes, ...rest } = article
+/**
+ * An article row without its private fields: the writer's notes, and the
+ * stored tip total in USD. Readers see that an article was tipped, never how
+ * much; no client reads the total, so the writer's own reads drop it too.
+ */
+function withoutPrivateFields<
+  T extends { writerNotes?: string; totalTipsUsd?: number },
+>(article: T): Omit<T, 'writerNotes' | 'totalTipsUsd'> {
+  const {
+    writerNotes: _writerNotes,
+    totalTipsUsd: _totalTipsUsd,
+    ...rest
+  } = article
   return rest
 }
 
@@ -193,7 +202,7 @@ async function loadReadingRoomArticle(
     authors.set(article.authorId, await enrichWithUser(ctx, article.authorId))
   }
   return {
-    ...withShownCover(stripWriterNotes(article)),
+    ...withShownCover(withoutPrivateFields(article)),
     // Cards are public: only a finished upload (#679).
     ...storageForViewer(article, false),
     readTime: estimateArticleReadingMinutes(article.content),
@@ -399,7 +408,7 @@ export const listArticles = query({
     )
     const enrichedArticles = await Promise.all(
       slice.map(async (article) => ({
-        ...withShownCover(stripWriterNotes(article)),
+        ...withShownCover(withoutPrivateFields(article)),
         // Cards are public: only a finished upload (#679).
         ...storageForViewer(article, false),
         readTime: estimateArticleReadingMinutes(article.content),
@@ -765,20 +774,17 @@ export const getArticleBySlug = query({
     // Note: View count increment would need to be in a mutation
     // For now, we'll skip it in this query
 
-    // Get tips count
+    // The count of verified tips only: amounts stay private, to everyone.
     const tips = await ctx.db
       .query('tips')
       .withIndex('by_article', (q) => q.eq('articleId', article._id))
       .filter(verifiedTipFilter)
       .collect()
 
-    const tipStats = {
-      count: tips.length,
-      total: tips.reduce((sum, tip) => sum + tip.amountUsd, 0),
-    }
+    const tipStats = { count: tips.length }
 
     return {
-      ...withShownCover(stripWriterNotes(article)),
+      ...withShownCover(withoutPrivateFields(article)),
       ...storageForViewer(article, isOwner),
       author: {
         id: author._id,
@@ -861,8 +867,8 @@ export const getArticleById = query({
       // The author's editor reads the cover as stored; readers do not get
       // one from another host (#633).
       ...(isAuthor
-        ? stripWriterNotes(article)
-        : withShownCover(stripWriterNotes(article))),
+        ? withoutPrivateFields(article)
+        : withShownCover(withoutPrivateFields(article))),
       ...storageForViewer(article, isAuthor),
       ...(isAuthor ? { writerNotes: article.writerNotes } : {}),
       author: author

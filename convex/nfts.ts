@@ -18,6 +18,39 @@ function shownCover(article: Doc<'articles'>): string | undefined {
 }
 
 /**
+ * An NFT row as the public reads return it: named fields, without the tip
+ * amounts a row may carry (`totalTipsAtMint` on v1 rows, cents of the
+ * article's tips at mint; `totalAtMintBaseUnits` on v2 rows). Readers see
+ * that an article was tipped, never how much.
+ */
+function publicNft(nft: Doc<'articleNFTs'>) {
+  return {
+    _id: nft._id,
+    _creationTime: nft._creationTime,
+    articleId: nft.articleId,
+    tokenId: nft.tokenId,
+    contractAddress: nft.contractAddress,
+    metadataUrl: nft.metadataUrl,
+    mintedBy: nft.mintedBy,
+    currentOwner: nft.currentOwner,
+    ownerAddress: nft.ownerAddress,
+    txHash: nft.txHash,
+    chainVerifiedAt: nft.chainVerifiedAt,
+    network: nft.network,
+    chainEpoch: nft.chainEpoch,
+    chainArticleKey: nft.chainArticleKey,
+    minterAddress: nft.minterAddress,
+    mintEventId: nft.mintEventId,
+    mintLedger: nft.mintLedger,
+    ownerEventId: nft.ownerEventId,
+    tipThreshold: nft.tipThreshold,
+    mintedAt: nft.mintedAt,
+    updatedAt: nft.updatedAt,
+    ...versionFields(nft),
+  }
+}
+
+/**
  * Version label for NFT rows. v2 rows come from the article NFT contract;
  * every other row is a database-only v1 record (docs/architecture/v2/
  * 06-app-integration.md, section 6.9).
@@ -88,8 +121,7 @@ export const getNFTsByOwner = query({
         ])
 
         return {
-          ...nft,
-          ...versionFields(nft),
+          ...publicNft(nft),
           article: article
             ? {
                 id: article._id,
@@ -134,8 +166,7 @@ export const getNFTsByOwnerPaginated = query({
         ])
 
         return {
-          ...nft,
-          ...versionFields(nft),
+          ...publicNft(nft),
           article: article
             ? {
                 id: article._id,
@@ -220,13 +251,10 @@ export const getNFTByArticle = query({
       else if (tipAmount >= 1500) rarity = 'uncommon' // $15+
 
       return {
-        // Spread NFT data first to include _id and other fields
-        ...nft,
-        ...versionFields(nft),
+        ...publicNft(nft),
         // Add status fields
         isMinted: true as const,
         isEligible: true,
-        totalTips: totalTipsCents,
         tipThreshold: thresholdCents,
         owner:
           (nft.contractVersion === 'v2' ? nft.ownerAddress : undefined) ||
@@ -261,7 +289,6 @@ export const getNFTByArticle = query({
       return {
         isMinted: false as const,
         isEligible,
-        totalTips: totalTipsCents,
         tipThreshold: thresholdCents,
         transferCount: 0,
         rarity: 'common' as const,
@@ -293,8 +320,7 @@ export const getUserMintedNFTs = query({
         ])
 
         return {
-          ...nft,
-          ...versionFields(nft),
+          ...publicNft(nft),
           article: article
             ? {
                 id: article._id,
@@ -340,8 +366,7 @@ export const getUserMintedNFTsPaginated = query({
         ])
 
         return {
-          ...nft,
-          ...versionFields(nft),
+          ...publicNft(nft),
           article: article
             ? {
                 id: article._id,

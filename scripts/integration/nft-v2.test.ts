@@ -184,8 +184,11 @@ async function eligibility(userId: Id<'users'> | null = ids.authorId) {
   })
 }
 
+/** The progress as the article's author reads it: the only reader of its figures. */
 async function progress() {
-  return t.query(api.nftsV2.getMintProgress, { articleId: ids.articleId })
+  return as(ids.authorId).query(api.nftsV2.getMintProgress, {
+    articleId: ids.articleId,
+  })
 }
 
 beforeAll(async () => {

@@ -1,5 +1,4 @@
 import { syncReadingRoomEngagement } from './lib/readingRoomIndex'
-import { verifiedTipFilter } from './lib/verifiedTips'
 import { v } from 'convex/values'
 import { query, mutation } from './_generated/server'
 import { getAuthUserId } from '@convex-dev/auth/server'
@@ -210,90 +209,6 @@ export const getUserHighlights = query({
                 authorUsername: article.authorUsername,
               }
             : null,
-        }
-      })
-    )
-
-    return enrichedHighlights
-  },
-})
-
-// Get user's highlights with tip statistics
-export const getUserHighlightsWithTips = query({
-  args: {
-    userId: v.optional(v.id('users')),
-  },
-  returns: v.array(
-    v.object({
-      ...highlightFields,
-      article: articleSummary,
-      tipStats: v.object({
-        count: v.number(),
-        totalUsd: v.number(),
-        hasTips: v.boolean(),
-      }),
-    })
-  ),
-  handler: async (ctx, args) => {
-    const callerId = await getAuthUserId(ctx)
-    const targetUserId = args.userId || callerId
-    if (!targetUserId) return []
-
-    const highlights =
-      callerId === targetUserId
-        ? await ctx.db
-            .query('highlights')
-            .withIndex('by_user_removed', (q) =>
-              q.eq('userId', targetUserId).eq('removedAt', undefined)
-            )
-            .order('desc')
-            .collect()
-        : await ctx.db
-            .query('highlights')
-            .withIndex('by_user_public_removed', (q) =>
-              q
-                .eq('userId', targetUserId)
-                .eq('isPublic', true)
-                .eq('removedAt', undefined)
-            )
-            .order('desc')
-            .collect()
-
-    // Enrich with article data and tip statistics
-    const enrichedHighlights = await Promise.all(
-      highlights.map(async (highlight) => {
-        const article = await ctx.db.get(highlight.articleId)
-
-        // Get all tips for this highlight (by highlightId hash)
-        const tips = await ctx.db
-          .query('highlightTips')
-          .withIndex('by_highlight', (q) =>
-            q.eq('highlightId', highlight.highlightId)
-          )
-          .filter(verifiedTipFilter)
-          .collect()
-
-        const tipCount = tips.length
-        const totalTipsUsd = tips.reduce(
-          (sum, tip) => sum + tip.amountCents / 100,
-          0
-        )
-
-        return {
-          ...highlight,
-          article: article
-            ? {
-                id: article._id,
-                title: article.title,
-                slug: article.slug,
-                authorUsername: article.authorUsername,
-              }
-            : null,
-          tipStats: {
-            count: tipCount,
-            totalUsd: totalTipsUsd,
-            hasTips: tipCount > 0,
-          },
         }
       })
     )
