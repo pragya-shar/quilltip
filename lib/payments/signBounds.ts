@@ -15,8 +15,9 @@
  * - The writer: the payout address the article page was rendered with.
  *
  * The amount and the writer are checked against the prepared tip in
- * `signTabTip` (`maxAmount`, `writer`); the price and the token before the
- * prepare is asked for.
+ * `signTabTip` (`maxAmount`, `minAmount`, `writer`), the least after the
+ * prepare's own checks; the price and the token before the prepare is
+ * asked for.
  */
 import type { Cents } from './types'
 import { centsToBaseUnits } from './money'

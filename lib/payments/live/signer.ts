@@ -265,32 +265,18 @@ export function createSigner(readerAddress: string): Signer {
       const sign = async (
         prepared: PreparedTabTip
       ): Promise<SignTabTipResult> => {
-        const stop = (reason: 'above_limit' | 'price_out_of_bounds') => {
+        const stop = (reason: 'above_limit') => {
           reportRefusal(reason)
           return {
             kind: 'stop' as const,
             reason,
-            message:
-              reason === 'price_out_of_bounds'
-                ? SIGN_REFUSAL_MESSAGES.price_out_of_bounds
-                : 'The tip is above the allowed amount.',
+            message: 'The tip is above the allowed amount.',
           }
         }
         // Never unbounded: a signed entry whose facts fail the check (one
         // saved by an earlier build) is only sent again; a new prepare for
         // it is not signed.
         if (!bounds) return stop('above_limit')
-        // Priced at the prepare more than 1.1 times above the press's price,
-        // the tip names too little for what the reader pressed: refused as
-        // the price, before anything is signed.
-        let named: bigint | null = null
-        try {
-          named = BigInt(prepared.amount)
-        } catch {
-          named = null
-        }
-        if (named !== null && named < bounds.minAmount)
-          return stop('price_out_of_bounds')
         // A resumed press is bounded on the key and writer it was first
         // signed for, never on another.
         if (
@@ -301,6 +287,11 @@ export function createSigner(readerAddress: string): Signer {
         const result = await signTabTip(prepared, {
           ...signing,
           maxAmount: bounds.maxAmount,
+          // Priced at the prepare more than 1.1 times above the press's
+          // price, the tip names too little for what the reader pressed:
+          // refused (`below_limit`) after the prepare's own checks, before
+          // anything is signed.
+          minAmount: bounds.minAmount,
           writer: bounds.writer,
           keyId,
           articleId: article!,
