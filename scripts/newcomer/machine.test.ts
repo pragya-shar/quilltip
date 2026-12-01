@@ -656,6 +656,31 @@ describe('the waits and their races', () => {
     })
   })
 
+  it('a grant answer held open (the connection up, no reply): the wait ends at the limit, not sent, with Try again', async () => {
+    const grantGift = vi.fn(() => new Promise<GiftResult>(() => {}))
+    const r = rig({ grantGift })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    await vi.advanceTimersByTimeAsync(GRANT_ASK_LIMIT_MS + 30_000)
+    const ended = { view: r.flow.get(), bar: firstTip.get().phase }
+    r.flow.retry()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      ended,
+      asks: grantGift.mock.calls.length,
+      keys: grantGift.mock.calls.map((c) => (c as unknown[])[0]),
+    }).toEqual({
+      ended: {
+        view: { name: 'refused', reason: 'unanswered' },
+        bar: 'refused',
+      },
+      asks: 2,
+      keys: [{ devicePublicKey: 'dev-1' }, { devicePublicKey: 'dev-1' }],
+    })
+  })
+
   it('a grant that stays pending: asked every 3 s, then every 10 s past 30 s, and never refused', async () => {
     const r = rig({
       grantGift: vi.fn(async () => ({ ok: 'pending' }) as const),

@@ -466,8 +466,8 @@ export function createFlow(deps: Deps) {
       if (key.extractable) throw new NewcomerError('failed', 'device')
       // No answer is not a refusal: the grant may have landed. It is asked
       // again with the same key (the server answers the same grant).
-      const askGift = (): Promise<GiftResult> =>
-        services
+      const askGift = (): Promise<GiftResult> => {
+        const asked = services
           .grantGift({ devicePublicKey: key.publicKey })
           .catch((error: unknown): GiftResult => {
             // This browser cannot keep the key: that is known, not late.
@@ -478,6 +478,22 @@ export function createFlow(deps: Deps) {
             // No answer: the grant may have landed; asked again.
             return { ok: 'pending' }
           })
+        // An answer held open (the connection up, no reply) is waited for
+        // only until the ask's limit: then it counts as no answer, and the
+        // wait ends with Try again. The server answers that same grant
+        // whenever it is asked again.
+        const left = Math.max(0, startedAt + GRANT_ASK_LIMIT_MS - now())
+        return Promise.race([
+          asked,
+          new Promise<GiftResult>((resolve) => {
+            const stop = after(left + 1, () => resolve({ ok: 'pending' }))
+            void asked.then(
+              () => stop?.(),
+              () => stop?.()
+            )
+          }),
+        ])
+      }
       let gift = await askGift()
       // Sent, not yet confirmed: the bar keeps waiting, and the grant is
       // asked again until the server answers, less often past the limit.

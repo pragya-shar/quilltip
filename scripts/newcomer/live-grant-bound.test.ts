@@ -177,18 +177,26 @@ describe('the grant, when the page binds its key first', () => {
     })
   })
 
-  it("the slow grant landed and the page bound its key: Try again's new key is told 'already started', and that is granted here", async () => {
+  it('an answer held open, then the connection drops: Try again asks with the same key before and after the key is bound, and "already started" is granted here', async () => {
     const { live: m, keys } = await load()
     const { clearSentKey } = await import('@/lib/addMoney/keyRequests')
-    let answer: () => Promise<unknown> = async () => {
-      throw new Error('fetch failed')
-    }
+    // The grant is sent with KEY; its answer is held while the connection
+    // stays up, then the connection drops (an error with no code).
+    let drop: (e: Error) => void = () => {}
+    let answer: () => Promise<unknown> = () =>
+      new Promise((_, reject) => {
+        drop = reject
+      })
     const c = convexWith(() => answer())
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
     const live = m.liveServices()
-    // The grant is sent with KEY and gets no answer in time.
-    await live.grantGift({ devicePublicKey: KEY }).catch(() => {})
-    // It lands; the page's signer binds KEY, and its note goes with it.
+    const first = live.grantGift({ devicePublicKey: KEY })
+    await new Promise((r) => setTimeout(r, 0))
+    drop(new Error('Connection lost while action was in flight'))
+    expect(await first.catch(() => 'no answer')).not.toEqual({ ok: true })
+    // Try again before the grant lands: the sent key's note gives KEY.
+    const beforeBound = await live.deviceKey()
+    // The grant lands; the page's signer binds KEY, and its note goes.
     keys.scopeKeysBound('CTAB', 'CREADER', new Set([KEY]))
     clearSentKey('CTAB', 'CREADER', KEY, pages.current!.storage)
     held.keys = [{ info: { publicKey: KEY } }]
@@ -204,23 +212,31 @@ describe('the grant, when the page binds its key first', () => {
       ],
       ledger: { sequence: 1_000, closedAt: Date.now() },
     }
-    // Try again: no note left, so a new key; the server says started.
-    const next = await live.deviceKey()
     answer = async () => {
       throw Object.assign(new Error('started'), {
         data: { code: 'PRACTICE_ALREADY_STARTED', message: 'started' },
       })
     }
     try {
+      // Try again after the key was bound: no note left, the same key.
+      const afterBound = await live.deviceKey()
       expect({
-        newKey: next.publicKey !== KEY,
-        answer: await live.grantGift({ devicePublicKey: next.publicKey }),
-      }).toEqual({ newKey: true, answer: { ok: true } })
+        beforeBound: beforeBound.publicKey,
+        afterBound: afterBound.publicKey,
+        answer: await live.grantGift({ devicePublicKey: afterBound.publicKey }),
+      }).toEqual({ beforeBound: KEY, afterBound: KEY, answer: { ok: true } })
+      // After a reload, the same key again.
+      const storage = pages.current!.storage
+      pages.current!.close()
+      pages.current = { ...browser().open(), storage }
+      const { live: after } = await load()
+      after.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      expect((await after.liveServices().deviceKey()).publicKey).toBe(KEY)
       // Without the key here, the same answer is the other phone's.
       held.keys = []
-      expect(await live.grantGift({ devicePublicKey: next.publicKey })).toEqual(
-        { ok: false, reason: 'elsewhere' }
-      )
+      expect(
+        await live.grantGift({ devicePublicKey: 'cd'.repeat(32) })
+      ).toEqual({ ok: false, reason: 'elsewhere' })
     } finally {
       held.keys = []
       held.session = null

@@ -240,6 +240,9 @@ export function liveServices(): NewcomerServices {
     )
   }
 
+  /** The granted key this browser holds for the account, as the last
+   * `heldGiftKey` read found it (lower case), or null. */
+  let grantedHere: string | null = null
   /** This browser's practice key for the signed-in account: none held, or
    * held with its end. */
   const heldGiftKey = async (): Promise<
@@ -265,7 +268,11 @@ export function liveServices(): NewcomerServices {
         d.publicKey &&
         heldKeys.has(d.publicKey.toLowerCase())
     )
-    if (!granted) return { held: false }
+    if (!granted) {
+      grantedHere = null
+      return { held: false }
+    }
+    grantedHere = granted.publicKey!.toLowerCase()
     const ledger = session?.ledger
     // About five seconds a ledger, from the server's latest one.
     const endsAt = ledger
@@ -434,11 +441,15 @@ export function liveServices(): NewcomerServices {
         scope.readerAddress,
         reservation.storage()
       ).find((r) => r.hash.startsWith('grant:'))
-      if (sentGrant) {
-        const same = await deviceKeyStore().getByPublicKey(
-          scope,
-          sentGrant.publicKey
-        )
+      // Its note is gone once the landed grant's key was bound here: the
+      // account's granted key this browser holds is that same key.
+      const sameKey =
+        sentGrant?.publicKey ??
+        ((await heldGiftKey().catch(() => ({ held: false }))).held
+          ? grantedHere
+          : null)
+      if (sameKey) {
+        const same = await deviceKeyStore().getByPublicKey(scope, sameKey)
         if (same)
           return {
             publicKey: same.info.publicKey,
