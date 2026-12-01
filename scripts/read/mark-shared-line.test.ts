@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 // A shared line drawn in the server HTML: the mark covers exactly the text
-// the page's text index gives for the line's offsets, nothing moves, and a
-// line the text does not read is not drawn.
+// the page's text index gives for the line's offsets, nothing moves, every
+// element keeps exactly its attributes (a writer's alt or title can hold
+// `>`, quotes and the line's own words), and a line the text does not read
+// is not drawn.
 import type { JSONContent } from '@tiptap/core'
 import { describe, expect, it } from 'vitest'
 import { markSharedLine } from '@/lib/share/markSharedLine'
@@ -37,6 +39,19 @@ function bodyOf(html: string): HTMLElement {
   return root
 }
 
+/** Every element but the shared line's marks, with its attributes, as a
+ * page parses the HTML. */
+function elementsOf(html: string) {
+  return [...bodyOf(html).querySelectorAll('*')]
+    .filter(
+      (e) => !(e.localName === 'mark' && e.hasAttribute(SHARED_LINE_ATTR))
+    )
+    .map((e) => [
+      e.localName,
+      Object.fromEntries([...e.attributes].map((a) => [a.name, a.value])),
+    ])
+}
+
 /** The line's offsets where the page reads `raw`; the line as the server
  * gives it (normalised). */
 function lineAt(html: string, raw: string) {
@@ -56,6 +71,9 @@ function check(html: string, raw: string) {
   const line = lineAt(html, raw)
   const marked = markSharedLine(html, line)
   expect(marked).not.toBeNull()
+  // Every element keeps exactly its attributes: nothing of the mark is in
+  // a tag, and no attribute is cut or added.
+  expect(elementsOf(marked!)).toEqual(elementsOf(html))
   const before = bodyOf(html)
   const root = bodyOf(marked!)
   // Nothing moves: the same text, so every offset still means the same.
@@ -74,6 +92,14 @@ function check(html: string, raw: string) {
   expect(marks[0]!.id).toBe(SHARED_LINE_ID)
   expect(root.querySelectorAll(`#${SHARED_LINE_ID}`)).toHaveLength(1)
   for (const mark of marks) {
+    expect([...mark.attributes].map((a) => a.name).sort()).toEqual(
+      [
+        'class',
+        'data-state',
+        SHARED_LINE_ATTR,
+        ...(mark === marks[0] ? ['id'] : []),
+      ].sort()
+    )
     expect(mark.className).toBe('qt-mark')
     expect(mark.getAttribute('data-state')).toBe('chosen')
   }
@@ -133,6 +159,68 @@ describe('a shared line drawn in the server HTML', () => {
     expect(
       markSharedLine(html!, { ...line, endOffset: line.startOffset })
     ).toBeNull()
+  })
+
+  describe('an attribute holding `>`, quotes or the line', () => {
+    const LINE = 'It rarely remembers anyone.'
+    const sources = { storageOrigin: null }
+    const image = (attrs: Record<string, string>): JSONContent => ({
+      type: 'resizableImage',
+      attrs: { src: 'https://images.unsplash.com/photo-1?w=800', ...attrs },
+    })
+    const withImage = (attrs: Record<string, string>) =>
+      renderReadingHtml(
+        doc(image(attrs), paragraph(text(`${LINE} Then more.`))),
+        sources
+      ).html!
+
+    it('an alt with `>` before the line', () => {
+      const html = withImage({ alt: 'Revenue > costs' })
+      expect(html).toContain('alt="Revenue > costs"')
+      check(html, LINE)
+    })
+
+    it('an alt of `>` and the line itself', () => {
+      const html = withImage({ alt: `>${LINE}` })
+      check(html, LINE)
+    })
+
+    it('an alt with a quote and onerror=', () => {
+      const html = withImage({
+        alt: `a > b" onerror="alert(1) ${LINE}`,
+      })
+      const marks = check(html, LINE)
+      expect(marks[0]!.closest('p')).not.toBeNull()
+      expect(bodyOf(html).querySelector('[onerror]')).toBeNull()
+    })
+
+    it('an image title with `>` (written as its caption)', () => {
+      const html = withImage({ title: `x >${LINE}`, alt: 'A map' })
+      expect(html).toContain('<figcaption>')
+      check(html, LINE)
+    })
+
+    it('a title attribute with `>`', () => {
+      check(
+        `<p><img src="/x.png" alt="" title="x >${LINE}"></p><p>${LINE}</p>`,
+        LINE
+      )
+    })
+
+    it('a `>` in a data- attribute', () => {
+      check(
+        `<p data-note="a > b ${LINE}">Before. ${LINE}</p><p>After.</p>`,
+        LINE
+      )
+    })
+
+    it('a comment', () => {
+      check(`<!-- a > b ${LINE} --><p>${LINE}</p>`, LINE)
+    })
+
+    it("an attribute holding the line's own text", () => {
+      check(`<p title="${LINE}" data-x=">${LINE}">Start. ${LINE}</p>`, LINE)
+    })
   })
 
   it('places the line at the reading line', () => {

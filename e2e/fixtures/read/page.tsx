@@ -9,7 +9,7 @@ import { SheetHost } from '../../../shell/SheetHost'
 import { BalanceSourceContext } from '../../../shell/balance'
 import { ArticleView } from '../../../components/read/ArticleView'
 import type { SharedLanding } from '../../../lib/share/landing'
-import { markSharedLine } from '../../../lib/share/markSharedLine'
+import { drawSharedLine } from '../../../lib/share/drawSharedLine'
 import { SHARED_LINE_PLACE_SCRIPT } from '../../../lib/share/sharedLinePlace'
 import { toReadArticle } from '../../../components/read/readModel'
 import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
@@ -149,7 +149,12 @@ const readNext = [
 const shared = sharedLanding()
 const marked =
   shared?.kind === 'line'
-    ? markSharedLine(window.__READ_BODY__, shared.passage)
+    ? // The server's drawing, in an inert document of the browser's.
+      drawSharedLine(
+        document.implementation.createHTMLDocument(''),
+        window.__READ_BODY__,
+        shared.passage
+      )
     : null
 
 const root = createRoot(document.getElementById('root')!)

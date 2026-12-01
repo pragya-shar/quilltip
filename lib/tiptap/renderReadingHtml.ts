@@ -44,8 +44,10 @@ const readingSchema = () => (schema ??= getSchema(getReadingExtensions()))
  * The result is checked against the reading schema before it renders. Any
  * failure, a document past the limits, one with nothing left to show or
  * one the schema refuses, returns no HTML: the page shows its not-available
- * state, never an empty article. Nothing edits the rendered HTML. Server
- * components only: the reader never downloads the editor libraries.
+ * state, never an empty article. One thing edits the rendered HTML: a
+ * shared line's page wraps the line in its mark (`lib/share/markSharedLine.ts`,
+ * through a parsed DOM, around text nodes only). Server components only: the
+ * reader never downloads the editor libraries.
  */
 export function renderReadingHtml(
   content: JSONContent | null | undefined,
