@@ -4,6 +4,7 @@ import { api } from '@/convex/_generated/api'
 import { useAuth } from '@/components/providers/AuthContext'
 import {
   normalizeTipActivity,
+  receivedReadsAtLimit,
   type TipActivityItem,
 } from '@/lib/account/tipActivity'
 
@@ -17,7 +18,11 @@ export const TIP_HISTORY_READ_DEADLINE_MS = 15_000
 
 export function useTipActivity():
   | { status: 'loading' }
-  | { status: 'ready'; items: TipActivityItem[] } {
+  | {
+      status: 'ready'
+      items: TipActivityItem[]
+      receivedAtLimit: { articles: boolean; passages: boolean }
+    } {
   const { user, isLoading, isAuthenticated } = useAuth()
   const args = !isLoading && isAuthenticated && user ? {} : 'skip'
   // Each read counts as answered only when every row is this account's: a
@@ -51,7 +56,11 @@ export function useTipActivity():
       receivedArticles,
       sentPassages,
       receivedPassages,
-    }).filter((item) => item.articleHref !== null),
+    }),
+    receivedAtLimit: receivedReadsAtLimit({
+      receivedArticles,
+      receivedPassages,
+    }),
   }
 }
 

@@ -618,6 +618,53 @@ describe('article tip reads with v1 and v2 rows', () => {
     expect(notMine.page).toHaveLength(0)
   })
 
+  it('the sent and received reads name the article only while it is published (#969)', async () => {
+    const t = newTest()
+    const s = await seed(t)
+    await insertV1Tip(t, s)
+    const sent = async () =>
+      (await asUser(t, s.readerId).query(api.tips.getUserSentTips, {}))[0]!
+    const received = async () =>
+      (await asUser(t, s.authorId).query(api.tips.getUserReceivedTips, {}))[0]!
+    const published = {
+      title: 'Words',
+      slug: 'words',
+      authorUsername: 'writer',
+    }
+
+    // Published: the rows are as before, the article named by sourceArticle.
+    for (const row of [await sent(), await received()]) {
+      expect(row).toMatchObject({
+        articleTitle: 'Words',
+        articleSlug: 'words',
+        contractVersion: 'v1',
+        sourceArticle: published,
+      })
+      expect(row).not.toHaveProperty('article')
+    }
+    expect((await received()).tipper).toMatchObject({ username: 'reader' })
+
+    // Unpublished, then renamed: nothing current about the article comes back.
+    await t.run(({ db }) =>
+      db.patch(s.articleId, {
+        published: false,
+        title: 'A title given after unpublishing',
+        slug: 'a-slug-given-after-unpublishing',
+        authorUsername: 'a-handle-given-after-unpublishing',
+      })
+    )
+    for (const row of [await sent(), await received()]) {
+      expect(row.sourceArticle).toBeNull()
+      expect(row).not.toHaveProperty('article')
+      const text = JSON.stringify(row)
+      expect(text).not.toContain('A title given after unpublishing')
+      expect(text).not.toContain('a-slug-given-after-unpublishing')
+      expect(text).not.toContain('a-handle-given-after-unpublishing')
+      // The title stored with the tip stays.
+      expect(row.articleTitle).toBe('Words')
+    }
+  })
+
   it('aggregates report incomplete beyond the read bound', async () => {
     const t = newTest()
     const s = await seed(t)
@@ -646,6 +693,50 @@ describe('article tip reads with v1 and v2 rows', () => {
 })
 
 describe('highlight tip reads', () => {
+  it('passage stats are complete at the read bound and a lower bound one row past it (#817)', async () => {
+    const t = newTest()
+    const s = await seed(t)
+    const insertRows = (count: number) =>
+      t.run(async ({ db }) => {
+        for (let i = 0; i < count; i += 1) {
+          await db.insert('highlightTips', {
+            highlightId: 'passage-1',
+            articleId: s.articleId,
+            tipperId: s.readerId,
+            authorId: s.authorId,
+            highlightText: 'The quick brown fox',
+            articleTitle: 'Words',
+            articleSlug: 'words',
+            amountUsd: 0.01,
+            amountCents: 1,
+            startOffset: 10,
+            endOffset: 29,
+            stellarTxId: 'cd'.repeat(32),
+            stellarNetwork: 'TESTNET',
+            stellarMemo: 'passage-1',
+            status: 'CONFIRMED',
+            verifiedAt: T0,
+            createdAt: T0,
+            processedAt: T0,
+            updatedAt: T0,
+          })
+        }
+      })
+    const stats = () =>
+      t.query(api.highlightTips.getArticleStats, { articleId: s.articleId })
+
+    await insertRows(AGGREGATE_LIMIT)
+    expect(await stats()).toMatchObject({
+      totalTips: AGGREGATE_LIMIT,
+      complete: true,
+    })
+    await insertRows(1)
+    expect(await stats()).toMatchObject({
+      totalTips: AGGREGATE_LIMIT,
+      complete: false,
+    })
+  })
+
   it('the heatmap groups paid v1 and v2 tips by passage', async () => {
     const t = newTest()
     const s = await seed(t)

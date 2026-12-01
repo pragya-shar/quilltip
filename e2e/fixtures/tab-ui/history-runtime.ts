@@ -11,6 +11,11 @@
  *   on purpose: the server leaves them out since #739 (unit-tested in
  *   scripts/tips/tip-reads.test.ts); here the client's own guard must too.
  * - `empty`: no tips.
+ * - `unpublished`: the `full` data plus three tips on articles that are no
+ *   longer published (no `sourceArticle`): a received article tip, a
+ *   received passage tip and a sent tip (#707).
+ * - `limit`: the received articles read returns its limit of 100 rows, with
+ *   the `full` sent rows (#707).
  * - `loading`: the reads never answer, as with an unreachable backend.
  * - `error`: the received read fails.
  * - `slow`: the `full` data, but the received articles read has not answered
@@ -229,6 +234,68 @@ const receivedPassages: Row[] = [
   }),
 ]
 
+/** Tips on articles no longer published: the reads give no `sourceArticle`. */
+const gone = (title: string) => ({ sourceArticle: null, articleTitle: title })
+const unpublishedReceived = v2({
+  _id: 'received-unpublished',
+  tipperId: 'lin',
+  authorId: USER,
+  tipperName: 'Lin Reader',
+  authorName: 'QA Reader',
+  tipper,
+  status: 'CONFIRMED',
+  channel: 'direct',
+  createdAt: at(0.25),
+  amountCents: 35,
+  stellarAmountXlm: '3.5',
+  ...gone('A withdrawn essay'),
+})
+const unpublishedPassage = v2({
+  _id: 'received-passage-unpublished',
+  tipperId: 'lin',
+  authorId: USER,
+  tipperName: 'Lin Reader',
+  authorName: 'QA Reader',
+  tipper,
+  status: 'SETTLED',
+  channel: 'tab',
+  createdAt: at(0.75),
+  amountCents: 10,
+  grossBaseUnits: '10000000',
+  highlightText: 'A line from a withdrawn essay.',
+  highlightId: 'highlight-3',
+  ...gone('A withdrawn essay'),
+})
+const unpublishedSent = v2({
+  _id: 'sent-unpublished',
+  tipperId: USER,
+  authorId: 'grace',
+  authorName: 'Grace Hopper',
+  tipperName: 'QA Reader',
+  status: 'CONFIRMED',
+  channel: 'direct',
+  createdAt: at(1.5),
+  amountCents: 15,
+  stellarAmountXlm: '1.5',
+  ...gone('A removed piece'),
+})
+/** The received articles read at its limit (`LIST_LIMIT`, 100). */
+const atLimit: Row[] = Array.from({ length: 100 }, (_, i) =>
+  v2({
+    _id: `received-limit-${i + 1}`,
+    tipperId: 'lin',
+    authorId: USER,
+    tipperName: 'Lin Reader',
+    authorName: 'QA Reader',
+    tipper,
+    status: 'CONFIRMED',
+    channel: 'direct',
+    createdAt: at(6 + i),
+    amountCents: 5,
+    ...source(`Essay ${i + 1}`, `essay-${i + 1}`, 'qa'),
+  })
+)
+
 type Sources = Record<keyof TipActivitySources, Row[]>
 const NONE: Sources = {
   sentArticles: [],
@@ -236,15 +303,25 @@ const NONE: Sources = {
   sentPassages: [],
   receivedPassages: [],
 }
+const FULL: Sources = {
+  sentArticles: sent,
+  receivedArticles: received,
+  sentPassages,
+  receivedPassages,
+}
 const DATA: Sources =
   state === 'empty'
     ? NONE
-    : {
-        sentArticles: sent,
-        receivedArticles: received,
-        sentPassages,
-        receivedPassages,
-      }
+    : state === 'unpublished'
+      ? {
+          sentArticles: [unpublishedSent, ...sent],
+          receivedArticles: [unpublishedReceived, ...received],
+          sentPassages,
+          receivedPassages: [unpublishedPassage, ...receivedPassages],
+        }
+      : state === 'limit'
+        ? { ...FULL, receivedArticles: atLimit }
+        : FULL
 /** The other account's history: one tip it sent, none from the first. */
 const OTHER_DATA: Sources = {
   ...NONE,

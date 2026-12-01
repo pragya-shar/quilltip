@@ -221,6 +221,108 @@ for (const width of WIDTHS) {
   })
 }
 
+for (const width of WIDTHS) {
+  test(`tip history: tips on an article no longer published stay, as plain text with no link (#707, ${width} px)`, async ({
+    page,
+  }, testInfo) => {
+    const errors = await open(page, 'unpublished', width)
+    // 26 rows of `full` plus a received article, a received passage and a
+    // sent tip on articles that are no longer published.
+    await expect(footer(page)).toContainText('20 of 29 tips')
+    const gone = (title: string) =>
+      rows(page).filter({ has: page.getByText(title, { exact: true }) })
+    await expect(gone('A withdrawn essay')).toHaveCount(2)
+    await expect(gone('A removed piece')).toHaveCount(1)
+    for (const row of [
+      ...(await gone('A withdrawn essay').all()),
+      gone('A removed piece'),
+    ]) {
+      await expect(
+        row.getByText('No longer published', { exact: true })
+      ).toBeVisible()
+      await expect(row.getByRole('link')).toHaveCount(0)
+      await expect(row.getByText('Testnet', { exact: true })).toBeVisible()
+    }
+    // Each row's one control names the state, in both engines.
+    for (const [title, who, count] of [
+      ['A withdrawn essay', 'from Lin Reader', 2],
+      ['A removed piece', 'to Grace Hopper', 1],
+    ] as const)
+      await expect(
+        history(page).getByRole('button', {
+          name: `Receipt for ${title}, ${who}. No longer published`,
+          exact: true,
+        })
+      ).toHaveCount(count)
+    await expect(
+      history(page).getByRole('button', {
+        name: 'Receipt for My first essay, from Lin Reader',
+        exact: true,
+      })
+    ).toHaveCount(1)
+    // A published row has no such line.
+    await expect(
+      rowFor(page, 'My first essay').getByText('No longer published')
+    ).toHaveCount(0)
+
+    const tree = await gone('A removed piece').ariaSnapshot()
+    console.log(`aria tree, ${testInfo.project.name}, ${width} px:\n${tree}`)
+    expect(tree).toContain('No longer published')
+    expect(tree).toContain(
+      'button "Receipt for A removed piece, to Grace Hopper. No longer published"'
+    )
+
+    // The receipt, by keyboard: the same line and no article link.
+    const receipt = gone('A removed piece').getByRole('button', {
+      name: /^Receipt for /,
+    })
+    await receipt.focus()
+    await page.keyboard.press('Enter')
+    const dialog = page.getByRole('dialog', { name: 'Tip receipt' })
+    await expect(dialog).toBeVisible()
+    await expect(
+      dialog.getByRole('heading', { name: 'A removed piece' })
+    ).toBeVisible()
+    await expect(
+      dialog.getByText('No longer published', { exact: true })
+    ).toBeVisible()
+    await expect(
+      dialog.getByRole('link', { name: 'Read article' })
+    ).toHaveCount(0)
+    expect(await layout(page)).toMatchObject({ animations: 0 })
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(receipt).toBeFocused()
+    expect(await layout(page)).toEqual({ page: 0, section: 0, animations: 0 })
+    expect(errors).toEqual([])
+  })
+
+  test(`tip history: a received read at its limit says the list is the latest part and links to the earnings (#707, ${width} px)`, async ({
+    page,
+    browserName,
+  }) => {
+    const errors = await open(page, 'limit', width)
+    const NOTE =
+      'This list has your latest 100 received tips on articles. Your earnings count every tip.'
+    const note = history(page).getByText(NOTE, { exact: false })
+    await expect(note).toBeVisible()
+    const link = history(page).getByRole('link', { name: 'See your earnings' })
+    await expect(link).toHaveAttribute('href', '/dashboard/stats')
+    // The keyboard reaches the link after the last row's controls.
+    await history(page).getByRole('button', { name: 'Show more' }).focus()
+    await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
+    await expect(link).toBeFocused()
+
+    await filter(page, 'Received').click()
+    await expect(note).toBeVisible()
+    await filter(page, 'Sent').click()
+    await expect(rows(page)).toHaveCount(5)
+    await expect(note).toHaveCount(0)
+    expect(await layout(page)).toEqual({ page: 0, section: 0, animations: 0 })
+    expect(errors).toEqual([])
+  })
+}
+
 test('tip history: no tips', async ({ page }) => {
   const errors = await open(page, 'empty', 768)
   await expect(history(page).getByText('No tips yet.')).toBeVisible()

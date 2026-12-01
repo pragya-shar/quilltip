@@ -56,7 +56,36 @@ export function isUnacceptedTabTip(
   return isUnacceptedTabRow(item)
 }
 
-/** The rows of the tip history, newest first, without unaccepted tab tips. */
+/**
+ * Rows one received read returns at most: `LIST_LIMIT` in
+ * `convex/lib/tipReads.ts` (a unit test keeps the two equal). Kept here so
+ * the client does not import the server module.
+ */
+export const RECEIVED_READ_LIMIT = 100
+
+/**
+ * Which received reads returned their limit, so the list may be missing
+ * older tips that the earnings figures count (#707).
+ */
+export function receivedReadsAtLimit(
+  input: Pick<TipActivitySources, 'receivedArticles' | 'receivedPassages'>
+): { articles: boolean; passages: boolean } {
+  return {
+    articles: input.receivedArticles.length >= RECEIVED_READ_LIMIT,
+    passages: input.receivedPassages.length >= RECEIVED_READ_LIMIT,
+  }
+}
+
+/** One row of any of the four reads, each kept as its own type. */
+type SourceRow = {
+  [K in keyof TipActivitySources]: TipActivitySources[K][number]
+}[keyof TipActivitySources]
+
+/**
+ * The rows of the tip history, newest first, without unaccepted tab tips. A
+ * tip on an article that is no longer published stays, with no link
+ * (`articleHref` null): it still counts in the earnings (#707).
+ */
 export function normalizeTipActivity(
   input: TipActivitySources
 ): TipActivityItem[] {
@@ -65,7 +94,10 @@ export function normalizeTipActivity(
     ['sent', input.sentArticles, input.sentPassages],
     ['received', input.receivedArticles, input.receivedPassages],
   ] as const) {
-    for (const tip of [...articles, ...passages]) {
+    // Declared, so the sent rows (a subset of the received rows' fields) do
+    // not absorb the received rows and their `tipper` in an inferred union.
+    const tips: SourceRow[] = [...articles, ...passages]
+    for (const tip of tips) {
       const source = tip.sourceArticle
       const base: ActivityBase = {
         key: `${'highlightText' in tip ? 'highlightTips' : 'tips'}:${tip._id}:${direction}`,

@@ -323,7 +323,8 @@
   margin: 0 0 12px;
 }
 @media (hover: hover) and (pointer: fine) {
-  :where(.prototype-library) .library-row:hover {
+  /* Only a row that is a link takes the hover; an unpublished row is not. */
+  :where(.prototype-library) a.library-row:hover {
     background: #dfc3ca35;
   }
 }
