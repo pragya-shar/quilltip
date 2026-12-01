@@ -26,6 +26,10 @@ export function WalletActivityView({
       </p>
     )
   return (
-    <WalletTipHistory items={activity.items} readerTabShort={tabIsShort(tab)} />
+    <WalletTipHistory
+      items={activity.items}
+      readerTabShort={tabIsShort(tab)}
+      receivedAtLimit={activity.receivedAtLimit}
+    />
   )
 }

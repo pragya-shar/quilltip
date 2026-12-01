@@ -717,6 +717,11 @@
   gap: 20px;
   align-items: center;
 }
+.account-history-limit {
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--account-muted);
+}
 .account-empty {
   padding: 40px 0;
   border-top: 1px solid var(--account-rule);

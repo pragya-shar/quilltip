@@ -42,7 +42,12 @@ function walletItems(tips: MyTabTips['tips']): TipActivityItem[] {
     amountCents: Math.round((Number(tip.amount) / 10_000_000) * 12),
     counterpart: tip.authorName ?? 'Ada Lovelace',
     articleTitle: tip.articleTitle ?? 'Untitled',
-    articleHref: null,
+    // Published articles: a missing slug or username stands for one that
+    // is not, which the history marks "No longer published" (#707).
+    articleHref:
+      tip.articleSlug && tip.authorUsername
+        ? `/${tip.authorUsername}/${tip.articleSlug}`
+        : null,
     stellarNetwork: 'TESTNET',
     stellarAmountXlm: (Number(tip.amount) / 10_000_000).toString(),
     contractVersion: 'v2',
@@ -58,7 +63,12 @@ function WalletFixture() {
       activity={
         tips === undefined
           ? { status: 'loading' }
-          : { status: 'ready', items: walletItems(tips?.tips ?? []) }
+          : {
+              status: 'ready',
+              items: walletItems(tips?.tips ?? []),
+              // A reader's own tab tips: no received read, so no limit.
+              receivedAtLimit: { articles: false, passages: false },
+            }
       }
       tab={tab}
     />
