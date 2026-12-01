@@ -160,6 +160,10 @@ const PRESS_GUARD_MS = 400
 /** How long the receipt peek stays above the bar. */
 const PEEK_MS = 6000
 
+/** A line's place in the text: the same line, whatever object carries it. */
+const lineKey = (line: ChosenLine | null) =>
+  line ? `${line.startOffset}:${line.endOffset}` : null
+
 /**
  * How long "Sent $1" stays before the bar returns to idle (the design's
  * `--qt-dur-sent`). Read it from the system's token when the system has
@@ -569,6 +573,8 @@ export function TipBar({
   const [peek, setPeek] = useState<ReceiptProps | null>(null)
   // The peek of an end that waited: no timer clears it.
   const [peekStays, setPeekStays] = useState(false)
+  // The line the peek is for (null: the article).
+  const peekFor = useRef<string | null>(null)
   useEffect(() => {
     if (state.phase !== 'sent' || reported.current === state.requestId) return
     reported.current = state.requestId
@@ -585,6 +591,7 @@ export function TipBar({
       line: line?.text ?? null,
     })
     setPeekStays(waited.current)
+    peekFor.current = lineKey(line)
     waited.current = false
     // One report per request id; the callbacks are stable enough.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -616,15 +623,25 @@ export function TipBar({
     document.addEventListener('pointerdown', onTap, true)
     return () => document.removeEventListener('pointerdown', onTap, true)
   }, [peekStays])
-  // The reader acts: a new line chosen lets a staying peek go.
-  const peekLine = useRef(passage)
+  // The reader acts: another line chosen lets the peek go, timed or
+  // staying, and the row is that line's. The tipped line, still chosen or
+  // chosen again, and a line let go keep it. Nothing else ends it early:
+  // the Sent hold's end, a balance update or a first tip's end change
+  // neither the peek nor its row.
+  const peekLine = useRef(lineKey(passage))
   useEffect(() => {
-    if (passage && passage !== peekLine.current && peekStays) {
-      setPeek(null)
-      setPeekStays(false)
-    }
-    peekLine.current = passage
-  }, [passage, peekStays])
+    const key = lineKey(passage)
+    const before = peekLine.current
+    peekLine.current = key
+    if (!peek || key === null || key === before) return
+    if (key === peekFor.current) return
+    setPeek(null)
+    setPeekStays(false)
+  }, [passage, peek])
+  // The chosen line's row (Keep, the balance): while a peek shows, the
+  // dock's first row is the peek's, whatever the tip's phase, so it holds
+  // its full time and, once gone, never comes back.
+  const lineRow = !!passage && !locks && !peek
 
   // Where sign-in returns: the article, at the chosen line. A line is only
   // chosen in the browser, so this never differs from the server HTML.
@@ -1367,7 +1384,7 @@ export function TipBar({
           {offSaid}
         </p>
       ) : null}
-      {passage && !locks ? (
+      {lineRow ? (
         <div className="qt-read__line-actions">
           <KeepButton
             kept={kept}
@@ -1391,7 +1408,7 @@ export function TipBar({
       {/* Held for every reader who can tip here, whatever it holds now (a
           balance not read yet included), so nothing that comes into it
           changes the dock's height. */}
-      {!(passage && !locks) && (!signedOut || peek) ? (
+      {!lineRow && (!signedOut || peek) ? (
         // The dock's first row: the balance, the way to the balance sheet.
         // For its 6 s the receipt peek takes the balance's place in the
         // same cell, a cross-fade of the row's contents, so the dock keeps
