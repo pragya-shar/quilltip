@@ -186,12 +186,11 @@ describe('passages.forArticle', () => {
         count: 2,
       },
     ])
-    // The article's own figure counts every reader, and shows whole dollars
-    // once two have tipped.
+    // The article's own figure counts every reader once two have tipped,
+    // with no amount.
     expect(await articleFigures(w)).toEqual({
       label: 'readers',
       count: 3,
-      dollars: 2,
     })
   })
 
@@ -254,7 +253,7 @@ const articleCopies = (w: World) =>
   w.t.run((ctx) => ctx.db.query('articleTipSnapshots').collect())
 
 describe('counts.article', () => {
-  test('no figure at 0 or 1 contributors; count and whole dollars from 2', async () => {
+  test('no figure at 0 or 1 contributors; a count and no amount from 2', async () => {
     const w = await world()
     const id = w.articles[1]!
     // 0 contributors.
@@ -275,11 +274,12 @@ describe('counts.article', () => {
     expect(await articleFigures(w, id)).toEqual({
       label: 'tips',
       count: 3,
-      dollars: 1,
     })
-    expect(await articleCopies(w)).toEqual([
-      expect.objectContaining({ articleId: id, count: 3, dollars: 1 }),
+    const copies = await articleCopies(w)
+    expect(copies).toEqual([
+      expect.objectContaining({ articleId: id, count: 3 }),
     ])
+    expect(copies[0]).not.toHaveProperty('dollars')
   })
 
   test('a figure that falls below two contributors leaves the copy', async () => {
@@ -512,9 +512,9 @@ describe('two daily copies', () => {
     // two. Nothing on day 1 says one person tipped.
     expect(day1).toEqual({ lines: { lines: [] }, article: null })
     expect(copies1).toEqual([])
-    expect(day2.article).toEqual({ label: 'readers', count: 2, dollars: 1 })
+    expect(day2.article).toEqual({ label: 'readers', count: 2 })
     expect(await articleCopies(w)).toEqual([
-      expect.objectContaining({ count: 2, dollars: 1 }),
+      expect.objectContaining({ count: 2 }),
     ])
     expect(day2.lines.lines).toEqual([
       expect.objectContaining({ label: 'readers', count: 2 }),
@@ -601,25 +601,26 @@ describe('a copy run that stops', () => {
 })
 
 describe('the copy follows every public change', () => {
-  test('a dollars-only change reaches the article copy', async () => {
+  test('a change in the amount alone changes nothing public; a copy from before loses its dollars', async () => {
     const w = await world()
     await tipLine(w, w.readers[0]!, null, w.articles[0]!, 100)
     await tipLine(w, w.readers[1]!, null, w.articles[0]!, 100)
     await publish(w)
-    expect(await articleFigures(w)).toEqual({
-      label: 'readers',
-      count: 2,
-      dollars: 2,
+    expect(await articleFigures(w)).toEqual({ label: 'readers', count: 2 })
+    // A row copied under the earlier design, with whole dollars.
+    await w.t.run(async (ctx) => {
+      const copy = (await ctx.db.query('articleTipSnapshots').first())!
+      await ctx.db.patch(copy._id, { dollars: 2 })
     })
-    // A returning reader: the count stays, the dollars move.
+    expect(await articleFigures(w)).toEqual({ label: 'readers', count: 2 })
+    // A returning reader: the count stays and no amount is read.
     nextDay()
     await tipLine(w, w.readers[0]!, null, w.articles[0]!, 500)
     await publish(w)
-    expect(await articleFigures(w)).toEqual({
-      label: 'readers',
-      count: 2,
-      dollars: 7,
-    })
+    expect(await articleFigures(w)).toEqual({ label: 'readers', count: 2 })
+    const copies = await articleCopies(w)
+    expect(copies).toHaveLength(1)
+    expect(copies[0]).not.toHaveProperty('dollars')
   })
 
   test('a line counts readers, not tips, in readers mode', async () => {

@@ -5,6 +5,7 @@ import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
+import type { Id } from '../../convex/_generated/dataModel'
 import * as highlightTips from '../../convex/highlightTips'
 import * as tips from '../../convex/tips'
 
@@ -145,4 +146,114 @@ test('a user’s stats signed out and as someone else carry counts and no amount
       .query(api.users.getUserStats, {})
   ).toEqual(own)
   expect(await t.query(api.users.getUserStats, {})).toBeNull()
+})
+
+/** The tipped article, its reader, and a legacy NFT row that holds amounts. */
+async function withNftAndCopy() {
+  const s = await tippedArticle()
+  const reader = await s.t.run(
+    async (ctx) =>
+      (await ctx.db
+        .query('users')
+        .withIndex('by_username', (q) => q.eq('username', 'reader'))
+        .first())!._id
+  )
+  return { ...s, reader }
+}
+
+async function addLegacyNft(
+  t: Awaited<ReturnType<typeof tippedArticle>>['t'],
+  ids: { article: Id<'articles'>; author: Id<'users'>; reader: Id<'users'> }
+) {
+  await t.run((ctx) =>
+    ctx.db.insert('articleNFTs', {
+      articleId: ids.article,
+      tokenId: 'legacy-1',
+      metadataUrl: 'https://example.test/nft/legacy-1',
+      mintedBy: ids.author,
+      currentOwner: ids.reader,
+      tipThreshold: 1000,
+      totalTipsAtMint: 1500,
+      totalAtMintBaseUnits: '530000000',
+      mintedAt: 1,
+      updatedAt: 1,
+    })
+  )
+}
+
+/**
+ * Keys that name an amount, at any depth. The paginated lists' `total` is a
+ * count of NFT rows, so it is not one of them here.
+ */
+const NFT_AMOUNT_KEYS = [
+  ...AMOUNT_KEYS.filter((k) => k !== 'total'),
+  'totalTips',
+  'totalTipsAtMint',
+  'totalAtMintBaseUnits',
+  'dollars',
+]
+
+test('highlights.getUserHighlightsWithTips is gone from the API', async () => {
+  const highlights = await import('../../convex/highlights')
+  expect('getUserHighlightsWithTips' in highlights).toBe(false)
+})
+
+test('the NFT reads, signed out and as someone else, carry no amount', async () => {
+  const s = await withNftAndCopy()
+  const callers = [
+    ['signed out', s.t],
+    ['someone else', s.t.withIdentity({ subject: `${s.reader}|session` })],
+  ] as const
+  // Not minted yet: eligibility, no total.
+  for (const [, as] of callers) {
+    const unminted = await as.query(api.nfts.getNFTByArticle, {
+      articleId: s.article,
+    })
+    expect(unminted).toMatchObject({ isMinted: false, isEligible: false })
+    expect(keysOf(unminted).filter((k) => NFT_AMOUNT_KEYS.includes(k))).toEqual(
+      []
+    )
+  }
+  await addLegacyNft(s.t, s)
+  for (const [, as] of callers) {
+    const reads = [
+      await as.query(api.nfts.getNFTByArticle, { articleId: s.article }),
+      await as.query(api.nfts.getNFTsByOwner, { ownerId: s.reader }),
+      await as.query(api.nfts.getNFTsByOwnerPaginated, { ownerId: s.reader }),
+      await as.query(api.nfts.getUserMintedNFTs, { userId: s.author }),
+      await as.query(api.nfts.getUserMintedNFTsPaginated, {
+        userId: s.author,
+      }),
+    ]
+    expect(reads[0]).toMatchObject({ isMinted: true, tokenId: 'legacy-1' })
+    for (const read of reads.slice(1)) {
+      expect(JSON.stringify(read)).toContain('legacy-1')
+    }
+    for (const read of reads) {
+      expect(keysOf(read).filter((k) => NFT_AMOUNT_KEYS.includes(k))).toEqual(
+        []
+      )
+    }
+  }
+})
+
+test('counts.article, signed out and as someone else, gives the count and no dollars, also from a copy made before', async () => {
+  const s = await withNftAndCopy()
+  await s.t.run((ctx) =>
+    ctx.db.insert('articleTipSnapshots', {
+      articleId: s.article,
+      label: 'readers',
+      count: 2,
+      dollars: 7,
+      day: '2026-11-30',
+    })
+  )
+  for (const as of [
+    s.t,
+    s.t.withIdentity({ subject: `${s.reader}|session` }),
+  ]) {
+    expect(
+      await as.query(api.counts.article, { articleId: s.article })
+    ).toEqual({ label: 'readers', count: 2 })
+  }
 })
