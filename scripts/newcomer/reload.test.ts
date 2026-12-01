@@ -117,7 +117,7 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     expect(onWay()).toBe(true)
   })
 
-  it('before the grant was sent: not sent, not charged, and "Add money" is not held (nothing can land)', async () => {
+  it('before the grant was sent: not sent, not charged, no "on its way" (nothing can land), and the press starts the grant until the server stops taking it', async () => {
     const before = await page()
     before.firstTipWriter.set(opening())
     await signIn(before, 'reader-1')
@@ -125,11 +125,24 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     // reader, and no grant has left.
     before.firstTipWriter.set({ ...opening(), detail: 'Still opening' })
     const after = await page('reader-1')
+    const unasked = () =>
+      document.documentElement.hasAttribute(after.GIFT_UNASKED_ATTR)
+    const first = { restored: after.firstTip.get(), held: onWay() }
+    const pressStarts = unasked()
+    // Ten minutes from the press the server takes no first grant: the bar
+    // offers what it offers any reader.
+    vi.advanceTimersByTime(after.GIFT_WAIT_MS)
     expect({
-      restored: after.firstTip.get(),
-      held: onWay(),
+      first,
+      pressStarts,
+      afterWindow: unasked(),
       record: record(),
-    }).toEqual({ restored: NOT_SENT, held: false, record: null })
+    }).toEqual({
+      first: { restored: NOT_SENT, held: false },
+      pressStarts: true,
+      afterWindow: false,
+      record: null,
+    })
   })
 
   it("while another tab still works on it (it holds the first tip's lock): this tab says nothing", async () => {
@@ -156,19 +169,47 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     })
   })
 
-  it('a record from before sign-in speaks only to a signed-out page, never to a reader signed in here', async () => {
+  it('the account was made, signed in here, and no grant was asked (a reload as the account opened): not sent, not charged, no "on its way", and the press starts the first tip signed in', async () => {
+    // Pressed signed out; the page went away before its account signed in
+    // there, so the record has no reader yet.
     const before = await page()
     before.firstTipWriter.set(opening())
-    const signedIn = await page('reader-2')
-    const toReader = signedIn.firstTip.get().phase
-    // Pressed again on a signed-out page, then reloaded signed out.
-    const again = await page(null)
-    again.firstTipWriter.set(opening())
-    const signedOut = await page(null)
-    expect({ toReader, toSignedOut: signedOut.firstTip.get() }).toEqual({
-      toReader: 'idle',
-      toSignedOut: NOT_SENT,
+    const after = await page('reader-1')
+    const kept = JSON.parse(record() ?? 'null') as { user?: string } | null
+    expect({
+      restored: after.firstTip.get(),
+      onWay: onWay(),
+      unasked: document.documentElement.hasAttribute(after.GIFT_UNASKED_ATTR),
+      boundTo: kept?.user,
+    }).toEqual({
+      restored: NOT_SENT,
+      onWay: false,
+      unasked: true,
+      boundTo: 'reader-1',
     })
+  })
+
+  it('a sign-out deletes a record from before sign-in: the next reader is told nothing', async () => {
+    const before = await page()
+    before.firstTipWriter.set(opening())
+    // The sign-out's clean-up (shell/signOut/newcomerClear.ts).
+    before.endGiftWait()
+    const next = await page('reader-2')
+    expect({ state: next.firstTip.get().phase, record: record() }).toEqual({
+      state: 'idle',
+      record: null,
+    })
+  })
+
+  it('a record from before sign-in, reloaded signed out: not sent, not charged, said once', async () => {
+    const before = await page()
+    before.firstTipWriter.set(opening())
+    const signedOut = await page(null)
+    expect({
+      restored: signedOut.firstTip.get(),
+      unasked: document.documentElement.hasAttribute('data-gift-unasked'),
+      record: record(),
+    }).toEqual({ restored: NOT_SENT, unasked: false, record: null })
   })
 
   it('another reader signed in here is told nothing of it', async () => {

@@ -379,6 +379,25 @@ describe('true words on every view', () => {
     expect(text(el)).not.toContain('passkey')
   })
 
+  it('after a reload left the account without its grant: the signed-in start asks the grant once, opens no passkey prompt, and readies the tip', async () => {
+    createPasskey.mockClear()
+    signInWithPasskey.mockClear()
+    const grants = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
+    answer.grantGift = grants
+    const el = await show(100, { signedIn: true })
+    const press = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Get $5 and tip $1'
+    )!
+    await act(async () => press.click())
+    await settle()
+    expect({
+      grants: grants.mock.calls.length,
+      passkeysMade: createPasskey.mock.calls.length,
+      signIns: signInWithPasskey.mock.calls.length,
+      tip: firstTip.get().phase,
+    }).toEqual({ grants: 1, passkeysMade: 0, signIns: 0, tip: 'ready' })
+  })
+
   it('Try again after an unknown outcome signs in, and says so on the button', async () => {
     answer.openAccount = () => Promise.reject(new NewcomerError('network'))
     // The sheet loads its services once: the sign-in joins them here.

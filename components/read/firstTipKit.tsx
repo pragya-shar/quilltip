@@ -46,6 +46,9 @@ export type FirstTipBar = {
   /** A first tip opening when the page was left (a reload): its practice
    * money may still land, so the bar offers no "Add money" yet. */
   giftOnWay: boolean
+  /** A first tip left opening (a reload) made its account, signed in here,
+   * and never asked its grant: the bar's press starts it signed in. */
+  giftUnasked: boolean
   /** The line to hold and hand over: the store's tip's own while held. */
   line: (shown: ChosenLine | null) => ChosenLine | null
   /** While the bar sends a handed first tip: its words, kept until Sent. */
@@ -65,7 +68,9 @@ export type FirstTipBar = {
     passage: ChosenLine | null,
     title: string,
     toSignIn: () => void,
-    release: () => void
+    release: () => void,
+    /** Signed in already: the grant, then the tip; no passkey. */
+    signedIn?: boolean
   ) => boolean
   /** In the control's place while the account opens, and while the ready
    * tip waits for this bar's balance. */
@@ -100,8 +105,10 @@ export type FirstTipBar = {
  * here as text so the page's first load carries none of the store. */
 const STARTED = 'qt:first-tip:started'
 const ON_WAY_ATTR = 'data-gift-on-way'
+const UNASKED_ATTR = 'data-gift-unasked'
 const ON_WAY_EVENT = 'qt:gift-on-way'
 const onWayNow = () => document.documentElement.hasAttribute(ON_WAY_ATTR)
+const unaskedNow = () => document.documentElement.hasAttribute(UNASKED_ATTR)
 const onWayChanges = (listener: () => void) => {
   window.addEventListener(ON_WAY_EVENT, listener)
   return () => window.removeEventListener(ON_WAY_EVENT, listener)
@@ -122,6 +129,11 @@ function useFirstTipBar(signedOut: boolean): FirstTipBar {
     null
   )
   const giftOnWay = useSyncExternalStore(onWayChanges, onWayNow, () => false)
+  const giftUnasked = useSyncExternalStore(
+    onWayChanges,
+    unaskedNow,
+    () => false
+  )
   const held =
     newcomer.phase === 'opening' ||
     newcomer.phase === 'ready' ||
@@ -152,6 +164,7 @@ function useFirstTipBar(signedOut: boolean): FirstTipBar {
   return {
     held,
     giftOnWay,
+    giftUnasked,
     ...(parts ? parts.barParts(newcomer, setNewcomer, held) : NONE),
     hold: (opener) => {
       const release = holdPressedLook(opener)
@@ -161,7 +174,7 @@ function useFirstTipBar(signedOut: boolean): FirstTipBar {
         opener?.removeAttribute('aria-busy')
       }
     },
-    open(intent, passage, title, toSignIn, release) {
+    open(intent, passage, title, toSignIn, release, signedIn) {
       // Answered once: by the sheet, or by sign-in when the first tip's
       // code failed or did not come within FIRST_TIP_LOAD_LIMIT_MS.
       let answered = false
@@ -180,6 +193,7 @@ function useFirstTipBar(signedOut: boolean): FirstTipBar {
           const opened = bar.openFirstTip(intent, {
             anchor: passage?.anchor ?? null,
             articleTitle: title,
+            ...(signedIn ? { signedIn: true } : {}),
           })
           if (opened) setParts(() => p)
           answer(opened)

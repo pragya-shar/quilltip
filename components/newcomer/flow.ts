@@ -465,6 +465,8 @@ export function createFlow(deps: Deps) {
     try {
       await openTheAccount()
       if (id !== runId) return
+      // Signed in here: a reload from now speaks only to this reader.
+      firstTipWriter.accountOpened?.(tipId())
       // The key step reads the account over the connection: bounded as the
       // grant's asks are. No answer in time ends the run not sent, with Try
       // again (nothing was asked for).

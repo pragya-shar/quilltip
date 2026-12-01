@@ -707,6 +707,27 @@ describe('the waits and their races', () => {
     })
   })
 
+  it('the account signed in here is noted for its tip before its grant is asked, so a reload speaks only to that reader', async () => {
+    const order: string[] = []
+    const opened = vi
+      .spyOn(firstTipWriter, 'accountOpened')
+      .mockImplementation(() => void order.push('account'))
+    const asked = vi
+      .spyOn(firstTipWriter, 'grantAsked')
+      .mockImplementation(() => void order.push('grant'))
+    try {
+      const r = rig()
+      r.flow.open(one)
+      await flush()
+      r.flow.create()
+      await flush()
+      expect(order.slice(0, 2)).toEqual(['account', 'grant'])
+    } finally {
+      opened.mockRestore()
+      asked.mockRestore()
+    }
+  })
+
   it("the grant's send is noted for its tip before it leaves, so a reload knows practice money may land", async () => {
     const order: string[] = []
     const noted = vi

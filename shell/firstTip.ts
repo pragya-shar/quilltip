@@ -145,6 +145,10 @@ export const GIFT_WAIT_MS = 10 * 60_000
  * it, with its event, so its first load carries none of this). */
 export const GIFT_ON_WAY_ATTR = 'data-gift-on-way'
 export const GIFT_ON_WAY_EVENT = 'qt:gift-on-way'
+/** On the root when the reloaded page's account was made but its grant was
+ * never asked: the bar's press then starts the first tip signed in (the
+ * grant, then the tip; no passkey), while the server still takes it. */
+export const GIFT_UNASKED_ATTR = 'data-gift-unasked'
 
 type Started = {
   id: string
@@ -229,6 +233,15 @@ function noteStarted(next: FirstTipState) {
   })
 }
 
+/** The account of this tip signed in here: the record is that reader's. */
+function noteReader(id: string) {
+  const started = readStarted()
+  if (!started || started.id !== id) return
+  paymentsStore.readSession()
+  const now = reader()
+  if (now && started.user !== now) writeStarted({ ...started, user: now })
+}
+
 /** The flow sent this tip's grant: from now its practice money may land,
  * for the reader signed in now. */
 function noteGrantAsked(id: string) {
@@ -243,26 +256,31 @@ function noteGrantAsked(id: string) {
 }
 
 let giftTimer: ReturnType<typeof setTimeout> | null = null
-/** The reader the "on its way" hold speaks to. */
+/** The reader the mark speaks to. */
 let giftFor: string | null = null
+/** One mark at a time on the root: practice money on its way (the default),
+ * or an account whose grant was never asked (`GIFT_UNASKED_ATTR`). */
 function giftOnWay(
   on: boolean,
   forMs = 0,
   user: string | null = null,
-  id = ''
+  id = '',
+  attr: string = GIFT_ON_WAY_ATTR
 ) {
   if (giftTimer) clearTimeout(giftTimer)
   giftTimer = null
   giftFor = on ? user : null
   if (typeof document === 'undefined') return
   const root = document.documentElement
+  root.removeAttribute(GIFT_ON_WAY_ATTR)
+  root.removeAttribute(GIFT_UNASKED_ATTR)
   if (on) {
-    root.setAttribute(GIFT_ON_WAY_ATTR, '')
+    root.setAttribute(attr, '')
     giftTimer = setTimeout(() => {
       forgetStarted(id)
       giftOnWay(false)
     }, forMs)
-  } else root.removeAttribute(GIFT_ON_WAY_ATTR)
+  }
   try {
     window.dispatchEvent(new Event(GIFT_ON_WAY_EVENT))
   } catch {
@@ -323,7 +341,14 @@ async function restoreStarted() {
   paymentsStore.readSession()
   const now = reader()
   const age = Date.now() - started.at
-  if (started.user !== now || age < 0 || age > GIFT_WAIT_MS) {
+  // A record from before its account signed in here speaks to the reader
+  // signed in now: every sign-out deletes it, so no other reader finds it.
+  // A reader's record speaks only to that reader.
+  if (
+    (started.user !== null && started.user !== now) ||
+    age < 0 ||
+    age > GIFT_WAIT_MS
+  ) {
     forgetStarted(started.id)
     return
   }
@@ -335,6 +360,8 @@ async function restoreStarted() {
     reader() !== now
   )
     return
+  // Bound to its reader once known.
+  if (started.user === null && now) writeStarted({ ...started, user: now })
   set({
     phase: 'refused',
     id: started.id,
@@ -351,7 +378,18 @@ async function restoreStarted() {
       ? 0
       : started.askedAt + GIFT_WAIT_MS - Date.now()
   if (left > 0 && left <= GIFT_WAIT_MS) giftOnWay(true, left, now, started.id)
-  // No grant was sent: nothing can land, and the end is said once.
+  // Signed in, and no grant was sent: nothing can land, and the account may
+  // still take its first grant (the server's window, from the press). The
+  // bar's press starts it here, signed in: the grant, then the tip.
+  else if (now && started.askedAt === undefined)
+    giftOnWay(
+      true,
+      started.at + GIFT_WAIT_MS - Date.now(),
+      now,
+      started.id,
+      GIFT_UNASKED_ATTR
+    )
+  // Signed out: the end is said once.
   else forgetStarted(started.id)
 }
 
@@ -503,6 +541,10 @@ export const firstTipWriter = {
    * "Add money" while the practice money may land. */
   grantAsked(id: string) {
     noteGrantAsked(id)
+  },
+  /** The run's account signed in here: the record is its reader's. */
+  accountOpened(id: string) {
+    noteReader(id)
   },
   set(next: FirstTipState) {
     const before = firstTipState.get()
