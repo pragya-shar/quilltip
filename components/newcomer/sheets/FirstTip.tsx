@@ -529,16 +529,23 @@ export default function FirstTipBody({
               {words.refused['sign-in-again']}
             </p>
             <div className="qt-newcomer__actions">
+              {flow.canSignInAgain() ? (
+                <Button
+                  variant="primary"
+                  size="l"
+                  block
+                  icon={FingerprintIcon}
+                  onClick={flow.retry}
+                >
+                  {words.signInAndTip(tip)}
+                </Button>
+              ) : null}
               <Button
-                variant="primary"
+                variant={flow.canSignInAgain() ? 'quiet' : 'primary'}
                 size="l"
                 block
-                icon={FingerprintIcon}
-                onClick={flow.retry}
+                onClick={close}
               >
-                {words.signInAndTip(tip)}
-              </Button>
-              <Button variant="quiet" size="l" block onClick={close}>
                 {words.keepReading}
               </Button>
             </div>

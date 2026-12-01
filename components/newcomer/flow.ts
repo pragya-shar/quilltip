@@ -658,6 +658,12 @@ export function createFlow(deps: Deps) {
       Boolean(services.signInWithPasskey),
     /** Whether the account's one retry was spent. */
     accountRetried: () => accountRetried,
+    /** Whether "Sign in and tip" can sign in: with this passkey, or, on a
+     * signed-in start (no passkey here), a passkey sign-in that names
+     * none. Without either, the sheet offers no sign-in. */
+    canSignInAgain: () =>
+      (Boolean(passkey) && Boolean(services.signInWithPasskey)) ||
+      (signedInStart && !passkey && Boolean(services.signInAnyPasskey)),
 
     /**
      * The sheet opened with this intent. `signedIn`: the reader is signed
@@ -923,22 +929,37 @@ export function createFlow(deps: Deps) {
         void runGrant(runId)
       }
       // The account is there; the grant needs a fresh session: a sign-in
-      // with this passkey (one prompt), then the gift once more.
-      if (
-        view.name === 'refused' &&
-        view.reason === 'sign-in-again' &&
-        passkey &&
-        services.signInWithPasskey
-      ) {
-        const signing = services.signInWithPasskey(passkey)
+      // with this passkey (one prompt), then the gift once more. On a
+      // signed-in start there is no passkey here: a passkey sign-in that
+      // names none (one prompt), then the gift for whoever signed in.
+      if (view.name === 'refused' && view.reason === 'sign-in-again') {
+        const signing =
+          passkey && services.signInWithPasskey
+            ? services.signInWithPasskey(passkey)
+            : signedInStart && !passkey && services.signInAnyPasskey
+              ? services.signInAnyPasskey()
+              : null
+        // No way to sign in here: asking the same grant again would get the
+        // same answer, so nothing is tried.
+        if (!signing) {
+          lock.release()
+          return
+        }
         const before = view
         set({ name: 'prompting' })
-        signing.then(go, (error) => {
-          lock.release()
-          // No prompt opened yet: the view the reader was on, unchanged.
-          if (failureOf(error) === 'not-ready') set(before)
-          else set({ name: 'refused', reason: 'sign-in-again' })
-        })
+        const anyPasskey = !passkey
+        signing.then(
+          (opened) => {
+            if (anyPasskey) accountOpened(opened)
+            go()
+          },
+          (error) => {
+            lock.release()
+            // No prompt opened yet: the view the reader was on, unchanged.
+            if (failureOf(error) === 'not-ready') set(before)
+            else set({ name: 'refused', reason: 'sign-in-again' })
+          }
+        )
         return
       }
       // The account did not open: the server tries its deploy once more,

@@ -398,6 +398,65 @@ describe('true words on every view', () => {
     }).toEqual({ grants: 1, passkeysMade: 0, signIns: 0, tip: 'ready' })
   })
 
+  it('a signed-in start told to sign in again: "Sign in and tip" opens a passkey sign-in, then asks the grant once more', async () => {
+    createPasskey.mockClear()
+    let asks = 0
+    answer.grantGift = async (): Promise<GiftResult> =>
+      ++asks === 1 ? { ok: false, reason: 'sign-in-again' } : { ok: true }
+    const anyPasskey = vi.fn(async () => ({ account: 'a' }))
+    services.signInAnyPasskey = anyPasskey
+    try {
+      const el = await show(100, { signedIn: true })
+      const tap = async (label: string) => {
+        const b = [...el.querySelectorAll('button')].find(
+          (x) => x.textContent?.trim() === label
+        )!
+        await act(async () => b.click())
+        await settle()
+      }
+      await tap('Get $5 and tip $1')
+      const offered = buttons(el)
+      await tap('Sign in and tip $1')
+      expect({
+        offered,
+        signIns: anyPasskey.mock.calls.length,
+        asks,
+        passkeysMade: createPasskey.mock.calls.length,
+        tip: firstTip.get().phase,
+      }).toEqual({
+        offered: ['Sign in and tip $1', 'Keep reading'],
+        signIns: 1,
+        asks: 2,
+        passkeysMade: 0,
+        tip: 'ready',
+      })
+    } finally {
+      delete services.signInAnyPasskey
+    }
+  })
+
+  it('a signed-in start told to sign in again, with no way to sign in here: no "Sign in and tip", and nothing is asked again', async () => {
+    let asks = 0
+    answer.grantGift = async (): Promise<GiftResult> => {
+      asks += 1
+      return { ok: false, reason: 'sign-in-again' }
+    }
+    delete services.signInAnyPasskey
+    const el = await show(100, { signedIn: true })
+    const press = [...el.querySelectorAll('button')].find(
+      (x) => x.textContent?.trim() === 'Get $5 and tip $1'
+    )!
+    await act(async () => press.click())
+    await settle()
+    const flow = pageFlow(services)
+    await act(async () => flow.retry())
+    await settle()
+    expect({ offered: buttons(el), asks }).toEqual({
+      offered: ['Keep reading'],
+      asks: 1,
+    })
+  })
+
   it('Try again after an unknown outcome signs in, and says so on the button', async () => {
     answer.openAccount = () => Promise.reject(new NewcomerError('network'))
     // The sheet loads its services once: the sign-in joins them here.
