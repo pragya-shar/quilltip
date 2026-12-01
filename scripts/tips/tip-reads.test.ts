@@ -646,6 +646,50 @@ describe('article tip reads with v1 and v2 rows', () => {
 })
 
 describe('highlight tip reads', () => {
+  it('passage stats are complete at the read bound and a lower bound one row past it (#817)', async () => {
+    const t = newTest()
+    const s = await seed(t)
+    const insertRows = (count: number) =>
+      t.run(async ({ db }) => {
+        for (let i = 0; i < count; i += 1) {
+          await db.insert('highlightTips', {
+            highlightId: 'passage-1',
+            articleId: s.articleId,
+            tipperId: s.readerId,
+            authorId: s.authorId,
+            highlightText: 'The quick brown fox',
+            articleTitle: 'Words',
+            articleSlug: 'words',
+            amountUsd: 0.01,
+            amountCents: 1,
+            startOffset: 10,
+            endOffset: 29,
+            stellarTxId: 'cd'.repeat(32),
+            stellarNetwork: 'TESTNET',
+            stellarMemo: 'passage-1',
+            status: 'CONFIRMED',
+            verifiedAt: T0,
+            createdAt: T0,
+            processedAt: T0,
+            updatedAt: T0,
+          })
+        }
+      })
+    const stats = () =>
+      t.query(api.highlightTips.getArticleStats, { articleId: s.articleId })
+
+    await insertRows(AGGREGATE_LIMIT)
+    expect(await stats()).toMatchObject({
+      totalTips: AGGREGATE_LIMIT,
+      complete: true,
+    })
+    await insertRows(1)
+    expect(await stats()).toMatchObject({
+      totalTips: AGGREGATE_LIMIT,
+      complete: false,
+    })
+  })
+
   it('the heatmap groups paid v1 and v2 tips by passage', async () => {
     const t = newTest()
     const s = await seed(t)
