@@ -66,6 +66,22 @@ export function useDeviceKey(
   const [protection, setProtection] = useState<KeyProtection>(undefined)
   /** Set by markUnprotected: a later check cannot undo the key step's answer. */
   const unprotected = useRef(false)
+  /** The scope this hook reads keys for; null once it unmounts. A read that
+   * finishes after the unmount, or for an earlier scope, sets nothing. */
+  const reading = useRef<SessionKeyScope | null>(null)
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  useEffect(() => {
+    reading.current = scope
+    return () => {
+      reading.current = null
+    }
+  }, [scope])
 
   const checkProtection = useCallback(async () => {
     if (unprotected.current) return
@@ -83,7 +99,7 @@ export function useDeviceKey(
       // A failed check is not an answer: quick tips stay offered (#764).
       answer = undefined
     }
-    if (!unprotected.current) setProtection(answer)
+    if (!unprotected.current && mounted.current) setProtection(answer)
   }, [services])
 
   const markUnprotected = useCallback(() => {
@@ -97,13 +113,14 @@ export function useDeviceKey(
 
   const refresh = useCallback(async () => {
     if (!scope) return
+    let keys: LocalSessionKeyInfo[] | null
     try {
-      const keys = await services.keyStore().list(scope)
-      setLocalKeys(keys.map((k) => k.info))
+      keys = (await services.keyStore().list(scope)).map((k) => k.info)
     } catch {
       // STORAGE_UNAVAILABLE or CRYPTO_UNAVAILABLE: no key can live here.
-      setLocalKeys(null)
+      keys = null
     }
+    if (reading.current === scope) setLocalKeys(keys)
   }, [scope, services])
 
   const serverKeyIds = tab?.keys
