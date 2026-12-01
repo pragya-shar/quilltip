@@ -81,6 +81,22 @@ describe('the end of a sheet’s exit', () => {
     expect(document.activeElement).toBe(main)
   })
 
+  it('reads the page content’s layout before it gives it focus', () => {
+    openFromOpener()
+    history.pushState(null, '', '/writer/article')
+    act(() => root.render(null))
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    const read = vi.spyOn(main, 'getClientRects')
+    const focus = vi.spyOn(main, 'focus')
+    act(() => vi.runAllTimers())
+    expect(document.activeElement).toBe(main)
+    expect(read).toHaveBeenCalled()
+    expect(focus).toHaveBeenCalled()
+    expect(read.mock.invocationCallOrder[0]).toBeLessThan(
+      focus.mock.invocationCallOrder[0]!
+    )
+  })
+
   it('after a navigation, leaves focus where the new page put it', () => {
     openFromOpener()
     history.pushState(null, '', '/writer/article')
