@@ -535,16 +535,26 @@ describe("a first tip is judged at its press's price (the lab's step G)", () => 
         ),
         // As the layer reads this code (system/money/tipOutcome.ts).
         outcome: 'refused',
+        // The layer's pause words, which a handed first tip never shows.
+        pause: {
+          before: 'Tips from your balance are paused on this device for now.',
+          atPress:
+            'Tips from your balance are paused on this device for now. Nothing was sent. You were not charged.',
+          figure: 'This figure uses the last price this device accepted.',
+        },
       },
       passage: null,
     })
     await flush()
+    // Read as the refusal is drawn: never the pause's words.
+    const pausedAtRefusal = /paused on this device/.test(dockText())
     render({
       live: live(controller({ signedOut: null, target })),
       passage: null,
     })
     await flush()
     expect({
+      pausedAtRefusal,
       sends: asked.length,
       price: asked[0]?.[0],
       store: firstTip.get(),
@@ -556,6 +566,7 @@ describe("a first tip is judged at its press's price (the lab's step G)", () => 
       store: { phase: 'refused', notSent: true, unconfirmed: true },
       said: true,
       paused: false,
+      pausedAtRefusal: false,
     })
     paymentsStore.setSession(null)
   })
