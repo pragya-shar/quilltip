@@ -4,6 +4,11 @@ import { createContext, useContext, useMemo } from 'react'
 
 const params = new URLSearchParams(location.search)
 export const state = params.get('state') ?? 'profile-pagination'
+// Token IDs whose article is not published any more: the read names no
+// article for them (#972).
+const unpublished = new Set(
+  (params.get('unpublished') ?? '').split(',').filter(Boolean)
+)
 export const api = {}
 export const ProfileNftQueriesContext = createContext({
   owned: { total: 9, resolvedPage: 1 },
@@ -30,17 +35,22 @@ function useProfileNftQuery(
       totalPages: Math.ceil(total / limit),
       nfts: Array.from(
         { length: Math.max(0, Math.min(limit, total - (page - 1) * limit)) },
-        (_, index) => ({
-          _id: `qa-nft-${(page - 1) * limit + index}`,
-          tokenId: String((page - 1) * limit + index + 1),
-          article: {
-            title: `Article ${(page - 1) * limit + index + 1}`,
-            slug: 'qa-article',
-            authorUsername: 'writer',
-          },
-          minter: { username: 'writer' },
-          currentOwnerInfo: { username: 'reader' },
-        })
+        (_, index) => {
+          const tokenId = String((page - 1) * limit + index + 1)
+          return {
+            _id: `qa-nft-${(page - 1) * limit + index}`,
+            tokenId,
+            article: unpublished.has(tokenId)
+              ? null
+              : {
+                  title: `Article ${tokenId}`,
+                  slug: 'qa-article',
+                  authorUsername: 'writer',
+                },
+            minter: { username: 'writer' },
+            currentOwnerInfo: { username: 'reader' },
+          }
+        }
       ),
     }
   }, [page, limit, total, resolvedPage])
