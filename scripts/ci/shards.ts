@@ -105,6 +105,13 @@ export const SHARDS: readonly Shard[] = [
   // Chromium and WebKit. A package adds its file; a suite gets a shard of
   // its own only when it is too long to share this shard's time.
   { shard: 'surfaces', suites: SURFACES_GROUP, browsers: 'chromium webkit' },
+  // A newcomer's first tip and the article's first-tip bar: about five
+  // minutes on CI, which the surfaces shard's 15 could not also hold.
+  {
+    shard: 'newcomer',
+    suites: 'newcomer,newcomer-article',
+    browsers: 'chromium webkit',
+  },
   // Write's spec, about 25 minutes in one job on CI, runs as three: the phone
   // in both engines, then the wider widths by engine (e2e/suites/write.ts).
   {
