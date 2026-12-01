@@ -212,6 +212,53 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     }).toEqual({ restored: NOT_SENT, unasked: false, record: null })
   })
 
+  it('a tip still opening when its reader changes in another tab: its record is dropped, never relabeled to the new reader', async () => {
+    // Reader 1's first tip opens in this tab, its account signed in here.
+    const tab = await pressedAndAsked('reader-1')
+    // In another tab, reader 1 signs out and reader 2 signs in; this tab's
+    // next writes for the same tip must not make it reader 2's.
+    writeToken('reader-2|s2')
+    tab.firstTipWriter.set({ ...opening(), detail: 'Still opening' })
+    tab.firstTipWriter.grantAsked('run-1')
+    const dropped = record()
+    const asReader2 = await page('reader-2')
+    expect({
+      dropped,
+      state: asReader2.firstTip.get().phase,
+      held: onWay(),
+    }).toEqual({ dropped: null, state: 'idle', held: false })
+  })
+
+  it("another reader's page while the first tip still opens in another tab: the record is left alone", async () => {
+    await pressedAndAsked('reader-1')
+    lockHeldElsewhere()
+    const asReader2 = await page('reader-2')
+    expect({
+      state: asReader2.firstTip.get().phase,
+      kept: record() !== null,
+    }).toEqual({ state: 'idle', kept: true })
+  })
+
+  it("the sign-out's clean-up ends the hold and deletes the record", async () => {
+    await pressedAndAsked('reader-1')
+    const after = await page('reader-1')
+    const held = onWay()
+    after.firstTip.setEnabled(true)
+    const services = await import('@/components/newcomer/services')
+    services.installNewcomerServices({
+      forgetGiftKey: async () => {},
+    } as never)
+    const { clearNewcomer } = await import('@/shell/signOut/newcomerClear')
+    // Still signed in when the clean-up runs: only the clean-up ends it.
+    await clearNewcomer()
+    services.installNewcomerServices(null)
+    expect({ held, after: onWay(), record: record() }).toEqual({
+      held: true,
+      after: false,
+      record: null,
+    })
+  })
+
   it('another reader signed in here is told nothing of it', async () => {
     await pressedAndAsked('reader-1')
     const after = await page('reader-2')

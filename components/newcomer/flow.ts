@@ -546,24 +546,28 @@ export function createFlow(deps: Deps) {
         gift = await askGift()
       }
       if (id !== runId) return
-      lock.release()
       if (gift.ok === true) {
-        // The run is over: another tab may start a first tip now.
-        lock.drop?.()
         // This browser now holds the practice money's key.
         giftMark.set(services.account())
         // The press's price goes with the tip: the bar's send is judged
         // against it, never against the price now. With none known, the
         // tip is never handed: not sent, not charged, the account ready.
         const priceUsd = await pressPrice.catch(() => null)
-        if (id !== runId) return
-        if (!priceUsd) {
-          barUnpriced()
-          return
+        // The run is over once the bar has its ready tip (or its end, which
+        // clears the reload record): only then may another tab start a
+        // first tip, so a tab loading meanwhile never reads this tab's tip
+        // as left behind.
+        const over = () => {
+          lock.release()
+          lock.drop?.()
         }
-        barReady(priceUsd)
+        if (id !== runId) return over()
+        if (!priceUsd) barUnpriced()
+        else barReady(priceUsd)
+        over()
         return
       }
+      lock.release()
       barRefused()
       set({
         name: 'refused',

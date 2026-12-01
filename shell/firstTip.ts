@@ -213,33 +213,56 @@ function forgetStarted(id?: string) {
   }
 }
 
-/** The record follows the flow's writes: kept while its tip opens, gone at
- * any other state. Its reader, once known, is kept. */
+/** The tip this page made a record for: a record is written only at a tip's
+ * first opening, so one dropped for another reader is never made again. */
+let recordedId: string | null = null
+
+/** The record, if it is still this reader's: a record whose known reader is
+ * not the one signed in now (a sign-out and another sign-in, in this tab or
+ * another) is dropped, never relabeled. A record with no reader yet takes
+ * the reader signed in now. */
+function stillReaders(started: Started): Started | null {
+  paymentsStore.readSession()
+  const now = reader()
+  if (started.user !== null && started.user !== now) {
+    forgetStarted(started.id)
+    return null
+  }
+  return started.user === null && now ? { ...started, user: now } : started
+}
+
+/** The record follows the flow's writes: made at a tip's first opening,
+ * kept while it opens, gone at any other state. */
 function noteStarted(next: FirstTipState) {
   if (next.phase !== 'opening') {
     forgetStarted()
     return
   }
-  paymentsStore.readSession()
+  if (next.id !== recordedId) {
+    recordedId = next.id
+    paymentsStore.readSession()
+    writeStarted({
+      id: next.id,
+      articleId: next.articleId,
+      at: Date.now(),
+      user: reader(),
+      ...(next.about ? { about: next.about } : {}),
+    })
+    return
+  }
   const before = readStarted()
-  const same = before?.id === next.id ? before : null
-  writeStarted({
-    id: next.id,
-    articleId: next.articleId,
-    at: same ? same.at : Date.now(),
-    user: reader() ?? same?.user ?? null,
-    ...(same?.askedAt !== undefined ? { askedAt: same.askedAt } : {}),
-    ...(next.about ? { about: next.about } : {}),
-  })
+  if (!before || before.id !== next.id) return
+  const kept = stillReaders(before)
+  if (kept)
+    writeStarted({ ...kept, ...(next.about ? { about: next.about } : {}) })
 }
 
 /** The account of this tip signed in here: the record is that reader's. */
 function noteReader(id: string) {
   const started = readStarted()
   if (!started || started.id !== id) return
-  paymentsStore.readSession()
-  const now = reader()
-  if (now && started.user !== now) writeStarted({ ...started, user: now })
+  const kept = stillReaders(started)
+  if (kept && kept !== started) writeStarted(kept)
 }
 
 /** The flow sent this tip's grant: from now its practice money may land,
@@ -247,12 +270,8 @@ function noteReader(id: string) {
 function noteGrantAsked(id: string) {
   const started = readStarted()
   if (!started || started.id !== id) return
-  paymentsStore.readSession()
-  writeStarted({
-    ...started,
-    user: reader() ?? started.user,
-    askedAt: started.askedAt ?? Date.now(),
-  })
+  const kept = stillReaders(started)
+  if (kept) writeStarted({ ...kept, askedAt: kept.askedAt ?? Date.now() })
 }
 
 let giftTimer: ReturnType<typeof setTimeout> | null = null
@@ -338,6 +357,9 @@ async function firstTipElsewhere(): Promise<boolean> {
 async function restoreStarted() {
   const started = readStarted()
   if (!started || firstTipState.get().phase !== 'idle') return
+  // Another tab still works on it: nothing is said, and nothing of its
+  // record is touched.
+  if (await firstTipElsewhere()) return
   paymentsStore.readSession()
   const now = reader()
   const age = Date.now() - started.at
@@ -352,7 +374,6 @@ async function restoreStarted() {
     forgetStarted(started.id)
     return
   }
-  if (await firstTipElsewhere()) return
   // Unchanged while the lock was read.
   if (
     readStarted()?.id !== started.id ||

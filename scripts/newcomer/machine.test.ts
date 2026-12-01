@@ -1377,6 +1377,25 @@ describe('the Web Lock goes when no first tip is under way or offered', () => {
     expect(await pressIn(b)).toBe('other-tab')
   })
 
+  it('a run whose grant landed keeps the lock until its ready tip is written: a tab loading in between cannot start', async () => {
+    const locks = browserLocks({ grantLater: true })
+    const price = deferred<number | null>()
+    const a = rig({ notePress: () => price.promise }, { tab: 'tab-a', locks })
+    const b = rig({}, { tab: 'tab-b', locks })
+    expect(await pressIn(a)).toBe('away')
+    await vi.advanceTimersByTimeAsync(0)
+    // The grant landed; the run waits for its press's price.
+    const during = await pressIn(b)
+    const aDuring = firstTip.get().phase
+    price.resolve(0.12)
+    await vi.advanceTimersByTimeAsync(0)
+    expect({ during, aDuring, aAfter: firstTip.get().phase }).toEqual({
+      during: 'other-tab',
+      aDuring: 'opening',
+      aAfter: 'ready',
+    })
+  })
+
   it('a run that ended ready: another tab may start', async () => {
     const locks = browserLocks()
     const a = rig({}, { tab: 'tab-a', locks })
