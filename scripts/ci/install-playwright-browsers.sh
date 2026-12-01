@@ -19,6 +19,13 @@
 # `dpkg --configure -a` finishes anything the first try left half done; its
 # result does not decide the step, the second try does.
 #
+# With PLAYWRIGHT_APT_ARCHIVES set to a folder (the Actions cache restores
+# it), the .deb files in it are copied into apt's archive folder first, so
+# apt installs them without downloading them; apt checks each file against
+# the signed package index and downloads any that does not match. After a
+# passing install, apt's .deb files are copied back into that folder for
+# the cache to save. Neither copy decides the step.
+#
 # The script exits 0 only when a try exits 0. Otherwise it exits with the
 # last try's exit code; each try's own error output stays in the log above
 # its summary line.
@@ -44,6 +51,35 @@ if [ "$tries" -lt 1 ] || [ "$tries" -gt 2 ]; then
   exit 2
 fi
 
+apt_archives="${PLAYWRIGHT_APT_CACHE:-/var/cache/apt/archives}"
+kept="${PLAYWRIGHT_APT_ARCHIVES:-}"
+if [ -n "$kept" ]; then
+  shopt -s nullglob
+  debs=("$kept"/*.deb)
+  if [ "${#debs[@]}" -gt 0 ]; then
+    echo "Using ${#debs[@]} cached system packages from ${kept}."
+    if ! sudo cp -n -- "${debs[@]}" "$apt_archives"/; then
+      echo "::warning::Could not copy the cached system packages; apt downloads them."
+    fi
+  else
+    echo "No cached system packages in ${kept}; apt downloads them."
+  fi
+  shopt -u nullglob
+fi
+
+# keep_archives: copies apt's .deb files into the cache folder.
+keep_archives() {
+  [ -n "$kept" ] || return 0
+  shopt -s nullglob
+  local fetched=("$apt_archives"/*.deb)
+  shopt -u nullglob
+  if mkdir -p "$kept" && { [ "${#fetched[@]}" -eq 0 ] || cp -- "${fetched[@]}" "$kept"/; }; then
+    echo "Kept ${#fetched[@]} system packages in ${kept} for the cache."
+  else
+    echo "::warning::Could not keep the system packages for the cache."
+  fi
+}
+
 code=1
 for try in $(seq 1 "$tries"); do
   if [ "$try" -gt 1 ]; then
@@ -57,6 +93,7 @@ for try in $(seq 1 "$tries"); do
   code=$?
   if [ "$code" -eq 0 ]; then
     echo "Playwright install succeeded on try ${try} of ${tries}."
+    keep_archives
     exit 0
   fi
   if [ "$try" -lt "$tries" ]; then

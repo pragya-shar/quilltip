@@ -101,7 +101,7 @@ describe('fixture shards in CI', () => {
     expect(new Set(fallback[0]!.browsers.split(' '))).toEqual(engines)
     expect(job).toContain('bun run test:e2e:fixtures\n')
     expect(job).toContain(
-      "timeout-minutes: ${{ matrix.shard == 'all' && 103 || 43 }}"
+      "timeout-minutes: ${{ matrix.shard == 'all' && 85 || 25 }}"
     )
     expect(new Set(SHARDS.map((s) => s.shard)).size).toBe(SHARDS.length)
   })

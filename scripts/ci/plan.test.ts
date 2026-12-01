@@ -131,6 +131,7 @@ describe('decide', () => {
       'bun.lock',
       'package.json',
       '.github/workflows/ci.yml',
+      '.github/actions/playwright-browsers/action.yml',
       'scripts/ci/plan.ts',
     ]) {
       const p = plan(changed(file))

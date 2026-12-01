@@ -13,6 +13,10 @@
   relying on it, inspect the current settings; retain required checks and prevent
   force pushes/deletion on `main`. Require code-owner approval only when the owner
   requests that settings change, with enough eligible reviewers to avoid deadlock.
+- The only Actions cache is the Playwright system-package cache in
+  `.github/actions/playwright-browsers`. It holds `.deb` files, which apt checks
+  against the signed Ubuntu package index before it installs them, and a cache
+  saved by a pull request run is visible only to that pull request.
 - Validate changed workflows with `actionlint .github/workflows/*.yml` and run
   `bun run check`. Inspect trigger, permission, fork/secret exposure, and required
   job aggregation changes in the diff.
