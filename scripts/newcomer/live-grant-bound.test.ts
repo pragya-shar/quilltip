@@ -10,9 +10,14 @@ import { browser, type Page } from '../add-money/stand-ins'
  * called "not sent".
  */
 
-const { TESTNET, pages } = vi.hoisted(() => ({
+const { TESTNET, pages, held } = vi.hoisted(() => ({
   TESTNET: 'Test SDF Network ; September 2015',
   pages: { current: null as Page | null },
+  /** The keys this browser's key store lists, and the server's devices. */
+  held: {
+    keys: [] as { info: { publicKey: string } }[],
+    session: null as unknown,
+  },
 }))
 
 vi.mock('@/lib/passkey/flow', () => ({ createPasskeyFlow: vi.fn() }))
@@ -32,7 +37,7 @@ vi.mock('@/lib/addMoney/keyReservation', async (original) => {
 })
 vi.mock('@/lib/addMoney/deviceKey', () => ({
   deviceKeyStore: () => ({
-    list: async () => [],
+    list: async () => held.keys,
     forget: async () => {},
     // This browser still holds the key a grant was sent with.
     getByPublicKey: async (_scope: unknown, publicKey: string) =>
@@ -70,6 +75,7 @@ function convexWith(grantFirst: () => Promise<unknown>) {
     query: vi.fn(async (fn: unknown) => {
       const name = getFunctionName(fn as never)
       if (name.includes('offer')) return { mode: 'grant', giftCents: 500 }
+      if (name === 'balance:session') return held.session
       return myPasskey()
     }),
     action: vi.fn(async () => grantFirst()),
@@ -169,5 +175,55 @@ describe('the grant, when the page binds its key first', () => {
       here: KEY,
       reloaded: KEY,
     })
+  })
+
+  it("the slow grant landed and the page bound its key: Try again's new key is told 'already started', and that is granted here", async () => {
+    const { live: m, keys } = await load()
+    const { clearSentKey } = await import('@/lib/addMoney/keyRequests')
+    let answer: () => Promise<unknown> = async () => {
+      throw new Error('fetch failed')
+    }
+    const c = convexWith(() => answer())
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    // The grant is sent with KEY and gets no answer in time.
+    await live.grantGift({ devicePublicKey: KEY }).catch(() => {})
+    // It lands; the page's signer binds KEY, and its note goes with it.
+    keys.scopeKeysBound('CTAB', 'CREADER', new Set([KEY]))
+    clearSentKey('CTAB', 'CREADER', KEY, pages.current!.storage)
+    held.keys = [{ info: { publicKey: KEY } }]
+    held.session = {
+      devices: [
+        {
+          keyId: 1,
+          publicKey: KEY,
+          granted: true,
+          revoked: false,
+          validUntilLedger: 2_000,
+        },
+      ],
+      ledger: { sequence: 1_000, closedAt: Date.now() },
+    }
+    // Try again: no note left, so a new key; the server says started.
+    const next = await live.deviceKey()
+    answer = async () => {
+      throw Object.assign(new Error('started'), {
+        data: { code: 'PRACTICE_ALREADY_STARTED', message: 'started' },
+      })
+    }
+    try {
+      expect({
+        newKey: next.publicKey !== KEY,
+        answer: await live.grantGift({ devicePublicKey: next.publicKey }),
+      }).toEqual({ newKey: true, answer: { ok: true } })
+      // Without the key here, the same answer is the other phone's.
+      held.keys = []
+      expect(await live.grantGift({ devicePublicKey: next.publicKey })).toEqual(
+        { ok: false, reason: 'elsewhere' }
+      )
+    } finally {
+      held.keys = []
+      held.session = null
+    }
   })
 })

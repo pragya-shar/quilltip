@@ -240,6 +240,40 @@ export function liveServices(): NewcomerServices {
     )
   }
 
+  /** This browser's practice key for the signed-in account: none held, or
+   * held with its end. */
+  const heldGiftKey = async (): Promise<
+    { held: false } | { held: true; endsAt: number }
+  > => {
+    const { convex } = await deps()
+    const scope = await scopeOf()
+    const session = (await convex.query(api.balance.session, {})) as {
+      devices?: {
+        publicKey: string | null
+        granted: boolean
+        revoked: boolean
+        validUntilLedger: number
+      }[]
+      ledger?: { sequence: number; closedAt: number } | null
+    } | null
+    const held = await deviceKeyStore().list(scope)
+    const heldKeys = new Set(held.map((k) => k.info.publicKey.toLowerCase()))
+    const granted = (session?.devices ?? []).find(
+      (d) =>
+        d.granted &&
+        !d.revoked &&
+        d.publicKey &&
+        heldKeys.has(d.publicKey.toLowerCase())
+    )
+    if (!granted) return { held: false }
+    const ledger = session?.ledger
+    // About five seconds a ledger, from the server's latest one.
+    const endsAt = ledger
+      ? ledger.closedAt + (granted.validUntilLedger - ledger.sequence) * 5_000
+      : 0
+    return { held: true, endsAt }
+  }
+
   return {
     support: () => detectSupport(),
 
@@ -452,6 +486,12 @@ export function liveServices(): NewcomerServices {
           // No answer, or not signed in while an earlier request may still
           // land: not known, never a refusal.
           if (!code || code === 'NOT_SIGNED_IN') throw error
+          // Started before, and this browser holds the account's granted
+          // key (the grant landed here, and the page bound its key): the
+          // practice money is ready on this phone, so this is granted.
+          const startedHere =
+            code === 'PRACTICE_ALREADY_STARTED' &&
+            (await heldGiftKey().catch(() => ({ held: false }))).held
           // Any other answer is the server's: definite, so never asked
           // again. This key was not registered; its note goes.
           if (setup) {
@@ -466,6 +506,7 @@ export function liveServices(): NewcomerServices {
             )
           }
           done()
+          if (startedHere) return { ok: true }
           return { ok: false, reason: REFUSED[code] ?? 'refused' }
         }
       }
@@ -594,35 +635,7 @@ export function liveServices(): NewcomerServices {
       }
     },
 
-    async giftKey() {
-      const { convex } = await deps()
-      const scope = await scopeOf()
-      const session = (await convex.query(api.balance.session, {})) as {
-        devices?: {
-          publicKey: string | null
-          granted: boolean
-          revoked: boolean
-          validUntilLedger: number
-        }[]
-        ledger?: { sequence: number; closedAt: number } | null
-      } | null
-      const held = await deviceKeyStore().list(scope)
-      const heldKeys = new Set(held.map((k) => k.info.publicKey.toLowerCase()))
-      const granted = (session?.devices ?? []).find(
-        (d) =>
-          d.granted &&
-          !d.revoked &&
-          d.publicKey &&
-          heldKeys.has(d.publicKey.toLowerCase())
-      )
-      if (!granted) return { held: false }
-      const ledger = session?.ledger
-      // About five seconds a ledger, from the server's latest one.
-      const endsAt = ledger
-        ? ledger.closedAt + (granted.validUntilLedger - ledger.sequence) * 5_000
-        : 0
-      return { held: true, endsAt }
-    },
+    giftKey: heldGiftKey,
 
     // The signed-in account, from this page's session (the user half of
     // its pair): known on every load, before any call reads the account's
