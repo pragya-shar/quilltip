@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { tipIntent } from '@/lib/auth/intent'
-import { firstTipWriter } from '@/shell/firstTip'
+import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import { firstTipTitle } from '@/components/newcomer/title'
 import {
   NewcomerError,
@@ -769,5 +769,39 @@ describe('recovery: the system passkey sheet closed while the account is known',
     await act(async () => button.click())
     expect(opened.mock.calls.at(-1)?.[1]).toMatchObject({ mode: 'sign-in' })
     opened.mockRestore()
+  })
+})
+
+describe('a sheet closed and opened again', () => {
+  it("the old body unmounting after the new one opened closes nothing: the open sheet's tip stays", async () => {
+    answer.grantGift = async () => ({ ok: false, reason: 'empty' })
+    const el = await show(100)
+    const create = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Create a passkey and tip $1'
+    )!
+    await act(async () => create.click())
+    await settle()
+    const ended = firstTip.get().phase
+    // The run opened the sheet again: a new body shows, then the old one
+    // unmounts.
+    const next = document.createElement('div')
+    document.body.append(next)
+    const nextRoot = createRoot(next)
+    await act(async () =>
+      nextRoot.render(
+        h(
+          Suspense,
+          { fallback: null },
+          h(FirstTip, { props: { intent: intentOf(100) }, close: vi.fn() })
+        )
+      )
+    )
+    await settle()
+    await act(async () => root?.unmount())
+    root = null
+    await settle()
+    const after = firstTip.get().phase
+    await act(async () => nextRoot.unmount())
+    expect({ ended, after }).toEqual({ ended: 'refused', after: 'refused' })
   })
 })
