@@ -31,6 +31,10 @@ The live registry gate now reports **0 critical, 6 high, 5 moderate and 1 low** 
 - The new releases have the same dependencies and no install scripts. Their code changes are in the Windows `cmd.exe` path, except that 7.1.2 also closes a file descriptor after a failed read.
 - The live lockfile scan reports **0 critical, 0 high, 5 moderate and 1 low** records. No audit code, thresholds or exceptions changed.
 
+## 2026-12-02 remediation
+
+[GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) (high) affects `ws` from 7.0.0 below 7.5.14 and from 8.0.0 below 8.23.0: a peer can exhaust memory through unbounded automatic pong responses. The version-scoped overrides move `ws@^7` from 7.5.13 to **7.5.14** and `ws@^8` from 8.21.0 to **8.23.0**, the first fixed release of each major line. Convex 1.48.0 declares `ws` 8.21.0 exactly; it now resolves to the root 8.23.0, and no second 8.x copy remains. The lockfile diff changes only the `ws` entries. No audit code, thresholds or exceptions changed.
+
 ## Reproduce and enforce
 
 Use Bun 1.4.4, pinned in `packageManager` and CI. A local global upgrade is unnecessary: `npm exec --yes --package=bun@1.4.4 -- bun run security:audit` works with an older global Bun. Run `bun install --frozen-lockfile` first. Version-scoped overrides produce Bun lockfile version 3, which older Bun installers cannot read.
@@ -48,7 +52,7 @@ Stellar Wallets Kit 2.8 no longer installs `query-string`, so its patch and the 
 | elliptic 6.6.1                                    | Patch within 6.x; replaces the old exact 6.5.4 Ethers pin. Keeps elliptic's public API.                                                                                           | App uses RSA/Ed25519, not ECDSA private keys. Typecheck, build and signing-adapter mocks validate integration; no real transactions.                            |
 | protobufjs 7.6.6                                  | Remains on 7.x, beyond all audited high/critical affected ranges. Trezor's 7.4.0 exact pin is deliberately overridden.                                                            | Reflection/codegen is not called by app code; wallet adapter mocks do not validate physical Trezor firmware. Reassess upstream Trezor pin on SDK updates.       |
 | secp256k1 5.0.2                                   | Patch within 5.x; replaces 5.0.0's ECDH implementation.                                                                                                                           | Stellar wallet path uses Ed25519 and no app ECDH call. No native ECDH/key material was exercised.                                                               |
-| ws@^7 to 7.5.13; ws@^8 to 8.21.0                  | Bun 1.4.4 applies selectors to declared ranges. Keeps both existing major APIs and covers exact vulnerable pins without moving 7.x callers to 8.x.                                | Inspected final lock; wallet/SDK adapter mocks, build and test suite check integration. These are not live hardware-wallet or production-network tests.         |
+| ws@^7 to 7.5.14; ws@^8 to 8.23.0                  | Bun 1.4.4 applies selectors to declared ranges. Keeps both existing major APIs and covers exact vulnerable pins without moving 7.x callers to 8.x.                                | Inspected final lock; wallet/SDK adapter mocks, build and test suite check integration. These are not live hardware-wallet or production-network tests.         |
 | cross-spawn@^6 to 6.0.10; cross-spawn@^7 to 7.1.2 | Same major line for each consumer (`npm-run-all` declares ^6, ESLint ^7). The `spawn` and `sync` API is unchanged; the new escaping runs only when `process.platform` is `win32`. | Inspected final lock; lint, the unit set, a production build and an `npm-run-all` run check integration on macOS. Windows batch-file spawning is not exercised. |
 
 Convex Auth was upgraded through its own release, whose Auth.js peer range permits patched 0.41.x. Tiptap packages move together to 3.32.0; the fresh tree deduplicates ProseMirror model instances. Other transitive patches are resolved within upstream ranges. That earlier work kept wallet-kit and the TOML parser on their existing major versions. Dependency lifecycle scripts were skipped during review installs; that is not relied on as the exception's security boundary.
@@ -607,13 +611,15 @@ Affected function(s): server header handling and fragment/chunk buffering. Runti
 - Runtime manifest, installed `7.5.10` (`@reown/appkit-utils/@walletconnect/universal-provider/@walletconnect/sign-client/@walletconnect/core/@walletconnect/jsonrpc-ws-connection/ws`): `@ardrive/turbo-sdk@1.41.0` → `x402-fetch@1.1.0` → `x402@1.1.0` → `wagmi@2.19.5` → `@wagmi/connectors@6.2.0` → `@walletconnect/ethereum-provider@2.21.1` → `@reown/appkit@1.7.8` → `@reown/appkit-utils@1.7.8` → `@walletconnect/universal-provider@2.21.0` → `@walletconnect/sign-client@2.21.0` → `@walletconnect/core@2.21.0` → `@walletconnect/jsonrpc-ws-connection@1.0.16` → `ws@7.5.10`
 - Runtime manifest, installed `7.5.10` (`@reown/appkit/@walletconnect/universal-provider/@walletconnect/sign-client/@walletconnect/core/@walletconnect/jsonrpc-ws-connection/ws`): `@ardrive/turbo-sdk@1.41.0` → `x402-fetch@1.1.0` → `x402@1.1.0` → `wagmi@2.19.5` → `@wagmi/connectors@6.2.0` → `@walletconnect/ethereum-provider@2.21.1` → `@reown/appkit@1.7.8` → `@walletconnect/universal-provider@2.21.0` → `@walletconnect/sign-client@2.21.0` → `@walletconnect/core@2.21.0` → `@walletconnect/jsonrpc-ws-connection@1.0.16` → `ws@7.5.10`
 
-Resolved after: `7.5.13`, `8.21.0`
+Resolved after: `7.5.14`, `8.23.0`
 
 | Advisory                                                                 | Severity | Affected range    | Affected installed before      | Still affected after | Affected operation / record title                                   |
 | ------------------------------------------------------------------------ | -------- | ----------------- | ------------------------------ | -------------------- | ------------------------------------------------------------------- |
 | [GHSA-3h5v-q93c-6h6q](https://github.com/advisories/GHSA-3h5v-q93c-6h6q) | high     | `>=7.0.0 <7.5.10` | 7.4.6                          | Removed              | ws affected by a DoS when handling a request with many HTTP headers |
 | [GHSA-96hv-2xvq-fx4p](https://github.com/advisories/GHSA-96hv-2xvq-fx4p) | high     | `>=8.0.0 <8.21.0` | 8.17.1, 8.18.0, 8.18.3, 8.19.0 | Removed              | ws: Memory exhaustion DoS from tiny fragments and data chunks       |
 | [GHSA-96hv-2xvq-fx4p](https://github.com/advisories/GHSA-96hv-2xvq-fx4p) | high     | `>=7.0.0 <7.5.11` | 7.4.6, 7.5.10                  | Removed              | ws: Memory exhaustion DoS from tiny fragments and data chunks       |
+| [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) | high     | `>=8.0.0 <8.23.0` | 8.21.0                         | Removed              | ws: Memory exhaustion DoS via unbounded automatic pong responses    |
+| [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) | high     | `>=7.0.0 <7.5.14` | 7.5.13                         | Removed              | ws: Memory exhaustion DoS via unbounded automatic pong responses    |
 
 ## Verification
 
