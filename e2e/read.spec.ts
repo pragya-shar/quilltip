@@ -2725,6 +2725,80 @@ test('the receipt peek takes the place of the balance row: the dock keeps its he
   await expect(dock).toContainText('$17.40')
 })
 
+test('the receipt peek holds its row for its full time, the line chosen after Sent: one node, never back', async ({
+  page,
+}) => {
+  test.skip(touch(page) === false, 'Phone widths')
+  await open(page)
+  // Every change to the dock's first row, as the page draws it: which peek
+  // node is in it (each node numbered once) and whether the line's row is.
+  await page.evaluate(() => {
+    const log: { t: number; peek: number | null; lineRow: boolean }[] = []
+    const ids = new WeakMap<Element, number>()
+    let next = 0
+    const look = () => {
+      const peek = document.querySelector(
+        '.qt-read__dock .qt-read__peek[data-row="peek"]'
+      )
+      if (peek && !ids.has(peek)) ids.set(peek, ++next)
+      const entry = {
+        t: performance.now(),
+        peek: peek ? ids.get(peek)! : null,
+        lineRow:
+          document.querySelector('.qt-read__dock .qt-read__line-actions') !==
+          null,
+      }
+      const last = log.at(-1)
+      if (!last || last.peek !== entry.peek || last.lineRow !== entry.lineRow)
+        log.push(entry)
+    }
+    new MutationObserver(look).observe(document.body, {
+      childList: true,
+      subtree: true,
+    })
+    look()
+    Object.defineProperty(window, '__peekLog', { value: log })
+  })
+  await tapLine(page, 'kept a ledger')
+  await press(page, tipButton(page))
+  await expect(page.locator('.qt-read__dock .qt-tip__button')).toContainText(
+    'Sent'
+  )
+  // Sent gives way (its hold ends, the balance has its new figure), and the
+  // reader chooses the tipped line again while the peek shows.
+  await expect(tipButton(page)).toHaveAccessibleName(/^Tip Tomás/)
+  await tapLine(page, 'kept a ledger', { scroll: false })
+  await expect(page.locator('mark.qt-mark[data-state~="chosen"]')).toHaveCount(
+    1
+  )
+  await expect(page.getByText('You tipped Tomás', { exact: true })).toBeHidden({
+    timeout: 8000,
+  })
+  // Gone: the line's row now, and the peek does not come back.
+  await expect(page.locator('.qt-read__dock .qt-keep')).toBeVisible()
+  await page.waitForTimeout(1500)
+  const log = await page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          __peekLog: { t: number; peek: number | null; lineRow: boolean }[]
+        }
+      ).__peekLog
+  )
+  const nodes = new Set(log.flatMap((entry) => entry.peek ?? []))
+  expect(nodes.size, JSON.stringify(log)).toBe(1)
+  const shown = log.findIndex((entry) => entry.peek !== null)
+  const gone = log.findIndex((entry, i) => i > shown && entry.peek === null)
+  expect(gone, JSON.stringify(log)).toBeGreaterThan(shown)
+  // In the DOM, uninterrupted, for its full time.
+  expect(log[gone]!.t - log[shown]!.t).toBeGreaterThanOrEqual(5900)
+  // Never beside the line's row, and never again once gone.
+  expect(log.filter((entry) => entry.peek !== null && entry.lineRow)).toEqual(
+    []
+  )
+  expect(log.slice(gone).every((entry) => entry.peek === null)).toBe(true)
+})
+
 test('a tipped line chosen again shows its chosen tick, not the check', async ({
   page,
 }) => {
