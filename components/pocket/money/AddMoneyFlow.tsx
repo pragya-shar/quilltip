@@ -123,6 +123,11 @@ type Step =
       hash: string | null
       /** Stroops deposited. */
       amount: string
+      /** Still confirming after a while (from a tip, the receipt waits). */
+      slow: boolean
+      /** This device has not read the new key after a while: "on" is no
+       * longer said to be a moment away. */
+      keyLate: boolean
       sender: Sender
     }
   | { at: 'problem'; view: FailureView; request: Request | null }
@@ -389,6 +394,8 @@ export function AddMoneyFlow({
         hash: step.hash,
         amount: step.prepared.amount,
         sender: step.sender,
+        slow: step.slow,
+        keyLate: false,
       })
     }
   }, [step, reading, services])
@@ -424,28 +431,53 @@ export function AddMoneyFlow({
     )
       return
     const key = step.publicKey ? sentKeyState(reading, step.publicKey) : 'off'
-    if (key === 'waiting') return
+    if (key === 'waiting' && !step.keyLate) return
     finished.current = true
     left.current = true
-    holdPresses(SELF_CLOSE_HOLD_MS)
+    holdPresses(SELF_CLOSE_HOLD_MS, { keyboard: true })
     close()
     showToast({
       ...addedToast(
         formatMoney(step.request.cents),
         key === 'on' ? step.until : null,
-        key === 'on' || reading.device === 'ready'
+        key === 'on' || reading.device === 'ready',
+        key === 'waiting'
       ),
       tone: 'done',
     })
   }, [entry, step, reading, receipt, close])
+  // Slow once, for the whole wait: from a tip the confirming line stays
+  // through the receipt, so it is said once and never said again.
+  const confirming =
+    step.at === 'adding' || (step.at === 'added' && entry === 'tip')
+  const slow = confirming && step.slow
   useEffect(() => {
-    if (step.at !== 'adding' || step.slow) return
+    if (!confirming || slow) return
     const timer = setTimeout(
-      () => setStep((s) => (s.at === 'adding' ? { ...s, slow: true } : s)),
+      () =>
+        setStep((s) =>
+          s.at === 'adding' || s.at === 'added' ? { ...s, slow: true } : s
+        ),
       SLOW_MS
     )
     return () => clearTimeout(timer)
-  }, [step])
+  }, [confirming, slow])
+  // This device's read of the new key that does not land: after a while
+  // the sheet stops saying quick tips are a moment away.
+  const keyWaiting =
+    step.at === 'added' &&
+    !!step.publicKey &&
+    !step.keyLate &&
+    !!reading &&
+    sentKeyState(reading, step.publicKey) === 'waiting'
+  useEffect(() => {
+    if (!keyWaiting) return
+    const timer = setTimeout(
+      () => setStep((s) => (s.at === 'added' ? { ...s, keyLate: true } : s)),
+      SLOW_MS
+    )
+    return () => clearTimeout(timer)
+  }, [keyWaiting])
 
   // The review to return to after a wallet is connected for it.
   const lastReview = useRef<Extract<Step, { at: 'review' }> | null>(null)
@@ -863,7 +895,7 @@ export function AddMoneyFlow({
       <>
         <p className="qt-add__body qt-add__status" role="status">
           <Spinner />
-          {step.at === 'adding' && step.slow
+          {step.slow
             ? ' Still checking. Stellar testnet is slow right now. If it went through, your balance shows it.'
             : ` Adding ${formatMoney(step.request.cents)}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
         </p>
@@ -892,7 +924,8 @@ export function AddMoneyFlow({
           <p className="qt-add__body">
             {quickTipsLine(
               reading ? sentKeyState(reading, step.publicKey) : 'waiting',
-              step.until
+              step.until,
+              step.keyLate
             )}
           </p>
         ) : null}

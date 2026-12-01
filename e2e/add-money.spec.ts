@@ -389,6 +389,64 @@ test.describe('from a tip, the sheet finishes once, on this request alone', () =
     expect((await log(page)).tips).toBe(1)
   })
 
+  test('an Enter within a second of the sheet closing by itself does not press Tip', async ({
+    page,
+  }) => {
+    await open(page, 'balance=0&connected')
+    await addWithQuickTips(page)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(tipButton(page)).toBeFocused()
+    await page.waitForTimeout(450)
+    await page.keyboard.press('Enter')
+    expect((await log(page)).tips).toBe(0)
+    // Later, Enter tips.
+    await page.waitForTimeout(800)
+    await page.keyboard.press('Enter')
+    await expect.poll(async () => (await log(page)).tips).toBe(1)
+  })
+
+  test('a slow confirmation is said once, through the receipt', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await open(page, 'balance=0&connected')
+    await steer(page, 'holdPoll')
+    await steer(page, 'withhold')
+    await addWithQuickTips(page)
+    await expect(sheet(page)).toContainText('Waiting for Stellar testnet')
+    await page.clock.fastForward(21_000)
+    const line = sheet(page).locator('.qt-add__status')
+    await expect(line).toContainText('Still checking.')
+    // The network confirms; the receipt is still to come.
+    await page.evaluate(() => window.__chain.answerPoll())
+    await page.clock.fastForward(1_000)
+    await expect(page.getByRole('dialog')).toHaveCount(1)
+    await expect(line).toContainText('Still checking.')
+    await expect(
+      page.getByText(/Waiting for Stellar testnet to confirm/)
+    ).toHaveCount(0)
+  })
+
+  test('a new key this device never reads: the sheet ends, and says quick tips are not on yet', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await open(page, 'balance=0&connected')
+    await steer(page, 'deviceLate')
+    await addWithQuickTips(page)
+    await expect.poll(async () => (await log(page)).sent.length).toBe(1)
+    await page.clock.fastForward(2_000)
+    await expect(page.getByRole('dialog')).toHaveCount(1)
+    await page.clock.fastForward(21_000)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const toast = page.getByRole('status')
+    await expect(toast).toContainText('$10.00 added')
+    await expect(toast).toContainText(
+      'Quick tips are not on for this device yet.'
+    )
+    await expect(page.getByText(/Quick tips are on/)).toHaveCount(0)
+  })
+
   test('a deposit whose new key comes back turned off never says quick tips are on', async ({
     page,
   }) => {
@@ -469,6 +527,26 @@ test.describe('from the balance, once added', () => {
     await expect(sheet(page)).toContainText(
       /Quick tips are on for this device until/
     )
+  })
+
+  test('a new key this device never reads: "in a moment" ends with true words', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await page.goto('/balance?connected')
+    await steer(page, 'deviceLate')
+    await addWithQuickTips(page)
+    await expect(sheet(page)).toContainText(
+      'Quick tips turn on for this device in a moment.'
+    )
+    await page.clock.fastForward(21_000)
+    await expect(sheet(page)).toContainText(
+      'Quick tips are not on for this device yet. Balance shows when they are.'
+    )
+    await expect(sheet(page)).not.toContainText('in a moment')
+    await expect(
+      sheet(page).getByRole('button', { name: 'Done' })
+    ).toBeVisible()
   })
 
   test('another reader signing in after Added: the sheet ends, nothing of theirs shown', async ({

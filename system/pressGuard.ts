@@ -22,6 +22,10 @@
  * 5. The hold starts with the close itself (`useModal`'s layout-effect
  *    cleanup), so there is no moment between the modal leaving the page and
  *    the hold.
+ * 6. A sheet that closes by itself (its request confirmed) holds keyboard
+ *    and assistive clicks too, for its own time: the reader did not choose
+ *    that moment, and focus lands on the tip button under it, so an Enter
+ *    meant for the sheet must not tip.
  */
 
 /** How long pointer clicks are held after a modal closes. */
@@ -39,6 +43,8 @@ export const SELF_CLOSE_HOLD_MS = 1000
 let order = 0
 let heldAt = 0
 let until = 0
+/** The end of a hold on keyboard and assistive clicks (rule 6). */
+let keysUntil = 0
 let installed = false
 const openedAt = new WeakMap<Element, number>()
 // The last pointer down and the last Enter or Space down, in the order they
@@ -95,7 +101,7 @@ export function clickPasses(
   at: number,
   pointer: boolean
 ): boolean {
-  if (!pointer || at >= until) return true
+  if (at >= (pointer ? until : keysUntil)) return true
   const modal = target instanceof Element ? target.closest('dialog') : null
   const opened = modal ? openedAt.get(modal) : undefined
   return opened !== undefined && opened > heldAt
@@ -137,11 +143,16 @@ function install() {
   )
 }
 
-/** A modal closed or unmounted: hold pointer clicks for `ms` from now. */
-export function holdPresses(ms = PRESS_HOLD_MS) {
+/** A modal closed or unmounted: hold pointer clicks for `ms` from now.
+ * `keyboard`: hold keyboard and assistive clicks too (rule 6). */
+export function holdPresses(
+  ms = PRESS_HOLD_MS,
+  options: { keyboard?: boolean } = {}
+) {
   install()
   heldAt = ++order
   until = Math.max(until, now() + ms)
+  if (options.keyboard) keysUntil = Math.max(keysUntil, now() + ms)
 }
 
 /** A modal opened: its own clicks pass during a hold that began before. */
@@ -159,6 +170,7 @@ export function pressesHeld(): boolean {
 export function resetPresses() {
   heldAt = ++order
   until = 0
+  keysUntil = 0
   pointerDown = null
   keyDown = null
 }

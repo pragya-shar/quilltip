@@ -61,31 +61,40 @@ export function addedToast(
   amount: string,
   quickTipsUntil: string | null,
   /** This device can tip now (it needs no set-up first). */
-  canTip: boolean
+  canTip: boolean,
+  /** Quick tips were set up with it, and this device has not read the new
+   * key after a while. */
+  quickTipsLate = false
 ): { title: string; description: string } {
   return {
     title: `${amount} added`,
     description: quickTipsUntil
       ? `Quick tips are on until ${quickTipsUntil}. Nothing was sent.`
-      : canTip
-        ? 'Ready to tip. Nothing was sent.'
-        : 'Nothing was sent.',
+      : quickTipsLate
+        ? 'Quick tips are not on for this device yet. Nothing was sent.'
+        : canTip
+          ? 'Ready to tip. Nothing was sent.'
+          : 'Nothing was sent.',
   }
+}
+
+/** Add money, once added: what quick tips do on this device now. */
+export function quickTipsLine(
+  state: 'on' | 'off' | 'waiting',
+  until: string,
+  /** This device has not read the new key after a while. */
+  late = false
+): string {
+  if (state === 'on') return `Quick tips are on for this device until ${until}.`
+  if (state === 'waiting')
+    return late
+      ? 'Quick tips are not on for this device yet. Balance shows when they are.'
+      : 'Quick tips turn on for this device in a moment.'
+  return 'Quick tips did not turn on for this device.'
 }
 
 /** A set-up was confirmed, and its approval is not this device's working
  * one (turned off meanwhile, or replaced): never "on". */
-/** Add money, once added: what quick tips do on this device now. */
-export function quickTipsLine(
-  state: 'on' | 'off' | 'waiting',
-  until: string
-): string {
-  if (state === 'on') return `Quick tips are on for this device until ${until}.`
-  if (state === 'waiting')
-    return 'Quick tips turn on for this device in a moment.'
-  return 'Quick tips did not turn on for this device.'
-}
-
 export const QUICK_TIPS_NOT_ON =
   'Quick tips did not turn on for this device. Nothing was sent.'
 

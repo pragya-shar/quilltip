@@ -29,7 +29,8 @@
  * key the network confirms as already turned off; `holdPoll` keeps the next
  * request's confirmation from the network until `release()`; `deviceLate`
  * lists the next key before this device has read it (the device reads as
- * not known yet) until `release()`; `move(stroops, reader)` changes the
+ * not known yet) until `release()`; `answerPoll()` lets held confirmations
+ * through and nothing else; `move(stroops, reader)` changes the
  * balance by something that is not this sheet's request (a tip or another
  * deposit, or another reader signing in here).
  */
@@ -97,6 +98,7 @@ declare global {
       holdPoll: boolean
       deviceLate: boolean
       release: () => void
+      answerPoll: () => void
       move: (stroops: number, reader?: 'same' | 'other') => void
     }
   }
@@ -218,6 +220,8 @@ function useReceipt(txHash: string | null): DepositReceipt | null | undefined {
 }
 /** Confirmed requests the index has not applied yet (`withhold`). */
 const withheld: Array<() => void> = []
+/** Confirmations held back (`holdPoll`). */
+const heldPolls: Array<() => void> = []
 window.__chain = {
   withhold: false,
   revokeSent: false,
@@ -228,6 +232,11 @@ window.__chain = {
     window.__chain.holdPoll = false
     window.__chain.deviceLate = false
     withheld.splice(0).forEach((apply) => apply())
+    heldPolls.splice(0).forEach((answer) => answer())
+  },
+  answerPoll() {
+    window.__chain.holdPoll = false
+    heldPolls.splice(0).forEach((answer) => answer())
   },
   move(stroops, reader = 'same') {
     const by = BigInt(stroops)
@@ -498,7 +507,7 @@ export const emulatedServices: AddMoneyServices = {
   async poll() {
     await pause(params.has('slow') ? 26_000 : 500)
     if (window.__chain.holdPoll)
-      await new Promise<void>((done) => withheld.push(done))
+      await new Promise<void>((done) => heldPolls.push(done))
     if (failNextPoll) {
       failNextPoll = false
       return 'FAILED'
