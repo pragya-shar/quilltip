@@ -539,61 +539,73 @@ describe("a first tip is judged at its press's price", () => {
     return { on, target }
   }
 
-  it('price x3 while the account opened: sent at the press price, refused, not sent and not charged', async () => {
-    const { on, target } = await handOver()
-    const asked = (on.tip as ReturnType<typeof vi.fn>).mock.calls
-    // The signer judges the prepare at the press's price and stops before
-    // signing (lib/payments/signBounds.ts): the bar's tip is refused.
-    render({
-      live: {
-        ...live(
-          controller({
-            signedOut: null,
-            target,
-            state: {
-              phase: 'failed',
-              code: 'STOPPED_price_out_of_bounds',
-              amount: money(100),
-            } as never,
-          })
-        ),
-        // As the layer reads this code (system/money/tipOutcome.ts).
-        outcome: 'refused',
-        // The layer's pause words, which a handed first tip never shows.
-        pause: {
-          before: 'Tips from your balance are paused on this device for now.',
-          atPress:
-            'Tips from your balance are paused on this device for now. Nothing was sent. You were not charged.',
-          figure: 'This figure uses the last price this device accepted.',
+  for (const code of [
+    // Before the prepare: the press price far from the one remembered.
+    'STOPPED_price_out_of_bounds',
+    // After it: prepared at 3P, below the least the press allows.
+    'STOPPED_below_limit',
+    // After it: prepared at P/3, above the most the press allows.
+    'STOPPED_above_limit',
+  ])
+    it(`refused at its press price (${code}): not sent, not charged, no retry and no pause`, async () => {
+      const { on, target } = await handOver()
+      const asked = (on.tip as ReturnType<typeof vi.fn>).mock.calls
+      // The signer judges the prepare at the press's price and stops before
+      // signing (lib/payments/signBounds.ts): the bar's tip is refused.
+      render({
+        live: {
+          ...live(
+            controller({
+              signedOut: null,
+              target,
+              state: {
+                phase: 'failed',
+                code,
+                amount: money(100),
+              } as never,
+            })
+          ),
+          // As the layer reads this code (system/money/tipOutcome.ts).
+          outcome: 'refused',
+          // The layer's pause words, which a handed first tip never shows.
+          pause: {
+            before: 'Tips from your balance are paused on this device for now.',
+            atPress:
+              'Tips from your balance are paused on this device for now. Nothing was sent. You were not charged.',
+            figure: 'This figure uses the last price this device accepted.',
+          },
         },
-      },
-      passage: null,
+        passage: null,
+      })
+      await flush()
+      // Read as the refusal is drawn: never the pause's words.
+      const pausedAtRefusal = /paused on this device|did not go through/.test(
+        dockText()
+      )
+      render({
+        live: live(controller({ signedOut: null, target })),
+        passage: null,
+      })
+      await flush()
+      expect({
+        pausedAtRefusal,
+        sends: asked.length,
+        price: asked[0]?.[0],
+        store: firstTip.get(),
+        said: dockText().includes(
+          'The tip was not sent. You were not charged.'
+        ),
+        paused: /paused on this device/.test(dockText()),
+      }).toMatchObject({
+        sends: 1,
+        price: { pressPriceUsd: PRESS_USD },
+        store: { phase: 'refused', notSent: true, unconfirmed: true },
+        said: true,
+        paused: false,
+        pausedAtRefusal: false,
+      })
+      paymentsStore.setSession(null)
     })
-    await flush()
-    // Read as the refusal is drawn: never the pause's words.
-    const pausedAtRefusal = /paused on this device/.test(dockText())
-    render({
-      live: live(controller({ signedOut: null, target })),
-      passage: null,
-    })
-    await flush()
-    expect({
-      pausedAtRefusal,
-      sends: asked.length,
-      price: asked[0]?.[0],
-      store: firstTip.get(),
-      said: dockText().includes('The tip was not sent. You were not charged.'),
-      paused: /paused on this device/.test(dockText()),
-    }).toMatchObject({
-      sends: 1,
-      price: { pressPriceUsd: PRESS_USD },
-      store: { phase: 'refused', notSent: true, unconfirmed: true },
-      said: true,
-      paused: false,
-      pausedAtRefusal: false,
-    })
-    paymentsStore.setSession(null)
-  })
 
   it('a small move inside the bounds: sent at the press price, and Sent', async () => {
     const { on, target } = await handOver()
