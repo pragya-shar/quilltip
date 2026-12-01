@@ -153,6 +153,9 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     if (auth.loading || openedFor.current === addressKey) return
     openedFor.current = addressKey
     let cancelled = false
+    // Read now, before any wait: a Back during the wait would show the
+    // previous entry's address to this page as it leaves.
+    const target = addressInBar(address, window.location.pathname)
     void (async () => {
       const store = await writeStore()
       const opened = await DraftSession.open(
@@ -169,10 +172,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
           // leaving too, so the desk never sends it a second time.
           hold: holdOpen,
         },
-        openTarget(
-          addressInBar(address, window.location.pathname),
-          newId.current
-        )
+        openTarget(target, newId.current)
       )
       if (cancelled) {
         void opened.close()
