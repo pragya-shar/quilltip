@@ -56,12 +56,36 @@ export function isUnacceptedTabTip(
   return isUnacceptedTabRow(item)
 }
 
+/**
+ * Rows one received read returns at most: `LIST_LIMIT` in
+ * `convex/lib/tipReads.ts` (a unit test keeps the two equal). Kept here so
+ * the client does not import the server module.
+ */
+export const RECEIVED_READ_LIMIT = 100
+
+/**
+ * Which received reads returned their limit, so the list may be missing
+ * older tips that the earnings figures count (#707).
+ */
+export function receivedReadsAtLimit(
+  input: Pick<TipActivitySources, 'receivedArticles' | 'receivedPassages'>
+): { articles: boolean; passages: boolean } {
+  return {
+    articles: input.receivedArticles.length >= RECEIVED_READ_LIMIT,
+    passages: input.receivedPassages.length >= RECEIVED_READ_LIMIT,
+  }
+}
+
 /** One row of any of the four reads, each kept as its own type. */
 type SourceRow = {
   [K in keyof TipActivitySources]: TipActivitySources[K][number]
 }[keyof TipActivitySources]
 
-/** The rows of the tip history, newest first, without unaccepted tab tips. */
+/**
+ * The rows of the tip history, newest first, without unaccepted tab tips. A
+ * tip on an article that is no longer published stays, with no link
+ * (`articleHref` null): it still counts in the earnings (#707).
+ */
 export function normalizeTipActivity(
   input: TipActivitySources
 ): TipActivityItem[] {

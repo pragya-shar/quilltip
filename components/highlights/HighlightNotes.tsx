@@ -2,7 +2,8 @@
 
 import '@/components/highlights/highlights.css'
 import { Id } from '@/convex/_generated/dataModel'
-import { isTestnetValue } from '@/lib/copy/network-status'
+import { AT_LEAST, isTestnetValue } from '@/lib/copy/network-status'
+import type { PassageTips } from '@/lib/highlights/passageTips'
 import { formatDistanceToNow } from 'date-fns'
 import { MessageSquare, Coins, Lock, ArrowUpRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -26,7 +27,7 @@ interface HighlightNotesProps {
   currentUserId?: Id<'users'>
   onNoteClick?: (highlight: HighlightData) => void
   className?: string
-  tipsByHighlight?: Record<string, { count: number; totalUsd: number }>
+  tipsByHighlight?: Record<string, PassageTips>
 }
 
 export function HighlightNotes({
@@ -57,6 +58,9 @@ export function HighlightNotes({
         const tipData = highlight.highlightId
           ? tipsByHighlight?.[highlight.highlightId]
           : undefined
+        // Above the stats read's row bound both figures are lower bounds,
+        // in the dashboard's "At least" form (#817).
+        const tipBound = tipData?.complete === false
         return (
           <button
             type="button"
@@ -103,8 +107,11 @@ export function HighlightNotes({
               {tipData && tipData.count > 0 && (
                 <span className="inline-flex items-center gap-1 text-ui-primary">
                   <Coins className="h-3 w-3" aria-hidden />
+                  {tipBound ? `${AT_LEAST} ` : ''}
                   {tipData.count} tip{tipData.count > 1 ? 's' : ''}
-                  {' · '}${tipData.totalUsd.toFixed(2)}
+                  {' · '}
+                  {tipBound ? `${AT_LEAST.toLowerCase()} ` : ''}$
+                  {tipData.totalUsd.toFixed(2)}
                   {isTestnetValue() ? ' testnet' : ''}
                 </span>
               )}
