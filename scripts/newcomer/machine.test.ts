@@ -681,6 +681,88 @@ describe('the waits and their races', () => {
     })
   })
 
+  it('a key step with no answer (its reads held open): the run ends at the limit, not sent, with Try again, and no grant is asked', async () => {
+    const grantGift = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
+    const r = rig({
+      grantGift,
+      deviceKey: vi.fn(() => new Promise<never>(() => {})),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    await vi.advanceTimersByTimeAsync(GRANT_ASK_LIMIT_MS - 1_000)
+    const before = r.flow.get().name
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect({
+      before,
+      ended: r.flow.get(),
+      bar: firstTip.get().phase,
+      asks: grantGift.mock.calls.length,
+    }).toEqual({
+      before: 'away',
+      ended: { name: 'refused', reason: 'unanswered' },
+      bar: 'refused',
+      asks: 0,
+    })
+  })
+
+  it("the grant's send is noted for its tip before it leaves, so a reload knows practice money may land", async () => {
+    const order: string[] = []
+    const noted = vi
+      .spyOn(firstTipWriter, 'grantAsked')
+      .mockImplementation((id: string) => void order.push(`noted ${id}`))
+    const r = rig({
+      grantGift: vi.fn(async (): Promise<GiftResult> => {
+        const state = firstTip.get()
+        order.push(`sent ${'id' in state ? state.id : ''}`)
+        return { ok: true }
+      }),
+    })
+    try {
+      r.flow.open(one)
+      await flush()
+      r.flow.create()
+      await flush()
+      const id = order[0]?.replace('noted ', '') ?? ''
+      expect({ order, named: id.startsWith('first-tip-') }).toEqual({
+        order: [`noted ${id}`, `sent ${id}`],
+        named: true,
+      })
+    } finally {
+      noted.mockRestore()
+    }
+  })
+
+  it("a page told that an earlier page's tip was not sent: its own press still reaches the bar (its id is its own)", async () => {
+    const earlier = rig()
+    earlier.flow.open(one)
+    await flush()
+    earlier.flow.create()
+    await flush()
+    const state = firstTip.get()
+    const earlierId = 'id' in state ? state.id : ''
+    earlier.flow.stop()
+    // The reloaded page says the earlier page's tip was not sent.
+    firstTipWriter.set({
+      phase: 'refused',
+      id: earlierId,
+      articleId: one.articleId,
+      notSent: true,
+      unconfirmed: true,
+    })
+    const page = rig()
+    page.flow.open(one)
+    await flush()
+    page.flow.create()
+    await flush()
+    const now = firstTip.get()
+    expect({
+      phase: now.phase,
+      another: 'id' in now && now.id !== earlierId,
+    }).toEqual({ phase: 'ready', another: true })
+  })
+
   it('a grant that stays pending: asked every 3 s, then every 10 s past 30 s, and never refused', async () => {
     const r = rig({
       grantGift: vi.fn(async () => ({ ok: 'pending' }) as const),

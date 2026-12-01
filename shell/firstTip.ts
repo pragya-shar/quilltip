@@ -11,6 +11,7 @@ import { showToast } from '@/system/toast'
 import { firstTipEndNotice } from './firstTipWords'
 import { declareSheets } from './declareLater'
 import { sheets as newcomerSheets } from './sheets/newcomer'
+import { LOCK_KEY, LOCK_STALE_MS } from '@/components/newcomer/tabLock'
 
 export { firstTipUnderWay, type FirstTipState }
 
@@ -134,9 +135,11 @@ export const OPENING_LIMIT_MS = 45_000
  * no tip is sent from it without a new press. */
 export const STARTED_KEY = 'qt:first-tip:started'
 
-/** From the press, practice money may still land this long: a reloaded
- * page offers no "Add money" until then, and says it is on its way. */
-export const GIFT_WAIT_MS = 3 * 60_000
+/** From the grant's send, practice money may still land this long: the
+ * server sends a first grant once the account is deployed (checking for
+ * about nine minutes), and takes none ten minutes after the passkey's
+ * session began. A record older than this says nothing on a reload. */
+export const GIFT_WAIT_MS = 10 * 60_000
 
 /** On the root while practice money may still land (the article bar reads
  * it, with its event, so its first load carries none of this). */
@@ -147,8 +150,10 @@ type Started = {
   id: string
   articleId: string
   at: number
-  /** The reader the session was signed in as when last written. */
+  /** The reader the session was signed in as; once known, kept. */
   user: string | null
+  /** When the grant was first sent; absent while it was not. */
+  askedAt?: number
   about?: FirstTipAbout
 }
 
@@ -176,6 +181,9 @@ function readStarted(): Started | null {
       articleId: parsed.articleId,
       at: parsed.at,
       user: typeof parsed.user === 'string' ? parsed.user : null,
+      ...(typeof parsed.askedAt === 'number'
+        ? { askedAt: parsed.askedAt }
+        : {}),
       ...(parsed.about ? { about: parsed.about } : {}),
     }
   } catch {
@@ -183,8 +191,18 @@ function readStarted(): Started | null {
   }
 }
 
-function forgetStarted() {
+function writeStarted(started: Started) {
   try {
+    localStore()?.setItem(STARTED_KEY, JSON.stringify(started))
+  } catch {
+    // A private window may refuse: a reload then says nothing of it.
+  }
+}
+
+/** Forget the record; with `id`, only that tip's (a newer one stays). */
+function forgetStarted(id?: string) {
+  try {
+    if (id !== undefined && readStarted()?.id !== id) return
     localStore()?.removeItem(STARTED_KEY)
   } catch {
     // Nothing kept.
@@ -192,38 +210,56 @@ function forgetStarted() {
 }
 
 /** The record follows the flow's writes: kept while its tip opens, gone at
- * any other state. */
+ * any other state. Its reader, once known, is kept. */
 function noteStarted(next: FirstTipState) {
   if (next.phase !== 'opening') {
     forgetStarted()
     return
   }
-  try {
-    paymentsStore.readSession()
-    const before = readStarted()
-    const started: Started = {
-      id: next.id,
-      articleId: next.articleId,
-      at: before?.id === next.id ? before.at : Date.now(),
-      user: reader(),
-      ...(next.about ? { about: next.about } : {}),
-    }
-    localStore()?.setItem(STARTED_KEY, JSON.stringify(started))
-  } catch {
-    // A private window may refuse: a reload then says nothing of it.
-  }
+  paymentsStore.readSession()
+  const before = readStarted()
+  const same = before?.id === next.id ? before : null
+  writeStarted({
+    id: next.id,
+    articleId: next.articleId,
+    at: same ? same.at : Date.now(),
+    user: reader() ?? same?.user ?? null,
+    ...(same?.askedAt !== undefined ? { askedAt: same.askedAt } : {}),
+    ...(next.about ? { about: next.about } : {}),
+  })
+}
+
+/** The flow sent this tip's grant: from now its practice money may land,
+ * for the reader signed in now. */
+function noteGrantAsked(id: string) {
+  const started = readStarted()
+  if (!started || started.id !== id) return
+  paymentsStore.readSession()
+  writeStarted({
+    ...started,
+    user: reader() ?? started.user,
+    askedAt: started.askedAt ?? Date.now(),
+  })
 }
 
 let giftTimer: ReturnType<typeof setTimeout> | null = null
-function giftOnWay(on: boolean, forMs = 0) {
+/** The reader the "on its way" hold speaks to. */
+let giftFor: string | null = null
+function giftOnWay(
+  on: boolean,
+  forMs = 0,
+  user: string | null = null,
+  id = ''
+) {
   if (giftTimer) clearTimeout(giftTimer)
   giftTimer = null
+  giftFor = on ? user : null
   if (typeof document === 'undefined') return
   const root = document.documentElement
   if (on) {
     root.setAttribute(GIFT_ON_WAY_ATTR, '')
     giftTimer = setTimeout(() => {
-      forgetStarted()
+      forgetStarted(id)
       giftOnWay(false)
     }, forMs)
   } else root.removeAttribute(GIFT_ON_WAY_ATTR)
@@ -234,26 +270,71 @@ function giftOnWay(on: boolean, forMs = 0) {
   }
 }
 
+/** The hold and the record end (sign-out, another reader). */
+export function endGiftWait() {
+  forgetStarted()
+  giftOnWay(false)
+}
+
+// Another reader on this page (a sign-out, a sign-in): the hold and the
+// record were the last reader's.
+paymentsStore.subscribe(() => {
+  if (giftTimer && reader() !== giftFor) endGiftWait()
+})
+
+/** Whether another tab of this browser is working on a first tip now: it
+ * holds the first tip's lock (components/newcomer/tabLock.ts), or, with no
+ * Web Locks, its fresh stamp. A page that went away let go of both. */
+async function firstTipElsewhere(): Promise<boolean> {
+  try {
+    const locks = (
+      globalThis.navigator as
+        | {
+            locks?: {
+              query?: () => Promise<{ held?: { name?: string }[] }>
+            }
+          }
+        | undefined
+    )?.locks
+    if (locks?.query) {
+      const now = await locks.query()
+      return (now.held ?? []).some((lock) => lock.name === LOCK_KEY)
+    }
+    const raw = localStore()?.getItem(LOCK_KEY)
+    const stamp = raw ? (JSON.parse(raw) as { at?: number }) : null
+    const age = typeof stamp?.at === 'number' ? Date.now() - stamp.at : NaN
+    return age >= 0 && age < LOCK_STALE_MS
+  } catch {
+    return false
+  }
+}
+
 /**
  * A reloaded page whose first tip was opening: nothing of it runs here, so
  * the tip was not sent and the reader was not charged, and the bar says so.
- * Practice money may still land from the press: until GIFT_WAIT_MS after
- * it, no "Add money". Another reader signed in here is told nothing.
+ * Only for the reader it was pressed for (a record from before sign-in
+ * speaks only to a signed-out page), and never while another tab still
+ * works on it. If its grant was sent, practice money may still land: until
+ * GIFT_WAIT_MS after the send, no "Add money".
  */
-function restoreStarted() {
+async function restoreStarted() {
   const started = readStarted()
   if (!started || firstTipState.get().phase !== 'idle') return
   paymentsStore.readSession()
   const now = reader()
-  if (started.user && now && started.user !== now) {
-    forgetStarted()
+  const age = Date.now() - started.at
+  if (started.user !== now || age < 0 || age > GIFT_WAIT_MS) {
+    forgetStarted(started.id)
     return
   }
-  const left = started.at + GIFT_WAIT_MS - Date.now()
-  if (left <= 0 || left > GIFT_WAIT_MS) {
-    forgetStarted()
+  if (await firstTipElsewhere()) return
+  // Unchanged while the lock was read.
+  if (
+    readStarted()?.id !== started.id ||
+    firstTipState.get().phase !== 'idle' ||
+    reader() !== now
+  )
     return
-  }
   set({
     phase: 'refused',
     id: started.id,
@@ -265,7 +346,13 @@ function restoreStarted() {
   // The next article bar says it once.
   if (typeof document !== 'undefined')
     document.documentElement.setAttribute(FIRST_TIP_END_ATTR, '')
-  giftOnWay(true, left)
+  const left =
+    started.askedAt === undefined
+      ? 0
+      : started.askedAt + GIFT_WAIT_MS - Date.now()
+  if (left > 0 && left <= GIFT_WAIT_MS) giftOnWay(true, left, now, started.id)
+  // No grant was sent: nothing can land, and the end is said once.
+  else forgetStarted(started.id)
 }
 
 let handedTimer: ReturnType<typeof setTimeout> | null = null
@@ -367,10 +454,7 @@ export const firstTip = {
    * reader is over, so no bar says it again. */
   tipSent() {
     // A tip went: the money is here, and a reload says nothing more.
-    if (giftTimer || readStarted()) {
-      forgetStarted()
-      giftOnWay(false)
-    }
+    if (giftTimer || readStarted()) endGiftWait()
     const state = firstTipState.get()
     if (state.phase !== 'refused' || !state.notSent) return
     if (!firstTip.endIsForReader()) return
@@ -414,6 +498,11 @@ export const firstTipWriter = {
     const state = firstTipState.get()
     if (state.phase !== 'opening' || state.id !== id) return
     armUntaken(state)
+  },
+  /** The run's grant was sent (its first ask): a reload from now holds
+   * "Add money" while the practice money may land. */
+  grantAsked(id: string) {
+    noteGrantAsked(id)
   },
   set(next: FirstTipState) {
     const before = firstTipState.get()
@@ -461,4 +550,4 @@ function armUntaken(
   )
 }
 
-restoreStarted()
+void restoreStarted()

@@ -212,7 +212,10 @@ export function createFlow(deps: Deps) {
   }
   const failureOf = (error: unknown): NewcomerFailure =>
     error instanceof NewcomerError ? error.kind : 'failed'
-  const tipId = () => `first-tip-${runId}`
+  // Unique to this page: a tip a reloaded page says was not sent never
+  // shares an id with this page's own runs.
+  const pageMark = Math.random().toString(36).slice(2, 10)
+  const tipId = () => `first-tip-${pageMark}-${runId}`
   /** The run whose tip ended in the store (the bar ended it when tipping
    * went off there, or the run itself refused it). Kept here: a reader
    * change that sets the store to idle never makes it writable again. */
@@ -462,13 +465,35 @@ export function createFlow(deps: Deps) {
     try {
       await openTheAccount()
       if (id !== runId) return
-      const key = await keyOrRefuse()
+      // The key step reads the account over the connection: bounded as the
+      // grant's asks are. No answer in time ends the run not sent, with Try
+      // again (nothing was asked for).
+      const keyAsked = keyOrRefuse()
+      const key = await Promise.race([
+        keyAsked,
+        new Promise<null>((resolve) => {
+          const stop = after(GRANT_ASK_LIMIT_MS + 1, () => resolve(null))
+          void keyAsked.then(
+            () => stop?.(),
+            () => stop?.()
+          )
+        }),
+      ])
       if (id !== runId) return
+      if (key === null) {
+        lock.release()
+        barRefused()
+        set({ name: 'refused', reason: 'unanswered' })
+        ui.open(intent!)
+        return
+      }
       // A key that script can read is not offered for the gift.
       if (key.extractable) throw new NewcomerError('failed', 'device')
       // No answer is not a refusal: the grant may have landed. It is asked
       // again with the same key (the server answers the same grant).
       const askGift = (): Promise<GiftResult> => {
+        // Sent: a reload from now knows its practice money may land.
+        firstTipWriter.grantAsked?.(tipId())
         const asked = services
           .grantGift({ devicePublicKey: key.publicKey })
           .catch((error: unknown): GiftResult => {
