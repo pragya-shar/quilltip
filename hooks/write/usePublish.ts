@@ -39,6 +39,7 @@ import type { DraftSession } from '@/lib/drafts/session'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
 import { shownExtras } from '@/lib/drafts/publishExtras'
 import { sheetStack } from '@/shell/sheetStack'
+import { noteLeaving } from '@/shell/address'
 
 export type PublishProps = {
   session: DraftSession
@@ -338,6 +339,7 @@ export function usePublish(props: PublishProps) {
       '',
       `/write/${published.articleId}`
     )
+    noteLeaving(path)
     router.push(`${path}?live=1`)
   }, [published, router])
 

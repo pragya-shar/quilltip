@@ -15,7 +15,7 @@ import type { JSONContent } from '@tiptap/core'
 import { holdOpen } from '@/lib/drafts/maintenance'
 import { writeStore } from '@/lib/drafts/openStore'
 import { safeLocalStorage } from '@/lib/drafts/deviceStore'
-import { newLocalId } from '@/lib/drafts/record'
+import { isLocalId, isServerId, newLocalId } from '@/lib/drafts/record'
 import {
   DraftSession,
   type AccountRow,
@@ -64,6 +64,27 @@ export type DraftHandle = {
 function saveTimeoutMs(): number {
   const set = Number(process.env.NEXT_PUBLIC_WRITE_SAVE_TIMEOUT_MS)
   return Number.isFinite(set) && set > 0 ? set : CONVEX_MUTATION_TIMEOUT_MS
+}
+
+/**
+ * The draft to open, for a page drawn as `new`: the one the address bar
+ * names, if it names one. After a rename in place (shell/address.ts), Back
+ * or Forward to that history entry draws the page from the router's saved
+ * tree, which still says `new`; the bar has the draft's own address, and
+ * opening `new` there would start an empty draft in its place.
+ */
+export function addressInBar(
+  address: DraftAddress,
+  pathname: string
+): DraftAddress {
+  if (address.kind !== 'new') return address
+  const match = /^\/write\/([^/]+)$/.exec(pathname)
+  const id = match ? decodeURIComponent(match[1]!) : null
+  // Checked in the page's order: `new` would also read as an article id.
+  if (!id || id === 'new') return address
+  if (isLocalId(id)) return { kind: 'local', localId: id }
+  if (isServerId(id)) return { kind: 'account', serverId: id }
+  return address
 }
 
 function openTarget(address: DraftAddress, newId: string): OpenTarget {
@@ -148,7 +169,10 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
           // leaving too, so the desk never sends it a second time.
           hold: holdOpen,
         },
-        openTarget(address, newId.current)
+        openTarget(
+          addressInBar(address, window.location.pathname),
+          newId.current
+        )
       )
       if (cancelled) {
         void opened.close()
