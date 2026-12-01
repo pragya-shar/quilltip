@@ -383,6 +383,106 @@ describe("the money layer's check of a late answer", () => {
   })
 })
 
+describe('the receipt peek holds the first row for its full time', () => {
+  const peek = () => host.querySelector('.qt-read__peek[data-row="peek"]')
+  const lineRow = () => host.querySelector('.qt-read__line-actions')
+  const sent = () =>
+    lineState({ phase: 'sent', requestId: 'r1', amount: money(100) })
+  const balanceUpdate = (cents: number) => {
+    reading.value = {
+      auth: 'signed-in',
+      available: { cents, display: formatMoney(cents) } as never,
+      status: 'ready',
+    }
+  }
+  /** Advances the fake clock to `ms` after Sent. */
+  let now = 0
+  const until = (ms: number) => {
+    act(() => vi.advanceTimersByTime(ms - now))
+    now = ms
+  }
+  /** The same peek, never taken out and put back, at each time. */
+  const holdsAt = (first: Element, ...times: number[]) => {
+    for (const time of times) {
+      until(time)
+      expect(peek(), `at ${time} ms`).toBe(first)
+      expect(lineRow(), `at ${time} ms`).toBeNull()
+    }
+  }
+
+  it('the line still chosen, a balance update at 1 s that ends Sent, the line let go later: one peek, 6 s, then gone for good', () => {
+    now = 0
+    // The line stays chosen through Sent, as on the phone.
+    render({ live: sent() })
+    const first = peek()!
+    expect(first).not.toBeNull()
+    expect(lineRow()).toBeNull()
+    until(1000)
+    // The tip is accepted: the balance changes and the control is idle
+    // again before its Sent hold is out, the line still chosen.
+    balanceUpdate(401)
+    render({ live: lineState({ phase: 'idle' }) })
+    holdsAt(first, 1000, 2000, 3100)
+    // The line is let go: the same peek, not a second one.
+    render({ chosen: null })
+    holdsAt(first, 3200, 5900)
+    until(6100)
+    expect(peek()).toBeNull()
+    // Gone: nothing that arrives brings it back.
+    balanceUpdate(301)
+    render({ live: lineState({ phase: 'idle' }) })
+    render({ chosen: LINE })
+    expect(peek()).toBeNull()
+    expect(lineRow()).not.toBeNull()
+    render({ chosen: null })
+    until(16_100)
+    expect(peek()).toBeNull()
+  })
+
+  it('a balance update at 1 s while Sent shows: the peek holds 6 s', () => {
+    render({ live: sent() })
+    render({ chosen: null })
+    const first = peek()
+    act(() => vi.advanceTimersByTime(1000))
+    balanceUpdate(401)
+    // A new state object for the same tip.
+    render({ live: sent() })
+    expect(peek()).toBe(first)
+    act(() => vi.advanceTimersByTime(2100))
+    render({ live: lineState({ phase: 'idle' }) })
+    act(() => vi.advanceTimersByTime(2800))
+    expect(peek()).toBe(first)
+    act(() => vi.advanceTimersByTime(200))
+    expect(peek()).toBeNull()
+  })
+
+  it("another line chosen: the peek goes and the row is that line's; let go, the peek does not come back", () => {
+    render({ live: sent() })
+    render({ chosen: null })
+    act(() => vi.advanceTimersByTime(3100))
+    render({ live: lineState({ phase: 'idle' }) })
+    expect(peek()).not.toBeNull()
+    render({
+      chosen: { ...LINE, startOffset: 40, endOffset: 50 } as ChosenLine,
+    })
+    expect(peek()).toBeNull()
+    expect(lineRow()).not.toBeNull()
+    render({ chosen: null })
+    expect(peek()).toBeNull()
+  })
+
+  it('the tipped line chosen again: the peek stays', () => {
+    render({ live: sent() })
+    render({ chosen: null })
+    const first = peek()
+    act(() => vi.advanceTimersByTime(3100))
+    render({ live: lineState({ phase: 'idle' }) })
+    render({ chosen: { ...LINE } as ChosenLine })
+    expect(peek()).toBe(first)
+    expect(lineRow()).toBeNull()
+  })
+})
+
 describe('while a tip is not known, Balance is one tap away', () => {
   let opened: string[]
   beforeEach(async () => {
