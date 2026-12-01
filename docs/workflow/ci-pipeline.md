@@ -191,11 +191,13 @@ from `import.meta.url`, a template `import()`, a child process.
 - Linux jobs install browsers with `scripts/ci/install-playwright-browsers.sh`:
   `playwright install --with-deps`, tried a second time only when the first
   try fails, after `dpkg --configure -a`. A try is never stopped part way, so
-  no apt process is left holding the package lock. The step is limited to 15
-  minutes, and a job that installs browsers has 15 more minutes than its
-  checks need (a shard 30 in place of 15), so a slow package mirror does not
-  take the tests' time. The step passes only when a try passes, and Production
-  build checks run their browser steps only after it passed.
+  no apt process is left holding the package lock. The step is limited to 28
+  minutes, above the slowest install that passed on 1 December 2026 (27
+  minutes, from a slow package mirror). A job that installs browsers has 28
+  more minutes than its checks need (a shard 43 in place of 15), so a slow
+  mirror does not take the tests' time. The step passes only when a try
+  passes, and Production build checks run their browser steps only after it
+  passed.
 
 ## Run the same steps locally
 
