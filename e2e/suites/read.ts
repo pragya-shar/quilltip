@@ -9,6 +9,7 @@ export const suites: readonly FixtureSuite[] = [
     // vectors in each engine. 390 with touch and 1440, in Chromium and
     // WebKit (its own config).
     name: 'read',
+    shard: 'read',
     server: 'e2e/fixtures/read/server.mjs',
     port: 4220,
     spec: 'e2e/read.spec.ts',
