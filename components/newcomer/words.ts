@@ -101,9 +101,12 @@ export const words = {
     'Your account is not confirmed yet. Your passkey is saved. Nothing was sent.',
   notYetWait: ' You can try again in a few minutes.',
   notYetNow: ' You can try again now.',
-  // The account exists, with a passkey on another device.
-  elsewhere:
-    'Your account is ready, but its passkey is not on this device. Nothing was sent. You can sign in on the phone or computer that saved it.',
+  // The account exists, and the system sheet was closed or found no
+  // passkey: the browser gives both the same answer, so the words are true
+  // for both and never send the reader away from a device that has it.
+  passkeyNotUsed: 'Your passkey was not used, so nothing was sent.',
+  savedElsewhere:
+    'If you saved it on another phone or computer, you can sign in there.',
   signInPasskey: 'Sign in with a passkey',
   otherTabLead: 'A first tip is being set up in another Quilltip tab.',
   otherTabRest: ' Nothing is sent from this one.',

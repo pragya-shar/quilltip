@@ -848,7 +848,10 @@ export function createFlow(deps: Deps) {
       if (
         view.name !== 'account-failed' &&
         view.name !== 'refused' &&
-        view.name !== 'account-wait'
+        view.name !== 'account-wait' &&
+        // The system sheet was closed (or found no passkey) while the
+        // account is known: the same sign-in, with the same passkey.
+        view.name !== 'account-elsewhere'
       )
         return
       if (view.name === 'account-failed' && view.reason === 'paused') return

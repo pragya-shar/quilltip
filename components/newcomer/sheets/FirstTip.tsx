@@ -423,9 +423,19 @@ export default function FirstTipBody({
           <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
             {words.readyTitle}
           </h3>
-          <p className="qt-newcomer__notice">{words.elsewhere}</p>
+          <p className="qt-newcomer__notice">{words.passkeyNotUsed}</p>
           <div className="qt-newcomer__actions">
-            <Button variant="primary" size="l" block onClick={close}>
+            {/* The passkey prompt again, inside this tap. */}
+            <Button
+              variant="primary"
+              size="l"
+              block
+              icon={FingerprintIcon}
+              onClick={flow.retry}
+            >
+              {words.tryAgain}
+            </Button>
+            <Button variant="quiet" size="l" block onClick={close}>
               {words.keepReading}
             </Button>
             {/* A sign-in with no passkey named: the system may offer a
@@ -438,13 +448,16 @@ export default function FirstTipBody({
                 icon={FingerprintIcon}
                 onClick={() => {
                   close()
-                  openSignIn(pressed ?? undefined)
+                  // Signing in, never creating an account: an account is
+                  // known for this reader.
+                  openSignIn(pressed ?? undefined, { mode: 'sign-in' })
                 }}
               >
                 {words.signInPasskey}
               </Button>
             ) : null}
           </div>
+          <p className="qt-newcomer__fine">{words.savedElsewhere}</p>
         </div>
       )
 
