@@ -68,16 +68,34 @@ export function useTabTip(target: TabTipTarget) {
   const services = useTabServices()
   const reader = useReaderTab(services)
   const availability = availabilityOf(reader, target)
-  const [state, setState] = useState<TabTipState>({ phase: 'idle' })
+  const [state, setStateNow] = useState<TabTipState>({ phase: 'idle' })
   const busy = useRef(false)
   const readerRef = useRef(reader)
   readerRef.current = reader
+  // Another reader (or nobody) signed in: the earlier reader's tip shows
+  // nothing here, and its later steps write nothing (`run` below).
+  const address = reader.access.address
+  const run = useRef(0)
+  const [owner, setOwner] = useState(address)
+  if (owner !== address) {
+    setOwner(address)
+    setStateNow({ phase: 'idle' })
+    run.current += 1
+  }
 
   const send = useCallback(
     async (amountCents: number) => {
       const current = availabilityOf(readerRef.current, target)
       if (busy.current || current.kind !== 'ready') return null
       const address = readerRef.current.access.address!
+      const mine = run.current
+      const setState = (next: TabTipState) => {
+        if (
+          run.current === mine &&
+          readerRef.current.access.address === address
+        )
+          setStateNow(next)
+      }
       busy.current = true
       setState({ phase: 'running', step: 'preparing' })
       try {
@@ -110,7 +128,7 @@ export function useTabTip(target: TabTipTarget) {
     [services, target]
   )
 
-  const reset = useCallback(() => setState({ phase: 'idle' }), [])
+  const reset = useCallback(() => setStateNow({ phase: 'idle' }), [])
 
   const outcome = state.phase === 'done' ? state.outcome : null
   const receipt = useMemo(() => {
