@@ -52,7 +52,9 @@ const answer = {
   support: () => 'yes' as 'yes' | 'in-app' | 'no',
   grantGift: async (): Promise<GiftResult> => ({ ok: true }),
   openAccount: async () => ({ account: 'a' }),
-  signIn: async (): Promise<{ account: string }> => ({ account: 'a' }),
+  signIn: async (_passkey?: unknown): Promise<{ account: string }> => ({
+    account: 'a',
+  }),
   nearby: false,
 }
 const createPasskey = vi.fn(async () => ({ passkey: 'pk' }))
