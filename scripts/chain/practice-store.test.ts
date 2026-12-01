@@ -149,7 +149,6 @@ const args = (
   readerDailyStroops: (o.readerDaily ?? AMOUNT * BigInt(10)).toString(),
   readerTotalStroops: (o.readerTotal ?? AMOUNT * BigInt(100)).toString(),
   dailyFeeBudgetStroops: (o.feeBudget ?? FEE * BigInt(1000)).toString(),
-  feeCommitStroops: FEE.toString(),
   now: o.now ?? NOW,
 })
 
@@ -2393,6 +2392,14 @@ describe('a daily fee budget counts every grant that signs', () => {
       )
       return row?.feeStroops ?? '0'
     })
+  const laterFee = (t: T, now = NOW) =>
+    t.run(async (ctx) => {
+      const day = new Date(now).toISOString().slice(0, 10)
+      const row = (await ctx.db.query('practiceDays').collect()).find(
+        (r) => r.day === day
+      )
+      return row?.laterFeeStroops ?? '0'
+    })
 
   it('commits the cap plus the inclusion fee per grant, key grants included', async () => {
     const t = convexTest(schema, modules)
@@ -2412,30 +2419,115 @@ describe('a daily fee budget counts every grant that signs', () => {
     const t = convexTest(schema, modules)
     const id = await started(t)
     const budget = FEE * BigInt(2)
-    for (let i = 0; i < 2; i++) {
-      expect(
-        await code(
-          reserve(
-            t,
-            args(id, {
-              kind: 'key',
-              devicePublicKey: device(),
-              feeBudget: budget,
-            })
-          )
+    expect(
+      await code(
+        reserve(
+          t,
+          args(id, {
+            kind: 'key',
+            devicePublicKey: device(),
+            feeBudget: budget,
+          })
         )
-      ).toBe('ALLOWED')
-    }
+      )
+    ).toBe('ALLOWED')
+    expect(
+      await code(
+        reserve(t, args(await user(t), { kind: 'session', feeBudget: budget }))
+      )
+    ).toBe('ALLOWED')
     const before = await grantCount(t)
-    // A money grant, which its own budgets allow, is refused on the fees.
-    expect(await code(reserve(t, args(id, { feeBudget: budget })))).toBe(
-      'PRACTICE_BUSY'
-    )
+    // A first grant, which its own budgets allow, is refused on the fees.
+    expect(
+      await code(
+        reserve(t, args(await user(t), { kind: 'session', feeBudget: budget }))
+      )
+    ).toBe('PRACTICE_BUSY')
     expect(await grantCount(t)).toBe(before)
     expect(await dayFee(t)).toBe(budget.toString())
     expect(
       await code(reserve(t, args(id, { feeBudget: budget, now: NOW + DAY })))
     ).toBe('ALLOWED')
+  })
+
+  it('later grants commit at most half the fee budget; first grants keep the other half', async () => {
+    const t = convexTest(schema, modules)
+    const [a, b, c] = [await started(t), await started(t), await started(t)]
+    const budget = FEE * BigInt(4)
+    const key = (u: Id<'users'>) =>
+      reserve(
+        t,
+        args(u, { kind: 'key', devicePublicKey: device(), feeBudget: budget })
+      )
+    expect(await code(key(a))).toBe('ALLOWED')
+    expect(await code(key(b))).toBe('ALLOWED')
+    // The day's budget has room for two more grants, but not for later ones.
+    expect(await outcome(key(c))).toEqual({
+      code: 'PRACTICE_BUSY',
+      message: "Today's practice money is given out. Come back tomorrow.",
+    })
+    expect(await code(reserve(t, args(c, { feeBudget: budget })))).toBe(
+      'PRACTICE_BUSY'
+    )
+    expect(await laterFee(t)).toBe((FEE * BigInt(2)).toString())
+    for (let i = 0; i < 2; i++) {
+      expect(
+        await code(
+          reserve(
+            t,
+            args(await user(t), { kind: 'session', feeBudget: budget })
+          )
+        )
+      ).toBe('ALLOWED')
+    }
+    expect(await dayFee(t)).toBe(budget.toString())
+    expect(await laterFee(t)).toBe((FEE * BigInt(2)).toString())
+  })
+
+  it('first grants may use the whole fee budget, and later grants then wait for the next UTC day', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    const budget = FEE * BigInt(2)
+    for (let i = 0; i < 2; i++) {
+      expect(
+        await code(
+          reserve(
+            t,
+            args(await user(t), { kind: 'session', feeBudget: budget })
+          )
+        )
+      ).toBe('ALLOWED')
+    }
+    expect(
+      await code(
+        reserve(
+          t,
+          args(id, {
+            kind: 'key',
+            devicePublicKey: device(),
+            feeBudget: budget,
+          })
+        )
+      )
+    ).toBe('PRACTICE_BUSY')
+    expect(await laterFee(t)).toBe('0')
+  })
+
+  it('two first grants at once under a one-grant fee budget: exactly one is allowed', async () => {
+    const t = convexTest(schema, modules)
+    await cursor(t)
+    const readers = [await user(t), await user(t)]
+    // The sessions first, so the clock is not mocked while both run.
+    const calls = await Promise.all(
+      readers.map(async (u) => ({
+        ...args(u, { kind: 'session', feeBudget: FEE }),
+        sessionId: await passkeySession(t, u, NOW),
+      }))
+    )
+    const codes = await Promise.all(calls.map((a) => code(reserve(t, a))))
+    expect([...codes].sort()).toEqual(['ALLOWED', 'PRACTICE_BUSY'])
+    expect(await grantCount(t)).toBe(1)
+    expect(await dayFee(t)).toBe(FEE.toString())
   })
 
   it('a grant closed before it was signed gives its fee back; one closed by force after signing keeps it', async () => {
@@ -2451,6 +2543,7 @@ describe('a daily fee budget counts every grant that signs', () => {
       now: NOW,
     })
     expect(await dayFee(t)).toBe('0')
+    expect(await laterFee(t)).toBe('0')
 
     const signed = await reserve(
       t,
@@ -2466,6 +2559,7 @@ describe('a daily fee budget counts every grant that signs', () => {
       now: NOW,
     })
     expect(await dayFee(t)).toBe(FEE.toString())
+    expect(await laterFee(t)).toBe(FEE.toString())
   })
 
   it('a daily grant whose tokens are already there sends nothing and commits no fee', async () => {

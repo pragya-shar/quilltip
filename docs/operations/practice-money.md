@@ -16,16 +16,17 @@ is; the floor and the ceiling are readiness checks. The caps are per
 account: a person with many accounts is bound only by the budgets for
 everyone.
 
-| Setting                         | Default                 | First contact (one synthetic reader)                        | What it bounds                               |
-| ------------------------------- | ----------------------- | ----------------------------------------------------------- | -------------------------------------------- |
-| `PRACTICE_GIFT_CENTS`           | 500                     | `ceil(125 × price)`: at least 1 XLM                         | each gift                                    |
-| `PRACTICE_KEY_DAYS`             | 7 (at most 7)           | 2: no tip in a key's last day                               | a granted key's life                         |
-| `PRACTICE_READER_DAILY_STROOPS` | 1000000000 (100 XLM)    | one gift at a 25% lower price (g)                           | one reader, per UTC day                      |
-| `PRACTICE_READER_TOTAL_STROOPS` | 3000000000 (300 XLM)    | g                                                           | one reader, in all (by user and by address)  |
-| `PRACTICE_DAILY_BUDGET_STROOPS` | 5000000000 (500 XLM)    | g                                                           | everyone, per UTC day                        |
-| `PRACTICE_TOTAL_BUDGET_STROOPS` | 20000000000 (2,000 XLM) | g                                                           | everyone, in all                             |
-| `PRACTICE_MIN_TREASURY_STROOPS` | 100000000 (10 XLM)      | 100000000                                                   | the floor: below it plus one gift, not ready |
-| `PRACTICE_MAX_TREASURY_STROOPS` | 5000000000 (500 XLM)    | the funding (floor + 2g + 1 XLM), rounded up to a whole XLM | the ceiling: above it, a warning and a sweep |
+| Setting                             | Default                 | First contact (one synthetic reader)                        | What it bounds                               |
+| ----------------------------------- | ----------------------- | ----------------------------------------------------------- | -------------------------------------------- |
+| `PRACTICE_GIFT_CENTS`               | 500                     | `ceil(125 × price)`: at least 1 XLM                         | each gift                                    |
+| `PRACTICE_KEY_DAYS`                 | 7 (at most 7)           | 2: no tip in a key's last day                               | a granted key's life                         |
+| `PRACTICE_READER_DAILY_STROOPS`     | 1000000000 (100 XLM)    | one gift at a 25% lower price (g)                           | one reader, per UTC day                      |
+| `PRACTICE_READER_TOTAL_STROOPS`     | 3000000000 (300 XLM)    | g                                                           | one reader, in all (by user and by address)  |
+| `PRACTICE_DAILY_BUDGET_STROOPS`     | 5000000000 (500 XLM)    | g                                                           | everyone, per UTC day                        |
+| `PRACTICE_TOTAL_BUDGET_STROOPS`     | 20000000000 (2,000 XLM) | g                                                           | everyone, in all                             |
+| `PRACTICE_DAILY_FEE_BUDGET_STROOPS` | 100000000 (10 XLM)      | 15000300: three grants                                      | grant fees, everyone, per UTC day            |
+| `PRACTICE_MIN_TREASURY_STROOPS`     | 100000000 (10 XLM)      | 100000000                                                   | the floor: below it plus one gift, not ready |
+| `PRACTICE_MAX_TREASURY_STROOPS`     | 5000000000 (500 XLM)    | the funding (floor + 2g + 1 XLM), rounded up to a whole XLM | the ceiling: above it, a warning and a sweep |
 
 The settings must hold together: the ceiling above the floor, a reader's
 daily cap at most the reader's total, the daily budget at most the total
@@ -33,6 +34,15 @@ budget. Otherwise every grant answers `PRACTICE_CONFIG_INVALID`.
 
 A reader past a cap gets `PRACTICE_CAP_REACHED`; a budget that is used up
 gives `PRACTICE_BUSY`.
+
+The fee budget counts every grant that signs, key grants too, at the most
+its envelope may cost: the grant fee cap plus the inclusion fee, 5,000,100
+stroops. A grant closed before it was signed gives its fee back. First
+grants may use the whole fee budget. Later grants (a daily gift, a new or
+renewed key) may together commit at most half of it, so an account renewing
+keys, or a few opened accounts, cannot leave the day's newcomers without a
+first grant. The signed-out offer checks the same rule
+(`feeBudgetAllows` in `convex/lib/practiceConfig.ts`).
 
 The Tab also limits grants made through it, per reader, per key and per UTC
 day (below). A granted key lives at most 7 days. How many keys a reader gets,
@@ -156,7 +166,7 @@ still say `grant` when the grant then refuses. The sheet's words for each:
 | The practice readiness row was computed for older settings or another treasury key                                      | The offer reads `ready` only; the grant also compares the row's fingerprint and age, then checks again | `PRACTICE_NOT_READY` if the new check fails                                  |
 | The treasury falls below its floor between checks                                                                       | The balance is read at send time only                                                                  | `PRACTICE_EMPTY`, said as "not available right now"                          |
 | The account is not made or not deployed: the per-caller sign-up limits (`passkeys`), or the sponsor's budget            | The offer is global and reads none of the sponsor's or the caller's counts                             | Sign-up refuses, or the deploy does not complete and the grant is never sent |
-| Two newcomers race for the last gift of the day                                                                         | The offer reads the budget; the reservation takes it                                                   | `PRACTICE_BUSY` for the second                                               |
+| Two newcomers race for the last gift or grant fee of the day                                                            | The offer reads the budget; the reservation takes it                                                   | `PRACTICE_BUSY` for the second                                               |
 | The Tab's own daily grant cap is used up                                                                                | The offer does not read the contract                                                                   | `PRACTICE_BUSY` (the Tab's refusal 54)                                       |
 | The passkey account's deploy takes more than 10 minutes                                                                 | The session window starts at the passkey step                                                          | `SIGN_IN_AGAIN`: a second passkey prompt                                     |
 | A time-based condition changes while nothing is written: the price becomes stale, or a sent grant passes the index wait | A query is rerun when its data or settings change, not by the clock, so a cached `grant` can stay      | `PRACTICE_PRICE_UNAVAILABLE` or `PRACTICE_NOT_READY`                         |

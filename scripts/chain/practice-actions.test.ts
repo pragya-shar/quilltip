@@ -312,6 +312,7 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import { readChainEnv } from '../../convex/lib/chain/env'
 import { GRANT_FEE_CAP } from '../../convex/practice'
+import { GRANT_FEE_COMMIT } from '../../convex/lib/practiceConfig'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const PASSPHRASE = 'Test SDF Network ; September 2015'
@@ -2182,6 +2183,39 @@ describe('the signed-out offer', () => {
     expect(await offer(t)).toEqual(NONE)
   })
 
+  it("today's fee budget with room for exactly one grant's fee: grant; one stroop less: none", async () => {
+    const { t } = await ready()
+    const feeBudget = BigInt(100_000_000)
+    expect(GRANT_FEE_COMMIT).toBe(GRANT_FEE_CAP + BigInt(100))
+    const id = await t.run((ctx) =>
+      ctx.db.insert('practiceDays', {
+        day: today(),
+        givenStroops: '0',
+        feeStroops: (feeBudget - GRANT_FEE_COMMIT).toString(),
+      })
+    )
+    expect((await offer(t)).mode).toBe('grant')
+    await t.run((ctx) =>
+      ctx.db.patch(id, {
+        feeStroops: (feeBudget - GRANT_FEE_COMMIT + BigInt(1)).toString(),
+      })
+    )
+    expect(await offer(t)).toEqual(NONE)
+  })
+
+  it('later grants that used their half of the fee budget leave the offer open', async () => {
+    const { t } = await ready()
+    await t.run((ctx) =>
+      ctx.db.insert('practiceDays', {
+        day: today(),
+        givenStroops: '0',
+        feeStroops: '50000000',
+        laterFeeStroops: '50000000',
+      })
+    )
+    expect((await offer(t)).mode).toBe('grant')
+  })
+
   it("a reader's daily cap of exactly one gift: grant; one stroop less: none", async () => {
     const { t } = await ready({
       PRACTICE_READER_DAILY_STROOPS: GIFT.toString(),
@@ -2275,6 +2309,31 @@ describe('the signed-out offer', () => {
           ctx.db.insert('practiceDays', {
             day: today(),
             givenStroops: '5000000000',
+          })
+        )
+      },
+    ],
+    [
+      "today's fee budget used up",
+      async (s: Awaited<ReturnType<typeof setup>>) => {
+        await s.t.run((ctx) =>
+          ctx.db.insert('practiceDays', {
+            day: today(),
+            givenStroops: '0',
+            feeStroops: '100000000',
+          })
+        )
+      },
+    ],
+    [
+      "later grants' half of the fee budget used up",
+      async (s: Awaited<ReturnType<typeof setup>>) => {
+        await s.t.run((ctx) =>
+          ctx.db.insert('practiceDays', {
+            day: today(),
+            givenStroops: '0',
+            feeStroops: '50000000',
+            laterFeeStroops: '50000000',
           })
         )
       },
