@@ -21,6 +21,13 @@ export const practiceTables = {
     kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
     /** Base units of XLM sent (0 when the gift's tokens already covered it). */
     amount: v.string(),
+    /**
+     * Fee stroops committed against the day's fee budget for this grant:
+     * the grant fee cap plus the inclusion fee, for every grant that signs.
+     * Unset on a grant that sends nothing and on grants from before the
+     * field.
+     */
+    feeStroops: v.optional(v.string()),
     /** Practice money in US cents this grant gives (`session` and `gift`). */
     cents: v.optional(v.number()),
     /** The device key the reader's browser made, when the grant makes a key. */
@@ -178,5 +185,7 @@ export const practiceTables = {
   practiceDays: defineTable({
     day: v.string(),
     givenStroops: v.string(),
+    /** Grant fees committed this UTC day (`PRACTICE_DAILY_FEE_BUDGET_STROOPS`). */
+    feeStroops: v.optional(v.string()),
   }).index('by_day', ['day']),
 }

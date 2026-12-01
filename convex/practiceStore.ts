@@ -43,8 +43,10 @@ import { readChainEnv } from './lib/chain/env'
 import { tokensFor } from './lib/practiceTokens'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import {
+  addDayFees,
   addGiven,
   addGrantedCents,
+  dayFees,
   blocksFirstGrant,
   countsAsGiven,
   dayRow,
@@ -433,6 +435,13 @@ export const reserve = internalMutation({
     totalBudgetStroops: v.string(),
     readerDailyStroops: v.string(),
     readerTotalStroops: v.string(),
+    /** Grant fees allowed per UTC day, for everyone (`PRACTICE_DAILY_FEE_BUDGET_STROOPS`). */
+    dailyFeeBudgetStroops: v.string(),
+    /**
+     * The most one grant's envelope may cost: the grant fee cap plus the
+     * inclusion fee (`practice.ts`, which runs in Node, passes it).
+     */
+    feeCommitStroops: v.string(),
     now: v.number(),
   },
   handler: async (
@@ -713,6 +722,25 @@ export const reserve = internalMutation({
             now: args.now,
           })
         : null)
+    // Every grant that signs commits the most its envelope may cost against
+    // the day's fee budget, for everyone: key grants too, which no money
+    // budget counts. Only a gift that raises a live key with its tokens
+    // already there sends nothing (`practice.grant`), so it commits nothing.
+    const sends = !(
+      args.kind === 'gift' &&
+      amount === BigInt(0) &&
+      raiseKeyId !== null
+    )
+    const fee = sends ? BigInt(args.feeCommitStroops) : BigInt(0)
+    if (
+      fee > BigInt(0) &&
+      (await dayFees(ctx, day)) + fee > BigInt(args.dailyFeeBudgetStroops)
+    ) {
+      practiceError(
+        'PRACTICE_BUSY',
+        "Today's practice money is given out. Come back tomorrow."
+      )
+    }
     // Only calls that passed every rule above reach the network.
     for (const [key, limit, windowMs] of [
       [`practice:hour:${args.userId}`, PER_USER_PER_HOUR, HOUR_MS],
@@ -727,6 +755,7 @@ export const reserve = internalMutation({
       }
     }
     if (amount > BigInt(0)) await addGiven(ctx, day, amount)
+    if (fee > BigInt(0)) await addDayFees(ctx, day, fee)
     // The cents are counted from the first grant, before it is confirmed:
     // a tip taken before its confirmation is recorded is counted as spent
     // against zero cents, so it is refused and the figure never reads more
@@ -738,6 +767,7 @@ export const reserve = internalMutation({
       reader,
       kind: args.kind,
       amount: amount.toString(),
+      ...(fee > BigInt(0) ? { feeStroops: fee.toString() } : {}),
       ...(args.kind !== 'key' ? { cents: args.cents } : {}),
       ...(newKey && args.devicePublicKey
         ? { devicePublicKey: args.devicePublicKey }
@@ -889,7 +919,8 @@ async function ensurePracticeCents(
 }
 
 /**
- * Closes a grant as failed and returns its amount to the day's budget. A
+ * Closes a grant as failed and returns its amount to the day's budget, and,
+ * when nothing was signed, its fee commitment to the day's fee budget. A
  * grant with a hash may still land, so it stays pending unless `force` (the
  * network's answer is FAILED, or its time bound passed with no answer).
  */
@@ -920,6 +951,11 @@ export const fail = internalMutation({
     }
     // Before the status changes, so a first seeding of the total counts it.
     await addGiven(ctx, row.day, -BigInt(row.amount))
+    // Nothing signed, so no fee can be charged: the commitment goes back.
+    // A signed grant closed by force keeps it (a failed transaction pays).
+    if (!row.txHash && row.feeStroops) {
+      await addDayFees(ctx, row.day, -BigInt(row.feeStroops))
+    }
     await ctx.db.patch(args.grantId, {
       status: 'failed',
       error: args.error.slice(0, 200),
