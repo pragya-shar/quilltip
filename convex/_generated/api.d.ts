@@ -84,6 +84,7 @@ import type * as lib_lifetimeEarnings from "../lib/lifetimeEarnings.js";
 import type * as lib_lifetimeTotalsFields from "../lib/lifetimeTotalsFields.js";
 import type * as lib_networkGuard from "../lib/networkGuard.js";
 import type * as lib_passwordResetEmail from "../lib/passwordResetEmail.js";
+import type * as lib_publishedArticle from "../lib/publishedArticle.js";
 import type * as lib_rankingReads from "../lib/rankingReads.js";
 import type * as lib_readingRoomIndex from "../lib/readingRoomIndex.js";
 import type * as lib_stellarNetwork from "../lib/stellarNetwork.js";
@@ -205,6 +206,7 @@ declare const fullApi: ApiFromModules<{
   "lib/lifetimeTotalsFields": typeof lib_lifetimeTotalsFields;
   "lib/networkGuard": typeof lib_networkGuard;
   "lib/passwordResetEmail": typeof lib_passwordResetEmail;
+  "lib/publishedArticle": typeof lib_publishedArticle;
   "lib/rankingReads": typeof lib_rankingReads;
   "lib/readingRoomIndex": typeof lib_readingRoomIndex;
   "lib/stellarNetwork": typeof lib_stellarNetwork;
