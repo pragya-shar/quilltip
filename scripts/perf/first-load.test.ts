@@ -91,6 +91,8 @@ describe('the first tip in a first load', () => {
       '[project]/shell/firstTip.ts',
       '[project]/shell/firstTipBar.ts',
       '[project]/shell/firstTipState.ts',
+      '[project]/shell/firstTipWords.ts',
+      '[project]/shell/QuietRenewal.tsx',
       '[project]/components/read/FirstTipHandoff.tsx',
       '[project]/components/read/FirstTipView.tsx',
     ])

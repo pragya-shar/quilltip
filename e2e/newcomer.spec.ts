@@ -158,6 +158,9 @@ const line = (page: Page, index = 4) =>
  * same: the fixture gives the page a function with the same methods, as
  * e2e/signin.spec.ts does, so the suite runs the same path on every
  * platform. A browser with no PublicKeyCredential at all is left as it is.
+ * A real reader in WebKit on Linux gets no passkey offer: the sheet says
+ * "This browser cannot make a passkey." with Use a Stellar wallet and Keep
+ * reading, and sign-in shows the email form alone.
  */
 function webAuthnAsFunction() {
   const original = (window as unknown as { PublicKeyCredential?: unknown })

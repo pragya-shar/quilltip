@@ -79,6 +79,9 @@ export const fixtureServices: NewcomerServices = {
     }
   },
 
+  // XLM's price at the press, USD: the fixture's own figure.
+  notePress: async () => 0.12,
+
   createPasskey(prepared) {
     const { challenge, handle } = prepared as {
       challenge: Uint8Array

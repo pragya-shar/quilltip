@@ -201,6 +201,14 @@ const CHECKING_WORDS = 'Checking your tip'
 /** The signer's stop for a press whose price moved out of bounds: the
  * price pause, met only at the press. */
 const PRICE_STOP = 'STOPPED_price_out_of_bounds'
+/** A press refused at its price before anything was signed: the price
+ * pause met at the press, or a prepare outside the most or the least that
+ * press allows (lib/payments/signBounds.ts). */
+const PRICE_REFUSALS = new Set([
+  PRICE_STOP,
+  'STOPPED_below_limit',
+  'STOPPED_above_limit',
+])
 
 /** The words after a press that waited too long for the money layer. */
 const MISSED_WORDS = 'Nothing sent. Tap to tip'
@@ -351,6 +359,8 @@ export function TipBar({
       state.phase === 'offline' ||
       (state.phase === 'failed' && !checking && !state.final))
   const pausedAtPress = state.phase === 'failed' && state.code === PRICE_STOP
+  const priceRefused =
+    state.phase === 'failed' && PRICE_REFUSALS.has(state.code ?? '')
   const [pauseMet, setPauseMet] = useState(false)
   // The shell's store knows the session and the balance before the layer
   // loads, so the balance row does not wait for it.
@@ -475,7 +485,7 @@ export function TipBar({
   // press starts a new tip: until it has an id, no earlier one stands in.
   const lastRequest = useRef<string | null>(null)
   /** Sends through the controller, for the line captured at the press. */
-  const send = (line: ChosenLine | null) => {
+  const send = (line: ChosenLine | null, pressPriceUsd?: number) => {
     if (newTipsOff) return
     pressed.current = { passage: line, at: Date.now() }
     setPauseMet(false)
@@ -485,7 +495,7 @@ export function TipBar({
     waited.current = false
     setPeek(null)
     setPeekStays(false)
-    void tip.tip()
+    void tip.tip(pressPriceUsd === undefined ? undefined : { pressPriceUsd })
   }
   /** A press on the tip button, with the amount the button stated. */
   const press = (stated: { cents: number }) => {
@@ -821,6 +831,14 @@ export function TipBar({
 
   // The signed-in control. A taken press keeps the same button, with the
   // words it stated; one that waited too long says nothing was sent.
+  // A handed first tip refused at its press's price: its own note says the
+  // end. The refusal stays hidden until the control leaves it, also once
+  // the first tip's state has moved on (the reset may come a draw later).
+  const priceEndHidden = useRef(false)
+  if (state.phase !== 'failed') priceEndHidden.current = false
+  else if (FIRST_TIP && newcomer?.held && priceRefused)
+    priceEndHidden.current = true
+  const hidePriceEnd = priceRefused && priceEndHidden.current
   const label = passage ? 'Tip this line' : `Tip ${article.writer.firstName}`
   const shownAmount = tip.amount
     ? short(tip.amount)
@@ -834,35 +852,39 @@ export function TipBar({
         busy: boolean
         detail?: string
       } =
-    // Taken: the control as it was, amount button included, so nothing
-    // moves under the finger; the pressed look and aria-busy say it.
-    taken && (live || firstPaint.known)
-      ? state
-      : taken
-        ? { phase: 'other', words: label, amount: NO_AMOUNT, busy: false }
-        : (early.missed || tip.missed) && state.phase === 'idle'
-          ? {
-              phase: 'other',
-              words: MISSED_WORDS,
-              amount: shownAmount,
-              busy: false,
-            }
-          : !live && !firstPaint.known
-            ? // No amount known yet: the words alone.
-              { phase: 'other', words: label, amount: NO_AMOUNT, busy: false }
-            : checking && state.phase === 'failed'
-              ? // Not known yet: a status, not a button.
-                {
-                  phase: 'other',
-                  words: CHECKING_WORDS,
-                  amount: state.amount,
-                  busy: true,
-                }
-              : pausedAtPress
-                ? // The pause, said in the first row; nothing to try again.
-                  { phase: 'idle' }
-                : // A first tip keeps its pending words until it is sent.
-                  (FIRST_TIP && newcomer?.sending(state)) || state
+    // A handed first tip refused at its press's price: its own note says
+    // the end, and nothing offers to try again at another price.
+    hidePriceEnd
+      ? { phase: 'idle' }
+      : // Taken: the control as it was, amount button included, so nothing
+        // moves under the finger; the pressed look and aria-busy say it.
+        taken && (live || firstPaint.known)
+        ? state
+        : taken
+          ? { phase: 'other', words: label, amount: NO_AMOUNT, busy: false }
+          : (early.missed || tip.missed) && state.phase === 'idle'
+            ? {
+                phase: 'other',
+                words: MISSED_WORDS,
+                amount: shownAmount,
+                busy: false,
+              }
+            : !live && !firstPaint.known
+              ? // No amount known yet: the words alone.
+                { phase: 'other', words: label, amount: NO_AMOUNT, busy: false }
+              : checking && state.phase === 'failed'
+                ? // Not known yet: a status, not a button.
+                  {
+                    phase: 'other',
+                    words: CHECKING_WORDS,
+                    amount: state.amount,
+                    busy: true,
+                  }
+                : pausedAtPress
+                  ? // The pause, said in the first row; nothing to try again.
+                    { phase: 'idle' }
+                  : // A first tip keeps its pending words until it is sent.
+                    (FIRST_TIP && newcomer?.sending(state)) || state
   // While a first tip opens, the bar shows it as taken, not sent: its
   // amount, "Sending", and the wait's words, in both of the bar's places.
   // The view loads with the first tip (the sheet opens long before).
@@ -1204,11 +1226,19 @@ export function TipBar({
   // pause's own words (nothing sent, not charged), said once.
   const pauseWords = live?.pause
   useEffect(() => {
+    if (!priceRefused) return
+    // A handed first tip refused at its press's price: its own end says
+    // so ("not sent, not charged"), with no retry at another price; this
+    // reader is not paused, and the next press is an ordinary one.
+    if (FIRST_TIP && newcomer?.held) {
+      latestTip.current.reset()
+      return
+    }
     if (!pausedAtPress) return
     setPauseMet(true)
     if (pauseWords) setSaid(pauseWords.atPress)
     latestTip.current.reset()
-  }, [pausedAtPress, pauseWords])
+  }, [priceRefused, pausedAtPress, pauseWords])
   // The pause is said once when it begins here; nothing when it ends: the
   // button simply comes back, and words met at a press go with it.
   const wasPaused = useRef(paused)
@@ -1373,7 +1403,8 @@ export function TipBar({
             () => setHandedOver(true),
             setSaid,
             peek !== null,
-            newTipsOff
+            newTipsOff,
+            priceRefused
           )
         : null}
       {offSaid ? (

@@ -62,6 +62,9 @@ const result = await Bun.build({
             ? { path: path.join(here, 'pocketSheets.ts') }
             : undefined
         )
+        build.onResolve({ filter: /^@convex-dev\/auth\/react$/ }, () => ({
+          path: path.join(system, 'auth-react.ts'),
+        }))
         build.onResolve({ filter: /^convex\/react$/ }, () => ({
           path: path.join(here, 'convex-react.ts'),
         }))

@@ -90,6 +90,8 @@ function services(over: Partial<NewcomerServices> = {}) {
   return {
     support: () => 'yes' as const,
     prepare: vi.fn(async (): Promise<Prepared> => answer),
+    // XLM's price at the press, USD.
+    notePress: async () => 0.12,
     createPasskey: vi.fn(
       async (): Promise<CreatedPasskey> => ({ passkey: 'pk' })
     ),

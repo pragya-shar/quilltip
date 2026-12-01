@@ -32,6 +32,11 @@ export type StartNote =
   | 'lost'
   /** The passkey's registration ran out of time: a new one is needed. */
   | 'timed-out'
+  /** No passkey now, before the prompt: which limit (the primary asks
+   * again). */
+  | 'busy-network'
+  | 'busy-requests'
+  | 'busy-shared'
   /** The sheet could not start the tip (not the network): asks again. */
   | 'not-started'
   /** The challenge aged out and a new one came: one more tap. */
@@ -59,6 +64,14 @@ export type View =
    * another article or line): nothing is sent from this press. */
   | { name: 'still-opening' }
   | { name: 'refused'; reason: Refusal }
+  /** After the prompt: a passkey was saved, no account was made (this
+   * network's account limit). */
+  | { name: 'network-full' }
+  /** The sign-in with the saved passkey found no account yet while a late
+   * answer may still make it: Try again at `retryAt`, never a new passkey. */
+  | { name: 'account-wait'; retryAt: number }
+  /** The account exists with a passkey that is not on this device. */
+  | { name: 'account-elsewhere' }
   /** The sheet is closed; the tip bar shows the rest. */
   | { name: 'away' }
 
@@ -166,12 +179,19 @@ export function createFlow(deps: Deps) {
   let accountExpired = false
   /** This passkey's registration was sent once more after no answer. */
   let resent = false
+  /** The account's deploy was asked for once more after it failed. */
+  let accountRetried = false
   /** The sheet is closed (dismissed, not reopened). */
   let closed = false
   /** A signed-in reader whose practice money never started: the start
    * asks for the gift with no passkey. */
   let signedInStart = false
   let preparedAt = 0
+  /** XLM's price at the last press that can lead to a handed tip. */
+  let runPrice: Promise<number | null> = Promise.resolve(null)
+  const notePrice = () => {
+    runPrice = services.notePress().catch(() => null)
+  }
   let stopRefresh: (() => void) | null = null
   let stopDispose: (() => void) | null = null
   let stopLetGo: (() => void) | null = null
@@ -191,11 +211,20 @@ export function createFlow(deps: Deps) {
   const failureOf = (error: unknown): NewcomerFailure =>
     error instanceof NewcomerError ? error.kind : 'failed'
   const tipId = () => `first-tip-${runId}`
-  /** The bar ended this run's tip (tipping went off there): the run goes on
-   * for the account, and writes no more of the tip. */
-  const barEnded = () => {
+  /** The run whose tip ended in the store (the bar ended it when tipping
+   * went off there, or the run itself refused it). Kept here: a reader
+   * change that sets the store to idle never makes it writable again. */
+  let endedTip: string | null = null
+  const noteEnded = () => {
     const state = firstTip.get()
-    return state.phase === 'refused' && state.id === tipId()
+    if (state.phase === 'refused' && state.id === tipId()) endedTip = state.id
+  }
+  const stopEndWatch = firstTip.subscribe(noteEnded)
+  /** The bar ended this run's tip: the run goes on for the account, and
+   * writes no more of the tip. */
+  const barEnded = () => {
+    noteEnded()
+    return endedTip === tipId()
   }
 
   /** The bar: the tip is taken, the account is opening. */
@@ -247,7 +276,27 @@ export function createFlow(deps: Deps) {
       articleId: intent.articleId,
     })
   }
-  const barReady = () => {
+  /** The ready tip has no press price: it ends now, unsent, with nothing
+   * signed ("The tip was not sent. You were not charged."). */
+  const barUnpriced = () => {
+    stopTimer?.()
+    stopLimit?.()
+    barWaiting = false
+    if (!intent || barEnded()) return
+    firstTipWriter.set({
+      phase: 'refused',
+      id: tipId(),
+      articleId: intent.articleId,
+      notSent: true,
+      unconfirmed: true,
+      about: {
+        amount: intent.amount.short ?? intent.amount.display,
+        writer: intent.writer,
+        title: intentTitle,
+      },
+    })
+  }
+  const barReady = (priceUsd: number) => {
     stopTimer?.()
     stopLimit?.()
     barWaiting = false
@@ -266,6 +315,7 @@ export function createFlow(deps: Deps) {
       // The user the account opened as, or the signed-in reader who
       // pressed: never whoever this page's session is by then.
       account: accountUser,
+      priceUsd,
       about: {
         amount: intent.amount.short ?? intent.amount.display,
         writer: intent.writer,
@@ -311,13 +361,29 @@ export function createFlow(deps: Deps) {
     return preparing
   }
 
-  /** Why prepare() failed, as the start sheet says it: offline only when
-   * the network did not answer. */
-  const prepareNote = (error: unknown): StartNote =>
-    failureOf(error) === 'network' ? 'offline' : 'not-started'
+  /** Why prepare() failed, as the start sheet says it: which limit, or
+   * offline only when the network did not answer. */
+  const prepareNote = (error: unknown): StartNote => {
+    if (error instanceof NewcomerError && error.kind === 'busy')
+      return error.detail.busy === 'requests'
+        ? 'busy-requests'
+        : error.detail.busy === 'shared'
+          ? 'busy-shared'
+          : 'busy-network'
+    return failureOf(error) === 'network' ? 'offline' : 'not-started'
+  }
 
   /** The start sheet, or what stands in for it before the press. */
   const showStart = (note: StartNote | null) => {
+    // A passkey made before a reload whose answer was lost: never a new
+    // one; the sign-in with it finds out.
+    if (prepared?.lost && !passkey && !signedInStart) {
+      passkey = prepared.lost
+      accountUnknown = true
+      resent = true
+      set({ name: 'account-failed', reason: 'unknown' })
+      return
+    }
     if (prepared?.keys === 'no') {
       set({ name: 'no-gift', why: 'key' })
       return
@@ -389,6 +455,8 @@ export function createFlow(deps: Deps) {
   /** After the passkey: the account, then the gift. */
   const runGrant = async (id: number) => {
     const startedAt = now()
+    // The price noted at the press that started this run.
+    const pressPrice = runPrice
     try {
       await openTheAccount()
       if (id !== runId) return
@@ -402,6 +470,8 @@ export function createFlow(deps: Deps) {
         services
           .grantGift({ devicePublicKey: key.publicKey })
           .catch((error: unknown): GiftResult => {
+            // This browser cannot keep the key: that is known, not late.
+            if (refusalOf(error) === 'device') throw error
             // A definite answer before the tip was sent: not sent.
             if (failureOf(error) === 'accounts-paused')
               return { ok: false, reason: 'paused' }
@@ -415,7 +485,8 @@ export function createFlow(deps: Deps) {
       while (gift.ok === 'pending') {
         if (id !== runId) return
         // Asked long enough: the bar never sent this tip, so "not sent" is
-        // true; Try again asks once more with the same key.
+        // true; Try again asks once more for the same grant, with the same
+        // key (the services' deviceKey reuses the key it was sent with).
         if (now() - startedAt > GRANT_ASK_LIMIT_MS) {
           unanswered = true
           break
@@ -436,7 +507,16 @@ export function createFlow(deps: Deps) {
         lock.drop?.()
         // This browser now holds the practice money's key.
         giftMark.set(services.account())
-        barReady()
+        // The press's price goes with the tip: the bar's send is judged
+        // against it, never against the price now. With none known, the
+        // tip is never handed: not sent, not charged, the account ready.
+        const priceUsd = await pressPrice.catch(() => null)
+        if (id !== runId) return
+        if (!priceUsd) {
+          barUnpriced()
+          return
+        }
+        barReady(priceUsd)
         return
       }
       barRefused()
@@ -527,6 +607,8 @@ export function createFlow(deps: Deps) {
       (accountExpired || resent) &&
       Boolean(passkey) &&
       Boolean(services.signInWithPasskey),
+    /** Whether the account's one retry was spent. */
+    accountRetried: () => accountRetried,
 
     /**
      * The sheet opened with this intent. `signedIn`: the reader is signed
@@ -666,7 +748,8 @@ export function createFlow(deps: Deps) {
       mark('qt:first-tip:press')
       if (signedInStart) {
         // Signed in already: no passkey, only the gift, then the tip, for
-        // the reader who pressed.
+        // the reader who pressed, at the price of this press.
+        notePrice()
         accountUser = deps.sessionUser?.() ?? null
         run = { mode, gift, perTip }
         runId += 1
@@ -680,6 +763,8 @@ export function createFlow(deps: Deps) {
       }
       // The system prompt: first, with nothing awaited before it.
       const making = services.createPasskey(prepared.create)
+      // This press's price, right after its prompt started.
+      notePrice()
       set({ name: 'prompting' })
       // The bar's account slot and figures wait from this press.
       firstTipWriter.pressing(true)
@@ -712,6 +797,13 @@ export function createFlow(deps: Deps) {
           }
           if (kind === 'second-tab') {
             set({ name: 'other-tab' })
+            return
+          }
+          if (kind === 'network-full') {
+            // A passkey was saved and no account made: a new challenge for
+            // a later press, and the sheet says so.
+            prepared = null
+            set({ name: 'network-full' })
             return
           }
           if (kind === 'expired') {
@@ -751,8 +843,20 @@ export function createFlow(deps: Deps) {
      * second passkey for the same try.
      */
     retry() {
-      if (view.name !== 'account-failed' && view.name !== 'refused') return
+      // Try again is a press of its own: its run is judged at its price.
+      notePrice()
+      if (
+        view.name !== 'account-failed' &&
+        view.name !== 'refused' &&
+        view.name !== 'account-wait' &&
+        // The system sheet was closed (or found no passkey) while the
+        // account is known: the same sign-in, with the same passkey.
+        view.name !== 'account-elsewhere'
+      )
+        return
       if (view.name === 'account-failed' && view.reason === 'paused') return
+      // Not yet: the same sign-in, once its time has come.
+      if (view.name === 'account-wait' && now() < view.retryAt) return
       if (!passkey && !signedInStart) return
       if (!lock.take()) {
         set({ name: 'other-tab' })
@@ -768,6 +872,36 @@ export function createFlow(deps: Deps) {
         limitAfter()
         ui.close()
         void runGrant(runId)
+      }
+      // The account is there; the grant needs a fresh session: a sign-in
+      // with this passkey (one prompt), then the gift once more.
+      if (
+        view.name === 'refused' &&
+        view.reason === 'sign-in-again' &&
+        passkey &&
+        services.signInWithPasskey
+      ) {
+        const signing = services.signInWithPasskey(passkey)
+        set({ name: 'prompting' })
+        signing.then(go, () => {
+          lock.release()
+          set({ name: 'refused', reason: 'sign-in-again' })
+        })
+        return
+      }
+      // The account did not open: the server tries its deploy once more,
+      // then the gift. A second failure offers no further try.
+      if (view.name === 'refused' && view.reason === 'account-failed') {
+        if (accountRetried || !services.retryAccount) {
+          lock.release()
+          return
+        }
+        accountRetried = true
+        services.retryAccount().then(go, () => {
+          lock.release()
+          set({ name: 'refused', reason: 'account-failed' })
+        })
+        return
       }
       // The first call is still in flight: this try waits for it, and never
       // signs in while it may still land.
@@ -826,9 +960,23 @@ export function createFlow(deps: Deps) {
           },
           (error) => {
             lock.release()
-            if (failureOf(error) === 'not-recognized') {
+            const kind = failureOf(error)
+            if (kind === 'not-recognized') {
               // It never opened: a new passkey, with a new prompt, said so.
               startAgain(expired ? 'timed-out' : 'lost')
+              return
+            }
+            if (kind === 'not-yet' && error instanceof NewcomerError) {
+              // A late answer may still make the account: the same sign-in
+              // later, never a new passkey.
+              set({
+                name: 'account-wait',
+                retryAt: error.detail.retryAt ?? now() + 60_000,
+              })
+              return
+            }
+            if (kind === 'account-elsewhere') {
+              set({ name: 'account-elsewhere' })
               return
             }
             // Cancelled or no answer: nothing changed.
@@ -861,6 +1009,7 @@ export function createFlow(deps: Deps) {
       stopDispose?.()
       stopLetGo?.()
       stopTimer = stopLimit = stopRefresh = stopDispose = stopLetGo = null
+      stopEndWatch()
       barWaiting = false
       if (prepared) services.dispose?.(prepared.create)
       prepared = null

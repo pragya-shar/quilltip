@@ -1,0 +1,60 @@
+/**
+ * A Convex mutation over plain HTTP with no session, for the first tip's
+ * two passkey calls that go to Convex before any session exists: the
+ * sign-in challenge (`api.passkeys.beginSignIn`) and a lost passkey's
+ * outcome (`api.passkeys.lostPasskeyOutcome`). The registration challenge
+ * does not come here: it goes through the site's own route,
+ * `/api/passkey/registration` (`lib/passkey/flow.ts`).
+ *
+ * It sends what `ConvexHttpClient.mutation` sends and reads its answer the
+ * same way (`convex/browser`, `http_client.js`), with no import of
+ * `convex/browser`: importing that client from this lazily loaded code
+ * changes how the Convex code every page loads first is packed, about
+ * 0.2 KB on every route.
+ *
+ * Plain HTTP, not the page's Convex client: that client counts a request in
+ * flight as unsaved, so leaving the page would ask "Leave page?"
+ * (`lib/passkey/flow.ts`). The arguments are strings and the answers plain
+ * JSON values, so no Convex encoding is needed either way.
+ */
+
+/** Where a Convex function reference keeps its name ("module:function"). */
+const FUNCTION_NAME = Symbol.for('functionName')
+
+/** The status Convex answers with when the function itself failed. */
+const FUNCTION_FAILED = 560
+
+export async function passkeyMutation(
+  deploymentUrl: string,
+  fn: unknown,
+  args: Record<string, string>,
+  fetchImpl: typeof fetch = fetch
+): Promise<unknown> {
+  const path = (fn as Record<symbol, unknown> | null)?.[FUNCTION_NAME]
+  if (typeof path !== 'string') throw new Error('Not a Convex function.')
+  const response = await fetchImpl(`${deploymentUrl}/api/mutation`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, format: 'convex_encoded_json', args: [args] }),
+  })
+  if (!response.ok && response.status !== FUNCTION_FAILED)
+    throw new Error(await response.text())
+  const answer = (await response.json()) as {
+    status?: string
+    value?: unknown
+    errorMessage?: string
+    errorData?: unknown
+  }
+  if (answer.status === 'success') return answer.value
+  if (answer.status === 'error') {
+    // As the client does: a refusal carries its data (its code) on the
+    // error, which the flow and the services read.
+    if (answer.errorData !== undefined)
+      throw Object.assign(new Error(answer.errorMessage ?? 'Refused.'), {
+        name: 'ConvexError',
+        data: answer.errorData,
+      })
+    throw new Error(answer.errorMessage ?? 'Server error.')
+  }
+  throw new Error('Invalid response.')
+}

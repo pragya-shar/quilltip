@@ -24,6 +24,7 @@ vi.mock('next/navigation', () => ({
 // with the press, by import(): the real ones.
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
+vi.mock('@/components/read/firstTipNote.css', () => ({}))
 vi.mock('@/shell/Dock', async () => {
   const { createElement } = await import('react')
   return {
@@ -286,7 +287,12 @@ describe('the tip bar with the first tip on', () => {
     })
     render({ live: live(signedIn) })
     await act(async () =>
-      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+      firstTipWriter.set({
+        ...opening,
+        phase: 'ready',
+        priceUsd: 0.12,
+        account: 'user-new',
+      })
     )
     await flush()
     render({ live: live(signedIn) })
@@ -323,7 +329,9 @@ describe('the tip bar with the first tip on', () => {
     await flush()
     reading.value = { auth: 'signed-in', available: null, status: 'loading' }
     render({ live: live(controller({ signedOut: null, ready: false })) })
-    await act(async () => firstTipWriter.set({ ...opening, phase: 'ready' }))
+    await act(async () =>
+      firstTipWriter.set({ ...opening, phase: 'ready', priceUsd: 0.12 })
+    )
     await flush()
     const at = async (ms: number) => {
       await act(async () => vi.advanceTimersByTime(ms))
@@ -346,7 +354,9 @@ describe('the tip bar with the first tip on', () => {
     reading.value = { auth: 'signed-in', available: null, status: 'loading' }
     // Signed in, the controller not ready yet (no balance): it waits.
     render({ live: live(controller({ signedOut: null, ready: false })) })
-    await act(async () => firstTipWriter.set({ ...opening, phase: 'ready' }))
+    await act(async () =>
+      firstTipWriter.set({ ...opening, phase: 'ready', priceUsd: 0.12 })
+    )
     await flush()
     expect(dockText()).toContain('Sending')
     expect(dockText()).toContain('Opening your account')
@@ -385,7 +395,12 @@ describe('the tip bar with the first tip on', () => {
     const signedIn = controller({ signedOut: null })
     render({ live: live(signedIn) })
     await act(async () =>
-      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+      firstTipWriter.set({
+        ...opening,
+        phase: 'ready',
+        priceUsd: 0.12,
+        account: 'user-new',
+      })
     )
     await flush()
     expect(signedIn.tip).not.toHaveBeenCalled()
@@ -426,7 +441,12 @@ describe('tipping goes off on the bar while a first tip is under way', () => {
     reading.value = { auth: 'signed-in', available: null, status: 'ready' }
     const off = paused({ signedOut: null })
     await act(async () =>
-      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+      firstTipWriter.set({
+        ...opening,
+        phase: 'ready',
+        priceUsd: 0.12,
+        account: 'user-new',
+      })
     )
     render({ live: live(off) })
     await flush()
@@ -435,7 +455,8 @@ describe('tipping goes off on the bar while a first tip is under way', () => {
     expect({
       sent: (off.tip as ReturnType<typeof vi.fn>).mock.calls.length,
       store: firstTip.get().phase,
-      said: dockText().includes('Your account is ready. The tip was not sent.'),
+      // Nothing was signed: not charged, whatever the account's state.
+      said: dockText().includes('The tip was not sent. You were not charged.'),
     }).toEqual({ sent: 0, store: 'refused', said: true })
     paymentsStore.setSession(null)
   })
@@ -453,7 +474,12 @@ describe('tipping goes off on the bar while a first tip is under way', () => {
     } as never
     const on = controller({ signedOut: null, target })
     await act(async () =>
-      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+      firstTipWriter.set({
+        ...opening,
+        phase: 'ready',
+        priceUsd: 0.12,
+        account: 'user-new',
+      })
     )
     render({ live: live(on), passage: null })
     await flush()
@@ -478,6 +504,135 @@ describe('tipping goes off on the bar while a first tip is under way', () => {
       store: firstTip.get().phase,
       notSent: /not sent/.test(dockText()),
     }).toEqual({ sent: 1, taken: 'handed', store: 'handed', notSent: false })
+    paymentsStore.setSession(null)
+  })
+})
+
+describe("a first tip is judged at its press's price", () => {
+  const PRESS_USD = 0.123271
+  const handOver = async () => {
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const parts = await import('@/components/read/firstTipParts')
+    parts.pressedOn(LINE)
+    const target = {
+      kind: 'passage',
+      articleId: ARTICLE_ID,
+      passage: LINE,
+    } as never
+    const on = controller({ signedOut: null, target })
+    // The flow writes the ready tip with the press's price once the account
+    // is ready, after the price moved while it opened.
+    await act(async () =>
+      firstTipWriter.set({
+        ...opening,
+        phase: 'ready',
+        account: 'user-new',
+        priceUsd: PRESS_USD,
+      })
+    )
+    render({ live: live(on), passage: null })
+    await flush()
+    render({ live: live(on), passage: null })
+    await flush()
+    return { on, target }
+  }
+
+  for (const code of [
+    // Before the prepare: the press price far from the one remembered.
+    'STOPPED_price_out_of_bounds',
+    // After it: prepared at 3P, below the least the press allows.
+    'STOPPED_below_limit',
+    // After it: prepared at P/3, above the most the press allows.
+    'STOPPED_above_limit',
+  ])
+    it(`refused at its press price (${code}): not sent, not charged, no retry and no pause`, async () => {
+      const { on, target } = await handOver()
+      const asked = (on.tip as ReturnType<typeof vi.fn>).mock.calls
+      // The signer judges the prepare at the press's price and stops before
+      // signing (lib/payments/signBounds.ts): the bar's tip is refused.
+      render({
+        live: {
+          ...live(
+            controller({
+              signedOut: null,
+              target,
+              state: {
+                phase: 'failed',
+                code,
+                amount: money(100),
+              } as never,
+            })
+          ),
+          // As the layer reads this code (system/money/tipOutcome.ts).
+          outcome: 'refused',
+          // The layer's pause words, which a handed first tip never shows.
+          pause: {
+            before: 'Tips from your balance are paused on this device for now.',
+            atPress:
+              'Tips from your balance are paused on this device for now. Nothing was sent. You were not charged.',
+            figure: 'This figure uses the last price this device accepted.',
+          },
+        },
+        passage: null,
+      })
+      await flush()
+      // Read as the refusal is drawn: never the pause's words.
+      const pausedAtRefusal = /paused on this device|did not go through/.test(
+        dockText()
+      )
+      render({
+        live: live(controller({ signedOut: null, target })),
+        passage: null,
+      })
+      await flush()
+      expect({
+        pausedAtRefusal,
+        sends: asked.length,
+        price: asked[0]?.[0],
+        store: firstTip.get(),
+        said: dockText().includes(
+          'The tip was not sent. You were not charged.'
+        ),
+        paused: /paused on this device/.test(dockText()),
+      }).toMatchObject({
+        sends: 1,
+        price: { pressPriceUsd: PRESS_USD },
+        store: { phase: 'refused', notSent: true, unconfirmed: true },
+        said: true,
+        paused: false,
+        pausedAtRefusal: false,
+      })
+      paymentsStore.setSession(null)
+    })
+
+  it('a small move inside the bounds: sent at the press price, and Sent', async () => {
+    const { on, target } = await handOver()
+    render({
+      live: live(
+        controller({
+          signedOut: null,
+          target,
+          state: {
+            phase: 'sent',
+            amount: money(100),
+            requestId: 'r1',
+          } as never,
+        })
+      ),
+      passage: null,
+    })
+    await flush()
+    expect({
+      price: (on.tip as ReturnType<typeof vi.fn>).mock.calls[0]?.[0],
+      store: firstTip.get().phase,
+      notSent: /not sent/.test(dockText()),
+    }).toEqual({
+      price: { pressPriceUsd: PRESS_USD },
+      store: 'idle',
+      notSent: false,
+    })
     paymentsStore.setSession(null)
   })
 })
@@ -596,7 +751,12 @@ describe('a bar drawn while a first tip is under way', () => {
     })
     render({ live: live(signedIn) })
     await act(async () =>
-      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+      firstTipWriter.set({
+        ...opening,
+        phase: 'ready',
+        priceUsd: 0.12,
+        account: 'user-new',
+      })
     )
     await flush()
     render({ live: live(signedIn) })
@@ -625,7 +785,12 @@ describe('a bar drawn while a first tip is under way', () => {
       } as never,
     })
     await act(async () =>
-      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+      firstTipWriter.set({
+        ...opening,
+        phase: 'ready',
+        priceUsd: 0.12,
+        account: 'user-new',
+      })
     )
     render({ live: live(signedIn), passage: null })
     await flush()
@@ -655,7 +820,12 @@ describe('a bar drawn while a first tip is under way', () => {
     // Not this article's tip: the bar is not held for it.
     const held = locks.at(-1) ?? false
     await act(async () =>
-      firstTipWriter.set({ ...elsewhere, phase: 'ready', account: 'user-new' })
+      firstTipWriter.set({
+        ...elsewhere,
+        phase: 'ready',
+        priceUsd: 0.12,
+        account: 'user-new',
+      })
     )
     await flush()
     await act(async () => vi.advanceTimersByTime(30_000))
@@ -684,7 +854,12 @@ describe('an end with no article bar to say it', () => {
   const toasts = () => toastStore.get().map((t) => t.title)
   const endReady = async () => {
     await act(async () =>
-      firstTipWriter.set({ ...elsewhere, phase: 'ready', account: 'user-new' })
+      firstTipWriter.set({
+        ...elsewhere,
+        phase: 'ready',
+        priceUsd: 0.12,
+        account: 'user-new',
+      })
     )
     await act(async () => vi.advanceTimersByTime(30_000))
     await flush()

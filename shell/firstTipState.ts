@@ -41,11 +41,21 @@ export type FirstTipState =
        * that user's session. */
       account?: string | null
       about?: FirstTipAbout
+      /** XLM's price in USD when the reader pressed: the bar's send is
+       * judged against it, never against the price when the account is
+       * ready. */
+      priceUsd?: number
     }
   /** The bar took it and its controller is sending: still not accepted,
    * so no figure moves yet. Settled by the bar on acceptance or refusal
    * (`firstTip.settled`), or after HANDED_LIMIT_MS at the latest. */
-  | { phase: 'handed'; id: string; articleId: string; detail?: string }
+  | {
+      phase: 'handed'
+      id: string
+      articleId: string
+      detail?: string
+      about?: FirstTipAbout
+    }
   /** Nothing was sent. `notSent`: the store ended it (no bar took it in
    * time, or the bar's session was another user's), not the sheet: the bar
    * says so, on this article, until the next press. */
@@ -54,8 +64,9 @@ export type FirstTipState =
       id: string
       articleId: string
       notSent?: true
-      /** Ended while the account was still opening: whether it opened is
-       * not known (only that the tip was not sent). */
+      /** Said as "You were not charged.", never "Your account is ready.":
+       * ended while the account was still opening (whether it opened is
+       * not known), or by tipping going off before the tip was taken. */
       unconfirmed?: true
       about?: FirstTipAbout
     }

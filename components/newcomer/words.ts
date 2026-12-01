@@ -82,7 +82,32 @@ export const words = {
   // The in-app view's Copy link, when copying did not work.
   copyFailed: 'Copying did not work. Copy this link:',
   // The sign-in found no account for the passkey made before.
-  lost: 'This passkey is not linked to a Quilltip account. Make a new one to tip.',
+  lost: 'No account was made, so the tip was not sent. Your phone saved a passkey named Quilltip that cannot sign in. You can delete it from your passwords.',
+  // No passkey now, before the prompt: which limit. The primary asks again.
+  busy: {
+    network:
+      'No new account can be made from this network right now, so no passkey was made. Nothing was sent.',
+    requests:
+      'Many passkey requests are coming from this network right now, so no passkey was made. Nothing was sent. You can try again in a few minutes.',
+    shared:
+      'Passkeys are busy right now, so no passkey was made. Nothing was sent. You can try again in a few minutes.',
+  },
+  // After the prompt: a passkey was saved, no account was made.
+  networkFull:
+    'No new account can be made from this network right now, so the tip was not sent. Your phone saved a passkey named Quilltip that cannot sign in. You can delete it from your passwords.',
+  // The sign-in with the saved passkey: no account yet, a late answer may
+  // still make it. No countdown.
+  notYetLead:
+    'Your account is not confirmed yet. Your passkey is saved. Nothing was sent.',
+  notYetWait: ' You can try again in a few minutes.',
+  notYetNow: ' You can try again now.',
+  // The account exists, and the system sheet was closed or found no
+  // passkey: the browser gives both the same answer, so the words are true
+  // for both and never send the reader away from a device that has it.
+  passkeyNotUsed: 'Your passkey was not used, so nothing was sent.',
+  savedElsewhere:
+    'If you saved it on another phone or computer, you can sign in there.',
+  signInPasskey: 'Sign in with a passkey',
   otherTabLead: 'A first tip is being set up in another Quilltip tab.',
   otherTabRest: ' Nothing is sent from this one.',
   // A press while a first tip is under way: the tip that will be sent is
@@ -148,10 +173,19 @@ export const words = {
     'The time to open your account ran out. Make a new passkey to try again.',
   readyTitle: 'Your account is ready',
   refused: {
-    'account-in-use':
+    empty: 'Practice money has run out for now, so the tip was not sent.',
+    'account-failed':
+      'Stellar testnet could not open your account, so the tip was not sent. Your passkey is saved.',
+    'not-passkey':
       'Practice money is not available for this account, so the tip was not sent.',
+    'sign-in-again':
+      "Opening it took a while, so to send this tip, confirm it's you. Nothing was sent.",
     'retry-later':
       'Practice money could not be checked right now, so the tip was not sent.',
+    refused:
+      'Practice money could not be given to your account, so the tip was not sent.',
+    'account-in-use':
+      'Practice money is not available for this account, so the tip was not sent.',
     'run-out': "Today's practice money has run out, so the tip was not sent.",
     'had-today':
       "This account already had today's practice money, so the tip was not sent.",
@@ -162,8 +196,7 @@ export const words = {
     device:
       'This browser cannot tip with practice money, so the tip was not sent.',
     unanswered: 'The tip was not sent.',
-    'rate-limited':
-      'Too many tries just now, so the tip was not sent. Try again in a few minutes.',
+    'rate-limited': 'Too many tries just now, so the tip was not sent.',
     price:
       'Dollar amounts are not available right now, so the tip was not sent.',
     elsewhere:

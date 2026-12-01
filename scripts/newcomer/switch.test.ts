@@ -28,7 +28,12 @@ async function notJoined(services: NewcomerServices): Promise<string[]> {
   const missing: string[] = []
   for (const name of calls) {
     try {
-      await (services[name] as (...args: never[]) => Promise<unknown>)()
+      // A joined call waits for the page's React parts here (no backend in
+      // a unit test): still waiting is not "not joined".
+      await Promise.race([
+        (services[name] as (...args: never[]) => Promise<unknown>)(),
+        new Promise((resolve) => setTimeout(resolve, 50)),
+      ])
     } catch (error) {
       const cause = (error as { cause?: unknown }).cause
       if (/not joined/.test(String((cause as Error | undefined)?.message)))
@@ -99,6 +104,14 @@ describe('the first-tip switch for readers', () => {
       files: filesThatSwitchOn(),
     })
     expect(problems).toEqual([])
+  })
+
+  it('stays off in every tracked config: only a testnet window turns it on, by hand', () => {
+    expect(filesThatSwitchOn()).toEqual([])
+  })
+
+  it('every live call is joined (none answers "not joined")', async () => {
+    expect(await notJoined(liveServices())).toEqual([])
   })
 
   it('fails when the switch is on and a live call is not joined', () => {

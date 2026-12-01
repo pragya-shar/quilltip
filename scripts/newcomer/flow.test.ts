@@ -59,6 +59,8 @@ function setup(
   const services: NewcomerServices = {
     support: () => 'yes',
     prepare: vi.fn(async () => ({ create: 'challenge', mode, gift, perTip })),
+    // XLM's price at the press, USD.
+    notePress: async () => 0.12,
     createPasskey: vi.fn(() => {
       calls.push('createPasskey')
       return Promise.resolve({ passkey: 'pk' })

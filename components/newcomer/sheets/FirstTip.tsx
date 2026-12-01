@@ -18,6 +18,7 @@ import { pageFlow } from '../pageFlow'
 import { practiceHereAfterSignIn } from '../practiceHere'
 import { InAppBrowser } from '../InAppBrowser'
 import { newcomerServices } from '../services'
+import { AccountWait } from './AccountWait'
 import { words } from '../words'
 
 export type FirstTipProps =
@@ -406,7 +407,131 @@ export default function FirstTipBody({
         </div>
       )
 
+    case 'account-wait':
+      return (
+        <AccountWait
+          retryAt={view.retryAt}
+          tip={tip}
+          onRetry={flow.retry}
+          onClose={close}
+        />
+      )
+
+    case 'account-elsewhere':
+      return (
+        <div className="qt-newcomer" data-view="account-elsewhere">
+          <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
+            {words.readyTitle}
+          </h3>
+          <p className="qt-newcomer__notice">{words.passkeyNotUsed}</p>
+          <div className="qt-newcomer__actions">
+            {/* The passkey prompt again, inside this tap. */}
+            <Button
+              variant="primary"
+              size="l"
+              block
+              icon={FingerprintIcon}
+              onClick={flow.retry}
+            >
+              {words.tryAgain}
+            </Button>
+            <Button variant="quiet" size="l" block onClick={close}>
+              {words.keepReading}
+            </Button>
+            {/* A sign-in with no passkey named: the system may offer a
+                nearby phone, where this browser has that route. */}
+            {live.nearbyPhone?.() ? (
+              <Button
+                variant="quiet"
+                size="l"
+                block
+                icon={FingerprintIcon}
+                onClick={() => {
+                  close()
+                  // Signing in, never creating an account: an account is
+                  // known for this reader.
+                  openSignIn(pressed ?? undefined, { mode: 'sign-in' })
+                }}
+              >
+                {words.signInPasskey}
+              </Button>
+            ) : null}
+          </div>
+          <p className="qt-newcomer__fine">{words.savedElsewhere}</p>
+        </div>
+      )
+
+    case 'network-full':
+      return (
+        <div className="qt-newcomer" data-view="network-full">
+          <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
+            {words.accountFailedTitle}
+          </h3>
+          <p className="qt-newcomer__notice">{words.networkFull}</p>
+          <div className="qt-newcomer__actions">
+            <Button variant="primary" size="l" block onClick={close}>
+              {words.keepReading}
+            </Button>
+          </div>
+        </div>
+      )
+
     case 'refused': {
+      // On this article only (from another, the way back replaces Try
+      // again). The account's deploy failed: one Try again (the server deploys it
+      // once more), then only Keep reading.
+      if (!elsewhere && view.reason === 'account-failed')
+        return (
+          <div className="qt-newcomer" data-view="refused">
+            <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
+              {words.accountFailedTitle}
+            </h3>
+            <p className="qt-newcomer__notice">
+              {words.refused['account-failed']}
+            </p>
+            <div className="qt-newcomer__actions">
+              {flow.accountRetried() ? null : (
+                <Button variant="primary" size="l" block onClick={flow.retry}>
+                  {words.tryAgain}
+                </Button>
+              )}
+              <Button
+                variant={flow.accountRetried() ? 'primary' : 'quiet'}
+                size="l"
+                block
+                onClick={close}
+              >
+                {words.keepReading}
+              </Button>
+            </div>
+          </div>
+        )
+      // The account is there; this tip needs a fresh sign-in.
+      if (!elsewhere && view.reason === 'sign-in-again')
+        return (
+          <div className="qt-newcomer" data-view="refused">
+            <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
+              {words.readyTitle}
+            </h3>
+            <p className="qt-newcomer__notice">
+              {words.refused['sign-in-again']}
+            </p>
+            <div className="qt-newcomer__actions">
+              <Button
+                variant="primary"
+                size="l"
+                block
+                icon={FingerprintIcon}
+                onClick={flow.retry}
+              >
+                {words.signInAndTip(tip)}
+              </Button>
+              <Button variant="quiet" size="l" block onClick={close}>
+                {words.keepReading}
+              </Button>
+            </div>
+          </div>
+        )
       const refusedWords = elsewhere
         ? words.yourFirstTip(words.refused[view.reason])
         : words.refused[view.reason]
@@ -418,6 +543,9 @@ export default function FirstTipBody({
         view.reason === 'elsewhere' ||
         view.reason === 'rate-limited' ||
         view.reason === 'price' ||
+        view.reason === 'empty' ||
+        view.reason === 'not-passkey' ||
+        view.reason === 'refused' ||
         view.reason === 'account-in-use'
       )
         return (
@@ -515,10 +643,13 @@ export default function FirstTipBody({
     case 'away':
     default: {
       const note = view.name === 'start' ? view.note : null
-      // No challenge yet (offline, or another failure): the primary asks
-      // again.
+      // No challenge yet (offline, a limit, or another failure): the
+      // primary asks again.
       const offlineFirst =
-        (note === 'offline' || note === 'not-started') && !flow.prepared()
+        (note === 'offline' ||
+          note === 'not-started' ||
+          Boolean(note?.startsWith('busy-'))) &&
+        !flow.prepared()
       const waiting = view.name === 'preparing' || view.name === 'prompting'
       // Above what a first tip can be (an old link, a stale tab): the
       // amount stays as asked, the primary is off, and one sentence says
@@ -561,25 +692,31 @@ export default function FirstTipBody({
               className="qt-newcomer__note"
               role="status"
             >
-              {note
-                ? words[
-                    note === 'cancelled'
-                      ? 'cancelled'
-                      : note === 'failed'
-                        ? 'createFailed'
-                        : note === 'exists'
-                          ? 'exists'
-                          : note === 'not-started'
-                            ? 'notStarted'
-                            : note === 'tap-again'
-                              ? 'tapAgain'
-                              : note === 'lost'
-                                ? 'lost'
-                                : note === 'timed-out'
-                                  ? 'timedOut'
-                                  : 'offline'
-                  ]
-                : ''}
+              {note === 'busy-network'
+                ? words.busy.network
+                : note === 'busy-requests'
+                  ? words.busy.requests
+                  : note === 'busy-shared'
+                    ? words.busy.shared
+                    : note
+                      ? words[
+                          note === 'cancelled'
+                            ? 'cancelled'
+                            : note === 'failed'
+                              ? 'createFailed'
+                              : note === 'exists'
+                                ? 'exists'
+                                : note === 'not-started'
+                                  ? 'notStarted'
+                                  : note === 'tap-again'
+                                    ? 'tapAgain'
+                                    : note === 'lost'
+                                      ? 'lost'
+                                      : note === 'timed-out'
+                                        ? 'timedOut'
+                                        : 'offline'
+                        ]
+                      : ''}
             </p>
             <Button
               variant="primary"

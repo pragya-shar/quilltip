@@ -284,6 +284,31 @@ for (const { kind, keyId } of KINDS) {
       expect(moved).toBe(BigInt(0))
     })
 
+    it("a first tip's entry at its press price, for a reader with no price memory: a prepare at 3P or P/3 is refused, nothing signed", async () => {
+      // The press was made while the account opened; its price P is on the
+      // entry (PaymentsEngine: pressPriceUsd). The new reader's browser
+      // remembers no price, so only the press's own bounds judge it.
+      const pressed = 0.121279
+      const results = []
+      for (const atPrepare of [pressed * 3, pressed / 3]) {
+        const { outcome, calls, moved } = await send(
+          keyId,
+          entryOf({ priceUsd: pressed }),
+          (fair) => ({ ...fair, amount: centsToBaseUnits(CENTS, atPrepare) })
+        )
+        results.push({
+          reason: (outcome as { reason?: string }).reason,
+          submit: calls.submit,
+          saved: calls.saved,
+          moved,
+        })
+      }
+      expect(results).toEqual([
+        { reason: 'below_limit', submit: 0, saved: 0, moved: BigInt(0) },
+        { reason: 'above_limit', submit: 0, saved: 0, moved: BigInt(0) },
+      ])
+    })
+
     it('refuses a prepare to another writer before signing; nothing moves', async () => {
       const { outcome, calls, moved } = await send(
         keyId,

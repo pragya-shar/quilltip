@@ -780,9 +780,15 @@ export function PaymentsEngine() {
   }, [waitingSends, queue, userId, pair, outbox])
 
   const send = useCallback<
-    (target: TipTarget, cents: Cents, meta: TipMeta, requestId: string) => void
+    (
+      target: TipTarget,
+      cents: Cents,
+      meta: TipMeta,
+      requestId: string,
+      pressPriceUsd?: number
+    ) => void
   >(
-    (target, cents, meta, requestId) => {
+    (target, cents, meta, requestId, pressPriceUsd) => {
       // Never for a pair the session token does not name now. Its callers
       // (a controller's tip() and a taken tap) check this first; this is
       // the net under them, so the outbox never holds an entry made under
@@ -805,8 +811,14 @@ export function PaymentsEngine() {
         passage: target.kind === 'passage' ? target.passage : null,
         amountCents: cents,
         estimate: centsToBaseUnits(cents, price).toString(),
+        // A press made earlier than this send (a first tip) is judged at
+        // its own price: the signer's floor, ceiling and price check read
+        // this, so a price that moved since the press is never signed.
         ...('usd' in priced
-          ? { priceUsd: priced.usd, priceToken: priced.contractId }
+          ? {
+              priceUsd: pressPriceUsd ?? priced.usd,
+              priceToken: priced.contractId,
+            }
           : {}),
         ...(payTo ? { payTo } : {}),
         createdAt: Date.now(),
@@ -1362,7 +1374,7 @@ export function PaymentsEngine() {
           ...all,
           [id]: { phase, chosen: all[id]?.chosen ?? null },
         }))
-      const tip = async () => {
+      const tip = async (options?: { pressPriceUsd?: number }) => {
         // The engine's own check, whoever holds this controller.
         if (!paymentsStore.bound(pair)) return
         paymentsStore.clearMissed(id)
@@ -1393,7 +1405,13 @@ export function PaymentsEngine() {
         )
         setPhase(decision.phase)
         if (decision.send)
-          sendRef.current(reg.target, cents, reg.meta, requestId)
+          sendRef.current(
+            reg.target,
+            cents,
+            reg.meta,
+            requestId,
+            options?.pressPriceUsd
+          )
       }
       out[id] = {
         // What this controller sends for: a control can tell a controller

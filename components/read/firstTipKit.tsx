@@ -73,12 +73,14 @@ export type FirstTipBar = {
     ready: boolean,
     tip: Pick<TipController, 'target' | 'amount' | 'setAmount'>,
     sendable: boolean,
-    send: (line: ChosenLine | null) => void,
+    send: (line: ChosenLine | null, pressPriceUsd?: number) => void,
     onHanded: () => void,
     onSaid: (words: string) => void,
     peek: boolean,
     /** Tipping is off on this bar: a tip not yet taken ends unsent. */
-    off: boolean
+    off: boolean,
+    /** The bar's tip was refused at its press's price (nothing signed). */
+    priceStopped: boolean
   ) => ReactNode
 }
 
