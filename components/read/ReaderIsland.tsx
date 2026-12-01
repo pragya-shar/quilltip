@@ -1,7 +1,7 @@
 'use client'
 
+import type { FirstTipBar } from './firstTipKit'
 import type { Id } from '@/convex/_generated/dataModel'
-import dynamic from 'next/dynamic'
 import {
   useCallback,
   useEffect,
@@ -13,6 +13,7 @@ import {
 } from 'react'
 import { Button } from '@/system/components/Button'
 import { useBalanceReading } from '@/shell/balance'
+import { lazyPart } from '@/system/lazyPart'
 import type { KeptLine } from '@/hooks/read/useKeptLines'
 import { EmptyState } from '@/system/components/EmptyState'
 import { showToast } from '@/system/toast'
@@ -36,10 +37,9 @@ import { useHeldTip } from './useHeldTip'
  * The lines (choosing, marks, the tick, anchors, the place, resumed
  * intents): loaded after the page is interactive, never before the text.
  */
-const LineEngine = dynamic(
-  () => import('./LineEngine').then((module) => module.LineEngine),
-  { ssr: false }
-)
+const LineEngine = lazyPart(() =>
+  import('./LineEngine').then((module) => module.LineEngine)
+).Part
 
 const body = () => document.getElementById(READ_BODY_ID)
 
@@ -54,6 +54,7 @@ export function ReaderIsland({
   tip,
   lines = true,
   note,
+  newcomerKit,
 }: {
   article: IslandArticle
   /** The tip bar's first paint, from the server. */
@@ -63,6 +64,9 @@ export function ReaderIsland({
   lines?: boolean
   /** One fine line under the tip bar's row. */
   note?: ReactNode
+  /** A newcomer's first tip for the tip bar: the article view passes it;
+   * no other page imports it. */
+  newcomerKit?: { useBar: (signedOut: boolean) => FirstTipBar }
 }) {
   // Lines tipped on this visit, marked from the press, and the reader's
   // earlier tips on this article, from the money layer's read.
@@ -311,6 +315,7 @@ export function ReaderIsland({
           holdBand={holdBand}
           note={note}
           away={!lines}
+          newcomerKit={newcomerKit}
           closed={status === 'unknown'}
         />
       ) : null}

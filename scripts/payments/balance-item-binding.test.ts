@@ -13,6 +13,7 @@ import { convertedMoney, money } from '../../lib/payments/money'
 import { paymentsStore } from '../../lib/payments/store'
 import type { BalanceView } from '../../lib/payments/types'
 import { BalanceSourceContext } from '../../shell/balance'
+import { firstTip, firstTipWriter } from '../../shell/firstTip'
 import { BalanceItem } from '../../shell/BalanceItem'
 import { useLiveBalance } from '../../shell/liveBalance'
 import { SESSION_ATTR } from '../../shell/prePaint'
@@ -118,5 +119,51 @@ describe('the bar’s balance item under the session binding', () => {
     expect(
       document.querySelector('a[data-when="signed-out"]')?.textContent
     ).toBe('Sign in')
+  })
+})
+
+describe('the bar’s balance item during a newcomer’s first tip', () => {
+  const opening = {
+    phase: 'opening' as const,
+    id: 'first-tip-1',
+    articleId: 'a1',
+    passage: null,
+    amount: { cents: 100, display: '$1.00', short: '$1' },
+    detail: 'Opening your account',
+  }
+  const figure = () => held().textContent ?? ''
+  afterEach(() => firstTipWriter.set({ phase: 'idle' }))
+
+  // The slot's hold is one attribute on the root (shell/figureHold.ts);
+  // shell/shell.css hides the slot's links while it is there.
+  const heldHere = () =>
+    document.documentElement.hasAttribute('data-figure-held')
+
+  it('holds the slot through opening, ready and the bar’s own sending', async () => {
+    await itemFor(A)
+    expect(heldHere()).toBe(false)
+    await act(async () => firstTipWriter.set(opening))
+    expect(heldHere()).toBe(true)
+    await act(async () => firstTipWriter.set({ ...opening, phase: 'ready' }))
+    expect(heldHere()).toBe(true)
+    await act(async () => firstTip.handed(opening.id))
+    expect(heldHere()).toBe(true)
+    // Accepted (or refused): the figure shows.
+    await act(async () => firstTip.settled(opening.id))
+    expect(heldHere()).toBe(false)
+    expect(figure()).toContain('$2.54')
+  })
+
+  it('lets the slot go after a refusal or a drop', async () => {
+    await itemFor(A)
+    await act(async () => firstTipWriter.set(opening))
+    await act(async () =>
+      firstTipWriter.set({ phase: 'refused', id: opening.id, articleId: 'a1' })
+    )
+    expect(heldHere()).toBe(false)
+    await act(async () => firstTipWriter.set({ ...opening, phase: 'ready' }))
+    await act(async () => firstTip.dropped(opening.id))
+    expect(heldHere()).toBe(false)
+    expect(figure()).toContain('$2.54')
   })
 })

@@ -105,11 +105,19 @@ export const PRACTICE_REFUSALS = [
 /** Ledgers per day at about 5 s each. */
 export const DAY_LEDGERS = 17_280
 /**
- * Resource fee cap per grant. Measured on a fresh testnet Tab: 1,870,270
- * stroops charged for the first `grant_session`, 1,337,066 after, 476,535 for
- * a `grant_gift` that raises a key.
+ * Resource fee cap per grant, checked against the simulation's
+ * `minResourceFee`. Measured on testnet on 30 November 2026 with the Tab of
+ * the current contract set, on eight sent `grant_session` calls and 26
+ * simulations: 3,503,586 for the first grant after the Tab's deploy and up to
+ * 3,505,274 simulated, then 2,697,269 to 2,698,571 for each later one. Rent
+ * is 86 to 99% of it: a grant writes five new persistent entries for the
+ * reader, each kept for 120 days (`TTL_EXTEND_TO`), and a call that finds
+ * the Tab's instance under 30 days left also extends the instance and its
+ * code. The cap is the highest measured figure plus about 40%, for the rent
+ * rate, which changes with the network's state size. At this cap a grant
+ * costs the treasury at most 0.50001 XLM (cap plus the inclusion fee).
  */
-const GRANT_FEE_CAP = BigInt(3_000_000)
+export const GRANT_FEE_CAP = BigInt(5_000_000)
 const UNAVAILABLE = 'Practice money is not available right now.'
 
 export { practiceConfig }

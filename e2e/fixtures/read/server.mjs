@@ -27,7 +27,14 @@ if (!body) throw new Error('The fixture article did not render')
 const result = await Bun.build({
   entrypoints: [path.join(here, 'page.tsx')],
   target: 'browser',
-  define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
+  define: {
+    'process.env.NODE_ENV': '"production"',
+    // READ_FIXTURE_FIRST_TIP=1: the article built with the first-tip path
+    // on (the newcomer-article suite); off for every other suite.
+    'process.env.NEXT_PUBLIC_FIRST_TIP':
+      process.env.READ_FIXTURE_FIRST_TIP === '1' ? '"passkey"' : '""',
+    'process.env': '{}',
+  },
   plugins: [
     {
       name: 'read-collaborators',

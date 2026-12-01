@@ -1,0 +1,786 @@
+// @vitest-environment happy-dom
+// The real tip bar with the first-tip path switched on: a signed-out press
+// that a newcomer's first tip takes, the line kept while the account opens,
+// the store's unsent end said in the bar, and the tip sent only from the
+// account's own user.
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.hoisted(() => {
+  process.env.NEXT_PUBLIC_FIRST_TIP = 'passkey'
+})
+const router = vi.hoisted(() => ({ push: vi.fn() }))
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/tomas/ledger',
+  useRouter: () => ({
+    push: router.push,
+    replace() {},
+    prefetch() {},
+    back() {},
+  }),
+}))
+// The bar's other lazy parts draw nothing here. The first tip's parts load
+// with the press, by import(): the real ones.
+vi.mock('next/dynamic', () => ({ default: () => () => null }))
+vi.mock('@/components/read/balanceCaption.css', () => ({}))
+vi.mock('@/shell/Dock', async () => {
+  const { createElement } = await import('react')
+  return {
+    Dock: ({ children }: { children: unknown }) =>
+      createElement('div', { 'data-dock': '' }, children as never),
+  }
+})
+const opened = vi.hoisted(() => ({ calls: 0 }))
+vi.mock('@/shell/firstTipBar', () => ({
+  openFirstTip: () => {
+    opened.calls += 1
+    return true
+  },
+}))
+const reading = vi.hoisted(() => ({
+  value: { auth: 'signed-out', available: null, status: 'signed-out' } as {
+    auth: string
+    available: null
+    status: string
+  },
+}))
+vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
+
+import { TipBar } from '@/components/read/TipBar'
+import { firstTipKit } from '@/components/read/firstTipKit'
+import type { LiveTipValue } from '@/components/read/LiveTip'
+import type { ChosenLine } from '@/components/read/LineEngine'
+import type { TipController } from '@/hooks/read/payments'
+import { formatMoney } from '@/lib/payments/money'
+import { paymentsStore } from '@/lib/payments/store'
+import { firstTip, firstTipWriter } from '@/shell/firstTip'
+import { dismissToast, toastStore } from '@/system/toast'
+
+const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
+const ARTICLE = {
+  id: ARTICLE_ID,
+  slug: 'ledger',
+  title: 'The Ledger',
+  href: '/tomas/ledger',
+  tippable: true,
+  version: {},
+  writer: { name: 'Tomás Reyes', firstName: 'Tomás', username: 'tomas' },
+} as never
+const money = (cents: number) => ({
+  cents,
+  display: formatMoney(cents),
+  short: formatMoney(cents, { short: true }),
+})
+const FIRST = {
+  control: true,
+  known: true,
+  offer: {
+    amount: { cents: 100, display: '$1.00' },
+    short: { cents: 100, display: '$1' },
+  },
+}
+const LINE: ChosenLine = {
+  text: 'A line.',
+  startOffset: 10,
+  endOffset: 17,
+  startContainerPath: 'text.10',
+  endContainerPath: 'text.17',
+  anchor: null,
+} as ChosenLine
+
+function controller(over: Partial<TipController> = {}): TipController {
+  return {
+    state: { phase: 'idle' },
+    amount: money(100),
+    blocked: null,
+    amounts: [100, 200, 300, 500].map(money),
+    setAmount: vi.fn(),
+    tip: vi.fn(async () => {}),
+    reset: vi.fn(),
+    ready: true,
+    warming: false,
+    queued: false,
+    missed: false,
+    unavailable: null,
+    signedOut: { amount: money(100) } as never,
+    ...over,
+  }
+}
+const live = (tip: TipController): LiveTipValue => ({
+  tip,
+  balance: { status: 'ready', limits: null } as never,
+  short: (m) => ({ ...m, display: formatMoney(m.cents, { short: true }) }),
+  outcome: null,
+  keyHold: 'unknown',
+  keyCause: null,
+})
+
+const opening = {
+  phase: 'opening' as const,
+  id: 'first-tip-1',
+  articleId: ARTICLE_ID as unknown as string,
+  passage: { text: 'A line.', startOffset: 10, endOffset: 17 },
+  amount: { cents: 100, display: '$1.00', short: '$1' },
+  detail: 'Opening your account',
+}
+
+let root: Root
+let host: HTMLElement
+type Props = Parameters<typeof TipBar>[0]
+let props: Props
+const locks: boolean[] = []
+const heldLines: (ChosenLine | null)[] = []
+
+function render(over: Partial<Props> = {}) {
+  props = { ...props, ...over }
+  act(() => root.render(createElement(TipBar, props)))
+}
+const flush = () =>
+  act(async () => {
+    for (let i = 0; i < 4; i++) {
+      // The press loads its code with import(): let it arrive.
+      await vi.dynamicImportSettled()
+      await vi.advanceTimersByTimeAsync(0)
+    }
+  })
+const pressSignedOut = async () => {
+  const link = host.querySelector<HTMLElement>(
+    '[data-when="signed-out"] .qt-read__signin'
+  )!
+  act(() => link.click())
+  await flush()
+}
+const dockText = () => host.textContent ?? ''
+
+beforeEach(() => {
+  ;(
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true
+  vi.useFakeTimers()
+  opened.calls = 0
+  locks.length = 0
+  heldLines.length = 0
+  reading.value = { auth: 'signed-out', available: null, status: 'signed-out' }
+  firstTipWriter.set({ phase: 'idle' })
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  props = {
+    article: ARTICLE,
+    firstPaint: FIRST as never,
+    live: live(controller()),
+    passage: LINE,
+    kept: false,
+    keepPending: false,
+    onKeepChange: () => {},
+    onLockChange: (locked) => void locks.push(locked),
+    onHoldLine: (line) => void heldLines.push(line),
+    onSent: () => {},
+    // As the article page passes it (components/read/ArticleIsland.tsx).
+    newcomerKit: firstTipKit,
+  }
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+  act(() => root.unmount())
+  host.remove()
+  firstTipWriter.set({ phase: 'idle' })
+  vi.useRealTimers()
+})
+
+describe('the tip bar with the first tip on', () => {
+  it('a signed-out press opens the first tip; the line stays locked while the account opens', async () => {
+    render()
+    await pressSignedOut()
+    expect(opened.calls).toBe(1)
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    expect(locks.at(-1)).toBe(true)
+    expect(dockText()).toContain('Opening your account')
+  })
+
+  it('the press is drawn as pressed from the tap until the sheet answers', async () => {
+    render()
+    const link = host.querySelector<HTMLElement>(
+      '[data-when="signed-out"] .qt-read__signin'
+    )!
+    act(() => link.click())
+    const pressed = {
+      look: link.hasAttribute('data-opening'),
+      busy: link.getAttribute('aria-busy'),
+    }
+    await flush()
+    expect(opened.calls).toBe(1)
+    expect({
+      pressed,
+      answered: {
+        look: link.hasAttribute('data-opening'),
+        busy: link.getAttribute('aria-busy'),
+      },
+    }).toEqual({
+      pressed: { look: true, busy: 'true' },
+      answered: { look: false, busy: null },
+    })
+  })
+
+  it('the bar tells the kit whether its reader is signed out (the kit then loads the code before any press)', async () => {
+    const seen: boolean[] = []
+    const kit = {
+      useBar: (signedOut: boolean) => {
+        seen.push(signedOut)
+        return firstTipKit!.useBar(signedOut)
+      },
+    }
+    render({ newcomerKit: kit })
+    await flush()
+    const signedOut = seen.at(-1)
+    act(() => root.unmount())
+    root = createRoot(host)
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    render({ newcomerKit: kit, live: live(controller({ signedOut: null })) })
+    await flush()
+    expect({ signedOut, signedIn: seen.at(-1) }).toEqual({
+      signedOut: true,
+      signedIn: false,
+    })
+  })
+
+  it("the dock's balance waits while the first tip is under way, and comes back after", async () => {
+    render()
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    render({ passage: null, live: live(controller({ signedOut: null })) })
+    await flush()
+    const held = host.querySelectorAll('.qt-balance-caption').length
+    await act(async () => firstTipWriter.set({ phase: 'idle' }))
+    await flush()
+    render({ passage: null, live: live(controller({ signedOut: null })) })
+    await flush()
+    expect({
+      held,
+      after: host.querySelectorAll('.qt-balance-caption').length > 0,
+    }).toEqual({ held: 0, after: true })
+  })
+
+  it('a redraw that clears the line while the account opens: the tip still goes for the line', async () => {
+    render()
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    // The page draws again and the line is no longer chosen.
+    render({ passage: null })
+    await flush()
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const signedIn = controller({
+      signedOut: null,
+      target: {
+        kind: 'passage',
+        articleId: ARTICLE_ID,
+        passage: LINE,
+      } as never,
+    })
+    render({ live: live(signedIn) })
+    await act(async () =>
+      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+    )
+    await flush()
+    render({ live: live(signedIn) })
+    await flush()
+    expect(signedIn.tip).toHaveBeenCalledTimes(1)
+    expect(firstTip.get().phase).toBe('handed')
+    paymentsStore.setSession(null)
+  })
+
+  it('without the kit (every page but the article), a press opens sign-in, never a first tip', async () => {
+    render({ newcomerKit: undefined })
+    await pressSignedOut()
+    expect(opened.calls).toBe(0)
+  })
+
+  it('the bar away from the article never starts a first tip', async () => {
+    render({ away: true })
+    await pressSignedOut()
+    expect(opened.calls).toBe(0)
+  })
+
+  it("signed out while the account opens: the line is held as the bar's target (its band stays)", async () => {
+    render()
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    expect(heldLines.at(-1)).toEqual(LINE)
+  })
+
+  it('the ready tip waits for the balance up to 30 s: still waiting at 10 s and 29 s, then said unsent', async () => {
+    render()
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    reading.value = { auth: 'signed-in', available: null, status: 'loading' }
+    render({ live: live(controller({ signedOut: null, ready: false })) })
+    await act(async () => firstTipWriter.set({ ...opening, phase: 'ready' }))
+    await flush()
+    const at = async (ms: number) => {
+      await act(async () => vi.advanceTimersByTime(ms))
+      await flush()
+      return dockText().includes('Opening your account')
+    }
+    expect({ at10: await at(10_000), at29: await at(19_000) }).toEqual({
+      at10: true,
+      at29: true,
+    })
+    await at(1_500)
+    expect(firstTip.get()).toMatchObject({ phase: 'refused', notSent: true })
+  })
+
+  it('while the ready tip waits for the balance, the bar keeps its words', async () => {
+    render()
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    reading.value = { auth: 'signed-in', available: null, status: 'loading' }
+    // Signed in, the controller not ready yet (no balance): it waits.
+    render({ live: live(controller({ signedOut: null, ready: false })) })
+    await act(async () => firstTipWriter.set({ ...opening, phase: 'ready' }))
+    await flush()
+    expect(dockText()).toContain('Sending')
+    expect(dockText()).toContain('Opening your account')
+  })
+
+  it('the store ends it unsent: the bar says the account is ready and the tip was not sent, under the usual button', async () => {
+    render()
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    await act(async () =>
+      firstTipWriter.set({
+        phase: 'refused',
+        id: opening.id,
+        articleId: opening.articleId,
+        notSent: true,
+      })
+    )
+    await flush()
+    expect(dockText()).toContain('Your account is ready. The tip was not sent.')
+    expect(
+      host.querySelector('[data-when="signed-out"] .qt-read__signin')
+    ).not.toBeNull()
+    expect(locks.at(-1)).toBe(false)
+  })
+
+  it('ready, but this bar is signed in as another user: not sent from it, and said so', async () => {
+    render()
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    // Another tab signed in: this page's session is someone else's.
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-other|s1')
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const signedIn = controller({ signedOut: null })
+    render({ live: live(signedIn) })
+    await act(async () =>
+      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+    )
+    await flush()
+    expect(signedIn.tip).not.toHaveBeenCalled()
+    expect(firstTip.get()).toMatchObject({ phase: 'refused', notSent: true })
+    expect(dockText()).toContain('Your account is ready. The tip was not sent.')
+    paymentsStore.setSession(null)
+  })
+})
+
+describe('tipping goes off on the bar while a first tip is under way', () => {
+  const paused = (over: Partial<TipController> = {}) =>
+    controller({ unavailable: 'price-paused', ...over })
+
+  it('while the account opens: the tip ends now, unsent, and "Sending" goes', async () => {
+    render()
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    const sending = dockText().includes('Sending')
+    render({ live: live(paused()) })
+    await flush()
+    expect({
+      sending,
+      store: firstTip.get(),
+      sendingAfter: dockText().includes('Sending'),
+      said: dockText().includes('The tip was not sent. You were not charged.'),
+    }).toMatchObject({
+      sending: true,
+      store: { phase: 'refused', notSent: true, unconfirmed: true },
+      sendingAfter: false,
+      said: true,
+    })
+  })
+
+  it('ready and not yet taken: not sent, and said at once, not after the wait', async () => {
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const off = paused({ signedOut: null })
+    await act(async () =>
+      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+    )
+    render({ live: live(off) })
+    await flush()
+    render({ live: live(off) })
+    await flush()
+    expect({
+      sent: (off.tip as ReturnType<typeof vi.fn>).mock.calls.length,
+      store: firstTip.get().phase,
+      said: dockText().includes('Your account is ready. The tip was not sent.'),
+    }).toEqual({ sent: 0, store: 'refused', said: true })
+    paymentsStore.setSession(null)
+  })
+
+  it('a tip already taken is never ended by the pause, nor called not sent', async () => {
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const parts = await import('@/components/read/firstTipParts')
+    parts.pressedOn(LINE)
+    const target = {
+      kind: 'passage',
+      articleId: ARTICLE_ID,
+      passage: LINE,
+    } as never
+    const on = controller({ signedOut: null, target })
+    await act(async () =>
+      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+    )
+    render({ live: live(on), passage: null })
+    await flush()
+    render({ live: live(on), passage: null })
+    await flush()
+    const taken = firstTip.get().phase
+    // Sending through the controller, then the pause begins.
+    render({
+      live: live(
+        paused({
+          signedOut: null,
+          target,
+          state: { phase: 'sending', amount: money(100) } as never,
+        })
+      ),
+      passage: null,
+    })
+    await flush()
+    expect({
+      sent: (on.tip as ReturnType<typeof vi.fn>).mock.calls.length,
+      taken,
+      store: firstTip.get().phase,
+      notSent: /not sent/.test(dockText()),
+    }).toEqual({ sent: 1, taken: 'handed', store: 'handed', notSent: false })
+    paymentsStore.setSession(null)
+  })
+})
+
+describe('the unsent note says only what is known', () => {
+  const drawNote = async (end: Record<string, unknown>) => {
+    const View = (await import('@/components/read/FirstTipView')).default
+    const said: string[] = []
+    firstTipWriter.set({
+      phase: 'refused',
+      id: 'x',
+      notSent: true,
+      ...end,
+    } as never)
+    act(() =>
+      root.render(
+        createElement(View, {
+          part: 'note',
+          newcomer: { phase: 'idle' },
+          article: {
+            id: 'a1',
+            writer: { name: 'Tomás Reyes', firstName: 'Tomás' },
+          } as never,
+          passage: null,
+          phase: 'idle',
+          onSaid: (w: string) => void said.push(w),
+        })
+      )
+    )
+    await flush()
+    return { text: host.textContent, said }
+  }
+
+  it('at the opening limit: the tip was not sent, and nothing about the account', async () => {
+    expect(await drawNote({ articleId: 'a1', unconfirmed: true })).toEqual({
+      text: 'The tip was not sent. You were not charged.',
+      said: ['The tip was not sent. You were not charged.'],
+    })
+  })
+
+  it('on another article: the first tip named, with what is known', async () => {
+    const about = {
+      amount: '$1',
+      writer: 'Mara Ito',
+      title: 'Field Notes',
+    }
+    const ready = await drawNote({ articleId: 'a2', about })
+    act(() => root.unmount())
+    root = createRoot(host)
+    const opening = await drawNote({
+      id: 'y',
+      articleId: 'a2',
+      about,
+      unconfirmed: true,
+    })
+    expect({ ready: ready.text, opening: opening.text }).toEqual({
+      ready:
+        'Your account is ready. Your first tip of $1 to Mara Ito for “Field Notes” was not sent.',
+      opening:
+        'Your first tip of $1 to Mara Ito for “Field Notes” was not sent. You were not charged.',
+    })
+  })
+})
+
+describe('the other-article sentence', () => {
+  it('names a title of up to 32 characters; a longer one is left out', async () => {
+    const { firstTipNotSentElsewhere } =
+      await import('@/components/read/FirstTipView')
+    const at = (title: string) =>
+      firstTipNotSentElsewhere(
+        { amount: '$1', writer: 'Mara Ito', title },
+        true
+      )
+    expect([at('x'.repeat(32)), at('x'.repeat(120))]).toEqual([
+      `Your first tip of $1 to Mara Ito for “${'x'.repeat(32)}” was not sent. You were not charged.`,
+      'Your first tip of $1 to Mara Ito was not sent. You were not charged.',
+    ])
+  })
+
+  it("the shell's notice: a short title and one quiet line, either end", async () => {
+    const { firstTipEndNotice } = await import('@/shell/firstTipWords')
+    const about = { amount: '$1', writer: 'Mara Ito', title: 'Field Notes' }
+    expect([
+      firstTipEndNotice(about, false),
+      firstTipEndNotice(about, true),
+    ]).toEqual([
+      {
+        title: 'Your first tip of $1 was not sent.',
+        description: 'Your account is ready.',
+      },
+      {
+        title: 'Your first tip of $1 was not sent.',
+        description: 'You were not charged.',
+      },
+    ])
+  })
+})
+
+describe('a bar drawn while a first tip is under way', () => {
+  it('takes its part with no press: the account opening is shown, and the ready tip is sent from it', async () => {
+    await act(async () => firstTipWriter.set(opening))
+    expect(document.documentElement.hasAttribute('data-figure-held')).toBe(true)
+    render()
+    await flush()
+    const shown = dockText().includes('Opening your account')
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const signedIn = controller({
+      signedOut: null,
+      target: {
+        kind: 'passage',
+        articleId: ARTICLE_ID,
+        passage: LINE,
+      } as never,
+    })
+    render({ live: live(signedIn) })
+    await act(async () =>
+      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+    )
+    await flush()
+    render({ live: live(signedIn) })
+    await flush()
+    expect({
+      shown,
+      opened: opened.calls,
+      sent: (signedIn.tip as ReturnType<typeof vi.fn>).mock.calls.length,
+    }).toEqual({ shown: true, opened: 0, sent: 1 })
+    paymentsStore.setSession(null)
+  })
+
+  it('back on its article while the tip is ready, no line chosen yet: sent once, for its line', async () => {
+    // The press was made on this page earlier (the parts remember its line).
+    const parts = await import('@/components/read/firstTipParts')
+    parts.pressedOn(LINE)
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const signedIn = controller({
+      signedOut: null,
+      target: {
+        kind: 'passage',
+        articleId: ARTICLE_ID,
+        passage: LINE,
+      } as never,
+    })
+    await act(async () =>
+      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+    )
+    render({ live: live(signedIn), passage: null })
+    await flush()
+    render({ live: live(signedIn), passage: null })
+    await flush()
+    expect({
+      sent: (signedIn.tip as ReturnType<typeof vi.fn>).mock.calls.length,
+      line: (signedIn.tip as ReturnType<typeof vi.fn>).mock.calls[0]?.[0],
+      store: firstTip.get().phase,
+    }).toMatchObject({ sent: 1, store: 'handed' })
+    paymentsStore.setSession(null)
+  })
+
+  it('the first tip is for another article: when no bar takes it, this bar says so and names it', async () => {
+    const elsewhere = {
+      ...opening,
+      articleId: 'a2',
+      about: {
+        amount: '$1',
+        writer: 'Mara Ito',
+        title: 'Field Notes',
+      },
+    }
+    await act(async () => firstTipWriter.set(elsewhere))
+    render()
+    await flush()
+    // Not this article's tip: the bar is not held for it.
+    const held = locks.at(-1) ?? false
+    await act(async () =>
+      firstTipWriter.set({ ...elsewhere, phase: 'ready', account: 'user-new' })
+    )
+    await flush()
+    await act(async () => vi.advanceTimersByTime(30_000))
+    await flush()
+    expect({ held, text: dockText() }).toMatchObject({
+      held: false,
+      text: expect.stringContaining(
+        'Your account is ready. Your first tip of $1 to Mara Ito for “Field Notes” was not sent.'
+      ),
+    })
+  })
+})
+
+describe('an end with no article bar to say it', () => {
+  const elsewhere = {
+    ...opening,
+    articleId: 'a2',
+    about: {
+      amount: '$1',
+      writer: 'Mara Ito',
+      title: 'Field Notes',
+    },
+  }
+  const sentence =
+    'Your account is ready. Your first tip of $1 to Mara Ito for “Field Notes” was not sent.'
+  const toasts = () => toastStore.get().map((t) => t.title)
+  const endReady = async () => {
+    await act(async () =>
+      firstTipWriter.set({ ...elsewhere, phase: 'ready', account: 'user-new' })
+    )
+    await act(async () => vi.advanceTimersByTime(30_000))
+    await flush()
+  }
+  beforeEach(() => {
+    for (const t of toastStore.get()) dismissToast(t.id)
+    document.documentElement.removeAttribute('data-first-tip-end')
+  })
+
+  it('no bar at the end: one notice, then the next article bar says it once', async () => {
+    await act(async () => firstTipWriter.set(elsewhere))
+    // The reader is on a page with no article bar.
+    await endReady()
+    const notice = toastStore.get()
+    render()
+    await flush()
+    const first = dockText().includes(sentence)
+    act(() => root.unmount())
+    root = createRoot(host)
+    render()
+    await flush()
+    expect({
+      notices: notice.map((t) => [t.title, t.description, t.action ?? null]),
+      first,
+      again: dockText().includes(sentence),
+      marker: document.documentElement.hasAttribute('data-first-tip-end'),
+    }).toEqual({
+      // Short enough to read before it leaves; the bar says the rest.
+      notices: [
+        ['Your first tip of $1 was not sent.', 'Your account is ready.', null],
+      ],
+      first: true,
+      again: false,
+      marker: false,
+    })
+  })
+
+  it('a bar listening at the end: it says the end, and no notice is raised', async () => {
+    await act(async () => firstTipWriter.set(elsewhere))
+    render()
+    await flush()
+    await endReady()
+    expect({
+      notices: toasts(),
+      said: dockText().includes(sentence),
+      marker: document.documentElement.hasAttribute('data-first-tip-end'),
+    }).toEqual({ notices: [], said: true, marker: false })
+  })
+
+  it('at sign-out the end and its mark go: no bar says it after', async () => {
+    await act(async () => firstTipWriter.set(elsewhere))
+    await endReady()
+    const marked = document.documentElement.hasAttribute('data-first-tip-end')
+    // Sign-out sets the store idle (shell/signOut/newcomerClear.ts).
+    await act(async () => firstTipWriter.set({ phase: 'idle' }))
+    render()
+    await flush()
+    expect({
+      marked,
+      after: document.documentElement.hasAttribute('data-first-tip-end'),
+      said: dockText().includes(sentence),
+    }).toEqual({ marked: true, after: false, said: false })
+  })
+
+  it('another reader on this page is never told of the tip', async () => {
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    await act(async () => firstTipWriter.set(elsewhere))
+    await endReady()
+    // A sign-in as someone else (another tab).
+    await act(async () => paymentsStore.setSession('user-other|s2'))
+    render()
+    await flush()
+    expect({
+      store: firstTip.get().phase,
+      marker: document.documentElement.hasAttribute('data-first-tip-end'),
+      said: dockText().includes(sentence),
+    }).toEqual({ store: 'idle', marker: false, said: false })
+    paymentsStore.setSession(null)
+  })
+
+  it('another reader not yet heard of by the store: the bar still says nothing', async () => {
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    await act(async () => firstTipWriter.set(elsewhere))
+    await endReady()
+    // The session changed with no word to the store's listeners.
+    const real = paymentsStore.get()
+    vi.spyOn(paymentsStore, 'get').mockReturnValue({
+      ...real,
+      session: 'user-other|s2',
+    })
+    render()
+    await flush()
+    expect(dockText().includes(sentence)).toBe(false)
+    vi.mocked(paymentsStore.get).mockRestore()
+    paymentsStore.setSession(null)
+  })
+})
