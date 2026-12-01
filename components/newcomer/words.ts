@@ -171,6 +171,7 @@ export const words = {
   accountExpired: 'The time to open your account ran out. Nothing was sent.',
   timedOut:
     'The time to open your account ran out. Make a new passkey to try again.',
+  otherAccountTitle: 'Signed in as another account',
   readyTitle: 'Your account is ready',
   refused: {
     empty: 'Practice money has run out for now, so the tip was not sent.',

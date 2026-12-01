@@ -400,12 +400,15 @@ describe('true words on every view', () => {
 
   /** A signed-in start from a reloaded page whose record named the passkey
    * that made the account, for the reader signed in as `user`. */
-  async function signedInStartAs(user: string) {
+  async function signedInStartAs(user: string, credentialFor = user) {
     const { paymentsStore } = await import('@/lib/payments/store')
     const { firstTipWriter } = await import('@/shell/firstTip')
     paymentsStore.setSession(`${user}|s1`)
     vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
-    vi.spyOn(firstTipWriter, 'unaskedCredential').mockReturnValue('cred-a')
+    vi.spyOn(firstTipWriter, 'unaskedCredential').mockReturnValue({
+      credentialId: 'cred-a',
+      user: credentialFor,
+    })
     const ready = vi.fn()
     services.readySignIn = ready
     signInWithPasskey.mockClear()
@@ -479,6 +482,69 @@ describe('true words on every view', () => {
         offered: ['Keep reading'],
         forgot: 1,
         tip: 'refused',
+      })
+    } finally {
+      delete services.readySignIn
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('the passkey a reloaded page kept for another reader is never offered: no "Sign in and tip", and nothing is asked again', async () => {
+    let asks = 0
+    answer.grantGift = async (): Promise<GiftResult> => {
+      asks += 1
+      return { ok: false, reason: 'sign-in-again' }
+    }
+    try {
+      const { el, tap, ready } = await signedInStartAs('user-a', 'user-b')
+      await tap('Get $5 and tip $1')
+      expect({
+        offered: buttons(el),
+        prepared: ready.mock.calls.length,
+        signIns: signInWithPasskey.mock.calls.length,
+        asks,
+      }).toEqual({
+        offered: ['Keep reading'],
+        prepared: 0,
+        signIns: 0,
+        asks: 1,
+      })
+    } finally {
+      delete services.readySignIn
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('after "signed in as another account": its own title, Try again does nothing, and the account now signed in starts its own first tip at its next open', async () => {
+    let asks = 0
+    answer.grantGift = async (): Promise<GiftResult> =>
+      ++asks === 1 ? { ok: false, reason: 'sign-in-again' } : { ok: true }
+    // A sign-in that names no reader counts as another account.
+    answer.signIn = async () => ({ account: 'cred-a' })
+    try {
+      const { el, tap } = await signedInStartAs('user-a')
+      await tap('Get $5 and tip $1')
+      await tap('Sign in and tip $1')
+      const title = el.querySelector('h3')?.textContent
+      const flow = pageFlow(services)
+      await act(async () => flow.retry())
+      await settle()
+      const asksAfterRetry = asks
+      // The account now signed in opens the sheet again.
+      await act(async () =>
+        flow.open(intentOf(100) as never, { signedIn: true })
+      )
+      await settle()
+      expect({
+        title,
+        asksAfterRetry,
+        reopened: el.querySelector('[data-view]')?.getAttribute('data-view'),
+        offered: buttons(el),
+      }).toEqual({
+        title: 'Signed in as another account',
+        asksAfterRetry: 1,
+        reopened: 'start',
+        offered: expect.arrayContaining(['Get $5 and tip $1']),
       })
     } finally {
       delete services.readySignIn

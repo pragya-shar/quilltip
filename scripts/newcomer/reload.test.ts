@@ -55,7 +55,7 @@ async function pressedAndAsked(user = 'reader-1') {
   const before = await page()
   before.firstTipWriter.set(opening())
   await signIn(before, user)
-  before.firstTipWriter.accountOpened('run-1')
+  before.firstTipWriter.accountOpened('run-1', user)
   before.firstTipWriter.grantAsked('run-1')
   return before
 }
@@ -130,7 +130,7 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     const before = await page()
     before.firstTipWriter.set(opening())
     await signIn(before, 'reader-1')
-    before.firstTipWriter.accountOpened('run-1')
+    before.firstTipWriter.accountOpened('run-1', 'reader-1')
     // The opening's words change once signed in: the record learns its
     // reader, and no grant has left.
     before.firstTipWriter.set({ ...opening(), detail: 'Still opening' })
@@ -210,7 +210,7 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     const before = await page()
     before.firstTipWriter.set(opening())
     await signIn(before, 'reader-1')
-    before.firstTipWriter.accountOpened('run-1')
+    before.firstTipWriter.accountOpened('run-1', 'reader-1')
     const after = await page('reader-1')
     expect({
       restored: after.firstTip.get(),
@@ -237,7 +237,7 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     const before = await page()
     before.firstTipWriter.set(opening())
     await signIn(before, 'reader-1')
-    before.firstTipWriter.accountOpened('run-1')
+    before.firstTipWriter.accountOpened('run-1', 'reader-1')
     vi.advanceTimersByTime(4 * 60_000)
     const after = await page('reader-1')
     // The bar's press starts the first tip signed in: a new tip opens.
@@ -355,7 +355,7 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     const tab1 = await page()
     tab1.firstTipWriter.set(opening())
     await signIn(tab1, 'reader-1')
-    tab1.firstTipWriter.accountOpened('run-1')
+    tab1.firstTipWriter.accountOpened('run-1', 'reader-1')
     lockHeldElsewhere()
     const tab2 = await page('reader-1')
     const beforeAsk = onWay()
@@ -407,6 +407,33 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
       held: true,
       after: false,
       kept: true,
+    })
+  })
+
+  it("a record is never bound to a session this run did not make: written with no reader, and its run's reader binds it only while signed in here", async () => {
+    // Another tab has reader 2 signed in when this tab's tip opens.
+    const tab = await page('reader-2')
+    tab.firstTipWriter.set(opening())
+    const atCreation = (JSON.parse(record()!) as { user: unknown }).user
+    // This run's own sign-in is reader 1's, but reader 2 is the session
+    // here: no binding.
+    tab.firstTipWriter.accountOpened('run-1', 'reader-1', 'cred-1')
+    const mismatched = JSON.parse(record()!) as {
+      user: unknown
+      credentialId?: unknown
+    }
+    const asReader2 = await page('reader-2')
+    expect({
+      atCreation,
+      mismatched: {
+        user: mismatched.user,
+        credentialId: mismatched.credentialId,
+      },
+      reader2: asReader2.firstTip.get().phase,
+    }).toEqual({
+      atCreation: null,
+      mismatched: { user: null, credentialId: undefined },
+      reader2: 'idle',
     })
   })
 

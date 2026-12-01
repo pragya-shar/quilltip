@@ -571,7 +571,9 @@ export default function FirstTipBody({
         return (
           <div className="qt-newcomer" data-view="refused">
             <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
-              {words.readyTitle}
+              {view.reason === 'other-account'
+                ? words.otherAccountTitle
+                : words.readyTitle}
             </h3>
             {named}
             <p className="qt-newcomer__notice">{refusedWords}</p>

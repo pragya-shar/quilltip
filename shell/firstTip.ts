@@ -260,7 +260,9 @@ function noteStarted(next: FirstTipState) {
       id: next.id,
       articleId: next.articleId,
       at: carried ?? Date.now(),
-      user: now,
+      // No reader yet: only the run's own sign-in gives it one
+      // (`accountOpened`), never the session this tab happens to read.
+      user: null,
       ...(next.about ? { about: next.about } : {}),
     })
     return
@@ -273,19 +275,18 @@ function noteStarted(next: FirstTipState) {
 }
 
 /** The account of this tip signed in here: the record is that reader's. */
-function noteReader(id: string, credentialId?: string) {
+function noteReader(id: string, user: string, credentialId?: string) {
   const started = readStarted()
   if (!started || started.id !== id) return
   const kept = stillReaders(started)
   if (!kept) return
-  // Only here, where the flow knows the session is the one its own passkey
-  // step or sign-in made, does a record with no reader take one.
-  const now = reader()
-  writeStarted({
-    ...kept,
-    user: kept.user ?? now,
-    ...(credentialId ? { credentialId } : {}),
-  })
+  // The run's own reader (its own passkey step or sign-in), and only while
+  // that reader is the one signed in here: a record never takes a reader
+  // from a session another tab made, nor another reader's passkey.
+  paymentsStore.readSession()
+  if (reader() !== user) return
+  if (kept.user !== null && kept.user !== user) return
+  writeStarted({ ...kept, user, ...(credentialId ? { credentialId } : {}) })
 }
 
 /** The flow sent this tip's grant: from now its practice money may land,
@@ -664,13 +665,15 @@ export const firstTipWriter = {
   },
   /** The run's account signed in here (its own passkey step or sign-in):
    * the record is its reader's, with the passkey that made it. */
-  accountOpened(id: string, credentialId?: string) {
-    noteReader(id, credentialId)
+  accountOpened(id: string, user: string, credentialId?: string) {
+    noteReader(id, user, credentialId)
   },
   /** The passkey of a reloaded page's account whose grant was never asked:
    * its signed-in start signs in with this one only. */
-  unaskedCredential(): string | null {
-    return unaskedFrom?.credentialId ?? null
+  unaskedCredential(): { credentialId: string; user: string } | null {
+    return unaskedFrom?.credentialId
+      ? { credentialId: unaskedFrom.credentialId, user: unaskedFrom.user }
+      : null
   },
   set(next: FirstTipState) {
     const before = firstTipState.get()

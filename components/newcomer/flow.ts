@@ -187,8 +187,14 @@ export function createFlow(deps: Deps) {
    * asks for the gift with no passkey. */
   let signedInStart = false
   /** A signed-in start from a reloaded page: the passkey that made its
-   * account. Its "Sign in and tip" signs in with this passkey only. */
-  let signInCredential: string | null = null
+   * account, with the reader it belongs to. Its "Sign in and tip" signs in
+   * with this passkey only, and only while that reader is signed in. */
+  let signInCredential: { credentialId: string; user: string } | null = null
+  /** The credential of this signed-in start, if it is the reader's now. */
+  const ownCredential = (): string | null =>
+    signInCredential && signInCredential.user === deps.sessionUser?.()
+      ? signInCredential.credentialId
+      : null
   let preparedAt = 0
   /** XLM's price at the last press that can lead to a handed tip. */
   let runPrice: Promise<number | null> = Promise.resolve(null)
@@ -460,6 +466,39 @@ export function createFlow(deps: Deps) {
       ? 'device'
       : 'network'
 
+  /**
+   * A sign-in that ended as someone other than the reader who pressed: no
+   * grant is asked and nothing is sent, the sheet says so, and nothing of
+   * the first reader's run stays (as at a sign-out): its tip ends, its
+   * practice key and mark here go, and the next open by the account now
+   * signed in starts afresh.
+   */
+  const otherAccount = () => {
+    barRefused()
+    giftMark.clear()
+    void services.forgetGiftKey().catch(() => {})
+    runId += 1
+    stopTimer?.()
+    stopLimit?.()
+    stopRefresh?.()
+    stopTimer = stopLimit = stopRefresh = null
+    barWaiting = false
+    if (prepared) services.dispose?.(prepared.create)
+    prepared = null
+    passkey = null
+    resent = false
+    account = null
+    accountUser = null
+    run = null
+    signedInStart = false
+    signInCredential = null
+    accountUnknown = false
+    accountExpired = false
+    lock.release()
+    lock.drop?.()
+    set({ name: 'refused', reason: 'other-account' })
+  }
+
   /** After the passkey: the account, then the gift. */
   const runGrant = async (id: number) => {
     const startedAt = now()
@@ -469,14 +508,23 @@ export function createFlow(deps: Deps) {
       const opened = await openTheAccount()
       if (id !== runId) return
       // Signed in here, by this flow's own passkey step or sign-in: a reload
-      // from now speaks only to this reader, and knows the account's passkey.
+      // from now speaks only to this run's own reader (never to a session
+      // another tab made), and knows the account's passkey.
+      const runUser =
+        typeof opened.user === 'string'
+          ? opened.user
+          : signedInStart
+            ? accountUser
+            : null
       const credential =
         passkey &&
         typeof opened.account === 'string' &&
         opened.account !== 'passkey'
           ? opened.account
-          : (signInCredential ?? undefined)
-      firstTipWriter.accountOpened?.(tipId(), credential)
+          : signInCredential?.user === runUser
+            ? signInCredential?.credentialId
+            : undefined
+      if (runUser) firstTipWriter.accountOpened?.(tipId(), runUser, credential)
       // The key step reads the account over the connection: bounded as the
       // grant's asks are. No answer in time ends the run not sent, with Try
       // again (nothing was asked for).
@@ -583,8 +631,8 @@ export function createFlow(deps: Deps) {
         unanswered || gift.ok !== false ? 'unanswered' : gift.reason
       // A fresh sign-in is asked for: on a signed-in start its passkey's
       // challenge is asked for now, so the sheet's sign-in opens in its tap.
-      if (reason === 'sign-in-again' && signInCredential)
-        services.readySignIn?.(signInCredential)
+      const own = reason === 'sign-in-again' ? ownCredential() : null
+      if (own) services.readySignIn?.(own)
       set({ name: 'refused', reason })
       ui.open(intent!)
     } catch (error) {
@@ -677,7 +725,7 @@ export function createFlow(deps: Deps) {
     canSignInAgain: () =>
       Boolean(services.signInWithPasskey) &&
       (Boolean(passkey) ||
-        (signedInStart && !passkey && Boolean(signInCredential))),
+        (signedInStart && !passkey && Boolean(ownCredential()))),
 
     /**
      * The sheet opened with this intent. `signedIn`: the reader is signed
@@ -731,7 +779,9 @@ export function createFlow(deps: Deps) {
         intentTitle = options.articleTitle ?? null
         intentAnchor = options.anchor ?? null
       }
-      if (options.signedIn && !passkey && !signedInStart) {
+      // A signed-in start, read again at each open while none runs: the
+      // account and its passkey are the reader's signed in now.
+      if (options.signedIn && !passkey && !run) {
         signedInStart = true
         account = { account: services.account() }
         signInCredential = firstTipWriter.unaskedCredential?.() ?? null
@@ -913,6 +963,8 @@ export function createFlow(deps: Deps) {
      * second passkey for the same try.
      */
     retry() {
+      // Signed in as another account: that screen offers nothing to retry.
+      if (view.name === 'refused' && view.reason === 'other-account') return
       // Try again is a press of its own: its run is judged at its price.
       notePrice()
       if (
@@ -950,14 +1002,13 @@ export function createFlow(deps: Deps) {
       if (view.name === 'refused' && view.reason === 'sign-in-again') {
         // On a signed-in start, the passkey that made this account (the
         // reload record's): never another account's.
+        const own = ownCredential()
         const signing = !services.signInWithPasskey
           ? null
           : passkey
             ? services.signInWithPasskey(passkey)
-            : signedInStart && signInCredential
-              ? services.signInWithPasskey({
-                  passkey: { lost: signInCredential },
-                })
+            : signedInStart && own
+              ? services.signInWithPasskey({ passkey: { lost: own } })
               : null
         // No way to sign in here: asking the same grant again would get the
         // same answer, so nothing is tried.
@@ -975,12 +1026,10 @@ export function createFlow(deps: Deps) {
               // Signed in as someone other than the reader who pressed: no
               // grant is asked and nothing is sent, and what this browser
               // kept for that reader goes, as at a sign-out.
-              if (opened.user && startUser && opened.user !== startUser) {
-                lock.release()
-                barRefused()
-                giftMark.clear()
-                void services.forgetGiftKey().catch(() => {})
-                set({ name: 'refused', reason: 'other-account' })
+              // Strict: a sign-in that names no reader, or a start with
+              // none, counts as another account.
+              if (!opened.user || !startUser || opened.user !== startUser) {
+                otherAccount()
                 return
               }
               accountOpened(opened)
