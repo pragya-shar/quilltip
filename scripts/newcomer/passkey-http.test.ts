@@ -21,7 +21,7 @@ describe('a passkey call over plain HTTP', () => {
       reply(200, { status: 'success', value: { challengeId: 'c1' } })
     )
     const value = await passkeyMutation(
-      'https://quiet-lab-123.convex.cloud',
+      'https://quiet-fox-123.convex.cloud',
       api.passkeys.beginRegistration,
       { origin: 'https://quilltip.example' },
       fetchImpl as never
@@ -31,7 +31,7 @@ describe('a passkey call over plain HTTP', () => {
       string,
       RequestInit,
     ]
-    expect(url).toBe('https://quiet-lab-123.convex.cloud/api/mutation')
+    expect(url).toBe('https://quiet-fox-123.convex.cloud/api/mutation')
     expect(init.method).toBe('POST')
     expect(JSON.parse(init.body as string)).toEqual({
       path: getFunctionName(api.passkeys.beginRegistration),

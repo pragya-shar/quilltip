@@ -6,7 +6,7 @@ import { signingBounds } from '@/lib/payments/signBounds'
  * A handed first tip's entry carries the price the reader pressed at
  * (components/payments/PaymentsEngine.tsx, `pressPriceUsd`). The signer's
  * floor and ceiling (lib/payments/signBounds.ts) then judge the prepared
- * tip at that price: the lab's order, the price three times over while the
+ * tip at that price: the price three times over while the
  * account opened, is refused before anything is signed; a small move is
  * signed.
  */

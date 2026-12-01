@@ -414,7 +414,7 @@ describe('the grant, when its answer is late', () => {
   })
 })
 
-describe('the start, after a sheet closed (defect 2)', () => {
+describe('the start, after a sheet closed', () => {
   it('a closed sheet gives its passkey flow back: the next sheet gets a new one, never a refusal', async () => {
     const m = await load()
     const c = convexWith({ grantFirst: async () => ({}) })
@@ -454,7 +454,7 @@ describe('the start, after a sheet closed (defect 2)', () => {
   })
 })
 
-describe("the price a first tip was offered at (the lab's step G)", () => {
+describe('the price a first tip was offered at', () => {
   it('is the price at the press, kept when the price moves while the account opens', async () => {
     const m = await load()
     cachedUsd = 0.123271

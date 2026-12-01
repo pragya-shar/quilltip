@@ -484,7 +484,7 @@ describe('tipping goes off on the bar while a first tip is under way', () => {
   })
 })
 
-describe("a first tip is judged at its press's price (the lab's step G)", () => {
+describe("a first tip is judged at its press's price", () => {
   const PRESS_USD = 0.123271
   const handOver = async () => {
     vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})

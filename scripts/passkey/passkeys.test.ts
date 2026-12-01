@@ -2018,7 +2018,7 @@ describe('the account address', () => {
       // The passphrase each build signs with, from its own settings.
       const testnet = readV2Config({
         network: 'TESTNET',
-        convexUrl: 'https://quiet-lab-123.convex.cloud',
+        convexUrl: 'https://quiet-fox-123.convex.cloud',
       }).passphrase
       const local = readV2Config({
         network: 'LOCAL',
