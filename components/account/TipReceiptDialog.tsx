@@ -18,6 +18,7 @@ import {
   TIP_KIND_COPY,
 } from '@/lib/copy/payment-states'
 import { TAB_HISTORY } from '@/lib/copy/tab'
+import { TIP_HISTORY } from '@/lib/copy/tip-history'
 import {
   formatXlmFromStroops,
   recordedUsdNote,
@@ -211,6 +212,9 @@ export function TipReceiptDialog({
             })}
           </DialogDescription>
           <h3>{item.articleTitle}</h3>
+          {item.articleHref === null && (
+            <p className="account-muted">{TIP_HISTORY.unpublished}</p>
+          )}
           {item.kind === 'passage' && (
             <blockquote>{item.highlightText}</blockquote>
           )}

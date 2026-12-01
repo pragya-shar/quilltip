@@ -30,7 +30,9 @@ test('notes on the same passage expose distinct content, authors, privacy and ti
       createElement(HighlightNotes, {
         highlights,
         currentUserId: highlights[1]!.userId,
-        tipsByHighlight: { 'passage-2': { count: 2, totalUsd: 1.5 } },
+        tipsByHighlight: {
+          'passage-2': { count: 2, totalUsd: 1.5, complete: true },
+        },
       })
     )
   )

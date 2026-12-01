@@ -1,6 +1,6 @@
 /**
  * Wallet tip history fixture page (#706, #707, #830): `/history?state=<full|
- * empty|loading|error|slow>`. It renders the wallet page's own history subtree,
+ * empty|unpublished|limit|loading|error|slow>`. It renders the wallet page's own history subtree,
  * `ActivityBoundary` > `WalletActivity`, as WalletAccountContent does. The
  * real `useTipActivity` and `normalizeTipActivity` run over the stand-in
  * reads in history-runtime.ts.
