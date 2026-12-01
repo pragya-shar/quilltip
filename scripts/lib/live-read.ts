@@ -152,6 +152,16 @@ export const LIVE_READ_FUNCTIONS: Readonly<Record<string, ReadOnlyFunction>> = {
     readOnly:
       'The action only pages through one internal query and counts; it calls no mutation, action or scheduler.',
   },
+  // Release check before and after a deploy: highlight, collectible and tip
+  // rows whose article is not published or missing (#972). Counts only.
+  'unpublishedRows:countUnpublishedArticleRows': {
+    type: 'internalAction',
+    args: {},
+    required: [],
+    calls: ['internal.unpublishedRows.unpublishedRowPage'],
+    readOnly:
+      'The action only pages through one internal query and counts; it calls no mutation, action or scheduler.',
+  },
 }
 
 export const LIVE_READ_FUNCTION_NAMES: readonly string[] =

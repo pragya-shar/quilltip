@@ -106,6 +106,9 @@ describe('read-only path: every runbook command', () => {
     [['userFieldLimits:countUserFieldsOverLimit', ' {} '], '{}'],
     [['userFieldLimits:countUserCopiesOverLimit'], '{}'],
     [['userFieldLimits:countUserCopiesOverLimit', '{}'], '{}'],
+    // Release check: rows whose article is not published (#972).
+    [['unpublishedRows:countUnpublishedArticleRows'], '{}'],
+    [['unpublishedRows:countUnpublishedArticleRows', ' {} '], '{}'],
     // Email lookup keys: the dry run, page by page.
     [
       [
@@ -139,6 +142,7 @@ describe('read-only path: every runbook command', () => {
       'articleImageHosts:countImageHosts',
       'userFieldLimits:countUserFieldsOverLimit',
       'userFieldLimits:countUserCopiesOverLimit',
+      'unpublishedRows:countUnpublishedArticleRows',
     ])
   })
 
@@ -200,9 +204,13 @@ describe('read-only path: near misses', () => {
     ['userFieldLimits:countUserCopiesOverLimit', '{"cursor":null}'],
     ['userFieldLimits:countUserCopiesOverLimit', '{"apply":true}'],
     ['userFieldLimits:countUserCopiesOverLimit', 'null'],
+    ['unpublishedRows:countUnpublishedArticleRows', '{"table":"tips"}'],
+    ['unpublishedRows:countUnpublishedArticleRows', '{"cursor":null}'],
+    ['unpublishedRows:countUnpublishedArticleRows', '{"apply":true}'],
     // Their page queries, and look-alike names.
     ['userFieldLimits:userFieldLimitPage', '{"cursor":null}'],
     ['userFieldLimits:userCopyLimitPage', '{"table":"tips","cursor":null}'],
+    ['unpublishedRows:unpublishedRowPage', '{"table":"tips","cursor":null}'],
     ['userFieldLimits:countuserfieldsoverlimit'],
     ['userFieldLimits:countUserFieldsOverLimit '],
     // Missing or malformed arguments.
@@ -783,6 +791,7 @@ describe('read-only CLI', () => {
       ['articleImageHosts:countImageHosts', undefined, '{}'],
       ['userFieldLimits:countUserFieldsOverLimit', undefined, '{}'],
       ['userFieldLimits:countUserCopiesOverLimit', '{}', '{}'],
+      ['unpublishedRows:countUnpublishedArticleRows', undefined, '{}'],
     ])('read %s %s', (fn, json, shown) => {
       const argv = json === undefined ? [fn] : [fn, json]
       const detail = `read ${fn} ${shown}`
@@ -810,7 +819,7 @@ describe('read-only CLI', () => {
     })
 
     it('covers every listed function', () => {
-      expect(LIVE_READ_FUNCTION_NAMES).toHaveLength(7)
+      expect(LIVE_READ_FUNCTION_NAMES).toHaveLength(8)
     })
 
     it.each([
@@ -1229,6 +1238,32 @@ describe('read-only path: the user text counts print counts and limits only', ()
     expect(Object.keys(returns.value as object).sort()).toEqual(keys)
     const leaves = leafTypes(returns)
     expect(leaves.length).toBeGreaterThan(0)
+    for (const leaf of leaves) expect(leaf).toMatch(/ number$/)
+  })
+})
+
+describe('read-only path: the unpublished article count prints numbers only', () => {
+  it('countUnpublishedArticleRows takes no argument and returns numbers only', async () => {
+    const exported =
+      (await import('../../convex/unpublishedRows')) as unknown as Record<
+        string,
+        { exportArgs(): string; exportReturns(): string }
+      >
+    const fn = exported.countUnpublishedArticleRows!
+    // Convex checks the return value against this validator, so the CLI
+    // prints this shape and nothing else (#972).
+    expect(JSON.parse(fn.exportArgs())).toEqual({ type: 'object', value: {} })
+    const returns = JSON.parse(fn.exportReturns()) as Record<string, unknown>
+    expect(returns.type).toBe('object')
+    expect(Object.keys(returns.value as object).sort()).toEqual([
+      'collectibles',
+      'highlights',
+      'publicHighlights',
+      'tips',
+      'v1CollectiblesByOwner',
+    ])
+    const leaves = leafTypes(returns)
+    expect(leaves).toHaveLength(10)
     for (const leaf of leaves) expect(leaf).toMatch(/ number$/)
   })
 })

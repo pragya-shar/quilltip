@@ -113,6 +113,7 @@ import type * as testAccounts from "../testAccounts.js";
 import type * as tipEarnings from "../tipEarnings.js";
 import type * as tips from "../tips.js";
 import type * as tipsV2 from "../tipsV2.js";
+import type * as unpublishedRows from "../unpublishedRows.js";
 import type * as uploadHttp from "../uploadHttp.js";
 import type * as uploadIngress from "../uploadIngress.js";
 import type * as uploadTickets from "../uploadTickets.js";
@@ -235,6 +236,7 @@ declare const fullApi: ApiFromModules<{
   tipEarnings: typeof tipEarnings;
   tips: typeof tips;
   tipsV2: typeof tipsV2;
+  unpublishedRows: typeof unpublishedRows;
   uploadHttp: typeof uploadHttp;
   uploadIngress: typeof uploadIngress;
   uploadTickets: typeof uploadTickets;
