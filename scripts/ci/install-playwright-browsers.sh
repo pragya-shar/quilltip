@@ -20,11 +20,13 @@
 # result does not decide the step, the second try does.
 #
 # With PLAYWRIGHT_APT_ARCHIVES set to a folder (the Actions cache restores
-# it), the .deb files in it are copied into apt's archive folder first, so
-# apt installs them without downloading them; apt checks each file against
-# the signed package index and downloads any that does not match. After a
-# passing install, apt's .deb files are copied back into that folder for
-# the cache to save. Neither copy decides the step.
+# it), the script refreshes the package index and copies into apt's archive
+# folder only the cached .deb files whose SHA256 equals the signed index's
+# SHA256 for that package, version and architecture; apt then installs them
+# without downloading them. apt itself would reuse a file there on a size
+# match alone. After a passing install, the folder is refilled with the
+# .deb files of the package versions now installed, for the cache to save.
+# Neither step decides the result.
 #
 # The script exits 0 only when a try exits 0. Otherwise it exits with the
 # last try's exit code; each try's own error output stays in the log above
@@ -53,32 +55,87 @@ fi
 
 apt_archives="${PLAYWRIGHT_APT_CACHE:-/var/cache/apt/archives}"
 kept="${PLAYWRIGHT_APT_ARCHIVES:-}"
-if [ -n "$kept" ]; then
-  shopt -s nullglob
-  debs=("$kept"/*.deb)
-  if [ "${#debs[@]}" -gt 0 ]; then
-    echo "Using ${#debs[@]} cached system packages from ${kept}."
-    if ! sudo cp -n -- "${debs[@]}" "$apt_archives"/; then
-      echo "::warning::Could not copy the cached system packages; apt downloads them."
-    fi
-  else
-    echo "No cached system packages in ${kept}; apt downloads them."
-  fi
-  shopt -u nullglob
-fi
 
-# keep_archives: copies apt's .deb files into the cache folder.
+# field <file.deb> <name>: one control field of a .deb, or nothing.
+field() { dpkg-deb -f "$1" "$2" 2>/dev/null; }
+
+# indexed <package> <version> <architecture>: "<SHA256> <Filename>" from the
+# signed package index for exactly that package, version and architecture.
+indexed() {
+  apt-cache show "$1=$2" 2>/dev/null | awk -v arch="$3" '
+    /^Architecture: / { a = $2 }
+    /^SHA256: / { h = $2 }
+    /^Filename: / { f = $2 }
+    /^$/ { if (a == arch && h != "" && f != "") { print h, f; exit } a = h = f = "" }
+    END { if (a == arch && h != "" && f != "") print h, f }'
+}
+
+# restore_archives: apt uses a .deb already in its archive folder when only
+# its size matches the index, without a hash check. So a cached file is
+# copied in only when its SHA256 equals the SHA256 that the signed index
+# (just refreshed) gives for that package, version and architecture, under
+# the index's own file name. Every other cached file is dropped.
+restore_archives() {
+  [ -n "$kept" ] || return 0
+  local files=() f
+  while IFS= read -r -d '' f; do
+    files+=("$f")
+  done < <(find "$kept" -maxdepth 1 -type f -name '*.deb' -print0 2>/dev/null)
+  if [ "${#files[@]}" -eq 0 ]; then
+    echo "No cached system packages in ${kept}; apt downloads them."
+    return 0
+  fi
+  if ! sudo apt-get update -qq; then
+    echo "::warning::apt-get update failed; no cached system package is used."
+    return 0
+  fi
+  local used=0 dropped=0 pkg ver arch entry want name sum
+  for f in "${files[@]}"; do
+    pkg=$(field "$f" Package)
+    ver=$(field "$f" Version)
+    arch=$(field "$f" Architecture)
+    entry=""
+    if [ -n "$pkg" ] && [ -n "$ver" ] && [ -n "$arch" ]; then
+      entry=$(indexed "$pkg" "$ver" "$arch")
+    fi
+    want="${entry%% *}"
+    name="${entry#* }"
+    name="${name##*/}"
+    sum=$(sha256sum -- "$f" | awk '{ print $1 }')
+    if [ -n "$entry" ] && [ -n "$want" ] && [ "$sum" = "$want" ] &&
+      sudo cp -- "$f" "${apt_archives}/${name}"; then
+      used=$((used + 1))
+    else
+      dropped=$((dropped + 1))
+    fi
+  done
+  echo "Using ${used} cached system packages whose SHA256 matches the signed package index; dropped ${dropped}."
+}
+
+# keep_archives: after a passing install, the cache folder holds only the
+# .deb files of the package versions now installed.
 keep_archives() {
   [ -n "$kept" ] || return 0
-  shopt -s nullglob
-  local fetched=("$apt_archives"/*.deb)
-  shopt -u nullglob
-  if mkdir -p "$kept" && { [ "${#fetched[@]}" -eq 0 ] || cp -- "${fetched[@]}" "$kept"/; }; then
-    echo "Kept ${#fetched[@]} system packages in ${kept} for the cache."
-  else
-    echo "::warning::Could not keep the system packages for the cache."
+  if ! mkdir -p "$kept" || ! find "$kept" -maxdepth 1 -type f -name '*.deb' -delete; then
+    echo "::warning::Could not prepare ${kept} for the cache."
+    return 0
   fi
+  local f pkg ver arch installed count=0
+  while IFS= read -r -d '' f; do
+    pkg=$(field "$f" Package)
+    ver=$(field "$f" Version)
+    arch=$(field "$f" Architecture)
+    [ -n "$pkg" ] && [ -n "$ver" ] || continue
+    installed=$(dpkg-query -W -f '${Version}' "${pkg}:${arch}" 2>/dev/null ||
+      dpkg-query -W -f '${Version}' "$pkg" 2>/dev/null)
+    if [ "$installed" = "$ver" ] && cp -- "$f" "$kept"/; then
+      count=$((count + 1))
+    fi
+  done < <(find "$apt_archives" -maxdepth 1 -type f -name '*.deb' -print0 2>/dev/null)
+  echo "Kept ${count} installed system packages in ${kept} for the cache."
 }
+
+restore_archives
 
 code=1
 for try in $(seq 1 "$tries"); do
@@ -86,6 +143,11 @@ for try in $(seq 1 "$tries"); do
     echo "Finishing interrupted package installs before try ${try}: sudo dpkg --configure -a"
     if ! sudo dpkg --configure -a; then
       echo "::warning::dpkg --configure -a failed; trying the install anyway."
+    fi
+    # Try 2 downloads every package again, in case a file in apt's archive
+    # folder was the fault.
+    if ! sudo apt-get clean; then
+      echo "::warning::apt-get clean failed; trying the install anyway."
     fi
   fi
   echo "Playwright install, try ${try} of ${tries}: bunx playwright install --with-deps $*"

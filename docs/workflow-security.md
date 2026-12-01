@@ -13,10 +13,19 @@
   relying on it, inspect the current settings; retain required checks and prevent
   force pushes/deletion on `main`. Require code-owner approval only when the owner
   requests that settings change, with enough eligible reviewers to avoid deadlock.
-- The only Actions cache is the Playwright system-package cache in
-  `.github/actions/playwright-browsers`. It holds `.deb` files, which apt checks
-  against the signed Ubuntu package index before it installs them, and a cache
-  saved by a pull request run is visible only to that pull request.
+- Actions caches: `oven-sh/setup-bun` caches the Bun binary (its default), and
+  `.github/actions/playwright-browsers` caches the `.deb` files of the
+  browsers' system packages.
+  - Who writes: that action saves only from push runs, so only code that runs
+    in a push job on `main` or an overhaul branch writes what later runs
+    restore. A cache saved by a pull request run would be visible only to that
+    pull request; this action saves none.
+  - What verifies a file: apt itself does not. A `.deb` already in apt's
+    archive folder is used when its size matches the package index, without a
+    hash check. So `scripts/ci/install-playwright-browsers.sh` refreshes the
+    signed index and copies in only the cached files whose SHA256 equals the
+    index's SHA256 for that package, version and architecture; apt downloads
+    every other package.
 - Validate changed workflows with `actionlint .github/workflows/*.yml` and run
   `bun run check`. Inspect trigger, permission, fork/secret exposure, and required
   job aggregation changes in the diff.

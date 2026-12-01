@@ -192,16 +192,17 @@ from `import.meta.url`, a template `import()`, a child process.
   `.github/actions/playwright-browsers`. It runs
   `scripts/ci/install-playwright-browsers.sh`: `playwright install --with-deps`,
   tried a second time only when the first try fails, after
-  `dpkg --configure -a`. A try is never stopped part way, so no apt process is
-  left holding the package lock. The system packages apt downloads (139 MB for
-  WebKit, 22 MB for Chromium alone) are kept in the Actions cache, keyed on the
-  runner image, the Playwright version and the browsers, and copied into apt's
-  archive folder on the next run, so a slow package mirror is only met when the
-  cache is cold. apt checks each cached file against the signed package index.
-  The step is limited to 10 minutes, and a job that installs browsers has 10
-  more minutes than its checks need (a shard 25 in place of 15). The step
-  passes only when a try passes, and Production build checks run their browser
-  steps only after it passed.
+  `dpkg --configure -a` and `apt-get clean`. A try is never stopped part way,
+  so no apt process is left holding the package lock. The system packages apt
+  downloads (139 MB for WebKit, 22 MB for Chromium alone) are kept in the
+  Actions cache, saved only from push runs and keyed on the runner image, the
+  Playwright version and the browsers. Before an install, the script refreshes
+  the signed package index and copies into apt's archive folder only the cached
+  files whose SHA256 matches it, because apt would reuse a file there on its
+  size alone. The step is limited to 28 minutes, and a job that installs
+  browsers has 28 more minutes than its checks need (a shard 43 in place of
+  15). The step passes only when a try passes, and Production build checks run
+  their browser steps only after it passed.
 
 ## Run the same steps locally
 

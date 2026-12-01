@@ -1,11 +1,12 @@
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   chmodSync,
   existsSync,
   mkdirSync,
-  readdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -14,50 +15,112 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 // The browser install tries again once after a failed try and never turns a
-// failure into a pass. A stand-in `bunx` on PATH plays each try's exit code
-// and, like apt, leaves a downloaded package in apt's archive folder; a
-// stand-in `sudo` records the dpkg repair and runs the archive copies.
+// failure into a pass. Stand-ins on PATH:
+// - `bunx` plays each try's exit code and, like apt, installs what is in
+//   apt's archive folder and downloads one more package;
+// - `sudo` records each command and runs it (`dpkg` exits SUDO_EXIT);
+// - `apt-get`, `apt-cache`, `dpkg-deb` and `dpkg-query` read and write the
+//   test's own index, archive folder and installed list.
+// A stand-in .deb is a text file whose first lines are its control fields.
 
 const script = path.join(import.meta.dirname, 'install-playwright-browsers.sh')
 let dir: string
 
+function tool(name: string, body: string) {
+  writeFileSync(path.join(dir, name), `#!/usr/bin/env bash\n${body}\n`)
+  chmodSync(path.join(dir, name), 0o755)
+}
+
+function deb(pkg: string, version: string, arch = 'amd64', extra = '') {
+  return `Package: ${pkg}\nVersion: ${version}\nArchitecture: ${arch}\n\n${extra}`
+}
+
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
+
+/** One index stanza for a stand-in .deb with this content. */
+function stanza(content: string, filename: string) {
+  const [pkg, version, arch] = content
+    .split('\n')
+    .slice(0, 3)
+    .map((line) => line.split(': ')[1])
+  return `Package: ${pkg}\nArchitecture: ${arch}\nVersion: ${version}\nFilename: pool/main/x/${filename}\nSHA256: ${sha256(content)}\n`
+}
+
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), 'pw-install-'))
-  writeFileSync(
-    path.join(dir, 'bunx'),
-    `#!/usr/bin/env bash
-echo "$*" >>"${dir}/calls"
+  tool(
+    'bunx',
+    `echo "$*" >>"${dir}/calls"
 ls "${dir}/apt" >>"${dir}/seen"
-touch "${dir}/apt/fetched.deb"
 n=$(wc -l <"${dir}/calls" | tr -d ' ')
 outcome=$(sed -n "\${n}p" "${dir}/plan")
-if [ "$outcome" != 0 ]; then echo "E: Unable to locate package fonts-unifont (call $n)" >&2; fi
-exit "$outcome"
-`
+if [ "$outcome" != 0 ]; then echo "E: Unable to locate package fonts-unifont (call $n)" >&2; exit "$outcome"; fi
+for f in "${dir}"/apt/*.deb; do
+  [ -f "$f" ] || continue
+  echo "$(sed -n 's/^Package: //p' "$f") $(sed -n 's/^Version: //p' "$f")" >>"${dir}/installed"
+done
+printf 'Package: libfetched\\nVersion: 2\\nArchitecture: amd64\\n\\n' >"${dir}/apt/libfetched_2_amd64.deb"
+echo "libfetched 2" >>"${dir}/installed"
+if [ -n "\${STALE:-}" ]; then printf 'Package: libstale\\nVersion: 0\\nArchitecture: amd64\\n\\n' >"${dir}/apt/libstale_0_amd64.deb"; fi`
   )
-  chmodSync(path.join(dir, 'bunx'), 0o755)
-  // Runs a copy; anything else exits SUDO_EXIT (default 0).
-  writeFileSync(
-    path.join(dir, 'sudo'),
-    `#!/usr/bin/env bash
-echo "$*" >>"${dir}/sudo-calls"
-if [ "$1" = cp ]; then exec "$@"; fi
-exit "\${SUDO_EXIT:-0}"
-`
+  tool(
+    'sudo',
+    `echo "$*" >>"${dir}/sudo-calls"
+if [ "$1" = dpkg ]; then exit "\${SUDO_EXIT:-0}"; fi
+exec "$@"`
   )
-  chmodSync(path.join(dir, 'sudo'), 0o755)
+  tool(
+    'apt-get',
+    `case "$1" in
+  update) exit "\${UPDATE_EXIT:-0}" ;;
+  clean) rm -f "${dir}"/apt/*.deb ;;
+  -qq) [ "$2" = update ] && exit "\${UPDATE_EXIT:-0}" ;;
+esac`
+  )
+  // apt-cache show <pkg>=<version>: the index stanzas for that package and
+  // version, whatever their architecture.
+  tool(
+    'apt-cache',
+    `want_pkg="\${2%%=*}"; want_ver="\${2#*=}"
+awk -v p="$want_pkg" -v v="$want_ver" '
+  BEGIN { RS = ""; ORS = "\\n\\n" }
+  { if ($0 ~ ("(^|\\n)Package: " p "\\n") && $0 ~ ("\\nVersion: " v "\\n")) print }
+' "${dir}/index"`
+  )
+  tool('dpkg-deb', `sed -n "s/^$3: //p" "$2" | head -1`)
+  // dpkg-query -W -f '\${Version}' <pkg>[:arch]
+  tool(
+    'dpkg-query',
+    `p="\${4%%:*}"
+v=$(awk -v p="$p" '$1 == p { v = $2 } END { print v }' "${dir}/installed")
+[ -n "$v" ] || exit 1
+printf '%s' "$v"`
+  )
+  if (spawnSync('which', ['sha256sum']).status !== 0)
+    tool('sha256sum', `shasum -a 256 "\${@: -1}"`)
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
 function lines(file: string) {
-  return readFileSync(path.join(dir, file), 'utf8').split('\n').filter(Boolean)
+  const at = path.join(dir, file)
+  return existsSync(at)
+    ? readFileSync(at, 'utf8').split('\n').filter(Boolean)
+    : []
 }
 
-function run(plan: string[], args: string[], env: Record<string, string> = {}) {
+function run(
+  plan: string[],
+  args: string[],
+  {
+    env = {},
+    index = '',
+    kept,
+  }: { env?: Record<string, string>; index?: string; kept?: string } = {}
+) {
   writeFileSync(path.join(dir, 'plan'), plan.join('\n') + '\n')
-  writeFileSync(path.join(dir, 'calls'), '')
-  writeFileSync(path.join(dir, 'sudo-calls'), '')
-  writeFileSync(path.join(dir, 'seen'), '')
+  for (const file of ['calls', 'sudo-calls', 'seen', 'installed'])
+    writeFileSync(path.join(dir, file), '')
+  writeFileSync(path.join(dir, 'index'), index)
   rmSync(path.join(dir, 'apt'), { recursive: true, force: true })
   mkdirSync(path.join(dir, 'apt'))
   const result = spawnSync('bash', [script, ...args], {
@@ -67,6 +130,7 @@ function run(plan: string[], args: string[], env: Record<string, string> = {}) {
       PATH: `${dir}:${process.env.PATH}`,
       PLAYWRIGHT_INSTALL_PAUSE_SECONDS: '0',
       PLAYWRIGHT_APT_CACHE: path.join(dir, 'apt'),
+      ...(kept ? { PLAYWRIGHT_APT_ARCHIVES: kept } : {}),
       ...env,
     },
   })
@@ -79,6 +143,15 @@ function run(plan: string[], args: string[], env: Record<string, string> = {}) {
   }
 }
 
+/** A cache folder holding these stand-in .deb files. */
+function cache(files: Record<string, string>) {
+  const kept = path.join(dir, 'kept')
+  mkdirSync(kept, { recursive: true })
+  for (const [name, content] of Object.entries(files))
+    writeFileSync(path.join(kept, name), content)
+  return kept
+}
+
 describe('the Playwright browser install', { timeout: 20_000 }, () => {
   it('installs the browsers with their system packages once', () => {
     const { code, calls, sudo, out } = run(['0'], ['chromium', 'webkit'])
@@ -88,11 +161,11 @@ describe('the Playwright browser install', { timeout: 20_000 }, () => {
     expect(out).toContain('succeeded on try 1 of 2')
   })
 
-  it('finishes interrupted package installs, then tries again after a failure', () => {
+  it('finishes interrupted installs and empties apt’s archive folder before try 2', () => {
     const { code, calls, sudo, out } = run(['100', '0'], ['chromium'])
     expect(code).toBe(0)
     expect(calls).toHaveLength(2)
-    expect(sudo).toEqual(['dpkg --configure -a'])
+    expect(sudo).toEqual(['dpkg --configure -a', 'apt-get clean'])
     expect(out).toContain('try 1 of 2 failed (exit code 100)')
     expect(out).toContain('succeeded on try 2 of 2')
   })
@@ -108,45 +181,88 @@ describe('the Playwright browser install', { timeout: 20_000 }, () => {
   })
 
   it('tries again when the dpkg repair fails, and the try decides', () => {
-    const passed = run(['100', '0'], ['webkit'], { SUDO_EXIT: '2' })
+    const passed = run(['100', '0'], ['webkit'], { env: { SUDO_EXIT: '2' } })
     expect(passed.code).toBe(0)
     expect(passed.out).toContain('dpkg --configure -a failed')
-    const failed = run(['100', '100'], ['webkit'], { SUDO_EXIT: '2' })
+    const failed = run(['100', '100'], ['webkit'], { env: { SUDO_EXIT: '2' } })
     expect(failed.code).toBe(100)
   })
 
-  it('installs once when one try is asked for', () => {
-    const { code, calls, sudo } = run(['100', '0'], ['chromium'], {
-      PLAYWRIGHT_INSTALL_TRIES: '1',
-    })
-    expect(code).toBe(100)
-    expect(calls).toHaveLength(1)
-    expect(sudo).toEqual([])
-  })
-
-  it('installs cached packages and keeps what apt fetched after a pass', () => {
-    const kept = path.join(dir, 'kept')
-    mkdirSync(kept)
-    writeFileSync(path.join(kept, 'libcached.deb'), '')
-    const { code, seen, out } = run(['0'], ['webkit'], {
-      PLAYWRIGHT_APT_ARCHIVES: kept,
+  it('uses a cached package whose SHA256 matches the index, under the index’s name', () => {
+    const good = deb('libgood', '1:1.0-1')
+    const kept = cache({ 'anything.deb': good })
+    const { code, seen, sudo, out } = run(['0'], ['webkit'], {
+      kept,
+      index: stanza(good, 'libgood_1.0-1_amd64.deb'),
     })
     expect(code).toBe(0)
-    // apt saw the cached package before it ran.
-    expect(seen).toContain('libcached.deb')
-    expect(out).toContain('Using 1 cached system packages')
-    expect(readdirSync(kept).sort()).toEqual(['fetched.deb', 'libcached.deb'])
-    expect(out).toContain('Kept 2 system packages')
+    expect(sudo[0]).toBe('apt-get update -qq')
+    expect(seen).toEqual(['libgood_1.0-1_amd64.deb'])
+    expect(out).toContain(
+      'Using 1 cached system packages whose SHA256 matches the signed package index; dropped 0.'
+    )
   })
 
-  it('keeps nothing for the cache when the install fails', () => {
-    const kept = path.join(dir, 'kept')
-    const { code, out } = run(['100', '100'], ['webkit'], {
-      PLAYWRIGHT_APT_ARCHIVES: kept,
+  it('drops a cached package with the right name and size but a wrong SHA256', () => {
+    const real = deb('libbad', '2.0', 'amd64', 'AAAA')
+    const forged = deb('libbad', '2.0', 'amd64', 'BBBB')
+    expect(forged.length).toBe(real.length)
+    const kept = cache({ 'libbad_2.0_amd64.deb': forged })
+    const { code, seen, out } = run(['0'], ['webkit'], {
+      kept,
+      index: stanza(real, 'libbad_2.0_amd64.deb'),
     })
+    expect(code).toBe(0)
+    // apt never saw it, so apt downloads the real one.
+    expect(seen).toEqual([])
+    expect(out).toContain('Using 0 cached system packages')
+    expect(out).toContain('dropped 1.')
+  })
+
+  it('drops a cached package the index does not list for its architecture', () => {
+    const other = deb('libarm', '1.0', 'arm64')
+    const kept = cache({ 'libarm_1.0_arm64.deb': other })
+    const index = stanza(deb('libarm', '1.0', 'amd64'), 'libarm_1.0_amd64.deb')
+    const { seen, out } = run(['0'], ['webkit'], { kept, index })
+    expect(seen).toEqual([])
+    expect(out).toContain('dropped 1.')
+  })
+
+  it('uses no cached package when the index cannot be refreshed', () => {
+    const good = deb('libgood', '1.0')
+    const kept = cache({ 'libgood_1.0_amd64.deb': good })
+    const { code, seen, out } = run(['0'], ['webkit'], {
+      kept,
+      index: stanza(good, 'libgood_1.0_amd64.deb'),
+      env: { UPDATE_EXIT: '100' },
+    })
+    expect(code).toBe(0)
+    expect(seen).toEqual([])
+    expect(out).toContain('apt-get update failed; no cached system package')
+  })
+
+  it('keeps only the installed package versions after a pass', () => {
+    const good = deb('libgood', '1.0')
+    const kept = cache({ 'libgood_1.0_amd64.deb': good })
+    // apt's folder also holds a package version that is not installed.
+    const { code, out } = run(['0'], ['webkit'], {
+      kept,
+      index: stanza(good, 'libgood_1.0_amd64.deb'),
+      env: { STALE: '1' },
+    })
+    expect(code).toBe(0)
+    expect(readdirSync(kept).sort()).toEqual([
+      'libfetched_2_amd64.deb',
+      'libgood_1.0_amd64.deb',
+    ])
+    expect(out).toContain('Kept 2 installed system packages')
+  })
+
+  it('leaves the cache folder alone when the install fails', () => {
+    const kept = cache({ 'libold_1_amd64.deb': deb('libold', '1') })
+    const { code } = run(['100', '100'], ['webkit'], { kept })
     expect(code).toBe(100)
-    expect(existsSync(kept)).toBe(false)
-    expect(out).toContain('No cached system packages')
+    expect(readdirSync(kept)).toEqual(['libold_1_amd64.deb'])
   })
 
   it('copies nothing without a cache folder', () => {
@@ -155,10 +271,47 @@ describe('the Playwright browser install', { timeout: 20_000 }, () => {
     expect(sudo).toEqual([])
   })
 
+  it('installs once when one try is asked for', () => {
+    const { code, calls, sudo } = run(['100', '0'], ['chromium'], {
+      env: { PLAYWRIGHT_INSTALL_TRIES: '1' },
+    })
+    expect(code).toBe(100)
+    expect(calls).toHaveLength(1)
+    expect(sudo).toEqual([])
+  })
+
   it('refuses no browsers and more than two tries, without installing', () => {
     expect(run(['0'], []).code).toBe(2)
-    const many = run(['0'], ['chromium'], { PLAYWRIGHT_INSTALL_TRIES: '3' })
+    const many = run(['0'], ['chromium'], {
+      env: { PLAYWRIGHT_INSTALL_TRIES: '3' },
+    })
     expect(many.code).toBe(2)
     expect(many.calls).toEqual([])
+  })
+})
+
+describe('the browser install action', () => {
+  const action = readFileSync(
+    path.join(
+      import.meta.dirname,
+      '../../.github/actions/playwright-browsers/action.yml'
+    ),
+    'utf8'
+  )
+
+  it('saves the cache only from a push run that missed the exact key', () => {
+    const save = action.slice(
+      action.indexOf('- name: Save the system packages')
+    )
+    expect(save).toContain(
+      "if: github.event_name == 'push' && steps.restore.outputs.cache-hit != 'true'"
+    )
+    // Without always() or failure(), the save runs only after the install
+    // step passed.
+    expect(save).not.toMatch(/always\(\)|failure\(\)|cancelled\(\)/)
+  })
+
+  it('ends the browsers part of the key so one browser set is not a prefix of another', () => {
+    expect(action).toContain('${BROWSERS// /+}-img-')
   })
 })
