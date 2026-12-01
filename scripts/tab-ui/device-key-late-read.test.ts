@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 /**
  * A read of this browser's keys that finishes late changes nothing: after
- * the page that asked for it is gone, or once the reader is another one.
+ * the hook unmounts, or once its scope is another one. Keys read for one
+ * scope are never given for the next.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -85,7 +86,7 @@ describe('a late read of the device keys', () => {
     root = createRoot(host)
   })
 
-  it('never shows an earlier reader’s keys to the reader now signed in', async () => {
+  it('a read for an earlier scope never replaces the keys of the current one', async () => {
     show(READER_A)
     expect(reads.map((r) => r.scope.readerAddress)).toEqual([READER_A])
     show(READER_B)
@@ -99,5 +100,17 @@ describe('a late read of the device keys', () => {
     reads[0]!.resolve([key('aa')])
     await settle()
     expect(out.device!.localKeys).toEqual([])
+  })
+  it('gives no keys for a new scope until its own read lands', async () => {
+    show(READER_A)
+    reads[0]!.resolve([key('aa')])
+    await settle()
+    expect(out.device!.localKeys).toEqual([{ publicKey: 'aa', keyIds: [] }])
+    show(READER_B)
+    expect(out.device!.localKeys).toBeUndefined()
+    expect(out.device!.scope?.readerAddress).toBe(READER_B)
+    reads[1]!.resolve([key('bb')])
+    await settle()
+    expect(out.device!.localKeys).toEqual([{ publicKey: 'bb', keyIds: [] }])
   })
 })
