@@ -16,7 +16,12 @@ import {
   modalDepth,
   modalHistory,
 } from '@/system/modalHistory'
-import { isAddressInView, settleAddressInView } from './address'
+import {
+  isAddressInView,
+  noteLeaving,
+  settleAddressInView,
+  settleLeaving,
+} from './address'
 import { appHistory } from './appHistory'
 import { firstPage } from './firstPage'
 import { PocketBodyPart, PocketPanelPart } from './pocket/pocketFrame'
@@ -71,8 +76,12 @@ export function SheetHost() {
     // so a later push or replace is read from where the browser is.
     const onPop = (event: PopStateEvent) => {
       const next = modalDepth(event.state)
-      if (window.location.pathname !== lastPath.current) appHistory.popstate()
-      else appHistory.step(next - depth.current)
+      // Back or Forward to another page: the person is leaving this one
+      // (shell/address.ts). A step between one page's entries is not.
+      if (window.location.pathname !== lastPath.current) {
+        noteLeaving()
+        appHistory.popstate()
+      } else appHistory.step(next - depth.current)
       depth.current = next
     }
     window.addEventListener('popstate', onPop, true)
@@ -124,6 +133,8 @@ export function SheetHost() {
   useEffect(() => {
     const sameView = isAddressInView(pathname)
     settleAddressInView()
+    // A change of path: a navigation that was leaving has arrived.
+    if (pathname !== lastPath.current) settleLeaving()
     if (pathname !== firstPath.current && !sameView) firstPage.markNavigated()
     // A new place in the app, reached without a full load: focus where a
     // full load would put a screen reader, once the new page has drawn.

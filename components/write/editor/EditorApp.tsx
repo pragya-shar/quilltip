@@ -42,6 +42,7 @@ import { SignedOutNotice } from './SignedOutNotice'
 import { TitleField } from './TitleField'
 import { WritingSurface } from './WritingSurface'
 import { WritingToolbar } from './WritingToolbar'
+import { noteLeaving } from '@/shell/address'
 
 const ROW_RETRY_MS = 5_000
 /** Reads of the account's copy tried before the editor stops and says so
@@ -162,6 +163,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
       // No sheet here: the sign-in page, in this app (no full load), which
       // comes back to this draft.
       if (intent) saveIntent(intent)
+      noteLeaving()
       router.push(signInHref(path))
       return
     }
@@ -201,6 +203,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
 
   const close = useCallback(async () => {
     await draft.close()
+    noteLeaving()
     if (firstPage.navigated()) router.back()
     else router.push('/write')
   }, [draft, router])
@@ -298,6 +301,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
             // an account" on signing in.
             if (!openSignIn(intent, { mode: signInModeFor(fields) })) {
               if (intent) saveIntent(intent)
+              noteLeaving()
               router.push(signInHref(path))
             }
           },

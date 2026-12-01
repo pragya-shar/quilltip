@@ -2,8 +2,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   isAddressInView,
+  noteLeaving,
   replaceAddressInView,
   settleAddressInView,
+  settleLeaving,
 } from '@/shell/address'
 import { modalClosed, modalDepth } from '@/system/modalHistory'
 
@@ -22,6 +24,7 @@ beforeEach(() => {
 afterEach(() => {
   replace.mockRestore()
   settleAddressInView()
+  settleLeaving()
 })
 
 const passedState = () =>
@@ -70,5 +73,31 @@ describe('replaceAddressInView', () => {
       replaceAddressInView('https://example.org/write/k17')
     ).toThrow()
     expect(window.location.pathname).toBe('/write/l-1')
+  })
+})
+
+describe('while the person is leaving the page', () => {
+  it('makes no rename, until the navigation has arrived', () => {
+    noteLeaving('/shelf')
+    replaceAddressInView('/write/k17')
+    expect(replace).not.toHaveBeenCalled()
+    expect(window.location.pathname).toBe('/write/l-1')
+    expect(isAddressInView('/write/k17')).toBe(false)
+    settleLeaving()
+    replaceAddressInView('/write/k17')
+    expect(window.location.pathname).toBe('/write/k17')
+  })
+
+  it('counts Back, Forward and a push with no known target as leaving', () => {
+    noteLeaving()
+    replaceAddressInView('/write/k17')
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  it('does not count a link to this same path as leaving', () => {
+    noteLeaving('/write/l-1#title')
+    noteLeaving(`${window.location.origin}/write/l-1?again=1`)
+    replaceAddressInView('/write/k17')
+    expect(window.location.pathname).toBe('/write/k17')
   })
 })

@@ -172,9 +172,9 @@ test.describe('sign-in before the page scripts run', () => {
  * that holds a path. A test-only read; nothing in the app exposes it.
  */
 
-const routerPath = (page: Page) =>
-  page.evaluate(() => {
-    const node = document.querySelector('.qt-write__editor')
+const routerPath = (page: Page, from = '.qt-write__editor') =>
+  page.evaluate((from) => {
+    const node = document.querySelector(from)
     if (!node) return null
     const key = Object.keys(node).find((name) =>
       name.startsWith('__reactFiber$')
@@ -198,7 +198,48 @@ const routerPath = (page: Page) =>
       fiber = fiber.return
     }
     return null
+  }, from)
+
+/**
+ * Holds the success of every IndexedDB open until `releaseStore(page)`, so
+ * the editor's draft store, and with it the draft's first rename, waits.
+ */
+async function holdStore(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as {
+      __storeHeld: boolean
+      __releaseStore: () => void
+    }
+    w.__storeHeld = true
+    const held: (() => void)[] = []
+    w.__releaseStore = () => {
+      w.__storeHeld = false
+      for (const replay of held.splice(0)) replay()
+    }
+    const open = IDBFactory.prototype.open
+    IDBFactory.prototype.open = function (
+      this: IDBFactory,
+      ...args: [string, number?]
+    ) {
+      const request = open.apply(this, args)
+      let replayed = false
+      request.addEventListener('success', (event) => {
+        if (replayed || !w.__storeHeld) return
+        event.stopImmediatePropagation()
+        held.push(() => {
+          replayed = true
+          request.dispatchEvent(new Event('success'))
+        })
+      })
+      return request
+    }
   })
+}
+
+const releaseStore = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { __releaseStore: () => void }).__releaseStore()
+  )
 
 test.describe('an address changed in place', () => {
   test('the router follows the new draft address, with no new page and no request', async ({
@@ -235,11 +276,102 @@ test.describe('an address changed in place', () => {
     // The router asked nothing for the new name: no refetch, no new page.
     expect(requests.filter((url) => url.includes(renamed))).toEqual([])
 
-    // The editor still takes typing at the new address.
-    const body = page.getByRole('textbox', { name: 'Article' })
-    await body.click()
-    await page.keyboard.type('Still here.')
-    await expect(body).toHaveText('Still here.')
+    // Focus stays where the editor put it, in the title, and typing goes
+    // there with no click: the rename moved neither focus nor the caret.
+    const title = page.getByRole('textbox', { name: 'Title' })
+    await expect(title).toBeFocused()
+    await page.keyboard.type('Still here')
+    await expect(title).toHaveValue('Still here')
     expect(new URL(page.url()).pathname).toBe(renamed)
+  })
+
+  test('Back, Forward and a reload after the rename keep the router on the address bar', async ({
+    page,
+  }) => {
+    await page.goto('/write', { waitUntil: 'load' })
+    await page.getByRole('link', { name: 'New article' }).first().click()
+    await page.waitForURL(/\/write\/l-[0-9a-f-]{36}$/)
+    const renamed = new URL(page.url()).pathname
+    await expect.poll(() => routerPath(page)).toBe(renamed)
+    const title = page.getByRole('textbox', { name: 'Title' })
+    await expect(title).toBeFocused()
+    await page.keyboard.type('Kept')
+
+    await page.goBack()
+    await expect(page).toHaveURL(/\/write$/)
+    await expect.poll(() => routerPath(page, '#content')).toBe('/write')
+
+    await page.goForward()
+    await expect(page).toHaveURL(new RegExp(`${renamed}$`))
+    await expect.poll(() => routerPath(page)).toBe(renamed)
+    await expect(title).toHaveValue('Kept', { timeout: 10_000 })
+
+    await page.reload({ waitUntil: 'load' })
+    expect(new URL(page.url()).pathname).toBe(renamed)
+    await expect(title).toHaveValue('Kept', { timeout: 20_000 })
+    await expect.poll(() => routerPath(page)).toBe(renamed)
+  })
+
+  test('a sheet open over the editor stays open through the rename, with its history entry', async ({
+    page,
+  }) => {
+    await holdStore(page)
+    await page.goto('/write/new', { waitUntil: 'load' })
+    await page
+      .getByRole('navigation', { name: 'Main' })
+      .getByRole('link', { name: 'Sign in' })
+      .click()
+    const sheet = page.locator('dialog[open]')
+    await expect(sheet).toHaveCount(1)
+    const depth = () =>
+      page.evaluate(
+        () => (window.history.state as { qtModal?: number } | null)?.qtModal
+      )
+    expect(await depth()).toBe(1)
+    // A sheet's own control is no navigation: renames still happen.
+    await releaseStore(page)
+    await page.waitForURL(/\/write\/l-[0-9a-f-]{36}$/)
+    const renamed = new URL(page.url()).pathname
+    await expect.poll(() => routerPath(page, '#content')).toBe(renamed)
+    await expect(sheet).toHaveCount(1)
+    expect(await depth()).toBe(1)
+
+    await page.keyboard.press('Escape')
+    await expect(sheet).toHaveCount(0)
+    expect(new URL(page.url()).pathname).toBe(renamed)
+    await expect.poll(() => routerPath(page)).toBe(renamed)
+  })
+})
+
+test.describe('an address changed in place while the person leaves', () => {
+  test('a rename during a navigation that is still loading does not cancel it', async ({
+    page,
+  }) => {
+    // The shelf answers only when the test says so: the tap stays pending.
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => (answer = resolve))
+    await page.route(
+      (url) => url.pathname === '/shelf',
+      async (route) => {
+        await answered
+        await route.continue().catch(() => {})
+      }
+    )
+    await holdStore(page)
+    await page.goto('/write/new', { waitUntil: 'load' })
+    const shelf = page
+      .getByRole('navigation', { name: 'Main' })
+      .getByRole('link', { name: 'Shelf' })
+    await expect(shelf).toBeVisible({ timeout: 20_000 })
+
+    await shelf.click()
+    // The draft store opens while the shelf loads: the editor renames its
+    // address to the draft's own name, or would.
+    await releaseStore(page)
+    await page.waitForTimeout(1000)
+    answer()
+
+    await expect(page).toHaveURL(/\/shelf$/, { timeout: 10_000 })
+    await expect.poll(() => routerPath(page, '#content')).toBe('/shelf')
   })
 })

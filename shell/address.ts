@@ -17,6 +17,40 @@ import { modalFields } from '@/system/modalHistory'
 let inView: string | null = null
 
 /**
+ * A navigation away from this page has begun (a link, the browser's Back
+ * or Forward, the header's back, a surface's own push) and has not arrived.
+ * Until it arrives, a rename is not made: through the router it would cancel
+ * a navigation that is still loading, and after Back it would rename the
+ * entry the person went back to. The page being left does not need it: its
+ * entry keeps the address it had, which still opens the same draft (`new`
+ * before the draft is stored; `l-<uuid>` until the account has it, then the
+ * editor renames it on the next visit).
+ */
+let leaving = false
+
+/**
+ * Notes that the person is leaving this page; `href` is where to, when
+ * known. A link to this same path (a hash, the same page again) is not
+ * leaving.
+ */
+export function noteLeaving(href?: string) {
+  if (href !== undefined) {
+    const to = new URL(href, window.location.href)
+    if (
+      to.origin === window.location.origin &&
+      to.pathname === window.location.pathname
+    )
+      return
+  }
+  leaving = true
+}
+
+/** The navigation arrived (SheetHost, at a change of path). */
+export function settleLeaving() {
+  leaving = false
+}
+
+/**
  * Replaces the address with `url` (same origin), as the same page view.
  *
  * The router follows through Next.js's native History API support: a
@@ -36,6 +70,8 @@ export function replaceAddressInView(url: string) {
   const next = new URL(url, window.location.href)
   if (next.origin !== window.location.origin)
     throw new Error('replaceAddressInView: the address must stay on this site')
+  // Leaving: no rename (see `leaving`).
+  if (leaving) return
   inView = next.pathname
   window.history.replaceState(modalFields(window.history.state), '', next.href)
 }
