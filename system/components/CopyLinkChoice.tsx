@@ -25,6 +25,13 @@ type CopyLinkChoiceProps = {
    * button ignores presses at once and shows a spinner after
    * `SPINNER_AFTER_MS`. */
   href: string | null
+  /** Makes the address on the first press while `href` is null: the
+   * button takes presses at once, and copies what this answers (null:
+   * nothing is copied). */
+  make?: () => Promise<string | null>
+  /** No link can be made: the reason, said on the button, which takes no
+   * press and shows no wait. */
+  unavailable?: string
   primary?: boolean
   /** How a copy is confirmed: a toast (default), or the button's own
    * words, `LINK_COPIED` for `LINK_COPIED_MS`, with no toast. */
@@ -43,6 +50,8 @@ type CopyLinkChoiceProps = {
  */
 export function CopyLinkChoice({
   href,
+  make,
+  unavailable,
   primary,
   confirm = 'toast',
   toast,
@@ -53,7 +62,11 @@ export function CopyLinkChoice({
   const [busy, setBusy] = useState(false)
   const [copiedAt, setCopiedAt] = useState<number | null>(null)
   const field = useRef<HTMLInputElement>(null)
-  const waitShown = useLateFlag(href === null)
+  // The address copied last, for a copy by hand (made on the press when
+  // `href` was null).
+  const [copiedHref, setCopiedHref] = useState<string | null>(null)
+  const waiting = href === null && !make && !unavailable
+  const waitShown = useLateFlag(waiting)
   // The sheet can close while the browser copies: after that, nothing here
   // changes. A copy that worked still says so, since the toast outlives the
   // sheet. A second press during a copy is ignored before any re-render.
@@ -83,10 +96,17 @@ export function CopyLinkChoice({
   }, [byHand])
 
   const copy = async () => {
-    if (href === null || copying.current) return
+    if (waiting || unavailable || copying.current) return
     copying.current = true
     setBusy(true)
-    const copied = await copyText(href)
+    const target = href ?? (await make!())
+    if (target === null) {
+      copying.current = false
+      if (mounted.current) setBusy(false)
+      return
+    }
+    if (mounted.current) setCopiedHref(target)
+    const copied = await copyText(target)
     copying.current = false
     const here = mounted.current
     if (here) setBusy(false)
@@ -112,7 +132,7 @@ export function CopyLinkChoice({
         variant={primary ? 'primary' : 'secondary'}
         block
         loading={busy || waitShown}
-        unavailable={href === null}
+        unavailable={unavailable ?? waiting}
         onClick={() => void copy()}
       >
         {copiedAt !== null ? LINK_COPIED : children}
@@ -124,12 +144,12 @@ export function CopyLinkChoice({
           {copiedAt !== null ? LINK_COPIED : ''}
         </span>
       ) : null}
-      {byHand && href !== null ? (
+      {byHand && (href ?? copiedHref) !== null ? (
         <TextField
           ref={field}
           className="qt-choice__by-hand"
           label={COPY_BY_HAND_LABEL}
-          value={href}
+          value={(href ?? copiedHref)!}
           readOnly
           onFocus={(event) => event.currentTarget.select()}
           spellCheck={false}

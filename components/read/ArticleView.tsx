@@ -2,6 +2,7 @@ import { AppLink } from '@/system/components/AppLink'
 import './read.css'
 import { Avatar } from '@/system/components/Avatar'
 import { Heading } from '@/system/components/Heading'
+import { Notice } from '@/system/components/Notice'
 import { TextLink } from '@/system/components/TextLink'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
@@ -9,7 +10,8 @@ import { CoverImage } from './CoverImage'
 import { ArticleIsland } from './ArticleIsland'
 import { tipFirstPaint } from './tipFirstPaint'
 import type { PublicTerms } from '@/lib/payments/views'
-import type { SharedLanding } from '@/lib/share/landing'
+import { SHARE_CHANGED_NOTICE, type SharedLanding } from '@/lib/share/landing'
+import { SHARED_LINE_PLACE_SCRIPT } from '@/lib/share/sharedLinePlace'
 import { ReadingProgress } from './ReadingProgress'
 import {
   READ_BODY_ID,
@@ -29,9 +31,13 @@ type ArticleViewProps = {
   /** The money layer's public tip terms, for the tip bar's first paint;
    * undefined when not read in time. */
   tipTerms?: PublicTerms
-  /** On a shared line's page (/p/<code>): the line chosen before paint, or
-   * the changed notice. */
+  /** On a shared line's page (/p/<code>): the line, drawn in the body and
+   * adopted by the line engine, or the changed notice above the title
+   * (server HTML). */
   shared?: SharedLanding
+  /** The body holds the shared line's mark (`markSharedLine`): a script
+   * right after it places the line at the reading line before paint. */
+  placeShared?: { nonce?: string }
 }
 
 /**
@@ -47,6 +53,8 @@ export function ArticleView({
   bodyHtml,
   readNext,
   tipTerms,
+  shared,
+  placeShared,
 }: ArticleViewProps) {
   return (
     <PushedScreen>
@@ -54,6 +62,11 @@ export function ArticleView({
       <div className="qt-page qt-read" data-width="read">
         <PushedHeader fallbackHref="/" backLabel="Back to Today" />
         <article className="qt-read__article" aria-labelledby={READ_TITLE_ID}>
+          {shared?.kind === 'changed' ? (
+            <Notice className="qt-read__shared-notice">
+              {SHARE_CHANGED_NOTICE}
+            </Notice>
+          ) : null}
           <header className="qt-read__head">
             <Heading level={1} variant="display" id={READ_TITLE_ID}>
               {article.title}
@@ -118,6 +131,12 @@ export function ArticleView({
               aria-label="Article text"
               dangerouslySetInnerHTML={{ __html: bodyHtml }}
             />
+            {placeShared ? (
+              <script
+                nonce={placeShared.nonce}
+                dangerouslySetInnerHTML={{ __html: SHARED_LINE_PLACE_SCRIPT }}
+              />
+            ) : null}
           </div>
           <footer className="qt-read__end">
             <Avatar
@@ -161,6 +180,14 @@ export function ArticleView({
         <ArticleIsland
           article={islandArticle(article)}
           tip={tipFirstPaint(article.id, tipTerms)}
+          // A shared line's page: its line, or null to open at the top.
+          landing={
+            shared
+              ? shared.kind === 'line'
+                ? shared.passage
+                : null
+              : undefined
+          }
         />
       </div>
     </PushedScreen>

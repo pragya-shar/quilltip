@@ -1265,14 +1265,19 @@ export function PaymentsEngine() {
     })
   }, [registrations, entries, recent, pair, setTipState]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Job reports move a control from sending or checking to its end.
+  // Job reports move a control from sending or checking to its end. A
+  // press refused because the price rose before its prepare ends as the
+  // price pause met at that press while tips are paused here (`onJob`).
+  // The session that moved the price reaches this engine before the
+  // prepare's answer, so the pause is current when the refusal comes.
+  const pricePaused = pausedUntil !== null
   useEffect(() => {
     setTipState((all) => {
       let changed = false
       const next = { ...all }
       for (const [id, t] of Object.entries(all)) {
         if (!awaitsJob(t.phase)) continue
-        const moved = onJob(t.phase, jobs[t.phase.requestId])
+        const moved = onJob(t.phase, jobs[t.phase.requestId], pricePaused)
         if (moved !== t.phase) {
           next[id] = { ...t, phase: moved }
           changed = true
@@ -1280,7 +1285,7 @@ export function PaymentsEngine() {
       }
       return changed ? next : all
     })
-  }, [jobs, pair, setTipState])
+  }, [jobs, pair, pricePaused, setTipState])
 
   const sendRef = useRef(send)
   sendRef.current = send

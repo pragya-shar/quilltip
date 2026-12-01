@@ -332,15 +332,23 @@ describe('a prepare priced past the floor', () => {
         Date.now()
       )
       const named = centsToBaseUnits(entry.amountCents, usd())
-      if (
-        'refused' in bounds ||
-        named < bounds.minAmount ||
-        named > bounds.maxAmount
-      )
+      if ('refused' in bounds)
         return {
           kind: 'stopped',
           reason: 'price_out_of_bounds',
           message: 'The price to sign at failed this browser’s check.',
+        }
+      if (named < bounds.minAmount)
+        return {
+          kind: 'stopped',
+          reason: 'below_limit',
+          message: 'The tip is below the least this press allows.',
+        }
+      if (named > bounds.maxAmount)
+        return {
+          kind: 'stopped',
+          reason: 'above_limit',
+          message: 'The tip is above the allowed amount.',
         }
       signed.push(entry.requestId)
       return new Promise(() => {})
@@ -370,6 +378,8 @@ describe('a prepare priced past the floor', () => {
     // Before the prepare's answer, the engine holds its price and pauses.
     expect(balance().pricePausedUntil).toBe(remembered + DAY)
     await act(async () => answer())
+    // The signer's refusal (the price rose) ends the press as the pause
+    // met at it: the bar says the pause, and the button stays off.
     await vi.waitFor(() =>
       expect(control().state).toMatchObject({
         phase: 'failed',
@@ -381,7 +391,7 @@ describe('a prepare priced past the floor', () => {
     expect(fake.sends).toHaveLength(1)
   })
 
-  it('at 1.2 times the press’s price: refused before signing, no pause, and the next press at the new price is signed', async () => {
+  it('at 1.2 times the press’s price: refused before signing as a price that rose, no pause, and the next press at the new price is signed', async () => {
     signed.length = 0
     at(TRUE_PRICE, Date.now() - 1000)
     await mountAt(TRUE_PRICE)
@@ -394,12 +404,15 @@ describe('a prepare priced past the floor', () => {
     await serverPrice(server)
     expect(balance().pricePausedUntil).toBeNull()
     await act(async () => answer())
+    // Not the pause: a refusal the next press can pass, with Try again.
     await vi.waitFor(() =>
       expect(control().state).toMatchObject({
         phase: 'failed',
-        code: 'STOPPED_price_out_of_bounds',
+        code: 'STOPPED_below_limit',
       })
     )
+    const refused = control().state
+    expect(refused.phase === 'failed' && refused.final).toBeFalsy()
     expect(signed).toHaveLength(0)
     // Within 1.5 times the remembered price: no pause, so the next press
     // is made at the new price, inside both of its own bounds.

@@ -513,7 +513,25 @@ describe('a final refusal stops tipping here from when it is shown', () => {
     expect(idle.tip).not.toHaveBeenCalled()
   })
 
-  it('goes at a sign-out or with another reader', () => {
+  it('goes at a sign-out: the same reader signed in again tips', () => {
+    act(() => paymentsStore.setSession('u1|s1'))
+    render({ live: articleState(FINAL) })
+    const idle = controller({ target: ARTICLE_TARGET })
+    render({ live: live(idle) })
+    expect(stoppedLine()?.textContent).toBe(SHORT)
+    // Signed out, then a new session of the same reader.
+    act(() => paymentsStore.setSession(null))
+    render({ live: live(idle) })
+    expect(tipStops.has(ARTICLE_ID)).toBe(false)
+    act(() => paymentsStore.setSession('u1|s3'))
+    render({ live: live(idle) })
+    expect(stoppedLine()).toBeNull()
+    act(() => vi.advanceTimersByTime(2000))
+    act(() => tipButton().click())
+    expect(idle.tip).toHaveBeenCalledTimes(1)
+  })
+
+  it('goes with another reader', () => {
     act(() => paymentsStore.setSession('u1|s1'))
     render({ live: articleState(FINAL) })
     const idle = controller({ target: ARTICLE_TARGET })

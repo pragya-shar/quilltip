@@ -53,6 +53,12 @@ export type SignTabTipDeps = {
   readerAddress: string
   /** Optional cap on a single tip, in base units. */
   maxAmount?: bigint
+  /**
+   * Optional least a single tip may name, in base units, checked after the
+   * prepare's own checks: a prepare priced far above the press's price
+   * names too little for the press.
+   */
+  minAmount?: bigint
   /** Optional: the only writer address this tip may name. */
   writer?: string
   /** Optional: the only key id this tip may be signed under. */
@@ -87,6 +93,10 @@ export type StopReason =
   /** Refused before the prepare: the price to sign at failed this
    * browser's check (lib/payments/signBounds.ts). */
   | 'price_out_of_bounds'
+  /** Refused after the prepare's own checks: the prepared amount is below
+   * the caller's `minAmount`. The price rose between the press and the
+   * prepare; a new press prices at the current price. */
+  | 'below_limit'
   /** Refused before the prepare: the price is for another token than the
    * one this build's Tab moves. */
   | 'wrong_token'
@@ -139,6 +149,7 @@ const STOP_MESSAGES: Record<StopReason, string> = {
   inconsistent: 'The prepared tip is inconsistent.',
   pair_full: 'This key reached its receipt limit for this writer.',
   above_limit: 'The tip is above the allowed amount.',
+  below_limit: 'The tip is below the least this press allows.',
   wrong_writer: 'The prepared tip names another writer.',
   wrong_key: 'The prepared tip names another key.',
   wrong_article: 'The prepared tip names another article.',
@@ -188,6 +199,10 @@ export async function signTabTip<Id extends string>(
     if (error instanceof PrepareCheckError) return stop(error.problem)
     throw error
   }
+  // After the prepare's own checks, so a malformed or mismatched prepare
+  // keeps its own reason.
+  if (deps.minAmount !== undefined && BigInt(receipt.amount) < deps.minAmount)
+    return stop('below_limit')
   const { keyId, writer } = prepared
 
   // 2. The key.

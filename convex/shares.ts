@@ -165,6 +165,9 @@ const resolvedValidator = v.union(
       title: v.string(),
       writerName: v.string(),
       href: v.string(),
+      /** The text version the line was found in: the page compares it
+       * with the body it renders. Optional: an older deployment omits it. */
+      contentVersion: v.optional(v.number()),
     }),
     passage: v.union(
       v.null(),
@@ -601,6 +604,7 @@ export const resolve = query({
       title: article.title,
       writerName: author?.name ?? article.authorName ?? username,
       href: `/${username}/${article.slug}`,
+      contentVersion: article.contentVersion ?? 0,
     }
     if (
       !text ||

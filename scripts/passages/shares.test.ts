@@ -476,6 +476,7 @@ describe('resolve', () => {
         title: 'The Ferry Timetable',
         writerName: 'Tomas Reyes',
         href: '/tomas/the-ferry-timetable',
+        contentVersion: 1,
       },
       passage: {
         passageId: (await shareRow(t, code))!.passageId,
