@@ -30,7 +30,8 @@
  *
  * Order: sign-in, the testnet guard, `PRACTICE_GRANTS_ENABLED`, the price,
  * the limits (`practiceStore.reserve`: once a day per account, a daily
- * treasury budget, a per-user window), and only then the network: the
+ * treasury budget, a daily fee budget, a per-user window), and only then
+ * the network: the
  * latest ledger (for a new key's life), readiness, the treasury key for
  * signing.
  *
@@ -108,14 +109,19 @@ export const DAY_LEDGERS = 17_280
  * Resource fee cap per grant, checked against the simulation's
  * `minResourceFee`. Measured on testnet on 30 November 2026 with the Tab of
  * the current contract set, on eight sent `grant_session` calls and 26
- * simulations: 3,503,586 for the first grant after the Tab's deploy and up to
- * 3,505,274 simulated, then 2,697,269 to 2,698,571 for each later one. Rent
- * is 86 to 99% of it: a grant writes five new persistent entries for the
+ * simulations, as the envelope's resource fee: 3,503,586 for the first grant
+ * after the Tab's deploy and up to 3,505,274 simulated, then 2,697,269 to
+ * 2,698,571 for each later one (the fees charged were 3,044,728 and 2,343,583
+ * to 2,344,714). A `grant_gift` that only registers a new key simulated at
+ * 643,291 for each of eight readers (not sent). Rent is 86 to 99% of the
+ * fee charged: a grant writes five new persistent entries for the
  * reader, each kept for 120 days (`TTL_EXTEND_TO`), and a call that finds
  * the Tab's instance under 30 days left also extends the instance and its
  * code. The cap is the highest measured figure plus about 40%, for the rent
  * rate, which changes with the network's state size. At this cap a grant
- * costs the treasury at most 0.50001 XLM (cap plus the inclusion fee).
+ * costs the treasury at most 0.50001 XLM (cap plus the inclusion fee), and
+ * that much is committed against the day's fee budget until the grant is
+ * closed (`practiceStore.reserve`).
  */
 export const GRANT_FEE_CAP = BigInt(5_000_000)
 const UNAVAILABLE = 'Practice money is not available right now.'
@@ -809,6 +815,8 @@ async function grantSteps(
     totalBudgetStroops: cfg.totalBudgetStroops.toString(),
     readerDailyStroops: cfg.readerDailyStroops.toString(),
     readerTotalStroops: cfg.readerTotalStroops.toString(),
+    dailyFeeBudgetStroops: cfg.dailyFeeBudgetStroops.toString(),
+    feeCommitStroops: (GRANT_FEE_CAP + BigInt(BASE_FEE)).toString(),
     now: Date.now(),
   })
   if ('refused' in reserved) {

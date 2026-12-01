@@ -78,6 +78,14 @@ export function practiceConfig(env: EnvLike = process.env) {
       'PRACTICE_TOTAL_BUDGET_STROOPS',
       20_000_000_000
     ),
+    /**
+     * Grant fees per UTC day, for everyone: each grant that signs commits
+     * the grant fee cap plus the inclusion fee (0.50001 XLM). Default 10 XLM.
+     */
+    dailyFeeBudgetStroops: stroops(
+      'PRACTICE_DAILY_FEE_BUDGET_STROOPS',
+      100_000_000
+    ),
     /** One reader's practice money per UTC day. Default 100 XLM. */
     readerDailyStroops: stroops('PRACTICE_READER_DAILY_STROOPS', 1_000_000_000),
     /** One reader's practice money in all, ever. Default 300 XLM. */
