@@ -1126,8 +1126,9 @@ describe('the tab lock', () => {
 
 /** Web Locks shared by the tabs of one browser: a lock is held until its
  * holder's promise settles, and a request that waits is granted then, as a
- * browser does. */
-function browserLocks() {
+ * browser does. `grantLater`: a free lock is granted after the request
+ * returns, as a browser grants it, never inside the call. */
+function browserLocks({ grantLater = false } = {}) {
   const held = new Set<string>()
   const queue: { name: string; grant: () => void }[] = []
   return () => ({
@@ -1136,6 +1137,7 @@ function browserLocks() {
       options: { ifAvailable?: boolean; signal?: AbortSignal },
       callback: (lock: unknown) => unknown
     ) {
+      if (grantLater) await Promise.resolve()
       if (held.has(name)) {
         if (options.ifAvailable) return callback(null)
         await new Promise<void>((resolve, reject) => {
@@ -1229,7 +1231,7 @@ describe('the Web Lock goes when no first tip is under way or offered', () => {
   })
 
   it('a sheet the run closed and opened again: the old body closing after the new one opened lets nothing go, and Try again goes on here', async () => {
-    const locks = browserLocks()
+    const locks = browserLocks({ grantLater: true })
     let asks = 0
     const a = rig(
       {
