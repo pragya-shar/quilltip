@@ -1,6 +1,11 @@
 'use client'
 
-import { useEffect, useState, type ReactNode } from 'react'
+import {
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import type { SignInIntent } from '@/lib/auth/intent'
 import type { Money } from '@/lib/payments/types'
 import { holdPressedLook } from '@/shell/sheets/pressedOpener'
@@ -38,6 +43,9 @@ const NONE: Pick<FirstTipBar, 'line' | 'sending' | 'opening' | 'handoff'> = {
 export type FirstTipBar = {
   /** A first tip is under way here: the bar is busy, and holds its line. */
   held: boolean
+  /** A first tip opening when the page was left (a reload): its practice
+   * money may still land, so the bar offers no "Add money" yet. */
+  giftOnWay: boolean
   /** The line to hold and hand over: the store's tip's own while held. */
   line: (shown: ChosenLine | null) => ChosenLine | null
   /** While the bar sends a handed first tip: its words, kept until Sent. */
@@ -88,12 +96,32 @@ export type FirstTipBar = {
  * (components/read/ArticleIsland.tsx); no other page imports it. Only the
  * state, the press's hold and the loading are here: the rest loads with the
  * press. */
+/** Names shared with shell/firstTip.ts (STARTED_KEY, GIFT_ON_WAY_*), kept
+ * here as text so the page's first load carries none of the store. */
+const STARTED = 'qt:first-tip:started'
+const ON_WAY_ATTR = 'data-gift-on-way'
+const ON_WAY_EVENT = 'qt:gift-on-way'
+const onWayNow = () => document.documentElement.hasAttribute(ON_WAY_ATTR)
+const onWayChanges = (listener: () => void) => {
+  window.addEventListener(ON_WAY_EVENT, listener)
+  return () => window.removeEventListener(ON_WAY_EVENT, listener)
+}
+/** A first tip was opening when this browser last left a page. */
+const startedBefore = () => {
+  try {
+    return window.localStorage.getItem(STARTED) !== null
+  } catch {
+    return false
+  }
+}
+
 function useFirstTipBar(signedOut: boolean): FirstTipBar {
   // The store's state, reported by the hand-off (mounted from the press).
   const [newcomer, setNewcomer] = useState(IDLE)
   const [parts, setParts] = useState<typeof import('./firstTipParts') | null>(
     null
   )
+  const giftOnWay = useSyncExternalStore(onWayChanges, onWayNow, () => false)
   const held =
     newcomer.phase === 'opening' ||
     newcomer.phase === 'ready' ||
@@ -109,9 +137,12 @@ function useFirstTipBar(signedOut: boolean): FirstTipBar {
   useEffect(() => {
     // Or an end said on no bar (shell/firstTip.ts): said here, once.
     const root = document.documentElement
+    // Or a first tip opening when the page was left (a reload): the store
+    // says what became of it.
     if (
       root.hasAttribute('data-figure-held') ||
-      root.hasAttribute('data-first-tip-end')
+      root.hasAttribute('data-first-tip-end') ||
+      startedBefore()
     )
       load().then(
         ([, p]) => setParts(() => p),
@@ -120,6 +151,7 @@ function useFirstTipBar(signedOut: boolean): FirstTipBar {
   }, [])
   return {
     held,
+    giftOnWay,
     ...(parts ? parts.barParts(newcomer, setNewcomer, held) : NONE),
     hold: (opener) => {
       const release = holdPressedLook(opener)

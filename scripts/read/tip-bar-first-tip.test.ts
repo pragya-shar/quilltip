@@ -191,6 +191,35 @@ afterEach(() => {
 })
 
 describe('the tip bar with the first tip on', () => {
+  it('practice money on its way after a reload: no "Add money" until the wait ends', async () => {
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const { GIFT_ON_WAY_ATTR, GIFT_ON_WAY_EVENT } =
+      await import('@/shell/firstTip')
+    const wait = (on: boolean) =>
+      act(() => {
+        if (on) document.documentElement.setAttribute(GIFT_ON_WAY_ATTR, '')
+        else document.documentElement.removeAttribute(GIFT_ON_WAY_ATTR)
+        window.dispatchEvent(new Event(GIFT_ON_WAY_EVENT))
+      })
+    wait(true)
+    render({
+      live: live(controller({ signedOut: null, unavailable: 'no-balance' })),
+    })
+    await flush()
+    const held = (
+      host.querySelector('[data-when="held"]')?.textContent ?? ''
+    ).trim()
+    wait(false)
+    await flush()
+    const after = (
+      host.querySelector('[data-when="held"]')?.textContent ?? ''
+    ).trim()
+    expect({ held, after }).toEqual({
+      held: 'Your practice money is on its way.',
+      after: 'Add money to tip $1',
+    })
+  })
+
   it('a signed-out press opens the first tip; the line stays locked while the account opens', async () => {
     render()
     await pressSignedOut()

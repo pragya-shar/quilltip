@@ -1008,16 +1008,21 @@ export function TipBar({
     (tip.unavailable === 'no-balance' || tip.blocked === 'balance')
   ) {
     // Not enough balance, before any press: a way forward, with the need.
-    held = (
-      <Button
-        variant="primary"
-        icon={TipIcon}
-        block
-        onClick={() => openAddMoney(need)}
-      >
-        {need ? `Add money to tip ${short(need).display}` : 'Add money'}
-      </Button>
-    )
+    // Practice money from a first tip left opening (a reload) may still
+    // land: no "Add money" while it may.
+    held =
+      FIRST_TIP && newcomer?.giftOnWay ? (
+        <p className="qt-read__dock-line">Your practice money is on its way.</p>
+      ) : (
+        <Button
+          variant="primary"
+          icon={TipIcon}
+          block
+          onClick={() => openAddMoney(need)}
+        >
+          {need ? `Add money to tip ${short(need).display}` : 'Add money'}
+        </Button>
+      )
   } else if (tip.blocked === 'price') {
     // No price known: no button to offer, stopped or paused or not.
     held = (
