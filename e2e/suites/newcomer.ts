@@ -7,6 +7,7 @@ export const suites: readonly FixtureSuite[] = [
     // state and failure in Chromium and WebKit, layout at 360, 390 and
     // 412 in light and dark.
     name: 'newcomer',
+    shard: 'newcomer',
     server: 'e2e/fixtures/newcomer/server.mjs',
     port: 4290,
     spec: 'e2e/newcomer.spec.ts',
@@ -18,6 +19,7 @@ export const suites: readonly FixtureSuite[] = [
     // fixture): a first tip's end said on another article, with the longest
     // names, at phone widths in Chromium and WebKit.
     name: 'newcomer-article',
+    shard: 'newcomer',
     server: 'e2e/fixtures/read/server.mjs',
     port: 4292,
     spec: 'e2e/newcomer-article.spec.ts',
