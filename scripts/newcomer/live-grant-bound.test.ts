@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getFunctionName } from 'convex/server'
+import { api } from '@/convex/_generated/api'
 import { browser, type Page } from '../add-money/stand-ins'
 
 /**
@@ -240,6 +241,83 @@ describe('the grant, when the page binds its key first', () => {
     } finally {
       held.keys = []
       held.session = null
+    }
+  })
+})
+
+describe('the grant, signed in with the session token', () => {
+  it('goes over plain HTTP with the token, never through the page client (no "Leave page?" on a reload)', async () => {
+    const { live: m } = await load()
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ status: 'success', value: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+    )
+    vi.stubGlobal('fetch', fetchImpl)
+    try {
+      const c = convexWith(async () => ({ txHash: 't' }))
+      m.joinLiveServices({
+        convex: c.convex as never,
+        signIn: vi.fn(),
+        token: () => 'session-token',
+      })
+      const answer = await m.liveServices().grantGift({ devicePublicKey: KEY })
+      const [url, init] = (
+        fetchImpl.mock.calls as unknown as [string, RequestInit][]
+      )[0]!
+      expect({
+        answer,
+        pageClient: c.convex.action.mock.calls.length,
+        url,
+        auth: (init.headers as Record<string, string>).Authorization,
+        body: JSON.parse(init.body as string),
+      }).toEqual({
+        answer: { ok: true },
+        pageClient: 0,
+        url: 'https://example.invalid/api/action',
+        auth: 'Bearer session-token',
+        body: {
+          path: getFunctionName(api.practice.grantFirst),
+          format: 'convex_encoded_json',
+          args: [{ devicePublicKey: KEY }],
+        },
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('a code the server answers over HTTP reads as through the client: waiting stays pending', async () => {
+    const { live: m } = await load()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              status: 'error',
+              errorMessage: 'Waiting',
+              errorData: { code: 'PRACTICE_PENDING', message: 'Waiting' },
+            }),
+            { status: 560, headers: { 'Content-Type': 'application/json' } }
+          )
+      )
+    )
+    try {
+      const c = convexWith(async () => ({ txHash: 't' }))
+      m.joinLiveServices({
+        convex: c.convex as never,
+        signIn: vi.fn(),
+        token: () => 'session-token',
+      })
+      const first = m.liveServices().grantGift({ devicePublicKey: KEY })
+      await new Promise((r) => setTimeout(r, 0))
+      c.ready()
+      expect(await first).toEqual({ ok: 'pending' })
+    } finally {
+      vi.unstubAllGlobals()
     }
   })
 })

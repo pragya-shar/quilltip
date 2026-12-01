@@ -17,7 +17,7 @@ import { tabConfig } from '@/lib/stellar/v2/tab/config'
 import type { SessionKeyScope } from '@/lib/stellar/v2/tab'
 import { keySupport } from '../keySupport'
 import { scopeOnThisNetwork, type ServerKeyScope } from './keyScope'
-import { passkeyMutation } from './passkeyHttp'
+import { convexHttp, passkeyMutation } from './passkeyHttp'
 import {
   NewcomerError,
   detectSupport,
@@ -42,6 +42,9 @@ export type LiveDeps = {
     provider: 'passkey',
     params: Record<string, string>
   ) => Promise<unknown>
+  /** The signed-in session's token (Convex Auth's `useAuthToken`), for the
+   * grant over plain HTTP; null while signed out. */
+  token?: () => string | null
 }
 
 let joined: LiveDeps | null = null
@@ -55,7 +58,11 @@ const joining = new Promise<LiveDeps>((resolve) => (whenJoined = resolve))
  */
 export function joinLiveServices(deps: LiveDeps) {
   // A join without signIn keeps one given before.
-  joined = { ...deps, signIn: deps.signIn ?? joined?.signIn }
+  joined = {
+    ...deps,
+    signIn: deps.signIn ?? joined?.signIn,
+    token: deps.token ?? joined?.token,
+  }
   whenJoined?.(deps)
   whenJoined = null
 }
@@ -506,7 +513,7 @@ export function liveServices(): NewcomerServices {
     },
 
     async grantGift({ devicePublicKey }): Promise<GiftResult> {
-      const { convex } = await deps()
+      const { convex, token } = await deps()
       const scope = await scopeOf()
       const key = devicePublicKey.toLowerCase()
       const hash = `grant:${devicePublicKey}`
@@ -519,7 +526,19 @@ export function liveServices(): NewcomerServices {
           if (setup && grant?.setup === setup) grant = null
         }
         try {
-          await convex.action(api.practice.grantFirst, { devicePublicKey })
+          // Over plain HTTP when the session's token is known: the page's
+          // client counts an action under way as unsaved, and a reload
+          // while the account opens would ask "Leave page?".
+          const bearer = token?.() ?? null
+          if (bearer)
+            await convexHttp(
+              convex.url,
+              'action',
+              api.practice.grantFirst,
+              { devicePublicKey },
+              bearer
+            )
+          else await convex.action(api.practice.grantFirst, { devicePublicKey })
           // Granted: the setup ends when the key is bound here.
           setup?.leave()
           done()
