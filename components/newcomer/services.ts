@@ -186,6 +186,9 @@ export interface NewcomerServices extends PracticeKeyServices {
    * 'not-ready' when that challenge is not here yet (no prompt opened),
    * 'cancelled' when the system sheet was closed. */
   signInAnyPasskey?(): Promise<OpenedAccount>
+  /** Asks for the challenge of a sign-in bound to this passkey, so its
+   * later tap opens the prompt at once. No prompt. */
+  readySignIn?(credentialId: string): void
   /** After the account's deploy failed with no retry left: asks the
    * server to deploy it once more (no prompt). */
   retryAccount?(): Promise<void>

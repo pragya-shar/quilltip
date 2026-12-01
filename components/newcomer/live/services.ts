@@ -434,6 +434,10 @@ export function liveServices(): NewcomerServices {
 
     nearbyPhone: () => nearby,
 
+    readySignIn(credentialId) {
+      boundFlow(credentialId)
+    },
+
     signInAnyPasskey(): Promise<OpenedAccount> {
       const flow = anyFlow()
       // The system prompt: the first thing this call does.
@@ -545,9 +549,6 @@ export function liveServices(): NewcomerServices {
           return { ok: true }
         } catch (error) {
           const code = codeOf(error)
-          // A fresh sign-in is asked for: its passkey challenge is asked
-          // for now, so the sheet's sign-in opens the prompt in its tap.
-          if (code === 'SIGN_IN_AGAIN') anyFlow()
           if (code && WAITING.has(code)) {
             // The grant may still land: the setup is kept for the next
             // ask. While the account is still setting up, the next ask

@@ -565,7 +565,8 @@ export default function FirstTipBody({
         view.reason === 'empty' ||
         view.reason === 'not-passkey' ||
         view.reason === 'refused' ||
-        view.reason === 'account-in-use'
+        view.reason === 'account-in-use' ||
+        view.reason === 'other-account'
       )
         return (
           <div className="qt-newcomer" data-view="refused">
