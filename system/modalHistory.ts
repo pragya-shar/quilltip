@@ -136,8 +136,11 @@ export function createModalHistory(port: HistoryPort) {
     /** The browser's entry changed address in place, as the same page view. */
     renamed(from: string, to: string) {
       if (from === to) return
+      // Only remembered for Back: a closed entry keeps the address it was
+      // closed at, so a sheet that opens after the rename adds its own
+      // entry, and Back from a page reached after it still lands on the
+      // renamed address before the page under the sheets.
       renamedFrom.set(to, from)
-      if (onClosed === from) onClosed = to
     },
     /** The page loaded (a reload) on this entry. */
     settle() {

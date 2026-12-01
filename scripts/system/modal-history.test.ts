@@ -242,14 +242,14 @@ describe('an address changed in place under a sheet', () => {
     expect(b.here().href).toBe('/before')
   })
 
-  it('a sheet opened again on the renamed closed entry takes it over', () => {
+  it('a sheet opened after a rename adds its own entry', () => {
     const b = browser({ href: '/write/l-1' })
     const log: string[] = []
-    modal(b, log, 'publish').close()
+    modal(b, log, 'sign-in').close()
     b.rename('/write/k1')
     const length = b.length()
     modal(b, log, 'publish')
-    expect(b.length()).toBe(length)
+    expect(b.length()).toBe(length + 1)
     expect(modalClosed(b.here().state)).toBe(false)
   })
 })
