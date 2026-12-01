@@ -170,23 +170,51 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
   })
 
   it('the account was made, signed in here, and no grant was asked (a reload as the account opened): not sent, not charged, no "on its way", and the press starts the first tip signed in', async () => {
-    // Pressed signed out; the page went away before its account signed in
-    // there, so the record has no reader yet.
+    // Pressed signed out; this tab then sees the session its passkey step
+    // made, while the tip opens; the page goes away before the grant.
     const before = await page()
     before.firstTipWriter.set(opening())
+    await signIn(before, 'reader-1')
     const after = await page('reader-1')
-    const kept = JSON.parse(record() ?? 'null') as { user?: string } | null
     expect({
       restored: after.firstTip.get(),
       onWay: onWay(),
       unasked: document.documentElement.hasAttribute(after.GIFT_UNASKED_ATTR),
-      boundTo: kept?.user,
-    }).toEqual({
-      restored: NOT_SENT,
-      onWay: false,
-      unasked: true,
-      boundTo: 'reader-1',
-    })
+    }).toEqual({ restored: NOT_SENT, onWay: false, unasked: true })
+  })
+
+  it('a shared device: a record pressed signed out whose tab never saw its session tells the next reader nothing', async () => {
+    // A presses signed out and closes the tab before any session.
+    const before = await page()
+    before.firstTipWriter.set(opening())
+    // B signs in on this browser within the ten minutes.
+    const asB = await page('reader-2')
+    expect({
+      state: asB.firstTip.get().phase,
+      onWay: onWay(),
+      unasked: document.documentElement.hasAttribute(asB.GIFT_UNASKED_ATTR),
+      record: record(),
+    }).toEqual({ state: 'idle', onWay: false, unasked: false, record: null })
+  })
+
+  it("a signed-in start from that reloaded page keeps the first press's time: a second reload does not extend the window", async () => {
+    const before = await page()
+    before.firstTipWriter.set(opening())
+    await signIn(before, 'reader-1')
+    vi.advanceTimersByTime(4 * 60_000)
+    const after = await page('reader-1')
+    // The bar's press starts the first tip signed in: a new tip opens.
+    after.firstTipWriter.set(opening('run-2'))
+    const kept = JSON.parse(record() ?? 'null') as { at?: number } | null
+    vi.advanceTimersByTime(7 * 60_000)
+    // Reloaded again before its grant: the window ended with the first
+    // press's ten minutes.
+    const again = await page('reader-1')
+    expect({
+      at: kept?.at,
+      state: again.firstTip.get().phase,
+      unasked: document.documentElement.hasAttribute(again.GIFT_UNASKED_ATTR),
+    }).toEqual({ at: Date.now() - 11 * 60_000, state: 'idle', unasked: false })
   })
 
   it('a sign-out deletes a record from before sign-in: the next reader is told nothing', async () => {

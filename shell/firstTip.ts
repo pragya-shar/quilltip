@@ -217,6 +217,11 @@ function forgetStarted(id?: string) {
  * first opening, so one dropped for another reader is never made again. */
 let recordedId: string | null = null
 
+/** A reloaded page's account whose grant was never asked: the time of the
+ * press that made it. A signed-in start from it keeps that time, so the
+ * server's window is never extended by a second reload. */
+let unaskedFrom: { at: number; user: string } | null = null
+
 /** The record, if it is still this reader's: a record whose known reader is
  * not the one signed in now (a sign-out and another sign-in, in this tab or
  * another) is dropped, never relabeled. A record with no reader yet takes
@@ -241,11 +246,14 @@ function noteStarted(next: FirstTipState) {
   if (next.id !== recordedId) {
     recordedId = next.id
     paymentsStore.readSession()
+    const now = reader()
+    const carried =
+      unaskedFrom && now === unaskedFrom.user ? unaskedFrom.at : null
     writeStarted({
       id: next.id,
       articleId: next.articleId,
-      at: Date.now(),
-      user: reader(),
+      at: carried ?? Date.now(),
+      user: now,
       ...(next.about ? { about: next.about } : {}),
     })
     return
@@ -289,6 +297,8 @@ function giftOnWay(
   if (giftTimer) clearTimeout(giftTimer)
   giftTimer = null
   giftFor = on ? user : null
+  // The unasked account's press time goes with its mark.
+  if (!on) unaskedFrom = null
   if (typeof document === 'undefined') return
   const root = document.documentElement
   root.removeAttribute(GIFT_ON_WAY_ATTR)
@@ -317,6 +327,11 @@ export function endGiftWait() {
 // record were the last reader's.
 paymentsStore.subscribe(() => {
   if (giftTimer && reader() !== giftFor) endGiftWait()
+  // This tab's own tip, still opening, sees the session its passkey step
+  // made: the record is that reader's from now (a known reader that
+  // changes drops it instead).
+  const state = firstTipState.get()
+  if (state.phase === 'opening' && state.id === recordedId) noteReader(state.id)
 })
 
 /** Whether another tab of this browser is working on a first tip now: it
@@ -363,14 +378,11 @@ async function restoreStarted() {
   paymentsStore.readSession()
   const now = reader()
   const age = Date.now() - started.at
-  // A record from before its account signed in here speaks to the reader
-  // signed in now: every sign-out deletes it, so no other reader finds it.
-  // A reader's record speaks only to that reader.
-  if (
-    (started.user !== null && started.user !== now) ||
-    age < 0 ||
-    age > GIFT_WAIT_MS
-  ) {
+  // A record speaks only to its own reader. One with no reader (pressed
+  // signed out; the page went away before its passkey step's session was
+  // seen here) speaks only to a signed-out page: on a shared device the
+  // next person signed in is not told of it.
+  if (started.user !== now || age < 0 || age > GIFT_WAIT_MS) {
     forgetStarted(started.id)
     return
   }
@@ -381,8 +393,6 @@ async function restoreStarted() {
     reader() !== now
   )
     return
-  // Bound to its reader once known.
-  if (started.user === null && now) writeStarted({ ...started, user: now })
   set({
     phase: 'refused',
     id: started.id,
@@ -402,7 +412,8 @@ async function restoreStarted() {
   // Signed in, and no grant was sent: nothing can land, and the account may
   // still take its first grant (the server's window, from the press). The
   // bar's press starts it here, signed in: the grant, then the tip.
-  else if (now && started.askedAt === undefined)
+  else if (now && started.askedAt === undefined) {
+    unaskedFrom = { at: started.at, user: now }
     giftOnWay(
       true,
       started.at + GIFT_WAIT_MS - Date.now(),
@@ -410,6 +421,7 @@ async function restoreStarted() {
       started.id,
       GIFT_UNASKED_ATTR
     )
+  }
   // Signed out: the end is said once.
   else forgetStarted(started.id)
 }
