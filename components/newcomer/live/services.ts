@@ -132,15 +132,13 @@ export function liveServices(): NewcomerServices {
   // ask for the same key sends through it again (the server answers the
   // same grant), never a second key.
   let grant: { key: string; maxTime: number; setup: KeySetup } | null = null
-  /** The price at the first tip's press, USD per XLM, as the server cached
-   * it (the same cache the balance session prices tips with). */
-  let pressPrice: Promise<number | null> | null = null
-  const notePress = () => {
-    pressPrice = deps()
+  /** XLM's price in USD now, as the server caches it (the same cache the
+   * balance session prices tips with); null when it cannot be read. */
+  const notePress = (): Promise<number | null> =>
+    deps()
       .then(({ convex }) => convex.query(api.xlmPrice.getCachedXlmPrice, {}))
       .then((price) => (price && price.priceUsd > 0 ? price.priceUsd : null))
       .catch(() => null)
-  }
   const passkeyConvex = {
     mutation: async (fn: never, args: Record<string, string>) => {
       const { convex } = await deps()
@@ -284,9 +282,6 @@ export function liveServices(): NewcomerServices {
       // The system prompt: the first thing this call does.
       const started = flow.run()
       if (!started) return Promise.reject(new NewcomerError('expired'))
-      // The price this tip is offered at: the reader's press, after the
-      // prompt started.
-      notePress()
       return started.then((result): CreatedPasskey => {
         if (result.ok || result.failure.kind === 'unknown')
           return { passkey: { result, flow } satisfies Made }
@@ -384,8 +379,6 @@ export function liveServices(): NewcomerServices {
     },
 
     notePress,
-
-    pressPriceUsd: async () => (pressPrice ? await pressPrice : null),
 
     async deviceKey() {
       const scope = await scopeOf()

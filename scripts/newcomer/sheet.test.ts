@@ -56,6 +56,8 @@ const answer = {
 const services: NewcomerServices = {
   support: () => answer.support(),
   prepare: () => answer.prepare(),
+  // XLM's price at the press, USD.
+  notePress: async () => 0.12,
   createPasskey: async () => ({ passkey: 'pk' }),
   openAccount: () => answer.openAccount(),
   deviceKey: async () => ({ publicKey: 'dev', extractable: false }),

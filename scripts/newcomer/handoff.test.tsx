@@ -20,6 +20,7 @@ const lineTwo = { text: 'Line two.', startOffset: 20, endOffset: 29 }
 const amount = { cents: 100, display: '$1.00', short: '$1' }
 const ready = {
   phase: 'ready' as const,
+  priceUsd: 0.12,
   id: 'first-tip-1',
   articleId: 'a1',
   passage: lineOne,
@@ -102,6 +103,32 @@ describe('the hand-off', () => {
       )?.text,
       store: firstTip.get().phase,
     }).toEqual({ sends: 1, line: 'Line one.', store: 'handed' })
+  })
+
+  it('sends at the price of its press, and never without one', async () => {
+    const m = mount()
+    await m.render()
+    await act(async () => firstTipWriter.set(ready))
+    await settle()
+    await m.render()
+    await settle()
+    const price = (m.props.send as ReturnType<typeof vi.fn>).mock.calls[0]?.[1]
+    firstTipWriter.set({ phase: 'idle' })
+    const unpriced = { ...ready, id: 'first-tip-2' } as Record<string, unknown>
+    delete unpriced.priceUsd
+    await act(async () => firstTipWriter.set(unpriced as never))
+    await settle()
+    await m.render()
+    await settle()
+    expect({
+      price,
+      sends: (m.props.send as ReturnType<typeof vi.fn>).mock.calls.length,
+      store: firstTip.get(),
+    }).toMatchObject({
+      price: 0.12,
+      sends: 1,
+      store: { phase: 'refused', notSent: true, unconfirmed: true },
+    })
   })
 
   it('tipping off on the bar: a taken tip is left to its send, whoever asks', async () => {

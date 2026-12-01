@@ -124,6 +124,11 @@ export default function FirstTipHandoff({
     }
     if (!sendable) return
     const { id, note, priceUsd } = newcomer
+    // No press price: never handed, nothing signed; it ends as not sent.
+    if (!priceUsd) {
+      void store.then((firstTip) => firstTip.endedOff(id))
+      return
+    }
     void store.then((firstTip) => {
       // False when the store let it go, or an earlier run took it.
       if (!firstTip.handed(id)) return

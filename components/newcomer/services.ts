@@ -155,13 +155,11 @@ export interface NewcomerServices extends PracticeKeyServices {
    * flow signs in with this passkey. Never 'network' once a passkey
    * exists: a later press would make no new passkey. */
   createPasskey(prepared: Prepared['create']): Promise<CreatedPasskey>
-  /** The press of a first tip with no passkey to make (a signed-in
-   * start): its price is noted, as createPasskey notes it for its own
-   * press. Optional. */
-  notePress?(): void
-  /** The price the first tip's press was made at, USD per XLM, or null
-   * when it is not known: the bar's send is judged against it. Optional. */
-  pressPriceUsd?(): Promise<number | null>
+  /** XLM's price in USD at a press that can lead to a handed tip (the
+   * passkey press, a signed-in start, Try again), read at once; null when
+   * it cannot be read. The bar's send is judged against it, and a tip
+   * with none is never handed. */
+  notePress(): Promise<number | null>
   /** Sends the registration once and signs the new account in (the
    * payments store binds to its session); asks for the deploy without
    * waiting for it. The flow keeps one call in flight. 'network' means the

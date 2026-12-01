@@ -287,7 +287,12 @@ describe('the tip bar with the first tip on', () => {
     })
     render({ live: live(signedIn) })
     await act(async () =>
-      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+      firstTipWriter.set({
+        ...opening,
+        phase: 'ready',
+        priceUsd: 0.12,
+        account: 'user-new',
+      })
     )
     await flush()
     render({ live: live(signedIn) })
@@ -324,7 +329,9 @@ describe('the tip bar with the first tip on', () => {
     await flush()
     reading.value = { auth: 'signed-in', available: null, status: 'loading' }
     render({ live: live(controller({ signedOut: null, ready: false })) })
-    await act(async () => firstTipWriter.set({ ...opening, phase: 'ready' }))
+    await act(async () =>
+      firstTipWriter.set({ ...opening, phase: 'ready', priceUsd: 0.12 })
+    )
     await flush()
     const at = async (ms: number) => {
       await act(async () => vi.advanceTimersByTime(ms))
@@ -347,7 +354,9 @@ describe('the tip bar with the first tip on', () => {
     reading.value = { auth: 'signed-in', available: null, status: 'loading' }
     // Signed in, the controller not ready yet (no balance): it waits.
     render({ live: live(controller({ signedOut: null, ready: false })) })
-    await act(async () => firstTipWriter.set({ ...opening, phase: 'ready' }))
+    await act(async () =>
+      firstTipWriter.set({ ...opening, phase: 'ready', priceUsd: 0.12 })
+    )
     await flush()
     expect(dockText()).toContain('Sending')
     expect(dockText()).toContain('Opening your account')
@@ -386,7 +395,12 @@ describe('the tip bar with the first tip on', () => {
     const signedIn = controller({ signedOut: null })
     render({ live: live(signedIn) })
     await act(async () =>
-      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+      firstTipWriter.set({
+        ...opening,
+        phase: 'ready',
+        priceUsd: 0.12,
+        account: 'user-new',
+      })
     )
     await flush()
     expect(signedIn.tip).not.toHaveBeenCalled()
@@ -427,7 +441,12 @@ describe('tipping goes off on the bar while a first tip is under way', () => {
     reading.value = { auth: 'signed-in', available: null, status: 'ready' }
     const off = paused({ signedOut: null })
     await act(async () =>
-      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+      firstTipWriter.set({
+        ...opening,
+        phase: 'ready',
+        priceUsd: 0.12,
+        account: 'user-new',
+      })
     )
     render({ live: live(off) })
     await flush()
@@ -455,7 +474,12 @@ describe('tipping goes off on the bar while a first tip is under way', () => {
     } as never
     const on = controller({ signedOut: null, target })
     await act(async () =>
-      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+      firstTipWriter.set({
+        ...opening,
+        phase: 'ready',
+        priceUsd: 0.12,
+        account: 'user-new',
+      })
     )
     render({ live: live(on), passage: null })
     await flush()
@@ -715,7 +739,12 @@ describe('a bar drawn while a first tip is under way', () => {
     })
     render({ live: live(signedIn) })
     await act(async () =>
-      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+      firstTipWriter.set({
+        ...opening,
+        phase: 'ready',
+        priceUsd: 0.12,
+        account: 'user-new',
+      })
     )
     await flush()
     render({ live: live(signedIn) })
@@ -744,7 +773,12 @@ describe('a bar drawn while a first tip is under way', () => {
       } as never,
     })
     await act(async () =>
-      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+      firstTipWriter.set({
+        ...opening,
+        phase: 'ready',
+        priceUsd: 0.12,
+        account: 'user-new',
+      })
     )
     render({ live: live(signedIn), passage: null })
     await flush()
@@ -774,7 +808,12 @@ describe('a bar drawn while a first tip is under way', () => {
     // Not this article's tip: the bar is not held for it.
     const held = locks.at(-1) ?? false
     await act(async () =>
-      firstTipWriter.set({ ...elsewhere, phase: 'ready', account: 'user-new' })
+      firstTipWriter.set({
+        ...elsewhere,
+        phase: 'ready',
+        priceUsd: 0.12,
+        account: 'user-new',
+      })
     )
     await flush()
     await act(async () => vi.advanceTimersByTime(30_000))
@@ -803,7 +842,12 @@ describe('an end with no article bar to say it', () => {
   const toasts = () => toastStore.get().map((t) => t.title)
   const endReady = async () => {
     await act(async () =>
-      firstTipWriter.set({ ...elsewhere, phase: 'ready', account: 'user-new' })
+      firstTipWriter.set({
+        ...elsewhere,
+        phase: 'ready',
+        priceUsd: 0.12,
+        account: 'user-new',
+      })
     )
     await act(async () => vi.advanceTimersByTime(30_000))
     await flush()

@@ -187,6 +187,11 @@ export function createFlow(deps: Deps) {
    * asks for the gift with no passkey. */
   let signedInStart = false
   let preparedAt = 0
+  /** XLM's price at the last press that can lead to a handed tip. */
+  let runPrice: Promise<number | null> = Promise.resolve(null)
+  const notePrice = () => {
+    runPrice = services.notePress().catch(() => null)
+  }
   let stopRefresh: (() => void) | null = null
   let stopDispose: (() => void) | null = null
   let stopLetGo: (() => void) | null = null
@@ -271,7 +276,27 @@ export function createFlow(deps: Deps) {
       articleId: intent.articleId,
     })
   }
-  const barReady = (priceUsd: number | null = null) => {
+  /** The ready tip has no press price: it ends now, unsent, with nothing
+   * signed ("The tip was not sent. You were not charged."). */
+  const barUnpriced = () => {
+    stopTimer?.()
+    stopLimit?.()
+    barWaiting = false
+    if (!intent || barEnded()) return
+    firstTipWriter.set({
+      phase: 'refused',
+      id: tipId(),
+      articleId: intent.articleId,
+      notSent: true,
+      unconfirmed: true,
+      about: {
+        amount: intent.amount.short ?? intent.amount.display,
+        writer: intent.writer,
+        title: intentTitle,
+      },
+    })
+  }
+  const barReady = (priceUsd: number) => {
     stopTimer?.()
     stopLimit?.()
     barWaiting = false
@@ -290,7 +315,7 @@ export function createFlow(deps: Deps) {
       // The user the account opened as, or the signed-in reader who
       // pressed: never whoever this page's session is by then.
       account: accountUser,
-      ...(priceUsd ? { priceUsd } : {}),
+      priceUsd,
       about: {
         amount: intent.amount.short ?? intent.amount.display,
         writer: intent.writer,
@@ -430,6 +455,8 @@ export function createFlow(deps: Deps) {
   /** After the passkey: the account, then the gift. */
   const runGrant = async (id: number) => {
     const startedAt = now()
+    // The price noted at the press that started this run.
+    const pressPrice = runPrice
     try {
       await openTheAccount()
       if (id !== runId) return
@@ -480,10 +507,15 @@ export function createFlow(deps: Deps) {
         // This browser now holds the practice money's key.
         giftMark.set(services.account())
         // The press's price goes with the tip: the bar's send is judged
-        // against it, never against the price now.
-        const priceUsd = await services.pressPriceUsd?.().catch(() => null)
+        // against it, never against the price now. With none known, the
+        // tip is never handed: not sent, not charged, the account ready.
+        const priceUsd = await pressPrice.catch(() => null)
         if (id !== runId) return
-        barReady(priceUsd ?? null)
+        if (!priceUsd) {
+          barUnpriced()
+          return
+        }
+        barReady(priceUsd)
         return
       }
       barRefused()
@@ -716,7 +748,7 @@ export function createFlow(deps: Deps) {
       if (signedInStart) {
         // Signed in already: no passkey, only the gift, then the tip, for
         // the reader who pressed, at the price of this press.
-        services.notePress?.()
+        notePrice()
         accountUser = deps.sessionUser?.() ?? null
         run = { mode, gift, perTip }
         runId += 1
@@ -730,6 +762,8 @@ export function createFlow(deps: Deps) {
       }
       // The system prompt: first, with nothing awaited before it.
       const making = services.createPasskey(prepared.create)
+      // This press's price, right after its prompt started.
+      notePrice()
       set({ name: 'prompting' })
       // The bar's account slot and figures wait from this press.
       firstTipWriter.pressing(true)
@@ -808,6 +842,8 @@ export function createFlow(deps: Deps) {
      * second passkey for the same try.
      */
     retry() {
+      // Try again is a press of its own: its run is judged at its price.
+      notePrice()
       if (
         view.name !== 'account-failed' &&
         view.name !== 'refused' &&

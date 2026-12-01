@@ -463,44 +463,30 @@ describe('the start, after a sheet closed', () => {
   })
 })
 
-describe('the price a first tip was offered at', () => {
-  it('is the price at the press, kept when the price moves while the account opens', async () => {
+describe("XLM's price at a press", () => {
+  it('is read at the press, as the server caches it', async () => {
     const m = await load()
-    cachedUsd = 0.123271
+    cachedUsd = 0.2
     const c = convexWith({ grantFirst: async () => ({}) })
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
-    const live = m.liveServices()
-    expect(await live.pressPriceUsd?.()).toBeNull()
-    const prepared = await live.prepare()
-    const register = flows.find((f) => f.kind === 'register')!
-    register.run.mockResolvedValueOnce({ ok: true, credentialId: 'cred-1' })
-    const made = await live.createPasskey(prepared.create)
-    // "Opening your account", +4 s: the price moves three times over.
-    cachedUsd = 0.123271 * 3
-    await live.openAccount(made)
-    await live.deviceKey()
+    const pressed = m.liveServices().notePress()
     try {
-      expect(await live.pressPriceUsd?.()).toBe(0.123271)
+      expect(await pressed).toBe(0.2)
     } finally {
       cachedUsd = 0.123271
     }
   })
 
-  it('a signed-in start notes its own press', async () => {
+  it('is null when it cannot be read: no tip is handed without it', async () => {
     const m = await load()
-    cachedUsd = 0.2
     const c = convexWith({ grantFirst: async () => ({}) })
+    c.convex.query.mockImplementation(async (fn: unknown) => {
+      if (getFunctionName(fn as never).includes('getCachedXlmPrice'))
+        throw new Error('fetch failed')
+      return null
+    })
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
-    const live = m.liveServices()
-    live.notePress?.()
-    // The price is asked for at once; it moves after.
-    await new Promise((r) => setTimeout(r, 0))
-    cachedUsd = 0.6
-    try {
-      expect(await live.pressPriceUsd?.()).toBe(0.2)
-    } finally {
-      cachedUsd = 0.123271
-    }
+    expect(await m.liveServices().notePress()).toBeNull()
   })
 })
 
