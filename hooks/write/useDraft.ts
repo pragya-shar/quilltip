@@ -23,7 +23,8 @@ import {
 } from '@/lib/drafts/session'
 import { CONVEX_MUTATION_TIMEOUT_MS } from '@/lib/convexMutationWithTimeout'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
-import { replaceAddressInView } from '@/shell/address'
+import { isLeaving, whenSettled } from '@/shell/address'
+import { replaceAddressInView } from '@/shell/renameAddress'
 import { makeAccountPort } from './accountPort'
 
 export type DraftAddress =
@@ -149,10 +150,25 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   // signing in later is passed on below, never a second session for the
   // same draft (two sessions would each create the draft in the account).
   const openedFor = useRef<string | null>(null)
+  const [settled, setSettled] = useState(0)
   useEffect(() => {
     if (auth.loading || openedFor.current === addressKey) return
+    // A navigation is under way (Back, a link): the address bar may name
+    // the entry the person is going to, not this page. Open when it ends,
+    // if this page is still drawn: it was cancelled, or it arrived here.
+    if (isLeaving()) {
+      // Not when the page opened meanwhile by another way: a re-run then
+      // would cancel that open.
+      whenSettled(() => {
+        if (openedFor.current !== addressKey) setSettled((n) => n + 1)
+      })
+      return
+    }
     openedFor.current = addressKey
     let cancelled = false
+    // Read now, before any wait: a Back during the wait would show the
+    // previous entry's address to this page as it leaves.
+    const target = addressInBar(address, window.location.pathname)
     void (async () => {
       const store = await writeStore()
       const opened = await DraftSession.open(
@@ -169,10 +185,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
           // leaving too, so the desk never sends it a second time.
           hold: holdOpen,
         },
-        openTarget(
-          addressInBar(address, window.location.pathname),
-          newId.current
-        )
+        openTarget(target, newId.current)
       )
       if (cancelled) {
         void opened.close()
@@ -188,7 +201,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     }
     // Opens once per address; sign-in and sign-out are passed on below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [addressKey, auth.loading])
+  }, [addressKey, auth.loading, settled])
 
   // Sign-in and sign-out while the draft is open. Signing out stores the
   // draft on this device at once.

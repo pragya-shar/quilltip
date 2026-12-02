@@ -112,7 +112,7 @@ describe('a resumed intent', () => {
 
 describe('a page that renames its own address in place', () => {
   // Write opens at /write/new and gives the draft its address without the
-  // router (shell/address.ts): the router's path stays /write/new.
+  // router (shell/renameAddress.ts): the router's path stays /write/new.
   const draft = '/write/l-0b8a2c4e-5f61-4a7b-9c3d-2e1f0a9b8c7d'
 
   it('the intent saved at the address is taken there, whatever the router says', async () => {
