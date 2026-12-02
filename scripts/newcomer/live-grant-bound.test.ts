@@ -313,6 +313,176 @@ describe("the grant's send", () => {
   })
 })
 
+describe("each guard of the run's reader", () => {
+  const waitingAnswer = () =>
+    Object.assign(new Error('PRACTICE_PENDING'), {
+      data: { code: 'PRACTICE_PENDING', message: 'Waiting' },
+    })
+
+  it("the bearer sent is the one read at the ask's start, never a later token of the same reader", async () => {
+    const { live: m } = await load()
+    const tokens = [
+      readerToken('reader-1', 's1'),
+      readerToken('reader-1', 's2'),
+    ]
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ status: 'success', value: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+    )
+    vi.stubGlobal('fetch', fetchImpl)
+    try {
+      const c = convexWith(async () => ({ txHash: 't' }))
+      m.joinLiveServices({
+        convex: c.convex as never,
+        signIn: vi.fn(),
+        token: () => tokens.shift() ?? readerToken('reader-1', 's3'),
+      })
+      await m.liveServices().grantGift({ devicePublicKey: KEY })
+      const [, init] = (
+        fetchImpl.mock.calls as unknown as [string, RequestInit][]
+      )[0]!
+      expect((init.headers as Record<string, string>).Authorization).toBe(
+        `Bearer ${readerToken('reader-1', 's1')}`
+      )
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("a token naming another reader than the run's (the page's token lagging behind a sign-in): nothing is sent", async () => {
+    const { live: m } = await load()
+    const c = convexWith(async () => ({ txHash: 't' }))
+    m.joinLiveServices({
+      convex: c.convex as never,
+      signIn: vi.fn(),
+      token: () => readerToken('reader-2'),
+    })
+    const sent = vi.fn()
+    const answer = await m
+      .liveServices()
+      .grantGift({ devicePublicKey: KEY, sent, reader: 'reader-1' })
+    expect({
+      answer,
+      requests: c.convex.action.mock.calls.length,
+      sent: sent.mock.calls.length,
+    }).toEqual({ answer: { ok: 'pending' }, requests: 0, sent: 0 })
+  })
+
+  it("two asks of one run on one setup (the second while the first is in flight): both go, one after the other on the reader's lock, with one note of the key", async () => {
+    const { live: m } = await load()
+    let answerFirst: () => void = () => {}
+    let n = 0
+    const c = convexWith(async () => {
+      n += 1
+      if (n === 1) await new Promise<void>((r) => (answerFirst = r))
+      return { txHash: 't' }
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const first = live.grantGift({ devicePublicKey: KEY })
+    await vi.waitFor(() => expect(c.convex.action).toHaveBeenCalledTimes(1))
+    const second = live.grantGift({ devicePublicKey: KEY })
+    await vi.waitFor(() => expect(c.convex.action).toHaveBeenCalledTimes(2))
+    answerFirst()
+    const { sentKeyRequests } = await import('@/lib/addMoney/keyRequests')
+    expect({
+      first: await first,
+      second: await second,
+      notes: sentKeyRequests('CTAB', 'CREADER', pages.current!.storage).filter(
+        (r) => r.hash.startsWith('grant:')
+      ).length,
+    }).toEqual({ first: { ok: true }, second: { ok: true }, notes: 1 })
+  })
+
+  it("an ask for another reader than the one signed in, its key's note already there (a reload): nothing is sent", async () => {
+    const { live: first } = await load()
+    const c1 = convexWith(async () => {
+      throw waitingAnswer()
+    })
+    first.joinLiveServices({ convex: c1.convex as never, signIn: vi.fn() })
+    const sentOnce = first.liveServices().grantGift({ devicePublicKey: KEY })
+    await new Promise((r) => setTimeout(r, 0))
+    c1.ready()
+    await sentOnce
+    // The page is opened again with the note kept.
+    const storage = pages.current!.storage
+    pages.current!.close()
+    pages.current = { ...browser().open(), storage }
+    const { live: after } = await load()
+    const c2 = convexWith(async () => ({ txHash: 't' }))
+    after.joinLiveServices({ convex: c2.convex as never, signIn: vi.fn() })
+    const answer = await after
+      .liveServices()
+      .grantGift({ devicePublicKey: KEY, reader: 'reader-2' })
+    expect({ answer, requests: c2.convex.action.mock.calls.length }).toEqual({
+      answer: { ok: 'pending' },
+      requests: 0,
+    })
+  })
+
+  it('an ask for another reader than the one signed in, no note yet: no key setup is opened and nothing is sent', async () => {
+    const { live: m } = await load()
+    const c = convexWith(async () => ({ txHash: 't' }))
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const answer = await m
+      .liveServices()
+      .grantGift({ devicePublicKey: KEY, reader: 'reader-2' })
+    const { SETUP_RECORD_PREFIX } =
+      await import('@/lib/addMoney/keyReservation')
+    const storage = pages.current!.storage
+    const opened = Array.from({ length: storage.length }, (_, i) =>
+      storage.key(i)
+    ).filter((k) => k?.startsWith(SETUP_RECORD_PREFIX))
+    expect({
+      answer,
+      requests: c.convex.action.mock.calls.length,
+      opened,
+    }).toEqual({ answer: { ok: 'pending' }, requests: 0, opened: [] })
+  })
+
+  it('the key step for another reader than the one signed in: no key is made', async () => {
+    const { live: m } = await load()
+    const c = convexWith(async () => ({ txHash: 't' }))
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const { deviceKeyFor } = await import('@/lib/addMoney/deviceKey')
+    vi.mocked(deviceKeyFor).mockClear()
+    const answer = await m
+      .liveServices()
+      .deviceKey({ reader: 'reader-2' })
+      .then(
+        () => 'a key',
+        (error: { kind?: string }) => error.kind
+      )
+    expect({
+      answer,
+      keysMade: vi.mocked(deviceKeyFor).mock.calls.length,
+    }).toEqual({ answer: 'network', keysMade: 0 })
+  })
+
+  it('the key step for another reader, its kept key held here: the kept key is not handed out', async () => {
+    const { live: first } = await load()
+    const c1 = convexWith(async () => {
+      throw waitingAnswer()
+    })
+    first.joinLiveServices({ convex: c1.convex as never, signIn: vi.fn() })
+    const sentOnce = first.liveServices().grantGift({ devicePublicKey: KEY })
+    await new Promise((r) => setTimeout(r, 0))
+    c1.ready()
+    await sentOnce
+    const answer = await first
+      .liveServices()
+      .deviceKey({ reader: 'reader-2' })
+      .then(
+        (k) => k.publicKey,
+        (error: { kind?: string }) => error.kind
+      )
+    expect(answer).toBe('network')
+  })
+})
+
 describe('a late ask sends nothing', () => {
   /** This page and another tab of the same browser, which holds the
    * reader's key lock until it is thawed: the grant's setup waits on it. */

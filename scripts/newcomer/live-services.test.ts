@@ -605,6 +605,62 @@ describe('the signed-in account, on every load', () => {
     }
   })
 
+  describe('the key registration acts only for its own reader', () => {
+    async function keyed() {
+      const m = await load()
+      const { paymentsStore } = await import('@/lib/payments/store')
+      paymentsStore.setSession('user-a|s1')
+      held.keys = [{ info: { publicKey: KEY } }]
+      balanceSession = {
+        devices: [
+          {
+            keyId: 1,
+            publicKey: KEY,
+            granted: true,
+            revoked: false,
+            validUntilLedger: 1060,
+          },
+        ],
+        ledger: { sequence: 1000, closedAt: Date.now() },
+      }
+      const c = convexWith({ grantFirst: async () => ({}) })
+      m.joinLiveServices({ convex: c.convex as never })
+      const { deviceKeyFor } = await import('@/lib/addMoney/deviceKey')
+      return { live: m.liveServices(), c, paymentsStore, deviceKeyFor }
+    }
+    afterEach(() => {
+      held.keys = []
+      balanceSession = null
+    })
+
+    it('another reader signs in while its new key is made: no renewal challenge and nothing sent', async () => {
+      const { live, c, paymentsStore, deviceKeyFor } = await keyed()
+      vi.mocked(deviceKeyFor).mockImplementationOnce(async () => {
+        paymentsStore.setSession('user-b|s2')
+        return { publicKey: 'ab'.repeat(32), extractable: false }
+      })
+      const answer = await live.registerGiftKey({ reader: 'user-a' })
+      expect({
+        answer,
+        mutations: c.convex.mutation.mock.calls.length,
+        actions: c.convex.action.mock.calls.length,
+      }).toEqual({ answer: { ok: 'pending' }, mutations: 0, actions: 0 })
+    })
+
+    it('another reader signs in while the renewal asks for its one-time value: no key registration is sent', async () => {
+      const { live, c, paymentsStore } = await keyed()
+      c.convex.mutation.mockImplementationOnce(async () => {
+        paymentsStore.setSession('user-b|s2')
+        return { nonce: 'n1' }
+      })
+      const answer = await live.registerGiftKey({ reader: 'user-a' })
+      expect({
+        answer,
+        actions: c.convex.action.mock.calls.length,
+      }).toEqual({ answer: { ok: 'pending' }, actions: 0 })
+    })
+  })
+
   it("reader B after reader A on this page asks for their own key, never A's ask", async () => {
     const m = await load()
     const { paymentsStore } = await import('@/lib/payments/store')

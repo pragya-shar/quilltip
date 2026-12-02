@@ -719,6 +719,82 @@ describe('the waits and their races', () => {
     })
   })
 
+  it("another reader signs in (another tab) between two asks of one run: the run ends as another account's, and no ask goes under their session", async () => {
+    let who = 'acct'
+    const grantGift = vi.fn(
+      async (): Promise<GiftResult> => ({ ok: 'pending' })
+    )
+    const r = rig(
+      {
+        grantGift,
+        openAccount: vi.fn(async () => ({ account: 'acct', user: 'acct' })),
+      },
+      { sessionUser: () => who }
+    )
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    const asksBefore = grantGift.mock.calls.length
+    who = 'someone-else'
+    await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS + 100)
+    expect({
+      asksBefore,
+      asks: grantGift.mock.calls.length,
+      view: r.flow.get(),
+    }).toEqual({
+      asksBefore: 1,
+      asks: 1,
+      view: { name: 'refused', reason: 'other-account' },
+    })
+  })
+
+  it('another reader signs in before Try again: Try again asks nothing under their session', async () => {
+    let who = 'acct'
+    const grantGift = vi.fn(
+      async (): Promise<GiftResult> => ({ ok: false, reason: 'network' })
+    )
+    const r = rig(
+      {
+        grantGift,
+        openAccount: vi.fn(async () => ({ account: 'acct', user: 'acct' })),
+      },
+      { sessionUser: () => who }
+    )
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    const ended = r.flow.get()
+    who = 'someone-else'
+    r.flow.retry()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      ended,
+      asks: grantGift.mock.calls.length,
+      keySteps: r.services.deviceKey.mock.calls.length,
+      view: r.flow.get(),
+    }).toEqual({
+      ended: { name: 'refused', reason: 'network' },
+      asks: 1,
+      keySteps: 1,
+      view: { name: 'refused', reason: 'other-account' },
+    })
+  })
+
+  it("a key step dropped by the services (its run or reader gone) reads as no answer, never as this browser's failure", async () => {
+    const r = rig({
+      deviceKey: vi.fn(async () => {
+        throw new NewcomerError('network')
+      }),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect(r.flow.get()).toEqual({ name: 'refused', reason: 'network' })
+  })
+
   it('a key step with no answer (its reads held open): the run ends at the limit, not sent, with Try again, and no grant is asked', async () => {
     const grantGift = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
     const r = rig({

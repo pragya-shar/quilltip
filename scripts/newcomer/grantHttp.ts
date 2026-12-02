@@ -6,10 +6,10 @@
  */
 
 /** A session token as Convex Auth makes it: `sub` is "user|session". */
-export function readerToken(user: string): string {
-  const payload = Buffer.from(JSON.stringify({ sub: `${user}|s1` })).toString(
-    'base64url'
-  )
+export function readerToken(user: string, session = 's1'): string {
+  const payload = Buffer.from(
+    JSON.stringify({ sub: `${user}|${session}` })
+  ).toString('base64url')
   return `x.${payload}.y`
 }
 

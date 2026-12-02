@@ -504,6 +504,8 @@ export function liveServices(): NewcomerServices {
           : null)
       if (sameKey) {
         const same = await deviceKeyStore().getByPublicKey(scope, sameKey)
+        // The kept key goes only to the run and reader it was kept for.
+        if (same && !mine()) throw new NewcomerError('network')
         if (same)
           return {
             publicKey: same.info.publicKey,
