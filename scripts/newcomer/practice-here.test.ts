@@ -707,13 +707,17 @@ describe('the practice key kept live out of sight', () => {
     let heldElsewhere = true
     vi.stubGlobal('navigator', {
       locks: {
-        // Another tab holds the lock at first: this tab gets none.
+        // Another tab holds the lock at first, and does not let it go: a
+        // request that would wait for it waits for ever; one with
+        // ifAvailable gets none.
         request: async (
           name: string,
-          _options: unknown,
+          options: { ifAvailable?: boolean },
           work: (lock: object | null) => unknown
         ) => {
           names.push(name)
+          if (heldElsewhere && !options.ifAvailable)
+            return new Promise(() => {})
           return work(heldElsewhere ? null : {})
         },
       },
