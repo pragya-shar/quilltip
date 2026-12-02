@@ -125,7 +125,13 @@ function rig(
       })
     ),
     deviceKey: vi.fn(async () => ({ publicKey: 'dev-1', extractable: false })),
-    grantGift: vi.fn(async (): Promise<GiftResult> => ({ ok: true })),
+    // Its request leaves, then the server grants.
+    grantGift: vi.fn(
+      async (input: { sent?: () => void }): Promise<GiftResult> => {
+        input.sent?.()
+        return { ok: true }
+      }
+    ),
     registerGiftKey: vi.fn(async (): Promise<GiftKeyResult> => ({ ok: true })),
     giftKey: vi.fn(async () => ({ held: false }) as const),
     account: () => 'acct',
@@ -670,14 +676,17 @@ describe('the waits and their races', () => {
     expect({
       ended,
       asks: grantGift.mock.calls.length,
-      keys: grantGift.mock.calls.map((c) => (c as unknown[])[0]),
+      keys: grantGift.mock.calls.map(
+        (c) =>
+          ((c as unknown[])[0] as { devicePublicKey: string }).devicePublicKey
+      ),
     }).toEqual({
       ended: {
         view: { name: 'refused', reason: 'unanswered' },
         bar: 'refused',
       },
       asks: 2,
-      keys: [{ devicePublicKey: 'dev-1' }, { devicePublicKey: 'dev-1' }],
+      keys: ['dev-1', 'dev-1'],
     })
   })
 
@@ -739,16 +748,47 @@ describe('the waits and their races', () => {
     }
   })
 
-  it("the grant's send is noted for its tip before it leaves, so a reload knows practice money may land", async () => {
+  it("the grant's send is noted for its tip as its request leaves, so a reload knows practice money may land", async () => {
     const order: string[] = []
     const noted = vi
       .spyOn(firstTipWriter, 'grantAsked')
       .mockImplementation((id: string) => void order.push(`noted ${id}`))
     const r = rig({
-      grantGift: vi.fn(async (): Promise<GiftResult> => {
-        const state = firstTip.get()
-        order.push(`sent ${'id' in state ? state.id : ''}`)
-        return { ok: true }
+      grantGift: vi.fn(
+        async (input: { sent?: () => void }): Promise<GiftResult> => {
+          const state = firstTip.get()
+          order.push('setting up')
+          input.sent?.()
+          order.push(`answered ${'id' in state ? state.id : ''}`)
+          return { ok: true }
+        }
+      ),
+    })
+    try {
+      r.flow.open(one)
+      await flush()
+      r.flow.create()
+      await flush()
+      const id = order[1]?.replace('noted ', '') ?? ''
+      expect({ order, named: id.startsWith('first-tip-') }).toEqual({
+        order: ['setting up', `noted ${id}`, `answered ${id}`],
+        named: true,
+      })
+    } finally {
+      noted.mockRestore()
+    }
+  })
+
+  it('an ask that returns without sending (its key setup waits, another tab holds it) notes nothing: no reload or second tab says "on its way" for it', async () => {
+    const noted = vi.spyOn(firstTipWriter, 'grantAsked')
+    let asks = 0
+    const r = rig({
+      grantGift: vi.fn(async (input: { sent?: () => void }) => {
+        asks += 1
+        // The first asks wait for a key setup: nothing leaves.
+        if (asks < 3) return { ok: 'pending' } as const
+        input.sent?.()
+        return { ok: true } as const
       }),
     })
     try {
@@ -756,10 +796,11 @@ describe('the waits and their races', () => {
       await flush()
       r.flow.create()
       await flush()
-      const id = order[0]?.replace('noted ', '') ?? ''
-      expect({ order, named: id.startsWith('first-tip-') }).toEqual({
-        order: [`noted ${id}`, `sent ${id}`],
-        named: true,
+      const beforeSend = noted.mock.calls.length
+      await vi.advanceTimersByTimeAsync(2 * PENDING_RETRY_MS + 100)
+      expect({ beforeSend, afterSend: noted.mock.calls.length }).toEqual({
+        beforeSend: 0,
+        afterSend: 1,
       })
     } finally {
       noted.mockRestore()
