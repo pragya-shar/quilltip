@@ -279,7 +279,7 @@ export function liveServices(): NewcomerServices {
   /** This browser's practice key for the signed-in account: none held, or
    * held with its end. */
   const heldGiftKey = async (): Promise<
-    { held: false } | { held: true; endsAt: number }
+    { held: false } | { held: true; endsAt: number; leftMs?: number }
   > => {
     const { convex } = await deps()
     const scope = await scopeOf()
@@ -303,7 +303,11 @@ export function liveServices(): NewcomerServices {
     grantedHere = granted.publicKey!.toLowerCase()
     const ledger = session?.ledger
     const endsAt = ledger ? keyEndsAt(ledger, granted.validUntilLedger) : 0
-    return { held: true, endsAt }
+    // Left, by the server's ledgers alone: no device clock in it.
+    const leftMs = ledger
+      ? (granted.validUntilLedger - ledger.sequence) * LEDGER_MS
+      : undefined
+    return { held: true, endsAt, ...(leftMs !== undefined ? { leftMs } : {}) }
   }
 
   return {

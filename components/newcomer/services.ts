@@ -238,7 +238,16 @@ export interface PracticeKeyServices {
   }): Promise<GiftKeyResult>
   /** This browser's practice key for the signed-in account: none held,
    * or held with its end (ms), ended or not. */
-  giftKey(): Promise<{ held: false } | { held: true; endsAt: number }>
+  giftKey(): Promise<
+    | { held: false }
+    | {
+        held: true
+        endsAt: number
+        /** How long it has left, by the server's ledgers (no device clock):
+         * the live services give it. */
+        leftMs?: number
+      }
+  >
   /** The signed-in account's id, or null. */
   account(): string | null
   /** Forgets this browser's practice key (sign-out). */

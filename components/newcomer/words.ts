@@ -186,6 +186,7 @@ export const words = {
       'Signing in did not finish on this browser, so your tip was not sent.',
     renewal:
       'It has been a while since you confirmed it’s you on this phone, so your tip was not sent.',
+    back: 'You are signed in again, but your tip was not sent.',
   },
   signInToSend: 'Sign in to send it.',
   // A press on a phone whose practice key the server renews no more on
@@ -194,6 +195,10 @@ export const words = {
   renewal:
     'It has been a while since you confirmed it’s you on this phone, so your tip was not sent. Confirm with your passkey to keep tipping here.',
   confirmPasskey: 'Confirm with passkey',
+  // The same, when this account's passkey cannot be named here.
+  renewalSignIn:
+    'It has been a while since you confirmed it’s you on this phone, so your tip was not sent. Sign in to keep tipping here.',
+  signIn: 'Sign in',
   readyTitle: 'Your account is ready',
   refused: {
     empty: 'Practice money has run out for now, so the tip was not sent.',
