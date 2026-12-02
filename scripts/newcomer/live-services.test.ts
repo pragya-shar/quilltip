@@ -664,6 +664,24 @@ describe('the signed-in account, on every load', () => {
       expect(forgotten).toEqual([])
     })
 
+    it('an account read made while another reader was signed in is not counted, even if the first reader is back when it answers', async () => {
+      const { m, c, paymentsStore } = await signedInA()
+      // Reader B is signed in when A's call starts its read; A is back by
+      // the time the read answers.
+      paymentsStore.setSession('user-b|s2')
+      const query = c.convex.query.getMockImplementation()!
+      c.convex.query.mockImplementation(async (fn: unknown) => {
+        if (getFunctionName(fn as never) === 'passkeys:myPasskey')
+          paymentsStore.setSession('user-a|s1')
+        return query(fn)
+      })
+      m.joinLiveServices({ convex: c.convex as never })
+      const live = m.liveServices()
+      await live.deviceKey({ reader: 'user-a' }).catch(() => {})
+      await live.forgetGiftKey({ reader: 'user-a' })
+      expect(forgotten).toEqual([])
+    })
+
     it("a key request with no renewal proof goes over HTTP with the reader's own token, and with none it sends nothing", async () => {
       const { m, c } = await signedInA()
       // No key held: no renewal, a new phone's request.
