@@ -315,35 +315,40 @@ export function liveServices(): NewcomerServices {
 
     async prepare(): Promise<Prepared> {
       const { convex } = await deps()
-      const flow = registerFlow()
-      const [challenge, offer, terms, keys] = await Promise.all([
-        flow.prepare().catch((error) => {
-          const cause = BUSY[codeOf(error) ?? '']
-          if (cause) throw new NewcomerError('busy', error, { busy: cause })
-          if (codeOf(error) === 'ACCOUNTS_PAUSED')
-            throw new NewcomerError('accounts-paused', error)
-          // Offline is said only when this browser is offline; any other
-          // failure is "could not be started".
-          throw new NewcomerError(
-            typeof navigator !== 'undefined' && navigator.onLine === false
-              ? 'network'
-              : 'failed',
-            error
-          )
-        }),
+      // The offer first: with no practice money offered, no passkey is
+      // made here, so no registration is started (with passkey sign-up
+      // closed the server would refuse it, and the sheet would say the tip
+      // could not be started instead of offering a wallet).
+      const [offer, terms, keys] = await Promise.all([
         convex.query(api.practiceOffer.offer, {}),
         convex.query(api.balance.publicTipTerms, {}),
         keySupport(),
       ])
-      void challenge
+      const perTip = money(terms?.perTipCents ?? 0)
+      // No per-tip figure or no gift: no first tip with a passkey now.
+      if (offer.mode !== 'grant' || !terms)
+        return { create: null, mode: 'none', gift: money(0), perTip, keys }
+      const flow = registerFlow()
+      await flow.prepare().catch((error) => {
+        const cause = BUSY[codeOf(error) ?? '']
+        if (cause) throw new NewcomerError('busy', error, { busy: cause })
+        if (codeOf(error) === 'ACCOUNTS_PAUSED')
+          throw new NewcomerError('accounts-paused', error)
+        // Offline is said only when this browser is offline; any other
+        // failure is "could not be started".
+        throw new NewcomerError(
+          typeof navigator !== 'undefined' && navigator.onLine === false
+            ? 'network'
+            : 'failed',
+          error
+        )
+      })
       const lost = flow.lostCredential()
-      const gift = offer.mode === 'grant' ? money(offer.giftCents) : money(0)
       return {
         create: flow,
-        // No per-tip figure or no gift: no first tip with a passkey now.
-        mode: offer.mode === 'grant' && terms ? 'grant' : 'none',
-        gift,
-        perTip: money(terms?.perTipCents ?? 0),
+        mode: 'grant',
+        gift: money(offer.giftCents),
+        perTip,
         keys,
         ...(lost ? { lost: { passkey: { lost } } } : {}),
       }
