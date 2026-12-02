@@ -541,26 +541,40 @@ type PlaywrightList = {
   suites: { file: string }[]
 }
 
-async function suiteInputs(fixture: Fixture, scratch: string): Promise<Inputs> {
-  const out = path.join(scratch, `${fixture.name}.json`)
+/**
+ * The files a fixture server's builds read before it serves, recorded with
+ * the suite's own server environment (`serverEnv`): a switch there (the
+ * read server's first-tip build, for one) changes what the build reaches,
+ * and a file only that build reaches must still run the suite.
+ */
+export async function recordServerBuild(
+  fixture: Pick<Fixture, 'server' | 'serverEnv'>,
+  out: string,
+  runtime: string = process.execPath
+): Promise<{ builds: number; inputs: string[] }> {
   const recorded = await exec(
-    process.execPath,
+    runtime,
     [
       '--preload',
       path.join(root, 'scripts/ci/record-bundle.ts'),
       fixture.server,
     ],
-    { PLAN_BUNDLE_OUT: out }
+    { ...fixture.serverEnv, PLAN_BUNDLE_OUT: out }
   )
   if (recorded.code !== 0 || !existsSync(out)) {
     throw new Error(
       `${fixture.server} did not reach Bun.serve: ${recorded.stderr.slice(-400)}`
     )
   }
-  const bundle = JSON.parse(readFileSync(out, 'utf8')) as {
+  return JSON.parse(readFileSync(out, 'utf8')) as {
     builds: number
     inputs: string[]
   }
+}
+
+async function suiteInputs(fixture: Fixture, scratch: string): Promise<Inputs> {
+  const out = path.join(scratch, `${fixture.name}.json`)
+  const bundle = await recordServerBuild(fixture, out)
   if (bundle.builds === 0)
     throw new Error(`${fixture.server} built nothing before serving`)
 

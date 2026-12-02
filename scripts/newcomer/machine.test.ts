@@ -707,21 +707,32 @@ describe('the waits and their races', () => {
     })
   })
 
-  it('the account signed in here is noted for its tip before its grant is asked, so a reload speaks only to that reader', async () => {
-    const order: string[] = []
+  it("the account signed in here is noted for its tip before its grant is asked, with the run's own reader and passkey, so a reload speaks only to that reader", async () => {
+    const order: unknown[] = []
     const opened = vi
       .spyOn(firstTipWriter, 'accountOpened')
-      .mockImplementation(() => void order.push('account'))
+      .mockImplementation((...args: unknown[]) => void order.push(args))
     const asked = vi
       .spyOn(firstTipWriter, 'grantAsked')
       .mockImplementation(() => void order.push('grant'))
     try {
-      const r = rig()
+      const r = rig({
+        openAccount: vi.fn(
+          async (): Promise<OpenedAccount> => ({
+            account: 'cred-1',
+            user: 'reader-1',
+          })
+        ),
+      })
       r.flow.open(one)
       await flush()
       r.flow.create()
       await flush()
-      expect(order.slice(0, 2)).toEqual(['account', 'grant'])
+      const state = firstTip.get()
+      expect(order.slice(0, 2)).toEqual([
+        ['id' in state ? state.id : '', 'reader-1', 'cred-1'],
+        'grant',
+      ])
     } finally {
       opened.mockRestore()
       asked.mockRestore()

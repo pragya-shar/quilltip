@@ -98,11 +98,16 @@ test.describe('from a tip, a first deposit (A)', () => {
     await press(
       s.getByRole('button', { name: 'Add $10 and set up quick tips' })
     )
-    await expect(s).toContainText(/Added \$10\.00\./)
-    await expect(s).toContainText(/Quick tips are on for this device until/)
-    await press(s.getByRole('button', { name: 'Back to your tip' }))
+    // Confirmed in the balance, with the key listed: the sheet closes over
+    // the same line by itself, and says so in a polite toast.
     await expect(page.getByRole('dialog')).toHaveCount(0)
+    const toast = page.getByRole('status')
+    await expect(toast).toContainText('$10.00 added')
+    await expect(toast).toContainText(
+      /Quick tips are on until \w{3} \d{1,2} \w{3}, \d{2}:\d{2}\. Nothing was sent\./
+    )
     await expect(tipButton(page)).toHaveText('Tip this line $1')
+    await expect(tipButton(page)).toBeFocused()
     await expect(page.locator('[data-chosen]')).toHaveCount(1)
     const after = await log(page)
     expect(after.signed).toEqual(['open_session'])
@@ -126,9 +131,11 @@ test.describe('from a tip, a first deposit (A)', () => {
       s.getByRole('button', { name: 'Also set up quick tips' })
     ).toBeVisible()
     await press(s.getByRole('button', { name: 'Add $10', exact: true }))
-    await expect(s).toContainText(/Added \$10\.00\./)
-    await expect(s).not.toContainText('Quick tips are on')
-    await press(s.getByRole('button', { name: 'Back to your tip' }))
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const toast = page.getByRole('status')
+    await expect(toast).toContainText('$10.00 added')
+    await expect(toast).toContainText('Nothing was sent.')
+    await expect(toast).not.toContainText('Ready to tip')
     await expect(tipButton(page)).toHaveText('Set up to tip $1')
     expect((await log(page)).signed).toEqual(['deposit'])
   })
@@ -238,6 +245,244 @@ test.describe('a request confirms by its own result', () => {
   })
 })
 
+test.describe('from a tip, the sheet finishes once, on this request alone', () => {
+  const steer = (
+    page: Page,
+    how: 'withhold' | 'revokeSent' | 'holdPoll' | 'deviceLate'
+  ) =>
+    page.evaluate((h) => {
+      window.__chain[h] = true
+    }, how)
+  const release = (page: Page) => page.evaluate(() => window.__chain.release())
+  const move = (page: Page, stroops: number, reader: 'same' | 'other') =>
+    page.evaluate(([n, r]) => window.__chain.move(n, r), [
+      stroops,
+      reader,
+    ] as const)
+  const addWithQuickTips = async (page: Page) => {
+    await toReview(page)
+    await press(
+      sheet(page).getByRole('button', { name: 'Add $10 and set up quick tips' })
+    )
+  }
+
+  test('one deposit says it was added once, in the sheet and the toast together', async ({
+    page,
+  }) => {
+    await open(page, 'balance=0&connected')
+    await steer(page, 'withhold')
+    await addWithQuickTips(page)
+    // Confirmed on the network, not applied yet: the sheet keeps confirming.
+    await expect.poll(async () => (await log(page)).sent.length).toBe(1)
+    await page.waitForTimeout(1500)
+    await expect(sheet(page)).toContainText('Waiting for Stellar testnet')
+    await expect(page.getByText(/\badded\b/i)).toHaveCount(0)
+    await release(page)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    // The keys land after the balance, and older keys retire: still once.
+    await page.waitForTimeout(1500)
+    await expect(page.getByText(/\badded\b/i)).toHaveCount(1)
+    await expect(page.getByText('$10.00 added')).toHaveCount(1)
+    expect((await log(page)).tips).toBe(0)
+  })
+
+  test('one renewal says quick tips are on once', async ({ page }) => {
+    await open(page, 'balance=40&device=expired&connected')
+    await press(tipButton(page))
+    await press(sheet(page).getByRole('button', { name: 'Renew quick tips' }))
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await page.waitForTimeout(1500)
+    await expect(
+      page.getByText('Quick tips are on', { exact: true })
+    ).toHaveCount(1)
+    expect((await log(page)).tips).toBe(0)
+  })
+
+  test('a one-stroop change of the balance is not this deposit: the sheet waits for its own', async ({
+    page,
+  }) => {
+    await open(page, 'balance=0&connected')
+    await steer(page, 'withhold')
+    await addWithQuickTips(page)
+    // Confirmed on the network; the index has not applied it.
+    await expect.poll(async () => (await log(page)).sent.length).toBe(1)
+    await page.waitForTimeout(1500)
+    await expect(sheet(page)).toContainText('Waiting for Stellar testnet')
+    await move(page, 1, 'same')
+    await page.waitForTimeout(1500)
+    await expect(page.getByRole('dialog')).toHaveCount(1)
+    await expect(page.getByText('$10.00 added')).toHaveCount(0)
+    // Its own deposit applied: once, with quick tips on.
+    await release(page)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await page.waitForTimeout(1000)
+    await expect(page.getByText('$10.00 added')).toHaveCount(1)
+    await expect(page.getByRole('status')).toContainText(
+      /Quick tips are on until .*Nothing was sent\./
+    )
+  })
+
+  test('another reader signing in ends the request with nothing said, even after it is applied', async ({
+    page,
+  }) => {
+    await open(page, 'balance=0&connected')
+    await steer(page, 'withhold')
+    await addWithQuickTips(page)
+    await expect.poll(async () => (await log(page)).sent.length).toBe(1)
+    await page.waitForTimeout(1500)
+    await move(page, 100_000_000, 'other')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await release(page)
+    await page.waitForTimeout(1500)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.getByText(/\badded\b/i)).toHaveCount(0)
+    expect((await log(page)).tips).toBe(0)
+  })
+
+  test('another reader signing in before the network confirms: nothing said to them', async ({
+    page,
+  }) => {
+    await open(page, 'balance=0&connected')
+    await steer(page, 'holdPoll')
+    await addWithQuickTips(page)
+    await expect(sheet(page)).toContainText('Waiting for Stellar testnet')
+    await move(page, 0, 'other')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await release(page)
+    await page.waitForTimeout(1500)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.getByText(/\badded\b/i)).toHaveCount(0)
+    await expect(page.getByText(/Quick tips are on/)).toHaveCount(0)
+  })
+
+  test('another reader signing in while quick tips are set up: the sheet ends, nothing said', async ({
+    page,
+  }) => {
+    await open(page, 'balance=40&device=expired&connected')
+    await steer(page, 'holdPoll')
+    await press(tipButton(page))
+    await press(sheet(page).getByRole('button', { name: 'Renew quick tips' }))
+    await expect.poll(async () => (await log(page)).sent.length).toBe(1)
+    await move(page, 0, 'other')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await release(page)
+    await page.waitForTimeout(1500)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.getByText(/Quick tips are on/)).toHaveCount(0)
+  })
+
+  test('at phone size, a tap within a second of the sheet closing by itself does not press Tip', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await open(page, 'balance=0&connected')
+    await addWithQuickTips(page)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    // Past the usual hold after a close, inside the one for a close by itself.
+    await page.waitForTimeout(550)
+    if (hasTouch()) await tipButton(page).tap()
+    else await tipButton(page).click()
+    expect((await log(page)).tips).toBe(0)
+    // Later, a press tips.
+    await page.waitForTimeout(700)
+    await press(tipButton(page))
+    expect((await log(page)).tips).toBe(1)
+  })
+
+  test('a deposit whose new key comes back turned off never says quick tips are on', async ({
+    page,
+  }) => {
+    await open(page, 'balance=0&connected')
+    await steer(page, 'revokeSent')
+    await addWithQuickTips(page)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const toast = page.getByRole('status')
+    await expect(toast).toContainText('$10.00 added')
+    await expect(toast).toContainText('Nothing was sent.')
+    await expect(page.getByText(/Quick tips are on/)).toHaveCount(0)
+    await expect(tipButton(page)).not.toHaveText('Tip this line $1')
+  })
+
+  test('a renewal whose key comes back turned off says so in the sheet', async ({
+    page,
+  }) => {
+    await open(page, 'balance=40&device=expired&connected')
+    await steer(page, 'revokeSent')
+    await press(tipButton(page))
+    await press(sheet(page).getByRole('button', { name: 'Renew quick tips' }))
+    await expect(sheet(page)).toContainText(
+      'Quick tips did not turn on for this device. Nothing was sent.'
+    )
+    await expect(page.getByText(/Quick tips are on/)).toHaveCount(0)
+    await expect(
+      sheet(page).getByRole('button', { name: 'Try again' })
+    ).toBeVisible()
+    expect((await log(page)).tips).toBe(0)
+  })
+})
+
+test.describe('from the balance, once added', () => {
+  const steer = (page: Page, how: 'revokeSent' | 'deviceLate') =>
+    page.evaluate((h) => {
+      window.__chain[h] = true
+    }, how)
+  const addWithQuickTips = async (page: Page) => {
+    await press(page.getByRole('button', { name: 'Add money' }))
+    await press(sheet(page).getByRole('button', { name: 'Review $10' }))
+    await press(
+      sheet(page).getByRole('switch', {
+        name: 'Also set up quick tips on this device',
+      })
+    )
+    await press(
+      sheet(page).getByRole('button', { name: 'Add $10 and set up quick tips' })
+    )
+  }
+
+  test('a new key that comes back turned off is never said to be on', async ({
+    page,
+  }) => {
+    await page.goto('/balance?connected')
+    await steer(page, 'revokeSent')
+    await addWithQuickTips(page)
+    await expect(sheet(page)).toContainText('Added $10.00.')
+    await expect(sheet(page)).toContainText(
+      'Quick tips did not turn on for this device.'
+    )
+    await page.waitForTimeout(1000)
+    await expect(page.getByText(/Quick tips are on/)).toHaveCount(0)
+  })
+
+  test('a new key listed before this device has read it: on only once it has', async ({
+    page,
+  }) => {
+    await page.goto('/balance?connected')
+    await steer(page, 'deviceLate')
+    await addWithQuickTips(page)
+    await expect(sheet(page)).toContainText('Added $10.00.')
+    await expect(sheet(page)).toContainText(
+      'Quick tips turn on for this device in a moment.'
+    )
+    await page.waitForTimeout(1000)
+    await expect(sheet(page)).not.toContainText('Quick tips are on')
+    await page.evaluate(() => window.__chain.release())
+    await expect(sheet(page)).toContainText(
+      /Quick tips are on for this device until/
+    )
+  })
+
+  test('another reader signing in after Added: the sheet ends, nothing of theirs shown', async ({
+    page,
+  }) => {
+    await page.goto('/balance?connected')
+    await addWithQuickTips(page)
+    await expect(sheet(page)).toContainText('Added $10.00.')
+    await page.evaluate(() => window.__chain.move(0, 'other'))
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.getByText('ready to tip')).toHaveCount(0)
+  })
+})
+
 test.describe('from the balance (B and C)', () => {
   test('a device with no quick tips: money only, the switch off, the consent when it is on', async ({
     page,
@@ -298,7 +543,17 @@ test('a new reader: confirm the wallet (step 1 of 2), then add (step 2 of 2)', a
   await press(s.getByRole('button', { name: 'Review $10' }))
   await expect(s).toContainText('Step 2 of 2')
   await press(s.getByRole('button', { name: 'Add $10 and set up quick tips' }))
-  await expect(s).toContainText(/Added \$10\.00\./)
+  // From a tip: once the money and the key are in, the sheet closes over
+  // the same line and a toast says what happened.
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const toast = page.getByRole('status')
+  await expect(toast).toContainText('$10.00 added')
+  await expect(toast).toContainText(
+    /Quick tips are on until .*Nothing was sent\./
+  )
+  await expect(tipButton(page)).toHaveText('Tip this line $1')
+  await expect(tipButton(page)).toBeFocused()
+  await expect(page.locator('[data-chosen]')).toHaveCount(1)
   expect((await log(page)).signed).toEqual(['link', 'open_session'])
 })
 
@@ -421,12 +676,36 @@ test.describe('quick tips on this device', () => {
     await expect(s).toContainText('Quick tips on this device ended')
     await expect(s).toContainText('No money leaves your balance')
     await press(s.getByRole('button', { name: 'Renew quick tips' }))
-    await expect(s).toContainText(/Quick tips are on for this device until/)
-    await press(s.getByRole('button', { name: 'Back to your tip' }))
+    // Approved from a tip: the sheet closes over the same line by itself,
+    // says so in a polite toast, and the next press tips.
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const toast = page.getByRole('status')
+    await expect(toast).toContainText('Quick tips are on')
+    await expect(toast).toContainText(
+      /Until \w{3} \d{1,2} \w{3}, \d{2}:\d{2}\. Nothing was sent\./
+    )
     await expect(tipButton(page)).toHaveText('Tip this line $1')
+    await expect(tipButton(page)).toBeFocused()
+    await expect(page.locator('[data-chosen]')).toHaveCount(1)
     const after = await log(page)
     expect(after.signed).toEqual(['register_key'])
     expect(after.tips).toBe(0)
+  })
+
+  test('from Balance: set up shows its confirmation in the sheet, and Done closes it', async ({
+    page,
+  }) => {
+    await open(page, 'balance=40&device=none&connected', '/balance')
+    await press(page.getByRole('button', { name: 'Set up', exact: true }))
+    const s = sheet(page)
+    await press(s.getByRole('button', { name: 'Set up quick tips' }))
+    await expect(s).toContainText(/Quick tips are on for this device until/)
+    await expect(
+      page.getByText('Quick tips are on', { exact: true })
+    ).toHaveCount(0)
+    await press(s.getByRole('button', { name: 'Done' }))
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    expect((await log(page)).signed).toEqual(['register_key'])
   })
 
   test('never set up: "Set up to tip $1"; cancelling says nothing was set up', async ({

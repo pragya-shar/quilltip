@@ -521,6 +521,7 @@ export function TipControl({
             ref={tipButton}
             type="button"
             className="qt-tip__button"
+            data-focus-main=""
             aria-disabled={inert || undefined}
             // A final refusal's note is said once, by the status below.
             aria-describedby={

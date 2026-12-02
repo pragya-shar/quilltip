@@ -15,6 +15,7 @@ import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { KeepButton } from '@/system/components/KeepButton'
 import { TipControl } from '@/system/components/TipControl'
+import { watchFocusSlot } from '@/system/focusSlot'
 import { DoneIcon, TipIcon } from '@/system/icons'
 import { Dock } from '@/shell/Dock'
 import { sheetFor } from '@/shell/sheetRegistry'
@@ -765,8 +766,9 @@ export function TipBar({
   /**
    * Set up quick tips on this device, in place: the Pocket's quick-tips
    * sheet over the same line, with the tip it is for. It sends nothing;
-   * when it is done ("Back to your tip") the bar offers the tip again and
-   * the next press tips. An approval that ended is renewed instead.
+   * when quick tips are on, the sheet closes by itself and the bar offers
+   * the tip again: the next press tips. An approval that ended is renewed
+   * instead.
    */
   const setUpToTip = (amount: Money | null) => {
     sheetStack.open(QUICK_TIPS_SHEET, {
@@ -1244,6 +1246,10 @@ export function TipBar({
   // (the system's control has no prop for it).
   const controlBox = useRef<HTMLDivElement>(null)
   useEffect(() => {
+    const box = controlBox.current
+    return box ? watchFocusSlot(box) : undefined
+  }, [])
+  useEffect(() => {
     const button = controlBox.current?.querySelector<HTMLButtonElement>(
       'button.qt-tip__button'
     )
@@ -1538,6 +1544,9 @@ export function TipBar({
           ref={controlBox}
           className="qt-read__control"
           data-taken={taken || undefined}
+          // One place whose button a state change replaces ("Add money to
+          // tip" becomes "Tip this line"): focus follows into it.
+          data-focus-slot=""
         >
           {control}
         </div>

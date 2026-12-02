@@ -18,6 +18,13 @@ import { shortAddress } from '@/lib/payments/format'
 import { amountOffer, type AmountOffer } from '@/lib/addMoney/amounts'
 import { consentFigures, keyUntilDate } from '@/lib/addMoney/consent'
 import { addOperation } from '@/lib/addMoney/operation'
+import {
+  isSender,
+  readerChanged,
+  sentKeyState,
+  type Sender,
+} from '@/lib/addMoney/devices'
+import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
 import { needsNewRequest } from '@/lib/addMoney/freshness'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import {
@@ -47,6 +54,8 @@ import {
   noKeyReviewLine,
   signingLine,
   smallestUnitLine,
+  addedToast,
+  quickTipsLine,
 } from '@/lib/addMoney/words'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
@@ -62,6 +71,8 @@ type Request = {
   cents: number
   withQuickTips: boolean
 }
+
+/** The reader and the wallet a deposit was sent for. */
 
 type Step =
   | { at: 'checking' }
@@ -96,6 +107,8 @@ type Step =
       polled: 'SUCCESS' | null
       before: string
       slow: boolean
+      /** Who sent it, from which wallet: the return to the tip is theirs. */
+      sender: Sender
     }
   | {
       at: 'added'
@@ -105,6 +118,12 @@ type Step =
       publicKey: string | null
       /** What the balance could tip with before: the figure waits for it. */
       before: string
+      /** The deposit's transaction: the return to a tip waits for its
+       * receipt. */
+      hash: string | null
+      /** Stroops deposited. */
+      amount: string
+      sender: Sender
     }
   | { at: 'problem'; view: FailureView; request: Request | null }
 
@@ -140,7 +159,9 @@ export function AddMoneyFlow({
   const attempt = useRef(0)
   const isCurrent = (n: number) => !left.current && attempt.current === n
   const message = useRef<HTMLDivElement>(null)
-  const settle = useSettlingPresses<HTMLDivElement>(step.at)
+  const settle = useSettlingPresses<HTMLDivElement>(
+    entry === 'tip' && step.at === 'added' ? 'adding' : step.at
+  )
 
   // While the review is read, load what the approval needs, so the press
   // opens the wallet's window with no network wait in between.
@@ -149,7 +170,10 @@ export function AddMoneyFlow({
   }, [step.at, services])
 
   // Focus follows a change of state; on opening it stays on the title.
-  useStepFocus(step.at, message)
+  // From a tip, a confirmed deposit keeps the confirming view (and focus)
+  // until the sheet closes on its receipt.
+  const shown = entry === 'tip' && step.at === 'added' ? 'adding' : step.at
+  useStepFocus(shown, message)
 
   // Leaving the sheet: no further step starts, the wallet is never asked
   // after it, and a connection this sheet made and did not use goes.
@@ -294,6 +318,7 @@ export function AddMoneyFlow({
             polled: null,
             before: reading.available,
             slow: false,
+            sender: { userId: reading.userId, address: reading.address! },
           })
           const hash = await services.submit(signed, prepared)
           // The poll starts even when the sheet closed during the send: a
@@ -343,11 +368,11 @@ export function AddMoneyFlow({
   // The figure is the balance read back.
   useEffect(() => {
     if (step.at !== 'adding' || step.polled !== 'SUCCESS' || !reading) return
+    if (!isSender(reading, step.sender)) return
     {
       // The older approvals go once a sent key is bound, the newest kept
       // (by the order sent, as the payments engine does).
-      if (step.prepared.key && reading.address)
-        void services.retireAfterBind(reading.address)
+      if (step.prepared.key) void services.retireAfterBind(step.sender.address)
       const until = step.prepared.key
         ? consentFigures(
             step.prepared.key,
@@ -361,9 +386,58 @@ export function AddMoneyFlow({
         until,
         publicKey: step.prepared.key?.publicKey ?? null,
         before: step.before,
+        hash: step.hash,
+        amount: step.prepared.amount,
+        sender: step.sender,
       })
     }
   }, [step, reading, services])
+  // Another reader, or nobody, signed in while a request is confirmed: the
+  // request ends here with nothing said; it was not theirs.
+  useEffect(() => {
+    if (step.at !== 'adding' && step.at !== 'added') return
+    if (!reading || left.current || !readerChanged(reading, step.sender)) return
+    left.current = true
+    close()
+  }, [step, reading, close])
+  // From a tip, the sheet closes over the same line (still chosen, nothing
+  // sent, focus back on the tip button) once, and only on this deposit:
+  // its own transaction, applied by the index to the balance of the reader
+  // who sent it, from the wallet that approved it. A balance that moves for
+  // any other reason (another deposit, a tip, another reader) is not it.
+  // With quick tips, it also waits for this device to read the new key, and
+  // says quick tips are on only when it is this device's working key.
+  const receipt = services.useDepositReceipt(
+    entry === 'tip' && step.at === 'added' ? step.hash : null
+  )
+  const finished = useRef(false)
+  useEffect(() => {
+    if (entry !== 'tip' || step.at !== 'added' || !reading || !receipt) return
+    if (finished.current || left.current) return
+    const { sender } = step
+    if (
+      receipt.txHash !== step.hash ||
+      receipt.address !== sender.address ||
+      receipt.amount !== step.amount ||
+      reading.userId !== sender.userId ||
+      reading.address !== sender.address
+    )
+      return
+    const key = step.publicKey ? sentKeyState(reading, step.publicKey) : 'off'
+    if (key === 'waiting') return
+    finished.current = true
+    left.current = true
+    holdPresses(SELF_CLOSE_HOLD_MS)
+    close()
+    showToast({
+      ...addedToast(
+        formatMoney(step.request.cents),
+        key === 'on' ? step.until : null,
+        key === 'on' || reading.device === 'ready'
+      ),
+      tone: 'done',
+    })
+  }, [entry, step, reading, receipt, close])
   useEffect(() => {
     if (step.at !== 'adding' || step.slow) return
     const timer = setTimeout(
@@ -782,12 +856,14 @@ export function AddMoneyFlow({
         </Button>
       </>
     )
-  } else if (step.at === 'adding') {
+  } else if (step.at === 'adding' || (step.at === 'added' && entry === 'tip')) {
+    // From a tip, the deposit is said once: the toast when the sheet closes
+    // on its receipt. Until then the sheet keeps confirming.
     body = (
       <>
         <p className="qt-add__body qt-add__status" role="status">
           <Spinner />
-          {step.slow
+          {step.at === 'adding' && step.slow
             ? ' Still checking. Stellar testnet is slow right now. If it went through, your balance shows it.'
             : ` Adding ${formatMoney(step.request.cents)}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
         </p>
@@ -814,11 +890,10 @@ export function AddMoneyFlow({
         )}
         {step.until && step.publicKey ? (
           <p className="qt-add__body">
-            {reading?.keys.some(
-              (k) => k.publicKey?.toLowerCase() === step.publicKey
-            )
-              ? `Quick tips are on for this device until ${step.until}.`
-              : 'Quick tips turn on for this device in a moment.'}
+            {quickTipsLine(
+              reading ? sentKeyState(reading, step.publicKey) : 'waiting',
+              step.until
+            )}
           </p>
         ) : null}
         <Button variant="primary" size="l" block onClick={close}>
