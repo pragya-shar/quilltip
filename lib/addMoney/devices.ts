@@ -138,3 +138,50 @@ export function readerChanged(reading: Reading, sender: Sender): boolean {
     (reading.address !== null && reading.address !== sender.address)
   )
 }
+
+/**
+ * This device's quick tips as last read, for the sheets: a completed read
+ * replaces the value; a read in progress (`device` null, as each time the
+ * index moves) changes nothing. The keys and the device go together, from
+ * the same read; the money is always the newest. Another reader's read is
+ * never carried over.
+ */
+export function settleReading(last: Reading | null, next: Reading): Reading {
+  if (next.device !== null) return next
+  if (
+    !last ||
+    last.device === null ||
+    last.userId !== next.userId ||
+    // A wallet still loading for the same account is not a change.
+    (next.address !== null && last.address !== next.address)
+  )
+    return next
+  return {
+    ...next,
+    // The keys of the last completed read, with whether each is turned off
+    // or replaced taken from the newest list.
+    keys: last.keys.map((k) => {
+      const now = next.keys.find((n) => n.keyId === k.keyId)
+      return now ? { ...k, revoked: now.revoked, retired: now.retired } : k
+    }),
+    device: last.device,
+    deviceKeyId: last.deviceKeyId,
+    deviceCause: last.deviceCause,
+  }
+}
+
+/**
+ * What a sheet may say of the new key: `sentKeyState`, but only from a
+ * completed read of this device that lists it. Anything else is `waiting`:
+ * nothing is claimed.
+ */
+export function readKeyState(
+  reading: Reading,
+  publicKey: string
+): 'on' | 'off' | 'waiting' {
+  if (reading.device === null) return 'waiting'
+  const listed = reading.keys.some(
+    (k) => k.publicKey?.toLowerCase() === publicKey
+  )
+  return listed ? sentKeyState(reading, publicKey) : 'waiting'
+}

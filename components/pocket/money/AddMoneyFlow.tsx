@@ -20,6 +20,7 @@ import { consentFigures, keyUntilDate } from '@/lib/addMoney/consent'
 import { addOperation } from '@/lib/addMoney/operation'
 import {
   isSender,
+  readKeyState,
   readerChanged,
   sentKeyState,
   type Sender,
@@ -58,11 +59,13 @@ import {
   quickTipsLine,
 } from '@/lib/addMoney/words'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
+import { useSettledReading } from '@/hooks/addMoney/useSettledReading'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { AmountStep } from './AmountStep'
 import { ReviewStep } from './ReviewStep'
 import { WalletChoice } from './WalletChoice'
 import { HeldProblem } from './HeldProblem'
+import { SaidOnChange } from './SaidOnChange'
 
 /** After this long, the adding state says the network is slow. */
 const SLOW_MS = 20_000
@@ -123,6 +126,11 @@ type Step =
       hash: string | null
       /** Stroops deposited. */
       amount: string
+      /** Still confirming after a while (from a tip, the receipt waits). */
+      slow: boolean
+      /** This device has not read the new key after a while: "on" is no
+       * longer said to be a moment away. */
+      keyLate: boolean
       sender: Sender
     }
   | { at: 'problem'; view: FailureView; request: Request | null }
@@ -145,6 +153,8 @@ export function AddMoneyFlow({
   close: () => void
 }) {
   const reading = services.useReading()
+  // This device's quick tips as last read (`settleReading`).
+  const known = useSettledReading(reading)
   const entry = need ? 'tip' : 'balance'
   const [step, setStep] = useState<Step>({ at: 'checking' })
   const [facts, setFacts] = useState<ChainFacts | null>(null)
@@ -389,6 +399,8 @@ export function AddMoneyFlow({
         hash: step.hash,
         amount: step.prepared.amount,
         sender: step.sender,
+        slow: step.slow,
+        keyLate: false,
       })
     }
   }, [step, reading, services])
@@ -423,29 +435,73 @@ export function AddMoneyFlow({
       reading.address !== sender.address
     )
       return
-    const key = step.publicKey ? sentKeyState(reading, step.publicKey) : 'off'
-    if (key === 'waiting') return
+    // Quick tips are claimed only from a completed read of this device
+    // that lists the new key (`readKeyState`); else nothing is said of them.
+    const device = known ?? reading
+    const key = step.publicKey ? readKeyState(device, step.publicKey) : 'off'
+    if (key === 'waiting' && !step.keyLate) return
     finished.current = true
     left.current = true
-    holdPresses(SELF_CLOSE_HOLD_MS)
+    holdPresses(SELF_CLOSE_HOLD_MS, { keyboard: true })
     close()
+    // Ready to tip only when this device tips and the balance covers the
+    // tip; otherwise the tip it still cannot cover. The figure is this
+    // sheet's own reading, after this deposit (the tip bar also takes off
+    // this browser's tips not yet answered, so the two can differ by those).
+    const spendable =
+      reading.priceUsd !== null
+        ? baseUnitsToCents(BigInt(reading.available), reading.priceUsd)
+        : null
+    const covered =
+      need !== null && spendable !== null ? spendable >= need.cents : null
     showToast({
-      ...addedToast(
-        formatMoney(step.request.cents),
-        key === 'on' ? step.until : null,
-        key === 'on' || reading.device === 'ready'
-      ),
+      ...addedToast(formatMoney(step.request.cents), {
+        quickTips: key === 'on' && step.until ? { until: step.until } : null,
+        // With quick tips, only when the new key is on; money only, when a
+        // completed read says this device tips.
+        ready:
+          covered === true &&
+          (key === 'on' || (!step.publicKey && device.device === 'ready')),
+        short:
+          covered === false && need
+            ? formatMoney(need.cents, { short: true })
+            : null,
+      }),
       tone: 'done',
     })
-  }, [entry, step, reading, receipt, close])
+  }, [entry, step, reading, known, receipt, close, need])
+  // Slow once, for the whole wait: from a tip the confirming line stays
+  // through the receipt, so it is said once and never said again.
+  const confirming =
+    step.at === 'adding' || (step.at === 'added' && entry === 'tip')
+  const slow = confirming && step.slow
   useEffect(() => {
-    if (step.at !== 'adding' || step.slow) return
+    if (!confirming || slow) return
     const timer = setTimeout(
-      () => setStep((s) => (s.at === 'adding' ? { ...s, slow: true } : s)),
+      () =>
+        setStep((s) =>
+          s.at === 'adding' || s.at === 'added' ? { ...s, slow: true } : s
+        ),
       SLOW_MS
     )
     return () => clearTimeout(timer)
-  }, [step])
+  }, [confirming, slow])
+  // This device's read of the new key that does not land: after a while
+  // the sheet stops saying quick tips are a moment away.
+  const keyWaiting =
+    step.at === 'added' &&
+    !!step.publicKey &&
+    !step.keyLate &&
+    !!known &&
+    sentKeyState(known, step.publicKey) === 'waiting'
+  useEffect(() => {
+    if (!keyWaiting) return
+    const timer = setTimeout(
+      () => setStep((s) => (s.at === 'added' ? { ...s, keyLate: true } : s)),
+      SLOW_MS
+    )
+    return () => clearTimeout(timer)
+  }, [keyWaiting])
 
   // The review to return to after a wallet is connected for it.
   const lastReview = useRef<Extract<Step, { at: 'review' }> | null>(null)
@@ -581,6 +637,16 @@ export function AddMoneyFlow({
     ? formatUntil(new Date(reading.priceAt))
     : null
 
+  const quickTipsText =
+    step.at === 'added' && step.until && step.publicKey
+      ? quickTipsLine(
+          known ? readKeyState(known, step.publicKey) : 'waiting',
+          step.until,
+          // After a while with no completed read that lists the new key:
+          // nothing is claimed.
+          step.keyLate ? 'unknown' : 'waiting'
+        )
+      : null
   let body: ReactNode = null
   if (step.at === 'checking' || (step.at === 'amount' && !offer)) {
     body = (
@@ -863,7 +929,7 @@ export function AddMoneyFlow({
       <>
         <p className="qt-add__body qt-add__status" role="status">
           <Spinner />
-          {step.at === 'adding' && step.slow
+          {step.slow
             ? ' Still checking. Stellar testnet is slow right now. If it went through, your balance shows it.'
             : ` Adding ${formatMoney(step.request.cents)}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
         </p>
@@ -888,13 +954,12 @@ export function AddMoneyFlow({
         ) : (
           <p className="qt-add__fine">Your balance shows it in a moment.</p>
         )}
-        {step.until && step.publicKey ? (
-          <p className="qt-add__body">
-            {quickTipsLine(
-              reading ? sentKeyState(reading, step.publicKey) : 'waiting',
-              step.until
-            )}
-          </p>
+        {quickTipsText !== null ? (
+          <>
+            <p className="qt-add__body">{quickTipsText}</p>
+            {/* Its changes, said once each; the first is read with the step. */}
+            <SaidOnChange text={quickTipsText} />
+          </>
         ) : null}
         <Button variant="primary" size="l" block onClick={close}>
           {entry === 'tip' ? 'Back to your tip' : 'Done'}
