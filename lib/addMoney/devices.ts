@@ -89,3 +89,52 @@ export function shortQuickTipsRows(
   const short = live.slice(0, limit)
   return { rows: short, more: rows.length > short.length }
 }
+
+/**
+ * Whether the key a request of this sheet registered (`publicKey`, lower
+ * case hex) is the key this device tips with now. `on`: listed, not
+ * stopped or replaced, and this device reads it as its working key.
+ * `waiting`: not listed yet, or this device is still being read. `off`:
+ * anything else (stopped, replaced, or another key is this device's): the
+ * sheet never says quick tips are on for it.
+ */
+export function sentKeyState(
+  reading: Reading,
+  publicKey: string
+): 'on' | 'off' | 'waiting' {
+  const key = reading.keys.find((k) => k.publicKey?.toLowerCase() === publicKey)
+  if (!key) return 'waiting'
+  if (key.revoked || key.retired) return 'off'
+  if (
+    reading.device === null ||
+    reading.device === 'pending' ||
+    reading.device === 'unchecked'
+  )
+    return 'waiting'
+  return reading.device === 'ready' && reading.deviceKeyId === key.keyId
+    ? 'on'
+    : 'off'
+}
+
+/** Who sent a request: the signed-in reader and the wallet that approved. */
+export type Sender = { userId: string | null; address: string }
+
+/**
+ * Whether the reading is still the reader who sent a request: the same
+ * account and the same wallet. A sheet finishes a request only then.
+ */
+export function isSender(reading: Reading, sender: Sender): boolean {
+  return reading.userId === sender.userId && reading.address === sender.address
+}
+
+/**
+ * Whether another reader (or nobody) is signed in now than the one who
+ * sent a request: the sheet ends that request with nothing said. A wallet
+ * still loading for the same account is not a change.
+ */
+export function readerChanged(reading: Reading, sender: Sender): boolean {
+  return (
+    reading.userId !== sender.userId ||
+    (reading.address !== null && reading.address !== sender.address)
+  )
+}

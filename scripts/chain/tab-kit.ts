@@ -103,14 +103,14 @@ export function eventId(ledger: number): string {
 }
 
 export type ScEntry = [string, xdr.ScVal]
-export type EventOptions = { ledger?: number; id?: string }
+export type EventOptions = { ledger?: number; id?: string; txHash?: string }
 
 /** A Tab event in the `getEvents` shape: topics, then a map of fields. */
 export function tabEvent(
   name: string,
   topics: string[],
   entries: ScEntry[],
-  options: { ledger?: number; id?: string } = {}
+  options: EventOptions = {}
 ): RawRpcEvent {
   const ledger = options.ledger ?? LEDGER
   const map = xdr.ScVal.scvMap(
@@ -127,7 +127,7 @@ export function tabEvent(
     ledgerClosedAt: new Date(T0).toISOString(),
     contractId: TAB,
     id: options.id ?? eventId(ledger),
-    txHash: 'ab'.repeat(32),
+    txHash: options.txHash ?? 'ab'.repeat(32),
     topic: [
       xdr.ScVal.scvSymbol(name).toXdr('base64'),
       ...topics.map((a) => new Address(a).toScVal().toXdr('base64')),
