@@ -555,8 +555,15 @@ export function createFlow(deps: Deps) {
       .then(
         async (opened) => {
           if (renewal !== mine) return
+          // The session could not be read yet right after the sign-in:
+          // nothing is known, so nothing is said or cleared, and the same
+          // view offers the sign-in again.
+          if (!opened.user) {
+            busy(false)
+            return
+          }
           // Signed in as someone else: nothing is asked for them here.
-          if (!opened.user || opened.user !== mine.reader) {
+          if (opened.user !== mine.reader) {
             renewal = null
             otherAccount(mine.reader)
             return
@@ -565,8 +572,16 @@ export function createFlow(deps: Deps) {
           const { practiceHereAfterSignIn } = await import('./practiceHere')
           await practiceHereAfterSignIn(services).run({ user: opened.user })
           if (renewal !== mine) return
+          // Another reader signed in meanwhile (another tab): this press
+          // ended for them, and the sheet says so.
+          if ((deps.sessionUser?.() ?? opened.user) !== mine.reader) {
+            renewal = null
+            set({ name: 'refused', reason: 'reader-changed' })
+            return
+          }
           renewal = null
-          // Done here: the tip waits for its own press.
+          // Done here: the tip waits for its own press. The view is reset
+          // with no redraw, so the sheet closes on the renewal view.
           view = { name: 'preparing' }
           ui.close()
         },
@@ -1140,6 +1155,14 @@ export function createFlow(deps: Deps) {
         // with another session here now, none is named.
         const found = (credential: string | null) => {
           if (renewal !== mine) return
+          // Another reader signed in before the answer (another tab): the
+          // press was theirs no longer.
+          const now = deps.sessionUser?.() ?? null
+          if (now && mine.reader && now !== mine.reader) {
+            renewal = null
+            set({ name: 'refused', reason: 'reader-changed' })
+            return
+          }
           const theirs =
             credential && (deps.sessionUser?.() ?? null) === mine.reader
           mine.credential = theirs ? credential : null

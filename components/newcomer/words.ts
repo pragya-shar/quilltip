@@ -186,7 +186,7 @@ export const words = {
       'Signing in did not finish on this browser, so your tip was not sent.',
     renewal:
       'It has been a while since you confirmed it’s you on this phone, so your tip was not sent.',
-    back: 'You are signed in again, but your tip was not sent.',
+    back: 'Your tip was not sent while this browser was signed out.',
   },
   signInToSend: 'Sign in to send it.',
   // A press on a phone whose practice key the server renews no more on

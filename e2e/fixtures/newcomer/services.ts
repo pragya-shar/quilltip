@@ -46,6 +46,24 @@ let keyPending = params.get('key') === 'pending-once' ? 1 : 0
 const keyRefusal = (
   ['run-out', 'had-today', 'phones-today', 'paused'] as const
 ).find((r) => r === params.get('key'))
+/** ?key=sign-in-again: the first ask is refused for its session's age (a
+ * key past its renewal window); the sheet then confirms with the account's
+ * passkey (the fixture's stand-in signs the same reader in), and the next
+ * ask registers the key. */
+let keySignInAgain = params.get('key') === 'sign-in-again' ? 1 : 0
+const renewalSignIn: Partial<NewcomerServices> =
+  params.get('key') === 'sign-in-again'
+    ? {
+        accountPasskey: async () => 'fixture-credential',
+        readySignIn: () => {},
+        signInWithPasskey: async () => {
+          await wait(ms('signInMs', 300))
+          const w = window as unknown as { __renewalSignIns?: number }
+          w.__renewalSignIns = (w.__renewalSignIns ?? 0) + 1
+          return { account: 'fixture-credential', user: ACCOUNT }
+        },
+      }
+    : {}
 
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n))
 
@@ -219,6 +237,10 @@ export const fixtureServices: NewcomerServices = {
       return { ok: false as const, reason: 'network' as const }
     }
     if (keyRefusal) return { ok: false as const, reason: keyRefusal }
+    if (keySignInAgain > 0) {
+      keySignInAgain -= 1
+      return { ok: false as const, reason: 'sign-in-again' as const }
+    }
     if (keyPending > 0) {
       keyPending -= 1
       return { ok: 'pending' as const }
@@ -245,4 +267,6 @@ export const fixtureServices: NewcomerServices = {
   async forgetGiftKey() {
     session.forgetKey()
   },
+
+  ...renewalSignIn,
 }
