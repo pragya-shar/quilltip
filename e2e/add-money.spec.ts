@@ -609,19 +609,35 @@ test.describe('from a tip, the sheet finishes once, on this request alone', () =
     await expect(tipButton(page)).not.toHaveText('Tip this line $1')
   })
 
-  test('a renewal whose device read fails: never "did not turn on", never a second approval', async ({
+  test('a renewal whose device read fails: never "did not turn on", and the sheet ends after the wait', async ({
     page,
   }) => {
+    await page.clock.install()
     await open(page, 'balance=40&device=expired&connected')
     await steer(page, 'failRead')
     await press(tipButton(page))
     await press(sheet(page).getByRole('button', { name: 'Renew quick tips' }))
     await expect.poll(async () => (await log(page)).sent.length).toBe(1)
-    await page.waitForTimeout(2_500)
+    await page.clock.fastForward(2_000)
+    // Confirmed: it waits for this device, not the network.
+    await expect(sheet(page)).toContainText(
+      'Checking this device with Stellar testnet.'
+    )
+    await expect(sheet(page)).not.toContainText('Stellar testnet is slow')
     await expect(sheet(page)).not.toContainText('did not turn on')
     await expect(
       sheet(page).getByRole('button', { name: 'Try again' })
     ).toHaveCount(0)
+    // A second at a time, so the toast is read as the sheet closes.
+    for (let s = 0; s < 25; s++) {
+      if ((await page.getByRole('dialog').count()) === 0) break
+      await page.clock.fastForward(1_000)
+    }
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const toast = page.getByRole('status')
+    await expect(toast).toContainText(
+      'Balance shows when quick tips are on. No tip was sent.'
+    )
     expect((await log(page)).sent).toHaveLength(1)
   })
 

@@ -97,6 +97,17 @@ export const NEW_APPROVAL_SOON =
   'The new approval turns on for this device in a moment.'
 /** As above, after the wait. */
 export const NEW_APPROVAL_LATE = 'Balance shows when the new approval is on.'
+/** The quick tips sheet from a tip, closing after the wait: the approval
+ * was confirmed; whether this device tips with it is not known yet. */
+export const QUICK_TIPS_WAITED_TOAST = {
+  title: 'Quick tips',
+  description: 'Balance shows when quick tips are on. No tip was sent.',
+}
+/** As above, while an earlier approval works here. */
+export const NEW_APPROVAL_WAITED_TOAST = {
+  title: 'Quick tips',
+  description: 'Balance shows when the new approval is on. No tip was sent.',
+}
 
 /** A set-up was signed, sent and confirmed, and its approval is not this
  * device's working one (turned off meanwhile, or replaced): never "on".

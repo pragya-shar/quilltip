@@ -1,8 +1,9 @@
 /**
- * Add money, once added: what the sheet says, from one place. The line,
- * the toast, whether the sheet closes and whether it still waits all come
- * from `addedOutcome`, a pure function of the state; the component only
- * renders the outcome, and its 20 s timer asks the same function.
+ * Add money once added, and the quick tips sheet once its approval is
+ * confirmed: what the sheet says, from one place. The line, the toast,
+ * the problem, whether the sheet closes and whether it still waits all
+ * come from `addedOutcome`, a pure function of the state; the components
+ * only render the outcome, and their 20 s timers ask the same function.
  *
  * Claims about quick tips come only from a completed read of this device
  * (`device` other than `not-read` and `read-failed`). Every toast follows
@@ -15,11 +16,15 @@ import {
   NEW_APPROVAL_LATE,
   NEW_APPROVAL_NOT_ON,
   NEW_APPROVAL_SOON,
+  NEW_APPROVAL_WAITED_TOAST,
   QUICK_TIPS_LATE,
+  QUICK_TIPS_NOT_ON,
+  QUICK_TIPS_WAITED_TOAST,
   QUICK_TIPS_OFF_HERE,
   QUICK_TIPS_SOON,
   addedToast,
   quickTipsOnLine,
+  quickTipsOnToast,
 } from './words'
 
 /** How long the sheet waits for this device to read the new key. */
@@ -28,8 +33,9 @@ export const ADDED_WAIT_MS = 20_000
 export type AddedInput = {
   /** Where the sheet opened. */
   path: 'balance' | 'tip'
-  /** What the reader signed and sent. */
-  signed: 'money' | 'money-and-key'
+  /** What the reader signed and sent: Add money's deposit, with or
+   * without a key, or the quick tips sheet's key alone. */
+  signed: 'money' | 'money-and-key' | 'key'
   /** The new key in the server's list: not there yet, there and working,
    * turned off, or replaced. Ignored for money only. */
   newKey: 'not-listed' | 'on' | 'off' | 'retired'
@@ -44,7 +50,8 @@ export type AddedInput = {
   /** The limit left on the approval this device tips with, against the
    * tip, when both are known. */
   room: 'covers' | 'short' | 'unknown'
-  /** From a tip: this deposit's own receipt is in. */
+  /** This request's own confirmation is in: from a tip, the deposit's
+   * receipt (Add money); the confirmed approval (quick tips, both paths). */
   receipt: boolean
   /** The wait is over (ADDED_WAIT_MS since the step began). */
   late: boolean
@@ -60,6 +67,9 @@ export type AddedOutcome = {
   closes: boolean
   /** The outcome can still change by itself: the wait runs. */
   waiting: boolean
+  /** The quick tips sheet: the set-up is confirmed and its key is not on
+   * here; what to say, and whether Try again can help. */
+  problem: { body: string; action: 'try-again' | 'none' } | null
 }
 
 /** What a completed read says of the new key. */
@@ -87,6 +97,7 @@ export function addedOutcome(
   /** Words: the amount added ("$10.00"), the new key's end, the tip. */
   words: { amount: string; until: string | null; tip: string | null }
 ): AddedOutcome {
+  if (input.signed === 'key') return quickTipsOutcome(input, words.until)
   const news = keyNews(input)
   const earlierWorks = input.device === 'tips-other'
 
@@ -142,13 +153,66 @@ export function addedOutcome(
           ? NEW_APPROVAL_SOON
           : QUICK_TIPS_SOON
         : CHECKING_DEVICE
-  return { line, toast, closes, waiting }
+  return { line, toast, closes, waiting, problem: null }
+}
+
+/** The quick tips sheet, once its approval is confirmed (`receipt`). */
+function quickTipsOutcome(
+  input: AddedInput,
+  until: string | null
+): AddedOutcome {
+  const none = {
+    line: null,
+    toast: null,
+    closes: false,
+    waiting: false,
+    problem: null,
+  }
+  // Not confirmed yet: the sheet waits for the network, not for this.
+  if (!input.receipt) return none
+  const news = keyNews(input)
+  const earlierWorks = input.device === 'tips-other'
+  if (news === 'on' && until)
+    return input.path === 'tip'
+      ? { ...none, closes: true, toast: quickTipsOnToast(until) }
+      : { ...none, line: quickTipsOnLine(until) }
+  if (news === 'off')
+    return {
+      ...none,
+      // Another approval works here: asking for a second would not help.
+      problem: earlierWorks
+        ? { body: NEW_APPROVAL_NOT_ON, action: 'none' }
+        : { body: QUICK_TIPS_NOT_ON, action: 'try-again' },
+    }
+  // Not this device's yet, or not known: wait, then end with true words.
+  if (input.late)
+    return input.path === 'tip'
+      ? {
+          ...none,
+          closes: true,
+          toast: earlierWorks
+            ? NEW_APPROVAL_WAITED_TOAST
+            : QUICK_TIPS_WAITED_TOAST,
+        }
+      : { ...none, line: earlierWorks ? NEW_APPROVAL_LATE : QUICK_TIPS_LATE }
+  return {
+    ...none,
+    waiting: true,
+    line:
+      news === 'pending'
+        ? earlierWorks
+          ? NEW_APPROVAL_SOON
+          : QUICK_TIPS_SOON
+        : CHECKING_DEVICE,
+  }
 }
 
 /** The input, from the sheet's reading (this device's quick tips as last
  * read) and the request. */
 export function addedInput(args: {
   path: 'balance' | 'tip'
+  /** The quick tips sheet: the key alone was signed. */
+  keyOnly?: boolean
   /** The new key's public key (lower case hex), or null for money only. */
   publicKey: string | null
   /** The reading, settled (`settleReading`), or undefined while loading. */
@@ -209,7 +273,7 @@ export function addedInput(args: {
       : 'unknown'
   return {
     path: args.path,
-    signed: publicKey ? 'money-and-key' : 'money',
+    signed: args.keyOnly ? 'key' : publicKey ? 'money-and-key' : 'money',
     newKey,
     device,
     balance,

@@ -484,7 +484,12 @@ export const emulatedServices: AddMoneyServices = {
     }
     // A key made on a device with no working key reads as pending until the
     // server lists it, as the live device read does.
-    if (prepared.key && reading.device !== 'ready')
+    // (A device not checked against the ledger stays unchecked.)
+    if (
+      prepared.key &&
+      reading.device !== 'ready' &&
+      reading.device !== 'unchecked'
+    )
       set({ device: 'pending', deviceKeyId: null })
     // The indexer reads it back a moment later (or much later with ?slow),
     // unless the test withholds it.
