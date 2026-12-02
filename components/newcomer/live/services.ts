@@ -650,7 +650,8 @@ export function liveServices(): NewcomerServices {
           scope.readerAddress,
           reservation.storage()
         ).some((r) => r.publicKey === key && r.hash === hash)
-        if (sentBefore) return mine() ? ask(null) : dropped
+        // (Its own last check, right before the request, judges the reader.)
+        if (sentBefore) return ask(null)
         if (!mine()) return dropped
         const maxTime = Math.floor(Date.now() / 1000) + GRANT_BOUND_S
         const opened = await openKeySetup(reservation, {

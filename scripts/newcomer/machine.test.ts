@@ -768,14 +768,19 @@ describe('the waits and their races', () => {
     const ended = r.flow.get()
     who = 'someone-else'
     r.flow.retry()
+    // At once, in the tap: never a run under their session, not even its
+    // sending view.
+    const atTap = r.flow.get()
     for (let i = 0; i < 4; i++) await flush()
     expect({
       ended,
+      atTap,
       asks: grantGift.mock.calls.length,
       keySteps: r.services.deviceKey.mock.calls.length,
       view: r.flow.get(),
     }).toEqual({
       ended: { name: 'refused', reason: 'network' },
+      atTap: { name: 'refused', reason: 'other-account' },
       asks: 1,
       keySteps: 1,
       view: { name: 'refused', reason: 'other-account' },

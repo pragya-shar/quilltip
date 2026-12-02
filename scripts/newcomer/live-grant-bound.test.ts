@@ -427,15 +427,20 @@ describe("each guard of the run's reader", () => {
     const { live: m } = await load()
     const c = convexWith(async () => ({ txHash: 't' }))
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
-    const answer = await m
-      .liveServices()
-      .grantGift({ devicePublicKey: KEY, reader: 'reader-2' })
     const { SETUP_RECORD_PREFIX } =
       await import('@/lib/addMoney/keyReservation')
     const storage = pages.current!.storage
-    const opened = Array.from({ length: storage.length }, (_, i) =>
-      storage.key(i)
-    ).filter((k) => k?.startsWith(SETUP_RECORD_PREFIX))
+    const writes: string[] = []
+    const setItem = storage.setItem.bind(storage)
+    storage.setItem = (k: string, v: string) => {
+      writes.push(k)
+      setItem(k, v)
+    }
+    const answer = await m
+      .liveServices()
+      .grantGift({ devicePublicKey: KEY, reader: 'reader-2' })
+    // Not even opened and given back: no setup record was written.
+    const opened = writes.filter((k) => k.startsWith(SETUP_RECORD_PREFIX))
     expect({
       answer,
       requests: c.convex.action.mock.calls.length,
