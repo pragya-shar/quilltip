@@ -1030,9 +1030,17 @@ export function createFlow(deps: Deps) {
               // Signed in as someone other than the reader who pressed: no
               // grant is asked and nothing is sent, and what this browser
               // kept for that reader goes, as at a sign-out.
-              // Strict: a sign-in that names no reader, or a start with
-              // none, counts as another account.
-              if (!opened.user || !startUser || opened.user !== startUser) {
+              // The session could not be read yet right after the sign-in:
+              // nothing is known, nothing was asked or sent, and the same
+              // screen offers the sign-in again.
+              if (!opened.user) {
+                lock.release()
+                set(before)
+                return
+              }
+              // Strict: a start with no reader, or another reader, counts
+              // as another account.
+              if (!startUser || opened.user !== startUser) {
                 otherAccount()
                 return
               }
