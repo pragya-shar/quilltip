@@ -16,7 +16,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { refusalFromTabError, type TabRefusal } from '@/lib/payments/failures'
 import type { ProgressSource } from '@/lib/payments/ui-state'
-import { crossTabLockName, withCrossTabLock } from '@/lib/browser/crossTabLock'
 import { commitAcceptedTip, signTabTip } from '@/lib/stellar/v2/tab'
 import {
   tabTipAvailability,
@@ -73,7 +72,8 @@ export function useTabTip(target: TabTipTarget) {
   /** One hold per reader, cleared only by the tip that set it: another
    * reader's never blocks, and a reader's own tip still in flight (hidden
    * while another reader was signed in) holds it, whatever other readers
-   * did meanwhile. Across tabs, the lock in `send` does the same. */
+   * did meanwhile. Two tabs of one reader each tip on their own press, as
+   * designed (e2e/tab-ui-keys.spec.ts). */
   const busy = useRef(new Map<string, number>())
   const readerRef = useRef(reader)
   readerRef.current = reader
@@ -107,20 +107,7 @@ export function useTabTip(target: TabTipTarget) {
       }
       busy.current.set(address, mine)
       try {
-        // One tip in flight per reader in this browser, across its tabs:
-        // a second press, here or in another tab, sends nothing until the
-        // first ends. Without a lock across tabs no tip is sent (quick
-        // tips are off in such a browser).
-        const locked = await withCrossTabLock(
-          crossTabLockName(
-            'tab-tip',
-            services.config()?.tabContractId ?? '',
-            address
-          ),
-          () => tipOnce(),
-          { ifAvailable: true, locks: services.reservations().locks() }
-        )
-        return locked.ran ? locked.value : null
+        return await tipOnce()
       } finally {
         if (busy.current.get(address) === mine) busy.current.delete(address)
       }

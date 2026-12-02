@@ -1888,54 +1888,6 @@ describe('one tip in flight per reader', () => {
       await first
     })
   })
-
-  it('a press in another tab of this browser sends nothing while a tip is in flight', async () => {
-    const { world, services, submits, release } = await twoReaders()
-    const out: { tip?: Tip } = {}
-    render(services, createElement(TipProbe, { out }))
-    // The same reader in a second tab of this browser.
-    const other = makeServices(
-      { ...world, page: world.browser.open() },
-      services.keyStore()
-    )
-    other.prepareTip = services.prepareTip
-    other.submitTip = services.submitTip
-    const otherHost = document.createElement('div')
-    document.body.appendChild(otherHost)
-    const otherRoot = createRoot(otherHost)
-    const out2: { tip?: Tip } = {}
-    act(() =>
-      otherRoot.render(
-        createElement(
-          TabServicesContext.Provider,
-          { value: other },
-          createElement(TipProbe, { out: out2 })
-        )
-      )
-    )
-    await until(
-      () =>
-        out.tip?.availability.kind === 'ready' &&
-        out2.tip?.availability.kind === 'ready'
-    )
-    let first!: Promise<unknown>
-    act(() => {
-      first = out.tip!.send(25)
-    })
-    await until(() => submits.length === 1)
-    let second: unknown
-    await act(async () => {
-      second = await out2.tip!.send(25)
-    })
-    expect(second).toBeNull()
-    expect(submits).toHaveLength(1)
-    release()
-    await act(async () => {
-      await first
-    })
-    act(() => otherRoot.unmount())
-    otherHost.remove()
-  })
 })
 
 describe('the same reader back after no reader for a moment', () => {
