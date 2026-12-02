@@ -65,6 +65,7 @@ import { AmountStep } from './AmountStep'
 import { ReviewStep } from './ReviewStep'
 import { WalletChoice } from './WalletChoice'
 import { HeldProblem } from './HeldProblem'
+import { SaidOnChange } from './SaidOnChange'
 
 /** After this long, the adding state says the network is slow. */
 const SLOW_MS = 20_000
@@ -1036,25 +1037,6 @@ export function AddMoneyFlow({
       </div>
       <p className="qt-add__foot">{TESTNET_FOOT}</p>
     </div>
-  )
-}
-
-/**
- * A live region that says `text` only when it changes after the first
- * render: the first is read with the step, when focus moves to it.
- */
-function SaidOnChange({ text }: { text: string }) {
-  const [said, setSaid] = useState('')
-  const last = useRef(text)
-  useEffect(() => {
-    if (text === last.current) return
-    last.current = text
-    setSaid(text)
-  }, [text])
-  return (
-    <span className="qt-visually-hidden" role="status">
-      {said}
-    </span>
   )
 }
 
