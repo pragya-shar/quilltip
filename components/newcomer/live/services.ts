@@ -26,6 +26,7 @@ import {
   type BusyCause,
   type CreatedPasskey,
   type GiftKeyResult,
+  type GrantWatch,
   type GiftRefusal,
   type GiftResult,
   type Money,
@@ -240,8 +241,13 @@ export function liveServices(): NewcomerServices {
         resolve(from)
       }, ms)
       stop = watch.onUpdate(() => {
-        const now =
-          (watch.localQueryResult() as MyPasskey)?.account?.stage ?? null
+        // An errored query throws here: no change seen; the timer ends it.
+        let now: string | null
+        try {
+          now = (watch.localQueryResult() as MyPasskey)?.account?.stage ?? null
+        } catch {
+          return
+        }
         if (now === from) return
         clearTimeout(timer)
         stop()
@@ -471,36 +477,65 @@ export function liveServices(): NewcomerServices {
       return (await myPasskey())?.account?.birth?.credentialId ?? null
     },
 
-    async grantMayAnswer({ signal }) {
-      const { convex } = await deps()
-      if (signal.aborted) return
-      return new Promise<void>((resolve) => {
+    grantWatch(): GrantWatch {
+      let latest: string | undefined
+      let base: string | undefined
+      let waiting: (() => void) | null = null
+      let stop = () => {}
+      let closed = false
+      const loaded = deps().then(({ convex }) => {
+        if (closed) return
         const watch = convex.watchQuery(api.balance.session, {})
-        // The value when this wait began: only a different one counts.
-        let first: string | undefined
+        // An errored query throws here: no value, and the flow's tick
+        // stays the fallback.
         const read = () => {
-          const value = watch.localQueryResult()
-          return value === undefined ? undefined : JSON.stringify(value)
+          try {
+            const value = watch.localQueryResult()
+            return value === undefined ? undefined : JSON.stringify(value)
+          } catch {
+            return undefined
+          }
         }
-        first = read()
-        let stop = () => {}
-        const end = () => {
-          stop()
-          signal.removeEventListener('abort', end)
-        }
+        latest = read()
+        base ??= latest
         stop = watch.onUpdate(() => {
           const now = read()
           if (now === undefined) return
-          if (first === undefined) {
-            first = now
-            return
+          latest = now
+          base ??= now
+          if (now !== base) {
+            const go = waiting
+            waiting = null
+            go?.()
           }
-          if (now === first) return
-          end()
-          resolve()
         })
-        signal.addEventListener('abort', end)
       })
+      return {
+        mark() {
+          base = latest
+        },
+        changed(signal) {
+          return loaded.then(
+            () =>
+              new Promise<void>((resolve) => {
+                if (signal.aborted || closed) return
+                if (base !== undefined && latest !== base) {
+                  resolve()
+                  return
+                }
+                waiting = resolve
+                signal.addEventListener('abort', () => {
+                  if (waiting === resolve) waiting = null
+                })
+              })
+          )
+        },
+        close() {
+          closed = true
+          waiting = null
+          stop()
+        },
+      }
     },
 
     readySignIn(credentialId) {
