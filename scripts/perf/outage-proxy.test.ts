@@ -211,7 +211,9 @@ beforeEach(async () => {
   // A fresh module: the outage memory and the "found" reuse start empty.
   vi.resetModules()
   proxy = (await import('../../proxy')).proxy
-})
+  // Importing the proxy again for every test is slow on a busy machine. The
+  // hook measures nothing: every timed step runs on the fake clock.
+}, 60_000)
 
 afterEach(() => {
   vi.useRealTimers()
