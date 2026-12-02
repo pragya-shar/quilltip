@@ -282,7 +282,7 @@ surface edits only its own file; it never edits `proxy.ts`,
 - For surface authors: the switch happens at every change of path. To
   change the address without a change of page (Write, once the account
   holds a draft: `/write/l-…` to `/write/<id>`), call
-  `replaceAddressInView(url)` from `@/shell/address`. It replaces the
+  `replaceAddressInView(url)` from `@/shell/renameAddress`. It replaces the
   address on this site, the router follows (`usePathname` reads the new
   path; `useParams` keeps the params the page was drawn with), and the
   shell treats it as the same page view: no
@@ -294,7 +294,7 @@ surface edits only its own file; it never edits `proxy.ts`,
   or a surface's own push that calls `noteLeaving`), it does nothing until
   the navigation arrives, so it never cancels a navigation that is still
   loading. A surface that navigates with `router.push` or `router.back`
-  calls `noteLeaving(href)` first. A
+  calls `noteLeaving(href)` (`@/shell/address`) first. A
   `history.pushState`, `replaceState` or `router.replace` of your own is a
   change of page to the shell: it switches faces and closes the sheets.
   Filters and tabs belong in the query or the hash.

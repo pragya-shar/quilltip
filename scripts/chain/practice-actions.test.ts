@@ -311,6 +311,7 @@ import { Buffer } from 'buffer'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import { readChainEnv } from '../../convex/lib/chain/env'
+import { renewalMessage } from '../../lib/balance/renewal'
 import { GRANT_FEE_CAP } from '../../convex/practice'
 import { GRANT_FEE_COMMIT } from '../../convex/lib/practiceConfig'
 
@@ -2484,6 +2485,101 @@ describe('a new granted key for the unspent gift', () => {
     )
     expect(node.sent).toHaveLength(sent)
   })
+
+  it.each([
+    ['2', undefined],
+    ['7', 0],
+  ] as const)(
+    'with PRACTICE_KEY_DAYS %s, a key that ended three days ago renews only within that many days (replaces: %s)',
+    async (days, replaces) => {
+      const s = await setup({ PRACTICE_KEY_DAYS: days })
+      expect((await first(s.as)).code).toBe('ALLOWED')
+      const chain = readChainEnv()
+      const old = Keypair.random()
+      const ended = 1000 - 3 * 17_280
+      await s.t.run(async (ctx) => {
+        const user = (await ctx.db.query('users').first())!
+        for (const g of await ctx.db.query('practiceGrants').collect()) {
+          await ctx.db.patch(g._id, {
+            day: '2000-01-01',
+            indexedAt: Date.now(),
+            keyId: 0,
+            validUntil: ended,
+          })
+        }
+        await ctx.db.insert('chainCursor', {
+          network: 'TESTNET',
+          chainEpoch: chain.chainEpoch,
+          lastLedger: 1000,
+          lastLedgerCloseTime: Math.floor(Date.now() / 1000),
+          latestLedger: 1000,
+          oldestLedger: 1,
+          lagLedgers: 0,
+          status: 'OK',
+          updatedAt: Date.now(),
+        } as never)
+        const account = await ctx.db.insert('tabAccounts', {
+          network: chain.network,
+          chainEpoch: chain.chainEpoch,
+          userId: user._id,
+          readerAddress: READER,
+          tabContractId: TAB,
+          settledSinceBalance: [],
+          confirmedBalance: '50000000',
+          gift: '50000000',
+          outstanding: '0',
+          acceptedToday: '0',
+          acceptedDay: '2026-11-27',
+          status: 'OPEN',
+          pendingKeys: [],
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+        await ctx.db.insert('tabSessionKeys', {
+          network: chain.network,
+          chainEpoch: chain.chainEpoch,
+          tabAccountId: account,
+          keyId: 0,
+          publicKey: Buffer.from(old.rawPublicKey()).toString('hex'),
+          validUntilLedger: ended,
+          spendLimit: '50000000',
+          spentOnChain: '0',
+          acceptedTotal: '0',
+          revoked: false,
+          extractable: false,
+          granted: true,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+      })
+      const device = '9c'.repeat(32)
+      const { nonce } = await s.as.mutation(
+        api.practiceStore.renewalChallenge,
+        {}
+      )
+      const message = renewalMessage({
+        passphrase: chain.passphrase,
+        reader: READER,
+        replaces: 0,
+        newKey: device,
+        nonce,
+      })
+      const signature = Buffer.from(old.sign(Buffer.from(message))).toString(
+        'hex'
+      )
+      const r = await outcome(
+        s.as.action(api.practice.grantKey, {
+          devicePublicKey: device,
+          renewal: { replaces: 0, nonce, signature },
+        })
+      )
+      // Past the bound it is a new phone, allowed here by the fresh passkey
+      // session; within it, a renewal of key 0.
+      expect(r.code).toBe('ALLOWED')
+      const row = (await grants(s.t)).find((g) => g.kind === 'key')!
+      expect(row.replaces).toBe(replaces)
+    }
+  )
 
   it('refuses a stranger and a malformed device key', async () => {
     const { t, as } = await setup()

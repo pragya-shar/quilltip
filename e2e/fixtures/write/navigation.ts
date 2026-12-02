@@ -13,7 +13,7 @@ export { useSearchParams } from '../system/navigation'
 // - but, as Next's patched history does (client/components/app-router.js),
 //   a call whose state carries the router's own mark (`__NA` or `_N`) is
 //   taken as the router's: usePathname does not follow it. The router
-//   writes that mark into every entry. shell/address.ts
+//   writes that mark into every entry. shell/renameAddress.ts
 //   (replaceAddressInView) passes only the page's own fields, so the
 //   router follows its rename, as in the app (e2e/early-taps.spec.ts
 //   checks the real router);

@@ -801,6 +801,7 @@ async function grantSteps(
     readerDailyStroops: cfg.readerDailyStroops.toString(),
     readerTotalStroops: cfg.readerTotalStroops.toString(),
     dailyFeeBudgetStroops: cfg.dailyFeeBudgetStroops.toString(),
+    keyDays: cfg.keyDays,
     now: Date.now(),
   })
   if ('refused' in reserved) {
@@ -1306,8 +1307,9 @@ export const grantDaily = action({
 /**
  * A new granted key for the unspent gift, with no money: the device key the
  * browser presents, for the signed-in reader's own passkey account. With
- * `renewal`, it renews this browser's granted key that ended or ends within
- * a day and does not count as a new phone: the previous device key signs
+ * `renewal`, it renews this browser's granted key that ends within a day,
+ * or ended at most `PRACTICE_KEY_DAYS` ago, and does not count as a new
+ * phone: the previous device key signs
  * `renewalMessage` (`lib/balance/renewal.ts`) over the new key and a fresh
  * `practiceStore.renewalChallenge`.
  */

@@ -2,11 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   isAddressInView,
+  isLeaving,
   noteLeaving,
-  replaceAddressInView,
   settleAddressInView,
   settleLeaving,
+  whenSettled,
 } from '@/shell/address'
+import { replaceAddressInView } from '@/shell/renameAddress'
 import { modalClosed, modalDepth } from '@/system/modalHistory'
 
 // The router's own fields on a history entry (Next.js 16.4.6). A state that
@@ -99,5 +101,88 @@ describe('while the person is leaving the page', () => {
     noteLeaving(`${window.location.origin}/write/l-1?again=1`)
     replaceAddressInView('/write/k17')
     expect(window.location.pathname).toBe('/write/k17')
+  })
+})
+
+describe('a navigation that ends on this same page', () => {
+  it('makes the rename skipped while leaving', () => {
+    vi.useFakeTimers()
+    try {
+      noteLeaving('/shelf')
+      replaceAddressInView('/write/l-2')
+      expect(window.location.pathname).toBe('/write/l-1')
+      // A Back over an open sheet cancelled the navigation: the person stays.
+      settleLeaving({ stayed: true })
+      vi.runAllTimers()
+      expect(window.location.pathname).toBe('/write/l-2')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a link to this same path while leaving ends it as a stay', () => {
+    vi.useFakeTimers()
+    try {
+      noteLeaving('/shelf')
+      replaceAddressInView('/write/l-2')
+      // The link replaces the navigation that was loading.
+      noteLeaving('/write/l-1#top')
+      expect(isLeaving()).toBe(false)
+      vi.runAllTimers()
+      expect(window.location.pathname).toBe('/write/l-2')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a page restored from the back-forward cache ends it', () => {
+    vi.useFakeTimers()
+    const pageshow = (persisted: boolean) => {
+      const event = new Event('pageshow')
+      Object.defineProperty(event, 'persisted', { value: persisted })
+      window.dispatchEvent(event)
+    }
+    try {
+      noteLeaving('/shelf')
+      const waiting = vi.fn()
+      whenSettled(waiting)
+      // A page shown on a load of its own is no restore.
+      pageshow(false)
+      expect(isLeaving()).toBe(true)
+      pageshow(true)
+      expect(isLeaving()).toBe(false)
+      vi.runAllTimers()
+      expect(waiting).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops it when the navigation arrived elsewhere', () => {
+    vi.useFakeTimers()
+    try {
+      noteLeaving('/shelf')
+      replaceAddressInView('/write/l-2')
+      settleLeaving()
+      vi.runAllTimers()
+      expect(replace).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops it when the page has another address by then', () => {
+    vi.useFakeTimers()
+    try {
+      noteLeaving('/shelf')
+      replaceAddressInView('/write/l-2')
+      settleLeaving({ stayed: true })
+      window.history.pushState(null, '', '/shelf')
+      replace.mockClear()
+      vi.runAllTimers()
+      expect(replace).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
