@@ -3051,6 +3051,9 @@ describe('practiceStore.limits: the limits in force, for an operator', () => {
       renewalPasskeyDays: 30,
       keysPerDay: 2,
       laterFeesPerDay: LATER_FEES_PER_DAY,
+      deployWaitShortStepMs: 2_000,
+      deployWaitShortChecks: 6,
+      deployWaitChecks: 41,
     })
     vi.stubEnv('PRACTICE_KEY_DAYS', '2')
     expect((await t.query(internal.practiceStore.limits, {})).keyDays).toBe(2)
@@ -3063,6 +3066,23 @@ describe('practiceStore.limits: the limits in force, for an operator', () => {
     expect(
       (await t.query(internal.practiceStore.limits, {})).keyDays
     ).toBeNull()
+  })
+
+  it('answers the deploy wait the scheduler uses, from the same constants', async () => {
+    const t = convexTest(schema, modules)
+    const p = await import('../../convex/practice')
+    const l = await t.query(internal.practiceStore.limits, {})
+    expect(l.deployWaitShortStepMs).toBe(p.DEPLOY_WAIT_SHORT_STEP_MS)
+    expect(l.deployWaitShortChecks).toBe(p.DEPLOY_WAIT_SHORT_CHECKS)
+    expect(l.deployWaitChecks).toBe(p.DEPLOY_WAIT_CHECKS)
+    // The steps the scheduler takes match what the query reports.
+    expect(p.deployWaitStep(1)).toBe(l.deployWaitShortStepMs)
+    expect(p.deployWaitStep(l.deployWaitShortChecks)).toBe(
+      l.deployWaitShortStepMs
+    )
+    expect(p.deployWaitStep(l.deployWaitShortChecks + 1)).toBe(
+      p.DEPLOY_WAIT_STEP_MS
+    )
   })
 
   it('is internal, not public', () => {

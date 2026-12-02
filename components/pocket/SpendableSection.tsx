@@ -22,6 +22,11 @@ import { PRICE_PAUSE_BALANCE_WORDS } from '@/lib/payments/pricePause'
  * until then a line says how money arrives today, with a link to the page
  * that does it. When the money layer knows no
  * price, the balance is the exact token amount and no dollar value is shown.
+ *
+ * Practice money from Quilltip is said as such:
+ * its exact dollars, no token amount, no wallet and no quick tips, since a
+ * reader who holds it approves nothing for it. In a balance that also holds
+ * the reader's own money, one line says how much of the figure it is.
  */
 export function SpendableSection({
   balance,
@@ -52,6 +57,15 @@ export function SpendableSection({
   const outgoing =
     status === 'ready' && balance.pending && balance.pending.cents > 0
       ? balance.pending
+      : null
+  // Practice money and nothing of the reader's own.
+  const practiceOnly = status === 'ready' && balance.holds === 'practice'
+  const practiceIn =
+    status === 'ready' &&
+    balance.holds === 'both' &&
+    balance.practiceLeft &&
+    balance.practiceLeft.cents > 0
+      ? balance.practiceLeft
       : null
   const figure = tokenFigure ? (
     <span className="qt-money qt-pocket__token-balance" data-size="m">
@@ -94,6 +108,12 @@ export function SpendableSection({
       ) : (
         figure
       )}
+      {practiceIn ? (
+        <p className="qt-pocket__fine">
+          Includes {practiceIn.display} of practice money. It can only be
+          tipped.
+        </p>
+      ) : null}
       {converted ? (
         <p className="qt-pocket__fine">
           Held in Lumens. The dollar figure moves with the price.
@@ -120,7 +140,24 @@ export function SpendableSection({
           Your balance is being withdrawn. Tipping is paused until it finishes.
         </Notice>
       ) : null}
-      {addMoney ? (
+      {practiceOnly ? (
+        <div className="qt-pocket__practice">
+          {available && available.cents > 0 ? (
+            <p className="qt-pocket__fine">
+              <strong>Practice money from Quilltip.</strong>{' '}
+              {balance.practice?.keyHere
+                ? 'On this phone, tips from it need no approval. '
+                : null}
+              It can only be tipped.
+            </p>
+          ) : balance.practice?.grantWaiting ? (
+            <p className="qt-pocket__fine">
+              Your practice money is on its way.
+            </p>
+          ) : null}
+          <p className="qt-pocket__fine">Adding your own money comes later.</p>
+        </div>
+      ) : addMoney ? (
         <Button
           variant={compact ? 'secondary' : 'primary'}
           icon={AddIcon}
@@ -141,7 +178,7 @@ export function SpendableSection({
           <AddMoneyLink>Add testnet money</AddMoneyLink>
         </div>
       ) : null}
-      {status === 'ready' ? <QuickTipsSection /> : null}
+      {status === 'ready' && !practiceOnly ? <QuickTipsSection /> : null}
     </section>
   )
 }

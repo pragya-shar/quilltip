@@ -2,11 +2,14 @@
  * The balance fixture's money: the money layer's own fake scenarios
  * (`lib/payments/fake.ts`, `fakePayments`) and its own money writers
  * (`lib/payments/money.ts`), so the fixture says exactly what the layer
- * says and cannot drift from it. Four extras the fake does not have:
+ * says and cannot drift from it. Extras the fake does not have:
  * - `none`: signed in, the server confirmed no balance (an exact $0.00);
  * - `awkward`: a large converted balance and a share with five decimals;
  * - `dust`: held tokens worth less than a cent;
- * - `no-price`: the balance is read but no price is known.
+ * - `no-price`: the balance is read but no price is known;
+ * - `practice`, `practice-spent`, `practice-and-own`: practice money from
+ *   Quilltip, as the server sends it, through the money layer's own view
+ *   (./practiceSessions).
  *
  * `role` shows one side only, as the fake's own option does.
  */
@@ -27,8 +30,22 @@ import type {
   BalanceView,
   EarningsView,
 } from '../../../lib/payments/types'
+import {
+  practiceAndOwnSession,
+  practiceSession,
+  practiceSpentSession,
+  practiceView,
+} from './practiceSessions'
 
-const EXTRAS = ['none', 'awkward', 'dust', 'no-price'] as const
+const EXTRAS = [
+  'none',
+  'awkward',
+  'dust',
+  'no-price',
+  'practice',
+  'practice-spent',
+  'practice-and-own',
+] as const
 /** The fake's scenarios that render a signed-in balance, then the extras. */
 export const SCENARIOS = [
   ...FAKE_SCENARIOS.filter((name) => !name.startsWith('signed-out')),
@@ -147,6 +164,19 @@ export function scenario(
           noAmountReason: 'price',
         },
       }
+    }
+    case 'practice':
+    case 'practice-spent':
+    case 'practice-and-own': {
+      // A reader's own tips and nothing earned: a newcomer.
+      const v = fromFake('ready', now, 'reader')
+      const s =
+        name === 'practice'
+          ? practiceSession(now)
+          : name === 'practice-spent'
+            ? practiceSpentSession(now)
+            : practiceAndOwnSession(now)
+      return { ...v, balance: practiceView(s, now) }
     }
     default:
       return fromFake(name, now, role)

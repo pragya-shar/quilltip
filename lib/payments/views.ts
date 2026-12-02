@@ -288,6 +288,10 @@ export function balanceViewOf(input: {
       exact: null,
       asOf: input.asOf ?? null,
       price: null,
+      // Practice money started (a grant was sent) but no balance yet: still
+      // a reader of practice money, never of a wallet's.
+      holds: session.practice?.started === true ? 'practice' : null,
+      practiceLeft: null,
     }
 
   const price = read?.usd ?? 0
@@ -299,13 +303,64 @@ export function balanceViewOf(input: {
     (sum, e) => sum + BigInt(e.estimate),
     BigInt(0)
   )
+  const sendingCents = sending.reduce((sum, e) => sum + e.amountCents, 0)
   const serverAvailable = BigInt(session.tokens[0]?.available ?? '0')
-  const left = serverAvailable - reserved
-  const availableCents = baseUnitsToCents(
+  // The two pots the server keeps apart: practice money from Quilltip,
+  // counted in cents once a grant is, and the reader's own money. A
+  // session without pots is own money only.
+  const pots = session.tokens[0]?.pots
+  const practiceCents =
+    pots && pots.gift.converted === false ? pots.gift.availableCents : null
+  const practiceReader =
+    practiceCents !== null || session.practice?.started === true
+  const units = (n: string | undefined) => {
+    const v = BigInt(n ?? '0')
+    return v > BigInt(0) ? v : BigInt(0)
+  }
+  const ownUnits =
+    practiceReader && pots ? units(pots.own.available) : serverAvailable
+  const giftHeld =
+    practiceCents !== null
+      ? practiceCents > 0
+      : !!pots && units(pots.gift.available) > BigInt(0)
+  // Own money worth less than a cent at the session's price (a few base
+  // units) does not make a practice reader hold money of their own.
+  const ownCounts = server
+    ? baseUnitsToCents(ownUnits, server.usd) >= 1
+    : ownUnits > BigInt(0)
+  const holds: BalanceView['holds'] = !practiceReader
+    ? 'own'
+    : ownCounts
+      ? giftHeld
+        ? 'both'
+        : 'own'
+      : 'practice'
+  // Practice money counted in cents is the figure itself, exact.
+  const exactPractice = holds === 'practice' && practiceCents !== null
+  // The tokens behind a converted figure: the reader's own money, and a gift
+  // not counted in cents. A gift counted in cents never shows its tokens,
+  // whatever the price did to them.
+  const tokenUnits =
+    practiceReader && pots
+      ? ownUnits +
+        (practiceCents === null ? units(pots.gift.available) : BigInt(0))
+      : serverAvailable
+  const left = tokenUnits - (exactPractice ? BigInt(0) : reserved)
+  const tokenCents = baseUnitsToCents(
     left > BigInt(0) ? left : BigInt(0),
     price
   )
-  const sendingCents = sending.reduce((sum, e) => sum + e.amountCents, 0)
+  // Tips still sending here come out of the practice money when the reader
+  // holds nothing else.
+  const practiceLeftCents =
+    practiceCents === null
+      ? null
+      : exactPractice
+        ? Math.max(0, practiceCents - sendingCents)
+        : practiceCents
+  const availableCents = exactPractice
+    ? practiceLeftCents!
+    : tokenCents + (holds === 'both' ? (practiceLeftCents ?? 0) : 0)
 
   const l = session.limits
   let limits: BalanceView['limits'] = null
@@ -345,16 +400,26 @@ export function balanceViewOf(input: {
     }),
     // Converted from the token at today's price: an estimate. With no price
     // there is no dollar figure, never "≈ $0.00": `exact` holds the amount.
-    // An empty balance is an exact zero, never "≈ $0.00".
-    available: read
-      ? left > BigInt(0)
-        ? convertedMoney(availableCents)
-        : money(0)
-      : null,
-    exact: {
-      token: 'XLM',
-      available: (left > BigInt(0) ? left : BigInt(0)).toString(),
-    },
+    // An empty balance is an exact zero, never "≈ $0.00". Practice money
+    // counted in cents is exact at any price, with no token amount.
+    available: exactPractice
+      ? money(availableCents)
+      : read
+        ? left > BigInt(0) || availableCents > 0
+          ? convertedMoney(availableCents)
+          : money(0)
+        : null,
+    // One token amount for one kind of money: none for practice money in
+    // cents, and none for a figure that is part cents, part tokens.
+    exact:
+      exactPractice || holds === 'both'
+        ? null
+        : {
+            token: 'XLM',
+            available: (left > BigInt(0) ? left : BigInt(0)).toString(),
+          },
+    holds,
+    practiceLeft: practiceLeftCents === null ? null : money(practiceLeftCents),
     asOf: input.asOf ?? null,
     price: priceView,
     pending: money(session.pendingCents + sendingCents),
