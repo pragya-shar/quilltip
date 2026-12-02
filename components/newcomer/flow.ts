@@ -552,10 +552,14 @@ export function createFlow(deps: Deps) {
       // No answer is not a refusal: the grant may have landed. It is asked
       // again with the same key (the server answers the same grant).
       const askGift = (): Promise<GiftResult> => {
-        // Sent: a reload from now knows its practice money may land.
-        firstTipWriter.grantAsked?.(tipId())
         const asked = services
-          .grantGift({ devicePublicKey: key.publicKey })
+          .grantGift({
+            devicePublicKey: key.publicKey,
+            // Its request left: a reload, or a second tab, from now knows
+            // its practice money may land. An ask that returned without
+            // sending notes nothing.
+            sent: () => firstTipWriter.grantAsked?.(tipId()),
+          })
           .catch((error: unknown): GiftResult => {
             // This browser cannot keep the key: that is known, not late.
             if (refusalOf(error) === 'device') throw error
