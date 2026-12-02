@@ -103,6 +103,12 @@ const settle = () =>
 
 async function show(cents: number, extra: Record<string, unknown> = {}) {
   resetPageFlow()
+  // A reader signed in on this page, as after the passkey's own sign-in
+  // (a test that signs someone in itself keeps its own).
+  const { paymentsStore } = await import('@/lib/payments/store')
+  if (!vi.isMockFunction(paymentsStore.readSession))
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+  if (!paymentsStore.get().session) paymentsStore.setSession('reader-1|s1')
   const el = document.createElement('div')
   document.body.append(el)
   root = createRoot(el)

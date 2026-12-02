@@ -454,10 +454,14 @@ export function createFlow(deps: Deps) {
   }
   /** This browser's key; a failure here is the browser's, not the
    * network's (some private windows keep nothing). */
-  const keyOrRefuse = async () => {
+  const keyOrRefuse = async (signal?: AbortSignal, reader?: string | null) => {
     try {
-      return await services.deviceKey()
-    } catch {
+      return await services.deviceKey({ signal, reader })
+    } catch (error) {
+      // Dropped (the run ended, or its reader changed): no answer, not this
+      // browser's failure.
+      if (error instanceof NewcomerError && error.kind === 'network')
+        throw error
       throw new NewcomerError('failed', 'device')
     }
   }
@@ -504,6 +508,9 @@ export function createFlow(deps: Deps) {
     const startedAt = now()
     // The price noted at the press that started this run.
     const pressPrice = runPrice
+    // Ended with the run, whichever way it ends: a key step or an ask
+    // still waiting then sends and writes nothing afterwards.
+    const ended = new AbortController()
     try {
       const opened = await openTheAccount()
       if (id !== runId) return
@@ -525,10 +532,23 @@ export function createFlow(deps: Deps) {
             ? signInCredential?.credentialId
             : undefined
       if (runUser) firstTipWriter.accountOpened?.(tipId(), runUser, credential)
+      // The reader this whole run is for, taken once: every key step and
+      // ask of the run acts only for this reader, and the run ends as
+      // another account's the moment someone else is signed in here.
+      const runReader = runUser ?? deps.sessionUser?.() ?? null
+      // (The page always reads its session; a flow given no way to read it
+      // has the services' own reader check only.)
+      const readerGone = () =>
+        Boolean(deps.sessionUser) &&
+        (!runReader || (deps.sessionUser?.() ?? null) !== runReader)
       // The key step reads the account over the connection: bounded as the
       // grant's asks are. No answer in time ends the run not sent, with Try
       // again (nothing was asked for).
-      const keyAsked = keyOrRefuse()
+      if (readerGone()) {
+        otherAccount()
+        return
+      }
+      const keyAsked = keyOrRefuse(ended.signal, runReader)
       const key = await Promise.race([
         keyAsked,
         new Promise<null>((resolve) => {
@@ -555,6 +575,8 @@ export function createFlow(deps: Deps) {
         const asked = services
           .grantGift({
             devicePublicKey: key.publicKey,
+            signal: ended.signal,
+            reader: runReader,
             // Its request left: a reload, or a second tab, from now knows
             // its practice money may land. An ask that returned without
             // sending notes nothing.
@@ -585,6 +607,10 @@ export function createFlow(deps: Deps) {
           }),
         ])
       }
+      if (readerGone()) {
+        otherAccount()
+        return
+      }
       let gift = await askGift()
       // Sent, not yet confirmed: the bar keeps waiting, and the grant is
       // asked again until the server answers, less often past the limit.
@@ -605,6 +631,12 @@ export function createFlow(deps: Deps) {
             : PENDING_SLOW_RETRY_MS
         await new Promise<void>((resolve) => after(wait, resolve))
         if (id !== runId) return
+        // Another reader signed in meanwhile (another tab): this run's
+        // grant is never asked under their session.
+        if (readerGone()) {
+          otherAccount()
+          return
+        }
         gift = await askGift()
       }
       if (id !== runId) return
@@ -659,6 +691,8 @@ export function createFlow(deps: Deps) {
         })
       }
       ui.open(intent!)
+    } finally {
+      ended.abort()
     }
   }
 
@@ -969,6 +1003,16 @@ export function createFlow(deps: Deps) {
     retry() {
       // Signed in as another account: that screen offers nothing to retry.
       if (view.name === 'refused' && view.reason === 'other-account') return
+      // Another reader signed in since this tip's reader pressed (another
+      // tab): Try again asks nothing under their session.
+      if (
+        (run || passkey || signedInStart) &&
+        accountUser &&
+        (deps.sessionUser?.() ?? null) !== accountUser
+      ) {
+        otherAccount()
+        return
+      }
       // Try again is a press of its own: its run is judged at its price.
       notePrice()
       if (

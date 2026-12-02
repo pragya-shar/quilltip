@@ -124,7 +124,8 @@ export const fixtureServices: NewcomerServices = {
       throw new NewcomerError('network')
     }
     session.signIn()
-    return { account: 'fixture-reader' }
+    // The account the passkey step signed in, as the live services name it.
+    return { account: 'fixture-reader', user: ACCOUNT }
   },
 
   async deviceKey() {

@@ -690,6 +690,116 @@ describe('the waits and their races', () => {
     })
   })
 
+  it('a run that ended by its limit ends its asks and its key step too: their signal is aborted, so nothing they still wait on is sent', async () => {
+    const signals: AbortSignal[] = []
+    const r = rig({
+      deviceKey: vi.fn(async (input?: { signal?: AbortSignal }) => {
+        if (input?.signal) signals.push(input.signal)
+        return { publicKey: 'dev-1', extractable: false }
+      }),
+      grantGift: vi.fn((input: { signal?: AbortSignal }) => {
+        if (input.signal) signals.push(input.signal)
+        return new Promise<GiftResult>(() => {})
+      }),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    const during = signals.map((x) => x.aborted)
+    await vi.advanceTimersByTimeAsync(GRANT_ASK_LIMIT_MS + 30_000)
+    expect({
+      view: r.flow.get(),
+      during,
+      after: signals.map((x) => x.aborted),
+    }).toEqual({
+      view: { name: 'refused', reason: 'unanswered' },
+      during: [false, false],
+      after: [true, true],
+    })
+  })
+
+  it("another reader signs in (another tab) between two asks of one run: the run ends as another account's, and no ask goes under their session", async () => {
+    let who = 'acct'
+    const grantGift = vi.fn(
+      async (): Promise<GiftResult> => ({ ok: 'pending' })
+    )
+    const r = rig(
+      {
+        grantGift,
+        openAccount: vi.fn(async () => ({ account: 'acct', user: 'acct' })),
+      },
+      { sessionUser: () => who }
+    )
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    const asksBefore = grantGift.mock.calls.length
+    who = 'someone-else'
+    await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS + 100)
+    expect({
+      asksBefore,
+      asks: grantGift.mock.calls.length,
+      view: r.flow.get(),
+    }).toEqual({
+      asksBefore: 1,
+      asks: 1,
+      view: { name: 'refused', reason: 'other-account' },
+    })
+  })
+
+  it('another reader signs in before Try again: Try again asks nothing under their session', async () => {
+    let who = 'acct'
+    const grantGift = vi.fn(
+      async (): Promise<GiftResult> => ({ ok: false, reason: 'network' })
+    )
+    const r = rig(
+      {
+        grantGift,
+        openAccount: vi.fn(async () => ({ account: 'acct', user: 'acct' })),
+      },
+      { sessionUser: () => who }
+    )
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    const ended = r.flow.get()
+    who = 'someone-else'
+    r.flow.retry()
+    // At once, in the tap: never a run under their session, not even its
+    // sending view.
+    const atTap = r.flow.get()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      ended,
+      atTap,
+      asks: grantGift.mock.calls.length,
+      keySteps: r.services.deviceKey.mock.calls.length,
+      view: r.flow.get(),
+    }).toEqual({
+      ended: { name: 'refused', reason: 'network' },
+      atTap: { name: 'refused', reason: 'other-account' },
+      asks: 1,
+      keySteps: 1,
+      view: { name: 'refused', reason: 'other-account' },
+    })
+  })
+
+  it("a key step dropped by the services (its run or reader gone) reads as no answer, never as this browser's failure", async () => {
+    const r = rig({
+      deviceKey: vi.fn(async () => {
+        throw new NewcomerError('network')
+      }),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect(r.flow.get()).toEqual({ name: 'refused', reason: 'network' })
+  })
+
   it('a key step with no answer (its reads held open): the run ends at the limit, not sent, with Try again, and no grant is asked', async () => {
     const grantGift = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
     const r = rig({
@@ -953,12 +1063,20 @@ describe('nothing of a first tip outlives a sign-out', () => {
     })
     installNewcomerServices(r.services as never)
     resetPageFlow()
+    // The page's reader, as its session names them.
+    const { paymentsStore } = await import('@/lib/payments/store')
+    const read = vi
+      .spyOn(paymentsStore, 'readSession')
+      .mockImplementation(() => {})
+    paymentsStore.setSession('acct|s1')
     const flow = pageFlow(r.services as never)
     flow.open(one)
     await flush()
     flow.create()
     for (let i = 0; i < 4; i++) await flush()
     expect(flow.get()).toEqual({ name: 'refused', reason: 'network' })
+    paymentsStore.setSession(null)
+    read.mockRestore()
     // The shell's sign-out runs the newcomer package's cleanups.
     const { cleanups } = await import('@/shell/signOut/newcomer')
     for (const c of cleanups) await c.run({ unfinished: [] })
@@ -1682,13 +1800,35 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     expect(phases).not.toContain('ready')
   })
 
-  it('the ready tip carries the user the account opened as, never the page session', async () => {
+  it('another tab signed another reader in while the account opened: the run ends as another account, and no grant is asked under their session', async () => {
     const r = rig(
       {
         openAccount: vi.fn(async () => ({ account: 'acct', user: 'user-new' })),
       },
       // Another tab signed in meanwhile: the page's session is someone else.
       { sessionUser: () => 'someone-else' }
+    )
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      view: r.flow.get(),
+      asks: r.services.grantGift.mock.calls.length,
+      tip: firstTip.get().phase,
+    }).toEqual({
+      view: { name: 'refused', reason: 'other-account' },
+      asks: 0,
+      tip: 'refused',
+    })
+  })
+
+  it('the ready tip carries the user the account opened as', async () => {
+    const r = rig(
+      {
+        openAccount: vi.fn(async () => ({ account: 'acct', user: 'user-new' })),
+      },
+      { sessionUser: () => 'user-new' }
     )
     r.flow.open(one)
     await flush()
