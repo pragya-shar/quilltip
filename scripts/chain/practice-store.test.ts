@@ -20,6 +20,7 @@ import { readChainEnv } from '../../convex/lib/chain/env'
 import { tokensFor } from '../../convex/lib/practiceTokens'
 import { GRANT_FEE_CAP } from '../../convex/practice'
 import { LATER_FEES_PER_DAY } from '../../convex/practiceStore'
+import { RENEWAL_PASSKEY_DAYS } from '../../convex/lib/practiceKeyDays'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const PASSPHRASE = 'Test SDF Network ; September 2015'
@@ -597,7 +598,7 @@ describe("the first grant takes the device key only from the passkey's own sessi
     const cred = await t.run((ctx) =>
       ctx.db
         .query('passkeyCredentials')
-        .withIndex('by_user', (q) => q.eq('userId', id))
+        .filter((q) => q.eq(q.field('userId'), id))
         .first()
     )
     expect(row!.credentialId).toBe(cred!.credentialId)
@@ -654,7 +655,7 @@ describe("the first grant takes the device key only from the passkey's own sessi
       await t.run(async (ctx) => {
         const c = (await ctx.db
           .query('passkeyCredentials')
-          .withIndex('by_user', (q) => q.eq('userId', id))
+          .filter((q) => q.eq(q.field('userId'), id))
           .first())!
         await ctx.db.patch(c._id, {
           account: {
@@ -2081,6 +2082,123 @@ describe('a renewal is not a new phone', () => {
       sessionId: undefined,
     })
     expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.replaces).toBe(0)
+  })
+
+  describe('a silent renewal needs a passkey use within RENEWAL_PASSKEY_DAYS', () => {
+    /** Every passkey of the user last used at `at`. */
+    const lastUse = (t: T, id: Id<'users'>, at: number) =>
+      t.run(async (ctx) => {
+        for (const c of await ctx.db
+          .query('passkeyCredentials')
+          .filter((q) => q.eq(q.field('userId'), id))
+          .collect()) {
+          await ctx.db.patch(c._id, { lastUsedAt: at })
+        }
+      })
+    /** A renewal of key 0 with no session (nothing moves the passkey's use). */
+    const renewal = async (
+      t: T,
+      id: Id<'users'>,
+      old: Keypair,
+      o: { renewOnly?: boolean } = {}
+    ) => {
+      const d = device()
+      return reserve(t, {
+        ...args(id, { kind: 'key', devicePublicKey: d }),
+        renewal: await proof(t, id, old, d),
+        ...(o.renewOnly ? { renewOnly: true } : {}),
+        sessionId: undefined,
+      })
+    }
+    const replaces = async (t: T, r: { grantId: Id<'practiceGrants'> }) =>
+      (await t.run((ctx) => ctx.db.get(r.grantId)))?.replaces
+
+    it('the bound is 30 days', () => {
+      expect(RENEWAL_PASSKEY_DAYS).toBe(30)
+    })
+
+    it.each([
+      ['29 days ago', NOW - 29 * DAY],
+      ['exactly 30 days ago', NOW - 30 * DAY],
+    ] as const)(
+      'a passkey last used %s: the old key alone renews',
+      async (_name, at) => {
+        const t = convexTest(schema, modules)
+        const { id, old } = await withOldKey(t)
+        await lastUse(t, id, at)
+        expect(
+          await replaces(t, await renewal(t, id, old, { renewOnly: true }))
+        ).toBe(0)
+      }
+    )
+
+    it.each([
+      ['one millisecond past 30 days', NOW - 30 * DAY - 1],
+      ['31 days ago', NOW - 31 * DAY],
+    ] as const)(
+      'a passkey last used %s: PRACTICE_NOT_RENEWABLE with renewOnly; without it the passkey is needed',
+      async (_name, at) => {
+        const t = convexTest(schema, modules)
+        const { id, old } = await withOldKey(t)
+        await lastUse(t, id, at)
+        expect(await code(renewal(t, id, old, { renewOnly: true }))).toBe(
+          'PRACTICE_NOT_RENEWABLE'
+        )
+        // Without renewOnly it is a new phone: no passkey session, so the
+        // reader is asked to sign in with the passkey.
+        expect(await code(renewal(t, id, old))).toBe('SIGN_IN_AGAIN')
+        // A passkey sign-in (a session the passkey just made) moves the
+        // passkey's use, so the same renewal then renews.
+        const d = device()
+        const r = await reserve(t, {
+          ...args(id, { kind: 'key', devicePublicKey: d }),
+          renewal: await proof(t, id, old, d),
+          renewOnly: true,
+        })
+        expect(await replaces(t, r)).toBe(0)
+      }
+    )
+
+    it("a renewal does not move the passkey's last use, so it never extends the 30 days", async () => {
+      const t = convexTest(schema, modules)
+      const { id, old } = await withOldKey(t)
+      await lastUse(t, id, NOW - 29 * DAY)
+      expect(
+        await replaces(t, await renewal(t, id, old, { renewOnly: true }))
+      ).toBe(0)
+      const uses = await t.run(async (ctx) =>
+        (
+          await ctx.db
+            .query('passkeyCredentials')
+            .filter((q) => q.eq(q.field('userId'), id))
+            .collect()
+        ).map((c) => c.lastUsedAt)
+      )
+      expect(uses).toEqual([NOW - 29 * DAY])
+    })
+
+    it("with several passkeys of the reader's account, the newest use counts", async () => {
+      const t = convexTest(schema, modules)
+      const { id, old } = await withOldKey(t)
+      await lastUse(t, id, NOW - 40 * DAY)
+      await t.run(async (ctx) => {
+        const c = (await ctx.db
+          .query('passkeyCredentials')
+          .filter((q) => q.eq(q.field('userId'), id))
+          .first())!
+        const { _id, _creationTime, ...row } = c
+        void _id
+        void _creationTime
+        await ctx.db.insert('passkeyCredentials', {
+          ...row,
+          credentialId: `${row.credentialId}-2`,
+          lastUsedAt: NOW - 5 * DAY,
+        })
+      })
+      expect(
+        await replaces(t, await renewal(t, id, old, { renewOnly: true }))
+      ).toBe(0)
+    })
   })
 
   describe('renewOnly: a key the server cannot renew is refused, never a new phone', () => {

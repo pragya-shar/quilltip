@@ -43,6 +43,7 @@ import { verifyEd25519 } from './lib/chain/voucher'
 import { readChainEnv } from './lib/chain/env'
 import { tokensFor } from './lib/practiceTokens'
 import { GRANT_FEE_COMMIT, feeBudgetAllows } from './lib/practiceConfig'
+import { RENEWAL_PASSKEY_DAYS } from './lib/practiceKeyDays'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import {
   addDayFees,
@@ -157,6 +158,31 @@ async function passkeySessionCredential(
     practiceError(SIGN_IN_AGAIN, 'Sign in again with your passkey.')
   }
   return credential.credentialId
+}
+
+/**
+ * Whether a passkey that controls the reader's account was last used at most
+ * `RENEWAL_PASSKEY_DAYS` ago, by `lastUsedAt` (set at the passkey's
+ * registration and moved by each sign-in with it, `passkeys.recordSignIn`;
+ * a renewal never moves it). With several such passkeys, the newest use of
+ * any of them counts. No such passkey reads as not recent.
+ */
+async function passkeyUsedRecently(
+  ctx: QueryCtx,
+  o: { userId: Id<'users'>; reader: string; passphrase: string; now: number }
+): Promise<boolean> {
+  const last = (
+    await ctx.db
+      .query('passkeyCredentials')
+      .withIndex('by_user', (q) => q.eq('userId', o.userId))
+      .collect()
+  )
+    .filter(
+      (c) =>
+        c.account?.contractId === o.reader && c.account.network === o.passphrase
+    )
+    .reduce((n, c) => Math.max(n, c.lastUsedAt), -Infinity)
+  return o.now - last <= RENEWAL_PASSKEY_DAYS * DAY_MS
 }
 
 /** A granted key is raised only with this many ledgers (about 5 minutes) left. */
@@ -602,6 +628,9 @@ export const reserve = internalMutation({
         // A failed proof is answered without throwing, so the used
         // challenge stays used.
         if (proven === null) return { refused: 'PRACTICE_RENEWAL_INVALID' }
+        // A silent renewal also needs a recent passkey use (the owner's
+        // rule, 2 December): past `RENEWAL_PASSKEY_DAYS` the reader confirms
+        // with the passkey once, so the request is not a renewal.
         if (
           (await renewable(
             ctx,
@@ -611,7 +640,13 @@ export const reserve = internalMutation({
             args.now,
             args.keyDays
           )) &&
-          !mine.some((g) => g.replaces === proven)
+          !mine.some((g) => g.replaces === proven) &&
+          (await passkeyUsedRecently(ctx, {
+            userId: args.userId,
+            reader,
+            passphrase: args.passphrase,
+            now: args.now,
+          }))
         ) {
           renews = proven
         }

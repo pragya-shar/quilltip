@@ -7,3 +7,12 @@
  * browser code may use it.
  */
 export const MAX_KEY_DAYS = 7
+
+/**
+ * A practice key renews silently, by the old key's own signature, only while
+ * a passkey that controls the reader's account was last used at most this
+ * many days ago (its `lastUsedAt`, which a passkey sign-in moves and a
+ * renewal does not). After that the reader confirms with the passkey once:
+ * the request is then a new phone's, which needs a passkey session.
+ */
+export const RENEWAL_PASSKEY_DAYS = 30

@@ -127,6 +127,15 @@ session (`sessionId`) next to the user, the device key, the amount (the key's ca
 A gift that raises a live granted key registers no key, and a proven renewal
 carries the old key's own signature, so neither needs this session.
 
+A proven renewal is silent only for 30 days after the reader's last
+passkey use (`RENEWAL_PASSKEY_DAYS` in `convex/lib/practiceKeyDays.ts`). The
+server reads `lastUsedAt` of the passkeys that control the reader's account,
+and the newest use of any of them counts. That date is set when the passkey
+is registered and moved by each sign-in with it (`passkeys.recordSignIn`); a
+renewal does not move it. Past 30 days the old key's signature alone renews
+nothing: the reader confirms with the passkey once, as on a new phone, and
+that sign-in starts the next 30 days.
+
 A renewal only: `practice.grantKey` takes an optional `renewOnly`. With it,
 a request that is not a proven renewal of a renewable key is refused with
 `PRACTICE_NOT_RENEWABLE` ("This practice key was not renewed. Nothing
