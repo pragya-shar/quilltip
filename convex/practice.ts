@@ -64,6 +64,13 @@ import { api, internal } from './_generated/api'
 import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
+import {
+  DEPLOY_WAIT_CHECKS,
+  DEPLOY_WAIT_SHORT_CHECKS,
+  DEPLOY_WAIT_SHORT_STEP_MS,
+  DEPLOY_WAIT_STEP_MS,
+  deployWaitStep,
+} from './lib/practiceDeployWait'
 import { settlementOff } from './lib/chain/tabReadiness'
 import { acceptorPublicKeyHex } from './lib/chain/voucher'
 import {
@@ -856,7 +863,7 @@ async function grantSteps(
     // Reserved now; sent once the passkey account's deploy is recorded
     // (the sponsor's own confirmed submit), never before it.
     await ctx.scheduler.runAfter(
-      DEPLOY_WAIT_STEP_MS,
+      deployWaitStep(1),
       internal.practice.sendWhenDeployed,
       { grantId, attempt: 1 }
     )
@@ -1159,14 +1166,13 @@ async function readGrantedFirstKey(
   }
 }
 
-/** The wait between checks for a passkey account's recorded deploy. */
-export const DEPLOY_WAIT_STEP_MS = 15_000
-/**
- * Checks before a grant reserved for an account that is not deployed is
- * closed as failed: 36 checks, 9 minutes, inside the reconciler's
- * 10-minute limit for a grant that was never signed.
- */
-export const DEPLOY_WAIT_CHECKS = 36
+export {
+  DEPLOY_WAIT_CHECKS,
+  DEPLOY_WAIT_SHORT_CHECKS,
+  DEPLOY_WAIT_SHORT_STEP_MS,
+  DEPLOY_WAIT_STEP_MS,
+  deployWaitStep,
+}
 
 /**
  * Sends a grant reserved before its passkey account's deploy was recorded
@@ -1204,7 +1210,7 @@ export const sendWhenDeployed = internalAction({
           return void (await fail('PRACTICE_DEPLOY_WAIT'))
         }
         await ctx.scheduler.runAfter(
-          DEPLOY_WAIT_STEP_MS,
+          deployWaitStep(args.attempt + 1),
           internal.practice.sendWhenDeployed,
           { grantId: args.grantId, attempt: args.attempt + 1 }
         )
@@ -1397,10 +1403,11 @@ export const reconcile = internalAction({
     for (const p of open) {
       if (!p.txHash) {
         if (now - p.updatedAt >= NO_HASH_AFTER_MS) {
+          // Not forced: a hash written since the read above means the send
+          // signed it meanwhile, and `fail` then leaves it to the next run.
           await ctx.runMutation(internal.practiceStore.fail, {
             grantId: p.grantId,
             error: 'PRACTICE_NOT_SIGNED',
-            force: true,
             now: Date.now(),
           })
         }

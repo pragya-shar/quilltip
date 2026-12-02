@@ -121,8 +121,9 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
   it('the hold lasts as long as the server may still send the grant: about nine minutes while the account deploys', async () => {
     await pressedAndAsked()
     await page('reader-1')
-    // The server checks for the deploy every 15 s, 36 times.
-    vi.advanceTimersByTime(36 * 15_000 + 10_000)
+    // The server checks for the deploy every 2 s six times, then every
+    // 15 s: 41 checks, 537 s.
+    vi.advanceTimersByTime(6 * 2_000 + 35 * 15_000 + 10_000)
     expect(onWay()).toBe(true)
   })
 
