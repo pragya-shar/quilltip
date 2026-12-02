@@ -179,6 +179,22 @@ export type BalanceView = {
    * as a flag; it is never shown as a time. */
   pricePausedUntil?: number | null
   /**
+   * The kinds of money in this balance (convex/balance.ts `pots`):
+   * `practice`, practice money from Quilltip and none of the reader's own
+   * worth a cent (the figure is then `practiceLeft`, exact); `own`, the
+   * reader's own money, which is every reader who never had practice
+   * money; `both`, the two in one figure. Absent until the server answers;
+   * null when it has no balance for a reader whose practice money never
+   * started.
+   */
+  holds?: 'practice' | 'own' | 'both' | null
+  /**
+   * Practice money left, counted in cents: exact, never converted,
+   * and for `practice`, less tips still sending here. Null when the
+   * reader has none counted in cents. Its tokens are never shown.
+   */
+  practiceLeft?: Money | null
+  /**
    * Practice money for this reader (convex/balance.ts `practice`): whether
    * it started (the first grant was sent, or a granted key is indexed; never
    * undone), whether this browser holds a live practice key, whether grants
