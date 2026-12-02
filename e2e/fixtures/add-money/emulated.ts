@@ -101,6 +101,7 @@ declare global {
       keyLate: boolean
       release: () => void
       answerPoll: () => void
+      blinkDevice: (ms: number) => void
       move: (stroops: number, reader?: 'same' | 'other') => void
     }
   }
@@ -237,6 +238,12 @@ window.__chain = {
     window.__chain.keyLate = false
     withheld.splice(0).forEach((apply) => apply())
     heldPolls.splice(0).forEach((answer) => answer())
+  },
+  /** This device's read runs again (the index moved): not known for `ms`. */
+  blinkDevice(ms) {
+    const was = { device: reading.device, deviceKeyId: reading.deviceKeyId }
+    set({ device: null, deviceKeyId: null })
+    setTimeout(() => set(was), ms)
   },
   answerPoll() {
     window.__chain.holdPoll = false

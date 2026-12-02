@@ -104,7 +104,7 @@ test.describe('from a tip, a first deposit (A)', () => {
     const toast = page.getByRole('status')
     await expect(toast).toContainText('$10.00 added')
     await expect(toast).toContainText(
-      /Quick tips are on until \w{3} \d{1,2} \w{3}, \d{2}:\d{2}\. Nothing was sent\./
+      /Quick tips are on until \w{3} \d{1,2} \w{3}, \d{2}:\d{2}\. No tip was sent\./
     )
     await expect(tipButton(page)).toHaveText('Tip this line $1')
     await expect(tipButton(page)).toBeFocused()
@@ -134,7 +134,8 @@ test.describe('from a tip, a first deposit (A)', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0)
     const toast = page.getByRole('status')
     await expect(toast).toContainText('$10.00 added')
-    await expect(toast).toContainText('Nothing was sent.')
+    await expect(toast).toContainText('No tip was sent.')
+    await expect(toast).not.toContainText('Nothing was sent')
     await expect(toast).not.toContainText('Ready to tip')
     await expect(tipButton(page)).toHaveText('Set up to tip $1')
     expect((await log(page)).signed).toEqual(['deposit'])
@@ -318,7 +319,7 @@ test.describe('from a tip, the sheet finishes once, on this request alone', () =
     await page.waitForTimeout(1000)
     await expect(page.getByText('$10.00 added')).toHaveCount(1)
     await expect(page.getByRole('status')).toContainText(
-      /Quick tips are on until .*Nothing was sent\./
+      /Quick tips are on until .*No tip was sent\./
     )
   })
 
@@ -464,8 +465,45 @@ test.describe('from a tip, the sheet finishes once, on this request alone', () =
     await expect(page.getByRole('dialog')).toHaveCount(0)
     const toast = page.getByRole('status')
     await expect(toast).toContainText('$10.00 added')
-    await expect(toast).toContainText('Ready to tip. Nothing was sent.')
+    await expect(toast).toContainText('Ready to tip. No tip was sent.')
     await expect(page.getByText(/not on for this device/)).toHaveCount(0)
+  })
+
+  test('a deposit that still cannot cover the tip says so, never Ready to tip', async ({
+    page,
+  }) => {
+    await open(page, 'balance=0&connected')
+    await steer(page, 'withhold')
+    await addWithQuickTips(page)
+    await expect.poll(async () => (await log(page)).sent.length).toBe(1)
+    // Tips accepted meanwhile: the balance stays below the $1 tip after it.
+    await move(page, -780_000_000, 'same')
+    await release(page)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const toast = page.getByRole('status')
+    await expect(toast).toContainText('$10.00 added')
+    await expect(toast).toContainText('Still not enough to tip $1.')
+    await expect(toast).not.toContainText('Ready to tip')
+    await expect(toast).toContainText('No tip was sent.')
+  })
+
+  test('a device never read, from a tip: the toast says what was added and claims nothing more', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await open(page, 'balance=0&connected')
+    await steer(page, 'deviceLate')
+    await addWithQuickTips(page)
+    await expect.poll(async () => (await log(page)).sent.length).toBe(1)
+    await page.clock.fastForward(2_000)
+    await page.clock.fastForward(21_000)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const toast = page.getByRole('status')
+    await expect(toast).toContainText('$10.00 added')
+    await expect(toast).toContainText('No tip was sent.')
+    await expect(toast).not.toContainText('not on for this device')
+    await expect(toast).not.toContainText('Ready to tip')
+    await expect(toast).not.toContainText('Quick tips are on')
   })
 
   test('a deposit whose new key comes back turned off never says quick tips are on', async ({
@@ -477,7 +515,8 @@ test.describe('from a tip, the sheet finishes once, on this request alone', () =
     await expect(page.getByRole('dialog')).toHaveCount(0)
     const toast = page.getByRole('status')
     await expect(toast).toContainText('$10.00 added')
-    await expect(toast).toContainText('Nothing was sent.')
+    await expect(toast).toContainText('No tip was sent.')
+    await expect(toast).not.toContainText('Nothing was sent')
     await expect(page.getByText(/Quick tips are on/)).toHaveCount(0)
     await expect(tipButton(page)).not.toHaveText('Tip this line $1')
   })
@@ -490,7 +529,7 @@ test.describe('from a tip, the sheet finishes once, on this request alone', () =
     await press(tipButton(page))
     await press(sheet(page).getByRole('button', { name: 'Renew quick tips' }))
     await expect(sheet(page)).toContainText(
-      'Quick tips did not turn on for this device. Nothing was sent.'
+      'Quick tips did not turn on for this device. No tip was sent.'
     )
     await expect(page.getByText(/Quick tips are on/)).toHaveCount(0)
     await expect(
@@ -560,6 +599,12 @@ test.describe('from the balance, once added', () => {
     await expect(sheet(page)).toContainText(
       'Quick tips turn on for this device in a moment.'
     )
+    // The first sentence is read with the step, not by the live region.
+    await expect(
+      sheet(page)
+        .getByRole('status')
+        .filter({ hasText: /Quick tips/ })
+    ).toHaveCount(0)
     await page.clock.fastForward(21_000)
     await expect(sheet(page)).toContainText(
       'Quick tips are not on for this device yet. Balance shows when they are.'
@@ -576,7 +621,29 @@ test.describe('from the balance, once added', () => {
     ).toBeVisible()
   })
 
-  test('a new key that is not listed, while the earlier key still tips: "Ready to tip."', async ({
+  test('once on, the line stays on while this device is read again, and is not said again', async ({
+    page,
+  }) => {
+    await page.goto('/balance?connected')
+    await addWithQuickTips(page)
+    await expect(sheet(page)).toContainText(
+      /Quick tips are on for this device until/
+    )
+    const said = sheet(page).locator('.qt-visually-hidden[role="status"]')
+    const before = await said.textContent()
+    // The index moves: this device is read again, not known for a while.
+    await page.evaluate(() => window.__chain.blinkDevice(1500))
+    for (const ms of [100, 400, 800, 1600]) {
+      await page.waitForTimeout(ms === 100 ? 100 : ms / 2)
+      await expect(sheet(page)).toContainText(
+        /Quick tips are on for this device until/
+      )
+      await expect(sheet(page)).not.toContainText('in a moment')
+      expect(await said.textContent()).toBe(before)
+    }
+  })
+
+  test('a new key that is not listed, while the earlier key still tips: it stays on, said so', async ({
     page,
   }) => {
     await page.clock.install()
@@ -592,7 +659,9 @@ test.describe('from the balance, once added', () => {
     )
     await page.clock.fastForward(21_000)
     await expect(
-      sheet(page).getByRole('status').filter({ hasText: 'Ready to tip.' })
+      sheet(page).getByRole('status').filter({
+        hasText: "Quick tips stay on with this device's current approval.",
+      })
     ).toHaveCount(1)
     await expect(sheet(page)).not.toContainText('not on for this device')
   })
@@ -690,7 +759,7 @@ test('a new reader: confirm the wallet (step 1 of 2), then add (step 2 of 2)', a
   const toast = page.getByRole('status')
   await expect(toast).toContainText('$10.00 added')
   await expect(toast).toContainText(
-    /Quick tips are on until .*Nothing was sent\./
+    /Quick tips are on until .*No tip was sent\./
   )
   await expect(tipButton(page)).toHaveText('Tip this line $1')
   await expect(tipButton(page)).toBeFocused()
@@ -823,7 +892,7 @@ test.describe('quick tips on this device', () => {
     const toast = page.getByRole('status')
     await expect(toast).toContainText('Quick tips are on')
     await expect(toast).toContainText(
-      /Until \w{3} \d{1,2} \w{3}, \d{2}:\d{2}\. Nothing was sent\./
+      /Until \w{3} \d{1,2} \w{3}, \d{2}:\d{2}\. No tip was sent\./
     )
     await expect(tipButton(page)).toHaveText('Tip this line $1')
     await expect(tipButton(page)).toBeFocused()

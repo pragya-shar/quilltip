@@ -38,6 +38,7 @@ import {
   type AddMoneyServices,
   type ChainFacts,
   type PreparedRequest,
+  type Reading,
   type StepFailure,
   type WalletConnection,
   type WalletRow,
@@ -129,6 +130,9 @@ type Step =
       /** This device has not read the new key after a while: "on" is no
        * longer said to be a moment away. */
       keyLate: boolean
+      /** What this device said of the new key once it said on or off: kept,
+       * so a read that runs again (the index moved) never says it again. */
+      keySaid: 'on' | 'off' | null
       sender: Sender
     }
   | { at: 'problem'; view: FailureView; request: Request | null }
@@ -397,6 +401,7 @@ export function AddMoneyFlow({
         sender: step.sender,
         slow: step.slow,
         keyLate: false,
+        keySaid: null,
       })
     }
   }, [step, reading, services])
@@ -431,24 +436,50 @@ export function AddMoneyFlow({
       reading.address !== sender.address
     )
       return
-    const key = step.publicKey ? sentKeyState(reading, step.publicKey) : 'off'
+    const key = step.publicKey
+      ? (step.keySaid ?? sentKeyState(reading, step.publicKey))
+      : 'off'
     if (key === 'waiting' && !step.keyLate) return
     finished.current = true
     left.current = true
     holdPresses(SELF_CLOSE_HOLD_MS, { keyboard: true })
     close()
+    // Ready to tip only when this device tips and the balance covers the
+    // tip; otherwise the tip it still cannot cover.
+    const covered =
+      need !== null && reading.priceUsd !== null
+        ? baseUnitsToCents(BigInt(reading.available), reading.priceUsd) >=
+          need.cents
+        : null
     showToast({
-      ...addedToast(
-        formatMoney(step.request.cents),
-        key === 'on' ? step.until : null,
-        key === 'on' || reading.device === 'ready',
-        // "Not on yet" only where no key works here: an earlier key that
-        // still tips, or a device not read, is never said to be off.
-        key === 'waiting' && noWorkingKey(reading)
-      ),
+      ...addedToast(formatMoney(step.request.cents), {
+        quickTips:
+          key === 'on' && step.until
+            ? { until: step.until }
+            : // "Not on yet" only where no key works here: an earlier key
+              // that still tips, or a device not read, is never said off.
+              key === 'waiting' && noKeyWorks(reading)
+              ? 'not-on-yet'
+              : null,
+        ready: covered === true && (key === 'on' || reading.device === 'ready'),
+        short:
+          covered === false && need
+            ? formatMoney(need.cents, { short: true })
+            : null,
+      }),
       tone: 'done',
     })
-  }, [entry, step, reading, receipt, close])
+  }, [entry, step, reading, receipt, close, need])
+  // Once this device said on or off for the new key, that stays: a read
+  // that runs again (each time the index moves) shows "not known" for a
+  // moment, and that is not news.
+  useEffect(() => {
+    if (step.at !== 'added' || !step.publicKey || step.keySaid || !reading)
+      return
+    const said = sentKeyState(reading, step.publicKey)
+    if (said === 'waiting') return
+    setStep((s) => (s.at === 'added' ? { ...s, keySaid: said } : s))
+  }, [step, reading])
   // Slow once, for the whole wait: from a tip the confirming line stays
   // through the receipt, so it is said once and never said again.
   const confirming =
@@ -471,6 +502,7 @@ export function AddMoneyFlow({
     step.at === 'added' &&
     !!step.publicKey &&
     !step.keyLate &&
+    !step.keySaid &&
     !!reading &&
     sentKeyState(reading, step.publicKey) === 'waiting'
   useEffect(() => {
@@ -616,6 +648,25 @@ export function AddMoneyFlow({
     ? formatUntil(new Date(reading.priceAt))
     : null
 
+  const quickTipsText =
+    step.at === 'added' && step.until && step.publicKey
+      ? quickTipsLine(
+          step.keySaid ??
+            (reading ? sentKeyState(reading, step.publicKey) : 'waiting'),
+          step.until,
+          !step.keyLate || !reading
+            ? 'waiting'
+            : reading.device === 'storage-unavailable'
+              ? { cannotKeep: reading.deviceCause ?? 'no-storage' }
+              : reading.device === 'unprotected'
+                ? { cannotKeep: 'no-lock' }
+                : noWorkingKey(reading)
+                  ? 'none-here'
+                  : reading.device === 'ready'
+                    ? 'earlier-works'
+                    : 'unknown'
+        )
+      : null
   let body: ReactNode = null
   if (step.at === 'checking' || (step.at === 'amount' && !offer)) {
     body = (
@@ -923,21 +974,12 @@ export function AddMoneyFlow({
         ) : (
           <p className="qt-add__fine">Your balance shows it in a moment.</p>
         )}
-        {step.until && step.publicKey ? (
-          // A status: the change from "in a moment" is said once.
-          <p className="qt-add__body" role="status">
-            {quickTipsLine(
-              reading ? sentKeyState(reading, step.publicKey) : 'waiting',
-              step.until,
-              !step.keyLate || !reading
-                ? 'waiting'
-                : noWorkingKey(reading)
-                  ? 'none-here'
-                  : reading.device === 'ready'
-                    ? 'earlier-works'
-                    : 'unknown'
-            )}
-          </p>
+        {quickTipsText !== null ? (
+          <>
+            <p className="qt-add__body">{quickTipsText}</p>
+            {/* Its changes, said once each; the first is read with the step. */}
+            <SaidOnChange text={quickTipsText} />
+          </>
         ) : null}
         <Button variant="primary" size="l" block onClick={close}>
           {entry === 'tip' ? 'Back to your tip' : 'Done'}
@@ -994,5 +1036,34 @@ export function AddMoneyFlow({
       </div>
       <p className="qt-add__foot">{TESTNET_FOOT}</p>
     </div>
+  )
+}
+
+/**
+ * A live region that says `text` only when it changes after the first
+ * render: the first is read with the step, when focus moves to it.
+ */
+function SaidOnChange({ text }: { text: string }) {
+  const [said, setSaid] = useState('')
+  const last = useRef(text)
+  useEffect(() => {
+    if (text === last.current) return
+    last.current = text
+    setSaid(text)
+  }, [text])
+  return (
+    <span className="qt-visually-hidden" role="status">
+      {said}
+    </span>
+  )
+}
+
+/** No key works on this device, and one could: "not on yet" is true. A
+ * browser that can never keep a key is told so instead. */
+function noKeyWorks(reading: Reading): boolean {
+  return (
+    noWorkingKey(reading) &&
+    reading.device !== 'storage-unavailable' &&
+    reading.device !== 'unprotected'
   )
 }

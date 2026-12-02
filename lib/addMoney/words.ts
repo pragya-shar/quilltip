@@ -55,27 +55,34 @@ export const NOTHING_SET_UP = 'Nothing was set up, and nothing was sent.'
 /**
  * The toast when money added from a tip is in the balance and the sheet
  * closes over the tip. `amount` is the figure as shown ("≈" when it is
- * converted); `quickTipsUntil` when quick tips were set up with it.
+ * converted). The reader signed and sent a deposit (and a key with it,
+ * with quick tips), so it says no tip was sent, never that nothing was.
  */
 export function addedToast(
   amount: string,
-  quickTipsUntil: string | null,
-  /** This device can tip now (it needs no set-up first). */
-  canTip: boolean,
-  /** Quick tips were set up with it, and this device has not read the new
-   * key after a while. */
-  quickTipsLate = false
-): { title: string; description: string } {
-  return {
-    title: `${amount} added`,
-    description: quickTipsUntil
-      ? `Quick tips are on until ${quickTipsUntil}. Nothing was sent.`
-      : quickTipsLate
-        ? 'Quick tips are not on for this device yet. Nothing was sent.'
-        : canTip
-          ? 'Ready to tip. Nothing was sent.'
-          : 'Nothing was sent.',
+  state: {
+    /** With quick tips: on until a time, or not on for this device yet
+     * (no key works here after a while). Null: nothing to say of them. */
+    quickTips: { until: string } | 'not-on-yet' | null
+    /** This device can tip now and the balance covers the tip. */
+    ready: boolean
+    /** The tip the balance still cannot cover, as shown ("$5"). */
+    short: string | null
   }
+): { title: string; description: string } {
+  const parts: string[] = []
+  if (state.quickTips === 'not-on-yet')
+    parts.push('Quick tips are not on for this device yet.')
+  else if (state.quickTips)
+    parts.push(`Quick tips are on until ${state.quickTips.until}.`)
+  if (state.short) parts.push(`Still not enough to tip ${state.short}.`)
+  else if (
+    state.ready &&
+    !(state.quickTips && state.quickTips !== 'not-on-yet')
+  )
+    parts.push('Ready to tip.')
+  parts.push('No tip was sent.')
+  return { title: `${amount} added`, description: parts.join(' ') }
 }
 
 /** Add money, once added: what quick tips do on this device now. */
@@ -85,33 +92,43 @@ export function quickTipsLine(
   /**
    * While the new key is not this device's yet: `waiting` for a while;
    * then, after a while, what is true of this device now: no key works
-   * here (`none-here`), an earlier key still tips (`earlier-works`), or it
-   * is not known (`unknown`: nothing is claimed).
+   * here (`none-here`), an earlier key still tips (`earlier-works`), no
+   * key can live in this browser (`cannot-keep`), or it is not known
+   * (`unknown`: nothing is claimed).
    */
-  after: 'waiting' | 'none-here' | 'earlier-works' | 'unknown' = 'waiting'
+  after:
+    | 'waiting'
+    | 'none-here'
+    | 'earlier-works'
+    | { cannotKeep: 'no-lock' | 'no-storage' }
+    | 'unknown' = 'waiting'
 ): string {
   if (state === 'on') return `Quick tips are on for this device until ${until}.`
   if (state === 'off') return 'Quick tips did not turn on for this device.'
+  if (typeof after === 'object') return noKeyHere(after.cannotKeep)
   if (after === 'none-here')
     return 'Quick tips are not on for this device yet. Balance shows when they are.'
-  if (after === 'earlier-works') return 'Ready to tip.'
+  if (after === 'earlier-works')
+    return "Quick tips stay on with this device's current approval."
   if (after === 'unknown') return 'Balance shows quick tips once they are on.'
   return 'Quick tips turn on for this device in a moment.'
 }
 
-/** A set-up was confirmed, and its approval is not this device's working
- * one (turned off meanwhile, or replaced): never "on". */
+/** A set-up was signed, sent and confirmed, and its approval is not this
+ * device's working one (turned off meanwhile, or replaced): never "on".
+ * The approval was sent; no tip was. */
 export const QUICK_TIPS_NOT_ON =
-  'Quick tips did not turn on for this device. Nothing was sent.'
+  'Quick tips did not turn on for this device. No tip was sent.'
 
-/** The toast when quick tips are on and the sheet closes over the tip. */
+/** The toast when quick tips are on and the sheet closes over the tip:
+ * the approval was sent; no tip was. */
 export function quickTipsOnToast(until: string): {
   title: string
   description: string
 } {
   return {
     title: 'Quick tips are on',
-    description: `Until ${until}. Nothing was sent.`,
+    description: `Until ${until}. No tip was sent.`,
   }
 }
 
