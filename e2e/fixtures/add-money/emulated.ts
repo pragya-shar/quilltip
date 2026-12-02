@@ -36,6 +36,7 @@
  * deposit, or another reader signing in here).
  */
 import type { DeviceKind } from '../../../lib/addMoney/plan'
+import { formatMoney } from '../../../lib/payments/money'
 import {
   StepError,
   type AddMoneyServices,
@@ -102,6 +103,9 @@ declare global {
       release: () => void
       answerPoll: () => void
       blinkDevice: (ms: number) => void
+      turnOffNewest: () => void
+      /** What the tip bar can tip with, in cents; null: not known here. */
+      tipBalance: (cents: number | null) => void
       move: (stroops: number, reader?: 'same' | 'other') => void
     }
   }
@@ -221,6 +225,14 @@ function useReceipt(txHash: string | null): DepositReceipt | null | undefined {
   const receipt = receipts.get(txHash) ?? null
   return receipt && receipt.address === r.address ? receipt : null
 }
+/** The tip bar's figure, when a test sets one. */
+let tipBalanceCents: number | null = null
+function useTipBalance() {
+  useSyncExternalStore(subscribe, readingNow)
+  return tipBalanceCents === null
+    ? null
+    : { cents: tipBalanceCents, display: formatMoney(tipBalanceCents) }
+}
 /** Confirmed requests the index has not applied yet (`withhold`). */
 const withheld: Array<() => void> = []
 /** Confirmations held back (`holdPoll`). */
@@ -238,6 +250,27 @@ window.__chain = {
     window.__chain.keyLate = false
     withheld.splice(0).forEach((apply) => apply())
     heldPolls.splice(0).forEach((answer) => answer())
+  },
+  /** The newest key this browser holds is turned off. */
+  turnOffNewest() {
+    const here = reading.keys.filter((k) => k.here && !k.revoked)
+    const newest = here.reduce<(typeof here)[number] | null>(
+      (a, k) => (!a || k.keyId > a.keyId ? k : a),
+      null
+    )
+    if (!newest) return
+    set({
+      keys: reading.keys.map((k) =>
+        k.keyId === newest.keyId ? { ...k, revoked: true } : k
+      ),
+      ...(reading.deviceKeyId === newest.keyId
+        ? { device: 'revoked' as const, deviceKeyId: null }
+        : {}),
+    })
+  },
+  tipBalance(cents) {
+    tipBalanceCents = cents
+    set({})
   },
   /** This device's read runs again (the index moved): not known for `ms`. */
   blinkDevice(ms) {
@@ -317,6 +350,7 @@ export const emulatedServices: AddMoneyServices = {
   signer: 'wallet',
   useReading: () => useSyncExternalStore(subscribe, readingNow),
   useDepositReceipt: useReceipt,
+  useTipBalance,
   async facts() {
     await pause(150)
     // The deployed testnet contract's limits (config(), read 2026-11-28):

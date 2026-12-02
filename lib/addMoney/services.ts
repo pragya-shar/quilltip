@@ -16,6 +16,7 @@ import type {
   SignedBalanceCall,
 } from '@/lib/balance/signer'
 import type { DeviceKind } from './plan'
+import type { Money } from '@/lib/payments/types'
 
 /**
  * The balance call shapes are shared with the passkey account
@@ -177,6 +178,12 @@ export type AddMoneyServices = {
    * reader's), undefined while loading or with no hash.
    */
   useDepositReceipt(txHash: string | null): DepositReceipt | null | undefined
+  /**
+   * What the tip bar can tip with now, as it shows it: the balance less
+   * this browser's tips not yet answered. Null while not known. Without
+   * it, the sheet uses the reading's balance.
+   */
+  useTipBalance?(): Money | null
   /** The wallet's spendable funds and the contract's deposit limits. */
   facts(address: string): Promise<ChainFacts>
   /** The wallets this browser can use, in the picker's order. */

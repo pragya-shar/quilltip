@@ -151,3 +151,28 @@ export function readerChanged(reading: Reading, sender: Sender): boolean {
     (reading.address !== null && reading.address !== sender.address)
   )
 }
+
+/**
+ * This device's quick tips as last read, for the sheets: a completed read
+ * replaces the value; a read in progress (`device` null, as each time the
+ * index moves) changes nothing. The keys and the device go together, from
+ * the same read; the money is always the newest. Another reader's read is
+ * never carried over.
+ */
+export function settleReading(last: Reading | null, next: Reading): Reading {
+  if (next.device !== null) return next
+  if (
+    !last ||
+    last.device === null ||
+    last.userId !== next.userId ||
+    last.address !== next.address
+  )
+    return next
+  return {
+    ...next,
+    keys: last.keys,
+    device: last.device,
+    deviceKeyId: last.deviceKeyId,
+    deviceCause: last.deviceCause,
+  }
+}

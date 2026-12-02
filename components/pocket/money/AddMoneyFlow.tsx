@@ -60,6 +60,7 @@ import {
   quickTipsLine,
 } from '@/lib/addMoney/words'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
+import { useSettledReading } from '@/hooks/addMoney/useSettledReading'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { AmountStep } from './AmountStep'
 import { ReviewStep } from './ReviewStep'
@@ -131,9 +132,6 @@ type Step =
       /** This device has not read the new key after a while: "on" is no
        * longer said to be a moment away. */
       keyLate: boolean
-      /** What this device said of the new key once it said on or off: kept,
-       * so a read that runs again (the index moved) never says it again. */
-      keySaid: 'on' | 'off' | null
       sender: Sender
     }
   | { at: 'problem'; view: FailureView; request: Request | null }
@@ -156,6 +154,10 @@ export function AddMoneyFlow({
   close: () => void
 }) {
   const reading = services.useReading()
+  // This device's quick tips as last read (`settleReading`).
+  const known = useSettledReading(reading)
+  /** What the tip bar can tip with, when this page knows it. */
+  const tipBalance = services.useTipBalance?.() ?? null
   const entry = need ? 'tip' : 'balance'
   const [step, setStep] = useState<Step>({ at: 'checking' })
   const [facts, setFacts] = useState<ChainFacts | null>(null)
@@ -402,7 +404,6 @@ export function AddMoneyFlow({
         sender: step.sender,
         slow: step.slow,
         keyLate: false,
-        keySaid: null,
       })
     }
   }, [step, reading, services])
@@ -437,9 +438,10 @@ export function AddMoneyFlow({
       reading.address !== sender.address
     )
       return
-    const key = step.publicKey
-      ? (step.keySaid ?? sentKeyState(reading, step.publicKey))
-      : 'off'
+    // This device's quick tips as last read: a read in progress changes
+    // nothing, a completed one wins (`settleReading`).
+    const device = known ?? reading
+    const key = step.publicKey ? sentKeyState(device, step.publicKey) : 'off'
     if (key === 'waiting' && !step.keyLate) return
     finished.current = true
     left.current = true
@@ -447,11 +449,14 @@ export function AddMoneyFlow({
     close()
     // Ready to tip only when this device tips and the balance covers the
     // tip; otherwise the tip it still cannot cover.
+    // The bar's own figure when known, so the two agree.
+    const spendable =
+      tipBalance?.cents ??
+      (reading.priceUsd !== null
+        ? baseUnitsToCents(BigInt(reading.available), reading.priceUsd)
+        : null)
     const covered =
-      need !== null && reading.priceUsd !== null
-        ? baseUnitsToCents(BigInt(reading.available), reading.priceUsd) >=
-          need.cents
-        : null
+      need !== null && spendable !== null ? spendable >= need.cents : null
     showToast({
       ...addedToast(formatMoney(step.request.cents), {
         quickTips:
@@ -459,10 +464,10 @@ export function AddMoneyFlow({
             ? { until: step.until }
             : // "Not on yet" only where no key works here: an earlier key
               // that still tips, or a device not read, is never said off.
-              key === 'waiting' && noKeyWorks(reading)
+              key === 'waiting' && noKeyWorks(device)
               ? 'not-on-yet'
               : null,
-        ready: covered === true && (key === 'on' || reading.device === 'ready'),
+        ready: covered === true && (key === 'on' || device.device === 'ready'),
         short:
           covered === false && need
             ? formatMoney(need.cents, { short: true })
@@ -470,17 +475,7 @@ export function AddMoneyFlow({
       }),
       tone: 'done',
     })
-  }, [entry, step, reading, receipt, close, need])
-  // Once this device said on or off for the new key, that stays: a read
-  // that runs again (each time the index moves) shows "not known" for a
-  // moment, and that is not news.
-  useEffect(() => {
-    if (step.at !== 'added' || !step.publicKey || step.keySaid || !reading)
-      return
-    const said = sentKeyState(reading, step.publicKey)
-    if (said === 'waiting') return
-    setStep((s) => (s.at === 'added' ? { ...s, keySaid: said } : s))
-  }, [step, reading])
+  }, [entry, step, reading, known, receipt, close, need, tipBalance])
   // Slow once, for the whole wait: from a tip the confirming line stays
   // through the receipt, so it is said once and never said again.
   const confirming =
@@ -503,9 +498,8 @@ export function AddMoneyFlow({
     step.at === 'added' &&
     !!step.publicKey &&
     !step.keyLate &&
-    !step.keySaid &&
-    !!reading &&
-    sentKeyState(reading, step.publicKey) === 'waiting'
+    !!known &&
+    sentKeyState(known, step.publicKey) === 'waiting'
   useEffect(() => {
     if (!keyWaiting) return
     const timer = setTimeout(
@@ -652,20 +646,17 @@ export function AddMoneyFlow({
   const quickTipsText =
     step.at === 'added' && step.until && step.publicKey
       ? quickTipsLine(
-          step.keySaid ??
-            (reading ? sentKeyState(reading, step.publicKey) : 'waiting'),
+          known ? sentKeyState(known, step.publicKey) : 'waiting',
           step.until,
-          !step.keyLate || !reading
+          !step.keyLate || !known
             ? 'waiting'
-            : reading.device === 'storage-unavailable'
-              ? { cannotKeep: reading.deviceCause ?? 'no-storage' }
-              : reading.device === 'unprotected'
-                ? { cannotKeep: 'no-lock' }
-                : noWorkingKey(reading)
-                  ? 'none-here'
-                  : reading.device === 'ready'
-                    ? 'earlier-works'
-                    : 'unknown'
+            : noKeyWorks(known)
+              ? 'none-here'
+              : known.device === 'ready'
+                ? 'earlier-works'
+                : // Not read, not checked, or a read that failed right after
+                  // this browser stored and registered a key: not known.
+                  'unknown'
         )
       : null
   let body: ReactNode = null

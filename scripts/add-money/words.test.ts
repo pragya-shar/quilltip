@@ -11,6 +11,8 @@ import {
   formatUntil,
   networkName,
   addedToast,
+  NOTHING_ADDED,
+  NOTHING_SET_UP,
   QUICK_TIPS_NOT_ON,
   noWalletLine,
   quickTipsOnToast,
@@ -255,13 +257,17 @@ describe('the toast when money added from a tip is in', () => {
 
 describe('words after a signature', () => {
   // "Nothing was sent" is kept for states where no transaction left the
-  // wallet (docs/design-system/payment-states.md). Every sentence in this
-  // file follows a signed deposit or approval, or claims nothing about
-  // sending at all.
-  it('never say "Nothing was sent"', async () => {
+  // wallet (docs/design-system/payment-states.md). In this file only the
+  // two cancel sentences, said before anything is signed, may say it.
+  it('never say "nothing was sent", but for the two cancel sentences', async () => {
     const { readFileSync } = await import('node:fs')
     const source = readFileSync('lib/addMoney/words.ts', 'utf8')
-    expect(source).not.toMatch(/Nothing was sent/)
+    expect(NOTHING_ADDED).toMatch(/nothing was sent/i)
+    expect(NOTHING_SET_UP).toMatch(/nothing was sent/i)
+    const rest = source
+      .replace(/export const NOTHING_ADDED =[^\n]*\n/, '')
+      .replace(/export const NOTHING_SET_UP =[^\n]*\n/, '')
+    expect(rest).not.toMatch(/nothing was sent/i)
     const states: Parameters<typeof addedToast>[1][] = [
       { quickTips: { until: 'U' }, ready: true, short: null },
       { quickTips: 'not-on-yet', ready: false, short: null },
@@ -275,7 +281,7 @@ describe('words after a signature', () => {
       QUICK_TIPS_NOT_ON,
     ]
     for (const line of said) {
-      expect(line).not.toMatch(/Nothing was (sent|signed)/)
+      expect(line).not.toMatch(/nothing was (sent|signed)/i)
       expect(line).toMatch(/No tip was sent\.$/)
     }
   })

@@ -92,24 +92,18 @@ export function quickTipsLine(
   /**
    * While the new key is not this device's yet: `waiting` for a while;
    * then, after a while, what is true of this device now: no key works
-   * here (`none-here`), an earlier key still tips (`earlier-works`), no
-   * key can live in this browser (`cannot-keep`), or it is not known
-   * (`unknown`: nothing is claimed).
+   * here (`none-here`), an earlier key still tips (`earlier-works`), or it
+   * is not known (`unknown`: nothing is claimed).
    */
-  after:
-    | 'waiting'
-    | 'none-here'
-    | 'earlier-works'
-    | { cannotKeep: 'no-lock' | 'no-storage' }
-    | 'unknown' = 'waiting'
+  after: 'waiting' | 'none-here' | 'earlier-works' | 'unknown' = 'waiting'
 ): string {
   if (state === 'on') return `Quick tips are on for this device until ${until}.`
-  if (state === 'off') return 'Quick tips did not turn on for this device.'
-  if (typeof after === 'object') return noKeyHere(after.cannotKeep)
+  // Off: stopped or replaced, whether at once or after it was on.
+  if (state === 'off') return 'Quick tips are not on for this device.'
   if (after === 'none-here')
     return 'Quick tips are not on for this device yet. Balance shows when they are.'
   if (after === 'earlier-works')
-    return "Quick tips stay on with this device's current approval."
+    return "Quick tips are on with this device's earlier approval."
   if (after === 'unknown') return 'Balance shows quick tips once they are on.'
   return 'Quick tips turn on for this device in a moment.'
 }
