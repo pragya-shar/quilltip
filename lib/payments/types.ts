@@ -185,6 +185,20 @@ export type BalanceView = {
    * are on, and whether a grant waits for the index. Null with no balance
    * session.
    */
+  /**
+   * The kinds of money in this balance (convex/balance.ts
+   * `pots`): `practice`, practice money from Quilltip and none of the
+   * reader's own (the figure is then `practiceLeft`, exact); `own`, the
+   * reader's own money; `both`, the two in one figure. Null while no
+   * balance or no practice money is known.
+   */
+  holds?: 'practice' | 'own' | 'both' | null
+  /**
+   * Practice money left, counted in cents: exact, never converted,
+   * and for `practice`, less tips still sending here. Null when the
+   * reader has none counted in cents. Its tokens are never shown.
+   */
+  practiceLeft?: Money | null
   practice?: {
     started: boolean
     keyHere: boolean
