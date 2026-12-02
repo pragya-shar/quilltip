@@ -262,6 +262,49 @@ const SCENARIOS: Record<string, Expect> = {
       'Your activity cannot be shown right now.',
     ],
   },
+  // Practice money is counted in cents: exact dollars, never "≈", and no
+  // token amount or wallet words.
+  practice: {
+    spend: '$4.00',
+    earnings: null,
+    texts: [
+      'Practice money from Quilltip. On this phone, tips from it need no approval. It can only be tipped.',
+      'Adding your own money comes later.',
+      /\$1\.00[\s\S]* in tips on its way to writers\. It is already taken out of what you can tip\./,
+    ],
+    absent: [
+      /≈/,
+      /Lumens/,
+      /XLM/,
+      /Exact amount/,
+      /Stellar testnet wallet/,
+      /Add testnet money/,
+    ],
+  },
+  'practice-spent': {
+    spend: '$0.00',
+    earnings: null,
+    texts: ['Adding your own money comes later.'],
+    absent: [
+      /≈/,
+      /Lumens/,
+      /XLM/,
+      /Exact amount/,
+      /Practice money from Quilltip/,
+      /Stellar testnet wallet/,
+      /Add testnet money/,
+    ],
+  },
+  // Both pots in one balance (not offered in the first release): one
+  // figure, converted, and one line for the practice money in it.
+  'practice-and-own': {
+    earnings: null,
+    texts: [
+      'Includes $2.00 of practice money. It can only be tipped.',
+      'Held in Lumens. The dollar figure moves with the price.',
+    ],
+    absent: [/Practice money from Quilltip/, /Adding your own money/],
+  },
 }
 
 test.describe('who is here', () => {
