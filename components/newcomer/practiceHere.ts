@@ -11,6 +11,7 @@ import type {
 } from './services'
 import { words } from './words'
 import { MAX_KEY_DAYS } from '@/convex/lib/practiceKeyDays'
+import { RENEW_AHEAD_MS } from './renewAhead'
 
 /**
  * Practice money on a phone without a live key for it: a reader who signed
@@ -22,8 +23,7 @@ import { MAX_KEY_DAYS } from '@/convex/lib/practiceKeyDays'
 
 const DAY_MS = 24 * 60 * 60_000
 
-/** A key that ends within this is renewed ahead, out of sight. */
-export const RENEW_AHEAD_MS = 24 * 60 * 60_000
+export { RENEW_AHEAD_MS }
 
 type Clock = {
   now(): number
@@ -49,8 +49,16 @@ let asking: {
 
 /** A reader's key request that outlived its wait: the bound ends the wait,
  * not a request already sent. The next ask for that reader waits for it
- * first, so two of the reader's requests never run at once. */
-const late = new Map<string | null, Promise<unknown>>()
+ * first, so two of the reader's requests never run at once; if it
+ * registered the key, its answer is that ask's. Given up on after
+ * LATE_CAP_MS, so one that never settles blocks no ask for longer. */
+const late = new Map<
+  string | null,
+  { answer: Promise<GiftKeyResult | null>; since: number }
+>()
+
+/** How long a late request is waited on by the reader's later asks. */
+export const LATE_CAP_MS = 2 * FLOW_LIMIT_MS
 
 /** Forget the asks under way and the late requests (tests). */
 export function resetKeyAsks() {
@@ -104,17 +112,22 @@ async function askForKey(
   reader: string | null
 ): Promise<GiftKeyResult> {
   // The reader's earlier request still under way: this ask waits for it,
-  // within the same bound, and the time left is read after the wait.
+  // within the same bound, and the time left is read after the wait. One
+  // out for longer than LATE_CAP_MS is given up on.
   const earlier = late.get(reader)
-  if (earlier) {
+  if (earlier && clock.now() - earlier.since > LATE_CAP_MS) late.delete(reader)
+  else if (earlier) {
     const settled = await Promise.race([
-      earlier.then(
-        () => true,
-        () => true
-      ),
-      clock.after(Math.max(0, limitMs())).then(() => false),
+      earlier.answer.then((answer) => ({ answer })),
+      clock.after(Math.max(0, limitMs())).then(() => null),
     ])
     if (!settled) return { ok: false, reason: 'network' }
+    // It registered the key: that is this ask's answer, with no request.
+    if (settled.answer?.ok === true) {
+      if (late.get(reader) === earlier) late.delete(reader)
+      giftMark.set(reader)
+      return settled.answer
+    }
   }
   const limit = limitMs()
   if (limit <= 0) return { ok: false, reason: 'network' }
@@ -136,11 +149,16 @@ async function askForKey(
       if (answer === 'late') {
         // Past the bound, the request may still reach the server: kept
         // until it settles, for the reader's next ask to wait on.
-        const kept: Promise<unknown> = call
-          .catch(() => null)
-          .finally(() => {
-            if (late.get(reader) === kept) late.delete(reader)
-          })
+        // A late answer that registered the key stays, for the next ask
+        // (and sets the mark); any other goes when it settles.
+        const kept = {
+          answer: call.catch(() => null),
+          since: clock.now(),
+        }
+        void kept.answer.then((settled) => {
+          if (settled?.ok === true) giftMark.set(reader)
+          else if (late.get(reader) === kept) late.delete(reader)
+        })
         late.set(reader, kept)
         return { ok: false, reason: 'network' }
       }
@@ -169,8 +187,15 @@ export function practiceHereAfterSignIn(
     name: 'first-tip-practice-here',
     run: async () => {
       const first = !giftMark.had(services.account())
+      const start = clock.now()
       try {
-        const answer = await registerKey(services, () => FLOW_LIMIT_MS, clock)
+        // Its time is counted from its start, a wait for a late request
+        // included, as the press's is.
+        const answer = await registerKey(
+          services,
+          () => FLOW_LIMIT_MS - (clock.now() - start),
+          clock
+        )
         return answer.ok === true && first ? words.practiceHere : null
       } catch {
         // The press asks again (tipFromPracticeHere).
@@ -281,7 +306,14 @@ export async function renewQuietly(
   // while this browser still holds that key (the renewal proves it). A
   // new phone is a visible step: the sign-in or the press.
   if (reader === null || !giftMark.had(reader)) return 'never-had'
-  const key = await services.giftKey()
+  const start = clock.now()
+  // Bounded: a read that never answers ends this renewal, not every
+  // renewal of the reader (the tab's lock is let go).
+  const key = await Promise.race([
+    services.giftKey(),
+    clock.after(FLOW_LIMIT_MS).then(() => null),
+  ])
+  if (!key) return 'not-renewed'
   // The key read is the session's: it says nothing of this reader if
   // another signed in meanwhile.
   if (services.account() !== reader) return 'reader-changed'
@@ -295,7 +327,7 @@ export async function renewQuietly(
     // A renewal only: proven by the key held here, or nothing is sent.
     const answer = await registerKey(
       services,
-      () => FLOW_LIMIT_MS,
+      () => FLOW_LIMIT_MS - (clock.now() - start),
       clock,
       true,
       reader

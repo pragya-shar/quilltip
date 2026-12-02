@@ -8,6 +8,7 @@ import {
 } from './firstTip'
 import { firstTipTitle } from '@/components/newcomer/title'
 import { knownSheet, sheetStack } from './sheetStack'
+import { crossTabLockName, withCrossTabLock } from '@/lib/browser/crossTabLock'
 
 /**
  * What the tip bar calls for a newcomer's first tip and for practice money
@@ -137,7 +138,33 @@ export function renewPracticeKeyQuietly(now = Date.now()): void {
         .newcomerServices()
         .then((live) => here.renewQuietly(live, undefined, reader))
     )
-  onlyOneTab(`quilltip-practice-renewal:${reader ?? ''}`, renew)
+  // One tab at a time for this reader, and at most once in RENEW_EVERY_MS
+  // across this browser's tabs: the last start is read and written under
+  // the lock. A tab that finds another tab's renewal under way skips, and
+  // keeps no wait of its own, so a later call here may run.
+  void withCrossTabLock(
+    crossTabLockName('practice-renewal', reader ?? ''),
+    async () => {
+      const started = lastStart(reader)
+      // Another tab's start within RENEW_EVERY_MS stands for this one,
+      // here too.
+      if (
+        started !== null &&
+        started <= now &&
+        now - started < RENEW_EVERY_MS
+      ) {
+        mine.at = started
+        return
+      }
+      noteStart(reader, now)
+      await renew()
+    },
+    { ifAvailable: true }
+  )
+    .then((result) => {
+      if (!result.ran && result.reason === 'held')
+        if (renewals.get(session) === mine) renewals.delete(session)
+    })
     .catch(() => {
       // Nothing to say: the press is the fallback.
     })
@@ -146,23 +173,25 @@ export function renewPracticeKeyQuietly(now = Date.now()): void {
     })
 }
 
-/**
- * Runs `work` in one tab at a time for this name: a tab that finds another
- * tab's renewal under way skips its own (each tab of a sign-in would
- * otherwise renew at once). With no Web Locks, it runs.
- */
-async function onlyOneTab(
-  name: string,
-  work: () => Promise<unknown>
-): Promise<unknown> {
-  const locks =
-    typeof navigator === 'undefined'
-      ? undefined
-      : (navigator as { locks?: LockManager }).locks
-  if (!locks?.request) return work()
-  return locks.request(name, { ifAvailable: true }, (lock) =>
-    lock ? work() : null
-  )
+/** Each reader's last quiet renewal start in this browser, across tabs.
+ * With no Web Locks nothing runs: no key can be made there
+ * (lib/browser/crossTabLock.ts). */
+const START_KEY = 'qt:practice-renewal-start:'
+function lastStart(reader: string | null): number | null {
+  try {
+    const raw = window.localStorage.getItem(START_KEY + (reader ?? ''))
+    const at = raw === null ? NaN : Number(raw)
+    return Number.isFinite(at) ? at : null
+  } catch {
+    return null
+  }
+}
+function noteStart(reader: string | null, at: number) {
+  try {
+    window.localStorage.setItem(START_KEY + (reader ?? ''), String(at))
+  } catch {
+    // A private window may refuse: this tab's own wait still holds.
+  }
 }
 
 /** Forget the last quiet renewals (tests). */
