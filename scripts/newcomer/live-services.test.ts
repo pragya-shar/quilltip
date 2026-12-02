@@ -982,6 +982,25 @@ describe('the signed-in account, on every load', () => {
       }).toEqual({ answer: { ok: true }, overHttp: 0, renewOnly: true })
     })
 
+    it('the newest key held here is fresh: the answer is yes, with no challenge and no request', async () => {
+      // Valid for two more days, by the server's latest ledger.
+      const { c, live, deviceKeyFor } = await renewalSetup([
+        [OLD, 1, 1000 + (2 * 24 * 60 * 60) / 5],
+      ])
+      const answer = await live.registerGiftKey({})
+      expect({
+        answer,
+        challenges: c.convex.mutation.mock.calls.length,
+        grantKey: grantKeyCalls(c).length,
+        keysMade: vi.mocked(deviceKeyFor).mock.calls.length,
+      }).toEqual({
+        answer: { ok: true },
+        challenges: 0,
+        grantKey: 0,
+        keysMade: 0,
+      })
+    })
+
     it('a renewal only, with no key here that can prove it: nothing is asked or sent, and no key is made', async () => {
       // The account lists the key, but this browser no longer holds it.
       const { c, live, deviceKeyFor } = await renewalSetup([[OLD, 1]])
