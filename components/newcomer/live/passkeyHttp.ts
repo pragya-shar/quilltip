@@ -48,12 +48,20 @@ export async function convexHttp(
   fn: unknown,
   args: Record<string, unknown>,
   token: string | null,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  /** With `timeoutMs`, the request is given up after that long (as no
+   * answer: it throws). */
+  options: { timeoutMs?: number } = {}
 ): Promise<unknown> {
   const path = (fn as Record<symbol, unknown> | null)?.[FUNCTION_NAME]
   if (typeof path !== 'string') throw new Error('Not a Convex function.')
+  const signal =
+    options.timeoutMs !== undefined && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(options.timeoutMs)
+      : undefined
   const response = await fetchImpl(`${deploymentUrl}/api/${kind}`, {
     method: 'POST',
+    ...(signal ? { signal } : {}),
     // A redirect is never followed: the token goes to this address only.
     redirect: 'error',
     headers: {

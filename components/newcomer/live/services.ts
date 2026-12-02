@@ -17,6 +17,7 @@ import { sessionToken } from './storedToken'
 import { tabConfig } from '@/lib/stellar/v2/tab/config'
 import type { SessionKeyScope } from '@/lib/stellar/v2/tab'
 import { keySupport } from '../keySupport'
+import { RENEW_AHEAD_MS } from '../renewAhead'
 import { scopeOnThisNetwork, type ServerKeyScope } from './keyScope'
 import { convexHttp, passkeyMutation } from './passkeyHttp'
 import {
@@ -48,6 +49,10 @@ export type LiveDeps = {
    * (the stored token is read then: `readerTokenNow`). */
   token?: () => string | null
 }
+
+/** The longest a key request over HTTP may take before it counts as no
+ * answer (practiceHere waits on a late one for at most twice its ask's). */
+const KEY_REQUEST_LIMIT_MS = 60_000
 
 let joined: LiveDeps | null = null
 let whenJoined: ((deps: LiveDeps) => void) | null = null
@@ -108,9 +113,9 @@ const REFUSED: Record<string, GiftRefusal> = {
   PRACTICE_NOT_PASSKEY: 'not-passkey',
   // Final: its own sentence, Keep reading only.
   PRACTICE_ACCOUNT_IN_USE: 'account-in-use',
-  // Only a renewal only gets this: the quiet renewal says nothing and asks
-  // no more until its next turn. A press never sends renewOnly, so the
-  // server never answers a press with it.
+  // Only a renew-only request gets this: the quiet renewal says nothing
+  // and asks no more until its next turn. A press never sends renewOnly,
+  // so the server never answers a press with it.
   PRACTICE_NOT_RENEWABLE: 'refused',
   PRACTICE_RETRY_LATER: 'retry-later',
   // This account's practice money was given before (another phone): a
@@ -295,10 +300,7 @@ export function liveServices(): NewcomerServices {
     }
     grantedHere = granted.publicKey!.toLowerCase()
     const ledger = session?.ledger
-    // About five seconds a ledger, from the server's latest one.
-    const endsAt = ledger
-      ? ledger.closedAt + (granted.validUntilLedger - ledger.sequence) * 5_000
-      : 0
+    const endsAt = ledger ? keyEndsAt(ledger, granted.validUntilLedger) : 0
     return { held: true, endsAt }
   }
 
@@ -730,7 +732,9 @@ export function liveServices(): NewcomerServices {
           publicKey: string | null
           granted: boolean
           revoked: boolean
+          validUntilLedger?: number
         }[]
+        ledger?: { sequence: number; closedAt: number } | null
       } | null
       const held = await store.list(scope)
       const heldKeys = new Set(held.map((k) => k.info.publicKey.toLowerCase()))
@@ -743,6 +747,19 @@ export function liveServices(): NewcomerServices {
       if (renewOnly && (!previous || !old))
         return { ok: false, reason: 'refused' }
       if (!mine()) return dropped
+      // The newest key held here is granted and not due: it is this
+      // browser's working key, so the answer is yes with no request (a
+      // renewal now would replace a fresh key, and a press would be taken
+      // as a new phone's).
+      if (
+        previous &&
+        old &&
+        session?.ledger &&
+        previous.validUntilLedger !== undefined &&
+        keyEndsAt(session.ledger, previous.validUntilLedger) - Date.now() >
+          RENEW_AHEAD_MS
+      )
+        return { ok: true }
       // The server's one-time value first: a renewal it cannot take now
       // (paused, not signed in) makes no new key here.
       const nonce =
@@ -751,15 +768,16 @@ export function liveServices(): NewcomerServices {
               .nonce
           : null
       if (!mine()) return dropped
-      const next = await deviceKeyFor(
-        scope,
-        store,
-        keysNotToReuse(
-          browserReservationDeps(),
-          scope.tabContractId,
-          scope.readerAddress
-        )
+      // Never a key the server already lists for the account (the key a
+      // renewal replaces among them), nor one another request sent.
+      const avoid = keysNotToReuse(
+        browserReservationDeps(),
+        scope.tabContractId,
+        scope.readerAddress
       )
+      for (const d of session?.devices ?? [])
+        if (d.publicKey) avoid.add(d.publicKey.toLowerCase())
+      const next = await deviceKeyFor(scope, store, avoid)
       let renewal:
         | { replaces: number; nonce: string; signature: string }
         | undefined
@@ -802,7 +820,11 @@ export function liveServices(): NewcomerServices {
             'action',
             api.practice.grantKey,
             args,
-            bearer
+            bearer,
+            fetch,
+            // Bounded: a request that never answers does not keep the
+            // reader's next asks waiting on it.
+            { timeoutMs: KEY_REQUEST_LIMIT_MS }
           )
         else await convex.action(api.practice.grantKey, args)
         return { ok: true }
@@ -813,7 +835,8 @@ export function liveServices(): NewcomerServices {
         if (code === 'PRACTICE_TODAY_USED')
           return { ok: false, reason: 'phones-today' }
         if (code && WAITING.has(code)) return { ok: 'pending' }
-        // No answer: not a refusal; asked again within the press's wait.
+        // No answer: not a refusal; this ask ends, and the next press asks
+        // again.
         if (!code || code === 'NOT_SIGNED_IN') throw error
         // Any other answer is the server's: definite, never asked again.
         return { ok: false, reason: REFUSED[code] ?? 'refused' }
@@ -864,18 +887,6 @@ export function liveServices(): NewcomerServices {
 }
 
 /**
- * The user this page is signed in as now: read right after the passkey's
- * sign-in, which stores its session before it answers. The bar sends the
- * first tip only from this user's session (FirstTipHandoff); an account
- * with no user is never sent from a bar.
- */
-/**
- * The reader a call began for, and whether it may still act on their
- * behalf: that same reader signed in now (never none), and the caller's run
- * not ended. Checked after each wait and right before each write or send,
- * so a call that outlived its run, or its reader, does nothing more.
- */
-/**
  * The account's practice key this browser holds now: granted, not revoked,
  * held here, and the newest such key (the highest key id). An older key a
  * renewal replaced is still granted until it ends, and is never the one
@@ -902,6 +913,12 @@ function newestHeld<
     >((best, d) => (!best || (d.keyId ?? 0) > (best.keyId ?? 0) ? d : best), undefined)
 }
 
+/**
+ * The reader a call began for, and whether it may still act on their
+ * behalf: that same reader signed in now (never none), and the caller's run
+ * not ended. Checked after each wait and right before each write or send,
+ * so a call that outlived its run, or its reader, does nothing more.
+ */
 function callGuard(
   signal?: AbortSignal,
   runReader?: string | null
@@ -941,6 +958,15 @@ function readerTokenNow(token?: () => string | null): string | null {
   return token?.() ?? sessionToken()
 }
 
+/** When a key valid until `validUntilLedger` ends: about five seconds a
+ * ledger, from the server's latest one. */
+function keyEndsAt(
+  ledger: { sequence: number; closedAt: number },
+  validUntilLedger: number
+): number {
+  return ledger.closedAt + (validUntilLedger - ledger.sequence) * 5_000
+}
+
 /** The user a session token names (`sub` is "user|session"), or null. */
 function tokenUser(token: string | null): string | null {
   if (!token) return null
@@ -957,6 +983,12 @@ function tokenUser(token: string | null): string | null {
   }
 }
 
+/**
+ * The user this page is signed in as now: read right after the passkey's
+ * sign-in, which stores its session before it answers. The bar sends the
+ * first tip only from this user's session (FirstTipHandoff); an account
+ * with no user is never sent from a bar.
+ */
 function signedInUser(): { user?: string } {
   paymentsStore.readSession()
   const user = paymentsStore.get().session?.split('|')[0]
