@@ -2027,6 +2027,38 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     })
   })
 
+  it("a press's renewal sign-in that names another account asks no key for anyone", async () => {
+    const registerGiftKey = vi.fn(
+      async (): Promise<GiftKeyResult> => ({ ok: true })
+    )
+    const signInWithPasskey = vi.fn(async () => ({
+      account: 'acct',
+      user: 'someone-else',
+    }))
+    const r = rig({
+      registerGiftKey,
+      signInWithPasskey,
+      accountPasskey: async () => 'cred-own',
+      readySignIn: vi.fn(),
+    })
+    r.flow.refusedHere(one, 'sign-in-again')
+    await flush()
+    const offered = r.flow.canSignInAgain()
+    r.flow.retry()
+    for (let i = 0; i < 6; i++) await flush()
+    expect({
+      offered,
+      signIns: signInWithPasskey.mock.calls.length,
+      keys: registerGiftKey.mock.calls.length,
+      view: r.flow.get(),
+    }).toEqual({
+      offered: true,
+      signIns: 1,
+      keys: 0,
+      view: { name: 'refused', reason: 'other-account' },
+    })
+  })
+
   it('a sign-in prompt closed after "signed out" keeps saying so', async () => {
     let who: string | null = 'acct'
     const grantGift = vi.fn(
