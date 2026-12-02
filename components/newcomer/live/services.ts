@@ -471,6 +471,38 @@ export function liveServices(): NewcomerServices {
       return (await myPasskey())?.account?.birth?.credentialId ?? null
     },
 
+    async grantMayAnswer({ signal }) {
+      const { convex } = await deps()
+      if (signal.aborted) return
+      return new Promise<void>((resolve) => {
+        const watch = convex.watchQuery(api.balance.session, {})
+        // The value when this wait began: only a different one counts.
+        let first: string | undefined
+        const read = () => {
+          const value = watch.localQueryResult()
+          return value === undefined ? undefined : JSON.stringify(value)
+        }
+        first = read()
+        let stop = () => {}
+        const end = () => {
+          stop()
+          signal.removeEventListener('abort', end)
+        }
+        stop = watch.onUpdate(() => {
+          const now = read()
+          if (now === undefined) return
+          if (first === undefined) {
+            first = now
+            return
+          }
+          if (now === first) return
+          end()
+          resolve()
+        })
+        signal.addEventListener('abort', end)
+      })
+    },
+
     readySignIn(credentialId) {
       boundFlow(credentialId)
     },

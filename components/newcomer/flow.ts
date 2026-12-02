@@ -735,7 +735,22 @@ export function createFlow(deps: Deps) {
           now() - startedAt < FLOW_LIMIT_MS
             ? PENDING_RETRY_MS
             : PENDING_SLOW_RETRY_MS
-        await new Promise<void>((resolve) => after(wait, resolve))
+        // Asked again at the next tick, or as soon as the reader's money
+        // state changes on the server (the grant may answer then),
+        // whichever comes first.
+        await new Promise<void>((resolve) => {
+          const done = new AbortController()
+          const go = () => {
+            if (done.signal.aborted) return
+            done.abort()
+            stopTick?.()
+            resolve()
+          }
+          const stopTick = after(wait, go)
+          void services
+            .grantMayAnswer?.({ signal: done.signal })
+            .then(go, () => {})
+        })
         if (id !== runId) return
         // Another reader signed in meanwhile (another tab): this run's
         // grant is never asked under their session.

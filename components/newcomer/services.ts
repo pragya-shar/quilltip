@@ -189,6 +189,11 @@ export interface NewcomerServices extends PracticeKeyServices {
   /** The signed-in account's own passkey (its credential id), as the server
    * keeps it; null when it is not known. No prompt. */
   accountPasskey?(): Promise<string | null>
+  /** Resolves when the reader's money state on the server changes (an
+   * account deployed, a grant sent or indexed): the moment a pending
+   * grant may answer. Never resolves while nothing changes; the flow keeps
+   * its own tick beside it. Stops watching when `signal` ends. */
+  grantMayAnswer?(input: { signal: AbortSignal }): Promise<void>
   /** Asks for the challenge of a sign-in bound to this passkey, so its
    * later tap opens the prompt at once. No prompt. */
   readySignIn?(credentialId: string): void

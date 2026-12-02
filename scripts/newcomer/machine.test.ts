@@ -2280,6 +2280,60 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     })
   })
 
+  describe("a pending grant is asked at the next tick, or at once when the reader's money state changes", () => {
+    const pendingThenOk = () => {
+      let n = 0
+      return vi.fn(
+        async (input: { sent?: () => void }): Promise<GiftResult> => {
+          if (++n === 1) return { ok: 'pending' }
+          input.sent?.()
+          return { ok: true }
+        }
+      )
+    }
+    const started = async (
+      grantMayAnswer: (input: { signal: AbortSignal }) => Promise<void>
+    ) => {
+      const grantGift = pendingThenOk()
+      const r = rig({ grantGift, grantMayAnswer: vi.fn(grantMayAnswer) })
+      r.flow.open(one)
+      await flush()
+      r.flow.create()
+      for (let i = 0; i < 4; i++) await flush()
+      return { r, grantGift }
+    }
+
+    it('nothing changes: no extra ask before the tick, the ask at the tick, and the watch let go', async () => {
+      const signals: AbortSignal[] = []
+      const { grantGift } = await started(({ signal }) => {
+        signals.push(signal)
+        return new Promise<void>(() => {})
+      })
+      await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS - 100)
+      const beforeTick = grantGift.mock.calls.length
+      await vi.advanceTimersByTimeAsync(200)
+      expect({
+        beforeTick,
+        atTick: grantGift.mock.calls.length,
+        watchLetGo: signals.map((x) => x.aborted),
+      }).toEqual({ beforeTick: 1, atTick: 2, watchLetGo: [true] })
+    })
+
+    it('a change asks at once, well before the tick', async () => {
+      let change!: () => void
+      const { grantGift } = await started(
+        () => new Promise<void>((resolve) => (change = resolve))
+      )
+      await vi.advanceTimersByTimeAsync(500)
+      change()
+      await flush()
+      expect({
+        asks: grantGift.mock.calls.length,
+        tip: firstTip.get().phase,
+      }).toEqual({ asks: 2, tip: 'ready' })
+    })
+  })
+
   it('a sign-in prompt closed after "signed out" keeps saying so', async () => {
     let who: string | null = 'acct'
     const grantGift = vi.fn(

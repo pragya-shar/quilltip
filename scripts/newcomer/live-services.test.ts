@@ -619,6 +619,54 @@ describe('the start, after a sheet closed', () => {
   })
 })
 
+describe('the watch beside a pending grant', () => {
+  it("resolves only when the reader's money state differs, and lets go when its wait ends", async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    let value: unknown = { onChain: false, devices: [] }
+    const listeners = new Set<() => void>()
+    c.convex.watchQuery.mockImplementation((() => ({
+      localQueryResult: () => value,
+      onUpdate(cb: () => void) {
+        listeners.add(cb)
+        return () => listeners.delete(cb)
+      },
+    })) as never)
+    m.joinLiveServices({ convex: c.convex as never })
+    const live = m.liveServices()
+    const update = (next: unknown) => {
+      value = next
+      for (const cb of [...listeners]) cb()
+    }
+    // The same value again: nothing.
+    const first = new AbortController()
+    let answered = false
+    void live.grantMayAnswer!({ signal: first.signal }).then(
+      () => (answered = true)
+    )
+    await new Promise((r) => setTimeout(r, 0))
+    update({ onChain: false, devices: [] })
+    await new Promise((r) => setTimeout(r, 0))
+    const sameValue = answered
+    // A different value: answered.
+    update({ onChain: true, devices: [] })
+    await new Promise((r) => setTimeout(r, 0))
+    const changed = answered
+    // A wait ended by its tick: its watch is let go.
+    const second = new AbortController()
+    void live.grantMayAnswer!({ signal: second.signal })
+    await new Promise((r) => setTimeout(r, 0))
+    const watching = listeners.size
+    second.abort()
+    expect({
+      sameValue,
+      changed,
+      watching,
+      afterAbort: listeners.size,
+    }).toEqual({ sameValue: false, changed: true, watching: 1, afterAbort: 0 })
+  })
+})
+
 describe("XLM's price at a press", () => {
   it('is read at the press, as the server caches it', async () => {
     const m = await load()
