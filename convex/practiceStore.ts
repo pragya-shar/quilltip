@@ -49,6 +49,11 @@ import {
   keyDaysInForce,
 } from './lib/practiceConfig'
 import { MAX_KEY_DAYS, RENEWAL_PASSKEY_DAYS } from './lib/practiceKeyDays'
+import {
+  DEPLOY_WAIT_CHECKS,
+  DEPLOY_WAIT_SHORT_CHECKS,
+  DEPLOY_WAIT_SHORT_STEP_MS,
+} from './lib/practiceDeployWait'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import {
   addDayFees,
@@ -248,7 +253,10 @@ export const LATER_FEES_PER_DAY = 3
  * - `renewalPasskeyDays`: how long after the last passkey use a key renews
  *   silently (`RENEWAL_PASSKEY_DAYS`);
  * - `keysPerDay`: new keys for new phones per reader per UTC day;
- * - `laterFeesPerDay`: later grants that commit a fee per reader per UTC day.
+ * - `laterFeesPerDay`: later grants that commit a fee per reader per UTC day;
+ * - `deployWaitShortStepMs`, `deployWaitShortChecks`, `deployWaitChecks`: how
+ *   a grant reserved before its passkey account's deploy checks for the
+ *   recorded deploy (`lib/practiceDeployWait.ts`).
  */
 export const limits = internalQuery({
   args: {},
@@ -258,12 +266,18 @@ export const limits = internalQuery({
     renewalPasskeyDays: number
     keysPerDay: number
     laterFeesPerDay: number
+    deployWaitShortStepMs: number
+    deployWaitShortChecks: number
+    deployWaitChecks: number
   }> => ({
     maxKeyDays: MAX_KEY_DAYS,
     keyDays: keyDaysInForce(),
     renewalPasskeyDays: RENEWAL_PASSKEY_DAYS,
     keysPerDay: KEYS_PER_DAY,
     laterFeesPerDay: LATER_FEES_PER_DAY,
+    deployWaitShortStepMs: DEPLOY_WAIT_SHORT_STEP_MS,
+    deployWaitShortChecks: DEPLOY_WAIT_SHORT_CHECKS,
+    deployWaitChecks: DEPLOY_WAIT_CHECKS,
   }),
 })
 /** A granted key this close to its end (about a day) may be renewed. */

@@ -140,8 +140,10 @@ that sign-in starts the next 30 days.
 The limits in force can be read with no row read; the only setting it
 resolves is `PRACTICE_KEY_DAYS`: `npx convex run practiceStore:limits` (an
 internal query) answers the key
-life cap and the key life in force, the 30 days above, the new keys per day
-and the later grants per day, as numbers.
+life cap and the key life in force, the 30 days above, the new keys per day,
+the later grants per day, and the wait for a recorded deploy above
+(`deployWaitShortStepMs`, `deployWaitShortChecks`, `deployWaitChecks`), as
+numbers.
 
 A renewal only: `practice.grantKey` takes an optional `renewOnly`. With it,
 a request that is not a proven renewal of a renewable key is refused with
