@@ -1,5 +1,8 @@
 import { tokenKey } from '@/lib/payments/store'
 
+/** How far this device's clock may run ahead of the server's. */
+export const CLOCK_MARGIN_MS = 5 * 60_000
+
 /**
  * The session token Convex Auth stores for this deployment (the one the
  * payments store reads its `<userId>|<sessionId>` pair from), while its
@@ -23,7 +26,11 @@ export function sessionToken(
     if (typeof sub !== 'string') return null
     const [userId, sessionId, ...rest] = sub.split('|')
     if (!userId || !sessionId || rest.length !== 0) return null
-    if (typeof exp === 'number' && exp * 1000 <= now) return null
+    // Judged on this device's clock, with a margin for a clock that runs
+    // ahead: a token the server finds out of date is refused there, and
+    // the request is asked again with the token read afresh.
+    if (typeof exp === 'number' && exp * 1000 + CLOCK_MARGIN_MS <= now)
+      return null
     return token
   } catch {
     // No storage or an unreadable token: none.

@@ -178,13 +178,22 @@ export const words = {
     'The time to open your account ran out. Make a new passkey to try again.',
   otherAccountTitle: 'Signed in as another account',
   readerChangedTitle: 'Your tip was not sent',
-  // A sign-in is needed for another reason than the session's age.
+  // A sign-in is needed for another reason than the session's age; the
+  // sheet adds `signInToSend` only where it offers the sign-in.
   signInAgainWhy: {
-    'signed-out':
-      'This browser is signed out now, so your tip was not sent. Sign in to send it.',
+    'signed-out': 'This browser is signed out now, so your tip was not sent.',
     'no-reader':
-      'Signing in did not finish on this browser, so your tip was not sent. Sign in to send it.',
+      'Signing in did not finish on this browser, so your tip was not sent.',
+    renewal:
+      'It has been a while since you confirmed it’s you on this phone, so your tip was not sent.',
   },
+  signInToSend: 'Sign in to send it.',
+  // A press on a phone whose practice key the server renews no more on
+  // this session: one passkey sign-in, then tipping goes on.
+  renewalTitle: 'Confirm it’s you',
+  renewal:
+    'It has been a while since you confirmed it’s you on this phone, so your tip was not sent. Confirm with your passkey to keep tipping here.',
+  confirmPasskey: 'Confirm with passkey',
   readyTitle: 'Your account is ready',
   refused: {
     empty: 'Practice money has run out for now, so the tip was not sent.',

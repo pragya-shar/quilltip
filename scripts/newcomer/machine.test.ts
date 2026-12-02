@@ -1988,6 +1988,103 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     }).toEqual({ signIns: 1, tip: 'acct' })
   })
 
+  it("after a sign-out elsewhere, the sheet opened again: another reader gets their own start, the run's reader back is not told they are signed out", async () => {
+    const signedOutRun = async () => {
+      let who: string | null = 'acct'
+      const grantGift = vi.fn(
+        async (): Promise<GiftResult> => ({ ok: 'pending' })
+      )
+      const r = rig({ grantGift }, { sessionUser: () => who })
+      r.flow.open(one)
+      await flush()
+      r.flow.create()
+      await flush()
+      who = null
+      await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS + 100)
+      return { r, as: (user: string) => (who = user) }
+    }
+    giftMark.set('acct')
+    const other = await signedOutRun()
+    other.as('someone-else')
+    other.r.flow.open(one)
+    for (let i = 0; i < 4; i++) await flush()
+    const forOther = {
+      view: other.r.flow.get().name,
+      forgot: other.r.services.forgetGiftKey.mock.calls.map((c) => c[0]),
+      mark: giftMark.had('acct'),
+    }
+    const back = await signedOutRun()
+    back.as('acct')
+    back.r.flow.open(one)
+    await flush()
+    expect({ forOther, forBack: back.r.flow.get() }).toEqual({
+      forOther: {
+        view: 'start',
+        forgot: [{ reader: 'acct' }],
+        mark: false,
+      },
+      forBack: { name: 'refused', reason: 'sign-in-again' },
+    })
+  })
+
+  it("a press's renewal sign-in that names another account asks no key for anyone", async () => {
+    const registerGiftKey = vi.fn(
+      async (): Promise<GiftKeyResult> => ({ ok: true })
+    )
+    const signInWithPasskey = vi.fn(async () => ({
+      account: 'acct',
+      user: 'someone-else',
+    }))
+    const r = rig({
+      registerGiftKey,
+      signInWithPasskey,
+      accountPasskey: async () => 'cred-own',
+      readySignIn: vi.fn(),
+    })
+    r.flow.refusedHere(one, 'sign-in-again')
+    await flush()
+    const offered = r.flow.canSignInAgain()
+    r.flow.retry()
+    for (let i = 0; i < 6; i++) await flush()
+    expect({
+      offered,
+      signIns: signInWithPasskey.mock.calls.length,
+      keys: registerGiftKey.mock.calls.length,
+      view: r.flow.get(),
+    }).toEqual({
+      offered: true,
+      signIns: 1,
+      keys: 0,
+      view: { name: 'refused', reason: 'other-account' },
+    })
+  })
+
+  it('a sign-in prompt closed after "signed out" keeps saying so', async () => {
+    let who: string | null = 'acct'
+    const grantGift = vi.fn(
+      async (): Promise<GiftResult> => ({ ok: 'pending' })
+    )
+    const signInWithPasskey = vi.fn(async () => {
+      throw new NewcomerError('cancelled')
+    })
+    const r = rig({ grantGift, signInWithPasskey }, { sessionUser: () => who })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    who = null
+    await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS + 100)
+    r.flow.retry()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      signIns: signInWithPasskey.mock.calls.length,
+      view: r.flow.get(),
+    }).toEqual({
+      signIns: 1,
+      view: { name: 'refused', reason: 'sign-in-again', why: 'signed-out' },
+    })
+  })
+
   it("another reader signed in: the clean-up is the run reader's only (their keys by their own account, the mark only if theirs)", async () => {
     let who = 'acct'
     giftMark.set('someone-else')

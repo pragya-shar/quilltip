@@ -48,6 +48,7 @@ const HERE_REFUSALS = [
   'elsewhere',
   'rate-limited',
   'price',
+  'sign-in-again',
 ] as const
 type HereRefusal = (typeof HERE_REFUSALS)[number]
 const hereRefusal = (value: unknown): HereRefusal | null =>
@@ -254,6 +255,15 @@ export default function FirstTipBody({
       {words.wallet}
     </button>
   )
+
+  /** A refusal's sentence: a sign-in's own cause when it has one, with
+   * "Sign in to send it." only where the sheet offers the sign-in. */
+  const reasonWords = (refusal: Extract<View, { name: 'refused' }>) =>
+    refusal.reason === 'sign-in-again' && refusal.why
+      ? flow.canSignInAgain()
+        ? `${words.signInAgainWhy[refusal.why]} ${words.signInToSend}`
+        : words.signInAgainWhy[refusal.why]
+      : words.refused[refusal.reason]
 
   switch (view.name) {
     case 'still-opening': {
@@ -518,6 +528,38 @@ export default function FirstTipBody({
             </div>
           </div>
         )
+      // A press past the key's renewal window: one passkey sign-in, with the
+      // account's own passkey, then this phone's key.
+      if (view.reason === 'sign-in-again' && view.why === 'renewal')
+        return (
+          <div className="qt-newcomer" data-view="refused">
+            <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
+              {words.renewalTitle}
+            </h3>
+            <p className="qt-newcomer__notice">{words.renewal}</p>
+            <div className="qt-newcomer__actions">
+              {flow.canSignInAgain() ? (
+                <Button
+                  variant="primary"
+                  size="l"
+                  block
+                  icon={FingerprintIcon}
+                  onClick={flow.retry}
+                >
+                  {words.confirmPasskey}
+                </Button>
+              ) : null}
+              <Button
+                variant={flow.canSignInAgain() ? 'quiet' : 'primary'}
+                size="l"
+                block
+                onClick={close}
+              >
+                {words.keepReading}
+              </Button>
+            </div>
+          </div>
+        )
       // The account is there; this tip needs a fresh sign-in.
       if (!elsewhere && view.reason === 'sign-in-again')
         return (
@@ -525,11 +567,7 @@ export default function FirstTipBody({
             <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
               {words.readyTitle}
             </h3>
-            <p className="qt-newcomer__notice">
-              {view.why
-                ? words.signInAgainWhy[view.why]
-                : words.refused['sign-in-again']}
-            </p>
+            <p className="qt-newcomer__notice">{reasonWords(view)}</p>
             <div className="qt-newcomer__actions">
               {flow.canSignInAgain() ? (
                 <Button
@@ -554,8 +592,8 @@ export default function FirstTipBody({
           </div>
         )
       const refusedWords = elsewhere
-        ? words.yourFirstTip(words.refused[view.reason])
-        : words.refused[view.reason]
+        ? words.yourFirstTip(reasonWords(view))
+        : reasonWords(view)
       // Nothing to add or retry here. (Practice money on another phone: this
       // phone gets its key after a passkey sign-in from this sheet; the
       // article bar's own press does not ask for it.)

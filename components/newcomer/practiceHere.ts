@@ -122,8 +122,9 @@ async function askForKey(
       clock.after(Math.max(0, limitMs())).then(() => null),
     ])
     if (!settled) return { ok: false, reason: 'network' }
-    // It registered the key: that is this ask's answer, with no request.
-    if (settled.answer?.ok === true) {
+    // It registered the key, and its reader is still the one signed in:
+    // that is this ask's answer, with no request.
+    if (settled.answer?.ok === true && services.account() === reader) {
       if (late.get(reader) === earlier) late.delete(reader)
       giftMark.set(reader)
       return settled.answer
@@ -155,8 +156,11 @@ async function askForKey(
           answer: call.catch(() => null),
           since: clock.now(),
         }
+        // Only while its reader is the one signed in: the mark has one
+        // slot, and is never set for a reader who has gone.
         void kept.answer.then((settled) => {
-          if (settled?.ok === true) giftMark.set(reader)
+          if (settled?.ok === true && services.account() === reader)
+            giftMark.set(reader)
           else if (late.get(reader) === kept) late.delete(reader)
         })
         late.set(reader, kept)
@@ -185,8 +189,12 @@ export function practiceHereAfterSignIn(
 ): AfterSignInStep {
   return {
     name: 'first-tip-practice-here',
-    run: async () => {
-      const first = !giftMark.had(services.account())
+    run: async (signedIn) => {
+      // For the user this sign-in signed in, never one another tab signed
+      // in since: with another session here now, nothing is asked.
+      const reader = signedIn?.user ?? services.account()
+      if (!reader || services.account() !== reader) return null
+      const first = !giftMark.had(reader)
       const start = clock.now()
       try {
         // Its time is counted from its start, a wait for a late request
@@ -194,7 +202,9 @@ export function practiceHereAfterSignIn(
         const answer = await registerKey(
           services,
           () => FLOW_LIMIT_MS - (clock.now() - start),
-          clock
+          clock,
+          false,
+          reader
         )
         return answer.ok === true && first ? words.practiceHere : null
       } catch {
@@ -272,6 +282,9 @@ export async function tipFromPracticeHere(
       : answer.ok === false
         ? answer.reason
         : 'network'
+  // 'sign-in-again' (a key past its renewal window, or a new phone on an
+  // older session): the sheet asks for the account's own passkey once,
+  // then this phone's key (flow.refusedHere).
   if (reason !== 'network')
     sheetStack.open(FIRST_TIP_SHEET, {
       intent,

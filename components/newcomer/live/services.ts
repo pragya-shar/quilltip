@@ -138,6 +138,8 @@ type MyPasskey = {
   account: {
     stage: 'setting-up' | 'ready' | 'failed'
     keyScope: ServerKeyScope | null
+    /** Once deployed: the account's birth, with its passkey's id. */
+    birth?: { credentialId: string } | null
   } | null
 } | null
 
@@ -436,6 +438,10 @@ export function liveServices(): NewcomerServices {
     },
 
     nearbyPhone: () => nearby,
+
+    async accountPasskey() {
+      return (await myPasskey())?.account?.birth?.credentialId ?? null
+    },
 
     readySignIn(credentialId) {
       boundFlow(credentialId)
@@ -756,8 +762,9 @@ export function liveServices(): NewcomerServices {
         old &&
         session?.ledger &&
         previous.validUntilLedger !== undefined &&
-        keyEndsAt(session.ledger, previous.validUntilLedger) - Date.now() >
-          RENEW_AHEAD_MS
+        // In the server's ledgers, never this device's clock.
+        previous.validUntilLedger - session.ledger.sequence >
+          RENEW_AHEAD_MS / LEDGER_MS
       )
         return { ok: true }
       // The server's one-time value first: a renewal it cannot take now
@@ -835,6 +842,10 @@ export function liveServices(): NewcomerServices {
         if (code === 'PRACTICE_TODAY_USED')
           return { ok: false, reason: 'phones-today' }
         if (code && WAITING.has(code)) return { ok: 'pending' }
+        // The token sent was refused (out of date, or ahead of a refresh):
+        // asked again within this ask's time, with the token read afresh.
+        if (bearer && (code === 'NOT_SIGNED_IN' || tokenRefused(error)))
+          return { ok: 'pending' }
         // No answer: not a refusal; this ask ends, and the next press asks
         // again.
         if (!code || code === 'NOT_SIGNED_IN') throw error
@@ -958,14 +969,23 @@ function readerTokenNow(token?: () => string | null): string | null {
   return token?.() ?? sessionToken()
 }
 
+/** Whether an HTTP call's error is its token refused (401 or 403). */
+function tokenRefused(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status
+  return status === 401 || status === 403
+}
+
 /** When a key valid until `validUntilLedger` ends: about five seconds a
  * ledger, from the server's latest one. */
 function keyEndsAt(
   ledger: { sequence: number; closedAt: number },
   validUntilLedger: number
 ): number {
-  return ledger.closedAt + (validUntilLedger - ledger.sequence) * 5_000
+  return ledger.closedAt + (validUntilLedger - ledger.sequence) * LEDGER_MS
 }
+
+/** About how long a ledger lasts. */
+const LEDGER_MS = 5_000
 
 /** The user a session token names (`sub` is "user|session"), or null. */
 function tokenUser(token: string | null): string | null {

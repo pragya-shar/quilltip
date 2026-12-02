@@ -186,6 +186,9 @@ export interface NewcomerServices extends PracticeKeyServices {
    * 'not-ready' when that challenge is not here yet (no prompt opened),
    * 'cancelled' when the system sheet was closed. */
   signInAnyPasskey?(): Promise<OpenedAccount>
+  /** The signed-in account's own passkey (its credential id), as the server
+   * keeps it; null when it is not known. No prompt. */
+  accountPasskey?(): Promise<string | null>
   /** Asks for the challenge of a sign-in bound to this passkey, so its
    * later tap opens the prompt at once. No prompt. */
   readySignIn?(credentialId: string): void
