@@ -729,6 +729,40 @@ describe('the signed-in account, on every load', () => {
       })
     })
 
+    it('only the quiet renewal asks the server for a renewal only: a press renewing a key here does not', async () => {
+      const quiet = await renewalSetup([[OLD, 1]])
+      await quiet.live.registerGiftKey({ renewOnly: true })
+      const press = await renewalSetup([[OLD, 1]])
+      await press.live.registerGiftKey({})
+      const sent = (c: ReturnType<typeof convexWith>) =>
+        (grantKeyCalls(c)[0] as unknown[] | undefined)?.[1] as
+          | { renewOnly?: boolean; renewal?: unknown }
+          | undefined
+      expect({
+        quiet: sent(quiet.c)?.renewOnly,
+        press: sent(press.c)?.renewOnly,
+        pressRenews: sent(press.c)?.renewal !== undefined,
+      }).toEqual({ quiet: true, press: undefined, pressRenews: true })
+    })
+
+    it('a key the server can no longer renew: the quiet renewal ends with nothing said and nothing asked again', async () => {
+      const { c, live } = await renewalSetup([[OLD, 1]])
+      const { giftMark } = await import('@/components/newcomer/giftMark')
+      const { renewQuietly } =
+        await import('@/components/newcomer/practiceHere')
+      const { firstTip } = await import('@/shell/firstTip')
+      giftMark.set('user-a')
+      c.convex.action.mockImplementation(async () => {
+        throw refusal('PRACTICE_NOT_RENEWABLE')
+      })
+      const before = firstTip.get()
+      expect({
+        quiet: await renewQuietly(live),
+        asks: grantKeyCalls(c).length,
+        bar: firstTip.get(),
+      }).toEqual({ quiet: 'not-renewed', asks: 1, bar: before })
+    })
+
     it('a renewal only, with no key here that can prove it: nothing is asked or sent, and no key is made', async () => {
       // The account lists the key, but this browser no longer holds it.
       const { c, live, deviceKeyFor } = await renewalSetup([[OLD, 1]])
