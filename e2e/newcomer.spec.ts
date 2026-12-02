@@ -1136,6 +1136,50 @@ test.describe('a reader on another phone', () => {
     ])
   })
 
+  test('past the renewal window: one passkey confirmation, the sheet never shows the start, and the next press sends', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    const auth = await authenticator(page, context, browserName)
+    await auth.seed()
+    await open(page, '?scenario=new-phone&key=sign-in-again&keyMs=300')
+    // Every view the sheet draws, from here on.
+    await page.evaluate(() => {
+      const seen: string[] = []
+      ;(window as unknown as { __views: string[] }).__views = seen
+      new MutationObserver(() => {
+        for (const el of document.querySelectorAll('[data-view]')) {
+          const view = el.getAttribute('data-view') ?? ''
+          if (seen.at(-1) !== view) seen.push(view)
+        }
+      }).observe(document.body, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+      })
+    })
+    await pressTip(page)
+    await expect(
+      sheet(page).getByRole('heading', { name: 'Confirm it’s you' })
+    ).toBeVisible()
+    await sheet(page)
+      .getByRole('button', { name: 'Confirm with passkey' })
+      .tap()
+    await expect(sheet(page)).toHaveCount(0)
+    const views = await page.evaluate(
+      () => (window as unknown as { __views: string[] }).__views
+    )
+    const signIns = await page.evaluate(
+      () =>
+        (window as unknown as { __renewalSignIns?: number }).__renewalSignIns
+    )
+    expect({ views, signIns }).toEqual({ views: ['refused'], signIns: 1 })
+    // The tip waited for its own press: it sends now.
+    await pressTip(page)
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
+  })
+
   test('the key did not come: nothing sent, said once, and the next press tries again', async ({
     page,
     context,
