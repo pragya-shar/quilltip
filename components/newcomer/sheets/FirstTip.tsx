@@ -119,7 +119,13 @@ export default function FirstTipBody({
   const intent = pressed ? flow.shown(pressed) : null
   // Closed by the reader (Close, Escape, the scrim, a drag): the flow
   // learns it; closed by the flow itself, this does nothing.
-  useEffect(() => () => flow.dismiss(), [flow])
+  // Only this sheet's own close: an old sheet unmounting after this one
+  // opened closes nothing here.
+  useEffect(() => {
+    const sheet = {}
+    flow.sheetShown(sheet)
+    return () => flow.dismiss(sheet)
+  }, [flow])
   // The live answer may change while the sheet is open.
   useEffect(() => flow.watch(), [flow])
   // Signed in from another tab while this sheet waits (that tab made the
@@ -447,6 +453,12 @@ export default function FirstTipBody({
                 block
                 icon={FingerprintIcon}
                 onClick={() => {
+                  // The passkey prompt inside this tap, with no passkey
+                  // named: never a form first.
+                  if (live.signInAnyPasskey) {
+                    flow.signInHere()
+                    return
+                  }
                   close()
                   // Signing in, never creating an account: an account is
                   // known for this reader.
@@ -517,16 +529,23 @@ export default function FirstTipBody({
               {words.refused['sign-in-again']}
             </p>
             <div className="qt-newcomer__actions">
+              {flow.canSignInAgain() ? (
+                <Button
+                  variant="primary"
+                  size="l"
+                  block
+                  icon={FingerprintIcon}
+                  onClick={flow.retry}
+                >
+                  {words.signInAndTip(tip)}
+                </Button>
+              ) : null}
               <Button
-                variant="primary"
+                variant={flow.canSignInAgain() ? 'quiet' : 'primary'}
                 size="l"
                 block
-                icon={FingerprintIcon}
-                onClick={flow.retry}
+                onClick={close}
               >
-                {words.signInAndTip(tip)}
-              </Button>
-              <Button variant="quiet" size="l" block onClick={close}>
                 {words.keepReading}
               </Button>
             </div>
@@ -546,12 +565,15 @@ export default function FirstTipBody({
         view.reason === 'empty' ||
         view.reason === 'not-passkey' ||
         view.reason === 'refused' ||
-        view.reason === 'account-in-use'
+        view.reason === 'account-in-use' ||
+        view.reason === 'other-account'
       )
         return (
           <div className="qt-newcomer" data-view="refused">
             <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
-              {words.readyTitle}
+              {view.reason === 'other-account'
+                ? words.otherAccountTitle
+                : words.readyTitle}
             </h3>
             {named}
             <p className="qt-newcomer__notice">{refusedWords}</p>

@@ -10,3 +10,8 @@ const refused = async () => {
 export function useAuthActions() {
   return { signIn: refused, signOut: refused }
 }
+
+/** No session here: no token. */
+export function useAuthToken(): string | null {
+  return null
+}

@@ -92,3 +92,30 @@ export function checkTokenSetting(
   console.error(`[payments] ${TOKEN_SETTING_MESSAGE}`)
   throw new Error(TOKEN_SETTING_MESSAGE)
 }
+
+export const FIRST_TIP_TOKEN_MESSAGE =
+  'NEXT_PUBLIC_FIRST_TIP is on, but NEXT_PUBLIC_TOKEN_CONTRACT_ID names a token other than the network’s native XLM. A first tip is priced in XLM, so every first tip would be refused. Unset NEXT_PUBLIC_TOKEN_CONTRACT_ID, or turn the first tip off.'
+
+/**
+ * For next.config.ts: throws when the first-tip switch is on with a token
+ * that is not the network's native XLM. The first tip's press price is
+ * XLM's price, so a build moving another token would refuse every one.
+ */
+export function checkFirstTipToken(env: {
+  NEXT_PUBLIC_FIRST_TIP?: string
+  NEXT_PUBLIC_TOKEN_CONTRACT_ID?: string
+  NEXT_PUBLIC_NETWORK_PASSPHRASE?: string
+  NEXT_PUBLIC_STELLAR_NETWORK?: string
+}): void {
+  if (!env.NEXT_PUBLIC_FIRST_TIP?.trim()) return
+  const override = overrideOf(env.NEXT_PUBLIC_TOKEN_CONTRACT_ID)
+  if (!override) return
+  const passphrase =
+    env.NEXT_PUBLIC_NETWORK_PASSPHRASE?.trim() ||
+    PASSPHRASE_BY_NETWORK[
+      env.NEXT_PUBLIC_STELLAR_NETWORK?.trim().toUpperCase() ?? ''
+    ]
+  if (passphrase && override === NATIVE_TOKEN_BY_PASSPHRASE[passphrase]) return
+  console.error(`[newcomer] ${FIRST_TIP_TOKEN_MESSAGE}`)
+  throw new Error(FIRST_TIP_TOKEN_MESSAGE)
+}

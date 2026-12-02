@@ -149,6 +149,12 @@ export function useAuthActions() {
   return { signIn, signOut }
 }
 
+/** The stand-in session has no token: calls that would send one go
+ * through the stand-in client instead. */
+export function useAuthToken(): string | null {
+  return null
+}
+
 export function useConvexAuth() {
   return useSyncExternalStore(
     (listener) => {

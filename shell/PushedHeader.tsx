@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Icon } from '@/system/components/Icon'
 import { BackIcon, CloseIcon } from '@/system/icons'
+import { noteLeaving } from './address'
 import { appHistory } from './appHistory'
 import { clearHeaderRoom, writeHeaderRoom } from './headerRoom'
 
@@ -84,6 +85,7 @@ export function PushedHeader({
     }
   }, [])
   const leave = () => {
+    noteLeaving()
     if (appHistory.canGoBack()) router.back()
     else router.push(fallbackHref)
   }
@@ -105,6 +107,7 @@ export function PushedHeader({
             // Through history only when the entry behind is ours.
             if (appHistory.canGoBack()) {
               event.preventDefault()
+              noteLeaving()
               router.back()
             }
             return

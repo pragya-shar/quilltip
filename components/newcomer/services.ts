@@ -113,6 +113,9 @@ export type NewcomerFailure =
   | 'second-tab' // another tab is already making this account
   | 'accounts-paused' // new accounts are paused on the server
   | 'not-recognized' // signInWithPasskey: the account never opened
+  /** signInWithPasskey: its challenge is not here yet, so no prompt
+   * opened; nothing changed, and the next tap opens it. */
+  | 'not-ready'
   /** No passkey now, before the prompt: `busy` says which limit. */
   | 'busy'
   /** After the prompt: a passkey was saved and no account was made (this
@@ -177,6 +180,15 @@ export interface NewcomerServices extends PracticeKeyServices {
   /** Whether this browser's passkey sheet can offer a nearby phone (the
    * QR route) for a passkey that is not on this device. */
   nearbyPhone?(): boolean
+  /** A passkey sign-in with no passkey named, so the system may offer a
+   * nearby phone: one system prompt, called inside the tap, its challenge
+   * asked for when the account was found to be elsewhere. Rejects
+   * 'not-ready' when that challenge is not here yet (no prompt opened),
+   * 'cancelled' when the system sheet was closed. */
+  signInAnyPasskey?(): Promise<OpenedAccount>
+  /** Asks for the challenge of a sign-in bound to this passkey, so its
+   * later tap opens the prompt at once. No prompt. */
+  readySignIn?(credentialId: string): void
   /** After the account's deploy failed with no retry left: asks the
    * server to deploy it once more (no prompt). */
   retryAccount?(): Promise<void>

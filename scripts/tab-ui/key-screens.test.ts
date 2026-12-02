@@ -100,3 +100,46 @@ describe('a refusal on the older screens', () => {
     expect(html(false)).toContain(FAILURE_COPY.quickTipsInProgress.detail)
   })
 })
+
+describe('a key on the tab while this browser’s keys are read', () => {
+  const withKey = (localKeyIds: number[] | undefined) =>
+    renderToStaticMarkup(
+      createElement(TabDeviceKeys, {
+        tab: {
+          ...tab,
+          keys: [
+            {
+              keyId: 4,
+              publicKey: 'aa'.repeat(32),
+              validUntilLedger: 2_000_000,
+              spendLimit: '500000000',
+              acceptedTotal: '0',
+              revoked: false,
+            },
+          ] as MyTab['keys'],
+        },
+        device: { kind: 'ready', keyId: 4, renewSoon: false },
+        localKeyIds,
+        inPageKeyIds: localKeyIds,
+        protection: 'supported',
+        clock: null,
+        paused: false,
+        quickTipsOff: false,
+        busy: false,
+        onNewKey: () => {},
+        onRevoke: () => {},
+      })
+    )
+
+  it('names no device until they are known', () => {
+    const html = withKey(undefined)
+    expect(html).not.toContain(TAB_KEYS.otherDevice)
+    expect(html).not.toContain(TAB_KEYS.thisDevice)
+  })
+
+  it('names this device once they are', () => {
+    const html = withKey([4])
+    expect(html).toContain(TAB_KEYS.thisDevice)
+    expect(html).not.toContain(TAB_KEYS.otherDevice)
+  })
+})

@@ -1,0 +1,486 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { writeToken } from '../payments/sessionToken'
+
+/**
+ * A first tip opening when the page is reloaded: the new page knows it (a
+ * record made at the press, cleared at its end), says the tip was not sent
+ * and the reader was not charged, sends nothing, and offers no "Add money"
+ * while practice money from a grant that was sent may still land. Never
+ * while another tab still works on it, and only to the reader it was for.
+ */
+
+const opening = (id = 'run-1', articleId = 'a1') =>
+  ({
+    phase: 'opening',
+    id,
+    articleId,
+    passage: null,
+    amount: { cents: 100, display: '$1.00', short: '$1' },
+    detail: 'Opening your account',
+  }) as const
+
+const NOT_SENT = {
+  phase: 'refused',
+  id: 'run-1',
+  articleId: 'a1',
+  notSent: true,
+  unconfirmed: true,
+}
+
+/** A page load: every module fresh, the browser's storage kept. The store
+ * reads the record when it loads, and the lock before it says anything. */
+async function page(user: string | null = null) {
+  vi.resetModules()
+  // Signed in as Convex Auth keeps it: the new page reads it.
+  writeToken(user ? `${user}|s1` : null)
+  const store = await import('@/shell/firstTip')
+  await settle()
+  return store
+}
+const settle = async () => {
+  for (let i = 0; i < 6; i++) await Promise.resolve()
+}
+
+/** Signed in on this page (the account opened), as the store reads it. */
+async function signIn(store: typeof import('@/shell/firstTip'), user: string) {
+  writeToken(`${user}|s1`)
+  const { paymentsStore } = await import('@/lib/payments/store')
+  paymentsStore.readSession()
+  void store
+}
+
+/** The press, the account and the grant's send, on one page. */
+async function pressedAndAsked(user = 'reader-1') {
+  const before = await page()
+  before.firstTipWriter.set(opening())
+  await signIn(before, user)
+  before.firstTipWriter.accountOpened('run-1', user)
+  before.firstTipWriter.grantAsked('run-1')
+  return before
+}
+
+const onWay = () => document.documentElement.hasAttribute('data-gift-on-way')
+const record = () => window.localStorage.getItem('qt:first-tip:started')
+
+/** No tab holds the first tip's Web Lock. */
+function lockFree() {
+  Object.defineProperty(window.navigator, 'locks', {
+    configurable: true,
+    value: { query: async () => ({ held: [] }) },
+  })
+}
+
+/** Another tab holds the first tip's Web Lock. */
+function lockHeldElsewhere() {
+  Object.defineProperty(window.navigator, 'locks', {
+    configurable: true,
+    value: {
+      query: async () => ({ held: [{ name: 'quilltip:first-tip' }] }),
+    },
+  })
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  window.localStorage.clear()
+  document.documentElement.removeAttribute('data-gift-on-way')
+  document.documentElement.removeAttribute('data-first-tip-end')
+})
+afterEach(() => {
+  vi.useRealTimers()
+  window.localStorage.clear()
+  delete (window.navigator as { locks?: unknown }).locks
+})
+
+describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
+  it('after the grant was sent: not sent, not charged, nothing sent, and no "Add money" until the grant can no longer land', async () => {
+    await pressedAndAsked()
+    vi.advanceTimersByTime(10_000)
+    const after = await page('reader-1')
+    const restored = after.firstTip.get()
+    const heldAtFirst = onWay()
+    vi.advanceTimersByTime(after.GIFT_WAIT_MS - 10_000 - 1)
+    const heldNearEnd = onWay()
+    vi.advanceTimersByTime(2)
+    expect({
+      restored,
+      heldAtFirst,
+      heldNearEnd,
+      heldAfter: onWay(),
+      record: record(),
+    }).toEqual({
+      restored: NOT_SENT,
+      heldAtFirst: true,
+      heldNearEnd: true,
+      heldAfter: false,
+      record: null,
+    })
+  })
+
+  it('the hold lasts as long as the server may still send the grant: about nine minutes while the account deploys', async () => {
+    await pressedAndAsked()
+    await page('reader-1')
+    // The server checks for the deploy every 15 s, 36 times.
+    vi.advanceTimersByTime(36 * 15_000 + 10_000)
+    expect(onWay()).toBe(true)
+  })
+
+  it('before the grant was sent: not sent, not charged, no "on its way" (nothing can land), and the press starts the grant until the server stops taking it', async () => {
+    const before = await page()
+    before.firstTipWriter.set(opening())
+    await signIn(before, 'reader-1')
+    before.firstTipWriter.accountOpened('run-1', 'reader-1')
+    // The opening's words change once signed in: the record learns its
+    // reader, and no grant has left.
+    before.firstTipWriter.set({ ...opening(), detail: 'Still opening' })
+    const after = await page('reader-1')
+    const unasked = () =>
+      document.documentElement.hasAttribute(after.GIFT_UNASKED_ATTR)
+    const first = { restored: after.firstTip.get(), held: onWay() }
+    const pressStarts = unasked()
+    // Ten minutes from the press the server takes no first grant: the bar
+    // offers what it offers any reader.
+    vi.advanceTimersByTime(after.GIFT_WAIT_MS)
+    expect({
+      first,
+      pressStarts,
+      afterWindow: unasked(),
+      record: record(),
+    }).toEqual({
+      first: { restored: NOT_SENT, held: false },
+      pressStarts: true,
+      afterWindow: false,
+      record: null,
+    })
+  })
+
+  it('while another tab still works on it (it holds the first tip\'s lock): this tab says nothing of it, offers no "Add money", and once that tab lets go reads what is left', async () => {
+    await pressedAndAsked()
+    lockHeldElsewhere()
+    const after = await page('reader-1')
+    const during = {
+      state: after.firstTip.get().phase,
+      held: onWay(),
+      kept: record() !== null,
+    }
+    // That tab's run ends: it clears its record, then lets go.
+    window.localStorage.removeItem('qt:first-tip:started')
+    lockFree()
+    await vi.advanceTimersByTimeAsync(after.ELSEWHERE_LOOK_MS + 1)
+    await settle()
+    expect({
+      during,
+      after: { state: after.firstTip.get().phase, held: onWay() },
+    }).toEqual({
+      during: { state: 'idle', held: true, kept: true },
+      after: { state: 'idle', held: false },
+    })
+  })
+
+  it('another tab that went away mid-tip without ending it: once its lock goes, this tab says the tip was not sent', async () => {
+    await pressedAndAsked()
+    lockHeldElsewhere()
+    const after = await page('reader-1')
+    lockFree()
+    await vi.advanceTimersByTimeAsync(after.ELSEWHERE_LOOK_MS + 1)
+    await settle()
+    expect({ state: after.firstTip.get(), held: onWay() }).toEqual({
+      state: NOT_SENT,
+      held: true,
+    })
+  })
+
+  it('without Web Locks, another tab\'s fresh stamp keeps this tab quiet too, with no "Add money"', async () => {
+    await pressedAndAsked()
+    window.localStorage.setItem(
+      'quilltip:first-tip',
+      JSON.stringify({ tab: 'other', at: Date.now() })
+    )
+    const after = await page('reader-1')
+    expect({ state: after.firstTip.get().phase, held: onWay() }).toEqual({
+      state: 'idle',
+      held: true,
+    })
+  })
+
+  it('the account was made, signed in here, and no grant was asked (a reload as the account opened): not sent, not charged, no "on its way", and the press starts the first tip signed in', async () => {
+    // Pressed signed out; this tab then sees the session its passkey step
+    // made, while the tip opens; the page goes away before the grant.
+    const before = await page()
+    before.firstTipWriter.set(opening())
+    await signIn(before, 'reader-1')
+    before.firstTipWriter.accountOpened('run-1', 'reader-1')
+    const after = await page('reader-1')
+    expect({
+      restored: after.firstTip.get(),
+      onWay: onWay(),
+      unasked: document.documentElement.hasAttribute(after.GIFT_UNASKED_ATTR),
+    }).toEqual({ restored: NOT_SENT, onWay: false, unasked: true })
+  })
+
+  it('a shared device: a record pressed signed out whose tab never saw its session tells the next reader nothing', async () => {
+    // A presses signed out and closes the tab before any session.
+    const before = await page()
+    before.firstTipWriter.set(opening())
+    // B signs in on this browser within the ten minutes.
+    const asB = await page('reader-2')
+    expect({
+      state: asB.firstTip.get().phase,
+      onWay: onWay(),
+      unasked: document.documentElement.hasAttribute(asB.GIFT_UNASKED_ATTR),
+      record: record(),
+    }).toEqual({ state: 'idle', onWay: false, unasked: false, record: null })
+  })
+
+  it("a signed-in start from that reloaded page keeps the first press's time: a second reload does not extend the window", async () => {
+    const before = await page()
+    before.firstTipWriter.set(opening())
+    await signIn(before, 'reader-1')
+    before.firstTipWriter.accountOpened('run-1', 'reader-1')
+    vi.advanceTimersByTime(4 * 60_000)
+    const after = await page('reader-1')
+    // The bar's press starts the first tip signed in: a new tip opens.
+    after.firstTipWriter.set(opening('run-2'))
+    const kept = JSON.parse(record() ?? 'null') as { at?: number } | null
+    vi.advanceTimersByTime(7 * 60_000)
+    // Reloaded again before its grant: the window ended with the first
+    // press's ten minutes.
+    const again = await page('reader-1')
+    expect({
+      at: kept?.at,
+      state: again.firstTip.get().phase,
+      unasked: document.documentElement.hasAttribute(again.GIFT_UNASKED_ATTR),
+    }).toEqual({ at: Date.now() - 11 * 60_000, state: 'idle', unasked: false })
+  })
+
+  it('a sign-out deletes a record from before sign-in: the next reader is told nothing', async () => {
+    const before = await page()
+    before.firstTipWriter.set(opening())
+    // The sign-out's clean-up (shell/signOut/newcomerClear.ts).
+    before.endGiftWait()
+    const next = await page('reader-2')
+    expect({ state: next.firstTip.get().phase, record: record() }).toEqual({
+      state: 'idle',
+      record: null,
+    })
+  })
+
+  it('a record from before sign-in, reloaded signed out: not sent, not charged, said once', async () => {
+    const before = await page()
+    before.firstTipWriter.set(opening())
+    const signedOut = await page(null)
+    expect({
+      restored: signedOut.firstTip.get(),
+      unasked: document.documentElement.hasAttribute('data-gift-unasked'),
+      record: record(),
+    }).toEqual({ restored: NOT_SENT, unasked: false, record: null })
+  })
+
+  it('a tip still opening when its reader changes in another tab: its record is dropped, never relabeled to the new reader', async () => {
+    // Reader 1's first tip opens in this tab, its account signed in here.
+    const tab = await pressedAndAsked('reader-1')
+    // In another tab, reader 1 signs out and reader 2 signs in; this tab's
+    // next writes for the same tip must not make it reader 2's.
+    writeToken('reader-2|s2')
+    tab.firstTipWriter.set({ ...opening(), detail: 'Still opening' })
+    tab.firstTipWriter.grantAsked('run-1')
+    const dropped = record()
+    const asReader2 = await page('reader-2')
+    expect({
+      dropped,
+      state: asReader2.firstTip.get().phase,
+      held: onWay(),
+    }).toEqual({ dropped: null, state: 'idle', held: false })
+  })
+
+  it("another reader's page while the first tip still opens in another tab: the record is left alone", async () => {
+    await pressedAndAsked('reader-1')
+    lockHeldElsewhere()
+    const asReader2 = await page('reader-2')
+    expect({
+      state: asReader2.firstTip.get().phase,
+      kept: record() !== null,
+    }).toEqual({ state: 'idle', kept: true })
+  })
+
+  it("the sign-out's clean-up ends the hold and deletes the record", async () => {
+    await pressedAndAsked('reader-1')
+    const after = await page('reader-1')
+    const held = onWay()
+    after.firstTip.setEnabled(true)
+    const services = await import('@/components/newcomer/services')
+    services.installNewcomerServices({
+      forgetGiftKey: async () => {},
+    } as never)
+    const { clearNewcomer } = await import('@/shell/signOut/newcomerClear')
+    // Still signed in when the clean-up runs: only the clean-up ends it.
+    await clearNewcomer()
+    services.installNewcomerServices(null)
+    expect({ held, after: onWay(), record: record() }).toEqual({
+      held: true,
+      after: false,
+      record: null,
+    })
+  })
+
+  it("another tab signs a different reader in while this tab's tip opens: the record is never bound to that reader", async () => {
+    // Pressed signed out; the tip opens with no reader yet.
+    const before = await page()
+    before.firstTipWriter.set(opening())
+    // Reader 2 signs in on another tab: this tab sees that session.
+    await signIn(before, 'reader-2')
+    const unbound = (JSON.parse(record() ?? 'null') as { user: unknown })?.user
+    // This tab goes away; reader 2 opens an article.
+    const asReader2 = await page('reader-2')
+    expect({
+      unbound,
+      state: asReader2.firstTip.get().phase,
+      onWay: onWay(),
+      unasked: document.documentElement.hasAttribute(
+        asReader2.GIFT_UNASKED_ATTR
+      ),
+      record: record(),
+    }).toEqual({
+      unbound: null,
+      state: 'idle',
+      onWay: false,
+      unasked: false,
+      record: null,
+    })
+  })
+
+  it('a second tab says "on its way" only once the other tab\'s grant was sent, and stops when that tab\'s record goes', async () => {
+    // Tab 1: the account opened, no grant asked yet.
+    const tab1 = await page()
+    tab1.firstTipWriter.set(opening())
+    await signIn(tab1, 'reader-1')
+    tab1.firstTipWriter.accountOpened('run-1', 'reader-1')
+    lockHeldElsewhere()
+    const tab2 = await page('reader-1')
+    const beforeAsk = onWay()
+    // Tab 1 sends its grant.
+    const started = JSON.parse(record()!) as Record<string, unknown>
+    window.localStorage.setItem(
+      'qt:first-tip:started',
+      JSON.stringify({ ...started, askedAt: Date.now() })
+    )
+    await vi.advanceTimersByTimeAsync(tab2.ELSEWHERE_LOOK_MS + 1)
+    await settle()
+    const afterAsk = onWay()
+    // Tab 1's run ends (its record goes) while it still holds the lock.
+    window.localStorage.removeItem('qt:first-tip:started')
+    await vi.advanceTimersByTimeAsync(tab2.ELSEWHERE_LOOK_MS + 1)
+    await settle()
+    expect({ beforeAsk, afterAsk, afterEnd: onWay() }).toEqual({
+      beforeAsk: false,
+      afterAsk: true,
+      afterEnd: false,
+    })
+  })
+
+  it("a second tab's hold ends when the other tab starts a new tip whose grant is not sent", async () => {
+    await pressedAndAsked('reader-1')
+    lockHeldElsewhere()
+    const tab2 = await page('reader-1')
+    const held = onWay()
+    // The other tab, still holding the lock, starts a new tip.
+    const started = JSON.parse(record()!) as Record<string, unknown>
+    window.localStorage.setItem(
+      'qt:first-tip:started',
+      JSON.stringify({ ...started, id: 'run-2', askedAt: undefined })
+    )
+    await vi.advanceTimersByTimeAsync(tab2.ELSEWHERE_LOOK_MS + 1)
+    await settle()
+    expect({ held, after: onWay() }).toEqual({ held: true, after: false })
+  })
+
+  it("a reader change in the second tab ends its hold and leaves the other tab's live record alone", async () => {
+    await pressedAndAsked('reader-1')
+    lockHeldElsewhere()
+    await page('reader-1')
+    const held = onWay()
+    const { paymentsStore } = await import('@/lib/payments/store')
+    writeToken('reader-2|s2')
+    paymentsStore.readSession()
+    expect({ held, after: onWay(), kept: record() !== null }).toEqual({
+      held: true,
+      after: false,
+      kept: true,
+    })
+  })
+
+  it("a record is never bound to a session this run did not make: written with no reader, and its run's reader binds it only while signed in here", async () => {
+    // Another tab has reader 2 signed in when this tab's tip opens.
+    const tab = await page('reader-2')
+    tab.firstTipWriter.set(opening())
+    const atCreation = (JSON.parse(record()!) as { user: unknown }).user
+    // This run's own sign-in is reader 1's, but reader 2 is the session
+    // here: no binding.
+    tab.firstTipWriter.accountOpened('run-1', 'reader-1', 'cred-1')
+    const mismatched = JSON.parse(record()!) as {
+      user: unknown
+      credentialId?: unknown
+    }
+    const asReader2 = await page('reader-2')
+    expect({
+      atCreation,
+      mismatched: {
+        user: mismatched.user,
+        credentialId: mismatched.credentialId,
+      },
+      reader2: asReader2.firstTip.get().phase,
+    }).toEqual({
+      atCreation: null,
+      mismatched: { user: null, credentialId: undefined },
+      reader2: 'idle',
+    })
+  })
+
+  it('another reader signed in here is told nothing of it', async () => {
+    await pressedAndAsked('reader-1')
+    const after = await page('reader-2')
+    expect({
+      state: after.firstTip.get().phase,
+      held: onWay(),
+      record: record(),
+    }).toEqual({ state: 'idle', held: false, record: null })
+  })
+
+  it('a sign-out on the reloaded page ends "on its way": the next reader is told nothing', async () => {
+    await pressedAndAsked('reader-1')
+    const after = await page('reader-1')
+    const held = onWay()
+    const { paymentsStore } = await import('@/lib/payments/store')
+    writeToken(null)
+    paymentsStore.readSession()
+    expect({ held, afterSignOut: onWay(), record: record() }).toEqual({
+      held: true,
+      afterSignOut: false,
+      record: null,
+    })
+    void after
+  })
+
+  it('a first tip that ended on its page leaves nothing for the next one', async () => {
+    const before = await pressedAndAsked()
+    before.firstTipWriter.set({
+      phase: 'refused',
+      id: 'run-1',
+      articleId: 'a1',
+    })
+    const after = await page('reader-1')
+    expect({ state: after.firstTip.get().phase, held: onWay() }).toEqual({
+      state: 'idle',
+      held: false,
+    })
+  })
+
+  it('a tip sent after the reload ends the wait', async () => {
+    await pressedAndAsked()
+    const after = await page('reader-1')
+    const held = onWay()
+    after.firstTip.tipSent()
+    expect({ held, after: onWay() }).toEqual({ held: true, after: false })
+  })
+})

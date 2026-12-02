@@ -51,7 +51,11 @@ import {
 } from '@/lib/tab-ui/device-memory'
 import { keyPlan } from '@/lib/tab-ui/key-plan'
 import { isTabClientError } from '@/lib/stellar/v2/tab'
-import { KeyStepTimeout, deviceKeyWithinLimit } from '@/lib/tab-ui/key-step'
+import {
+  KeyStepTimeout,
+  deviceKeyWithinLimit,
+  localKeysWithinLimit,
+} from '@/lib/tab-ui/key-step'
 import { addUnits } from '@/lib/tab-ui/amounts'
 import { runTabOperation } from '@/lib/tab-ui/operation-flow'
 import type {
@@ -224,14 +228,14 @@ export type TabOperationContext = {
 
 export function useTabOperation(ctx: TabOperationContext) {
   const { services, address, tab, earnings } = ctx
-  const [running, setRunning] = useState<Running | null>(null)
+  const [running, setRunningState] = useState<Running | null>(null)
   // Held by another tab until a time: at that time Try again appears, and
   // the words say "now". No countdown in between.
   const heldUntil = running?.heldUntil
   useEffect(() => {
     if (heldUntil === undefined) return
     const open = () =>
-      setRunning((r) =>
+      setRunningState((r) =>
         r && r.heldUntil === heldUntil
           ? {
               ...r,
@@ -247,11 +251,22 @@ export function useTabOperation(ctx: TabOperationContext) {
     const timer = setTimeout(open, wait)
     return () => clearTimeout(timer)
   }, [heldUntil])
-  const [stopped, setStopped] = useState<Stopped | null>(null)
+  const [stopped, setStoppedState] = useState<Stopped | null>(null)
   const busy = useRef(false)
   const abort = useRef<AbortController | null>(null)
   const ctxRef = useRef(ctx)
   ctxRef.current = ctx
+  // Another reader (or nobody) signed in: nothing of the earlier reader's
+  // operation shows or can be tried again, and its later steps write
+  // nothing here (`run` below).
+  const run = useRef(0)
+  const [reader, setReader] = useState(address)
+  if (reader !== address) {
+    setReader(address)
+    setRunningState(null)
+    setStoppedState(null)
+    run.current += 1
+  }
 
   // Resume an operation noted before a reload.
   useEffect(() => {
@@ -262,7 +277,7 @@ export function useTabOperation(ctx: TabOperationContext) {
     if (!request) return
     if ((request.flow === 'collect') !== (ctxRef.current.surface === 'writer'))
       return
-    setRunning({
+    setRunningState({
       request,
       before: pending.before,
       publicKey: pending.publicKey,
@@ -283,12 +298,15 @@ export function useTabOperation(ctx: TabOperationContext) {
         .poll(pending.hash, pending.maxTime, controller.signal)
         .then((poll) => {
           if (!controller.signal.aborted)
-            setRunning((r) => (r ? { ...r, poll } : r))
+            setRunningState((r) => (r ? { ...r, poll } : r))
         })
         .catch(() => {})
     } else {
       const timer = setTimeout(
-        () => setRunning((r) => (r && !r.sent ? { ...r, poll: 'TIMEOUT' } : r)),
+        () =>
+          setRunningState((r) =>
+            r && !r.sent ? { ...r, poll: 'TIMEOUT' } : r
+          ),
         Math.max(0, deadline - services.now())
       )
       controller.signal.addEventListener('abort', () => clearTimeout(timer))
@@ -309,6 +327,16 @@ export function useTabOperation(ctx: TabOperationContext) {
 
   const start = useCallback(async (request: OperationRequest) => {
     const { services, address, gate, tab, earnings, device } = ctxRef.current
+    // This run writes only while its reader is the one signed in.
+    const mine = run.current
+    const live = () =>
+      run.current === mine && ctxRef.current.address === address
+    const setRunning: typeof setRunningState = (value) => {
+      if (live()) setRunningState(value)
+    }
+    const setStopped: typeof setStoppedState = (value) => {
+      if (live()) setStoppedState(value)
+    }
     const config = services.config()
     if (busy.current) return
     if (!address || !config || gate.kind !== 'ready') {
@@ -361,7 +389,16 @@ export function useTabOperation(ctx: TabOperationContext) {
           // The setup itself opens at the send, before the wallet: one setup
           // at a time per reader, shared with Add money.
           const reservations = services.reservations()
-          const localKeys = device.localKeys ?? []
+          // Not read yet on this page: read now, so a pending key is
+          // reused rather than a second one made.
+          const localKeys =
+            device.localKeys === undefined
+              ? await localKeysWithinLimit({
+                  store: services.keyStore(),
+                  scope,
+                  limitMs: services.keyStepLimitMs,
+                })
+              : (device.localKeys ?? [])
           bound = new Set(
             localKeys
               .filter((k) => k.keyIds.length > 0)
@@ -696,8 +733,8 @@ export function useTabOperation(ctx: TabOperationContext) {
   const reset = useCallback(() => {
     abort.current?.abort()
     writePendingOperation(null)
-    setRunning(null)
-    setStopped(null)
+    setRunningState(null)
+    setStoppedState(null)
   }, [])
 
   const view = useMemo<OperationView>(() => {

@@ -13,10 +13,10 @@ export { useSearchParams } from '../system/navigation'
 // - but, as Next's patched history does (client/components/app-router.js),
 //   a call whose state carries the router's own mark (`__NA` or `_N`) is
 //   taken as the router's: usePathname does not follow it. The router
-//   writes that mark into every entry, and a call that keeps the entry's
-//   state (shell/address.ts replaceAddressInView) keeps it, so after such a
-//   rename usePathname still says the old path, as in the app. A page must
-//   read window.location for the address the person is on;
+//   writes that mark into every entry. shell/address.ts
+//   (replaceAddressInView) passes only the page's own fields, so the
+//   router follows its rename, as in the app (e2e/early-taps.spec.ts
+//   checks the real router);
 // - Back and Forward (popstate) move both. A test moves them with
 //   history.pushState and a popstate event, as a client navigation would.
 const MOVED = 'qt-fixture:moved'

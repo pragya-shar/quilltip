@@ -24,17 +24,40 @@ const FUNCTION_NAME = Symbol.for('functionName')
 /** The status Convex answers with when the function itself failed. */
 const FUNCTION_FAILED = 560
 
-export async function passkeyMutation(
+export function passkeyMutation(
   deploymentUrl: string,
   fn: unknown,
   args: Record<string, string>,
   fetchImpl: typeof fetch = fetch
 ): Promise<unknown> {
+  return convexHttp(deploymentUrl, 'mutation', fn, args, null, fetchImpl)
+}
+
+/**
+ * A Convex function over plain HTTP. `token`: the signed-in session's
+ * token as Convex Auth gives it (`useAuthToken`), sent as the bearer, as
+ * `ConvexHttpClient.setAuth` sends it; null sends none. The first tip's
+ * grant goes this way, signed in: through the page's Convex client, a
+ * reload while it is under way would ask "Leave page?".
+ */
+export async function convexHttp(
+  deploymentUrl: string,
+  kind: 'mutation' | 'action',
+  fn: unknown,
+  args: Record<string, string>,
+  token: string | null,
+  fetchImpl: typeof fetch = fetch
+): Promise<unknown> {
   const path = (fn as Record<symbol, unknown> | null)?.[FUNCTION_NAME]
   if (typeof path !== 'string') throw new Error('Not a Convex function.')
-  const response = await fetchImpl(`${deploymentUrl}/api/mutation`, {
+  const response = await fetchImpl(`${deploymentUrl}/api/${kind}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    // A redirect is never followed: the token goes to this address only.
+    redirect: 'error',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
     body: JSON.stringify({ path, format: 'convex_encoded_json', args: [args] }),
   })
   if (!response.ok && response.status !== FUNCTION_FAILED)

@@ -82,4 +82,67 @@ describe('the live passkey calls', () => {
     })
     expect(init.headers).toEqual({ 'Content-Type': 'application/json' })
   })
+
+  it('a sign-in with no passkey named asks for its challenge with no passkey, and opens no prompt before it is here', async () => {
+    const items = new Map<string, string>()
+    // A browser that makes passkeys: the prompt is held back only by the
+    // challenge not being here yet.
+    const PublicKeyCredential = function PublicKeyCredential() {}
+    const credentials = { get: vi.fn(), create: vi.fn() }
+    vi.stubGlobal('PublicKeyCredential', PublicKeyCredential)
+    vi.stubGlobal('navigator', { credentials })
+    vi.stubGlobal('window', {
+      PublicKeyCredential,
+      location: { origin: 'https://quilltip.example' },
+      sessionStorage: {
+        getItem: (k: string) => items.get(k) ?? null,
+        setItem: (k: string, v: string) => void items.set(k, v),
+        removeItem: (k: string) => void items.delete(k),
+      },
+    })
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            status: 'success',
+            value: {
+              challengeId: 'c2',
+              options: { challenge: 'y' },
+              expiresAt: Date.now() + 60_000,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+    )
+    vi.stubGlobal('fetch', fetchImpl)
+    vi.resetModules()
+    const m = await import('@/components/newcomer/live/services')
+    m.joinLiveServices({
+      convex: { url: DEPLOYMENT } as never,
+      signIn: vi.fn(),
+    })
+    const first = await m
+      .liveServices()
+      .signInAnyPasskey?.()
+      .then(
+        () => 'signed in',
+        (error: { kind?: string }) => error.kind
+      )
+    await new Promise((r) => setTimeout(r, 0))
+    const posts = fetchImpl.mock.calls as unknown as [string, RequestInit][]
+    expect({
+      first,
+      prompts: credentials.get.mock.calls.length,
+      url: posts[0]?.[0],
+      body: JSON.parse((posts[0]?.[1].body as string) ?? 'null'),
+    }).toEqual({
+      first: 'not-ready',
+      prompts: 0,
+      url: `${DEPLOYMENT}/api/mutation`,
+      body: expect.objectContaining({
+        path: getFunctionName(api.passkeys.beginSignIn),
+        args: [{ origin: 'https://quilltip.example' }],
+      }),
+    })
+  })
 })

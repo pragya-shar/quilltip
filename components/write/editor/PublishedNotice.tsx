@@ -9,6 +9,7 @@ import type { Id } from '@/convex/_generated/dataModel'
 import { buildArticlePublicPath } from '@/lib/articles/public-url'
 import { sheetStack } from '@/shell/sheetStack'
 import { TipsStep } from '../sheets/TipsStep'
+import { noteLeaving } from '@/shell/address'
 
 const publishSheetOpen = () =>
   sheetStack.get().some((entry) => entry.id === 'write-publish' && entry.open)
@@ -52,7 +53,9 @@ export function PublishedNotice({
           title={title}
           path={path}
           onGo={() => {
-            if (path) router.push(path)
+            if (!path) return
+            noteLeaving(path)
+            router.push(path)
           }}
         />
       )}

@@ -17,7 +17,7 @@ import { tabConfig } from '@/lib/stellar/v2/tab/config'
 import type { SessionKeyScope } from '@/lib/stellar/v2/tab'
 import { keySupport } from '../keySupport'
 import { scopeOnThisNetwork, type ServerKeyScope } from './keyScope'
-import { passkeyMutation } from './passkeyHttp'
+import { convexHttp, passkeyMutation } from './passkeyHttp'
 import {
   NewcomerError,
   detectSupport,
@@ -42,6 +42,9 @@ export type LiveDeps = {
     provider: 'passkey',
     params: Record<string, string>
   ) => Promise<unknown>
+  /** The signed-in session's token (Convex Auth's `useAuthToken`), for the
+   * grant over plain HTTP; null while signed out. */
+  token?: () => string | null
 }
 
 let joined: LiveDeps | null = null
@@ -55,7 +58,11 @@ const joining = new Promise<LiveDeps>((resolve) => (whenJoined = resolve))
  */
 export function joinLiveServices(deps: LiveDeps) {
   // A join without signIn keeps one given before.
-  joined = { ...deps, signIn: deps.signIn ?? joined?.signIn }
+  joined = {
+    ...deps,
+    signIn: deps.signIn ?? joined?.signIn,
+    token: deps.token ?? joined?.token,
+  }
   whenJoined?.(deps)
   whenJoined = null
 }
@@ -177,6 +184,19 @@ export function liveServices(): NewcomerServices {
     return flow
   }
 
+  /** A sign-in with no passkey named, kept prepared while the account is
+   * known to be elsewhere. */
+  let anyPasskey: PasskeyFlow | null = null
+  const anyFlow = () => {
+    if (anyPasskey) return anyPasskey
+    anyPasskey = createPasskeyFlow('signIn', {
+      convex: passkeyConvex as never,
+      signIn,
+    })
+    void anyPasskey.prepare().catch(() => {})
+    return anyPasskey
+  }
+
   const myPasskey = async (): Promise<MyPasskey> => {
     const { convex } = await deps()
     return (await convex.query(api.passkeys.myPasskey, {})) as MyPasskey
@@ -238,6 +258,47 @@ export function liveServices(): NewcomerServices {
       failure.kind === 'offline' ? 'network' : 'failed',
       failure
     )
+  }
+
+  /** The granted key this browser holds for the account, as the last
+   * `heldGiftKey` read found it (lower case), or null. */
+  let grantedHere: string | null = null
+  /** This browser's practice key for the signed-in account: none held, or
+   * held with its end. */
+  const heldGiftKey = async (): Promise<
+    { held: false } | { held: true; endsAt: number }
+  > => {
+    const { convex } = await deps()
+    const scope = await scopeOf()
+    const session = (await convex.query(api.balance.session, {})) as {
+      devices?: {
+        publicKey: string | null
+        granted: boolean
+        revoked: boolean
+        validUntilLedger: number
+      }[]
+      ledger?: { sequence: number; closedAt: number } | null
+    } | null
+    const held = await deviceKeyStore().list(scope)
+    const heldKeys = new Set(held.map((k) => k.info.publicKey.toLowerCase()))
+    const granted = (session?.devices ?? []).find(
+      (d) =>
+        d.granted &&
+        !d.revoked &&
+        d.publicKey &&
+        heldKeys.has(d.publicKey.toLowerCase())
+    )
+    if (!granted) {
+      grantedHere = null
+      return { held: false }
+    }
+    grantedHere = granted.publicKey!.toLowerCase()
+    const ledger = session?.ledger
+    // About five seconds a ledger, from the server's latest one.
+    const endsAt = ledger
+      ? ledger.closedAt + (granted.validUntilLedger - ledger.sequence) * 5_000
+      : 0
+    return { held: true, endsAt }
   }
 
   return {
@@ -329,9 +390,11 @@ export function liveServices(): NewcomerServices {
       // The system prompt: the first thing this call does.
       const started = flow.run()
       if (!started) {
-        // Its challenge is not here yet: the tap asks again.
+        // Its challenge is not here yet: no prompt opened, nothing
+        // changed. Waiting for it inside this tap could outlast the tap's
+        // permission to open the prompt, so the next tap opens it.
         void flow.prepare().catch(() => {})
-        return Promise.reject(new NewcomerError('cancelled'))
+        return Promise.reject(new NewcomerError('not-ready'))
       }
       return started.then(async (result): Promise<OpenedAccount> => {
         if (result.ok) return { account: credentialId, ...signedInUser() }
@@ -357,8 +420,12 @@ export function liveServices(): NewcomerServices {
             throw new NewcomerError('not-yet', outcome, {
               retryAt: Date.now() + outcome.retryInMs,
             })
-          if (outcome?.outcome === 'account')
+          if (outcome?.outcome === 'account') {
+            // Its "Sign in with a passkey" opens the prompt inside its tap:
+            // the challenge is asked for now.
+            if (nearby) anyFlow()
             throw new NewcomerError('account-elsewhere')
+          }
           throw new NewcomerError('cancelled')
         }
         throw new NewcomerError('network', result.failure)
@@ -366,6 +433,35 @@ export function liveServices(): NewcomerServices {
     },
 
     nearbyPhone: () => nearby,
+
+    readySignIn(credentialId) {
+      boundFlow(credentialId)
+    },
+
+    signInAnyPasskey(): Promise<OpenedAccount> {
+      const flow = anyFlow()
+      // The system prompt: the first thing this call does.
+      const started = flow.run()
+      if (!started) {
+        void flow.prepare().catch(() => {})
+        return Promise.reject(new NewcomerError('not-ready'))
+      }
+      return started.then((result): OpenedAccount => {
+        // Its challenge is used: the next sign-in asks for a new one.
+        anyPasskey = null
+        flow.dispose()
+        if (result.ok)
+          return {
+            account: result.credentialId ?? 'passkey',
+            ...signedInUser(),
+          }
+        if (result.notYet || result.noAccount)
+          throw new NewcomerError('network')
+        if (result.failure.kind === 'cancelled')
+          throw new NewcomerError('cancelled')
+        throw new NewcomerError('network')
+      })
+    },
 
     async retryAccount() {
       const { convex } = await deps()
@@ -398,11 +494,15 @@ export function liveServices(): NewcomerServices {
         scope.readerAddress,
         reservation.storage()
       ).find((r) => r.hash.startsWith('grant:'))
-      if (sentGrant) {
-        const same = await deviceKeyStore().getByPublicKey(
-          scope,
-          sentGrant.publicKey
-        )
+      // Its note is gone once the landed grant's key was bound here: the
+      // account's granted key this browser holds is that same key.
+      const sameKey =
+        sentGrant?.publicKey ??
+        ((await heldGiftKey().catch(() => ({ held: false }))).held
+          ? grantedHere
+          : null)
+      if (sameKey) {
+        const same = await deviceKeyStore().getByPublicKey(scope, sameKey)
         if (same)
           return {
             publicKey: same.info.publicKey,
@@ -417,7 +517,7 @@ export function liveServices(): NewcomerServices {
     },
 
     async grantGift({ devicePublicKey }): Promise<GiftResult> {
-      const { convex } = await deps()
+      const { convex, token } = await deps()
       const scope = await scopeOf()
       const key = devicePublicKey.toLowerCase()
       const hash = `grant:${devicePublicKey}`
@@ -430,7 +530,19 @@ export function liveServices(): NewcomerServices {
           if (setup && grant?.setup === setup) grant = null
         }
         try {
-          await convex.action(api.practice.grantFirst, { devicePublicKey })
+          // Over plain HTTP when the session's token is known: the page's
+          // client counts an action under way as unsaved, and a reload
+          // while the account opens would ask "Leave page?".
+          const bearer = token?.() ?? null
+          if (bearer)
+            await convexHttp(
+              convex.url,
+              'action',
+              api.practice.grantFirst,
+              { devicePublicKey },
+              bearer
+            )
+          else await convex.action(api.practice.grantFirst, { devicePublicKey })
           // Granted: the setup ends when the key is bound here.
           setup?.leave()
           done()
@@ -452,6 +564,12 @@ export function liveServices(): NewcomerServices {
           // No answer, or not signed in while an earlier request may still
           // land: not known, never a refusal.
           if (!code || code === 'NOT_SIGNED_IN') throw error
+          // Started before, and this browser holds the account's granted
+          // key (the grant landed here, and the page bound its key): the
+          // practice money is ready on this phone, so this is granted.
+          const startedHere =
+            code === 'PRACTICE_ALREADY_STARTED' &&
+            (await heldGiftKey().catch(() => ({ held: false }))).held
           // Any other answer is the server's: definite, so never asked
           // again. This key was not registered; its note goes.
           if (setup) {
@@ -466,6 +584,7 @@ export function liveServices(): NewcomerServices {
             )
           }
           done()
+          if (startedHere) return { ok: true }
           return { ok: false, reason: REFUSED[code] ?? 'refused' }
         }
       }
@@ -594,35 +713,7 @@ export function liveServices(): NewcomerServices {
       }
     },
 
-    async giftKey() {
-      const { convex } = await deps()
-      const scope = await scopeOf()
-      const session = (await convex.query(api.balance.session, {})) as {
-        devices?: {
-          publicKey: string | null
-          granted: boolean
-          revoked: boolean
-          validUntilLedger: number
-        }[]
-        ledger?: { sequence: number; closedAt: number } | null
-      } | null
-      const held = await deviceKeyStore().list(scope)
-      const heldKeys = new Set(held.map((k) => k.info.publicKey.toLowerCase()))
-      const granted = (session?.devices ?? []).find(
-        (d) =>
-          d.granted &&
-          !d.revoked &&
-          d.publicKey &&
-          heldKeys.has(d.publicKey.toLowerCase())
-      )
-      if (!granted) return { held: false }
-      const ledger = session?.ledger
-      // About five seconds a ledger, from the server's latest one.
-      const endsAt = ledger
-        ? ledger.closedAt + (granted.validUntilLedger - ledger.sequence) * 5_000
-        : 0
-      return { held: true, endsAt }
-    },
+    giftKey: heldGiftKey,
 
     // The signed-in account, from this page's session (the user half of
     // its pair): known on every load, before any call reads the account's

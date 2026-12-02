@@ -12,3 +12,8 @@ export function useAuthActions() {
     },
   }
 }
+
+/** No session token in this fixture. */
+export function useAuthToken(): string | null {
+  return null
+}
