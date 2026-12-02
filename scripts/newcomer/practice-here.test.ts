@@ -192,6 +192,25 @@ describe('a signed-in press on a new phone, practice money covering it', () => {
     )
   })
 
+  it("the key request is for the reader who pressed, never whoever is signed in once the press's code has loaded", async () => {
+    const readers: unknown[] = []
+    const services = {
+      // Another reader is signed in by the time the code has loaded.
+      account: () => 'reader-now',
+      registerGiftKey: vi.fn(async (input?: { reader?: string | null }) => {
+        readers.push(input?.reader)
+        return { ok: true } as GiftKeyResult
+      }),
+    }
+    opening('p-who')
+    await tipFromPracticeHere(intent, services, {
+      id: 'p-who',
+      user: 'reader-pressed',
+      clock: fakeClock(),
+    })
+    expect(readers).toEqual(['reader-pressed'])
+  })
+
   it('is off when the path is off', () => {
     firstTip.setEnabled(false)
     expect(pressOnThisPhone(intent)).toBe(false)

@@ -448,6 +448,36 @@ describe("each guard of the run's reader", () => {
     }).toEqual({ answer: { ok: 'pending' }, requests: 0, opened: [] })
   })
 
+  it("a late call with another key, after its run ended, leaves the live run's setup as it was", async () => {
+    const { live: m } = await load()
+    const c = convexWith(async () => {
+      throw Object.assign(new Error('PRACTICE_PENDING'), {
+        data: { code: 'PRACTICE_PENDING', message: 'Waiting' },
+      })
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    // The live run asks with KEY: its setup is kept, the answer pending.
+    const first = live.grantGift({ devicePublicKey: KEY })
+    await new Promise((r) => setTimeout(r, 0))
+    c.ready()
+    await first
+    const { setupLock } = await import('@/lib/addMoney/keyReservation')
+    const lock = setupLock('CTAB', 'CREADER')
+    const heldBefore = pages.current!.holding().includes(lock)
+    // A call of an ended run, with another key.
+    const ended = new AbortController()
+    ended.abort()
+    await live.grantGift({
+      devicePublicKey: 'cd'.repeat(32),
+      signal: ended.signal,
+    })
+    expect({
+      heldBefore,
+      heldAfter: pages.current!.holding().includes(lock),
+    }).toEqual({ heldBefore: true, heldAfter: true })
+  })
+
   it('the key step for another reader than the one signed in: no key is made', async () => {
     const { live: m } = await load()
     const c = convexWith(async () => ({ txHash: 't' }))

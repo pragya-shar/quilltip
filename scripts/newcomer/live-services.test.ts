@@ -29,6 +29,7 @@ const flows: {
   forgetLost: ReturnType<typeof vi.fn>
   checkLost: ReturnType<typeof vi.fn>
 }[] = []
+const forgotten: string[] = []
 vi.mock('@/lib/passkey/flow', () => ({
   createPasskeyFlow: vi.fn((kind: string, deps: { credentialId?: string }) => {
     const flow = {
@@ -98,7 +99,9 @@ vi.mock('@/lib/addMoney/keyReservation', () => ({
 vi.mock('@/lib/addMoney/deviceKey', () => ({
   deviceKeyStore: () => ({
     list: async () => held.keys,
-    forget: async () => {},
+    // Each key forgotten, with the account address it was kept under.
+    forget: async (scope: { readerAddress: string }, publicKey: string) =>
+      void forgotten.push(`${scope.readerAddress}:${publicKey}`),
     // A key held here can sign (a renewal's proof).
     getByPublicKey: async (_scope: unknown, publicKey: string) =>
       held.keys.some((k) => k.info.publicKey === publicKey)
@@ -612,6 +615,95 @@ describe('the signed-in account, on every load', () => {
     } finally {
       paymentsStore.setSession(null)
     }
+  })
+
+  describe("a reader's clean-up and key requests", () => {
+    async function signedInA() {
+      const m = await load()
+      const { paymentsStore } = await import('@/lib/payments/store')
+      paymentsStore.setSession('user-a|s1')
+      held.keys = [{ info: { publicKey: KEY } }]
+      forgotten.length = 0
+      const c = convexWith({ grantFirst: async () => ({}) })
+      return { m, c, paymentsStore }
+    }
+    afterEach(() => {
+      held.keys = []
+      balanceSession = null
+      forgotten.length = 0
+    })
+
+    it("forgets only the keys of the account a call of that reader read, never another's", async () => {
+      const { m, c } = await signedInA()
+      m.joinLiveServices({ convex: c.convex as never })
+      const live = m.liveServices()
+      // A call of reader A reads A's account here.
+      await live.deviceKey({ reader: 'user-a' })
+      await live.forgetGiftKey({ reader: 'user-b' })
+      const forB = [...forgotten]
+      await live.forgetGiftKey({ reader: 'user-a' })
+      expect({ forB, forA: forgotten }).toEqual({
+        forB: [],
+        forA: [`CREADER:${KEY}`],
+      })
+    })
+
+    it("an account read that answered under another reader's session is not counted as the first reader's", async () => {
+      const { m, c, paymentsStore } = await signedInA()
+      const query = c.convex.query.getMockImplementation()!
+      c.convex.query.mockImplementation(async (fn: unknown) => {
+        // Reader B signs in while A's call reads the account.
+        if (getFunctionName(fn as never) === 'passkeys:myPasskey')
+          paymentsStore.setSession('user-b|s2')
+        return query(fn)
+      })
+      m.joinLiveServices({ convex: c.convex as never })
+      const live = m.liveServices()
+      await live.deviceKey({ reader: 'user-a' }).catch(() => {})
+      await live.forgetGiftKey({ reader: 'user-a' })
+      expect(forgotten).toEqual([])
+    })
+
+    it("a key request with no renewal proof goes over HTTP with the reader's own token, and with none it sends nothing", async () => {
+      const { m, c } = await signedInA()
+      // No key held: no renewal, a new phone's request.
+      held.keys = []
+      balanceSession = { devices: [], ledger: null }
+      m.joinLiveServices({ convex: c.convex as never })
+      const posted = vi.mocked(fetch)
+      posted.mockClear()
+      const withToken = await m
+        .liveServices()
+        .registerGiftKey({ reader: 'user-a' })
+      const paths = posted.mock.calls.map(
+        (call) =>
+          (
+            JSON.parse((call[1] as RequestInit).body as string) as {
+              path: string
+            }
+          ).path
+      )
+      // Joined again with no token: nothing is sent.
+      m.joinLiveServices({ convex: c.convex as never, token: () => null })
+      posted.mockClear()
+      const actionsBefore = c.convex.action.mock.calls.length
+      const withoutToken = await m
+        .liveServices()
+        .registerGiftKey({ reader: 'user-a' })
+      expect({
+        withToken,
+        paths,
+        withoutToken,
+        postedWithout: posted.mock.calls.length,
+        pageClientWithout: c.convex.action.mock.calls.length - actionsBefore,
+      }).toEqual({
+        withToken: { ok: true },
+        paths: ['practice:grantKey'],
+        withoutToken: { ok: 'pending' },
+        postedWithout: 0,
+        pageClientWithout: 0,
+      })
+    })
   })
 
   describe('the key registration acts only for its own reader', () => {

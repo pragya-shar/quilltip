@@ -1892,6 +1892,21 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     giftMark.clear()
   })
 
+  it("the practice money's mark is the run reader's, never whoever the services name when the grant answers", async () => {
+    giftMark.clear()
+    const r = rig({ account: () => 'someone-else' } as never)
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      tip: firstTip.get().phase,
+      theirs: giftMark.had('acct'),
+      notOthers: giftMark.had('someone-else'),
+    }).toEqual({ tip: 'ready', theirs: true, notOthers: false })
+    giftMark.clear()
+  })
+
   it('no session here when the run checks its reader (signed out in another tab): "sign in again", nothing asked, nothing cleared', async () => {
     let who: string | null = 'acct'
     giftMark.set('acct')
