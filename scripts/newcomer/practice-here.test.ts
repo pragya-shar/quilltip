@@ -536,12 +536,16 @@ describe('the practice key kept live out of sight', () => {
 
   it("the renewal asks for the reader its caller read, not the session's at a later step", async () => {
     giftMark.set('reader-a')
-    // The caller read reader A; the session reads B once, at the
-    // renewal's start, and A again after.
-    let reads = 0
+    // The caller read reader A. The session says B until the key is read,
+    // and A again after: only the caller's reader holds the mark.
+    let keyRead = false
     const services = {
       ...ends(-1),
-      account: () => (reads++ === 0 ? 'reader-b' : 'reader-a'),
+      account: () => (keyRead ? 'reader-a' : 'reader-b'),
+      giftKey: vi.fn(async () => {
+        keyRead = true
+        return { held: true, endsAt: -1 } as const
+      }),
     }
     expect(await renewQuietly(services, fakeClock(), 'reader-a')).toBe(
       'renewed'
