@@ -745,15 +745,16 @@ export function liveServices(): NewcomerServices {
               .nonce
           : null
       if (!mine()) return dropped
-      const next = await deviceKeyFor(
-        scope,
-        store,
-        keysNotToReuse(
-          browserReservationDeps(),
-          scope.tabContractId,
-          scope.readerAddress
-        )
+      // Never a key the server already lists for the account (the key a
+      // renewal replaces among them), nor one another request sent.
+      const avoid = keysNotToReuse(
+        browserReservationDeps(),
+        scope.tabContractId,
+        scope.readerAddress
       )
+      for (const d of session?.devices ?? [])
+        if (d.publicKey) avoid.add(d.publicKey.toLowerCase())
+      const next = await deviceKeyFor(scope, store, avoid)
       let renewal:
         | { replaces: number; nonce: string; signature: string }
         | undefined
@@ -855,18 +856,6 @@ export function liveServices(): NewcomerServices {
 }
 
 /**
- * The user this page is signed in as now: read right after the passkey's
- * sign-in, which stores its session before it answers. The bar sends the
- * first tip only from this user's session (FirstTipHandoff); an account
- * with no user is never sent from a bar.
- */
-/**
- * The reader a call began for, and whether it may still act on their
- * behalf: that same reader signed in now (never none), and the caller's run
- * not ended. Checked after each wait and right before each write or send,
- * so a call that outlived its run, or its reader, does nothing more.
- */
-/**
  * The account's practice key this browser holds now: granted, not revoked,
  * held here, and the newest such key (the highest key id). An older key a
  * renewal replaced is still granted until it ends, and is never the one
@@ -893,6 +882,12 @@ function newestHeld<
     >((best, d) => (!best || (d.keyId ?? 0) > (best.keyId ?? 0) ? d : best), undefined)
 }
 
+/**
+ * The reader a call began for, and whether it may still act on their
+ * behalf: that same reader signed in now (never none), and the caller's run
+ * not ended. Checked after each wait and right before each write or send,
+ * so a call that outlived its run, or its reader, does nothing more.
+ */
 function callGuard(
   signal?: AbortSignal,
   runReader?: string | null
@@ -936,6 +931,12 @@ function tokenUser(token: string | null): string | null {
   }
 }
 
+/**
+ * The user this page is signed in as now: read right after the passkey's
+ * sign-in, which stores its session before it answers. The bar sends the
+ * first tip only from this user's session (FirstTipHandoff); an account
+ * with no user is never sent from a bar.
+ */
 function signedInUser(): { user?: string } {
   paymentsStore.readSession()
   const user = paymentsStore.get().session?.split('|')[0]

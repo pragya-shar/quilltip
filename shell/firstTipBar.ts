@@ -115,23 +115,29 @@ export const RENEW_EVERY_MS = 10 * 60_000
 export function renewPracticeKeyQuietly(now = Date.now()): void {
   if (!firstTip.enabled()) return
   paymentsStore.readSession()
-  const reader = paymentsStore.get().session ?? ''
-  const last = renewals.get(reader)
+  const session = paymentsStore.get().session ?? ''
+  const last = renewals.get(session)
   if (last && (last.renewing || now - last.at < RENEW_EVERY_MS)) return
   const mine = { renewing: true, at: now }
   // Kept newest last; the oldest reader's entry goes when there are too
   // many.
-  renewals.delete(reader)
-  renewals.set(reader, mine)
+  renewals.delete(session)
+  renewals.set(session, mine)
   while (renewals.size > RENEWALS_KEPT)
     renewals.delete(renewals.keys().next().value as string)
-  Promise.all([
-    import('@/components/newcomer/practiceHere'),
-    import('@/components/newcomer/services'),
-  ])
-    .then(([here, services]) =>
-      services.newcomerServices().then((live) => here.renewQuietly(live))
+  // The reader this renewal is for, read once with the throttle's session:
+  // every later step is for them.
+  const reader = session.split('|')[0] || null
+  const renew = () =>
+    Promise.all([
+      import('@/components/newcomer/practiceHere'),
+      import('@/components/newcomer/services'),
+    ]).then(([here, services]) =>
+      services
+        .newcomerServices()
+        .then((live) => here.renewQuietly(live, undefined, reader))
     )
+  onlyOneTab(`quilltip-practice-renewal:${reader ?? ''}`, renew)
     .catch(() => {
       // Nothing to say: the press is the fallback.
     })
@@ -140,7 +146,26 @@ export function renewPracticeKeyQuietly(now = Date.now()): void {
     })
 }
 
-/** Forget the last quiet renewals (sign-out; tests). */
+/**
+ * Runs `work` in one tab at a time for this name: a tab that finds another
+ * tab's renewal under way skips its own (each tab of a sign-in would
+ * otherwise renew at once). With no Web Locks, it runs.
+ */
+async function onlyOneTab(
+  name: string,
+  work: () => Promise<unknown>
+): Promise<unknown> {
+  const locks =
+    typeof navigator === 'undefined'
+      ? undefined
+      : (navigator as { locks?: LockManager }).locks
+  if (!locks?.request) return work()
+  return locks.request(name, { ifAvailable: true }, (lock) =>
+    lock ? work() : null
+  )
+}
+
+/** Forget the last quiet renewals (tests). */
 export function resetQuietRenewal() {
   renewals.clear()
 }
