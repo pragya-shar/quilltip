@@ -54,8 +54,9 @@ and re-keying a gift with no money, are limited by the server only.
 
 A first grant can be reserved while the reader's passkey account is still
 being deployed; `practice.sendWhenDeployed` sends it once the deploy is
-recorded, checking every 15 seconds, 36 times (9 minutes, inside the
-reconciler's 10 minutes for a grant never signed).
+recorded. It checks every 2 seconds for the first 6 checks, while a deploy
+normally still runs, then every 15 seconds: 41 checks, 537 seconds in all,
+inside the reconciler's 10 minutes for a grant never signed.
 
 Two answers, two meanings:
 

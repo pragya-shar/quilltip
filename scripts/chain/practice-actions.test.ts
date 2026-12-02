@@ -539,24 +539,99 @@ describe('a grant before the passkey account is deployed', () => {
     expect(node.sent).toEqual([])
   })
 
-  it('the continuation is scheduled 15 s after the reservation, and 15 s after each check that finds no deploy', async () => {
+  /** Each continuation's delay and attempt, in the order scheduled. */
+  const schedule = async (t: T) =>
+    (await continuations(t))
+      .sort((a, b) => a._creationTime - b._creationTime)
+      .map((f) => ({
+        delay:
+          (f as unknown as { scheduledTime: number }).scheduledTime -
+          f._creationTime,
+        attempt: (f.args[0] as { attempt: number }).attempt,
+      }))
+  const near = (ms: number, want: number) =>
+    expect(Math.abs(ms - want)).toBeLessThan(500)
+
+  it('the first 6 checks come 2 s apart, from the reservation on, and every later one 15 s apart', async () => {
     const { t, as } = await setup()
     await notDeployed(t)
     await first(as)
-    const steps = async () =>
-      (await continuations(t)).map(
-        (f) =>
-          (f as unknown as { scheduledTime: number }).scheduledTime -
-          f._creationTime
-      )
-    const firstSteps = await steps()
-    expect(firstSteps).toHaveLength(1)
-    expect(Math.abs(firstSteps[0]! - 15_000)).toBeLessThan(1_000)
     const grantId = (await grants(t))[0]!._id
-    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 1 })
-    const all = await steps()
-    expect(all).toHaveLength(2)
-    for (const d of all) expect(Math.abs(d - 15_000)).toBeLessThan(1_000)
+    let s = await schedule(t)
+    expect(s).toHaveLength(1)
+    expect(s[0]!.attempt).toBe(1)
+    near(s[0]!.delay, 2_000)
+    for (let attempt = 1; attempt <= 7; attempt++) {
+      await t.action(internal.practice.sendWhenDeployed, { grantId, attempt })
+    }
+    s = await schedule(t)
+    expect(s.map((x) => x.attempt)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+    for (const x of s.slice(0, 6)) near(x.delay, 2_000)
+    for (const x of s.slice(6)) near(x.delay, 15_000)
+    expect(node.sent).toEqual([])
+  })
+
+  it('a deploy recorded 7 s after the reservation: the grant is sent at the next check, within one short step', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t)
+    await first(as)
+    const grantId = (await grants(t))[0]!._id
+    // Follow the schedule as the scheduler would, on its own clock.
+    const DEPLOYED_AT = 7_000
+    let clock = 0
+    let attempt = 1
+    let deployedNow = false
+    for (;;) {
+      const next = (await schedule(t)).find((x) => x.attempt === attempt)!
+      clock += next.delay
+      if (!deployedNow && clock >= DEPLOYED_AT) {
+        await deployed(t)
+        deployedNow = true
+      }
+      await t.action(internal.practice.sendWhenDeployed, { grantId, attempt })
+      if (node.sent.length > 0) break
+      attempt++
+      expect(attempt).toBeLessThan(10)
+    }
+    expect(node.sent).toHaveLength(1)
+    expect((await grants(t))[0]!.status).toBe('sent')
+    expect(attempt).toBe(4)
+    expect(clock - DEPLOYED_AT).toBeLessThanOrEqual(2_000)
+  })
+
+  it('a deploy never recorded: one continuation at a time, 41 checks in 537 s, then closed as before', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t, 'deploying')
+    await first(as)
+    const grantId = (await grants(t))[0]!._id
+    let checks = 0
+    let waited = 0
+    for (;;) {
+      const s = await schedule(t)
+      // Each check schedules at most the next one: never two continuations
+      // for the same attempt, and only the newest one is still to run.
+      expect(new Set(s.map((x) => x.attempt)).size).toBe(s.length)
+      expect(s.map((x) => x.attempt)).toEqual(
+        Array.from({ length: s.length }, (_, i) => i + 1)
+      )
+      if (s.length === checks) break
+      const next = s[s.length - 1]!
+      waited += next.delay
+      await t.action(internal.practice.sendWhenDeployed, {
+        grantId,
+        attempt: next.attempt,
+      })
+      checks++
+      expect(checks).toBeLessThanOrEqual(41)
+    }
+    expect(checks).toBe(41)
+    expect(Math.abs(waited - 537_000)).toBeLessThan(41 * 500)
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_DEPLOY_WAIT',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
   })
 
   it('the continuation sends only once the deploy is recorded, then the grant answers again', async () => {
@@ -585,7 +660,7 @@ describe('a grant before the passkey account is deployed', () => {
     await notDeployed(t, 'deploying')
     await first(as)
     const grantId = (await grants(t))[0]!._id
-    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 36 })
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 41 })
     expect((await grants(t))[0]).toMatchObject({
       status: 'failed',
       error: 'PRACTICE_DEPLOY_WAIT',
@@ -870,13 +945,18 @@ describe('the send checks again, and closes the reservation when it refuses', ()
     expect(await given(t)).toEqual(['0'])
   })
 
-  it('the wait is pinned: a check every 15 s, 36 checks, inside the 10 minutes after which an unsigned grant is failed', async () => {
+  it('the wait is pinned: 6 checks 2 s apart, then 15 s apart, 41 checks, 537 s, inside the 10 minutes after which an unsigned grant is failed', async () => {
     const p = await import('../../convex/practice')
+    expect(p.DEPLOY_WAIT_SHORT_STEP_MS).toBe(2_000)
+    expect(p.DEPLOY_WAIT_SHORT_CHECKS).toBe(6)
     expect(p.DEPLOY_WAIT_STEP_MS).toBe(15_000)
-    expect(p.DEPLOY_WAIT_CHECKS).toBe(36)
-    expect(p.DEPLOY_WAIT_STEP_MS * p.DEPLOY_WAIT_CHECKS).toBeLessThan(
-      p.NO_HASH_AFTER_MS
-    )
+    expect(p.DEPLOY_WAIT_CHECKS).toBe(41)
+    let total = 0
+    for (let a = 1; a <= p.DEPLOY_WAIT_CHECKS; a++) total += p.deployWaitStep(a)
+    expect(total).toBe(537_000)
+    // No shorter than the 36 checks of 15 s (540 s) by more than one step.
+    expect(total).toBeGreaterThan(540_000 - p.DEPLOY_WAIT_STEP_MS)
+    expect(total).toBeLessThan(p.NO_HASH_AFTER_MS)
   })
 })
 

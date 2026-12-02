@@ -856,7 +856,7 @@ async function grantSteps(
     // Reserved now; sent once the passkey account's deploy is recorded
     // (the sponsor's own confirmed submit), never before it.
     await ctx.scheduler.runAfter(
-      DEPLOY_WAIT_STEP_MS,
+      deployWaitStep(1),
       internal.practice.sendWhenDeployed,
       { grantId, attempt: 1 }
     )
@@ -1159,14 +1159,29 @@ async function readGrantedFirstKey(
   }
 }
 
-/** The wait between checks for a passkey account's recorded deploy. */
+/**
+ * The wait before each of the first checks for a passkey account's recorded
+ * deploy: short while a deploy normally still runs (about 7 s on testnet),
+ * so the grant starts within one short step of the deploy.
+ */
+export const DEPLOY_WAIT_SHORT_STEP_MS = 2_000
+/** Checks at the short step: 6, about 12 s. */
+export const DEPLOY_WAIT_SHORT_CHECKS = 6
+/** The wait before each later check. */
 export const DEPLOY_WAIT_STEP_MS = 15_000
 /**
  * Checks before a grant reserved for an account that is not deployed is
- * closed as failed: 36 checks, 9 minutes, inside the reconciler's
- * 10-minute limit for a grant that was never signed.
+ * closed as failed: 41 checks, 6 short and 35 at 15 s, 537 s in all, inside
+ * the reconciler's 10-minute limit for a grant that was never signed.
  */
-export const DEPLOY_WAIT_CHECKS = 36
+export const DEPLOY_WAIT_CHECKS = 41
+
+/** The wait before check `attempt` (1 is the first). */
+export function deployWaitStep(attempt: number): number {
+  return attempt <= DEPLOY_WAIT_SHORT_CHECKS
+    ? DEPLOY_WAIT_SHORT_STEP_MS
+    : DEPLOY_WAIT_STEP_MS
+}
 
 /**
  * Sends a grant reserved before its passkey account's deploy was recorded
@@ -1204,7 +1219,7 @@ export const sendWhenDeployed = internalAction({
           return void (await fail('PRACTICE_DEPLOY_WAIT'))
         }
         await ctx.scheduler.runAfter(
-          DEPLOY_WAIT_STEP_MS,
+          deployWaitStep(args.attempt + 1),
           internal.practice.sendWhenDeployed,
           { grantId: args.grantId, attempt: args.attempt + 1 }
         )
