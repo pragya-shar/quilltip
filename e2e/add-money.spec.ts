@@ -495,7 +495,7 @@ test.describe('from a tip, the sheet finishes once, on this request alone', () =
     await expect(toast).toContainText('No tip was sent.')
   })
 
-  test('a deposit that covers the tip is never called short while the bar still shows the balance before it', async ({
+  test('regression check: a deposit that covers the tip is never called short while the bar still shows the balance before it', async ({
     page,
   }) => {
     await open(page, 'balance=0&connected')
@@ -679,8 +679,10 @@ test.describe('from the balance, once added', () => {
     )
     await expect(sheet(page)).toContainText('Added $10.00.')
     await page.clock.fastForward(21_000)
-    const line = UNKNOWN
+    // The earlier approval still works: the new one is named.
+    const line = 'Balance shows when the new approval is on.'
     await expect(sheet(page)).toContainText(line)
+    await expect(sheet(page)).not.toContainText(UNKNOWN)
     const said = sheet(page).locator('.qt-visually-hidden[role="status"]')
     const before = await said.textContent()
     await page.evaluate(() => window.__chain.blinkDevice(1500))
@@ -709,7 +711,7 @@ test.describe('from the balance, once added', () => {
     )
   })
 
-  test('a new key that is not listed, while the earlier key still tips: nothing is claimed', async ({
+  test('a new key that is not listed, while the earlier key still tips: the new approval is named, never quick tips', async ({
     page,
   }) => {
     await page.clock.install()
@@ -720,13 +722,18 @@ test.describe('from the balance, once added', () => {
     await press(
       sheet(page).getByRole('button', { name: 'Add $10 and renew quick tips' })
     )
+    // Quick tips are already on here with the earlier approval.
     await expect(sheet(page)).toContainText(
-      'Quick tips turn on for this device in a moment.'
+      'The new approval turns on for this device in a moment.'
     )
+    await expect(sheet(page)).not.toContainText('Quick tips turn on')
     await page.clock.fastForward(21_000)
     await expect(
-      sheet(page).getByRole('status').filter({ hasText: UNKNOWN })
+      sheet(page)
+        .getByRole('status')
+        .filter({ hasText: 'Balance shows when the new approval is on.' })
     ).toHaveCount(1)
+    await expect(sheet(page)).not.toContainText(UNKNOWN)
     await expect(sheet(page)).not.toContainText('not on for this device')
   })
 

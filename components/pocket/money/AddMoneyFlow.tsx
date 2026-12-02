@@ -20,6 +20,7 @@ import { consentFigures, keyUntilDate } from '@/lib/addMoney/consent'
 import { addOperation } from '@/lib/addMoney/operation'
 import {
   isSender,
+  deviceTips,
   readKeyState,
   readerChanged,
   sentKeyState,
@@ -461,7 +462,7 @@ export function AddMoneyFlow({
         // completed read says this device tips.
         ready:
           covered === true &&
-          (key === 'on' || (!step.publicKey && device.device === 'ready')),
+          (key === 'on' || (!step.publicKey && deviceTips(device))),
         short:
           covered === false && need
             ? formatMoney(need.cents, { short: true })
@@ -642,9 +643,11 @@ export function AddMoneyFlow({
       ? quickTipsLine(
           known ? readKeyState(known, step.publicKey) : 'waiting',
           step.until,
-          // After a while with no completed read that lists the new key:
-          // nothing is claimed.
-          step.keyLate ? 'unknown' : 'waiting'
+          // After a while with no completed read that shows the new key on
+          // or off: nothing is claimed.
+          step.keyLate ? 'unknown' : 'waiting',
+          // An earlier approval that still works: the new one is named.
+          !!known && deviceTips(known)
         )
       : null
   let body: ReactNode = null

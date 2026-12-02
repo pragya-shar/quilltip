@@ -84,14 +84,21 @@ export function quickTipsLine(
   state: 'on' | 'off' | 'waiting',
   until: string,
   /**
-   * While no completed read of this device lists the new key: `waiting`
-   * for a while, then `unknown` (nothing is claimed).
+   * While no completed read of this device shows the new key on or off:
+   * `waiting` for a while, then `unknown` (nothing is claimed).
    */
-  after: 'waiting' | 'unknown' = 'waiting'
+  after: 'waiting' | 'unknown' = 'waiting',
+  /** An earlier approval works on this device now: the new one is named,
+   * since quick tips are already on. */
+  earlierWorks = false
 ): string {
   if (state === 'on') return `Quick tips are on for this device until ${until}.`
   // Off: stopped or replaced, whether at once or after it was on.
   if (state === 'off') return 'Quick tips are not on for this device.'
+  if (earlierWorks)
+    return after === 'unknown'
+      ? 'Balance shows when the new approval is on.'
+      : 'The new approval turns on for this device in a moment.'
   if (after === 'unknown') return 'Balance shows quick tips once they are on.'
   return 'Quick tips turn on for this device in a moment.'
 }
