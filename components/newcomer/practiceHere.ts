@@ -1,9 +1,4 @@
-import {
-  registerAfterSignIn,
-  type AfterSignInStep,
-} from '@/lib/auth/afterSignIn'
-import { afterSignInSheet } from '@/components/signin/afterSignInSheet'
-import { openSignIn } from '@/shell/signIn'
+import type { AfterSignInStep } from '@/lib/auth/afterSignIn'
 import { FIRST_TIP_SHEET, firstTip, firstTipWriter } from '@/shell/firstTip'
 import { sheetStack } from '@/shell/sheetStack'
 import { firstTipTitle } from './title'
@@ -287,16 +282,9 @@ export async function tipFromPracticeHere(
       : answer.ok === false
         ? answer.reason
         : 'network'
-  // The server takes this phone's key only right after a passkey sign-in
-  // (a key whose renewal ended, or a new phone, on an older session): the
-  // passkey sign-in, with this phone's key at its end, as "I have an
-  // account" does. The tip waits for its own press.
-  if (reason === 'sign-in-again') {
-    const remove = registerAfterSignIn(practiceHereAfterSignIn(services))
-    if (openSignIn(intent, { mode: 'sign-in' })) afterSignInSheet(remove)
-    else remove()
-    return
-  }
+  // 'sign-in-again' (a key past its renewal window, or a new phone on an
+  // older session): the sheet asks for the account's own passkey once,
+  // then this phone's key (flow.refusedHere).
   if (reason !== 'network')
     sheetStack.open(FIRST_TIP_SHEET, {
       intent,

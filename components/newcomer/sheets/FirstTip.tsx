@@ -48,6 +48,7 @@ const HERE_REFUSALS = [
   'elsewhere',
   'rate-limited',
   'price',
+  'sign-in-again',
 ] as const
 type HereRefusal = (typeof HERE_REFUSALS)[number]
 const hereRefusal = (value: unknown): HereRefusal | null =>
@@ -518,6 +519,38 @@ export default function FirstTipBody({
               )}
               <Button
                 variant={flow.accountRetried() ? 'primary' : 'quiet'}
+                size="l"
+                block
+                onClick={close}
+              >
+                {words.keepReading}
+              </Button>
+            </div>
+          </div>
+        )
+      // A press past the key's renewal window: one passkey sign-in, with the
+      // account's own passkey, then this phone's key.
+      if (view.reason === 'sign-in-again' && view.why === 'renewal')
+        return (
+          <div className="qt-newcomer" data-view="refused">
+            <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
+              {words.renewalTitle}
+            </h3>
+            <p className="qt-newcomer__notice">{words.renewal}</p>
+            <div className="qt-newcomer__actions">
+              {flow.canSignInAgain() ? (
+                <Button
+                  variant="primary"
+                  size="l"
+                  block
+                  icon={FingerprintIcon}
+                  onClick={flow.retry}
+                >
+                  {words.confirmPasskey}
+                </Button>
+              ) : null}
+              <Button
+                variant={flow.canSignInAgain() ? 'quiet' : 'primary'}
                 size="l"
                 block
                 onClick={close}

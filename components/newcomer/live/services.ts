@@ -138,6 +138,8 @@ type MyPasskey = {
   account: {
     stage: 'setting-up' | 'ready' | 'failed'
     keyScope: ServerKeyScope | null
+    /** Once deployed: the account's birth, with its passkey's id. */
+    birth?: { credentialId: string } | null
   } | null
 } | null
 
@@ -436,6 +438,10 @@ export function liveServices(): NewcomerServices {
     },
 
     nearbyPhone: () => nearby,
+
+    async accountPasskey() {
+      return (await myPasskey())?.account?.birth?.credentialId ?? null
+    },
 
     readySignIn(credentialId) {
       boundFlow(credentialId)
