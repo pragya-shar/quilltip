@@ -733,7 +733,9 @@ describe('the signed-in account, on every load', () => {
 
     it('a stored token that has expired is never sent', async () => {
       vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://deployment.invalid')
-      const { sessionToken, tokenKey } = await import('@/lib/payments/store')
+      const { tokenKey } = await import('@/lib/payments/store')
+      const { sessionToken } =
+        await import('@/components/newcomer/live/storedToken')
       const token = (exp: number) =>
         `x.${Buffer.from(JSON.stringify({ sub: 'user-a|s1', exp })).toString('base64url')}.y`
       try {
