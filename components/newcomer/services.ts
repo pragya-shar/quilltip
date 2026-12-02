@@ -239,7 +239,9 @@ export interface PracticeKeyServices {
   /** The signed-in account's id, or null. */
   account(): string | null
   /** Forgets this browser's practice key (sign-out). */
-  forgetGiftKey(): Promise<void>
+  /** This browser's practice keys of the account: at sign-out, the
+   * account read last; with `reader`, only that reader's own account. */
+  forgetGiftKey(input?: { reader?: string | null }): Promise<void>
 }
 
 let installed: NewcomerServices | null = null

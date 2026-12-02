@@ -7,8 +7,8 @@ import { joinLiveServices } from './services'
 
 /** The session's token as the mounted bridges see it, and how many are
  * mounted. With none mounted the getter answers null, so nothing of an
- * earlier session outlives its bridge: the grant then goes through the
- * page's client, which follows the live session. */
+ * earlier session outlives its bridge: the services then read the token
+ * Convex Auth stores, and send only if it names the request's reader. */
 let latestToken: string | null = null
 let mounted = 0
 

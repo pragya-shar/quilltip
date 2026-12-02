@@ -51,11 +51,14 @@ function registerKey(
   services: Pick<PracticeKeyServices, 'registerGiftKey' | 'account'>,
   limitMs: number,
   clock: Clock,
-  renewOnly = false
+  renewOnly = false,
+  /** The reader the ask is for, as the caller knew them (a press's own
+   * reader); else the session's now. */
+  reader?: string | null
 ): Promise<GiftKeyResult> {
   // Shared only by the same account: another reader on this page asks for
   // their own key.
-  const account = services.account()
+  const account = reader === undefined ? services.account() : reader
   const under = asking?.account === account ? asking : null
   if (under && (under.renewOnly === renewOnly || renewOnly)) return under.answer
   // A press during a quiet renewal: it waits for that renewal (never two
@@ -69,7 +72,7 @@ function registerKey(
       .then((renewed) =>
         renewed?.ok === true
           ? renewed
-          : askForKey(services, limitMs, clock, renewOnly)
+          : askForKey(services, limitMs, clock, renewOnly, account)
       )
       .finally(() => {
         if (asking === mine) asking = null
@@ -84,11 +87,12 @@ async function askForKey(
   services: Pick<PracticeKeyServices, 'registerGiftKey' | 'account'>,
   limitMs: number,
   clock: Clock,
-  renewOnly = false
+  renewOnly = false,
+  forReader: string | null = services.account()
 ): Promise<GiftKeyResult> {
   const end = clock.now() + limitMs
   // The reader this wait is for, taken once: every ask of it is theirs.
-  const reader = services.account()
+  const reader = forReader
   // Ended with this wait, whichever way: an ask still under way then
   // registers, writes and sends nothing afterwards.
   const ended = new AbortController()
@@ -99,7 +103,8 @@ async function askForKey(
         clock.after(Math.max(0, end - clock.now())).then(() => 'late' as const),
       ])
       if (answer === 'late') return { ok: false, reason: 'network' }
-      if (answer.ok === true) giftMark.set(services.account())
+      // The mark is the reader's this wait was for.
+      if (answer.ok === true) giftMark.set(reader)
       if (answer.ok !== 'pending') return answer
       if (clock.now() + PENDING_RETRY_MS > end)
         return { ok: false, reason: 'network' }
@@ -153,14 +158,20 @@ export async function tipFromPracticeHere(
 ): Promise<void> {
   const { id } = options
   const clock = options.clock ?? realClock
-  const first = !giftMark.had(services.account())
+  const first = !giftMark.had(
+    options.user === undefined ? services.account() : options.user
+  )
   const start = clock.now()
   const ask = async (): Promise<GiftKeyResult> => {
     try {
+      // For the reader who pressed, never whoever is signed in once the
+      // press's code has loaded.
       return await registerKey(
         services,
         Math.max(0, FLOW_LIMIT_MS - (clock.now() - start)),
-        clock
+        clock,
+        false,
+        options.user === undefined ? undefined : options.user
       )
     } catch {
       return { ok: false, reason: 'network' }
