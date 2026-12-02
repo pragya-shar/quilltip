@@ -223,7 +223,7 @@ export function QuickTipsFlow({
     // From Balance it says so here.
     if (tip) {
       left.current = true
-      holdPresses(SELF_CLOSE_HOLD_MS)
+      holdPresses(SELF_CLOSE_HOLD_MS, { keyboard: true })
       close()
       showToast({ ...quickTipsOnToast(until), tone: 'done' })
     } else setStep({ at: 'done', until })

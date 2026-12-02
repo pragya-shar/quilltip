@@ -175,3 +175,25 @@ describe('a pointer click', () => {
     expect(isPointerClick({ target: t, detail: 0 }, 0)).toBe(false)
   })
 })
+
+describe('a sheet that closes by itself', () => {
+  it('holds keyboard and assistive clicks for its own time too', () => {
+    const page = document.createElement('button')
+    at(1000)
+    holdPresses(1000, { keyboard: true })
+    expect(clickPasses(page, 1500, false)).toBe(false)
+    expect(clickPasses(page, 1999, true)).toBe(false)
+    expect(clickPasses(page, 2000, false)).toBe(true)
+    expect(clickPasses(page, 2000, true)).toBe(true)
+  })
+
+  it('an ordinary close inside it does not end its keyboard hold early', () => {
+    const page = document.createElement('button')
+    at(1000)
+    holdPresses(1000, { keyboard: true })
+    at(1500)
+    holdPresses()
+    expect(clickPasses(page, 1950, false)).toBe(false)
+    expect(clickPasses(page, 2000, false)).toBe(true)
+  })
+})
