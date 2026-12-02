@@ -323,9 +323,14 @@ export function balanceViewOf(input: {
     practiceCents !== null
       ? practiceCents > 0
       : !!pots && units(pots.gift.available) > BigInt(0)
+  // Own money worth less than a cent at the session's price (a few base
+  // units) does not make a practice reader hold money of their own.
+  const ownCounts = server
+    ? baseUnitsToCents(ownUnits, server.usd) >= 1
+    : ownUnits > BigInt(0)
   const holds: BalanceView['holds'] = !practiceReader
     ? 'own'
-    : ownUnits > BigInt(0)
+    : ownCounts
       ? giftHeld
         ? 'both'
         : 'own'

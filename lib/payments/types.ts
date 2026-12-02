@@ -179,18 +179,13 @@ export type BalanceView = {
    * as a flag; it is never shown as a time. */
   pricePausedUntil?: number | null
   /**
-   * Practice money for this reader (convex/balance.ts `practice`): whether
-   * it started (the first grant was sent, or a granted key is indexed; never
-   * undone), whether this browser holds a live practice key, whether grants
-   * are on, and whether a grant waits for the index. Null with no balance
-   * session.
-   */
-  /**
-   * The kinds of money in this balance (convex/balance.ts
-   * `pots`): `practice`, practice money from Quilltip and none of the
-   * reader's own (the figure is then `practiceLeft`, exact); `own`, the
-   * reader's own money; `both`, the two in one figure. Null while no
-   * balance or no practice money is known.
+   * The kinds of money in this balance (convex/balance.ts `pots`):
+   * `practice`, practice money from Quilltip and none of the reader's own
+   * worth a cent (the figure is then `practiceLeft`, exact); `own`, the
+   * reader's own money, which is every reader who never had practice
+   * money; `both`, the two in one figure. Absent until the server answers;
+   * null when it has no balance for a reader whose practice money never
+   * started.
    */
   holds?: 'practice' | 'own' | 'both' | null
   /**
@@ -199,6 +194,13 @@ export type BalanceView = {
    * reader has none counted in cents. Its tokens are never shown.
    */
   practiceLeft?: Money | null
+  /**
+   * Practice money for this reader (convex/balance.ts `practice`): whether
+   * it started (the first grant was sent, or a granted key is indexed; never
+   * undone), whether this browser holds a live practice key, whether grants
+   * are on, and whether a grant waits for the index. Null with no balance
+   * session.
+   */
   practice?: {
     started: boolean
     keyHere: boolean

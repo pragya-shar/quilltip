@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { centsToBaseUnits } from '../../lib/payments/money'
 import type { OutboxEntry } from '../../lib/payments/outbox'
 import { balanceViewOf, type SessionRead } from '../../lib/payments/views'
+import base from './fixtures/own-money-view-base.json'
 import {
   PRACTICE_PRICE,
   practiceAndOwnSession,
@@ -161,4 +162,106 @@ describe('a reader who holds own money only', () => {
     expect(view.holds).toBe('own')
     expect(view.available?.converted).toBe(true)
   })
+})
+
+/** The session with `units` base units of the reader's own money. */
+function withOwn(s: NonNullable<SessionRead>, units: string) {
+  const token = s.tokens[0]!
+  return {
+    ...s,
+    tokens: [
+      {
+        ...token,
+        pots: {
+          ...token.pots!,
+          own: { available: units, availableCents: 0, converted: true },
+        },
+      },
+    ],
+  } as NonNullable<SessionRead>
+}
+
+describe('own money worth less than a cent', () => {
+  it('leaves a reader of practice money with practice money', () => {
+    const view = viewWith(withOwn(practiceSession(NOW), '1'))
+    expect(view.holds).toBe('practice')
+    expect(view.available).toMatchObject({ cents: 400, display: '$4.00' })
+    expect(view.exact).toBeNull()
+  })
+
+  it('leaves a spent practice reader at an exact $0.00', () => {
+    const view = viewWith(withOwn(practiceSpentSession(NOW), '1'))
+    expect(view.holds).toBe('practice')
+    expect(view.available).toMatchObject({ cents: 0, display: '$0.00' })
+    expect(view.exact).toBeNull()
+  })
+
+  it('counts from one cent', () => {
+    // One cent of tokens at the session's price, rounded up.
+    const cent = centsToBaseUnits(1, PRACTICE_PRICE) + BigInt(1)
+    const view = viewWith(withOwn(practiceSession(NOW), cent.toString()))
+    expect(view.holds).toBe('both')
+  })
+})
+
+describe('a reader with own money only, against the base', () => {
+  /** A wallet reader: no practice money, the balance in the own pot. */
+  function ownOnly(): NonNullable<SessionRead> {
+    const s = practiceSession(NOW)
+    return {
+      ...s,
+      practice: { ...s.practice!, started: false },
+      tokens: [
+        {
+          ...s.tokens[0]!,
+          gift: '0',
+          pots: {
+            gift: { available: '0', availableCents: 0, converted: true },
+            own: {
+              available: s.tokens[0]!.available,
+              availableCents: 500,
+              converted: true,
+            },
+          },
+        },
+      ],
+    } as NonNullable<SessionRead>
+  }
+  const view = (s: SessionRead, outbox: OutboxEntry[] = [], extra = {}) =>
+    balanceViewOf({
+      authLoading: false,
+      signedIn: true,
+      session: s,
+      outbox,
+      device: 'ready',
+      online: true,
+      now: NOW,
+      practiceKeyHere: false,
+      ...extra,
+    })
+  // The base's own output for the same inputs (balanceViewOf at the base,
+  // scripts/payments/fixtures/own-money-view-base.json): every field is
+  // the same, and only the two new fields are added.
+  const cases: [keyof typeof base.views, () => unknown][] = [
+    ['plain', () => view(ownOnly())],
+    ['sending', () => view(ownOnly(), [sending(100)])],
+    ['noPrice', () => view({ ...ownOnly(), prices: [] })],
+    [
+      'paused',
+      () =>
+        view(ownOnly(), [], {
+          pricePausedUntil: NOW + 60_000,
+          pausedPriceUsd: 0.12,
+        }),
+    ],
+  ]
+  for (const [name, make] of cases)
+    it(`${name}: equal to the base, field by field`, () => {
+      const mine = JSON.parse(JSON.stringify(make())) as Record<string, unknown>
+      expect(mine).toEqual({
+        ...base.views[name],
+        holds: 'own',
+        practiceLeft: null,
+      })
+    })
 })
