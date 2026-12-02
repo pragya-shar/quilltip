@@ -61,8 +61,11 @@ export function TipStandIn({ place }: { place: 'article' | 'balance' }) {
             : 'Reading text that fills the page so the line sits in the middle of it.'}
         </p>
       ))}
-      {/* Above the phone's navigation bar, as the tip bar sits. */}
+      {/* Above the phone's navigation bar, as the tip bar sits. A focus
+       * slot, as the tip bar's: a sheet that closes over a replaced button
+       * returns focus to the button now in its place. */}
       <div
+        data-focus-slot=""
         style={{
           position: 'fixed',
           insetInline: 16,
@@ -81,6 +84,7 @@ export function TipStandIn({ place }: { place: 'article' | 'balance' }) {
             variant="primary"
             block
             data-fixture="tip"
+            data-focus-main=""
             onClick={() => {
               if (short) sheetStack.open('add-money', { need: TIP })
               else if (words)

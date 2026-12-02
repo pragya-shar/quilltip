@@ -106,6 +106,10 @@ const REFUSED: Record<string, GiftRefusal> = {
   PRACTICE_NOT_PASSKEY: 'not-passkey',
   // Final: its own sentence, Keep reading only.
   PRACTICE_ACCOUNT_IN_USE: 'account-in-use',
+  // Only a renewal only gets this: the quiet renewal says nothing and asks
+  // no more until its next turn. A press never sends renewOnly, so the
+  // server never answers a press with it.
+  PRACTICE_NOT_RENEWABLE: 'refused',
   PRACTICE_RETRY_LATER: 'retry-later',
   // This account's practice money was given before (another phone): a
   // definite answer, never asked again as if there were none.
@@ -785,6 +789,9 @@ export function liveServices(): NewcomerServices {
         const args = {
           devicePublicKey: next.publicKey,
           ...(renewal ? { renewal } : {}),
+          // A renewal only: a key the server can no longer renew is refused
+          // (PRACTICE_NOT_RENEWABLE), never taken as a new phone's request.
+          ...(renewOnly ? { renewOnly: true } : {}),
         }
         // A renewal's proof is bound to its reader's own challenge and
         // account; with the reader's token it also goes over HTTP.
