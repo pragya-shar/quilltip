@@ -620,7 +620,7 @@ export function AddMoneyFlow({
     ? formatUntil(new Date(reading.priceAt))
     : null
 
-  const quickTipsText = outcome?.line ?? null
+  const quickTipsText = entry === 'balance' ? (outcome?.line ?? null) : null
   let body: ReactNode = null
   if (step.at === 'checking' || (step.at === 'amount' && !offer)) {
     body = (
@@ -903,9 +903,12 @@ export function AddMoneyFlow({
       <>
         <p className="qt-add__body qt-add__status" role="status">
           <Spinner />
-          {step.slow
-            ? ' Still checking. Stellar testnet is slow right now. If it went through, your balance shows it.'
-            : ` Adding ${formatMoney(step.request.cents)}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
+          {/* Once this deposit's receipt is in, what it waits for. */}
+          {outcome?.line
+            ? ` ${outcome.line}`
+            : step.slow
+              ? ' Still checking. Stellar testnet is slow right now. If it went through, your balance shows it.'
+              : ` Adding ${formatMoney(step.request.cents)}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
         </p>
         <Button variant="secondary" block onClick={close}>
           Close
