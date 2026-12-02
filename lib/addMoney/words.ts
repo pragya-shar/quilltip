@@ -82,15 +82,21 @@ export function addedToast(
 export function quickTipsLine(
   state: 'on' | 'off' | 'waiting',
   until: string,
-  /** This device has not read the new key after a while. */
-  late = false
+  /**
+   * While the new key is not this device's yet: `waiting` for a while;
+   * then, after a while, what is true of this device now: no key works
+   * here (`none-here`), an earlier key still tips (`earlier-works`), or it
+   * is not known (`unknown`: nothing is claimed).
+   */
+  after: 'waiting' | 'none-here' | 'earlier-works' | 'unknown' = 'waiting'
 ): string {
   if (state === 'on') return `Quick tips are on for this device until ${until}.`
-  if (state === 'waiting')
-    return late
-      ? 'Quick tips are not on for this device yet. Balance shows when they are.'
-      : 'Quick tips turn on for this device in a moment.'
-  return 'Quick tips did not turn on for this device.'
+  if (state === 'off') return 'Quick tips did not turn on for this device.'
+  if (after === 'none-here')
+    return 'Quick tips are not on for this device yet. Balance shows when they are.'
+  if (after === 'earlier-works') return 'Ready to tip.'
+  if (after === 'unknown') return 'Balance shows quick tips once they are on.'
+  return 'Quick tips turn on for this device in a moment.'
 }
 
 /** A set-up was confirmed, and its approval is not this device's working

@@ -20,6 +20,7 @@ import { consentFigures, keyUntilDate } from '@/lib/addMoney/consent'
 import { addOperation } from '@/lib/addMoney/operation'
 import {
   isSender,
+  noWorkingKey,
   readerChanged,
   sentKeyState,
   type Sender,
@@ -441,7 +442,9 @@ export function AddMoneyFlow({
         formatMoney(step.request.cents),
         key === 'on' ? step.until : null,
         key === 'on' || reading.device === 'ready',
-        key === 'waiting'
+        // "Not on yet" only where no key works here: an earlier key that
+        // still tips, or a device not read, is never said to be off.
+        key === 'waiting' && noWorkingKey(reading)
       ),
       tone: 'done',
     })
@@ -921,11 +924,18 @@ export function AddMoneyFlow({
           <p className="qt-add__fine">Your balance shows it in a moment.</p>
         )}
         {step.until && step.publicKey ? (
-          <p className="qt-add__body">
+          // A status: the change from "in a moment" is said once.
+          <p className="qt-add__body" role="status">
             {quickTipsLine(
               reading ? sentKeyState(reading, step.publicKey) : 'waiting',
               step.until,
-              step.keyLate
+              !step.keyLate || !reading
+                ? 'waiting'
+                : noWorkingKey(reading)
+                  ? 'none-here'
+                  : reading.device === 'ready'
+                    ? 'earlier-works'
+                    : 'unknown'
             )}
           </p>
         ) : null}

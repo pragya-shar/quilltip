@@ -29,7 +29,8 @@
  * key the network confirms as already turned off; `holdPoll` keeps the next
  * request's confirmation from the network until `release()`; `deviceLate`
  * lists the next key before this device has read it (the device reads as
- * not known yet) until `release()`; `answerPoll()` lets held confirmations
+ * not known yet) until `release()`; `keyLate` applies the next deposit but
+ * lists its new key only at `release()` (this device keeps what it had); `answerPoll()` lets held confirmations
  * through and nothing else; `move(stroops, reader)` changes the
  * balance by something that is not this sheet's request (a tip or another
  * deposit, or another reader signing in here).
@@ -97,6 +98,7 @@ declare global {
       revokeSent: boolean
       holdPoll: boolean
       deviceLate: boolean
+      keyLate: boolean
       release: () => void
       answerPoll: () => void
       move: (stroops: number, reader?: 'same' | 'other') => void
@@ -227,10 +229,12 @@ window.__chain = {
   revokeSent: false,
   holdPoll: false,
   deviceLate: false,
+  keyLate: false,
   release() {
     window.__chain.withhold = false
     window.__chain.holdPoll = false
     window.__chain.deviceLate = false
+    window.__chain.keyLate = false
     withheld.splice(0).forEach((apply) => apply())
     heldPolls.splice(0).forEach((answer) => answer())
   },
@@ -485,15 +489,17 @@ export const emulatedServices: AddMoneyServices = {
       // A device that has not read the new key yet reads as not known,
       // as the live reading does while the keys changed under it.
       const late = window.__chain.deviceLate && !!prepared.key
+      const keyLate = window.__chain.keyLate && !!prepared.key
       set({
         confirmed,
         available,
-        keys,
+        keys: keyLate ? reading.keys : keys,
         // A deposit cancels a withdrawal under way (the contract).
         status: BigInt(confirmed) > BigInt(0) ? 'open' : reading.status,
-        ...(late ? { device: null, deviceKeyId: null } : next),
+        ...(keyLate ? {} : late ? { device: null, deviceKeyId: null } : next),
       })
       if (late) withheld.push(() => set(next))
+      if (keyLate) withheld.push(() => set({ keys, ...next }))
       // The balance and the keys are two reads: the second lands a
       // moment after the first, as the live queries do.
       setTimeout(() => set({}), 80)

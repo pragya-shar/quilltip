@@ -116,6 +116,19 @@ export function sentKeyState(
     : 'off'
 }
 
+/**
+ * Whether this device is known to hold no working quick-tips key now: read,
+ * and not ready (an earlier key that still tips counts as working; one not
+ * checked against the ledger, or a read still running, is not known).
+ */
+export function noWorkingKey(reading: Reading): boolean {
+  return (
+    reading.device !== null &&
+    reading.device !== 'ready' &&
+    reading.device !== 'unchecked'
+  )
+}
+
 /** Who sent a request: the signed-in reader and the wallet that approved. */
 export type Sender = { userId: string | null; address: string }
 

@@ -187,13 +187,13 @@ describe('a sheet that closes by itself', () => {
     expect(clickPasses(page, 2000, true)).toBe(true)
   })
 
-  it('leaves a later ordinary close’s keyboard clicks free', () => {
+  it('an ordinary close inside it does not end its keyboard hold early', () => {
     const page = document.createElement('button')
     at(1000)
     holdPresses(1000, { keyboard: true })
-    at(2500)
+    at(1500)
     holdPresses()
-    expect(clickPasses(page, 2501, false)).toBe(true)
-    expect(clickPasses(page, 2501, true)).toBe(false)
+    expect(clickPasses(page, 1950, false)).toBe(false)
+    expect(clickPasses(page, 2000, false)).toBe(true)
   })
 })
