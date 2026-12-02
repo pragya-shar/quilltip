@@ -9,7 +9,8 @@
  *   count: a granted key of this account that ends within a day, or ended at
  *   most `PRACTICE_KEY_DAYS` ago, renewed once, proven by that key's
  *   signature over the new key and a fresh challenge
- *   (`lib/balance/renewal.ts`);
+ *   (`lib/balance/renewal.ts`), while a passkey that controls the account
+ *   was used at most `RENEWAL_PASSKEY_DAYS` ago;
  * - a daily treasury budget: practice money committed today (pending and
  *   sent grants) plus this grant may not pass `dailyBudgetStroops`;
  * - per user, `PER_USER_PER_HOUR` and `PER_USER_PER_DAY` calls that pass
@@ -662,9 +663,10 @@ export const reserve = internalMutation({
         // A failed proof is answered without throwing, so the used
         // challenge stays used.
         if (proven === null) return { refused: 'PRACTICE_RENEWAL_INVALID' }
-        // A silent renewal also needs a recent passkey use (the owner's
-        // rule, 2 December): past `RENEWAL_PASSKEY_DAYS` the reader confirms
-        // with the passkey once, so the request is not a renewal.
+        // A silent renewal also needs a recent passkey use: the reader
+        // confirms with the passkey at least every `RENEWAL_PASSKEY_DAYS`.
+        // Past it the request is not a renewal; after a passkey sign-in the
+        // same request renews again.
         if (
           (await renewable(
             ctx,
@@ -686,8 +688,9 @@ export const reserve = internalMutation({
         }
       }
       // Only a renewal: a request that is not a proven renewal of a
-      // renewable key (no proof, a key already replaced, not due, or ended
-      // more than `keyDays` ago) is refused here, before any count, fee or
+      // renewable key (no proof, a key already replaced, not due, ended
+      // more than `keyDays` ago, or no passkey use within
+      // `RENEWAL_PASSKEY_DAYS`) is refused here, before any count, fee or
       // rate window is used, and never becomes a new phone. Answered without
       // throwing, so the used challenge stays used.
       if (args.renewOnly && renews === null) {

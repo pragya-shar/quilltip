@@ -13,6 +13,8 @@ export const MAX_KEY_DAYS = 7
  * a passkey that controls the reader's account was last used at most this
  * many days ago (its `lastUsedAt`, which a passkey sign-in moves and a
  * renewal does not). After that the reader confirms with the passkey once:
- * the request is then a new phone's, which needs a passkey session.
+ * until then the request is not a renewal (with `renewOnly` it is refused;
+ * without it, it needs a passkey session), and after the passkey sign-in
+ * the same request renews again.
  */
 export const RENEWAL_PASSKEY_DAYS = 30

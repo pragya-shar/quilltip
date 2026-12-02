@@ -601,7 +601,7 @@ describe("the first grant takes the device key only from the passkey's own sessi
     const cred = await t.run((ctx) =>
       ctx.db
         .query('passkeyCredentials')
-        .filter((q) => q.eq(q.field('userId'), id))
+        .withIndex('by_user', (q) => q.eq('userId', id))
         .first()
     )
     expect(row!.credentialId).toBe(cred!.credentialId)
@@ -658,7 +658,7 @@ describe("the first grant takes the device key only from the passkey's own sessi
       await t.run(async (ctx) => {
         const c = (await ctx.db
           .query('passkeyCredentials')
-          .filter((q) => q.eq(q.field('userId'), id))
+          .withIndex('by_user', (q) => q.eq('userId', id))
           .first())!
         await ctx.db.patch(c._id, {
           account: {
@@ -2087,46 +2087,6 @@ describe('a renewal is not a new phone', () => {
     expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.replaces).toBe(0)
   })
 
-  describe('practiceStore.limits: the limits in force, for an operator', () => {
-    afterEach(() => {
-      vi.unstubAllEnvs()
-    })
-
-    it('answers the constants and the key life in force, numbers only', async () => {
-      const t = convexTest(schema, modules)
-      vi.stubEnv('PRACTICE_KEY_DAYS', '')
-      expect(await t.query(internal.practiceStore.limits, {})).toEqual({
-        maxKeyDays: 7,
-        keyDays: 7,
-        renewalPasskeyDays: 30,
-        keysPerDay: 2,
-        laterFeesPerDay: LATER_FEES_PER_DAY,
-      })
-      vi.stubEnv('PRACTICE_KEY_DAYS', '2')
-      expect((await t.query(internal.practiceStore.limits, {})).keyDays).toBe(2)
-      // An invalid setting reads as null, never a throw.
-      vi.stubEnv('PRACTICE_KEY_DAYS', '9')
-      expect(
-        (await t.query(internal.practiceStore.limits, {})).keyDays
-      ).toBeNull()
-      vi.stubEnv('PRACTICE_KEY_DAYS', 'x')
-      expect(
-        (await t.query(internal.practiceStore.limits, {})).keyDays
-      ).toBeNull()
-    })
-
-    it('is internal, not public', () => {
-      const fn = limitsQuery as unknown as {
-        isQuery?: boolean
-        isInternal?: boolean
-        isPublic?: boolean
-      }
-      expect(fn.isQuery).toBe(true)
-      expect(fn.isInternal).toBe(true)
-      expect(fn.isPublic).toBeFalsy()
-    })
-  })
-
   describe('a silent renewal needs a passkey use within RENEWAL_PASSKEY_DAYS', () => {
     /** Every passkey of the user last used at `at`. */
     const lastUse = (t: T, id: Id<'users'>, at: number) =>
@@ -2241,6 +2201,77 @@ describe('a renewal is not a new phone', () => {
       expect(
         await replaces(t, await renewal(t, id, old, { renewOnly: true }))
       ).toBe(0)
+    })
+  })
+
+  describe('only a passkey that controls this reader on this network counts', () => {
+    /** A second passkey row of the user, recent, changed by `change`. */
+    const otherRow = (t: T, id: Id<'users'>, change: 'address' | 'network') =>
+      t.run(async (ctx) => {
+        const c = (await ctx.db
+          .query('passkeyCredentials')
+          .filter((q) => q.eq(q.field('userId'), id))
+          .first())!
+        const { _id, _creationTime, ...row } = c
+        void _id
+        void _creationTime
+        await ctx.db.insert('passkeyCredentials', {
+          ...row,
+          credentialId: `${row.credentialId}-${change}`,
+          lastUsedAt: NOW - 5 * DAY,
+          account: {
+            ...row.account!,
+            ...(change === 'address'
+              ? { contractId: `C${'Z'.repeat(55)}` }
+              : { network: 'Public Global Stellar Network ; September 2015' }),
+          },
+        })
+      })
+    const renewOnlyNow = async (t: T, id: Id<'users'>, old: Keypair) => {
+      const d = device()
+      return code(
+        reserve(t, {
+          ...args(id, { kind: 'key', devicePublicKey: d }),
+          renewal: await proof(t, id, old, d),
+          renewOnly: true,
+          sessionId: undefined,
+        })
+      )
+    }
+    const setUse = (t: T, id: Id<'users'>, at: number) =>
+      t.run(async (ctx) => {
+        for (const c of await ctx.db
+          .query('passkeyCredentials')
+          .filter((q) => q.eq(q.field('userId'), id))
+          .collect()) {
+          await ctx.db.patch(c._id, { lastUsedAt: at })
+        }
+      })
+
+    it.each(['address', 'network'] as const)(
+      "a recent passkey for another %s does not keep the reader's renewal silent",
+      async (change) => {
+        const t = convexTest(schema, modules)
+        const { id, old } = await withOldKey(t)
+        // The reader's own passkey: last used 40 days ago.
+        await setUse(t, id, NOW - 40 * DAY)
+        await otherRow(t, id, change)
+        expect(await renewOnlyNow(t, id, old)).toBe('PRACTICE_NOT_RENEWABLE')
+      }
+    )
+
+    it('a user with no passkey row: never a silent renewal', async () => {
+      const t = convexTest(schema, modules)
+      const { id, old } = await withOldKey(t)
+      await t.run(async (ctx) => {
+        for (const c of await ctx.db
+          .query('passkeyCredentials')
+          .filter((q) => q.eq(q.field('userId'), id))
+          .collect()) {
+          await ctx.db.delete(c._id)
+        }
+      })
+      expect(await renewOnlyNow(t, id, old)).toBe('PRACTICE_NOT_RENEWABLE')
     })
   })
 
@@ -3003,5 +3034,45 @@ describe('a daily fee budget counts every grant that signs', () => {
       undefined
     )
     expect(await dayFee(t)).toBe('0')
+  })
+})
+
+describe('practiceStore.limits: the limits in force, for an operator', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('answers the constants and the key life in force, numbers only', async () => {
+    const t = convexTest(schema, modules)
+    vi.stubEnv('PRACTICE_KEY_DAYS', '')
+    expect(await t.query(internal.practiceStore.limits, {})).toEqual({
+      maxKeyDays: 7,
+      keyDays: 7,
+      renewalPasskeyDays: 30,
+      keysPerDay: 2,
+      laterFeesPerDay: LATER_FEES_PER_DAY,
+    })
+    vi.stubEnv('PRACTICE_KEY_DAYS', '2')
+    expect((await t.query(internal.practiceStore.limits, {})).keyDays).toBe(2)
+    // An invalid setting reads as null, never a throw.
+    vi.stubEnv('PRACTICE_KEY_DAYS', '9')
+    expect(
+      (await t.query(internal.practiceStore.limits, {})).keyDays
+    ).toBeNull()
+    vi.stubEnv('PRACTICE_KEY_DAYS', 'x')
+    expect(
+      (await t.query(internal.practiceStore.limits, {})).keyDays
+    ).toBeNull()
+  })
+
+  it('is internal, not public', () => {
+    const fn = limitsQuery as unknown as {
+      isQuery?: boolean
+      isInternal?: boolean
+      isPublic?: boolean
+    }
+    expect(fn.isQuery).toBe(true)
+    expect(fn.isInternal).toBe(true)
+    expect(fn.isPublic).toBeFalsy()
   })
 })

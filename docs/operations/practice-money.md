@@ -136,8 +136,9 @@ renewal does not move it. Past 30 days the old key's signature alone renews
 nothing: the reader confirms with the passkey once, as on a new phone, and
 that sign-in starts the next 30 days.
 
-The limits in force can be read without reading any row or setting value:
-`npx convex run practiceStore:limits` (an internal query) answers the key
+The limits in force can be read with no row read; the only setting it
+resolves is `PRACTICE_KEY_DAYS`: `npx convex run practiceStore:limits` (an
+internal query) answers the key
 life cap and the key life in force, the 30 days above, the new keys per day
 and the later grants per day, as numbers.
 
@@ -146,7 +147,8 @@ a request that is not a proven renewal of a renewable key is refused with
 `PRACTICE_NOT_RENEWABLE` ("This practice key was not renewed. Nothing
 changed."), and is never taken as a new key for a new phone. That covers no
 proof, a key already replaced, a key not due within a day, a key that ended
-more than `PRACTICE_KEY_DAYS` ago, and an unknown ledger clock. The refusal
+more than `PRACTICE_KEY_DAYS` ago, no passkey use within the 30 days above,
+and an unknown ledger clock. The refusal
 comes before the daily key limit, the passkey session rule, the fee and the
 rate windows, so it uses none of them. The quiet renewal at app open sends
 `renewOnly`; a press does not, and keeps the new-phone path. Without
