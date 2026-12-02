@@ -299,7 +299,8 @@ describe('a late ask sends nothing', () => {
     const asked = m.liveServices().grantGift({ devicePublicKey: KEY, sent })
     await new Promise((r) => setTimeout(r, 0))
     c.ready()
-    await new Promise((r) => setTimeout(r, 0))
+    // Held at the reader's key lock (frozen in the other tab).
+    await new Promise((r) => setTimeout(r, 50))
     // Another reader signs in on this browser meanwhile.
     await signedInAs('reader-2')
     thaw()
@@ -324,7 +325,8 @@ describe('a late ask sends nothing', () => {
       .grantGift({ devicePublicKey: KEY, sent, signal: run.signal })
     await new Promise((r) => setTimeout(r, 0))
     c.ready()
-    await new Promise((r) => setTimeout(r, 0))
+    // Held at the reader's key lock (frozen in the other tab).
+    await new Promise((r) => setTimeout(r, 50))
     // The flow's limit ends the run.
     run.abort()
     thaw()

@@ -690,6 +690,35 @@ describe('the waits and their races', () => {
     })
   })
 
+  it('a run that ended by its limit ends its asks and its key step too: their signal is aborted, so nothing they still wait on is sent', async () => {
+    const signals: AbortSignal[] = []
+    const r = rig({
+      deviceKey: vi.fn(async (input?: { signal?: AbortSignal }) => {
+        if (input?.signal) signals.push(input.signal)
+        return { publicKey: 'dev-1', extractable: false }
+      }),
+      grantGift: vi.fn((input: { signal?: AbortSignal }) => {
+        if (input.signal) signals.push(input.signal)
+        return new Promise<GiftResult>(() => {})
+      }),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    const during = signals.map((x) => x.aborted)
+    await vi.advanceTimersByTimeAsync(GRANT_ASK_LIMIT_MS + 30_000)
+    expect({
+      view: r.flow.get(),
+      during,
+      after: signals.map((x) => x.aborted),
+    }).toEqual({
+      view: { name: 'refused', reason: 'unanswered' },
+      during: [false, false],
+      after: [true, true],
+    })
+  })
+
   it('a key step with no answer (its reads held open): the run ends at the limit, not sent, with Try again, and no grant is asked', async () => {
     const grantGift = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
     const r = rig({
