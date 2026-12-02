@@ -169,39 +169,3 @@ export function settleReading(last: Reading | null, next: Reading): Reading {
     deviceCause: last.deviceCause,
   }
 }
-
-/**
- * What a sheet may say of the new key: `sentKeyState`, but only from a
- * completed read of this device that lists it. Anything else is `waiting`:
- * nothing is claimed.
- */
-export function readKeyState(
-  reading: Reading,
-  publicKey: string
-): 'on' | 'off' | 'waiting' {
-  // Not read, or a read that failed (reported as no storage): not known.
-  if (reading.device === null || reading.device === 'storage-unavailable')
-    return 'waiting'
-  const key = reading.keys.find((k) => k.publicKey?.toLowerCase() === publicKey)
-  if (!key) return 'waiting'
-  // This device tips with another approval: nothing is said of this one.
-  if (
-    !key.revoked &&
-    !key.retired &&
-    reading.device === 'ready' &&
-    reading.deviceKeyId !== key.keyId
-  )
-    return 'waiting'
-  return sentKeyState(reading, publicKey)
-}
-
-/**
- * Whether this device tips now with a working approval, by a completed
- * read: ready, on a key that is listed and neither turned off nor
- * replaced.
- */
-export function deviceTips(reading: Reading): boolean {
-  if (reading.device !== 'ready' || reading.deviceKeyId === null) return false
-  const key = reading.keys.find((k) => k.keyId === reading.deviceKeyId)
-  return !!key && !key.revoked && !key.retired
-}

@@ -3,7 +3,7 @@
  * replaces the value, a read in progress changes nothing.
  */
 import { describe, expect, it } from 'vitest'
-import { deviceTips, readKeyState, settleReading } from '@/lib/addMoney/devices'
+import { settleReading } from '@/lib/addMoney/devices'
 import type { DeviceKey, Reading } from '@/lib/addMoney/services'
 
 const key = (keyId: number, revoked = false): DeviceKey => ({
@@ -100,70 +100,5 @@ describe('settling, at its edges', () => {
       revoked: true,
       retired: true,
     })
-  })
-})
-
-describe('what a sheet may say of the new key', () => {
-  const sent = key(8).publicKey!
-
-  it('only from a completed read that lists it', () => {
-    // Held here and on chain, but this device's read has not finished.
-    expect(
-      readKeyState(
-        reading({ keys: [key(7), key(8)], device: null, deviceKeyId: null }),
-        sent
-      )
-    ).toBe('waiting')
-    // A completed read from before the key was listed.
-    expect(readKeyState(reading(), sent)).toBe('waiting')
-    // A completed read that lists it.
-    expect(
-      readKeyState(reading({ keys: [key(7), key(8)], deviceKeyId: 8 }), sent)
-    ).toBe('on')
-  })
-})
-
-describe('what a sheet may say, at its edges', () => {
-  const sent = key(8).publicKey!
-
-  it('says nothing of the new key while this device tips with another approval', () => {
-    expect(
-      readKeyState(reading({ keys: [key(7), key(8)], deviceKeyId: 7 }), sent)
-    ).toBe('waiting')
-  })
-
-  it('says nothing of it after a read that failed (reported as no storage)', () => {
-    expect(
-      readKeyState(
-        reading({
-          keys: [key(7), key(8)],
-          device: 'storage-unavailable',
-          deviceKeyId: null,
-        }),
-        sent
-      )
-    ).toBe('waiting')
-  })
-
-  it('says off when the new key itself is turned off', () => {
-    expect(
-      readKeyState(
-        reading({ keys: [key(7), key(8, true)], deviceKeyId: 7 }),
-        sent
-      )
-    ).toBe('off')
-  })
-})
-
-describe('whether this device tips now', () => {
-  it('only on a working key that is neither turned off nor replaced', () => {
-    expect(deviceTips(reading())).toBe(true)
-    expect(deviceTips(reading({ keys: [key(7, true)] }))).toBe(false)
-    expect(deviceTips(reading({ keys: [{ ...key(7), retired: true }] }))).toBe(
-      false
-    )
-    expect(deviceTips(reading({ device: 'none', deviceKeyId: null }))).toBe(
-      false
-    )
   })
 })

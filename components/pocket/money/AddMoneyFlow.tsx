@@ -18,14 +18,7 @@ import { shortAddress } from '@/lib/payments/format'
 import { amountOffer, type AmountOffer } from '@/lib/addMoney/amounts'
 import { consentFigures, keyUntilDate } from '@/lib/addMoney/consent'
 import { addOperation } from '@/lib/addMoney/operation'
-import {
-  isSender,
-  deviceTips,
-  readKeyState,
-  readerChanged,
-  sentKeyState,
-  type Sender,
-} from '@/lib/addMoney/devices'
+import { isSender, readerChanged, type Sender } from '@/lib/addMoney/devices'
 import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
 import { needsNewRequest } from '@/lib/addMoney/freshness'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
@@ -56,10 +49,13 @@ import {
   noKeyReviewLine,
   signingLine,
   smallestUnitLine,
-  addedToast,
-  quickTipsLine,
 } from '@/lib/addMoney/words'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
+import {
+  ADDED_WAIT_MS,
+  addedInput,
+  addedOutcome,
+} from '@/lib/addMoney/addedOutcome'
 import { useSettledReading } from '@/hooks/addMoney/useSettledReading'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { AmountStep } from './AmountStep'
@@ -424,53 +420,44 @@ export function AddMoneyFlow({
     entry === 'tip' && step.at === 'added' ? step.hash : null
   )
   const finished = useRef(false)
+  // This deposit's own receipt, for the reader and wallet that sent it.
+  const receiptIn =
+    entry === 'tip' &&
+    step.at === 'added' &&
+    !!reading &&
+    !!receipt &&
+    receipt.txHash === step.hash &&
+    receipt.address === step.sender.address &&
+    receipt.amount === step.amount &&
+    isSender(reading, step.sender)
+  // What the sheet says once added, from one place (`addedOutcome`): the
+  // line, the toast, the close and the wait.
+  const outcome =
+    step.at === 'added'
+      ? addedOutcome(
+          addedInput({
+            path: entry,
+            publicKey: step.publicKey,
+            known,
+            needCents: need?.cents ?? null,
+            receipt: receiptIn,
+            late: step.keyLate,
+          }),
+          {
+            amount: formatMoney(step.request.cents),
+            until: step.until,
+            tip: need ? formatMoney(need.cents, { short: true }) : null,
+          }
+        )
+      : null
   useEffect(() => {
-    if (entry !== 'tip' || step.at !== 'added' || !reading || !receipt) return
-    if (finished.current || left.current) return
-    const { sender } = step
-    if (
-      receipt.txHash !== step.hash ||
-      receipt.address !== sender.address ||
-      receipt.amount !== step.amount ||
-      reading.userId !== sender.userId ||
-      reading.address !== sender.address
-    )
-      return
-    // Quick tips are claimed only from a completed read of this device
-    // that lists the new key (`readKeyState`); else nothing is said of them.
-    const device = known ?? reading
-    const key = step.publicKey ? readKeyState(device, step.publicKey) : 'off'
-    if (key === 'waiting' && !step.keyLate) return
+    if (!outcome?.closes || finished.current || left.current) return
     finished.current = true
     left.current = true
     holdPresses(SELF_CLOSE_HOLD_MS, { keyboard: true })
     close()
-    // Ready to tip only when this device tips and the balance covers the
-    // tip; otherwise the tip it still cannot cover. The figure is this
-    // sheet's own reading, after this deposit (the tip bar also takes off
-    // this browser's tips not yet answered, so the two can differ by those).
-    const spendable =
-      reading.priceUsd !== null
-        ? baseUnitsToCents(BigInt(reading.available), reading.priceUsd)
-        : null
-    const covered =
-      need !== null && spendable !== null ? spendable >= need.cents : null
-    showToast({
-      ...addedToast(formatMoney(step.request.cents), {
-        quickTips: key === 'on' && step.until ? { until: step.until } : null,
-        // With quick tips, only when the new key is on; money only, when a
-        // completed read says this device tips.
-        ready:
-          covered === true &&
-          (key === 'on' || (!step.publicKey && deviceTips(device))),
-        short:
-          covered === false && need
-            ? formatMoney(need.cents, { short: true })
-            : null,
-      }),
-      tone: 'done',
-    })
-  }, [entry, step, reading, known, receipt, close, need])
+    if (outcome.toast) showToast({ ...outcome.toast, tone: 'done' })
+  }, [outcome, close])
   // Slow once, for the whole wait: from a tip the confirming line stays
   // through the receipt, so it is said once and never said again.
   const confirming =
@@ -487,22 +474,17 @@ export function AddMoneyFlow({
     )
     return () => clearTimeout(timer)
   }, [confirming, slow])
-  // This device's read of the new key that does not land: after a while
-  // the sheet stops saying quick tips are a moment away.
-  const keyWaiting =
-    step.at === 'added' &&
-    !!step.publicKey &&
-    !step.keyLate &&
-    !!known &&
-    sentKeyState(known, step.publicKey) === 'waiting'
+  // The wait, while the outcome can still change by itself: the same
+  // function decides (`addedOutcome`).
+  const waiting = !!outcome?.waiting
   useEffect(() => {
-    if (!keyWaiting) return
+    if (!waiting) return
     const timer = setTimeout(
       () => setStep((s) => (s.at === 'added' ? { ...s, keyLate: true } : s)),
-      SLOW_MS
+      ADDED_WAIT_MS
     )
     return () => clearTimeout(timer)
-  }, [keyWaiting])
+  }, [waiting])
 
   // The review to return to after a wallet is connected for it.
   const lastReview = useRef<Extract<Step, { at: 'review' }> | null>(null)
@@ -638,18 +620,7 @@ export function AddMoneyFlow({
     ? formatUntil(new Date(reading.priceAt))
     : null
 
-  const quickTipsText =
-    step.at === 'added' && step.until && step.publicKey
-      ? quickTipsLine(
-          known ? readKeyState(known, step.publicKey) : 'waiting',
-          step.until,
-          // After a while with no completed read that shows the new key on
-          // or off: nothing is claimed.
-          step.keyLate ? 'unknown' : 'waiting',
-          // An earlier approval that still works: the new one is named.
-          !!known && deviceTips(known)
-        )
-      : null
+  const quickTipsText = outcome?.line ?? null
   let body: ReactNode = null
   if (step.at === 'checking' || (step.at === 'amount' && !offer)) {
     body = (
