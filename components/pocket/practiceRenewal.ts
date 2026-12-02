@@ -1,16 +1,31 @@
 import { useEffect } from 'react'
+import { paymentsStore } from '@/lib/payments/store'
 import type { BalanceView } from '@/lib/pocket/types'
 
+/** The renewal's code, only with the first tip on: the switch is a build
+ * constant, so with it off this is `null` and the import is not built in. */
+const loadRenewal =
+  process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
+    ? () => import('@/shell/firstTipBar')
+    : null
+
 /**
- * Keeps practice money's key on this phone live while Balance is read
- * (`renewPracticeKeyQuietly`, shell/firstTipBar.ts), as the app does when
- * it opens signed in (shell/QuietRenewal.tsx): once per visit and reader,
- * for a reader whose practice money started while grants are on.
- * It never prompts, shows nothing and never throws, so Balance says nothing
- * about it: an ask for the key lives in the first-tip sheet, on a press.
- * Its own checks (a key this browser held, and at most once every 10
- * minutes for each reader) are inside it. In a build without the first tip
- * the call and its code are left out; Balance reads the same either way.
+ * Asks for a quiet renewal of this browser's testnet practice key while
+ * Balance is read (`renewPracticeKeyQuietly`, shell/firstTipBar.ts), as the
+ * app does when it opens signed in (shell/QuietRenewal.tsx). It asks for a
+ * reader whose practice money started while grants are on, and only if the
+ * session token still names that reader once the code has loaded.
+ *
+ * It asks each time Balance mounts and each time the reader becomes due
+ * again (the balance read again, another reader). The renewal itself limits
+ * what is sent: in each tab, one at a time for a reader, and none within 10
+ * minutes of the last one for the same reader, unless one for another reader
+ * ran in between. When this browser holds the reader's practice key and it
+ * has ended or ends within a day, the renewal makes (or reuses) a device
+ * key, has the old key sign a renewal message and sends it to the server,
+ * which registers the new key with one Stellar testnet transaction.
+ * Otherwise it sends at most two queries, or nothing. No prompt, no words,
+ * no money moved; a refusal changes nothing now.
  */
 export function usePracticeKeyRenewal(
   balance: BalanceView,
@@ -22,10 +37,12 @@ export function usePracticeKeyRenewal(
     balance.practice?.started === true &&
     balance.practice.grantsOn
   useEffect(() => {
-    if (process.env.NEXT_PUBLIC_FIRST_TIP !== 'passkey') return
-    if (!due || !owner) return
-    void import('@/shell/firstTipBar')
-      .then((m) => m.renewPracticeKeyQuietly())
+    if (!loadRenewal || !due || !owner) return
+    void loadRenewal()
+      .then((m) => {
+        // The token may name another reader by now: then this asks nothing.
+        if (paymentsStore.bound(owner)) m.renewPracticeKeyQuietly()
+      })
       .catch(() => {
         // Nothing to say: the next press is the fallback.
       })
