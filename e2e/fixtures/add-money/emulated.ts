@@ -482,6 +482,10 @@ export const emulatedServices: AddMoneyServices = {
       failNextPoll = true
       return `tx-${xdr}`
     }
+    // A key made on a device with no working key reads as pending until the
+    // server lists it, as the live device read does.
+    if (prepared.key && reading.device !== 'ready')
+      set({ device: 'pending', deviceKeyId: null })
     // The indexer reads it back a moment later (or much later with ?slow),
     // unless the test withholds it.
     const hash = `tx-${xdr}`

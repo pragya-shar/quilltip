@@ -10,7 +10,9 @@ import { baseUnitsToCents, formatMoney } from '@/lib/payments/money'
 import type { Money } from '@/lib/payments/types'
 import { consentFigures } from '@/lib/addMoney/consent'
 import { quickTipsOperation } from '@/lib/addMoney/operation'
-import { isSender, readerChanged, sentKeyState } from '@/lib/addMoney/devices'
+import { isSender, readerChanged } from '@/lib/addMoney/devices'
+import { addedInput, keyNews } from '@/lib/addMoney/addedOutcome'
+import { useSettledReading } from '@/hooks/addMoney/useSettledReading'
 import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
 import { needsNewRequest } from '@/lib/addMoney/freshness'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
@@ -25,6 +27,7 @@ import {
 } from '@/lib/addMoney/services'
 import {
   NOTHING_SET_UP,
+  NEW_APPROVAL_NOT_ON,
   QUICK_TIPS_NOT_ON,
   QUICK_TIPS_DEFINITION,
   quickTipsOnToast,
@@ -91,6 +94,8 @@ export function QuickTipsFlow({
   close: () => void
 }) {
   const reading = services.useReading()
+  // This device's quick tips as last read (`settleReading`).
+  const known = useSettledReading(reading)
   const [step, setStep] = useState<Step>({ at: 'checking' })
   const [connection, setConnection] = useState<WalletConnection | null>(() =>
     services.connection()
@@ -207,13 +212,27 @@ export function QuickTipsFlow({
       retired.current = true
       void services.retireAfterBind(step.sender.address)
     }
-    const state = sentKeyState(reading, key.publicKey)
-    if (state === 'waiting') return
+    // The same state as Add money (`keyNews`): a claim only from a
+    // completed read of this device.
+    const input = addedInput({
+      path: tip ? 'tip' : 'balance',
+      publicKey: key.publicKey,
+      known: known ?? reading,
+      needCents: null,
+      receipt: true,
+      late: false,
+    })
+    const news = keyNews(input)
+    if (news === 'pending' || news === 'unknown') return
     finished.current = true
-    if (state === 'off') {
+    if (news === 'off') {
       setStep({
         at: 'problem',
-        view: { body: QUICK_TIPS_NOT_ON, action: 'try-again' },
+        // Another approval works here: asking for a second would not help.
+        view:
+          input.device === 'tips-other'
+            ? { body: NEW_APPROVAL_NOT_ON, action: 'none' }
+            : { body: QUICK_TIPS_NOT_ON, action: 'try-again' },
       })
       return
     }
@@ -227,7 +246,7 @@ export function QuickTipsFlow({
       close()
       showToast({ ...quickTipsOnToast(until), tone: 'done' })
     } else setStep({ at: 'done', until })
-  }, [step, reading, services, tip, close])
+  }, [step, reading, known, services, tip, close])
   // Another reader, or nobody, signed in while quick tips are set up: the
   // set-up was not theirs, so the sheet ends with nothing said.
   useEffect(() => {

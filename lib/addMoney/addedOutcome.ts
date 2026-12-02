@@ -11,6 +11,7 @@
 import { baseUnitsToCents } from '@/lib/payments/money'
 import type { Reading } from './services'
 import {
+  CHECKING_DEVICE,
   NEW_APPROVAL_LATE,
   NEW_APPROVAL_NOT_ON,
   NEW_APPROVAL_SOON,
@@ -50,7 +51,8 @@ export type AddedInput = {
 }
 
 export type AddedOutcome = {
-  /** The quick tips line in the sheet (from Balance), or none. */
+  /** The line in the sheet: from Balance, the quick tips line; from a
+   * tip, while it waits after the receipt, what it waits for. Or none. */
   line: string | null
   /** The toast as the sheet closes (from a tip), or none. */
   toast: { title: string; description: string } | null
@@ -61,9 +63,13 @@ export type AddedOutcome = {
 }
 
 /** What a completed read says of the new key. */
-type KeyNews = 'on' | 'off' | 'pending' | 'unknown'
+export type KeyNews = 'on' | 'off' | 'pending' | 'unknown'
 
-function keyNews(input: AddedInput): KeyNews {
+/** What a completed read of this device says of the new key: the one
+ * place the sheets decide it (Add money and quick tips). */
+export function keyNews(
+  input: Pick<AddedInput, 'signed' | 'newKey' | 'device'>
+): KeyNews {
   if (input.signed === 'money') return 'unknown'
   if (input.device === 'not-read' || input.device === 'read-failed')
     return 'unknown'
@@ -107,11 +113,12 @@ export function addedOutcome(
   let toast: AddedOutcome['toast'] = null
   if (closes) {
     const on = news === 'on' && words.until !== null
-    // Money only: this device tips with its own approval, with room left.
+    // This device tips, with room left on the approval it tips with: its
+    // own (money only) or the new one (a new key's limit is the balance
+    // after, at most $50, so it can be below the tip).
     const tipsHere =
-      input.signed === 'money'
-        ? input.device === 'tips-other' && input.room !== 'short'
-        : on
+      (input.signed === 'money' ? input.device === 'tips-other' : on) &&
+      input.room !== 'short'
     toast = addedToast(words.amount, {
       quickTips: on ? { until: words.until! } : null,
       ready: input.balance === 'covers' && tipsHere,
@@ -125,6 +132,16 @@ export function addedOutcome(
     (input.path === 'tip'
       ? input.receipt && !closes
       : input.signed === 'money-and-key' && news === 'pending')
+
+  // From a tip, while it waits after the receipt: what it waits for, not
+  // the network (the deposit is in).
+  if (input.path === 'tip' && waiting)
+    line =
+      news === 'pending'
+        ? earlierWorks
+          ? NEW_APPROVAL_SOON
+          : QUICK_TIPS_SOON
+        : CHECKING_DEVICE
   return { line, toast, closes, waiting }
 }
 
@@ -155,8 +172,10 @@ export function addedInput(args: {
   let device: AddedInput['device'] = 'not-read'
   if (known && known.device !== null) {
     if (known.device === 'storage-unavailable') device = 'read-failed'
-    else if (known.device === 'pending' || known.device === 'unchecked')
-      device = 'not-read'
+    // A key made here and not listed yet: a completed read, and this
+    // device does not tip yet.
+    else if (known.device === 'pending') device = 'no-tip'
+    else if (known.device === 'unchecked') device = 'not-read'
     else if (known.device === 'ready' && known.deviceKeyId !== null) {
       const working = known.keys.find((k) => k.keyId === known.deviceKeyId)
       if (!working || working.revoked || working.retired) device = 'no-tip'

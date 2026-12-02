@@ -332,6 +332,9 @@ export function noKeyReviewLine(cause: 'no-lock' | 'no-storage'): string {
   return `${noKeyHere(cause)} Adding money works as usual.`
 }
 
+/** This device is being read (or read again). */
+export const CHECKING_DEVICE = 'Checking this device with Stellar testnet.'
+
 /** The balance sheet's quick tips line. */
 export function balanceQuickTipsLine(
   state:
@@ -348,7 +351,7 @@ export function balanceQuickTipsLine(
     case 'needs-setup':
       return `Quick tips are not set up on this device. ${QUICK_TIPS_DEFINITION}`
     case 'checking':
-      return 'Checking this device with Stellar testnet.'
+      return CHECKING_DEVICE
     case 'unavailable':
       return noKeyHere(state.cause)
   }

@@ -1,6 +1,12 @@
 /**
  * Add money, once added: every combination of the state, against four
  * properties of what the sheet then says (`addedOutcome`).
+ *
+ * The properties are checked against the faults they exist to catch:
+ * `node scripts/add-money/added-outcome-mutations.mjs` puts each earlier
+ * fault back into the function in turn (a stuck "in a moment", "not on"
+ * beside a working approval, "not on yet" from a read before the deposit,
+ * and more) and expects this file to fail for each.
  */
 import { describe, expect, it } from 'vitest'
 import {
@@ -10,6 +16,14 @@ import {
   type AddedOutcome,
 } from '@/lib/addMoney/addedOutcome'
 import type { DeviceKey, Reading } from '@/lib/addMoney/services'
+import {
+  NEW_APPROVAL_LATE,
+  NEW_APPROVAL_NOT_ON,
+  NEW_APPROVAL_SOON,
+  QUICK_TIPS_LATE,
+  QUICK_TIPS_OFF_HERE,
+  QUICK_TIPS_SOON,
+} from '@/lib/addMoney/words'
 
 const VALUES = {
   path: ['balance', 'tip'],
@@ -45,6 +59,16 @@ const said = (o: AddedOutcome) =>
   )
 const completedRead = (i: AddedInput) =>
   i.device !== 'not-read' && i.device !== 'read-failed'
+const QUICK_TIPS_SENTENCES: string[] = [
+  QUICK_TIPS_SOON,
+  QUICK_TIPS_LATE,
+  QUICK_TIPS_OFF_HERE,
+]
+const NEW_APPROVAL_SENTENCES: string[] = [
+  NEW_APPROVAL_SOON,
+  NEW_APPROVAL_LATE,
+  NEW_APPROVAL_NOT_ON,
+]
 
 describe('every combination of the state once added', () => {
   it('covers the whole table', () => {
@@ -53,53 +77,78 @@ describe('every combination of the state once added', () => {
 
   it('has an outcome', () => {
     for (const { input, outcome } of TABLE) {
-      expect(outcome, JSON.stringify(input)).toEqual(
+      const at = JSON.stringify(input)
+      expect(outcome, at).toEqual(
         expect.objectContaining({
           closes: expect.any(Boolean),
           waiting: expect.any(Boolean),
         })
       )
       // A toast only as the sheet closes, and only from a tip.
-      expect(outcome.toast !== null, JSON.stringify(input)).toBe(outcome.closes)
-      if (outcome.closes) expect(input.path).toBe('tip')
-      // A line only from Balance.
-      if (outcome.line !== null) expect(input.path).toBe('balance')
+      expect(outcome.toast !== null, at).toBe(outcome.closes)
+      if (outcome.closes) expect(input.path, at).toBe('tip')
+      // From a tip, a line only while it waits after the receipt.
+      if (outcome.line !== null && input.path === 'tip') {
+        expect(input.receipt, at).toBe(true)
+        expect(outcome.waiting, at).toBe(true)
+      }
     }
   })
 
-  it('never waits past the wait without a final word', () => {
+  it('never waits past the wait without a final word, and never says it waits without waiting', () => {
     for (const { input, outcome } of TABLE) {
       const at = JSON.stringify(input)
-      if (input.late) expect(outcome.waiting, at).toBe(false)
-      // From a tip with its receipt in, the sheet has closed once late.
-      if (input.late && input.path === 'tip' && input.receipt)
-        expect(outcome.closes, at).toBe(true)
-      // From Balance once late, no line still says a moment away.
-      if (input.late && outcome.line)
-        expect(outcome.line, at).not.toMatch(/in a moment/)
+      if (input.late) {
+        expect(outcome.waiting, at).toBe(false)
+        // From a tip with its receipt in, the sheet has closed once late.
+        if (input.path === 'tip' && input.receipt)
+          expect(outcome.closes, at).toBe(true)
+        // No line still says a moment away.
+        if (outcome.line) expect(outcome.line, at).not.toMatch(/in a moment/)
+      } else {
+        // `late` is set only by the timer, which runs only while the
+        // outcome waits: whatever promises a change must be waiting.
+        if (outcome.line && /in a moment/.test(outcome.line))
+          expect(outcome.waiting, at).toBe(true)
+        if (input.path === 'tip' && input.receipt && !outcome.closes)
+          expect(outcome.waiting, at).toBe(true)
+      }
     }
   })
 
-  it('says quick tips are on or off only from a completed read', () => {
-    const claim =
-      /(quick tips are (not )?on|approval is not on|quick tips stay on)/i
+  it('says quick tips are on or off only from a completed read, for this device as it is', () => {
     for (const { input, outcome } of TABLE) {
       for (const sentence of said(outcome)) {
-        if (!claim.test(sentence)) continue
         const at = `${JSON.stringify(input)}: ${sentence}`
-        expect(completedRead(input), at).toBe(true)
-        expect(input.signed, at).toBe('money-and-key')
+        const quickTips = QUICK_TIPS_SENTENCES.includes(sentence)
+        const newApproval = NEW_APPROVAL_SENTENCES.includes(sentence)
+        // The quick tips sentences only where no other approval works
+        // here; the new-approval ones only where one does.
+        if (quickTips) expect(input.device, at).not.toBe('tips-other')
+        if (newApproval) expect(input.device, at).toBe('tips-other')
+        if (quickTips || newApproval || /quick tips are on/i.test(sentence)) {
+          expect(input.signed, at).toBe('money-and-key')
+          // Anything but "checking": from a completed read only.
+          expect(completedRead(input), at).toBe(true)
+        }
+        // "Not on" only for a key the server lists.
+        if (
+          sentence === QUICK_TIPS_OFF_HERE ||
+          sentence === NEW_APPROVAL_NOT_ON
+        )
+          expect(input.newKey, at).not.toBe('not-listed')
         if (/quick tips are on/i.test(sentence)) {
           expect(input.newKey, at).toBe('on')
           expect(input.device, at).toBe('tips-new')
         }
       }
-      // "Ready to tip" only where this device tips, by a completed read.
+      // "Ready to tip" only where this device tips, with room on the
+      // approval it tips with, and the balance covers the tip.
       if (said(outcome).some((s) => /ready to tip/i.test(s))) {
         const at = JSON.stringify(input)
         expect(input.balance, at).toBe('covers')
-        expect(['tips-new', 'tips-other']).toContain(input.device)
-        if (input.signed === 'money') expect(input.room).not.toBe('short')
+        expect(['tips-new', 'tips-other'], at).toContain(input.device)
+        expect(input.room, at).not.toBe('short')
       }
     }
   })
@@ -108,8 +157,11 @@ describe('every combination of the state once added', () => {
     for (const { input, outcome } of TABLE) {
       const at = JSON.stringify(input)
       for (const sentence of said(outcome)) {
+        // "No tip was sent." is the one sentence about sending; once it is
+        // taken out, nothing may speak of a tip or money being sent.
+        const rest = sentence.replace(/No tip was sent\./g, '')
+        expect(rest, at).not.toMatch(/\bsent\b|\bsending\b|tipped/i)
         expect(sentence, at).not.toMatch(/nothing was (sent|signed)/i)
-        expect(sentence, at).not.toMatch(/tip (was )?sent(?!\.$)|tipped/i)
       }
       if (outcome.toast) {
         // Money added: only after this deposit's own receipt.
