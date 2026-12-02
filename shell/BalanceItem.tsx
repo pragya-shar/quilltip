@@ -9,16 +9,14 @@ import {
 } from 'react'
 import { canTakeFocus } from '@/system/focusRescue'
 import { Icon } from '@/system/components/Icon'
-import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { BalanceIcon } from '@/system/icons'
-import { figureState, spokenValue } from '@/system/money/figure'
 import { useBalanceReading } from './balance'
 import { POCKET } from './navigation'
 import { warmPocket } from './pocket/loadPocket'
 import { warmPocketFrame } from './pocket/pocketFrame'
 import { hasAuthToken } from './prePaint'
 import { applySessionMarker, createMarkerSync } from './sessionMarker'
-import { openSignIn } from './signIn'
+import { openSignIn } from './openSignIn'
 import { sheetStack } from './sheetStack'
 import { useSheets } from './useSheets'
 
@@ -41,6 +39,24 @@ import { useSheets } from './useSheets'
  * A screen reader hears "Balance, about 18 dollars 40. Open balance".
  */
 const noSubscribe = () => () => {}
+
+/**
+ * The amount's code (the figure and its spoken words): loaded once the
+ * person is signed in, never for a visitor, who sees "Sign in". A signed-in
+ * item says "Balance" until the payments engine has an amount, which comes
+ * later than this.
+ */
+type Money = typeof import('./balanceFigure')
+let money: Money | null = null
+let loadingMoney: Promise<Money> | null = null
+const loadMoney = () =>
+  (loadingMoney ??= import('./balanceFigure').then(
+    (module) => (money = module),
+    (error: unknown) => {
+      loadingMoney = null
+      throw error
+    }
+  ))
 const tokenHeld = () => {
   try {
     return hasAuthToken(window.localStorage)
@@ -51,6 +67,22 @@ const tokenHeld = () => {
 
 export function BalanceItem({ className }: { className: string }) {
   const reading = useBalanceReading()
+  const [figure, setFigure] = useState<Money | null>(money)
+  useEffect(() => {
+    if (figure || reading.auth !== 'signed-in') return
+    let live = true
+    loadMoney().then(
+      (module) => {
+        if (live) setFigure(module)
+      },
+      // Not loaded: the item keeps saying "Balance"; the next answer of
+      // auth asks again.
+      () => {}
+    )
+    return () => {
+      live = false
+    }
+  }, [figure, reading.auth])
   // While auth loads: a held session token means the person is almost
   // surely signed in, so a press opens the balance (it waits there,
   // neutral) instead of following the sign-in link. False on the server and
@@ -92,13 +124,13 @@ export function BalanceItem({ className }: { className: string }) {
   const unknown = reading.auth === 'loading'
   const signedOut = reading.auth === 'signed-out'
   const state =
-    reading.auth === 'signed-in' && reading.status === 'ready'
-      ? figureState(reading.available)
+    figure && reading.auth === 'signed-in' && reading.status === 'ready'
+      ? figure.figureState(reading.available)
       : null
   const parts = state?.kind === 'value' ? state.parts : null
   const words =
-    parts && reading.auth === 'signed-in' && reading.available
-      ? spokenValue(reading.available)
+    figure && parts && reading.auth === 'signed-in' && reading.available
+      ? figure.spokenValue(reading.available)
       : null
   const label = words
     ? `Balance, ${words}. Open balance`
@@ -160,9 +192,9 @@ export function BalanceItem({ className }: { className: string }) {
       >
         <Icon icon={BalanceIcon} size={24} />
         <span className="qt-nav__label qt-balance-slot">
-          {parts ? (
+          {figure && parts ? (
             <span aria-hidden="true">
-              <MoneyFigure value={reading.available} size="s" />
+              <figure.MoneyFigure value={reading.available} size="s" />
             </span>
           ) : (
             'Balance'

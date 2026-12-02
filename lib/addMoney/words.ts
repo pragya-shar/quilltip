@@ -52,6 +52,54 @@ export const MONEY_ONLY_LINE =
 export const NOTHING_ADDED = 'Nothing was added, and nothing was sent.'
 export const NOTHING_SET_UP = 'Nothing was set up, and nothing was sent.'
 
+/**
+ * The toast when money added from a tip is in the balance and the sheet
+ * closes over the tip. `amount` is the figure as shown ("≈" when it is
+ * converted); `quickTipsUntil` when quick tips were set up with it.
+ */
+export function addedToast(
+  amount: string,
+  quickTipsUntil: string | null,
+  /** This device can tip now (it needs no set-up first). */
+  canTip: boolean
+): { title: string; description: string } {
+  return {
+    title: `${amount} added`,
+    description: quickTipsUntil
+      ? `Quick tips are on until ${quickTipsUntil}. Nothing was sent.`
+      : canTip
+        ? 'Ready to tip. Nothing was sent.'
+        : 'Nothing was sent.',
+  }
+}
+
+/** A set-up was confirmed, and its approval is not this device's working
+ * one (turned off meanwhile, or replaced): never "on". */
+/** Add money, once added: what quick tips do on this device now. */
+export function quickTipsLine(
+  state: 'on' | 'off' | 'waiting',
+  until: string
+): string {
+  if (state === 'on') return `Quick tips are on for this device until ${until}.`
+  if (state === 'waiting')
+    return 'Quick tips turn on for this device in a moment.'
+  return 'Quick tips did not turn on for this device.'
+}
+
+export const QUICK_TIPS_NOT_ON =
+  'Quick tips did not turn on for this device. Nothing was sent.'
+
+/** The toast when quick tips are on and the sheet closes over the tip. */
+export function quickTipsOnToast(until: string): {
+  title: string
+  description: string
+} {
+  return {
+    title: 'Quick tips are on',
+    description: `Until ${until}. Nothing was sent.`,
+  }
+}
+
 /** "Fri 4 Dec, 14:20" in the reader's time zone. */
 export function formatUntil(date: Date, timeZone?: string): string {
   const parts = new Intl.DateTimeFormat('en-GB', {

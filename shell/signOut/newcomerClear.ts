@@ -16,6 +16,8 @@ export async function clearNewcomer(): Promise<void> {
   // A first tip under way belongs to the account that signs out: its hold
   // ends, and nothing of it reaches the next person.
   store.firstTipWriter.set({ phase: 'idle' })
+  // A reloaded page's "on its way" and its record were this reader's.
+  store.endGiftWait()
   // The page's first-tip flow (a refusal, a passkey, an account) belongs to
   // that account too: the next person starts afresh.
   flow.resetPageFlow()

@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { tipIntent } from '@/lib/auth/intent'
-import { firstTipWriter } from '@/shell/firstTip'
+import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import { firstTipTitle } from '@/components/newcomer/title'
 import {
   NewcomerError,
@@ -379,6 +379,201 @@ describe('true words on every view', () => {
     expect(text(el)).not.toContain('passkey')
   })
 
+  it('after a reload left the account without its grant: the signed-in start asks the grant once, opens no passkey prompt, and readies the tip', async () => {
+    createPasskey.mockClear()
+    signInWithPasskey.mockClear()
+    const grants = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
+    answer.grantGift = grants
+    const el = await show(100, { signedIn: true })
+    const press = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Get $5 and tip $1'
+    )!
+    await act(async () => press.click())
+    await settle()
+    expect({
+      grants: grants.mock.calls.length,
+      passkeysMade: createPasskey.mock.calls.length,
+      signIns: signInWithPasskey.mock.calls.length,
+      tip: firstTip.get().phase,
+    }).toEqual({ grants: 1, passkeysMade: 0, signIns: 0, tip: 'ready' })
+  })
+
+  /** A signed-in start from a reloaded page whose record named the passkey
+   * that made the account, for the reader signed in as `user`. */
+  async function signedInStartAs(user: string, credentialFor = user) {
+    const { paymentsStore } = await import('@/lib/payments/store')
+    const { firstTipWriter } = await import('@/shell/firstTip')
+    paymentsStore.setSession(`${user}|s1`)
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    vi.spyOn(firstTipWriter, 'unaskedCredential').mockReturnValue({
+      credentialId: 'cred-a',
+      user: credentialFor,
+    })
+    const ready = vi.fn()
+    services.readySignIn = ready
+    signInWithPasskey.mockClear()
+    createPasskey.mockClear()
+    const el = await show(100, { signedIn: true })
+    const tap = async (label: string) => {
+      const b = [...el.querySelectorAll('button')].find(
+        (x) => x.textContent?.trim() === label
+      )!
+      await act(async () => b.click())
+      await settle()
+    }
+    return { el, tap, ready }
+  }
+
+  it('a signed-in start told to sign in again: "Sign in and tip" signs in with the passkey that made this account, then asks the grant once more', async () => {
+    let asks = 0
+    answer.grantGift = async (): Promise<GiftResult> =>
+      ++asks === 1 ? { ok: false, reason: 'sign-in-again' } : { ok: true }
+    answer.signIn = async () =>
+      ({ account: 'cred-a', user: 'user-a' }) as { account: string }
+    try {
+      const { el, tap, ready } = await signedInStartAs('user-a')
+      await tap('Get $5 and tip $1')
+      const offered = buttons(el)
+      const prepared = ready.mock.calls.map((c) => c[0])
+      await tap('Sign in and tip $1')
+      expect({
+        offered,
+        prepared,
+        signIns: signInWithPasskey.mock.calls.map((c) => c[0]),
+        asks,
+        passkeysMade: createPasskey.mock.calls.length,
+        tip: firstTip.get().phase,
+      }).toEqual({
+        offered: ['Sign in and tip $1', 'Keep reading'],
+        prepared: ['cred-a'],
+        signIns: [{ passkey: { lost: 'cred-a' } }],
+        asks: 2,
+        passkeysMade: 0,
+        tip: 'ready',
+      })
+    } finally {
+      delete services.readySignIn
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('signed in as another account at "Sign in and tip": nothing is asked or sent, it says so, and what was kept for the first reader goes', async () => {
+    let asks = 0
+    answer.grantGift = async (): Promise<GiftResult> => {
+      asks += 1
+      return { ok: false, reason: 'sign-in-again' }
+    }
+    answer.signIn = async () =>
+      ({ account: 'cred-c', user: 'user-c' }) as { account: string }
+    const forget = vi.spyOn(services, 'forgetGiftKey')
+    try {
+      const { el, tap } = await signedInStartAs('user-a')
+      await tap('Get $5 and tip $1')
+      await tap('Sign in and tip $1')
+      expect({
+        asks,
+        notice: notice(el),
+        offered: buttons(el),
+        forgot: forget.mock.calls.length,
+        tip: firstTip.get().phase,
+      }).toEqual({
+        asks: 1,
+        notice: 'You signed in as another account. Nothing was sent.',
+        offered: ['Keep reading'],
+        forgot: 1,
+        tip: 'refused',
+      })
+    } finally {
+      delete services.readySignIn
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('the passkey a reloaded page kept for another reader is never offered: no "Sign in and tip", and nothing is asked again', async () => {
+    let asks = 0
+    answer.grantGift = async (): Promise<GiftResult> => {
+      asks += 1
+      return { ok: false, reason: 'sign-in-again' }
+    }
+    try {
+      const { el, tap, ready } = await signedInStartAs('user-a', 'user-b')
+      await tap('Get $5 and tip $1')
+      expect({
+        offered: buttons(el),
+        prepared: ready.mock.calls.length,
+        signIns: signInWithPasskey.mock.calls.length,
+        asks,
+      }).toEqual({
+        offered: ['Keep reading'],
+        prepared: 0,
+        signIns: 0,
+        asks: 1,
+      })
+    } finally {
+      delete services.readySignIn
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('after "signed in as another account": its own title, Try again does nothing, and the account now signed in starts its own first tip at its next open', async () => {
+    let asks = 0
+    answer.grantGift = async (): Promise<GiftResult> =>
+      ++asks === 1 ? { ok: false, reason: 'sign-in-again' } : { ok: true }
+    // A sign-in that names no reader counts as another account.
+    answer.signIn = async () => ({ account: 'cred-a' })
+    try {
+      const { el, tap } = await signedInStartAs('user-a')
+      await tap('Get $5 and tip $1')
+      await tap('Sign in and tip $1')
+      const title = el.querySelector('h3')?.textContent
+      const flow = pageFlow(services)
+      await act(async () => flow.retry())
+      await settle()
+      const asksAfterRetry = asks
+      // The account now signed in opens the sheet again.
+      await act(async () =>
+        flow.open(intentOf(100) as never, { signedIn: true })
+      )
+      await settle()
+      expect({
+        title,
+        asksAfterRetry,
+        reopened: el.querySelector('[data-view]')?.getAttribute('data-view'),
+        offered: buttons(el),
+      }).toEqual({
+        title: 'Signed in as another account',
+        asksAfterRetry: 1,
+        reopened: 'start',
+        offered: expect.arrayContaining(['Get $5 and tip $1']),
+      })
+    } finally {
+      delete services.readySignIn
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('a signed-in start told to sign in again, with no way to sign in here: no "Sign in and tip", and nothing is asked again', async () => {
+    let asks = 0
+    answer.grantGift = async (): Promise<GiftResult> => {
+      asks += 1
+      return { ok: false, reason: 'sign-in-again' }
+    }
+    delete services.signInAnyPasskey
+    const el = await show(100, { signedIn: true })
+    const press = [...el.querySelectorAll('button')].find(
+      (x) => x.textContent?.trim() === 'Get $5 and tip $1'
+    )!
+    await act(async () => press.click())
+    await settle()
+    const flow = pageFlow(services)
+    await act(async () => flow.retry())
+    await settle()
+    expect({ offered: buttons(el), asks }).toEqual({
+      offered: ['Keep reading'],
+      asks: 1,
+    })
+  })
+
   it('Try again after an unknown outcome signs in, and says so on the button', async () => {
     answer.openAccount = () => Promise.reject(new NewcomerError('network'))
     // The sheet loads its services once: the sign-in joins them here.
@@ -727,6 +922,37 @@ describe('recovery: the system passkey sheet closed while the account is known',
     })
   })
 
+  it('Try again before its challenge arrived: the same view and words, and the next tap signs in', async () => {
+    const { el } = await closedInRecovery()
+    const before = { notice: notice(el), buttons: buttons(el) }
+    answer.signIn = () => Promise.reject(new NewcomerError('not-ready'))
+    const tryAgain = () =>
+      [...el.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Try again'
+      )!
+    await act(async () => tryAgain().click())
+    await settle()
+    const early = {
+      view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+      notice: notice(el),
+      buttons: buttons(el),
+    }
+    answer.signIn = async () => ({ account: 'a' })
+    await act(async () => tryAgain().click())
+    await settle()
+    expect({
+      early,
+      notConfirmed: /not confirmed/.test(early.notice),
+      signIns: signInWithPasskey.mock.calls.length,
+      passkeysMade: createPasskey.mock.calls.length,
+    }).toEqual({
+      early: { view: 'account-elsewhere', ...before },
+      notConfirmed: false,
+      signIns: 3,
+      passkeysMade: 1,
+    })
+  })
+
   it('Sign in with a passkey opens sign-in, never the create-account form', async () => {
     answer.nearby = true
     const { el } = await closedInRecovery()
@@ -738,5 +964,97 @@ describe('recovery: the system passkey sheet closed while the account is known',
     await act(async () => button.click())
     expect(opened.mock.calls.at(-1)?.[1]).toMatchObject({ mode: 'sign-in' })
     opened.mockRestore()
+  })
+
+  it('Sign in with a passkey opens the passkey prompt inside its tap, with no form first, and the tip goes on', async () => {
+    answer.nearby = true
+    const { el } = await closedInRecovery()
+    const { sheetStack } = await import('@/shell/sheetStack')
+    const opened = vi.spyOn(sheetStack, 'open')
+    const anyPasskey = vi.fn(async () => ({ account: 'a' }))
+    const grants = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
+    services.signInAnyPasskey = anyPasskey
+    answer.grantGift = grants
+    try {
+      const button = [...el.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Sign in with a passkey'
+      )!
+      let inTap = -1
+      await act(async () => {
+        button.click()
+        inTap = anyPasskey.mock.calls.length
+      })
+      await settle()
+      expect({
+        inTap,
+        signInSheets: opened.mock.calls.filter((c) => c[0] === 'sign-in')
+          .length,
+        passkeysMade: createPasskey.mock.calls.length,
+        grants: grants.mock.calls.length,
+      }).toEqual({ inTap: 1, signInSheets: 0, passkeysMade: 1, grants: 1 })
+    } finally {
+      delete services.signInAnyPasskey
+      opened.mockRestore()
+    }
+  })
+
+  it('Sign in with a passkey closed, or its challenge not here yet: the same view and words', async () => {
+    answer.nearby = true
+    const { el } = await closedInRecovery()
+    const before = { notice: notice(el), buttons: buttons(el) }
+    const seen: unknown[] = []
+    for (const kind of ['cancelled', 'not-ready'] as const) {
+      services.signInAnyPasskey = () => Promise.reject(new NewcomerError(kind))
+      try {
+        const button = [...el.querySelectorAll('button')].find(
+          (b) => b.textContent?.trim() === 'Sign in with a passkey'
+        )!
+        await act(async () => button.click())
+        await settle()
+        seen.push({
+          view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+          notice: notice(el),
+          buttons: buttons(el),
+        })
+      } finally {
+        delete services.signInAnyPasskey
+      }
+    }
+    const same = { view: 'account-elsewhere', ...before }
+    expect(seen).toEqual([same, same])
+  })
+})
+
+describe('a sheet closed and opened again', () => {
+  it("the old body unmounting after the new one opened closes nothing: the open sheet's tip stays", async () => {
+    answer.grantGift = async () => ({ ok: false, reason: 'empty' })
+    const el = await show(100)
+    const create = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Create a passkey and tip $1'
+    )!
+    await act(async () => create.click())
+    await settle()
+    const ended = firstTip.get().phase
+    // The run opened the sheet again: a new body shows, then the old one
+    // unmounts.
+    const next = document.createElement('div')
+    document.body.append(next)
+    const nextRoot = createRoot(next)
+    await act(async () =>
+      nextRoot.render(
+        h(
+          Suspense,
+          { fallback: null },
+          h(FirstTip, { props: { intent: intentOf(100) }, close: vi.fn() })
+        )
+      )
+    )
+    await settle()
+    await act(async () => root?.unmount())
+    root = null
+    await settle()
+    const after = firstTip.get().phase
+    await act(async () => nextRoot.unmount())
+    expect({ ended, after }).toEqual({ ended: 'refused', after: 'refused' })
   })
 })

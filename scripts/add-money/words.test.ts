@@ -10,7 +10,9 @@ import {
   feeRow,
   formatUntil,
   networkName,
+  addedToast,
   noWalletLine,
+  quickTipsOnToast,
   replacesLine,
   signingLine,
 } from '@/lib/addMoney/words'
@@ -196,6 +198,31 @@ describe('wallet errors, from the existing mapping', () => {
       )?.body
     ).toBe(
       'Stellar testnet asked for a fee of 2 XLM, above the 1 XLM this allows. Nothing was signed.'
+    )
+  })
+})
+
+describe('the toast when quick tips are on, over the tip', () => {
+  it('states the end and that nothing was sent', () => {
+    expect(quickTipsOnToast('Fri 4 Dec, 02:33')).toEqual({
+      title: 'Quick tips are on',
+      description: 'Until Fri 4 Dec, 02:33. Nothing was sent.',
+    })
+  })
+})
+
+describe('the toast when money added from a tip is in', () => {
+  it('names the amount, then quick tips, readiness or only that nothing was sent', () => {
+    expect(addedToast('$10.00', 'Fri 4 Dec, 02:33', true)).toEqual({
+      title: '$10.00 added',
+      description:
+        'Quick tips are on until Fri 4 Dec, 02:33. Nothing was sent.',
+    })
+    expect(addedToast('≈ $10.00', null, true).description).toBe(
+      'Ready to tip. Nothing was sent.'
+    )
+    expect(addedToast('$10.00', null, false).description).toBe(
+      'Nothing was sent.'
     )
   })
 })

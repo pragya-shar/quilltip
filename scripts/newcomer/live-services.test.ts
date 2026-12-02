@@ -642,6 +642,18 @@ describe('the passkey, when its answer is late', () => {
     paymentsStore.setSession(null)
   })
 
+  it("a bound sign-in before its challenge arrived: no prompt, 'not-ready', and its challenge is asked for", async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    await expect(
+      live.signInWithPasskey?.({ passkey: { lost: 'cred-1' } })
+    ).rejects.toMatchObject({ kind: 'not-ready' })
+    const bound = flows.find((f) => f.kind === 'signIn')!
+    expect(bound.prepare).toHaveBeenCalled()
+  })
+
   it('the bound sign-in: not yet, no account, and a passkey on another device', async () => {
     const m = await load()
     const c = convexWith({ grantFirst: async () => ({}) })

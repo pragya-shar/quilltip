@@ -10,6 +10,8 @@ import { baseUnitsToCents, formatMoney } from '@/lib/payments/money'
 import type { Money } from '@/lib/payments/types'
 import { consentFigures } from '@/lib/addMoney/consent'
 import { quickTipsOperation } from '@/lib/addMoney/operation'
+import { isSender, readerChanged, sentKeyState } from '@/lib/addMoney/devices'
+import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
 import { needsNewRequest } from '@/lib/addMoney/freshness'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import { quickTipsVariant, type QuickTipsVariant } from '@/lib/addMoney/plan'
@@ -23,7 +25,9 @@ import {
 } from '@/lib/addMoney/services'
 import {
   NOTHING_SET_UP,
+  QUICK_TIPS_NOT_ON,
   QUICK_TIPS_DEFINITION,
+  quickTipsOnToast,
   LEDGER_FINE_PRINT,
   TURN_OFF_LATER,
   balanceQuickTipsLine,
@@ -54,6 +58,8 @@ type Step =
       slow: boolean
       /** This request's own confirmation; Done waits for it. */
       polled: 'SUCCESS' | null
+      /** The reader and wallet it was sent for. */
+      sender: { userId: string | null; address: string }
     }
   | { at: 'done'; until: string }
   | { at: 'no-wallet' }
@@ -182,22 +188,54 @@ export function QuickTipsFlow({
     else prepare()
   }, [step.at, reading, variant, limitReached, prepare])
 
-  // Done when this request is confirmed and the server lists its key.
+  // Done once, when this request is confirmed, for the reader and wallet
+  // that sent it, and its key is this device's working key. A key that is
+  // listed and stopped or replaced is never reported as on.
+  const retired = useRef(false)
+  const finished = useRef(false)
   useEffect(() => {
     if (step.at !== 'setting-up' || step.polled !== 'SUCCESS' || !reading)
       return
+    if (finished.current || left.current) return
+    if (!isSender(reading, step.sender)) return
     const key = step.prepared.key!
-    if (
-      reading.keys.some((k) => k.publicKey?.toLowerCase() === key.publicKey)
-    ) {
-      // The newest sent key is kept, by the order sent.
-      if (reading.address) void services.retireAfterBind(reading.address)
-      setStep({
-        at: 'done',
-        until: consentFigures(key, step.prepared.clock, reading.priceUsd).until,
-      })
+    const listed = reading.keys.some(
+      (k) => k.publicKey?.toLowerCase() === key.publicKey
+    )
+    // The newest sent key is kept, by the order sent.
+    if (listed && !retired.current) {
+      retired.current = true
+      void services.retireAfterBind(step.sender.address)
     }
-  }, [step, reading, services])
+    const state = sentKeyState(reading, key.publicKey)
+    if (state === 'waiting') return
+    finished.current = true
+    if (state === 'off') {
+      setStep({
+        at: 'problem',
+        view: { body: QUICK_TIPS_NOT_ON, action: 'try-again' },
+      })
+      return
+    }
+    const { until } = consentFigures(key, step.prepared.clock, reading.priceUsd)
+    // From a tip, the sheet closes over the same line, the line still
+    // chosen and focus back on the tip button: the next press tips.
+    // From Balance it says so here.
+    if (tip) {
+      left.current = true
+      holdPresses(SELF_CLOSE_HOLD_MS)
+      close()
+      showToast({ ...quickTipsOnToast(until), tone: 'done' })
+    } else setStep({ at: 'done', until })
+  }, [step, reading, services, tip, close])
+  // Another reader, or nobody, signed in while quick tips are set up: the
+  // set-up was not theirs, so the sheet ends with nothing said.
+  useEffect(() => {
+    if (step.at !== 'setting-up' || !reading || left.current) return
+    if (!readerChanged(reading, step.sender)) return
+    left.current = true
+    close()
+  }, [step, reading, close])
   useEffect(() => {
     if (step.at !== 'setting-up' || step.slow) return
     const timer = setTimeout(
@@ -218,7 +256,16 @@ export function QuickTipsFlow({
           // Cancelled while the wallet was open: never sent, and its
           // reservation goes.
           if (!isCurrent(n)) return services.drop(signed)
-          setStep({ at: 'setting-up', prepared, slow: false, polled: null })
+          // A new request: its own confirmation, once.
+          finished.current = false
+          retired.current = false
+          setStep({
+            at: 'setting-up',
+            prepared,
+            slow: false,
+            polled: null,
+            sender: { userId: reading.userId, address: reading.address! },
+          })
           const hash = await services.submit(signed, prepared)
           const result = await services.poll(
             hash,
@@ -409,7 +456,7 @@ export function QuickTipsFlow({
           until {step.until}.
         </p>
         <Button variant="primary" size="l" block onClick={close}>
-          {tip ? 'Back to your tip' : 'Done'}
+          Done
         </Button>
       </div>
     )
