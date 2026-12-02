@@ -127,6 +127,17 @@ session (`sessionId`) next to the user, the device key, the amount (the key's ca
 A gift that raises a live granted key registers no key, and a proven renewal
 carries the old key's own signature, so neither needs this session.
 
+A renewal only: `practice.grantKey` takes an optional `renewOnly`. With it,
+a request that is not a proven renewal of a renewable key is refused with
+`PRACTICE_NOT_RENEWABLE` ("This practice key was not renewed. Nothing
+changed."), and is never taken as a new key for a new phone. That covers no
+proof, a key already replaced, a key not due within a day, a key that ended
+more than `PRACTICE_KEY_DAYS` ago, and an unknown ledger clock. The refusal
+comes before the daily key limit, the passkey session rule, the fee and the
+rate windows, so it uses none of them. The quiet renewal at app open sends
+`renewOnly`; a press does not, and keeps the new-phone path. Without
+`renewOnly` the server behaves as before.
+
 ## The first grant and the Tab's settlement
 
 The first grant is also refused (`PRACTICE_PAUSED`) while the Tab's
