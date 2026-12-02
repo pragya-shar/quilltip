@@ -16,6 +16,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { refusalFromTabError, type TabRefusal } from '@/lib/payments/failures'
 import type { ProgressSource } from '@/lib/payments/ui-state'
+import { crossTabLockName, withCrossTabLock } from '@/lib/browser/crossTabLock'
 import { commitAcceptedTip, signTabTip } from '@/lib/stellar/v2/tab'
 import {
   tabTipAvailability,
@@ -69,10 +70,11 @@ export function useTabTip(target: TabTipTarget) {
   const reader = useReaderTab(services)
   const availability = availabilityOf(reader, target)
   const [held, setStateNow] = useState<TabTipState>({ phase: 'idle' })
-  /** The tip that holds the button, and its reader: another reader's
-   * never blocks, and a reader's own tip still in flight (hidden while
-   * another reader was signed in) holds it: one tip per press. */
-  const busy = useRef<{ run: number; address: string } | null>(null)
+  /** One hold per reader, cleared only by the tip that set it: another
+   * reader's never blocks, and a reader's own tip still in flight (hidden
+   * while another reader was signed in) holds it, whatever other readers
+   * did meanwhile. Across tabs, the lock in `send` does the same. */
+  const busy = useRef(new Map<string, number>())
   const readerRef = useRef(reader)
   readerRef.current = reader
   // Another reader signed in: the earlier reader's tip shows nothing here,
@@ -97,16 +99,35 @@ export function useTabTip(target: TabTipTarget) {
       const current = availabilityOf(readerRef.current, target)
       const mine = run.current
       const address = readerRef.current.access.address
-      const held = busy.current
-      if (held && (held.run === mine || held.address === address)) return null
       if (current.kind !== 'ready' || !address) return null
+      const keyId = current.keyId
+      if (busy.current.has(address)) return null
       const setState = (next: TabTipState) => {
         if (run.current === mine) setStateNow(next)
       }
-      busy.current = { run: mine, address }
-      setState({ phase: 'running', step: 'preparing' })
+      busy.current.set(address, mine)
       try {
-        const signing = services.signingDeps(address)
+        // One tip in flight per reader in this browser, across its tabs:
+        // a second press, here or in another tab, sends nothing until the
+        // first ends. Without a lock across tabs no tip is sent (quick
+        // tips are off in such a browser).
+        const locked = await withCrossTabLock(
+          crossTabLockName(
+            'tab-tip',
+            services.config()?.tabContractId ?? '',
+            address
+          ),
+          () => tipOnce(),
+          { ifAvailable: true, locks: services.reservations().locks() }
+        )
+        return locked.ran ? locked.value : null
+      } finally {
+        if (busy.current.get(address) === mine) busy.current.delete(address)
+      }
+
+      async function tipOnce() {
+        setState({ phase: 'running', step: 'preparing' })
+        const signing = services.signingDeps(address!)
         const outcome = await runTabTip(
           {
             prepareTip: services.prepareTip,
@@ -121,15 +142,13 @@ export function useTabTip(target: TabTipTarget) {
           {
             articleId: target.articleId,
             amountCents,
-            keyId: current.keyId,
+            keyId,
             highlight: target.highlight ?? null,
           }
         )
         setState({ phase: 'done', outcome })
         if (outcome.kind === 'stopped') void readerRef.current.device.refresh()
         return outcome
-      } finally {
-        if (busy.current?.run === mine) busy.current = null
       }
     },
     [services, target]

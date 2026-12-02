@@ -1803,3 +1803,171 @@ describe('a reader who comes back while their own run still waits', () => {
     })
   })
 })
+
+describe('one tip in flight per reader', () => {
+  async function twoReaders() {
+    const store = createSessionKeyStore({ ...db, forceFallback: true })
+    const scopeA = { tabContractId: TAB, readerAddress: READER }
+    const scopeB = { tabContractId: TAB, readerAddress: READER_B }
+    const keyA = await store.generate(scopeA)
+    await store.bindKeyIds(scopeA, [
+      { keyId: 0, publicKey: keyA.info.publicKey },
+    ])
+    const keyB = await store.generate(scopeB)
+    await store.bindKeyIds(scopeB, [
+      { keyId: 1, publicKey: keyB.info.publicKey },
+    ])
+    const server = new FakeTabServer(new Map([[0, keyA.info.publicKey]]))
+    const key = (keyId: number, publicKey: string) => ({
+      keyId,
+      publicKey,
+      validUntilLedger: LEDGER + 7 * 17_280,
+      spendLimit: '500000000',
+      spentOnChain: '0',
+      acceptedTotal: '0',
+      revoked: false,
+      extractable: true,
+    })
+    const world = newWorld(
+      openTab('200000000', [
+        key(0, keyA.info.publicKey),
+        key(1, keyB.info.publicKey),
+      ])
+    )
+    const services = makeServices(world, store)
+    services.prepareTip = async (args) =>
+      server.prepare({
+        keyId: args.keyId,
+        writer: WRITER_G,
+        amount: BigInt(args.amountCents) * BigInt(100_000),
+      })
+    // The reader's first tip waits for the test; any other goes at once.
+    /** Who was signed in at each submit. */
+    const submits: string[] = []
+    let answer!: () => void
+    services.submitTip = async (args) => {
+      submits.push(world.address ?? READER)
+      if (submits.length === 1)
+        await new Promise<void>((done) => (answer = done))
+      return server.submit(args)
+    }
+    return { world, services, submits, release: () => answer() }
+  }
+
+  it('another reader tipping in between does not free the first reader’s hold', async () => {
+    const { world, services, submits, release } = await twoReaders()
+    const out: { tip?: Tip } = {}
+    render(services, createElement(TipProbe, { out }))
+    await until(() => out.tip?.availability.kind === 'ready')
+    let first!: Promise<unknown>
+    act(() => {
+      first = out.tip!.send(25)
+    })
+    await until(() => submits.length === 1)
+    // B signs in and tips.
+    world.address = READER_B
+    emit(world)
+    await until(() => out.tip?.availability.kind === 'ready')
+    await act(async () => {
+      await out.tip!.send(25).catch(() => null)
+    })
+    const byB = submits.length
+    // A again, while A's first tip is still in flight: a press sends nothing.
+    world.address = READER
+    emit(world)
+    await until(() => out.tip?.availability.kind === 'ready')
+    let again: unknown
+    await act(async () => {
+      again = await out.tip!.send(25)
+    })
+    expect(again).toBeNull()
+    expect(submits.filter((a) => a === READER)).toHaveLength(1)
+    expect(submits).toHaveLength(byB)
+    release()
+    await act(async () => {
+      await first
+    })
+  })
+
+  it('a press in another tab of this browser sends nothing while a tip is in flight', async () => {
+    const { world, services, submits, release } = await twoReaders()
+    const out: { tip?: Tip } = {}
+    render(services, createElement(TipProbe, { out }))
+    // The same reader in a second tab of this browser.
+    const other = makeServices(
+      { ...world, page: world.browser.open() },
+      services.keyStore()
+    )
+    other.prepareTip = services.prepareTip
+    other.submitTip = services.submitTip
+    const otherHost = document.createElement('div')
+    document.body.appendChild(otherHost)
+    const otherRoot = createRoot(otherHost)
+    const out2: { tip?: Tip } = {}
+    act(() =>
+      otherRoot.render(
+        createElement(
+          TabServicesContext.Provider,
+          { value: other },
+          createElement(TipProbe, { out: out2 })
+        )
+      )
+    )
+    await until(
+      () =>
+        out.tip?.availability.kind === 'ready' &&
+        out2.tip?.availability.kind === 'ready'
+    )
+    let first!: Promise<unknown>
+    act(() => {
+      first = out.tip!.send(25)
+    })
+    await until(() => submits.length === 1)
+    let second: unknown
+    await act(async () => {
+      second = await out2.tip!.send(25)
+    })
+    expect(second).toBeNull()
+    expect(submits).toHaveLength(1)
+    release()
+    await act(async () => {
+      await first
+    })
+    act(() => otherRoot.unmount())
+    otherHost.remove()
+  })
+})
+
+describe('the same reader back after no reader for a moment', () => {
+  it('the live run keeps its own poll: no second poll, nothing aborted', async () => {
+    const world = newWorld(openTab())
+    const services = makeServices(world, createSessionKeyStore(db))
+    const signals: AbortSignal[] = []
+    let answer!: (poll: 'SUCCESS') => void
+    services.poll = (_hash, _maxTime, signal) => {
+      signals.push(signal!)
+      return new Promise((done) => (answer = done))
+    }
+    const out: { op?: Op; device?: DeviceKey } = {}
+    const show = (address: string | null) =>
+      render(services, createElement(ReaderProbe, { services, address, out }))
+    show(READER)
+    await until(() => out.device?.localKeys !== undefined)
+    let running!: Promise<void>
+    act(() => {
+      running = out.op!.start({ flow: 'tab-top-up', amount: '10000000' })
+    })
+    await until(() => signals.length === 1)
+    show(null)
+    show(READER)
+    await act(async () => {
+      await wait(20)
+    })
+    expect(signals[0]!.aborted).toBe(false)
+    expect(signals).toHaveLength(1)
+    answer('SUCCESS')
+    await act(async () => {
+      await running
+    })
+  })
+})

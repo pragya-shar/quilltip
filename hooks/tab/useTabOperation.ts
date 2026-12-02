@@ -260,10 +260,11 @@ export function useTabOperation(ctx: TabOperationContext) {
     return () => clearTimeout(timer)
   }, [heldUntil])
   const [stopped, setStoppedState] = useState<Stopped | null>(null)
-  /** The run that holds the screen, and its reader: a run of another
-   * reader never keeps this one waiting, and a reader's own run still
-   * running (hidden while another reader was signed in) holds it. */
-  const busy = useRef<{ run: number; address: string } | null>(null)
+  /** One hold per reader, cleared only by the run that set it: another
+   * reader's run never keeps this one waiting, and a reader's own run
+   * still running (hidden while another reader was signed in) holds it,
+   * whatever other readers did meanwhile. */
+  const busy = useRef(new Map<string, number>())
   /** Each run's own poll: one run never stops another's. */
   const aborts = useRef(new Map<number, AbortController>())
   const ctxRef = useRef(ctx)
@@ -288,6 +289,8 @@ export function useTabOperation(ctx: TabOperationContext) {
   // Resume an operation noted before a reload.
   useEffect(() => {
     if (!address) return
+    // This reader's own run is still live: it shows its own result.
+    if (busy.current.has(address)) return
     const pending = readPendingOperation()
     if (!pending || pending.reader !== address) return
     const request = requestOf(pending)
@@ -308,8 +311,9 @@ export function useTabOperation(ctx: TabOperationContext) {
       resumed: true,
     })
     const controller = new AbortController()
-    aborts.current.get(run.current)?.abort()
-    aborts.current.set(run.current, controller)
+    const key = run.current
+    const map = aborts.current
+    map.set(key, controller)
     const deadline = (pending.maxTime + POLL_GRACE_SECONDS) * 1000
     if (pending.hash) {
       void services
@@ -329,7 +333,10 @@ export function useTabOperation(ctx: TabOperationContext) {
       )
       controller.signal.addEventListener('abort', () => clearTimeout(timer))
     }
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      if (map.get(key) === controller) map.delete(key)
+    }
   }, [address, services])
 
   const applied = useMemo(() => {
@@ -355,17 +362,18 @@ export function useTabOperation(ctx: TabOperationContext) {
       if (live()) setStoppedState(value)
     }
     const config = services.config()
-    const held = busy.current
-    if (held && (held.run === mine || held.address === address)) return
+    if (address && busy.current.has(address)) return
     if (!address || !config || gate.kind !== 'ready') {
       if (gate.kind !== 'ready') {
         setStopped({ kind: 'gate', flow: request.flow, gate })
       }
       return
     }
-    busy.current = { run: mine, address }
+    busy.current.set(address, mine)
     setStopped(null)
     aborts.current.get(mine)?.abort()
+    /** This run's own poll, gone from the map when the run ends. */
+    let polling: AbortController | null = null
     const base: Running = {
       request,
       step: 'simulating',
@@ -580,6 +588,7 @@ export function useTabOperation(ctx: TabOperationContext) {
         },
         poll: async (hash, maxTime) => {
           const controller = new AbortController()
+          polling = controller
           aborts.current.set(mine, controller)
           const result = await services.poll(hash, maxTime, controller.signal)
           // Failed: never registered. Its note goes and the setup ends.
@@ -742,7 +751,9 @@ export function useTabOperation(ctx: TabOperationContext) {
             : FAILURE_COPY.notSent,
       })
     } finally {
-      if (busy.current?.run === mine) busy.current = null
+      if (busy.current.get(address) === mine) busy.current.delete(address)
+      if (polling && aborts.current.get(mine) === polling)
+        aborts.current.delete(mine)
       void ctxRef.current.device.refresh()
     }
   }, [])
