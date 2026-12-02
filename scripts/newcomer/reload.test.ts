@@ -437,6 +437,58 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     })
   })
 
+  it('a tab closed while its account opened, before its grant left: the next tab says not sent, nothing "on its way", and offers "Tip $1" (the grant, then the tip)', async () => {
+    // Tab 1: pressed signed out; its account opened and signed in; closed
+    // before its grant's request left. Closing does not stop the account.
+    const tab1 = await page()
+    tab1.firstTipWriter.set(opening())
+    await signIn(tab1, 'reader-1')
+    tab1.firstTipWriter.accountOpened('run-1', 'reader-1', 'cred-1')
+    // The next tab, signed in as that reader.
+    const next = await page('reader-1')
+    expect({
+      said: next.firstTip.get(),
+      onWay: onWay(),
+      tipOffered: document.documentElement.hasAttribute(next.GIFT_UNASKED_ATTR),
+      passkeyKept: next.firstTipWriter.unaskedCredential(),
+    }).toEqual({
+      said: NOT_SENT,
+      onWay: false,
+      tipOffered: true,
+      passkeyKept: { credentialId: 'cred-1', user: 'reader-1' },
+    })
+  })
+
+  it('a tab closed after its grant left: the next tab says not sent and "on its way"; once the gift lands the ordinary press tips and the hold ends', async () => {
+    const tab1 = await page()
+    tab1.firstTipWriter.set(opening())
+    await signIn(tab1, 'reader-1')
+    tab1.firstTipWriter.accountOpened('run-1', 'reader-1', 'cred-1')
+    // Its request left (the services' send), then the tab closed.
+    tab1.firstTipWriter.grantAsked('run-1')
+    const next = await page('reader-1')
+    const said = next.firstTip.get()
+    const onWayAtLoad = onWay()
+    const tipOffered = document.documentElement.hasAttribute(
+      next.GIFT_UNASKED_ATTR
+    )
+    // The gift landed: the bar's ordinary press sends a tip.
+    next.firstTip.tipSent()
+    expect({
+      said,
+      onWayAtLoad,
+      tipOffered,
+      afterTip: onWay(),
+      record: record(),
+    }).toEqual({
+      said: NOT_SENT,
+      onWayAtLoad: true,
+      tipOffered: false,
+      afterTip: false,
+      record: null,
+    })
+  })
+
   it('another reader signed in here is told nothing of it', async () => {
     await pressedAndAsked('reader-1')
     const after = await page('reader-2')

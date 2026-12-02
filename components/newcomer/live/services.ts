@@ -516,7 +516,7 @@ export function liveServices(): NewcomerServices {
       )
     },
 
-    async grantGift({ devicePublicKey }): Promise<GiftResult> {
+    async grantGift({ devicePublicKey, sent: leaving }): Promise<GiftResult> {
       const { convex, token } = await deps()
       const scope = await scopeOf()
       const key = devicePublicKey.toLowerCase()
@@ -534,6 +534,8 @@ export function liveServices(): NewcomerServices {
           // client counts an action under way as unsaved, and a reload
           // while the account opens would ask "Leave page?".
           const bearer = token?.() ?? null
+          // The request leaves now: from here the grant may land.
+          leaving?.()
           if (bearer)
             await convexHttp(
               convex.url,

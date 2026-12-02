@@ -245,6 +245,26 @@ describe('the grant, when the page binds its key first', () => {
   })
 })
 
+describe("the grant's send", () => {
+  it('is told as its request leaves, once per request, before any answer', async () => {
+    const { live: m } = await load()
+    const order: string[] = []
+    const c = convexWith(async () => {
+      order.push('request')
+      return { txHash: 't' }
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const answer = await m.liveServices().grantGift({
+      devicePublicKey: KEY,
+      sent: () => void order.push('sent'),
+    })
+    expect({ answer, order }).toEqual({
+      answer: { ok: true },
+      order: ['sent', 'request'],
+    })
+  })
+})
+
 describe('the grant, signed in with the session token', () => {
   it('goes over plain HTTP with the token, never through the page client (no "Leave page?" on a reload)', async () => {
     const { live: m } = await load()

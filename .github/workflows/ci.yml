@@ -206,7 +206,9 @@ jobs:
       - name: Install Chromium and WebKit
         id: browsers
         timeout-minutes: 28
-        run: bash scripts/ci/install-playwright-browsers.sh chromium webkit
+        uses: ./.github/actions/playwright-browsers
+        with:
+          browsers: chromium webkit
 
       - name: Build
         run: bun run build
@@ -307,7 +309,9 @@ jobs:
       # WebKit for the no-script reading check.
       - name: Install Chromium and WebKit
         timeout-minutes: 28
-        run: bash scripts/ci/install-playwright-browsers.sh chromium webkit
+        uses: ./.github/actions/playwright-browsers
+        with:
+          browsers: chromium webkit
 
       # Fixture data from a local stand-in (scripts/perf/convex-fixture.ts);
       # no backend or secrets.
@@ -617,11 +621,9 @@ jobs:
 
       - name: Install Playwright browsers
         timeout-minutes: 28
-        env:
-          SHARD_BROWSERS: ${{ matrix.browsers }}
-        run: |
-          read -r -a engines <<<"$SHARD_BROWSERS"
-          bash scripts/ci/install-playwright-browsers.sh "${engines[@]}"
+        uses: ./.github/actions/playwright-browsers
+        with:
+          browsers: ${{ matrix.browsers }}
 
       - name: Run fixture suites (no secrets, no backend)
         env:
@@ -742,7 +744,9 @@ jobs:
 
       - name: Install Playwright browsers
         timeout-minutes: 28
-        run: bash scripts/ci/install-playwright-browsers.sh chromium webkit
+        uses: ./.github/actions/playwright-browsers
+        with:
+          browsers: chromium webkit
 
       - name: Sign in from protected routes (WebKit and Chromium, phone)
         run: bun run test:e2e:auth
