@@ -412,11 +412,11 @@ function publicFunctions(): string[] {
   const names: string[] = []
   for (const [path, source] of Object.entries(sources)) {
     if (path.includes('/_generated/')) continue
-    const module = path.replace('../../convex/', '').replace(/\.ts$/, '')
+    const file = path.replace('../../convex/', '').replace(/\.ts$/, '')
     for (const m of source.matchAll(
       /^export const (\w+) = (query|action)\(/gm
     )) {
-      names.push(`${module}.${m[1]}`)
+      names.push(`${file}.${m[1]}`)
     }
   }
   return names.sort()

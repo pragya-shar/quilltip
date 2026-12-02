@@ -54,8 +54,10 @@ export function HighlightHeatmap({
   // Amounts reach only the article's writer; everyone else gets counts, and
   // the bars compare tip counts instead (#1021).
   const byAmount = stats?.totalAmountUsd != null
-  const weightOf = (h: { tipCount: number; totalAmountCents: number | null }) =>
-    byAmount ? (h.totalAmountCents ?? 0) : h.tipCount
+  const weightOf = (h: {
+    tipCount: number
+    totalAmountCents: number | null
+  }) => (byAmount ? (h.totalAmountCents ?? 0) : h.tipCount)
   const basis = byAmount ? 'tip amount' : 'tip count'
   const maxWeight = Math.max(0, ...(stats?.topHighlights.map(weightOf) ?? []))
   // The stats read stops at a fixed number of rows; above it every figure

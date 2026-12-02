@@ -36,8 +36,7 @@ export function passageTipsByHighlight(
       h.highlightId,
       {
         count: h.tipCount,
-        totalUsd:
-          h.totalAmountCents === null ? null : h.totalAmountCents / 100,
+        totalUsd: h.totalAmountCents === null ? null : h.totalAmountCents / 100,
         complete: stats.complete,
       },
     ])
