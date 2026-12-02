@@ -18,18 +18,25 @@ const loadRenewal =
  *
  * It asks each time Balance mounts and each time the reader becomes due
  * again (the balance read again, another reader). The renewal itself limits
- * what is sent: in each tab, one at a time for each reader, and none within
- * 10 minutes of that reader's last one. It renews only with a proof: when
- * this browser holds the reader's newest practice key, and that key ends
- * within a day or ended at most 7 days ago, it asks the server for a
- * one-time value, makes (or reuses) a device key, has the old key sign a
- * renewal message and sends it; the server registers the new key with one
- * Stellar testnet transaction. With no such key here, it asks for no key.
- * No prompt, no words, no money moved; a refusal changes nothing now.
+ * what is sent: one at a time for each reader across this browser's tabs,
+ * and none within `RENEW_EVERY_MS` of that reader's last one. It renews only
+ * with a proof: when this browser holds the reader's newest practice key and
+ * that key ends within `RENEW_AHEAD_MS` or ended at most a key's life ago,
+ * it asks the server for a one-time value, makes (or reuses) a device key,
+ * has the old key sign a renewal message and sends it as a renewal only;
+ * the server registers the new key with one Stellar testnet transaction.
+ * With no such key here, it asks for no key. No prompt, no words, no money
+ * moved; a refusal changes nothing now.
  *
- * The call names no reader: the renewal reads the signed-in reader itself,
- * at once for its 10-minute limit (the reader checked just before) and again
- * along its way.
+ * The server renews silently only while the reader's passkey was used within
+ * `RENEWAL_PASSKEY_DAYS` (convex/lib/practiceKeyDays.ts). Past that, it
+ * refuses this renewal, and Balance still shows nothing about it: the
+ * reader's next press opens the first-tip sheet's "Confirm it's you", one
+ * passkey sign-in, and tipping goes on.
+ *
+ * The call names the reader whose figures these are (`owner`): the renewal
+ * asks nothing when the token names another by then, and every later step
+ * is for that reader.
  */
 export function usePracticeKeyRenewal(
   balance: BalanceView,
@@ -45,7 +52,8 @@ export function usePracticeKeyRenewal(
     void loadRenewal()
       .then((m) => {
         // The token may name another reader by now: then this asks nothing.
-        if (paymentsStore.bound(owner)) m.renewPracticeKeyQuietly()
+        if (paymentsStore.bound(owner))
+          m.renewPracticeKeyQuietly(Date.now(), owner)
       })
       .catch(() => {
         // Nothing to say: the next press is the fallback.

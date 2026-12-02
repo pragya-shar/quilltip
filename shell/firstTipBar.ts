@@ -113,10 +113,16 @@ export const RENEW_EVERY_MS = 10 * 60_000
  * it. A phone that never had the key is left to the sign-in and the press,
  * which say so once.
  */
-export function renewPracticeKeyQuietly(now = Date.now()): void {
+export function renewPracticeKeyQuietly(
+  now = Date.now(),
+  /** The session pair the caller asks for (`<userId>|<sessionId>`). When
+   * the token names another pair by now, nothing is asked. */
+  forSession?: string
+): void {
   if (!firstTip.enabled()) return
   paymentsStore.readSession()
   const session = paymentsStore.get().session ?? ''
+  if (forSession !== undefined && session !== forSession) return
   const last = renewals.get(session)
   if (last && (last.renewing || now - last.at < RENEW_EVERY_MS)) return
   const mine = { renewing: true, at: now }

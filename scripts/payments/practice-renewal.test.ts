@@ -125,6 +125,8 @@ describe('the quiet practice key renewal from Balance', () => {
     signIn(A)
     await render(ready(practice()))
     expect(renew).toHaveBeenCalledTimes(1)
+    // For the reader whose figures these are, by name.
+    expect(renew).toHaveBeenCalledWith(expect.any(Number), A)
     await render(ready(practice()))
     await render(ready(practice({ keyHere: false })))
     expect(renew).toHaveBeenCalledTimes(1)
@@ -144,6 +146,7 @@ describe('the quiet practice key renewal from Balance', () => {
     signIn(B)
     await render(ready(practice()), B)
     expect(renew).toHaveBeenCalledTimes(2)
+    expect(renew.mock.calls.map((c) => c[1])).toEqual([A, B])
   })
 
   it('also asks when this phone holds no live practice key', async () => {
@@ -250,8 +253,11 @@ describe('Balance itself', () => {
   it('asks once when read by a reader whose practice money started', async () => {
     const page = await renderBalance(practice())
     expect(renew).toHaveBeenCalledTimes(1)
+    expect(renew).toHaveBeenCalledWith(expect.any(Number), A)
     // Balance says nothing about it.
-    expect(page.textContent ?? '').not.toMatch(/renew|practice key/i)
+    expect(page.textContent ?? '').not.toMatch(
+      /renew|practice key|confirm it.s you|confirm with passkey/i
+    )
   })
 
   it('asks nothing when the reader’s practice money never started', async () => {
