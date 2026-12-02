@@ -803,6 +803,21 @@ test.describe('mint', () => {
   })
 })
 
+test.describe('reader threshold unknown', () => {
+  test('shows neither reader line and no figure', async ({ page }) => {
+    await open(page, 'state=reader-unknown-threshold')
+    await expect(panel(page)).toBeVisible()
+    for (const line of [
+      'This article hasn’t reached the mint threshold yet.',
+      'This article has reached the mint threshold.',
+    ]) {
+      await expect(panel(page).getByText(line)).toHaveCount(0)
+    }
+    await expect(panel(page).getByRole('progressbar')).toHaveCount(0)
+    await expect(panel(page)).not.toContainText('XLM')
+  })
+})
+
 test.describe('transfer', () => {
   test('validates as the user types: late for an unfinished address, at once for a wrong one', async ({
     page,

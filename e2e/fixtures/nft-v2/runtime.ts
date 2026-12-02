@@ -266,7 +266,13 @@ function initial(): Store {
     case 'reader-unknown-threshold':
       return {
         ...base,
-        progress: progress({ threshold: null, total: null, remaining: null }),
+        // As the server sends it: without a threshold, `reached` is unknown.
+        progress: progress({
+          threshold: null,
+          total: null,
+          remaining: null,
+          reached: null,
+        }),
       }
     case 'reader-reached':
       return {
