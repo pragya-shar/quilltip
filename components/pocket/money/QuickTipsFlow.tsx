@@ -10,7 +10,13 @@ import { baseUnitsToCents, formatMoney } from '@/lib/payments/money'
 import type { Money } from '@/lib/payments/types'
 import { consentFigures } from '@/lib/addMoney/consent'
 import { quickTipsOperation } from '@/lib/addMoney/operation'
-import { isSender, readerChanged, sentKeyState } from '@/lib/addMoney/devices'
+import { isSender, readerChanged } from '@/lib/addMoney/devices'
+import {
+  ADDED_WAIT_MS,
+  addedInput,
+  addedOutcome,
+} from '@/lib/addMoney/addedOutcome'
+import { useSettledReading } from '@/hooks/addMoney/useSettledReading'
 import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
 import { needsNewRequest } from '@/lib/addMoney/freshness'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
@@ -25,9 +31,7 @@ import {
 } from '@/lib/addMoney/services'
 import {
   NOTHING_SET_UP,
-  QUICK_TIPS_NOT_ON,
   QUICK_TIPS_DEFINITION,
-  quickTipsOnToast,
   LEDGER_FINE_PRINT,
   TURN_OFF_LATER,
   balanceQuickTipsLine,
@@ -60,8 +64,9 @@ type Step =
       polled: 'SUCCESS' | null
       /** The reader and wallet it was sent for. */
       sender: { userId: string | null; address: string }
+      /** The wait for this device after the confirmation is over. */
+      late: boolean
     }
-  | { at: 'done'; until: string }
   | { at: 'no-wallet' }
   /** No usable price: no cap can be stated in dollars. */
   | { at: 'paused' }
@@ -91,6 +96,8 @@ export function QuickTipsFlow({
   close: () => void
 }) {
   const reading = services.useReading()
+  // This device's quick tips as last read (`settleReading`).
+  const known = useSettledReading(reading)
   const [step, setStep] = useState<Step>({ at: 'checking' })
   const [connection, setConnection] = useState<WalletConnection | null>(() =>
     services.connection()
@@ -188,46 +195,78 @@ export function QuickTipsFlow({
     else prepare()
   }, [step.at, reading, variant, limitReached, prepare])
 
-  // Done once, when this request is confirmed, for the reader and wallet
-  // that sent it, and its key is this device's working key. A key that is
-  // listed and stopped or replaced is never reported as on.
+  // Once this request is confirmed, for the reader and wallet that sent
+  // it, what the sheet says comes from one place (`addedOutcome`, as Add
+  // money): the line, the toast, the problem, the close and the wait.
+  const confirmed =
+    step.at === 'setting-up' &&
+    step.polled === 'SUCCESS' &&
+    !!reading &&
+    isSender(reading, step.sender)
+  const outcome =
+    step.at === 'setting-up'
+      ? addedOutcome(
+          addedInput({
+            path: tip ? 'tip' : 'balance',
+            keyOnly: true,
+            publicKey: step.prepared.key!.publicKey,
+            known: known ?? reading,
+            needCents: null,
+            receipt: confirmed,
+            late: step.late,
+          }),
+          {
+            amount: '',
+            until: reading
+              ? consentFigures(
+                  step.prepared.key!,
+                  step.prepared.clock,
+                  reading.priceUsd
+                ).until
+              : null,
+            tip: null,
+          }
+        )
+      : null
+  // The newest sent key is kept, by the order sent: the older ones retire
+  // once it is listed.
   const retired = useRef(false)
+  const listed =
+    confirmed &&
+    !!reading?.keys.some(
+      (k) => k.publicKey?.toLowerCase() === step.prepared.key!.publicKey
+    )
+  useEffect(() => {
+    if (!listed || retired.current || step.at !== 'setting-up') return
+    retired.current = true
+    void services.retireAfterBind(step.sender.address)
+  }, [listed, step, services])
   const finished = useRef(false)
   useEffect(() => {
-    if (step.at !== 'setting-up' || step.polled !== 'SUCCESS' || !reading)
-      return
-    if (finished.current || left.current) return
-    if (!isSender(reading, step.sender)) return
-    const key = step.prepared.key!
-    const listed = reading.keys.some(
-      (k) => k.publicKey?.toLowerCase() === key.publicKey
-    )
-    // The newest sent key is kept, by the order sent.
-    if (listed && !retired.current) {
-      retired.current = true
-      void services.retireAfterBind(step.sender.address)
-    }
-    const state = sentKeyState(reading, key.publicKey)
-    if (state === 'waiting') return
-    finished.current = true
-    if (state === 'off') {
-      setStep({
-        at: 'problem',
-        view: { body: QUICK_TIPS_NOT_ON, action: 'try-again' },
-      })
-      return
-    }
-    const { until } = consentFigures(key, step.prepared.clock, reading.priceUsd)
-    // From a tip, the sheet closes over the same line, the line still
-    // chosen and focus back on the tip button: the next press tips.
-    // From Balance it says so here.
-    if (tip) {
+    if (!outcome || finished.current || left.current) return
+    if (outcome.problem) {
+      finished.current = true
+      setStep({ at: 'problem', view: outcome.problem })
+    } else if (outcome.closes) {
+      // From a tip, the sheet closes over the same line, the line still
+      // chosen and focus back on the tip button: the next press tips.
+      finished.current = true
       left.current = true
       holdPresses(SELF_CLOSE_HOLD_MS, { keyboard: true })
       close()
-      showToast({ ...quickTipsOnToast(until), tone: 'done' })
-    } else setStep({ at: 'done', until })
-  }, [step, reading, services, tip, close])
+      if (outcome.toast) showToast({ ...outcome.toast, tone: 'done' })
+    }
+  }, [outcome, close])
+  // The wait, while the outcome can still change by itself.
+  const waiting = !!outcome?.waiting
+  useEffect(() => {
+    if (!waiting) return
+    const timer = setTimeout(
+      () => setStep((s) => (s.at === 'setting-up' ? { ...s, late: true } : s)),
+      ADDED_WAIT_MS
+    )
+    return () => clearTimeout(timer)
+  }, [waiting])
   // Another reader, or nobody, signed in while quick tips are set up: the
   // set-up was not theirs, so the sheet ends with nothing said.
   useEffect(() => {
@@ -265,6 +304,7 @@ export function QuickTipsFlow({
             slow: false,
             polled: null,
             sender: { userId: reading.userId, address: reading.address! },
+            late: false,
           })
           const hash = await services.submit(signed, prepared)
           const result = await services.poll(
@@ -434,31 +474,35 @@ export function QuickTipsFlow({
         </Button>
       </>
     )
-  } else if (step.at === 'setting-up') {
-    body = (
-      <>
-        <p className="qt-add__body qt-add__status" role="status">
-          <Spinner />
-          {step.slow
-            ? ' Still checking. Stellar testnet is slow right now. You can close this; tipping turns on by itself when it is confirmed.'
-            : ' Setting up. Waiting for Stellar testnet to confirm.'}
-        </p>
-        <Button variant="secondary" block onClick={close}>
-          Close
-        </Button>
-      </>
-    )
-  } else if (step.at === 'done') {
+  } else if (step.at === 'setting-up' && outcome?.line && !outcome.waiting) {
+    // Confirmed, and nothing left to wait for: the outcome's last word.
     body = (
       <div className="qt-add__step">
         <p className="qt-add__done">
-          <Icon icon={DoneIcon} size={20} /> Quick tips are on for this device
-          until {step.until}.
+          <Icon icon={DoneIcon} size={20} /> {outcome.line}
         </p>
         <Button variant="primary" size="l" block onClick={close}>
           Done
         </Button>
       </div>
+    )
+  } else if (step.at === 'setting-up') {
+    body = (
+      <>
+        <p className="qt-add__body qt-add__status" role="status">
+          <Spinner />
+          {/* Confirmed: what it waits for, from the outcome. Before that,
+           * the network. */}
+          {outcome?.line
+            ? ` ${outcome.line}`
+            : step.slow
+              ? ' Still checking. Stellar testnet is slow right now. You can close this; tipping turns on by itself when it is confirmed.'
+              : ' Setting up. Waiting for Stellar testnet to confirm.'}
+        </p>
+        <Button variant="secondary" block onClick={close}>
+          Close
+        </Button>
+      </>
     )
   } else if (step.at === 'paused' || step.at === 'confirming') {
     body = (

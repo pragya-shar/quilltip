@@ -97,6 +97,17 @@ export const NEW_APPROVAL_SOON =
   'The new approval turns on for this device in a moment.'
 /** As above, after the wait. */
 export const NEW_APPROVAL_LATE = 'Balance shows when the new approval is on.'
+/** The quick tips sheet from a tip, closing after the wait: the approval
+ * was confirmed; whether this device tips with it is not known yet. */
+export const QUICK_TIPS_WAITED_TOAST = {
+  title: 'Quick tips',
+  description: 'Balance shows when quick tips are on. No tip was sent.',
+}
+/** As above, while an earlier approval works here. */
+export const NEW_APPROVAL_WAITED_TOAST = {
+  title: 'Quick tips',
+  description: 'Balance shows when the new approval is on. No tip was sent.',
+}
 
 /** A set-up was signed, sent and confirmed, and its approval is not this
  * device's working one (turned off meanwhile, or replaced): never "on".
@@ -332,6 +343,9 @@ export function noKeyReviewLine(cause: 'no-lock' | 'no-storage'): string {
   return `${noKeyHere(cause)} Adding money works as usual.`
 }
 
+/** This device is being read (or read again). */
+export const CHECKING_DEVICE = 'Checking this device with Stellar testnet.'
+
 /** The balance sheet's quick tips line. */
 export function balanceQuickTipsLine(
   state:
@@ -348,7 +362,7 @@ export function balanceQuickTipsLine(
     case 'needs-setup':
       return `Quick tips are not set up on this device. ${QUICK_TIPS_DEFINITION}`
     case 'checking':
-      return 'Checking this device with Stellar testnet.'
+      return CHECKING_DEVICE
     case 'unavailable':
       return noKeyHere(state.cause)
   }
