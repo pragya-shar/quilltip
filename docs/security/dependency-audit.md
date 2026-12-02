@@ -44,6 +44,18 @@ The live registry gate now reports **0 critical, 6 high, 5 moderate and 1 low** 
 - Hardware wallets and WalletConnect are not exercised. WalletConnect stays off.
 - The live lockfile scan reports **0 critical and 0 high** records. No audit code, thresholds or exceptions changed.
 
+## 2026-12-03 remediation for #1028
+
+`cargo audit --deny warnings` and `cargo deny` fail on both contracts lockfiles because `pin-project-lite` 0.2.18 is yanked. When upstream published 0.2.19 on 2026-12-02, it yanked every release from 0.2.7 to 0.2.18. 0.2.19 fixes cases where the `pin_project!` macro accepted code that `pin-project` rejects; the first case could break the drop guarantee of a pinned value. No RustSec advisory is published for it. The releases that are not yanked are 0.1.12, 0.2.5, 0.2.6 and 0.2.19.
+
+- Both `contracts/Cargo.lock` and `contracts/tab/fuzz/Cargo.lock` move `pin-project-lite` back from 0.2.18 to **0.2.6** (2021-03-04). Each lockfile diff changes only its version and checksum. No other crate moves.
+- 0.2.6 is not yanked, and it is in range: the only dependent, `futures-util` 0.3.34, requires `^0.2.6`. It is also older than the minimum release age of 14 days. 0.2.19 was one day old, so it is not taken here; it follows in a later change after 16 December 2026.
+- The faults fixed in 0.2.19 concern `PinnedDrop` (added in 0.2.7) and `#[project(!Unpin)]` (added in 0.2.11). 0.2.6 has neither, so it does not contain them; this matches the yank range.
+- The published crate matches its upstream release tag file for file, apart from the files that cargo generates when it packages a crate. The crate has no build script and no dependencies.
+- No target built here compiles the crate. `futures-util` comes in through `js-sys` and `getrandom` 0.4, which use `js-sys` only on WebAssembly targets with atomics or with their `wasm_js` feature. The contracts build for `wasm32v1-none` and the tests run on the host, and neither compiles `pin-project-lite`. The reproducible build gives the same Wasm before and after the change, apart from the commit id that the build records in each Wasm.
+- Limits: 0.2.6 lacks the later upstream changes, among them a 0.2.15 fix for an unsound overlap that needs the unstable `negative_impls` feature. These matter only to code that compiles the crate, which none here does.
+- No audit code, thresholds or exceptions changed.
+
 ## Reproduce and enforce
 
 Use Bun 1.4.4, pinned in `packageManager` and CI. A local global upgrade is unnecessary: `npm exec --yes --package=bun@1.4.4 -- bun run security:audit` works with an older global Bun. Run `bun install --frozen-lockfile` first. Version-scoped overrides produce Bun lockfile version 3, which older Bun installers cannot read.
