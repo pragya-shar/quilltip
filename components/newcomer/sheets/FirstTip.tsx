@@ -273,6 +273,10 @@ export default function FirstTipBody({
         : words.signInAgainWhy[refusal.why]
       : words.refused[refusal.reason]
 
+  // Opened for a press's refusal: nothing is drawn until the flow has it
+  // (its effect), never the start for a moment.
+  if (refusedHere && view.name === 'preparing') return null
+
   switch (view.name) {
     case 'still-opening': {
       // The tip under way, named; never this press.

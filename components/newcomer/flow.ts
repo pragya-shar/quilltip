@@ -54,6 +54,8 @@ type Renewal = {
   credential: string | null
   looked: boolean
   busy: boolean
+  /** Its key was asked for and the sheet closed: the next open resets it. */
+  done?: boolean
 }
 
 export type View =
@@ -579,10 +581,10 @@ export function createFlow(deps: Deps) {
             set({ name: 'refused', reason: 'reader-changed' })
             return
           }
-          renewal = null
-          // Done here: the tip waits for its own press. The view is reset
-          // with no redraw, so the sheet closes on the renewal view.
-          view = { name: 'preparing' }
+          // Done here: the tip waits for its own press. The sheet closes on
+          // the renewal view, its button still loading; the next open
+          // starts afresh (open()).
+          mine.done = true
           ui.close()
         },
         () => {
@@ -902,7 +904,7 @@ export function createFlow(deps: Deps) {
         if (view.name === 'other-tab' && !closed) showStart(null)
       })
       // The system's sheet is up: it stays as it is.
-      if (view.name === 'prompting' || renewal?.busy) {
+      if (view.name === 'prompting' || (renewal?.busy && !renewal.done)) {
         lock.prime?.()
         return
       }
