@@ -243,6 +243,7 @@ describe('one prompt: the gift', () => {
     await tick()
     await tick()
     expect(s.services.grantGift).toHaveBeenCalledWith({
+      sent: expect.any(Function),
       devicePublicKey: 'dev',
     })
     expect(firstTip.get()).toMatchObject({
@@ -310,10 +311,11 @@ describe('one prompt: the gift', () => {
     await tick()
     await tick()
     expect(firstTip.get().phase).toBe('ready')
-    expect(grantGift.mock.calls.map((c) => c[0])).toEqual([
-      { devicePublicKey: 'dev' },
-      { devicePublicKey: 'dev' },
-    ])
+    expect(
+      grantGift.mock.calls.map(
+        (c) => (c[0] as { devicePublicKey: string }).devicePublicKey
+      )
+    ).toEqual(['dev', 'dev'])
     expect(s.services.createPasskey).toHaveBeenCalledTimes(1)
     expect(s.services.openAccount).toHaveBeenCalledTimes(1)
   })

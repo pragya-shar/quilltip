@@ -188,16 +188,21 @@ from `import.meta.url`, a template `import()`, a child process.
 - A surface suite runs in the shard `surfaces` unless it names a shard of its
   own (`shard` in `e2e/suites/<package>.ts`), for a suite too long to share
   that shard's 15 minutes. `@surfaces` then leaves it out; `add-money` is one.
-- Linux jobs install browsers with `scripts/ci/install-playwright-browsers.sh`:
-  `playwright install --with-deps`, tried a second time only when the first
-  try fails, after `dpkg --configure -a`. A try is never stopped part way, so
-  no apt process is left holding the package lock. The step is limited to 28
-  minutes, above the slowest install that passed on 1 December 2026 (27
-  minutes, from a slow package mirror). A job that installs browsers has 28
-  more minutes than its checks need (a shard 43 in place of 15), so a slow
-  mirror does not take the tests' time. The step passes only when a try
-  passes, and Production build checks run their browser steps only after it
-  passed.
+- Linux jobs install browsers with the local action
+  `.github/actions/playwright-browsers`. It runs
+  `scripts/ci/install-playwright-browsers.sh`: `playwright install --with-deps`,
+  tried a second time only when the first try fails, after
+  `dpkg --configure -a` and `apt-get clean`. A try is never stopped part way,
+  so no apt process is left holding the package lock. The system packages apt
+  downloads (139 MB for WebKit, 22 MB for Chromium alone) are kept in the
+  Actions cache, saved only from push runs and keyed on the runner image, the
+  Playwright version and the browsers. Before an install, the script refreshes
+  the signed package index and copies into apt's archive folder only the cached
+  files whose SHA256 matches it, because apt would reuse a file there on its
+  size alone. The step is limited to 28 minutes, and a job that installs
+  browsers has 28 more minutes than its checks need (a shard 43 in place of
+  15). The step passes only when a try passes, and Production build checks run
+  their browser steps only after it passed.
 
 ## Run the same steps locally
 
