@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest'
  * What the shell's first load may not hold. The balance amount's code
  * loads once the reader is signed in (shell/balanceFigure.ts), and the
  * sign-in page's address rules load with a surface that builds the link
- * (shell/signInHref.ts); a static import from anything the shell layout
+ * (shell/signInHref.ts), and the page rename loads with the editor
+ * (shell/renameAddress.ts); a static import from anything the shell layout
  * reaches would put them back in every page's first load.
  */
 const root = process.cwd()
@@ -57,17 +58,19 @@ const NOT_IN_FIRST_LOAD = [
   'system/money/figure.ts',
   'shell/signInHref.ts',
   'lib/auth/safeReturnPath.ts',
+  'shell/renameAddress.ts',
 ]
 
 describe('the shell’s first load', () => {
   const reached = closure('app/(app)/layout.tsx')
 
-  it('reaches the balance item and the sign-in sheet’s opener', () => {
+  it('reaches the balance item, the sign-in sheet’s opener and the leaving flag', () => {
     expect(reached).toContain('shell/BalanceItem.tsx')
     expect(reached).toContain('shell/openSignIn.ts')
+    expect(reached).toContain('shell/address.ts')
   })
 
-  it('holds neither the balance amount’s code nor the sign-in address rules', () => {
+  it('holds none of the balance amount’s code, the sign-in address rules or the page rename', () => {
     expect(NOT_IN_FIRST_LOAD.filter((file) => reached.has(file))).toEqual([])
   })
 })

@@ -23,7 +23,7 @@ import {
 } from '@/lib/drafts/session'
 import { CONVEX_MUTATION_TIMEOUT_MS } from '@/lib/convexMutationWithTimeout'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
-import { replaceAddressInView } from '@/shell/address'
+import { replaceAddressInView } from '@/shell/renameAddress'
 import { makeAccountPort } from './accountPort'
 
 export type DraftAddress =

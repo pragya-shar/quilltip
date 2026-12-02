@@ -329,7 +329,7 @@ test('the balance figure changing face at a change of page moves no nav item', a
   })
 })
 
-/** A surface renames its page inside the view (shell/address.ts). */
+/** A surface renames its page inside the view (shell/renameAddress.ts). */
 const renameInView = (page: Page, path: string) =>
   page.evaluate((to) => {
     ;(

@@ -159,7 +159,7 @@ test.describe('sign-in before the page scripts run', () => {
 })
 
 /**
- * A surface that changes its own address in place (shell/address.ts, used by
+ * A surface that changes its own address in place (shell/renameAddress.ts, used by
  * Write once a draft has its name) stays on the same page view, and the
  * router follows the new address: `usePathname()` reads it.
  *

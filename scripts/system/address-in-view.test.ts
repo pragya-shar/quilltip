@@ -3,10 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   isAddressInView,
   noteLeaving,
-  replaceAddressInView,
   settleAddressInView,
   settleLeaving,
 } from '@/shell/address'
+import { replaceAddressInView } from '@/shell/renameAddress'
 import { modalClosed, modalDepth } from '@/system/modalHistory'
 
 // The router's own fields on a history entry (Next.js 16.4.6). A state that
