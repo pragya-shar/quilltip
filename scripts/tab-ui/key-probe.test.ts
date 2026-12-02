@@ -50,7 +50,8 @@ it('a support probe that never settles stops the step at the limit; the retry ru
   expect((await keys()).sort()).toEqual(
     [key.info.publicKey, next.info.publicKey].sort()
   )
-})
+  // Above the 30 s step limit, so that limit, not the test's, is the bound.
+}, 60_000)
 
 it('at the limit the key attempts stop: a check that fails after the limit starts no new attempt (#764)', async () => {
   let signs = 0

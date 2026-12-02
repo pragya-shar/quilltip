@@ -373,17 +373,27 @@ describe('the Playwright browser install', { timeout: 60_000 }, () => {
     })
     const stages = () =>
       readdirSync(dir).filter((name) => name.startsWith('apt.stage.'))
-    const started = Date.now()
-    while (stages().length === 0 && Date.now() - started < 10_000)
-      await new Promise((r) => setTimeout(r, 50))
-    expect(stages()).toHaveLength(1)
-    const ended = new Promise<number | null>((resolve) =>
-      child.on('exit', (code) => resolve(code))
-    )
-    process.kill(-child.pid!, 'SIGTERM')
-    expect(await ended).toBe(143)
-    expect(stages()).toEqual([])
-    expect(lines('calls')).toEqual([])
+    try {
+      const started = Date.now()
+      while (stages().length === 0 && Date.now() - started < 10_000)
+        await new Promise((r) => setTimeout(r, 50))
+      expect(stages()).toHaveLength(1)
+      const ended = new Promise<number | null>((resolve) =>
+        child.on('exit', (code) => resolve(code))
+      )
+      process.kill(-child.pid!, 'SIGTERM')
+      expect(await ended).toBe(143)
+      expect(stages()).toEqual([])
+      expect(lines('calls')).toEqual([])
+    } finally {
+      // If an expectation fails first, the script and its sleep end here,
+      // not 30 s later.
+      try {
+        process.kill(-child.pid!, 'SIGKILL')
+      } catch {
+        // The group has already ended.
+      }
+    }
   })
 
   it('hashes the root copy, not the cached file', () => {
