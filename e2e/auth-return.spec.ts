@@ -1215,6 +1215,23 @@ test.describe('no page ever asks "Leave page?"', () => {
   })
 })
 
+/**
+ * Waits until nothing on the page is moving. The Publish sheet slides in
+ * and moves again as its content changes, and a press made while it moves
+ * can land beside the button, where it does nothing.
+ */
+const stillPage = (page: Page) =>
+  page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter(
+          (animation) => animation.effect?.getTiming().iterations !== Infinity
+        )
+        .map((animation) => animation.finished.catch(() => undefined))
+    )
+  )
+
 test.describe('a newcomer publishes with one press, with real sign-up', () => {
   test('signed out: a name and a link, Publish, a new account: Published, with no second press', async ({
     page,
@@ -1243,6 +1260,10 @@ test.describe('a newcomer publishes with one press, with real sign-up', () => {
     const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
     await sheet.getByLabel('Name').fill('Noor Haddad')
     await sheet.getByLabel('Your link').fill(handle)
+    // Publish waits for the link's check, as the person does, and for the
+    // sheet to stop moving.
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await stillPage(page)
     await sheet.getByRole('button', { name: 'Publish' }).click()
     // The sign-in sheet, on making an account: the real form.
     const signIn = page.getByRole('dialog').filter({
@@ -1312,8 +1333,10 @@ test.describe('a newcomer publishes with one press, with real sign-up', () => {
     const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
     await sheet.getByLabel('Name').fill('Noor Haddad')
     await sheet.getByLabel('Your link').fill(`noor_${stamp}`)
-    // Publish waits for the link's check, as the person does.
+    // Publish waits for the link's check, as the person does, and for the
+    // sheet to stop moving.
     await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await stillPage(page)
     await sheet.getByRole('button', { name: 'Publish' }).click()
     const signIn = page.getByRole('dialog').filter({
       has: page.getByLabel('Email'),
