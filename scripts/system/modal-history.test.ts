@@ -230,26 +230,4 @@ describe('an address changed in place under a sheet', () => {
     b.back()
     expect(b.here().href).toBe('/before')
   })
-
-  it('a sheet closed, then the address renamed: one Back leaves', () => {
-    const b = browser({ href: '/before' })
-    b.navigate('/write/l-1')
-    const log: string[] = []
-    const sheet = modal(b, log, 'publish')
-    sheet.close()
-    b.rename('/write/k1')
-    b.back()
-    expect(b.here().href).toBe('/before')
-  })
-
-  it('a sheet opened after a rename adds its own entry', () => {
-    const b = browser({ href: '/write/l-1' })
-    const log: string[] = []
-    modal(b, log, 'sign-in').close()
-    b.rename('/write/k1')
-    const length = b.length()
-    modal(b, log, 'publish')
-    expect(b.length()).toBe(length + 1)
-    expect(modalClosed(b.here().state)).toBe(false)
-  })
 })

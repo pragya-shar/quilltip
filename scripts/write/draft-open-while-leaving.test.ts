@@ -1,0 +1,104 @@
+// @vitest-environment happy-dom
+/**
+ * The editor opens its draft once the signed-in state is known. If the
+ * person has begun to leave by then (Back, a link), the address bar may
+ * already name the entry they are going to, so the editor opens nothing
+ * unless they stay.
+ */
+import { act, createElement as h } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { noteLeaving, settleLeaving } from '../../shell/address'
+import { useDraft } from '../../hooks/write/useDraft'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+const open = vi.hoisted(() => vi.fn())
+
+vi.mock('convex/react', () => ({ useConvex: () => ({}) }))
+vi.mock('../../lib/drafts/openStore', () => ({
+  writeStore: async () => ({}),
+}))
+vi.mock('../../lib/drafts/session', () => ({
+  DraftSession: { open },
+}))
+
+const fakeSession = () => ({
+  loading: true,
+  serverId: null,
+  localId: 'l-0',
+  foreign: false,
+  close: vi.fn(async () => {}),
+  setAccount: vi.fn(),
+  flushDevice: vi.fn(async () => {}),
+  pageHidden: vi.fn(() => true),
+  retryNow: vi.fn(),
+})
+
+type Auth = { loading: boolean; userId: string | null }
+function Editor({ auth }: { auth: Auth }) {
+  useDraft({ kind: 'new' }, auth)
+  return null
+}
+
+let root: Root | null = null
+const draw = async (auth: Auth) => {
+  root ??= createRoot(document.createElement('div'))
+  await act(async () => root!.render(h(Editor, { auth })))
+}
+const settled = () =>
+  act(async () => {
+    await new Promise((done) => setTimeout(done, 0))
+  })
+
+beforeEach(() => {
+  open.mockReset()
+  open.mockImplementation(async () => fakeSession())
+  window.history.replaceState(null, '', '/write/new')
+})
+
+afterEach(async () => {
+  await act(async () => root?.unmount())
+  root = null
+  settleLeaving()
+})
+
+describe('the editor’s first open', () => {
+  it('opens the draft once the signed-in state is known', async () => {
+    await draw({ loading: true, userId: null })
+    expect(open).not.toHaveBeenCalled()
+    await draw({ loading: false, userId: null })
+    await settled()
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens nothing when the person began to leave before that', async () => {
+    await draw({ loading: true, userId: null })
+    // Back to an earlier draft's entry, before auth answers.
+    noteLeaving()
+    window.history.replaceState(
+      null,
+      '',
+      '/write/l-0b8a2c4e-5f61-4a7b-9c3d-2e1f0a9b8c7d'
+    )
+    await draw({ loading: false, userId: null })
+    await settled()
+    expect(open).not.toHaveBeenCalled()
+    // The navigation arrives at the other page.
+    settleLeaving()
+    await settled()
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('opens the draft when the navigation ends on this page', async () => {
+    await draw({ loading: true, userId: null })
+    noteLeaving()
+    await draw({ loading: false, userId: null })
+    await settled()
+    expect(open).not.toHaveBeenCalled()
+    settleLeaving({ stayed: true })
+    await settled()
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+})

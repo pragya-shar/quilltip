@@ -86,7 +86,7 @@ export function createModalHistory(port: HistoryPort) {
     opened(token: object, close: () => void) {
       if (open.has(token)) return
       const state = port.state()
-      if (modalClosed(state) && sameView(onClosed, port.href())) {
+      if (modalClosed(state) && onClosed === port.href()) {
         const depth = modalDepth(state)
         open.set(token, { depth, close })
         mark({ [DEPTH]: depth, [CLOSED]: false })

@@ -110,6 +110,10 @@ export function SheetHost() {
   // A change of the address inside the view (shell/address.ts) is no change
   // of page: no face switch, no closing of the sheets.
   useLayoutEffect(() => {
+    // A change of path: a navigation that was leaving has arrived. Here,
+    // before the new page's effects run, so none of them sees the flag of
+    // the page that was left (hooks/write/useDraft.ts).
+    if (pathname !== lastPath.current) settleLeaving()
     faceUpgrade?.upgradeAtPageChange(
       pathname !== lastPath.current && !isAddressInView(pathname),
       sheetsOnScreen.current
@@ -138,8 +142,6 @@ export function SheetHost() {
   useEffect(() => {
     const sameView = isAddressInView(pathname)
     settleAddressInView()
-    // A change of path: a navigation that was leaving has arrived.
-    if (pathname !== lastPath.current) settleLeaving()
     if (pathname !== firstPath.current && !sameView) firstPage.markNavigated()
     // A new place in the app, reached without a full load: focus where a
     // full load would put a screen reader, once the new page has drawn.

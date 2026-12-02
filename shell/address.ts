@@ -51,11 +51,13 @@ export function noteLeaving(href?: string) {
 }
 
 /**
- * The navigation ended. `stayed`: it ended on this same page, with no
- * change of path (a Back over an open sheet that cancelled it, a redirect
- * back here), so a rename skipped meanwhile is made now; without it a new
- * draft would keep the address `new`, which a reload opens empty. After a
- * change of path the page is gone and so is the rename.
+ * The navigation ended. `stayed`: a Back or Forward step between this
+ * page's own entries (SheetHost) ended it on this same page, so a rename
+ * skipped meanwhile is made now; without it a new draft would keep the
+ * address `new`, which a reload opens empty. After a change of path the
+ * page is gone and so is the rename. A navigation that ends on this same
+ * path in another way (a redirect back here) does not clear the flag; the
+ * draft then keeps its `new` or `l-…` address, which still opens it.
  */
 export function settleLeaving({ stayed = false }: { stayed?: boolean } = {}) {
   leaving = false
@@ -68,7 +70,11 @@ export function settleLeaving({ stayed = false }: { stayed?: boolean } = {}) {
 /** Whether a navigation away is under way (see `leaving`). */
 export const isLeaving = () => leaving
 
-/** Keeps a rename skipped while leaving, for `settleLeaving`. */
+/**
+ * Keeps what to do if the person stays, for `settleLeaving`: the editor's
+ * open while it waits, then a rename skipped while leaving. The latest wins;
+ * the editor renames only after it opened.
+ */
 export function whenStayed(run: () => void) {
   onStayed = run
 }

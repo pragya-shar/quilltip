@@ -73,4 +73,13 @@ describe('the shell’s first load', () => {
   it('holds none of the balance amount’s code, the sign-in address rules or the page rename', () => {
     expect(NOT_IN_FIRST_LOAD.filter((file) => reached.has(file))).toEqual([])
   })
+
+  it('defines replaceAddressInView in none of the files it reaches', () => {
+    const defines = [...reached].filter((file) =>
+      /\bfunction replaceAddressInView\b|\breplaceAddressInView\s*=/.test(
+        readFileSync(path.join(root, file), 'utf8')
+      )
+    )
+    expect(defines).toEqual([])
+  })
 })
