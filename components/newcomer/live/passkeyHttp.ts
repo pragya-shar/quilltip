@@ -14,8 +14,10 @@
  *
  * Plain HTTP, not the page's Convex client: that client counts a request in
  * flight as unsaved, so leaving the page would ask "Leave page?"
- * (`lib/passkey/flow.ts`). The arguments are strings and the answers plain
- * JSON values, so no Convex encoding is needed either way.
+ * (`lib/passkey/flow.ts`). Arguments and answers go as plain JSON, with no
+ * Convex encoding: that holds for strings, booleans, finite numbers,
+ * arrays and plain objects (every call here sends only those), never for a
+ * bigint or bytes.
  */
 
 /** Where a Convex function reference keeps its name ("module:function"). */
@@ -44,14 +46,22 @@ export async function convexHttp(
   deploymentUrl: string,
   kind: 'mutation' | 'action',
   fn: unknown,
-  args: Record<string, string>,
+  args: Record<string, unknown>,
   token: string | null,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  /** With `timeoutMs`, the request is given up after that long (as no
+   * answer: it throws). */
+  options: { timeoutMs?: number } = {}
 ): Promise<unknown> {
   const path = (fn as Record<symbol, unknown> | null)?.[FUNCTION_NAME]
   if (typeof path !== 'string') throw new Error('Not a Convex function.')
+  const signal =
+    options.timeoutMs !== undefined && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(options.timeoutMs)
+      : undefined
   const response = await fetchImpl(`${deploymentUrl}/api/${kind}`, {
     method: 'POST',
+    ...(signal ? { signal } : {}),
     // A redirect is never followed: the token goes to this address only.
     redirect: 'error',
     headers: {
@@ -61,7 +71,10 @@ export async function convexHttp(
     body: JSON.stringify({ path, format: 'convex_encoded_json', args: [args] }),
   })
   if (!response.ok && response.status !== FUNCTION_FAILED)
-    throw new Error(await response.text())
+    // The status is kept: 401 and 403 are the token refused.
+    throw Object.assign(new Error(await response.text()), {
+      status: response.status,
+    })
   const answer = (await response.json()) as {
     status?: string
     value?: unknown

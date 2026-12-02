@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { getFunctionName } from 'convex/server'
 import { api } from '@/convex/_generated/api'
-import { passkeyMutation } from '@/components/newcomer/live/passkeyHttp'
+import {
+  convexHttp,
+  passkeyMutation,
+} from '@/components/newcomer/live/passkeyHttp'
 
 /**
  * The first tip's passkey calls over plain HTTP: what Convex's own HTTP
@@ -40,6 +43,37 @@ describe('a passkey call over plain HTTP', () => {
     })
     // No session: nothing that would sign the call in.
     expect(init.headers).toEqual({ 'Content-Type': 'application/json' })
+  })
+
+  it('with a time limit, a request that never answers ends as no answer', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetchImpl = vi.fn(
+        (_url: string, init: RequestInit) =>
+          new Promise<Response>((_resolve, reject) =>
+            init.signal?.addEventListener('abort', () =>
+              reject(init.signal?.reason)
+            )
+          )
+      )
+      const asked = convexHttp(
+        'https://quiet-fox-123.convex.cloud',
+        'action',
+        api.practice.grantKey,
+        { devicePublicKey: 'k' },
+        't',
+        fetchImpl as never,
+        { timeoutMs: 1_000 }
+      )
+      const outcome = asked.then(
+        () => 'answered',
+        () => 'no answer'
+      )
+      await vi.advanceTimersByTimeAsync(1_001)
+      expect(await outcome).toBe('no answer')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("posts a lost passkey's outcome under its own name", async () => {

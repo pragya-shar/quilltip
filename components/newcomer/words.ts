@@ -10,7 +10,12 @@ import type { GiftRefusal } from './services'
 /** Why the account is ready but the tip was not sent. */
 /** 'unanswered': the grant had no answer within its bound; the tip never
  * left this browser. */
-export type Refusal = GiftRefusal | 'device' | 'unanswered' | 'other-account'
+export type Refusal =
+  | GiftRefusal
+  | 'device'
+  | 'unanswered'
+  | 'other-account'
+  | 'reader-changed'
 
 export const words = {
   to: (writer: string) => `to ${writer}`,
@@ -172,6 +177,23 @@ export const words = {
   timedOut:
     'The time to open your account ran out. Make a new passkey to try again.',
   otherAccountTitle: 'Signed in as another account',
+  readerChangedTitle: 'Your tip was not sent',
+  // A sign-in is needed for another reason than the session's age; the
+  // sheet adds `signInToSend` only where it offers the sign-in.
+  signInAgainWhy: {
+    'signed-out': 'This browser is signed out now, so your tip was not sent.',
+    'no-reader':
+      'Signing in did not finish on this browser, so your tip was not sent.',
+    renewal:
+      'It has been a while since you confirmed it’s you on this phone, so your tip was not sent.',
+  },
+  signInToSend: 'Sign in to send it.',
+  // A press on a phone whose practice key the server renews no more on
+  // this session: one passkey sign-in, then tipping goes on.
+  renewalTitle: 'Confirm it’s you',
+  renewal:
+    'It has been a while since you confirmed it’s you on this phone, so your tip was not sent. Confirm with your passkey to keep tipping here.',
+  confirmPasskey: 'Confirm with passkey',
   readyTitle: 'Your account is ready',
   refused: {
     empty: 'Practice money has run out for now, so the tip was not sent.',
@@ -198,6 +220,9 @@ export const words = {
       'This browser cannot tip with practice money, so the tip was not sent.',
     unanswered: 'The tip was not sent.',
     'other-account': 'You signed in as another account. Nothing was sent.',
+    // Another tab signed someone else in on this browser.
+    'reader-changed':
+      'This browser is now signed in to another account, so your tip was not sent.',
     'rate-limited': 'Too many tries just now, so the tip was not sent.',
     price:
       'Dollar amounts are not available right now, so the tip was not sent.',

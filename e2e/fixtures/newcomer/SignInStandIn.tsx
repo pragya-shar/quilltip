@@ -1,7 +1,7 @@
 import type { SheetBodyProps } from '../../../shell/sheets/types'
 import { showToast } from '../../../system/toast'
 import { afterSignInSheet } from '../../../components/signin/afterSignInSheet'
-import { session } from './session'
+import { ACCOUNT, session } from './session'
 
 // The sign-in sheet's body in this fixture (the real one needs Convex
 // Auth): it shows which form it opened with and signs in on a press, so a
@@ -22,7 +22,7 @@ export default function SignInStandIn({
           session.signIn()
           const { runAfterSignIn } =
             await import('../../../lib/auth/afterSignIn')
-          const notices = await runAfterSignIn()
+          const notices = await runAfterSignIn(undefined, { user: ACCOUNT })
           close()
           // As the sign-in form: each step's sentence once the sheet is gone.
           afterSignInSheet(() => {

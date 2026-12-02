@@ -6,6 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { tipIntent } from '@/lib/auth/intent'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import { firstTipTitle } from '@/components/newcomer/title'
+import { words } from '@/components/newcomer/words'
 import {
   NewcomerError,
   installNewcomerServices,
@@ -51,9 +52,11 @@ const answer = {
   }),
   support: () => 'yes' as 'yes' | 'in-app' | 'no',
   grantGift: async (): Promise<GiftResult> => ({ ok: true }),
-  openAccount: async () => ({ account: 'a' }),
+  // The account the passkey step signed in, naming the page's reader.
+  openAccount: async () => ({ account: 'a', user: 'reader-1' }),
   signIn: async (_passkey?: unknown): Promise<{ account: string }> => ({
     account: 'a',
+    ...{ user: 'reader-1' },
   }),
   nearby: false,
 }
@@ -90,6 +93,9 @@ let root: Root | null = null
 afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
+  // No reader carried into the next test.
+  const { paymentsStore } = await import('@/lib/payments/store')
+  paymentsStore.setSession(null)
   Object.assign(answer, defaults)
   resetPageFlow()
   firstTipWriter.set({ phase: 'idle' })
@@ -650,7 +656,10 @@ describe('true words on every view', () => {
   it('Try again after an unknown outcome signs in, and says so on the button', async () => {
     answer.openAccount = () => Promise.reject(new NewcomerError('network'))
     // The sheet loads its services once: the sign-in joins them here.
-    services.signInWithPasskey = async () => ({ account: 'a' })
+    services.signInWithPasskey = async () => ({
+      account: 'a',
+      user: 'reader-1',
+    })
     try {
       const el = await show(100)
       const flow = pageFlow(services)
@@ -680,6 +689,135 @@ describe('true words on every view', () => {
       })
     } finally {
       delete services.signInWithPasskey
+    }
+  })
+})
+
+describe('a reader change, or a sign-out elsewhere, says what happened', () => {
+  /** A passkey start whose account opens while `meanwhile` changes the
+   * session (another tab), then the sheet as it stands. */
+  async function pressWhile(meanwhile: string | null) {
+    const { paymentsStore } = await import('@/lib/payments/store')
+    // A sign-in is there to offer (an earlier test may have removed it).
+    services.signInWithPasskey = (passkey) =>
+      signInWithPasskey(passkey) as ReturnType<
+        NonNullable<NewcomerServices['signInWithPasskey']>
+      >
+    answer.openAccount = async () => {
+      paymentsStore.setSession(meanwhile)
+      return { account: 'a', user: 'reader-1' }
+    }
+    const el = await show(100)
+    const press = el.querySelector('button')!
+    await act(async () => press.click())
+    await settle()
+    return {
+      title: el.querySelector('h3')?.textContent,
+      notice: el.querySelector('.qt-newcomer__notice')?.textContent,
+    }
+  }
+
+  it('another reader signed in: its own title and sentence', async () => {
+    expect(await pressWhile('reader-2|s2')).toEqual({
+      title: words.readerChangedTitle,
+      notice: words.refused['reader-changed'],
+    })
+  })
+
+  it('signed out in another tab: the sentence says so, not that opening took a while', async () => {
+    expect(await pressWhile(null)).toEqual({
+      title: words.readyTitle,
+      notice: `${words.signInAgainWhy['signed-out']} ${words.signInToSend}`,
+    })
+  })
+
+  it('a signed-in start that cannot name its reader, with no sign-in here: the sentence asks for no sign-in', async () => {
+    const { paymentsStore } = await import('@/lib/payments/store')
+    services.signInWithPasskey = (passkey) =>
+      signInWithPasskey(passkey) as ReturnType<
+        NonNullable<NewcomerServices['signInWithPasskey']>
+      >
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('reader-1|s1')
+    delete services.signInAnyPasskey
+    const el = await show(100, { signedIn: true })
+    paymentsStore.setSession(null)
+    const press = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Get $5 and tip $1'
+    )!
+    await act(async () => press.click())
+    await settle()
+    expect({
+      notice: el.querySelector('.qt-newcomer__notice')?.textContent,
+      offered: buttons(el),
+    }).toEqual({
+      notice: words.signInAgainWhy['no-reader'],
+      offered: ['Keep reading'],
+    })
+  })
+})
+
+describe('a press past the renewal window', () => {
+  it("one passkey sign-in with the account's own passkey, then this phone's key: no first grant, no new passkey", async () => {
+    const { paymentsStore } = await import('@/lib/payments/store')
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('reader-1|s1')
+    const grants = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
+    answer.grantGift = grants
+    const keys = vi.fn(async () => ({ ok: true }) as const)
+    const ready = vi.fn()
+    const saved = {
+      registerGiftKey: services.registerGiftKey,
+      account: services.account,
+    }
+    services.registerGiftKey = keys
+    services.account = () => 'reader-1'
+    services.accountPasskey = async () => 'cred-own'
+    services.readySignIn = ready
+    services.signInWithPasskey = (passkey) =>
+      signInWithPasskey(passkey) as ReturnType<
+        NonNullable<NewcomerServices['signInWithPasskey']>
+      >
+    signInWithPasskey.mockClear()
+    createPasskey.mockClear()
+    try {
+      const el = await show(100, { refused: 'sign-in-again' })
+      const before = {
+        title: el.querySelector('h3')?.textContent,
+        notice: notice(el),
+        offered: buttons(el),
+      }
+      const confirm = [...el.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === words.confirmPasskey
+      )!
+      await act(async () => confirm.click())
+      await settle()
+      expect({
+        before,
+        readied: ready.mock.calls,
+        signIns: signInWithPasskey.mock.calls,
+        keyReaders: keys.mock.calls.map(
+          (c) => ((c as unknown[])[0] as { reader?: string }).reader
+        ),
+        grants: grants.mock.calls.length,
+        passkeysMade: createPasskey.mock.calls.length,
+      }).toEqual({
+        before: {
+          title: words.renewalTitle,
+          notice: words.renewal,
+          offered: [words.confirmPasskey, 'Keep reading'],
+        },
+        readied: [['cred-own']],
+        signIns: [[{ passkey: { lost: 'cred-own' } }]],
+        keyReaders: ['reader-1'],
+        grants: 0,
+        passkeysMade: 0,
+      })
+    } finally {
+      Object.assign(services, saved)
+      delete services.accountPasskey
+      delete services.readySignIn
+      vi.restoreAllMocks()
     }
   })
 })
@@ -828,6 +966,27 @@ const links = (el: Element) =>
   }))
 
 describe('a view about the first tip, opened from another article', () => {
+  it('signed out in another tab, seen from another article: the first tip named, with the cause that holds', async () => {
+    const { paymentsStore } = await import('@/lib/payments/store')
+    services.signInWithPasskey = (passkey) =>
+      signInWithPasskey(passkey) as ReturnType<
+        NonNullable<NewcomerServices['signInWithPasskey']>
+      >
+    answer.openAccount = async () => {
+      paymentsStore.setSession(null)
+      return { account: 'a', user: 'reader-1' }
+    }
+    const el = await show(100, { articleTitle: 'The Ledger' })
+    await act(async () => pageFlow(services).create())
+    await settle()
+    await pressAgain(elsewhere)
+    expect(notice(el)).toBe(
+      words.yourFirstTip(
+        `${words.signInAgainWhy['signed-out']} ${words.signInToSend}`
+      )
+    )
+  })
+
   it('the account not confirmed: the first tip named, and the way to its article instead of Try again', async () => {
     answer.openAccount = () => Promise.reject(new NewcomerError('network'))
     // Pressed on a line: the way back opens on it.
@@ -979,7 +1138,8 @@ describe('recovery: the system passkey sheet closed while the account is known',
 
   it('Try again opens the same passkey sign-in at once, and the same account sends the tip: no second account', async () => {
     const { el } = await closedInRecovery()
-    answer.signIn = async () => ({ account: 'a' })
+    answer.signIn = async () =>
+      ({ account: 'a', user: 'reader-1' }) as { account: string }
     const again = [...el.querySelectorAll('button')].find(
       (b) => b.textContent?.trim() === 'Try again'
     )!
@@ -1010,7 +1170,8 @@ describe('recovery: the system passkey sheet closed while the account is known',
       notice: notice(el),
       buttons: buttons(el),
     }
-    answer.signIn = async () => ({ account: 'a' })
+    answer.signIn = async () =>
+      ({ account: 'a', user: 'reader-1' }) as { account: string }
     await act(async () => tryAgain().click())
     await settle()
     expect({
@@ -1044,7 +1205,7 @@ describe('recovery: the system passkey sheet closed while the account is known',
     const { el } = await closedInRecovery()
     const { sheetStack } = await import('@/shell/sheetStack')
     const opened = vi.spyOn(sheetStack, 'open')
-    const anyPasskey = vi.fn(async () => ({ account: 'a' }))
+    const anyPasskey = vi.fn(async () => ({ account: 'a', user: 'reader-1' }))
     const grants = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
     services.signInAnyPasskey = anyPasskey
     answer.grantGift = grants

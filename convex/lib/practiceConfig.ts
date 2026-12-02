@@ -65,6 +65,21 @@ function intSetting(env: EnvLike, name: string, fallback: number): number {
   return n
 }
 
+/**
+ * The key life in days the server runs with, as `practiceConfig` resolves
+ * `PRACTICE_KEY_DAYS` (default and cap `MAX_KEY_DAYS`), but without the
+ * grants switch or any other setting, and without throwing: null when the
+ * setting is not a whole number from 1 to the cap. A number only.
+ */
+export function keyDaysInForce(env: EnvLike = process.env): number | null {
+  try {
+    const n = intSetting(env, 'PRACTICE_KEY_DAYS', MAX_KEY_DAYS)
+    return n <= MAX_KEY_DAYS ? n : null
+  } catch {
+    return null
+  }
+}
+
 /** The tokens' margin over the cents for a price move: 20% unless set (0 to 100). */
 export const DEFAULT_MARGIN_PCT = 20
 

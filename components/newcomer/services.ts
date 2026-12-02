@@ -186,6 +186,9 @@ export interface NewcomerServices extends PracticeKeyServices {
    * 'not-ready' when that challenge is not here yet (no prompt opened),
    * 'cancelled' when the system sheet was closed. */
   signInAnyPasskey?(): Promise<OpenedAccount>
+  /** The signed-in account's own passkey (its credential id), as the server
+   * keeps it; null when it is not known. No prompt. */
+  accountPasskey?(): Promise<string | null>
   /** Asks for the challenge of a sign-in bound to this passkey, so its
    * later tap opens the prompt at once. No prompt. */
   readySignIn?(credentialId: string): void
@@ -239,7 +242,9 @@ export interface PracticeKeyServices {
   /** The signed-in account's id, or null. */
   account(): string | null
   /** Forgets this browser's practice key (sign-out). */
-  forgetGiftKey(): Promise<void>
+  /** This browser's practice keys of the account: at sign-out, the
+   * account read last; with `reader`, only that reader's own account. */
+  forgetGiftKey(input?: { reader?: string | null }): Promise<void>
 }
 
 let installed: NewcomerServices | null = null

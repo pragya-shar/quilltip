@@ -13,9 +13,11 @@ import { sheetStack } from '@/shell/sheetStack'
 import { giftMark } from '@/components/newcomer/giftMark'
 import { FLOW_LIMIT_MS, type TipIntent } from '@/components/newcomer/flow'
 import {
+  LATE_CAP_MS,
   RENEW_AHEAD_MS,
   practiceHereAfterSignIn,
   renewQuietly,
+  resetKeyAsks,
   tipFromPracticeHere,
 } from '@/components/newcomer/practiceHere'
 import {
@@ -24,6 +26,7 @@ import {
   type NewcomerServices,
 } from '@/components/newcomer/services'
 import { firstTipTitle } from '@/components/newcomer/title'
+import { words } from '@/components/newcomer/words'
 
 const intent = tipIntent({
   path: '/tomas/ledger',
@@ -73,6 +76,10 @@ function memoryStorage() {
     getItem: (k: string) => items.get(k) ?? null,
     setItem: (k: string, v: string) => void items.set(k, v),
     removeItem: (k: string) => void items.delete(k),
+    get length() {
+      return items.size
+    },
+    key: (i: number) => [...items.keys()][i] ?? null,
   }
 }
 
@@ -81,6 +88,7 @@ beforeEach(() => {
   firstTipWriter.set({ phase: 'idle' })
 })
 afterEach(() => {
+  resetKeyAsks()
   installNewcomerServices(null)
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -190,6 +198,39 @@ describe('a signed-in press on a new phone, practice money covering it', () => {
         note: 'Your practice money is ready to tip on this phone.',
       })
     )
+  })
+
+  it("the key request is for the reader who pressed, never whoever is signed in once the press's code has loaded", async () => {
+    const readers: unknown[] = []
+    const services = {
+      // Another reader is signed in by the time the code has loaded.
+      account: () => 'reader-now',
+      registerGiftKey: vi.fn(async (input?: { reader?: string | null }) => {
+        readers.push(input?.reader)
+        return { ok: true } as GiftKeyResult
+      }),
+    }
+    opening('p-who')
+    await tipFromPracticeHere(intent, services, {
+      id: 'p-who',
+      user: 'reader-pressed',
+      clock: fakeClock(),
+    })
+    expect(readers).toEqual(['reader-pressed'])
+  })
+
+  it('a press, and the step after a sign-in, never ask for a renewal only: a new phone keeps its own way', async () => {
+    const press = answers({ ok: true })
+    opening('p1')
+    await tipFromPracticeHere(intent, press, { id: 'p1', clock: fakeClock() })
+    const step = answers({ ok: true })
+    await practiceHereAfterSignIn(step, fakeClock()).run()
+    const renewOnly = (calls: unknown[][]) =>
+      calls.map((c) => (c[0] as { renewOnly?: boolean } | undefined)?.renewOnly)
+    expect({
+      press: renewOnly(press.registerGiftKey.mock.calls),
+      step: renewOnly(step.registerGiftKey.mock.calls),
+    }).toEqual({ press: [false], step: [false] })
   })
 
   it('is off when the path is off', () => {
@@ -441,15 +482,21 @@ describe('the practice key kept live out of sight', () => {
     const services = ends(Date.now() - 60_000)
     installNewcomerServices(services as unknown as NewcomerServices)
     firstTip.setEnabled(true)
-    renewPracticeKeyQuietly(0)
-    renewPracticeKeyQuietly(1_000)
-    await vi.waitFor(() =>
-      expect(services.registerGiftKey).toHaveBeenCalledTimes(1)
-    )
-    renewPracticeKeyQuietly(RENEW_EVERY_MS + 1)
-    await vi.waitFor(() =>
-      expect(services.registerGiftKey).toHaveBeenCalledTimes(2)
-    )
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession(`${ACCT}|s1`)
+    try {
+      renewPracticeKeyQuietly(0)
+      renewPracticeKeyQuietly(1_000)
+      await vi.waitFor(() =>
+        expect(services.registerGiftKey).toHaveBeenCalledTimes(1)
+      )
+      renewPracticeKeyQuietly(RENEW_EVERY_MS + 1)
+      await vi.waitFor(() =>
+        expect(services.registerGiftKey).toHaveBeenCalledTimes(2)
+      )
+    } finally {
+      paymentsStore.setSession(null)
+    }
   })
 
   it('another reader on this page renews at once: the throttle and the ask are per reader', async () => {
@@ -484,5 +531,551 @@ describe('the practice key kept live out of sight', () => {
     renewPracticeKeyQuietly(1_000)
     await vi.waitFor(() => expect(asked).toEqual(['reader-a', 'reader-b']))
     paymentsStore.setSession(null)
+  })
+
+  it('a reader change while the key is read: nothing is asked, for either reader', async () => {
+    let reader = 'reader-a'
+    giftMark.set('reader-a')
+    const services = {
+      account: () => reader,
+      forgetGiftKey: async () => {},
+      registerGiftKey: vi.fn(
+        async (): Promise<GiftKeyResult> => ({ ok: true })
+      ),
+      giftKey: vi.fn(async () => {
+        // Reader B signs in while A's key is read.
+        reader = 'reader-b'
+        return { held: true, endsAt: -1 } as const
+      }),
+    }
+    expect(await renewQuietly(services, fakeClock(), 'reader-a')).toBe(
+      'reader-changed'
+    )
+    expect(services.registerGiftKey).not.toHaveBeenCalled()
+  })
+
+  it("the renewal asks for the reader its caller read, not the session's at a later step", async () => {
+    giftMark.set('reader-a')
+    // The caller read reader A. The session says B until the key is read,
+    // and A again after: only the caller's reader holds the mark.
+    let keyRead = false
+    const services = {
+      ...ends(-1),
+      account: () => (keyRead ? 'reader-a' : 'reader-b'),
+      giftKey: vi.fn(async () => {
+        keyRead = true
+        return { held: true, endsAt: -1 } as const
+      }),
+    }
+    expect(await renewQuietly(services, fakeClock(), 'reader-a')).toBe(
+      'renewed'
+    )
+    expect(services.registerGiftKey).toHaveBeenCalledWith(
+      expect.objectContaining({ reader: 'reader-a', renewOnly: true })
+    )
+  })
+
+  it('a press that joined a failed renewal asks once itself, and no more if that fails too', async () => {
+    giftMark.set(ACCT)
+    let fail!: (answer: GiftKeyResult) => void
+    const services = {
+      registerGiftKey: vi
+        .fn<() => Promise<GiftKeyResult>>()
+        .mockImplementationOnce(() => new Promise((r) => (fail = r)))
+        .mockResolvedValue({ ok: false, reason: 'network' }),
+      account,
+      forgetGiftKey: async () => {},
+      giftKey: vi.fn(async () => ({ held: true, endsAt: -1 }) as const),
+    }
+    const renewal = renewQuietly(services, fakeClock())
+    await vi.waitFor(() => expect(fail).toBeTypeOf('function'))
+    opening('p1')
+    const press = tipFromPracticeHere(intent, services, {
+      id: 'p1',
+      clock: fakeClock(),
+    })
+    fail({ ok: false, reason: 'network' })
+    await renewal
+    await press
+    expect(services.registerGiftKey).toHaveBeenCalledTimes(2)
+    expect(firstTip.get().phase).toBe('refused')
+  })
+
+  it("a request past its bound is waited for: the reader's next ask sends nothing until it ends", async () => {
+    let land!: (answer: GiftKeyResult) => void
+    const services = {
+      account,
+      registerGiftKey: vi
+        .fn<() => Promise<GiftKeyResult>>()
+        .mockImplementationOnce(() => new Promise((r) => (land = r)))
+        .mockResolvedValue({ ok: true }),
+    }
+    // The sign-in step's wait ends at its bound; its request is still out.
+    expect(
+      await practiceHereAfterSignIn(services, fakeClock(true)).run()
+    ).toBeNull()
+    opening('p1')
+    const press = tipFromPracticeHere(intent, services, {
+      id: 'p1',
+      clock: fakeClock(),
+    })
+    await tick()
+    const whileOut = services.registerGiftKey.mock.calls.length
+    land({ ok: 'pending' })
+    await press
+    expect({
+      whileOut,
+      after: services.registerGiftKey.mock.calls.length,
+      phase: firstTip.get().phase,
+    }).toEqual({ whileOut: 1, after: 2, phase: 'ready' })
+  })
+
+  it("the press's time left is read after that wait: a wait that used it up asks nothing", async () => {
+    let land!: (answer: GiftKeyResult) => void
+    const services = {
+      account,
+      registerGiftKey: vi
+        .fn<() => Promise<GiftKeyResult>>()
+        .mockImplementationOnce(() => new Promise((r) => (land = r)))
+        .mockResolvedValue({ ok: true }),
+    }
+    await practiceHereAfterSignIn(services, fakeClock(true)).run()
+    let t = 0
+    const clock = {
+      now: () => t,
+      wait: async () => {},
+      after: () => new Promise<void>(() => {}),
+    }
+    opening('p1')
+    const press = tipFromPracticeHere(intent, services, { id: 'p1', clock })
+    await tick()
+    t = FLOW_LIMIT_MS + 1
+    land({ ok: 'pending' })
+    await press
+    expect({
+      asks: services.registerGiftKey.mock.calls.length,
+      phase: firstTip.get().phase,
+    }).toEqual({ asks: 1, phase: 'refused' })
+  })
+
+  it("keeps this tab's last renewals of eight readers; the browser's own start still holds the oldest to its ten minutes", async () => {
+    resetQuietRenewal()
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    let reader = ''
+    const asked: string[] = []
+    const services = {
+      account: () => reader,
+      forgetGiftKey: async () => {},
+      registerGiftKey: vi.fn(async (): Promise<GiftKeyResult> => {
+        asked.push(reader)
+        return { ok: true }
+      }),
+      giftKey: vi.fn(
+        async () => ({ held: true, endsAt: Date.now() - 60_000 }) as const
+      ),
+    }
+    installNewcomerServices(services as unknown as NewcomerServices)
+    firstTip.setEnabled(true)
+    const as = async (who: string, at: number) => {
+      reader = who
+      giftMark.set(who)
+      paymentsStore.setSession(`${who}|s1`)
+      renewPracticeKeyQuietly(at)
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    try {
+      const readers = Array.from({ length: 9 }, (_, i) => `reader-${i}`)
+      for (const [i, who] of readers.entries()) await as(who, i * 1_000)
+      // Reader 0's entry here went with the ninth, but the start this
+      // browser keeps still holds it; reader 2's is kept here too.
+      await as('reader-0', 9_000)
+      await as('reader-2', 10_000)
+      const within = [...asked]
+      await as('reader-0', RENEW_EVERY_MS + 1)
+      expect({ within, after: asked.slice(within.length) }).toEqual({
+        within: readers,
+        after: ['reader-0'],
+      })
+    } finally {
+      paymentsStore.setSession(null)
+    }
+  })
+
+  it('one tab at a time: a tab that finds the renewal under way in another asks nothing, and keeps no wait of its own', async () => {
+    resetQuietRenewal()
+    giftMark.set(ACCT)
+    const services = ends(Date.now() - 60_000)
+    installNewcomerServices(services as unknown as NewcomerServices)
+    firstTip.setEnabled(true)
+    const names: string[] = []
+    let heldElsewhere = true
+    vi.stubGlobal('navigator', {
+      locks: {
+        // Another tab holds the lock at first, and does not let it go: a
+        // request that would wait for it waits for ever; one with
+        // ifAvailable gets none.
+        request: async (
+          name: string,
+          options: { ifAvailable?: boolean },
+          work: (lock: object | null) => unknown
+        ) => {
+          names.push(name)
+          if (heldElsewhere && !options.ifAvailable)
+            return new Promise(() => {})
+          return work(heldElsewhere ? null : {})
+        },
+      },
+    })
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession(`${ACCT}|s1`)
+    try {
+      renewPracticeKeyQuietly(0)
+      await new Promise((r) => setTimeout(r, 20))
+      const skipped = services.registerGiftKey.mock.calls.length
+      // The other tab is done: this tab's next call, a moment later, takes
+      // the lock and renews.
+      heldElsewhere = false
+      renewPracticeKeyQuietly(1_000)
+      await vi.waitFor(() =>
+        expect(services.registerGiftKey).toHaveBeenCalledTimes(1)
+      )
+      expect({ names, skipped }).toEqual({
+        names: [
+          `quilltip:practice-renewal:${ACCT}`,
+          `quilltip:practice-renewal:${ACCT}`,
+        ],
+        skipped: 0,
+      })
+    } finally {
+      paymentsStore.setSession(null)
+    }
+  })
+
+  it('tabs opened one after another: one renewal in ten minutes for the reader, across them', async () => {
+    resetQuietRenewal()
+    giftMark.set(ACCT)
+    const services = ends(Date.now() - 60_000)
+    installNewcomerServices(services as unknown as NewcomerServices)
+    firstTip.setEnabled(true)
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession(`${ACCT}|s1`)
+    // Each tab: its own memory, this browser's storage.
+    const tab = async (at: number) => {
+      resetQuietRenewal()
+      renewPracticeKeyQuietly(at)
+      await new Promise((r) => setTimeout(r, 20))
+      return services.registerGiftKey.mock.calls.length
+    }
+    try {
+      expect([
+        await tab(0),
+        await tab(60_000),
+        await tab(RENEW_EVERY_MS + 1),
+      ]).toEqual([1, 1, 2])
+    } finally {
+      paymentsStore.setSession(null)
+    }
+  })
+
+  it("the bar's renewal is for the reader its session names, read once, even if the services name another first", async () => {
+    resetQuietRenewal()
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    let keyRead = false
+    const services = {
+      ...ends(-1),
+      // Another reader until the key is read, then this session's.
+      account: () => (keyRead ? 'reader-p' : 'reader-q'),
+      giftKey: vi.fn(async () => {
+        keyRead = true
+        return { held: true, endsAt: Date.now() - 60_000 } as const
+      }),
+    }
+    installNewcomerServices(services as unknown as NewcomerServices)
+    firstTip.setEnabled(true)
+    giftMark.set('reader-p')
+    paymentsStore.setSession('reader-p|s1')
+    try {
+      renewPracticeKeyQuietly(0)
+      await vi.waitFor(() =>
+        expect(services.registerGiftKey).toHaveBeenCalledWith(
+          expect.objectContaining({ reader: 'reader-p', renewOnly: true })
+        )
+      )
+    } finally {
+      paymentsStore.setSession(null)
+    }
+  })
+
+  it('a late request that registered the key answers the next ask: no second request, and the mark is set', async () => {
+    giftMark.clear()
+    let land!: (answer: GiftKeyResult) => void
+    const services = {
+      account,
+      registerGiftKey: vi
+        .fn<() => Promise<GiftKeyResult>>()
+        .mockImplementationOnce(() => new Promise((r) => (land = r)))
+        .mockResolvedValue({ ok: true }),
+    }
+    await practiceHereAfterSignIn(services, fakeClock(true)).run()
+    land({ ok: true })
+    await tick()
+    const marked = giftMark.had(ACCT)
+    opening('p1')
+    await tipFromPracticeHere(intent, services, {
+      id: 'p1',
+      clock: fakeClock(),
+    })
+    expect({
+      marked,
+      asks: services.registerGiftKey.mock.calls.length,
+      phase: firstTip.get().phase,
+    }).toEqual({ marked: true, asks: 1, phase: 'ready' })
+  })
+
+  it("the sign-in step's time is counted from its start: a wait for a late request that used it up asks nothing", async () => {
+    let land!: (answer: GiftKeyResult) => void
+    const services = {
+      account,
+      registerGiftKey: vi
+        .fn<() => Promise<GiftKeyResult>>()
+        .mockImplementationOnce(() => new Promise((r) => (land = r)))
+        .mockResolvedValue({ ok: true }),
+    }
+    await practiceHereAfterSignIn(services, fakeClock(true)).run()
+    let t = 0
+    const clock = {
+      now: () => t,
+      wait: async () => {},
+      after: () => new Promise<void>(() => {}),
+    }
+    const step = practiceHereAfterSignIn(services, clock).run()
+    await tick()
+    t = FLOW_LIMIT_MS + 1
+    land({ ok: 'pending' })
+    expect({
+      said: await step,
+      asks: services.registerGiftKey.mock.calls.length,
+    }).toEqual({ said: null, asks: 1 })
+  })
+
+  it('a late request out for longer than its cap is given up on: the next ask goes ahead', async () => {
+    let t = 0
+    const clock = (late: boolean) => ({
+      now: () => t,
+      wait: async (ms: number) => void (t += ms),
+      after: (ms: number) =>
+        late
+          ? Promise.resolve().then(() => void (t += ms))
+          : new Promise<void>(() => {}),
+    })
+    const services = {
+      account,
+      registerGiftKey: vi
+        .fn<() => Promise<GiftKeyResult>>()
+        // Never answers.
+        .mockImplementationOnce(() => new Promise(() => {}))
+        .mockResolvedValue({ ok: true }),
+    }
+    await practiceHereAfterSignIn(services, clock(true)).run()
+    t += LATE_CAP_MS + 1
+    expect(await practiceHereAfterSignIn(services, clock(false)).run()).toBe(
+      words.practiceHere
+    )
+    expect(services.registerGiftKey).toHaveBeenCalledTimes(2)
+  })
+
+  it('a key read that never answers ends the quiet renewal, with nothing asked', async () => {
+    giftMark.set(ACCT)
+    const services = {
+      ...ends(-1),
+      giftKey: vi.fn(() => new Promise<never>(() => {})),
+    }
+    expect(await renewQuietly(services, fakeClock(true))).toBe('not-renewed')
+    expect(services.registerGiftKey).not.toHaveBeenCalled()
+  })
+
+  it("the quiet renewal's time is counted from its start: a key read that used it up asks nothing", async () => {
+    giftMark.set(ACCT)
+    let t = 0
+    const clock = {
+      now: () => t,
+      wait: async () => {},
+      after: () => new Promise<void>(() => {}),
+    }
+    const services = {
+      ...ends(-1),
+      giftKey: vi.fn(async () => {
+        t = FLOW_LIMIT_MS + 1
+        return { held: true, endsAt: -1 } as const
+      }),
+    }
+    expect(await renewQuietly(services, clock)).toBe('not-renewed')
+    expect(services.registerGiftKey).not.toHaveBeenCalled()
+  })
+
+  it('a stored renewal start later than now (the clock went back) does not hold the renewal off', async () => {
+    resetQuietRenewal()
+    giftMark.set(ACCT)
+    const services = ends(Date.now() - 60_000)
+    installNewcomerServices(services as unknown as NewcomerServices)
+    firstTip.setEnabled(true)
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession(`${ACCT}|s1`)
+    window.localStorage.setItem(
+      `qt:practice-renewal-start:${ACCT}`,
+      String(10 * RENEW_EVERY_MS)
+    )
+    try {
+      renewPracticeKeyQuietly(1_000)
+      await vi.waitFor(() =>
+        expect(services.registerGiftKey).toHaveBeenCalledTimes(1)
+      )
+    } finally {
+      paymentsStore.setSession(null)
+    }
+  })
+
+  it('the step after a sign-in asks for the user that sign-in named, and for no one if another is signed in by then', async () => {
+    let now = 'reader-s'
+    const services = {
+      account: () => now,
+      registerGiftKey: vi.fn(
+        async (): Promise<GiftKeyResult> => ({ ok: true })
+      ),
+    }
+    const step = practiceHereAfterSignIn(services, fakeClock())
+    await step.run({ user: 'reader-s' })
+    const forItsUser = services.registerGiftKey.mock.calls.map(
+      (c) => (c as unknown[])[0]
+    )
+    // Another tab signed someone else in before the step ran.
+    now = 'reader-t'
+    services.registerGiftKey.mockClear()
+    const said = await step.run({ user: 'reader-s' })
+    expect({
+      forItsUser,
+      said,
+      asksForAnother: services.registerGiftKey.mock.calls.length,
+    }).toEqual({
+      forItsUser: [expect.objectContaining({ reader: 'reader-s' })],
+      said: null,
+      asksForAnother: 0,
+    })
+  })
+
+  it("a late answer for a reader who has gone sets no mark, and is not kept for that reader's next ask", async () => {
+    let now = 'reader-l'
+    let land!: (answer: GiftKeyResult) => void
+    const services = {
+      account: () => now,
+      registerGiftKey: vi
+        .fn<() => Promise<GiftKeyResult>>()
+        .mockImplementationOnce(() => new Promise((r) => (land = r)))
+        .mockResolvedValue({ ok: true }),
+    }
+    await practiceHereAfterSignIn(services, fakeClock(true)).run({
+      user: 'reader-l',
+    })
+    // Reader M signs in here; then the late answer lands.
+    now = 'reader-m'
+    giftMark.set('reader-m')
+    land({ ok: true })
+    await tick()
+    const markIsM = giftMark.had('reader-m')
+    // Reader L back: their next ask is a request of its own.
+    now = 'reader-l'
+    await practiceHereAfterSignIn(services, fakeClock()).run({
+      user: 'reader-l',
+    })
+    expect({
+      markIsM,
+      asks: services.registerGiftKey.mock.calls.length,
+    }).toEqual({ markIsM: true, asks: 2 })
+  })
+
+  it('a late answer kept for its reader answers no ask once another reader is signed in', async () => {
+    let now = 'reader-n'
+    let land!: (answer: GiftKeyResult) => void
+    const services = {
+      account: () => now,
+      registerGiftKey: vi
+        .fn<() => Promise<GiftKeyResult>>()
+        .mockImplementationOnce(() => new Promise((r) => (land = r)))
+        .mockResolvedValue({ ok: true }),
+    }
+    await practiceHereAfterSignIn(services, fakeClock(true)).run({
+      user: 'reader-n',
+    })
+    // It lands while reader N is signed in: kept for their next ask.
+    land({ ok: true })
+    await tick()
+    // Reader O signs in; a press still names reader N.
+    now = 'reader-o'
+    opening('p1')
+    await tipFromPracticeHere(intent, services, {
+      id: 'p1',
+      user: 'reader-n',
+      clock: fakeClock(),
+    })
+    expect(services.registerGiftKey).toHaveBeenCalledTimes(2)
+  })
+
+  it("sign-out clears the key requests still out and the quiet renewal's stored starts", async () => {
+    let land!: (answer: GiftKeyResult) => void
+    const services = {
+      account,
+      forgetGiftKey: async () => {},
+      registerGiftKey: vi
+        .fn<() => Promise<GiftKeyResult>>()
+        .mockImplementationOnce(() => new Promise((r) => (land = r)))
+        .mockResolvedValue({ ok: true }),
+    }
+    await practiceHereAfterSignIn(services, fakeClock(true)).run({
+      user: ACCT,
+    })
+    window.localStorage.setItem(`qt:practice-renewal-start:${ACCT}`, '1')
+    window.localStorage.setItem('qt:another-key', 'kept')
+    installNewcomerServices(services as unknown as NewcomerServices)
+    firstTip.setEnabled(true)
+    const { clearNewcomer } = await import('@/shell/signOut/newcomerClear')
+    await clearNewcomer()
+    // The same account signs in again; the old request lands after.
+    await practiceHereAfterSignIn(services, fakeClock()).run({ user: ACCT })
+    land({ ok: true })
+    expect({
+      start: window.localStorage.getItem(`qt:practice-renewal-start:${ACCT}`),
+      other: window.localStorage.getItem('qt:another-key'),
+      asks: services.registerGiftKey.mock.calls.length,
+    }).toEqual({ start: null, other: 'kept', asks: 2 })
+  })
+})
+
+describe('a press past the renewal window: a passkey sign-in, not a dead end', () => {
+  it("a press refused for its session (sign in again) opens the first tip's sheet on its renewal view", async () => {
+    const open = vi.spyOn(sheetStack, 'open').mockReturnValue(true)
+    const services = {
+      account,
+      registerGiftKey: vi.fn(
+        async (): Promise<GiftKeyResult> => ({
+          ok: false,
+          reason: 'sign-in-again',
+        })
+      ),
+    }
+    opening('p1')
+    await tipFromPracticeHere(intent, services, {
+      id: 'p1',
+      clock: fakeClock(),
+    })
+    expect({
+      opened: open.mock.calls.map((c) => [
+        c[0],
+        (c[1] as { refused?: string } | undefined)?.refused,
+      ]),
+      bar: firstTip.get().phase,
+    }).toEqual({
+      opened: [['first-tip', 'sign-in-again']],
+      bar: 'refused',
+    })
   })
 })

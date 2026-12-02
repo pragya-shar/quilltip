@@ -127,6 +127,33 @@ session (`sessionId`) next to the user, the device key, the amount (the key's ca
 A gift that raises a live granted key registers no key, and a proven renewal
 carries the old key's own signature, so neither needs this session.
 
+A proven renewal is silent only for 30 days after the reader's last
+passkey use (`RENEWAL_PASSKEY_DAYS` in `convex/lib/practiceKeyDays.ts`). The
+server reads `lastUsedAt` of the passkeys that control the reader's account,
+and the newest use of any of them counts. That date is set when the passkey
+is registered and moved by each sign-in with it (`passkeys.recordSignIn`); a
+renewal does not move it. Past 30 days the old key's signature alone renews
+nothing: the reader confirms with the passkey once, as on a new phone, and
+that sign-in starts the next 30 days.
+
+The limits in force can be read with no row read; the only setting it
+resolves is `PRACTICE_KEY_DAYS`: `npx convex run practiceStore:limits` (an
+internal query) answers the key
+life cap and the key life in force, the 30 days above, the new keys per day
+and the later grants per day, as numbers.
+
+A renewal only: `practice.grantKey` takes an optional `renewOnly`. With it,
+a request that is not a proven renewal of a renewable key is refused with
+`PRACTICE_NOT_RENEWABLE` ("This practice key was not renewed. Nothing
+changed."), and is never taken as a new key for a new phone. That covers no
+proof, a key already replaced, a key not due within a day, a key that ended
+more than `PRACTICE_KEY_DAYS` ago, no passkey use within the 30 days above,
+and an unknown ledger clock. The refusal
+comes before the daily key limit, the passkey session rule, the fee and the
+rate windows, so it uses none of them. The quiet renewal at app open sends
+`renewOnly`; a press does not, and keeps the new-phone path. Without
+`renewOnly` the server behaves as before.
+
 ## The first grant and the Tab's settlement
 
 The first grant is also refused (`PRACTICE_PAUSED`) while the Tab's

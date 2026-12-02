@@ -119,9 +119,11 @@ function rig(
         passkey: 'pk',
       })
     ),
+    // The account the passkey step signed in, naming its user.
     openAccount: vi.fn(
       async (): Promise<OpenedAccount> => ({
         account: 'acct',
+        user: 'acct',
       })
     ),
     deviceKey: vi.fn(async () => ({ publicKey: 'dev-1', extractable: false })),
@@ -138,6 +140,24 @@ function rig(
     forgetGiftKey: vi.fn(async () => {}),
     ...over,
   } as unknown as Fakes
+  // An account answer names the user it signed in (the live services always
+  // do), unless the test says otherwise (`user` set, even to undefined).
+  const withUser = <A extends unknown[]>(
+    fn: ((...args: A) => Promise<OpenedAccount>) | undefined
+  ) =>
+    fn &&
+    vi.fn(async (...args: A) => {
+      const opened = await fn(...args)
+      return 'user' in opened ? opened : { ...opened, user: 'acct' }
+    })
+  const real = {
+    open: services.openAccount as unknown as () => Promise<OpenedAccount>,
+    signIn: services.signInWithPasskey as unknown as
+      | ((p: CreatedPasskey) => Promise<OpenedAccount>)
+      | undefined,
+  }
+  services.openAccount = withUser(real.open) as never
+  if (real.signIn) services.signInWithPasskey = withUser(real.signIn) as never
   const ui = { open: vi.fn(), close: vi.fn() }
   const storage = opts.storage ?? memory()
   const flow = createFlow({
@@ -149,7 +169,9 @@ function rig(
       Date.now,
       opts.locks ?? (() => null)
     ),
-    ...(opts.sessionUser ? { sessionUser: opts.sessionUser } : {}),
+    // Signed in as the account's user, as the page reads its session (a
+    // test names another reader, or none, itself).
+    sessionUser: opts.sessionUser ?? (() => 'acct'),
   })
   return { flow, services, ui, storage }
 }
@@ -745,7 +767,7 @@ describe('the waits and their races', () => {
     }).toEqual({
       asksBefore: 1,
       asks: 1,
-      view: { name: 'refused', reason: 'other-account' },
+      view: { name: 'refused', reason: 'reader-changed' },
     })
   })
 
@@ -780,10 +802,10 @@ describe('the waits and their races', () => {
       view: r.flow.get(),
     }).toEqual({
       ended: { name: 'refused', reason: 'network' },
-      atTap: { name: 'refused', reason: 'other-account' },
+      atTap: { name: 'refused', reason: 'reader-changed' },
       asks: 1,
       keySteps: 1,
-      view: { name: 'refused', reason: 'other-account' },
+      view: { name: 'refused', reason: 'reader-changed' },
     })
   })
 
@@ -835,14 +857,18 @@ describe('the waits and their races', () => {
       .spyOn(firstTipWriter, 'grantAsked')
       .mockImplementation(() => void order.push('grant'))
     try {
-      const r = rig({
-        openAccount: vi.fn(
-          async (): Promise<OpenedAccount> => ({
-            account: 'cred-1',
-            user: 'reader-1',
-          })
-        ),
-      })
+      const r = rig(
+        {
+          openAccount: vi.fn(
+            async (): Promise<OpenedAccount> => ({
+              account: 'cred-1',
+              user: 'reader-1',
+            })
+          ),
+        },
+        // Signed in as the account's user.
+        { sessionUser: () => 'reader-1' }
+      )
       r.flow.open(one)
       await flush()
       r.flow.create()
@@ -1817,7 +1843,7 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
       asks: r.services.grantGift.mock.calls.length,
       tip: firstTip.get().phase,
     }).toEqual({
-      view: { name: 'refused', reason: 'other-account' },
+      view: { name: 'refused', reason: 'reader-changed' },
       asks: 0,
       tip: 'refused',
     })
@@ -1840,17 +1866,248 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     )
   })
 
-  it('an account answer with no user: the ready tip names none (the bar then sends nothing)', async () => {
+  it('an account answer that names no user: no reader for the run, so it ends as "sign in again", asks nothing, and clears nothing here', async () => {
+    giftMark.set('someone')
     const r = rig(
-      { openAccount: vi.fn(async () => ({ account: 'acct' })) },
+      {
+        openAccount: vi.fn(async () => ({ account: 'acct', user: undefined })),
+      },
       { sessionUser: () => 'someone' }
     )
     r.flow.open(one)
     await flush()
     r.flow.create()
     for (let i = 0; i < 4; i++) await flush()
-    const ready = firstTip.get()
-    expect(ready.phase === 'ready' ? ready.account : ready.phase).toBeNull()
+    expect({
+      view: r.flow.get(),
+      asks: r.services.grantGift.mock.calls.length,
+      forgot: r.services.forgetGiftKey.mock.calls.length,
+      mark: giftMark.had('someone'),
+    }).toEqual({
+      view: { name: 'refused', reason: 'sign-in-again', why: 'no-reader' },
+      asks: 0,
+      forgot: 0,
+      mark: true,
+    })
+    giftMark.clear()
+  })
+
+  it("the practice money's mark is the run reader's, never whoever the services name when the grant answers", async () => {
+    giftMark.clear()
+    const r = rig({ account: () => 'someone-else' } as never)
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      tip: firstTip.get().phase,
+      theirs: giftMark.had('acct'),
+      notOthers: giftMark.had('someone-else'),
+    }).toEqual({ tip: 'ready', theirs: true, notOthers: false })
+    giftMark.clear()
+  })
+
+  it('no session here when the run checks its reader (signed out in another tab): "sign in again", nothing asked, nothing cleared', async () => {
+    let who: string | null = 'acct'
+    giftMark.set('acct')
+    const grantGift = vi.fn(
+      async (): Promise<GiftResult> => ({ ok: 'pending' })
+    )
+    const r = rig({ grantGift }, { sessionUser: () => who })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    who = null
+    await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS + 100)
+    expect({
+      view: r.flow.get(),
+      asks: grantGift.mock.calls.length,
+      forgot: r.services.forgetGiftKey.mock.calls.length,
+      mark: giftMark.had('acct'),
+    }).toEqual({
+      view: { name: 'refused', reason: 'sign-in-again', why: 'signed-out' },
+      asks: 1,
+      forgot: 0,
+      mark: true,
+    })
+    giftMark.clear()
+  })
+
+  it('signed out in another tab, then "Sign in and tip": the sign-in with the run\'s own passkey, then the tip', async () => {
+    let who: string | null = 'acct'
+    let n = 0
+    const grantGift = vi.fn(
+      async (input: { sent?: () => void }): Promise<GiftResult> => {
+        if (++n === 1) return { ok: 'pending' }
+        input.sent?.()
+        return { ok: true }
+      }
+    )
+    const signInWithPasskey = vi.fn(async () => {
+      who = 'acct'
+      return { account: 'acct' }
+    })
+    const r = rig({ grantGift, signInWithPasskey }, { sessionUser: () => who })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    who = null
+    await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS + 100)
+    const ended = r.flow.get()
+    r.flow.retry()
+    for (let i = 0; i < 6; i++) await flush()
+    expect({
+      ended,
+      signIns: signInWithPasskey.mock.calls.length,
+      tip: firstTip.get().phase,
+    }).toEqual({
+      ended: { name: 'refused', reason: 'sign-in-again', why: 'signed-out' },
+      signIns: 1,
+      tip: 'ready',
+    })
+  })
+
+  it('the passkey step named no one: "Sign in and tip" takes the user from the run\'s own passkey sign-in, once', async () => {
+    const signInWithPasskey = vi.fn(async () => ({ account: 'acct' }))
+    const r = rig({
+      openAccount: vi.fn(async () => ({ account: 'acct', user: undefined })),
+      signInWithPasskey,
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    r.flow.retry()
+    for (let i = 0; i < 6; i++) await flush()
+    const tip = firstTip.get()
+    expect({
+      signIns: signInWithPasskey.mock.calls.length,
+      tip: tip.phase === 'ready' ? tip.account : tip.phase,
+    }).toEqual({ signIns: 1, tip: 'acct' })
+  })
+
+  it("after a sign-out elsewhere, the sheet opened again: another reader gets their own start, the run's reader back is not told they are signed out", async () => {
+    const signedOutRun = async () => {
+      let who: string | null = 'acct'
+      const grantGift = vi.fn(
+        async (): Promise<GiftResult> => ({ ok: 'pending' })
+      )
+      const r = rig({ grantGift }, { sessionUser: () => who })
+      r.flow.open(one)
+      await flush()
+      r.flow.create()
+      await flush()
+      who = null
+      await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS + 100)
+      return { r, as: (user: string) => (who = user) }
+    }
+    giftMark.set('acct')
+    const other = await signedOutRun()
+    other.as('someone-else')
+    other.r.flow.open(one)
+    for (let i = 0; i < 4; i++) await flush()
+    const forOther = {
+      view: other.r.flow.get().name,
+      forgot: other.r.services.forgetGiftKey.mock.calls.map((c) => c[0]),
+      mark: giftMark.had('acct'),
+    }
+    const back = await signedOutRun()
+    back.as('acct')
+    back.r.flow.open(one)
+    await flush()
+    expect({ forOther, forBack: back.r.flow.get() }).toEqual({
+      forOther: {
+        view: 'start',
+        forgot: [{ reader: 'acct' }],
+        mark: false,
+      },
+      forBack: { name: 'refused', reason: 'sign-in-again' },
+    })
+  })
+
+  it("a press's renewal sign-in that names another account asks no key for anyone", async () => {
+    const registerGiftKey = vi.fn(
+      async (): Promise<GiftKeyResult> => ({ ok: true })
+    )
+    const signInWithPasskey = vi.fn(async () => ({
+      account: 'acct',
+      user: 'someone-else',
+    }))
+    const r = rig({
+      registerGiftKey,
+      signInWithPasskey,
+      accountPasskey: async () => 'cred-own',
+      readySignIn: vi.fn(),
+    })
+    r.flow.refusedHere(one, 'sign-in-again')
+    await flush()
+    const offered = r.flow.canSignInAgain()
+    r.flow.retry()
+    for (let i = 0; i < 6; i++) await flush()
+    expect({
+      offered,
+      signIns: signInWithPasskey.mock.calls.length,
+      keys: registerGiftKey.mock.calls.length,
+      view: r.flow.get(),
+    }).toEqual({
+      offered: true,
+      signIns: 1,
+      keys: 0,
+      view: { name: 'refused', reason: 'other-account' },
+    })
+  })
+
+  it('a sign-in prompt closed after "signed out" keeps saying so', async () => {
+    let who: string | null = 'acct'
+    const grantGift = vi.fn(
+      async (): Promise<GiftResult> => ({ ok: 'pending' })
+    )
+    const signInWithPasskey = vi.fn(async () => {
+      throw new NewcomerError('cancelled')
+    })
+    const r = rig({ grantGift, signInWithPasskey }, { sessionUser: () => who })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    who = null
+    await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS + 100)
+    r.flow.retry()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      signIns: signInWithPasskey.mock.calls.length,
+      view: r.flow.get(),
+    }).toEqual({
+      signIns: 1,
+      view: { name: 'refused', reason: 'sign-in-again', why: 'signed-out' },
+    })
+  })
+
+  it("another reader signed in: the clean-up is the run reader's only (their keys by their own account, the mark only if theirs)", async () => {
+    let who = 'acct'
+    giftMark.set('someone-else')
+    const grantGift = vi.fn(
+      async (): Promise<GiftResult> => ({ ok: 'pending' })
+    )
+    const r = rig({ grantGift }, { sessionUser: () => who })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    who = 'someone-else'
+    await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS + 100)
+    expect({
+      view: r.flow.get(),
+      forgot: r.services.forgetGiftKey.mock.calls,
+      theirMark: giftMark.had('someone-else'),
+    }).toEqual({
+      view: { name: 'refused', reason: 'reader-changed' },
+      forgot: [[{ reader: 'acct' }]],
+      theirMark: true,
+    })
+    giftMark.clear()
   })
 })
 
@@ -1863,12 +2120,16 @@ describe('one press, one tip: the sheet names the tip Try again sends', () => {
       amount: { cents: 1000, display: '$10.00', short: '$10' },
       writer: 'Mara Ito',
     }) as TipIntent
-    const r = rig({
-      openAccount: vi
-        .fn()
-        .mockRejectedValueOnce(new NewcomerError('network'))
-        .mockResolvedValue({ account: 'acct', user: 'user-1' }),
-    })
+    const r = rig(
+      {
+        openAccount: vi
+          .fn()
+          .mockRejectedValueOnce(new NewcomerError('network'))
+          .mockResolvedValue({ account: 'acct', user: 'user-1' }),
+      },
+      // Signed in as the account's user.
+      { sessionUser: () => 'user-1' }
+    )
     r.flow.open(one)
     await flush()
     r.flow.create()

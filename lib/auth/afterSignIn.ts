@@ -13,8 +13,13 @@ export type AfterSignInStep = {
   name: string
   /** Its own bound, in ms; never more than AFTER_SIGN_IN_MAX_MS. */
   timeoutMs?: number
-  run: () => Promise<string | null> | string | null
+  /** `signedIn.user`: the user this sign-in signed in, as the session
+   * named them when it finished (null when it could not be read). */
+  run: (signedIn?: SignedIn) => Promise<string | null> | string | null
 }
+
+/** Who the sign-in that runs the steps signed in. */
+export type SignedIn = { user: string | null }
 
 /** The longest any step may hold the person after sign-in. */
 export const AFTER_SIGN_IN_MAX_MS = 5_000
@@ -38,7 +43,8 @@ const LEFT_BEHIND = Symbol('left behind')
  * registration order.
  */
 export async function runAfterSignIn(
-  registered: Iterable<AfterSignInStep> = steps.values()
+  registered: Iterable<AfterSignInStep> = steps.values(),
+  signedIn: SignedIn = { user: null }
 ): Promise<string[]> {
   const list = [...registered]
   const outcomes = await Promise.all(
@@ -53,7 +59,7 @@ export async function runAfterSignIn(
       })
       try {
         const result = await Promise.race([
-          Promise.resolve().then(step.run),
+          Promise.resolve().then(() => step.run(signedIn)),
           late,
         ])
         if (result === LEFT_BEHIND) {

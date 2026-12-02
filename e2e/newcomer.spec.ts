@@ -1092,6 +1092,50 @@ test.describe('a reader on another phone', () => {
     expect(await prompts(page)).toEqual([])
   })
 
+  test('"I have an account", asked as the product asks: one key request, over HTTP with the stored token of the reader who signed in', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    const auth = await authenticator(page, context, browserName)
+    await auth.seed()
+    const cors = {
+      'access-control-allow-origin': '*',
+      'access-control-allow-headers': 'content-type, authorization',
+      'access-control-allow-methods': 'POST',
+    }
+    const asked: { path: string; bearer: string | null }[] = []
+    await page.route('https://newcomer-fixture.invalid/api/action', (route) => {
+      const request = route.request()
+      if (request.method() === 'OPTIONS')
+        return route.fulfill({ status: 204, headers: cors })
+      const body = JSON.parse(request.postData() ?? '{}') as { path: string }
+      asked.push({
+        path: body.path,
+        bearer: request.headers()['authorization'] ?? null,
+      })
+      return route.fulfill({
+        status: 200,
+        headers: { ...cors, 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'success', value: null }),
+      })
+    })
+    await open(page, '?scenario=other-phone&key=live')
+    await pressTip(page)
+    await sheet(page).getByRole('button', { name: 'I have an account' }).tap()
+    await page
+      .locator('[data-fixture="sign-in"]')
+      .getByRole('button', { name: 'Finish signing in' })
+      .tap()
+    await expect(page.getByText(READY_HERE)).toHaveCount(1)
+    expect(asked).toEqual([
+      {
+        path: 'practice:grantKey',
+        bearer: expect.stringMatching(/^Bearer fixture\./),
+      },
+    ])
+  })
+
   test('the key did not come: nothing sent, said once, and the next press tries again', async ({
     page,
     context,

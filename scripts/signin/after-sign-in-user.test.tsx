@@ -1,0 +1,109 @@
+// @vitest-environment happy-dom
+// The steps after a sign-in act for the user that sign-in signed in
+// (components/signin/SignInForm.tsx): the form reads that user when its
+// own sign-in finishes, so a sign-in another tab makes before the steps
+// run never becomes theirs.
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const state = vi.hoisted(() => ({
+  phase: 'signed-out' as 'signed-out' | 'signed-in',
+  runs: [] as unknown[][],
+}))
+
+vi.mock('@/components/signin/signin.css', () => ({}))
+vi.mock('@/lib/convex/useQueryState', () => ({
+  useQueryState: () => ({ status: 'success', data: false }),
+}))
+vi.mock('@/hooks/auth/useAuthPhase', () => ({
+  useAuthPhase: () => state.phase,
+}))
+vi.mock('@/hooks/auth/usePasskeySupported', () => ({
+  usePasskeySupported: () => false,
+}))
+vi.mock('@/components/auth/useEarlySubmit', () => ({
+  useEarlySubmit: () => ({}),
+}))
+vi.mock('@/lib/auth/afterSignIn', () => ({
+  runAfterSignIn: async (...args: unknown[]) => {
+    state.runs.push(args)
+    return []
+  },
+}))
+vi.mock('@/hooks/auth/usePasswordAuth', () => ({
+  usePasswordAuth: () => ({
+    pending: false,
+    submit: async () => ({ ok: true }),
+  }),
+}))
+vi.mock('@/hooks/auth/usePasskeyAuth', () => ({
+  usePasskeyAuth: () => ({ pending: false, state: 'ready', run: vi.fn() }),
+}))
+
+const { SignInForm } = await import('@/components/signin/SignInForm')
+const { tokenKey } = await import('@/lib/payments/store')
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+/** A session token as Convex Auth stores it: `sub` is "user|session". */
+const tokenFor = (user: string) =>
+  `x.${btoa(JSON.stringify({ sub: `${user}|s1` }))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')}.y`
+
+let root: Root
+let host: HTMLDivElement
+beforeEach(() => {
+  vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://deployment.invalid')
+  state.phase = 'signed-out'
+  state.runs = []
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  window.localStorage.clear()
+  vi.unstubAllEnvs()
+})
+
+const draw = () =>
+  act(() =>
+    root.render(
+      createElement(SignInForm, {
+        initialMode: 'sign-in',
+        onSignedIn: () => {},
+      })
+    )
+  )
+
+describe('the steps after a sign-in', () => {
+  it("get the user this form's sign-in signed in, not one another tab signs in before they run", async () => {
+    await draw()
+    // This form's sign-in stores its reader's token, then answers.
+    window.localStorage.setItem(tokenKey()!, tokenFor('reader-x'))
+    const email = host.querySelector('input[name="email"]') as HTMLInputElement
+    const password = host.querySelector(
+      'input[name="password"]'
+    ) as HTMLInputElement
+    email.value = 'reader@example.com'
+    password.value = 'Correct1horse'
+    await act(async () => {
+      host
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    // Another tab signs someone else in before the backend confirms.
+    window.localStorage.setItem(tokenKey()!, tokenFor('reader-y'))
+    state.phase = 'signed-in'
+    await draw()
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(state.runs.map((args) => args[1])).toEqual([{ user: 'reader-x' }])
+  })
+})

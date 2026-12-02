@@ -26,6 +26,7 @@ import { AUTH_MESSAGES, type AuthMode } from '@/lib/auth/authErrors'
 import { handOverIntent, markIntentSignedIn } from '@/lib/auth/intentStore'
 import { rememberResetEmail } from '@/lib/auth/passwordReset'
 import { CONFIRM_MS, signInSession } from '@/lib/auth/session'
+import { tokenPair } from '@/lib/payments/store'
 import {
   PASSWORD_RULES_ATTRIBUTE,
   passwordRuleMessage,
@@ -50,6 +51,9 @@ function check(mode: AuthMode, email: string, password: string): FieldErrors {
     errors.password = passwordRuleMessage(password) ?? undefined
   return errors
 }
+
+/** The user the session stored here names now (Convex Auth's token). */
+const signedInUserNow = () => tokenPair()?.split('|')[0] ?? null
 
 /**
  * Sign in, or create an account, with an email and a password: the form the
@@ -140,6 +144,7 @@ export function SignInForm({
           // The intent kept in this tab is this sign-in's, as for a password.
           markIntentSignedIn()
           setFormError(null)
+          noteSignedIn()
           setWaiting(true)
         }}
         onFailure={(failure) => setFormError(failure?.message ?? null)}
@@ -156,6 +161,13 @@ export function SignInForm({
   // moment before it leaves; the form never comes back idle).
   const [handedOver, setHandedOver] = useState(false)
   const done = useRef(onSignedIn)
+  // The user this form's own sign-in signed in, read when it finished: the
+  // after-sign-in steps act for that user, never for one another tab
+  // signs in before they run.
+  const signedInAs = useRef<string | null>(null)
+  const noteSignedIn = () => {
+    signedInAs.current = signedInUserNow()
+  }
   useEffect(() => {
     done.current = onSignedIn
   })
@@ -166,7 +178,9 @@ export function SignInForm({
   useEffect(() => {
     if (!waiting || handedOver || phase !== 'signed-in') return
     let live = true
-    void runAfterSignIn().then((notices) => {
+    void runAfterSignIn(undefined, {
+      user: signedInAs.current ?? signedInUserNow(),
+    }).then((notices) => {
       if (!live) return
       setHandedOver(true)
       done.current()
@@ -219,6 +233,7 @@ export function SignInForm({
       // says this call made the account. The fallback below and a passkey
       // sign-in never do: the account was already there.
       markIntentSignedIn(undefined, { created: mode === 'create' })
+      noteSignedIn()
       setWaiting(true)
       return
     }
@@ -233,6 +248,7 @@ export function SignInForm({
       if (!again) return
       if (again.ok) {
         markIntentSignedIn()
+        noteSignedIn()
         setWaiting(true)
         return
       }
