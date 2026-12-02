@@ -1806,7 +1806,12 @@ passing `bun run check` and the Playwright fixture suites.
   profile NFT tab through `nfts:getNFTsByOwnerPaginated` and
   `nfts:getUserMintedNFTsPaginated`, and the "v1 record" line of the NFT
   section through `nfts:getNFTByArticle` (read only while v2 is on). They
-  stay; only unused ones are removed.
+  stay; only unused ones are removed. Since #1021 these public reads give tip
+  amounts only to the tipper or the writer: `highlightTips:getArticleStats`
+  sends counts to everyone else, `nfts:getNFTByArticle` sends no total, and
+  `tips:getArticleTips` is internal
+  ([06-app-integration.md](../architecture/v2/06-app-integration.md), "Who
+  reads tip amounts").
 - **Vercel variables.** The release site does not read
   `NEXT_PUBLIC_TIPPING_CONTRACT_ID`, `NEXT_PUBLIC_PLATFORM_ADDRESS`,
   `NEXT_PUBLIC_NFT_CONTRACT_ID` or `NEXT_PUBLIC_NFT_METADATA_URL`. Hand-off
