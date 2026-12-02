@@ -19,7 +19,7 @@ import PocketPage from '../../../app/(app)/(signed-in)/pocket/page'
 import { SheetsPage } from './SheetsPage'
 import { setPocketLoader } from '../../../shell/pocket/loadPocket'
 import { PocketContent } from '../../../components/pocket/PocketContent'
-import { replaceAddressInView } from '../../../shell/address'
+import { replaceAddressInView } from '../../../shell/renameAddress'
 import { appHistory } from '../../../shell/appHistory'
 
 // The design system gallery, the sample reading page and the shell's own

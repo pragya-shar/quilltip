@@ -70,6 +70,16 @@ export function createModalHistory(port: HistoryPort) {
   let own = 0
   // The address of the closed entry the browser is on, if any.
   let onClosed: string | null = null
+  // A page view renamed in place (shell/address.ts): each new address and
+  // the one it replaced. The entries under a renamed sheet keep the old one.
+  const renamedFrom = new Map<string, string>()
+  const sameView = (a: string | null, b: string) => {
+    for (let at = a, steps = 0; at !== null && steps < 16; steps += 1) {
+      if (at === b) return true
+      at = renamedFrom.get(at) ?? null
+    }
+    return false
+  }
   const mark = (extra: object) =>
     port.replace({ ...fields(port.state()), ...extra })
   return {
@@ -103,7 +113,7 @@ export function createModalHistory(port: HistoryPort) {
     popped(state: unknown) {
       const mine = own > 0
       if (mine) own -= 1
-      const fromClosed = !mine && onClosed !== null && onClosed === port.href()
+      const fromClosed = !mine && sameView(onClosed, port.href())
       onClosed = modalClosed(state) ? port.href() : null
       const depth = modalDepth(state)
       const above = [...open.entries()]
@@ -122,6 +132,15 @@ export function createModalHistory(port: HistoryPort) {
         own += 1
         port.back()
       }
+    },
+    /** The browser's entry changed address in place, as the same page view. */
+    renamed(from: string, to: string) {
+      if (from === to) return
+      // Only remembered for Back: a closed entry keeps the address it was
+      // closed at, so a sheet that opens after the rename adds its own
+      // entry, and Back from a page reached after it still lands on the
+      // renamed address before the page under the sheets.
+      renamedFrom.set(to, from)
     },
     /** The page loaded (a reload) on this entry. */
     settle() {

@@ -159,7 +159,7 @@ test.describe('sign-in before the page scripts run', () => {
 })
 
 /**
- * A surface that changes its own address in place (shell/address.ts, used by
+ * A surface that changes its own address in place (shell/renameAddress.ts, used by
  * Write once a draft has its name) stays on the same page view, and the
  * router follows the new address: `usePathname()` reads it.
  *
@@ -203,14 +203,17 @@ const routerPath = (page: Page, from = '.qt-write__editor') =>
 /**
  * Holds the success of every IndexedDB open until `releaseStore(page)`, so
  * the editor's draft store, and with it the draft's first rename, waits.
+ * `__storeAsked` lists the databases asked for meanwhile.
  */
 async function holdStore(page: Page) {
   await page.addInitScript(() => {
     const w = window as unknown as {
       __storeHeld: boolean
+      __storeAsked: string[]
       __releaseStore: () => void
     }
     w.__storeHeld = true
+    w.__storeAsked = []
     const held: (() => void)[] = []
     w.__releaseStore = () => {
       w.__storeHeld = false
@@ -222,6 +225,7 @@ async function holdStore(page: Page) {
       ...args: [string, number?]
     ) {
       const request = open.apply(this, args)
+      w.__storeAsked.push(args[0])
       let replayed = false
       request.addEventListener('success', (event) => {
         if (replayed || !w.__storeHeld) return
@@ -363,15 +367,72 @@ test.describe('an address changed in place while the person leaves', () => {
       .getByRole('navigation', { name: 'Main' })
       .getByRole('link', { name: 'Shelf' })
     await expect(shelf).toBeVisible({ timeout: 20_000 })
+    // The editor began to open its draft before the tap (a tap before
+    // that opens nothing: the person is leaving).
+    await page.waitForFunction(() =>
+      (window as unknown as { __storeAsked: string[] }).__storeAsked.includes(
+        'quilltip-drafts'
+      )
+    )
 
     await shelf.click()
-    // The draft store opens while the shelf loads: the editor renames its
-    // address to the draft's own name, or would.
+    // The draft store opens while the shelf loads: the editor opens, and
+    // with it the rename to the draft's own name is asked for.
     await releaseStore(page)
-    await page.waitForTimeout(1000)
+    await expect(page.getByRole('textbox', { name: 'Title' })).toBeVisible({
+      timeout: 10_000,
+    })
     answer()
 
     await expect(page).toHaveURL(/\/shelf$/, { timeout: 10_000 })
     await expect.poll(() => routerPath(page, '#content')).toBe('/shelf')
+  })
+
+  test('a navigation that Back cancels on the same page leaves the draft its own address', async ({
+    page,
+  }) => {
+    // The terms answer only at the end: the tap stays pending.
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => (answer = resolve))
+    await page.route(
+      (url) => url.pathname === '/terms',
+      async (route) => {
+        await answered
+        await route.continue().catch(() => {})
+      }
+    )
+    await holdStore(page)
+    await page.goto('/write/new', { waitUntil: 'load' })
+    await page
+      .getByRole('navigation', { name: 'Main' })
+      .getByRole('link', { name: 'Sign in' })
+      .click()
+    const sheet = page.getByRole('dialog', { name: 'Sign in to Quilltip' })
+    await expect(sheet).toBeVisible()
+    await sheet.getByRole('link', { name: 'Terms' }).click()
+    // The editor opens while the terms load: its rename waits.
+    await releaseStore(page)
+    const title = page.getByRole('textbox', { name: 'Title' })
+    await expect(title).toBeAttached({ timeout: 10_000 })
+    expect(new URL(page.url()).pathname).toBe('/write/new')
+
+    // Back closes the sheet on this same page; the router restores the page
+    // and drops the pending navigation. The rename is made now.
+    await page.goBack()
+    await expect(sheet).toBeHidden()
+    await page.waitForURL(/\/write\/l-[0-9a-f-]{36}$/)
+    const renamed = new URL(page.url()).pathname
+    await expect.poll(() => routerPath(page)).toBe(renamed)
+
+    await title.click()
+    await page.keyboard.type('Mine')
+    await expect(title).toHaveValue('Mine')
+    answer()
+    // A reload opens the typed draft, not an empty one.
+    await page.reload({ waitUntil: 'load' })
+    // The hold is installed on every load: let the reloaded store open.
+    await releaseStore(page)
+    expect(new URL(page.url()).pathname).toBe(renamed)
+    await expect(title).toHaveValue('Mine', { timeout: 20_000 })
   })
 })

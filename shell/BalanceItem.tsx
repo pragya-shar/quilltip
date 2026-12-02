@@ -47,10 +47,14 @@ const noSubscribe = () => () => {}
  * later than this.
  */
 type Money = typeof import('./balanceFigure')
+/** Where the amount's code comes from; a test can make it fail. */
+export const balanceFigureCode = {
+  load: (): Promise<Money> => import('./balanceFigure'),
+}
 let money: Money | null = null
 let loadingMoney: Promise<Money> | null = null
 const loadMoney = () =>
-  (loadingMoney ??= import('./balanceFigure').then(
+  (loadingMoney ??= balanceFigureCode.load().then(
     (module) => (money = module),
     (error: unknown) => {
       loadingMoney = null
@@ -68,6 +72,9 @@ const tokenHeld = () => {
 export function BalanceItem({ className }: { className: string }) {
   const reading = useBalanceReading()
   const [figure, setFigure] = useState<Money | null>(money)
+  // A press-intent on the item (pointer, touch, focus) asks again for code
+  // that did not load.
+  const [retry, setRetry] = useState(0)
   useEffect(() => {
     if (figure || reading.auth !== 'signed-in') return
     let live = true
@@ -75,14 +82,15 @@ export function BalanceItem({ className }: { className: string }) {
       (module) => {
         if (live) setFigure(module)
       },
-      // Not loaded: the item keeps saying "Balance"; the next answer of
-      // auth asks again.
+      // Not loaded: the item keeps saying "Balance". It asks again when
+      // the reading changes (the amount arrives, auth answers again) and
+      // when the reader points at or focuses the item.
       () => {}
     )
     return () => {
       live = false
     }
-  }, [figure, reading.auth])
+  }, [figure, reading.auth, reading.status, retry])
   // While auth loads: a held session token means the person is almost
   // surely signed in, so a press opens the balance (it waits there,
   // neutral) instead of following the sign-in link. False on the server and
@@ -138,6 +146,7 @@ export function BalanceItem({ className }: { className: string }) {
   const warmBalance = () => {
     warmPocketFrame()
     warmPocket()
+    if (!figure && reading.auth === 'signed-in') setRetry((n) => n + 1)
   }
   const modified = (event: MouseEvent<HTMLAnchorElement>) =>
     event.metaKey || event.ctrlKey || event.shiftKey || event.altKey
