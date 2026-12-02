@@ -79,22 +79,24 @@ export function addedToast(
   return { title: `${amount} added`, description: parts.join(' ') }
 }
 
-/** Add money, once added: what quick tips do on this device now. */
-export function quickTipsLine(
-  state: 'on' | 'off' | 'waiting',
-  until: string,
-  /**
-   * While no completed read of this device lists the new key: `waiting`
-   * for a while, then `unknown` (nothing is claimed).
-   */
-  after: 'waiting' | 'unknown' = 'waiting'
-): string {
-  if (state === 'on') return `Quick tips are on for this device until ${until}.`
-  // Off: stopped or replaced, whether at once or after it was on.
-  if (state === 'off') return 'Quick tips are not on for this device.'
-  if (after === 'unknown') return 'Balance shows quick tips once they are on.'
-  return 'Quick tips turn on for this device in a moment.'
+/** Add money, once added, from Balance: the quick tips line
+ * (`addedOutcome` chooses it). */
+export function quickTipsOnLine(until: string): string {
+  return `Quick tips are on for this device until ${until}.`
 }
+/** A completed read: the new key is off, and no approval works here. */
+export const QUICK_TIPS_OFF_HERE = 'Quick tips are not on for this device.'
+/** A completed read: the new key is off; an earlier approval works here. */
+export const NEW_APPROVAL_NOT_ON = 'The new approval is not on for this device.'
+/** No approval works here; the new key is not this device's yet. */
+export const QUICK_TIPS_SOON = 'Quick tips turn on for this device in a moment.'
+/** As above, after the wait. */
+export const QUICK_TIPS_LATE = 'Balance shows quick tips once they are on.'
+/** An earlier approval works here; the new one is not this device's yet. */
+export const NEW_APPROVAL_SOON =
+  'The new approval turns on for this device in a moment.'
+/** As above, after the wait. */
+export const NEW_APPROVAL_LATE = 'Balance shows when the new approval is on.'
 
 /** A set-up was signed, sent and confirmed, and its approval is not this
  * device's working one (turned off meanwhile, or replaced): never "on".
