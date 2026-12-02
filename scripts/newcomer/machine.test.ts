@@ -13,6 +13,7 @@ import {
   createFlow,
   DISPOSE_AFTER_MS,
   FLOW_LIMIT_MS,
+  CHANGE_FLOOR_MS,
   PENDING_RETRY_MS,
   PENDING_SLOW_RETRY_MS,
   GRANT_ASK_LIMIT_MS,
@@ -2277,6 +2278,97 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
       prepares: 2,
       after: 'start',
       create: 'challenge-2',
+    })
+  })
+
+  describe("a pending grant is asked at the next tick, or soon after the reader's money state changes", () => {
+    const pendingThenOk = () => {
+      let n = 0
+      return vi.fn(
+        async (input: { sent?: () => void }): Promise<GiftResult> => {
+          if (++n === 1) return { ok: 'pending' }
+          input.sent?.()
+          return { ok: true }
+        }
+      )
+    }
+    /** A stand-in watch: `change()` makes the value differ from the mark. */
+    const stubWatch = () => {
+      let fire: (() => void) | null = null
+      const w = {
+        mark: vi.fn(),
+        close: vi.fn(),
+        changed: vi.fn(
+          (signal: AbortSignal) =>
+            new Promise<void>((resolve) => {
+              fire = resolve
+              signal.addEventListener('abort', () => (fire = null))
+            })
+        ),
+        change: () => fire?.(),
+      }
+      return w
+    }
+    const started = async (grantGift = pendingThenOk()) => {
+      const w = stubWatch()
+      const r = rig({ grantGift, grantWatch: () => w } as never)
+      r.flow.open(one)
+      await flush()
+      r.flow.create()
+      for (let i = 0; i < 4; i++) await flush()
+      return { r, grantGift, w }
+    }
+
+    it('nothing changes: no extra ask before the tick, the ask at the tick, a mark at each ask, and the watch let go at the end', async () => {
+      const { grantGift, w } = await started()
+      await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS - 100)
+      const beforeTick = grantGift.mock.calls.length
+      await vi.advanceTimersByTimeAsync(200)
+      for (let i = 0; i < 4; i++) await flush()
+      expect({
+        beforeTick,
+        atTick: grantGift.mock.calls.length,
+        marks: w.mark.mock.calls.length,
+        closed: w.close.mock.calls.length > 0,
+        tip: firstTip.get().phase,
+      }).toEqual({
+        beforeTick: 1,
+        atTick: 2,
+        marks: 2,
+        closed: true,
+        tip: 'ready',
+      })
+    })
+
+    it('a change asks at once once 500 ms have passed since the last ask, and not sooner', async () => {
+      const { grantGift, w } = await started()
+      // A change 100 ms after the ask: held until the floor.
+      await vi.advanceTimersByTimeAsync(100)
+      w.change()
+      await flush()
+      const at100 = grantGift.mock.calls.length
+      await vi.advanceTimersByTimeAsync(CHANGE_FLOOR_MS - 100 + 10)
+      for (let i = 0; i < 4; i++) await flush()
+      expect({ at100, atFloor: grantGift.mock.calls.length }).toEqual({
+        at100: 1,
+        atFloor: 2,
+      })
+    })
+
+    it('a run that ends while it waits lets its watch go at once, and asks nothing more', async () => {
+      const grantGift = vi.fn(
+        async (): Promise<GiftResult> => ({ ok: 'pending' })
+      )
+      const { r, w } = await started(grantGift)
+      await vi.advanceTimersByTimeAsync(200)
+      r.flow.stop()
+      for (let i = 0; i < 3; i++) await flush()
+      const closedAt200 = w.close.mock.calls.length > 0
+      await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS * 2)
+      expect({ closedAt200, asks: grantGift.mock.calls.length }).toEqual({
+        closedAt200: true,
+        asks: 1,
+      })
     })
   })
 

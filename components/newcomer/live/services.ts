@@ -26,6 +26,7 @@ import {
   type BusyCause,
   type CreatedPasskey,
   type GiftKeyResult,
+  type GrantWatch,
   type GiftRefusal,
   type GiftResult,
   type Money,
@@ -240,8 +241,13 @@ export function liveServices(): NewcomerServices {
         resolve(from)
       }, ms)
       stop = watch.onUpdate(() => {
-        const now =
-          (watch.localQueryResult() as MyPasskey)?.account?.stage ?? null
+        // An errored query throws here: no change seen; the timer ends it.
+        let now: string | null
+        try {
+          now = (watch.localQueryResult() as MyPasskey)?.account?.stage ?? null
+        } catch {
+          return
+        }
         if (now === from) return
         clearTimeout(timer)
         stop()
@@ -469,6 +475,67 @@ export function liveServices(): NewcomerServices {
 
     async accountPasskey() {
       return (await myPasskey())?.account?.birth?.credentialId ?? null
+    },
+
+    grantWatch(): GrantWatch {
+      let latest: string | undefined
+      let base: string | undefined
+      let waiting: (() => void) | null = null
+      let stop = () => {}
+      let closed = false
+      const loaded = deps().then(({ convex }) => {
+        if (closed) return
+        const watch = convex.watchQuery(api.balance.session, {})
+        // An errored query throws here: no value, and the flow's tick
+        // stays the fallback.
+        const read = () => {
+          try {
+            const value = watch.localQueryResult()
+            return value === undefined ? undefined : JSON.stringify(value)
+          } catch {
+            return undefined
+          }
+        }
+        latest = read()
+        base ??= latest
+        stop = watch.onUpdate(() => {
+          const now = read()
+          if (now === undefined) return
+          latest = now
+          base ??= now
+          if (now !== base) {
+            const go = waiting
+            waiting = null
+            go?.()
+          }
+        })
+      })
+      return {
+        mark() {
+          base = latest
+        },
+        changed(signal) {
+          return loaded.then(
+            () =>
+              new Promise<void>((resolve) => {
+                if (signal.aborted || closed) return
+                if (base !== undefined && latest !== base) {
+                  resolve()
+                  return
+                }
+                waiting = resolve
+                signal.addEventListener('abort', () => {
+                  if (waiting === resolve) waiting = null
+                })
+              })
+          )
+        },
+        close() {
+          closed = true
+          waiting = null
+          stop()
+        },
+      }
     },
 
     readySignIn(credentialId) {

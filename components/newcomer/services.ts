@@ -58,6 +58,13 @@ export type OpenedAccount = {
 
 export type DeviceKey = { publicKey: string; extractable: boolean }
 
+/** See `NewcomerServices.grantWatch`. */
+export type GrantWatch = {
+  mark(): void
+  changed(signal: AbortSignal): Promise<void>
+  close(): void
+}
+
 /** Why the gift was refused. 'elsewhere': this account's practice money
  * is already on another browser (its key is not this one's).
  * 'phones-today': practice money already went to two new phones today. */
@@ -189,6 +196,12 @@ export interface NewcomerServices extends PracticeKeyServices {
   /** The signed-in account's own passkey (its credential id), as the server
    * keeps it; null when it is not known. No prompt. */
   accountPasskey?(): Promise<string | null>
+  /** Watches the reader's money state on the server (an account deployed,
+   * a grant sent or indexed) while a first grant is pending: one watch for
+   * the whole wait. `mark` takes the value seen as an ask leaves;
+   * `changed` resolves once the value differs from that mark (at once if it
+   * already does) and never while nothing changes; `close` lets it go. */
+  grantWatch?(): GrantWatch
   /** Asks for the challenge of a sign-in bound to this passkey, so its
    * later tap opens the prompt at once. No prompt. */
   readySignIn?(credentialId: string): void

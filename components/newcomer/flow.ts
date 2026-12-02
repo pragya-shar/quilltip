@@ -137,6 +137,9 @@ export const FLOW_LIMIT_MS = 30_000
 
 /** How often a sent, unconfirmed grant is asked again. */
 export const PENDING_RETRY_MS = 3_000
+/** The least time between two grant asks when a change brings one
+ * forward. */
+export const CHANGE_FLOOR_MS = 500
 
 /** How long a grant with no answer is asked for before the tip ends as
  * not sent (it never left this browser). */
@@ -228,6 +231,14 @@ export function createFlow(deps: Deps) {
   /** The sheet now showing this flow (`sheetShown`), if it said so. */
   let shownSheet: object | null = null
   let runId = 0
+  /** Ends a wait of the run under way (its watch let go at once). */
+  let runEnded: (() => void) | null = null
+  /** A new run, or none: the run under way ends here. */
+  const nextRun = () => {
+    runId += 1
+    runEnded?.()
+    runEnded = null
+  }
   let stopTimer: (() => void) | null = null
   let stopLimit: (() => void) | null = null
   /** Whether the bar shows the opening wait now. */
@@ -515,7 +526,7 @@ export function createFlow(deps: Deps) {
     // which may already be the next reader's).
     if (reader && giftMark.had(reader)) giftMark.clear()
     if (reader) void services.forgetGiftKey({ reader }).catch(() => {})
-    runId += 1
+    nextRun()
     stopTimer?.()
     stopLimit?.()
     stopRefresh?.()
@@ -717,6 +728,14 @@ export function createFlow(deps: Deps) {
         ])
       }
       if (readerGone()) return
+      // The reader's money state, watched for the whole wait (one watch),
+      // and let go when the run ends.
+      const watch = services.grantWatch?.() ?? null
+      ended.signal.addEventListener('abort', () => watch?.close())
+      // Each ask marks what the watch sees as it leaves: a change after
+      // that, even during the ask, brings the next ask forward.
+      let askedAt = now()
+      watch?.mark()
       let gift = await askGift()
       // Sent, not yet confirmed: the bar keeps waiting, and the grant is
       // asked again until the server answers, less often past the limit.
@@ -735,11 +754,36 @@ export function createFlow(deps: Deps) {
           now() - startedAt < FLOW_LIMIT_MS
             ? PENDING_RETRY_MS
             : PENDING_SLOW_RETRY_MS
-        await new Promise<void>((resolve) => after(wait, resolve))
+        // Asked again at the next tick, or as soon as the reader's money
+        // state changes on the server (the grant may answer then), but not
+        // sooner than CHANGE_FLOOR_MS after the last ask; and at once, with
+        // nothing asked, when the run ends.
+        await new Promise<void>((resolve) => {
+          const done = new AbortController()
+          let stopTick: (() => void) | null | undefined = null
+          let stopFloor: (() => void) | null | undefined = null
+          const go = () => {
+            if (done.signal.aborted) return
+            done.abort()
+            stopTick?.()
+            stopFloor?.()
+            if (runEnded === go) runEnded = null
+            resolve()
+          }
+          runEnded = go
+          stopTick = after(wait, go)
+          void watch?.changed(done.signal).then(() => {
+            const left = askedAt + CHANGE_FLOOR_MS - now()
+            if (left > 0) stopFloor = after(left, go)
+            else go()
+          })
+        })
         if (id !== runId) return
         // Another reader signed in meanwhile (another tab): this run's
         // grant is never asked under their session.
         if (readerGone()) return
+        askedAt = now()
+        watch?.mark()
         gift = await askGift()
       }
       if (id !== runId) return
@@ -961,7 +1005,7 @@ export function createFlow(deps: Deps) {
         run = null
         signedInStart = false
         accountUnknown = false
-        runId += 1
+        nextRun()
         view = { name: 'preparing' }
       }
       // A tip under way keeps the line and amount captured at its press;
@@ -1066,7 +1110,7 @@ export function createFlow(deps: Deps) {
         notePrice()
         accountUser = deps.sessionUser?.() ?? null
         run = { mode, gift, perTip }
-        runId += 1
+        nextRun()
         set({ name: 'away' })
         barOpening()
         barSlowAfter(SLOW_AFTER_MS)
@@ -1092,7 +1136,7 @@ export function createFlow(deps: Deps) {
           stopRefresh = null
           prepared = null
           mark('qt:first-tip:passkey')
-          runId += 1
+          nextRun()
           set({ name: 'away' })
           barOpening()
           barSlowAfter(SLOW_AFTER_MS)
@@ -1258,7 +1302,7 @@ export function createFlow(deps: Deps) {
       // The tip is the press that made the passkey (`shown`), which was
       // checked against the first tip's limit at that press.
       const go = () => {
-        runId += 1
+        nextRun()
         set({ name: 'away' })
         barOpening()
         barSlowAfter(SLOW_AFTER_MS)
@@ -1471,7 +1515,7 @@ export function createFlow(deps: Deps) {
       signing.then(
         (opened) => {
           accountOpened(opened)
-          runId += 1
+          nextRun()
           set({ name: 'away' })
           barOpening()
           barSlowAfter(SLOW_AFTER_MS)
@@ -1497,7 +1541,7 @@ export function createFlow(deps: Deps) {
       if ('id' in shared && shared.id === tipId())
         firstTipWriter.set({ phase: 'idle' })
       firstTipWriter.pressing(false)
-      runId += 1
+      nextRun()
       stopTimer?.()
       stopLimit?.()
       stopRefresh?.()
@@ -1573,7 +1617,7 @@ export function createFlow(deps: Deps) {
         run = null
         accountUnknown = false
         accountExpired = false
-        runId += 1
+        nextRun()
         set({ name: 'preparing' })
       }
       if (view.name !== 'prompting' && view.name !== 'away') closed = true

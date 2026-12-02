@@ -619,6 +619,85 @@ describe('the start, after a sheet closed', () => {
   })
 })
 
+describe('the watch beside a pending grant', () => {
+  const setup = async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    const box = {
+      value: { onChain: false, devices: [] } as unknown,
+      throws: false,
+    }
+    const listeners = new Set<() => void>()
+    c.convex.watchQuery.mockImplementation((() => ({
+      localQueryResult: () => {
+        if (box.throws) throw new Error('query failed')
+        return box.value
+      },
+      onUpdate(cb: () => void) {
+        listeners.add(cb)
+        return () => listeners.delete(cb)
+      },
+    })) as never)
+    m.joinLiveServices({ convex: c.convex as never })
+    const update = (next: unknown) => {
+      box.value = next
+      for (const cb of [...listeners]) cb()
+    }
+    const settle = () => new Promise((r) => setTimeout(r, 0))
+    const watch = m.liveServices().grantWatch!()
+    await settle()
+    return { watch, update, settle, listeners, box }
+  }
+  const answered = (p: Promise<void>) => {
+    const box = { done: false }
+    void p.then(() => (box.done = true))
+    return box
+  }
+
+  it('the same value again says nothing; a different one answers', async () => {
+    const { watch, update, settle } = await setup()
+    watch.mark()
+    const wait = answered(watch.changed(new AbortController().signal))
+    update({ onChain: false, devices: [] })
+    await settle()
+    const same = wait.done
+    update({ onChain: true, devices: [] })
+    await settle()
+    expect({ same, changed: wait.done }).toEqual({
+      same: false,
+      changed: true,
+    })
+  })
+
+  it('a change while the ask is out counts: the next wait answers at once', async () => {
+    const { watch, update, settle } = await setup()
+    // The ask leaves; the value changes before the next wait begins.
+    watch.mark()
+    update({ onChain: true, devices: [] })
+    await settle()
+    const wait = answered(watch.changed(new AbortController().signal))
+    await settle()
+    expect(wait.done).toBe(true)
+  })
+
+  it('a query that errors gives no value: nothing answers, and nothing throws', async () => {
+    const { watch, update, settle, box } = await setup()
+    watch.mark()
+    const wait = answered(watch.changed(new AbortController().signal))
+    box.throws = true
+    update(undefined)
+    await settle()
+    expect(wait.done).toBe(false)
+  })
+
+  it('closed: its subscription goes', async () => {
+    const { watch, listeners } = await setup()
+    const before = listeners.size
+    watch.close()
+    expect({ before, after: listeners.size }).toEqual({ before: 1, after: 0 })
+  })
+})
+
 describe("XLM's price at a press", () => {
   it('is read at the press, as the server caches it', async () => {
     const m = await load()
