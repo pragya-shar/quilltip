@@ -23,9 +23,11 @@
   - What verifies a file: apt itself does not. A `.deb` already in apt's
     archive folder is used when its size matches the package index, without a
     hash check. So `scripts/ci/install-playwright-browsers.sh` refreshes the
-    signed index and copies in only the cached files whose SHA256 equals the
-    index's SHA256 for that package, version and architecture; apt downloads
-    every other package.
+    signed index and refuses a cached file whose package, version or
+    architecture field is not in Debian's form. It copies each other file as
+    root into a root-only staging folder and moves it into apt's folder only
+    when the copy's SHA256 equals the index's SHA256 for that exact package,
+    version and architecture. apt downloads every other package.
   - What the hash check does not cover: it protects only what apt installs.
     Restoring a cache entry is a `tar` extraction that keeps absolute paths
     (`-P` in `@actions/cache`'s `tar.ts`), so an entry saved by a push job could

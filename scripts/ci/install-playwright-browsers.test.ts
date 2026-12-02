@@ -67,6 +67,8 @@ if [ -n "\${STALE:-}" ]; then printf 'Package: libstale\\nVersion: 0\\nArchitect
     'sudo',
     `echo "$*" >>"${dir}/sudo-calls"
 if [ "$1" = dpkg ]; then exit "\${SUDO_EXIT:-0}"; fi
+if [ "$1" = cp ] && [ -n "\${TAMPER:-}" ]; then "$@" && printf 'X' >>"\${@: -1}"; exit; fi
+if [ "$1" = mv ] && [ -n "\${MV_EXIT:-}" ]; then exit "$MV_EXIT"; fi
 exec "$@"`
   )
   tool(
@@ -81,7 +83,9 @@ esac`
   // version, whatever their architecture.
   tool(
     'apt-cache',
-    `want_pkg="\${2%%=*}"; want_ver="\${2#*=}"
+    `echo "$*" >>"${dir}/apt-cache-calls"
+if [ -n "\${ALL_STANZAS:-}" ]; then cat "${dir}/index"; exit; fi
+want_pkg="\${2%%=*}"; want_ver="\${2#*=}"
 awk -v p="$want_pkg" -v v="$want_ver" '
   BEGIN { RS = ""; ORS = "\\n\\n" }
   { if ($0 ~ ("(^|\\n)Package: " p "\\n") && $0 ~ ("\\nVersion: " v "\\n")) print }
@@ -118,7 +122,13 @@ function run(
   }: { env?: Record<string, string>; index?: string; kept?: string } = {}
 ) {
   writeFileSync(path.join(dir, 'plan'), plan.join('\n') + '\n')
-  for (const file of ['calls', 'sudo-calls', 'seen', 'installed'])
+  for (const file of [
+    'calls',
+    'sudo-calls',
+    'seen',
+    'installed',
+    'apt-cache-calls',
+  ])
     writeFileSync(path.join(dir, file), '')
   writeFileSync(path.join(dir, 'index'), index)
   rmSync(path.join(dir, 'apt'), { recursive: true, force: true })
@@ -140,6 +150,8 @@ function run(
     calls: lines('calls'),
     sudo: lines('sudo-calls'),
     seen: lines('seen'),
+    asked: lines('apt-cache-calls'),
+    leftovers: readdirSync(dir).filter((name) => name.startsWith('apt.stage.')),
   }
 }
 
@@ -209,7 +221,7 @@ describe('the Playwright browser install', { timeout: 20_000 }, () => {
     const odd = deb('libodd', '3.0')
     const kept = cache({
       'libvar_2.0_amd64v3.deb': variant,
-      'libodd_3.0_..%2f..%2fx.deb.deb': odd,
+      'libodd_3.0_amd64x.deb': odd,
     })
     const { seen } = run(['0'], ['webkit'], {
       kept,
@@ -224,16 +236,93 @@ describe('the Playwright browser install', { timeout: 20_000 }, () => {
     ])
   })
 
-  it('uses a package the index lists twice once', () => {
-    const good = deb('libtwice', '1.0')
-    const kept = cache({ 'libtwice_1.0_amd64.deb': good })
-    const entry = stanza(good, 'libtwice_1.0_amd64.deb')
+  it('takes one SHA256 from an index that lists a package twice', () => {
+    // The lookup on its own, as the script defines it.
+    const fns = readFileSync(script, 'utf8')
+    const lookup = fns.slice(
+      fns.indexOf('indexed() {'),
+      fns.indexOf('\n}\n', fns.indexOf('indexed() {')) + 3
+    )
+    const entry =
+      'Package: libtwice\nVersion: 1.0\nArchitecture: amd64\nSHA256: aaa\n'
+    writeFileSync(path.join(dir, 'index'), entry + '\n' + entry)
+    const result = spawnSync(
+      'bash',
+      ['-c', `${lookup}\nindexed libtwice 1.0 amd64`],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${dir}:${process.env.PATH}`,
+          ALL_STANZAS: '1',
+        },
+      }
+    )
+    expect(result.stdout).toBe('aaa\n')
+  })
+
+  it('refuses fields that are not well formed without asking apt-cache', () => {
+    const slash = deb('/../../../../tmp/x|libc6', '2.39-0ubuntu8')
+    const glob = deb('libc*', '2.39-0ubuntu8')
+    const kept = cache({ 'a.deb': slash, 'b.deb': glob })
+    const { seen, asked, out } = run(['0'], ['webkit'], {
+      kept,
+      index: stanza(
+        deb('libc6', '2.39-0ubuntu8'),
+        'libc6_2.39-0ubuntu8_amd64.deb'
+      ),
+      env: { ALL_STANZAS: '1' },
+    })
+    expect(asked).toEqual([])
+    expect(seen).toEqual([])
+    expect(out).toContain('dropped 2.')
+  })
+
+  it('drops a cached package when apt-cache answers with another package’s stanza', () => {
+    const forged = deb('libnothere', '2.39-0ubuntu8')
+    const real = deb('libc6', '2.39-0ubuntu8')
+    const kept = cache({ 'libnothere_2.39-0ubuntu8_amd64.deb': forged })
+    // apt-cache matched another package (as its glob or regex fallback can),
+    // with that package's own SHA256 set to the forged file's.
+    const index = stanza(real, 'libc6.deb').replace(
+      sha256(real),
+      sha256(forged)
+    )
     const { seen, out } = run(['0'], ['webkit'], {
       kept,
-      index: entry + '\n' + entry,
+      index,
+      env: { ALL_STANZAS: '1' },
     })
-    expect(seen).toEqual(['libtwice_1.0_amd64.deb'])
-    expect(out).toContain('Using 1 cached system packages')
+    expect(seen).toEqual([])
+    expect(out).toContain('dropped 1.')
+  })
+
+  it('hashes the root copy, not the cached file', () => {
+    const good = deb('libgood', '1.0')
+    const kept = cache({ 'libgood_1.0_amd64.deb': good })
+    const { seen, leftovers, out } = run(['0'], ['webkit'], {
+      kept,
+      index: stanza(good, 'libgood_1.0_amd64.deb'),
+      env: { TAMPER: '1' },
+    })
+    expect(seen).toEqual([])
+    expect(leftovers).toEqual([])
+    expect(out).toContain('dropped 1.')
+  })
+
+  it('stops using the cache when a checked copy cannot be moved', () => {
+    const good = deb('libgood', '1.0')
+    const kept = cache({ 'libgood_1.0_amd64.deb': good })
+    const { code, seen, sudo, leftovers, out } = run(['0'], ['webkit'], {
+      kept,
+      index: stanza(good, 'libgood_1.0_amd64.deb'),
+      env: { MV_EXIT: '1' },
+    })
+    expect(code).toBe(0)
+    expect(seen).toEqual([])
+    expect(leftovers).toEqual([])
+    expect(sudo).toContain('apt-get clean')
+    expect(out).toContain('Could not place or remove a cached system package')
   })
 
   it('drops a cached package with the right name and size but a wrong SHA256', () => {

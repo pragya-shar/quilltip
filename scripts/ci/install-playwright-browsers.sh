@@ -59,14 +59,30 @@ kept="${PLAYWRIGHT_APT_ARCHIVES:-}"
 # field <file.deb> <name>: one control field of a .deb, or nothing.
 field() { dpkg-deb -f "$1" "$2" 2>/dev/null; }
 
+# well_formed <package> <version> <architecture>: Debian's forms for the
+# three fields. Anything else (a slash, a glob or regex character) is
+# refused before it reaches apt-cache or a file name: apt-cache matches a
+# name it cannot find as a glob and then as a regex (PackageFromString in
+# apt-pkg/cacheset.cc).
+well_formed() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9.+-]+$ ]] &&
+    [[ "$2" =~ ^[A-Za-z0-9.+~:-]+$ ]] &&
+    [[ "$3" =~ ^[a-z0-9-]+$ ]]
+}
+
 # indexed <package> <version> <architecture>: the SHA256 that the signed
-# package index gives for exactly that package, version and architecture.
+# package index gives for exactly that package, version and architecture,
+# from a stanza whose Package, Version and Architecture equal those.
 indexed() {
-  apt-cache show "$1=$2" 2>/dev/null | awk -v arch="$3" '
-    function take() { if (!found && a == arch && h != "") { print h; found = 1 } }
+  apt-cache show "$1=$2" 2>/dev/null | awk -v pkg="$1" -v ver="$2" -v arch="$3" '
+    function take() {
+      if (!found && p == pkg && v == ver && a == arch && h != "") { print h; found = 1 }
+    }
+    /^Package: / { p = $2 }
+    /^Version: / { v = $2 }
     /^Architecture: / { a = $2 }
     /^SHA256: / { h = $2 }
-    /^$/ { take(); a = h = "" }
+    /^$/ { take(); p = v = a = h = "" }
     END { take() }'
 }
 
@@ -86,7 +102,10 @@ quoted() {
 archive_name() {
   local base="${1##*/}" stem
   stem="$(quoted "$2")_$(quoted "$3")_"
-  if [[ "$base" == "$stem"* ]] && [[ "${base#"$stem"}" =~ ^[A-Za-z0-9%]+\.deb$ ]]; then
+  local tail="${base#"$stem"}" arch_part
+  arch_part="$(quoted "$4")"
+  # Only the architecture itself or a numbered variant of it (amd64v3).
+  if [[ "$base" == "$stem"* ]] && [[ "$tail" =~ ^${arch_part}(v[0-9]+)?\.deb$ ]]; then
     printf '%s' "$base"
   else
     printf '%s' "${stem}$(quoted "$4").deb"
@@ -94,10 +113,11 @@ archive_name() {
 }
 
 # restore_archives: apt uses a .deb already in its archive folder when only
-# its size matches the index, without a hash check. So each cached file is
-# copied in as root under apt's name for it, and the copy stays only when its
+# its size matches the index, without a hash check. So each cached file
+# whose fields are well formed is copied as root into a staging folder and
+# moved into apt's folder, under apt's name for it, only when the copy's
 # SHA256 equals the SHA256 that the signed index (just refreshed) gives for
-# that package, version and architecture. Every other copy is removed.
+# that exact package, version and architecture. Every other copy is removed.
 restore_archives() {
   [ -n "$kept" ] || return 0
   local files=() f
@@ -112,32 +132,48 @@ restore_archives() {
     echo "::warning::apt-get update failed; no cached system package is used."
     return 0
   fi
-  local used=0 dropped=0 pkg ver arch want copy sum
+  # A root-only folder beside apt's, on the same file system: a copy is
+  # hashed there and moved into apt's folder only when it matches, so apt's
+  # folder never holds an unchecked file.
+  local stage
+  if ! stage=$(sudo mktemp -d "${apt_archives%/}.stage.XXXXXX"); then
+    echo "::warning::Could not make a staging folder; no cached system package is used."
+    return 0
+  fi
+  local used=0 dropped=0 pkg ver arch want name sum
   for f in "${files[@]}"; do
     pkg=$(field "$f" Package)
     ver=$(field "$f" Version)
     arch=$(field "$f" Architecture)
     want=""
-    if [ -n "$pkg" ] && [ -n "$ver" ] && [ -n "$arch" ]; then
+    if well_formed "$pkg" "$ver" "$arch"; then
       want=$(indexed "$pkg" "$ver" "$arch")
     fi
     if [ -z "$want" ]; then
       dropped=$((dropped + 1))
       continue
     fi
-    # The bytes hashed are the bytes apt will install: the root-owned copy.
-    copy="${apt_archives}/$(archive_name "$f" "$pkg" "$ver" "$arch")"
+    name=$(archive_name "$f" "$pkg" "$ver" "$arch")
     sum=""
-    if sudo cp -- "$f" "$copy"; then
-      sum=$(sudo sha256sum -- "$copy" | awk '{ print $1 }')
+    if sudo cp -- "$f" "${stage}/${name}"; then
+      sum=$(sudo sha256sum -- "${stage}/${name}" | awk '{ print $1 }')
     fi
     if [ -n "$sum" ] && [ "$sum" = "$want" ]; then
-      used=$((used + 1))
-    else
-      sudo rm -f -- "$copy"
+      if sudo mv -- "${stage}/${name}" "${apt_archives}/${name}"; then
+        used=$((used + 1))
+        continue
+      fi
+    elif sudo rm -f -- "${stage}/${name}"; then
       dropped=$((dropped + 1))
+      continue
     fi
+    # A move or removal that failed: stop using the cache for this run.
+    echo "::warning::Could not place or remove a cached system package; apt downloads every package."
+    sudo rm -rf -- "$stage"
+    sudo apt-get clean
+    return 0
   done
+  sudo rm -rf -- "$stage"
   echo "Using ${used} cached system packages whose SHA256 matches the signed package index; dropped ${dropped}."
 }
 
