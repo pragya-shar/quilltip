@@ -42,8 +42,12 @@ import { renewalMessage } from '../lib/balance/renewal'
 import { verifyEd25519 } from './lib/chain/voucher'
 import { readChainEnv } from './lib/chain/env'
 import { tokensFor } from './lib/practiceTokens'
-import { GRANT_FEE_COMMIT, feeBudgetAllows } from './lib/practiceConfig'
-import { RENEWAL_PASSKEY_DAYS } from './lib/practiceKeyDays'
+import {
+  GRANT_FEE_COMMIT,
+  feeBudgetAllows,
+  keyDaysInForce,
+} from './lib/practiceConfig'
+import { MAX_KEY_DAYS, RENEWAL_PASSKEY_DAYS } from './lib/practiceKeyDays'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import {
   addDayFees,
@@ -231,6 +235,36 @@ export const KEYS_PER_DAY = 2
  * a grant fee per UTC day: a gift and two new keys, or renewals in their place.
  */
 export const LATER_FEES_PER_DAY = 3
+
+/**
+ * The practice limits this code runs with, numbers only: an operator reads
+ * them to see which limits are in force (`npx convex run
+ * practiceStore:limits`). Internal; it reads no row and returns no setting
+ * other than the resolved key life.
+ * - `maxKeyDays`: the cap on a granted key's life (`MAX_KEY_DAYS`);
+ * - `keyDays`: the key life in force (`PRACTICE_KEY_DAYS`, or the cap when
+ *   unset), null when that setting is invalid;
+ * - `renewalPasskeyDays`: how long after the last passkey use a key renews
+ *   silently (`RENEWAL_PASSKEY_DAYS`);
+ * - `keysPerDay`: new keys for new phones per reader per UTC day;
+ * - `laterFeesPerDay`: later grants that commit a fee per reader per UTC day.
+ */
+export const limits = internalQuery({
+  args: {},
+  handler: async (): Promise<{
+    maxKeyDays: number
+    keyDays: number | null
+    renewalPasskeyDays: number
+    keysPerDay: number
+    laterFeesPerDay: number
+  }> => ({
+    maxKeyDays: MAX_KEY_DAYS,
+    keyDays: keyDaysInForce(),
+    renewalPasskeyDays: RENEWAL_PASSKEY_DAYS,
+    keysPerDay: KEYS_PER_DAY,
+    laterFeesPerDay: LATER_FEES_PER_DAY,
+  }),
+})
 /** A granted key this close to its end (about a day) may be renewed. */
 export const RENEW_WITHIN_LEDGERS = DAY_LEDGERS
 const HOUR_MS = 60 * 60_000

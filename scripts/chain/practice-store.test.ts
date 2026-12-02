@@ -19,7 +19,10 @@ import { matchPracticeGrant } from '../../convex/lib/chain/practiceMatch'
 import { readChainEnv } from '../../convex/lib/chain/env'
 import { tokensFor } from '../../convex/lib/practiceTokens'
 import { GRANT_FEE_CAP } from '../../convex/practice'
-import { LATER_FEES_PER_DAY } from '../../convex/practiceStore'
+import {
+  LATER_FEES_PER_DAY,
+  limits as limitsQuery,
+} from '../../convex/practiceStore'
 import { RENEWAL_PASSKEY_DAYS } from '../../convex/lib/practiceKeyDays'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
@@ -2082,6 +2085,46 @@ describe('a renewal is not a new phone', () => {
       sessionId: undefined,
     })
     expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.replaces).toBe(0)
+  })
+
+  describe('practiceStore.limits: the limits in force, for an operator', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    it('answers the constants and the key life in force, numbers only', async () => {
+      const t = convexTest(schema, modules)
+      vi.stubEnv('PRACTICE_KEY_DAYS', '')
+      expect(await t.query(internal.practiceStore.limits, {})).toEqual({
+        maxKeyDays: 7,
+        keyDays: 7,
+        renewalPasskeyDays: 30,
+        keysPerDay: 2,
+        laterFeesPerDay: LATER_FEES_PER_DAY,
+      })
+      vi.stubEnv('PRACTICE_KEY_DAYS', '2')
+      expect((await t.query(internal.practiceStore.limits, {})).keyDays).toBe(2)
+      // An invalid setting reads as null, never a throw.
+      vi.stubEnv('PRACTICE_KEY_DAYS', '9')
+      expect(
+        (await t.query(internal.practiceStore.limits, {})).keyDays
+      ).toBeNull()
+      vi.stubEnv('PRACTICE_KEY_DAYS', 'x')
+      expect(
+        (await t.query(internal.practiceStore.limits, {})).keyDays
+      ).toBeNull()
+    })
+
+    it('is internal, not public', () => {
+      const fn = limitsQuery as unknown as {
+        isQuery?: boolean
+        isInternal?: boolean
+        isPublic?: boolean
+      }
+      expect(fn.isQuery).toBe(true)
+      expect(fn.isInternal).toBe(true)
+      expect(fn.isPublic).toBeFalsy()
+    })
   })
 
   describe('a silent renewal needs a passkey use within RENEWAL_PASSKEY_DAYS', () => {

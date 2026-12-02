@@ -136,6 +136,11 @@ renewal does not move it. Past 30 days the old key's signature alone renews
 nothing: the reader confirms with the passkey once, as on a new phone, and
 that sign-in starts the next 30 days.
 
+The limits in force can be read without reading any row or setting value:
+`npx convex run practiceStore:limits` (an internal query) answers the key
+life cap and the key life in force, the 30 days above, the new keys per day
+and the later grants per day, as numbers.
+
 A renewal only: `practice.grantKey` takes an optional `renewOnly`. With it,
 a request that is not a proven renewal of a renewable key is refused with
 `PRACTICE_NOT_RENEWABLE` ("This practice key was not renewed. Nothing
