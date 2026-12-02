@@ -94,20 +94,23 @@ const WRITER_NOTES_MAX_LENGTH = 5000
 const PUBLISH_RECEIVING_WALLET_ERROR =
   'Verify your receiving wallet before publishing so readers can tip this article'
 
+function stripWriterNotes<T extends { writerNotes?: string }>(
+  article: T
+): Omit<T, 'writerNotes'> {
+  const { writerNotes: _writerNotes, ...rest } = article
+  return rest
+}
+
 /**
- * An article row without its private fields: the writer's notes, and the
- * stored tip total in USD. Readers see that an article was tipped, never how
- * much; no client reads the stored total, so the writer's own reads drop it
- * too.
+ * The article reads by slug and by id without the stored tip total in USD.
+ * Readers see that an article was tipped, never how much; no client reads the
+ * stored total, so the writer's own reads drop it too (#1021). Listings drop
+ * it with `withoutStoredTipFigures`.
  */
-function withoutPrivateFields<
-  T extends { writerNotes?: string; totalTipsUsd?: number },
->(article: T): Omit<T, 'writerNotes' | 'totalTipsUsd'> {
-  const {
-    writerNotes: _writerNotes,
-    totalTipsUsd: _totalTipsUsd,
-    ...rest
-  } = article
+function withoutStoredTotal<T extends { totalTipsUsd?: number }>(
+  article: T
+): Omit<T, 'totalTipsUsd'> {
+  const { totalTipsUsd: _totalTipsUsd, ...rest } = article
   return rest
 }
 
@@ -237,7 +240,7 @@ async function loadReadingRoomArticle(
     authors.set(article.authorId, await enrichWithUser(ctx, article.authorId))
   }
   return {
-    ...withoutStoredTipFigures(withShownCover(withoutPrivateFields(article))),
+    ...withoutStoredTipFigures(withShownCover(stripWriterNotes(article))),
     // Cards are public: only a finished upload (#679).
     ...storageForViewer(article, false),
     readTime: estimateArticleReadingMinutes(article.content),
@@ -460,7 +463,7 @@ export const listArticles = query({
     )
     const enrichedArticles = await Promise.all(
       slice.map(async (article) => ({
-        ...withoutStoredTipFigures(withShownCover(withoutPrivateFields(article))),
+        ...withoutStoredTipFigures(withShownCover(stripWriterNotes(article))),
         // Cards are public: only a finished upload (#679).
         ...storageForViewer(article, false),
         readTime: estimateArticleReadingMinutes(article.content),
@@ -862,7 +865,7 @@ export const getArticleBySlug = query({
     }
 
     return {
-      ...withShownCover(withoutPrivateFields(article)),
+      ...withShownCover(withoutStoredTotal(stripWriterNotes(article))),
       ...storageForViewer(article, isOwner),
       author: {
         id: author._id,
@@ -945,8 +948,8 @@ export const getArticleById = query({
       // The author's editor reads the cover as stored; readers do not get
       // one from another host (#633).
       ...(isAuthor
-        ? withoutPrivateFields(article)
-        : withShownCover(withoutPrivateFields(article))),
+        ? withoutStoredTotal(stripWriterNotes(article))
+        : withShownCover(withoutStoredTotal(stripWriterNotes(article)))),
       ...storageForViewer(article, isAuthor),
       ...(isAuthor ? { writerNotes: article.writerNotes } : {}),
       author: author
