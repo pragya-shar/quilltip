@@ -461,6 +461,11 @@ export const reserve = internalMutation({
     dailyFeeBudgetStroops: v.string(),
     /** `PRACTICE_KEY_DAYS`: how long ago a renewable key may have ended. */
     keyDays: v.number(),
+    /**
+     * Only a renewal (`practice.grantKey`): a key request that is not a
+     * proven renewal of a renewable key is refused, not taken as a new phone.
+     */
+    renewOnly: v.optional(v.boolean()),
     now: v.number(),
   },
   handler: async (
@@ -479,7 +484,7 @@ export const reserve = internalMutation({
         deployed: boolean
       }
     /** Answered without throwing, so what it used up stays used. */
-    | { refused: 'PRACTICE_RENEWAL_INVALID' }
+    | { refused: 'PRACTICE_RENEWAL_INVALID' | 'PRACTICE_NOT_RENEWABLE' }
   > => {
     const user = await ctx.db.get(args.userId)
     // The reader is the user's passkey account: its verified address once
@@ -610,6 +615,14 @@ export const reserve = internalMutation({
         ) {
           renews = proven
         }
+      }
+      // Only a renewal: a request that is not a proven renewal of a
+      // renewable key (no proof, a key already replaced, not due, or ended
+      // more than `keyDays` ago) is refused here, before any count, fee or
+      // rate window is used, and never becomes a new phone. Answered without
+      // throwing, so the used challenge stays used.
+      if (args.renewOnly && renews === null) {
+        return { refused: 'PRACTICE_NOT_RENEWABLE' }
       }
       if (
         renews === null &&
