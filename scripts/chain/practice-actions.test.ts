@@ -2487,11 +2487,13 @@ describe('a new granted key for the unspent gift', () => {
   })
 
   it.each([
-    ['2', undefined],
-    ['7', 0],
+    ['2', undefined, false],
+    ['7', 0, false],
+    ['2', 'PRACTICE_NOT_RENEWABLE', true],
+    ['7', 0, true],
   ] as const)(
-    'with PRACTICE_KEY_DAYS %s, a key that ended three days ago renews only within that many days (replaces: %s)',
-    async (days, replaces) => {
+    'with PRACTICE_KEY_DAYS %s, a key that ended three days ago renews only within that many days (%s; renewOnly %s)',
+    async (days, replaces, renewOnly) => {
       const s = await setup({ PRACTICE_KEY_DAYS: days })
       expect((await first(s.as)).code).toBe('ALLOWED')
       const chain = readChainEnv()
@@ -2571,8 +2573,16 @@ describe('a new granted key for the unspent gift', () => {
         s.as.action(api.practice.grantKey, {
           devicePublicKey: device,
           renewal: { replaces: 0, nonce, signature },
+          ...(renewOnly ? { renewOnly: true } : {}),
         })
       )
+      if (replaces === 'PRACTICE_NOT_RENEWABLE') {
+        // Only a renewal: past the bound it is refused, and nothing is sent
+        // or recorded, though the passkey session is fresh.
+        expect(r.code).toBe('PRACTICE_NOT_RENEWABLE')
+        expect((await grants(s.t)).filter((g) => g.kind === 'key')).toEqual([])
+        return
+      }
       // Past the bound it is a new phone, allowed here by the fresh passkey
       // session; within it, a renewal of key 0.
       expect(r.code).toBe('ALLOWED')
