@@ -30,6 +30,8 @@ export type FirstTipProps =
       articleTitle?: unknown
       /** Opened for a signed-in press whose practice key was refused. */
       refused?: unknown
+      /** That press's reader, as the press read them. */
+      user?: unknown
       /** A signed-in passkey reader whose practice money never started:
        * the same start, with no passkey. */
       signedIn?: unknown
@@ -102,19 +104,25 @@ export default function FirstTipBody({
   const view = useSyncExternalStore(flow.subscribe, flow.get, () => IDLE_VIEW)
 
   const refusedHere = hereRefusal(props?.refused)
+  const pressedBy =
+    typeof props?.user === 'string'
+      ? props.user
+      : props?.user === null
+        ? null
+        : undefined
   const signedIn = props?.signedIn === true
   const articleTitle =
     typeof props?.articleTitle === 'string' ? props.articleTitle : null
   useEffect(() => {
     if (!pressed) return
-    if (refusedHere) flow.refusedHere(pressed, refusedHere)
+    if (refusedHere) flow.refusedHere(pressed, refusedHere, pressedBy)
     else
       flow.open(pressed, {
         signedIn,
         ...(articleTitle ? { articleTitle } : {}),
         ...(anchor ? { anchor } : {}),
       })
-  }, [flow, pressed, refusedHere, signedIn, articleTitle, anchor])
+  }, [flow, pressed, refusedHere, pressedBy, signedIn, articleTitle, anchor])
   // What the sheet shows and what is sent are one thing: a tip under way
   // keeps its own line and amount; otherwise this press.
   const intent = pressed ? flow.shown(pressed) : null
@@ -260,10 +268,14 @@ export default function FirstTipBody({
    * "Sign in to send it." only where the sheet offers the sign-in. */
   const reasonWords = (refusal: Extract<View, { name: 'refused' }>) =>
     refusal.reason === 'sign-in-again' && refusal.why
-      ? flow.canSignInAgain()
+      ? !elsewhere && flow.canSignInAgain()
         ? `${words.signInAgainWhy[refusal.why]} ${words.signInToSend}`
         : words.signInAgainWhy[refusal.why]
       : words.refused[refusal.reason]
+
+  // Opened for a press's refusal: nothing is drawn until the flow has it
+  // (its effect), never the start for a moment.
+  if (refusedHere && view.name === 'preparing') return null
 
   switch (view.name) {
     case 'still-opening': {
@@ -530,36 +542,49 @@ export default function FirstTipBody({
         )
       // A press past the key's renewal window: one passkey sign-in, with the
       // account's own passkey, then this phone's key.
-      if (view.reason === 'sign-in-again' && view.why === 'renewal')
+      if (view.reason === 'sign-in-again' && view.why === 'renewal') {
+        const renewal = flow.renewal()
+        // No passkey of this account to name here: the sign-in sheet, with
+        // this phone's key at its end, as "I have an account".
+        const noPasskey = Boolean(renewal?.looked && !renewal.found)
         return (
           <div className="qt-newcomer" data-view="refused">
             <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
               {words.renewalTitle}
             </h3>
-            <p className="qt-newcomer__notice">{words.renewal}</p>
+            <p className="qt-newcomer__notice">
+              {noPasskey ? words.renewalSignIn : words.renewal}
+            </p>
             <div className="qt-newcomer__actions">
-              {flow.canSignInAgain() ? (
+              {noPasskey ? (
+                <Button
+                  variant="primary"
+                  size="l"
+                  block
+                  onClick={() => toSignIn('sign-in')}
+                >
+                  {words.signIn}
+                </Button>
+              ) : (
                 <Button
                   variant="primary"
                   size="l"
                   block
                   icon={FingerprintIcon}
+                  // Still looking up the passkey, or signing in with it.
+                  loading={!renewal?.looked || renewal.busy}
                   onClick={flow.retry}
                 >
                   {words.confirmPasskey}
                 </Button>
-              ) : null}
-              <Button
-                variant={flow.canSignInAgain() ? 'quiet' : 'primary'}
-                size="l"
-                block
-                onClick={close}
-              >
+              )}
+              <Button variant="quiet" size="l" block onClick={close}>
                 {words.keepReading}
               </Button>
             </div>
           </div>
         )
+      }
       // The account is there; this tip needs a fresh sign-in.
       if (!elsewhere && view.reason === 'sign-in-again')
         return (

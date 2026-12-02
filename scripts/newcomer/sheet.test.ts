@@ -7,6 +7,7 @@ import { tipIntent } from '@/lib/auth/intent'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import { firstTipTitle } from '@/components/newcomer/title'
 import { words } from '@/components/newcomer/words'
+import { sheetStack } from '@/shell/sheetStack'
 import {
   NewcomerError,
   installNewcomerServices,
@@ -822,6 +823,74 @@ describe('a press past the renewal window', () => {
   })
 })
 
+describe('a press past the renewal window, while it runs and with no passkey named', () => {
+  async function renewalSheet(credential: string | null) {
+    const { paymentsStore } = await import('@/lib/payments/store')
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('reader-1|s1')
+    services.account = () => 'reader-1'
+    services.accountPasskey = async () => credential
+    services.readySignIn = vi.fn()
+    services.signInWithPasskey = (passkey) =>
+      signInWithPasskey(passkey) as ReturnType<
+        NonNullable<NewcomerServices['signInWithPasskey']>
+      >
+    return show(100, { refused: 'sign-in-again', user: 'reader-1' })
+  }
+  afterEach(() => {
+    services.account = () => 'a'
+    delete services.accountPasskey
+    delete services.readySignIn
+    vi.restoreAllMocks()
+  })
+
+  it('while the passkey signs in: the renewal view, its button loading, never the start', async () => {
+    let finish!: (opened: { account: string; user: string }) => void
+    answer.signIn = () =>
+      new Promise((resolve) => (finish = resolve)) as Promise<{
+        account: string
+      }>
+    const el = await renewalSheet('cred-own')
+    const confirm = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === words.confirmPasskey
+    )!
+    await act(async () => confirm.click())
+    await settle()
+    const during = {
+      title: el.querySelector('h3')?.textContent,
+      loading: confirm.getAttribute('aria-busy'),
+      start: text(el).includes(words.haveAccount),
+    }
+    await act(async () => finish({ account: 'a', user: 'reader-1' }))
+    await settle()
+    expect(during).toEqual({
+      title: words.renewalTitle,
+      loading: 'true',
+      start: false,
+    })
+  })
+
+  it('no passkey of this account named here: it says so, and offers the sign-in', async () => {
+    const open = vi.spyOn(sheetStack, 'open').mockReturnValue(true)
+    const el = await renewalSheet(null)
+    const before = { notice: notice(el), offered: buttons(el) }
+    const signIn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === words.signIn
+    )!
+    await act(async () => signIn.click())
+    expect({
+      before,
+      opened: open.mock.calls.map((c) => c[0]),
+    }).toEqual({
+      before: {
+        notice: words.renewalSignIn,
+        offered: [words.signIn, 'Keep reading'],
+      },
+      opened: ['sign-in'],
+    })
+  })
+})
+
 describe('the title, the stylesheet, testnet once', () => {
   const title = (writer: string, passage = false) =>
     firstTipTitle({
@@ -980,10 +1049,9 @@ describe('a view about the first tip, opened from another article', () => {
     await act(async () => pageFlow(services).create())
     await settle()
     await pressAgain(elsewhere)
+    // No sign-in is offered from another article: none is asked for.
     expect(notice(el)).toBe(
-      words.yourFirstTip(
-        `${words.signInAgainWhy['signed-out']} ${words.signInToSend}`
-      )
+      words.yourFirstTip(words.signInAgainWhy['signed-out'])
     )
   })
 

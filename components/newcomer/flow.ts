@@ -44,7 +44,19 @@ export type StartNote =
 
 /** What the sheet shows. */
 /** Why a sign-in is needed, besides the session's age. */
-export type SignInWhy = 'signed-out' | 'no-reader' | 'renewal'
+export type SignInWhy = 'signed-out' | 'no-reader' | 'renewal' | 'back'
+
+/** A press's renewal (flow.refusedHere): the reader who pressed, the
+ * account's own passkey once looked up (`looked`), and whether its sign-in
+ * is under way. */
+type Renewal = {
+  reader: string | null
+  credential: string | null
+  looked: boolean
+  busy: boolean
+  /** Its key was asked for and the sheet closed: the next open resets it. */
+  done?: boolean
+}
 
 export type View =
   /** The sheet opened; what the tap needs is on its way. */
@@ -528,39 +540,60 @@ export function createFlow(deps: Deps) {
    * on this session: the reader who pressed, and the account's own passkey
    * once the server has named it. One passkey sign-in, then this phone's
    * key, never a first grant. */
-  let renewal: { reader: string | null; credential: string | null } | null =
-    null
+  let renewal: Renewal | null = null
 
-  /** The passkey sign-in of a renewal, then this phone's key. */
+  /** The passkey sign-in of a renewal, then this phone's key. The renewal
+   * view stays up meanwhile, with its button loading. */
   const confirmRenewal = () => {
     const mine = renewal
-    if (!mine?.credential || !services.signInWithPasskey) return
-    const before = view
-    set({ name: 'prompting' })
-    services.signInWithPasskey({ passkey: { lost: mine.credential } }).then(
-      async (opened) => {
-        if (renewal !== mine) return
-        // Signed in as someone else: nothing is asked for them here.
-        if (!opened.user || opened.user !== mine.reader) {
-          renewal = null
-          otherAccount(mine.reader)
-          return
+    if (!mine?.credential || mine.busy || !services.signInWithPasskey) return
+    const busy = (on: boolean) => {
+      mine.busy = on
+      if (renewal === mine) set({ ...view })
+    }
+    busy(true)
+    services
+      .signInWithPasskey({ passkey: { lost: mine.credential } })
+      .then(
+        async (opened) => {
+          if (renewal !== mine) return
+          // The session could not be read yet right after the sign-in:
+          // nothing is known, so nothing is said or cleared, and the same
+          // view offers the sign-in again.
+          if (!opened.user) {
+            busy(false)
+            return
+          }
+          // Signed in as someone else: nothing is asked for them here.
+          if (opened.user !== mine.reader) {
+            renewal = null
+            otherAccount(mine.reader)
+            return
+          }
+          // This phone's key for that reader: a key request, no grant.
+          const { practiceHereAfterSignIn } = await import('./practiceHere')
+          await practiceHereAfterSignIn(services).run({ user: opened.user })
+          if (renewal !== mine) return
+          // Another reader signed in meanwhile (another tab): this press
+          // ended for them, and the sheet says so.
+          if ((deps.sessionUser?.() ?? opened.user) !== mine.reader) {
+            renewal = null
+            set({ name: 'refused', reason: 'reader-changed' })
+            return
+          }
+          // Done here: the tip waits for its own press. The sheet closes on
+          // the renewal view, its button still loading; the next open
+          // starts afresh (open()).
+          mine.done = true
+          ui.close()
+        },
+        () => {
+          // No prompt, or it was closed: the same view; the next tap asks
+          // again.
+          busy(false)
         }
-        // This phone's key for that reader: a key request, no grant.
-        const { practiceHereAfterSignIn } = await import('./practiceHere')
-        await practiceHereAfterSignIn(services).run({ user: opened.user })
-        if (renewal !== mine) return
-        renewal = null
-        // Done here: the tip waits for its own press.
-        view = { name: 'preparing' }
-        ui.close()
-      },
-      () => {
-        // No prompt, or it was closed: the same view; the next tap asks
-        // again.
-        if (renewal === mine) set(before)
-      }
-    )
+      )
+      .catch(() => busy(false))
   }
 
   /** No reader can be named for this run (no session here, or the
@@ -830,6 +863,17 @@ export function createFlow(deps: Deps) {
     /** Whether "Sign in and tip" can sign in: with this passkey, or, on a
      * signed-in start (no passkey here), a passkey sign-in that names
      * none. Without either, the sheet offers no sign-in. */
+    /** A press's renewal: whether its passkey was looked up and found, and
+     * whether its sign-in is under way. Null with no renewal. */
+    renewal: () =>
+      renewal
+        ? {
+            looked: renewal.looked,
+            found: Boolean(renewal.credential),
+            busy: renewal.busy,
+          }
+        : null,
+
     canSignInAgain: () =>
       renewal
         ? Boolean(services.signInWithPasskey && renewal.credential)
@@ -859,9 +903,11 @@ export function createFlow(deps: Deps) {
       lock.onHeld?.(() => {
         if (view.name === 'other-tab' && !closed) showStart(null)
       })
-      lock.prime?.()
       // The system's sheet is up: it stays as it is.
-      if (view.name === 'prompting') return
+      if (view.name === 'prompting' || (renewal?.busy && !renewal.done)) {
+        lock.prime?.()
+        return
+      }
       // A press's renewal view does not outlive its sheet.
       if (renewal) {
         renewal = null
@@ -883,8 +929,11 @@ export function createFlow(deps: Deps) {
           dropRun(accountUser)
           view = { name: 'preparing' }
         } else if (now === accountUser)
-          set({ name: 'refused', reason: 'sign-in-again' })
+          set({ name: 'refused', reason: 'sign-in-again', why: 'back' })
       }
+      // Asked for after any reset above, which lets the lock go: a lock
+      // taken before it would be dropped while this sheet shows.
+      lock.prime?.()
       // A first tip that finished (handed to the bar): a later press starts
       // afresh, never on the old one's state.
       if (
@@ -1083,27 +1132,52 @@ export function createFlow(deps: Deps) {
      * or today's is out): the same refusal as a first tip's, with its way
      * on. Nothing of a first tip under way is touched.
      */
-    refusedHere(next: TipIntent, reason: Exclude<Refusal, 'network'>) {
+    refusedHere(
+      next: TipIntent,
+      reason: Exclude<Refusal, 'network'>,
+      /** The reader who pressed, as the press read them. */
+      pressedBy?: string | null
+    ) {
       if (inFlight()) return
       intent = next
       if (reason === 'sign-in-again') {
-        const mine: { reader: string | null; credential: string | null } = {
-          reader: deps.sessionUser?.() ?? null,
+        const mine: Renewal = {
+          reader:
+            pressedBy === undefined
+              ? (deps.sessionUser?.() ?? null)
+              : pressedBy,
           credential: null,
+          looked: false,
+          busy: false,
         }
         renewal = mine
         set({ name: 'refused', reason, why: 'renewal' })
         // The account's own passkey, and its challenge asked for now, so
-        // the sheet's sign-in opens in its tap.
-        void services
-          .accountPasskey?.()
-          .then((credential) => {
-            if (renewal !== mine || !credential) return
-            mine.credential = credential
-            services.readySignIn?.(credential)
-            set({ name: 'refused', reason, why: 'renewal' })
-          })
-          .catch(() => {})
+        // the sheet's sign-in opens in its tap. Only the pressing reader's:
+        // with another session here now, none is named.
+        const found = (credential: string | null) => {
+          if (renewal !== mine) return
+          // Another reader signed in before the answer (another tab): the
+          // press was theirs no longer.
+          const now = deps.sessionUser?.() ?? null
+          if (now && mine.reader && now !== mine.reader) {
+            renewal = null
+            set({ name: 'refused', reason: 'reader-changed' })
+            return
+          }
+          const theirs =
+            credential && (deps.sessionUser?.() ?? null) === mine.reader
+          mine.credential = theirs ? credential : null
+          mine.looked = true
+          if (theirs) services.readySignIn?.(credential)
+          set({ name: 'refused', reason, why: 'renewal' })
+        }
+        if (!services.accountPasskey) found(null)
+        else
+          void services
+            .accountPasskey()
+            .then(found)
+            .catch(() => found(null))
         return
       }
       renewal = null
@@ -1121,7 +1195,8 @@ export function createFlow(deps: Deps) {
       if (
         renewal &&
         view.name === 'refused' &&
-        view.reason === 'sign-in-again'
+        view.reason === 'sign-in-again' &&
+        view.why === 'renewal'
       ) {
         confirmRenewal()
         return

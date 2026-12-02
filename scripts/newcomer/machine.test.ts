@@ -2023,7 +2023,7 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
         forgot: [{ reader: 'acct' }],
         mark: false,
       },
-      forBack: { name: 'refused', reason: 'sign-in-again' },
+      forBack: { name: 'refused', reason: 'sign-in-again', why: 'back' },
     })
   })
 
@@ -2056,6 +2056,153 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
       signIns: 1,
       keys: 0,
       view: { name: 'refused', reason: 'other-account' },
+    })
+  })
+
+  it("a press's renewal names only the pressing reader's passkey: with another session here, none, and it says the reader changed", async () => {
+    const readySignIn = vi.fn()
+    const r = rig(
+      { accountPasskey: async () => 'cred-theirs', readySignIn },
+      { sessionUser: () => 'someone-else' }
+    )
+    r.flow.refusedHere(one, 'sign-in-again', 'acct')
+    for (let i = 0; i < 3; i++) await flush()
+    expect({
+      view: r.flow.get(),
+      renewal: r.flow.renewal(),
+      readied: readySignIn.mock.calls,
+    }).toEqual({
+      view: { name: 'refused', reason: 'reader-changed' },
+      renewal: null,
+      readied: [],
+    })
+  })
+
+  it('a sheet opened again after a sign-out elsewhere keeps its lock: a press in another tab waits', async () => {
+    const locks = browserLocks()
+    let who: string | null = 'acct'
+    const a = rig(
+      {
+        grantGift: vi.fn(async (): Promise<GiftResult> => ({ ok: 'pending' })),
+      },
+      { tab: 'tab-a', locks, sessionUser: () => who }
+    )
+    const b = rig({}, { tab: 'tab-b', locks })
+    a.flow.open(one)
+    await flush()
+    a.flow.create()
+    await flush()
+    who = null
+    await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS + 100)
+    // Another reader signs in, and tab a's sheet opens on their start.
+    who = 'someone-else'
+    a.flow.open(one)
+    for (let i = 0; i < 3; i++) await flush()
+    b.flow.open(one)
+    await flush()
+    b.flow.create()
+    await flush()
+    expect({ a: a.flow.get().name, b: b.flow.get().name }).toEqual({
+      a: 'start',
+      b: 'other-tab',
+    })
+  })
+
+  it("a renewal sign-in whose user cannot be read yet keeps its view: nothing said, nothing of the reader's cleared", async () => {
+    giftMark.set('acct')
+    const r = rig({
+      accountPasskey: async () => 'cred-own',
+      readySignIn: vi.fn(),
+      signInWithPasskey: vi.fn(async () => ({
+        account: 'acct',
+        user: undefined,
+      })),
+    })
+    r.flow.refusedHere(one, 'sign-in-again', 'acct')
+    for (let i = 0; i < 3; i++) await flush()
+    r.flow.retry()
+    for (let i = 0; i < 6; i++) await flush()
+    expect({
+      view: r.flow.get(),
+      renewal: r.flow.renewal(),
+      forgot: r.services.forgetGiftKey.mock.calls.length,
+      mark: giftMark.had('acct'),
+    }).toEqual({
+      view: { name: 'refused', reason: 'sign-in-again', why: 'renewal' },
+      renewal: { looked: true, found: true, busy: false },
+      forgot: 0,
+      mark: true,
+    })
+    giftMark.clear()
+  })
+
+  it("another reader signed in before the renewal's passkey was named: the sheet says the reader changed", async () => {
+    let who = 'acct'
+    let name!: (credential: string) => void
+    const r = rig(
+      {
+        accountPasskey: () => new Promise<string | null>((r) => (name = r)),
+        readySignIn: vi.fn(),
+      },
+      { sessionUser: () => who }
+    )
+    r.flow.refusedHere(one, 'sign-in-again', 'acct')
+    await flush()
+    who = 'someone-else'
+    name('cred-own')
+    for (let i = 0; i < 3; i++) await flush()
+    expect(r.flow.get()).toEqual({ name: 'refused', reason: 'reader-changed' })
+  })
+
+  it('a renewal whose key step fails, or whose reader changes during it, never leaves the button loading', async () => {
+    const run = async (during: (r: ReturnType<typeof rig>) => void) => {
+      let who = 'acct'
+      const r = rig(
+        {
+          accountPasskey: async () => 'cred-own',
+          readySignIn: vi.fn(),
+          signInWithPasskey: vi.fn(async () => ({
+            account: 'acct',
+            user: 'acct',
+          })),
+        },
+        { sessionUser: () => who }
+      )
+      during({
+        ...r,
+        services: Object.assign(r.services, {
+          setWho: (w: string) => (who = w),
+        }),
+      } as never)
+      r.flow.refusedHere(one, 'sign-in-again', 'acct')
+      for (let i = 0; i < 3; i++) await flush()
+      r.flow.retry()
+      for (let i = 0; i < 8; i++) await flush()
+      return { view: r.flow.get().name, renewal: r.flow.renewal() }
+    }
+    // The key step throws (its account read fails).
+    const threw = await run((r) => {
+      let reads = 0
+      r.services.account = (() => {
+        if (++reads > 0 && r.flow.renewal()?.busy) throw new Error('no read')
+        return 'acct'
+      }) as never
+    })
+    // Another reader signs in while the key is asked for.
+    const changed = await run((r) => {
+      r.services.registerGiftKey = vi.fn(async () => {
+        ;(r.services as unknown as { setWho: (w: string) => void }).setWho(
+          'someone-else'
+        )
+        return { ok: true }
+      }) as never
+    })
+    expect({ threw, changed }).toEqual({
+      threw: {
+        view: 'refused',
+        renewal: { looked: true, found: true, busy: false },
+      },
+      changed: { view: 'refused', renewal: null },
     })
   })
 

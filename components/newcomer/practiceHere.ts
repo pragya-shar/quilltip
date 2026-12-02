@@ -166,8 +166,10 @@ async function askForKey(
         late.set(reader, kept)
         return { ok: false, reason: 'network' }
       }
-      // The mark is the reader's this wait was for.
-      if (answer.ok === true) giftMark.set(reader)
+      // The mark is the reader's this wait was for, while they are the one
+      // signed in (it has one slot).
+      if (answer.ok === true && services.account() === reader)
+        giftMark.set(reader)
       if (answer.ok !== 'pending') return answer
       if (clock.now() + PENDING_RETRY_MS > end)
         return { ok: false, reason: 'network' }
@@ -192,7 +194,9 @@ export function practiceHereAfterSignIn(
     run: async (signedIn) => {
       // For the user this sign-in signed in, never one another tab signed
       // in since: with another session here now, nothing is asked.
-      const reader = signedIn?.user ?? services.account()
+      // With the sign-in's own user unknown (unread when it finished),
+      // nothing: the next press asks for its own reader.
+      const reader = signedIn ? signedIn.user : services.account()
       if (!reader || services.account() !== reader) return null
       const first = !giftMark.had(reader)
       const start = clock.now()
@@ -290,6 +294,8 @@ export async function tipFromPracticeHere(
       intent,
       title: firstTipTitle(intent),
       refused: reason,
+      // The reader who pressed: a renewal confirms only theirs.
+      ...(options.user !== undefined ? { user: options.user } : {}),
     })
 }
 
@@ -331,11 +337,13 @@ export async function renewQuietly(
   // another signed in meanwhile.
   if (services.account() !== reader) return 'reader-changed'
   if (!key.held) return 'not-held'
-  if (key.endsAt - clock.now() > RENEW_AHEAD_MS) return 'fresh'
+  // Left by the server's ledgers when known, never this device's clock.
+  const left = key.leftMs ?? key.endsAt - clock.now()
+  if (left > RENEW_AHEAD_MS) return 'fresh'
   // Ended longer ago than a key lives: the server renews it no more, and
   // would take the request as a new phone's. That is a visible step (the
   // sign-in or the press), never a quiet one.
-  if (clock.now() - key.endsAt > MAX_KEY_DAYS * DAY_MS) return 'ended-long-ago'
+  if (-left > MAX_KEY_DAYS * DAY_MS) return 'ended-long-ago'
   try {
     // A renewal only: proven by the key held here, or nothing is sent.
     const answer = await registerKey(

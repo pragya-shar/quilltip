@@ -179,7 +179,9 @@ export function SignInForm({
     if (!waiting || handedOver || phase !== 'signed-in') return
     let live = true
     void runAfterSignIn(undefined, {
-      user: signedInAs.current ?? signedInUserNow(),
+      // Only the user read when this sign-in finished: never whoever is
+      // signed in by the time the steps run.
+      user: signedInAs.current,
     }).then((notices) => {
       if (!live) return
       setHandedOver(true)

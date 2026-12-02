@@ -279,7 +279,7 @@ export function liveServices(): NewcomerServices {
   /** This browser's practice key for the signed-in account: none held, or
    * held with its end. */
   const heldGiftKey = async (): Promise<
-    { held: false } | { held: true; endsAt: number }
+    { held: false } | { held: true; endsAt: number; leftMs?: number }
   > => {
     const { convex } = await deps()
     const scope = await scopeOf()
@@ -303,7 +303,11 @@ export function liveServices(): NewcomerServices {
     grantedHere = granted.publicKey!.toLowerCase()
     const ledger = session?.ledger
     const endsAt = ledger ? keyEndsAt(ledger, granted.validUntilLedger) : 0
-    return { held: true, endsAt }
+    // Left, by the server's ledgers alone: no device clock in it.
+    const leftMs = ledger
+      ? (granted.validUntilLedger - ledger.sequence) * LEDGER_MS
+      : undefined
+    return { held: true, endsAt, ...(leftMs !== undefined ? { leftMs } : {}) }
   }
 
   return {
@@ -958,15 +962,16 @@ function noteAddress(
 }
 
 /**
- * The session's token now: a mounted bridge's (Convex Auth's
- * `useAuthToken`), else the one Convex Auth stores for this deployment,
- * which is the token `signedInUser()` reads its user from. The step after
- * a sign-in runs once the first-tip sheet has closed, with no bridge
- * mounted: it sends with the stored token. Either is sent only when it
- * names the reader the request is for.
+ * The session's token now: the one Convex Auth stores for this deployment
+ * (the token `signedInUser()` reads its user from), else a mounted
+ * bridge's (Convex Auth's `useAuthToken`). The stored one comes first: a
+ * sign-in writes it at once, while the bridge's changes only in a React
+ * effect, so right after a sign-in the bridge may still hold the old
+ * session's. Either is sent only when it names the reader the request is
+ * for.
  */
 function readerTokenNow(token?: () => string | null): string | null {
-  return token?.() ?? sessionToken()
+  return sessionToken() ?? token?.() ?? null
 }
 
 /** Whether an HTTP call's error is its token refused (401 or 403). */
