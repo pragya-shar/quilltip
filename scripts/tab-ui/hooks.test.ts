@@ -1704,3 +1704,102 @@ describe('the tab screen while this browser’s keys are read', () => {
     expect(container.textContent).not.toContain(TAB_KEYS.thisDevice)
   })
 })
+
+describe('a reader who comes back while their own run still waits', () => {
+  it('a second press does not tip again until the first tip ends', async () => {
+    const store = createSessionKeyStore({ ...db, forceFallback: true })
+    const scope = { tabContractId: TAB, readerAddress: READER }
+    const key = await store.generate(scope)
+    await store.bindKeyIds(scope, [{ keyId: 0, publicKey: key.info.publicKey }])
+    const server = new FakeTabServer(new Map([[0, key.info.publicKey]]))
+    const world = newWorld(
+      openTab('200000000', [
+        {
+          keyId: 0,
+          publicKey: key.info.publicKey,
+          validUntilLedger: LEDGER + 7 * 17_280,
+          spendLimit: '500000000',
+          spentOnChain: '0',
+          acceptedTotal: '0',
+          revoked: false,
+          extractable: true,
+        },
+      ])
+    )
+    const services = makeServices(world, store)
+    services.prepareTip = async (args) =>
+      server.prepare({
+        keyId: args.keyId,
+        writer: WRITER_G,
+        amount: BigInt(args.amountCents) * BigInt(100_000),
+      })
+    // The first tip waits for the test; any later one goes at once.
+    let answer!: () => void
+    let tips = 0
+    services.submitTip = async (args) => {
+      tips += 1
+      if (tips === 1) await new Promise<void>((done) => (answer = done))
+      return server.submit(args)
+    }
+    const out: { tip?: Tip } = {}
+    render(services, createElement(TipProbe, { out }))
+    await until(() => out.tip?.availability.kind === 'ready')
+    let first!: Promise<unknown>
+    act(() => {
+      first = out.tip!.send(25)
+    })
+    await until(() => tips === 1)
+    // Another reader, then the same reader again.
+    world.address = READER_B
+    emit(world)
+    world.address = READER
+    emit(world)
+    await until(() => out.tip?.availability.kind === 'ready')
+    let second: unknown
+    await act(async () => {
+      second = await out.tip!.send(25)
+    })
+    expect(second).toBeNull()
+    expect(tips).toBe(1)
+    answer()
+    await act(async () => {
+      await first
+    })
+    // Once the first tip ended, a press tips.
+    await act(async () => {
+      await out.tip!.send(25)
+    })
+    expect(tips).toBe(2)
+  })
+
+  it('one reader’s start or Done never stops another reader’s poll', async () => {
+    const world = newWorld(openTab())
+    const services = makeServices(world, createSessionKeyStore(db))
+    const signals: AbortSignal[] = []
+    let answer!: (poll: 'SUCCESS') => void
+    services.poll = (_hash, _maxTime, signal) => {
+      signals.push(signal!)
+      return new Promise((done) => (answer = done))
+    }
+    const out: { op?: Op; device?: DeviceKey } = {}
+    const show = (address: string) =>
+      render(services, createElement(ReaderProbe, { services, address, out }))
+    show(READER)
+    await until(() => out.device?.localKeys !== undefined)
+    let earlier!: Promise<void>
+    act(() => {
+      earlier = out.op!.start({ flow: 'tab-top-up', amount: '10000000' })
+    })
+    await until(() => signals.length === 1)
+    show(READER_B)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-top-up', amount: '10000000' })
+    })
+    act(() => out.op!.reset())
+    expect(signals[0]!.aborted).toBe(false)
+    answer('SUCCESS')
+    await act(async () => {
+      await earlier
+    })
+  })
+})

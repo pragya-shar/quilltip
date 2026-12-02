@@ -69,8 +69,10 @@ export function useTabTip(target: TabTipTarget) {
   const reader = useReaderTab(services)
   const availability = availabilityOf(reader, target)
   const [held, setStateNow] = useState<TabTipState>({ phase: 'idle' })
-  /** The run that holds the button: an earlier reader's never blocks. */
-  const busy = useRef<number | null>(null)
+  /** The tip that holds the button, and its reader: another reader's
+   * never blocks, and a reader's own tip still in flight (hidden while
+   * another reader was signed in) holds it: one tip per press. */
+  const busy = useRef<{ run: number; address: string } | null>(null)
   const readerRef = useRef(reader)
   readerRef.current = reader
   // Another reader signed in: the earlier reader's tip shows nothing here,
@@ -94,12 +96,14 @@ export function useTabTip(target: TabTipTarget) {
     async (amountCents: number) => {
       const current = availabilityOf(readerRef.current, target)
       const mine = run.current
-      if (busy.current === mine || current.kind !== 'ready') return null
-      const address = readerRef.current.access.address!
+      const address = readerRef.current.access.address
+      const held = busy.current
+      if (held && (held.run === mine || held.address === address)) return null
+      if (current.kind !== 'ready' || !address) return null
       const setState = (next: TabTipState) => {
         if (run.current === mine) setStateNow(next)
       }
-      busy.current = mine
+      busy.current = { run: mine, address }
       setState({ phase: 'running', step: 'preparing' })
       try {
         const signing = services.signingDeps(address)
@@ -125,7 +129,7 @@ export function useTabTip(target: TabTipTarget) {
         if (outcome.kind === 'stopped') void readerRef.current.device.refresh()
         return outcome
       } finally {
-        if (busy.current === mine) busy.current = null
+        if (busy.current?.run === mine) busy.current = null
       }
     },
     [services, target]

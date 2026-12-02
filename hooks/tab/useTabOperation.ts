@@ -260,10 +260,12 @@ export function useTabOperation(ctx: TabOperationContext) {
     return () => clearTimeout(timer)
   }, [heldUntil])
   const [stopped, setStoppedState] = useState<Stopped | null>(null)
-  /** The run that holds the screen: a run of an earlier reader never
-   * keeps the next reader waiting. */
-  const busy = useRef<number | null>(null)
-  const abort = useRef<AbortController | null>(null)
+  /** The run that holds the screen, and its reader: a run of another
+   * reader never keeps this one waiting, and a reader's own run still
+   * running (hidden while another reader was signed in) holds it. */
+  const busy = useRef<{ run: number; address: string } | null>(null)
+  /** Each run's own poll: one run never stops another's. */
+  const aborts = useRef(new Map<number, AbortController>())
   const ctxRef = useRef(ctx)
   ctxRef.current = ctx
   // Another reader signed in: nothing of the earlier reader's operation
@@ -306,7 +308,8 @@ export function useTabOperation(ctx: TabOperationContext) {
       resumed: true,
     })
     const controller = new AbortController()
-    abort.current = controller
+    aborts.current.get(run.current)?.abort()
+    aborts.current.set(run.current, controller)
     const deadline = (pending.maxTime + POLL_GRACE_SECONDS) * 1000
     if (pending.hash) {
       void services
@@ -352,16 +355,17 @@ export function useTabOperation(ctx: TabOperationContext) {
       if (live()) setStoppedState(value)
     }
     const config = services.config()
-    if (busy.current === mine) return
+    const held = busy.current
+    if (held && (held.run === mine || held.address === address)) return
     if (!address || !config || gate.kind !== 'ready') {
       if (gate.kind !== 'ready') {
         setStopped({ kind: 'gate', flow: request.flow, gate })
       }
       return
     }
-    busy.current = mine
+    busy.current = { run: mine, address }
     setStopped(null)
-    abort.current?.abort()
+    aborts.current.get(mine)?.abort()
     const base: Running = {
       request,
       step: 'simulating',
@@ -576,7 +580,7 @@ export function useTabOperation(ctx: TabOperationContext) {
         },
         poll: async (hash, maxTime) => {
           const controller = new AbortController()
-          abort.current = controller
+          aborts.current.set(mine, controller)
           const result = await services.poll(hash, maxTime, controller.signal)
           // Failed: never registered. Its note goes and the setup ends.
           if (sendsKey && result === 'FAILED' && !controller.signal.aborted)
@@ -738,7 +742,7 @@ export function useTabOperation(ctx: TabOperationContext) {
             : FAILURE_COPY.notSent,
       })
     } finally {
-      if (busy.current === mine) busy.current = null
+      if (busy.current?.run === mine) busy.current = null
       void ctxRef.current.device.refresh()
     }
   }, [])
@@ -748,7 +752,7 @@ export function useTabOperation(ctx: TabOperationContext) {
   }, [running, shown, start])
 
   const reset = useCallback(() => {
-    abort.current?.abort()
+    aborts.current.get(run.current)?.abort()
     writePendingOperation(null)
     setRunningState(null)
     setStoppedState(null)
