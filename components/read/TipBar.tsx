@@ -570,6 +570,14 @@ export function TipBar({
   // A tip that waited (it was checked, or it sent for longer than the
   // shared limit): its end is shown until the reader acts, not on a timer.
   const waited = useRef(false)
+  // A handed first tip being sent (the newcomer kit words it): its receipt
+  // stays until the reader acts, as an end that waited does. A later tip
+  // keeps the usual time.
+  const firstTipSending = FIRST_TIP && !!newcomer?.sending(state)
+  const sendingFirstTip = useRef(false)
+  useEffect(() => {
+    if (firstTipSending) sendingFirstTip.current = true
+  }, [firstTipSending])
   useEffect(() => {
     if (checking || state.phase === 'checking') waited.current = true
     if (state.phase !== 'sending') return
@@ -601,9 +609,10 @@ export function TipBar({
       articleTitle: article.title,
       line: line?.text ?? null,
     })
-    setPeekStays(waited.current)
+    setPeekStays(waited.current || sendingFirstTip.current)
     peekFor.current = lineKey(line)
     waited.current = false
+    sendingFirstTip.current = false
     // One report per request id; the callbacks are stable enough.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state])

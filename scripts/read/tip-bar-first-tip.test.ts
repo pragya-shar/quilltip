@@ -706,6 +706,102 @@ describe("a first tip is judged at its press's price", () => {
   })
 })
 
+describe("a first tip's receipt stays until the reader acts", () => {
+  const peek = () => host.querySelector('.qt-read__peek')
+  const firstTipSent = async () => {
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const parts = await import('@/components/read/firstTipParts')
+    parts.pressedOn(LINE)
+    const target = {
+      kind: 'passage',
+      articleId: ARTICLE_ID,
+      passage: LINE,
+    } as never
+    await act(async () =>
+      firstTipWriter.set({
+        ...opening,
+        phase: 'ready',
+        account: 'user-new',
+        priceUsd: 0.123271,
+      })
+    )
+    const on = controller({ signedOut: null, target })
+    render({ live: live(on), passage: null })
+    await flush()
+    render({ live: live(on), passage: null })
+    await flush()
+    // The bar sends the handed first tip, quickly: no wait.
+    render({
+      live: live(
+        controller({
+          signedOut: null,
+          target,
+          state: { phase: 'sending', requestId: 'r1', amount: money(100) },
+        } as never)
+      ),
+      passage: null,
+    })
+    await flush()
+    render({
+      live: live(
+        controller({
+          signedOut: null,
+          target,
+          state: { phase: 'sent', requestId: 'r1', amount: money(100) },
+        } as never)
+      ),
+      passage: null,
+    })
+    await flush()
+    return target
+  }
+  afterEach(() => paymentsStore.setSession(null))
+
+  it('a quick first tip: its Receipt is still there after 30 s, and goes at a tap elsewhere', async () => {
+    await firstTipSent()
+    act(() => vi.advanceTimersByTime(30_000))
+    const after30 = peek()?.textContent ?? null
+    act(() => {
+      document.body.dispatchEvent(
+        new Event('pointerdown', { bubbles: true, cancelable: true })
+      )
+    })
+    expect({ after30: after30?.includes('Receipt'), gone: peek() }).toEqual({
+      after30: true,
+      gone: null,
+    })
+  })
+
+  it('the next tip, also quick, keeps the 6 s', async () => {
+    const target = await firstTipSent()
+    // The reader chooses the line again and tips once more.
+    act(() => {
+      document.body.dispatchEvent(
+        new Event('pointerdown', { bubbles: true, cancelable: true })
+      )
+    })
+    await act(async () => firstTipWriter.set({ phase: 'idle' }))
+    for (const phase of ['sending', 'sent'] as const) {
+      render({
+        live: live(
+          controller({
+            signedOut: null,
+            target,
+            state: { phase, requestId: 'r2', amount: money(100) },
+          } as never)
+        ),
+        passage: null,
+      })
+      await flush()
+    }
+    const shown = peek() !== null
+    act(() => vi.advanceTimersByTime(6100))
+    expect({ shown, after6: peek() }).toEqual({ shown: true, after6: null })
+  })
+})
+
 describe('the unsent note says only what is known', () => {
   const drawNote = async (end: Record<string, unknown>) => {
     const View = (await import('@/components/read/FirstTipView')).default
