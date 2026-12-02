@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import {
   signOutStop,
   stopKeys,
@@ -23,6 +23,13 @@ function memoryStorage(): Storage {
 }
 
 describe('before sign-out, Quilltip stops this browser’s quick-tips keys', () => {
+  // The stop loads its module on first use. Loading it here keeps that
+  // work, slow on a busy machine, out of the tests and out of the times
+  // they measure.
+  beforeAll(async () => {
+    await import('@/lib/addMoney/signOut')
+  }, 60_000)
+
   it('runs the stop the engine registered, and nothing with no engine', async () => {
     const stopped: number[] = []
     const off = signOutStop.set(async () => void stopped.push(7))
