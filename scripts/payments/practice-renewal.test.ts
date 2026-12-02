@@ -198,12 +198,12 @@ describe('the quiet practice key renewal from Balance', () => {
     return hook.usePracticeKeyRenewal
   }
 
-  it('is left out of a build without the first tip', async () => {
+  it('asks nothing in a build without the first tip', async () => {
     await render(ready(practice()), A, await loadedWith(''))
     expect(renew).not.toHaveBeenCalled()
   })
 
-  it('is built in with the first tip on, loaded the same way', async () => {
+  it('asks in a build with the first tip on, loaded the same way', async () => {
     await render(ready(practice()), A, await loadedWith('passkey'))
     expect(renew).toHaveBeenCalledTimes(1)
   })
@@ -265,9 +265,17 @@ describe('Balance itself', () => {
     expect(renew).not.toHaveBeenCalled()
   })
 
-  it('asks nothing while the session token names another reader', async () => {
-    // The figures are reader A's; the token names B, so they are not shown.
-    await renderBalance(practice(), B)
-    expect(renew).not.toHaveBeenCalled()
+  it('names no reader, and asks nothing, while the session token names another reader', async () => {
+    // The figures are reader A's; the token names B, so they are not shown
+    // and Balance gives the hook no reader: it stops before it loads the
+    // renewal's code, so it never checks reader A's binding either.
+    const bound = vi.spyOn(paymentsStore, 'bound')
+    try {
+      await renderBalance(practice(), B)
+      expect(bound).not.toHaveBeenCalledWith(A)
+      expect(renew).not.toHaveBeenCalled()
+    } finally {
+      bound.mockRestore()
+    }
   })
 })

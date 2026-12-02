@@ -5,6 +5,16 @@
  * no wait behind for the pair it was asked for.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The real lock, watched: a renewal that goes on asks for it at once, in
+// the same call, so whether one went on is known without waiting.
+vi.mock('@/lib/browser/crossTabLock', async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import('@/lib/browser/crossTabLock')>()
+  return { ...real, withCrossTabLock: vi.fn(real.withCrossTabLock) }
+})
+
+import { withCrossTabLock } from '@/lib/browser/crossTabLock'
 import { paymentsStore } from '@/lib/payments/store'
 import { firstTip } from '@/shell/firstTip'
 import { renewPracticeKeyQuietly, resetQuietRenewal } from '@/shell/firstTipBar'
@@ -41,6 +51,7 @@ function services() {
 }
 
 beforeEach(() => {
+  vi.mocked(withCrossTabLock).mockClear()
   vi.stubGlobal('window', { localStorage: memoryStorage() })
   resetQuietRenewal()
   firstTip.setEnabled(true)
@@ -63,10 +74,11 @@ describe('a quiet renewal asked for one session', () => {
     const live = services()
     installNewcomerServices(live as unknown as NewcomerServices)
     renewPracticeKeyQuietly(0, 'reader-b|s2')
-    await new Promise((r) => setTimeout(r, 30))
-    expect(live.registerGiftKey).not.toHaveBeenCalled()
+    // Stopped in the call itself: no lock asked for, so no key either.
+    expect(withCrossTabLock).not.toHaveBeenCalled()
     // The refused call kept no wait for this session.
     renewPracticeKeyQuietly(0, MINE)
+    expect(withCrossTabLock).toHaveBeenCalledTimes(1)
     await vi.waitFor(() =>
       expect(live.registerGiftKey).toHaveBeenCalledTimes(1)
     )
