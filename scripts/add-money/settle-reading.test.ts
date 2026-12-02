@@ -3,7 +3,7 @@
  * replaces the value, a read in progress changes nothing.
  */
 import { describe, expect, it } from 'vitest'
-import { readKeyState, settleReading } from '@/lib/addMoney/devices'
+import { settleReading } from '@/lib/addMoney/devices'
 import type { DeviceKey, Reading } from '@/lib/addMoney/services'
 
 const key = (keyId: number, revoked = false): DeviceKey => ({
@@ -100,25 +100,5 @@ describe('settling, at its edges', () => {
       revoked: true,
       retired: true,
     })
-  })
-})
-
-describe('what a sheet may say of the new key', () => {
-  const sent = key(8).publicKey!
-
-  it('only from a completed read that lists it', () => {
-    // Held here and on chain, but this device's read has not finished.
-    expect(
-      readKeyState(
-        reading({ keys: [key(7), key(8)], device: null, deviceKeyId: null }),
-        sent
-      )
-    ).toBe('waiting')
-    // A completed read from before the key was listed.
-    expect(readKeyState(reading(), sent)).toBe('waiting')
-    // A completed read that lists it.
-    expect(
-      readKeyState(reading({ keys: [key(7), key(8)], deviceKeyId: 8 }), sent)
-    ).toBe('on')
   })
 })
