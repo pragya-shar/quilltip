@@ -292,18 +292,28 @@ describe('a late ask sends nothing', () => {
 
   it('the reader changes while the ask waits for its lock: no request, no send noted, no note of the key', async () => {
     const { live: m } = await load()
-    const thaw = await lockedElsewhere()
+    const b = browser()
+    pages.current = b.open()
+    const other = b.open()
+    const { readerKeysLock } = await import('@/lib/addMoney/keyReservation')
+    const lock = readerKeysLock('CTAB', 'CREADER')
     const c = convexWith(async () => ({ txHash: 't' }))
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
     const sent = vi.fn()
+    // The other tab holds the lock: the ask's setup waits to open.
+    const thawFirst = freeze(other, lock)
     const asked = m.liveServices().grantGift({ devicePublicKey: KEY, sent })
     await new Promise((r) => setTimeout(r, 0))
     c.ready()
-    // Held at the reader's key lock (frozen in the other tab).
+    await new Promise((r) => setTimeout(r, 50))
+    // It lets go and asks again at once: the setup opens, then its send
+    // step waits behind the other tab.
+    thawFirst()
+    const thawSecond = freeze(other, lock)
     await new Promise((r) => setTimeout(r, 50))
     // Another reader signs in on this browser meanwhile.
     await signedInAs('reader-2')
-    thaw()
+    thawSecond()
     const answer = await asked
     expect({
       answer,
