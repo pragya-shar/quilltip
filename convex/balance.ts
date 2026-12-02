@@ -367,6 +367,47 @@ export const acceptedRequests = query({
   },
 })
 
+/** How many stored events of one transaction `depositReceipt` reads. */
+const RECEIPT_EVENTS_MAX = 20
+
+/**
+ * The signed-in reader's own deposit, by the transaction that made it, once
+ * the index has applied it to their balance: the wallet it came from and
+ * the amount in stroops. Null until then, and always for a transaction that
+ * is not a deposit into this network's Tab by the reader's verified wallet.
+ * The Add money sheet finishes on this, never on a change of the balance:
+ * another deposit, a tip or a different reader moves the balance too.
+ */
+export const depositReceipt = query({
+  args: { txHash: v.string() },
+  handler: async (ctx, args) => {
+    const me = await caller(ctx)
+    if (!me?.address || !me.chain.tabContractId) return null
+    const { chain } = me
+    const account = await tabAccountForReader(ctx, me.address, chain.chainEpoch)
+    if (!account || account.userId !== me.userId) return null
+    const events = await ctx.db
+      .query('chainEvents')
+      .withIndex('by_tx', (q) => q.eq('txHash', args.txHash))
+      .take(RECEIPT_EVENTS_MAX)
+    for (const event of events) {
+      if (
+        event.type !== 'deposited' ||
+        event.handled !== 'done' ||
+        event.network !== chain.network ||
+        event.chainEpoch !== chain.chainEpoch ||
+        event.contractId !== chain.tabContractId ||
+        event.topics[1] !== me.address
+      )
+        continue
+      const amount = (event.data as { amount?: unknown } | null)?.amount
+      if (typeof amount !== 'string' || !/^[0-9]+$/.test(amount)) continue
+      return { txHash: event.txHash, address: me.address, amount }
+    }
+    return null
+  },
+})
+
 /**
  * The amounts a tip can take, from public data only (the minimum tip, the
  * per-tip cap and the current price): what a signed-out visitor's tip

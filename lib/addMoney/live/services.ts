@@ -708,6 +708,8 @@ export function createLiveServices(
   return {
     signer: 'wallet',
     useReading: () => useLiveReading(deps, convex),
+    useDepositReceipt: (txHash) =>
+      useQuery(api.balance.depositReceipt, txHash ? { txHash } : 'skip'),
     facts: (address) => deps.facts(address, deps.config()),
     async wallets() {
       const options = await wallet.listWallets()
