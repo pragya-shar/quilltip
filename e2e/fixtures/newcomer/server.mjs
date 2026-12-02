@@ -25,6 +25,11 @@ const result = await Bun.build({
     'process.env.NODE_ENV': '"production"',
     'process.env': JSON.stringify({
       NEXT_PUBLIC_CONVEX_URL: 'https://newcomer-fixture.invalid',
+      // Testnet, for the live key request of `?key=live` (stand-in ids).
+      NEXT_PUBLIC_STELLAR_NETWORK: 'TESTNET',
+      NEXT_PUBLIC_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015',
+      NEXT_PUBLIC_TAB_CONTRACT_ID:
+        'CADQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQP5KR',
     }),
   },
   plugins: [

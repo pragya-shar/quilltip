@@ -23,7 +23,9 @@ import { ACCOUNT, session } from './session'
 //                pending-once (sent, confirmed on the second ask)
 //   ?key=        fail-once, pending-once, run-out, had-today, phones-today,
 //                paused (the
-//                practice money's key, no prompt); ?keyMs= its wait
+//                practice money's key, no prompt); ?keyMs= its wait;
+//                live: the live services ask for it, as the product does
+//                (over HTTP, the test answers the deployment)
 //   ?openMs= ?giftMs=   waits, in ms
 
 const params = new URLSearchParams(location.search)
@@ -57,6 +59,51 @@ function fromWebAuthn(error: unknown): NewcomerError {
     return new NewcomerError('unsupported', error)
   return new NewcomerError('failed', error)
 }
+
+/** `?key=live`: the live services ask for the key, as the product does,
+ * joined with the real token getter and no bridge mounted. The page's
+ * client is a stand-in that answers the account's reads (a new phone: no
+ * key here, none listed); the key request itself goes over HTTP, where the
+ * test answers as the deployment. */
+let live: Promise<NewcomerServices> | null = null
+const liveServicesHere = () =>
+  (live ??= (async () => {
+    const [
+      { joinLiveServices, liveServices },
+      { bridgeToken },
+      { getFunctionName },
+    ] = await Promise.all([
+      import('../../../components/newcomer/live/services'),
+      import('../../../components/newcomer/live/LiveBridge'),
+      import('convex/server'),
+    ])
+    const convex = {
+      url: 'https://newcomer-fixture.invalid',
+      query: async (fn: unknown) => {
+        const name = getFunctionName(fn as never)
+        if (name === 'passkeys:myPasskey')
+          return {
+            account: {
+              keyScope: {
+                network: 'Test SDF Network ; September 2015',
+                contractId: READER_ADDRESS,
+              },
+            },
+          }
+        if (name === 'balance:session') return { devices: [], ledger: null }
+        return null
+      },
+      mutation: async () => ({}),
+      action: async () => {
+        throw new Error('A key request never goes through the page client.')
+      },
+    }
+    joinLiveServices({ convex: convex as never, token: bridgeToken })
+    return liveServices()
+  })())
+/** The reader's account address in the stand-in's answers (testnet). */
+const READER_ADDRESS =
+  'CAEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQTD2L'
 
 export const fixtureServices: NewcomerServices = {
   support: () =>
@@ -155,10 +202,16 @@ export const fixtureServices: NewcomerServices = {
   },
 
   // Practice money on a new phone: the grantor's key, with no prompt.
-  async registerGiftKey() {
+  async registerGiftKey(input) {
     // Counted, for the tests: each ask is one call to the server.
     const w = window as unknown as { __keyAsks?: number; __keyAnswers?: number }
     w.__keyAsks = (w.__keyAsks ?? 0) + 1
+    if (params.get('key') === 'live') {
+      const answer = await (await liveServicesHere()).registerGiftKey(input)
+      w.__keyAnswers = (w.__keyAnswers ?? 0) + 1
+      if (answer.ok === true) session.keyGift()
+      return answer
+    }
     await wait(ms('keyMs', 600))
     w.__keyAnswers = (w.__keyAnswers ?? 0) + 1
     if (keyFailures > 0) {
