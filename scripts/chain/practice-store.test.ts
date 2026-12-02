@@ -150,6 +150,7 @@ const args = (
   readerDailyStroops: (o.readerDaily ?? AMOUNT * BigInt(10)).toString(),
   readerTotalStroops: (o.readerTotal ?? AMOUNT * BigInt(100)).toString(),
   dailyFeeBudgetStroops: (o.feeBudget ?? FEE * BigInt(1000)).toString(),
+  keyDays: 7,
   now: o.now ?? NOW,
 })
 
@@ -1980,6 +1981,78 @@ describe('a renewal is not a new phone', () => {
     const { id } = await withOldKey(t)
     vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'false')
     expect(await code(challenge(t, id))).toBe('PRACTICE_PAUSED')
+  })
+
+  it('a key that ended within PRACTICE_KEY_DAYS is renewable; one that ended longer ago needs the passkey', async () => {
+    const t = convexTest(schema, modules)
+    const noSession = { sessionId: undefined }
+    // Ended six days ago: a renewal, with no passkey session.
+    const recent = await withOldKey(t, {
+      validUntilLedger: LEDGER - 6 * 17_280,
+    })
+    const d = device()
+    const r = await reserve(t, {
+      ...args(recent.id, { kind: 'key', devicePublicKey: d }),
+      renewal: await proof(t, recent.id, recent.old, d),
+      ...noSession,
+    })
+    expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.replaces).toBe(0)
+
+    // Ended eight days ago: the old key's signature alone no longer renews
+    // it. With no passkey session the reader is asked to sign in again.
+    const stale = await withOldKey(t, {
+      validUntilLedger: LEDGER - 8 * 17_280,
+    })
+    const d2 = device()
+    expect(
+      await code(
+        reserve(t, {
+          ...args(stale.id, { kind: 'key', devicePublicKey: d2 }),
+          renewal: await proof(t, stale.id, stale.old, d2),
+          ...noSession,
+        })
+      )
+    ).toBe('SIGN_IN_AGAIN')
+    // With a passkey sign-in it is a new phone: no `replaces`, and it counts.
+    const d3 = device()
+    const r3 = await key(
+      t,
+      stale.id,
+      d3,
+      await proof(t, stale.id, stale.old, d3)
+    )
+    const row = await t.run((ctx) => ctx.db.get(r3.grantId))
+    expect(row?.replaces).toBeUndefined()
+    expect(row?.credentialId).toBeDefined()
+  })
+
+  it('the bound follows PRACTICE_KEY_DAYS', async () => {
+    const t = convexTest(schema, modules)
+    const { id, old } = await withOldKey(t, {
+      validUntilLedger: LEDGER - 3 * 17_280,
+    })
+    const d = device()
+    const renewal = await proof(t, id, old, d)
+    // With keys that live two days, a key that ended three days ago is past
+    // the bound; with seven, it is renewed.
+    expect(
+      await code(
+        reserve(t, {
+          ...args(id, { kind: 'key', devicePublicKey: d }),
+          keyDays: 2,
+          renewal,
+          sessionId: undefined,
+        })
+      )
+    ).toBe('SIGN_IN_AGAIN')
+    const d2 = device()
+    const r = await reserve(t, {
+      ...args(id, { kind: 'key', devicePublicKey: d2 }),
+      keyDays: 7,
+      renewal: await proof(t, id, old, d2),
+      sessionId: undefined,
+    })
+    expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.replaces).toBe(0)
   })
 
   it('a key with days left is not renewable: a proven new key counts as a new phone', async () => {
