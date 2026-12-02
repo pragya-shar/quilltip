@@ -26,7 +26,7 @@ import { AUTH_MESSAGES, type AuthMode } from '@/lib/auth/authErrors'
 import { handOverIntent, markIntentSignedIn } from '@/lib/auth/intentStore'
 import { rememberResetEmail } from '@/lib/auth/passwordReset'
 import { CONFIRM_MS, signInSession } from '@/lib/auth/session'
-import { tokenPair } from '@/lib/payments/store'
+import { isTokenKey, tokenPair } from '@/lib/payments/store'
 import {
   PASSWORD_RULES_ATTRIBUTE,
   passwordRuleMessage,
@@ -54,6 +54,12 @@ function check(mode: AuthMode, email: string, password: string): FieldErrors {
 
 /** The user the session stored here names now (Convex Auth's token). */
 const signedInUserNow = () => tokenPair()?.split('|')[0] ?? null
+
+/** Said when another tab ends this sign-in while it is confirmed. */
+const SIGNED_OUT_ELSEWHERE =
+  'This browser was signed out in another tab, so you are not signed in here.'
+const ANOTHER_ACCOUNT_HERE =
+  'Another account was signed in on this browser in another tab, so this sign-in stopped here.'
 
 /**
  * Sign in, or create an account, with an email and a password: the form the
@@ -195,6 +201,27 @@ export function SignInForm({
       live = false
     }
   }, [waiting, handedOver, phase])
+  // Another tab signs out, or signs another account in, while this sign-in
+  // is confirmed or its steps run: said at once, never after the wait.
+  useEffect(() => {
+    if (!waiting || handedOver) return
+    const check = () => {
+      const was = signedInAs.current
+      const now = signedInUserNow()
+      if (!was || now === was) return
+      signInSession.settle()
+      setWaiting(false)
+      setFormError(now ? ANOTHER_ACCOUNT_HERE : SIGNED_OUT_ELSEWHERE)
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (isTokenKey(event.key)) check()
+    }
+    // Once now: a change between this sign-in's end and this watch is
+    // heard too.
+    check()
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [waiting, handedOver])
   // Not confirmed in time: say so, and let them try again.
   useEffect(() => {
     if (!waiting || handedOver) return

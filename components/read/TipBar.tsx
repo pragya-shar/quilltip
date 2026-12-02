@@ -494,6 +494,7 @@ export function TipBar({
     lastRequest.current = null
     // A new tip: the last one's wait and its staying peek are over.
     waited.current = false
+    sendingFirstTip.current = false
     setPeek(null)
     setPeekStays(false)
     void tip.tip(pressPriceUsd === undefined ? undefined : { pressPriceUsd })
@@ -570,6 +571,22 @@ export function TipBar({
   // A tip that waited (it was checked, or it sent for longer than the
   // shared limit): its end is shown until the reader acts, not on a timer.
   const waited = useRef(false)
+  // A handed first tip being sent (the newcomer kit words it): its receipt
+  // stays until the reader acts, as an end that waited does. A later tip
+  // keeps the usual time.
+  const firstTipSending = FIRST_TIP && !!newcomer?.sending(state)
+  // The session pair now (a refresh keeps it): a press that waits is
+  // dropped when it changes (below), and a peek shown for another goes.
+  const session = useSyncExternalStore(
+    paymentsStore.subscribe,
+    () => paymentsStore.get().session,
+    () => null
+  )
+  const peekSession = useRef(session)
+  const sendingFirstTip = useRef(false)
+  useEffect(() => {
+    if (firstTipSending) sendingFirstTip.current = true
+  }, [firstTipSending])
   useEffect(() => {
     if (checking || state.phase === 'checking') waited.current = true
     if (state.phase !== 'sending') return
@@ -601,9 +618,11 @@ export function TipBar({
       articleTitle: article.title,
       line: line?.text ?? null,
     })
-    setPeekStays(waited.current)
+    setPeekStays(waited.current || sendingFirstTip.current)
     peekFor.current = lineKey(line)
+    peekSession.current = session
     waited.current = false
+    sendingFirstTip.current = false
     // One report per request id; the callbacks are stable enough.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state])
@@ -622,6 +641,13 @@ export function TipBar({
     const hide = setTimeout(() => setPeek(null), PEEK_MS)
     return () => clearTimeout(hide)
   }, [peek, peekStays])
+  // Another reader here (another tab signed out, or signed someone else
+  // in): the peek and its receipt were the earlier reader's, so they go.
+  useEffect(() => {
+    if (!peek || session === peekSession.current) return
+    setPeek(null)
+    setPeekStays(false)
+  }, [session, peek])
   // The reader acts: a tap anywhere but on the peek itself (its Receipt
   // opens and then lets it go) lets a staying peek go. Scrolling does not.
   useEffect(() => {
@@ -1170,12 +1196,8 @@ export function TipBar({
     // Once per readiness; `send` reads the current controller.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live, tip.ready, aligned, sendable])
-  // Another user or session in this browser while a press waits: dropped.
-  const session = useSyncExternalStore(
-    paymentsStore.subscribe,
-    () => paymentsStore.get().session,
-    () => null
-  )
+  // Another user or session in this browser while a press waits: dropped
+  // (`session`, read above).
   useEffect(() => {
     // The store's session now, not this render's (a render can carry a
     // value from before the press: the server's snapshot while hydrating,

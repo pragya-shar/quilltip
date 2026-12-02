@@ -511,6 +511,89 @@ describe('the start, after a sheet closed', () => {
     expect(made[0]!.dispose).toHaveBeenCalledTimes(1)
   })
 
+  it('with no practice money offered, no registration is started: the sheet gets the "none" start, even with passkey sign-up closed', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    const query = c.convex.query.getMockImplementation()!
+    c.convex.query.mockImplementation(async (fn: unknown) =>
+      getFunctionName(fn as never).includes('offer')
+        ? { mode: 'none' }
+        : query(fn)
+    )
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    flows.length = 0
+    const prepared = await m.liveServices().prepare()
+    expect({
+      mode: prepared.mode,
+      registrations: flows
+        .filter((f) => f.kind === 'register')
+        .reduce((n, f) => n + f.prepare.mock.calls.length, 0),
+    }).toEqual({ mode: 'none', registrations: 0 })
+  })
+
+  it('with no practice money offered, a passkey whose answer was lost still gets its own sign-in', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    const query = c.convex.query.getMockImplementation()!
+    c.convex.query.mockImplementation(async (fn: unknown) =>
+      getFunctionName(fn as never).includes('offer')
+        ? { mode: 'none' }
+        : query(fn)
+    )
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const { createPasskeyFlow } = await import('@/lib/passkey/flow')
+    const real = vi.mocked(createPasskeyFlow).getMockImplementation()!
+    vi.mocked(createPasskeyFlow).mockImplementation(((
+      kind: string,
+      deps: never
+    ) => {
+      const flow = real(
+        kind as never,
+        deps
+      ) as unknown as (typeof flows)[number]
+      if (kind === 'register') flow.lostCredential.mockReturnValue('cred-lost')
+      return flow
+    }) as never)
+    try {
+      const prepared = await m.liveServices().prepare()
+      expect({ mode: prepared.mode, lost: prepared.lost }).toEqual({
+        mode: 'none',
+        lost: { passkey: { lost: 'cred-lost' } },
+      })
+    } finally {
+      vi.mocked(createPasskeyFlow).mockImplementation(real)
+    }
+  })
+
+  it('passkey sign-up closed after the offer was read: the same start as no gift, never "could not be started"', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const { createPasskeyFlow } = await import('@/lib/passkey/flow')
+    const real = vi.mocked(createPasskeyFlow).getMockImplementation()!
+    vi.mocked(createPasskeyFlow).mockImplementation(((
+      kind: string,
+      deps: never
+    ) => {
+      const flow = real(
+        kind as never,
+        deps
+      ) as unknown as (typeof flows)[number]
+      if (kind === 'register')
+        flow.prepare.mockRejectedValue(
+          Object.assign(new Error('closed'), {
+            data: { code: 'PASSKEY_UNAVAILABLE' },
+          })
+        )
+      return flow
+    }) as never)
+    try {
+      expect((await m.liveServices().prepare()).mode).toBe('none')
+    } finally {
+      vi.mocked(createPasskeyFlow).mockImplementation(real)
+    }
+  })
+
   it('a start that fails is "offline" only when this browser is offline', async () => {
     const m = await load()
     const c = convexWith({ grantFirst: async () => ({}) })

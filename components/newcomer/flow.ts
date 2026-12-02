@@ -831,6 +831,18 @@ export function createFlow(deps: Deps) {
       return services.watchAvailable((available) => {
         if (!prepared || passkey) return
         if (available && prepared.mode === 'none') {
+          // A "none" start made no registration: one is prepared now, and
+          // the start follows its answer.
+          if (!prepared.create) {
+            prepared = null
+            void prepare().then(
+              () => {
+                if (view.name === 'no-gift') showStart(null)
+              },
+              () => {}
+            )
+            return
+          }
           prepared = { ...prepared, mode: 'grant' }
           if (view.name === 'no-gift') showStart(null)
         } else if (!available && prepared.mode !== 'none') {
@@ -1537,8 +1549,19 @@ export function createFlow(deps: Deps) {
         })
       }
       if (view.name === 'still-opening') set({ name: 'away' })
-      if (view.name === 'refused' || view.name === 'account-failed') {
+      // The bar's refusal goes with the sheet; a press made while the
+      // sheet closes (its own "Sending") stays.
+      if (
+        (view.name === 'refused' || view.name === 'account-failed') &&
+        firstTip.get().phase === 'refused'
+      ) {
         firstTipWriter.set({ phase: 'idle' })
+      }
+      // A renewal that finished: reset with no redraw, so this sheet closes
+      // on its view and the next one never draws it.
+      if (renewal?.done) {
+        renewal = null
+        view = { name: 'preparing' }
       }
       // Paused: no account was made. The next press starts fresh (and the
       // readiness answer says whether a first tip is available then).

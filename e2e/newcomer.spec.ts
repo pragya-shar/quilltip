@@ -1177,13 +1177,16 @@ test.describe('a reader on another phone', () => {
       () =>
         (window as unknown as { __renewalSignIns?: number }).__renewalSignIns
     )
-    // From the renewal view on, nothing else is drawn until the sheet is
-    // gone (before it, the sheet may draw nothing for a frame).
+    // No view but the renewal one is ever drawn (before it, the sheet may
+    // draw nothing for a frame), and nothing after it until it is gone.
     expect({
-      views: views.slice(views.indexOf('refused')),
+      named: views.filter((view) => view !== 'empty'),
+      fromRenewal: views.slice(views.indexOf('refused')),
       signIns,
-    }).toEqual({ views: ['refused'], signIns: 1 })
-    // The tip waited for its own press: it sends now.
+    }).toEqual({ named: ['refused'], fromRenewal: ['refused'], signIns: 1 })
+    // The tip waited for its own press: it sends now (pressed as a person
+    // would, past the shell's hold on a press just after a sheet closes).
+    await page.waitForTimeout(600)
     await pressTip(page)
     await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
   })
