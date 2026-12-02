@@ -43,6 +43,9 @@ export type StartNote =
   | 'tap-again'
 
 /** What the sheet shows. */
+/** Why a sign-in is needed, besides the session's age. */
+export type SignInWhy = 'signed-out' | 'no-reader'
+
 export type View =
   /** The sheet opened; what the tap needs is on its way. */
   | { name: 'preparing' }
@@ -63,7 +66,13 @@ export type View =
   /** This page's first tip is still opening its account (a press on
    * another article or line): nothing is sent from this press. */
   | { name: 'still-opening' }
-  | { name: 'refused'; reason: Refusal }
+  | {
+      name: 'refused'
+      reason: Refusal
+      /** Why a sign-in is needed, when it is not the session's age: this
+       * browser was signed out, or the passkey step named no one. */
+      why?: SignInWhy
+    }
   /** After the prompt: a passkey was saved, no account was made (this
    * network's account limit). */
   | { name: 'network-full' }
@@ -477,10 +486,16 @@ export function createFlow(deps: Deps) {
    * practice key and mark here go, and the next open by the account now
    * signed in starts afresh.
    */
-  const otherAccount = () => {
+  const otherAccount = (
+    reader: string | null,
+    reason: 'other-account' | 'reader-changed' = 'other-account'
+  ) => {
     barRefused()
-    giftMark.clear()
-    void services.forgetGiftKey().catch(() => {})
+    // Only what this browser kept for that reader: their mark, and the keys
+    // of the account a call of theirs read (never the account read last,
+    // which may already be the next reader's).
+    if (reader && giftMark.had(reader)) giftMark.clear()
+    if (reader) void services.forgetGiftKey({ reader }).catch(() => {})
     runId += 1
     stopTimer?.()
     stopLimit?.()
@@ -500,7 +515,16 @@ export function createFlow(deps: Deps) {
     accountExpired = false
     lock.release()
     lock.drop?.()
-    set({ name: 'refused', reason: 'other-account' })
+    set({ name: 'refused', reason })
+  }
+
+  /** No reader can be named for this run (no session here, or the
+   * passkey step named none): nothing is cleared, nothing is asked, and the
+   * sheet offers the sign-in again, saying which. */
+  const signInAgain = (why: SignInWhy) => {
+    barRefused()
+    lock.release()
+    set({ name: 'refused', reason: 'sign-in-again', why })
   }
 
   /** After the passkey: the account, then the gift. */
@@ -535,19 +559,26 @@ export function createFlow(deps: Deps) {
       // The reader this whole run is for, taken once: every key step and
       // ask of the run acts only for this reader, and the run ends as
       // another account's the moment someone else is signed in here.
-      const runReader = runUser ?? deps.sessionUser?.() ?? null
+      // Only the run's own: never whoever is signed in when it runs.
+      const runReader = runUser
+      // Whether this run may go on: its reader still the one signed in here.
       // (The page always reads its session; a flow given no way to read it
       // has the services' own reader check only.)
-      const readerGone = () =>
-        Boolean(deps.sessionUser) &&
-        (!runReader || (deps.sessionUser?.() ?? null) !== runReader)
+      const readerGone = (): boolean => {
+        if (!deps.sessionUser) return false
+        const now = deps.sessionUser() ?? null
+        if (runReader && now === runReader) return false
+        // No reader for the run, or no session here: sign in again, with
+        // nothing cleared. Another reader: theirs is never touched.
+        if (!runReader) signInAgain('no-reader')
+        else if (!now) signInAgain('signed-out')
+        else otherAccount(runReader, 'reader-changed')
+        return true
+      }
       // The key step reads the account over the connection: bounded as the
       // grant's asks are. No answer in time ends the run not sent, with Try
       // again (nothing was asked for).
-      if (readerGone()) {
-        otherAccount()
-        return
-      }
+      if (readerGone()) return
       const keyAsked = keyOrRefuse(ended.signal, runReader)
       const key = await Promise.race([
         keyAsked,
@@ -607,10 +638,7 @@ export function createFlow(deps: Deps) {
           }),
         ])
       }
-      if (readerGone()) {
-        otherAccount()
-        return
-      }
+      if (readerGone()) return
       let gift = await askGift()
       // Sent, not yet confirmed: the bar keeps waiting, and the grant is
       // asked again until the server answers, less often past the limit.
@@ -633,16 +661,13 @@ export function createFlow(deps: Deps) {
         if (id !== runId) return
         // Another reader signed in meanwhile (another tab): this run's
         // grant is never asked under their session.
-        if (readerGone()) {
-          otherAccount()
-          return
-        }
+        if (readerGone()) return
         gift = await askGift()
       }
       if (id !== runId) return
       if (gift.ok === true) {
         // This browser now holds the practice money's key.
-        giftMark.set(services.account())
+        giftMark.set(runReader)
         // The press's price goes with the tip: the bar's send is judged
         // against it, never against the price now. With none known, the
         // tip is never handed: not sent, not charged, the account ready.
@@ -1002,16 +1027,27 @@ export function createFlow(deps: Deps) {
      */
     retry() {
       // Signed in as another account: that screen offers nothing to retry.
-      if (view.name === 'refused' && view.reason === 'other-account') return
-      // Another reader signed in since this tip's reader pressed (another
-      // tab): Try again asks nothing under their session.
       if (
+        view.name === 'refused' &&
+        (view.reason === 'other-account' || view.reason === 'reader-changed')
+      )
+        return
+      // Another reader signed in since this tip's reader pressed (another
+      // tab): Try again asks nothing under their session. Signed out (no
+      // one is): it goes on to the sign-in with this run's own passkey, and
+      // the run's checks judge whoever that signs in.
+      const nowReader = deps.sessionUser?.() ?? null
+      if (
+        deps.sessionUser &&
         (run || passkey || signedInStart) &&
         accountUser &&
-        (deps.sessionUser?.() ?? null) !== accountUser
+        nowReader !== accountUser
       ) {
-        otherAccount()
-        return
+        if (nowReader) {
+          otherAccount(accountUser, 'reader-changed')
+          return
+        }
+        set({ name: 'refused', reason: 'sign-in-again', why: 'signed-out' })
       }
       // Try again is a press of its own: its run is judged at its price.
       notePrice()
@@ -1085,10 +1121,18 @@ export function createFlow(deps: Deps) {
               // Strict: a start with no reader, or another reader, counts
               // as another account.
               if (!startUser || opened.user !== startUser) {
-                otherAccount()
+                otherAccount(startUser)
                 return
               }
               accountOpened(opened)
+            } else if (
+              !accountUser &&
+              account &&
+              typeof opened.user === 'string'
+            ) {
+              // The passkey step named no one: the user is this run's own
+              // passkey sign-in's, never the session's.
+              accountOpened({ ...account, user: opened.user })
             }
             go()
           },

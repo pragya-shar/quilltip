@@ -6,6 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { tipIntent } from '@/lib/auth/intent'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import { firstTipTitle } from '@/components/newcomer/title'
+import { words } from '@/components/newcomer/words'
 import {
   NewcomerError,
   installNewcomerServices,
@@ -51,9 +52,11 @@ const answer = {
   }),
   support: () => 'yes' as 'yes' | 'in-app' | 'no',
   grantGift: async (): Promise<GiftResult> => ({ ok: true }),
-  openAccount: async () => ({ account: 'a' }),
+  // The account the passkey step signed in, naming the page's reader.
+  openAccount: async () => ({ account: 'a', user: 'reader-1' }),
   signIn: async (_passkey?: unknown): Promise<{ account: string }> => ({
     account: 'a',
+    ...{ user: 'reader-1' },
   }),
   nearby: false,
 }
@@ -90,6 +93,9 @@ let root: Root | null = null
 afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
+  // No reader carried into the next test.
+  const { paymentsStore } = await import('@/lib/payments/store')
+  paymentsStore.setSession(null)
   Object.assign(answer, defaults)
   resetPageFlow()
   firstTipWriter.set({ phase: 'idle' })
@@ -650,7 +656,10 @@ describe('true words on every view', () => {
   it('Try again after an unknown outcome signs in, and says so on the button', async () => {
     answer.openAccount = () => Promise.reject(new NewcomerError('network'))
     // The sheet loads its services once: the sign-in joins them here.
-    services.signInWithPasskey = async () => ({ account: 'a' })
+    services.signInWithPasskey = async () => ({
+      account: 'a',
+      user: 'reader-1',
+    })
     try {
       const el = await show(100)
       const flow = pageFlow(services)
@@ -681,6 +690,40 @@ describe('true words on every view', () => {
     } finally {
       delete services.signInWithPasskey
     }
+  })
+})
+
+describe('a reader change, or a sign-out elsewhere, says what happened', () => {
+  /** A passkey start whose account opens while `meanwhile` changes the
+   * session (another tab), then the sheet as it stands. */
+  async function pressWhile(meanwhile: string | null) {
+    const { paymentsStore } = await import('@/lib/payments/store')
+    answer.openAccount = async () => {
+      paymentsStore.setSession(meanwhile)
+      return { account: 'a', user: 'reader-1' }
+    }
+    const el = await show(100)
+    const press = el.querySelector('button')!
+    await act(async () => press.click())
+    await settle()
+    return {
+      title: el.querySelector('h3')?.textContent,
+      notice: el.querySelector('.qt-newcomer__notice')?.textContent,
+    }
+  }
+
+  it('another reader signed in: its own title and sentence', async () => {
+    expect(await pressWhile('reader-2|s2')).toEqual({
+      title: words.readerChangedTitle,
+      notice: words.refused['reader-changed'],
+    })
+  })
+
+  it('signed out in another tab: the sentence says so, not that opening took a while', async () => {
+    expect(await pressWhile(null)).toEqual({
+      title: words.readyTitle,
+      notice: words.signInAgainWhy['signed-out'],
+    })
   })
 })
 
@@ -979,7 +1022,8 @@ describe('recovery: the system passkey sheet closed while the account is known',
 
   it('Try again opens the same passkey sign-in at once, and the same account sends the tip: no second account', async () => {
     const { el } = await closedInRecovery()
-    answer.signIn = async () => ({ account: 'a' })
+    answer.signIn = async () =>
+      ({ account: 'a', user: 'reader-1' }) as { account: string }
     const again = [...el.querySelectorAll('button')].find(
       (b) => b.textContent?.trim() === 'Try again'
     )!
@@ -1010,7 +1054,8 @@ describe('recovery: the system passkey sheet closed while the account is known',
       notice: notice(el),
       buttons: buttons(el),
     }
-    answer.signIn = async () => ({ account: 'a' })
+    answer.signIn = async () =>
+      ({ account: 'a', user: 'reader-1' }) as { account: string }
     await act(async () => tryAgain().click())
     await settle()
     expect({
@@ -1044,7 +1089,7 @@ describe('recovery: the system passkey sheet closed while the account is known',
     const { el } = await closedInRecovery()
     const { sheetStack } = await import('@/shell/sheetStack')
     const opened = vi.spyOn(sheetStack, 'open')
-    const anyPasskey = vi.fn(async () => ({ account: 'a' }))
+    const anyPasskey = vi.fn(async () => ({ account: 'a', user: 'reader-1' }))
     const grants = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
     services.signInAnyPasskey = anyPasskey
     answer.grantGift = grants
