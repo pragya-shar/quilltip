@@ -408,6 +408,31 @@ describe('one tip, one account, one passkey: the edges', () => {
     expect(r.services.prepare).toHaveBeenCalledTimes(2)
   })
 
+  it("a key ask whose wait ended (its time ran out) ends the call it left behind: that call's signal is aborted", async () => {
+    const clock = {
+      now: () => 0,
+      wait: async () => {},
+      // The wait's end comes at once.
+      after: async () => {},
+    }
+    const signals: AbortSignal[] = []
+    const s = {
+      registerGiftKey: vi.fn((input?: { signal?: AbortSignal }) => {
+        if (input?.signal) signals.push(input.signal)
+        return new Promise<GiftKeyResult>(() => {})
+      }),
+      giftKey: vi.fn(async () => ({ held: true, endsAt: -1 }) as const),
+      account: () => 'acct',
+      forgetGiftKey: vi.fn(async () => {}),
+    }
+    giftMark.set('acct')
+    const result = await renewQuietly(s, clock)
+    expect({ result, aborted: signals.map((x) => x.aborted) }).toEqual({
+      result: 'not-renewed',
+      aborted: [true],
+    })
+  })
+
   it('the mark: absent, another account, no account, or forged for this account', async () => {
     const clock = {
       now: () => 0,
@@ -443,8 +468,12 @@ describe('one tip, one account, one passkey: the edges', () => {
       absent: ['never-had', []],
       otherAccount: ['never-had', []],
       signedOut: ['never-had', []],
-      // The call names no account: the session's own account only.
-      forged: ['renewed', [[]]],
+      // The call names no account: the session's own account only (its
+      // one argument is the wait's end).
+      forged: [
+        'renewed',
+        [[{ signal: expect.any(AbortSignal), reader: 'acct' }]],
+      ],
     })
   })
 

@@ -18,7 +18,15 @@ const result = await Bun.build({
   target: 'browser',
   splitting: true,
   format: 'esm',
-  define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
+  // A deployment URL, so the payments store reads the session token under
+  // its key (lib/payments/store.ts); session.ts writes that token, as
+  // Convex Auth does at a sign-in.
+  define: {
+    'process.env.NODE_ENV': '"production"',
+    'process.env': JSON.stringify({
+      NEXT_PUBLIC_CONVEX_URL: 'https://newcomer-fixture.convex.cloud',
+    }),
+  },
   plugins: [
     {
       name: 'newcomer-collaborators',

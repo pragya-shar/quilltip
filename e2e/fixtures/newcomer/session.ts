@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { tokenKey } from '../../../lib/payments/store'
 
 // The fixture's server, in memory: who is signed in, what they can tip,
 // and the tips this reader sent. Enough for the tip bar's stand-in. A
@@ -87,8 +88,33 @@ let state: Session = SCENARIOS[scenario ?? ''] ?? {
   giftStarted: false,
 }
 const listeners = new Set<() => void>()
+
+/** The session token Convex Auth keeps for the signed-in reader (`sub` is
+ * "user|session"), which the payments store reads: written while signed
+ * in, gone when signed out. */
+function writeToken() {
+  const key = tokenKey()
+  if (!key) return
+  try {
+    if (state.auth !== 'signed-in') {
+      window.localStorage.removeItem(key)
+      return
+    }
+    const sub = `${ACCOUNT}|fixture-session`
+    const payload = btoa(JSON.stringify({ sub }))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '')
+    window.localStorage.setItem(key, `fixture.${payload}.token`)
+  } catch {
+    // Memory only.
+  }
+}
+writeToken()
+
 const set = (next: Partial<Session>) => {
   state = { ...state, ...next }
+  writeToken()
   listeners.forEach((l) => l())
 }
 

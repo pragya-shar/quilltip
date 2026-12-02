@@ -197,10 +197,18 @@ export interface NewcomerServices extends PracticeKeyServices {
   /** This browser's key, from the store the money layer signs with: the
    * same key until the first grant confirms. An extractable key is refused
    * by the flow. */
-  deviceKey(): Promise<DeviceKey>
+  deviceKey(input?: {
+    signal?: AbortSignal
+    reader?: string | null
+  }): Promise<DeviceKey>
   /** The practice money, with this key registered for it. */
   grantGift(input: {
     devicePublicKey: string
+    /** Aborted when the run that asked ends: nothing is sent after it. */
+    signal?: AbortSignal
+    /** The reader the run is for: nothing is sent while another is
+     * signed in (or none). */
+    reader?: string | null
     /** Called as the grant's request leaves for the server (not when an
      * ask returns without sending: a setup that waits, another tab's). */
     sent?: () => void
@@ -218,7 +226,10 @@ export interface PracticeKeyServices {
    * practice money. When this browser still holds the previous granted
    * key, the call proves it (a renewal, which does not count as a new
    * phone); otherwise it is a new phone. Idempotent for the same key. */
-  registerGiftKey(): Promise<GiftKeyResult>
+  registerGiftKey(input?: {
+    signal?: AbortSignal
+    reader?: string | null
+  }): Promise<GiftKeyResult>
   /** This browser's practice key for the signed-in account: none held,
    * or held with its end (ms), ended or not. */
   giftKey(): Promise<{ held: false } | { held: true; endsAt: number }>
