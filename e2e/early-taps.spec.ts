@@ -203,14 +203,17 @@ const routerPath = (page: Page, from = '.qt-write__editor') =>
 /**
  * Holds the success of every IndexedDB open until `releaseStore(page)`, so
  * the editor's draft store, and with it the draft's first rename, waits.
+ * `__storeAsked` lists the databases asked for meanwhile.
  */
 async function holdStore(page: Page) {
   await page.addInitScript(() => {
     const w = window as unknown as {
       __storeHeld: boolean
+      __storeAsked: string[]
       __releaseStore: () => void
     }
     w.__storeHeld = true
+    w.__storeAsked = []
     const held: (() => void)[] = []
     w.__releaseStore = () => {
       w.__storeHeld = false
@@ -222,6 +225,7 @@ async function holdStore(page: Page) {
       ...args: [string, number?]
     ) {
       const request = open.apply(this, args)
+      w.__storeAsked.push(args[0])
       let replayed = false
       request.addEventListener('success', (event) => {
         if (replayed || !w.__storeHeld) return
@@ -363,6 +367,13 @@ test.describe('an address changed in place while the person leaves', () => {
       .getByRole('navigation', { name: 'Main' })
       .getByRole('link', { name: 'Shelf' })
     await expect(shelf).toBeVisible({ timeout: 20_000 })
+    // The editor began to open its draft before the tap (a tap before
+    // that opens nothing: the person is leaving).
+    await page.waitForFunction(() =>
+      (window as unknown as { __storeAsked: string[] }).__storeAsked.includes(
+        'quilltip-drafts'
+      )
+    )
 
     await shelf.click()
     // The draft store opens while the shelf loads: the editor opens, and
