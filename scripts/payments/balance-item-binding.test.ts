@@ -74,6 +74,8 @@ async function itemFor(pair: string) {
       )
     )
   )
+  // Signed in, the amount's code loads (shell/balanceFigure.ts).
+  await act(() => vi.dynamicImportSettled())
 }
 
 describe('the bar’s balance item under the session binding', () => {
