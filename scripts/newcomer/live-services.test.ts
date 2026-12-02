@@ -418,9 +418,9 @@ describe('the grant, when its answer is late', () => {
     await expect(
       live.grantGift({ devicePublicKey: KEY })
     ).rejects.toMatchObject({ data: { code: 'NOT_SIGNED_IN' } })
-    await expect(live.registerGiftKey()).rejects.toMatchObject({
-      data: { code: 'NOT_SIGNED_IN' },
-    })
+    // A key request sent with the reader's own token that the server does
+    // not take: the token is read afresh at the next try, within the ask.
+    expect(await live.registerGiftKey()).toEqual({ ok: 'pending' })
     expect(reservation.notSent).toBe(0)
   })
 
@@ -731,17 +731,89 @@ describe('the signed-in account, on every load', () => {
       }
     })
 
+    it("the first grant, with no bridge mounted, sends with the reader's stored token, and never with another reader's", async () => {
+      const { m, c } = await signedInA()
+      const { tokenKey } = await import('@/lib/payments/store')
+      const { bridgeToken } =
+        await import('@/components/newcomer/live/LiveBridge')
+      vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://deployment.invalid')
+      m.joinLiveServices({ convex: c.convex as never, token: bridgeToken })
+      const posted = vi.mocked(fetch)
+      const sent = async (stored: string) => {
+        window.localStorage.setItem(tokenKey()!, stored)
+        posted.mockClear()
+        await m
+          .liveServices()
+          .grantGift({ devicePublicKey: KEY, reader: 'user-a' })
+          .catch(() => null)
+        return posted.mock.calls.map(
+          (call) =>
+            ((call[1] as RequestInit).headers as Record<string, string>)
+              .Authorization ?? null
+        )
+      }
+      try {
+        const own = readerToken('user-a')
+        expect({
+          own: await sent(own),
+          another: await sent(readerToken('user-b')),
+        }).toEqual({ own: [`Bearer ${own}`], another: [] })
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+
+    it('a malformed or an expired stored token: the key request sends nothing', async () => {
+      const { m, c } = await signedInA()
+      held.keys = []
+      balanceSession = { devices: [], ledger: null }
+      const { tokenKey } = await import('@/lib/payments/store')
+      const { CLOCK_MARGIN_MS } =
+        await import('@/components/newcomer/live/storedToken')
+      vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://deployment.invalid')
+      m.joinLiveServices({ convex: c.convex as never, token: () => null })
+      const posted = vi.mocked(fetch)
+      const expired = `x.${Buffer.from(
+        JSON.stringify({
+          sub: 'user-a|s1',
+          exp: Math.floor((Date.now() - CLOCK_MARGIN_MS) / 1000) - 60,
+        })
+      ).toString('base64url')}.y`
+      const answers: unknown[] = []
+      try {
+        for (const stored of ['not-a-token', 'x.%%%.y', expired]) {
+          window.localStorage.setItem(tokenKey()!, stored)
+          posted.mockClear()
+          answers.push(
+            await m.liveServices().registerGiftKey({ reader: 'user-a' })
+          )
+          answers.push(posted.mock.calls.length)
+        }
+        expect(answers).toEqual([
+          { ok: 'pending' },
+          0,
+          { ok: 'pending' },
+          0,
+          { ok: 'pending' },
+          0,
+        ])
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+
     it('a stored token that has expired is never sent', async () => {
       vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://deployment.invalid')
       const { tokenKey } = await import('@/lib/payments/store')
-      const { sessionToken } =
+      const { CLOCK_MARGIN_MS, sessionToken } =
         await import('@/components/newcomer/live/storedToken')
       const token = (exp: number) =>
         `x.${Buffer.from(JSON.stringify({ sub: 'user-a|s1', exp })).toString('base64url')}.y`
       try {
         window.localStorage.setItem(tokenKey()!, token(100))
-        const late = sessionToken(undefined, 100_000)
-        const live = sessionToken(undefined, 99_000)
+        // Out of date only past its end and the clock margin.
+        const late = sessionToken(undefined, 100_000 + CLOCK_MARGIN_MS)
+        const live = sessionToken(undefined, 100_000 + CLOCK_MARGIN_MS - 1_000)
         expect({ late, live }).toEqual({ late: null, live: token(100) })
       } finally {
         vi.unstubAllEnvs()
@@ -1001,6 +1073,25 @@ describe('the signed-in account, on every load', () => {
         grantKey: 0,
         keysMade: 0,
       })
+    })
+
+    it("a key that has ended by the server's ledgers is not fresh, though this device's clock is days behind", async () => {
+      // Ten ledgers left: due. The latest ledger closed three days ahead of
+      // this device's clock.
+      const { c, live } = await renewalSetup([[OLD, 1, 1010]])
+      ;(balanceSession as { ledger: { closedAt: number } }).ledger.closedAt =
+        Date.now() + 3 * 24 * 60 * 60_000
+      await live.registerGiftKey({ renewOnly: true })
+      expect(grantKeyCalls(c).length).toBe(1)
+    })
+
+    it('a key request over HTTP carries its own time limit', async () => {
+      const { live } = await renewalSetup([[OLD, 1]])
+      const posted = vi.mocked(fetch)
+      posted.mockClear()
+      await live.registerGiftKey({ renewOnly: true })
+      const init = posted.mock.calls[0]?.[1] as RequestInit | undefined
+      expect(init?.signal).toBeInstanceOf(AbortSignal)
     })
 
     it('a renewal only, with no key here that can prove it: nothing is asked or sent, and no key is made', async () => {

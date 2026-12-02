@@ -698,6 +698,11 @@ describe('a reader change, or a sign-out elsewhere, says what happened', () => {
    * session (another tab), then the sheet as it stands. */
   async function pressWhile(meanwhile: string | null) {
     const { paymentsStore } = await import('@/lib/payments/store')
+    // A sign-in is there to offer (an earlier test may have removed it).
+    services.signInWithPasskey = (passkey) =>
+      signInWithPasskey(passkey) as ReturnType<
+        NonNullable<NewcomerServices['signInWithPasskey']>
+      >
     answer.openAccount = async () => {
       paymentsStore.setSession(meanwhile)
       return { account: 'a', user: 'reader-1' }
@@ -722,7 +727,32 @@ describe('a reader change, or a sign-out elsewhere, says what happened', () => {
   it('signed out in another tab: the sentence says so, not that opening took a while', async () => {
     expect(await pressWhile(null)).toEqual({
       title: words.readyTitle,
-      notice: words.signInAgainWhy['signed-out'],
+      notice: `${words.signInAgainWhy['signed-out']} ${words.signInToSend}`,
+    })
+  })
+
+  it('a signed-in start that cannot name its reader, with no sign-in here: the sentence asks for no sign-in', async () => {
+    const { paymentsStore } = await import('@/lib/payments/store')
+    services.signInWithPasskey = (passkey) =>
+      signInWithPasskey(passkey) as ReturnType<
+        NonNullable<NewcomerServices['signInWithPasskey']>
+      >
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('reader-1|s1')
+    delete services.signInAnyPasskey
+    const el = await show(100, { signedIn: true })
+    paymentsStore.setSession(null)
+    const press = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Get $5 and tip $1'
+    )!
+    await act(async () => press.click())
+    await settle()
+    expect({
+      notice: el.querySelector('.qt-newcomer__notice')?.textContent,
+      offered: buttons(el),
+    }).toEqual({
+      notice: words.signInAgainWhy['no-reader'],
+      offered: ['Keep reading'],
     })
   })
 })
