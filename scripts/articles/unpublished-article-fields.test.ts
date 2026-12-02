@@ -120,12 +120,10 @@ async function unpublishAndRename(t: Setup['t'], ids: Ids) {
 
 type Row = { article: Record<string, unknown> | null } & Record<string, unknown>
 
-/** The six reads, each answering the rows that name the article. */
+/** The five reads, each answering the rows that name the article. */
 const READS: Record<string, (c: Caller, ids: Ids) => Promise<Row[]>> = {
   'highlights.getUserHighlights': async (c, ids) =>
     c.query(api.highlights.getUserHighlights, { userId: ids.reader }),
-  'highlights.getUserHighlightsWithTips': async (c, ids) =>
-    c.query(api.highlights.getUserHighlightsWithTips, { userId: ids.reader }),
   'nfts.getNFTsByOwner': async (c, ids) =>
     c.query(api.nfts.getNFTsByOwner, { ownerId: ids.reader }),
   'nfts.getNFTsByOwnerPaginated': async (c, ids) =>
@@ -215,7 +213,7 @@ describe.each(Object.keys(READS))('%s', (name) => {
 async function passages(
   callers: Setup['callers'],
   ids: Ids,
-  query: 'getUserHighlights' | 'getUserHighlightsWithTips'
+  query: 'getUserHighlights'
 ) {
   const seen: Record<string, string[]> = {}
   for (const [who, caller] of Object.entries(callers)) {
@@ -227,7 +225,7 @@ async function passages(
   return seen
 }
 
-describe.each(['getUserHighlights', 'getUserHighlightsWithTips'] as const)(
+describe.each(['getUserHighlights'] as const)(
   'highlights.%s keeps its visibility rules',
   (query) => {
     const expected = {

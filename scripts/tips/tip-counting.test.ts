@@ -6,7 +6,7 @@
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import schema from '../../convex/schema'
-import { api } from '../../convex/_generated/api'
+import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import { AGGREGATE_LIMIT, countsAsPaid } from '../../convex/lib/tipReads'
 import { AUTHOR, CORE, TIPPER, TOKEN } from '../chain/fixtures'
@@ -285,19 +285,29 @@ async function insertMany(t: T, s: Seeded, count: number, kind: Kind) {
 const sumCents = (names: string[]) =>
   KINDS.filter((k) => names.includes(k.name)).reduce((s, k) => s + k.cents, 0)
 
-async function articleStats(t: T) {
-  const article = await t.query(api.articles.getArticleBySlug, {
-    username: 'writer',
-    slug: 'words',
-  })
+/** The article page's tip figures, as the writer reads them (with the total). */
+async function articleStats(t: T, s: Seeded) {
+  const article = await t
+    .withIdentity({ subject: `${s.authorId}|session` })
+    .query(api.articles.getArticleBySlug, { username: 'writer', slug: 'words' })
   return article!.tipStats
 }
 
-async function passageLibraryStats(t: T, s: Seeded) {
-  const rows = await t.query(api.highlights.getUserHighlightsWithTips, {
-    userId: s.readerId,
+/** The passage stats as the writer reads them: amounts go to the writer only. */
+function asWriter(t: T, s: Seeded) {
+  return t.withIdentity({ subject: `${s.authorId}|session` })
+}
+
+/** One passage's figures (`highlightTips.getByHighlight`, internal). */
+async function passageStats(t: T) {
+  const one = await t.query(internal.highlightTips.getByHighlight, {
+    highlightId: PASSAGE,
   })
-  return rows.find((row) => row.highlightId === PASSAGE)!.tipStats
+  return {
+    count: one.tipCount,
+    totalUsd: one.totalAmountUsd,
+    complete: one.complete,
+  }
 }
 
 describe('one rule for which tips count (#712)', () => {
@@ -327,25 +337,27 @@ describe('one rule for which tips count (#712)', () => {
     const count = COUNTED.length
 
     // Article figures, article rows only.
-    expect(await articleStats(t)).toEqual({
+    expect(await articleStats(t, s)).toEqual({
       count,
       total: cents / 100,
       complete: true,
     })
     expect(
-      await t.query(api.tips.getArticleTipStats, { articleId: s.articleId })
+      await t.query(internal.tips.getArticleTipStats, {
+        articleId: s.articleId,
+      })
     ).toMatchObject({
       totalTips: count,
       totalAmountUsd: cents / 100,
       complete: true,
     })
-    const list = await t.query(api.tips.getArticleTips, {
+    const list = await t.query(internal.tips.getArticleTips, {
       articleId: s.articleId,
     })
     expect(list.map((tip) => tip.amountCents).sort((a, b) => a - b)).toEqual(
       KINDS.filter((k) => COUNTED.includes(k.name)).map((k) => k.cents)
     )
-    const page = await t.query(api.tips.listArticleTips, {
+    const page = await t.query(internal.tips.listArticleTips, {
       articleId: s.articleId,
       paginationOpts: { numItems: 100, cursor: null },
     })
@@ -359,20 +371,23 @@ describe('one rule for which tips count (#712)', () => {
 
     // Passage figures, passage rows only.
     expect(
-      await t.query(api.highlightTips.getArticleStats, {
+      await asWriter(t, s).query(api.highlightTips.getArticleStats, {
         articleId: s.articleId,
       })
     ).toMatchObject({ totalTips: count, totalAmountCents: cents })
     expect(
-      await t.query(api.highlightTips.getByHighlight, { highlightId: PASSAGE })
+      await t.query(internal.highlightTips.getByHighlight, {
+        highlightId: PASSAGE,
+      })
     ).toMatchObject({ tipCount: count, totalAmountCents: cents })
     expect(
-      await t.query(api.highlightTips.getByArticle, { articleId: s.articleId })
+      await t.query(internal.highlightTips.getByArticle, {
+        articleId: s.articleId,
+      })
     ).toMatchObject([{ highlightId: PASSAGE, tipCount: count }])
-    expect(await passageLibraryStats(t, s)).toEqual({
+    expect(await passageStats(t)).toEqual({
       count,
       totalUsd: cents / 100,
-      hasTips: true,
       complete: true,
     })
     const passagesReceived = await t
@@ -434,13 +449,15 @@ describe('one rule for which tips count (#712)', () => {
 
     // The panel's count and money line come from the same rows: article
     // tips only. The passage tip is the heatmap's figure on the same page.
-    expect(await articleStats(t)).toEqual({
+    expect(await articleStats(t, s)).toEqual({
       count: 5,
       total: 1.1,
       complete: true,
     })
     expect(
-      await t.query(api.tips.getArticleTipStats, { articleId: s.articleId })
+      await t.query(internal.tips.getArticleTipStats, {
+        articleId: s.articleId,
+      })
     ).toMatchObject({
       totalTips: 5,
       totalAmountUsd: 1.1,
@@ -448,7 +465,7 @@ describe('one rule for which tips count (#712)', () => {
       complete: true,
     })
     expect(
-      await t.query(api.highlightTips.getArticleStats, {
+      await asWriter(t, s).query(api.highlightTips.getArticleStats, {
         articleId: s.articleId,
       })
     ).toMatchObject({
@@ -458,7 +475,9 @@ describe('one rule for which tips count (#712)', () => {
       uniqueTippers: 1,
     })
     expect(
-      await t.query(api.highlightTips.getByArticle, { articleId: s.articleId })
+      await t.query(internal.highlightTips.getByArticle, {
+        articleId: s.articleId,
+      })
     ).toMatchObject([
       { highlightId: PASSAGE, tipCount: 1, totalAmountCents: 10 },
     ])
@@ -479,20 +498,6 @@ describe('one rule for which tips count (#712)', () => {
       'v2 batch confirmed',
     ])
 
-    // The v1 collectible threshold.
-    expect(
-      await t.query(api.nfts.getNFTByArticle, { articleId: s.articleId })
-    ).toMatchObject({
-      isMinted: false,
-      totalTips: verified,
-      tipThreshold: 1000,
-    })
-
-    // Not shown on any screen; kept as is.
-    expect(
-      await t.query(api.users.getUserStats, { userId: s.authorId })
-    ).toMatchObject({ tipsReceivedCount: 3, totalEarnings: verified / 100 })
-
     // The earnings summary keeps its own rule: the v1 rows by the v1 path
     // (one article and one passage tip), the v2 rows only once authorEarnings
     // credited them, which these seeded rows never were.
@@ -507,6 +512,44 @@ describe('one rule for which tips count (#712)', () => {
       v2TipCount: 0,
       complete: true,
     })
+
+    // Not shown on any screen; the total goes to the writer only.
+    expect(
+      await asWriter(t, s).query(api.users.getUserStats, {
+        userId: s.authorId,
+      })
+    ).toMatchObject({ tipsReceivedCount: 3, totalEarnings: verified / 100 })
+    const signedOut = await t.query(api.users.getUserStats, {
+      userId: s.authorId,
+    })
+    expect(signedOut).toMatchObject({ tipsReceivedCount: 3 })
+    expect(signedOut).not.toHaveProperty('totalEarnings')
+
+    // The v1 collectible threshold ($10, 1000 cents) counts verified rows
+    // only. The read returns whether it is reached, never the total.
+    const nft = () =>
+      t.query(api.nfts.getNFTByArticle, { articleId: s.articleId })
+    expect(await nft()).toMatchObject({
+      isMinted: false,
+      isEligible: false,
+      tipThreshold: 1000,
+    })
+    expect(await nft()).not.toHaveProperty('totalTips')
+    // Unverified cents that would reach it do not count.
+    await insertTip(t, s, 'tips', {
+      name: 'v1 unverified, to the threshold',
+      cents: 1000 - verified,
+      status: 'CONFIRMED',
+    })
+    expect(await nft()).toMatchObject({ isEligible: false })
+    // The same cents verified reach it.
+    await insertTip(t, s, 'tips', {
+      name: 'v1 verified, to the threshold',
+      cents: 1000 - verified,
+      status: 'CONFIRMED',
+      verified: true,
+    })
+    expect(await nft()).toMatchObject({ isEligible: true })
   })
 
   it('above AGGREGATE_LIMIT rows the article figures are a lower bound', async () => {
@@ -514,23 +557,25 @@ describe('one rule for which tips count (#712)', () => {
     const s = await seed(t)
     const v1 = KINDS[0]!
     await insertMany(t, s, AGGREGATE_LIMIT, v1)
-    expect(await articleStats(t)).toEqual({
+    expect(await articleStats(t, s)).toEqual({
       count: AGGREGATE_LIMIT,
       total: (AGGREGATE_LIMIT * v1.cents) / 100,
       complete: true,
     })
     await insertMany(t, s, 1, v1)
-    expect(await articleStats(t)).toEqual({
+    expect(await articleStats(t, s)).toEqual({
       count: AGGREGATE_LIMIT,
       total: (AGGREGATE_LIMIT * v1.cents) / 100,
       complete: false,
     })
     expect(
-      await t.query(api.tips.getArticleTipStats, { articleId: s.articleId })
+      await t.query(internal.tips.getArticleTipStats, {
+        articleId: s.articleId,
+      })
     ).toMatchObject({ totalTips: AGGREGATE_LIMIT, complete: false })
   }, 60_000)
 
-  it('above AGGREGATE_LIMIT rows on one passage the library stats are a lower bound', async () => {
+  it('above AGGREGATE_LIMIT rows on one passage the passage stats are a lower bound', async () => {
     const t = newTest()
     const s = await seed(t)
     const v1 = KINDS[0]!
@@ -557,17 +602,15 @@ describe('one rule for which tips count (#712)', () => {
         }
       })
     await insertPassages(AGGREGATE_LIMIT)
-    expect(await passageLibraryStats(t, s)).toEqual({
+    expect(await passageStats(t)).toEqual({
       count: AGGREGATE_LIMIT,
       totalUsd: (AGGREGATE_LIMIT * v1.cents) / 100,
-      hasTips: true,
       complete: true,
     })
     await insertPassages(1)
-    expect(await passageLibraryStats(t, s)).toEqual({
+    expect(await passageStats(t)).toEqual({
       count: AGGREGATE_LIMIT,
       totalUsd: (AGGREGATE_LIMIT * v1.cents) / 100,
-      hasTips: true,
       complete: false,
     })
   }, 60_000)
@@ -594,7 +637,9 @@ describe('one rule for which tips count (#712)', () => {
       await insertTip(t, s, table, byName('tab accepted'), other)
     }
     expect(
-      await t.query(api.tips.getArticleTipStats, { articleId: s.articleId })
+      await t.query(internal.tips.getArticleTipStats, {
+        articleId: s.articleId,
+      })
     ).toMatchObject({ totalTips: 2, uniqueTippers: 1 })
     expect(
       await t.query(api.highlightTips.getArticleStats, {
@@ -605,7 +650,9 @@ describe('one rule for which tips count (#712)', () => {
     // A counted row by the other reader makes two.
     await insertTip(t, s, 'tips', byName('v2 confirmed'), other)
     expect(
-      await t.query(api.tips.getArticleTipStats, { articleId: s.articleId })
+      await t.query(internal.tips.getArticleTipStats, {
+        articleId: s.articleId,
+      })
     ).toMatchObject({ totalTips: 3, uniqueTippers: 2 })
   })
 })

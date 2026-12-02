@@ -194,7 +194,7 @@ async function flagged(t: T, s: Seeded) {
 }
 
 async function articleStats(t: T, s: Seeded) {
-  return t.query(api.tips.getArticleTipStats, { articleId: s.articleId })
+  return t.query(internal.tips.getArticleTipStats, { articleId: s.articleId })
 }
 
 async function earnings(t: T, s: Seeded) {
