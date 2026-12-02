@@ -99,6 +99,11 @@ declare global {
       holdPoll: boolean
       deviceLate: boolean
       keyLate: boolean
+      /** The next new key is listed, and this device's read keeps what it
+       * had (it tips with its earlier approval). */
+      keepDevice: boolean
+      /** The next new key is listed, and this device's read fails. */
+      failRead: boolean
       release: () => void
       answerPoll: () => void
       blinkDevice: (ms: number) => void
@@ -235,11 +240,15 @@ window.__chain = {
   holdPoll: false,
   deviceLate: false,
   keyLate: false,
+  keepDevice: false,
+  failRead: false,
   release() {
     window.__chain.withhold = false
     window.__chain.holdPoll = false
     window.__chain.deviceLate = false
     window.__chain.keyLate = false
+    window.__chain.keepDevice = false
+    window.__chain.failRead = false
     withheld.splice(0).forEach((apply) => apply())
     heldPolls.splice(0).forEach((answer) => answer())
   },
@@ -528,7 +537,13 @@ export const emulatedServices: AddMoneyServices = {
         keys: keyLate ? reading.keys : keys,
         // A deposit cancels a withdrawal under way (the contract).
         status: BigInt(confirmed) > BigInt(0) ? 'open' : reading.status,
-        ...(keyLate ? {} : late ? { device: null, deviceKeyId: null } : next),
+        ...(keyLate || (window.__chain.keepDevice && !!prepared.key)
+          ? {}
+          : window.__chain.failRead && !!prepared.key
+            ? { device: 'storage-unavailable' as const, deviceKeyId: null }
+            : late
+              ? { device: null, deviceKeyId: null }
+              : next),
       })
       if (late) withheld.push(() => set(next))
       if (keyLate) withheld.push(() => set({ keys, ...next }))
@@ -554,6 +569,9 @@ export const emulatedServices: AddMoneyServices = {
   },
   drop() {},
   async retireAfterBind() {
+    // Live, the older keys retire once the new one is bound here; while
+    // this device still tips with its earlier approval, none does yet.
+    if (window.__chain.keepDevice) return
     // The newest key this browser holds is kept; the older ones retire.
     const here = reading.keys.filter((k) => k.here && !k.revoked)
     const newest = here.reduce<DeviceKey | null>(

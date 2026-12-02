@@ -169,19 +169,3 @@ export function settleReading(last: Reading | null, next: Reading): Reading {
     deviceCause: last.deviceCause,
   }
 }
-
-/**
- * What a sheet may say of the new key: `sentKeyState`, but only from a
- * completed read of this device that lists it. Anything else is `waiting`:
- * nothing is claimed.
- */
-export function readKeyState(
-  reading: Reading,
-  publicKey: string
-): 'on' | 'off' | 'waiting' {
-  if (reading.device === null) return 'waiting'
-  const listed = reading.keys.some(
-    (k) => k.publicKey?.toLowerCase() === publicKey
-  )
-  return listed ? sentKeyState(reading, publicKey) : 'waiting'
-}
