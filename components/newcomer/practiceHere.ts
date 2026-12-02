@@ -10,6 +10,7 @@ import type {
   PracticeKeyServices,
 } from './services'
 import { words } from './words'
+import { MAX_KEY_DAYS } from '@/convex/lib/practiceKeyDays'
 
 /**
  * Practice money on a phone without a live key for it: a reader who signed
@@ -18,6 +19,8 @@ import { words } from './words'
  * transfer. Then the tip the reader presses sends from practice money. A
  * phone that never had the key is told once; a renewal says nothing.
  */
+
+const DAY_MS = 24 * 60 * 60_000
 
 /** A key that ends within this is renewed ahead, out of sight. */
 export const RENEW_AHEAD_MS = 24 * 60 * 60_000
@@ -38,23 +41,39 @@ const realClock: Clock = { now: () => Date.now(), wait: sleep, after: sleep }
  * sign-in step) waits for the same answer instead of asking for a second
  * key. Each ask is a new device key on the server, so two would be two
  * keys. */
-let asking: { account: string | null; answer: Promise<GiftKeyResult> } | null =
-  null
+let asking: {
+  account: string | null
+  renewOnly: boolean
+  answer: Promise<GiftKeyResult>
+} | null = null
 
 function registerKey(
   services: Pick<PracticeKeyServices, 'registerGiftKey' | 'account'>,
   limitMs: number,
-  clock: Clock
+  clock: Clock,
+  renewOnly = false
 ): Promise<GiftKeyResult> {
   // Shared only by the same account: another reader on this page asks for
   // their own key.
   const account = services.account()
-  if (asking?.account === account) return asking.answer
+  const under = asking?.account === account ? asking : null
+  if (under && (under.renewOnly === renewOnly || renewOnly)) return under.answer
+  // A press during a quiet renewal: it waits for that renewal (never two
+  // asks at once); a key it registered answers the press too, else the
+  // press asks for its own.
+  const before = under?.answer.catch(() => null) ?? Promise.resolve(null)
   const mine = {
     account,
-    answer: askForKey(services, limitMs, clock).finally(() => {
-      if (asking === mine) asking = null
-    }),
+    renewOnly,
+    answer: before
+      .then((renewed) =>
+        renewed?.ok === true
+          ? renewed
+          : askForKey(services, limitMs, clock, renewOnly)
+      )
+      .finally(() => {
+        if (asking === mine) asking = null
+      }),
   }
   asking = mine
   return mine.answer
@@ -64,20 +83,30 @@ function registerKey(
 async function askForKey(
   services: Pick<PracticeKeyServices, 'registerGiftKey' | 'account'>,
   limitMs: number,
-  clock: Clock
+  clock: Clock,
+  renewOnly = false
 ): Promise<GiftKeyResult> {
   const end = clock.now() + limitMs
-  for (;;) {
-    const answer = await Promise.race([
-      services.registerGiftKey(),
-      clock.after(Math.max(0, end - clock.now())).then(() => 'late' as const),
-    ])
-    if (answer === 'late') return { ok: false, reason: 'network' }
-    if (answer.ok === true) giftMark.set(services.account())
-    if (answer.ok !== 'pending') return answer
-    if (clock.now() + PENDING_RETRY_MS > end)
-      return { ok: false, reason: 'network' }
-    await clock.wait(PENDING_RETRY_MS)
+  // The reader this wait is for, taken once: every ask of it is theirs.
+  const reader = services.account()
+  // Ended with this wait, whichever way: an ask still under way then
+  // registers, writes and sends nothing afterwards.
+  const ended = new AbortController()
+  try {
+    for (;;) {
+      const answer = await Promise.race([
+        services.registerGiftKey({ signal: ended.signal, reader, renewOnly }),
+        clock.after(Math.max(0, end - clock.now())).then(() => 'late' as const),
+      ])
+      if (answer === 'late') return { ok: false, reason: 'network' }
+      if (answer.ok === true) giftMark.set(services.account())
+      if (answer.ok !== 'pending') return answer
+      if (clock.now() + PENDING_RETRY_MS > end)
+        return { ok: false, reason: 'network' }
+      await clock.wait(PENDING_RETRY_MS)
+    }
+  } finally {
+    ended.abort()
   }
 }
 
@@ -184,7 +213,14 @@ export async function tipFromPracticeHere(
 export async function renewQuietly(
   services: PracticeKeyServices,
   clock: Clock = realClock
-): Promise<'fresh' | 'renewed' | 'not-renewed' | 'never-had' | 'not-held'> {
+): Promise<
+  | 'fresh'
+  | 'renewed'
+  | 'not-renewed'
+  | 'never-had'
+  | 'not-held'
+  | 'ended-long-ago'
+> {
   // Only for the signed-in account whose key this browser held, and only
   // while this browser still holds that key (the renewal proves it). A
   // new phone is a visible step: the sign-in or the press.
@@ -192,8 +228,13 @@ export async function renewQuietly(
   const key = await services.giftKey()
   if (!key.held) return 'not-held'
   if (key.endsAt - clock.now() > RENEW_AHEAD_MS) return 'fresh'
+  // Ended longer ago than a key lives: the server renews it no more, and
+  // would take the request as a new phone's. That is a visible step (the
+  // sign-in or the press), never a quiet one.
+  if (clock.now() - key.endsAt > MAX_KEY_DAYS * DAY_MS) return 'ended-long-ago'
   try {
-    const answer = await registerKey(services, FLOW_LIMIT_MS, clock)
+    // A renewal only: proven by the key held here, or nothing is sent.
+    const answer = await registerKey(services, FLOW_LIMIT_MS, clock, true)
     return answer.ok === true ? 'renewed' : 'not-renewed'
   } catch {
     return 'not-renewed'

@@ -18,12 +18,7 @@ import { shortAddress } from '@/lib/payments/format'
 import { amountOffer, type AmountOffer } from '@/lib/addMoney/amounts'
 import { consentFigures, keyUntilDate } from '@/lib/addMoney/consent'
 import { addOperation } from '@/lib/addMoney/operation'
-import {
-  isSender,
-  readerChanged,
-  sentKeyState,
-  type Sender,
-} from '@/lib/addMoney/devices'
+import { isSender, readerChanged, type Sender } from '@/lib/addMoney/devices'
 import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
 import { needsNewRequest } from '@/lib/addMoney/freshness'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
@@ -54,15 +49,20 @@ import {
   noKeyReviewLine,
   signingLine,
   smallestUnitLine,
-  addedToast,
-  quickTipsLine,
 } from '@/lib/addMoney/words'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
+import {
+  ADDED_WAIT_MS,
+  addedInput,
+  addedOutcome,
+} from '@/lib/addMoney/addedOutcome'
+import { useSettledReading } from '@/hooks/addMoney/useSettledReading'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { AmountStep } from './AmountStep'
 import { ReviewStep } from './ReviewStep'
 import { WalletChoice } from './WalletChoice'
 import { HeldProblem } from './HeldProblem'
+import { SaidOnChange } from './SaidOnChange'
 
 /** After this long, the adding state says the network is slow. */
 const SLOW_MS = 20_000
@@ -123,6 +123,11 @@ type Step =
       hash: string | null
       /** Stroops deposited. */
       amount: string
+      /** Still confirming after a while (from a tip, the receipt waits). */
+      slow: boolean
+      /** This device has not read the new key after a while: "on" is no
+       * longer said to be a moment away. */
+      keyLate: boolean
       sender: Sender
     }
   | { at: 'problem'; view: FailureView; request: Request | null }
@@ -145,6 +150,8 @@ export function AddMoneyFlow({
   close: () => void
 }) {
   const reading = services.useReading()
+  // This device's quick tips as last read (`settleReading`).
+  const known = useSettledReading(reading)
   const entry = need ? 'tip' : 'balance'
   const [step, setStep] = useState<Step>({ at: 'checking' })
   const [facts, setFacts] = useState<ChainFacts | null>(null)
@@ -389,6 +396,8 @@ export function AddMoneyFlow({
         hash: step.hash,
         amount: step.prepared.amount,
         sender: step.sender,
+        slow: step.slow,
+        keyLate: false,
       })
     }
   }, [step, reading, services])
@@ -411,41 +420,71 @@ export function AddMoneyFlow({
     entry === 'tip' && step.at === 'added' ? step.hash : null
   )
   const finished = useRef(false)
+  // This deposit's own receipt, for the reader and wallet that sent it.
+  const receiptIn =
+    entry === 'tip' &&
+    step.at === 'added' &&
+    !!reading &&
+    !!receipt &&
+    receipt.txHash === step.hash &&
+    receipt.address === step.sender.address &&
+    receipt.amount === step.amount &&
+    isSender(reading, step.sender)
+  // What the sheet says once added, from one place (`addedOutcome`): the
+  // line, the toast, the close and the wait.
+  const outcome =
+    step.at === 'added'
+      ? addedOutcome(
+          addedInput({
+            path: entry,
+            publicKey: step.publicKey,
+            known,
+            needCents: need?.cents ?? null,
+            receipt: receiptIn,
+            late: step.keyLate,
+          }),
+          {
+            amount: formatMoney(step.request.cents),
+            until: step.until,
+            tip: need ? formatMoney(need.cents, { short: true }) : null,
+          }
+        )
+      : null
   useEffect(() => {
-    if (entry !== 'tip' || step.at !== 'added' || !reading || !receipt) return
-    if (finished.current || left.current) return
-    const { sender } = step
-    if (
-      receipt.txHash !== step.hash ||
-      receipt.address !== sender.address ||
-      receipt.amount !== step.amount ||
-      reading.userId !== sender.userId ||
-      reading.address !== sender.address
-    )
-      return
-    const key = step.publicKey ? sentKeyState(reading, step.publicKey) : 'off'
-    if (key === 'waiting') return
+    if (!outcome?.closes || finished.current || left.current) return
     finished.current = true
     left.current = true
-    holdPresses(SELF_CLOSE_HOLD_MS)
+    holdPresses(SELF_CLOSE_HOLD_MS, { keyboard: true })
     close()
-    showToast({
-      ...addedToast(
-        formatMoney(step.request.cents),
-        key === 'on' ? step.until : null,
-        key === 'on' || reading.device === 'ready'
-      ),
-      tone: 'done',
-    })
-  }, [entry, step, reading, receipt, close])
+    if (outcome.toast) showToast({ ...outcome.toast, tone: 'done' })
+  }, [outcome, close])
+  // Slow once, for the whole wait: from a tip the confirming line stays
+  // through the receipt, so it is said once and never said again.
+  const confirming =
+    step.at === 'adding' || (step.at === 'added' && entry === 'tip')
+  const slow = confirming && step.slow
   useEffect(() => {
-    if (step.at !== 'adding' || step.slow) return
+    if (!confirming || slow) return
     const timer = setTimeout(
-      () => setStep((s) => (s.at === 'adding' ? { ...s, slow: true } : s)),
+      () =>
+        setStep((s) =>
+          s.at === 'adding' || s.at === 'added' ? { ...s, slow: true } : s
+        ),
       SLOW_MS
     )
     return () => clearTimeout(timer)
-  }, [step])
+  }, [confirming, slow])
+  // The wait, while the outcome can still change by itself: the same
+  // function decides (`addedOutcome`).
+  const waiting = !!outcome?.waiting
+  useEffect(() => {
+    if (!waiting) return
+    const timer = setTimeout(
+      () => setStep((s) => (s.at === 'added' ? { ...s, keyLate: true } : s)),
+      ADDED_WAIT_MS
+    )
+    return () => clearTimeout(timer)
+  }, [waiting])
 
   // The review to return to after a wallet is connected for it.
   const lastReview = useRef<Extract<Step, { at: 'review' }> | null>(null)
@@ -581,6 +620,7 @@ export function AddMoneyFlow({
     ? formatUntil(new Date(reading.priceAt))
     : null
 
+  const quickTipsText = outcome?.line ?? null
   let body: ReactNode = null
   if (step.at === 'checking' || (step.at === 'amount' && !offer)) {
     body = (
@@ -863,7 +903,7 @@ export function AddMoneyFlow({
       <>
         <p className="qt-add__body qt-add__status" role="status">
           <Spinner />
-          {step.at === 'adding' && step.slow
+          {step.slow
             ? ' Still checking. Stellar testnet is slow right now. If it went through, your balance shows it.'
             : ` Adding ${formatMoney(step.request.cents)}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
         </p>
@@ -888,13 +928,12 @@ export function AddMoneyFlow({
         ) : (
           <p className="qt-add__fine">Your balance shows it in a moment.</p>
         )}
-        {step.until && step.publicKey ? (
-          <p className="qt-add__body">
-            {quickTipsLine(
-              reading ? sentKeyState(reading, step.publicKey) : 'waiting',
-              step.until
-            )}
-          </p>
+        {quickTipsText !== null ? (
+          <>
+            <p className="qt-add__body">{quickTipsText}</p>
+            {/* Its changes, said once each; the first is read with the step. */}
+            <SaidOnChange text={quickTipsText} />
+          </>
         ) : null}
         <Button variant="primary" size="l" block onClick={close}>
           {entry === 'tip' ? 'Back to your tip' : 'Done'}

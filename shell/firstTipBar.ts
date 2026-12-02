@@ -93,10 +93,14 @@ export function tipFromPracticeHere(
   return true
 }
 
-/** The last quiet renewal, for the reader it was for (the session pair):
- * another reader on this page starts with none. */
-let renewal: { reader: string; renewing: boolean; at: number } | null = null
-/** One quiet renewal at most this often, however often it is asked. */
+/** The last quiet renewal of each reader (the session pair), so readers
+ * taking turns on one page never reset each other's wait: A, then B, then
+ * A again waits A's own ten minutes. Bounded: the oldest goes first. */
+const renewals = new Map<string, { renewing: boolean; at: number }>()
+/** How many readers' last renewals are kept. */
+export const RENEWALS_KEPT = 8
+/** One quiet renewal at most this often for each reader, however often it
+ * is asked. */
 export const RENEW_EVERY_MS = 10 * 60_000
 
 /**
@@ -112,10 +116,15 @@ export function renewPracticeKeyQuietly(now = Date.now()): void {
   if (!firstTip.enabled()) return
   paymentsStore.readSession()
   const reader = paymentsStore.get().session ?? ''
-  const last = renewal?.reader === reader ? renewal : null
+  const last = renewals.get(reader)
   if (last && (last.renewing || now - last.at < RENEW_EVERY_MS)) return
-  const mine = { reader, renewing: true, at: now }
-  renewal = mine
+  const mine = { renewing: true, at: now }
+  // Kept newest last; the oldest reader's entry goes when there are too
+  // many.
+  renewals.delete(reader)
+  renewals.set(reader, mine)
+  while (renewals.size > RENEWALS_KEPT)
+    renewals.delete(renewals.keys().next().value as string)
   Promise.all([
     import('@/components/newcomer/practiceHere'),
     import('@/components/newcomer/services'),
@@ -131,7 +140,7 @@ export function renewPracticeKeyQuietly(now = Date.now()): void {
     })
 }
 
-/** Forget the last quiet renewal (sign-out; tests). */
+/** Forget the last quiet renewals (sign-out; tests). */
 export function resetQuietRenewal() {
-  renewal = null
+  renewals.clear()
 }

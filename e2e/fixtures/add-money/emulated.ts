@@ -29,7 +29,9 @@
  * key the network confirms as already turned off; `holdPoll` keeps the next
  * request's confirmation from the network until `release()`; `deviceLate`
  * lists the next key before this device has read it (the device reads as
- * not known yet) until `release()`; `move(stroops, reader)` changes the
+ * not known yet) until `release()`; `keyLate` applies the next deposit but
+ * lists its new key only at `release()` (this device keeps what it had); `answerPoll()` lets held confirmations
+ * through and nothing else; `move(stroops, reader)` changes the
  * balance by something that is not this sheet's request (a tip or another
  * deposit, or another reader signing in here).
  */
@@ -96,7 +98,19 @@ declare global {
       revokeSent: boolean
       holdPoll: boolean
       deviceLate: boolean
+      keyLate: boolean
+      /** The next new key is listed, and this device's read keeps what it
+       * had (it tips with its earlier approval). */
+      keepDevice: boolean
+      /** The next new key is listed, and this device's read fails. */
+      failRead: boolean
       release: () => void
+      answerPoll: () => void
+      blinkDevice: (ms: number) => void
+      turnOffNewest: () => void
+      /** What the tip bar shows, lagging behind (the sheet reads its own
+       * balance, so this changes nothing there). */
+      tipBalance: (cents: number | null) => void
       move: (stroops: number, reader?: 'same' | 'other') => void
     }
   }
@@ -218,16 +232,56 @@ function useReceipt(txHash: string | null): DepositReceipt | null | undefined {
 }
 /** Confirmed requests the index has not applied yet (`withhold`). */
 const withheld: Array<() => void> = []
+/** Confirmations held back (`holdPoll`). */
+const heldPolls: Array<() => void> = []
 window.__chain = {
   withhold: false,
   revokeSent: false,
   holdPoll: false,
   deviceLate: false,
+  keyLate: false,
+  keepDevice: false,
+  failRead: false,
   release() {
     window.__chain.withhold = false
     window.__chain.holdPoll = false
     window.__chain.deviceLate = false
+    window.__chain.keyLate = false
+    window.__chain.keepDevice = false
+    window.__chain.failRead = false
     withheld.splice(0).forEach((apply) => apply())
+    heldPolls.splice(0).forEach((answer) => answer())
+  },
+  /** The newest key this browser holds is turned off. */
+  turnOffNewest() {
+    const here = reading.keys.filter((k) => k.here && !k.revoked)
+    const newest = here.reduce<(typeof here)[number] | null>(
+      (a, k) => (!a || k.keyId > a.keyId ? k : a),
+      null
+    )
+    if (!newest) return
+    set({
+      keys: reading.keys.map((k) =>
+        k.keyId === newest.keyId ? { ...k, revoked: true } : k
+      ),
+      ...(reading.deviceKeyId === newest.keyId
+        ? { device: 'revoked' as const, deviceKeyId: null }
+        : {}),
+    })
+  },
+  // The sheet reads its own balance: what the bar shows changes nothing.
+  tipBalance() {
+    set({})
+  },
+  /** This device's read runs again (the index moved): not known for `ms`. */
+  blinkDevice(ms) {
+    const was = { device: reading.device, deviceKeyId: reading.deviceKeyId }
+    set({ device: null, deviceKeyId: null })
+    setTimeout(() => set(was), ms)
+  },
+  answerPoll() {
+    window.__chain.holdPoll = false
+    heldPolls.splice(0).forEach((answer) => answer())
   },
   move(stroops, reader = 'same') {
     const by = BigInt(stroops)
@@ -476,15 +530,23 @@ export const emulatedServices: AddMoneyServices = {
       // A device that has not read the new key yet reads as not known,
       // as the live reading does while the keys changed under it.
       const late = window.__chain.deviceLate && !!prepared.key
+      const keyLate = window.__chain.keyLate && !!prepared.key
       set({
         confirmed,
         available,
-        keys,
+        keys: keyLate ? reading.keys : keys,
         // A deposit cancels a withdrawal under way (the contract).
         status: BigInt(confirmed) > BigInt(0) ? 'open' : reading.status,
-        ...(late ? { device: null, deviceKeyId: null } : next),
+        ...(keyLate || (window.__chain.keepDevice && !!prepared.key)
+          ? {}
+          : window.__chain.failRead && !!prepared.key
+            ? { device: 'storage-unavailable' as const, deviceKeyId: null }
+            : late
+              ? { device: null, deviceKeyId: null }
+              : next),
       })
       if (late) withheld.push(() => set(next))
+      if (keyLate) withheld.push(() => set({ keys, ...next }))
       // The balance and the keys are two reads: the second lands a
       // moment after the first, as the live queries do.
       setTimeout(() => set({}), 80)
@@ -498,7 +560,7 @@ export const emulatedServices: AddMoneyServices = {
   async poll() {
     await pause(params.has('slow') ? 26_000 : 500)
     if (window.__chain.holdPoll)
-      await new Promise<void>((done) => withheld.push(done))
+      await new Promise<void>((done) => heldPolls.push(done))
     if (failNextPoll) {
       failNextPoll = false
       return 'FAILED'
@@ -507,6 +569,9 @@ export const emulatedServices: AddMoneyServices = {
   },
   drop() {},
   async retireAfterBind() {
+    // Live, the older keys retire once the new one is bound here; while
+    // this device still tips with its earlier approval, none does yet.
+    if (window.__chain.keepDevice) return
     // The newest key this browser holds is kept; the older ones retire.
     const here = reading.keys.filter((k) => k.here && !k.revoked)
     const newest = here.reduce<DeviceKey | null>(

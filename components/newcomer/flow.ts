@@ -454,10 +454,14 @@ export function createFlow(deps: Deps) {
   }
   /** This browser's key; a failure here is the browser's, not the
    * network's (some private windows keep nothing). */
-  const keyOrRefuse = async () => {
+  const keyOrRefuse = async (signal?: AbortSignal, reader?: string | null) => {
     try {
-      return await services.deviceKey()
-    } catch {
+      return await services.deviceKey({ signal, reader })
+    } catch (error) {
+      // Dropped (the run ended, or its reader changed): no answer, not this
+      // browser's failure.
+      if (error instanceof NewcomerError && error.kind === 'network')
+        throw error
       throw new NewcomerError('failed', 'device')
     }
   }
@@ -504,6 +508,9 @@ export function createFlow(deps: Deps) {
     const startedAt = now()
     // The price noted at the press that started this run.
     const pressPrice = runPrice
+    // Ended with the run, whichever way it ends: a key step or an ask
+    // still waiting then sends and writes nothing afterwards.
+    const ended = new AbortController()
     try {
       const opened = await openTheAccount()
       if (id !== runId) return
@@ -525,10 +532,23 @@ export function createFlow(deps: Deps) {
             ? signInCredential?.credentialId
             : undefined
       if (runUser) firstTipWriter.accountOpened?.(tipId(), runUser, credential)
+      // The reader this whole run is for, taken once: every key step and
+      // ask of the run acts only for this reader, and the run ends as
+      // another account's the moment someone else is signed in here.
+      const runReader = runUser ?? deps.sessionUser?.() ?? null
+      // (The page always reads its session; a flow given no way to read it
+      // has the services' own reader check only.)
+      const readerGone = () =>
+        Boolean(deps.sessionUser) &&
+        (!runReader || (deps.sessionUser?.() ?? null) !== runReader)
       // The key step reads the account over the connection: bounded as the
       // grant's asks are. No answer in time ends the run not sent, with Try
       // again (nothing was asked for).
-      const keyAsked = keyOrRefuse()
+      if (readerGone()) {
+        otherAccount()
+        return
+      }
+      const keyAsked = keyOrRefuse(ended.signal, runReader)
       const key = await Promise.race([
         keyAsked,
         new Promise<null>((resolve) => {
@@ -552,10 +572,16 @@ export function createFlow(deps: Deps) {
       // No answer is not a refusal: the grant may have landed. It is asked
       // again with the same key (the server answers the same grant).
       const askGift = (): Promise<GiftResult> => {
-        // Sent: a reload from now knows its practice money may land.
-        firstTipWriter.grantAsked?.(tipId())
         const asked = services
-          .grantGift({ devicePublicKey: key.publicKey })
+          .grantGift({
+            devicePublicKey: key.publicKey,
+            signal: ended.signal,
+            reader: runReader,
+            // Its request left: a reload, or a second tab, from now knows
+            // its practice money may land. An ask that returned without
+            // sending notes nothing.
+            sent: () => firstTipWriter.grantAsked?.(tipId()),
+          })
           .catch((error: unknown): GiftResult => {
             // This browser cannot keep the key: that is known, not late.
             if (refusalOf(error) === 'device') throw error
@@ -581,6 +607,10 @@ export function createFlow(deps: Deps) {
           }),
         ])
       }
+      if (readerGone()) {
+        otherAccount()
+        return
+      }
       let gift = await askGift()
       // Sent, not yet confirmed: the bar keeps waiting, and the grant is
       // asked again until the server answers, less often past the limit.
@@ -601,6 +631,12 @@ export function createFlow(deps: Deps) {
             : PENDING_SLOW_RETRY_MS
         await new Promise<void>((resolve) => after(wait, resolve))
         if (id !== runId) return
+        // Another reader signed in meanwhile (another tab): this run's
+        // grant is never asked under their session.
+        if (readerGone()) {
+          otherAccount()
+          return
+        }
         gift = await askGift()
       }
       if (id !== runId) return
@@ -655,6 +691,8 @@ export function createFlow(deps: Deps) {
         })
       }
       ui.open(intent!)
+    } finally {
+      ended.abort()
     }
   }
 
@@ -965,6 +1003,16 @@ export function createFlow(deps: Deps) {
     retry() {
       // Signed in as another account: that screen offers nothing to retry.
       if (view.name === 'refused' && view.reason === 'other-account') return
+      // Another reader signed in since this tip's reader pressed (another
+      // tab): Try again asks nothing under their session.
+      if (
+        (run || passkey || signedInStart) &&
+        accountUser &&
+        (deps.sessionUser?.() ?? null) !== accountUser
+      ) {
+        otherAccount()
+        return
+      }
       // Try again is a press of its own: its run is judged at its price.
       notePrice()
       if (
@@ -1026,9 +1074,17 @@ export function createFlow(deps: Deps) {
               // Signed in as someone other than the reader who pressed: no
               // grant is asked and nothing is sent, and what this browser
               // kept for that reader goes, as at a sign-out.
-              // Strict: a sign-in that names no reader, or a start with
-              // none, counts as another account.
-              if (!opened.user || !startUser || opened.user !== startUser) {
+              // The session could not be read yet right after the sign-in:
+              // nothing is known, nothing was asked or sent, and the same
+              // screen offers the sign-in again.
+              if (!opened.user) {
+                lock.release()
+                set(before)
+                return
+              }
+              // Strict: a start with no reader, or another reader, counts
+              // as another account.
+              if (!startUser || opened.user !== startUser) {
                 otherAccount()
                 return
               }

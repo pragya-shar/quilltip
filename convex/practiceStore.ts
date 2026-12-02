@@ -6,9 +6,10 @@
  * network read:
  * - one grant of money per account per UTC day, and at most `KEYS_PER_DAY`
  *   new keys for an existing gift (`key`) on new phones; a renewal does not
- *   count: a granted key of this account that ended or ends within a day,
- *   renewed once, proven by that key's signature over the new key and a
- *   fresh challenge (`lib/balance/renewal.ts`);
+ *   count: a granted key of this account that ends within a day, or ended at
+ *   most `PRACTICE_KEY_DAYS` ago, renewed once, proven by that key's
+ *   signature over the new key and a fresh challenge
+ *   (`lib/balance/renewal.ts`);
  * - a daily treasury budget: practice money committed today (pending and
  *   sent grants) plus this grant may not pass `dailyBudgetStroops`;
  * - per user, `PER_USER_PER_HOUR` and `PER_USER_PER_DAY` calls that pass
@@ -56,6 +57,7 @@ import {
   ensureTotal,
 } from './lib/practiceTotals'
 import {
+  DAY_LEDGERS,
   currentLedgerEstimate,
   potsOf,
   practiceCentsLeft,
@@ -204,7 +206,7 @@ export const KEYS_PER_DAY = 2
  */
 export const LATER_FEES_PER_DAY = 3
 /** A granted key this close to its end (about a day) may be renewed. */
-export const RENEW_WITHIN_LEDGERS = 17_280
+export const RENEW_WITHIN_LEDGERS = DAY_LEDGERS
 const HOUR_MS = 60 * 60_000
 const DAY_MS = 24 * HOUR_MS
 
@@ -245,9 +247,14 @@ async function liveGrantedKey(
 }
 
 /**
- * Whether `keyId` is a granted key of `account` that has ended, or ends
- * within a day, by the index: a new key for it is a renewal, not a new
- * phone. An unknown clock reads as not renewable. A revoked key, in the
+ * Whether `keyId` is a granted key of `account` that ends within a day, or
+ * ended at most `keyDays` days ago (`PRACTICE_KEY_DAYS`, one key's
+ * lifetime), by the index: a new key for it is a renewal, not a new phone.
+ * A key that ended longer ago is not renewable: the old key's signature
+ * alone would otherwise keep a browser renewing for as long as it is kept,
+ * in steps of a key's lifetime, with no passkey step ever again. After
+ * that bound the reader gets a new key the way a new phone does (a passkey
+ * sign-in). An unknown clock reads as not renewable. A revoked key, in the
  * app or on chain, is never renewable, also at or after its registered end:
  * whoever still holds the old browser cannot keep a key the reader revoked.
  * A new key for it is a new phone, which needs the passkey's new session.
@@ -257,7 +264,8 @@ async function renewable(
   account: Doc<'tabAccounts'>,
   keyId: number,
   grants: Doc<'practiceGrants'>[],
-  now: number
+  now: number,
+  keyDays: number
 ): Promise<boolean> {
   const key = await tabKey(ctx, account._id, keyId)
   if (!key?.granted || key.revoked) return false
@@ -280,7 +288,10 @@ async function renewable(
   } catch {
     return false
   }
-  return registered <= ledger + RENEW_WITHIN_LEDGERS
+  return (
+    registered <= ledger + RENEW_WITHIN_LEDGERS &&
+    registered >= ledger - keyDays * DAY_LEDGERS
+  )
 }
 
 /**
@@ -344,7 +355,12 @@ export const CHALLENGE_TTL_MS = 5 * 60_000
  * Checks a renewal's proof and returns the key id it renews: the challenge
  * is this user's and unexpired; the previous key is a key of this account
  * with a public key; its signature covers the new key and the challenge.
- * The challenge is used up whatever the answer. Null when the proof fails.
+ * Null when the proof fails. The challenge is deleted here. A failed proof
+ * is answered without throwing, so its challenge stays used. A later refusal
+ * in `reserve` that throws (`SIGN_IN_AGAIN`, `PRACTICE_TODAY_USED`,
+ * `PRACTICE_BUSY`, `PRACTICE_RATE_LIMITED`) rolls the whole mutation back,
+ * the delete included: the challenge then stays good until it expires
+ * (`CHALLENGE_TTL_MS`), and can only send the same request again.
  */
 async function provenRenewal(
   ctx: MutationCtx,
@@ -443,6 +459,8 @@ export const reserve = internalMutation({
     readerTotalStroops: v.string(),
     /** Grant fees allowed per UTC day, for everyone (`PRACTICE_DAILY_FEE_BUDGET_STROOPS`). */
     dailyFeeBudgetStroops: v.string(),
+    /** `PRACTICE_KEY_DAYS`: how long ago a renewable key may have ended. */
+    keyDays: v.number(),
     now: v.number(),
   },
   handler: async (
@@ -580,7 +598,14 @@ export const reserve = internalMutation({
         // challenge stays used.
         if (proven === null) return { refused: 'PRACTICE_RENEWAL_INVALID' }
         if (
-          (await renewable(ctx, account, proven, mine, args.now)) &&
+          (await renewable(
+            ctx,
+            account,
+            proven,
+            mine,
+            args.now,
+            args.keyDays
+          )) &&
           !mine.some((g) => g.replaces === proven)
         ) {
           renews = proven

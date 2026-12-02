@@ -31,7 +31,7 @@ export function useResumedIntent<K extends SignInIntent['kind']>(
     // The address the person is on, read from the address bar because the
     // intent was saved with it (`window.location`, as the saves read it).
     // A surface may rename its own address in place (Write's /write/new to
-    // /write/l-…, shell/address.ts); the router's path follows that rename,
+    // /write/l-…, shell/renameAddress.ts); the router's path follows that rename,
     // so it changes with it and only says when to look again.
     const taken = takeIntent(kind, window.location.pathname)
     if (taken) setIntent(taken)
@@ -58,7 +58,7 @@ export function useResumedIntentWithOrigin<K extends SignInIntent['kind']>(
     // The address the person is on, read from the address bar because the
     // intent was saved with it (`window.location`, as the saves read it).
     // A surface may rename its own address in place (Write's /write/new to
-    // /write/l-…, shell/address.ts); the router's path follows that rename,
+    // /write/l-…, shell/renameAddress.ts); the router's path follows that rename,
     // so it changes with it and only says when to look again.
     const found = takeIntentWithOrigin(kind, window.location.pathname)
     if (found) setTaken(found)

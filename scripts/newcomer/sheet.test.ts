@@ -103,6 +103,12 @@ const settle = () =>
 
 async function show(cents: number, extra: Record<string, unknown> = {}) {
   resetPageFlow()
+  // A reader signed in on this page, as after the passkey's own sign-in
+  // (a test that signs someone in itself keeps its own).
+  const { paymentsStore } = await import('@/lib/payments/store')
+  if (!vi.isMockFunction(paymentsStore.readSession))
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+  if (!paymentsStore.get().session) paymentsStore.setSession('reader-1|s1')
   const el = document.createElement('div')
   document.body.append(el)
   root = createRoot(el)
@@ -489,6 +495,73 @@ describe('true words on every view', () => {
     }
   })
 
+  it('a sign-in whose session cannot be read yet: the same screen, nothing asked or sent, nothing cleared, and the next tap signs in again', async () => {
+    let asks = 0
+    answer.grantGift = async (): Promise<GiftResult> =>
+      ++asks === 1 ? { ok: false, reason: 'sign-in-again' } : { ok: true }
+    answer.signIn = async () => ({ account: 'cred-a' })
+    const forget = vi.spyOn(services, 'forgetGiftKey')
+    try {
+      const { el, tap } = await signedInStartAs('user-a')
+      await tap('Get $5 and tip $1')
+      const before = { notice: notice(el), buttons: buttons(el) }
+      await tap('Sign in and tip $1')
+      const after = { notice: notice(el), buttons: buttons(el) }
+      answer.signIn = async () =>
+        ({ account: 'cred-a', user: 'user-a' }) as { account: string }
+      await tap('Sign in and tip $1')
+      expect({
+        same: after,
+        forgot: forget.mock.calls.length,
+        signIns: signInWithPasskey.mock.calls.length,
+        asks,
+        tip: firstTip.get().phase,
+      }).toEqual({
+        same: before,
+        forgot: 0,
+        signIns: 2,
+        asks: 2,
+        tip: 'ready',
+      })
+    } finally {
+      delete services.readySignIn
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('Try again on the "signed in as another account" screen asks nothing and opens no prompt', async () => {
+    let asks = 0
+    answer.grantGift = async (): Promise<GiftResult> => {
+      asks += 1
+      return { ok: false, reason: 'sign-in-again' }
+    }
+    answer.signIn = async () =>
+      ({ account: 'cred-c', user: 'user-c' }) as { account: string }
+    try {
+      const { tap } = await signedInStartAs('user-a')
+      await tap('Get $5 and tip $1')
+      await tap('Sign in and tip $1')
+      const signIns = signInWithPasskey.mock.calls.length
+      const flow = pageFlow(services)
+      await act(async () => flow.retry())
+      await settle()
+      expect({
+        view: flow.get(),
+        asks,
+        moreSignIns: signInWithPasskey.mock.calls.length - signIns,
+        prompts: createPasskey.mock.calls.length,
+      }).toEqual({
+        view: { name: 'refused', reason: 'other-account' },
+        asks: 1,
+        moreSignIns: 0,
+        prompts: 0,
+      })
+    } finally {
+      delete services.readySignIn
+      vi.restoreAllMocks()
+    }
+  })
+
   it('the passkey a reloaded page kept for another reader is never offered: no "Sign in and tip", and nothing is asked again', async () => {
     let asks = 0
     answer.grantGift = async (): Promise<GiftResult> => {
@@ -519,8 +592,8 @@ describe('true words on every view', () => {
     let asks = 0
     answer.grantGift = async (): Promise<GiftResult> =>
       ++asks === 1 ? { ok: false, reason: 'sign-in-again' } : { ok: true }
-    // A sign-in that names no reader counts as another account.
-    answer.signIn = async () => ({ account: 'cred-a' })
+    answer.signIn = async () =>
+      ({ account: 'cred-c', user: 'user-c' }) as { account: string }
     try {
       const { el, tap } = await signedInStartAs('user-a')
       await tap('Get $5 and tip $1')

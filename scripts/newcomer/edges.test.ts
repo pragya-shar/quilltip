@@ -27,7 +27,10 @@ import {
 } from '@/components/newcomer/services'
 import { LOCK_KEY, tabLock } from '@/components/newcomer/tabLock'
 import { giftMark } from '@/components/newcomer/giftMark'
-import { renewQuietly } from '@/components/newcomer/practiceHere'
+import {
+  practiceHereAfterSignIn,
+  renewQuietly,
+} from '@/components/newcomer/practiceHere'
 import { pageFlow, resetPageFlow } from '@/components/newcomer/pageFlow'
 
 const one = tipIntent({
@@ -408,6 +411,76 @@ describe('one tip, one account, one passkey: the edges', () => {
     expect(r.services.prepare).toHaveBeenCalledTimes(2)
   })
 
+  it("a key ask whose wait ended (its time ran out) ends the call it left behind: that call's signal is aborted", async () => {
+    const clock = {
+      now: () => 0,
+      wait: async () => {},
+      // The wait's end comes at once.
+      after: async () => {},
+    }
+    const signals: AbortSignal[] = []
+    const s = {
+      registerGiftKey: vi.fn((input?: { signal?: AbortSignal }) => {
+        if (input?.signal) signals.push(input.signal)
+        return new Promise<GiftKeyResult>(() => {})
+      }),
+      giftKey: vi.fn(async () => ({ held: true, endsAt: -1 }) as const),
+      account: () => 'acct',
+      forgetGiftKey: vi.fn(async () => {}),
+    }
+    giftMark.set('acct')
+    const result = await renewQuietly(s, clock)
+    expect({ result, aborted: signals.map((x) => x.aborted) }).toEqual({
+      result: 'not-renewed',
+      aborted: [true],
+    })
+  })
+
+  it('a key ask during a quiet renewal waits for it, then asks for its own key only if the renewal registered none: never two at once', async () => {
+    const clock = {
+      now: () => 0,
+      wait: async () => {},
+      after: () => new Promise<void>(() => {}),
+    }
+    let finishRenewal: (r: GiftKeyResult) => void = () => {}
+    const calls: { renewOnly?: boolean }[] = []
+    let inFlight = 0
+    let most = 0
+    const s = {
+      registerGiftKey: vi.fn(async (input?: { renewOnly?: boolean }) => {
+        calls.push({ renewOnly: input?.renewOnly })
+        inFlight += 1
+        most = Math.max(most, inFlight)
+        try {
+          if (input?.renewOnly)
+            return await new Promise<GiftKeyResult>((r) => (finishRenewal = r))
+          return { ok: true } as GiftKeyResult
+        } finally {
+          inFlight -= 1
+        }
+      }),
+      giftKey: vi.fn(async () => ({ held: true, endsAt: -1 }) as const),
+      account: () => 'acct',
+      forgetGiftKey: vi.fn(async () => {}),
+    }
+    giftMark.set('acct')
+    const renewing = renewQuietly(s, clock)
+    await Promise.resolve()
+    await Promise.resolve()
+    const pressed = practiceHereAfterSignIn(s, clock).run()
+    await Promise.resolve()
+    const whileRenewing = calls.length
+    // The renewal could not be proven: nothing registered.
+    finishRenewal({ ok: false, reason: 'refused' })
+    await renewing
+    await pressed
+    expect({ whileRenewing, calls, most }).toEqual({
+      whileRenewing: 1,
+      calls: [{ renewOnly: true }, { renewOnly: false }],
+      most: 1,
+    })
+  })
+
   it('the mark: absent, another account, no account, or forged for this account', async () => {
     const clock = {
       now: () => 0,
@@ -443,8 +516,20 @@ describe('one tip, one account, one passkey: the edges', () => {
       absent: ['never-had', []],
       otherAccount: ['never-had', []],
       signedOut: ['never-had', []],
-      // The call names no account: the session's own account only.
-      forged: ['renewed', [[]]],
+      // The call names no account: the session's own account only (its
+      // one argument is the wait's end).
+      forged: [
+        'renewed',
+        [
+          [
+            {
+              signal: expect.any(AbortSignal),
+              reader: 'acct',
+              renewOnly: true,
+            },
+          ],
+        ],
+      ],
     })
   })
 

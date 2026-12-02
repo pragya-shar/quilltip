@@ -34,6 +34,7 @@ import type {
   TabServices,
   WalletAccess,
 } from '@/lib/tab-ui/types'
+import { noteLeaving } from '@/shell/address'
 
 let server: rpc.Server | null = null
 function rpcServer(): rpc.Server {
@@ -80,11 +81,17 @@ function useLiveWalletAccess(): WalletAccess {
     return {
       gate,
       address: verified,
-      onSignIn: () =>
-        router.push(
-          `/login?next=${encodeURIComponent(window.location.pathname)}`
-        ),
-      onInstall: () => router.push(INSTALL_HREF),
+      // The panel can open over any page, Write's editor included: a
+      // rename there waits while these load (shell/address.ts).
+      onSignIn: () => {
+        const href = `/login?next=${encodeURIComponent(window.location.pathname)}`
+        noteLeaving(href)
+        router.push(href)
+      },
+      onInstall: () => {
+        noteLeaving(INSTALL_HREF)
+        router.push(INSTALL_HREF)
+      },
       onConnect: () => {
         void walletState.connect().catch(() => {})
       },

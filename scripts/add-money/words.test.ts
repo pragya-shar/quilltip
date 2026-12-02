@@ -11,6 +11,9 @@ import {
   formatUntil,
   networkName,
   addedToast,
+  NOTHING_ADDED,
+  NOTHING_SET_UP,
+  QUICK_TIPS_NOT_ON,
   noWalletLine,
   quickTipsOnToast,
   replacesLine,
@@ -203,27 +206,80 @@ describe('wallet errors, from the existing mapping', () => {
 })
 
 describe('the toast when quick tips are on, over the tip', () => {
-  it('states the end and that nothing was sent', () => {
+  it('states the end and that no tip was sent', () => {
     expect(quickTipsOnToast('Fri 4 Dec, 02:33')).toEqual({
       title: 'Quick tips are on',
-      description: 'Until Fri 4 Dec, 02:33. Nothing was sent.',
+      description: 'Until Fri 4 Dec, 02:33. No tip was sent.',
     })
   })
 })
 
 describe('the toast when money added from a tip is in', () => {
-  it('names the amount, then quick tips, readiness or only that nothing was sent', () => {
-    expect(addedToast('$10.00', 'Fri 4 Dec, 02:33', true)).toEqual({
+  const toast = (state: Parameters<typeof addedToast>[1]) =>
+    addedToast('$10.00', state).description
+  it('names the amount, then quick tips, the tip it covers or not, and that no tip was sent', () => {
+    expect(
+      addedToast('$10.00', {
+        quickTips: { until: 'Fri 4 Dec, 02:33' },
+        ready: true,
+        short: null,
+      })
+    ).toEqual({
       title: '$10.00 added',
-      description:
-        'Quick tips are on until Fri 4 Dec, 02:33. Nothing was sent.',
+      description: 'Quick tips are on until Fri 4 Dec, 02:33. No tip was sent.',
     })
-    expect(addedToast('≈ $10.00', null, true).description).toBe(
-      'Ready to tip. Nothing was sent.'
+    expect(toast({ quickTips: null, ready: true, short: null })).toBe(
+      'Ready to tip. No tip was sent.'
     )
-    expect(addedToast('$10.00', null, false).description).toBe(
-      'Nothing was sent.'
+    expect(toast({ quickTips: null, ready: false, short: null })).toBe(
+      'No tip was sent.'
     )
+  })
+
+  it('never says Ready to tip when the balance cannot cover the tip', () => {
+    expect(toast({ quickTips: null, ready: false, short: '$5' })).toBe(
+      'Still not enough to tip $5. No tip was sent.'
+    )
+    expect(
+      toast({
+        quickTips: { until: 'Fri 4 Dec, 02:33' },
+        ready: false,
+        short: '$5',
+      })
+    ).toBe(
+      'Quick tips are on until Fri 4 Dec, 02:33. Still not enough to tip $5. No tip was sent.'
+    )
+  })
+})
+
+describe('words after a signature', () => {
+  // "Nothing was sent" is kept for states where no transaction left the
+  // wallet (docs/design-system/payment-states.md). In this file only the
+  // two cancel sentences, said before anything is signed, may say it.
+  it('never say "nothing was sent", but for the two cancel sentences', async () => {
+    const { readFileSync } = await import('node:fs')
+    const source = readFileSync('lib/addMoney/words.ts', 'utf8')
+    expect(NOTHING_ADDED).toMatch(/nothing was sent/i)
+    expect(NOTHING_SET_UP).toMatch(/nothing was sent/i)
+    const rest = source
+      .replace(/export const NOTHING_ADDED =[^\n]*\n/, '')
+      .replace(/export const NOTHING_SET_UP =[^\n]*\n/, '')
+    expect(rest).not.toMatch(/nothing was sent/i)
+    const states: Parameters<typeof addedToast>[1][] = [
+      { quickTips: { until: 'U' }, ready: true, short: null },
+      { quickTips: null, ready: true, short: null },
+      { quickTips: null, ready: false, short: '$5' },
+      { quickTips: null, ready: false, short: null },
+    ]
+    const said = [
+      ...states.map((s) => addedToast('$10.00', s).description),
+      quickTipsOnToast('U').description,
+      QUICK_TIPS_NOT_ON,
+    ]
+    for (const line of said) {
+      expect(line).not.toMatch(/nothing was (sent|signed)/i)
+      expect(line).toMatch(/No tip was sent\.$/)
+    }
   })
 })
 

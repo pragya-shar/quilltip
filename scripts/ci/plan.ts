@@ -56,6 +56,8 @@ export const EVERYTHING = [
   'bunfig.toml',
   'tsconfig.json',
   '.github/workflows/ci.yml',
+  // Local actions the jobs run, such as the browser install.
+  '.github/actions/**',
   'scripts/ci/**',
   // Patched dependencies: a patch changes a package every job may load.
   'patches/**',
