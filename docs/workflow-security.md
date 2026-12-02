@@ -26,6 +26,11 @@
     signed index and copies in only the cached files whose SHA256 equals the
     index's SHA256 for that package, version and architecture; apt downloads
     every other package.
+  - What the hash check does not cover: it protects only what apt installs.
+    Restoring a cache entry is a `tar` extraction that keeps absolute paths
+    (`-P` in `@actions/cache`'s `tar.ts`), so an entry saved by a push job could
+    overwrite any file the runner user can write before the install runs. A
+    cache entry is therefore as trusted as the push job that saved it.
 - Validate changed workflows with `actionlint .github/workflows/*.yml` and run
   `bun run check`. Inspect trigger, permission, fork/secret exposure, and required
   job aggregation changes in the diff.

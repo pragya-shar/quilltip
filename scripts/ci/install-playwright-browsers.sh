@@ -59,22 +59,45 @@ kept="${PLAYWRIGHT_APT_ARCHIVES:-}"
 # field <file.deb> <name>: one control field of a .deb, or nothing.
 field() { dpkg-deb -f "$1" "$2" 2>/dev/null; }
 
-# indexed <package> <version> <architecture>: "<SHA256> <Filename>" from the
-# signed package index for exactly that package, version and architecture.
+# indexed <package> <version> <architecture>: the SHA256 that the signed
+# package index gives for exactly that package, version and architecture.
 indexed() {
   apt-cache show "$1=$2" 2>/dev/null | awk -v arch="$3" '
+    function take() { if (!found && a == arch && h != "") { print h; found = 1 } }
     /^Architecture: / { a = $2 }
     /^SHA256: / { h = $2 }
-    /^Filename: / { f = $2 }
-    /^$/ { if (a == arch && h != "" && f != "") { print h, f; exit } a = h = f = "" }
-    END { if (a == arch && h != "" && f != "") print h, f }'
+    /^$/ { take(); a = h = "" }
+    END { take() }'
+}
+
+# quoted <text>: apt's QuoteString(text, "_:") for a package name or version
+# (apt-pkg/contrib/strutl.cc): "%", "_" and ":" as %25, %5f and %3a.
+quoted() {
+  local q="${1//%/%25}"
+  q="${q//_/%5f}"
+  printf '%s' "${q//:/%3a}"
+}
+
+# archive_name <file> <package> <version> <architecture>: the name apt looks
+# for in its archive folder: <package>_<version>_<arch or arch variant>.deb,
+# each part quoted (pkgAcqArchive in apt-pkg/acquire-item.cc). The arch
+# variant (amd64v3 on these runners) comes from the index, so the cached
+# file's own name, which apt gave it, is kept when it has that form.
+archive_name() {
+  local base="${1##*/}" stem
+  stem="$(quoted "$2")_$(quoted "$3")_"
+  if [[ "$base" == "$stem"* ]] && [[ "${base#"$stem"}" =~ ^[A-Za-z0-9%]+\.deb$ ]]; then
+    printf '%s' "$base"
+  else
+    printf '%s' "${stem}$(quoted "$4").deb"
+  fi
 }
 
 # restore_archives: apt uses a .deb already in its archive folder when only
-# its size matches the index, without a hash check. So a cached file is
-# copied in only when its SHA256 equals the SHA256 that the signed index
-# (just refreshed) gives for that package, version and architecture, under
-# the index's own file name. Every other cached file is dropped.
+# its size matches the index, without a hash check. So each cached file is
+# copied in as root under apt's name for it, and the copy stays only when its
+# SHA256 equals the SHA256 that the signed index (just refreshed) gives for
+# that package, version and architecture. Every other copy is removed.
 restore_archives() {
   [ -n "$kept" ] || return 0
   local files=() f
@@ -89,23 +112,29 @@ restore_archives() {
     echo "::warning::apt-get update failed; no cached system package is used."
     return 0
   fi
-  local used=0 dropped=0 pkg ver arch entry want name sum
+  local used=0 dropped=0 pkg ver arch want copy sum
   for f in "${files[@]}"; do
     pkg=$(field "$f" Package)
     ver=$(field "$f" Version)
     arch=$(field "$f" Architecture)
-    entry=""
+    want=""
     if [ -n "$pkg" ] && [ -n "$ver" ] && [ -n "$arch" ]; then
-      entry=$(indexed "$pkg" "$ver" "$arch")
+      want=$(indexed "$pkg" "$ver" "$arch")
     fi
-    want="${entry%% *}"
-    name="${entry#* }"
-    name="${name##*/}"
-    sum=$(sha256sum -- "$f" | awk '{ print $1 }')
-    if [ -n "$entry" ] && [ -n "$want" ] && [ "$sum" = "$want" ] &&
-      sudo cp -- "$f" "${apt_archives}/${name}"; then
+    if [ -z "$want" ]; then
+      dropped=$((dropped + 1))
+      continue
+    fi
+    # The bytes hashed are the bytes apt will install: the root-owned copy.
+    copy="${apt_archives}/$(archive_name "$f" "$pkg" "$ver" "$arch")"
+    sum=""
+    if sudo cp -- "$f" "$copy"; then
+      sum=$(sudo sha256sum -- "$copy" | awk '{ print $1 }')
+    fi
+    if [ -n "$sum" ] && [ "$sum" = "$want" ]; then
       used=$((used + 1))
     else
+      sudo rm -f -- "$copy"
       dropped=$((dropped + 1))
     fi
   done

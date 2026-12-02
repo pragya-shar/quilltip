@@ -188,7 +188,8 @@ describe('the Playwright browser install', { timeout: 20_000 }, () => {
     expect(failed.code).toBe(100)
   })
 
-  it('uses a cached package whose SHA256 matches the index, under the index’s name', () => {
+  it('uses a cached package whose SHA256 matches the index, under apt’s own name for it', () => {
+    // apt looks for <name>_<version with ":" as %3a>_<arch>.deb.
     const good = deb('libgood', '1:1.0-1')
     const kept = cache({ 'anything.deb': good })
     const { code, seen, sudo, out } = run(['0'], ['webkit'], {
@@ -197,10 +198,42 @@ describe('the Playwright browser install', { timeout: 20_000 }, () => {
     })
     expect(code).toBe(0)
     expect(sudo[0]).toBe('apt-get update -qq')
-    expect(seen).toEqual(['libgood_1.0-1_amd64.deb'])
+    expect(seen).toEqual(['libgood_1%3a1.0-1_amd64.deb'])
     expect(out).toContain(
       'Using 1 cached system packages whose SHA256 matches the signed package index; dropped 0.'
     )
+  })
+
+  it('keeps apt’s arch variant name from the cached file, and ignores any other name', () => {
+    const variant = deb('libvar', '2.0')
+    const odd = deb('libodd', '3.0')
+    const kept = cache({
+      'libvar_2.0_amd64v3.deb': variant,
+      'libodd_3.0_..%2f..%2fx.deb.deb': odd,
+    })
+    const { seen } = run(['0'], ['webkit'], {
+      kept,
+      index:
+        stanza(variant, 'libvar_2.0_amd64.deb') +
+        '\n' +
+        stanza(odd, 'libodd_3.0_amd64.deb'),
+    })
+    expect(seen.sort()).toEqual([
+      'libodd_3.0_amd64.deb',
+      'libvar_2.0_amd64v3.deb',
+    ])
+  })
+
+  it('uses a package the index lists twice once', () => {
+    const good = deb('libtwice', '1.0')
+    const kept = cache({ 'libtwice_1.0_amd64.deb': good })
+    const entry = stanza(good, 'libtwice_1.0_amd64.deb')
+    const { seen, out } = run(['0'], ['webkit'], {
+      kept,
+      index: entry + '\n' + entry,
+    })
+    expect(seen).toEqual(['libtwice_1.0_amd64.deb'])
+    expect(out).toContain('Using 1 cached system packages')
   })
 
   it('drops a cached package with the right name and size but a wrong SHA256', () => {
