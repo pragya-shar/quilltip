@@ -575,14 +575,14 @@ export function TipBar({
   // stays until the reader acts, as an end that waited does. A later tip
   // keeps the usual time.
   const firstTipSending = FIRST_TIP && !!newcomer?.sending(state)
-  // The signed-in user now (the session pair's user), and the one a peek
-  // was shown for.
-  const sessionUser = useSyncExternalStore(
+  // The session pair now (a refresh keeps it): a press that waits is
+  // dropped when it changes (below), and a peek shown for another goes.
+  const session = useSyncExternalStore(
     paymentsStore.subscribe,
-    () => paymentsStore.get().session?.split('|')[0] ?? null,
+    () => paymentsStore.get().session,
     () => null
   )
-  const peekUser = useRef<string | null>(null)
+  const peekSession = useRef(session)
   const sendingFirstTip = useRef(false)
   useEffect(() => {
     if (firstTipSending) sendingFirstTip.current = true
@@ -620,7 +620,7 @@ export function TipBar({
     })
     setPeekStays(waited.current || sendingFirstTip.current)
     peekFor.current = lineKey(line)
-    peekUser.current = sessionUser
+    peekSession.current = session
     waited.current = false
     sendingFirstTip.current = false
     // One report per request id; the callbacks are stable enough.
@@ -644,10 +644,10 @@ export function TipBar({
   // Another reader here (another tab signed out, or signed someone else
   // in): the peek and its receipt were the earlier reader's, so they go.
   useEffect(() => {
-    if (!peek || sessionUser === peekUser.current) return
+    if (!peek || session === peekSession.current) return
     setPeek(null)
     setPeekStays(false)
-  }, [sessionUser, peek])
+  }, [session, peek])
   // The reader acts: a tap anywhere but on the peek itself (its Receipt
   // opens and then lets it go) lets a staying peek go. Scrolling does not.
   useEffect(() => {
@@ -1196,12 +1196,8 @@ export function TipBar({
     // Once per readiness; `send` reads the current controller.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live, tip.ready, aligned, sendable])
-  // Another user or session in this browser while a press waits: dropped.
-  const session = useSyncExternalStore(
-    paymentsStore.subscribe,
-    () => paymentsStore.get().session,
-    () => null
-  )
+  // Another user or session in this browser while a press waits: dropped
+  // (`session`, read above).
   useEffect(() => {
     // The store's session now, not this render's (a render can carry a
     // value from before the press: the server's snapshot while hydrating,

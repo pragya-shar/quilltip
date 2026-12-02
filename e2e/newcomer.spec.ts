@@ -1184,7 +1184,9 @@ test.describe('a reader on another phone', () => {
       fromRenewal: views.slice(views.indexOf('refused')),
       signIns,
     }).toEqual({ named: ['refused'], fromRenewal: ['refused'], signIns: 1 })
-    // The tip waited for its own press: it sends now.
+    // The tip waited for its own press: it sends now (pressed as a person
+    // would, past the shell's hold on a press just after a sheet closes).
+    await page.waitForTimeout(600)
     await pressTip(page)
     await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
   })
