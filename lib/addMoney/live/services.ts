@@ -35,7 +35,6 @@ import { noteSeenKeyIds, seenKeyIds } from '@/lib/tab-ui/device-memory'
 import { deviceKeyView, keyPlan, localKeyIds } from '@/lib/tab-ui/key-plan'
 import { convexErrorCode } from '@/lib/tab-ui/tip-flow'
 import { tabTipsStopAt } from '@/lib/payments/tab-state'
-import { useBalance } from '@/hooks/payments/useBalance'
 import {
   readTabLimits,
   readWalletFunds,
@@ -709,8 +708,6 @@ export function createLiveServices(
   return {
     signer: 'wallet',
     useReading: () => useLiveReading(deps, convex),
-    // The tip bar's figure: the balance less this browser's unanswered tips.
-    useTipBalance: () => useBalance().available,
     useDepositReceipt: (txHash) =>
       useQuery(api.balance.depositReceipt, txHash ? { txHash } : 'skip'),
     facts: (address) => deps.facts(address, deps.config()),

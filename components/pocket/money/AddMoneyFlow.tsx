@@ -20,7 +20,7 @@ import { consentFigures, keyUntilDate } from '@/lib/addMoney/consent'
 import { addOperation } from '@/lib/addMoney/operation'
 import {
   isSender,
-  noWorkingKey,
+  readKeyState,
   readerChanged,
   sentKeyState,
   type Sender,
@@ -38,7 +38,6 @@ import {
   type AddMoneyServices,
   type ChainFacts,
   type PreparedRequest,
-  type Reading,
   type StepFailure,
   type WalletConnection,
   type WalletRow,
@@ -156,8 +155,6 @@ export function AddMoneyFlow({
   const reading = services.useReading()
   // This device's quick tips as last read (`settleReading`).
   const known = useSettledReading(reading)
-  /** What the tip bar can tip with, when this page knows it. */
-  const tipBalance = services.useTipBalance?.() ?? null
   const entry = need ? 'tip' : 'balance'
   const [step, setStep] = useState<Step>({ at: 'checking' })
   const [facts, setFacts] = useState<ChainFacts | null>(null)
@@ -438,36 +435,33 @@ export function AddMoneyFlow({
       reading.address !== sender.address
     )
       return
-    // This device's quick tips as last read: a read in progress changes
-    // nothing, a completed one wins (`settleReading`).
+    // Quick tips are claimed only from a completed read of this device
+    // that lists the new key (`readKeyState`); else nothing is said of them.
     const device = known ?? reading
-    const key = step.publicKey ? sentKeyState(device, step.publicKey) : 'off'
+    const key = step.publicKey ? readKeyState(device, step.publicKey) : 'off'
     if (key === 'waiting' && !step.keyLate) return
     finished.current = true
     left.current = true
     holdPresses(SELF_CLOSE_HOLD_MS, { keyboard: true })
     close()
     // Ready to tip only when this device tips and the balance covers the
-    // tip; otherwise the tip it still cannot cover.
-    // The bar's own figure when known, so the two agree.
+    // tip; otherwise the tip it still cannot cover. The figure is this
+    // sheet's own reading, after this deposit (the tip bar also takes off
+    // this browser's tips not yet answered, so the two can differ by those).
     const spendable =
-      tipBalance?.cents ??
-      (reading.priceUsd !== null
+      reading.priceUsd !== null
         ? baseUnitsToCents(BigInt(reading.available), reading.priceUsd)
-        : null)
+        : null
     const covered =
       need !== null && spendable !== null ? spendable >= need.cents : null
     showToast({
       ...addedToast(formatMoney(step.request.cents), {
-        quickTips:
-          key === 'on' && step.until
-            ? { until: step.until }
-            : // "Not on yet" only where no key works here: an earlier key
-              // that still tips, or a device not read, is never said off.
-              key === 'waiting' && noKeyWorks(device)
-              ? 'not-on-yet'
-              : null,
-        ready: covered === true && (key === 'on' || device.device === 'ready'),
+        quickTips: key === 'on' && step.until ? { until: step.until } : null,
+        // With quick tips, only when the new key is on; money only, when a
+        // completed read says this device tips.
+        ready:
+          covered === true &&
+          (key === 'on' || (!step.publicKey && device.device === 'ready')),
         short:
           covered === false && need
             ? formatMoney(need.cents, { short: true })
@@ -475,7 +469,7 @@ export function AddMoneyFlow({
       }),
       tone: 'done',
     })
-  }, [entry, step, reading, known, receipt, close, need, tipBalance])
+  }, [entry, step, reading, known, receipt, close, need])
   // Slow once, for the whole wait: from a tip the confirming line stays
   // through the receipt, so it is said once and never said again.
   const confirming =
@@ -646,17 +640,11 @@ export function AddMoneyFlow({
   const quickTipsText =
     step.at === 'added' && step.until && step.publicKey
       ? quickTipsLine(
-          known ? sentKeyState(known, step.publicKey) : 'waiting',
+          known ? readKeyState(known, step.publicKey) : 'waiting',
           step.until,
-          !step.keyLate || !known
-            ? 'waiting'
-            : noKeyWorks(known)
-              ? 'none-here'
-              : known.device === 'ready'
-                ? 'earlier-works'
-                : // Not read, not checked, or a read that failed right after
-                  // this browser stored and registered a key: not known.
-                  'unknown'
+          // After a while with no completed read that lists the new key:
+          // nothing is claimed.
+          step.keyLate ? 'unknown' : 'waiting'
         )
       : null
   let body: ReactNode = null
@@ -1028,15 +1016,5 @@ export function AddMoneyFlow({
       </div>
       <p className="qt-add__foot">{TESTNET_FOOT}</p>
     </div>
-  )
-}
-
-/** No key works on this device, and one could: "not on yet" is true. A
- * browser that can never keep a key is told so instead. */
-function noKeyWorks(reading: Reading): boolean {
-  return (
-    noWorkingKey(reading) &&
-    reading.device !== 'storage-unavailable' &&
-    reading.device !== 'unprotected'
   )
 }

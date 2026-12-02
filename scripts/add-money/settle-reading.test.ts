@@ -3,7 +3,7 @@
  * replaces the value, a read in progress changes nothing.
  */
 import { describe, expect, it } from 'vitest'
-import { settleReading } from '@/lib/addMoney/devices'
+import { readKeyState, settleReading } from '@/lib/addMoney/devices'
 import type { DeviceKey, Reading } from '@/lib/addMoney/services'
 
 const key = (keyId: number, revoked = false): DeviceKey => ({
@@ -77,5 +77,48 @@ describe('a completed read replaces the value', () => {
       deviceKeyId: null,
     })
     expect(settleReading(last, next)).toBe(next)
+  })
+})
+
+describe('settling, at its edges', () => {
+  it('a wallet still loading for the same reader is not another reader', () => {
+    const last = reading()
+    const next = reading({ address: null, device: null, deviceKeyId: null })
+    expect(settleReading(last, next).device).toBe('ready')
+  })
+
+  it('takes whether a key is turned off or replaced from the newest list', () => {
+    const last = reading()
+    const next = reading({
+      keys: [{ ...key(7, true), retired: true }],
+      device: null,
+      deviceKeyId: null,
+    })
+    const settled = settleReading(last, next)
+    expect(settled.keys[0]).toMatchObject({
+      keyId: 7,
+      revoked: true,
+      retired: true,
+    })
+  })
+})
+
+describe('what a sheet may say of the new key', () => {
+  const sent = key(8).publicKey!
+
+  it('only from a completed read that lists it', () => {
+    // Held here and on chain, but this device's read has not finished.
+    expect(
+      readKeyState(
+        reading({ keys: [key(7), key(8)], device: null, deviceKeyId: null }),
+        sent
+      )
+    ).toBe('waiting')
+    // A completed read from before the key was listed.
+    expect(readKeyState(reading(), sent)).toBe('waiting')
+    // A completed read that lists it.
+    expect(
+      readKeyState(reading({ keys: [key(7), key(8)], deviceKeyId: 8 }), sent)
+    ).toBe('on')
   })
 })

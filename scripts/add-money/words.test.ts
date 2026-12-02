@@ -234,9 +234,6 @@ describe('the toast when money added from a tip is in', () => {
     expect(toast({ quickTips: null, ready: false, short: null })).toBe(
       'No tip was sent.'
     )
-    expect(toast({ quickTips: 'not-on-yet', ready: false, short: null })).toBe(
-      'Quick tips are not on for this device yet. No tip was sent.'
-    )
   })
 
   it('never says Ready to tip when the balance cannot cover the tip', () => {
@@ -270,7 +267,6 @@ describe('words after a signature', () => {
     expect(rest).not.toMatch(/nothing was sent/i)
     const states: Parameters<typeof addedToast>[1][] = [
       { quickTips: { until: 'U' }, ready: true, short: null },
-      { quickTips: 'not-on-yet', ready: false, short: null },
       { quickTips: null, ready: true, short: null },
       { quickTips: null, ready: false, short: '$5' },
       { quickTips: null, ready: false, short: null },

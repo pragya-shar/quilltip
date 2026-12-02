@@ -61,9 +61,9 @@ export const NOTHING_SET_UP = 'Nothing was set up, and nothing was sent.'
 export function addedToast(
   amount: string,
   state: {
-    /** With quick tips: on until a time, or not on for this device yet
-     * (no key works here after a while). Null: nothing to say of them. */
-    quickTips: { until: string } | 'not-on-yet' | null
+    /** With quick tips, on until a time, from a completed read of this
+     * device that lists the new key. Null: nothing is said of them. */
+    quickTips: { until: string } | null
     /** This device can tip now and the balance covers the tip. */
     ready: boolean
     /** The tip the balance still cannot cover, as shown ("$5"). */
@@ -71,16 +71,10 @@ export function addedToast(
   }
 ): { title: string; description: string } {
   const parts: string[] = []
-  if (state.quickTips === 'not-on-yet')
-    parts.push('Quick tips are not on for this device yet.')
-  else if (state.quickTips)
+  if (state.quickTips)
     parts.push(`Quick tips are on until ${state.quickTips.until}.`)
   if (state.short) parts.push(`Still not enough to tip ${state.short}.`)
-  else if (
-    state.ready &&
-    !(state.quickTips && state.quickTips !== 'not-on-yet')
-  )
-    parts.push('Ready to tip.')
+  else if (state.ready && !state.quickTips) parts.push('Ready to tip.')
   parts.push('No tip was sent.')
   return { title: `${amount} added`, description: parts.join(' ') }
 }
@@ -90,20 +84,14 @@ export function quickTipsLine(
   state: 'on' | 'off' | 'waiting',
   until: string,
   /**
-   * While the new key is not this device's yet: `waiting` for a while;
-   * then, after a while, what is true of this device now: no key works
-   * here (`none-here`), an earlier key still tips (`earlier-works`), or it
-   * is not known (`unknown`: nothing is claimed).
+   * While no completed read of this device lists the new key: `waiting`
+   * for a while, then `unknown` (nothing is claimed).
    */
-  after: 'waiting' | 'none-here' | 'earlier-works' | 'unknown' = 'waiting'
+  after: 'waiting' | 'unknown' = 'waiting'
 ): string {
   if (state === 'on') return `Quick tips are on for this device until ${until}.`
   // Off: stopped or replaced, whether at once or after it was on.
   if (state === 'off') return 'Quick tips are not on for this device.'
-  if (after === 'none-here')
-    return 'Quick tips are not on for this device yet. Balance shows when they are.'
-  if (after === 'earlier-works')
-    return "Quick tips are on with this device's earlier approval."
   if (after === 'unknown') return 'Balance shows quick tips once they are on.'
   return 'Quick tips turn on for this device in a moment.'
 }

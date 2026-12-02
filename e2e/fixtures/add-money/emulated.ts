@@ -36,7 +36,6 @@
  * deposit, or another reader signing in here).
  */
 import type { DeviceKind } from '../../../lib/addMoney/plan'
-import { formatMoney } from '../../../lib/payments/money'
 import {
   StepError,
   type AddMoneyServices,
@@ -104,7 +103,8 @@ declare global {
       answerPoll: () => void
       blinkDevice: (ms: number) => void
       turnOffNewest: () => void
-      /** What the tip bar can tip with, in cents; null: not known here. */
+      /** What the tip bar shows, lagging behind (the sheet reads its own
+       * balance, so this changes nothing there). */
       tipBalance: (cents: number | null) => void
       move: (stroops: number, reader?: 'same' | 'other') => void
     }
@@ -225,14 +225,6 @@ function useReceipt(txHash: string | null): DepositReceipt | null | undefined {
   const receipt = receipts.get(txHash) ?? null
   return receipt && receipt.address === r.address ? receipt : null
 }
-/** The tip bar's figure, when a test sets one. */
-let tipBalanceCents: number | null = null
-function useTipBalance() {
-  useSyncExternalStore(subscribe, readingNow)
-  return tipBalanceCents === null
-    ? null
-    : { cents: tipBalanceCents, display: formatMoney(tipBalanceCents) }
-}
 /** Confirmed requests the index has not applied yet (`withhold`). */
 const withheld: Array<() => void> = []
 /** Confirmations held back (`holdPoll`). */
@@ -268,8 +260,8 @@ window.__chain = {
         : {}),
     })
   },
-  tipBalance(cents) {
-    tipBalanceCents = cents
+  // The sheet reads its own balance: what the bar shows changes nothing.
+  tipBalance() {
     set({})
   },
   /** This device's read runs again (the index moved): not known for `ms`. */
@@ -350,7 +342,6 @@ export const emulatedServices: AddMoneyServices = {
   signer: 'wallet',
   useReading: () => useSyncExternalStore(subscribe, readingNow),
   useDepositReceipt: useReceipt,
-  useTipBalance,
   async facts() {
     await pause(150)
     // The deployed testnet contract's limits (config(), read 2026-11-28):
