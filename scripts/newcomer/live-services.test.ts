@@ -885,8 +885,18 @@ describe('the signed-in account, on every load', () => {
       expect({
         quiet: await renewQuietly(live),
         asks: grantKeyCalls(c).length,
+        renewOnly: (
+          (grantKeyCalls(c)[0] as unknown[] | undefined)?.[1] as
+            | { renewOnly?: boolean }
+            | undefined
+        )?.renewOnly,
         bar: firstTip.get(),
-      }).toEqual({ quiet: 'not-renewed', asks: 1, bar: before })
+      }).toEqual({
+        quiet: 'not-renewed',
+        asks: 1,
+        renewOnly: true,
+        bar: before,
+      })
     })
 
     it('a renewal only, with no key here that can prove it: nothing is asked or sent, and no key is made', async () => {
