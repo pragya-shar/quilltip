@@ -23,7 +23,7 @@ import {
 } from '@/lib/drafts/session'
 import { CONVEX_MUTATION_TIMEOUT_MS } from '@/lib/convexMutationWithTimeout'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
-import { isLeaving, whenStayed } from '@/shell/address'
+import { isLeaving, whenSettled } from '@/shell/address'
 import { replaceAddressInView } from '@/shell/renameAddress'
 import { makeAccountPort } from './accountPort'
 
@@ -150,14 +150,14 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   // signing in later is passed on below, never a second session for the
   // same draft (two sessions would each create the draft in the account).
   const openedFor = useRef<string | null>(null)
-  const [stayed, setStayed] = useState(0)
+  const [settled, setSettled] = useState(0)
   useEffect(() => {
     if (auth.loading || openedFor.current === addressKey) return
-    // A navigation away began before the signed-in state was known (Back,
-    // a link): the address bar may already name the entry the person is
-    // going to. Open only if they stay.
+    // A navigation is under way (Back, a link): the address bar may name
+    // the entry the person is going to, not this page. Open when it ends,
+    // if this page is still drawn: it was cancelled, or it arrived here.
     if (isLeaving()) {
-      whenStayed(() => setStayed((n) => n + 1))
+      whenSettled(() => setSettled((n) => n + 1))
       return
     }
     openedFor.current = addressKey
@@ -197,7 +197,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     }
     // Opens once per address; sign-in and sign-out are passed on below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [addressKey, auth.loading, stayed])
+  }, [addressKey, auth.loading, settled])
 
   // Sign-in and sign-out while the draft is open. Signing out stores the
   // draft on this device at once.

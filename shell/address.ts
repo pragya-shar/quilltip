@@ -32,6 +32,8 @@ let leaving = false
 
 /** A rename skipped while leaving, made if the person stays. */
 let onStayed: (() => void) | null = null
+/** The editor's first open, waiting for the navigation to end. */
+let onSettled: (() => void) | null = null
 
 /**
  * Notes that the person is leaving this page; `href` is where to, when
@@ -62,21 +64,27 @@ export function noteLeaving(href?: string) {
 export function settleLeaving({ stayed = false }: { stayed?: boolean } = {}) {
   leaving = false
   const run = onStayed
-  onStayed = null
+  const then = onSettled
+  onStayed = onSettled = null
   // After the router has handled the event that ended the navigation.
   if (stayed && run) window.setTimeout(run, 0)
+  if (then) window.setTimeout(then, 0)
 }
 
 /** Whether a navigation away is under way (see `leaving`). */
 export const isLeaving = () => leaving
 
-/**
- * Keeps what to do if the person stays, for `settleLeaving`: the editor's
- * open while it waits, then a rename skipped while leaving. The latest wins;
- * the editor renames only after it opened.
- */
+/** Keeps a rename skipped while leaving, made if the person stays. */
 export function whenStayed(run: () => void) {
   onStayed = run
+}
+
+/**
+ * Runs `run` once the navigation under way ends, on this page or another.
+ * The editor's first open waits with it (hooks/write/useDraft.ts).
+ */
+export function whenSettled(run: () => void) {
+  onSettled = run
 }
 
 /** The shell is to see `pathname` as the same page view. */

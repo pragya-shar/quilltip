@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 /**
- * The editor opens its draft once the signed-in state is known. If the
- * person has begun to leave by then (Back, a link), the address bar may
- * already name the entry they are going to, so the editor opens nothing
- * unless they stay.
+ * The editor opens its draft once the signed-in state is known. If a
+ * navigation is under way by then (Back, a link), the address bar may name
+ * the entry the person is going to, so the editor waits for it to end: it
+ * opens nothing if its page is gone, and opens the draft if its page is
+ * still drawn (the navigation was cancelled, or it arrived here).
  */
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -85,10 +86,23 @@ describe('the editor’s first open', () => {
     await draw({ loading: false, userId: null })
     await settled()
     expect(open).not.toHaveBeenCalled()
-    // The navigation arrives at the other page.
+    // The navigation arrives at the other page: this one is gone.
+    await act(async () => root?.unmount())
+    root = null
     settleLeaving()
     await settled()
     expect(open).not.toHaveBeenCalled()
+  })
+
+  it('opens the draft when the navigation arrives at this page', async () => {
+    // Drawn by a Back while the flag of the page left is still set.
+    noteLeaving()
+    await draw({ loading: false, userId: null })
+    await settled()
+    expect(open).not.toHaveBeenCalled()
+    settleLeaving()
+    await settled()
+    expect(open).toHaveBeenCalledTimes(1)
   })
 
   it('opens the draft when the navigation ends on this page', async () => {
