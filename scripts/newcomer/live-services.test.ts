@@ -1085,6 +1085,17 @@ describe('the signed-in account, on every load', () => {
       expect(grantKeyCalls(c).length).toBe(1)
     })
 
+    it('a token the deployment refuses (401): the request is asked again, never taken as no answer', async () => {
+      const { live } = await renewalSetup([[OLD, 1]])
+      const posted = vi.mocked(fetch)
+      posted.mockImplementationOnce(
+        async () => new Response('Unauthenticated', { status: 401 })
+      )
+      expect(await live.registerGiftKey({ renewOnly: true })).toEqual({
+        ok: 'pending',
+      })
+    })
+
     it('a key request over HTTP carries its own time limit', async () => {
       const { live } = await renewalSetup([[OLD, 1]])
       const posted = vi.mocked(fetch)

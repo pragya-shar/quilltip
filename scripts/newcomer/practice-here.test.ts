@@ -993,6 +993,33 @@ describe('the practice key kept live out of sight', () => {
     }).toEqual({ markIsM: true, asks: 2 })
   })
 
+  it('a late answer kept for its reader answers no ask once another reader is signed in', async () => {
+    let now = 'reader-n'
+    let land!: (answer: GiftKeyResult) => void
+    const services = {
+      account: () => now,
+      registerGiftKey: vi
+        .fn<() => Promise<GiftKeyResult>>()
+        .mockImplementationOnce(() => new Promise((r) => (land = r)))
+        .mockResolvedValue({ ok: true }),
+    }
+    await practiceHereAfterSignIn(services, fakeClock(true)).run({
+      user: 'reader-n',
+    })
+    // It lands while reader N is signed in: kept for their next ask.
+    land({ ok: true })
+    await tick()
+    // Reader O signs in; a press still names reader N.
+    now = 'reader-o'
+    opening('p1')
+    await tipFromPracticeHere(intent, services, {
+      id: 'p1',
+      user: 'reader-n',
+      clock: fakeClock(),
+    })
+    expect(services.registerGiftKey).toHaveBeenCalledTimes(2)
+  })
+
   it("sign-out clears the key requests still out and the quiet renewal's stored starts", async () => {
     let land!: (answer: GiftKeyResult) => void
     const services = {
@@ -1024,9 +1051,8 @@ describe('the practice key kept live out of sight', () => {
 })
 
 describe('a press past the renewal window: a passkey sign-in, not a dead end', () => {
-  it("a press refused for its session (sign in again) opens the passkey sign-in, with this phone's key at its end", async () => {
+  it("a press refused for its session (sign in again) opens the first tip's sheet on its renewal view", async () => {
     const open = vi.spyOn(sheetStack, 'open').mockReturnValue(true)
-    const { knownSheet } = await import('@/shell/sheetStack')
     const services = {
       account,
       registerGiftKey: vi.fn(
@@ -1041,17 +1067,14 @@ describe('a press past the renewal window: a passkey sign-in, not a dead end', (
       id: 'p1',
       clock: fakeClock(),
     })
-    const { SIGN_IN_SHEET } = await import('@/shell/signIn')
     expect({
-      known: knownSheet(SIGN_IN_SHEET),
       opened: open.mock.calls.map((c) => [
         c[0],
-        (c[1] as { mode?: string } | undefined)?.mode,
+        (c[1] as { refused?: string } | undefined)?.refused,
       ]),
       bar: firstTip.get().phase,
     }).toEqual({
-      known: true,
-      opened: [[SIGN_IN_SHEET, 'sign-in']],
+      opened: [['first-tip', 'sign-in-again']],
       bar: 'refused',
     })
   })
