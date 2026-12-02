@@ -99,7 +99,11 @@ vi.mock('@/lib/addMoney/deviceKey', () => ({
   deviceKeyStore: () => ({
     list: async () => held.keys,
     forget: async () => {},
-    getByPublicKey: async () => null,
+    // A key held here can sign (a renewal's proof).
+    getByPublicKey: async (_scope: unknown, publicKey: string) =>
+      held.keys.some((k) => k.info.publicKey === publicKey)
+        ? { info: { publicKey }, sign: async () => new Uint8Array(64) }
+        : null,
   }),
   deviceKeyFor: vi.fn(async () => ({
     publicKey: 'ab'.repeat(32),
@@ -140,7 +144,12 @@ function convexWith(answers: { grantFirst: () => Promise<unknown> }) {
       return myPasskey()
     }),
     action: vi.fn(async () => answers.grantFirst()),
-    mutation: vi.fn(async () => ({})),
+    // The renewal's one-time value; other mutations answer nothing.
+    mutation: vi.fn(async (fn: unknown) =>
+      getFunctionName(fn as never) === 'practiceStore:renewalChallenge'
+        ? { nonce: 'n1' }
+        : {}
+    ),
     watchQuery: vi.fn(() => ({
       onUpdate(cb: () => void) {
         watchers.add(cb)
@@ -633,7 +642,7 @@ describe('the signed-in account, on every load', () => {
       balanceSession = null
     })
 
-    it('another reader signs in while its new key is made: no renewal challenge and nothing sent', async () => {
+    it('another reader signs in while its new key is made (after the one-time value): nothing is signed or sent', async () => {
       const { live, c, paymentsStore, deviceKeyFor } = await keyed()
       vi.mocked(deviceKeyFor).mockImplementationOnce(async () => {
         paymentsStore.setSession('user-b|s2')
@@ -644,7 +653,7 @@ describe('the signed-in account, on every load', () => {
         answer,
         mutations: c.convex.mutation.mock.calls.length,
         actions: c.convex.action.mock.calls.length,
-      }).toEqual({ answer: { ok: 'pending' }, mutations: 0, actions: 0 })
+      }).toEqual({ answer: { ok: 'pending' }, mutations: 1, actions: 0 })
     })
 
     it('another reader signs in while the renewal asks for its one-time value: no key registration is sent', async () => {
@@ -658,6 +667,108 @@ describe('the signed-in account, on every load', () => {
         answer,
         actions: c.convex.action.mock.calls.length,
       }).toEqual({ answer: { ok: 'pending' }, actions: 0 })
+    })
+  })
+
+  describe("the practice key's renewal", () => {
+    const OLD = 'aa'.repeat(32)
+    const NEWEST = 'bb'.repeat(32)
+    /** Reader A signed in, this browser holding `keys`, the account
+     * listing them as granted with these ids. */
+    async function renewalSetup(keys: [string, number][]) {
+      const m = await load()
+      const { paymentsStore } = await import('@/lib/payments/store')
+      paymentsStore.setSession('user-a|s1')
+      held.keys = keys.map(([publicKey]) => ({ info: { publicKey } }))
+      balanceSession = {
+        devices: keys.map(([publicKey, keyId]) => ({
+          keyId,
+          publicKey,
+          granted: true,
+          revoked: false,
+          validUntilLedger: 1060,
+        })),
+        ledger: { sequence: 1000, closedAt: Date.now() },
+      }
+      const c = convexWith({ grantFirst: async () => ({}) })
+      m.joinLiveServices({ convex: c.convex as never })
+      const { deviceKeyFor } = await import('@/lib/addMoney/deviceKey')
+      vi.mocked(deviceKeyFor).mockClear()
+      return { m, c, live: m.liveServices(), paymentsStore, deviceKeyFor }
+    }
+    const grantKeyCalls = (c: ReturnType<typeof convexWith>) =>
+      c.convex.action.mock.calls.filter(
+        (call) =>
+          getFunctionName((call as unknown[])[0] as never) ===
+          'practice:grantKey'
+      )
+    afterEach(() => {
+      held.keys = []
+      balanceSession = null
+    })
+
+    it('renews the newest key held here, never the older one a renewal already replaced', async () => {
+      const { c, live } = await renewalSetup([
+        [OLD, 1],
+        [NEWEST, 2],
+      ])
+      const answer = await live.registerGiftKey({ renewOnly: true })
+      const [call] = grantKeyCalls(c)
+      expect({
+        answer,
+        replaces: (
+          (call as unknown[] | undefined)?.[1] as
+            | { renewal?: { replaces: number } }
+            | undefined
+        )?.renewal?.replaces,
+        held: await live.giftKey(),
+      }).toEqual({
+        answer: { ok: true },
+        replaces: 2,
+        held: { held: true, endsAt: expect.any(Number) },
+      })
+    })
+
+    it('a renewal only, with no key here that can prove it: nothing is asked or sent, and no key is made', async () => {
+      // The account lists the key, but this browser no longer holds it.
+      const { c, live, deviceKeyFor } = await renewalSetup([[OLD, 1]])
+      held.keys = []
+      const answer = await live.registerGiftKey({ renewOnly: true })
+      expect({
+        answer,
+        mutations: c.convex.mutation.mock.calls.length,
+        grantKey: grantKeyCalls(c).length,
+        keysMade: vi.mocked(deviceKeyFor).mock.calls.length,
+      }).toEqual({
+        answer: { ok: false, reason: 'refused' },
+        mutations: 0,
+        grantKey: 0,
+        keysMade: 0,
+      })
+    })
+
+    it('a renewal only whose proof cannot be made (no one-time value came): no key request is sent', async () => {
+      const { c, live } = await renewalSetup([[OLD, 1]])
+      c.convex.mutation.mockImplementation(async () => ({}))
+      const answer = await live.registerGiftKey({ renewOnly: true })
+      expect({ answer, grantKey: grantKeyCalls(c).length }).toEqual({
+        answer: { ok: false, reason: 'refused' },
+        grantKey: 0,
+      })
+    })
+
+    it('a renewal the server cannot take now (its one-time value refused): no new key is made', async () => {
+      const { c, live, deviceKeyFor } = await renewalSetup([[OLD, 1]])
+      c.convex.mutation.mockImplementation(async () => {
+        throw Object.assign(new Error('paused'), {
+          data: { code: 'PRACTICE_PAUSED', message: 'paused' },
+        })
+      })
+      await live.registerGiftKey({ renewOnly: true }).catch(() => {})
+      expect({
+        keysMade: vi.mocked(deviceKeyFor).mock.calls.length,
+        grantKey: grantKeyCalls(c).length,
+      }).toEqual({ keysMade: 0, grantKey: 0 })
     })
   })
 
