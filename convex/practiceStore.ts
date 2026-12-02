@@ -9,7 +9,8 @@
  *   count: a granted key of this account that ends within a day, or ended at
  *   most `PRACTICE_KEY_DAYS` ago, renewed once, proven by that key's
  *   signature over the new key and a fresh challenge
- *   (`lib/balance/renewal.ts`);
+ *   (`lib/balance/renewal.ts`), while a passkey that controls the account
+ *   was used at most `RENEWAL_PASSKEY_DAYS` ago;
  * - a daily treasury budget: practice money committed today (pending and
  *   sent grants) plus this grant may not pass `dailyBudgetStroops`;
  * - per user, `PER_USER_PER_HOUR` and `PER_USER_PER_DAY` calls that pass
@@ -42,7 +43,12 @@ import { renewalMessage } from '../lib/balance/renewal'
 import { verifyEd25519 } from './lib/chain/voucher'
 import { readChainEnv } from './lib/chain/env'
 import { tokensFor } from './lib/practiceTokens'
-import { GRANT_FEE_COMMIT, feeBudgetAllows } from './lib/practiceConfig'
+import {
+  GRANT_FEE_COMMIT,
+  feeBudgetAllows,
+  keyDaysInForce,
+} from './lib/practiceConfig'
+import { MAX_KEY_DAYS, RENEWAL_PASSKEY_DAYS } from './lib/practiceKeyDays'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import {
   addDayFees,
@@ -159,6 +165,31 @@ async function passkeySessionCredential(
   return credential.credentialId
 }
 
+/**
+ * Whether a passkey that controls the reader's account was last used at most
+ * `RENEWAL_PASSKEY_DAYS` ago, by `lastUsedAt` (set at the passkey's
+ * registration and moved by each sign-in with it, `passkeys.recordSignIn`;
+ * a renewal never moves it). With several such passkeys, the newest use of
+ * any of them counts. No such passkey reads as not recent.
+ */
+async function passkeyUsedRecently(
+  ctx: QueryCtx,
+  o: { userId: Id<'users'>; reader: string; passphrase: string; now: number }
+): Promise<boolean> {
+  const last = (
+    await ctx.db
+      .query('passkeyCredentials')
+      .withIndex('by_user', (q) => q.eq('userId', o.userId))
+      .collect()
+  )
+    .filter(
+      (c) =>
+        c.account?.contractId === o.reader && c.account.network === o.passphrase
+    )
+    .reduce((n, c) => Math.max(n, c.lastUsedAt), -Infinity)
+  return o.now - last <= RENEWAL_PASSKEY_DAYS * DAY_MS
+}
+
 /** A granted key is raised only with this many ledgers (about 5 minutes) left. */
 export const RAISE_MARGIN_LEDGERS = 60
 
@@ -205,6 +236,36 @@ export const KEYS_PER_DAY = 2
  * a grant fee per UTC day: a gift and two new keys, or renewals in their place.
  */
 export const LATER_FEES_PER_DAY = 3
+
+/**
+ * The practice limits this code runs with, numbers only: an operator reads
+ * them to see which limits are in force (`npx convex run
+ * practiceStore:limits`). Internal; it reads no row and returns no setting
+ * other than the resolved key life.
+ * - `maxKeyDays`: the cap on a granted key's life (`MAX_KEY_DAYS`);
+ * - `keyDays`: the key life in force (`PRACTICE_KEY_DAYS`, or the cap when
+ *   unset), null when that setting is invalid;
+ * - `renewalPasskeyDays`: how long after the last passkey use a key renews
+ *   silently (`RENEWAL_PASSKEY_DAYS`);
+ * - `keysPerDay`: new keys for new phones per reader per UTC day;
+ * - `laterFeesPerDay`: later grants that commit a fee per reader per UTC day.
+ */
+export const limits = internalQuery({
+  args: {},
+  handler: async (): Promise<{
+    maxKeyDays: number
+    keyDays: number | null
+    renewalPasskeyDays: number
+    keysPerDay: number
+    laterFeesPerDay: number
+  }> => ({
+    maxKeyDays: MAX_KEY_DAYS,
+    keyDays: keyDaysInForce(),
+    renewalPasskeyDays: RENEWAL_PASSKEY_DAYS,
+    keysPerDay: KEYS_PER_DAY,
+    laterFeesPerDay: LATER_FEES_PER_DAY,
+  }),
+})
 /** A granted key this close to its end (about a day) may be renewed. */
 export const RENEW_WITHIN_LEDGERS = DAY_LEDGERS
 const HOUR_MS = 60 * 60_000
@@ -602,6 +663,10 @@ export const reserve = internalMutation({
         // A failed proof is answered without throwing, so the used
         // challenge stays used.
         if (proven === null) return { refused: 'PRACTICE_RENEWAL_INVALID' }
+        // A silent renewal also needs a recent passkey use: the reader
+        // confirms with the passkey at least every `RENEWAL_PASSKEY_DAYS`.
+        // Past it the request is not a renewal; after a passkey sign-in the
+        // same request renews again.
         if (
           (await renewable(
             ctx,
@@ -611,14 +676,21 @@ export const reserve = internalMutation({
             args.now,
             args.keyDays
           )) &&
-          !mine.some((g) => g.replaces === proven)
+          !mine.some((g) => g.replaces === proven) &&
+          (await passkeyUsedRecently(ctx, {
+            userId: args.userId,
+            reader,
+            passphrase: args.passphrase,
+            now: args.now,
+          }))
         ) {
           renews = proven
         }
       }
       // Only a renewal: a request that is not a proven renewal of a
-      // renewable key (no proof, a key already replaced, not due, or ended
-      // more than `keyDays` ago) is refused here, before any count, fee or
+      // renewable key (no proof, a key already replaced, not due, ended
+      // more than `keyDays` ago, or no passkey use within
+      // `RENEWAL_PASSKEY_DAYS`) is refused here, before any count, fee or
       // rate window is used, and never becomes a new phone. Answered without
       // throwing, so the used challenge stays used.
       if (args.renewOnly && renews === null) {

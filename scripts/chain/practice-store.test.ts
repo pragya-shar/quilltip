@@ -19,7 +19,11 @@ import { matchPracticeGrant } from '../../convex/lib/chain/practiceMatch'
 import { readChainEnv } from '../../convex/lib/chain/env'
 import { tokensFor } from '../../convex/lib/practiceTokens'
 import { GRANT_FEE_CAP } from '../../convex/practice'
-import { LATER_FEES_PER_DAY } from '../../convex/practiceStore'
+import {
+  LATER_FEES_PER_DAY,
+  limits as limitsQuery,
+} from '../../convex/practiceStore'
+import { RENEWAL_PASSKEY_DAYS } from '../../convex/lib/practiceKeyDays'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const PASSPHRASE = 'Test SDF Network ; September 2015'
@@ -2083,6 +2087,194 @@ describe('a renewal is not a new phone', () => {
     expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.replaces).toBe(0)
   })
 
+  describe('a silent renewal needs a passkey use within RENEWAL_PASSKEY_DAYS', () => {
+    /** Every passkey of the user last used at `at`. */
+    const lastUse = (t: T, id: Id<'users'>, at: number) =>
+      t.run(async (ctx) => {
+        for (const c of await ctx.db
+          .query('passkeyCredentials')
+          .filter((q) => q.eq(q.field('userId'), id))
+          .collect()) {
+          await ctx.db.patch(c._id, { lastUsedAt: at })
+        }
+      })
+    /** A renewal of key 0 with no session (nothing moves the passkey's use). */
+    const renewal = async (
+      t: T,
+      id: Id<'users'>,
+      old: Keypair,
+      o: { renewOnly?: boolean } = {}
+    ) => {
+      const d = device()
+      return reserve(t, {
+        ...args(id, { kind: 'key', devicePublicKey: d }),
+        renewal: await proof(t, id, old, d),
+        ...(o.renewOnly ? { renewOnly: true } : {}),
+        sessionId: undefined,
+      })
+    }
+    const replaces = async (t: T, r: { grantId: Id<'practiceGrants'> }) =>
+      (await t.run((ctx) => ctx.db.get(r.grantId)))?.replaces
+
+    it('the bound is 30 days', () => {
+      expect(RENEWAL_PASSKEY_DAYS).toBe(30)
+    })
+
+    it.each([
+      ['29 days ago', NOW - 29 * DAY],
+      ['exactly 30 days ago', NOW - 30 * DAY],
+    ] as const)(
+      'a passkey last used %s: the old key alone renews',
+      async (_name, at) => {
+        const t = convexTest(schema, modules)
+        const { id, old } = await withOldKey(t)
+        await lastUse(t, id, at)
+        expect(
+          await replaces(t, await renewal(t, id, old, { renewOnly: true }))
+        ).toBe(0)
+      }
+    )
+
+    it.each([
+      ['one millisecond past 30 days', NOW - 30 * DAY - 1],
+      ['31 days ago', NOW - 31 * DAY],
+    ] as const)(
+      'a passkey last used %s: PRACTICE_NOT_RENEWABLE with renewOnly; without it the passkey is needed',
+      async (_name, at) => {
+        const t = convexTest(schema, modules)
+        const { id, old } = await withOldKey(t)
+        await lastUse(t, id, at)
+        expect(await code(renewal(t, id, old, { renewOnly: true }))).toBe(
+          'PRACTICE_NOT_RENEWABLE'
+        )
+        // Without renewOnly it is a new phone: no passkey session, so the
+        // reader is asked to sign in with the passkey.
+        expect(await code(renewal(t, id, old))).toBe('SIGN_IN_AGAIN')
+        // A passkey sign-in (a session the passkey just made) moves the
+        // passkey's use, so the same renewal then renews.
+        const d = device()
+        const r = await reserve(t, {
+          ...args(id, { kind: 'key', devicePublicKey: d }),
+          renewal: await proof(t, id, old, d),
+          renewOnly: true,
+        })
+        expect(await replaces(t, r)).toBe(0)
+      }
+    )
+
+    it("a renewal does not move the passkey's last use, so it never extends the 30 days", async () => {
+      const t = convexTest(schema, modules)
+      const { id, old } = await withOldKey(t)
+      await lastUse(t, id, NOW - 29 * DAY)
+      expect(
+        await replaces(t, await renewal(t, id, old, { renewOnly: true }))
+      ).toBe(0)
+      const uses = await t.run(async (ctx) =>
+        (
+          await ctx.db
+            .query('passkeyCredentials')
+            .filter((q) => q.eq(q.field('userId'), id))
+            .collect()
+        ).map((c) => c.lastUsedAt)
+      )
+      expect(uses).toEqual([NOW - 29 * DAY])
+    })
+
+    it("with several passkeys of the reader's account, the newest use counts", async () => {
+      const t = convexTest(schema, modules)
+      const { id, old } = await withOldKey(t)
+      await lastUse(t, id, NOW - 40 * DAY)
+      await t.run(async (ctx) => {
+        const c = (await ctx.db
+          .query('passkeyCredentials')
+          .filter((q) => q.eq(q.field('userId'), id))
+          .first())!
+        const { _id, _creationTime, ...row } = c
+        void _id
+        void _creationTime
+        await ctx.db.insert('passkeyCredentials', {
+          ...row,
+          credentialId: `${row.credentialId}-2`,
+          lastUsedAt: NOW - 5 * DAY,
+        })
+      })
+      expect(
+        await replaces(t, await renewal(t, id, old, { renewOnly: true }))
+      ).toBe(0)
+    })
+  })
+
+  describe('only a passkey that controls this reader on this network counts', () => {
+    /** A second passkey row of the user, recent, changed by `change`. */
+    const otherRow = (t: T, id: Id<'users'>, change: 'address' | 'network') =>
+      t.run(async (ctx) => {
+        const c = (await ctx.db
+          .query('passkeyCredentials')
+          .filter((q) => q.eq(q.field('userId'), id))
+          .first())!
+        const { _id, _creationTime, ...row } = c
+        void _id
+        void _creationTime
+        await ctx.db.insert('passkeyCredentials', {
+          ...row,
+          credentialId: `${row.credentialId}-${change}`,
+          lastUsedAt: NOW - 5 * DAY,
+          account: {
+            ...row.account!,
+            ...(change === 'address'
+              ? { contractId: `C${'Z'.repeat(55)}` }
+              : { network: 'Public Global Stellar Network ; September 2015' }),
+          },
+        })
+      })
+    const renewOnlyNow = async (t: T, id: Id<'users'>, old: Keypair) => {
+      const d = device()
+      return code(
+        reserve(t, {
+          ...args(id, { kind: 'key', devicePublicKey: d }),
+          renewal: await proof(t, id, old, d),
+          renewOnly: true,
+          sessionId: undefined,
+        })
+      )
+    }
+    const setUse = (t: T, id: Id<'users'>, at: number) =>
+      t.run(async (ctx) => {
+        for (const c of await ctx.db
+          .query('passkeyCredentials')
+          .filter((q) => q.eq(q.field('userId'), id))
+          .collect()) {
+          await ctx.db.patch(c._id, { lastUsedAt: at })
+        }
+      })
+
+    it.each(['address', 'network'] as const)(
+      "a recent passkey for another %s does not keep the reader's renewal silent",
+      async (change) => {
+        const t = convexTest(schema, modules)
+        const { id, old } = await withOldKey(t)
+        // The reader's own passkey: last used 40 days ago.
+        await setUse(t, id, NOW - 40 * DAY)
+        await otherRow(t, id, change)
+        expect(await renewOnlyNow(t, id, old)).toBe('PRACTICE_NOT_RENEWABLE')
+      }
+    )
+
+    it('a user with no passkey row: never a silent renewal', async () => {
+      const t = convexTest(schema, modules)
+      const { id, old } = await withOldKey(t)
+      await t.run(async (ctx) => {
+        for (const c of await ctx.db
+          .query('passkeyCredentials')
+          .filter((q) => q.eq(q.field('userId'), id))
+          .collect()) {
+          await ctx.db.delete(c._id)
+        }
+      })
+      expect(await renewOnlyNow(t, id, old)).toBe('PRACTICE_NOT_RENEWABLE')
+    })
+  })
+
   describe('renewOnly: a key the server cannot renew is refused, never a new phone', () => {
     /** What a refusal must leave untouched: grants, rate windows, fees. */
     const used = (t: T) =>
@@ -2842,5 +3034,45 @@ describe('a daily fee budget counts every grant that signs', () => {
       undefined
     )
     expect(await dayFee(t)).toBe('0')
+  })
+})
+
+describe('practiceStore.limits: the limits in force, for an operator', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('answers the constants and the key life in force, numbers only', async () => {
+    const t = convexTest(schema, modules)
+    vi.stubEnv('PRACTICE_KEY_DAYS', '')
+    expect(await t.query(internal.practiceStore.limits, {})).toEqual({
+      maxKeyDays: 7,
+      keyDays: 7,
+      renewalPasskeyDays: 30,
+      keysPerDay: 2,
+      laterFeesPerDay: LATER_FEES_PER_DAY,
+    })
+    vi.stubEnv('PRACTICE_KEY_DAYS', '2')
+    expect((await t.query(internal.practiceStore.limits, {})).keyDays).toBe(2)
+    // An invalid setting reads as null, never a throw.
+    vi.stubEnv('PRACTICE_KEY_DAYS', '9')
+    expect(
+      (await t.query(internal.practiceStore.limits, {})).keyDays
+    ).toBeNull()
+    vi.stubEnv('PRACTICE_KEY_DAYS', 'x')
+    expect(
+      (await t.query(internal.practiceStore.limits, {})).keyDays
+    ).toBeNull()
+  })
+
+  it('is internal, not public', () => {
+    const fn = limitsQuery as unknown as {
+      isQuery?: boolean
+      isInternal?: boolean
+      isPublic?: boolean
+    }
+    expect(fn.isQuery).toBe(true)
+    expect(fn.isInternal).toBe(true)
+    expect(fn.isPublic).toBeFalsy()
   })
 })
