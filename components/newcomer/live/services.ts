@@ -434,6 +434,10 @@ export function liveServices(): NewcomerServices {
 
     nearbyPhone: () => nearby,
 
+    readySignIn(credentialId) {
+      boundFlow(credentialId)
+    },
+
     signInAnyPasskey(): Promise<OpenedAccount> {
       const flow = anyFlow()
       // The system prompt: the first thing this call does.
