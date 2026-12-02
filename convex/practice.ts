@@ -1403,10 +1403,11 @@ export const reconcile = internalAction({
     for (const p of open) {
       if (!p.txHash) {
         if (now - p.updatedAt >= NO_HASH_AFTER_MS) {
+          // Not forced: a hash written since the read above means the send
+          // signed it meanwhile, and `fail` then leaves it to the next run.
           await ctx.runMutation(internal.practiceStore.fail, {
             grantId: p.grantId,
             error: 'PRACTICE_NOT_SIGNED',
-            force: true,
             now: Date.now(),
           })
         }

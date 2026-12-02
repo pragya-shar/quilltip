@@ -72,6 +72,10 @@ const alertAtSend = vi.hoisted(() => ({ on: false }))
 /** When on, the send's signed record carries no upper time bound. */
 const noTimeBound = vi.hoisted(() => ({ on: false }))
 /** Runs right after a reservation is written, before the send's own checks. */
+/** Runs inside `practiceStore.fail`, before its own read of the row. */
+const beforeFail = vi.hoisted(() => ({
+  run: null as null | ((ctx: { db: unknown }) => Promise<void>),
+}))
 const afterReserve = vi.hoisted(() => ({
   run: null as
     | null
@@ -91,8 +95,16 @@ vi.mock('../../convex/practiceStore', async (importOriginal) => {
   const realMarkSigned = (
     m.markSigned as { _handler: (...a: unknown[]) => unknown }
   )._handler
+  const realFail = (m.fail as { _handler: (...a: unknown[]) => unknown })
+    ._handler
   return {
     ...m,
+    fail: internalMutation({
+      handler: async (ctx, args: never) => {
+        await beforeFail.run?.(ctx as never)
+        return realFail(ctx, args) as never
+      },
+    }),
     markSigned: internalMutation({
       handler: async (ctx, args: { maxTime: number }) =>
         realMarkSigned(ctx, {
@@ -655,11 +667,14 @@ describe('a grant before the passkey account is deployed', () => {
     expect(node.sent).toHaveLength(1)
   })
 
-  it('a deploy that is not recorded within the wait closes the reservation and gives its amount back', async () => {
+  it('a deploy that is not recorded by the 41st check closes the reservation and gives its amount back', async () => {
     const { t, as } = await setup()
     await notDeployed(t, 'deploying')
     await first(as)
     const grantId = (await grants(t))[0]!._id
+    // The check before the last still waits.
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 40 })
+    expect((await grants(t))[0]!.status).toBe('pending')
     await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 41 })
     expect((await grants(t))[0]).toMatchObject({
       status: 'failed',
@@ -667,6 +682,33 @@ describe('a grant before the passkey account is deployed', () => {
     })
     expect(await given(t)).toEqual(['0'])
     expect(node.sent).toEqual([])
+  })
+
+  it('a hash written after the reconciler read the unsigned grant: the reconciler leaves it open', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t, 'deploying')
+    await first(as)
+    const grantId = (await grants(t))[0]!._id
+    // Unsigned for longer than the reconciler allows.
+    await t.run((ctx) =>
+      ctx.db.patch(grantId, { updatedAt: Date.now() - 601_000 })
+    )
+    // The send signs it between the reconciler's read and its close.
+    beforeFail.run = async (ctx) => {
+      const db = ctx.db as {
+        patch: (id: unknown, v: Record<string, unknown>) => Promise<void>
+      }
+      await db.patch(grantId, { txHash: 'signed-after-the-read' })
+    }
+    try {
+      await t.action(internal.practice.reconcile, {})
+    } finally {
+      beforeFail.run = null
+    }
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'pending',
+      txHash: 'signed-after-the-read',
+    })
   })
 
   it('an account row that no longer names the reserved address closes it', async () => {
