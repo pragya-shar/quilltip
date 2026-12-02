@@ -199,7 +199,12 @@ export interface NewcomerServices extends PracticeKeyServices {
    * by the flow. */
   deviceKey(): Promise<DeviceKey>
   /** The practice money, with this key registered for it. */
-  grantGift(input: { devicePublicKey: string }): Promise<GiftResult>
+  grantGift(input: {
+    devicePublicKey: string
+    /** Called as the grant's request leaves for the server (not when an
+     * ask returns without sending: a setup that waits, another tab's). */
+    sent?: () => void
+  }): Promise<GiftResult>
 }
 
 /**
