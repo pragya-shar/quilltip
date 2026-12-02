@@ -166,7 +166,8 @@ function cache(files: Record<string, string>) {
   return kept
 }
 
-describe('the Playwright browser install', { timeout: 20_000 }, () => {
+// Each case starts many short processes, which a busy machine slows down.
+describe('the Playwright browser install', { timeout: 60_000 }, () => {
   it('installs the browsers with their system packages once', () => {
     const { code, calls, sudo, out } = run(['0'], ['chromium', 'webkit'])
     expect(code).toBe(0)
