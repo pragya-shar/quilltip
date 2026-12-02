@@ -59,6 +59,27 @@ export function isTokenKey(key: string | null): boolean {
  * null when there is none, it does not parse, or its subject is not a pair.
  */
 export function tokenPair(storage?: Storage): string | null {
+  return readToken(storage)?.pair ?? null
+}
+
+/**
+ * This deployment's session token itself, while its `sub` is a pair and its
+ * `exp` (if any) has not passed: the same token `tokenPair` reads. Null
+ * otherwise. A caller that sends it checks first that it names the reader
+ * the request is for.
+ */
+export function sessionToken(
+  storage?: Storage,
+  now: number = Date.now()
+): string | null {
+  const read = readToken(storage)
+  if (!read) return null
+  return read.exp === undefined || read.exp * 1000 > now ? read.token : null
+}
+
+function readToken(
+  storage?: Storage
+): { token: string; pair: string; exp?: number } | null {
   try {
     const key = tokenKey()
     if (!key) return null
@@ -66,10 +87,15 @@ export function tokenPair(storage?: Storage): string | null {
     const payload = token.split('.')[1]
     if (!payload) return null
     const json = atob(payload.replace(/-/g, '+').replace(/_/g, '/'))
-    const sub = (JSON.parse(json) as { sub?: unknown }).sub
+    const { sub, exp } = JSON.parse(json) as { sub?: unknown; exp?: unknown }
     if (typeof sub !== 'string') return null
     const [userId, sessionId, ...rest] = sub.split('|')
-    return userId && sessionId && rest.length === 0 ? sub : null
+    if (!userId || !sessionId || rest.length !== 0) return null
+    return {
+      token,
+      pair: sub,
+      ...(typeof exp === 'number' ? { exp } : {}),
+    }
   } catch {
     // No storage or an unreadable token: unknown.
     return null

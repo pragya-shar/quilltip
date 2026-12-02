@@ -682,6 +682,71 @@ describe('the signed-in account, on every load', () => {
       expect(forgotten).toEqual([])
     })
 
+    it('the step after a sign-in, with no bridge mounted, sends with the token Convex Auth stores for its reader', async () => {
+      const { m, c } = await signedInA()
+      // A new phone: no key here, none listed.
+      held.keys = []
+      balanceSession = { devices: [], ledger: null }
+      const { tokenKey } = await import('@/lib/payments/store')
+      const { bridgeToken } =
+        await import('@/components/newcomer/live/LiveBridge')
+      const { practiceHereAfterSignIn } =
+        await import('@/components/newcomer/practiceHere')
+      vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://deployment.invalid')
+      // As the product joins: the real getter, and no bridge mounted (the
+      // first-tip sheet has closed by now).
+      m.joinLiveServices({ convex: c.convex as never, token: bridgeToken })
+      const posted = vi.mocked(fetch)
+      const sent = async (stored: string | null) => {
+        if (stored) window.localStorage.setItem(tokenKey()!, stored)
+        else window.localStorage.removeItem(tokenKey()!)
+        posted.mockClear()
+        // Time moves only between tries, so a pending answer ends at the
+        // step's bound.
+        let t = 0
+        await practiceHereAfterSignIn(m.liveServices(), {
+          now: () => t,
+          wait: async (ms: number) => void (t += ms),
+          after: () => new Promise<void>(() => {}),
+        })
+          .run()
+          .catch(() => null)
+        return posted.mock.calls.map(
+          (call) =>
+            ((call[1] as RequestInit).headers as Record<string, string>)
+              .Authorization ?? null
+        )
+      }
+      try {
+        const stored = readerToken('user-a')
+        const forReader = await sent(stored)
+        // Another reader's stored token is never sent for this one.
+        const forAnother = await sent(readerToken('user-b'))
+        expect({ bridge: bridgeToken(), forReader, forAnother }).toEqual({
+          bridge: null,
+          forReader: [`Bearer ${stored}`],
+          forAnother: [],
+        })
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+
+    it('a stored token that has expired is never sent', async () => {
+      vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://deployment.invalid')
+      const { sessionToken, tokenKey } = await import('@/lib/payments/store')
+      const token = (exp: number) =>
+        `x.${Buffer.from(JSON.stringify({ sub: 'user-a|s1', exp })).toString('base64url')}.y`
+      try {
+        window.localStorage.setItem(tokenKey()!, token(100))
+        const late = sessionToken(undefined, 100_000)
+        const live = sessionToken(undefined, 99_000)
+        expect({ late, live }).toEqual({ late: null, live: token(100) })
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+
     it("a key request with no renewal proof goes over HTTP with the reader's own token, and with none it sends nothing", async () => {
       const { m, c } = await signedInA()
       // No key held: no renewal, a new phone's request.
