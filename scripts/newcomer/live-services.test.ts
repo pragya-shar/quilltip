@@ -704,13 +704,12 @@ describe('the signed-in account, on every load', () => {
         // Time moves only between tries, so a pending answer ends at the
         // step's bound.
         let t = 0
-        await practiceHereAfterSignIn(m.liveServices(), {
+        const step = practiceHereAfterSignIn(m.liveServices(), {
           now: () => t,
           wait: async (ms: number) => void (t += ms),
           after: () => new Promise<void>(() => {}),
         })
-          .run()
-          .catch(() => null)
+        await step.run()
         return posted.mock.calls.map(
           (call) =>
             ((call[1] as RequestInit).headers as Record<string, string>)
@@ -936,6 +935,25 @@ describe('the signed-in account, on every load', () => {
         asks: grantKeyCalls(c).length,
         bar: firstTip.get(),
       }).toEqual({ quiet: 'not-renewed', asks: 1, bar: before })
+    })
+
+    it('the quiet renewal with no token here goes through the page client, renew-only', async () => {
+      const { c, m } = await renewalSetup([[OLD, 1]])
+      // No bridge, and no token stored for this deployment.
+      m.joinLiveServices({ convex: c.convex as never, token: () => null })
+      const posted = vi.mocked(fetch)
+      posted.mockClear()
+      const answer = await m.liveServices().registerGiftKey({ renewOnly: true })
+      const [call] = grantKeyCalls(c)
+      expect({
+        answer,
+        overHttp: posted.mock.calls.length,
+        renewOnly: (
+          (call as unknown[] | undefined)?.[1] as
+            | { renewOnly?: boolean }
+            | undefined
+        )?.renewOnly,
+      }).toEqual({ answer: { ok: true }, overHttp: 0, renewOnly: true })
     })
 
     it('a renewal only, with no key here that can prove it: nothing is asked or sent, and no key is made', async () => {

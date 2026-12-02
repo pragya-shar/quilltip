@@ -1884,7 +1884,7 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
       forgot: r.services.forgetGiftKey.mock.calls.length,
       mark: giftMark.had('someone'),
     }).toEqual({
-      view: { name: 'refused', reason: 'sign-in-again' },
+      view: { name: 'refused', reason: 'sign-in-again', why: 'no-reader' },
       asks: 0,
       forgot: 0,
       mark: true,
@@ -1926,12 +1926,66 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
       forgot: r.services.forgetGiftKey.mock.calls.length,
       mark: giftMark.had('acct'),
     }).toEqual({
-      view: { name: 'refused', reason: 'sign-in-again' },
+      view: { name: 'refused', reason: 'sign-in-again', why: 'signed-out' },
       asks: 1,
       forgot: 0,
       mark: true,
     })
     giftMark.clear()
+  })
+
+  it('signed out in another tab, then "Sign in and tip": the sign-in with the run\'s own passkey, then the tip', async () => {
+    let who: string | null = 'acct'
+    let n = 0
+    const grantGift = vi.fn(
+      async (input: { sent?: () => void }): Promise<GiftResult> => {
+        if (++n === 1) return { ok: 'pending' }
+        input.sent?.()
+        return { ok: true }
+      }
+    )
+    const signInWithPasskey = vi.fn(async () => {
+      who = 'acct'
+      return { account: 'acct' }
+    })
+    const r = rig({ grantGift, signInWithPasskey }, { sessionUser: () => who })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    who = null
+    await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS + 100)
+    const ended = r.flow.get()
+    r.flow.retry()
+    for (let i = 0; i < 6; i++) await flush()
+    expect({
+      ended,
+      signIns: signInWithPasskey.mock.calls.length,
+      tip: firstTip.get().phase,
+    }).toEqual({
+      ended: { name: 'refused', reason: 'sign-in-again', why: 'signed-out' },
+      signIns: 1,
+      tip: 'ready',
+    })
+  })
+
+  it('the passkey step named no one: "Sign in and tip" takes the user from the run\'s own passkey sign-in, once', async () => {
+    const signInWithPasskey = vi.fn(async () => ({ account: 'acct' }))
+    const r = rig({
+      openAccount: vi.fn(async () => ({ account: 'acct', user: undefined })),
+      signInWithPasskey,
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    r.flow.retry()
+    for (let i = 0; i < 6; i++) await flush()
+    const tip = firstTip.get()
+    expect({
+      signIns: signInWithPasskey.mock.calls.length,
+      tip: tip.phase === 'ready' ? tip.account : tip.phase,
+    }).toEqual({ signIns: 1, tip: 'acct' })
   })
 
   it("another reader signed in: the clean-up is the run reader's only (their keys by their own account, the mark only if theirs)", async () => {

@@ -6,6 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { tipIntent } from '@/lib/auth/intent'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import { firstTipTitle } from '@/components/newcomer/title'
+import { words } from '@/components/newcomer/words'
 import {
   NewcomerError,
   installNewcomerServices,
@@ -689,6 +690,40 @@ describe('true words on every view', () => {
     } finally {
       delete services.signInWithPasskey
     }
+  })
+})
+
+describe('a reader change, or a sign-out elsewhere, says what happened', () => {
+  /** A passkey start whose account opens while `meanwhile` changes the
+   * session (another tab), then the sheet as it stands. */
+  async function pressWhile(meanwhile: string | null) {
+    const { paymentsStore } = await import('@/lib/payments/store')
+    answer.openAccount = async () => {
+      paymentsStore.setSession(meanwhile)
+      return { account: 'a', user: 'reader-1' }
+    }
+    const el = await show(100)
+    const press = el.querySelector('button')!
+    await act(async () => press.click())
+    await settle()
+    return {
+      title: el.querySelector('h3')?.textContent,
+      notice: el.querySelector('.qt-newcomer__notice')?.textContent,
+    }
+  }
+
+  it('another reader signed in: its own title and sentence', async () => {
+    expect(await pressWhile('reader-2|s2')).toEqual({
+      title: words.readerChangedTitle,
+      notice: words.refused['reader-changed'],
+    })
+  })
+
+  it('signed out in another tab: the sentence says so, not that opening took a while', async () => {
+    expect(await pressWhile(null)).toEqual({
+      title: words.readyTitle,
+      notice: words.signInAgainWhy['signed-out'],
+    })
   })
 })
 

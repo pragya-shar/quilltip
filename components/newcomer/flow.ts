@@ -43,6 +43,9 @@ export type StartNote =
   | 'tap-again'
 
 /** What the sheet shows. */
+/** Why a sign-in is needed, besides the session's age. */
+export type SignInWhy = 'signed-out' | 'no-reader'
+
 export type View =
   /** The sheet opened; what the tap needs is on its way. */
   | { name: 'preparing' }
@@ -63,7 +66,13 @@ export type View =
   /** This page's first tip is still opening its account (a press on
    * another article or line): nothing is sent from this press. */
   | { name: 'still-opening' }
-  | { name: 'refused'; reason: Refusal }
+  | {
+      name: 'refused'
+      reason: Refusal
+      /** Why a sign-in is needed, when it is not the session's age: this
+       * browser was signed out, or the passkey step named no one. */
+      why?: SignInWhy
+    }
   /** After the prompt: a passkey was saved, no account was made (this
    * network's account limit). */
   | { name: 'network-full' }
@@ -511,11 +520,11 @@ export function createFlow(deps: Deps) {
 
   /** No reader can be named for this run (no session here, or the
    * passkey step named none): nothing is cleared, nothing is asked, and the
-   * sheet offers the sign-in again. */
-  const signInAgain = () => {
+   * sheet offers the sign-in again, saying which. */
+  const signInAgain = (why: SignInWhy) => {
     barRefused()
     lock.release()
-    set({ name: 'refused', reason: 'sign-in-again' })
+    set({ name: 'refused', reason: 'sign-in-again', why })
   }
 
   /** After the passkey: the account, then the gift. */
@@ -561,7 +570,8 @@ export function createFlow(deps: Deps) {
         if (runReader && now === runReader) return false
         // No reader for the run, or no session here: sign in again, with
         // nothing cleared. Another reader: theirs is never touched.
-        if (!runReader || !now) signInAgain()
+        if (!runReader) signInAgain('no-reader')
+        else if (!now) signInAgain('signed-out')
         else otherAccount(runReader, 'reader-changed')
         return true
       }
@@ -1023,7 +1033,9 @@ export function createFlow(deps: Deps) {
       )
         return
       // Another reader signed in since this tip's reader pressed (another
-      // tab), or none is now: Try again asks nothing under their session.
+      // tab): Try again asks nothing under their session. Signed out (no
+      // one is): it goes on to the sign-in with this run's own passkey, and
+      // the run's checks judge whoever that signs in.
       const nowReader = deps.sessionUser?.() ?? null
       if (
         deps.sessionUser &&
@@ -1031,9 +1043,11 @@ export function createFlow(deps: Deps) {
         accountUser &&
         nowReader !== accountUser
       ) {
-        if (nowReader) otherAccount(accountUser, 'reader-changed')
-        else signInAgain()
-        return
+        if (nowReader) {
+          otherAccount(accountUser, 'reader-changed')
+          return
+        }
+        set({ name: 'refused', reason: 'sign-in-again', why: 'signed-out' })
       }
       // Try again is a press of its own: its run is judged at its price.
       notePrice()
@@ -1111,6 +1125,14 @@ export function createFlow(deps: Deps) {
                 return
               }
               accountOpened(opened)
+            } else if (
+              !accountUser &&
+              account &&
+              typeof opened.user === 'string'
+            ) {
+              // The passkey step named no one: the user is this run's own
+              // passkey sign-in's, never the session's.
+              accountOpened({ ...account, user: opened.user })
             }
             go()
           },
