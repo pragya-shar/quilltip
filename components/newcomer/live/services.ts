@@ -272,6 +272,7 @@ export function liveServices(): NewcomerServices {
     const scope = await scopeOf()
     const session = (await convex.query(api.balance.session, {})) as {
       devices?: {
+        keyId: number
         publicKey: string | null
         granted: boolean
         revoked: boolean
@@ -281,13 +282,7 @@ export function liveServices(): NewcomerServices {
     } | null
     const held = await deviceKeyStore().list(scope)
     const heldKeys = new Set(held.map((k) => k.info.publicKey.toLowerCase()))
-    const granted = (session?.devices ?? []).find(
-      (d) =>
-        d.granted &&
-        !d.revoked &&
-        d.publicKey &&
-        heldKeys.has(d.publicKey.toLowerCase())
-    )
+    const granted = newestHeld(session?.devices, heldKeys)
     if (!granted) {
       grantedHere = null
       return { held: false }
@@ -695,7 +690,11 @@ export function liveServices(): NewcomerServices {
       return ask(setup)
     },
 
-    async registerGiftKey({ signal, reader } = {}): Promise<GiftKeyResult> {
+    async registerGiftKey({
+      signal,
+      reader,
+      renewOnly,
+    } = {}): Promise<GiftKeyResult> {
       // As the grant: for the reader its caller names, while it waits.
       const mine = callGuard(signal, reader)
       const dropped: GiftKeyResult = { ok: 'pending' }
@@ -712,13 +711,22 @@ export function liveServices(): NewcomerServices {
       } | null
       const held = await store.list(scope)
       const heldKeys = new Set(held.map((k) => k.info.publicKey.toLowerCase()))
-      const previous = (session?.devices ?? []).find(
-        (d) =>
-          d.granted &&
-          !d.revoked &&
-          d.publicKey &&
-          heldKeys.has(d.publicKey.toLowerCase())
-      )
+      const previous = newestHeld(session?.devices, heldKeys)
+      const old = previous?.publicKey
+        ? await store.getByPublicKey(scope, previous.publicKey)
+        : null
+      // A renewal only: with no key here to prove it, nothing is sent (a
+      // new phone is a visible step: the sign-in or the press).
+      if (renewOnly && (!previous || !old))
+        return { ok: false, reason: 'refused' }
+      if (!mine()) return dropped
+      // The server's one-time value first: a renewal it cannot take now
+      // (paused, not signed in) makes no new key here.
+      const nonce =
+        previous && old
+          ? (await convex.mutation(api.practiceStore.renewalChallenge, {}))
+              .nonce
+          : null
       if (!mine()) return dropped
       const next = await deviceKeyFor(
         scope,
@@ -733,32 +741,28 @@ export function liveServices(): NewcomerServices {
         | { replaces: number; nonce: string; signature: string }
         | undefined
       if (!mine()) return dropped
-      if (previous?.publicKey) {
-        const { nonce } = await convex.mutation(
-          api.practiceStore.renewalChallenge,
-          {}
-        )
-        const key = await store.getByPublicKey(scope, previous.publicKey)
-        if (key) {
-          const signed = await key.sign(
-            renewalMessage({
-              passphrase: tabConfig().networkPassphrase,
-              reader: scope.readerAddress,
-              replaces: previous.keyId,
-              newKey: next.publicKey,
-              nonce,
-            })
-          )
-          renewal = {
+      if (previous && old && nonce) {
+        // The old key signs the renewal: this browser holds it.
+        const signed = await old.sign(
+          renewalMessage({
+            passphrase: tabConfig().networkPassphrase,
+            reader: scope.readerAddress,
             replaces: previous.keyId,
+            newKey: next.publicKey,
             nonce,
-            signature: [...signed]
-              .map((b) => b.toString(16).padStart(2, '0'))
-              .join(''),
-          }
+          })
+        )
+        renewal = {
+          replaces: previous.keyId,
+          nonce,
+          signature: [...signed]
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join(''),
         }
       }
       if (!mine()) return dropped
+      // Never a request with no proof in a renewal only.
+      if (renewOnly && !renewal) return { ok: false, reason: 'refused' }
       try {
         await convex.action(api.practice.grantKey, {
           devicePublicKey: next.publicKey,
@@ -816,6 +820,33 @@ export function liveServices(): NewcomerServices {
  * not ended. Checked after each wait and right before each write or send,
  * so a call that outlived its run, or its reader, does nothing more.
  */
+/**
+ * The account's practice key this browser holds now: granted, not revoked,
+ * held here, and the newest such key (the highest key id). An older key a
+ * renewal replaced is still granted until it ends, and is never the one
+ * renewed or counted again.
+ */
+function newestHeld<
+  D extends {
+    keyId?: number
+    publicKey: string | null
+    granted: boolean
+    revoked: boolean
+  },
+>(devices: D[] | undefined, heldKeys: Set<string>): D | undefined {
+  return (devices ?? [])
+    .filter(
+      (d) =>
+        d.granted &&
+        !d.revoked &&
+        d.publicKey &&
+        heldKeys.has(d.publicKey.toLowerCase())
+    )
+    .reduce<
+      D | undefined
+    >((best, d) => (!best || (d.keyId ?? 0) > (best.keyId ?? 0) ? d : best), undefined)
+}
+
 function callGuard(
   signal?: AbortSignal,
   runReader?: string | null

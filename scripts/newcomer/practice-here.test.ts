@@ -1,3 +1,4 @@
+import { MAX_KEY_DAYS } from '@/convex/lib/practiceKeyDays'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { tipIntent } from '@/lib/auth/intent'
 import { paymentsStore } from '@/lib/payments/store'
@@ -381,10 +382,63 @@ describe('the practice key kept live out of sight', () => {
     expect(firstTip.get()).toEqual({ phase: 'idle' })
   })
 
+  it('a key that ended longer ago than a key lives is not renewed quietly: nothing is asked (only a visible step takes the new-phone way)', async () => {
+    giftMark.set(ACCT)
+    const DAY = 24 * 60 * 60_000
+    const longAgo = ends(-(MAX_KEY_DAYS * DAY + 60_000))
+    const lately = ends(-(MAX_KEY_DAYS * DAY - 60_000))
+    expect({
+      longAgo: await renewQuietly(longAgo, fakeClock()),
+      longAgoAsks: longAgo.registerGiftKey.mock.calls.length,
+      lately: await renewQuietly(lately, fakeClock()),
+    }).toEqual({
+      longAgo: 'ended-long-ago',
+      longAgoAsks: 0,
+      lately: 'renewed',
+    })
+  })
+
+  it('readers taking turns keep their own wait: A, then B, then A again asks nothing for A', async () => {
+    resetQuietRenewal()
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    let reader = 'reader-a'
+    const asked: string[] = []
+    const services = {
+      account: () => reader,
+      forgetGiftKey: async () => {},
+      registerGiftKey: vi.fn(async (): Promise<GiftKeyResult> => {
+        asked.push(reader)
+        return { ok: true }
+      }),
+      giftKey: vi.fn(
+        async () => ({ held: true, endsAt: Date.now() - 60_000 }) as const
+      ),
+    }
+    installNewcomerServices(services as unknown as NewcomerServices)
+    firstTip.setEnabled(true)
+    giftMark.set('reader-a')
+    const as = async (who: string, at: number) => {
+      reader = who
+      giftMark.set(who)
+      paymentsStore.setSession(`${who}|s1`)
+      renewPracticeKeyQuietly(at)
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    try {
+      await as('reader-a', 0)
+      await as('reader-b', 1_000)
+      await as('reader-a', 2_000)
+      expect(asked).toEqual(['reader-a', 'reader-b'])
+    } finally {
+      paymentsStore.setSession(null)
+    }
+  })
+
   it('asks at most once in RENEW_EVERY_MS, however often it is called', async () => {
     resetQuietRenewal()
     giftMark.set(ACCT)
-    const services = ends(-60_000)
+    // Ended a minute ago, by the real clock this call reads.
+    const services = ends(Date.now() - 60_000)
     installNewcomerServices(services as unknown as NewcomerServices)
     firstTip.setEnabled(true)
     renewPracticeKeyQuietly(0)
@@ -413,7 +467,9 @@ describe('the practice key kept live out of sight', () => {
           ? new Promise<GiftKeyResult>(() => {})
           : { ok: true }
       }),
-      giftKey: vi.fn(async () => ({ held: true, endsAt: -60_000 }) as const),
+      giftKey: vi.fn(
+        async () => ({ held: true, endsAt: Date.now() - 60_000 }) as const
+      ),
     }
     installNewcomerServices(services as unknown as NewcomerServices)
     firstTip.setEnabled(true)
