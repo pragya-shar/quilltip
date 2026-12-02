@@ -52,10 +52,59 @@ afterEach(() => {
 
 type T = ReturnType<typeof convexTest>
 
-/** Article tips of $2.50 and $5.00 and a $2.00 passage tip, all paid. */
-const ARTICLE_TIP_CENTS = [250, 500]
-const PASSAGE_TIP_CENTS = 200
-const PASSAGE = 'passage-hash'
+/**
+ * Paid article tips on each of the writer's two articles, in cents. The
+ * values are distinctive, so the value check can find any of them, or a sum,
+ * whatever the key that carries it.
+ */
+const ARTICLE_TIP_CENTS = [263, 517]
+/** Each article's total: 7.80; the writer's article tips: 15.60. */
+const ARTICLE_TOTAL_CENTS = 780
+/**
+ * Paid passage tips on the open article, oldest first: `PB` has one large tip,
+ * `PA` two small ones, `PC` (the newest) one in between. By count the order
+ * is PA, PC, PB (a tie goes to the newest); by amount it is PB, PC, PA.
+ */
+const PASSAGE_TIPS = [
+  { highlightId: 'PB', cents: 1009, at: T0 - 500 },
+  { highlightId: 'PA', cents: 37, at: T0 - 400 },
+  { highlightId: 'PA', cents: 41, at: T0 - 300 },
+  { highlightId: 'PC', cents: 229, at: T0 - 200 },
+]
+const PASSAGE_TOTAL_CENTS = 1316
+const PASSAGE = 'PA'
+/** The collectible's stored totals at mint, and the indexed chain total. */
+const NFT_TOTAL_CENTS = 1613
+const NFT_TOTAL_BASE_UNITS = '530417000'
+const CHAIN_TOTAL = '120417000'
+const CHAIN_REMAINING = '379583000'
+const THRESHOLD = '500000000'
+
+/**
+ * Every seeded amount, and each sum a read could give, as numbers (cents,
+ * dollars and stroops) and as strings: no caller other than the tipper or the
+ * writer may receive one of them, under any key.
+ */
+const SEEDED_AMOUNTS: number[] = (() => {
+  const cents = [
+    ...ARTICLE_TIP_CENTS,
+    ...PASSAGE_TIPS.map((p) => p.cents),
+    ARTICLE_TOTAL_CENTS,
+    2 * ARTICLE_TOTAL_CENTS,
+    37 + 41,
+    PASSAGE_TOTAL_CENTS,
+    2 * ARTICLE_TOTAL_CENTS + PASSAGE_TOTAL_CENTS,
+    NFT_TOTAL_CENTS,
+  ]
+  return [
+    ...cents,
+    ...cents.map((c) => c / 100),
+    ...cents.map((c) => c * 200_000),
+    Number(NFT_TOTAL_BASE_UNITS),
+    Number(CHAIN_TOTAL),
+    Number(CHAIN_REMAINING),
+  ]
+})()
 
 async function seed(t: T) {
   const ids = await t.run(async (ctx) => {
@@ -75,7 +124,16 @@ async function seed(t: T) {
     })
     const tipper = await user('tipper')
     const stranger = await user('stranger')
-    const article = (slug: string) =>
+    // A writer with a published article of their own, on someone else's.
+    const otherWriter = await user('otherwriter', {
+      stellarAddress: seedAddress(62),
+      stellarAddressVerifiedAt: T0,
+    })
+    const article = (
+      slug: string,
+      authorId = writer,
+      authorUsername = 'writer'
+    ) =>
       db.insert('articles', {
         slug,
         title: `Article ${slug}`,
@@ -91,16 +149,17 @@ async function seed(t: T) {
         },
         published: true,
         publishedAt: T0,
-        authorId: writer,
-        authorUsername: 'writer',
+        authorId,
+        authorUsername,
         tipCount: 2,
-        totalTipsUsd: 7.5,
+        totalTipsUsd: ARTICLE_TOTAL_CENTS / 100,
         tags: ['words'],
         createdAt: T0,
         updatedAt: T0,
       })
     const minted = await article('minted')
     const open = await article('open')
+    const elsewhere = await article('elsewhere', otherWriter, 'otherwriter')
     for (const articleId of [minted, open]) {
       for (const cents of ARTICLE_TIP_CENTS) {
         await db.insert('tips', {
@@ -129,7 +188,7 @@ async function seed(t: T) {
         arweaveId: '34'.repeat(32),
         contentVersion: 1,
         splits: [],
-        totals: { [TOKEN]: '120000000' },
+        totals: { [TOKEN]: CHAIN_TOTAL },
         status: 'REGISTERED',
         updatedAt: T0,
       })
@@ -150,28 +209,30 @@ async function seed(t: T) {
       createdAt: T0,
       updatedAt: T0,
     })
-    await db.insert('highlightTips', {
-      highlightId: PASSAGE,
-      articleId: open,
-      tipperId: tipper,
-      authorId: writer,
-      highlightText: 'The words we keep.',
-      articleTitle: 'Words',
-      articleSlug: 'open',
-      amountUsd: PASSAGE_TIP_CENTS / 100,
-      amountCents: PASSAGE_TIP_CENTS,
-      expectedAmountStroops: '40000000',
-      stellarTxId: crypto.randomUUID(),
-      stellarNetwork: 'TESTNET',
-      stellarMemo: 'passage',
-      startOffset: 0,
-      endOffset: 18,
-      status: 'CONFIRMED',
-      verifiedAt: T0,
-      createdAt: T0,
-      processedAt: T0,
-      updatedAt: T0,
-    })
+    for (const passage of PASSAGE_TIPS) {
+      await db.insert('highlightTips', {
+        highlightId: passage.highlightId,
+        articleId: open,
+        tipperId: tipper,
+        authorId: writer,
+        highlightText: `Passage ${passage.highlightId}`,
+        articleTitle: 'Words',
+        articleSlug: 'open',
+        amountUsd: passage.cents / 100,
+        amountCents: passage.cents,
+        expectedAmountStroops: String(passage.cents * 200_000),
+        stellarTxId: crypto.randomUUID(),
+        stellarNetwork: 'TESTNET',
+        stellarMemo: 'passage',
+        startOffset: 0,
+        endOffset: 18,
+        status: 'CONFIRMED',
+        verifiedAt: passage.at,
+        createdAt: passage.at,
+        processedAt: passage.at,
+        updatedAt: passage.at,
+      })
+    }
     // A collectible row that holds both stored totals at mint.
     await db.insert('articleNFTs', {
       articleId: minted,
@@ -180,8 +241,8 @@ async function seed(t: T) {
       mintedBy: writer,
       currentOwner: tipper,
       tipThreshold: 1000,
-      totalTipsAtMint: 1500,
-      totalAtMintBaseUnits: '530000000',
+      totalTipsAtMint: NFT_TOTAL_CENTS,
+      totalAtMintBaseUnits: NFT_TOTAL_BASE_UNITS,
       mintedAt: T0,
       updatedAt: T0,
     })
@@ -191,7 +252,7 @@ async function seed(t: T) {
       coreContractId: CORE,
       nftContractId: NFT,
       tokenContractId: TOKEN,
-      nftThreshold: '500000000',
+      nftThreshold: THRESHOLD,
       nftThresholdToken: TOKEN,
       paused: { nft: false },
       refreshedAt: T0 - 60_000,
@@ -216,8 +277,10 @@ async function seed(t: T) {
       writer,
       tipper,
       stranger,
+      otherWriter,
       minted,
       open,
+      elsewhere,
       highlight,
       submission,
       storageId,
@@ -427,13 +490,17 @@ function publicFunctions(): string[] {
  * the gap to a threshold (which gives the total). A key counts only when it
  * holds a non-zero number or decimal string, or a record of them; null holds
  * nothing. Every seeded tip and total is non-zero, so zero is never one of
- * them: it is the third user's own empty figure (their earnings summary).
+ * them: it is a caller's own empty figure (their earnings summary).
  */
 const AMOUNT_KEY =
-  /amount|^total(?!Tips$|Pages$)|earn|cents|usd|baseunits|stroops|gross|^remaining$|balance|outstanding|^available$|cumulative|paidonchain|net$/i
+  /amount|^total(?!Pages$)|earn|cents|usd|baseunits|stroops|gross|^remaining$|balance|outstanding|^available$|cumulative|paidonchain|net$/i
 
 /** Keys that match the pattern but are no tip amount, per read. */
 const NOT_AN_AMOUNT: Record<string, { keys: string[]; reason: string }> = {
+  'highlightTips.getArticleStats': {
+    keys: ['totalTips'],
+    reason: 'the number of passage tips',
+  },
   'articles.listArticles': {
     keys: ['total'],
     reason: 'the number of listed articles',
@@ -481,6 +548,30 @@ function amountsIn(read: string, value: unknown, path = ''): string[] {
   })
 }
 
+/**
+ * `path: value` of every leaf that equals a seeded amount (or a sum of them,
+ * in cents, dollars or stroops, as a number or a decimal string), whatever
+ * its key. Exact values only: an id or a timestamp that holds the same
+ * digits is not one.
+ */
+function seededValuesIn(value: unknown, path = ''): string[] {
+  if (typeof value === 'number' || typeof value === 'string') {
+    const n =
+      typeof value === 'number'
+        ? value
+        : /^-?\d+(\.\d+)?$/.test(value)
+          ? Number(value)
+          : NaN
+    return SEEDED_AMOUNTS.includes(n)
+      ? [`${path}: ${JSON.stringify(value)}`]
+      : []
+  }
+  if (!value || typeof value !== 'object') return []
+  return Object.entries(value).flatMap(([key, inner]) =>
+    seededValuesIn(inner, path ? `${path}.${key}` : key)
+  )
+}
+
 /** The answer, or the error's message: an error carries no amount. */
 async function answer(read: Promise<unknown>) {
   return read.then(
@@ -496,18 +587,29 @@ test('the read table names every public query and action', () => {
 })
 
 describe('no public read gives a tip amount to someone else (#1021)', () => {
-  for (const who of ['signed out', 'a third user'] as const) {
+  // The writer of another article is a writer too, but not of these tips.
+  const CALLERS = {
+    'signed out': () => null,
+    'a third user': (ids: Ids) => ids.stranger,
+    'the writer of another article': (ids: Ids) => ids.otherWriter,
+  } as const
+  for (const [who, userOf] of Object.entries(CALLERS)) {
     test(`every public read, ${who}`, async () => {
       const t = convexTest(schema, modules)
       const ids = await seed(t)
-      const caller: Caller = who === 'signed out' ? t : as(t, ids.stranger)
-      const found: Record<string, string[]> = {}
+      const userId = userOf(ids)
+      const caller: Caller = userId ? as(t, userId) : t
+      const byKey: Record<string, string[]> = {}
+      const byValue: Record<string, string[]> = {}
       for (const [read, call] of Object.entries(READS)) {
         const result = await answer(call(caller, ids))
         const amounts = amountsIn(read, result)
-        if (amounts.length > 0) found[read] = amounts
+        if (amounts.length > 0) byKey[read] = amounts
+        const values = seededValuesIn(result)
+        if (values.length > 0) byValue[read] = values
       }
-      expect(found).toEqual({})
+      expect(byKey).toEqual({})
+      expect(byValue).toEqual({})
     })
   }
 
@@ -522,7 +624,9 @@ describe('no public read gives a tip amount to someone else (#1021)', () => {
       'nftsV2.getMintProgress',
       'users.getUserStats',
     ]) {
-      expect(amountsIn(read, await READS[read]!(tipper, ids)), read).toEqual([])
+      const result = await READS[read]!(tipper, ids)
+      expect(amountsIn(read, result), read).toEqual([])
+      expect(seededValuesIn(result), read).toEqual([])
     }
   })
 
@@ -533,8 +637,52 @@ describe('no public read gives a tip amount to someone else (#1021)', () => {
     expect(amountsIn('x', { grossBaseUnits: { [TOKEN]: '10' } })).toEqual([
       `grossBaseUnits: {"${TOKEN}":"10"}`,
     ])
-    expect(amountsIn('x', { totalTips: 3, available: true })).toEqual([])
+    expect(amountsIn('x', { available: true })).toEqual([])
     expect(amountsIn('x', { estimatedUsd: 0, earnedStroops: '0' })).toEqual([])
+    // `totalTips` is a count only where a read says so.
+    expect(amountsIn('x', { totalTips: 1613 })).toEqual(['totalTips: 1613'])
+    expect(
+      amountsIn('highlightTips.getArticleStats', { totalTips: 4 })
+    ).toEqual([])
+  })
+
+  test('the value check finds a seeded amount under any key', () => {
+    expect(
+      seededValuesIn({ a: [{ value: 1009 }], b: '10.09', c: 'CHAIN' })
+    ).toEqual(['a.0.value: 1009', 'b: "10.09"'])
+    expect(seededValuesIn({ when: T0, id: 'k17abc1009', count: 4 })).toEqual([])
+    expect(seededValuesIn({ x: CHAIN_REMAINING, y: 15.6 })).toEqual([
+      `x: "${CHAIN_REMAINING}"`,
+      'y: 15.6',
+    ])
+  })
+
+  test('readers get the top passages by count, ties newest first; the writer by amount', async () => {
+    const t = convexTest(schema, modules)
+    const ids = await seed(t)
+    const order = async (c: Caller) =>
+      (
+        await c.query(api.highlightTips.getArticleStats, {
+          articleId: ids.open,
+        })
+      ).topHighlights.map((h) => [h.highlightId, h.tipCount])
+    for (const caller of [
+      t,
+      as(t, ids.stranger),
+      as(t, ids.tipper),
+      as(t, ids.otherWriter),
+    ]) {
+      expect(await order(caller)).toEqual([
+        ['PA', 2],
+        ['PC', 1],
+        ['PB', 1],
+      ])
+    }
+    expect(await order(as(t, ids.writer))).toEqual([
+      ['PB', 1],
+      ['PC', 1],
+      ['PA', 2],
+    ])
   })
 
   // The aggregates that carry amounts and that no screen reads are internal:
@@ -562,6 +710,7 @@ describe('no public read gives a tip amount to someone else (#1021)', () => {
 
 describe('the tipper and the writer keep exact amounts (#1021)', () => {
   const articleCents = [...ARTICLE_TIP_CENTS, ...ARTICLE_TIP_CENTS]
+  const passageCents = PASSAGE_TIPS.map((p) => p.cents).sort((a, b) => a - b)
 
   test('the tipper reads each sent tip with its amount', async () => {
     const t = convexTest(schema, modules)
@@ -580,7 +729,7 @@ describe('the tipper and the writer keep exact amounts (#1021)', () => {
     ).toEqual([...articleCents].sort((a, b) => a - b))
     expect(
       cents(await tipper.query(api.highlightTips.getByTipper, {}))
-    ).toEqual([PASSAGE_TIP_CENTS])
+    ).toEqual(passageCents)
     expect(
       cents(
         (
@@ -589,7 +738,7 @@ describe('the tipper and the writer keep exact amounts (#1021)', () => {
           })
         ).page
       )
-    ).toEqual([PASSAGE_TIP_CENTS])
+    ).toEqual(passageCents)
   })
 
   test('the writer reads received tips, totals and progress with amounts', async () => {
@@ -613,7 +762,7 @@ describe('the tipper and the writer keep exact amounts (#1021)', () => {
     ).toEqual(sorted)
     expect(
       cents(await writer.query(api.highlightTips.getByAuthor, {}))
-    ).toEqual([PASSAGE_TIP_CENTS])
+    ).toEqual(passageCents)
     expect(
       cents(
         (
@@ -622,14 +771,18 @@ describe('the tipper and the writer keep exact amounts (#1021)', () => {
           })
         ).page
       )
-    ).toEqual([PASSAGE_TIP_CENTS])
+    ).toEqual(passageCents)
 
     // The article page's figures.
     const article = await writer.query(api.articles.getArticleBySlug, {
       username: 'writer',
       slug: 'open',
     })
-    expect(article?.tipStats).toEqual({ count: 2, total: 7.5, complete: true })
+    expect(article?.tipStats).toEqual({
+      count: 2,
+      total: ARTICLE_TOTAL_CENTS / 100,
+      complete: true,
+    })
     // The stored total stays out even for the writer: no client reads it.
     expect(article).not.toHaveProperty('totalTipsUsd')
 
@@ -639,31 +792,40 @@ describe('the tipper and the writer keep exact amounts (#1021)', () => {
         articleId: ids.open,
       })
     ).toMatchObject({
-      totalTips: 1,
-      totalAmountCents: PASSAGE_TIP_CENTS,
-      totalAmountUsd: PASSAGE_TIP_CENTS / 100,
+      totalTips: 4,
+      totalAmountCents: PASSAGE_TOTAL_CENTS,
+      totalAmountUsd: PASSAGE_TOTAL_CENTS / 100,
       topHighlights: [
-        { highlightId: PASSAGE, tipCount: 1, totalAmountCents: 200 },
+        { highlightId: 'PB', tipCount: 1, totalAmountCents: 1009 },
+        { highlightId: 'PC', tipCount: 1, totalAmountCents: 229 },
+        { highlightId: 'PA', tipCount: 2, totalAmountCents: 78 },
       ],
     })
 
     // The user's own stats, and the collectible progress.
     expect(
       await writer.query(api.users.getUserStats, { userId: ids.writer })
-    ).toMatchObject({ tipsReceivedCount: 4, totalEarnings: 15 })
+    ).toMatchObject({
+      tipsReceivedCount: 4,
+      totalEarnings: (2 * ARTICLE_TOTAL_CENTS) / 100,
+    })
     expect(
       await writer.query(api.nftsV2.getMintProgress, { articleId: ids.open })
     ).toMatchObject({
       state: 'NOT_MINTED',
-      threshold: '500000000',
-      total: '120000000',
-      remaining: '380000000',
+      threshold: THRESHOLD,
+      total: CHAIN_TOTAL,
+      remaining: CHAIN_REMAINING,
       reached: false,
     })
 
     // The earnings summary: the writer's 97.5% of the paid v1 tips.
     expect(await writer.query(api.tips.getMyEarningsSummary, {})).toMatchObject(
-      { tipCount: 5, estimatedUsd: (1700 * 0.975) / 100 }
+      {
+        tipCount: 8,
+        estimatedUsd:
+          ((2 * ARTICLE_TOTAL_CENTS + PASSAGE_TOTAL_CENTS) * 0.975) / 100,
+      }
     )
   })
 
@@ -682,18 +844,38 @@ describe('the tipper and the writer keep exact amounts (#1021)', () => {
       await t.query(api.nftsV2.getMintProgress, { articleId: ids.open })
     ).toMatchObject({
       state: 'NOT_MINTED',
-      threshold: '500000000',
+      threshold: THRESHOLD,
       total: null,
       remaining: null,
       reached: false,
     })
+    // The minted answer, exactly: no total, no total at mint, no band.
     expect(
       await t.query(api.nfts.getNFTByArticle, { articleId: ids.minted })
-    ).toMatchObject({ isMinted: true, tokenId: '3', contractVersion: 'v1' })
+    ).toEqual({
+      _id: expect.any(String),
+      _creationTime: expect.any(Number),
+      articleId: ids.minted,
+      tokenId: '3',
+      metadataUrl: 'https://example.test/nft/3',
+      mintedBy: ids.writer,
+      currentOwner: ids.tipper,
+      tipThreshold: 1000,
+      mintedAt: new Date(T0).toISOString(),
+      updatedAt: T0,
+      contractVersion: 'v1',
+      recordLabel: 'v1 record',
+      isMinted: true,
+      isEligible: true,
+      owner: 'tipper',
+      transferCount: 0,
+      ownerInfo: { id: ids.tipper, username: 'tipper', stellarAddress: null },
+      minterInfo: { id: ids.writer, username: 'writer' },
+    })
     expect(
       await t.query(api.nfts.getNFTByArticle, { articleId: ids.open })
     ).toEqual({
-      // $7.50 of verified tips, below the $10 v1 threshold.
+      // $7.80 of verified tips, below the $10 v1 threshold.
       isMinted: false,
       isEligible: false,
       tipThreshold: 1000,
@@ -706,11 +888,14 @@ describe('the tipper and the writer keep exact amounts (#1021)', () => {
     const ids = await seed(t)
     expect(
       await t.query(internal.tips.getArticleTipStats, { articleId: ids.open })
-    ).toMatchObject({ totalTips: 2, totalAmountUsd: 7.5 })
+    ).toMatchObject({
+      totalTips: 2,
+      totalAmountUsd: ARTICLE_TOTAL_CENTS / 100,
+    })
     expect(
       await t.query(internal.highlightTips.getByHighlight, {
         highlightId: PASSAGE,
       })
-    ).toMatchObject({ tipCount: 1, totalAmountCents: PASSAGE_TIP_CENTS })
+    ).toMatchObject({ tipCount: 2, totalAmountCents: 78 })
   })
 })
