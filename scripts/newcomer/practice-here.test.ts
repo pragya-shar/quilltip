@@ -213,6 +213,20 @@ describe('a signed-in press on a new phone, practice money covering it', () => {
     expect(readers).toEqual(['reader-pressed'])
   })
 
+  it('a press, and the step after a sign-in, never ask for a renewal only: a new phone keeps its own way', async () => {
+    const press = answers({ ok: true })
+    opening('p1')
+    await tipFromPracticeHere(intent, press, { id: 'p1', clock: fakeClock() })
+    const step = answers({ ok: true })
+    await practiceHereAfterSignIn(step, fakeClock()).run()
+    const renewOnly = (calls: unknown[][]) =>
+      calls.map((c) => (c[0] as { renewOnly?: boolean } | undefined)?.renewOnly)
+    expect({
+      press: renewOnly(press.registerGiftKey.mock.calls),
+      step: renewOnly(step.registerGiftKey.mock.calls),
+    }).toEqual({ press: [false], step: [false] })
+  })
+
   it('is off when the path is off', () => {
     firstTip.setEnabled(false)
     expect(pressOnThisPhone(intent)).toBe(false)
