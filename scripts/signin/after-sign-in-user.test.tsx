@@ -186,4 +186,54 @@ describe('the steps after a sign-in', () => {
       'Another account was signed in on this browser in another tab, so this sign-in stopped here.'
     )
   })
+
+  it('signed out in another tab before its watch began: the form says so as the watch starts', async () => {
+    state.hold = true
+    await draw()
+    window.localStorage.setItem(tokenKey()!, tokenFor('reader-x'))
+    const email = host.querySelector('input[name="email"]') as HTMLInputElement
+    const password = host.querySelector(
+      'input[name="password"]'
+    ) as HTMLInputElement
+    email.value = 'reader@example.com'
+    password.value = 'Correct1horse'
+    await act(async () => {
+      host
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      // The sign-in answers and the form notes its reader; before the
+      // form's watch begins, another tab signs out (no event reaches it).
+      await Promise.resolve()
+      await Promise.resolve()
+      window.localStorage.removeItem(tokenKey()!)
+    })
+    expect(host.textContent).toContain(
+      'This browser was signed out in another tab, so you are not signed in here.'
+    )
+  })
+
+  it("a refresh of the same reader's token, or another key changing, says nothing", async () => {
+    state.hold = true
+    await draw()
+    window.localStorage.setItem(tokenKey()!, tokenFor('reader-x'))
+    const email = host.querySelector('input[name="email"]') as HTMLInputElement
+    const password = host.querySelector(
+      'input[name="password"]'
+    ) as HTMLInputElement
+    email.value = 'reader@example.com'
+    password.value = 'Correct1horse'
+    await act(async () => {
+      host
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    state.phase = 'signed-in'
+    await draw()
+    window.localStorage.setItem(tokenKey()!, tokenFor('reader-x'))
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: tokenKey()! }))
+      window.dispatchEvent(new StorageEvent('storage', { key: 'qt:other' }))
+    })
+    expect(host.textContent).not.toMatch(/another tab/)
+  })
 })

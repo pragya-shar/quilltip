@@ -205,8 +205,7 @@ export function SignInForm({
   // is confirmed or its steps run: said at once, never after the wait.
   useEffect(() => {
     if (!waiting || handedOver) return
-    const onStorage = (event: StorageEvent) => {
-      if (!isTokenKey(event.key)) return
+    const check = () => {
       const was = signedInAs.current
       const now = signedInUserNow()
       if (!was || now === was) return
@@ -214,6 +213,12 @@ export function SignInForm({
       setWaiting(false)
       setFormError(now ? ANOTHER_ACCOUNT_HERE : SIGNED_OUT_ELSEWHERE)
     }
+    const onStorage = (event: StorageEvent) => {
+      if (isTokenKey(event.key)) check()
+    }
+    // Once now: a change between this sign-in's end and this watch is
+    // heard too.
+    check()
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
   }, [waiting, handedOver])

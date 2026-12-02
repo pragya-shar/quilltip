@@ -708,7 +708,8 @@ describe("a first tip is judged at its press's price", () => {
 
 describe("a first tip's receipt stays until the reader acts", () => {
   const peek = () => host.querySelector('.qt-read__peek')
-  const firstTipSent = async () => {
+  /** A handed first tip, its bar sending it (quickly: no wait). */
+  const firstTipSending = async () => {
     vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
     paymentsStore.setSession('user-new|s1')
     reading.value = { auth: 'signed-in', available: null, status: 'ready' }
@@ -732,7 +733,6 @@ describe("a first tip's receipt stays until the reader acts", () => {
     await flush()
     render({ live: live(on), passage: null })
     await flush()
-    // The bar sends the handed first tip, quickly: no wait.
     render({
       live: live(
         controller({
@@ -744,6 +744,10 @@ describe("a first tip's receipt stays until the reader acts", () => {
       passage: null,
     })
     await flush()
+    return target
+  }
+  const firstTipSent = async () => {
+    const target = await firstTipSending()
     render({
       live: live(
         controller({
@@ -771,6 +775,66 @@ describe("a first tip's receipt stays until the reader acts", () => {
     expect({ after30: after30?.includes('Receipt'), gone: peek() }).toEqual({
       after30: true,
       gone: null,
+    })
+  })
+
+  it('another tab signs out, or signs another account in: the peek goes; a refresh of the same reader keeps it', async () => {
+    await firstTipSent()
+    // The same reader's session, written again (a token refresh).
+    act(() => paymentsStore.setSession('user-new|s1'))
+    const refreshed = peek() !== null
+    act(() => paymentsStore.setSession('user-other|s9'))
+    const another = peek()
+    expect({ refreshed, another }).toEqual({ refreshed: true, another: null })
+  })
+
+  it('a first tip that never reached Sent: the next quick tip keeps the 6 s', async () => {
+    const target = await firstTipSending()
+    // The first tip is refused at its press's price: no Sent.
+    render({
+      live: live(
+        controller({
+          signedOut: null,
+          target,
+          state: { phase: 'idle' },
+        } as never)
+      ),
+      passage: LINE,
+    })
+    await flush()
+    await act(async () => firstTipWriter.set({ phase: 'idle' }))
+    await flush()
+    // The reader presses Tip: an ordinary tip, sent quickly.
+    const on = controller({ signedOut: null, target })
+    render({ live: live(on), passage: LINE })
+    await flush()
+    // Past the bar's press guard.
+    act(() => vi.advanceTimersByTime(1000))
+    const button = host.querySelector<HTMLElement>(
+      '[data-when="held"] .qt-tip__button'
+    )
+    act(() => button?.click())
+    await flush()
+    const asked = (on.tip as ReturnType<typeof vi.fn>).mock.calls.length
+    for (const phase of ['sending', 'sent'] as const) {
+      render({
+        live: live(
+          controller({
+            signedOut: null,
+            target,
+            state: { phase, requestId: 'r4', amount: money(100) },
+          } as never)
+        ),
+        passage: null,
+      })
+      await flush()
+    }
+    const shown = peek() !== null
+    act(() => vi.advanceTimersByTime(6100))
+    expect({ asked, shown, after6: peek() }).toEqual({
+      asked: 1,
+      shown: true,
+      after6: null,
     })
   })
 

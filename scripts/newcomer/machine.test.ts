@@ -2243,6 +2243,43 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     })
   })
 
+  it('a "none" start that turns available prepares a registration, then shows the start', async () => {
+    let answer: Prepared = {
+      create: null,
+      mode: 'none',
+      gift: { cents: 0, display: '$0.00' } as never,
+      perTip: gift,
+    }
+    let flip!: (available: boolean) => void
+    const prepare = vi.fn(async (): Promise<Prepared> => answer)
+    const r = rig({
+      prepare,
+      watchAvailable: (cb: (available: boolean) => void) => {
+        flip = cb
+        return () => {}
+      },
+    } as never)
+    r.flow.open(one)
+    for (let i = 0; i < 3; i++) await flush()
+    const stop = r.flow.watch()
+    const before = r.flow.get().name
+    answer = { create: 'challenge-2', mode: 'grant', gift, perTip: gift }
+    flip(true)
+    for (let i = 0; i < 3; i++) await flush()
+    stop()
+    expect({
+      before,
+      prepares: prepare.mock.calls.length,
+      after: r.flow.get().name,
+      create: r.flow.prepared()?.create,
+    }).toEqual({
+      before: 'no-gift',
+      prepares: 2,
+      after: 'start',
+      create: 'challenge-2',
+    })
+  })
+
   it('a sign-in prompt closed after "signed out" keeps saying so', async () => {
     let who: string | null = 'acct'
     const grantGift = vi.fn(

@@ -831,6 +831,18 @@ export function createFlow(deps: Deps) {
       return services.watchAvailable((available) => {
         if (!prepared || passkey) return
         if (available && prepared.mode === 'none') {
+          // A "none" start made no registration: one is prepared now, and
+          // the start follows its answer.
+          if (!prepared.create) {
+            prepared = null
+            void prepare().then(
+              () => {
+                if (view.name === 'no-gift') showStart(null)
+              },
+              () => {}
+            )
+            return
+          }
           prepared = { ...prepared, mode: 'grant' }
           if (view.name === 'no-gift') showStart(null)
         } else if (!available && prepared.mode !== 'none') {

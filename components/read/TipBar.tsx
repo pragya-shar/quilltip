@@ -494,6 +494,7 @@ export function TipBar({
     lastRequest.current = null
     // A new tip: the last one's wait and its staying peek are over.
     waited.current = false
+    sendingFirstTip.current = false
     setPeek(null)
     setPeekStays(false)
     void tip.tip(pressPriceUsd === undefined ? undefined : { pressPriceUsd })
@@ -574,6 +575,14 @@ export function TipBar({
   // stays until the reader acts, as an end that waited does. A later tip
   // keeps the usual time.
   const firstTipSending = FIRST_TIP && !!newcomer?.sending(state)
+  // The signed-in user now (the session pair's user), and the one a peek
+  // was shown for.
+  const sessionUser = useSyncExternalStore(
+    paymentsStore.subscribe,
+    () => paymentsStore.get().session?.split('|')[0] ?? null,
+    () => null
+  )
+  const peekUser = useRef<string | null>(null)
   const sendingFirstTip = useRef(false)
   useEffect(() => {
     if (firstTipSending) sendingFirstTip.current = true
@@ -611,6 +620,7 @@ export function TipBar({
     })
     setPeekStays(waited.current || sendingFirstTip.current)
     peekFor.current = lineKey(line)
+    peekUser.current = sessionUser
     waited.current = false
     sendingFirstTip.current = false
     // One report per request id; the callbacks are stable enough.
@@ -631,6 +641,13 @@ export function TipBar({
     const hide = setTimeout(() => setPeek(null), PEEK_MS)
     return () => clearTimeout(hide)
   }, [peek, peekStays])
+  // Another reader here (another tab signed out, or signed someone else
+  // in): the peek and its receipt were the earlier reader's, so they go.
+  useEffect(() => {
+    if (!peek || sessionUser === peekUser.current) return
+    setPeek(null)
+    setPeekStays(false)
+  }, [sessionUser, peek])
   // The reader acts: a tap anywhere but on the peek itself (its Receipt
   // opens and then lets it go) lets a staying peek go. Scrolling does not.
   useEffect(() => {
