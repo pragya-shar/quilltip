@@ -98,6 +98,7 @@ export const PRACTICE_REFUSALS = [
   'PRACTICE_NO_GIFT',
   'PRACTICE_RATE_LIMITED',
   'PRACTICE_RENEWAL_INVALID',
+  'PRACTICE_NOT_RENEWABLE',
   'PRACTICE_CAP_REACHED',
   'PRACTICE_ACCOUNT_FAILED',
   'PRACTICE_ACCOUNT_WAITING',
@@ -134,6 +135,7 @@ const CLIENT_CODES = new Set([
   'PRACTICE_NO_GIFT',
   'PRACTICE_RATE_LIMITED',
   'PRACTICE_RENEWAL_INVALID',
+  'PRACTICE_NOT_RENEWABLE',
   'PRACTICE_CAP_REACHED',
   'PRACTICE_ACCOUNT_FAILED',
   'PRACTICE_ACCOUNT_WAITING',
@@ -606,6 +608,11 @@ type GrantArgs =
       kind: 'key'
       devicePublicKey: string
       renewal?: { replaces: number; nonce: string; signature: string }
+      /**
+       * Only a renewal: a request whose key cannot be renewed is refused
+       * (`PRACTICE_NOT_RENEWABLE`) instead of becoming a new phone.
+       */
+      renewOnly?: boolean
       /** For a key that is not a proven renewal (`reserve`). */
       sessionId: Id<'authSessions'> | null
     }
@@ -793,6 +800,7 @@ async function grantSteps(
     minGrantStroops: cfg.minGrantStroops.toString(),
     ...(device ? { devicePublicKey: device } : {}),
     ...(g.kind === 'key' && g.renewal ? { renewal: g.renewal } : {}),
+    ...(g.kind === 'key' && g.renewOnly ? { renewOnly: true } : {}),
     ...(g.sessionId ? { sessionId: g.sessionId } : {}),
     passphrase: chain.passphrase,
     chainEpoch: chain.chainEpoch,
@@ -807,7 +815,10 @@ async function grantSteps(
   if ('refused' in reserved) {
     throw new ConvexError({
       code: reserved.refused,
-      message: 'This renewal could not be checked. Try again.',
+      message:
+        reserved.refused === 'PRACTICE_NOT_RENEWABLE'
+          ? 'This practice key was not renewed. Nothing changed.'
+          : 'This renewal could not be checked. Try again.',
     })
   }
   const { grantId, reader, raiseKeyId, newKey, deployed } = reserved
@@ -1323,6 +1334,13 @@ export const grantKey = action({
         signature: v.string(),
       })
     ),
+    /**
+     * Only a renewal: with it, a request that is not a proven renewal of a
+     * renewable key (none, already replaced, not due, or ended more than
+     * `PRACTICE_KEY_DAYS` ago) is refused with `PRACTICE_NOT_RENEWABLE`,
+     * and never registers a key as a new phone. The quiet renewal sends it.
+     */
+    renewOnly: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<GrantResult> => {
     const userId = await requireUser(ctx)
@@ -1330,6 +1348,7 @@ export const grantKey = action({
       kind: 'key',
       devicePublicKey: args.devicePublicKey,
       ...(args.renewal ? { renewal: args.renewal } : {}),
+      ...(args.renewOnly ? { renewOnly: true } : {}),
       sessionId: await getAuthSessionId(ctx),
     })
   },

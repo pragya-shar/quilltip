@@ -213,6 +213,7 @@ const reserve = async (
   t: T,
   a: ReturnType<typeof args> & {
     renewal?: Renewal
+    renewOnly?: boolean
     sessionId?: Id<'authSessions'>
   }
 ) => {
@@ -2080,6 +2081,124 @@ describe('a renewal is not a new phone', () => {
       sessionId: undefined,
     })
     expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.replaces).toBe(0)
+  })
+
+  describe('renewOnly: a key the server cannot renew is refused, never a new phone', () => {
+    /** What a refusal must leave untouched: grants, rate windows, fees. */
+    const used = (t: T) =>
+      t.run(async (ctx) => ({
+        grants: (await ctx.db.query('practiceGrants').collect()).length,
+        windows: (await ctx.db.query('rateLimits').collect())
+          .map((r) => `${r.key}:${r.count}`)
+          .sort(),
+        totals: (await ctx.db.query('practiceTotals').collect())
+          .map((r) => JSON.stringify({ ...r, _id: 0, _creationTime: 0 }))
+          .sort(),
+        // The day's fee commitments: a key grant commits its fee here.
+        days: (await ctx.db.query('practiceDays').collect())
+          .map((r) => JSON.stringify({ ...r, _id: 0, _creationTime: 0 }))
+          .sort(),
+      }))
+    const renewOnly = (t: T, id: Id<'users'>, d: string, renewal?: Renewal) =>
+      reserve(t, {
+        ...args(id, { kind: 'key', devicePublicKey: d }),
+        ...(renewal ? { renewal } : {}),
+        renewOnly: true,
+      })
+
+    it.each([
+      ['not due (a week left)', LEDGER + 7 * 17_280],
+      ['ended more than PRACTICE_KEY_DAYS ago', LEDGER - 8 * 17_280],
+    ] as const)(
+      'a key %s: PRACTICE_NOT_RENEWABLE inside a fresh passkey session, nothing used',
+      async (_name, validUntilLedger) => {
+        const t = convexTest(schema, modules)
+        const { id, old } = await withOldKey(t, { validUntilLedger })
+        const before = await used(t)
+        const d = device()
+        expect(
+          await code(renewOnly(t, id, d, await proof(t, id, old, d)))
+        ).toBe('PRACTICE_NOT_RENEWABLE')
+        expect(await used(t)).toEqual(before)
+        // Without renewOnly the same request is a new phone, as before.
+        const d2 = device()
+        const r = await key(t, id, d2, await proof(t, id, old, d2))
+        const row = await t.run((ctx) => ctx.db.get(r.grantId))
+        expect(row?.replaces).toBeUndefined()
+        expect(row?.credentialId).toBeDefined()
+      }
+    )
+
+    it('a key already replaced: PRACTICE_NOT_RENEWABLE, nothing used', async () => {
+      const t = convexTest(schema, modules)
+      const { id, old } = await withOldKey(t)
+      const d = device()
+      const first = await renewOnly(t, id, d, await proof(t, id, old, d))
+      expect((await t.run((ctx) => ctx.db.get(first.grantId)))?.replaces).toBe(
+        0
+      )
+      const before = await used(t)
+      const d2 = device()
+      expect(
+        await code(renewOnly(t, id, d2, await proof(t, id, old, d2)))
+      ).toBe('PRACTICE_NOT_RENEWABLE')
+      expect(await used(t)).toEqual(before)
+    })
+
+    it('no proof at all: PRACTICE_NOT_RENEWABLE, nothing used', async () => {
+      const t = convexTest(schema, modules)
+      const { id } = await withOldKey(t)
+      const before = await used(t)
+      expect(await code(renewOnly(t, id, device()))).toBe(
+        'PRACTICE_NOT_RENEWABLE'
+      )
+      expect(await used(t)).toEqual(before)
+    })
+
+    it('the refusal comes before the daily new-phone limit: after two new phones today it is still PRACTICE_NOT_RENEWABLE', async () => {
+      const t = convexTest(schema, modules)
+      const { id, old } = await withOldKey(t, {
+        validUntilLedger: LEDGER + 7 * 17_280,
+      })
+      await key(t, id, device())
+      await key(t, id, device())
+      // A new phone now would be the third today.
+      expect(await code(key(t, id, device()))).toBe('PRACTICE_TODAY_USED')
+      const before = await used(t)
+      const d = device()
+      expect(await code(renewOnly(t, id, d, await proof(t, id, old, d)))).toBe(
+        'PRACTICE_NOT_RENEWABLE'
+      )
+      expect(await used(t)).toEqual(before)
+    })
+
+    it('the refusal comes before the passkey session rule: with no session it is PRACTICE_NOT_RENEWABLE, not SIGN_IN_AGAIN', async () => {
+      const t = convexTest(schema, modules)
+      const { id, old } = await withOldKey(t, {
+        validUntilLedger: LEDGER - 8 * 17_280,
+      })
+      const before = await used(t)
+      const d = device()
+      expect(
+        await code(
+          reserve(t, {
+            ...args(id, { kind: 'key', devicePublicKey: d }),
+            renewal: await proof(t, id, old, d),
+            renewOnly: true,
+            sessionId: undefined,
+          })
+        )
+      ).toBe('PRACTICE_NOT_RENEWABLE')
+      expect(await used(t)).toEqual(before)
+    })
+
+    it('a valid renewal still renews with renewOnly', async () => {
+      const t = convexTest(schema, modules)
+      const { id, old } = await withOldKey(t)
+      const d = device()
+      const r = await renewOnly(t, id, d, await proof(t, id, old, d))
+      expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.replaces).toBe(0)
+    })
   })
 
   it('a key with days left is not renewable: a proven new key counts as a new phone', async () => {
