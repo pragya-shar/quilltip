@@ -443,8 +443,9 @@ describe('one tip, one account, one passkey: the edges', () => {
       absent: ['never-had', []],
       otherAccount: ['never-had', []],
       signedOut: ['never-had', []],
-      // The call names no account: the session's own account only.
-      forged: ['renewed', [[]]],
+      // The call names no account: the session's own account only (its
+      // one argument is the wait's end).
+      forged: ['renewed', [[{ signal: expect.any(AbortSignal) }]]],
     })
   })
 

@@ -454,10 +454,14 @@ export function createFlow(deps: Deps) {
   }
   /** This browser's key; a failure here is the browser's, not the
    * network's (some private windows keep nothing). */
-  const keyOrRefuse = async () => {
+  const keyOrRefuse = async (signal?: AbortSignal) => {
     try {
-      return await services.deviceKey()
-    } catch {
+      return await services.deviceKey({ signal })
+    } catch (error) {
+      // Dropped (the run ended, or its reader changed): no answer, not this
+      // browser's failure.
+      if (error instanceof NewcomerError && error.kind === 'network')
+        throw error
       throw new NewcomerError('failed', 'device')
     }
   }
@@ -504,6 +508,9 @@ export function createFlow(deps: Deps) {
     const startedAt = now()
     // The price noted at the press that started this run.
     const pressPrice = runPrice
+    // Ended with the run, whichever way it ends: a key step or an ask
+    // still waiting then sends and writes nothing afterwards.
+    const ended = new AbortController()
     try {
       const opened = await openTheAccount()
       if (id !== runId) return
@@ -528,7 +535,7 @@ export function createFlow(deps: Deps) {
       // The key step reads the account over the connection: bounded as the
       // grant's asks are. No answer in time ends the run not sent, with Try
       // again (nothing was asked for).
-      const keyAsked = keyOrRefuse()
+      const keyAsked = keyOrRefuse(ended.signal)
       const key = await Promise.race([
         keyAsked,
         new Promise<null>((resolve) => {
@@ -555,6 +562,7 @@ export function createFlow(deps: Deps) {
         const asked = services
           .grantGift({
             devicePublicKey: key.publicKey,
+            signal: ended.signal,
             // Its request left: a reload, or a second tab, from now knows
             // its practice money may land. An ask that returned without
             // sending notes nothing.
@@ -659,6 +667,8 @@ export function createFlow(deps: Deps) {
         })
       }
       ui.open(intent!)
+    } finally {
+      ended.abort()
     }
   }
 

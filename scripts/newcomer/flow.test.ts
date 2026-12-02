@@ -244,6 +244,7 @@ describe('one prompt: the gift', () => {
     await tick()
     expect(s.services.grantGift).toHaveBeenCalledWith({
       sent: expect.any(Function),
+      signal: expect.any(AbortSignal),
       devicePublicKey: 'dev',
     })
     expect(firstTip.get()).toMatchObject({

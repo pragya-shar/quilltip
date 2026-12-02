@@ -478,7 +478,8 @@ export function liveServices(): NewcomerServices {
 
     notePress,
 
-    async deviceKey() {
+    async deviceKey({ signal } = {}) {
+      const mine = callGuard(signal)
       const scope = await scopeOf()
       const reservation = browserReservationDeps()
       // No locks or notes here: this browser cannot keep the key. Another
@@ -509,6 +510,9 @@ export function liveServices(): NewcomerServices {
             extractable: same.info.extractable,
           }
       }
+      // A new key is written to this browser only for the run and reader
+      // it was asked for.
+      if (!mine()) throw new NewcomerError('network')
       return deviceKeyFor(
         scope,
         deviceKeyStore(),
@@ -516,15 +520,30 @@ export function liveServices(): NewcomerServices {
       )
     },
 
-    async grantGift({ devicePublicKey, sent: leaving }): Promise<GiftResult> {
+    async grantGift({
+      devicePublicKey,
+      sent: leaving,
+      signal,
+    }): Promise<GiftResult> {
+      // The reader and the session's token are taken now, at the ask's
+      // start: the request leaves only for that reader, still signed in,
+      // and only while the run that asked has not ended.
+      const mine = callGuard(signal)
       const { convex, token } = await deps()
+      const bearerAtStart = token?.() ?? null
       const scope = await scopeOf()
+      /** Not this reader's or this run's any more: nothing is sent, and
+       * nothing is written. */
+      const dropped: GiftResult = { ok: 'pending' }
       const key = devicePublicKey.toLowerCase()
       const hash = `grant:${devicePublicKey}`
       const reservation = browserReservationDeps()
       /** The server's answer to this key's grant. A grant this browser
        * sent before is the same grant on the server, which answers it
        * again (sent, or still waiting) and refuses any other key. */
+      /** A setup this call opened: nothing was sent through it before, so
+       * a note it wrote for a request that never left is cleared. */
+      let freshSetup: KeySetup | null = null
       const ask = async (setup: KeySetup | null): Promise<GiftResult> => {
         const done = () => {
           if (setup && grant?.setup === setup) grant = null
@@ -533,7 +552,17 @@ export function liveServices(): NewcomerServices {
           // Over plain HTTP when the session's token is known: the page's
           // client counts an action under way as unsaved, and a reload
           // while the account opens would ask "Leave page?".
-          const bearer = token?.() ?? null
+          const bearer = bearerAtStart
+          // The last check before the request: no request for a run that
+          // ended or a reader who changed, and no note of one (its setup's
+          // lock wait may have outlived them). A note an earlier request of
+          // this run wrote stays: that request did leave.
+          if (!mine()) {
+            if (setup && setup === freshSetup) setup.notSent(devicePublicKey)
+            setup?.leave()
+            done()
+            return dropped
+          }
           // The request leaves now: from here the grant may land.
           leaving?.()
           if (bearer)
@@ -606,7 +635,8 @@ export function liveServices(): NewcomerServices {
           scope.readerAddress,
           reservation.storage()
         ).some((r) => r.publicKey === key && r.hash === hash)
-        if (sentBefore) return ask(null)
+        if (sentBefore) return mine() ? ask(null) : dropped
+        if (!mine()) return dropped
         const maxTime = Math.floor(Date.now() / 1000) + GRANT_BOUND_S
         const opened = await openKeySetup(reservation, {
           tab: scope.tabContractId,
@@ -621,9 +651,21 @@ export function liveServices(): NewcomerServices {
         // Another tab's setup, another request that may still land, or a
         // busy lock: wait for it, never send a second key.
         if (typeof opened === 'string') return { ok: 'pending' }
+        // Opened after the run ended, or for a reader no longer here: given
+        // back unused.
+        if (!mine()) {
+          opened.leave()
+          return dropped
+        }
         grant = { key, maxTime, setup: opened }
+        freshSetup = opened
       }
       const { setup, maxTime } = grant!
+      if (!mine()) {
+        setup.leave()
+        if (grant?.setup === setup) grant = null
+        return dropped
+      }
       const sent = await setup.sent({
         publicKey: devicePublicKey,
         hash,
@@ -637,7 +679,10 @@ export function liveServices(): NewcomerServices {
       return ask(setup)
     },
 
-    async registerGiftKey(): Promise<GiftKeyResult> {
+    async registerGiftKey({ signal } = {}): Promise<GiftKeyResult> {
+      // As the grant: for the reader it began for, while its caller waits.
+      const mine = callGuard(signal)
+      const dropped: GiftKeyResult = { ok: 'pending' }
       const { convex } = await deps()
       const scope = await scopeOf()
       const store = deviceKeyStore()
@@ -658,6 +703,7 @@ export function liveServices(): NewcomerServices {
           d.publicKey &&
           heldKeys.has(d.publicKey.toLowerCase())
       )
+      if (!mine()) return dropped
       const next = await deviceKeyFor(
         scope,
         store,
@@ -670,6 +716,7 @@ export function liveServices(): NewcomerServices {
       let renewal:
         | { replaces: number; nonce: string; signature: string }
         | undefined
+      if (!mine()) return dropped
       if (previous?.publicKey) {
         const { nonce } = await convex.mutation(
           api.practiceStore.renewalChallenge,
@@ -695,6 +742,7 @@ export function liveServices(): NewcomerServices {
           }
         }
       }
+      if (!mine()) return dropped
       try {
         await convex.action(api.practice.grantKey, {
           devicePublicKey: next.publicKey,
@@ -746,6 +794,18 @@ export function liveServices(): NewcomerServices {
  * first tip only from this user's session (FirstTipHandoff); an account
  * with no user is never sent from a bar.
  */
+/**
+ * The reader a call began for, and whether it may still act on their
+ * behalf: that same reader signed in now (never none), and the caller's run
+ * not ended. Checked after each wait and right before each write or send,
+ * so a call that outlived its run, or its reader, does nothing more.
+ */
+function callGuard(signal?: AbortSignal): () => boolean {
+  const reader = signedInUser().user ?? null
+  return () =>
+    !signal?.aborted && reader !== null && signedInUser().user === reader
+}
+
 function signedInUser(): { user?: string } {
   paymentsStore.readSession()
   const user = paymentsStore.get().session?.split('|')[0]

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getFunctionName } from 'convex/server'
 import { api } from '@/convex/_generated/api'
-import { browser, type Page } from '../add-money/stand-ins'
+import { browser, freeze, type Page } from '../add-money/stand-ins'
 
 /**
  * The first tip's grant against the real key setup (lib/addMoney): the
@@ -98,8 +98,16 @@ function convexWith(grantFirst: () => Promise<unknown>) {
   }
 }
 
+/** The reader signed in on this page (the session's user half). */
+async function signedInAs(user: string | null) {
+  const { paymentsStore } = await import('@/lib/payments/store')
+  vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+  paymentsStore.setSession(user ? `${user}|s1` : null)
+}
+
 async function load() {
   vi.resetModules()
+  await signedInAs('reader-1')
   return {
     live: await import('@/components/newcomer/live/services'),
     keys: await import('@/lib/addMoney/keyReservation'),
@@ -261,6 +269,122 @@ describe("the grant's send", () => {
     expect({ answer, order }).toEqual({
       answer: { ok: true },
       order: ['sent', 'request'],
+    })
+  })
+})
+
+describe('a late ask sends nothing', () => {
+  /** This page and another tab of the same browser, which holds the
+   * reader's key lock until it is thawed: the grant's setup waits on it. */
+  async function lockedElsewhere() {
+    const b = browser()
+    pages.current = b.open()
+    const other = b.open()
+    const { readerKeysLock } = await import('@/lib/addMoney/keyReservation')
+    return freeze(other, readerKeysLock('CTAB', 'CREADER'))
+  }
+  const noteOf = async () => {
+    const { sentKeyRequests } = await import('@/lib/addMoney/keyRequests')
+    return sentKeyRequests('CTAB', 'CREADER', pages.current!.storage).filter(
+      (r) => r.hash.startsWith('grant:')
+    )
+  }
+
+  it('the reader changes while the ask waits for its lock: no request, no send noted, no note of the key', async () => {
+    const { live: m } = await load()
+    const thaw = await lockedElsewhere()
+    const c = convexWith(async () => ({ txHash: 't' }))
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const sent = vi.fn()
+    const asked = m.liveServices().grantGift({ devicePublicKey: KEY, sent })
+    await new Promise((r) => setTimeout(r, 0))
+    c.ready()
+    await new Promise((r) => setTimeout(r, 0))
+    // Another reader signs in on this browser meanwhile.
+    await signedInAs('reader-2')
+    thaw()
+    const answer = await asked
+    expect({
+      answer,
+      requests: c.convex.action.mock.calls.length,
+      sent: sent.mock.calls.length,
+      notes: (await noteOf()).length,
+    }).toEqual({ answer: { ok: 'pending' }, requests: 0, sent: 0, notes: 0 })
+  })
+
+  it('a run ended by its limit while its ask waited: nothing is sent later, the reader unchanged', async () => {
+    const { live: m } = await load()
+    const thaw = await lockedElsewhere()
+    const c = convexWith(async () => ({ txHash: 't' }))
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const sent = vi.fn()
+    const run = new AbortController()
+    const asked = m
+      .liveServices()
+      .grantGift({ devicePublicKey: KEY, sent, signal: run.signal })
+    await new Promise((r) => setTimeout(r, 0))
+    c.ready()
+    await new Promise((r) => setTimeout(r, 0))
+    // The flow's limit ends the run.
+    run.abort()
+    thaw()
+    const answer = await asked
+    expect({
+      answer,
+      requests: c.convex.action.mock.calls.length,
+      sent: sent.mock.calls.length,
+      notes: (await noteOf()).length,
+    }).toEqual({ answer: { ok: 'pending' }, requests: 0, sent: 0, notes: 0 })
+  })
+
+  it('the ordinary ask, its lock free and its reader unchanged: sent once', async () => {
+    const { live: m } = await load()
+    const c = convexWith(async () => ({ txHash: 't' }))
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const sent = vi.fn()
+    const run = new AbortController()
+    const answer = await m
+      .liveServices()
+      .grantGift({ devicePublicKey: KEY, sent, signal: run.signal })
+    expect({
+      answer,
+      requests: c.convex.action.mock.calls.length,
+      sent: sent.mock.calls.length,
+    }).toEqual({ answer: { ok: true }, requests: 1, sent: 1 })
+  })
+
+  it('a key registration whose wait ended while it read the account: no key written, nothing asked or sent', async () => {
+    const { live: m } = await load()
+    let release: () => void = () => {}
+    const c = convexWith(async () => ({ txHash: 't' }))
+    const query = c.convex.query.getMockImplementation()!
+    c.convex.query.mockImplementation(async (fn: unknown) => {
+      if (getFunctionName(fn as never) === 'balance:session')
+        await new Promise<void>((r) => (release = r))
+      return query(fn)
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const { deviceKeyFor } = await import('@/lib/addMoney/deviceKey')
+    vi.mocked(deviceKeyFor).mockClear()
+    const wait = new AbortController()
+    const asked = m.liveServices().registerGiftKey({ signal: wait.signal })
+    await new Promise((r) => setTimeout(r, 0))
+    c.ready()
+    await new Promise((r) => setTimeout(r, 0))
+    // The press's wait for the key ends.
+    wait.abort()
+    release()
+    const answer = await asked
+    expect({
+      answer,
+      keysMade: vi.mocked(deviceKeyFor).mock.calls.length,
+      mutations: c.convex.mutation.mock.calls.length,
+      actions: c.convex.action.mock.calls.length,
+    }).toEqual({
+      answer: { ok: 'pending' },
+      keysMade: 0,
+      mutations: 0,
+      actions: 0,
     })
   })
 })

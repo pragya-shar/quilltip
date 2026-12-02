@@ -160,6 +160,10 @@ function convexWith(answers: { grantFirst: () => Promise<unknown> }) {
 async function load() {
   vi.resetModules()
   flows.length = 0
+  // A reader signed in on this page: the services act only for one.
+  const { paymentsStore } = await import('@/lib/payments/store')
+  vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+  paymentsStore.setSession('reader-1|s1')
   return import('@/components/newcomer/live/services')
 }
 
