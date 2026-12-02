@@ -16,7 +16,6 @@ import type {
   SignedBalanceCall,
 } from '@/lib/balance/signer'
 import type { DeviceKind } from './plan'
-import type { Money } from '@/lib/payments/types'
 
 /**
  * The balance call shapes are shared with the passkey account
