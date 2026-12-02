@@ -57,6 +57,7 @@ import {
   ensureTotal,
 } from './lib/practiceTotals'
 import {
+  DAY_LEDGERS,
   currentLedgerEstimate,
   potsOf,
   practiceCentsLeft,
@@ -205,9 +206,7 @@ export const KEYS_PER_DAY = 2
  */
 export const LATER_FEES_PER_DAY = 3
 /** A granted key this close to its end (about a day) may be renewed. */
-export const RENEW_WITHIN_LEDGERS = 17_280
-/** Ledgers per day (about five seconds each), as `practice.ts` counts them. */
-const DAY_LEDGERS = 17_280
+export const RENEW_WITHIN_LEDGERS = DAY_LEDGERS
 const HOUR_MS = 60 * 60_000
 const DAY_MS = 24 * HOUR_MS
 
@@ -356,7 +355,12 @@ export const CHALLENGE_TTL_MS = 5 * 60_000
  * Checks a renewal's proof and returns the key id it renews: the challenge
  * is this user's and unexpired; the previous key is a key of this account
  * with a public key; its signature covers the new key and the challenge.
- * The challenge is used up whatever the answer. Null when the proof fails.
+ * Null when the proof fails. The challenge is deleted here. A failed proof
+ * is answered without throwing, so its challenge stays used. A later refusal
+ * in `reserve` that throws (`SIGN_IN_AGAIN`, `PRACTICE_TODAY_USED`,
+ * `PRACTICE_BUSY`, `PRACTICE_RATE_LIMITED`) rolls the whole mutation back,
+ * the delete included: the challenge then stays good until it expires
+ * (`CHALLENGE_TTL_MS`), and can only send the same request again.
  */
 async function provenRenewal(
   ctx: MutationCtx,

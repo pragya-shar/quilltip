@@ -2026,6 +2026,33 @@ describe('a renewal is not a new phone', () => {
     expect(row?.credentialId).toBeDefined()
   })
 
+  it.each([
+    ['at the lower edge, ended exactly seven days ago', LEDGER - 7 * 17_280, 0],
+    ['one ledger past the lower edge', LEDGER - 7 * 17_280 - 1, null],
+    ['at the upper edge, ending exactly a day from now', LEDGER + 17_280, 0],
+    ['one ledger past the upper edge', LEDGER + 17_280 + 1, null],
+  ] as const)(
+    'a key %s: renewed only within both edges',
+    async (_name, validUntilLedger, replaces) => {
+      const t = convexTest(schema, modules)
+      const { id, old } = await withOldKey(t, { validUntilLedger })
+      const d = device()
+      const call = reserve(t, {
+        ...args(id, { kind: 'key', devicePublicKey: d }),
+        renewal: await proof(t, id, old, d),
+        sessionId: undefined,
+      })
+      if (replaces === null) {
+        expect(await code(call)).toBe('SIGN_IN_AGAIN')
+      } else {
+        const r = await call
+        expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.replaces).toBe(
+          replaces
+        )
+      }
+    }
+  )
+
   it('the bound follows PRACTICE_KEY_DAYS', async () => {
     const t = convexTest(schema, modules)
     const { id, old } = await withOldKey(t, {
