@@ -783,22 +783,24 @@ describe('the signed-in account, on every load', () => {
   describe("the practice key's renewal", () => {
     const OLD = 'aa'.repeat(32)
     const NEWEST = 'bb'.repeat(32)
+    /** The latest ledger's close: a key ends five seconds a ledger later. */
+    const CLOSED_AT = Date.now()
     /** Reader A signed in, this browser holding `keys`, the account
      * listing them as granted with these ids. */
-    async function renewalSetup(keys: [string, number][]) {
+    async function renewalSetup(keys: [string, number, number?][]) {
       const m = await load()
       const { paymentsStore } = await import('@/lib/payments/store')
       paymentsStore.setSession('user-a|s1')
       held.keys = keys.map(([publicKey]) => ({ info: { publicKey } }))
       balanceSession = {
-        devices: keys.map(([publicKey, keyId]) => ({
+        devices: keys.map(([publicKey, keyId, until]) => ({
           keyId,
           publicKey,
           granted: true,
           revoked: false,
-          validUntilLedger: 1060,
+          validUntilLedger: until ?? 1060,
         })),
-        ledger: { sequence: 1000, closedAt: Date.now() },
+        ledger: { sequence: 1000, closedAt: CLOSED_AT },
       }
       const c = convexWith({ grantFirst: async () => ({}) })
       m.joinLiveServices({ convex: c.convex as never })
@@ -818,9 +820,10 @@ describe('the signed-in account, on every load', () => {
     })
 
     it('renews the newest key held here, never the older one a renewal already replaced', async () => {
+      // The older key ends later, so only the key id tells them apart.
       const { c, live } = await renewalSetup([
-        [OLD, 1],
-        [NEWEST, 2],
+        [OLD, 1, 1090],
+        [NEWEST, 2, 1030],
       ])
       const answer = await live.registerGiftKey({ renewOnly: true })
       const [call] = grantKeyCalls(c)
@@ -835,8 +838,21 @@ describe('the signed-in account, on every load', () => {
       }).toEqual({
         answer: { ok: true },
         replaces: 2,
-        held: { held: true, endsAt: expect.any(Number) },
+        held: { held: true, endsAt: CLOSED_AT + 30 * 5_000 },
       })
+    })
+
+    it('the new key is never one the account already lists: a renewal never signs a key as its own replacement', async () => {
+      const { live, deviceKeyFor } = await renewalSetup([
+        [OLD, 1],
+        [NEWEST, 2],
+      ])
+      await live.registerGiftKey({ renewOnly: true })
+      const avoid = vi.mocked(deviceKeyFor).mock.calls[0]?.[2]
+      expect({
+        old: avoid?.has(OLD),
+        newest: avoid?.has(NEWEST),
+      }).toEqual({ old: true, newest: true })
     })
 
     it('a renewal only, with no key here that can prove it: nothing is asked or sent, and no key is made', async () => {

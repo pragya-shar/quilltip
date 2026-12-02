@@ -30,6 +30,7 @@ import { giftMark } from '@/components/newcomer/giftMark'
 import {
   practiceHereAfterSignIn,
   renewQuietly,
+  resetKeyAsks,
 } from '@/components/newcomer/practiceHere'
 import { pageFlow, resetPageFlow } from '@/components/newcomer/pageFlow'
 
@@ -142,6 +143,7 @@ beforeEach(() => {
   unsubscribe = firstTip.subscribe(() => phases.push(firstTip.get().phase))
 })
 afterEach(() => {
+  resetKeyAsks()
   unsubscribe()
   firstTip.setEnabled(process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey')
   installNewcomerServices(null)
