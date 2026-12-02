@@ -18,14 +18,18 @@ const loadRenewal =
  *
  * It asks each time Balance mounts and each time the reader becomes due
  * again (the balance read again, another reader). The renewal itself limits
- * what is sent: in each tab, one at a time for a reader, and none within 10
- * minutes of the last one for the same reader, unless one for another reader
- * ran in between. When this browser holds the reader's practice key and it
- * has ended or ends within a day, the renewal makes (or reuses) a device
- * key, has the old key sign a renewal message and sends it to the server,
- * which registers the new key with one Stellar testnet transaction.
- * Otherwise it sends at most two queries, or nothing. No prompt, no words,
- * no money moved; a refusal changes nothing now.
+ * what is sent: in each tab, one at a time for each reader, and none within
+ * 10 minutes of that reader's last one. It renews only with a proof: when
+ * this browser holds the reader's newest practice key, and that key ends
+ * within a day or ended at most 7 days ago, it asks the server for a
+ * one-time value, makes (or reuses) a device key, has the old key sign a
+ * renewal message and sends it; the server registers the new key with one
+ * Stellar testnet transaction. With no such key here, it asks for no key.
+ * No prompt, no words, no money moved; a refusal changes nothing now.
+ *
+ * The call names no reader: the renewal reads the signed-in reader itself,
+ * at once for its 10-minute limit (the reader checked just before) and again
+ * along its way.
  */
 export function usePracticeKeyRenewal(
   balance: BalanceView,
