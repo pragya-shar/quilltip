@@ -6,6 +6,7 @@
 import { BASE_FEE, StrKey } from '@stellar/stellar-sdk'
 import { assertBackendTestnet } from './networkGuard'
 import { refuse } from './sponsor/policy'
+import { MAX_KEY_DAYS } from './practiceKeyDays'
 
 export type EnvLike = Record<string, string | undefined>
 
@@ -55,9 +56,6 @@ export function feeBudgetAllows(o: {
   return o.first || o.laterCommitted + o.fee <= o.budget / BigInt(2)
 }
 
-/** The Tab's `MAX_GRANT_KEY_LIFETIME`: a granted key lives at most 7 days. */
-const MAX_KEY_DAYS = 7
-
 function intSetting(env: EnvLike, name: string, fallback: number): number {
   const raw = env[name]?.trim()
   if (!raw) return fallback
@@ -100,7 +98,7 @@ export function practiceConfig(env: EnvLike = process.env) {
       'PRACTICE_CONFIG_INVALID',
       'PRACTICE_TREASURY_PUBLIC_KEY is not an account address.'
     )
-  const keyDays = intSetting(env, 'PRACTICE_KEY_DAYS', 7)
+  const keyDays = intSetting(env, 'PRACTICE_KEY_DAYS', MAX_KEY_DAYS)
   if (keyDays > MAX_KEY_DAYS)
     refuse(
       'PRACTICE_CONFIG_INVALID',
