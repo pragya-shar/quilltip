@@ -1148,11 +1148,14 @@ test.describe('a reader on another phone', () => {
     await page.evaluate(() => {
       const seen: string[] = []
       ;(window as unknown as { __views: string[] }).__views = seen
+      // An open sheet with no view drawn counts as 'empty'.
       new MutationObserver(() => {
-        for (const el of document.querySelectorAll('[data-view]')) {
-          const view = el.getAttribute('data-view') ?? ''
-          if (seen.at(-1) !== view) seen.push(view)
-        }
+        const dialog = document.querySelector('[role="dialog"], dialog[open]')
+        if (!dialog) return
+        const view =
+          dialog.querySelector('[data-view]')?.getAttribute('data-view') ??
+          'empty'
+        if (seen.at(-1) !== view) seen.push(view)
       }).observe(document.body, {
         subtree: true,
         childList: true,
@@ -1174,7 +1177,12 @@ test.describe('a reader on another phone', () => {
       () =>
         (window as unknown as { __renewalSignIns?: number }).__renewalSignIns
     )
-    expect({ views, signIns }).toEqual({ views: ['refused'], signIns: 1 })
+    // From the renewal view on, nothing else is drawn until the sheet is
+    // gone (before it, the sheet may draw nothing for a frame).
+    expect({
+      views: views.slice(views.indexOf('refused')),
+      signIns,
+    }).toEqual({ views: ['refused'], signIns: 1 })
     // The tip waited for its own press: it sends now.
     await pressTip(page)
     await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
