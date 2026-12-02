@@ -1078,4 +1078,53 @@ describe('a press past the renewal window: a passkey sign-in, not a dead end', (
       bar: 'refused',
     })
   })
+
+  it('an answer in time sets the mark only for its own reader, when another signed in meanwhile', async () => {
+    giftMark.set('reader-w')
+    let now = 'reader-v'
+    const services = {
+      account: () => now,
+      registerGiftKey: vi.fn(async (): Promise<GiftKeyResult> => {
+        // Reader W signs in while V's request is answered.
+        now = 'reader-w'
+        return { ok: true }
+      }),
+    }
+    await practiceHereAfterSignIn(services, fakeClock()).run({
+      user: 'reader-v',
+    })
+    expect({
+      v: giftMark.had('reader-v'),
+      w: giftMark.had('reader-w'),
+    }).toEqual({ v: false, w: true })
+  })
+
+  it('a sign-in whose user could not be read asks nothing: the next press asks for its own reader', async () => {
+    const services = answers({ ok: true })
+    expect(
+      await practiceHereAfterSignIn(services, fakeClock()).run({ user: null })
+    ).toBeNull()
+    expect(services.registerGiftKey).not.toHaveBeenCalled()
+  })
+
+  it("the quiet renewal judges time left by the server's ledgers, not this device's clock", async () => {
+    giftMark.set(ACCT)
+    const services = {
+      account,
+      forgetGiftKey: async () => {},
+      registerGiftKey: vi.fn(
+        async (): Promise<GiftKeyResult> => ({ ok: true })
+      ),
+      // By this device's clock it ends in a year; by the ledgers, in an hour.
+      giftKey: vi.fn(
+        async () =>
+          ({
+            held: true,
+            endsAt: 365 * 24 * 60 * 60_000,
+            leftMs: 60 * 60_000,
+          }) as const
+      ),
+    }
+    expect(await renewQuietly(services, fakeClock())).toBe('renewed')
+  })
 })

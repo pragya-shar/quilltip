@@ -1006,7 +1006,11 @@ describe('the signed-in account, on every load', () => {
       }).toEqual({
         answer: { ok: true },
         replaces: 2,
-        held: { held: true, endsAt: CLOSED_AT + 30 * 5_000 },
+        held: {
+          held: true,
+          endsAt: CLOSED_AT + 30 * 5_000,
+          leftMs: 30 * 5_000,
+        },
       })
     })
 

@@ -2023,7 +2023,7 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
         forgot: [{ reader: 'acct' }],
         mark: false,
       },
-      forBack: { name: 'refused', reason: 'sign-in-again' },
+      forBack: { name: 'refused', reason: 'sign-in-again', why: 'back' },
     })
   })
 
@@ -2056,6 +2056,53 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
       signIns: 1,
       keys: 0,
       view: { name: 'refused', reason: 'other-account' },
+    })
+  })
+
+  it("a press's renewal names only the pressing reader's passkey: with another session here, none", async () => {
+    const readySignIn = vi.fn()
+    const r = rig(
+      { accountPasskey: async () => 'cred-theirs', readySignIn },
+      { sessionUser: () => 'someone-else' }
+    )
+    r.flow.refusedHere(one, 'sign-in-again', 'acct')
+    for (let i = 0; i < 3; i++) await flush()
+    expect({
+      renewal: r.flow.renewal(),
+      readied: readySignIn.mock.calls,
+    }).toEqual({
+      renewal: { looked: true, found: false, busy: false },
+      readied: [],
+    })
+  })
+
+  it('a sheet opened again after a sign-out elsewhere keeps its lock: a press in another tab waits', async () => {
+    const locks = browserLocks()
+    let who: string | null = 'acct'
+    const a = rig(
+      {
+        grantGift: vi.fn(async (): Promise<GiftResult> => ({ ok: 'pending' })),
+      },
+      { tab: 'tab-a', locks, sessionUser: () => who }
+    )
+    const b = rig({}, { tab: 'tab-b', locks })
+    a.flow.open(one)
+    await flush()
+    a.flow.create()
+    await flush()
+    who = null
+    await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS + 100)
+    // Another reader signs in, and tab a's sheet opens on their start.
+    who = 'someone-else'
+    a.flow.open(one)
+    for (let i = 0; i < 3; i++) await flush()
+    b.flow.open(one)
+    await flush()
+    b.flow.create()
+    await flush()
+    expect({ a: a.flow.get().name, b: b.flow.get().name }).toEqual({
+      a: 'start',
+      b: 'other-tab',
     })
   })
 

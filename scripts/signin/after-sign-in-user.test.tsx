@@ -106,4 +106,27 @@ describe('the steps after a sign-in', () => {
     })
     expect(state.runs.map((args) => args[1])).toEqual([{ user: 'reader-x' }])
   })
+
+  it('get no user when none could be read as the sign-in finished, never whoever is signed in later', async () => {
+    await draw()
+    const email = host.querySelector('input[name="email"]') as HTMLInputElement
+    const password = host.querySelector(
+      'input[name="password"]'
+    ) as HTMLInputElement
+    email.value = 'reader@example.com'
+    password.value = 'Correct1horse'
+    // No token stored yet when this form's sign-in answers.
+    await act(async () => {
+      host
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    window.localStorage.setItem(tokenKey()!, tokenFor('reader-y'))
+    state.phase = 'signed-in'
+    await draw()
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(state.runs.map((args) => args[1])).toEqual([{ user: null }])
+  })
 })
