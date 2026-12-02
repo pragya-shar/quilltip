@@ -12,7 +12,7 @@ import {
 } from '@/lib/addMoney/keyReservation'
 import { clearSentKey, sentKeyRequests } from '@/lib/addMoney/keyRequests'
 import { renewalMessage } from '@/lib/balance/renewal'
-import { paymentsStore } from '@/lib/payments/store'
+import { paymentsStore, sessionToken } from '@/lib/payments/store'
 import { tabConfig } from '@/lib/stellar/v2/tab/config'
 import type { SessionKeyScope } from '@/lib/stellar/v2/tab'
 import { keySupport } from '../keySupport'
@@ -43,7 +43,8 @@ export type LiveDeps = {
     params: Record<string, string>
   ) => Promise<unknown>
   /** The signed-in session's token (Convex Auth's `useAuthToken`), for the
-   * grant over plain HTTP; null while signed out. */
+   * grant over plain HTTP; null while signed out or with no bridge mounted
+   * (the stored token is read then: `readerTokenNow`). */
   token?: () => string | null
 }
 
@@ -536,7 +537,7 @@ export function liveServices(): NewcomerServices {
       const { convex, token } = await deps()
       // The session's token, read once: used only if it names the run's
       // reader (the same reader the guard holds), never read again.
-      const read = token?.() ?? null
+      const read = readerTokenNow(token)
       const readerNow = runReader ?? signedInUser().user ?? null
       const bearerAtStart =
         read && readerNow && tokenUser(read) === readerNow ? read : null
@@ -710,11 +711,11 @@ export function liveServices(): NewcomerServices {
       const mine = callGuard(signal, reader)
       const dropped: GiftKeyResult = { ok: 'pending' }
       const { convex, token } = await deps()
-      // The reader's own token, read once, as the grant takes it: a key
-      // request with no renewal proof (a new phone, a visible step) goes
-      // only over HTTP with it, never through the page's client, which
-      // sends under whatever auth it holds when the message leaves.
-      const read = token?.() ?? null
+      // The reader's own token, read once, as the grant takes it: a
+      // visible key request (anything but a renewal only) goes only over
+      // HTTP with it, never through the page's client, which sends under
+      // whatever auth it holds when the message leaves.
+      const read = readerTokenNow(token)
       const bearer =
         read && mine.reader && tokenUser(read) === mine.reader ? read : null
       if (!renewOnly && !bearer) return dropped
@@ -920,6 +921,18 @@ function noteAddress(
 ) {
   if (mine.reader && mine())
     addressOfReader.set(mine.reader, scope.readerAddress)
+}
+
+/**
+ * The session's token now: a mounted bridge's (Convex Auth's
+ * `useAuthToken`), else the one Convex Auth stores for this deployment,
+ * which is the token `signedInUser()` reads its user from. The step after
+ * a sign-in runs once the first-tip sheet has closed, with no bridge
+ * mounted: it sends with the stored token. Either is sent only when it
+ * names the reader the request is for.
+ */
+function readerTokenNow(token?: () => string | null): string | null {
+  return token?.() ?? sessionToken()
 }
 
 /** The user a session token names (`sub` is "user|session"), or null. */

@@ -14,8 +14,10 @@
  *
  * Plain HTTP, not the page's Convex client: that client counts a request in
  * flight as unsaved, so leaving the page would ask "Leave page?"
- * (`lib/passkey/flow.ts`). The arguments are strings and the answers plain
- * JSON values, so no Convex encoding is needed either way.
+ * (`lib/passkey/flow.ts`). Arguments and answers go as plain JSON, with no
+ * Convex encoding: that holds for strings, booleans, finite numbers,
+ * arrays and plain objects (every call here sends only those), never for a
+ * bigint or bytes.
  */
 
 /** Where a Convex function reference keeps its name ("module:function"). */

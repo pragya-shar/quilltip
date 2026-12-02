@@ -178,6 +178,13 @@ export const words = {
     'The time to open your account ran out. Make a new passkey to try again.',
   otherAccountTitle: 'Signed in as another account',
   readerChangedTitle: 'Your tip was not sent',
+  // A sign-in is needed for another reason than the session's age.
+  signInAgainWhy: {
+    'signed-out':
+      'This browser is signed out now, so your tip was not sent. Sign in to send it.',
+    'no-reader':
+      'Signing in did not finish on this browser, so your tip was not sent. Sign in to send it.',
+  },
   readyTitle: 'Your account is ready',
   refused: {
     empty: 'Practice money has run out for now, so the tip was not sent.',

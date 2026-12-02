@@ -526,7 +526,9 @@ export default function FirstTipBody({
               {words.readyTitle}
             </h3>
             <p className="qt-newcomer__notice">
-              {words.refused['sign-in-again']}
+              {view.why
+                ? words.signInAgainWhy[view.why]
+                : words.refused['sign-in-again']}
             </p>
             <div className="qt-newcomer__actions">
               {flow.canSignInAgain() ? (
