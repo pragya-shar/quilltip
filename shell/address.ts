@@ -38,7 +38,8 @@ let onSettled: (() => void) | null = null
 /**
  * Notes that the person is leaving this page; `href` is where to, when
  * known. A link to this same path (a hash, the same page again) is not
- * leaving.
+ * leaving; while a navigation away loads, it replaces that navigation, so
+ * the person stays.
  */
 export function noteLeaving(href?: string) {
   if (href !== undefined) {
@@ -46,20 +47,25 @@ export function noteLeaving(href?: string) {
     if (
       to.origin === window.location.origin &&
       to.pathname === window.location.pathname
-    )
+    ) {
+      if (leaving) settleLeaving({ stayed: true })
       return
+    }
   }
   leaving = true
 }
 
 /**
- * The navigation ended. `stayed`: a Back or Forward step between this
- * page's own entries (SheetHost) ended it on this same page, so a rename
- * skipped meanwhile is made now; without it a new draft would keep the
- * address `new`, which a reload opens empty. After a change of path the
- * page is gone and so is the rename. A navigation that ends on this same
- * path in another way (a redirect back here) does not clear the flag; the
- * draft then keeps its `new` or `l-…` address, which still opens it.
+ * The navigation ended. `stayed`: it ended on this same page (a Back or
+ * Forward step between this page's own entries, SheetHost; a link to this
+ * same path, `noteLeaving`), so a rename skipped meanwhile is made now;
+ * without it a new draft would keep the address `new`, which a reload
+ * opens empty. After a change of path the page is gone and so is the
+ * rename. A page restored from the back-forward cache also ends it.
+ * A navigation that ends on this same path in another way (a redirect back
+ * here) leaves the flag set until the next change of path or reload: a
+ * rename waits, and an editor that has not opened its draft yet shows its
+ * empty frame. No path in the app ends that way today.
  */
 export function settleLeaving({ stayed = false }: { stayed?: boolean } = {}) {
   leaving = false
@@ -70,6 +76,13 @@ export function settleLeaving({ stayed = false }: { stayed?: boolean } = {}) {
   if (stayed && run) window.setTimeout(run, 0)
   if (then) window.setTimeout(then, 0)
 }
+
+// A page restored from the back-forward cache: whatever navigation was
+// under way when it was left is over.
+if (typeof window !== 'undefined')
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) settleLeaving()
+  })
 
 /** Whether a navigation away is under way (see `leaving`). */
 export const isLeaving = () => leaving

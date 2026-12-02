@@ -112,8 +112,10 @@ export function SheetHost() {
   useLayoutEffect(() => {
     // A change of path: a navigation that was leaving has arrived. Here,
     // before the new page's effects run, so none of them sees the flag of
-    // the page that was left (hooks/write/useDraft.ts).
-    if (pathname !== lastPath.current) settleLeaving()
+    // the page that was left (hooks/write/useDraft.ts). A rename is no
+    // arrival: a tap just before it commits is still loading.
+    if (pathname !== lastPath.current && !isAddressInView(pathname))
+      settleLeaving()
     faceUpgrade?.upgradeAtPageChange(
       pathname !== lastPath.current && !isAddressInView(pathname),
       sheetsOnScreen.current

@@ -157,7 +157,11 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     // the entry the person is going to, not this page. Open when it ends,
     // if this page is still drawn: it was cancelled, or it arrived here.
     if (isLeaving()) {
-      whenSettled(() => setSettled((n) => n + 1))
+      // Not when the page opened meanwhile by another way: a re-run then
+      // would cancel that open.
+      whenSettled(() => {
+        if (openedFor.current !== addressKey) setSettled((n) => n + 1)
+      })
       return
     }
     openedFor.current = addressKey

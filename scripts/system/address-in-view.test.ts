@@ -2,9 +2,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   isAddressInView,
+  isLeaving,
   noteLeaving,
   settleAddressInView,
   settleLeaving,
+  whenSettled,
 } from '@/shell/address'
 import { replaceAddressInView } from '@/shell/renameAddress'
 import { modalClosed, modalDepth } from '@/system/modalHistory'
@@ -113,6 +115,44 @@ describe('a navigation that ends on this same page', () => {
       settleLeaving({ stayed: true })
       vi.runAllTimers()
       expect(window.location.pathname).toBe('/write/l-2')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a link to this same path while leaving ends it as a stay', () => {
+    vi.useFakeTimers()
+    try {
+      noteLeaving('/shelf')
+      replaceAddressInView('/write/l-2')
+      // The link replaces the navigation that was loading.
+      noteLeaving('/write/l-1#top')
+      expect(isLeaving()).toBe(false)
+      vi.runAllTimers()
+      expect(window.location.pathname).toBe('/write/l-2')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a page restored from the back-forward cache ends it', () => {
+    vi.useFakeTimers()
+    const pageshow = (persisted: boolean) => {
+      const event = new Event('pageshow')
+      Object.defineProperty(event, 'persisted', { value: persisted })
+      window.dispatchEvent(event)
+    }
+    try {
+      noteLeaving('/shelf')
+      const waiting = vi.fn()
+      whenSettled(waiting)
+      // A page shown on a load of its own is no restore.
+      pageshow(false)
+      expect(isLeaving()).toBe(true)
+      pageshow(true)
+      expect(isLeaving()).toBe(false)
+      vi.runAllTimers()
+      expect(waiting).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()
     }

@@ -115,4 +115,27 @@ describe('the editor’s first open', () => {
     await settled()
     expect(open).toHaveBeenCalledTimes(1)
   })
+
+  it('a late wake-up does not cancel an open made meanwhile', async () => {
+    const opened = fakeSession()
+    // The open is still on its way when the wake-up runs.
+    let finish!: () => void
+    const done = new Promise<void>((resolve) => (finish = resolve))
+    open.mockImplementation(async () => {
+      await done
+      return opened
+    })
+    noteLeaving()
+    await draw({ loading: false, userId: null })
+    // The navigation arrives here, and before its wake-up runs the page
+    // opens by another way (the signed-in state answered again).
+    settleLeaving()
+    await draw({ loading: true, userId: null })
+    await draw({ loading: false, userId: null })
+    await settled()
+    await act(async () => finish())
+    await settled()
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(opened.close).not.toHaveBeenCalled()
+  })
 })
