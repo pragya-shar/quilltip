@@ -491,6 +491,13 @@ export function createFlow(deps: Deps) {
     reason: 'other-account' | 'reader-changed' = 'other-account'
   ) => {
     barRefused()
+    dropRun(reader)
+    set({ name: 'refused', reason })
+  }
+
+  /** Nothing of `reader`'s run stays here: their mark and keys (by their own
+   * account), the run's state, and the tab's lock. Says nothing. */
+  const dropRun = (reader: string | null) => {
     // Only what this browser kept for that reader: their mark, and the keys
     // of the account a call of theirs read (never the account read last,
     // which may already be the next reader's).
@@ -515,7 +522,6 @@ export function createFlow(deps: Deps) {
     accountExpired = false
     lock.release()
     lock.drop?.()
-    set({ name: 'refused', reason })
   }
 
   /** No reader can be named for this run (no session here, or the
@@ -815,6 +821,24 @@ export function createFlow(deps: Deps) {
       lock.prime?.()
       // The system's sheet is up: it stays as it is.
       if (view.name === 'prompting') return
+      // A run that ended signed out elsewhere, kept for its reader: who is
+      // signed in now decides. Another reader: nothing of that run is
+      // shown to them, and their own start opens. The run's reader back:
+      // the sign-out no longer holds.
+      if (
+        view.name === 'refused' &&
+        view.reason === 'sign-in-again' &&
+        view.why === 'signed-out' &&
+        accountUser &&
+        deps.sessionUser
+      ) {
+        const now = deps.sessionUser() ?? null
+        if (now && now !== accountUser) {
+          dropRun(accountUser)
+          view = { name: 'preparing' }
+        } else if (now === accountUser)
+          set({ name: 'refused', reason: 'sign-in-again' })
+      }
       // A first tip that finished (handed to the bar): a later press starts
       // afresh, never on the old one's state.
       if (
@@ -1140,7 +1164,15 @@ export function createFlow(deps: Deps) {
             lock.release()
             // No prompt opened yet: the view the reader was on, unchanged.
             if (failureOf(error) === 'not-ready') set(before)
-            else set({ name: 'refused', reason: 'sign-in-again' })
+            // The cause the sheet said before the prompt still holds.
+            else
+              set({
+                name: 'refused',
+                reason: 'sign-in-again',
+                ...(before.name === 'refused' && before.why
+                  ? { why: before.why }
+                  : {}),
+              })
           }
         )
         return

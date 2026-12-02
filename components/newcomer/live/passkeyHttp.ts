@@ -71,7 +71,10 @@ export async function convexHttp(
     body: JSON.stringify({ path, format: 'convex_encoded_json', args: [args] }),
   })
   if (!response.ok && response.status !== FUNCTION_FAILED)
-    throw new Error(await response.text())
+    // The status is kept: 401 and 403 are the token refused.
+    throw Object.assign(new Error(await response.text()), {
+      status: response.status,
+    })
   const answer = (await response.json()) as {
     status?: string
     value?: unknown
