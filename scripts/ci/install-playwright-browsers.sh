@@ -103,6 +103,8 @@ archive_name() {
   local base="${1##*/}" stem
   stem="$(quoted "$2")_$(quoted "$3")_"
   local tail="${base#"$stem"}" arch_part
+  # Unquoted in the pattern below on purpose: well_formed allows only
+  # [a-z0-9-] in an architecture, none of which a regex treats as special.
   arch_part="$(quoted "$4")"
   # Only the architecture itself or a numbered variant of it (amd64v3).
   if [[ "$base" == "$stem"* ]] && [[ "$tail" =~ ^${arch_part}(v[0-9]+)?\.deb$ ]]; then
@@ -111,6 +113,19 @@ archive_name() {
     printf '%s' "${stem}$(quoted "$4").deb"
   fi
 }
+
+# The staging folder, removed on the way out however the script ends: a
+# signal ends the script through exit, so the EXIT trap runs then too.
+stage=""
+remove_stage() {
+  if [ -n "$stage" ]; then
+    sudo rm -rf -- "$stage"
+    stage=""
+  fi
+}
+trap remove_stage EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # restore_archives: apt uses a .deb already in its archive folder when only
 # its size matches the index, without a hash check. So each cached file
@@ -135,7 +150,6 @@ restore_archives() {
   # A root-only folder beside apt's, on the same file system: a copy is
   # hashed there and moved into apt's folder only when it matches, so apt's
   # folder never holds an unchecked file.
-  local stage
   if ! stage=$(sudo mktemp -d "${apt_archives%/}.stage.XXXXXX"); then
     echo "::warning::Could not make a staging folder; no cached system package is used."
     return 0
@@ -169,11 +183,11 @@ restore_archives() {
     fi
     # A move or removal that failed: stop using the cache for this run.
     echo "::warning::Could not place or remove a cached system package; apt downloads every package."
-    sudo rm -rf -- "$stage"
+    remove_stage
     sudo apt-get clean
     return 0
   done
-  sudo rm -rf -- "$stage"
+  remove_stage
   echo "Using ${used} cached system packages whose SHA256 matches the signed package index; dropped ${dropped}."
 }
 
