@@ -184,11 +184,16 @@ export const isUsernameAvailable = query({
   },
 })
 
-// Get user stats
+/**
+ * A user's counts: listed articles and verified tips received. The tip total
+ * in USD (`totalEarnings`) goes only to the user themself, by the server's
+ * auth; anyone else, signed out too, gets the counts alone.
+ */
 export const getUserStats = query({
   args: { userId: v.optional(v.id('users')) },
   handler: async (ctx, args) => {
-    const userId = args.userId || (await getAuthUserId(ctx))
+    const callerId = await getAuthUserId(ctx)
+    const userId = args.userId ?? callerId
     if (!userId) return null
 
     const user = await ctx.db.get(userId)
@@ -216,8 +221,8 @@ export const getUserStats = query({
 
     return {
       articleCount: listingReadyCount,
-      totalEarnings,
       tipsReceivedCount: tipsReceived.length,
+      ...(callerId === userId ? { totalEarnings } : {}),
     }
   },
 })

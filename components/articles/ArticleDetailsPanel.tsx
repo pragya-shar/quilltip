@@ -40,7 +40,10 @@ interface ArticleDetailsPanelProps {
   tocHeadings: TocHeading[]
   highlights: Doc<'highlights'>[] | undefined
   tipsByHighlight: Record<string, PassageTips>
-  /** `complete: false`: more rows than one read, so the figures are a lower bound. */
+  /**
+   * `complete: false`: more rows than one read, so the figures are a lower
+   * bound. `total` reaches the article's writer only (#1021).
+   */
   tipStats?: { count?: number; total?: number; complete?: boolean } | null
   arweaveStatus?: string | null
   arweaveTxId?: string | null
@@ -162,14 +165,16 @@ export function ArticleDetailsPanel({
                       {`${tipBound}${tipStats.count || 0}`}
                     </span>
                   </div>
-                  <div className="flex justify-between text-sm">
-                    <span className="text-muted-foreground">
-                      {earningsLabel('Total tipped')}
-                    </span>
-                    <span className="font-semibold">
-                      {`${tipBound}$${(tipStats.total || 0).toFixed(2)}`}
-                    </span>
-                  </div>
+                  {tipStats.total !== undefined ? (
+                    <div className="flex justify-between text-sm">
+                      <span className="text-muted-foreground">
+                        {earningsLabel('Total tipped')}
+                      </span>
+                      <span className="font-semibold">
+                        {`${tipBound}$${tipStats.total.toFixed(2)}`}
+                      </span>
+                    </div>
+                  ) : null}
                 </div>
               </DetailsSection>
             )}

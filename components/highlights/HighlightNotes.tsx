@@ -109,10 +109,15 @@ export function HighlightNotes({
                   <Coins className="h-3 w-3" aria-hidden />
                   {tipBound ? `${AT_LEAST} ` : ''}
                   {tipData.count} tip{tipData.count > 1 ? 's' : ''}
-                  {' · '}
-                  {tipBound ? `${AT_LEAST.toLowerCase()} ` : ''}$
-                  {tipData.totalUsd.toFixed(2)}
-                  {isTestnetValue() ? ' testnet' : ''}
+                  {/* The amount goes to the article's writer only. */}
+                  {tipData.totalUsd !== null ? (
+                    <>
+                      {' · '}
+                      {tipBound ? `${AT_LEAST.toLowerCase()} ` : ''}$
+                      {tipData.totalUsd.toFixed(2)}
+                      {isTestnetValue() ? ' testnet' : ''}
+                    </>
+                  ) : null}
                 </span>
               )}
               <span className="ml-auto inline-flex items-center gap-1 text-ui-primary">

@@ -1,7 +1,8 @@
 /** One passage's tips, as the article page's notes show them. */
 export type PassageTips = {
   count: number
-  totalUsd: number
+  /** The passage's tips in USD: for the article's writer only, else null. */
+  totalUsd: number | null
   /**
    * False when the read stopped at its row bound: the count and the amount
    * are then lower bounds. Required, so a value built without the read's
@@ -21,7 +22,8 @@ export function passageTipsByHighlight(
         topHighlights: {
           highlightId: string
           tipCount: number
-          totalAmountCents: number
+          /** Null unless the viewer is the article's writer. */
+          totalAmountCents: number | null
         }[]
         complete: boolean
       }
@@ -34,7 +36,8 @@ export function passageTipsByHighlight(
       h.highlightId,
       {
         count: h.tipCount,
-        totalUsd: h.totalAmountCents / 100,
+        totalUsd:
+          h.totalAmountCents === null ? null : h.totalAmountCents / 100,
         complete: stats.complete,
       },
     ])

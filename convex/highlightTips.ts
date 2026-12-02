@@ -1,5 +1,5 @@
 import { getTipArticleSummary } from './lib/tipArticleSummary'
-import { query } from './_generated/server'
+import { internalQuery, query } from './_generated/server'
 import { paginationOptsValidator } from 'convex/server'
 import type { Doc } from './_generated/dataModel'
 import { enrichWithUser } from './lib/enrich'
@@ -23,11 +23,12 @@ import { getAuthUserId } from '@convex-dev/auth/server'
 import { verifiedStellarAddress } from './lib/walletVerification'
 
 /**
- * Public aggregate stats for one highlight: paid v1 and v2 tips. Raw tipper
- * and Stellar data stays in the authenticated history queries below. Reads at
- * most `AGGREGATE_LIMIT` rows; `complete` is false beyond that.
+ * Aggregate stats for one highlight: paid v1 and v2 tips. Reads at most
+ * `AGGREGATE_LIMIT` rows; `complete` is false beyond that. Internal, like
+ * `getByArticle`: the totals are amounts, and no screen reads them. Readers
+ * see passage counts through `getArticleStats`.
  */
-export const getByHighlight = query({
+export const getByHighlight = internalQuery({
   args: {
     highlightId: v.string(),
   },
@@ -52,11 +53,11 @@ export const getByHighlight = query({
 })
 
 /**
- * Aggregate highlight groups for an article heatmap: paid v1 and v2 tips,
- * grouped by highlight. Raw tipper or Stellar data is never returned. Reads at
- * most `AGGREGATE_LIMIT` rows (newest first).
+ * An article's paid v1 and v2 passage tips, grouped by highlight, with their
+ * amounts. Reads at most `AGGREGATE_LIMIT` rows (newest first). Internal: no
+ * screen reads it.
  */
-export const getByArticle = query({
+export const getByArticle = internalQuery({
   args: {
     articleId: v.id('articles'),
   },
@@ -210,13 +211,19 @@ export const listMyReceived = query({
  * Aggregate stats for an article's highlight tips: paid v1 and v2 rows, so the
  * numbers match what the heatmap displays. Reads at most `AGGREGATE_LIMIT`
  * rows; `complete` is false beyond that.
+ *
+ * Amounts go only to the article's writer, by the server's auth: the totals,
+ * `grossBaseUnits` and each top passage's `totalAmountCents`, with the top
+ * passages ordered by amount. Everyone else, signed out too, gets counts
+ * (`totalTips`, `uniqueTippers`, `byVersion`, each passage's `tipCount`), the
+ * amount fields as null, and the top passages ordered by count.
  */
 export const getArticleStats = query({
   args: {
     articleId: v.id('articles'),
     sinceMs: v.optional(v.number()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<ArticlePassageStats> => {
     const rows = await ctx.db
       .query('highlightTips')
       .withIndex('by_article', (q) => q.eq('articleId', args.articleId))
@@ -230,25 +237,78 @@ export const getArticleStats = query({
         (tip) => args.sinceMs === undefined || tip.createdAt >= args.sinceMs
       )
 
+    const counts = {
+      totalTips: tips.length,
+      uniqueTippers: new Set(tips.map((tip) => tip.tipperId)).size,
+      byVersion: countByVersion(tips),
+      complete,
+    }
+    const groups = groupByHighlight(tips)
+
+    const article = await ctx.db.get(args.articleId)
+    const isWriter =
+      !!article && (await getAuthUserId(ctx)) === article.authorId
+    if (!isWriter) {
+      // Ties keep the newest passage first (the rows are newest first).
+      const topHighlights = groups
+        .sort((a, b) => b.tipCount - a.tipCount)
+        .slice(0, 10)
+        .map((group) => ({
+          highlightId: group.highlightId,
+          text: group.text,
+          startOffset: group.startOffset,
+          endOffset: group.endOffset,
+          tipCount: group.tipCount,
+          totalAmountCents: null,
+          grossBaseUnits: null,
+        }))
+      return {
+        ...counts,
+        totalAmountCents: null,
+        totalAmountUsd: null,
+        grossBaseUnits: null,
+        topHighlights,
+      }
+    }
+
     const totalAmountCents = roundCents(
       tips.reduce((sum, tip) => sum + tip.amountCents, 0)
     )
-    const topHighlights = groupByHighlight(tips)
+    const topHighlights = groups
       .sort((a, b) => b.totalAmountCents - a.totalAmountCents)
       .slice(0, 10)
-
     return {
-      totalTips: tips.length,
+      ...counts,
       totalAmountCents,
       totalAmountUsd: totalAmountCents / 100,
-      uniqueTippers: new Set(tips.map((tip) => tip.tipperId)).size,
-      topHighlights,
-      byVersion: countByVersion(tips),
       grossBaseUnits: sumBaseUnitsByToken(tips),
-      complete,
+      topHighlights,
     }
   },
 })
+
+/** One top passage of `getArticleStats`; amounts are null for readers. */
+export type PassageStats = {
+  highlightId: string
+  text: string
+  startOffset: number
+  endOffset: number
+  tipCount: number
+  totalAmountCents: number | null
+  grossBaseUnits: Record<string, string> | null
+}
+
+/** `getArticleStats`: counts for everyone, amounts for the writer only. */
+export type ArticlePassageStats = {
+  totalTips: number
+  uniqueTippers: number
+  byVersion: { v1: number; v2: number }
+  complete: boolean
+  totalAmountCents: number | null
+  totalAmountUsd: number | null
+  grossBaseUnits: Record<string, string> | null
+  topHighlights: PassageStats[]
+}
 
 type HighlightGroup = {
   highlightId: string
