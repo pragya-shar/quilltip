@@ -958,15 +958,16 @@ function noteAddress(
 }
 
 /**
- * The session's token now: a mounted bridge's (Convex Auth's
- * `useAuthToken`), else the one Convex Auth stores for this deployment,
- * which is the token `signedInUser()` reads its user from. The step after
- * a sign-in runs once the first-tip sheet has closed, with no bridge
- * mounted: it sends with the stored token. Either is sent only when it
- * names the reader the request is for.
+ * The session's token now: the one Convex Auth stores for this deployment
+ * (the token `signedInUser()` reads its user from), else a mounted
+ * bridge's (Convex Auth's `useAuthToken`). The stored one comes first: a
+ * sign-in writes it at once, while the bridge's changes only in a React
+ * effect, so right after a sign-in the bridge may still hold the old
+ * session's. Either is sent only when it names the reader the request is
+ * for.
  */
 function readerTokenNow(token?: () => string | null): string | null {
-  return token?.() ?? sessionToken()
+  return sessionToken() ?? token?.() ?? null
 }
 
 /** Whether an HTTP call's error is its token refused (401 or 403). */

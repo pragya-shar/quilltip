@@ -802,6 +802,36 @@ describe('the signed-in account, on every load', () => {
       }
     })
 
+    it("a bridge token that lags a new sign-in: the key request carries the new session's stored token", async () => {
+      const { m, c } = await signedInA()
+      held.keys = []
+      balanceSession = { devices: [], ledger: null }
+      const { tokenKey } = await import('@/lib/payments/store')
+      vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://deployment.invalid')
+      // The same reader signed in again: storage has the new session's
+      // token; the mounted bridge still holds the old one.
+      const fresh = readerToken('user-a', 's-new')
+      window.localStorage.setItem(tokenKey()!, fresh)
+      m.joinLiveServices({
+        convex: c.convex as never,
+        token: () => readerToken('user-a', 's-old'),
+      })
+      const posted = vi.mocked(fetch)
+      posted.mockClear()
+      try {
+        await m.liveServices().registerGiftKey({ reader: 'user-a' })
+        expect(
+          posted.mock.calls.map(
+            (call) =>
+              ((call[1] as RequestInit).headers as Record<string, string>)
+                .Authorization
+          )
+        ).toEqual([`Bearer ${fresh}`])
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+
     it('a stored token that has expired is never sent', async () => {
       vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://deployment.invalid')
       const { tokenKey } = await import('@/lib/payments/store')
