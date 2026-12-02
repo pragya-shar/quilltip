@@ -566,14 +566,17 @@ export default function FirstTipBody({
         view.reason === 'not-passkey' ||
         view.reason === 'refused' ||
         view.reason === 'account-in-use' ||
-        view.reason === 'other-account'
+        view.reason === 'other-account' ||
+        view.reason === 'reader-changed'
       )
         return (
           <div className="qt-newcomer" data-view="refused">
             <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
               {view.reason === 'other-account'
                 ? words.otherAccountTitle
-                : words.readyTitle}
+                : view.reason === 'reader-changed'
+                  ? words.readerChangedTitle
+                  : words.readyTitle}
             </h3>
             {named}
             <p className="qt-newcomer__notice">{refusedWords}</p>

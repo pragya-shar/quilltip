@@ -475,7 +475,9 @@ export function liveServices(): NewcomerServices {
 
     async deviceKey({ signal, reader } = {}) {
       const mine = callGuard(signal, reader)
+      const heldBefore = mine()
       const scope = await scopeOf()
+      if (heldBefore) noteAddress(mine, scope)
       const reservation = browserReservationDeps()
       // No locks or notes here: this browser cannot keep the key. Another
       // tab's setup is met at the grant (its key setup), never twice.
@@ -534,7 +536,9 @@ export function liveServices(): NewcomerServices {
       const readerNow = runReader ?? signedInUser().user ?? null
       const bearerAtStart =
         read && readerNow && tokenUser(read) === readerNow ? read : null
+      const heldBefore = mine()
       const scope = await scopeOf()
+      if (heldBefore) noteAddress(mine, scope)
       /** Not this reader's or this run's any more: nothing is sent, and
        * nothing is written. */
       const dropped: GiftResult = { ok: 'pending' }
@@ -631,6 +635,9 @@ export function liveServices(): NewcomerServices {
       }
       // The grant registers this key: the reader's key setup holds it, in
       // every tab, until the key is bound or the grant can no longer land.
+      // A call that outlived its run or reader touches nothing, not even
+      // the live run's setup.
+      if (!mine()) return dropped
       const kept =
         grant?.key === key && !grant.setup.signal.aborted ? grant : null
       if (!kept) {
@@ -698,8 +705,18 @@ export function liveServices(): NewcomerServices {
       // As the grant: for the reader its caller names, while it waits.
       const mine = callGuard(signal, reader)
       const dropped: GiftKeyResult = { ok: 'pending' }
-      const { convex } = await deps()
+      const { convex, token } = await deps()
+      // The reader's own token, read once, as the grant takes it: a key
+      // request with no renewal proof (a new phone, a visible step) goes
+      // only over HTTP with it, never through the page's client, which
+      // sends under whatever auth it holds when the message leaves.
+      const read = token?.() ?? null
+      const bearer =
+        read && mine.reader && tokenUser(read) === mine.reader ? read : null
+      if (!renewOnly && !bearer) return dropped
+      const heldBefore = mine()
       const scope = await scopeOf()
+      if (heldBefore) noteAddress(mine, scope)
       const store = deviceKeyStore()
       const session = (await convex.query(api.balance.session, {})) as {
         devices?: {
@@ -764,10 +781,21 @@ export function liveServices(): NewcomerServices {
       // Never a request with no proof in a renewal only.
       if (renewOnly && !renewal) return { ok: false, reason: 'refused' }
       try {
-        await convex.action(api.practice.grantKey, {
+        const args = {
           devicePublicKey: next.publicKey,
           ...(renewal ? { renewal } : {}),
-        })
+        }
+        // A renewal's proof is bound to its reader's own challenge and
+        // account; with the reader's token it also goes over HTTP.
+        if (bearer)
+          await convexHttp(
+            convex.url,
+            'action',
+            api.practice.grantKey,
+            args,
+            bearer
+          )
+        else await convex.action(api.practice.grantKey, args)
         return { ok: true }
       } catch (error) {
         const code = codeOf(error)
@@ -790,12 +818,30 @@ export function liveServices(): NewcomerServices {
     // key scope. `joinedAccount` is only for forgetting its keys.
     account: () => signedInUser().user ?? null,
 
-    async forgetGiftKey() {
+    async forgetGiftKey({ reader: forReader } = {}) {
+      // For one reader (their run ended under another session): only the
+      // address a call of theirs read, never the account read last, which
+      // may already be the next reader's.
+      if (forReader !== undefined) {
+        const address = forReader ? addressOfReader.get(forReader) : undefined
+        if (!address) return
+        addressOfReader.delete(forReader!)
+        if (joinedAccount === address) joinedAccount = null
+        const scope = {
+          tabContractId: tabConfig().tabContractId,
+          readerAddress: address,
+        }
+        const store = deviceKeyStore()
+        for (const key of await store.list(scope))
+          await store.forget(scope, key.info.publicKey)
+        return
+      }
       forgetLostPasskey()
       // This browser's keys for the account it last read: the next person
       // here never signs with them.
       const reader = joinedAccount
       joinedAccount = null
+      addressOfReader.clear()
       if (!reader) return
       const scope = {
         tabContractId: tabConfig().tabContractId,
@@ -850,13 +896,28 @@ function newestHeld<
 function callGuard(
   signal?: AbortSignal,
   runReader?: string | null
-): () => boolean {
+): (() => boolean) & { reader: string | null } {
   // The run's reader when the caller names it (the reader the whole run is
   // for, never whoever is signed in when a later call starts).
   const reader =
     runReader === undefined ? (signedInUser().user ?? null) : runReader
-  return () =>
-    !signal?.aborted && reader !== null && signedInUser().user === reader
+  return Object.assign(
+    () => !signal?.aborted && reader !== null && signedInUser().user === reader,
+    { reader }
+  )
+}
+
+/** Each reader's account address, as read by a call of that reader while
+ * its check held before and after the read: what a clean-up for that
+ * reader may forget here, never an address another reader's session made
+ * the read answer meanwhile. */
+const addressOfReader = new Map<string, string>()
+function noteAddress(
+  mine: (() => boolean) & { reader: string | null },
+  scope: SessionKeyScope
+) {
+  if (mine.reader && mine())
+    addressOfReader.set(mine.reader, scope.readerAddress)
 }
 
 /** The user a session token names (`sub` is "user|session"), or null. */

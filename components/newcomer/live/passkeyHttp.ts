@@ -44,7 +44,7 @@ export async function convexHttp(
   deploymentUrl: string,
   kind: 'mutation' | 'action',
   fn: unknown,
-  args: Record<string, string>,
+  args: Record<string, unknown>,
   token: string | null,
   fetchImpl: typeof fetch = fetch
 ): Promise<unknown> {

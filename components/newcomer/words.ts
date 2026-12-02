@@ -10,7 +10,12 @@ import type { GiftRefusal } from './services'
 /** Why the account is ready but the tip was not sent. */
 /** 'unanswered': the grant had no answer within its bound; the tip never
  * left this browser. */
-export type Refusal = GiftRefusal | 'device' | 'unanswered' | 'other-account'
+export type Refusal =
+  | GiftRefusal
+  | 'device'
+  | 'unanswered'
+  | 'other-account'
+  | 'reader-changed'
 
 export const words = {
   to: (writer: string) => `to ${writer}`,
@@ -172,6 +177,7 @@ export const words = {
   timedOut:
     'The time to open your account ran out. Make a new passkey to try again.',
   otherAccountTitle: 'Signed in as another account',
+  readerChangedTitle: 'Your tip was not sent',
   readyTitle: 'Your account is ready',
   refused: {
     empty: 'Practice money has run out for now, so the tip was not sent.',
@@ -198,6 +204,9 @@ export const words = {
       'This browser cannot tip with practice money, so the tip was not sent.',
     unanswered: 'The tip was not sent.',
     'other-account': 'You signed in as another account. Nothing was sent.',
+    // Another tab signed someone else in on this browser.
+    'reader-changed':
+      'This browser is now signed in to another account, so your tip was not sent.',
     'rate-limited': 'Too many tries just now, so the tip was not sent.',
     price:
       'Dollar amounts are not available right now, so the tip was not sent.',

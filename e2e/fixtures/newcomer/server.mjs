@@ -24,7 +24,7 @@ const result = await Bun.build({
   define: {
     'process.env.NODE_ENV': '"production"',
     'process.env': JSON.stringify({
-      NEXT_PUBLIC_CONVEX_URL: 'https://newcomer-fixture.convex.cloud',
+      NEXT_PUBLIC_CONVEX_URL: 'https://newcomer-fixture.invalid',
     }),
   },
   plugins: [
