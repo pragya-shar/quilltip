@@ -229,6 +229,9 @@ export interface PracticeKeyServices {
   registerGiftKey(input?: {
     signal?: AbortSignal
     reader?: string | null
+    /** Only a renewal proven by the key this browser holds: never a
+     * request without that proof (a new phone is a visible step). */
+    renewOnly?: boolean
   }): Promise<GiftKeyResult>
   /** This browser's practice key for the signed-in account: none held,
    * or held with its end (ms), ended or not. */
