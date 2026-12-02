@@ -313,9 +313,19 @@ case; the app does not add them to its public reads.
 
 The writer is the article's author (`articles.authorId`), by the server's
 auth. Operators' reads (`app/ops/chain`, `OPS_USER_IDS`) are not covered by
-this rule. `scripts/articles/private-tip-amounts.test.ts` calls every public
-query and action signed out and as a third user, and fails on an amount field
-at any depth; a new public read fails it until the test lists it.
+this rule. Readers' top passages rank by tip count, ties newest first: an order
+by amount would show which passage earned more.
+
+`scripts/articles/private-tip-amounts.test.ts` calls every public query and
+action signed out, as a third user and as the writer of another article. It
+fails when a response holds, at any depth, a field whose name marks an amount
+with a non-zero value (a few count fields are exempt per read), or any value
+equal to a seeded tip amount or a sum of them (in cents, dollars or stroops,
+as a number or a string), whatever its key. Its list of public functions
+comes from the `export const <name> = query(` and `action(` lines under
+`convex/`: a new one of those fails the test until the table lists it. An
+`httpAction`, or a public function defined in another form, is not in that
+list; `convex/http.ts` routes only sign-in and image uploads.
 
 **Browse ranking (#818).** Featured, the "most tipped" order and the tip part
 of the trending score count tips by `countsAsPaid`, with these settings:
