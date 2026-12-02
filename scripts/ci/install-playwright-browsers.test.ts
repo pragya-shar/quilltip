@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   chmodSync,
@@ -69,6 +69,8 @@ if [ -n "\${STALE:-}" ]; then printf 'Package: libstale\\nVersion: 0\\nArchitect
 if [ "$1" = dpkg ]; then exit "\${SUDO_EXIT:-0}"; fi
 if [ "$1" = cp ] && [ -n "\${TAMPER:-}" ]; then "$@" && printf 'X' >>"\${@: -1}"; exit; fi
 if [ "$1" = mv ] && [ -n "\${MV_EXIT:-}" ]; then exit "$MV_EXIT"; fi
+if [ "$1" = rm ] && [ "$2" = -f ] && [ -n "\${RM_EXIT:-}" ]; then exit "$RM_EXIT"; fi
+if [ "$1" = sha256sum ] && [ -n "\${HASH_SLEEP:-}" ]; then sleep "$HASH_SLEEP"; fi
 exec "$@"`
   )
   tool(
@@ -295,6 +297,92 @@ describe('the Playwright browser install', { timeout: 20_000 }, () => {
     })
     expect(seen).toEqual([])
     expect(out).toContain('dropped 1.')
+  })
+
+  it('drops a cached package whose index Version differs from its own only in form', () => {
+    // dpkg treats 0:1.0 and 1.0 as one version; the lookup asks for the
+    // file's own string and takes only a stanza with exactly that Version.
+    const file = deb('libform', '0:1.0')
+    const kept = cache({ 'libform_0%3a1.0_amd64.deb': file })
+    const index = stanza(file, 'libform.deb').replace(
+      'Version: 0:1.0',
+      'Version: 1.0'
+    )
+    const { seen, out } = run(['0'], ['webkit'], {
+      kept,
+      index,
+      env: { ALL_STANZAS: '1' },
+    })
+    expect(seen).toEqual([])
+    expect(out).toContain('dropped 1.')
+  })
+
+  it('stops using the cache when a mismatched copy cannot be removed', () => {
+    const real = deb('libbad', '2.0', 'amd64', 'AAAA')
+    const forged = deb('libbad', '2.0', 'amd64', 'BBBB')
+    const good = deb('libgood', '1.0')
+    const kept = cache({
+      'libbad_2.0_amd64.deb': forged,
+      'libgood_1.0_amd64.deb': good,
+    })
+    const { code, seen, sudo, leftovers, out } = run(['0'], ['webkit'], {
+      kept,
+      index:
+        stanza(real, 'libbad_2.0_amd64.deb') +
+        '\n' +
+        stanza(good, 'libgood_1.0_amd64.deb'),
+      env: { RM_EXIT: '1' },
+    })
+    expect(code).toBe(0)
+    expect(seen).toEqual([])
+    expect(leftovers).toEqual([])
+    expect(sudo).toContain('apt-get clean')
+    expect(out).toContain('Could not place or remove a cached system package')
+    expect(out).not.toContain('Using 1 cached')
+  })
+
+  it('removes the staging folder when the script is stopped by a signal', async () => {
+    const good = deb('libgood', '1.0')
+    const kept = cache({ 'libgood_1.0_amd64.deb': good })
+    for (const file of [
+      'calls',
+      'sudo-calls',
+      'seen',
+      'installed',
+      'apt-cache-calls',
+    ])
+      writeFileSync(path.join(dir, file), '')
+    writeFileSync(path.join(dir, 'plan'), '0\n')
+    writeFileSync(
+      path.join(dir, 'index'),
+      stanza(good, 'libgood_1.0_amd64.deb')
+    )
+    rmSync(path.join(dir, 'apt'), { recursive: true, force: true })
+    mkdirSync(path.join(dir, 'apt'))
+    // Its own process group, as a runner stops a step.
+    const child = spawn('bash', [script, 'webkit'], {
+      detached: true,
+      env: {
+        ...process.env,
+        PATH: `${dir}:${process.env.PATH}`,
+        PLAYWRIGHT_APT_CACHE: path.join(dir, 'apt'),
+        PLAYWRIGHT_APT_ARCHIVES: kept,
+        HASH_SLEEP: '30',
+      },
+    })
+    const stages = () =>
+      readdirSync(dir).filter((name) => name.startsWith('apt.stage.'))
+    const started = Date.now()
+    while (stages().length === 0 && Date.now() - started < 10_000)
+      await new Promise((r) => setTimeout(r, 50))
+    expect(stages()).toHaveLength(1)
+    const ended = new Promise<number | null>((resolve) =>
+      child.on('exit', (code) => resolve(code))
+    )
+    process.kill(-child.pid!, 'SIGTERM')
+    expect(await ended).toBe(143)
+    expect(stages()).toEqual([])
+    expect(lines('calls')).toEqual([])
   })
 
   it('hashes the root copy, not the cached file', () => {
