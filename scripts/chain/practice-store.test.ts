@@ -2094,6 +2094,10 @@ describe('a renewal is not a new phone', () => {
         totals: (await ctx.db.query('practiceTotals').collect())
           .map((r) => JSON.stringify({ ...r, _id: 0, _creationTime: 0 }))
           .sort(),
+        // The day's fee commitments: a key grant commits its fee here.
+        days: (await ctx.db.query('practiceDays').collect())
+          .map((r) => JSON.stringify({ ...r, _id: 0, _creationTime: 0 }))
+          .sort(),
       }))
     const renewOnly = (t: T, id: Id<'users'>, d: string, renewal?: Renewal) =>
       reserve(t, {
@@ -2148,6 +2152,43 @@ describe('a renewal is not a new phone', () => {
       expect(await code(renewOnly(t, id, device()))).toBe(
         'PRACTICE_NOT_RENEWABLE'
       )
+      expect(await used(t)).toEqual(before)
+    })
+
+    it('the refusal comes before the daily new-phone limit: after two new phones today it is still PRACTICE_NOT_RENEWABLE', async () => {
+      const t = convexTest(schema, modules)
+      const { id, old } = await withOldKey(t, {
+        validUntilLedger: LEDGER + 7 * 17_280,
+      })
+      await key(t, id, device())
+      await key(t, id, device())
+      // A new phone now would be the third today.
+      expect(await code(key(t, id, device()))).toBe('PRACTICE_TODAY_USED')
+      const before = await used(t)
+      const d = device()
+      expect(await code(renewOnly(t, id, d, await proof(t, id, old, d)))).toBe(
+        'PRACTICE_NOT_RENEWABLE'
+      )
+      expect(await used(t)).toEqual(before)
+    })
+
+    it('the refusal comes before the passkey session rule: with no session it is PRACTICE_NOT_RENEWABLE, not SIGN_IN_AGAIN', async () => {
+      const t = convexTest(schema, modules)
+      const { id, old } = await withOldKey(t, {
+        validUntilLedger: LEDGER - 8 * 17_280,
+      })
+      const before = await used(t)
+      const d = device()
+      expect(
+        await code(
+          reserve(t, {
+            ...args(id, { kind: 'key', devicePublicKey: d }),
+            renewal: await proof(t, id, old, d),
+            renewOnly: true,
+            sessionId: undefined,
+          })
+        )
+      ).toBe('PRACTICE_NOT_RENEWABLE')
       expect(await used(t)).toEqual(before)
     })
 

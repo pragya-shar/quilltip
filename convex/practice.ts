@@ -817,7 +817,7 @@ async function grantSteps(
       code: reserved.refused,
       message:
         reserved.refused === 'PRACTICE_NOT_RENEWABLE'
-          ? 'This practice key cannot be renewed. Practice money on this phone needs a passkey sign-in.'
+          ? 'This practice key was not renewed. Nothing changed.'
           : 'This renewal could not be checked. Try again.',
     })
   }
