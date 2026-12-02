@@ -1537,8 +1537,19 @@ export function createFlow(deps: Deps) {
         })
       }
       if (view.name === 'still-opening') set({ name: 'away' })
-      if (view.name === 'refused' || view.name === 'account-failed') {
+      // The bar's refusal goes with the sheet; a press made while the
+      // sheet closes (its own "Sending") stays.
+      if (
+        (view.name === 'refused' || view.name === 'account-failed') &&
+        firstTip.get().phase === 'refused'
+      ) {
         firstTipWriter.set({ phase: 'idle' })
+      }
+      // A renewal that finished: reset with no redraw, so this sheet closes
+      // on its view and the next one never draws it.
+      if (renewal?.done) {
+        renewal = null
+        view = { name: 'preparing' }
       }
       // Paused: no account was made. The next press starts fresh (and the
       // readiness answer says whether a first tip is available then).

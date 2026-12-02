@@ -2206,6 +2206,43 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     })
   })
 
+  it('a renewal that finished: the sheet\'s close resets it with no redraw, and a press made while it closes keeps its "Sending"', async () => {
+    const draws: string[] = []
+    const r = rig({
+      accountPasskey: async () => 'cred-own',
+      readySignIn: vi.fn(),
+      signInWithPasskey: vi.fn(async () => ({ account: 'acct', user: 'acct' })),
+    })
+    r.flow.refusedHere(one, 'sign-in-again', 'acct')
+    for (let i = 0; i < 3; i++) await flush()
+    firstTipWriter.set({ phase: 'refused', id: 'p1', articleId: 'a1' })
+    r.flow.retry()
+    for (let i = 0; i < 8; i++) await flush()
+    // A press while the sheet's exit animation runs.
+    firstTipWriter.set({
+      phase: 'opening',
+      id: 'p2',
+      articleId: 'a1',
+      passage: one.passage,
+      amount: one.amount,
+      detail: '',
+    })
+    const stop = r.flow.subscribe(() => draws.push(r.flow.get().name))
+    r.flow.dismiss()
+    stop()
+    expect({
+      bar: firstTip.get().phase,
+      view: r.flow.get().name,
+      drawnOnClose: draws.filter((d) => d === 'refused'),
+      renewal: r.flow.renewal(),
+    }).toEqual({
+      bar: 'opening',
+      view: 'preparing',
+      drawnOnClose: [],
+      renewal: null,
+    })
+  })
+
   it('a sign-in prompt closed after "signed out" keeps saying so', async () => {
     let who: string | null = 'acct'
     const grantGift = vi.fn(
