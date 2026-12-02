@@ -478,8 +478,8 @@ export function liveServices(): NewcomerServices {
 
     notePress,
 
-    async deviceKey({ signal } = {}) {
-      const mine = callGuard(signal)
+    async deviceKey({ signal, reader } = {}) {
+      const mine = callGuard(signal, reader)
       const scope = await scopeOf()
       const reservation = browserReservationDeps()
       // No locks or notes here: this browser cannot keep the key. Another
@@ -524,13 +524,19 @@ export function liveServices(): NewcomerServices {
       devicePublicKey,
       sent: leaving,
       signal,
+      reader: runReader,
     }): Promise<GiftResult> {
       // The reader and the session's token are taken now, at the ask's
       // start: the request leaves only for that reader, still signed in,
       // and only while the run that asked has not ended.
-      const mine = callGuard(signal)
+      const mine = callGuard(signal, runReader)
       const { convex, token } = await deps()
-      const bearerAtStart = token?.() ?? null
+      // The session's token, read once: used only if it names the run's
+      // reader (the same reader the guard holds), never read again.
+      const read = token?.() ?? null
+      const readerNow = runReader ?? signedInUser().user ?? null
+      const bearerAtStart =
+        read && readerNow && tokenUser(read) === readerNow ? read : null
       const scope = await scopeOf()
       /** Not this reader's or this run's any more: nothing is sent, and
        * nothing is written. */
@@ -553,6 +559,15 @@ export function liveServices(): NewcomerServices {
           // client counts an action under way as unsaved, and a reload
           // while the account opens would ask "Leave page?".
           const bearer = bearerAtStart
+          // Only with the run's own token: the page's client sends under
+          // whatever auth it holds when the message leaves its queue, which
+          // may be after the last check. With no token, nothing is sent.
+          if (!bearer) {
+            if (setup && setup === freshSetup) setup.notSent(devicePublicKey)
+            setup?.leave()
+            done()
+            return dropped
+          }
           // The last check before the request: no request for a run that
           // ended or a reader who changed, and no note of one (its setup's
           // lock wait may have outlived them). A note an earlier request of
@@ -565,15 +580,13 @@ export function liveServices(): NewcomerServices {
           }
           // The request leaves now: from here the grant may land.
           leaving?.()
-          if (bearer)
-            await convexHttp(
-              convex.url,
-              'action',
-              api.practice.grantFirst,
-              { devicePublicKey },
-              bearer
-            )
-          else await convex.action(api.practice.grantFirst, { devicePublicKey })
+          await convexHttp(
+            convex.url,
+            'action',
+            api.practice.grantFirst,
+            { devicePublicKey },
+            bearer
+          )
           // Granted: the setup ends when the key is bound here.
           setup?.leave()
           done()
@@ -679,9 +692,9 @@ export function liveServices(): NewcomerServices {
       return ask(setup)
     },
 
-    async registerGiftKey({ signal } = {}): Promise<GiftKeyResult> {
-      // As the grant: for the reader it began for, while its caller waits.
-      const mine = callGuard(signal)
+    async registerGiftKey({ signal, reader } = {}): Promise<GiftKeyResult> {
+      // As the grant: for the reader its caller names, while it waits.
+      const mine = callGuard(signal, reader)
       const dropped: GiftKeyResult = { ok: 'pending' }
       const { convex } = await deps()
       const scope = await scopeOf()
@@ -800,10 +813,32 @@ export function liveServices(): NewcomerServices {
  * not ended. Checked after each wait and right before each write or send,
  * so a call that outlived its run, or its reader, does nothing more.
  */
-function callGuard(signal?: AbortSignal): () => boolean {
-  const reader = signedInUser().user ?? null
+function callGuard(
+  signal?: AbortSignal,
+  runReader?: string | null
+): () => boolean {
+  // The run's reader when the caller names it (the reader the whole run is
+  // for, never whoever is signed in when a later call starts).
+  const reader =
+    runReader === undefined ? (signedInUser().user ?? null) : runReader
   return () =>
     !signal?.aborted && reader !== null && signedInUser().user === reader
+}
+
+/** The user a session token names (`sub` is "user|session"), or null. */
+function tokenUser(token: string | null): string | null {
+  if (!token) return null
+  try {
+    const part = token.split('.')[1] ?? ''
+    const json = JSON.parse(
+      atob(part.replace(/-/g, '+').replace(/_/g, '/'))
+    ) as { sub?: unknown }
+    return typeof json.sub === 'string'
+      ? (json.sub.split('|')[0] ?? null)
+      : null
+  } catch {
+    return null
+  }
 }
 
 function signedInUser(): { user?: string } {

@@ -2,6 +2,7 @@ import { readFileSync, existsSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getFunctionName } from 'convex/server'
+import { grantOverHttp, readerToken } from './grantHttp'
 
 /**
  * The live services against stand-ins of the passkey flow, the key store,
@@ -148,12 +149,49 @@ function convexWith(answers: { grantFirst: () => Promise<unknown> }) {
       localQueryResult: () => myPasskey(),
     })),
   }
+  current = convex
   return {
     convex,
     setStage(next: Stage) {
       stage = next
       watchers.forEach((w) => w())
     },
+  }
+}
+
+/** The stand-in deployment the grant's HTTP request reaches. */
+let current: { action: (...args: never[]) => Promise<unknown> } | null = null
+beforeEach(() => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      grantOverHttp(() =>
+        current
+          ? (path, args) =>
+              (current!.action as (p: string, a: unknown) => Promise<unknown>)(
+                path,
+                args
+              )
+          : null
+      )
+    )
+  )
+})
+
+/** The live services, joined (as LiveBridge joins them) with the session's
+ * token of whoever is signed in on this page. */
+async function withReaderToken<
+  M extends { joinLiveServices: (d: never) => void },
+>(m: M): Promise<M> {
+  const { paymentsStore } = await import('@/lib/payments/store')
+  const tokenNow = () => {
+    const user = paymentsStore.get().session?.split('|')[0]
+    return user ? readerToken(user) : null
+  }
+  return {
+    ...m,
+    joinLiveServices: (d: Record<string, unknown>) =>
+      (m.joinLiveServices as (x: unknown) => void)({ token: tokenNow, ...d }),
   }
 }
 
@@ -164,7 +202,7 @@ async function load() {
   const { paymentsStore } = await import('@/lib/payments/store')
   vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
   paymentsStore.setSession('reader-1|s1')
-  return import('@/components/newcomer/live/services')
+  return withReaderToken(await import('@/components/newcomer/live/services'))
 }
 
 beforeEach(() => reservation.reset())

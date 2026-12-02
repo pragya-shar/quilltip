@@ -242,11 +242,13 @@ describe('one prompt: the gift', () => {
     account.resolve({ account: 'a' })
     await tick()
     await tick()
-    expect(s.services.grantGift).toHaveBeenCalledWith({
-      sent: expect.any(Function),
-      signal: expect.any(AbortSignal),
-      devicePublicKey: 'dev',
-    })
+    expect(s.services.grantGift).toHaveBeenCalledWith(
+      expect.objectContaining({
+        devicePublicKey: 'dev',
+        sent: expect.any(Function),
+        signal: expect.any(AbortSignal),
+      })
+    )
     expect(firstTip.get()).toMatchObject({
       phase: 'ready',
       articleId: 'a1',

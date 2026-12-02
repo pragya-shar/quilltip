@@ -67,13 +67,15 @@ async function askForKey(
   clock: Clock
 ): Promise<GiftKeyResult> {
   const end = clock.now() + limitMs
+  // The reader this wait is for, taken once: every ask of it is theirs.
+  const reader = services.account()
   // Ended with this wait, whichever way: an ask still under way then
   // registers, writes and sends nothing afterwards.
   const ended = new AbortController()
   try {
     for (;;) {
       const answer = await Promise.race([
-        services.registerGiftKey({ signal: ended.signal }),
+        services.registerGiftKey({ signal: ended.signal, reader }),
         clock.after(Math.max(0, end - clock.now())).then(() => 'late' as const),
       ])
       if (answer === 'late') return { ok: false, reason: 'network' }

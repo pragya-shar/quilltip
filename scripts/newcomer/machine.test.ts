@@ -982,12 +982,20 @@ describe('nothing of a first tip outlives a sign-out', () => {
     })
     installNewcomerServices(r.services as never)
     resetPageFlow()
+    // The page's reader, as its session names them.
+    const { paymentsStore } = await import('@/lib/payments/store')
+    const read = vi
+      .spyOn(paymentsStore, 'readSession')
+      .mockImplementation(() => {})
+    paymentsStore.setSession('acct|s1')
     const flow = pageFlow(r.services as never)
     flow.open(one)
     await flush()
     flow.create()
     for (let i = 0; i < 4; i++) await flush()
     expect(flow.get()).toEqual({ name: 'refused', reason: 'network' })
+    paymentsStore.setSession(null)
+    read.mockRestore()
     // The shell's sign-out runs the newcomer package's cleanups.
     const { cleanups } = await import('@/shell/signOut/newcomer')
     for (const c of cleanups) await c.run({ unfinished: [] })
@@ -1711,13 +1719,35 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     expect(phases).not.toContain('ready')
   })
 
-  it('the ready tip carries the user the account opened as, never the page session', async () => {
+  it('another tab signed another reader in while the account opened: the run ends as another account, and no grant is asked under their session', async () => {
     const r = rig(
       {
         openAccount: vi.fn(async () => ({ account: 'acct', user: 'user-new' })),
       },
       // Another tab signed in meanwhile: the page's session is someone else.
       { sessionUser: () => 'someone-else' }
+    )
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      view: r.flow.get(),
+      asks: r.services.grantGift.mock.calls.length,
+      tip: firstTip.get().phase,
+    }).toEqual({
+      view: { name: 'refused', reason: 'other-account' },
+      asks: 0,
+      tip: 'refused',
+    })
+  })
+
+  it('the ready tip carries the user the account opened as', async () => {
+    const r = rig(
+      {
+        openAccount: vi.fn(async () => ({ account: 'acct', user: 'user-new' })),
+      },
+      { sessionUser: () => 'user-new' }
     )
     r.flow.open(one)
     await flush()

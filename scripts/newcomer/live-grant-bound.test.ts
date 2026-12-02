@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getFunctionName } from 'convex/server'
+import { grantOverHttp, readerToken } from './grantHttp'
 import { api } from '@/convex/_generated/api'
 import { browser, freeze, type Page } from '../add-money/stand-ins'
 
@@ -89,6 +90,7 @@ function convexWith(grantFirst: () => Promise<unknown>) {
       localQueryResult: () => myPasskey(),
     })),
   }
+  current = convex
   return {
     convex,
     ready() {
@@ -105,11 +107,49 @@ async function signedInAs(user: string | null) {
   paymentsStore.setSession(user ? `${user}|s1` : null)
 }
 
+/** The stand-in deployment the grant's HTTP request reaches. */
+let current: { action: (...args: never[]) => Promise<unknown> } | null = null
+beforeEach(() => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      grantOverHttp(() =>
+        current
+          ? (path, args) =>
+              (current!.action as (p: string, a: unknown) => Promise<unknown>)(
+                path,
+                args
+              )
+          : null
+      )
+    )
+  )
+})
+
+/** The live services, joined (as LiveBridge joins them) with the session's
+ * token of whoever is signed in on this page. */
+async function withReaderToken<
+  M extends { joinLiveServices: (d: never) => void },
+>(m: M): Promise<M> {
+  const { paymentsStore } = await import('@/lib/payments/store')
+  const tokenNow = () => {
+    const user = paymentsStore.get().session?.split('|')[0]
+    return user ? readerToken(user) : null
+  }
+  return {
+    ...m,
+    joinLiveServices: (d: Record<string, unknown>) =>
+      (m.joinLiveServices as (x: unknown) => void)({ token: tokenNow, ...d }),
+  }
+}
+
 async function load() {
   vi.resetModules()
   await signedInAs('reader-1')
   return {
-    live: await import('@/components/newcomer/live/services'),
+    live: await withReaderToken(
+      await import('@/components/newcomer/live/services')
+    ),
     keys: await import('@/lib/addMoney/keyReservation'),
   }
 }
@@ -417,7 +457,7 @@ describe('the grant, signed in with the session token', () => {
       m.joinLiveServices({
         convex: c.convex as never,
         signIn: vi.fn(),
-        token: () => 'session-token',
+        token: () => readerToken('reader-1'),
       })
       const answer = await m.liveServices().grantGift({ devicePublicKey: KEY })
       const [url, init] = (
@@ -438,7 +478,7 @@ describe('the grant, signed in with the session token', () => {
         // Exactly these: the token in one header, nothing else.
         headers: {
           'Content-Type': 'application/json',
-          Authorization: 'Bearer session-token',
+          Authorization: `Bearer ${readerToken('reader-1')}`,
         },
         // Never to another address, and no cookie.
         redirect: 'error',
@@ -475,7 +515,7 @@ describe('the grant, signed in with the session token', () => {
       m.joinLiveServices({
         convex: c.convex as never,
         signIn: vi.fn(),
-        token: () => 'session-token',
+        token: () => readerToken('reader-1'),
       })
       const first = m.liveServices().grantGift({ devicePublicKey: KEY })
       await new Promise((r) => setTimeout(r, 0))
@@ -486,7 +526,7 @@ describe('the grant, signed in with the session token', () => {
     }
   })
 
-  it('with no token (signed out, or no bridge mounted) the grant goes through the page client, and nothing is posted', async () => {
+  it('with no token of the reader (signed out, or no bridge mounted): nothing is sent, neither over HTTP nor through the page client', async () => {
     const { live: m } = await load()
     const fetchImpl = vi.fn()
     vi.stubGlobal('fetch', fetchImpl)
@@ -497,12 +537,21 @@ describe('the grant, signed in with the session token', () => {
         signIn: vi.fn(),
         token: () => null,
       })
-      const answer = await m.liveServices().grantGift({ devicePublicKey: KEY })
+      const sent = vi.fn()
+      const answer = await m
+        .liveServices()
+        .grantGift({ devicePublicKey: KEY, sent })
       expect({
         answer,
         posted: fetchImpl.mock.calls.length,
         pageClient: c.convex.action.mock.calls.length,
-      }).toEqual({ answer: { ok: true }, posted: 0, pageClient: 1 })
+        sent: sent.mock.calls.length,
+      }).toEqual({
+        answer: { ok: 'pending' },
+        posted: 0,
+        pageClient: 0,
+        sent: 0,
+      })
     } finally {
       vi.unstubAllGlobals()
     }
