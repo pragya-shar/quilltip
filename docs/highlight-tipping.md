@@ -74,17 +74,17 @@ Existing table — extended with `highlightId: v.string()` (required after migra
 
 ## Key Components
 
-| File                                           | Role                                                                             |
-| ---------------------------------------------- | -------------------------------------------------------------------------------- |
-| `lib/stellar/highlight-utils.ts`               | `generateHighlightId()`, `getHeatmapColor()`, `formatTipAmount()`                |
-| `lib/stellar/client.ts`                        | `buildHighlightTipTransaction()` — builds Soroban call to `tip_highlight_direct` |
-| `convex/highlightTips.ts`                      | `getByHighlight`, `getByArticle` and the other reads (v1 `create` is removed)    |
-| `components/highlights/HighlightTipButton.tsx` | Tip popover (10c / 50c / $1 presets)                                             |
-| `components/highlights/HighlightHeatmap.tsx`   | Author dashboard — top tipped phrases, Yellow→Orange→Red gradient                |
-| `components/highlights/HighlightExtension.ts`  | TipTap mark extension for inline highlight rendering                             |
-| `components/highlights/HighlightConverter.ts`  | Converts DB highlights to editor positions                                       |
-| `components/highlights/HighlightNotes.tsx`     | Sidebar showing highlights that have notes                                       |
-| `components/articles/ArweaveStatus.tsx`        | Shows "Permanent Storage" badge on article page                                  |
+| File                                           | Role                                                                                                                     |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `lib/stellar/highlight-utils.ts`               | `generateHighlightId()`, `getHeatmapColor()`, `formatTipAmount()`                                                        |
+| `lib/stellar/client.ts`                        | `buildHighlightTipTransaction()` — builds Soroban call to `tip_highlight_direct`                                         |
+| `convex/highlightTips.ts`                      | `getArticleStats` (amounts for the writer only), own histories; `getByHighlight` and `getByArticle` are internal (#1021) |
+| `components/highlights/HighlightTipButton.tsx` | Tip popover (10c / 50c / $1 presets)                                                                                     |
+| `components/highlights/HighlightHeatmap.tsx`   | Top tipped phrases, Yellow→Orange→Red gradient: by amount for the writer, by tip count for readers                       |
+| `components/highlights/HighlightExtension.ts`  | TipTap mark extension for inline highlight rendering                                                                     |
+| `components/highlights/HighlightConverter.ts`  | Converts DB highlights to editor positions                                                                               |
+| `components/highlights/HighlightNotes.tsx`     | Sidebar showing highlights that have notes                                                                               |
+| `components/articles/ArweaveStatus.tsx`        | Shows "Permanent Storage" badge on article page                                                                          |
 
 ## Inline UX Model (v1)
 

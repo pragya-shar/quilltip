@@ -1,6 +1,6 @@
 import { getTipArticleSummary } from './lib/tipArticleSummary'
 import { v } from 'convex/values'
-import { query } from './_generated/server'
+import { internalQuery, query } from './_generated/server'
 import { paginationOptsValidator } from 'convex/server'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { enrichWithUser } from './lib/enrich'
@@ -31,11 +31,12 @@ import {
 } from './lib/tipReads'
 
 /**
- * Public list of an article's paid tips, newest first: v1 and v2 rows,
- * labelled by `contractVersion`, with public fields only. Reads at most
- * `LIST_LIMIT` rows; use `listArticleTips` to page.
+ * An article's paid tips, newest first: v1 and v2 rows, labelled by
+ * `contractVersion`. Reads at most `LIST_LIMIT` rows; use `listArticleTips`
+ * to page. Internal: each row carries its amount, and amounts stay with the
+ * tipper's history and the writer's own reads. No screen reads it.
  */
-export const getArticleTips = query({
+export const getArticleTips = internalQuery({
   args: {
     articleId: v.id('articles'),
   },
@@ -55,8 +56,8 @@ export const getArticleTips = query({
   },
 })
 
-/** Paginated public list of an article's paid tips, newest first. */
-export const listArticleTips = query({
+/** Paginated list of an article's paid tips, newest first. Internal, as above. */
+export const listArticleTips = internalQuery({
   args: {
     articleId: v.id('articles'),
     paginationOpts: paginationOptsValidator,
@@ -81,7 +82,8 @@ export const listArticleTips = query({
 })
 
 /**
- * Public tip statistics for an article.
+ * Tip statistics for an article. Internal: the totals are amounts, which stay
+ * with the writer's own reads (`getMyEarningsSummary`). No screen reads it.
  *
  * - `totalsBaseUnits`: gross per token from `chainArticles.totals`, which
  *   includes v2 tips made outside the app but never a tab tip (tab tips are
@@ -91,7 +93,7 @@ export const listArticleTips = query({
  *   paid tip rows (`countsAsPaid`: v1, v2 wallet and settled tab tips), at
  *   most `AGGREGATE_LIMIT` rows; `complete` is false when there are more.
  */
-export const getArticleTipStats = query({
+export const getArticleTipStats = internalQuery({
   args: {
     articleId: v.id('articles'),
   },

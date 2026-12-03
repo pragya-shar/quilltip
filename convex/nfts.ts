@@ -32,6 +32,39 @@ function versionFields(nft: Doc<'articleNFTs'>) {
 }
 
 /**
+ * An NFT row as the public reads return it: named fields, without the tip
+ * amounts a row may carry (`totalTipsAtMint` on v1 rows, the article's tips
+ * in cents at mint; `totalAtMintBaseUnits` on v2 rows). Readers see that an
+ * article was tipped, never how much.
+ */
+function publicNft(nft: Doc<'articleNFTs'>) {
+  return {
+    _id: nft._id,
+    _creationTime: nft._creationTime,
+    articleId: nft.articleId,
+    tokenId: nft.tokenId,
+    contractAddress: nft.contractAddress,
+    metadataUrl: nft.metadataUrl,
+    mintedBy: nft.mintedBy,
+    currentOwner: nft.currentOwner,
+    ownerAddress: nft.ownerAddress,
+    txHash: nft.txHash,
+    chainVerifiedAt: nft.chainVerifiedAt,
+    network: nft.network,
+    chainEpoch: nft.chainEpoch,
+    chainArticleKey: nft.chainArticleKey,
+    minterAddress: nft.minterAddress,
+    mintEventId: nft.mintEventId,
+    mintLedger: nft.mintLedger,
+    ownerEventId: nft.ownerEventId,
+    tipThreshold: nft.tipThreshold,
+    mintedAt: nft.mintedAt,
+    updatedAt: nft.updatedAt,
+    ...versionFields(nft),
+  }
+}
+
+/**
  * The Quilltip user who owns the row now. v2 ownership is by address: the
  * user whose verified address is `ownerAddress`. v1 rows use `currentOwner`.
  */
@@ -90,8 +123,7 @@ export const getNFTsByOwner = query({
         ])
 
         return {
-          ...nft,
-          ...versionFields(nft),
+          ...publicNft(nft),
           article: article
             ? {
                 id: article._id,
@@ -136,8 +168,7 @@ export const getNFTsByOwnerPaginated = query({
         ])
 
         return {
-          ...nft,
-          ...versionFields(nft),
+          ...publicNft(nft),
           article: article
             ? {
                 id: article._id,
@@ -184,7 +215,8 @@ export const getNFTByArticle = query({
       rows[0] ??
       null
 
-    // Get total tips for the article
+    // The article's verified v1 tips decide `isEligible` only: the total is
+    // an amount and is not returned.
     const tips = await ctx.db
       .query('tips')
       .withIndex('by_article', (q) => q.eq('articleId', args.articleId))
@@ -209,26 +241,11 @@ export const getNFTByArticle = query({
         .withIndex('by_nft', (q) => q.eq('nftId', nft._id))
         .collect()
 
-      // Calculate rarity based on total tips at mint
-      let rarity: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary' =
-        'common'
-      const tipAmount = nft.totalTipsAtMint || totalTipsCents
-      if (tipAmount >= 10000)
-        rarity = 'legendary' // $100+
-      else if (tipAmount >= 5000)
-        rarity = 'epic' // $50+
-      else if (tipAmount >= 2500)
-        rarity = 'rare' // $25+
-      else if (tipAmount >= 1500) rarity = 'uncommon' // $15+
-
       return {
-        // Spread NFT data first to include _id and other fields
-        ...nft,
-        ...versionFields(nft),
+        ...publicNft(nft),
         // Add status fields
         isMinted: true as const,
         isEligible: true,
-        totalTips: totalTipsCents,
         tipThreshold: thresholdCents,
         owner:
           (nft.contractVersion === 'v2' ? nft.ownerAddress : undefined) ||
@@ -237,7 +254,6 @@ export const getNFTByArticle = query({
           'Unknown',
         mintedAt: new Date(nft.mintedAt).toISOString(),
         transferCount: transfers.length,
-        rarity,
         ownerInfo: owner
           ? {
               id: owner._id,
@@ -263,10 +279,8 @@ export const getNFTByArticle = query({
       return {
         isMinted: false as const,
         isEligible,
-        totalTips: totalTipsCents,
         tipThreshold: thresholdCents,
         transferCount: 0,
-        rarity: 'common' as const,
       }
     }
   },
@@ -295,8 +309,7 @@ export const getUserMintedNFTs = query({
         ])
 
         return {
-          ...nft,
-          ...versionFields(nft),
+          ...publicNft(nft),
           article: article
             ? {
                 id: article._id,
@@ -342,8 +355,7 @@ export const getUserMintedNFTsPaginated = query({
         ])
 
         return {
-          ...nft,
-          ...versionFields(nft),
+          ...publicNft(nft),
           article: article
             ? {
                 id: article._id,

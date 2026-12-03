@@ -1795,7 +1795,8 @@ describe('getMintProgress', () => {
     await t.run(({ db }) =>
       db.patch(s.chainArticleId, { totals: { [TOKEN]: '120000000' } })
     )
-    expect(await progress(t, s)).toEqual({
+    // The writer reads the total and the gap.
+    expect(await progress(t, s, s.authorId)).toEqual({
       state: 'NOT_MINTED',
       network: 'TESTNET',
       articleId: s.articleId,
@@ -1812,12 +1813,29 @@ describe('getMintProgress', () => {
       configRefreshedAt: T0 - 60_000,
       chainArticleUpdatedAt: T0,
     })
+    // Signed out and as someone else: whether it is reached, no amount
+    // (#1021). The threshold is the contract's, not a tip amount.
+    for (const userId of [null, s.collectorId]) {
+      expect(await progress(t, s, userId)).toMatchObject({
+        state: 'NOT_MINTED',
+        threshold: '500000000',
+        total: null,
+        remaining: null,
+        reached: false,
+      })
+    }
     await t.run(({ db }) =>
       db.patch(s.chainArticleId, { totals: { [TOKEN]: '500000000' } })
     )
-    expect(await progress(t, s, s.collectorId)).toMatchObject({
+    expect(await progress(t, s, s.authorId)).toMatchObject({
       state: 'NOT_MINTED',
       remaining: '0',
+      reached: true,
+    })
+    expect(await progress(t, s, s.collectorId)).toMatchObject({
+      state: 'NOT_MINTED',
+      total: null,
+      remaining: null,
       reached: true,
     })
     expect(fetch.calls).toHaveLength(0)
@@ -1826,7 +1844,7 @@ describe('getMintProgress', () => {
   it('counts a missing total as zero, and leaves the threshold unknown without a current cache', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
-    expect(await progress(t, s)).toMatchObject({
+    expect(await progress(t, s, s.authorId)).toMatchObject({
       state: 'NOT_MINTED',
       threshold: null,
       total: null,
@@ -1834,13 +1852,13 @@ describe('getMintProgress', () => {
       paused: null,
     })
     const configId = await seedConfig(t, { nftContractId: OTHER_NFT })
-    expect((await progress(t, s)).threshold).toBeNull()
+    expect((await progress(t, s, s.authorId)).threshold).toBeNull()
     await t.run(({ db }) =>
       db.patch(configId, { nftContractId: NFT, chainEpoch: 'older' })
     )
-    expect((await progress(t, s)).threshold).toBeNull()
+    expect((await progress(t, s, s.authorId)).threshold).toBeNull()
     await t.run(({ db }) => db.patch(configId, { chainEpoch: EPOCH }))
-    expect(await progress(t, s)).toMatchObject({
+    expect(await progress(t, s, s.authorId)).toMatchObject({
       threshold: '500000000',
       total: '0',
       remaining: '500000000',
@@ -1857,7 +1875,7 @@ describe('getMintProgress', () => {
         totals: { [OTHER_TOKEN]: '900000000', [TOKEN]: '1' },
       })
     )
-    expect(await progress(t, s)).toMatchObject({
+    expect(await progress(t, s, s.authorId)).toMatchObject({
       thresholdToken: TOKEN,
       total: '1',
       remaining: '499999999',
@@ -1866,7 +1884,10 @@ describe('getMintProgress', () => {
     await t.run(({ db }) =>
       db.patch(s.chainArticleId, { totals: { [OTHER_TOKEN]: '900000000' } })
     )
-    expect(await progress(t, s)).toMatchObject({ total: '0', reached: false })
+    expect(await progress(t, s, s.authorId)).toMatchObject({
+      total: '0',
+      reached: false,
+    })
   })
 
   it('reports MINTED from the indexed row, with its owner', async () => {

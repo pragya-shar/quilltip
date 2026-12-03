@@ -224,6 +224,10 @@ New modules:
   - Article totals come from `chainArticles.totals`, which includes tips made
     outside the app.
   - `canTip` requires `chainArticles.REGISTERED`.
+  - Tip amounts go only to the tipper and the writer (#1021, below). The
+    article and passage aggregates that no screen reads (`getArticleTips`,
+    `listArticleTips`, `getArticleTipStats`, and `highlightTips.getByHighlight`
+    and `getByArticle`) are internal.
 - **`convex/articles.ts` `publishArticle`.** Computes `contentHash` from
   `canonicalArticleBytes`, and exposes the registration state.
 - **`convex/arweave.ts`.** Uploads `canonicalArticleBytes` as the body. The
@@ -257,8 +261,8 @@ New modules:
 **Kept after cutover:** the reads behind v1 history, receipts, earnings and
 passage statistics (`tips:getUserSentTips`, `tips:getUserReceivedTips`,
 `tips:getMyEarningsSummary`, `highlightTips:getByTipper`,
-`highlightTips:getByAuthor`, `highlightTips:getByArticle`,
-`highlightTips:getArticleStats`), `nfts:getNFTByArticle` for the "v1 record"
+`highlightTips:getByAuthor`, `highlightTips:getArticleStats`, and the internal
+`highlightTips:getByArticle`), `nfts:getNFTByArticle` for the "v1 record"
 line, and the migration `chain/backfill:setContractVersionV1`.
 
 **Which tips count (#712).** One rule, `countsAsPaid` in
@@ -280,16 +284,48 @@ bound.
 
 | Figure                                                                      | Screen                                 | Source                                                                                                                               | Rule                                                                                                                                                                                                                                   |
 | --------------------------------------------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| "Total Tips" and "Total tipped" (gross USD)                                 | Article page, Article Stats            | `articles.getArticleBySlug` `tipStats`                                                                                               | `countsAsPaid`, article rows. "At least" when `complete` is false.                                                                                                                                                                     |
-| Article tip stats and lists                                                 | None today                             | `tips.getArticleTipStats`, `getArticleTips`, `listArticleTips`                                                                       | `countsAsPaid`, article rows; the stats use the same helper (`countedTipStats`) as `tipStats`.                                                                                                                                         |
-| Passage heatmap and top passages                                            | Article page                           | `highlightTips.getArticleStats`                                                                                                      | `countsAsPaid`, passage rows.                                                                                                                                                                                                          |
-| Passage stats                                                               | None today                             | `highlightTips.getByHighlight`, `getByArticle`, `highlights.getUserHighlightsWithTips` `tipStats`                                    | `countsAsPaid`, passage rows.                                                                                                                                                                                                          |
+| "Total Tips" and "Total tipped" (gross USD)                                 | Article page, Article Stats            | `articles.getArticleBySlug` `tipStats`                                                                                               | `countsAsPaid`, article rows. "At least" when `complete` is false. "Total tipped" for the writer only.                                                                                                                                 |
+| Article tip stats and lists                                                 | None (internal)                        | `tips.getArticleTipStats`, `getArticleTips`, `listArticleTips`                                                                       | `countsAsPaid`, article rows; the stats use the same helper (`countedTipStats`) as `tipStats`.                                                                                                                                         |
+| Passage heatmap and top passages                                            | Article page                           | `highlightTips.getArticleStats`                                                                                                      | `countsAsPaid`, passage rows. Amounts for the writer only; readers see counts, ranked by count.                                                                                                                                        |
+| Passage stats                                                               | None (internal)                        | `highlightTips.getByHighlight`, `getByArticle`                                                                                       | `countsAsPaid`, passage rows.                                                                                                                                                                                                          |
 | Received tips                                                               | Account activity                       | `tips.getUserReceivedTips`, `highlightTips.getByAuthor`                                                                              | `countsAsPaid`, and the payment reached the writer (`paidToExpectedAuthor`).                                                                                                                                                           |
 | Beta metrics                                                                | Operators                              | `betaMetrics`                                                                                                                        | `countsAsPaid`.                                                                                                                                                                                                                        |
 | Featured, the "most tipped" order, the tip part of the trending score       | Reading room and browse views          | `articles.listArticles`, `articles.getRankingOrder` (it requires `view` and `sort`, as well as `articleIds`; `lib/browseRanking.ts`) | `countsAsPaid`, article and passage rows, test accounts left out; a window of the newest 20 articles (below). In "most tipped", an article with no counted tip, inside the window or not, sorts after every counted one, newest first. |
 | **Differs on purpose:** earnings summary                                    | Dashboard "Tips received" and "Earned" | `tips.getMyEarningsSummary` (`authorEarnings`, lifetime totals)                                                                      | The money paid on chain: a partly paid tab receipt counts from its first paid part (#707).                                                                                                                                             |
-| **Differs on purpose:** v1 collectible threshold                            | Article page, v1 record line           | `nfts.getNFTByArticle`                                                                                                               | `verifiedTipFilter` (v1 `CONFIRMED`). The v2 threshold is the contract's `Core.article_total`, which tab tips never reach.                                                                                                             |
-| **Differs on purpose:** `getUserStats` `tipsReceivedCount`, `totalEarnings` | Not shown on any screen; kept as is    | `users.getUserStats`                                                                                                                 | `verifiedTipFilter`. Screens read only `articleCount`; v3 also reads the query.                                                                                                                                                        |
+| **Differs on purpose:** v1 collectible threshold                            | Article page, v1 record line           | `nfts.getNFTByArticle` `isEligible`                                                                                                  | `verifiedTipFilter` (v1 `CONFIRMED`). The v2 threshold is the contract's `Core.article_total`, which tab tips never reach.                                                                                                             |
+| **Differs on purpose:** `getUserStats` `tipsReceivedCount`, `totalEarnings` | Not shown on any screen                | `users.getUserStats`                                                                                                                 | `verifiedTipFilter`. Screens read only `articleCount`; `totalEarnings` goes to the user themself only.                                                                                                                                 |
+
+**Who reads tip amounts (#1021).** A public read gives a tip amount, a total,
+earnings, or a value from which one follows (the gap to a threshold) only to
+the tipper or the writer it belongs to. Everyone else, signed out too, gets
+counts and yes/no states. The chain records the amounts in its events in any
+case; the app does not add them to its public reads.
+
+| Read                                                                              | The writer (or the user)                      | Everyone else                                                |
+| --------------------------------------------------------------------------------- | --------------------------------------------- | ------------------------------------------------------------ |
+| `articles.getArticleBySlug` `tipStats`                                            | `count`, `total`, `complete`                  | `count`, `complete`                                          |
+| `articles.getArticleBySlug`, `getArticleById`                                     | No stored `totalTipsUsd` (no client reads it) | No stored `totalTipsUsd`                                     |
+| `highlightTips.getArticleStats`                                                   | Amount fields set; top passages by amount     | Amount fields null; top passages by count                    |
+| `users.getUserStats`                                                              | `totalEarnings` with the counts               | The counts only                                              |
+| `nftsV2.getMintProgress` (not minted)                                             | `total`, `remaining`                          | `total` and `remaining` null; `threshold` and `reached` stay |
+| `nfts.getNFTByArticle` and the owner and minter lists                             | Named fields, no total at mint, no `rarity`   | The same                                                     |
+| Own history, receipts, earnings (`tips.getUserSentTips`, `getMyEarningsSummary`…) | Exact amounts, by the server's auth           | Nothing: these read the caller's own rows                    |
+
+The writer is the article's author (`articles.authorId`), by the server's
+auth. Operators' reads (`app/ops/chain`, `OPS_USER_IDS`) are not covered by
+this rule. Readers' top passages rank by tip count, ties newest first: an order
+by amount would show which passage earned more.
+
+`scripts/articles/private-tip-amounts.test.ts` calls every public query and
+action signed out, as a third user and as the writer of another article. It
+fails when a response holds, at any depth, a field whose name marks an amount
+with a non-zero value (a few count fields are exempt per read), or any value
+equal to a seeded tip amount or a sum of them (in cents, dollars or stroops,
+as a number or a string), whatever its key. Its list of public functions
+comes from the `export const <name> = query(` and `action(` lines under
+`convex/`: a new one of those fails the test until the table lists it. An
+`httpAction`, or a public function defined in another form, is not in that
+list; `convex/http.ts` routes only sign-in and image uploads.
 
 **Browse ranking (#818).** Featured, the "most tipped" order and the tip part
 of the trending score count tips by `countsAsPaid`, with these settings:

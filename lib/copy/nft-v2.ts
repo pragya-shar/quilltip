@@ -16,6 +16,7 @@ export const NFT_COPY = {
   directTipsOnly: 'Counts tips sent from a wallet. Tab tips don’t count.',
   progressLabel: 'Tips toward the NFT',
   reachedReader: 'This article has reached the mint threshold.',
+  belowReader: 'This article hasn’t reached the mint threshold yet.',
   checkAgain: 'Check again',
   mintAction: 'Mint article NFT',
   mintHint:

@@ -17,7 +17,7 @@ export function ProgressView({
   onMint: () => void
   onCheckAgain: () => void
 }) {
-  const { progress, mint } = panel
+  const { progress, reached, mint } = panel
   return (
     <div className="nft-v2-body">
       {/* Below the threshold the kit's notice states the figures (spec 5.10). */}
@@ -29,7 +29,14 @@ export function ProgressView({
         />
       ) : null}
       {progress ? <Figures figures={progress} line={progress.reached} /> : null}
-      {progress?.reached && mint.kind === 'none' ? (
+      {/* Readers get no figures, only whether the threshold is reached. */}
+      {!progress && reached === false ? (
+        <>
+          <p className="nft-muted">{NFT_COPY.belowReader}</p>
+          <p className="nft-v2-note">{NFT_COPY.directTipsOnly}</p>
+        </>
+      ) : null}
+      {reached && mint.kind === 'none' ? (
         <p className="nft-muted">{NFT_COPY.reachedReader}</p>
       ) : null}
       {!busy ? (

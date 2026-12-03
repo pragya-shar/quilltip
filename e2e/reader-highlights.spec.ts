@@ -503,25 +503,32 @@ test('heatmap time ranges and empty states fit the reader at narrow and desktop 
   const now = new Date('2026-10-15T12:00:00Z').getTime()
   const dayMs = 24 * 60 * 60 * 1000
   await page.clock.setFixedTime(now)
+  // The reader's shape of the stats read: counts, and no amount (#1021).
+  const noAmounts = {
+    totalAmountCents: null,
+    totalAmountUsd: null,
+    grossBaseUnits: null,
+    byVersion: { v1: 0, v2: 0 },
+    complete: true,
+  }
   const recentPassage = {
     highlightId: 'fixture-recent',
     text: 'A passage supported within the last thirty days.',
     startOffset: 0,
     endOffset: 51,
-    totalAmountCents: 500,
+    totalAmountCents: null,
+    grossBaseUnits: null,
     tipCount: 1,
   }
   const recent = {
+    ...noAmounts,
     totalTips: 1,
-    totalAmountCents: 500,
-    totalAmountUsd: 5,
     uniqueTippers: 1,
     topHighlights: [recentPassage],
   }
   const allTime = {
+    ...noAmounts,
     totalTips: 3,
-    totalAmountCents: 1250,
-    totalAmountUsd: 12.5,
     uniqueTippers: 2,
     topHighlights: [
       {
@@ -529,16 +536,14 @@ test('heatmap time ranges and empty states fit the reader at narrow and desktop 
         highlightId: 'fixture-older',
         text: 'An older supported passage.',
         endOffset: 26,
-        totalAmountCents: 750,
         tipCount: 2,
       },
       recentPassage,
     ],
   }
   const empty = {
+    ...noAmounts,
     totalTips: 0,
-    totalAmountCents: 0,
-    totalAmountUsd: 0,
     uniqueTippers: 0,
     topHighlights: [],
   }
@@ -597,7 +602,8 @@ test('heatmap time ranges and empty states fit the reader at narrow and desktop 
     await expect(
       heatmap.getByRole('button', { name: 'All time' })
     ).toHaveAttribute('aria-pressed', 'true')
-    await expect(heatmap.locator('strong')).toHaveText(['3', '$12.50', '2'])
+    await expect(heatmap.locator('strong')).toHaveText(['3', '2'])
+    await expect(heatmap).not.toContainText('$')
     await expect(heatmap.getByRole('listitem')).toHaveCount(2)
     await expect(heatmap.getByRole('listitem').first()).toContainText(
       'An older supported passage.'
@@ -615,7 +621,7 @@ test('heatmap time ranges and empty states fit the reader at narrow and desktop 
     await expect(
       heatmap.getByRole('button', { name: 'Last 30 days' })
     ).toHaveAttribute('aria-pressed', 'true')
-    await expect(heatmap.locator('strong')).toHaveText(['1', '$5.00', '1'])
+    await expect(heatmap.locator('strong')).toHaveText(['1', '1'])
     await expect(heatmap.getByRole('listitem')).toHaveCount(1)
     await expect(heatmap.getByRole('listitem')).toContainText(
       recentPassage.text

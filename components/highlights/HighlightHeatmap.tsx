@@ -51,10 +51,15 @@ export function HighlightHeatmap({
 
   const windowLabel =
     window === '7d' ? '7 days' : window === '30d' ? '30 days' : 'all time'
-  const maxAmount = Math.max(
-    0,
-    ...(stats?.topHighlights.map((h) => h.totalAmountCents) ?? [])
-  )
+  // Amounts reach only the article's writer; everyone else gets counts, and
+  // the bars compare tip counts instead (#1021).
+  const byAmount = stats?.totalAmountUsd != null
+  const weightOf = (h: {
+    tipCount: number
+    totalAmountCents: number | null
+  }) => (byAmount ? (h.totalAmountCents ?? 0) : h.tipCount)
+  const basis = byAmount ? 'tip amount' : 'tip count'
+  const maxWeight = Math.max(0, ...(stats?.topHighlights.map(weightOf) ?? []))
   // The stats read stops at a fixed number of rows; above it every figure
   // here is a lower bound, in the dashboard's "At least" form (#817).
   const bound = stats?.complete === false
@@ -135,10 +140,12 @@ export function HighlightHeatmap({
               <strong>{`${atLeast}${stats.totalTips}`}</strong>
               <span>Total tips</span>
             </div>
-            <div>
-              <strong>{`${atLeast}$${(stats.totalAmountUsd || 0).toFixed(2)}`}</strong>
-              <span>{earningsLabel('Total tipped')}</span>
-            </div>
+            {stats.totalAmountUsd !== null ? (
+              <div>
+                <strong>{`${atLeast}$${stats.totalAmountUsd.toFixed(2)}`}</strong>
+                <span>{earningsLabel('Total tipped')}</span>
+              </div>
+            ) : null}
             <div>
               <strong>{`${atLeast}${stats.uniqueTippers}`}</strong>
               <span>Supporters</span>
@@ -155,8 +162,8 @@ export function HighlightHeatmap({
             aria-label="Top tipped passages"
           >
             {stats.topHighlights.map((highlight, index) => {
-              const intensity =
-                maxAmount > 0 ? highlight.totalAmountCents / maxAmount : 0
+              const weight = weightOf(highlight)
+              const intensity = maxWeight > 0 ? weight / maxWeight : 0
               return (
                 <li
                   key={highlight.highlightId}
@@ -177,29 +184,28 @@ export function HighlightHeatmap({
                       {`${atLeastInSentence}${highlight.tipCount} tip${highlight.tipCount !== 1 ? 's' : ''}`}
                     </span>
                     {/* "≈ $0.10, testnet, no real value", as under the
-                        writer's earnings (#691). */}
-                    <span className="font-semibold text-ui-primary">
-                      {usdEstimateNote(
-                        highlight.totalAmountCents / 100,
-                        isTestnetValue(),
-                        bound
-                      )}
-                    </span>
+                        writer's earnings (#691). The writer only. */}
+                    {highlight.totalAmountCents !== null ? (
+                      <span className="font-semibold text-ui-primary">
+                        {usdEstimateNote(
+                          highlight.totalAmountCents / 100,
+                          isTestnetValue(),
+                          bound
+                        )}
+                      </span>
+                    ) : null}
                   </div>
                   <blockquote>&ldquo;{highlight.text}&rdquo;</blockquote>
                   <div
                     className="highlight-heatmap-track"
                     role="img"
-                    aria-label={`${Math.round(intensity * 100)}% of the most supported passage's tip amount`}
+                    aria-label={`${Math.round(intensity * 100)}% of the most supported passage's ${basis}`}
                   >
                     <div
                       className="h-full"
                       style={{
                         width: `${intensity * 100}%`,
-                        backgroundColor: getHeatmapColor(
-                          highlight.totalAmountCents,
-                          maxAmount
-                        ),
+                        backgroundColor: getHeatmapColor(weight, maxWeight),
                       }}
                     />
                   </div>
@@ -208,7 +214,7 @@ export function HighlightHeatmap({
             })}
           </ol>
           <div className="highlight-heatmap-legend">
-            <p className="mb-2">Relative tip amount</p>
+            <p className="mb-2">{`Relative ${basis}`}</p>
             <div className="flex items-center gap-3">
               <span>Less</span>
               <div

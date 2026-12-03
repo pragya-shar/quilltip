@@ -174,19 +174,15 @@ const v1Row = {
   owner: OUTSIDE,
   ownerInfo: { id: AUTHOR_ID, username: 'writer' },
   isEligible: true,
-  totalTips: 2500,
   tipThreshold: 1000,
   transferCount: 0,
-  rarity: 'rare',
 }
 
 const v1Unminted = {
   isMinted: false,
   isEligible: true,
-  totalTips: 2500,
   tipThreshold: 1000,
   transferCount: 0,
-  rarity: 'common',
 }
 
 function eligibility(stateName: string, extra: Record<string, unknown> = {}) {
@@ -270,7 +266,13 @@ function initial(): Store {
     case 'reader-unknown-threshold':
       return {
         ...base,
-        progress: progress({ threshold: null, total: null, remaining: null }),
+        // As the server sends it: without a threshold, `reached` is unknown.
+        progress: progress({
+          threshold: null,
+          total: null,
+          remaining: null,
+          reached: null,
+        }),
       }
     case 'reader-reached':
       return {
@@ -289,7 +291,7 @@ function initial(): Store {
     case 'author-v1-record':
       return { ...base, record: v1Row }
     case 'author-checking':
-      return { ...base, eligibility: 'hold' }
+      return { ...base, progress: progress(below), eligibility: 'hold' }
     case 'author-below':
       return {
         ...base,
@@ -552,7 +554,10 @@ export function useQuery(ref: unknown, args?: unknown) {
         paused: current.config.paused,
       }
     case 'nftsV2.getMintProgress':
-      return current.progress
+      // As the server sends it: the total and the gap to the writer only.
+      return viewerOf() === 'author'
+        ? current.progress
+        : { ...current.progress, total: null, remaining: null }
     case 'nfts.getNFTByArticle':
       return current.record
     case 'walletLink.getMyWalletLink':

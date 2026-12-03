@@ -358,7 +358,7 @@ describe('authorEarnings for v2 direct and batch tips', () => {
       {}
     )
     expect(received).toHaveLength(0)
-    const stats = await t.query(api.tips.getArticleTipStats, {
+    const stats = await t.query(internal.tips.getArticleTipStats, {
       articleId: s.articleId,
     })
     expect(stats).toMatchObject({ totalTips: 1, byVersion: { v1: 0, v2: 1 } })
@@ -438,7 +438,7 @@ describe('authorEarnings for v2 direct and batch tips', () => {
     )
     await sync(t)
     expect(await earningsOf(t, s.authorId)).toBeNull()
-    const stats = await t.query(api.tips.getArticleTipStats, {
+    const stats = await t.query(internal.tips.getArticleTipStats, {
       articleId: s.articleId,
     })
     expect(stats.totalTips).toBe(0)
@@ -481,7 +481,7 @@ describe('article tip reads with v1 and v2 rows', () => {
     const t = newTest()
     const s = await seed(t)
     await mixedHistory(t, s)
-    const stats = await t.query(api.tips.getArticleTipStats, {
+    const stats = await t.query(internal.tips.getArticleTipStats, {
       articleId: s.articleId,
     })
     expect(stats).toEqual({
@@ -503,7 +503,7 @@ describe('article tip reads with v1 and v2 rows', () => {
       status: 'SUBMITTED',
       totals: { [TOKEN]: '1' },
     })
-    const stats = await t.query(api.tips.getArticleTipStats, {
+    const stats = await t.query(internal.tips.getArticleTipStats, {
       articleId: s.articleId,
     })
     expect(stats).toMatchObject({ totalsBaseUnits: {}, registered: false })
@@ -513,7 +513,7 @@ describe('article tip reads with v1 and v2 rows', () => {
     const t = newTest()
     const s = await seed(t)
     await mixedHistory(t, s)
-    const list = await t.query(api.tips.getArticleTips, {
+    const list = await t.query(internal.tips.getArticleTips, {
       articleId: s.articleId,
     })
     expect(list.map((tip) => tip.contractVersion).sort()).toEqual([
@@ -580,18 +580,18 @@ describe('article tip reads with v1 and v2 rows', () => {
       vi.setSystemTime(T0 + i * 1000)
       await insertV1Tip(t, s, { cents: 10 + i })
     }
-    const first = await t.query(api.tips.listArticleTips, {
+    const first = await t.query(internal.tips.listArticleTips, {
       articleId: s.articleId,
       paginationOpts: { numItems: 2, cursor: null },
     })
     expect(first.page.map((tip) => tip.amountCents)).toEqual([14, 13])
     expect(first.isDone).toBe(false)
-    const second = await t.query(api.tips.listArticleTips, {
+    const second = await t.query(internal.tips.listArticleTips, {
       articleId: s.articleId,
       paginationOpts: { numItems: 2, cursor: first.continueCursor },
     })
     expect(second.page.map((tip) => tip.amountCents)).toEqual([12, 11])
-    const all = await t.query(api.tips.listArticleTips, {
+    const all = await t.query(internal.tips.listArticleTips, {
       articleId: s.articleId,
       paginationOpts: { numItems: 10_000, cursor: null },
     })
@@ -685,7 +685,7 @@ describe('article tip reads with v1 and v2 rows', () => {
         })
       }
     })
-    const stats = await t.query(api.tips.getArticleTipStats, {
+    const stats = await t.query(internal.tips.getArticleTipStats, {
       articleId: s.articleId,
     })
     expect(stats).toMatchObject({ totalTips: AGGREGATE_LIMIT, complete: false })
@@ -748,7 +748,7 @@ describe('highlight tip reads', () => {
     await applyEvent(t, clientRefs[0]!, BigInt(3_000_000), { highlight: true })
     await prepare(t, s, [highlightItem(s, '9000000', 900, 'passage-2')]) // unpaid
 
-    const groups = await t.query(api.highlightTips.getByArticle, {
+    const groups = await t.query(internal.highlightTips.getByArticle, {
       articleId: s.articleId,
     })
     const byId = Object.fromEntries(groups.map((g) => [g.highlightId, g]))
@@ -764,9 +764,11 @@ describe('highlight tip reads', () => {
     })
     expect(JSON.stringify(groups)).not.toContain('tipperId')
 
-    const stats = await t.query(api.highlightTips.getArticleStats, {
-      articleId: s.articleId,
-    })
+    // The writer reads the amounts; the top passages rank by amount.
+    const stats = await asUser(t, s.authorId).query(
+      api.highlightTips.getArticleStats,
+      { articleId: s.articleId }
+    )
     expect(stats).toMatchObject({
       totalTips: 3,
       totalAmountCents: 215,
@@ -776,7 +778,34 @@ describe('highlight tip reads', () => {
     })
     expect(stats.topHighlights[0]?.highlightId).toBe('passage-1')
 
-    const one = await t.query(api.highlightTips.getByHighlight, {
+    // Signed out and as the tipper, the same counts and no amount (#1021).
+    for (const caller of [t, asUser(t, s.readerId)]) {
+      const shown = await caller.query(api.highlightTips.getArticleStats, {
+        articleId: s.articleId,
+      })
+      expect(shown).toMatchObject({
+        totalTips: 3,
+        uniqueTippers: stats.uniqueTippers,
+        byVersion: { v1: 2, v2: 1 },
+        totalAmountCents: null,
+        totalAmountUsd: null,
+        grossBaseUnits: null,
+        complete: true,
+      })
+      expect(
+        shown.topHighlights.map((h) => [
+          h.highlightId,
+          h.tipCount,
+          h.totalAmountCents,
+          h.grossBaseUnits,
+        ])
+      ).toEqual([
+        ['passage-1', 2, null, null],
+        ['passage-2', 1, null, null],
+      ])
+    }
+
+    const one = await t.query(internal.highlightTips.getByHighlight, {
       highlightId: 'passage-1',
     })
     expect(one).toMatchObject({ tipCount: 2, totalAmountCents: 175 })
@@ -1063,11 +1092,11 @@ describe('earnings sync robustness', () => {
     expect(await rowByRef(t, clientRefs[0]!)).toMatchObject({
       earningsSkipReason: 'needs_review',
     })
-    const stats = await t.query(api.tips.getArticleTipStats, {
+    const stats = await t.query(internal.tips.getArticleTipStats, {
       articleId: s.articleId,
     })
     expect(stats.totalTips).toBe(0)
-    const list = await t.query(api.tips.getArticleTips, {
+    const list = await t.query(internal.tips.getArticleTips, {
       articleId: s.articleId,
     })
     expect(list).toHaveLength(0)
