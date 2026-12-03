@@ -239,9 +239,10 @@ const SCENES: Scene[] = [
     expect: NFT_OFFLINE,
   },
   {
+    // Readers get no amount, only whether the threshold is reached.
     id: 'reader-below',
     query: 'state=reader-below',
-    expect: /18\.75 XLM of 50 XLM tipped/,
+    expect: 'This article hasn’t reached the mint threshold yet.',
     wide: true,
   },
   {
@@ -768,13 +769,52 @@ test.describe('mint', () => {
   test('readers cause no live eligibility read', async ({ page }) => {
     await open(page, 'state=reader-below')
     await expect(
-      panel(page).getByText('18.75 XLM of 50 XLM tipped')
+      panel(page).getByText(
+        'This article hasn’t reached the mint threshold yet.'
+      )
     ).toBeVisible()
     expect((await log(page)).eligibilityReads).toBe(0)
     await expect(panel(page).getByRole('button')).toHaveCount(0)
     await expect(
       panel(page).getByText('Tab tips don’t count.', { exact: false })
     ).toBeVisible()
+  })
+
+  test('readers see no tipped amount, below or at the threshold', async ({
+    page,
+  }) => {
+    for (const [query, line] of [
+      [
+        'state=reader-below',
+        'This article hasn’t reached the mint threshold yet.',
+      ],
+      ['state=reader-reached', 'This article has reached the mint threshold.'],
+      [
+        'state=reader-below&viewer=other',
+        'This article hasn’t reached the mint threshold yet.',
+      ],
+    ] as const) {
+      await open(page, query)
+      await expect(panel(page).getByText(line)).toBeVisible()
+      await expect(panel(page).locator('.pay-xlm')).toHaveCount(0)
+      await expect(panel(page).getByRole('progressbar')).toHaveCount(0)
+      await expect(panel(page)).not.toContainText('XLM')
+    }
+  })
+})
+
+test.describe('reader threshold unknown', () => {
+  test('shows neither reader line and no figure', async ({ page }) => {
+    await open(page, 'state=reader-unknown-threshold')
+    await expect(panel(page)).toBeVisible()
+    for (const line of [
+      'This article hasn’t reached the mint threshold yet.',
+      'This article has reached the mint threshold.',
+    ]) {
+      await expect(panel(page).getByText(line)).toHaveCount(0)
+    }
+    await expect(panel(page).getByRole('progressbar')).toHaveCount(0)
+    await expect(panel(page)).not.toContainText('XLM')
   })
 })
 
@@ -1038,7 +1078,7 @@ test.describe('on a touch screen', () => {
 test.describe('motion and live regions', () => {
   test('respects reduced motion', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    await open(page, 'state=reader-below')
+    await open(page, 'state=author-below')
     const transition = await page
       .locator('.nft-progress-fill')
       .evaluate((el) => getComputedStyle(el).transitionDuration)
@@ -1095,13 +1135,13 @@ test.describe('worst-case data', () => {
           expect: /1,234,567,890\.1234567 XLM/,
         },
         {
-          id: 'worst-reader-one-stroop-short',
-          query: 'state=reader-below&data=worst',
+          id: 'worst-writer-one-stroop-short',
+          query: 'state=author-checking&data=worst',
           expect: /49\.9999999 XLM of 50 XLM tipped/,
         },
         {
-          id: 'worst-reader-nothing-tipped',
-          query: 'state=reader-below&data=empty',
+          id: 'worst-writer-nothing-tipped',
+          query: 'state=author-checking&data=empty',
           expect: /0 XLM of 50 XLM tipped/,
         },
         {

@@ -373,13 +373,14 @@ internal `tips:confirmTip`. Return values only gain fields
 Exceptions. These are behaviour changes of the release backend that `main`'s
 frontend does not handle:
 
-| Function                                                        | Change                                                                                                           | Effect on `main`'s frontend                                                                                                 |
-| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `users:updateProfile` with `stellarAddress`                     | Refused. A wallet is linked only through `walletLink:createWalletChallenge` and `verifyWalletChallenge`.         | Linking a wallet in settings fails. Removing a wallet still works.                                                          |
-| `tips:prepareArticleTip`, `highlightTips:prepareHighlightTip`   | Need a **verified** author wallet (`stellarAddressVerifiedAt` set). Wallets linked before #483 are not verified. | v1 tips fail with "Author has not verified a receiving wallet" until the author verifies, which needs the release frontend. |
-| `users:getUserByUsername`                                       | Returns `stellarAddress` only when it is verified.                                                               | Profiles show no wallet for unverified authors.                                                                             |
-| `articles:saveDraft` on a published article                     | Refused with the published-article lock (`articles:updateArticle` and `uploads:updateArticleCoverImage` too).    | Saving edits to a published article from `main`'s editor fails.                                                             |
-| `tips:getArticleTips`, `getUserSentTips`, `getUserReceivedTips` | Return at most 100 rows, and the public list returns a reduced set of fields.                                    | No breakage found: `main`'s frontend does not call `getArticleTips`; the other two keep every field.                        |
+| Function                                                             | Change                                                                                                           | Effect on `main`'s frontend                                                                                                                                                                           |
+| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `users:updateProfile` with `stellarAddress`                          | Refused. A wallet is linked only through `walletLink:createWalletChallenge` and `verifyWalletChallenge`.         | Linking a wallet in settings fails. Removing a wallet still works.                                                                                                                                    |
+| `tips:prepareArticleTip`, `highlightTips:prepareHighlightTip`        | Need a **verified** author wallet (`stellarAddressVerifiedAt` set). Wallets linked before #483 are not verified. | v1 tips fail with "Author has not verified a receiving wallet" until the author verifies, which needs the release frontend.                                                                           |
+| `users:getUserByUsername`                                            | Returns `stellarAddress` only when it is verified.                                                               | Profiles show no wallet for unverified authors.                                                                                                                                                       |
+| `articles:saveDraft` on a published article                          | Refused with the published-article lock (`articles:updateArticle` and `uploads:updateArticleCoverImage` too).    | Saving edits to a published article from `main`'s editor fails.                                                                                                                                       |
+| `tips:getArticleTips`, `getUserSentTips`, `getUserReceivedTips`      | Return at most 100 rows. `getArticleTips` is internal since #1021, so no client can call it.                     | No breakage found: `main`'s frontend does not call `getArticleTips`; the other two keep every field.                                                                                                  |
+| `articles:getArticleBySlug`, `highlightTips:getArticleStats` (#1021) | Tip amounts go to the article's writer only. Other callers get no `tipStats.total`, and null passage amounts.    | Readers see false figures: "Total tipped $0.00" in Article Stats and in the heatmap, "≈ $0.00" on every top passage with empty bars, and "N tips · $0.00" on notes. The writer sees the real figures. |
 
 Consequence: deploy the release frontend (stage 2) right after the release
 backend (stage 1). Keep the gap to minutes, and do not leave `main`'s frontend
@@ -390,6 +391,14 @@ promote before the backend push starts.
 The backend is not changed to accept unverified wallets during this gap. That
 would undo the wallet ownership check, and it would stay in effect until v2 is
 switched on, not only for the gap.
+
+For the #1021 row the order is the other way round: deploy the frontend that
+contains #1021 first, then push the backend functions. That frontend shows the
+amounts an earlier backend still sends (as before) and the reduced figures
+once the new functions are live; it is tested against both shapes
+(`scripts/article-content/old-backend-shapes.test.tsx`). The earlier frontend
+against the new functions shows readers the false "$0.00" figures in the
+table.
 
 After stage 2, `main`'s frontend is not a rollback target (section 6). It
 stays relevant only in browsers that still have the previous site open: their
@@ -1806,7 +1815,12 @@ passing `bun run check` and the Playwright fixture suites.
   profile NFT tab through `nfts:getNFTsByOwnerPaginated` and
   `nfts:getUserMintedNFTsPaginated`, and the "v1 record" line of the NFT
   section through `nfts:getNFTByArticle` (read only while v2 is on). They
-  stay; only unused ones are removed.
+  stay; only unused ones are removed. Since #1021 these public reads give tip
+  amounts only to the tipper or the writer: `highlightTips:getArticleStats`
+  sends counts to everyone else, `nfts:getNFTByArticle` sends no total, and
+  `tips:getArticleTips` is internal
+  ([06-app-integration.md](../architecture/v2/06-app-integration.md), "Who
+  reads tip amounts").
 - **Vercel variables.** The release site does not read
   `NEXT_PUBLIC_TIPPING_CONTRACT_ID`, `NEXT_PUBLIC_PLATFORM_ADDRESS`,
   `NEXT_PUBLIC_NFT_CONTRACT_ID` or `NEXT_PUBLIC_NFT_METADATA_URL`. Hand-off

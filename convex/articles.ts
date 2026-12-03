@@ -101,6 +101,19 @@ function stripWriterNotes<T extends { writerNotes?: string }>(
   return rest
 }
 
+/**
+ * The article reads by slug and by id without the stored tip total in USD.
+ * Readers see that an article was tipped, never how much; no client reads the
+ * stored total, so the writer's own reads drop it too (#1021). Listings drop
+ * it with `withoutStoredTipFigures`.
+ */
+function withoutStoredTotal<T extends { totalTipsUsd?: number }>(
+  article: T
+): Omit<T, 'totalTipsUsd'> {
+  const { totalTipsUsd: _totalTipsUsd, ...rest } = article
+  return rest
+}
+
 // Validation helper for article input
 function validateArticleInput(args: {
   title: string
@@ -836,7 +849,8 @@ export const getArticleBySlug = query({
 
     // Article-level tips that count (`countsAsPaid`, #712): the same rows
     // as `tips.getArticleTipStats` and the writer's lists. Passage tips are
-    // counted by the heatmap (`highlightTips.getArticleStats`).
+    // counted by the heatmap (`highlightTips.getArticleStats`). The total is
+    // an amount: only the writer gets it; readers get the count.
     const counted = countedTipStats(
       await ctx.db
         .query('tips')
@@ -845,13 +859,13 @@ export const getArticleBySlug = query({
     )
     const tipStats = {
       count: counted.count,
-      total: counted.amountCents / 100,
+      ...(isOwner ? { total: counted.amountCents / 100 } : {}),
       // False above `AGGREGATE_LIMIT` rows: the figures are a lower bound.
       complete: counted.complete,
     }
 
     return {
-      ...withShownCover(stripWriterNotes(article)),
+      ...withShownCover(withoutStoredTotal(stripWriterNotes(article))),
       ...storageForViewer(article, isOwner),
       author: {
         id: author._id,
@@ -934,8 +948,8 @@ export const getArticleById = query({
       // The author's editor reads the cover as stored; readers do not get
       // one from another host (#633).
       ...(isAuthor
-        ? stripWriterNotes(article)
-        : withShownCover(stripWriterNotes(article))),
+        ? withoutStoredTotal(stripWriterNotes(article))
+        : withShownCover(withoutStoredTotal(stripWriterNotes(article)))),
       ...storageForViewer(article, isAuthor),
       ...(isAuthor ? { writerNotes: article.writerNotes } : {}),
       author: author

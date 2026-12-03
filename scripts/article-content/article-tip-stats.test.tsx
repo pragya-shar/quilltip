@@ -59,7 +59,7 @@ afterEach(() => {
 
 function renderPanel(tipStats: {
   count: number
-  total: number
+  total?: number
   complete: boolean
 }) {
   act(() => {
@@ -113,5 +113,13 @@ describe('article panel tip figures (#712)', () => {
     expect(section.textContent).toBe(
       'Total TipsAt least 2000Total tipped (testnet)At least $20.00'
     )
+  })
+
+  it('shows a reader the count and no amount (#1021)', () => {
+    // The article read sends `total` to the writer only.
+    renderPanel({ count: 5, complete: true })
+    expect(statRows()).toEqual([['Total Tips', '5']])
+    expect(container.textContent).not.toContain('$')
+    expect(container.textContent).not.toContain('Total tipped')
   })
 })
