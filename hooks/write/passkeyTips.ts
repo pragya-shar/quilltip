@@ -7,9 +7,12 @@
  * the passkey work's own hooks replace the stand-ins here and nowhere else
  * (and the browser fixture swaps this file).
  */
-import { useCallback } from 'react'
+import { useCallback, useMemo } from 'react'
 import { useMutation, useQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
+import type { Id } from '@/convex/_generated/dataModel'
+import { buildTipsChain } from '@/lib/passkey/tipsChain'
+import type { TurnOnTipsServer } from '@/lib/passkey/turnOnTips'
 import {
   useTurnOnTips as useTurnOnTipsWith,
   type TurnOnTipsWiring,
@@ -64,31 +67,55 @@ export type TipsArticle = {
   contentVersion: number
 }
 
+/** The build's chain for the registration; read once. */
+const BUILD_CHAIN = buildTipsChain()
+
 /**
- * What the page needs to check and sign the registration itself (D77), all
- * null here today: the writer's deployed account with its passkey's id and
- * public key, the build's chain (with the passkey verifier's contract id),
- * the build's RPC URL, and the server's prepare and submit. Each is the
- * backend's or the build's to give; until every one is here the request
- * stays 'idle' and nothing loads.
+ * The writer's deployed passkey account and its passkey (id and raw public
+ * key), as the backend reports them for the signed-in writer. Null until the
+ * backend gives them (the sponsored registration work).
  */
-const NO_WIRING: TurnOnTipsWiring = {
-  account: null,
-  chain: null,
-  rpcUrl: null,
-  server: null,
-  registered: false,
+function useWriterPasskey(): TurnOnTipsWiring['account'] {
+  return null
+}
+
+/**
+ * The server's prepare and submit for an article's sponsored registration.
+ * Null until the backend offers them.
+ */
+function useTurnOnTipsServer(): TurnOnTipsServer | null {
+  return null
 }
 
 /**
  * Turning tips on with the writer's passkey (`hooks/passkey/useTurnOnTips`).
- * `run` is called from the tap itself and does nothing unless `state` is
- * 'ready'.
+ * The page checks and signs the registration itself: the writer's account
+ * and passkey, the build's chain and RPC, the server's two calls, and the
+ * network's confirmation (the article's registration state). Until every
+ * part is here the request stays 'idle' and nothing loads. `run` is called
+ * from the tap itself and does nothing unless `state` is 'ready'.
  */
 export function useTurnOnTips(article: TipsArticle | null): {
   state: TurnOnTipsState
   run: () => void
   retry: () => void
 } {
-  return useTurnOnTipsWith(article, NO_WIRING)
+  const account = useWriterPasskey()
+  const server = useTurnOnTipsServer()
+  const registration = useQuery(
+    api.publishing.registrationState,
+    article ? { articleId: article.id as Id<'articles'> } : 'skip'
+  )
+  const registered = registration?.state === 'registered'
+  const wiring = useMemo<TurnOnTipsWiring>(
+    () => ({
+      account,
+      chain: BUILD_CHAIN?.chain ?? null,
+      rpcUrl: BUILD_CHAIN?.rpcUrl ?? null,
+      server,
+      registered,
+    }),
+    [account, server, registered]
+  )
+  return useTurnOnTipsWith(article, wiring)
 }
