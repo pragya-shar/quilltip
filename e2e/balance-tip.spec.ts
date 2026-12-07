@@ -121,6 +121,59 @@ test.describe('passage tip from the balance', () => {
     expect(passage).toBeLessThan(barTop)
   })
 
+  test('the dock’s figure drops in the press, long before the server answers', async ({
+    page,
+  }, info) => {
+    await open(page, 'tip', 'reader-slow')
+    await choosePassage(page)
+    const dock = page.getByTestId('dock-figure')
+    await expect(dock).toContainText('$7.00')
+    // From the press to the first frame whose figure no longer reads $7.00.
+    await page.evaluate(() => {
+      const w = window as unknown as { pressAt?: number; changedAt?: number }
+      const node = document.querySelector('[data-testid="dock-figure"]')!
+      document.addEventListener(
+        'pointerdown',
+        (event) => (w.pressAt ??= event.timeStamp),
+        { capture: true }
+      )
+      new MutationObserver(() => {
+        if (!node.textContent?.includes('$7.00'))
+          w.changedAt ??= performance.now()
+      }).observe(node, { subtree: true, childList: true, characterData: true })
+    })
+    await tipButton(page).click()
+    await expect(dock).toContainText('$6.00')
+    // The server answers after 4 s: the figure moved while it is Sending.
+    await expect(tipButton(page)).toHaveText('Sending $1')
+    const ms = await page.evaluate(() => {
+      const w = window as unknown as { pressAt: number; changedAt: number }
+      return w.changedAt - w.pressAt
+    })
+    info.annotations.push({
+      type: 'press to figure',
+      description: `${ms.toFixed(1)} ms`,
+    })
+    expect(ms).toBeLessThan(250)
+    await page.screenshot({ path: info.outputPath('dock-at-press.png') })
+    await expect(tipButton(page)).toHaveText('Sent $1', { timeout: 10_000 })
+    await expect(dock).toContainText('$6.00')
+  })
+
+  test('a refused tip takes its dollar off at the press and puts it back', async ({
+    page,
+  }) => {
+    await open(page, 'tip', 'reader-refused')
+    await choosePassage(page)
+    const dock = page.getByTestId('dock-figure')
+    await expect(dock).toContainText('$7.00')
+    await control(page, 'latency', 1_500)
+    await tipButton(page).click()
+    await expect(dock).toContainText('$6.00')
+    await expect(tipButton(page)).toHaveText('Try again', { timeout: 10_000 })
+    await expect(dock).toContainText('$7.00')
+  })
+
   test('a double tap sends one tip', async ({ page }) => {
     await open(page, 'tip', 'reader-slow')
     await choosePassage(page)
