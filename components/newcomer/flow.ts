@@ -59,8 +59,9 @@ type Renewal = {
 }
 
 export type View =
-  /** The sheet opened; what the tap needs is on its way. */
-  | { name: 'preparing' }
+  /** The sheet opened; what the tap needs is on its way. `held`: the
+   * primary was pressed meanwhile, and that press acts when it arrives. */
+  | { name: 'preparing'; held?: true }
   | { name: 'start'; note: StartNote | null }
   | { name: 'unsupported'; why: Exclude<PasskeySupport, 'yes'> }
   /** No first tip with a passkey now, known before the press: the other
@@ -124,6 +125,10 @@ type Deps = {
   /** Marks for timing the first minute (performance.mark in a browser). */
   mark?: (name: string) => void
   now?: () => number
+  /** Whether the reader's last press still lets the page ask for a
+   * passkey (the browser's user activation). Read when a press held
+   * while the sheet prepared comes due. */
+  activation?: () => boolean
   /** The user this page's session is signed in as (its token), or null:
    * read when the account opens, so the bar sends only from that user. */
   sessionUser?: () => string | null
@@ -156,6 +161,11 @@ export const ALIVE_EVERY_MS = 15_000
  * for 5 minutes). */
 export const PREPARED_MAX_MS = 240_000
 
+/** A press held while the sheet prepares acts when the answer comes
+ * within this long; later, the sheet asks for one more tap. Under the
+ * 5 s the browsers keep a press's permission to ask for a passkey. */
+export const HELD_PRESS_MS = 4_000
+
 /** A sheet closed this long gives its prepared challenge back. */
 export const DISPOSE_AFTER_MS = 1_000
 
@@ -179,6 +189,15 @@ export function createFlow(deps: Deps) {
     })
   const mark = deps.mark ?? (() => {})
   const now = deps.now ?? (() => Date.now())
+  const activation =
+    deps.activation ??
+    (() => {
+      try {
+        return navigator.userActivation?.isActive ?? true
+      } catch {
+        return true
+      }
+    })
 
   let view: View = { name: 'preparing' }
   let intent: TipIntent | null = null
@@ -220,6 +239,10 @@ export function createFlow(deps: Deps) {
       ? signInCredential.credentialId
       : null
   let preparedAt = 0
+  /** When the primary was pressed while the sheet prepared, or null. */
+  let heldAt: number | null = null
+  /** The flow's own create(), for a held press that comes due. */
+  let createNow: () => void = () => {}
   /** XLM's price at the last press that can lead to a handed tip. */
   let runPrice: Promise<number | null> = Promise.resolve(null)
   const notePrice = () => {
@@ -439,6 +462,32 @@ export function createFlow(deps: Deps) {
       return
     }
     set({ name: 'start', note })
+  }
+
+  /**
+   * The prepared answer arrived for a sheet still preparing: the start, or,
+   * for a press held meanwhile, that press, once. Late (past HELD_PRESS_MS,
+   * or the browser no longer counts the press), the start asks for one
+   * more tap. Never a second prompt: create() sends only from 'start'.
+   */
+  const preparedFor = (note: StartNote | null) => {
+    if (view.name !== 'preparing') return
+    const at = heldAt
+    heldAt = null
+    showStart(note)
+    if (at === null || closed || current().name !== 'start') return
+    if (now() - at > HELD_PRESS_MS || !activation()) {
+      set({ name: 'start', note: 'tap-again' })
+      return
+    }
+    createNow()
+  }
+  /** The view now (read again after a call that may have changed it). */
+  const current = (): View => view
+  /** The prepare failed: said on the start; a held press is let go. */
+  const notPrepared = (error: unknown) => {
+    heldAt = null
+    set({ name: 'start', note: prepareNote(error) })
   }
 
   /** A tip is between its press and the bar: its intent is fixed. */
@@ -843,7 +892,7 @@ export function createFlow(deps: Deps) {
     }
   }
 
-  return {
+  const api = {
     get: () => view,
     subscribe(listener: Listener) {
       listeners.add(listener)
@@ -1046,10 +1095,7 @@ export function createFlow(deps: Deps) {
         return
       }
       set({ name: 'preparing' })
-      prepare().then(
-        () => showStart(null),
-        (error) => set({ name: 'start', note: prepareNote(error) })
-      )
+      prepare().then(() => preparedFor(null), notPrepared)
     },
 
     /** The most a first tip can be: the smaller of the per-tip limit and
@@ -1069,6 +1115,14 @@ export function createFlow(deps: Deps) {
      * directly: it calls the system prompt before anything is awaited.
      */
     create() {
+      // Pressed before the answer came: taken now, and acted on when it
+      // comes (preparedFor). A second press while held adds nothing.
+      if (view.name === 'preparing') {
+        if (heldAt !== null || closed) return
+        heldAt = now()
+        set({ name: 'preparing', held: true })
+        return
+      }
       if (view.name !== 'start') return
       // Aged past what the server keeps: ask again; no prompt this press.
       const aged =
@@ -1080,9 +1134,10 @@ export function createFlow(deps: Deps) {
         // Offline at open: this press asks again; no prompt without it.
         set({ name: 'preparing' })
         prepare().then(
-          // This tap's permission went on the new challenge: one more tap.
-          () => showStart(aged ? 'tap-again' : null),
-          (error) => set({ name: 'start', note: prepareNote(error) })
+          // This tap's permission went on the new challenge: one more tap
+          // (or a tap made while it was asked for).
+          () => preparedFor(aged ? 'tap-again' : null),
+          notPrepared
         )
         return
       }
@@ -1414,10 +1469,7 @@ export function createFlow(deps: Deps) {
         accountExpired = false
         disposePrepared()
         set({ name: 'preparing' })
-        prepare().then(
-          () => showStart(note),
-          (error) => set({ name: 'start', note: prepareNote(error) })
-        )
+        prepare().then(() => preparedFor(note), notPrepared)
       }
       // An expired, used or twice unanswered registration may still have
       // opened the account: only a sign-in with this passkey can tell.
@@ -1561,6 +1613,7 @@ export function createFlow(deps: Deps) {
       accountUnknown = false
       accountExpired = false
       closed = true
+      heldAt = null
       lock.release()
       lock.drop?.()
       set({ name: 'preparing' })
@@ -1621,6 +1674,11 @@ export function createFlow(deps: Deps) {
         set({ name: 'preparing' })
       }
       if (view.name !== 'prompting' && view.name !== 'away') closed = true
+      // Closed while a press waited for the answer: that press is let go.
+      if (closed && heldAt !== null) {
+        heldAt = null
+        if (view.name === 'preparing') set({ name: 'preparing' })
+      }
       // Closed before the press: the prepared challenge goes back, unless
       // the sheet opens again at once (a remount).
       if (!passkey && closed) {
@@ -1632,6 +1690,8 @@ export function createFlow(deps: Deps) {
       }
     },
   }
+  createNow = () => api.create()
+  return api
 }
 
 export type Flow = ReturnType<typeof createFlow>

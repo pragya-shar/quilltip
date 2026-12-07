@@ -740,7 +740,12 @@ export default function FirstTipBody({
           note === 'not-started' ||
           Boolean(note?.startsWith('busy-'))) &&
         !flow.prepared()
-      const waiting = view.name === 'preparing' || view.name === 'prompting'
+      // Busy once pressed: from the press while the sheet prepares (it
+      // acts when the answer comes), and while the system's sheet is up.
+      // Before the press the primary takes it, and shows that it did.
+      const waiting =
+        (view.name === 'preparing' && view.held === true) ||
+        view.name === 'prompting'
       // Above what a first tip can be (an old link, a stale tab): the
       // amount stays as asked, the primary is off, and one sentence says
       // the limit, with the way back to the amount.

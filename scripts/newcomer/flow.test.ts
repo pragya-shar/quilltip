@@ -10,6 +10,7 @@ import {
 import {
   createFlow,
   FLOW_LIMIT_MS,
+  HELD_PRESS_MS,
   PENDING_RETRY_MS,
   type TipIntent,
 } from '@/components/newcomer/flow'
@@ -700,5 +701,107 @@ describe('the bar waits from the press that makes a passkey', () => {
       phase: 'handed',
       detail: words.opening,
     })
+  })
+})
+
+describe('a press while the sheet prepares', () => {
+  /** A flow whose prepared answer, clock and press permission the test
+   * sets by hand. */
+  function preparing(active = true) {
+    const answer = later<Prepared>()
+    let clock = 1_000
+    const services = {
+      ...setup().services,
+      prepare: vi.fn(() => answer.promise),
+      createPasskey: vi.fn(() => Promise.resolve({ passkey: 'pk' })),
+    }
+    const store = new Map<string, string>()
+    const flow = createFlow({
+      services,
+      ui: { open: vi.fn(), close: vi.fn() },
+      lock: tabLock(
+        {
+          getItem: (k: string) => store.get(k) ?? null,
+          setItem: (k: string, v: string) => void store.set(k, v),
+          removeItem: (k: string) => void store.delete(k),
+        },
+        'tab-a',
+        Date.now,
+        () => null
+      ),
+      after: () => () => {},
+      now: () => clock,
+      activation: () => active,
+    })
+    flow.open(intent)
+    const ready = async () => {
+      answer.resolve({ create: 'challenge', mode: 'grant', gift, perTip })
+      await tick()
+    }
+    return {
+      flow,
+      services,
+      answer,
+      ready,
+      wait: (ms: number) => void (clock += ms),
+    }
+  }
+
+  it('is taken at once, shown as taken, and asks for the passkey when the answer comes', async () => {
+    const p = preparing()
+    expect(p.flow.get()).toEqual({ name: 'preparing' })
+    p.flow.create()
+    expect(p.flow.get()).toEqual({ name: 'preparing', held: true })
+    expect(p.services.createPasskey).not.toHaveBeenCalled()
+    p.wait(1_800)
+    await p.ready()
+    expect(p.services.createPasskey).toHaveBeenCalledTimes(1)
+    expect(p.services.createPasskey).toHaveBeenCalledWith('challenge')
+  })
+
+  it('pressed again while it waits: still one prompt', async () => {
+    const p = preparing()
+    p.flow.create()
+    p.flow.create()
+    p.flow.create()
+    await p.ready()
+    p.flow.create()
+    expect(p.services.createPasskey).toHaveBeenCalledTimes(1)
+  })
+
+  it('an answer later than the press can ask for: one more tap, said, and no prompt', async () => {
+    const p = preparing()
+    p.flow.create()
+    p.wait(HELD_PRESS_MS + 1)
+    await p.ready()
+    expect(p.services.createPasskey).not.toHaveBeenCalled()
+    expect(p.flow.get()).toEqual({ name: 'start', note: 'tap-again' })
+    p.flow.create()
+    expect(p.services.createPasskey).toHaveBeenCalledTimes(1)
+  })
+
+  it('a press the browser no longer counts: one more tap, and no prompt', async () => {
+    const p = preparing(false)
+    p.flow.create()
+    await p.ready()
+    expect(p.services.createPasskey).not.toHaveBeenCalled()
+    expect(p.flow.get()).toEqual({ name: 'start', note: 'tap-again' })
+  })
+
+  it('closed while it waits: the press is let go, and nothing is asked', async () => {
+    const p = preparing()
+    p.flow.create()
+    p.flow.dismiss()
+    await p.ready()
+    expect(p.services.createPasskey).not.toHaveBeenCalled()
+  })
+
+  it('no answer: the start says why, and the press asks nothing', async () => {
+    const p = preparing()
+    p.flow.create()
+    p.answer.reject(new NewcomerError('network'))
+    await tick()
+    expect(p.services.createPasskey).not.toHaveBeenCalled()
+    expect(p.flow.get()).toEqual({ name: 'start', note: 'offline' })
   })
 })
