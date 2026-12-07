@@ -4,7 +4,7 @@ import { Heading } from '@/system/components/Heading'
 import { ReadingUnavailable } from '@/system/components/ReadingUnavailable'
 import { TestnetNote } from '@/system/components/TestnetNote'
 import { IconButton } from '@/system/components/IconButton'
-import { SearchIcon, TodayIcon } from '@/system/icons'
+import { SearchIcon, TodayIcon, YouIcon } from '@/system/icons'
 import { MoreToday } from './MoreToday'
 import { OfflineNote } from './OfflineNote'
 import { ResumeRows } from './ResumeRows'
@@ -50,7 +50,19 @@ export function TodayView({
           <div className="qt-today__head">
             <div className="qt-today__top">
               <p className="qt-today__wordmark">Quilltip</p>
-              <IconButton icon={SearchIcon} label="Search" href="/search" />
+              <div className="qt-today__tools">
+                {/* The way to You, for a browser that holds a session: drawn
+                    here and shown before the first paint by the session
+                    marker (shell/prePaint.ts), at the left of Search, so it
+                    moves nothing. */}
+                <IconButton
+                  icon={YouIcon}
+                  label="You and settings"
+                  href="/you"
+                  className="qt-today__you"
+                />
+                <IconButton icon={SearchIcon} label="Search" href="/search" />
+              </div>
             </div>
             <p className="qt-today__intro">
               Writing you can tip, down to the sentence.

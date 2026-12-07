@@ -19,6 +19,13 @@
     justify-content: space-between;
     gap: var(--qt-space-2);
   }
+  .qt-today__tools {
+    display: flex;
+    align-items: center;
+  }
+  :root:not([data-session='held']) .qt-today__you {
+    display: none;
+  }
   .qt-today__wordmark {
     margin: 0;
     font-family: var(--qt-font-read);

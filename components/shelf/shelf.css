@@ -28,14 +28,6 @@
   .qt-shelf__you:focus-visible {
     outline-offset: 0;
   }
-  .qt-shelf__you-none {
-    display: block;
-    width: 30px;
-    height: 30px;
-    border-radius: 50%;
-    background: var(--qt-sunk);
-    box-shadow: inset 0 0 0 1px var(--qt-line);
-  }
   .qt-shelf > .qt-heading {
     margin: 0 0 var(--qt-space-6);
     /* At the right, room for the way to You. */
