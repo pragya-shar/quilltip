@@ -17,7 +17,6 @@ import {
   SETTLE_GRACE_LEDGERS,
   netOf,
   paidPartOf,
-  receiptNet,
 } from '../../convex/lib/chain/tabLedger'
 import { tabShareCents } from '../../convex/lib/authorEarnings'
 import {
@@ -191,7 +190,7 @@ async function checkInvariants(t: T, s: Seeded) {
   const shareOf = (r: (typeof rows)[number]) =>
     receiptShareCents(r, cents.get(r._id)!)
   const paidShare = (r: (typeof rows)[number]) =>
-    tabShareCents(cents.get(r._id)!, paidOf(r).net, BigInt(r.amount))
+    tabShareCents(cents.get(r._id)!, paidOf(r).gross, BigInt(r.amount))
   const sumOf = (
     statuses: string[] | null,
     pick: (r: (typeof rows)[number]) => number
@@ -966,7 +965,7 @@ describe('totals at any history length and across collects', () => {
             amount: amount.toString(),
             cumulativeAfter: cumulative.toString(),
           }
-          expectedShare += tabShareCents(cents, receiptNet(r), amount)
+          expectedShare += receiptShareCents(r, cents)
           await ctx.db.insert('tabReceipts', {
             network: 'TESTNET',
             chainEpoch: EPOCH,
@@ -1049,7 +1048,7 @@ describe('totals at any history length and across collects', () => {
     expect(twice.earnings).toEqual(once.earnings)
     expect(twice.session.pendingCents).toBe(once.session.pendingCents)
 
-    const anchorShare = tabShareCents(1, BigInt(97_500), BigInt(100_000))
+    const anchorShare = tabShareCents(1, BigInt(100_000), BigInt(100_000))
     expect(once.session.pendingCents).toBe(h.reservedCents)
     expect(once.earnings.pendingCount).toBe((h.keys - 1) * h.perPair + 1)
     expectCents(once.earnings.pendingCents, h.share + anchorShare)
@@ -1160,7 +1159,7 @@ describe('totals at any history length and across collects', () => {
     await settle(1)
     await t.finishAllScheduledFunctions(vi.runAllTimers)
 
-    const anchorShare = tabShareCents(1, BigInt(97_500), BigInt(100_000))
+    const anchorShare = tabShareCents(1, BigInt(100_000), BigInt(100_000))
     const once = await views(t, s)
     // Only the anchor tip is still on its way, on both sides.
     expect(once.session.pendingCents).toBe(1)

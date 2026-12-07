@@ -68,20 +68,29 @@ export function writerShareStroops(tip: {
 }
 
 /**
- * The writer's share of a settled tab tip in US cents: its recorded cents
- * scaled by net over gross. Tab settlement (`setReceiptStatus`) credits
- * exactly this, and the lifetime totals count it the same way.
+ * The writer's share, in US cents, of the part `covered` (base units) of a
+ * tab tip of `gross` base units whose recorded cents are `amountCents`:
+ * 97.5% of the covered part's cents, floored to the 1/10,000-cent grid. A
+ * whole $1 tip is exactly 97.5 cents in every state.
+ *
+ * It is not the receipt's own net over its gross. The fee is floored on the
+ * pair's cumulative amount, so one receipt's net can sit a base unit under
+ * 97.5% when the one before it sat a base unit over. Over any prefix of a
+ * pair the writer is paid `gross - floor(gross × 2.5%)`, never less than
+ * 97.5% of it, so a share computed here never shows the writer more than
+ * the pair pays. Tab settlement (`setReceiptStatus`), the running figures,
+ * the lifetime totals and the activity rows all count it this way.
  */
 export function tabShareCents(
   amountCents: number,
-  net: bigint,
+  covered: bigint,
   gross: bigint
 ): number {
-  return gross > BigInt(0)
-    ? roundCents(
-        amountCents * (Number((net * BigInt(1_000_000)) / gross) / 1_000_000)
-      )
-    : 0
+  if (gross <= BigInt(0) || covered <= BigInt(0)) return 0
+  const part = covered < gross ? covered : gross
+  const units = BigInt(Math.round(Math.max(0, amountCents) * 10_000))
+  const kept = BPS_DENOMINATOR - PLATFORM_FEE_BPS
+  return Number((units * kept * part) / (BPS_DENOMINATOR * gross)) / 10_000
 }
 
 /**

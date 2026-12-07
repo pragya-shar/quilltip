@@ -98,10 +98,11 @@ async function entryOf(
   const paid = await paidOf(ctx, receipt)
   const gross = BigInt(receipt.amount)
   const share = receiptShareCents(receipt, cents)
-  // The paid part as the lifetime totals count it (#552): its net, priced
-  // with the tip's own quote; the reader's side, the gross part's cents.
+  // The paid part as the lifetime totals count it (#552): the writer's
+  // share of the gross part paid, priced with the tip's own quote; the
+  // reader's side, the gross part's cents.
   const paidCents = roundCents(cents - unpaidCents(cents, gross, paid.gross))
-  const paidNetCents = tabShareCents(cents, paid.net, gross)
+  const paidNetCents = tabShareCents(cents, paid.gross, gross)
   return {
     id: receipt._id,
     requestId: receipt.requestId ?? row?.requestId ?? null,
