@@ -151,9 +151,9 @@ describe('a view opened from inside a sheet that closes as it opens', () => {
     })
     // The sheet's exit ends while the view is open.
     act(() => vi.runAllTimers())
-    expect(
-      document.querySelector('dialog[open]')?.textContent ?? ''
-    ).toContain('Sign in')
+    expect(document.querySelector('dialog[open]')?.textContent ?? '').toContain(
+      'Sign in'
+    )
   }
 
   it('returns focus to the control that opened the sheet', () => {
