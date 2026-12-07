@@ -365,7 +365,7 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
         <div className="qt-write-publish__row">
           <span className="qt-write-publish__row-title">Tips</span>
           <span className="qt-write-publish__row-text">
-            {publish.tipsWords}
+            {publish.tipsWords(passkey.offer)}
           </span>
         </div>
       </div>

@@ -137,14 +137,18 @@ export function usePublish(props: PublishProps) {
   // (lib/drafts/tipsRow.ts).
   const passkey = useMyPasskeyAccount()
   const availability = useWriterPasskeyAvailability()
-  const tipsWords = tipsRowWords({
+  const tipsInput = {
     signedOut,
     passkey: passkey.stage,
     registration: serverId ? registration : undefined,
     addressConfirmed:
       link === undefined ? undefined : link?.state === 'verified',
     passkeyTurnOnTips: availability?.turnOnTips,
-  })
+  }
+  /** The Tips row, given whether the sheet leads with the passkey (known
+   * to the sheet; it matters only signed out). */
+  const tipsWords = (passkeyOffer: boolean | undefined) =>
+    tipsRowWords({ ...tipsInput, passkeyOffer })
   // What an earlier editor set on the draft, which Write does not edit: a
   // cover image and tags, both kept unless the writer removes them here.
   const row = useQuery(
@@ -173,7 +177,9 @@ export function usePublish(props: PublishProps) {
   const loading =
     user === undefined ||
     (!signedOut &&
-      (link === undefined || !tipsWords || (!!serverId && row === undefined)))
+      (link === undefined ||
+        !tipsWords(undefined) ||
+        (!!serverId && row === undefined)))
   const line = session.record.shareLine?.text ?? firstFullSentence(doc)
 
   /** Publishes; `profile` when the first-article form was shown, or

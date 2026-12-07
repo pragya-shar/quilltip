@@ -3667,6 +3667,16 @@ test.describe('a passkey writer turns tips on', () => {
     await expect(status(page)).toHaveText('Saved')
     await page.getByRole('button', { name: 'Publish' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
+    // Before publishing, the Tips row promises the share only where this
+    // passkey writer can turn tips on here.
+    const row = sheet.locator('.qt-write-publish__row-text')
+    if (tips === 'off') {
+      await expect(row).toHaveText('Not on for passkey accounts yet')
+      await expect(sheet.getByText(/97\.5%/)).toHaveCount(0)
+    } else
+      await expect(row).toHaveText(
+        'Off until you turn them on, right after publishing. You keep 97.5% of every tip.'
+      )
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     return sheet

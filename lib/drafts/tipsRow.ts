@@ -19,6 +19,9 @@ export const PASSKEY_TIPS_NOT_YET = 'Not on for passkey accounts yet'
 
 export type TipsRowInput = {
   signedOut: boolean
+  /** Signed out: the sheet leads with the passkey (its switch answered
+   * open here); undefined while unanswered. */
+  passkeyOffer: boolean | undefined
   /** The signed-in writer's passkey stage; undefined while unanswered. */
   passkey: PasskeyStage | undefined
   /** The article's registration state; undefined while unanswered. */
@@ -33,10 +36,12 @@ export type TipsRowInput = {
 /** The row's words; null while something it needs has not answered. */
 export function tipsRowWords(input: TipsRowInput): string | null {
   const keep = `You keep ${WRITER_SHARE} of every tip.`
-  // Signed out, the person is not known: the share is said only where a
-  // passkey writer, the way this sheet offers first, can turn tips on.
+  // Signed out, the person is not known: the share is said only where the
+  // sheet leads with the passkey and a passkey writer can turn tips on.
   if (input.signedOut)
-    return input.passkeyTurnOnTips === true ? keep : SIGNED_OUT_TIPS
+    return input.passkeyOffer === true && input.passkeyTurnOnTips === true
+      ? keep
+      : SIGNED_OUT_TIPS
   if (input.passkey === undefined) return null
   const passkeyWriter =
     input.passkey === 'setting-up' ||
