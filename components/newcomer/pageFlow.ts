@@ -45,6 +45,7 @@ export function pageFlow(services: NewcomerServices): Flow {
         })
       },
       close: () => sheetStack.close(FIRST_TIP_SHEET),
+      shown: () => sheetStack.isOpen(FIRST_TIP_SHEET),
     },
     sessionUser: () => {
       paymentsStore.readSession()

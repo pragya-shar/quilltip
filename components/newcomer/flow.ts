@@ -101,6 +101,10 @@ export type FlowUi = {
   /** Opens the first-tip sheet again over the page (after a refusal). */
   open(intent: TipIntent): void
   close(): void
+  /** Whether the first-tip sheet is open now. False from the reader's
+   * close, before its body unmounts (the sheet's exit keeps it mounted
+   * for a moment), so a held press never acts over a closing sheet. */
+  shown?(): boolean
 }
 
 export type TabLock = {
@@ -239,7 +243,9 @@ export function createFlow(deps: Deps) {
       ? signInCredential.credentialId
       : null
   let preparedAt = 0
-  /** When the primary was pressed while the sheet prepared, or null. */
+  /** When the primary was pressed while the sheet prepared, or null. The
+   * press belongs to one opening of the sheet (so to its one tip), and
+   * goes with it: at the close, and at the next open. */
   let heldAt: number | null = null
   /** The flow's own create(), for a held press that comes due. */
   let createNow: () => void = () => {}
@@ -466,16 +472,32 @@ export function createFlow(deps: Deps) {
 
   /**
    * The prepared answer arrived for a sheet still preparing: the start, or,
-   * for a press held meanwhile, that press, once. Late (past HELD_PRESS_MS,
-   * or the browser no longer counts the press), the start asks for one
-   * more tap. Never a second prompt: create() sends only from 'start'.
+   * for a press held meanwhile, that press, once. The press is let go if
+   * the sheet is closing (shown no more before its body unmounts), or if
+   * the start has a note to read first (why a new passkey is asked for).
+   * Late (past HELD_PRESS_MS, or the browser no longer counts the press),
+   * the start asks for one more tap. Never a second prompt: create() sends
+   * only from 'start'.
+   *
+   * Where the browser has no `navigator.userActivation`, `activation`
+   * says true and only the clock and the checks above guard the press. A
+   * press the browser no longer allows is refused by WebAuthn, and the
+   * start then says the prompt was cancelled.
    */
   const preparedFor = (note: StartNote | null) => {
     if (view.name !== 'preparing') return
     const at = heldAt
     heldAt = null
     showStart(note)
-    if (at === null || closed || current().name !== 'start') return
+    // A closed sheet holds no press: dismiss() lets it go as it sets
+    // `closed`, and create() holds none after.
+    if (
+      at === null ||
+      note !== null ||
+      ui.shown?.() === false ||
+      current().name !== 'start'
+    )
+      return
     if (now() - at > HELD_PRESS_MS || !activation()) {
       set({ name: 'start', note: 'tap-again' })
       return
@@ -1003,6 +1025,8 @@ export function createFlow(deps: Deps) {
       stopLetGo?.()
       stopDispose = stopLetGo = null
       closed = false
+      // A new opening of the sheet never inherits a press made in another.
+      heldAt = null
       // The other tab let go while this sheet says "another tab": this
       // sheet offers the press again.
       lock.onHeld?.(() => {
@@ -1116,9 +1140,11 @@ export function createFlow(deps: Deps) {
      */
     create() {
       // Pressed before the answer came: taken now, and acted on when it
-      // comes (preparedFor). A second press while held adds nothing.
+      // comes (preparedFor). A second press while held adds nothing. A
+      // signed-in start is not held: its press sends the gift and the tip
+      // with no prompt, so it waits for the label its offer gives.
       if (view.name === 'preparing') {
-        if (heldAt !== null || closed) return
+        if (heldAt !== null || closed || signedInStart) return
         heldAt = now()
         set({ name: 'preparing', held: true })
         return

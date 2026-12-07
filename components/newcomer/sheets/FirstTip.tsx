@@ -11,6 +11,7 @@ import { openSignIn } from '@/shell/signIn'
 import { useBalanceReading } from '@/shell/balance'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { Button } from '@/system/components/Button'
+import { Skeleton } from '@/system/components/Skeleton'
 import { TextLink } from '@/system/components/TextLink'
 import { FingerprintIcon } from '@/system/icons'
 import type { TipIntent, View } from '../flow'
@@ -753,8 +754,15 @@ export default function FirstTipBody({
       const over = Boolean(limit && intent.amount.cents > limit.cents)
       const overWords = limit ? words.overLimit(short(limit)) : ''
       // The notice never states a sum that is not true for this tip, and
-      // none at all until the figure is known.
-      const asGift = flow.signedInStart()
+      // none at all until the figure is known. A signed-in start is known
+      // from the sheet's props before the flow's open has run.
+      const asGift =
+        flow.signedInStart() || (signedIn && view.name === 'preparing')
+      // A signed-in start's primary names the gift ("Get $5 and tip $1"):
+      // until its offer answers, a placeholder of its size, never a
+      // passkey's words, and nothing to press (no press is held for it).
+      const giftLabelUnknown =
+        asGift && !gift && !offlineFirst && view.name !== 'prompting'
       const notice =
         !offer || !gift
           ? null
@@ -813,31 +821,35 @@ export default function FirstTipBody({
                         ]
                       : ''}
             </p>
-            <Button
-              variant="primary"
-              size="l"
-              block
-              icon={asGift ? undefined : FingerprintIcon}
-              loading={waiting}
-              aria-describedby={
-                note
-                  ? 'qt-newcomer-note'
-                  : over
-                    ? 'qt-newcomer-over'
-                    : undefined
-              }
-              unavailable={over ? overWords : undefined}
-              // Straight to the system prompt: nothing awaited first.
-              onClick={() => flow.create()}
-            >
-              {offlineFirst
-                ? words.tryAgain
-                : view.name === 'prompting'
-                  ? words.waitingForPasskey
-                  : asGift && gift
-                    ? words.getGift(gift, tip)
-                    : words.create(tip)}
-            </Button>
+            {giftLabelUnknown ? (
+              <Skeleton shape="block" height="var(--qt-control-h-l)" />
+            ) : (
+              <Button
+                variant="primary"
+                size="l"
+                block
+                icon={asGift ? undefined : FingerprintIcon}
+                loading={waiting}
+                aria-describedby={
+                  note
+                    ? 'qt-newcomer-note'
+                    : over
+                      ? 'qt-newcomer-over'
+                      : undefined
+                }
+                unavailable={over ? overWords : undefined}
+                // Straight to the system prompt: nothing awaited first.
+                onClick={() => flow.create()}
+              >
+                {offlineFirst
+                  ? words.tryAgain
+                  : view.name === 'prompting'
+                    ? words.waitingForPasskey
+                    : asGift && gift
+                      ? words.getGift(gift, tip)
+                      : words.create(tip)}
+              </Button>
+            )}
 
             {over ? (
               <Button variant="quiet" size="l" block onClick={close}>

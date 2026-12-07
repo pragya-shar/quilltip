@@ -392,6 +392,13 @@ describe('true words on every view', () => {
     expect(text(el)).not.toContain('passkey')
   })
 
+  it('a signed-in start before its offer answers: no passkey words, and nothing to press', async () => {
+    answer.prepare = () => new Promise<Prepared>(() => {})
+    const el = await show(100, { signedIn: true })
+    expect(text(el)).not.toContain('passkey')
+    expect(buttons(el).filter((b) => /tip \$1/.test(b ?? ''))).toEqual([])
+  })
+
   it('after a reload left the account without its grant: the signed-in start asks the grant once, opens no passkey prompt, and readies the tip', async () => {
     createPasskey.mockClear()
     signInWithPasskey.mockClear()

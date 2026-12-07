@@ -1,7 +1,15 @@
 // @vitest-environment happy-dom
 import { act, createElement, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 
 // A declared sheet whose code arrives after the first open's wait
@@ -39,6 +47,13 @@ vi.mock('@/shell/sheets/index', () => ({
 
 let root: Root
 let host: HTMLDivElement
+let LazySheet: typeof import('@/shell/sheets/LazySheet').LazySheet
+
+// Loaded once, outside any test's time: on a busy machine the module graph
+// alone can take longer than a test is given.
+beforeAll(async () => {
+  ;({ LazySheet } = await import('@/shell/sheets/LazySheet'))
+}, 60_000)
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -55,7 +70,6 @@ afterEach(() => {
 })
 
 async function draw(open: boolean) {
-  const { LazySheet } = await import('@/shell/sheets/LazySheet')
   await act(async () => {
     root.render(
       createElement(LazySheet, {
@@ -97,5 +111,20 @@ describe('a lazily loaded sheet that closes', () => {
     const dialog = document.querySelector('dialog')!
     expect(dialog.open).toBe(true)
     expect(dialog.inert).toBe(false)
+  })
+
+  it('opened again during its exit: focus goes back into it', async () => {
+    await draw(true)
+    await act(async () => void vi.advanceTimersByTime(250))
+    await act(async () => release())
+    const dialog = document.querySelector('dialog')!
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    await draw(false)
+    // What a browser does to focus inside an element made inert.
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    expect(dialog.contains(document.activeElement)).toBe(false)
+    await draw(true)
+    expect(dialog.open).toBe(true)
+    expect(dialog.contains(document.activeElement)).toBe(true)
   })
 })

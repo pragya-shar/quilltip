@@ -108,7 +108,9 @@ export function useModal(
     const first =
       dialog.querySelector<HTMLElement>('[data-autofocus]') ??
       dialog.querySelector<HTMLElement>('[data-modal-title]')
-    if (!wasOpen) {
+    // Opened again during its exit: `inert` at the close moved focus out
+    // of it, so focus goes back in, as on a first open.
+    if (!wasOpen || !dialog.contains(document.activeElement)) {
       if (first?.matches('[data-modal-title]')) focusDestination(first)
       else first?.focus({ preventScroll: true })
     }
