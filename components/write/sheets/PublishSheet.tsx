@@ -396,7 +396,10 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
       ) : null}
       {blocked || publish.alreadyLive ? null : (
         <>
-          {passkey.offer === false ? (
+          {/* The passkey leads only once the switch answers open; until
+              then, and anywhere passkeys cannot be made, the sheet is the
+              email one, with Publish ready at once. */}
+          {passkey.offer !== true ? (
             <Button
               type="button"
               variant="primary"
@@ -421,16 +424,17 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
                 variant="primary"
                 size="l"
                 block
-                // Until it is known that passkeys can be made here, and
-                // while the passkey's code and challenge load.
-                loading={passkey.offer === undefined || passkey.busy}
+                // While the passkey's code and challenge load.
+                loading={passkey.busy}
                 unavailable={
                   notReady ??
                   (passkey.limited ? PASSKEY_PUBLISH_WORDS.busy : undefined)
                 }
                 onClick={createWithPasskey}
               >
-                {PASSKEY_PUBLISH_WORDS.primary}
+                {passkey.lost
+                  ? PASSKEY_PUBLISH_WORDS.sendAgain
+                  : PASSKEY_PUBLISH_WORDS.primary}
               </Button>
             </>
           )}

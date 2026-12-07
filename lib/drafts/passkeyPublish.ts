@@ -19,11 +19,14 @@ export const PASSKEY_PUBLISH_WORDS = {
   unsupported:
     'This browser cannot make a passkey, so nothing was published. You can create an account with email.',
   offline: 'You are offline, so nothing was published. Your draft is here.',
+  /** The primary after a lost answer: a tap sends that passkey's answer
+   * again and never makes a second passkey. */
+  sendAgain: 'Try again with the same passkey',
   lost: 'Your passkey was saved, but its answer did not arrive, so nothing was published. Tap I have an account and choose that passkey.',
   exists:
-    'This phone already has a Quilltip passkey, so nothing was published. Tap I have an account.',
+    'This device already has a Quilltip passkey, so nothing was published. Tap I have an account.',
   networkFull:
-    'No new account can be made from this network right now, so nothing was published. Your phone saved a passkey named Quilltip that cannot sign in. You can delete it from your passwords.',
+    'No new account can be made from this network right now, so nothing was published. This device saved a passkey named Quilltip that cannot sign in. You can delete it from your passwords.',
   paused:
     'New accounts are paused right now, so nothing was published. You can use email instead.',
   tooLong: 'That took too long, so nothing was published. Try again.',
@@ -35,7 +38,7 @@ export const PASSKEY_PUBLISH_WORDS = {
 
 /**
  * Whether the sheet leads with the passkey: undefined while it is not known
- * yet (the primary waits), false for the email sheet.
+ * yet and false where it cannot; the sheet is the email one unless true.
  */
 export function offersPasskey(input: {
   signedOut: boolean

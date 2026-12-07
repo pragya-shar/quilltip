@@ -3487,6 +3487,28 @@ test.describe('a newcomer publishes with one press', () => {
     expect(await publishes()).toBe(1)
   })
 
+  test('until the switch answers open, the sheet is the email one with Publish ready', async ({
+    page,
+  }) => {
+    await control('/__passkey?registration=1')
+    await control('/__delay?name=passkeys:registrationIsOpen&ms=4000')
+    const sheet = await signedOutSheet(page)
+    const publish = sheet.getByRole('button', { name: 'Publish', exact: true })
+    await expect(publish).toBeVisible()
+    await expect(publish).not.toHaveAttribute('data-loading')
+    await expect(sheet.getByRole('button', { name: /passkey/i })).toHaveCount(0)
+    // The switch answers open: the passkey leads.
+    await expect(
+      sheet.getByRole('button', {
+        name: 'Create a passkey and publish',
+        exact: true,
+      })
+    ).toBeVisible({ timeout: 10_000 })
+    await expect(
+      sheet.getByRole('button', { name: 'Use email instead', exact: true })
+    ).toBeVisible()
+  })
+
   test('where passkeys cannot be made, the sheet is the email one', async ({
     page,
   }) => {
@@ -3671,10 +3693,12 @@ test.describe('a passkey writer turns tips on', () => {
   }) => {
     const sheet = await publishWithPasskey(context, page, 'ready', 'off')
     await expect(
-      sheet.getByText(
-        'Tips are not on for passkey accounts yet. When they are, you keep 97.5% of every tip.'
-      )
+      sheet.getByText('Tips are not on for passkey accounts yet.', {
+        exact: true,
+      })
     ).toBeVisible()
+    // No share is promised where tips cannot be turned on.
+    await expect(sheet.getByText(/97\.5%/)).toHaveCount(0)
     await expect(turnOn(sheet)).toHaveCount(0)
     await expect(sheet.getByText(/wallet|receiving address/i)).toHaveCount(0)
     await expect(

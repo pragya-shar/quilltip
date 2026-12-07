@@ -58,7 +58,9 @@ vi.mock('convex/react', async () => {
       }
       return undefined
     },
-    // The passkey offer's switch: no answer, so the sheet is the email one.
+    // The passkey offer's switch. This DOM has no WebAuthn, so the hook
+    // never asks; were it asked, a pending answer still draws the email
+    // sheet, which leads with the passkey only once the switch answers open.
     useQuery_experimental: () => ({ status: 'pending' }),
     useConvexAuth: () => ({ isLoading: false, isAuthenticated: false }),
     useMutation: (ref: never) => {

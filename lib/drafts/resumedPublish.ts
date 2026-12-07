@@ -1,3 +1,11 @@
+import type { PasskeyPublishHooks } from '@/hooks/write/usePasskeyPublish'
+import {
+  clearIntent,
+  markIntentSignedIn,
+  publishIntent,
+  saveIntent,
+} from '@/lib/auth/intent'
+
 /**
  * Back from signing in after a signed-out Publish: what the Publish sheet
  * takes from the kept press. The name and link typed before signing up go
@@ -24,4 +32,34 @@ export function signInModeFor(
   fields: { name: string; handle: string } | null
 ): 'create' | 'sign-in' {
   return fields ? 'create' : 'sign-in'
+}
+
+/**
+ * "Create a passkey and publish": the press, the name and the link are kept
+ * as for an email sign-up, and only the passkey that made the account marks
+ * them as created in this tab, so the publish follows (keptFields) with no
+ * second press. Any press that made no account drops what it kept.
+ */
+export function passkeyPublishHooks(draft: {
+  draftId: string
+  /** The page's path at the press (the intent is taken back there). */
+  path: () => string
+  /** Closes the Publish sheet once the account is made. */
+  close: () => void
+}): PasskeyPublishHooks {
+  return {
+    keep: (fields) => {
+      const intent = publishIntent({
+        path: draft.path(),
+        draftId: draft.draftId,
+        ...fields,
+      })
+      if (intent) saveIntent(intent)
+    },
+    made: () => {
+      markIntentSignedIn(undefined, { created: true })
+      draft.close()
+    },
+    drop: clearIntent,
+  }
 }

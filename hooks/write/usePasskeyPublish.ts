@@ -59,6 +59,7 @@ export function usePasskeyPublish(
     loader: state,
   })
   const [note, setNote] = useState<string | null>(null)
+  const [lost, setLost] = useState(false)
   const [made, setMade] = useState(false)
 
   /** From the tap, with nothing awaited before the system sheet. */
@@ -69,7 +70,7 @@ export function usePasskeyPublish(
       const started = run()
       if (!started) {
         // Not ready: the code or the challenge is loading again; the person
-        // taps once more. Nothing was kept for this press.
+        // taps once more. What was kept for this press is dropped.
         hooks.drop()
         return
       }
@@ -81,6 +82,7 @@ export function usePasskeyPublish(
           return
         }
         hooks.drop()
+        setLost(result.failure.kind === 'unknown')
         setNote(passkeyPublishFailure(result.failure))
       })
     },
@@ -96,5 +98,8 @@ export function usePasskeyPublish(
     /** This network made enough accounts for now (the loader asks again). */
     limited: state === 'busy',
     note,
+    /** A passkey was made but its answer was lost: a tap sends that answer
+     * again and makes no second passkey. */
+    lost,
   }
 }

@@ -44,7 +44,7 @@ const COMPLETIONS: Record<string, string> = {
   'hooks/auth/usePasswordReset.ts': 'ends signed out',
   // A passkey sign-in: PasskeyChoice hands it to SignInForm, which marks
   // without created. A passkey registration from Write's Publish sheet:
-  // EditorApp marks it created (usePasskeyPublish, below).
+  // Write marks it created (passkeyPublishHooks, below).
   'lib/passkey/ceremony.ts': 'marked by SignInForm or Write (passkey)',
 }
 
@@ -70,14 +70,15 @@ describe('sign-in completions', () => {
       .sort()
     expect(marking).toEqual([
       'components/signin/SignInForm.tsx',
-      'components/write/editor/EditorApp.tsx',
+      'lib/drafts/resumedPublish.ts',
     ])
-    // Write marks once, in the passkey's `made`, which follows only a
+    // Write marks once, in the passkey's `made` (its behaviour:
+    // scripts/write/passkey-created-mark.test.ts), which follows only a
     // registration that succeeded.
-    const editor = code('components/write/editor/EditorApp.tsx')
-    expect(editor.match(/markIntentSignedIn\(/g)).toHaveLength(1)
-    expect(editor).toMatch(
-      /made: \(\) => \{\s*markIntentSignedIn\(undefined, \{ created: true \}\)/
+    const write = code('lib/drafts/resumedPublish.ts')
+    expect(write.match(/markIntentSignedIn\(/g)).toHaveLength(1)
+    expect(code('components/write/editor/EditorApp.tsx')).not.toMatch(
+      /markIntentSignedIn\(/
     )
     const publish = code('hooks/write/usePasskeyPublish.ts')
     expect(publish).toContain("usePasskeyAuth('register'")

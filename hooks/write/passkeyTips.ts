@@ -39,9 +39,8 @@ export function useMyPasskeyAccount(): {
 
 /**
  * Whether a writer's passkey can be made, and tips turned on with it. Until
- * the account offers this as a query (the sponsor's registration work),
- * neither: a passkey writer reads that tips are not on for passkey
- * accounts yet, and no button leads nowhere.
+ * the backend offers this as a query, neither: a passkey writer reads that
+ * tips are not on for passkey accounts yet, and no button leads nowhere.
  */
 export function useWriterPasskeyAvailability():
   | PasskeyAvailability
