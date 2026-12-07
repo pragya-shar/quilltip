@@ -147,7 +147,8 @@ function entryFor(name: string, args: unknown): Entry {
 
 const NONE = { listeners: new Set<() => void>(), version: 0 }
 
-export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
+/** The query's entry as the page reads it; never throws. */
+function useEntry(ref: FunctionReference<'query'>, args?: unknown) {
   const skip = args === 'skip'
   const entry = skip ? null : entryFor(getFunctionName(ref), args ?? {})
   // A failed query nobody is watching is asked again when watched again,
@@ -167,9 +168,32 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
   useEffect(() => {
     if (entry && !entry.loaded) void load(entry)
   }, [entry])
+  return entry
+}
+
+export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
+  const entry = useEntry(ref, args)
   if (!entry || !entry.loaded) return undefined
   if (entry.error) throw entry.error
   return entry.value
+}
+
+/** As the real hook (lib/convex/useQueryState): the state, never a throw. */
+export function useQuery_experimental({
+  query,
+  args,
+}: {
+  query: FunctionReference<'query'>
+  args: unknown
+  throwOnError?: boolean
+}):
+  | { status: 'pending' }
+  | { status: 'success'; data: unknown }
+  | { status: 'error'; error: Error } {
+  const entry = useEntry(query, args)
+  if (!entry || !entry.loaded) return { status: 'pending' }
+  if (entry.error) return { status: 'error', error: entry.error as Error }
+  return { status: 'success', data: entry.value }
 }
 
 type Page<Row> = { page: Row[]; isDone: boolean; continueCursor: string }

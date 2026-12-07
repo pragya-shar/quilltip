@@ -252,6 +252,9 @@ const queries = {
     return isAuthor ? { ...rest, writerNotes } : rest
   },
   'permanentStorage:isEnabled': (s) => s.permanentStorage,
+  // Whether passkeys can be made here (`/__passkey?registration=1`):
+  // closed by default, as on a deployment.
+  'passkeys:registrationIsOpen': (s) => s.passkeyRegistration === true,
   // The writer's passkey account (`/__passkey`): none by default.
   'passkeys:myPasskey': (s, user) => {
     const stage = user ? s.passkeys?.get(user) : undefined

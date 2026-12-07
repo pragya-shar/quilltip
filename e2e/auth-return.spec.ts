@@ -12,7 +12,13 @@
  * redirects there with only a safe `returnTo`.
  */
 import { createSign } from 'crypto'
-import { test, expect, type BrowserContext, type Page } from '@playwright/test'
+import {
+  test,
+  expect,
+  type BrowserContext,
+  type Locator,
+  type Page,
+} from '@playwright/test'
 import {
   accountRow,
   addTwoSections,
@@ -1232,6 +1238,19 @@ const stillPage = (page: Page) =>
     )
   )
 
+/**
+ * The sheet's way to the email sign-up: where passkeys can be made here
+ * (this backend opens them), the passkey leads and email is "Use email
+ * instead"; elsewhere it is Publish itself.
+ */
+async function emailPublish(sheet: Locator) {
+  const email = sheet
+    .getByRole('button', { name: 'Use email instead', exact: true })
+    .or(sheet.getByRole('button', { name: 'Publish', exact: true }))
+  await expect(email).toBeVisible()
+  return email
+}
+
 test.describe('a newcomer publishes with one press, with real sign-up', () => {
   test('signed out: a name and a link, Publish, a new account: Published, with no second press', async ({
     page,
@@ -1264,7 +1283,7 @@ test.describe('a newcomer publishes with one press, with real sign-up', () => {
     // sheet to stop moving.
     await expect(sheet.getByText('That link is free.')).toBeVisible()
     await stillPage(page)
-    await sheet.getByRole('button', { name: 'Publish' }).click()
+    await (await emailPublish(sheet)).click()
     // The sign-in sheet, on making an account: the real form.
     const signIn = page.getByRole('dialog').filter({
       has: page.getByRole('button', { name: 'Create account' }),
@@ -1337,7 +1356,7 @@ test.describe('a newcomer publishes with one press, with real sign-up', () => {
     // sheet to stop moving.
     await expect(sheet.getByText('That link is free.')).toBeVisible()
     await stillPage(page)
-    await sheet.getByRole('button', { name: 'Publish' }).click()
+    await (await emailPublish(sheet)).click()
     const signIn = page.getByRole('dialog').filter({
       has: page.getByLabel('Email'),
     })

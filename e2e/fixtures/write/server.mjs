@@ -227,6 +227,8 @@ Bun.serve({
         )
       if (url.searchParams.has('retry'))
         s.passkeyRetry = url.searchParams.get('retry') !== '0'
+      if (url.searchParams.has('registration'))
+        s.passkeyRegistration = url.searchParams.get('registration') === '1'
       return json({ ok: true })
     }
     if (url.pathname === '/__permanent') {

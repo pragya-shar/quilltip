@@ -33,10 +33,16 @@ vi.mock('convex/react', async () => {
       if (name === 'articles:getArticleById') return h.row
       return undefined
     },
+    // The passkey offer's switch: no answer, so the sheet is the email one.
+    useQuery_experimental: () => ({ status: 'pending' }),
+    useConvexAuth: () => ({ isLoading: false, isAuthenticated: false }),
     useMutation: () => async () => null,
   }
 })
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: () => {} }) }))
+vi.mock('@convex-dev/auth/react', () => ({
+  useAuthActions: () => ({ signIn: async () => {}, signOut: async () => {} }),
+}))
 // The Publish sheet is open in the shell's stack (`h.sheetOpen`).
 vi.mock('@/shell/sheetStack', () => ({
   sheetStack: {

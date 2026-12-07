@@ -16,7 +16,7 @@ import { SIGN_IN_SHEET, openSignIn, signInHref } from '@/shell/signIn'
 import { sheetStack } from '@/shell/sheetStack'
 import { draftIntent, publishIntent } from '@/lib/drafts/signInIntent'
 import { keptFields, signInModeFor } from '@/lib/drafts/resumedPublish'
-import { saveIntent } from '@/lib/auth/intent'
+import { clearIntent, markIntentSignedIn, saveIntent } from '@/lib/auth/intent'
 import { useResumedIntentWithOrigin } from '@/hooks/auth/useResumedIntent'
 import { provideRegistrar } from '../sheets/tips/registrar'
 
@@ -304,6 +304,25 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
               noteLeaving()
               router.push(signInHref(path))
             }
+          },
+          // "Create a passkey and publish": the press, the name and the link
+          // are kept as for an email sign-up, and the passkey that makes the
+          // account marks them as this account's, so the publish follows
+          // (the resume below) with no second press.
+          passkey: {
+            keep: (fields: { name: string; handle: string }) => {
+              const intent = publishIntent({
+                path: window.location.pathname,
+                draftId: session.localId,
+                ...fields,
+              })
+              if (intent) saveIntent(intent)
+            },
+            made: () => {
+              markIntentSignedIn(undefined, { created: true })
+              sheetStack.close('write-publish')
+            },
+            drop: clearIntent,
           },
         })
         return

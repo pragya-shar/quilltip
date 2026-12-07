@@ -36,6 +36,7 @@ import {
 } from '@/lib/drafts/tipsRegistrar'
 import { WRITER_SHARE } from '@/lib/drafts/writerShare'
 import { useMyPasskeyAccount } from '@/hooks/write/passkeyTips'
+import type { PasskeyPublishHooks } from '@/hooks/write/usePasskeyPublish'
 import { publishWhenSaved, retryBase } from '@/lib/drafts/publishWhenSaved'
 import type { DraftSession } from '@/lib/drafts/session'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
@@ -50,6 +51,9 @@ export type PublishProps = {
   /** Signed out: Publish signs the writer up first, keeping the name and
    * link typed here for the publish that follows (EditorApp). */
   signIn?: (fields: { name: string; handle: string } | null) => void
+  /** Signed out, where passkeys can be made: "Create a passkey and
+   * publish" keeps the press around the passkey (EditorApp). */
+  passkey?: PasskeyPublishHooks
   /** Back from signing up: the name and link typed before it. */
   kept?: { name: string; handle: string }
 }
@@ -374,6 +378,7 @@ export function usePublish(props: PublishProps) {
     signedOut,
     keepFirstProfile,
     signIn: props.signIn ?? null,
+    passkey: props.passkey ?? null,
     kept: props.kept ?? null,
     check,
     tipsWords,

@@ -3429,6 +3429,77 @@ test.describe('a newcomer publishes with one press', () => {
     expect(me.username).toBe('noor_haddad')
   })
 
+  test('where passkeys can be made: the passkey leads, and Use email instead is the same email sign-up', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 812 })
+    await control('/__passkey?registration=1')
+    const sheet = await signedOutSheet(page)
+    const primary = sheet.getByRole('button', {
+      name: 'Create a passkey and publish',
+      exact: true,
+    })
+    await expect(primary).toHaveAttribute('data-variant', 'primary')
+    // One primary; Publish itself is not offered beside it.
+    await expect(sheet.locator('[data-variant="primary"]')).toHaveCount(1)
+    await expect(
+      sheet.getByRole('button', { name: 'Publish', exact: true })
+    ).toHaveCount(0)
+    await expect(
+      sheet.getByText(
+        'A passkey is your face, fingerprint or screen lock. No password.'
+      )
+    ).toBeVisible()
+    // Both wait for a name.
+    const email = sheet.getByRole('button', {
+      name: 'Use email instead',
+      exact: true,
+    })
+    await expect(primary).toHaveAttribute('aria-disabled', 'true')
+    await expect(email).toHaveAttribute('aria-disabled', 'true')
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    const overflow = await horizontalOverflow(page)
+    expect(overflow.offenders).toEqual([])
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
+    for (const button of [primary, email]) {
+      const box = (await button.boundingBox())!
+      expect(box.height).toBeGreaterThanOrEqual(44)
+    }
+    await press(page, email)
+    expect(
+      await page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __signInProps: { intent: unknown; mode?: string }
+            }
+          ).__signInProps
+      )
+    ).toMatchObject({
+      intent: { kind: 'publish', name: 'Noor Haddad', handle: 'noor_haddad' },
+      mode: 'create',
+    })
+    await page.getByRole('button', { name: 'Create an account' }).click()
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
+      timeout: 15_000,
+    })
+    expect(await publishes()).toBe(1)
+  })
+
+  test('where passkeys cannot be made, the sheet is the email one', async ({
+    page,
+  }) => {
+    const sheet = await signedOutSheet(page)
+    await expect(
+      sheet.getByRole('button', { name: 'Publish', exact: true })
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: /passkey/i })).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: 'Use email instead' })
+    ).toHaveCount(0)
+  })
+
   test('a link already taken: stops with the nearest free one filled in, and one press publishes', async ({
     page,
   }) => {
