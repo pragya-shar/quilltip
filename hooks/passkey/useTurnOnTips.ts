@@ -11,7 +11,7 @@
  * tap itself; it awaits nothing before the system sheet opens.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { PasskeyChain } from '@/lib/balance/passkeySigner'
+import type { PasskeyChain } from '@/lib/passkey/approve'
 import type { LedgerClock } from '@/lib/passkey/ledgerClock'
 import type {
   TipsArticle,

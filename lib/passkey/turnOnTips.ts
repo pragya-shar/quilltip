@@ -39,7 +39,7 @@ import {
   approvePasskeyRequest,
   type PasskeyChain,
   type PasskeyRequest,
-} from '@/lib/balance/passkeySigner'
+} from '@/lib/passkey/approve'
 import type { AuthEntryToSign, LedgerClock } from '@/lib/balance/signer'
 import { checkEntryToSign, type ExpectedCall } from './entryCheck'
 import type { LedgerReading } from './ledgerClock'

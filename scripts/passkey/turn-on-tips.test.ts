@@ -11,6 +11,8 @@
  * - "on" only from the network's confirmation.
  * A real P-256 key stands in for the authenticator.
  */
+import { existsSync, readFileSync } from 'node:fs'
+import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Address, Networks, StrKey, xdr } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
@@ -24,7 +26,7 @@ import {
   type TurnOnTipsServer,
   type TurnOnTipsState,
 } from '../../lib/passkey/turnOnTips'
-import { MIN_REQUEST_TIME_MS } from '../../lib/balance/passkeySigner'
+import { MIN_REQUEST_TIME_MS } from '../../lib/passkey/approve'
 import { contractFn } from '../../convex/lib/sponsor/policy'
 import {
   arweaveIdHex,
@@ -619,5 +621,39 @@ describe('the hook that loads it', () => {
     // They load from inside the hook, after the block has an article.
     expect(hookSource).toContain("import('@/lib/passkey/turnOnTips')")
     expect(hookSource).toContain("import('@/lib/passkey/ledgerClock')")
+  })
+})
+
+describe('what turning tips on loads', () => {
+  /** Every local module reachable from `file` by static or dynamic import. */
+  const reach = (file: string, seen = new Set<string>()): Set<string> => {
+    if (seen.has(file)) return seen
+    seen.add(file)
+    const text = readFileSync(file, 'utf8')
+    for (const m of text.matchAll(
+      /(?:from|import\()\s*'(@\/[^']+|\.{1,2}\/[^']+)'/g
+    )) {
+      const spec = m[1]!
+      const base = spec.startsWith('@/')
+        ? path.resolve(spec.slice(2))
+        : path.resolve(path.dirname(file), spec)
+      for (const ext of ['.ts', '.tsx', '/index.ts', '/index.tsx'])
+        if (existsSync(base + ext)) {
+          reach(base + ext, seen)
+          break
+        }
+    }
+    return seen
+  }
+
+  it('never the balance signer: registering an article signs no balance call', () => {
+    const files = [
+      ...reach(path.resolve('hooks/passkey/useTurnOnTips.ts')),
+      ...reach(path.resolve('hooks/write/passkeyTips.ts')),
+    ]
+    expect(files.some((f) => f.endsWith('lib/passkey/approve.ts'))).toBe(true)
+    expect(files.filter((f) => /lib\/balance\/passkeySigner/.test(f))).toEqual(
+      []
+    )
   })
 })
