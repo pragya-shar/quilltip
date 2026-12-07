@@ -847,6 +847,40 @@ describe('W6: replay and double submit', () => {
     expect(asBalance.code).toBe('SPONSOR_BAD_STATE')
     expect((await calls(t))[0]!.status).toBe('prepared')
     expect(node.sent).toEqual([])
+
+    // The other way: a prepared balance call of the same writer, submitted
+    // as a registration.
+    const reg = (await calls(t))[0]!
+    const now = Date.now()
+    await t.run((ctx) =>
+      ctx.db.insert('sponsoredCalls', {
+        requestId: 'sp_balance_1',
+        userId: reg.userId,
+        reader: reg.reader,
+        call: 'deposit',
+        amount: '10000000',
+        key: null,
+        keyId: null,
+        status: 'prepared',
+        entries: reg.entries,
+        maxExpiration: reg.maxExpiration,
+        feeStroops: '1000100',
+        day: reg.day,
+        expiresAt: now + 60_000,
+        createdAt: now,
+        updatedAt: now,
+      })
+    )
+    const asRegistration = await outcome(
+      as.action(api.sponsor.submitArticleRegistration, {
+        requestId: 'sp_balance_1',
+        signedEntry: sign(p.entry.b64),
+      })
+    )
+    expect(asRegistration.code).toBe('SPONSOR_BAD_STATE')
+    const balance = (await calls(t)).find((c) => c.requestId === 'sp_balance_1')
+    expect(balance!.status).toBe('prepared')
+    expect(node.sent).toEqual([])
   })
 })
 
@@ -891,5 +925,54 @@ describe('W8: a call that fails on chain is not sent', () => {
     vi.stubEnv('CORE_CONTRACT_ID', c(24))
     expect((await submit(as, p)).code).toBe('SPONSOR_CONFIG_INVALID')
     expect(node.sent).toEqual([])
+  })
+})
+
+describe('the way back: dropping registration rows before a rollback', () => {
+  it('refuses while a registration is in flight, lists on a dry run, then drops and releases', async () => {
+    const { t, id, as, articleId } = await setup()
+    const second = await addArticle(t, id, { slug: 'second-article' })
+    // One sent, one unclaimed.
+    await submit(as, await prepared(as, articleId))
+    const open = await prepared(as, second)
+    const drop = (dryRun: boolean) =>
+      outcome(
+        t.mutation(internal.sponsorStore.dropRegistrationCalls, { dryRun })
+      )
+
+    const dry = await drop(true)
+    expect(dry.code).toBe('ALLOWED')
+    expect(dry.value!.dropped).toBe(0)
+    expect(dry.value!.rows.map((r) => r.status).sort()).toEqual([
+      'prepared',
+      'sent',
+    ])
+    expect(await calls(t)).toHaveLength(2)
+
+    // A row in flight blocks the drop.
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('sponsoredCalls').collect()).find(
+        (r) => r.requestId === open.requestId
+      )!
+      await ctx.db.patch(row._id, { status: 'pending' })
+    })
+    expect((await drop(false)).code).toBe('REGISTRATION_PENDING')
+    expect(await calls(t)).toHaveLength(2)
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('sponsoredCalls').collect()).find(
+        (r) => r.requestId === open.requestId
+      )!
+      await ctx.db.patch(row._id, { status: 'prepared' })
+    })
+
+    const openSubId = (await calls(t)).find(
+      (r) => r.requestId === open.requestId
+    )!.article!.chainSubmissionId
+    const done = await drop(false)
+    expect(done.value!.dropped).toBe(2)
+    expect(await calls(t)).toEqual([])
+    const subs = await submissions(t)
+    expect(subs.find((s) => s._id === openSubId)!.status).toBe('FAILED')
+    expect(subs.filter((s) => s.status === 'SUBMITTED')).toHaveLength(1)
   })
 })

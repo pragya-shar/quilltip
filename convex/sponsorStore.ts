@@ -709,6 +709,52 @@ export const openRows = internalQuery({
   },
 })
 
+/**
+ * For a rollback to a backend without registrations only (run by the
+ * operator with `convex run`): that backend's schema refuses
+ * `register_article` rows, so they go first. Refuses while one is in flight,
+ * because its transaction can still land; the reconciler closes those. An
+ * unclaimed one releases its article submission first, as a re-prepare does.
+ * Returns the rows, for the window's record; `dryRun` deletes nothing.
+ */
+export const dropRegistrationCalls = internalMutation({
+  args: { dryRun: v.boolean() },
+  handler: async (ctx, args) => {
+    const now = Date.now()
+    const rows: Doc<'sponsoredCalls'>[] = []
+    for await (const r of ctx.db.query('sponsoredCalls')) {
+      if (
+        r.call === 'register_article' ||
+        r.articleId !== undefined ||
+        r.article !== undefined
+      ) {
+        rows.push(r)
+      }
+    }
+    const inFlight = rows.filter((r) => IN_FLIGHT.has(r.status)).length
+    if (inFlight > 0) {
+      sponsorError(
+        'REGISTRATION_PENDING',
+        `${inFlight} registration(s) in flight. Wait for the reconciler, then run again.`
+      )
+    }
+    if (!args.dryRun) {
+      for (const r of rows) {
+        if (UNCLAIMED.has(r.status) && r.article) {
+          await applyFailure(ctx, {
+            submissionId: r.article.chainSubmissionId,
+            from: 'PREPARED',
+            reason: 'sponsor_rollback',
+            now,
+          })
+        }
+        await ctx.db.delete(r._id)
+      }
+    }
+    return { dropped: args.dryRun ? 0 : rows.length, rows }
+  },
+})
+
 /** When the sponsor last had a call confirmed on chain, or null. */
 export const lastGoodSubmit = internalQuery({
   args: {},
