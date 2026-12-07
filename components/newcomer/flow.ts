@@ -101,10 +101,12 @@ export type FlowUi = {
   /** Opens the first-tip sheet again over the page (after a refusal). */
   open(intent: TipIntent): void
   close(): void
-  /** Whether the first-tip sheet is open now. False from the reader's
-   * close, before its body unmounts (the sheet's exit keeps it mounted
-   * for a moment), so a held press never acts over a closing sheet. */
-  shown?(): boolean
+  /** The open first-tip sheet (its stack entry's key), or null when none
+   * is open. Null from the reader's close, before its body unmounts (the
+   * sheet's exit keeps it mounted for a moment), and another key once
+   * another opening shows: a held press acts only in the sheet it was
+   * made in. */
+  shown?(): unknown
 }
 
 export type TabLock = {
@@ -247,6 +249,8 @@ export function createFlow(deps: Deps) {
    * press belongs to one opening of the sheet (so to its one tip), and
    * goes with it: at the close, and at the next open. */
   let heldAt: number | null = null
+  /** The sheet the held press was made in (`ui.shown()` at the press). */
+  let heldSheet: unknown = null
   /** The flow's own create(), for a held press that comes due. */
   let createNow: () => void = () => {}
   /** XLM's price at the last press that can lead to a handed tip. */
@@ -406,14 +410,19 @@ export function createFlow(deps: Deps) {
     if (prepared) services.dispose?.(prepared.create)
     prepared = null
   }
-  /** Asked for before it ages past what the server keeps. */
+  /** Asked for before it ages past what the server keeps. The start is
+   * drawn again when the answer comes, or fails, so its primary always
+   * says what a press does now (a signed-in start has no offer between). */
   const refreshLater = () => {
     stopRefresh?.()
     stopRefresh = after(PREPARED_MAX_MS, () => {
       stopRefresh = null
       if (passkey || view.name === 'prompting') return
       disposePrepared()
-      void prepare().catch(() => {})
+      const redraw = () => {
+        if (view.name === 'start') set({ ...view })
+      }
+      void prepare().then(redraw, redraw)
     })
   }
   const prepare = (): Promise<void> => {
@@ -489,12 +498,15 @@ export function createFlow(deps: Deps) {
     const at = heldAt
     heldAt = null
     showStart(note)
+    const heldIn = heldSheet
+    heldSheet = null
     // A closed sheet holds no press: dismiss() lets it go as it sets
-    // `closed`, and create() holds none after.
+    // `closed`, and create() holds none after. Another opening of the
+    // sheet does not inherit it, even before its body's open() runs.
     if (
       at === null ||
       note !== null ||
-      ui.shown?.() === false ||
+      (ui.shown && (heldIn === null || ui.shown() !== heldIn)) ||
       current().name !== 'start'
     )
       return
@@ -1146,6 +1158,7 @@ export function createFlow(deps: Deps) {
       if (view.name === 'preparing') {
         if (heldAt !== null || closed || signedInStart) return
         heldAt = now()
+        heldSheet = ui.shown?.() ?? null
         set({ name: 'preparing', held: true })
         return
       }
@@ -1160,8 +1173,7 @@ export function createFlow(deps: Deps) {
         // Offline at open: this press asks again; no prompt without it.
         set({ name: 'preparing' })
         prepare().then(
-          // This tap's permission went on the new challenge: one more tap
-          // (or a tap made while it was asked for).
+          // This tap's permission went on the new challenge: one more tap.
           () => preparedFor(aged ? 'tap-again' : null),
           notPrepared
         )

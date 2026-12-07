@@ -710,7 +710,7 @@ describe('a press while the sheet prepares', () => {
    * sets by hand. */
   function preparing(
     active = true,
-    options: { signedIn?: boolean; shown?: () => boolean } = {}
+    options: { signedIn?: boolean; shown?: () => unknown } = {}
   ) {
     const answer = later<Prepared>()
     let clock = 1_000
@@ -813,6 +813,25 @@ describe('a press while the sheet prepares', () => {
     shown = false
     await p.ready()
     expect(p.services.createPasskey).not.toHaveBeenCalled()
+  })
+
+  it('another opening on the stack before its body opens the flow: the press is let go', async () => {
+    // The press in sheet 1; the reader closes it, and sheet 2 is on the
+    // stack before its body's open() runs; then the answer comes.
+    let shown: number | null = 1
+    const p = preparing(true, { shown: () => shown })
+    p.flow.create()
+    shown = null
+    shown = 2
+    await p.ready()
+    expect(p.services.createPasskey).not.toHaveBeenCalled()
+  })
+
+  it('the same opening still shown when the answer comes: the press acts', async () => {
+    const p = preparing(true, { shown: () => 7 })
+    p.flow.create()
+    await p.ready()
+    expect(p.services.createPasskey).toHaveBeenCalledTimes(1)
   })
 
   it('closed and opened again: the new sheet inherits no press', async () => {

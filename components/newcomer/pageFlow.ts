@@ -45,7 +45,11 @@ export function pageFlow(services: NewcomerServices): Flow {
         })
       },
       close: () => sheetStack.close(FIRST_TIP_SHEET),
-      shown: () => sheetStack.isOpen(FIRST_TIP_SHEET),
+      shown: () =>
+        sheetStack
+          .get()
+          .find((entry) => entry.id === FIRST_TIP_SHEET && entry.open)?.key ??
+        null,
     },
     sessionUser: () => {
       paymentsStore.readSession()

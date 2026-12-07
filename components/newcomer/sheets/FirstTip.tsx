@@ -734,12 +734,19 @@ export default function FirstTipBody({
     case 'away':
     default: {
       const note = view.name === 'start' ? view.note : null
-      // No challenge yet (offline, a limit, or another failure): the
-      // primary asks again.
+      // The notice never states a sum that is not true for this tip, and
+      // none at all until the figure is known. A signed-in start is known
+      // from the sheet's props before the flow's open has run.
+      const asGift =
+        flow.signedInStart() || (signedIn && view.name === 'preparing')
+      // No challenge yet (offline, a limit, or another failure), or a
+      // signed-in start whose offer was dropped (aged) and is asked for
+      // again: the primary asks again, and sends nothing.
       const offlineFirst =
         (note === 'offline' ||
           note === 'not-started' ||
-          Boolean(note?.startsWith('busy-'))) &&
+          Boolean(note?.startsWith('busy-')) ||
+          (asGift && view.name === 'start')) &&
         !flow.prepared()
       // Busy once pressed: from the press while the sheet prepares (it
       // acts when the answer comes), and while the system's sheet is up.
@@ -753,16 +760,11 @@ export default function FirstTipBody({
       const limit = flow.firstTipLimit()
       const over = Boolean(limit && intent.amount.cents > limit.cents)
       const overWords = limit ? words.overLimit(short(limit)) : ''
-      // The notice never states a sum that is not true for this tip, and
-      // none at all until the figure is known. A signed-in start is known
-      // from the sheet's props before the flow's open has run.
-      const asGift =
-        flow.signedInStart() || (signedIn && view.name === 'preparing')
       // A signed-in start's primary names the gift ("Get $5 and tip $1"):
-      // until its offer answers, a placeholder of its size, never a
-      // passkey's words, and nothing to press (no press is held for it).
-      const giftLabelUnknown =
-        asGift && !gift && !offlineFirst && view.name !== 'prompting'
+      // while its offer is first asked for, a placeholder of its size,
+      // never a passkey's words, and nothing to press (no press is held
+      // for it). Its group says it is busy.
+      const giftLabelUnknown = asGift && !gift && view.name === 'preparing'
       const notice =
         !offer || !gift
           ? null
@@ -782,7 +784,10 @@ export default function FirstTipBody({
               {notice[2]}
             </p>
           ) : null}
-          <div className="qt-newcomer__actions">
+          <div
+            className="qt-newcomer__actions"
+            aria-busy={giftLabelUnknown || undefined}
+          >
             {over ? (
               <p id="qt-newcomer-over" className="qt-newcomer__note">
                 {overWords}
