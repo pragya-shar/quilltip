@@ -7,7 +7,9 @@
  * settles it. Accepted: the figure never rises again. Refused: the figure
  * returns and the row goes. Not known: both stay. Two tips drop twice; a
  * tip pressed in another tab drops here too; a reload while one is on its
- * way draws the lowered figure from the first paint.
+ * way draws the lowered figure from the first paint. The press calls no
+ * backend mutation of any kind, and a reader of practice money sees the
+ * same drop, exact.
  */
 import { act, createElement as h, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -20,6 +22,7 @@ import {
 } from '../../components/payments/PaymentsEngine'
 import { centsToBaseUnits } from '../../lib/payments/money'
 import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
+import { rowWords } from '../../components/pocket/copy'
 import { paymentsStore } from '../../lib/payments/store'
 import type { TipTarget } from '../../lib/payments/types'
 import type { TabTipOutcome } from '../../lib/tab-ui/tip-flow'
@@ -40,6 +43,10 @@ const ONE_DOLLAR = centsToBaseUnits(100, 0.127328)
 
 const fake = vi.hoisted(() => ({
   user: 'reader-1',
+  /** Holds practice money from Quilltip only, counted in cents. */
+  practice: false,
+  /** Every backend mutation called, by name, in order. */
+  mutations: [] as string[],
   /** Each send the signer was asked for, with the call that ends it. */
   sends: [] as {
     requestId: string
@@ -50,7 +57,11 @@ const fake = vi.hoisted(() => ({
 const answers = vi.hoisted(() => {
   const at = Date.now()
   /** What the server holds: what is left, and the tips it accepted. */
-  const server = { available: '200000000', accepted: [] as string[] }
+  const server = {
+    available: '200000000',
+    accepted: [] as string[],
+    practice: false,
+  }
   const cache = new Map<string, unknown>()
   const session = (user: string) => ({
     userId: user,
@@ -72,6 +83,20 @@ const answers = vi.hoisted(() => {
         ).toString(),
         available: server.available,
         availableCents: 0,
+        ...(server.practice
+          ? {
+              // Practice money only: $2.54 counted in cents, nothing of
+              // the reader's own.
+              pots: {
+                gift: {
+                  available: server.available,
+                  availableCents: 254 - server.accepted.length * 100,
+                  converted: false,
+                },
+                own: { available: '0', availableCents: 0, converted: false },
+              },
+            }
+          : {}),
       },
     ],
     availableCents: 0,
@@ -95,6 +120,11 @@ const answers = vi.hoisted(() => {
     ],
     recentRequestIds: [...server.accepted],
     onChain: true,
+    ...(server.practice
+      ? {
+          practice: { started: true, grantsOn: true, grantWaiting: false },
+        }
+      : {}),
   })
   return {
     server,
@@ -131,35 +161,50 @@ vi.mock('convex/react', () => ({
   usePaginatedQuery: () => answers.page,
   // Asked about its own unanswered tips, the server answers each by its
   // request id: accepted, with this tip's receipt, or still open.
-  useMutation: (fn: unknown) =>
-    getFunctionName(fn as never) === 'tabs:checkTipRequests'
-      ? async ({ requestIds }: { requestIds: string[] }) =>
-          requestIds.map((requestId) =>
-            answers.server.accepted.includes(requestId)
-              ? {
-                  requestId,
-                  state: 'accepted',
-                  receipt: {
-                    receiptId: `receipt-${requestId}`,
-                    articleId: 'jh7777s11fpgcd26ntb8fzy45s8k1jkb',
-                    amountCents: 100,
-                    passage: { startOffset: 0, endOffset: 6 },
-                    writerName: 'A writer',
-                    articleTitle: 'An article',
-                  },
-                }
-              : { requestId, state: 'open' }
-          )
-      : async () => {
-          throw new Error('the stand-in signer never calls the server')
-        },
+  useMutation: (fn: unknown) => {
+    const name = getFunctionName(fn as never)
+    const call = mutationOf(name)
+    return async (args: never) => {
+      fake.mutations.push(name)
+      return call(args)
+    }
+  },
 }))
+
+function mutationOf(name: string) {
+  return name === 'tabs:checkTipRequests'
+    ? async ({ requestIds }: { requestIds: string[] }) =>
+        requestIds.map((requestId) =>
+          answers.server.accepted.includes(requestId)
+            ? {
+                requestId,
+                state: 'accepted',
+                receipt: {
+                  receiptId: `receipt-${requestId}`,
+                  articleId: 'jh7777s11fpgcd26ntb8fzy45s8k1jkb',
+                  amountCents: 100,
+                  passage: { startOffset: 0, endOffset: 6 },
+                  writerName: 'A writer',
+                  articleTitle: 'An article',
+                },
+              }
+            : { requestId, state: 'open' }
+        )
+    : async () => {
+        throw new Error('the stand-in signer never calls the server')
+      }
+}
 
 // A ready device; each send waits until the test ends it.
 vi.mock('@/lib/payments/live/signer', () => ({
   createSigner: (readerAddress: string) => ({
     scope: { tabContractId: 'CTAB', readerAddress },
-    deviceState: async () => ({ state: 'ready', keyId: 1, view: 'ready' }),
+    deviceState: async () => ({
+      state: 'ready',
+      keyId: 1,
+      view: 'ready',
+      ...(fake.practice ? { practiceKeyHere: true } : {}),
+    }),
     retireAfterBind: async () => [],
     send: (entry: OutboxEntry) =>
       new Promise<TabTipOutcome>((end) => {
@@ -205,11 +250,14 @@ async function serverAnswers() {
   await act(async () => root!.render(app()))
 }
 
-function start() {
+function start(o: { practice?: boolean } = {}) {
   fake.user = `reader-p${++users}`
   fake.sends.length = 0
+  fake.mutations.length = 0
+  fake.practice = o.practice === true
   answers.server.available = HELD.toString()
   answers.server.accepted = []
+  answers.server.practice = fake.practice
   answers.changed()
   figures = []
   detach = paymentsStore.attachShell()
@@ -244,6 +292,7 @@ async function ready(id: string) {
 async function press(id: string) {
   const tip = await ready(id)
   const asked = fake.sends.length
+  const called = fake.mutations.length
   await act(async () => {
     void tip.tip()
   })
@@ -253,6 +302,8 @@ async function press(id: string) {
     rows: rows(),
     // Nothing had reached the signer when the figure changed.
     signerAsked: fake.sends.length > asked,
+    // Nor had any backend mutation been called.
+    mutations: fake.mutations.slice(called),
     requestId: phase.phase === 'sending' ? phase.requestId : null,
   }
 }
@@ -266,10 +317,10 @@ async function sendOf(requestId: string) {
   return fake.sends.find((s) => s.requestId === requestId)!
 }
 
-const accepted = (): TabTipOutcome => ({
+const accepted = (amount = ONE_DOLLAR): TabTipOutcome => ({
   kind: 'accepted',
   receiptId: 'receipt-1',
-  amount: ONE_DOLLAR.toString(),
+  amount: amount.toString(),
   writer: 'GWRITER',
   alreadyAccepted: false,
 })
@@ -303,6 +354,7 @@ describe('a tip in the balance at the press', () => {
       figure: 154,
       rows: ['sending'],
       signerAsked: false,
+      mutations: [],
     })
     // The view the Balance sheet reads says the same.
     expect(paymentsStore.get().balance!.available!.display).toBe('≈ $1.54')
@@ -442,5 +494,90 @@ describe('a tip in the balance at the press', () => {
     expect(rows()).toEqual(['sending'])
     // No figure without the tip was ever published after the reload.
     expect(figures).toEqual([154])
+  })
+
+  it('accepted for a base unit more or less than the estimate, as when the price moved: the figure never rises', async () => {
+    for (const off of [BigInt(1), BigInt(-1)]) {
+      start()
+      paymentsStore.register('control', { target: line('Line A', 0), meta })
+      await mount()
+      const { requestId } = await press('control')
+      const send = await sendOf(requestId!)
+      const charged = ONE_DOLLAR + off
+      await act(async () => send.end(accepted(charged)))
+      answers.server.available = (HELD - charged).toString()
+      answers.server.accepted = [requestId!]
+      await serverAnswers()
+      await vi.waitFor(() => expect(createOutbox().list(fake.user)).toEqual([]))
+      expect(rows()).toEqual([])
+      // Every figure published after the press is at or under the one the
+      // press showed.
+      const [before, atPress, ...later] = figures
+      expect([before, atPress]).toEqual([254, 154])
+      for (const f of later) expect(f).toBeLessThanOrEqual(154)
+      expect(figure()!).toBeLessThanOrEqual(154)
+      await act(async () => root?.unmount())
+      root = null
+      for (const id of Object.keys(paymentsStore.get().registrations))
+        paymentsStore.unregister(id)
+      stopWatch?.()
+      detach?.()
+    }
+  })
+
+  it('not known: the row’s words promise no money back, now or once it is being checked', async () => {
+    start()
+    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    await mount()
+    const { requestId } = await press('control')
+    const send = await sendOf(requestId!)
+    await act(async () => send.end({ kind: 'unconfirmed' }))
+    await vi.waitFor(() =>
+      expect(paymentsStore.get().tips.control!.state.phase).toBe('checking')
+    )
+    const shown = paymentsStore.get().readerActivity!.items[0]!
+    // The same row once a signed tip's answer has been missing a while.
+    const checking = { ...shown, checking: true as const }
+    for (const item of [shown, checking]) {
+      const words = rowWords(item)
+      expect(words.status).toBe('sending')
+      for (const said of [words.short, words.long])
+        expect(said).not.toMatch(
+          /refund|money back|returned|not charged|back to you|get it back/i
+        )
+    }
+    expect(rowWords(checking)).toMatchObject({
+      short: 'Checking your tip',
+      long: 'Checking your tip. Nothing new is sent for it.',
+    })
+  })
+
+  it('practice money: the exact figure drops at the press, before the signer or any mutation is called', async () => {
+    start({ practice: true })
+    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    await mount()
+    await vi.waitFor(() =>
+      expect(paymentsStore.get().balance?.holds).toBe('practice')
+    )
+    const at = await press('control')
+    expect(at).toMatchObject({
+      figure: 154,
+      rows: ['sending'],
+      signerAsked: false,
+      mutations: [],
+    })
+    const balance = paymentsStore.get().balance!
+    expect(balance.available).toMatchObject({ cents: 154, display: '$1.54' })
+    expect(balance.available!.converted).not.toBe(true)
+    expect(balance.practiceLeft).toMatchObject({ cents: 154 })
+    // Accepted: the server's cents now hold the tip; the figure stays.
+    const send = await sendOf(at.requestId!)
+    await act(async () => send.end(accepted()))
+    answers.server.available = (HELD - ONE_DOLLAR).toString()
+    answers.server.accepted = [at.requestId!]
+    await serverAnswers()
+    await vi.waitFor(() => expect(createOutbox().list(fake.user)).toEqual([]))
+    expect([figure(), rows()]).toEqual([154, []])
+    expect(figures).toEqual([254, 154])
   })
 })
