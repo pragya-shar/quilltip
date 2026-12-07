@@ -911,7 +911,8 @@ export const passkeyTipAvailable = query({
 
 /**
  * The public answer for a passkey writer's tips block (Write):
- * - `registration`: passkeys can be made here (`PASSKEY_REGISTRATION=open`);
+ * - `registration`: passkeys can be made here (`isRegistrationOpen`, the
+ *   same switch as `passkeys:registrationIsOpen`);
  * - `turnOnTips`: the sponsor pays for an article's registration now: the
  *   sponsor is switched on and ready, and v2 is on with a Core contract.
  * Nothing about why leaves the server. `ready` is written only by
