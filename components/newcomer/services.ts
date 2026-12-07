@@ -8,7 +8,7 @@ import { hasWebAuthn } from '@/lib/passkey/support'
  *   sponsor package;
  * - this browser's device key: the money layer's key store.
  *
- * `prepare()` runs when the sheet opens, so the tap that creates the
+ * `prepare()` runs when a line is chosen or the sheet opens, so the tap that creates the
  * passkey awaits nothing of ours before the system prompt (Safari keeps the
  * tap's permission only for the call it makes at once). No passkey signs
  * a balance call here: the gift needs only the passkey's creation.

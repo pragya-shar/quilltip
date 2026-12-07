@@ -421,6 +421,13 @@ export function TipBar({
   const useNewcomer = (FIRST_TIP && newcomerKit?.useBar) || useNoFirstTip
   const newcomer = useNewcomer(signedOut)
   const newcomerHeld = FIRST_TIP && !!newcomer?.held
+  // A signed-out reader chose a line: the first tip's offer is asked for
+  // now, so a press opens its sheet on the start, not on a wait.
+  const warmFirstTip = newcomer?.warm
+  const chosen = Boolean(passage)
+  useEffect(() => {
+    if (FIRST_TIP && signedOut && chosen) warmFirstTip?.()
+  }, [signedOut, chosen, warmFirstTip])
 
   // While a tip is taken, held, queued, sending or checked by the money
   // layer (its answer is late; the check ends as sent, found or refused),
@@ -727,22 +734,24 @@ export function TipBar({
               short: short(ceiling).display,
             }
           : null
+        const tip =
+          kind === 'tip' && intentCeiling
+            ? tipIntent({
+                path: article.href,
+                articleId: article.id,
+                passage: linePassage,
+                // A ceiling, never an order: the public offer, or before
+                // the money layer has loaded, the one the server stated.
+                amount: intentCeiling,
+                writer: article.writer.name,
+              })
+            : null
         const intent =
           // Away from the article nothing resumes it: sign in, and tip again.
           away
             ? null
             : kind === 'tip'
-              ? intentCeiling
-                ? tipIntent({
-                    path: article.href,
-                    articleId: article.id,
-                    passage: linePassage,
-                    // A ceiling, never an order: the public offer, or before
-                    // the money layer has loaded, the one the server stated.
-                    amount: intentCeiling,
-                    writer: article.writer.name,
-                  })
-                : null
+              ? tip
               : linePassage
                 ? keepIntent({
                     path: article.href,
@@ -761,13 +770,14 @@ export function TipBar({
           router.push(href)
         }
         // A newcomer's tip: the first-tip sheet (a passkey, then this
-        // tip), on the article with that path on; else sign-in, as before.
+        // tip), with that path on; else sign-in, as before. Also away from
+        // the article (the writer page's dock): the sheet hands the tip to
+        // this bar, for the article it names, so nothing needs resuming.
         if (
           FIRST_TIP &&
-          kind === 'tip' &&
-          intent &&
+          tip &&
           newcomer?.open(
-            intent,
+            tip,
             passage,
             article.title,
             toSignIn,
@@ -1420,6 +1430,13 @@ export function TipBar({
   // without it.
   const dockNote = note ?? (away ? TESTNET_SENTENCE : null)
   const available = reading.available
+  // The receipt says the testnet line itself (components/read/sheets/
+  // Receipt.tsx): while it is open, the dock's keeps its room unseen.
+  const receiptOpen = useSyncExternalStore(
+    sheetStack.subscribe,
+    () => sheetStack.isOpen(RECEIPT_SHEET),
+    () => false
+  )
 
   return (
     // The shell's dock: it reports its height, so toasts sit above the
@@ -1433,9 +1450,11 @@ export function TipBar({
           article (the writer page) its note carries the line. */}
       {article.tippable !== false && !away ? (
         // The system's testnet line (`TestnetNote`'s class), with marks.
+        // Unseen while the receipt is open: the screen carries the line
+        // there, once.
         <p
           className="qt-testnet qt-read__testnet-first"
-          {...(notTippable || tip.unavailable === 'own-article'
+          {...(notTippable || tip.unavailable === 'own-article' || receiptOpen
             ? { 'data-unseen': '', 'aria-hidden': true }
             : {})}
         >

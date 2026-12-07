@@ -207,6 +207,8 @@ export function createFlow(deps: Deps) {
   let accountRetried = false
   /** The sheet is closed (dismissed, not reopened). */
   let closed = false
+  /** A sheet shows this flow now (opened, not dismissed or stopped). */
+  let showing = false
   /** A signed-in reader whose practice money never started: the start
    * asks for the gift with no passkey. */
   let signedInStart = false
@@ -377,23 +379,26 @@ export function createFlow(deps: Deps) {
     if (prepared) services.dispose?.(prepared.create)
     prepared = null
   }
-  /** Asked for before it ages past what the server keeps. */
+  /** Asked for before it ages past what the server keeps. With no sheet
+   * showing (prepared at a line's choice, `warm`), it is given back then
+   * and not asked again: the open asks. */
   const refreshLater = () => {
     stopRefresh?.()
     stopRefresh = after(PREPARED_MAX_MS, () => {
       stopRefresh = null
       if (passkey || view.name === 'prompting') return
       disposePrepared()
-      void prepare().catch(() => {})
+      if (showing) void prepare().catch(() => {})
     })
   }
-  const prepare = (): Promise<void> => {
+  const prepare = (warm = false): Promise<void> => {
     if (prepared) return Promise.resolve()
     preparing ??= services
       .prepare()
       .then((answer) => {
         // Arrived after the sheet closed: given back at once, never kept.
-        if (closed) {
+        // A line's choice (`warm`) keeps it for the sheet to come.
+        if (closed && !(warm && !showing)) {
           services.dispose?.(answer.create)
           return
         }
@@ -954,6 +959,7 @@ export function createFlow(deps: Deps) {
       stopLetGo?.()
       stopDispose = stopLetGo = null
       closed = false
+      showing = true
       // The other tab let go while this sheet says "another tab": this
       // sheet offers the press again.
       lock.onHeld?.(() => {
@@ -1059,6 +1065,20 @@ export function createFlow(deps: Deps) {
       const offer = prepared
       if (!offer || offer.mode === 'none') return null
       return offer.perTip.cents < offer.gift.cents ? offer.perTip : offer.gift
+    },
+
+    /**
+     * A signed-out reader chose a line: the offer (and its challenge) is
+     * asked for now, so the sheet opens on its start instead of a wait.
+     * Once while none is kept; never with a sheet showing (it asks for its
+     * own), a tip under way, or no passkey support. Given back when it
+     * ages, and not asked again until a sheet opens.
+     */
+    warm() {
+      if (showing || prepared || preparing || passkey || run) return
+      if (signedInStart || view.name !== 'preparing') return
+      if (services.support() !== 'yes') return
+      void prepare(true).catch(() => {})
     },
 
     /** Whether the primary can create a passkey now. */
@@ -1561,6 +1581,7 @@ export function createFlow(deps: Deps) {
       accountUnknown = false
       accountExpired = false
       closed = true
+      showing = false
       lock.release()
       lock.drop?.()
       set({ name: 'preparing' })
@@ -1621,6 +1642,7 @@ export function createFlow(deps: Deps) {
         set({ name: 'preparing' })
       }
       if (view.name !== 'prompting' && view.name !== 'away') closed = true
+      showing = false
       // Closed before the press: the prepared challenge goes back, unless
       // the sheet opens again at once (a remount).
       if (!passkey && closed) {

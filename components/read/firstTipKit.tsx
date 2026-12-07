@@ -62,6 +62,9 @@ export type FirstTipBar = {
   /** From the tap: the press drawn as pressed (and busy, for assistive
    * technology) until it is answered. */
   hold: (opener: Element | null) => () => void
+  /** A signed-out reader chose a line: the first tip's offer is asked for
+   * now, so a press opens the sheet on its start, not on a wait. */
+  warm: () => void
   /** True when the first-tip sheet takes this press (it answers it). */
   open: (
     intent: SignInIntent,
@@ -122,6 +125,13 @@ const startedBefore = () => {
   }
 }
 
+/** The offer, asked for once a line is chosen (shell/firstTipBar.ts). */
+const warm = () => {
+  load()
+    .then(([bar]) => bar.warmFirstTip())
+    .catch(() => {})
+}
+
 function useFirstTipBar(signedOut: boolean): FirstTipBar {
   // The store's state, reported by the hand-off (mounted from the press).
   const [newcomer, setNewcomer] = useState(IDLE)
@@ -166,6 +176,7 @@ function useFirstTipBar(signedOut: boolean): FirstTipBar {
     giftOnWay,
     giftUnasked,
     ...(parts ? parts.barParts(newcomer, setNewcomer, held) : NONE),
+    warm,
     hold: (opener) => {
       const release = holdPressedLook(opener)
       opener?.setAttribute('aria-busy', 'true')

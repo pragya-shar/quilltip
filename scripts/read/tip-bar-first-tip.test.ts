@@ -377,10 +377,12 @@ describe('the tip bar with the first tip on', () => {
     expect(opened.calls).toBe(0)
   })
 
-  it('the bar away from the article never starts a first tip', async () => {
+  it('the bar away from the article (the writer page) opens the first tip for its article', async () => {
+    // The writer page's dock passes the kit once it has loaded after the
+    // page: its press opens the same sheet as the article's.
     render({ away: true })
     await pressSignedOut()
-    expect(opened.calls).toBe(0)
+    expect(opened.calls).toBe(1)
   })
 
   it("signed out while the account opens: the line is held as the bar's target (its band stays)", async () => {

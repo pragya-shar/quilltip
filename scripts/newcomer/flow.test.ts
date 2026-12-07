@@ -11,6 +11,7 @@ import {
   createFlow,
   FLOW_LIMIT_MS,
   PENDING_RETRY_MS,
+  PREPARED_MAX_MS,
   type TipIntent,
 } from '@/components/newcomer/flow'
 import {
@@ -167,6 +168,67 @@ describe('the start sheet', () => {
     s.flow.create()
     expect(s.services.createPasskey).not.toHaveBeenCalled()
     expect(firstTip.get().phase).toBe('idle')
+  })
+})
+
+describe('a line chosen before the press', () => {
+  it('asks for the offer at the choice: the sheet opens on its start', async () => {
+    const s = setup()
+    s.flow.warm()
+    expect(s.services.prepare).toHaveBeenCalledTimes(1)
+    await tick()
+    s.flow.open(intent)
+    // No wait: the start at once, and no second ask.
+    expect(s.flow.get()).toEqual({ name: 'start', note: null })
+    expect(s.services.prepare).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks once, however many lines are chosen', async () => {
+    const s = setup()
+    s.flow.warm()
+    s.flow.warm()
+    await tick()
+    s.flow.warm()
+    expect(s.services.prepare).toHaveBeenCalledTimes(1)
+  })
+
+  it('gives the offer back when it ages with no sheet, and asks again only at the open', async () => {
+    const s = setup({ dispose: vi.fn() })
+    s.flow.warm()
+    await tick()
+    const aging = s.timers.find((t) => t.ms === PREPARED_MAX_MS)
+    expect(aging).toBeDefined()
+    aging!.run()
+    await tick()
+    expect(s.services.dispose).toHaveBeenCalledWith('challenge')
+    // Not asked again by itself.
+    expect(s.services.prepare).toHaveBeenCalledTimes(1)
+    s.flow.open(intent)
+    expect(s.services.prepare).toHaveBeenCalledTimes(2)
+  })
+
+  it('asks for nothing without passkey support, or while a sheet shows', async () => {
+    const none = setup({ support: () => 'in-app' })
+    none.flow.warm()
+    expect(none.services.prepare).not.toHaveBeenCalled()
+    const s = await opened(setup())
+    s.flow.warm()
+    expect(s.services.prepare).toHaveBeenCalledTimes(1)
+  })
+
+  it('a failed ask says nothing; the open asks again and says why', async () => {
+    const prepare = vi
+      .fn<NewcomerServices['prepare']>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({ create: 'challenge', mode: 'grant', gift, perTip })
+    const s = setup({ prepare })
+    s.flow.warm()
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'preparing' })
+    s.flow.open(intent)
+    await tick()
+    expect(prepare).toHaveBeenCalledTimes(2)
+    expect(s.flow.get()).toEqual({ name: 'start', note: null })
   })
 })
 
