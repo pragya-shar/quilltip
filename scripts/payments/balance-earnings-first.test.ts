@@ -27,7 +27,7 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: () => {} }),
 }))
 
-import { Pocket } from '@/components/pocket/Pocket'
+import { ORDER_HOLD_MS, Pocket } from '@/components/pocket/Pocket'
 import { writerMemory } from '@/components/pocket/writerMemory'
 import { PocketSourceContext, unwiredSource } from '@/lib/pocket/source'
 import { fakePayments } from '@/lib/payments/fake'
@@ -45,6 +45,7 @@ const STAYS =
 
 let root: Root | null = null
 afterEach(async () => {
+  vi.useRealTimers()
   await act(async () => root?.unmount())
   root = null
   document.body.innerHTML = ''
@@ -349,18 +350,36 @@ describe('while the answers arrive, the order never changes once drawn', () => {
     expect(orderOf(el)).toBe('earnings-first')
   })
 
-  it('both loading, then a writer with money to tip: placeholder, then the balance first', async () => {
+  it('money to tip shows before the earnings answer: the balance first, the earnings space held below', async () => {
     const ready = fakePayments('ready', { now: NOW }).balance
-    const { orders, settled } = await drawn([
-      {
-        balance: noBalance(LOADING_BALANCE),
-        earnings: earned(LOADING_EARNINGS),
-      },
-      { balance: ready, earnings: earned(LOADING_EARNINGS) },
-      { balance: ready, earnings: earned() },
+    const { el, answer } = await mountAnswers({
+      balance: noBalance(LOADING_BALANCE),
+      earnings: earned(LOADING_EARNINGS),
+    })
+    expect(orderOf(el)).toBe('placeholder')
+    // The balance answers with money: spending leads whatever the earnings
+    // say, so it shows at once.
+    await answer({ balance: ready, earnings: earned(LOADING_EARNINGS) })
+    expect(orderOf(el)).toBe('spend-only')
+    expect(text(el)).toContain('Ready to tip')
+    expect(el.querySelector('[data-quick-tips]')).not.toBeNull()
+    expect(el.querySelector('.qt-pocket__earn-placeholder')).not.toBeNull()
+    await answer({ balance: ready, earnings: earned() })
+    expect(orderOf(el)).toBe('spend-first')
+  })
+
+  it('earnings with nothing in them settle the order: the balance first while it loads', async () => {
+    const nothing = earned({
+      pending: money(0),
+      available: money(0),
+      total: money(0),
+      counts: { pending: 0, onHold: 0, notPaid: 0, settled: 0 },
+    })
+    const { orders } = await drawn([
+      { balance: noBalance(LOADING_BALANCE), earnings: nothing },
+      { balance: noBalance(), earnings: nothing },
     ])
-    expect(orders).toEqual(['placeholder', 'placeholder', 'spend-first'])
-    expect(settled.size).toBe(1)
+    expect(orders).toEqual(['spend-first', 'spend-first'])
   })
 
   it('a reader is not held back: the balance shows while earnings load once they are known not to write', async () => {
@@ -380,5 +399,59 @@ describe('while the answers arrive, the order never changes once drawn', () => {
       },
     ])
     expect(orders).toEqual(['spend-only', 'spend-only'])
+  })
+})
+
+describe('earnings that do not answer never hide the balance', () => {
+  it('releases the placeholder after the hold: the balance, quick tips and the earnings space show', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { el, answer } = await mountAnswers({
+      balance: noBalance(),
+      earnings: earned(LOADING_EARNINGS),
+    })
+    expect(orderOf(el)).toBe('placeholder')
+    await act(async () => {
+      vi.advanceTimersByTime(ORDER_HOLD_MS - 1)
+    })
+    expect(orderOf(el)).toBe('placeholder')
+    await act(async () => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(orderOf(el)).toBe('spend-only')
+    expect(text(el)).toContain('Ready to tip')
+    expect(el.querySelector('[data-quick-tips]')).not.toBeNull()
+    expect(el.querySelector('.qt-pocket__earn-placeholder')).not.toBeNull()
+    // A late answer that would lead moves nothing already drawn.
+    await answer({ balance: noBalance(), earnings: earned() })
+    expect(orderOf(el)).toBe('spend-first')
+  })
+
+  it('a known writer: after the hold, the balance first with the earnings loading below', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    writerMemory.set(null, true)
+    const { el } = await mountAnswers({
+      balance: noBalance(),
+      earnings: earned({ ...LOADING_EARNINGS, isWriter: null }),
+    })
+    expect(orderOf(el)).toBe('placeholder')
+    await act(async () => {
+      vi.advanceTimersByTime(ORDER_HOLD_MS)
+    })
+    expect(orderOf(el)).toBe('spend-first')
+    expect(earningsOf(el).getAttribute('aria-busy')).toBe('true')
+  })
+
+  it('releases at once while offline, and keeps that order once back online', async () => {
+    const offline = noBalance({ online: false })
+    const { el, answer } = await mountAnswers({
+      balance: offline,
+      earnings: earned(LOADING_EARNINGS),
+    })
+    expect(orderOf(el)).toBe('spend-only')
+    expect(text(el)).toContain('Ready to tip')
+    await answer({ balance: noBalance(), earnings: earned(LOADING_EARNINGS) })
+    expect(orderOf(el)).toBe('spend-only')
+    await answer({ balance: noBalance(), earnings: earned() })
+    expect(orderOf(el)).toBe('spend-first')
   })
 })
