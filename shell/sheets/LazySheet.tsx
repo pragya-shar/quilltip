@@ -1,6 +1,6 @@
 'use client'
 
-import { Suspense, useLayoutEffect, useState } from 'react'
+import { Suspense, useLayoutEffect, useMemo, useState } from 'react'
 import { Sheet } from '@/system/components/Sheet'
 import { Skeleton } from '@/system/components/Skeleton'
 import { declaredSheet } from '.'
@@ -66,13 +66,21 @@ export function LazySheet({
       clearTimeout(timer)
     }
   }, [id, waited])
+  // Chosen once per load attempt, when the wait ends: a body first drawn
+  // through its lazy component keeps that component when the code has
+  // arrived. A new component on a later render (the close) would draw the
+  // body afresh, running its opening effects inside a closing sheet. Try
+  // again (`attempt`) chooses anew.
+  const Body = useMemo(() => {
+    void attempt
+    return waited ? (loadedSheetBody(id) ?? lazySheetBody(id)) : null
+  }, [id, attempt, waited])
   const declaration = declaredSheet(id)
   if (!declaration) return null
   const title =
     typeof declaration.title === 'function'
       ? declaration.title(props)
       : declaration.title
-  const Body = loadedSheetBody(id) ?? lazySheetBody(id)
   return (
     <Sheet
       open={open && waited}
@@ -82,7 +90,7 @@ export function LazySheet({
     >
       {/* Nothing in the body until the wait ends: no hidden placeholder,
           and no lazy body suspending while the code may still arrive. */}
-      {waited ? (
+      {Body ? (
         <SheetLoadBoundary
           key={attempt}
           onRetry={() => {
