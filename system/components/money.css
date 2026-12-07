@@ -49,13 +49,14 @@
     vertical-align: var(--qt-money-cents-raise);
   }
   /* A changed amount fades in where it stands (MoneyDigits): never a
-   * count-up. */
+   * count-up. It starts part drawn, so a tip's press never blinks the
+   * balance out: the new figure is there in the press's frame. */
   .qt-money__digits[data-changed] {
     animation: qt-money-change var(--qt-dur-quick) var(--qt-ease-out);
   }
   @keyframes qt-money-change {
     from {
-      opacity: 0;
+      opacity: 0.35;
     }
   }
   @media (prefers-reduced-motion: reduce) {

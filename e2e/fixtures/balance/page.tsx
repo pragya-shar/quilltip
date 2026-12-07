@@ -16,6 +16,8 @@ import { BalanceScreenLive } from '../../../components/payments/BalanceScreenLiv
 import { EarningsScreenLive } from '../../../components/payments/EarningsScreenLive'
 import { PassageTip } from '../../../components/payments/PassageTip'
 import { useTip } from '../../../hooks/payments/useTip'
+import { MoneyFigure } from '../../../system/components/MoneyFigure'
+import { useLiveBalance } from '../../../shell/liveBalance'
 import type { Id } from '../../../convex/_generated/dataModel'
 import type { PassageRef } from '../../../lib/payments/types'
 import * as backend from './backend'
@@ -138,6 +140,26 @@ function Article() {
   )
 }
 
+/**
+ * The shell's balance figure as the dock draws it on a phone
+ * (components/read/BalanceCaption.tsx draws this MoneyFigure), read the way
+ * the shell reads it (shell/liveBalance.ts): what a reader sees change at a
+ * tip's press. The caption itself is not mounted: it opens the shell's
+ * sheets, which this fixture does not carry.
+ */
+function DockFigure() {
+  const reading = useLiveBalance()
+  if (reading.status !== 'ready') return null
+  return (
+    <div
+      data-testid="dock-figure"
+      style={{ position: 'fixed', top: 0, insetInline: 0, padding: 8 }}
+    >
+      <MoneyFigure size="s" value={reading.available} label="ready to tip" />
+    </div>
+  )
+}
+
 function Fixture() {
   if (screen === 'app')
     return (
@@ -167,7 +189,10 @@ function Fixture() {
           <EarningsScreenLive />
         </main>
       ) : (
-        <Article />
+        <>
+          <DockFigure />
+          <Article />
+        </>
       )}
       <PaymentsShell />
     </>
