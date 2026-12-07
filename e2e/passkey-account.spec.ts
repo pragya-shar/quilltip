@@ -479,6 +479,9 @@ test.describe('a writer publishes with a passkey, with real sign-up', () => {
     await expect(
       sheet.getByRole('button', { name: 'I have an account', exact: true })
     ).toBeVisible()
+    await expect(
+      sheet.getByText('You keep 97.5% of every tip.', { exact: true })
+    ).toBeVisible()
     await primary.click()
     // No second press: the passkey made the account, the name and the link
     // were kept by it, and the article was published once.
@@ -507,6 +510,21 @@ test.describe('a writer publishes with a passkey, with real sign-up', () => {
     await expect(
       sheet.getByRole('button', { name: /turn on tips/i })
     ).toHaveCount(0)
+    // The Published card: the address and the share actions first, then
+    // tips, then the way to the article.
+    const text = await sheet.innerText()
+    const at = (words: string) => {
+      const i = text.indexOf(words)
+      expect(i, words).toBeGreaterThanOrEqual(0)
+      return i
+    }
+    const order = [
+      at(`/${handle}/`),
+      at('Copy link'),
+      at('Tips are not on for passkey accounts yet.'),
+      at('Go to your article'),
+    ]
+    expect(order).toEqual([...order].sort((a, b) => a - b))
     expect((await myPasskey(page))?.account).not.toBeNull()
     await page.waitForTimeout(600)
     await sheet.getByRole('button', { name: 'Go to your article' }).click()

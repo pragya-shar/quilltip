@@ -3453,6 +3453,37 @@ test.describe('a newcomer publishes with one press', () => {
         'A passkey is your face, fingerprint or screen lock. No password.'
       )
     ).toBeVisible()
+    // The share every writer keeps, signed out too.
+    await expect(
+      sheet.getByText('You keep 97.5% of every tip.', { exact: true })
+    ).toBeVisible()
+    // The passkey first, then I have an account, then email, quiet.
+    expect(
+      await sheet
+        .getByRole('button')
+        .evaluateAll((buttons) =>
+          buttons
+            .map((b) => b.textContent?.trim() ?? '')
+            .filter((t) =>
+              [
+                'Create a passkey and publish',
+                'I have an account',
+                'Use email instead',
+              ].includes(t)
+            )
+        )
+    ).toEqual([
+      'Create a passkey and publish',
+      'I have an account',
+      'Use email instead',
+    ])
+    await expect(
+      sheet.getByRole('button', { name: 'Use email instead', exact: true })
+    ).toHaveAttribute('data-variant', 'quiet')
+    // The line card carries no wordmark.
+    await expect(sheet.getByLabel('The line card')).not.toContainText(
+      'Quilltip'
+    )
     // Both wait for a name.
     const email = sheet.getByRole('button', {
       name: 'Use email instead',
