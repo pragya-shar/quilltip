@@ -1430,13 +1430,6 @@ export function TipBar({
   // without it.
   const dockNote = note ?? (away ? TESTNET_SENTENCE : null)
   const available = reading.available
-  // The receipt says the testnet line itself (components/read/sheets/
-  // Receipt.tsx): while it is open, the dock's keeps its room unseen.
-  const receiptOpen = useSyncExternalStore(
-    sheetStack.subscribe,
-    () => sheetStack.isOpen(RECEIPT_SHEET),
-    () => false
-  )
 
   return (
     // The shell's dock: it reports its height, so toasts sit above the
@@ -1450,11 +1443,11 @@ export function TipBar({
           article (the writer page) its note carries the line. */}
       {article.tippable !== false && !away ? (
         // The system's testnet line (`TestnetNote`'s class), with marks.
-        // Unseen while the receipt is open: the screen carries the line
-        // there, once.
+        // Unseen while the receipt is open (read.css): the screen carries
+        // the line there, once.
         <p
           className="qt-testnet qt-read__testnet-first"
-          {...(notTippable || tip.unavailable === 'own-article' || receiptOpen
+          {...(notTippable || tip.unavailable === 'own-article'
             ? { 'data-unseen': '', 'aria-hidden': true }
             : {})}
         >

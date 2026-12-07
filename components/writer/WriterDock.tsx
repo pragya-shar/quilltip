@@ -24,16 +24,10 @@ function useFirstTipKit(): Kit | undefined {
   const [kit, setKit] = useState<Kit | undefined>()
   useEffect(() => {
     if (process.env.NEXT_PUBLIC_FIRST_TIP !== 'passkey') return
-    let live = true
     import('@/components/read/firstTipKit').then(
-      (module) => {
-        if (live) setKit(() => module.firstTipKit)
-      },
+      (module) => setKit(() => module.firstTipKit),
       () => {}
     )
-    return () => {
-      live = false
-    }
   }, [])
   return kit
 }
