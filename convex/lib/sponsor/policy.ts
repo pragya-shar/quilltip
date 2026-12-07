@@ -57,11 +57,18 @@ export const DEPLOY_RESOURCE_FEE_CAP = BigInt(400_000)
 
 /**
  * The cap for an article's registration on Core (`register_article`, which
- * writes a new persistent entry). NOT YET MEASURED on testnet: set to the
- * cap of a first `open_session`, which also writes a new entry, and to be
- * measured in the next testnet window before the sponsor is switched on.
+ * writes a new persistent entry), with a passkey account as the author.
+ * Measured on testnet (7 December 2026, the v3 Core code, this module's own
+ * prepare and submit): the resource fee of the signed envelope for an
+ * account's first registration was 2,074,327 to 2,075,261 stroops with no
+ * Arweave id and 2,225,992 to 2,225,996 with one; later ones 1,582,293 and
+ * 1,734,326 (charged after the refund: 1,373,027 to 1,801,697). The
+ * recording simulation at prepare says less
+ * (1,805,609 and 1,957,271) because it does not run the passkey's signature
+ * check, so the cap is set from the signed figure, about 35% above it (as
+ * a first `open_session`'s cap is above its figure).
  */
-export const REGISTER_ARTICLE_FEE_CAP = BigInt(2_000_000)
+export const REGISTER_ARTICLE_FEE_CAP = BigInt(3_000_000)
 
 /** A call on Core the sponsor may pay for. Only an article's registration. */
 export type CoreCall = 'register_article'
