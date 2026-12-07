@@ -32,9 +32,12 @@ const positive = (money: { cents: number } | null | undefined) =>
 export function EarningsSection({
   earnings,
   headingLevel,
+  lead = false,
 }: {
   earnings: EarningsView
   headingLevel: 2 | 3
+  /** First in the balance: no rule above it. */
+  lead?: boolean
 }) {
   const source = usePocketSource()
   const withdraw = source.useWithdraw()
@@ -64,7 +67,11 @@ export function EarningsSection({
     !earnings.lagging
   )
     return (
-      <section className="qt-pocket__earn" aria-labelledby="pocket-earnings">
+      <section
+        className="qt-pocket__earn"
+        aria-labelledby="pocket-earnings"
+        data-lead={lead || undefined}
+      >
         {heading}
         <p className="qt-pocket__plain">
           No earnings yet. Tips on your writing show up here, and you keep 97.5%
@@ -78,6 +85,7 @@ export function EarningsSection({
       className="qt-pocket__earn"
       aria-labelledby="pocket-earnings"
       aria-busy={status === 'loading' || undefined}
+      data-lead={lead || undefined}
     >
       {heading}
       {status === 'unavailable' ? (
@@ -121,7 +129,7 @@ export function EarningsSection({
         <p className="qt-pocket__plain">
           {earnings.lagging
             ? 'Some tips are taking longer than usual. They stay On its way until they arrive.'
-            : 'A tip shows here the moment a reader sends it, and usually arrives within a minute.'}
+            : 'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.'}
         </p>
       ) : null}
       {withdraw && available && positive(available) ? (

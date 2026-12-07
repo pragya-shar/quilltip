@@ -30,8 +30,9 @@ import { PRICE_PAUSE_BALANCE_WORDS } from '@/lib/payments/pricePause'
  * the reader's own money, one line says how much of the figure it is.
  *
  * `quiet`: a writer whose tip balance is empty, below their earnings. No
- * figure: one line about adding money, and only one that is true for this
- * account (a passkey account cannot be funded from a wallet).
+ * figure: one line about adding money, only one that is true for this
+ * account (a passkey account cannot be funded from a wallet), and quick
+ * tips, which hold the control that turns a device's quick tips off.
  */
 export function SpendableSection({
   balance,

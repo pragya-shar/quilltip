@@ -150,8 +150,14 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
     earnings.status === 'unavailable' &&
     activity.status === 'unavailable'
   const asOf = balance.asOf ?? null
+  // While a person who writes, or may, waits for either answer, the order
+  // of the two sections is not known: one placeholder holds both, so the
+  // order chosen once both answered is the first one drawn.
+  const answering =
+    isWriter !== false &&
+    (balance.status === 'loading' || earnings.status === 'loading')
   const earningsFirst =
-    isWriter === true && leadsWithEarnings(balance, earnings)
+    !answering && isWriter === true && leadsWithEarnings(balance, earnings)
   return (
     <div className="qt-pocket" data-writer={isWriter || undefined}>
       {down ? (
@@ -175,27 +181,40 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
           Tipping waits until you are back online.
         </Notice>
       ) : null}
-      {earningsFirst ? (
+      {answering ? (
+        // No heading, label or figure that could be wrong, and nothing that
+        // moves once the order is known.
         <>
-          <EarningsSection earnings={earnings} headingLevel={headingLevel} />
+          <MoneyFigure
+            value={null}
+            status="loading"
+            size={isWriter === true ? 'm' : 'xl'}
+          />
+          <div
+            className="qt-pocket__earn-placeholder"
+            aria-busy="true"
+            aria-label="Loading"
+          >
+            <Skeleton shape="block" height="100%" />
+          </div>
+        </>
+      ) : earningsFirst ? (
+        <>
+          <EarningsSection
+            earnings={earnings}
+            headingLevel={headingLevel}
+            lead
+          />
           <SpendableSection balance={balance} compact quiet />
         </>
       ) : (
-        <SpendableSection balance={balance} compact={isWriter === true} />
+        <>
+          <SpendableSection balance={balance} compact={isWriter === true} />
+          {isWriter === true ? (
+            <EarningsSection earnings={earnings} headingLevel={headingLevel} />
+          ) : null}
+        </>
       )}
-      {earningsFirst ? null : isWriter === true ? (
-        <EarningsSection earnings={earnings} headingLevel={headingLevel} />
-      ) : isWriter === null && earnings.status === 'loading' ? (
-        // Not yet known whether this person writes: space held at a fixed
-        // height, with no heading or figures that could be wrong.
-        <div
-          className="qt-pocket__earn-placeholder"
-          aria-busy="true"
-          aria-label="Loading"
-        >
-          <Skeleton shape="block" height="100%" />
-        </div>
-      ) : null}
       <ActivitySection activity={activity} headingLevel={headingLevel} />
       <TestnetNote />
     </div>

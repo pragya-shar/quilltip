@@ -172,7 +172,7 @@ const SCENARIOS: Record<string, Expect> = {
     texts: [
       'Held in Lumens. The dollar figure moves with the price.',
       'Money comes from a Stellar testnet wallet.',
-      'A tip shows here the moment a reader sends it, and usually arrives within a minute.',
+      'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.',
       'Moving earnings out of Quilltip comes later. Until then, they stay yours here.',
       'These are your share. You keep 97.5% of every tip.',
       'Quilltip runs on Stellar testnet. Tips have no cash value.',
@@ -318,7 +318,7 @@ test.describe('a writer with earnings and nothing to tip with', () => {
       )
       const root = page.locator('.qt-pocket:visible')
       const earnings = root.locator('[aria-labelledby="pocket-earnings"]')
-      const spend = root.locator('section[aria-label="Ready to tip"]')
+      const spend = root.locator('section[aria-label="Add money"]')
       await expect(earnings).toBeVisible()
       // The earnings come first: no reader's "$0.00 Ready to tip" above them.
       const order = await earnings.evaluate(
@@ -333,7 +333,7 @@ test.describe('a writer with earnings and nothing to tip with', () => {
       await expect(root).not.toContainText('Stellar testnet wallet.')
       await expect(digits(root, 'Arrived')).toHaveText('$0.6825')
       await expect(root).toContainText(
-        'A tip shows here the moment a reader sends it, and usually arrives within a minute.'
+        'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.'
       )
       await expect(root).toContainText(
         'Moving earnings out of Quilltip comes later. Until then, they stay yours here.'
