@@ -5,6 +5,7 @@ import { useQuery } from 'convex/react'
 import { Button } from '@/system/components/Button'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
+import type { RegistrationState } from '@/lib/drafts/tipsRegistrar'
 import {
   ACCOUNT_SLOW_MS,
   passkeyTipsView,
@@ -28,8 +29,11 @@ export function PasskeyTips({
   title,
   stage,
   retryAccount,
+  registration,
 }: {
   articleId: string
+  /** The article's registration state, as the Tips step reads it. */
+  registration: RegistrationState | null | undefined
   title: string
   stage: PasskeyStage
   retryAccount: () => Promise<boolean>
@@ -81,6 +85,7 @@ export function PasskeyTips({
   const view = passkeyTipsView({
     stage,
     availability,
+    registration,
     tips: tips.state,
     title,
     slow,

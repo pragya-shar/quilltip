@@ -30,12 +30,11 @@ import {
   type JustPublishedLine,
 } from '@/lib/drafts/justPublished'
 import { firstFullSentence } from '@/lib/drafts/shareLine'
+import { tipsRowWords } from '@/lib/drafts/tipsRow'
 import {
-  SIGNED_OUT_TIPS,
-  tipsBeforePublishing,
-} from '@/lib/drafts/tipsRegistrar'
-import { WRITER_SHARE } from '@/lib/drafts/writerShare'
-import { useMyPasskeyAccount } from '@/hooks/write/passkeyTips'
+  useMyPasskeyAccount,
+  useWriterPasskeyAvailability,
+} from '@/hooks/write/passkeyTips'
 import type { PasskeyPublishHooks } from '@/hooks/write/usePasskeyPublish'
 import { publishWhenSaved, retryBase } from '@/lib/drafts/publishWhenSaved'
 import type { DraftSession } from '@/lib/drafts/session'
@@ -133,26 +132,19 @@ export function usePublish(props: PublishProps) {
     api.publishing.registrationState,
     serverId ? { articleId: serverId as Id<'articles'> } : 'skip'
   )
-  // Signed out, the account is not known yet, and whether this deployment
-  // takes tips is said with the account's state: no promise until then.
   const signedOut = user === null
-  // A passkey writer turns tips on with the passkey after publishing; the
-  // sheet says the one line true either way (design: Publish keeps it).
+  // The share is said only where this person can turn tips on here
+  // (lib/drafts/tipsRow.ts).
   const passkey = useMyPasskeyAccount()
-  const passkeyWriter =
-    passkey.stage === 'setting-up' ||
-    passkey.stage === 'ready' ||
-    passkey.stage === 'failed'
-  const tipsWords = signedOut
-    ? SIGNED_OUT_TIPS
-    : passkey.stage === undefined
-      ? undefined
-      : passkeyWriter
-        ? `You keep ${WRITER_SHARE} of every tip.`
-        : tipsBeforePublishing(
-            serverId ? registration : undefined,
-            link === undefined ? undefined : link?.state === 'verified'
-          )
+  const availability = useWriterPasskeyAvailability()
+  const tipsWords = tipsRowWords({
+    signedOut,
+    passkey: passkey.stage,
+    registration: serverId ? registration : undefined,
+    addressConfirmed:
+      link === undefined ? undefined : link?.state === 'verified',
+    passkeyTurnOnTips: availability?.turnOnTips,
+  })
   // What an earlier editor set on the draft, which Write does not edit: a
   // cover image and tags, both kept unless the writer removes them here.
   const row = useQuery(

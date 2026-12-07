@@ -7,16 +7,20 @@ import { describe, expect, it } from 'vitest'
 import {
   PASSKEY_TIPS_WORDS as W,
   passkeyTipsView,
+  slowWords,
   type TurnOnTipsState,
 } from '@/lib/drafts/passkeyTips'
+import { TIPS_NOT_HERE_STEP } from '@/lib/drafts/tipsRegistrar'
 
 const on = { registration: true, turnOnTips: true }
 const view = (input: Partial<Parameters<typeof passkeyTipsView>[0]> = {}) =>
   passkeyTipsView({
     stage: 'ready',
     availability: on,
+    registration: { state: 'not_registered', published: true, next: 'turn_on' },
     tips: 'ready',
     title: 'The shelf',
+    network: 'Stellar testnet',
     ...input,
   })
 
@@ -37,6 +41,24 @@ describe('whose block it is', () => {
       action: null,
       busy: false,
     })
+    expect(view({ registration: undefined })).toEqual({
+      words: null,
+      action: null,
+      busy: false,
+    })
+  })
+
+  it('where tips are not available at all: said first, with no share and no button', () => {
+    for (const stage of ['setting-up', 'ready', 'failed'] as const)
+      for (const turnOnTips of [true, false])
+        expect(
+          view({
+            stage,
+            availability: { registration: true, turnOnTips },
+            registration: { state: 'unavailable', published: true },
+          })
+        ).toEqual({ words: TIPS_NOT_HERE_STEP, action: null, busy: false })
+    expect(TIPS_NOT_HERE_STEP).not.toMatch(/%|you keep/i)
   })
 
   it('where passkey writers cannot turn tips on yet: one line, no button', () => {
@@ -44,8 +66,8 @@ describe('whose block it is', () => {
       expect(
         view({ stage, availability: { registration: true, turnOnTips: false } })
       ).toEqual({
-        words:
-          'Tips are not on for passkey accounts yet. When they are, you keep 97.5% of every tip.',
+        // No share: nothing here lets this writer have one yet.
+        words: 'Tips are not on for passkey accounts yet.',
         action: null,
         busy: false,
       })
@@ -59,7 +81,9 @@ describe('the account', () => {
       action: { kind: 'turn-on', label: 'Turn on tips', waits: true },
       busy: false,
     })
-    expect(view({ stage: 'setting-up', slow: true })!.words).toBe(W.slow)
+    expect(view({ stage: 'setting-up', slow: true })!.words).toBe(
+      slowWords('Stellar testnet')
+    )
   })
 
   it('did not open: Try again, and once refused, no button', () => {
@@ -105,6 +129,16 @@ describe('turning tips on', () => {
     })
   })
 
+  it('names the configured network, never a fixed one', () => {
+    const mainnet = { network: 'Stellar mainnet' }
+    expect(view({ ...mainnet, tips: 'approving' })!.words).toContain(
+      'for tips. Stellar mainnet. No money moves.'
+    )
+    expect(view({ ...mainnet, stage: 'setting-up', slow: true })!.words).toBe(
+      'Stellar mainnet is slower than usual. Your article is live; tips can wait.'
+    )
+  })
+
   it('sent: checking until the network confirms; On only then', () => {
     expect(by('sending')!.words).toBe(W.checking)
     expect(by('confirming')!.words).toBe(W.checking)
@@ -131,7 +165,12 @@ describe('turning tips on', () => {
       action: { kind: 'reload', label: 'Reload' },
       busy: false,
     })
-    for (const words of [W.refused, W.failed, W.didNotOpen, W.slow])
+    for (const words of [
+      W.refused,
+      W.failed,
+      W.didNotOpen,
+      slowWords('Stellar testnet'),
+    ])
       expect(words).toMatch(/published|live/)
   })
 

@@ -491,12 +491,19 @@ test.describe('a writer publishes with a passkey, with real sign-up', () => {
     expect(count('handles:keepFirstProfile')).toBe(1)
     expect(count('write:publish')).toBe(1)
     // A passkey writer is not sent to a wallet: until passkey accounts can
-    // turn tips on here, the block says so and offers no button.
+    // turn tips on here, the block says so, offers no button and promises
+    // no share. Where tips are off on this backend, that line wins.
     await expect(
-      sheet.getByText(
-        'Tips are not on for passkey accounts yet. When they are, you keep 97.5% of every tip.'
-      )
+      sheet
+        .getByText('Tips are not on for passkey accounts yet.', { exact: true })
+        .or(
+          sheet.getByText(
+            'Readers can read this article and keep its lines. Tips are not available on Quilltip right now.',
+            { exact: true }
+          )
+        )
     ).toBeVisible()
+    await expect(sheet.getByText(/97\.5%/)).toHaveCount(0)
     await expect(
       sheet.getByRole('button', { name: /turn on tips/i })
     ).toHaveCount(0)

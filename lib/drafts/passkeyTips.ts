@@ -6,6 +6,11 @@
  * A writer with no passkey, or with a sign-in-only passkey because they
  * have a wallet, is not this block's (null): the wallet's tips step applies.
  */
+import {
+  TIPS_NOT_HERE_STEP,
+  stellarNetworkName,
+  type RegistrationState,
+} from './tipsRegistrar'
 import { WRITER_SHARE } from './writerShare'
 
 /** `myPasskey.account.stage`, with 'none' (no passkey) and 'wallet' (a
@@ -47,13 +52,12 @@ export type PasskeyTipsView = {
   busy: boolean
 }
 
-/** Past this, an opening account is said to be slow (design: 10 s). */
+/** Past this, an opening account is said to be slow. */
 export const ACCOUNT_SLOW_MS = 10_000
 
 export const PASSKEY_TIPS_WORDS = {
-  interim: `Tips are not on for passkey accounts yet. When they are, you keep ${WRITER_SHARE} of every tip.`,
+  interim: 'Tips are not on for passkey accounts yet.',
   opening: 'Your account is opening. Tips can be turned on in a moment.',
-  slow: 'Stellar testnet is slower than usual. Your article is live; tips can wait.',
   didNotOpen: 'Your account did not open. Your article is live; tips can wait.',
   later: 'Try again later. Your article stays published.',
   off: 'Tips are off for this article until you turn them on.',
@@ -67,8 +71,12 @@ export const PASSKEY_TIPS_WORDS = {
     'This article changed since it was published here. Reload it, then turn on tips.',
 } as const
 
-const approving = (title: string) =>
-  `Turning on tips. Your passkey approves one thing: register “${title.trim() || 'Untitled'}” for tips. Stellar testnet. No money moves.`
+/** The configured network is slower than usual. */
+export const slowWords = (network: string) =>
+  `${network} is slower than usual. Your article is live; tips can wait.`
+
+const approving = (title: string, network: string) =>
+  `Turning on tips. Your passkey approves one thing: register “${title.trim() || 'Untitled'}” for tips. ${network}. No money moves.`
 
 /**
  * What the block shows, or null when the wallet's tips step applies.
@@ -78,16 +86,28 @@ const approving = (title: string) =>
 export function passkeyTipsView(input: {
   stage: PasskeyStage | undefined
   availability: PasskeyAvailability | undefined
+  /** The article's registration state (`publishing.registrationState`). */
+  registration: RegistrationState | null | undefined
   tips: TurnOnTipsState
   title: string
   slow?: boolean
   retryRefused?: boolean
+  /** The configured network's name (`stellarNetworkName`). */
+  network?: string
 }): PasskeyTipsView | null {
   const { stage, availability, tips } = input
+  const network = input.network ?? stellarNetworkName()
   if (stage === 'none' || stage === 'wallet') return null
-  // Either still loading: draw neither the block nor the wallet's step.
-  if (stage === undefined || availability === undefined)
+  // Still loading: draw neither the block nor the wallet's step.
+  if (
+    stage === undefined ||
+    availability === undefined ||
+    input.registration === undefined
+  )
     return { words: null, action: null, busy: false }
+  // Tips cannot be had here at all: said first, with no share.
+  if (input.registration?.state === 'unavailable')
+    return { words: TIPS_NOT_HERE_STEP, action: null, busy: false }
   if (!availability.turnOnTips)
     return { words: PASSKEY_TIPS_WORDS.interim, action: null, busy: false }
   const turnOn = (
@@ -100,7 +120,7 @@ export function passkeyTipsView(input: {
   })
   if (stage === 'setting-up')
     return {
-      words: input.slow ? PASSKEY_TIPS_WORDS.slow : PASSKEY_TIPS_WORDS.opening,
+      words: input.slow ? slowWords(network) : PASSKEY_TIPS_WORDS.opening,
       action: turnOn(true),
       busy: false,
     }
@@ -128,7 +148,11 @@ export function passkeyTipsView(input: {
         busy: false,
       }
     case 'approving':
-      return { words: approving(input.title), action: null, busy: true }
+      return {
+        words: approving(input.title, network),
+        action: null,
+        busy: true,
+      }
     case 'sending':
     case 'confirming':
       return { words: PASSKEY_TIPS_WORDS.checking, action: null, busy: true }

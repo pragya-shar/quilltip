@@ -209,6 +209,7 @@ export function TipsStep({
       {passkey.stage === undefined ? null : passkeyWriter ? (
         <PasskeyTips
           articleId={articleId}
+          registration={registration}
           title={title}
           stage={passkey.stage}
           retryAccount={passkey.retry}
