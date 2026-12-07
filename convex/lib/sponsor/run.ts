@@ -16,18 +16,17 @@ import {
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import {
-  RESOURCE_FEE_CAP,
-  DEPLOY_RESOURCE_FEE_CAP,
-  SIGNATURE_EXPIRY_LEDGERS,
-  balanceCallArgs,
   checkDeployPayload,
-  checkRecordedAuth,
+  checkRecordedAuthFor,
   checkResourceFee,
   checkSignedMatchesPrepared,
+  DEPLOY_RESOURCE_FEE_CAP,
+  feeCap,
   refuse,
-  type BalanceCallSpec,
+  SIGNATURE_EXPIRY_LEDGERS,
+  sponsoredCallArgs,
   type SponsorConfig,
-  type SponsoredCall,
+  type SponsoredCallSpec,
 } from './policy'
 
 /** The RPC calls the sponsor uses: a real `rpc.Server` or a test fake. */
@@ -302,13 +301,16 @@ export type PreparedEntries = {
   maxTime: number
 }
 
-/** Simulates a balance call in recording mode and checks the auth it asks for. */
+/**
+ * Simulates a sponsored call (a balance call or an article's registration)
+ * in recording mode and checks the auth it asks for.
+ */
 export async function runPrepare(
   d: SponsorDeps,
-  spec: BalanceCallSpec,
+  spec: SponsoredCallSpec,
   now: number
 ): Promise<PreparedEntries> {
-  const built = balanceCallArgs(spec)
+  const built = sponsoredCallArgs(spec)
   await checkFloor(d)
   await checkReaderAccount(d, spec.reader)
   const maxTime = Math.floor(now / 1000) + 300
@@ -317,7 +319,7 @@ export async function runPrepare(
     await buildTx(d, Operation.invokeContractFunction(built), maxTime)
   )
   const auth = sim.result?.auth ?? []
-  const { contexts } = checkRecordedAuth(auth, spec)
+  const { contexts } = checkRecordedAuthFor(auth, spec)
   const resourceFee = BigInt(sim.minResourceFee)
   checkResourceFee(spec.call, resourceFee)
   return {
@@ -333,7 +335,7 @@ export async function runPrepare(
 /** Submits the prepared call with the signed entries, as source and fee payer. */
 export async function runSubmit(
   d: SponsorDeps,
-  spec: BalanceCallSpec,
+  spec: SponsoredCallSpec,
   prepared: string[],
   signedEntries: string[],
   maxExpiration: number,
@@ -344,7 +346,7 @@ export async function runSubmit(
     signedEntries,
     maxExpiration
   )
-  const built = balanceCallArgs(spec)
+  const built = sponsoredCallArgs(spec)
   await checkFloor(d)
   const tx = await buildTx(
     d,
@@ -353,13 +355,7 @@ export async function runSubmit(
   )
   const sim = await simulate(d, tx)
   checkResourceFee(spec.call, BigInt(sim.minResourceFee))
-  return signSendConfirm(
-    d,
-    tx,
-    sim,
-    RESOURCE_FEE_CAP[spec.call as SponsoredCall],
-    hooks
-  )
+  return signSendConfirm(d, tx, sim, feeCap(spec.call), hooks)
 }
 
 /**

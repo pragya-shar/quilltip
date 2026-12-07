@@ -20,6 +20,8 @@ const UNKNOWN = 'That did not go through.'
 /** Codes whose sentence the client sees; everything else is logged only. */
 const SENTENCE: Record<string, string> = {
   SPONSOR_DISABLED: PAUSED,
+  CHAIN_V2_DISABLED: PAUSED,
+  CHAIN_CONFIG_MISSING: PAUSED,
   SPONSOR_CONFIG_INVALID: PAUSED,
   CHAIN_CONFIG_INVALID: PAUSED,
   SPONSOR_UNAVAILABLE: PAUSED,
@@ -40,10 +42,26 @@ const SENTENCE: Record<string, string> = {
 }
 
 /**
+ * An article registration's refusals from its store mutation
+ * (`sponsorStore.reserveRegistration`, `chain/articles.passkeyAuthorContext`):
+ * fixed sentences written for the client.
+ */
+export const ARTICLE_STORE_CODES = [
+  'NOT_FOUND',
+  'NOT_AUTHOR',
+  'NOT_PUBLISHED',
+  'ARTICLE_CHANGED',
+  'REGISTERED_ELSEWHERE',
+  'REGISTRATION_PENDING',
+  'CONTENT_UNANCHORED',
+] as const
+
+/**
  * Store refusals: their messages are written for the client already. All are
  * fixed except `SPONSOR_RATE_LIMITED`, which carries the minutes to wait.
  */
-const STORE_CODES = new Set([
+const STORE_CODES = new Set<string>([
+  ...ARTICLE_STORE_CODES,
   'NOT_SIGNED_IN',
   'SPONSOR_BUDGET_REACHED',
   'SPONSOR_RATE_LIMITED',

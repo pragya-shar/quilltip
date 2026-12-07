@@ -5,12 +5,15 @@
  *
  * The sponsor is the transaction source and fee payer for calls that a
  * passkey account (a contract address) authorizes with its own signature. It
- * is never a signer on a reader's account. It pays for two things only:
+ * is never a signer on a reader's account. It pays for three things only:
  * 1. a balance call on the configured Tab for the caller's own passkey
  *    account (`balanceCallArgs` builds it; nothing comes from a client);
  * 2. the birth of a passkey account: the sponsor's own creation (it is the
  *    deployer) of the allowlisted account WASM, with the allowlisted verifier
- *    and the verified passkey as its only signer (`checkDeployPayload`).
+ *    and the verified passkey as its only signer (`checkDeployPayload`);
+ * 3. the registration of the caller's own published article on Core, with
+ *    the caller's deployed passkey account as author and no shares
+ *    (`coreCallArgs`; every value is the server's own).
  */
 import {
   Address,
@@ -53,14 +56,32 @@ export const RESOURCE_FEE_CAP: Record<SponsoredCall, bigint> = {
 export const DEPLOY_RESOURCE_FEE_CAP = BigInt(400_000)
 
 /**
+ * The cap for an article's registration on Core (`register_article`, which
+ * writes a new persistent entry). NOT YET MEASURED on testnet: set to the
+ * cap of a first `open_session`, which also writes a new entry, and to be
+ * measured in the next testnet window before the sponsor is switched on.
+ */
+export const REGISTER_ARTICLE_FEE_CAP = BigInt(2_000_000)
+
+/** A call on Core the sponsor may pay for. Only an article's registration. */
+export type CoreCall = 'register_article'
+
+/**
  * What a request commits against the day's budget until its result is known:
  * the most its envelope may cost (the resource cap plus the inclusion fee),
  * never the smaller simulated fee.
  */
-export function commitStroops(call: SponsoredCall | 'deploy'): bigint {
-  const cap =
-    call === 'deploy' ? DEPLOY_RESOURCE_FEE_CAP : RESOURCE_FEE_CAP[call]
-  return cap + BigInt(BASE_FEE)
+export function commitStroops(
+  call: SponsoredCall | CoreCall | 'deploy'
+): bigint {
+  return feeCap(call) + BigInt(BASE_FEE)
+}
+
+/** The resource fee cap of a call kind. */
+export function feeCap(call: SponsoredCall | CoreCall | 'deploy'): bigint {
+  if (call === 'deploy') return DEPLOY_RESOURCE_FEE_CAP
+  if (call === 'register_article') return REGISTER_ARTICLE_FEE_CAP
+  return RESOURCE_FEE_CAP[call]
 }
 
 /** A readiness result counts for this long; older reads as not checked. */
@@ -72,9 +93,18 @@ export const READINESS_LEASE_MS = 30_000
 export const REQUEST_TTL_MS = 5 * 60_000
 /** Signatures must expire no later than the prepared ledger plus this. */
 export const SIGNATURE_EXPIRY_LEDGERS = 120
-/** Sponsored balance calls per user. */
+/** Sponsored calls per user (balance calls and article registrations). */
 export const PER_USER_PER_HOUR = 6
 export const PER_USER_PER_DAY = 20
+/** Article registrations per writer, on top of the per-user limits. */
+export const REGISTRATIONS_PER_HOUR = 5
+export const REGISTRATIONS_PER_DAY = 20
+/**
+ * Prepares that replace the writer's own unclaimed prepare for the same
+ * article (a cancelled prompt, a held request running out). They cost the
+ * sponsor a simulation and no fee, so they count apart.
+ */
+export const REPREPARES_PER_HOUR = 30
 /** Default fee budget per UTC day for all users, in stroops (2,000 XLM). */
 export const DEFAULT_DAILY_BUDGET_STROOPS = BigInt(20_000_000_000)
 /** Default floor: below this the sponsor refuses and logs an alert (100 XLM). */
@@ -458,11 +488,10 @@ export function checkSignedMatchesPrepared(
 }
 
 export function checkResourceFee(
-  call: SponsoredCall | 'deploy',
+  call: SponsoredCall | CoreCall | 'deploy',
   resourceFee: bigint
 ): void {
-  const cap =
-    call === 'deploy' ? DEPLOY_RESOURCE_FEE_CAP : RESOURCE_FEE_CAP[call]
+  const cap = feeCap(call)
   if (resourceFee > cap) {
     refuse(
       'SPONSOR_FEE_OVER_CAP',
@@ -634,4 +663,128 @@ export function checkDeployPayload(args: {
     refuse('SPONSOR_DEPLOY_REFUSED', 'The deployer authorized something else.')
   }
   return { func, auth }
+}
+
+// ----- An article's registration on Core -----
+
+/**
+ * An article's registration for tips, paid by the sponsor. Every value comes
+ * from the server (the article's anchor and the author's deployed passkey
+ * account); shares are always none for a passkey writer.
+ */
+export type CoreCallSpec = {
+  call: CoreCall
+  coreContractId: string
+  /** The author's own deployed passkey account (C…), the one signer. */
+  reader: string
+  /** `article_ref`, 32 bytes hex. */
+  articleRef: string
+  /** `content_hash`, 32 bytes hex. */
+  contentHash: string
+  /** `arweave_id`, 32 bytes hex, or null. */
+  arweaveId: string | null
+}
+
+/** A call the sponsor runs: a balance call or an article's registration. */
+export type SponsoredCallSpec = BalanceCallSpec | CoreCallSpec
+
+const HEX32 = /^[0-9a-f]{64}$/
+
+/** Refuses a registration spec that is not exactly the allowed shape. */
+export function checkCoreSpec(spec: CoreCallSpec): void {
+  if (spec.call !== 'register_article') {
+    refuse('SPONSOR_INVALID', 'Unknown call.')
+  }
+  if (
+    !StrKey.isValidContract(spec.coreContractId) ||
+    !StrKey.isValidContract(spec.reader) ||
+    !HEX32.test(spec.articleRef) ||
+    !HEX32.test(spec.contentHash) ||
+    (spec.arweaveId !== null && !HEX32.test(spec.arweaveId))
+  ) {
+    refuse('SPONSOR_INVALID', 'Invalid registration.')
+  }
+}
+
+/** The Core call for a registration: no shares, ever. */
+export function coreCallArgs(spec: CoreCallSpec): {
+  contract: string
+  function: CoreCall
+  args: xdr.ScVal[]
+} {
+  checkCoreSpec(spec)
+  return {
+    contract: spec.coreContractId,
+    function: 'register_article',
+    args: [
+      addr(spec.reader),
+      bytes32(spec.articleRef),
+      bytes32(spec.contentHash),
+      spec.arweaveId === null ? xdr.ScVal.scvVoid() : bytes32(spec.arweaveId),
+      xdr.ScVal.scvVec([]),
+    ],
+  }
+}
+
+/** The contract call for any sponsored spec. */
+export function sponsoredCallArgs(spec: SponsoredCallSpec): {
+  contract: string
+  function: string
+  args: xdr.ScVal[]
+} {
+  return spec.call === 'register_article'
+    ? coreCallArgs(spec)
+    : balanceCallArgs(spec)
+}
+
+/**
+ * The auth a registration may ask for: one entry, for the author, whose root
+ * is exactly the built call, with nothing nested.
+ */
+export function checkRecordedCoreAuth(
+  entries: xdr.SorobanAuthorizationEntry[],
+  spec: CoreCallSpec
+): { contexts: number } {
+  if (entries.length !== 1) {
+    refuse(
+      'SPONSOR_AUTH_REFUSED',
+      `Expected one auth entry, got ${entries.length}.`
+    )
+  }
+  const entry = entries[0]!
+  const creds = addressCredentials(entry)
+  if (!creds) {
+    refuse(
+      'SPONSOR_AUTH_REFUSED',
+      'Source-account credentials are never sponsored.'
+    )
+  }
+  if (Address.fromScAddress(creds.address).toString() !== spec.reader) {
+    refuse('SPONSOR_AUTH_REFUSED', 'The auth entry is for another address.')
+  }
+  const built = coreCallArgs(spec)
+  const root = entry.rootInvocation
+  if (
+    b64(root.function) !==
+    b64(contractFn(built.contract, built.function, built.args))
+  ) {
+    refuse(
+      'SPONSOR_AUTH_REFUSED',
+      'The authorized call is not the one prepared.'
+    )
+  }
+  if (root.subInvocations.length !== 0) {
+    refuse('SPONSOR_AUTH_REFUSED', 'Unexpected nested call.')
+  }
+  return { contexts: 1 }
+}
+
+/** The recorded-auth check for any sponsored spec. */
+export function checkRecordedAuthFor(
+  entries: xdr.SorobanAuthorizationEntry[],
+  spec: SponsoredCallSpec
+): { contexts: number } {
+  return spec.call === 'register_article'
+    ? checkRecordedCoreAuth(entries, spec)
+    : checkRecordedAuth(entries, spec)
 }
