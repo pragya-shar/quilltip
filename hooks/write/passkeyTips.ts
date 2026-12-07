@@ -11,6 +11,7 @@ import { useCallback, useMemo } from 'react'
 import { useMutation, useQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
+import { useQueryState } from '@/lib/convex/useQueryState'
 import { buildTipsChain } from '@/lib/passkey/tipsChain'
 import type { TurnOnTipsServer } from '@/lib/passkey/turnOnTips'
 import {
@@ -91,7 +92,7 @@ function useTurnOnTipsServer(): TurnOnTipsServer | null {
  * Turning tips on with the writer's passkey (`hooks/passkey/useTurnOnTips`).
  * The page checks and signs the registration itself: the writer's account
  * and passkey, the build's chain and RPC, the server's two calls, and the
- * network's confirmation (the article's registration state). Until every
+ * network's confirmation (`chain.articles.getRegistration`). Until every
  * part is here the request stays 'idle' and nothing loads. `run` is called
  * from the tap itself and does nothing unless `state` is 'ready'.
  */
@@ -102,11 +103,15 @@ export function useTurnOnTips(article: TipsArticle | null): {
 } {
   const account = useWriterPasskey()
   const server = useTurnOnTipsServer()
-  const registration = useQuery(
-    api.publishing.registrationState,
+  // "On" is the indexer's confirmation from Core's event. Read without
+  // throwing: a deployment without the chain's settings answers an error.
+  const registration = useQueryState(
+    api.chain.articles.getRegistration,
     article ? { articleId: article.id as Id<'articles'> } : 'skip'
   )
-  const registered = registration?.state === 'registered'
+  const registered =
+    registration.status === 'success' &&
+    registration.data?.registration?.status === 'REGISTERED'
   const wiring = useMemo<TurnOnTipsWiring>(
     () => ({
       account,

@@ -558,6 +558,39 @@ describe('turning tips on with a passkey', () => {
     expect(w.tips.state()).toBe('on')
   })
 
+  it("the server's codes: a changed article, an earlier send, a send whose result is not known", async () => {
+    const refusal = (code: string) =>
+      Object.assign(new Error(code), { data: { code, message: code } })
+    const changed = await world()
+    changed.prepare.mockRejectedValueOnce(refusal('ARTICLE_CHANGED'))
+    changed.tips.show(published)
+    await reach(changed, 'changed')
+    changed.tips.run()
+    expect(changed.a.get).not.toHaveBeenCalled()
+
+    const pending = await world()
+    pending.prepare.mockRejectedValueOnce(refusal('REGISTRATION_PENDING'))
+    pending.tips.show(published)
+    await reach(pending, 'confirming')
+    expect(pending.a.get).not.toHaveBeenCalled()
+    pending.tips.confirmed()
+    expect(pending.tips.state()).toBe('on')
+
+    const unknown = await world()
+    unknown.submit.mockRejectedValueOnce(refusal('SPONSOR_PENDING'))
+    unknown.tips.show(published)
+    await reach(unknown, 'ready')
+    unknown.tips.run()
+    await reach(unknown, 'confirming')
+
+    const refused = await world()
+    refused.submit.mockRejectedValueOnce(refusal('SPONSOR_EXPIRED'))
+    refused.tips.show(published)
+    await reach(refused, 'ready')
+    refused.tips.run()
+    await reach(refused, 'failed')
+  })
+
   it('fails when the network does not confirm within its time', async () => {
     const codes: string[] = []
     const w = await world({ log: (code) => codes.push(code) })

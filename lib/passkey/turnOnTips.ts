@@ -123,6 +123,16 @@ export type TurnOnTips = {
   dispose(): void
 }
 
+/**
+ * The code a server refusal carries (a `ConvexError`'s `data.code`, or a
+ * `code` of its own); null for anything else, such as a lost connection.
+ */
+export function serverCode(error: unknown): string | null {
+  const e = error as { data?: { code?: unknown }; code?: unknown } | null
+  const code = e?.data?.code ?? e?.code
+  return typeof code === 'string' ? code : null
+}
+
 /** How long the network has to confirm a sent registration. */
 export const CONFIRM_WITHIN_MS = 5 * 60_000
 /** A held request is dropped this long before it would be refused as stale. */
@@ -187,6 +197,17 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
       timer = null
       fn()
     }, ms)
+  }
+
+  /** Sent, or maybe sent: "on" comes only from the network's confirmation. */
+  const awaitConfirmation = () => {
+    set('confirming')
+    later(CONFIRM_WITHIN_MS, () => {
+      if (state === 'confirming') {
+        log('NOT_CONFIRMED')
+        set('failed')
+      }
+    })
   }
 
   /** The bound the signer will use, from the page's own fresh reading. */
@@ -256,10 +277,15 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
           contentHash,
           arweaveId,
         })
-      } catch {
+      } catch (error) {
         if (mine !== generation) return
-        log('PREPARE_FAILED')
-        set('failed')
+        const code = serverCode(error)
+        log(code ?? 'PREPARE_FAILED')
+        // The server's own anchor is another version than the page's.
+        if (code === 'ARTICLE_CHANGED') set('changed')
+        // An earlier send for this article may still land.
+        else if (code === 'REGISTRATION_PENDING') awaitConfirmation()
+        else set('failed')
         return
       }
       if (mine !== generation) return
@@ -409,18 +435,15 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
           .then(
             () => {
               if (mine !== generation) return
-              set('confirming')
-              later(CONFIRM_WITHIN_MS, () => {
-                if (state === 'confirming') {
-                  log('NOT_CONFIRMED')
-                  set('failed')
-                }
-              })
+              awaitConfirmation()
             },
-            () => {
+            (error: unknown) => {
               if (mine !== generation) return
-              log('SUBMIT_FAILED')
-              set('failed')
+              const code = serverCode(error)
+              log(code ?? 'SUBMIT_FAILED')
+              // Signed and maybe sent: never "nothing was sent".
+              if (code === 'SPONSOR_PENDING') awaitConfirmation()
+              else set('failed')
             }
           )
       },
