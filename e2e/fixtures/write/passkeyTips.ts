@@ -6,7 +6,7 @@
  * the turning-on request are played here and driven by the tests:
  * - availability: cookie `qt_passkey_tips` = `on` | `off` (default) |
  *   `loading`;
- * - the request: `window.__turnOnTips` = { state, runs, retries, reloads };
+ * - the request: `window.__turnOnTips` = { state, runs, retries };
  *   a test sets `state` with `window.__setTurnOnTips(state)`.
  */
 import { useSyncExternalStore } from 'react'
@@ -21,7 +21,6 @@ type Store = {
   state: TurnOnTipsState
   runs: number
   retries: number
-  reloads: number
   article: unknown
 }
 const w = window as unknown as {
@@ -32,7 +31,6 @@ const store: Store = (w.__turnOnTips ??= {
   state: 'ready',
   runs: 0,
   retries: 0,
-  reloads: 0,
   article: null,
 })
 const listeners = new Set<() => void>()
@@ -70,9 +68,6 @@ export function useTurnOnTips(article: unknown) {
     retry: () => {
       store.retries++
       w.__setTurnOnTips!('checking')
-    },
-    reload: () => {
-      store.reloads++
     },
   }
 }

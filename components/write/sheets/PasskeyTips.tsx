@@ -104,9 +104,6 @@ export function PasskeyTips({
       case 'retry':
         tips.retry()
         return
-      case 'reload':
-        tips.reload()
-        return
       case 'retry-account':
         if (retrying) return
         setRetrying(true)

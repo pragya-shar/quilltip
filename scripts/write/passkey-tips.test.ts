@@ -162,7 +162,7 @@ describe('turning tips on', () => {
     })
     expect(by('changed')).toEqual({
       words: W.changed,
-      action: { kind: 'reload', label: 'Reload' },
+      action: { kind: 'retry', label: 'Try again' },
       busy: false,
     })
     for (const words of [

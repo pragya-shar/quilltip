@@ -42,7 +42,6 @@ export function useTurnOnTips(
   state: TurnOnTipsState
   run: () => void
   retry: () => void
-  reload: () => void
 } {
   const { account, chain, rpcUrl, server, registered } = wiring
   const wired = Boolean(article && account && chain && rpcUrl && server)
@@ -108,6 +107,5 @@ export function useTurnOnTips(
 
   const run = useCallback(() => controller.current?.run(), [])
   const retry = useCallback(() => controller.current?.retry(), [])
-  const reload = useCallback(() => window.location.reload(), [])
-  return { state, run, retry, reload }
+  return { state, run, retry }
 }

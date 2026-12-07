@@ -42,7 +42,6 @@ export type PasskeyTipsAction =
   | { kind: 'turn-on'; label: string; waits: boolean }
   | { kind: 'retry'; label: string }
   | { kind: 'retry-account'; label: string }
-  | { kind: 'reload'; label: string }
 
 export type PasskeyTipsView = {
   /** Null: draw nothing yet (still loading). */
@@ -67,8 +66,7 @@ export const PASSKEY_TIPS_WORDS = {
     'Tips are still off. Nothing was approved. Your article stays published.',
   failed:
     'Tips are still off. The network did not confirm it, and nothing changed. Your article stays published.',
-  changed:
-    'This article changed since it was published here. Reload it, then turn on tips.',
+  changed: 'This article changed, so nothing was approved. Try again.',
 } as const
 
 /** The configured network is slower than usual. */
@@ -173,7 +171,7 @@ export function passkeyTipsView(input: {
     case 'changed':
       return {
         words: PASSKEY_TIPS_WORDS.changed,
-        action: { kind: 'reload', label: 'Reload' },
+        action: { kind: 'retry', label: 'Try again' },
         busy: false,
       }
   }

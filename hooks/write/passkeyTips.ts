@@ -89,7 +89,6 @@ export function useTurnOnTips(article: TipsArticle | null): {
   state: TurnOnTipsState
   run: () => void
   retry: () => void
-  reload: () => void
 } {
   return useTurnOnTipsWith(article, NO_WIRING)
 }

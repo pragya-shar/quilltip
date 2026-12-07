@@ -381,6 +381,19 @@ describe('turning tips on with a passkey', () => {
     expect(w.a.get).not.toHaveBeenCalled()
   })
 
+  it('after a change, Try again checks the article on screen again, with no reload', async () => {
+    const w = await world()
+    const stale = await own({ ...published, title: 'An older title' })
+    w.forge(() => ({ contentHash: stale.contentHash, entryValues: stale }))
+    w.tips.show(published)
+    await reach(w, 'changed')
+    w.forge(null)
+    w.tips.retry()
+    await reach(w, 'ready')
+    expect(w.prepare).toHaveBeenCalledTimes(2)
+    expect(w.a.get).not.toHaveBeenCalled()
+  })
+
   it('says the article changed when the entry carries other values than its answer', async () => {
     const w = await world()
     const stale = await own({ ...published, title: 'An older title' })

@@ -461,7 +461,14 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
     run,
     retry() {
       if (disposed) return
-      if (state === 'refused' || state === 'failed' || state === 'idle') {
+      // 'changed': the page shows the article live, so a new check is
+      // made against the version on screen now.
+      if (
+        state === 'refused' ||
+        state === 'failed' ||
+        state === 'changed' ||
+        state === 'idle'
+      ) {
         check()
       }
     },
