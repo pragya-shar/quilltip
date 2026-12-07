@@ -10,6 +10,10 @@
 import { useCallback } from 'react'
 import { useMutation, useQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
+import {
+  useTurnOnTips as useTurnOnTipsWith,
+  type TurnOnTipsWiring,
+} from '@/hooks/passkey/useTurnOnTips'
 import type {
   PasskeyAvailability,
   PasskeyStage,
@@ -38,9 +42,11 @@ export function useMyPasskeyAccount(): {
 }
 
 /**
- * Whether a writer's passkey can be made, and tips turned on with it. Until
- * the backend offers this as a query, neither: a passkey writer reads that
- * tips are not on for passkey accounts yet, and no button leads nowhere.
+ * Whether a writer's passkey can be made, and tips turned on with it. Tips
+ * stay not turnable until the backend offers the article's sponsored
+ * registration (its availability query and the two calls below): a passkey
+ * writer reads that tips are not on for passkey accounts yet, and no button
+ * leads nowhere.
  */
 export function useWriterPasskeyAvailability():
   | PasskeyAvailability
@@ -59,10 +65,25 @@ export type TipsArticle = {
 }
 
 /**
- * Turning tips on with the writer's passkey. `run` is called from the tap
- * itself and does nothing unless `state` is 'ready'. Until the passkey work
- * provides it, nothing is ever ready (availability above keeps the block
- * from offering it).
+ * What the page needs to check and sign the registration itself (D77), all
+ * null here today: the writer's deployed account with its passkey's id and
+ * public key, the build's chain (with the passkey verifier's contract id),
+ * the build's RPC URL, and the server's prepare and submit. Each is the
+ * backend's or the build's to give; until every one is here the request
+ * stays 'idle' and nothing loads.
+ */
+const NO_WIRING: TurnOnTipsWiring = {
+  account: null,
+  chain: null,
+  rpcUrl: null,
+  server: null,
+  registered: false,
+}
+
+/**
+ * Turning tips on with the writer's passkey (`hooks/passkey/useTurnOnTips`).
+ * `run` is called from the tap itself and does nothing unless `state` is
+ * 'ready'.
  */
 export function useTurnOnTips(article: TipsArticle | null): {
   state: TurnOnTipsState
@@ -70,12 +91,5 @@ export function useTurnOnTips(article: TipsArticle | null): {
   retry: () => void
   reload: () => void
 } {
-  void article
-  return STAND_IN
-}
-const STAND_IN = {
-  state: 'idle' as const,
-  run: () => {},
-  retry: () => {},
-  reload: () => {},
+  return useTurnOnTipsWith(article, NO_WIRING)
 }
