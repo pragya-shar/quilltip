@@ -755,6 +755,26 @@ test.describe('the other ways in', () => {
     expect(await prompts(page)).toEqual([])
   })
 
+  test('"I have an account", then Escape: focus is back on the tip control that opened the sheet', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page)
+    await expect(tipButton(page)).toHaveText(/Tip this line\s*\$1/)
+    // By keyboard, as the lab did: the control focused, then Enter.
+    await tipButton(page).focus()
+    await page.keyboard.press('Enter')
+    const have = sheet(page).getByRole('button', { name: 'I have an account' })
+    await expect(have).toBeVisible()
+    await have.tap()
+    await expect(page.locator('[data-fixture="sign-in"]')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(tipButton(page)).toBeFocused()
+  })
+
   test('"Use a Stellar wallet instead": an account, then Add money for this tip', async ({
     page,
     context,

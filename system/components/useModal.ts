@@ -15,6 +15,34 @@ import { holdPresses, noteModalOpened } from '../pressGuard'
 /** Open modals, so scroll stays locked until the last one closes. */
 let openCount = 0
 
+/** What opened each modal: its opener, the opener's focus slot, and the
+ * modal the opener sat in (a view such as "I have an account", opened
+ * from inside a sheet that closes as it opens). */
+type OpenedBy = {
+  opener: HTMLElement | null
+  slot: Element | null
+  outer: HTMLDialogElement | null
+}
+const openedBy = new WeakMap<HTMLDialogElement, OpenedBy>()
+
+const shown = (el: HTMLElement | null | undefined): el is HTMLElement =>
+  !!el?.isConnected && el.getClientRects().length > 0
+
+/**
+ * Where focus returns when a modal's opener is gone: the control that took
+ * its place (a focus slot); else, when the opener sat in a modal that has
+ * closed since, where that modal's own focus would return, and so on out.
+ */
+function standIn(by: OpenedBy): HTMLElement | null {
+  const inSlot = slotControl(by.slot)
+  if (inSlot) return inSlot
+  const outer = by.outer
+  if (!outer || outer.open) return null
+  const before = openedBy.get(outer)
+  if (!before) return null
+  return shown(before.opener) ? before.opener : standIn(before)
+}
+
 const FOCUSABLE = [
   'a[href]',
   'button:not(:disabled)',
@@ -59,9 +87,6 @@ export function useModal(
 ): RefObject<HTMLDialogElement | null> {
   const ref = useRef<HTMLDialogElement>(null)
   const openerRef = useRef<HTMLElement | null>(null)
-  // The place the opener sat in, when a state change may replace it
-  // (system/focusSlot.ts).
-  const slotRef = useRef<Element | null>(null)
   const closeRef = useRef(onClose)
   useEffect(() => {
     closeRef.current = onClose
@@ -92,7 +117,14 @@ export function useModal(
       const pressedControl =
         inputModality() === 'pointer' ? recentlyPressed() : null
       openerRef.current = pressedControl ?? active
-      slotRef.current = focusSlotOf(openerRef.current)
+      const outer = openerRef.current?.closest('dialog') ?? null
+      openedBy.set(dialog, {
+        opener: openerRef.current,
+        // The place the opener sat in, when a state change may replace it
+        // (system/focusSlot.ts).
+        slot: focusSlotOf(openerRef.current),
+        outer: outer === dialog ? null : outer,
+      })
     }
     delete dialog.dataset.closing
     // The page it opened on: a close after the path changed is on another.
@@ -186,14 +218,14 @@ export function useModal(
         const opener =
           window.location.pathname === openedOn ? openerRef.current : null
         // Back to the opener; if it is gone, to the control that took its
-        // place (a focus slot), else to the page content: never the page
-        // body.
+        // place (a focus slot) or, for a view opened from a sheet that has
+        // closed, to where that sheet's focus returns; else to the page
+        // content: never the page body.
+        const by = openedBy.get(dialog)
         const target =
-          opener?.isConnected && opener.getClientRects().length > 0
-            ? opener
-            : ((opener ? slotControl(slotRef.current) : null) ??
-              document.getElementById('content') ??
-              document.querySelector<HTMLElement>('main'))
+          (shown(opener) ? opener : opener && by ? standIn(by) : null) ??
+          document.getElementById('content') ??
+          document.querySelector<HTMLElement>('main')
         if (
           target &&
           !target.hasAttribute('tabindex') &&
