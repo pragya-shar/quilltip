@@ -13,6 +13,9 @@ import type { EarningsView } from '@/lib/pocket/types'
 import { tipsCount } from './copy'
 import { WITHDRAW_SHEET } from './sheetIds'
 
+/** A source that does not say: a wallet account. */
+const walletAccount = () => false
+
 const positive = (money: { cents: number } | null | undefined) =>
   (money?.cents ?? 0) > 0
 
@@ -22,7 +25,9 @@ const positive = (money: { cents: number } | null | undefined) =>
  * what was paid to your wallet. Each is the sum of the shares its rows
  * show, net of the 2.5%, said once. Slow, held and incomplete tips are told
  * by their own rows. Withdraw appears only once the money layer can
- * withdraw; until then the first figure is called "Arrived".
+ * withdraw; until then the first figure is called "Arrived", and one line
+ * says the earnings stay here. A passkey account has no wallet, so it gets
+ * no "Paid to your wallet" figure while nothing was paid to one.
  */
 export function EarningsSection({
   earnings,
@@ -31,7 +36,10 @@ export function EarningsSection({
   earnings: EarningsView
   headingLevel: 2 | 3
 }) {
-  const withdraw = usePocketSource().useWithdraw()
+  const source = usePocketSource()
+  const withdraw = source.useWithdraw()
+  const usePasskeyAccount = source.usePasskeyAccount ?? walletAccount
+  const passkey = usePasskeyAccount()
   const status =
     earnings.status === 'ready'
       ? 'ready'
@@ -99,14 +107,23 @@ export function EarningsSection({
           }
           unavailableText="Not available"
         />
-        <MoneyFigure
-          value={ready ? earnings.collected : null}
-          status={status}
-          size="pending"
-          label="Paid to your wallet"
-          unavailableText="Not available"
-        />
+        {passkey === true && !positive(earnings.collected) ? null : (
+          <MoneyFigure
+            value={ready ? earnings.collected : null}
+            status={status}
+            size="pending"
+            label="Paid to your wallet"
+            unavailableText="Not available"
+          />
+        )}
       </div>
+      {ready ? (
+        <p className="qt-pocket__plain">
+          {earnings.lagging
+            ? 'Some tips are taking longer than usual. They stay On its way until they arrive.'
+            : 'A tip shows here the moment a reader sends it, and usually arrives within a minute.'}
+        </p>
+      ) : null}
       {withdraw && available && positive(available) ? (
         <Button
           variant="primary"
@@ -120,8 +137,8 @@ export function EarningsSection({
         </Button>
       ) : ready && !withdraw ? (
         <p className="qt-pocket__plain">
-          You can withdraw in a later update. Until then, what has arrived stays
-          here.
+          Moving earnings out of Quilltip comes later. Until then, they stay
+          yours here.
         </p>
       ) : null}
       {[available, earnings.pending, earnings.collected].some(

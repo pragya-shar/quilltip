@@ -15,7 +15,7 @@ import { openSignIn } from '@/shell/signIn'
 import { useSyncExternalStore } from 'react'
 import { figuresShown, paymentsStore } from '@/lib/payments/store'
 import { usePocketSource } from '@/lib/pocket/source'
-import type { EarningsView } from '@/lib/pocket/types'
+import type { BalanceView, EarningsView } from '@/lib/pocket/types'
 import { activityLists } from './activityModel'
 import { ActivitySection } from './ActivitySection'
 import { ago } from './copy'
@@ -25,6 +25,33 @@ import { useNow } from '@/hooks/payments/useNow'
 import { PocketPlaceholder } from './PocketPlaceholder'
 import { usePracticeKeyRenewal } from './practiceRenewal'
 import { writerMemory } from './writerMemory'
+
+const someMoney = (money: { cents: number } | null | undefined) =>
+  (money?.cents ?? 0) > 0
+
+/**
+ * A writer with earnings whose tip balance is known to be empty: earnings
+ * lead, and adding money is one quiet line below them. An empty balance is
+ * an exact or converted zero the server answered, with no tip on its way
+ * out and a known price; a balance still loading, closing or unavailable
+ * keeps its own figure first.
+ */
+function leadsWithEarnings(balance: BalanceView, earnings: EarningsView) {
+  if (balance.status !== 'ready' && balance.status !== 'none') return false
+  if (!balance.available || balance.available.cents > 0) return false
+  if (someMoney(balance.pending) || balance.pricePausedUntil) return false
+  if (earnings.status !== 'ready') return false
+  return (
+    earnings.lagging ||
+    [
+      earnings.available,
+      earnings.pending,
+      earnings.onHold,
+      earnings.notPaid,
+      earnings.collected,
+    ].some(someMoney)
+  )
+}
 
 /** Whether this person writes, as the money layer says: true, false, or
  * null while it does not know (loading, signed out, unavailable). */
@@ -123,6 +150,8 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
     earnings.status === 'unavailable' &&
     activity.status === 'unavailable'
   const asOf = balance.asOf ?? null
+  const earningsFirst =
+    isWriter === true && leadsWithEarnings(balance, earnings)
   return (
     <div className="qt-pocket" data-writer={isWriter || undefined}>
       {down ? (
@@ -146,8 +175,15 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
           Tipping waits until you are back online.
         </Notice>
       ) : null}
-      <SpendableSection balance={balance} compact={isWriter === true} />
-      {isWriter === true ? (
+      {earningsFirst ? (
+        <>
+          <EarningsSection earnings={earnings} headingLevel={headingLevel} />
+          <SpendableSection balance={balance} compact quiet />
+        </>
+      ) : (
+        <SpendableSection balance={balance} compact={isWriter === true} />
+      )}
+      {earningsFirst ? null : isWriter === true ? (
         <EarningsSection earnings={earnings} headingLevel={headingLevel} />
       ) : isWriter === null && earnings.status === 'loading' ? (
         // Not yet known whether this person writes: space held at a fixed
