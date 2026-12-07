@@ -129,6 +129,14 @@ describe('the registration call', () => {
       REGISTER_ARTICLE_FEE_CAP + BigInt(BASE_FEE)
     )
   })
+
+  it('caps a registration at 3,000,000 stroops of resource fee, 3,000,100 committed', () => {
+    // Set from the testnet measurement (policy.ts): the signed registration
+    // charged 2,074,327 to 2,225,996. A change of the value is a decision,
+    // so it fails here first.
+    expect(REGISTER_ARTICLE_FEE_CAP).toBe(BigInt(3_000_000))
+    expect(commitStroops('register_article')).toBe(BigInt(3_000_100))
+  })
 })
 
 describe('the auth a registration may ask for', () => {

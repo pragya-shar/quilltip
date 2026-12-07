@@ -109,9 +109,26 @@ export const REGISTRATIONS_PER_DAY = 20
 /**
  * Prepares that replace the writer's own unclaimed prepare for the same
  * article (a cancelled prompt, a held request running out). They cost the
- * sponsor a simulation and no fee, so they count apart.
+ * sponsor a simulation and no fee, so they count apart from the limits
+ * above, but each one commits `commitStroops('register_article')`
+ * (3,000,100 stroops) against the day's budget until it is claimed,
+ * replaced or expired (`REQUEST_TTL_MS`, 5 minutes).
+ *
+ * The most one account holds against the budget through registrations, in
+ * one fixed 24 h window of the limits (twice that in a rolling 24 h):
+ * - over the window: `REGISTRATIONS_PER_DAY` + `REPREPARES_PER_DAY` = 60
+ *   requests of at most 5 minutes each: 300 minutes of one 3,000,100
+ *   commitment (on average 625,021 stroops over the 24 h);
+ * - at one moment: `REGISTRATIONS_PER_HOUR` + `REPREPARES_PER_HOUR` = 35
+ *   open requests, 105,003,500 stroops, for at most 5 minutes (a request
+ *   replaces only the writer's own earlier one for the same article, so
+ *   this needs 35 articles with an unclaimed request each).
+ * A balance call has no re-prepare: each prepare counts against
+ * `PER_USER_PER_HOUR` and `PER_USER_PER_DAY`, so 20 requests of at most
+ * 2,000,100 a window, at most 6 open at once (12,000,600 stroops).
  */
 export const REPREPARES_PER_HOUR = 30
+export const REPREPARES_PER_DAY = 40
 /** Default fee budget per UTC day for all users, in stroops (2,000 XLM). */
 export const DEFAULT_DAILY_BUDGET_STROOPS = BigInt(20_000_000_000)
 /** Default floor: below this the sponsor refuses and logs an alert (100 XLM). */

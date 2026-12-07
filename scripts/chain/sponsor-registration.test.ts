@@ -20,6 +20,9 @@ const node = vi.hoisted(() => {
     /** Error text thrown by every RPC call when set. */
     rpcThrows: '',
     simFee: 80_000,
+    /** The resource fee in the simulation's transaction data, when it is
+     * not `simFee` (a wrong or hostile RPC). */
+    dataFee: null as number | null,
     feeCharged: 123_456,
     balance: '100000000000',
     codeExists: true,
@@ -37,6 +40,7 @@ const node = vi.hoisted(() => {
       this.simError = ''
       this.rpcThrows = ''
       this.simFee = 80_000
+      this.dataFee = null
       this.feeCharged = 123_456
       this.balance = '100000000000'
       this.codeExists = true
@@ -129,7 +133,7 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
         events: [],
         minResourceFee: String(node.simFee),
         transactionData: new m.SorobanDataBuilder().setResourceFee(
-          BigInt(node.simFee)
+          BigInt(node.dataFee ?? node.simFee)
         ),
         result: {
           auth: name === 'config' || name === 'deploy' ? [] : [node.auth()],
@@ -180,8 +184,13 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import {
+  PER_USER_PER_DAY,
+  PER_USER_PER_HOUR,
   REGISTER_ARTICLE_FEE_CAP,
+  REGISTRATIONS_PER_DAY,
   REGISTRATIONS_PER_HOUR,
+  REPREPARES_PER_DAY,
+  REPREPARES_PER_HOUR,
   contractFn,
   coreCallArgs,
 } from '../../convex/lib/sponsor/policy'
@@ -974,5 +983,247 @@ describe('the way back: dropping registration rows before a rollback', () => {
     const subs = await submissions(t)
     expect(subs.find((s) => s._id === openSubId)!.status).toBe('FAILED')
     expect(subs.filter((s) => s.status === 'SUBMITTED')).toHaveLength(1)
+  })
+})
+
+/** A limit's window, already at `count` now (as if used earlier this window). */
+async function fill(t: T, key: string, count: number) {
+  await t.run(async (ctx) => {
+    await ctx.db.insert('rateLimits', { key, windowStart: Date.now(), count })
+  })
+}
+
+describe('W1: each limit refuses on its own', () => {
+  const fresh: [string, (id: Id<'users'>) => string, number][] = [
+    ['the shared hour', (id) => `sponsor:hour:${id}`, PER_USER_PER_HOUR],
+    ['the shared day', (id) => `sponsor:day:${id}`, PER_USER_PER_DAY],
+    [
+      'the registrations a day',
+      (id) => `sponsor:register:day:${id}`,
+      REGISTRATIONS_PER_DAY,
+    ],
+  ]
+  for (const [name, key, limit] of fresh) {
+    it(`a first prepare is refused when ${name} is used up`, async () => {
+      const { t, id, as, articleId } = await setup()
+      await fill(t, key(id), limit)
+      expect((await outcome(prepare(as, articleId))).code).toBe(
+        'SPONSOR_RATE_LIMITED'
+      )
+      expect(node.simulated.filter((n) => n === 'register_article')).toEqual([])
+    })
+  }
+
+  const again: [string, (id: Id<'users'>) => string, number][] = [
+    [
+      'the re-prepares an hour',
+      (id) => `sponsor:reprepare:hour:${id}`,
+      REPREPARES_PER_HOUR,
+    ],
+    [
+      'the re-prepares a day',
+      (id) => `sponsor:reprepare:day:${id}`,
+      REPREPARES_PER_DAY,
+    ],
+  ]
+  for (const [name, key, limit] of again) {
+    it(`a re-prepare is refused when ${name} is used up, and the open request stays`, async () => {
+      const { t, id, as, articleId } = await setup()
+      await prepared(as, articleId)
+      await fill(t, key(id), limit)
+      expect((await outcome(prepare(as, articleId))).code).toBe(
+        'SPONSOR_RATE_LIMITED'
+      )
+      const open = (await calls(t)).filter((r) => r.status === 'prepared')
+      expect(open).toHaveLength(1)
+    })
+  }
+
+  it('expired requests re-prepared in a loop stop at the day limit', async () => {
+    const { t, as, articleId } = await setup()
+    await prepared(as, articleId)
+    let allowed = 0
+    let code = 'ALLOWED'
+    // Each round: the open request runs out, then the page prepares again.
+    // The hour limit is lifted between rounds, as if an hour had passed.
+    for (let i = 0; i < REPREPARES_PER_DAY + 5 && code === 'ALLOWED'; i++) {
+      await t.run(async (ctx) => {
+        for (const r of await ctx.db.query('sponsoredCalls').collect())
+          if (r.status === 'prepared')
+            await ctx.db.patch(r._id, { expiresAt: Date.now() - 1 })
+        for (const r of await ctx.db.query('rateLimits').collect())
+          if (r.key.startsWith('sponsor:reprepare:hour:'))
+            await ctx.db.patch(r._id, { count: 0 })
+      })
+      code = (await outcome(prepare(as, articleId))).code
+      if (code === 'ALLOWED') allowed++
+    }
+    expect(allowed).toBe(REPREPARES_PER_DAY)
+    expect(code).toBe('SPONSOR_RATE_LIMITED')
+  })
+})
+
+describe('the switches, checked at prepare and at submit', () => {
+  const off: [string, Record<string, string>, string][] = [
+    ['the sponsor off', { SPONSOR_ENABLED: '' }, 'SPONSOR_DISABLED'],
+    ['v2 off', { CHAIN_V2_ENABLED: 'false' }, 'CHAIN_V2_DISABLED'],
+    ['Core unset', { CORE_CONTRACT_ID: '' }, 'CHAIN_CONFIG_MISSING'],
+  ]
+  for (const [name, over, want] of off) {
+    it(`prepare with ${name} is refused before any write`, async () => {
+      const { t, as, articleId } = await setup({ env: over })
+      expect((await outcome(prepare(as, articleId))).code).toBe(want)
+      expect(await calls(t)).toEqual([])
+      expect(await submissions(t)).toEqual([])
+      expect(node.simulated.filter((n) => n === 'register_article')).toEqual([])
+    })
+  }
+
+  it('submit with v2 switched off after prepare is refused before signing', async () => {
+    const { t, as, articleId } = await setup()
+    const p = await prepared(as, articleId)
+    vi.stubEnv('CHAIN_V2_ENABLED', 'false')
+    expect((await submit(as, p)).code).toBe('CHAIN_V2_DISABLED')
+    expect(node.sent).toEqual([])
+    expect((await calls(t))[0]!.status).toBe('failed')
+  })
+
+  it('submit with the sponsor switched off after prepare is refused before any write', async () => {
+    const { t, as, articleId } = await setup()
+    const p = await prepared(as, articleId)
+    vi.stubEnv('SPONSOR_ENABLED', 'false')
+    expect((await submit(as, p)).code).toBe('SPONSOR_DISABLED')
+    expect(node.sent).toEqual([])
+    expect((await calls(t))[0]!.status).toBe('prepared')
+  })
+
+  it('a wallet-path registration that can still land refuses a sponsored prepare', async () => {
+    const { as, articleId } = await setup()
+    await as.mutation(api.chain.articles.prepareRegistration, {
+      articleId,
+      requestId: 'wallet-1',
+    })
+    expect((await outcome(prepare(as, articleId))).code).toBe(
+      'REGISTRATION_PENDING'
+    )
+  })
+})
+
+describe('readiness, checked at prepare and at submit', () => {
+  it('a sponsor that is not ready refuses the prepare before simulating the call', async () => {
+    const { as, articleId } = await setup()
+    node.codeExists = false
+    expect((await outcome(prepare(as, articleId))).code).toBe(
+      'SPONSOR_NOT_READY'
+    )
+    expect(node.simulated.filter((n) => n === 'register_article')).toEqual([])
+  })
+
+  it('a sponsor found not ready after the prepare refuses the submit, nothing sent', async () => {
+    const { t, as, articleId } = await setup()
+    const p = await prepared(as, articleId)
+    await t.run(async (ctx) => {
+      for (const r of await ctx.db.query('signerReadiness').collect())
+        await ctx.db.patch(r._id, { ready: false })
+    })
+    expect((await submit(as, p)).code).toBe('SPONSOR_NOT_READY')
+    expect(node.sent).toEqual([])
+  })
+})
+
+describe('the article is read again before signing', () => {
+  const changes: [
+    string,
+    string,
+    (t: T, a: Id<'articles'>) => Promise<void>,
+  ][] = [
+    [
+      'unpublished',
+      'NOT_PUBLISHED',
+      (t, a) => t.run((ctx) => ctx.db.patch(a, { published: false })),
+    ],
+    ['deleted', 'NOT_FOUND', (t, a) => t.run((ctx) => ctx.db.delete(a))],
+    [
+      "now another writer's",
+      'NOT_AUTHOR',
+      async (t, a) => {
+        const other = await addWriter(t, 'other', { address: STRANGER })
+        await t.run((ctx) => ctx.db.patch(a, { authorId: other }))
+      },
+    ],
+  ]
+  for (const [name, want, change] of changes) {
+    it(`an article ${name} after the prepare is refused at submit, nothing signed`, async () => {
+      const { t, as, articleId } = await setup()
+      const p = await prepared(as, articleId)
+      await change(t, articleId)
+      expect((await submit(as, p)).code).toBe(want)
+      expect(node.sent).toEqual([])
+      expect((await calls(t))[0]!.status).toBe('prepared')
+    })
+  }
+})
+
+describe('the hash is recorded only on a submission awaiting it', () => {
+  async function claimed(t: T, id: Id<'users'>, as: As, a: Id<'articles'>) {
+    const p = await prepared(as, a)
+    await t.mutation(internal.sponsorStore.claim, {
+      requestId: p.requestId,
+      userId: id,
+      kind: 'register_article',
+    })
+    return p
+  }
+  const record = (t: T, requestId: string, txHash: string) =>
+    outcome(
+      t.mutation(internal.sponsorStore.markSigned, {
+        requestId,
+        txHash,
+        envelopeFee: '3000100',
+        maxTime: Math.floor(Date.now() / 1000) + 60,
+        now: Date.now(),
+      })
+    )
+
+  it('refuses when the article submission is no longer PREPARED', async () => {
+    const { t, id, as, articleId } = await setup()
+    const p = await claimed(t, id, as, articleId)
+    await t.run(async (ctx) => {
+      for (const s of await ctx.db.query('chainSubmissions').collect())
+        await ctx.db.patch(s._id, { status: 'FAILED' })
+    })
+    expect((await record(t, p.requestId, 'cd'.repeat(32))).code).toBe(
+      'SPONSOR_BAD_STATE'
+    )
+  })
+
+  it('refuses a hash another submission already holds', async () => {
+    const { t, id, as, articleId } = await setup()
+    expect((await submit(as, await prepared(as, articleId))).code).toBe(
+      'ALLOWED'
+    )
+    const used = (await submissions(t)).find((s) => s.txHash)!.txHash!
+    const second = await addArticle(t, id, { slug: 'second' })
+    const p = await claimed(t, id, as, second)
+    expect((await record(t, p.requestId, used)).code).toBe('SPONSOR_BAD_STATE')
+  })
+})
+
+describe('W7: each fee check alone', () => {
+  it('an envelope whose transaction data is over the cap is refused, though the simulated fee is under it', async () => {
+    const { as, articleId } = await setup()
+    const p = await prepared(as, articleId)
+    node.dataFee = Number(REGISTER_ARTICLE_FEE_CAP) + 1
+    expect((await submit(as, p)).code).toBe('SPONSOR_FEE_OVER_CAP')
+    expect(node.sent).toEqual([])
+  })
+
+  it('a simulated fee over the cap is refused, though the transaction data is under it', async () => {
+    const { as, articleId } = await setup()
+    const p = await prepared(as, articleId)
+    node.simFee = Number(REGISTER_ARTICLE_FEE_CAP) + 1
+    node.dataFee = 80_000
+    expect((await submit(as, p)).code).toBe('SPONSOR_FEE_OVER_CAP')
+    expect(node.sent).toEqual([])
   })
 })

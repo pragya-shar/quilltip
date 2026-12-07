@@ -52,6 +52,7 @@ import {
   READINESS_TTL_MS,
   REGISTRATIONS_PER_DAY,
   REGISTRATIONS_PER_HOUR,
+  REPREPARES_PER_DAY,
   REPREPARES_PER_HOUR,
   REQUEST_TTL_MS,
   SPONSORED_CALLS,
@@ -360,6 +361,11 @@ export const reserveRegistration = internalMutation({
               REPREPARES_PER_HOUR,
               HOUR_MS,
             ],
+            [
+              `sponsor:reprepare:day:${args.userId}`,
+              REPREPARES_PER_DAY,
+              DAY_MS,
+            ],
           ]
         : [
             [`sponsor:hour:${args.userId}`, PER_USER_PER_HOUR, HOUR_MS],
@@ -554,6 +560,22 @@ export const claim = internalMutation({
     // it can never be claimed because the time check runs on every claim.
     if (now >= row.expiresAt) {
       sponsorError('SPONSOR_EXPIRED', 'The request expired. Nothing was sent.')
+    }
+    if (kind === 'register_article') {
+      // The article is read again before anything is signed: one deleted,
+      // unpublished or no longer the caller's after the prepare is not
+      // registered at the sponsor's cost. The request stays unclaimed.
+      const article = row.articleId ? await ctx.db.get(row.articleId) : null
+      if (!article) sponsorError('NOT_FOUND', 'Article not found.')
+      if (article.authorId !== row.userId) {
+        sponsorError(
+          'NOT_AUTHOR',
+          'Only the author can change this article on Stellar.'
+        )
+      }
+      if (!article.published) {
+        sponsorError('NOT_PUBLISHED', 'Publish the article first.')
+      }
     }
     await ctx.db.patch(row._id, { status: 'submitting', updatedAt: now })
     return row
