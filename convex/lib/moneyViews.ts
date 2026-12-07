@@ -30,8 +30,9 @@
  *   collected. Pending, available and collected are disjoint and sum to the
  *   lifetime total of tips that did not fail; adding on hold and not paid
  *   gives every accepted tip. Net follows the contract's cumulative fee rule
- *   (`receiptNet`), and a tip's dollars are its tip-time cents times its net
- *   share (`tabShareCents`, the rule `authorEarnings.totalEarnedCents` and the lifetime totals use).
+ *   (`receiptNet`); a share's dollars are 97.5% of the tip's tip-time cents
+ *   (`tabShareCents`, the rule `authorEarnings.totalEarnedCents` and the
+ *   lifetime totals use), never more than the pair's net pays.
  * - **M4, a failure never pays.** A receipt reaches `SETTLED` only through a
  *   `TabSettled` payment that covers it. A skip, `UNPAID` or `REJECTED`
  *   moves money out of pending into on hold or not paid; it never adds to
@@ -51,11 +52,7 @@ import {
 } from './chain/settleSchedule'
 import { dueRuleFromEnv } from './chain/settler'
 import { tabShareCents } from './authorEarnings'
-import {
-  centsFromBaseUnits,
-  centsToStroops,
-  receiptNet,
-} from './chain/tabLedger'
+import { centsFromBaseUnits, centsToStroops } from './chain/tabLedger'
 import { verifiedStellarAddress } from './walletVerification'
 
 type EnvLike = Record<string, string | undefined>
@@ -100,7 +97,8 @@ export function receiptShareCents(
   receipt: Pick<Doc<'tabReceipts'>, 'amount' | 'cumulativeAfter'>,
   amountCents: number
 ): number {
-  return tabShareCents(amountCents, receiptNet(receipt), BigInt(receipt.amount))
+  const gross = BigInt(receipt.amount)
+  return tabShareCents(amountCents, gross, gross)
 }
 
 /** The smallest whole-cent tip whose base units reach `minTip`. */

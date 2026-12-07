@@ -45,7 +45,7 @@ import {
   unpaidCents,
   type Bucket,
 } from './balanceFigures'
-import { paidPartOf, receiptNet, tabVoucher } from './tabLedger'
+import { paidPartOf, tabVoucher } from './tabLedger'
 
 const ZERO = BigInt(0)
 type TipRow = Doc<'tips'> | Doc<'highlightTips'>
@@ -117,9 +117,9 @@ async function targetOf(
   const bucket = bucketOf(r.status)
   return {
     amountCents,
-    share: tabShareCents(amountCents, receiptNet(r), amount),
+    share: tabShareCents(amountCents, amount, amount),
     bucket,
-    held: bucketCents(bucket, amountCents, receiptNet(r), amount, paid),
+    held: bucketCents(bucket, amountCents, amount, paid),
     reserved: reserves(r.status)
       ? unpaidCents(amountCents, amount, paid.gross)
       : 0,
