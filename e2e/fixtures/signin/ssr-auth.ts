@@ -18,3 +18,6 @@ export const usePaginatedQuery = () => ({
 })
 export const useMutation = () => async () => undefined
 export const useAction = () => async () => undefined
+
+/** The connection to the backend: always up in this fixture. */
+export const useConvexConnectionState = () => ({ isWebSocketConnected: true })

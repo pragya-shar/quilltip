@@ -624,7 +624,7 @@ describe('turning tips on with a passkey', () => {
     await vi.waitFor(() => expect(w.a.get).toHaveBeenCalledTimes(3))
     expect(w.prepare).toHaveBeenCalledTimes(2)
     await vi.waitFor(() => expect(w.submit).toHaveBeenCalledTimes(1))
-    expect(w.submit.mock.calls[0][0].requestId).toBe(w.prepared[1].requestId)
+    expect(w.submit.mock.calls[0]?.[0].requestId).toBe(w.prepared[1]?.requestId)
   })
 
   it('holds the request for a second press when the browser no longer counts the first', async () => {

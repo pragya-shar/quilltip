@@ -146,3 +146,6 @@ export const useConvexAuth = () =>
 // No live Convex client in the read suite: the balance's live source reads
 // this to tell whether one is wired (lib/pocket/liveSource.ts).
 export const useConvex = () => null
+
+/** The connection to the backend: always up in this fixture. */
+export const useConvexConnectionState = () => ({ isWebSocketConnected: true })

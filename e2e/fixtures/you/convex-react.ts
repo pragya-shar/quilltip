@@ -57,3 +57,6 @@ export function useAction(ref: Ref) {
     [name]
   )
 }
+
+/** The connection to the backend: always up in this fixture. */
+export const useConvexConnectionState = () => ({ isWebSocketConnected: true })
