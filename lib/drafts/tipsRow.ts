@@ -3,11 +3,14 @@
  * writer. A promise about money is true in every configuration the code
  * allows, so the share ("You keep 97.5% of every tip.") is said only where
  * this person can turn tips on, on this deployment. "Not available right
- * now" wins over any share line. Pure: no React, no network.
+ * now" wins over any share line. On the passkey path the share is said with
+ * the network it is on ("Stellar testnet. No cash value."), as the wallet's
+ * tips step says it. Pure: no React, no network.
  */
 import type { PasskeyAvailability, PasskeyStage } from './passkeyTips'
 import {
   SIGNED_OUT_TIPS,
+  TESTNET_FOOT,
   TIPS_NOT_HERE,
   tipsBeforePublishing,
   type RegistrationState,
@@ -39,7 +42,7 @@ export type TipsRowInput = {
 
 /** The row's words; null while something it needs has not answered. */
 export function tipsRowWords(input: TipsRowInput): string | null {
-  const keep = `You keep ${WRITER_SHARE} of every tip.`
+  const keep = `You keep ${WRITER_SHARE} of every tip. ${TESTNET_FOOT}`
   // Signed out, the person is not known: the share is said only where the
   // sheet leads with the passkey and a passkey writer can turn tips on.
   if (input.signedOut)
@@ -58,9 +61,12 @@ export function tipsRowWords(input: TipsRowInput): string | null {
   const registration = input.registration
   if (registration === undefined) return null
   if (registration?.state === 'unavailable') return TIPS_NOT_HERE
-  // On, being checked or held: as for every writer, with no address step.
-  if (registration && registration.state !== 'not_registered')
-    return tipsBeforePublishing(registration, true)
+  // On, being checked or held: as for every writer, with no address step,
+  // and the network beside the share.
+  if (registration && registration.state !== 'not_registered') {
+    const words = tipsBeforePublishing(registration, true)
+    return words?.includes(WRITER_SHARE) ? `${words} ${TESTNET_FOOT}` : words
+  }
   // Nothing can be signed here: not available, with no share.
   if (input.passkeyClosed) return TIPS_NOT_HERE
   if (

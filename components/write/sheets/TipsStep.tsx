@@ -112,6 +112,7 @@ export function TipsStep({
     feeStroops: fee,
     title,
     address,
+    noWallet: link?.state === 'none',
   })
   // A second tap never presses what a result put in the first one's place.
   const settle = useSettlingPresses<HTMLDivElement>(

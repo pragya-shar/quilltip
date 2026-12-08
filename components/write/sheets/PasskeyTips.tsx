@@ -5,6 +5,8 @@ import { Button } from '@/system/components/Button'
 import type { RegistrationState } from '@/lib/drafts/tipsRegistrar'
 import {
   ACCOUNT_SLOW_MS,
+  OFFLINE_AFTER_MS,
+  passkeyTipsFoot,
   passkeyTipsView,
   type PasskeyStage,
 } from '@/lib/drafts/passkeyTips'
@@ -56,6 +58,18 @@ export function PasskeyTips({
     const timer = setTimeout(() => setSlow(true), ACCOUNT_SLOW_MS)
     return () => clearTimeout(timer)
   }, [stage])
+  // Waiting for an answer past OFFLINE_AFTER_MS with no connection: said
+  // plainly, and the block comes back by itself with the connection.
+  const waiting = tips.state === 'loading' || tips.state === 'checking'
+  const [late, setLate] = useState(false)
+  useEffect(() => {
+    if (!waiting) {
+      setLate(false)
+      return
+    }
+    const timer = setTimeout(() => setLate(true), OFFLINE_AFTER_MS)
+    return () => clearTimeout(timer)
+  }, [waiting])
   const [retryRefused, setRetryRefused] = useState(false)
   const [retrying, setRetrying] = useState(false)
 
@@ -69,8 +83,10 @@ export function PasskeyTips({
     retryRefused,
     closed: tips.closed === true,
     article: tips.article,
+    offline: waiting && late && !tips.connected,
   })
   if (!view || view.words === null) return null
+  const foot = passkeyTipsFoot(view)
 
   const press = () => {
     const action = view.action
@@ -102,6 +118,8 @@ export function PasskeyTips({
           <span className="qt-write-publish__row-text">{view.words}</span>
         </div>
       </div>
+      {/* The share, or the offer to turn tips on, with the network it is on. */}
+      {foot ? <p className="qt-write-publish__note">{foot}</p> : null}
       {view.action || view.busy ? (
         <div className="qt-write-publish__actions">
           <Button

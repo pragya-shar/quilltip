@@ -10,7 +10,9 @@
  * - a deploy record whose verifier is not the build's, a build with no
  *   verifier, or a record naming another account: tips are not available,
  *   and nothing is asked;
- * - an answer for another article or by another author: nothing is asked.
+ * - an answer for another article or by another author: nothing is asked;
+ * - no answer and no connection: said plainly after the bound, and the
+ *   block comes back with the connection.
  */
 import { createElement, type ReactElement } from 'react'
 import { act } from 'react'
@@ -29,6 +31,8 @@ const h = vi.hoisted(() => ({
   verifier: null as string | null,
   prepares: [] as Record<string, unknown>[],
   ledgerReads: 0,
+  /** The backend's connection. */
+  connected: true,
 }))
 
 vi.mock('convex/react', async () => {
@@ -75,6 +79,7 @@ vi.mock('convex/react', async () => {
       return { status: 'pending' }
     },
     useMutation: () => async () => null,
+    useConvexConnectionState: () => ({ isWebSocketConnected: h.connected }),
     useConvexAuth: () => ({ isLoading: false, isAuthenticated: true }),
   }
 })
@@ -120,7 +125,7 @@ import { Buffer } from 'buffer'
 import { accountBirthHash } from '@/lib/passkey/approve'
 import { arweaveIdHex, ARTICLE_SCHEMA } from '@/convex/lib/chain/ids'
 import { TIPS_NOT_HERE_STEP } from '@/lib/drafts/tipsRegistrar'
-import { PASSKEY_TIPS_WORDS } from '@/lib/drafts/passkeyTips'
+import { OFFLINE_AFTER_MS, PASSKEY_TIPS_WORDS } from '@/lib/drafts/passkeyTips'
 
 const contract = (n: number) => StrKey.encodeContract(Buffer.alloc(32, n))
 const CORE = contract(31)
@@ -209,7 +214,7 @@ async function settle(times = 20) {
 }
 const tipsButton = () =>
   [...host.querySelectorAll('button')].find((b) =>
-    /Turn on tips|Checking…|Approve with passkey|Try again/.test(
+    /Turn on tips|Preparing…|Approve with passkey|Try again/.test(
       b.textContent ?? ''
     )
   )
@@ -222,6 +227,7 @@ beforeEach(() => {
   h.verifier = VERIFIER
   h.prepares = []
   h.ledgerReads = 0
+  h.connected = true
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -260,7 +266,8 @@ describe('mounting the tips block asks for nothing', () => {
         arweaveId: arweaveIdHex(TX),
       })
       expect(h.ledgerReads).toBeGreaterThan(0)
-      expect(tipsButton()?.textContent).toBe('Checking…')
+      expect(tipsButton()?.textContent).toBe('Preparing…')
+      expect(text()).toContain(PASSKEY_TIPS_WORDS.preparing)
     })
   }
 })
@@ -314,4 +321,52 @@ describe('an answer for another article, or by another author', () => {
       expect(h.prepares).toEqual([])
     })
   }
+})
+
+describe('no answer and no connection', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('after the press: said plainly past the bound, with no button; back with the connection', async () => {
+    await inPublishSheet()
+    await settle()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const steps = async (n: number, ms = 5) => {
+      for (let i = 0; i < n; i++)
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(ms)
+        })
+    }
+    h.connected = false
+    await act(async () => tipsButton()!.click())
+    await steps(20)
+    expect(tipsButton()?.textContent).toBe('Preparing…')
+    expect(text()).not.toContain(PASSKEY_TIPS_WORDS.offline)
+    await steps(1, OFFLINE_AFTER_MS)
+    expect(text()).toContain(PASSKEY_TIPS_WORDS.offline)
+    expect(tipsButton()).toBeUndefined()
+    // The connection is back: the block says what it is doing again.
+    h.connected = true
+    await inPublishSheet()
+    await steps(2)
+    expect(text()).not.toContain(PASSKEY_TIPS_WORDS.offline)
+    expect(tipsButton()?.textContent).toBe('Preparing…')
+  })
+
+  it('connected, a slow answer is not called a lost connection', async () => {
+    await inPublishSheet()
+    await settle()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await act(async () => tipsButton()!.click())
+    for (let i = 0; i < 20; i++)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5)
+      })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(OFFLINE_AFTER_MS * 2)
+    })
+    expect(text()).not.toContain(PASSKEY_TIPS_WORDS.offline)
+    expect(tipsButton()?.textContent).toBe('Preparing…')
+  })
 })

@@ -17,7 +17,8 @@ import {
   type RegistrationState,
 } from '@/lib/drafts/tipsRegistrar'
 
-const KEEP = 'You keep 97.5% of every tip.'
+/** On the passkey path the share is said with its network. */
+const KEEP = 'You keep 97.5% of every tip. Stellar testnet. No cash value.'
 const OFF_KEEP = `Off until you turn them on, right after publishing. ${KEEP}`
 
 const REGISTRATIONS: Record<string, RegistrationState | null | undefined> = {

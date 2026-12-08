@@ -14,7 +14,12 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { useConvex, useMutation, useQuery } from 'convex/react'
+import {
+  useConvex,
+  useConvexConnectionState,
+  useMutation,
+  useQuery,
+} from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useQueryState } from '@/lib/convex/useQueryState'
@@ -286,9 +291,11 @@ function useTurnOnTipsServer(): TurnOnTipsServer | null {
  * server's two calls; and the network's confirmation
  * (`chain.articles.getRegistration`). A mount reads these and asks for
  * nothing: the first request is made on the writer's press (`retry`), and
- * `run`, the second press, opens the passkey sheet. Until every part is here
- * the state is 'checking' and nothing loads; a part that did not load is
- * 'unavailable', and `retry` loads it again.
+ * `run` opens the passkey sheet for a request held. Until every part is here
+ * the state is 'loading' and nothing loads; a part that did not load is
+ * 'unavailable', and `retry` loads it again (so does the browser coming back
+ * online). `connected`: the backend's connection is up and the browser is
+ * online; the block says when it is not.
  */
 export function useTurnOnTips(input: {
   articleId: string
@@ -303,12 +310,25 @@ export function useTurnOnTips(input: {
   closed: boolean | undefined
   /** The account's answer for the article, as checked. */
   article: TipsArticleCheck['kind']
+  connected: boolean
   run: () => void
   retry: () => void
 } {
   const { articleId, title, enabled } = input
   const closed = usePasskeyTipsClosed()
   const failed = useLoadFailed()
+  // What did not load loads again, by itself, when the browser is back
+  // online.
+  useEffect(() => {
+    if (!failed) return
+    const back = () => reloadPasskeyTips()
+    window.addEventListener('online', back)
+    return () => window.removeEventListener('online', back)
+  }, [failed])
+  const connection = useConvexConnectionState()
+  const connected =
+    connection.isWebSocketConnected &&
+    !(typeof navigator !== 'undefined' && navigator.onLine === false)
   const user = useQuery(api.users.getCurrentUser, enabled ? {} : 'skip')
   const row = useQuery(
     api.articles.getArticleById,
@@ -357,6 +377,13 @@ export function useTurnOnTips(input: {
         ? 'unavailable'
         : tips.wired
           ? tips.state
-          : 'checking'
-  return { state, closed, article: check.kind, run: tips.run, retry }
+          : 'loading'
+  return {
+    state,
+    closed,
+    article: check.kind,
+    connected,
+    run: tips.run,
+    retry,
+  }
 }

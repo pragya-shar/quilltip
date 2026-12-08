@@ -3190,7 +3190,7 @@ test.describe('turning tips on after publishing', () => {
     ).toBeVisible()
   })
 
-  test('a writer with no confirmed receiving address publishes, and is told what tips need, with no way to the earlier pages', async ({
+  test('an email writer with no wallet publishes, and is told plainly that tips are not available for email sign-in yet', async ({
     context,
     page,
   }) => {
@@ -3209,9 +3209,10 @@ test.describe('turning tips on after publishing', () => {
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     await expect(
       sheet.getByText(
-        'Tips need a Stellar testnet address for your earnings, and it cannot be added here yet. Your article is published and reads as usual.'
+        'Tips are not available for email sign-in yet. Your article is published and reads as usual.'
       )
     ).toBeVisible()
+    await expect(sheet.getByText(/Stellar|address/)).toHaveCount(0)
     // No way to the earlier pages: the new app has no address step yet.
     await expect(sheet.locator('a[href^="/dashboard"]')).toHaveCount(0)
     await expect(
@@ -3500,7 +3501,10 @@ test.describe('a newcomer publishes with one press', () => {
     // Passkey writers can turn tips on here (the fixture's availability),
     // and the sheet leads with the passkey: the share is true, so it is said.
     await expect(
-      sheet.getByText('You keep 97.5% of every tip.', { exact: true })
+      sheet.getByText(
+        'You keep 97.5% of every tip. Stellar testnet. No cash value.',
+        { exact: true }
+      )
     ).toBeVisible()
     // The passkey first, then I have an account, then email, quiet.
     expect(
@@ -3522,6 +3526,13 @@ test.describe('a newcomer publishes with one press', () => {
       'I have an account',
       'Use email instead',
     ])
+    // What email gives up, said next to it.
+    await expect(
+      sheet.getByText(
+        'With email, your article publishes without tips for now.',
+        { exact: true }
+      )
+    ).toBeVisible()
     await expect(
       sheet.getByRole('button', { name: 'Use email instead', exact: true })
     ).toHaveAttribute('data-variant', 'quiet')
@@ -3842,7 +3853,7 @@ test.describe('a passkey writer turns tips on', () => {
       await expect(sheet.getByText(/97\.5%/)).toHaveCount(0)
     } else
       await expect(row).toHaveText(
-        'Off until you turn them on, right after publishing. You keep 97.5% of every tip.'
+        'Off until you turn them on, right after publishing. You keep 97.5% of every tip. Stellar testnet. No cash value.'
       )
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
@@ -3850,7 +3861,7 @@ test.describe('a passkey writer turns tips on', () => {
   }
   const turnOn = (sheet: Locator) =>
     sheet.getByRole('button', {
-      name: /^(Turn on tips|Checking…|Approve with passkey)$/,
+      name: /^(Turn on tips|Preparing…|Approve with passkey)$/,
     })
   const store = (page: Page) =>
     page.evaluate(
@@ -3910,7 +3921,7 @@ test.describe('a passkey writer turns tips on', () => {
     await expect(turnOn(sheet)).not.toHaveAttribute('aria-disabled', 'true')
   })
 
-  test('Turn on tips asks for the request; a tap while checking opens nothing; then one approval, checking, On', async ({
+  test('Turn on tips asks for the request; a tap while preparing opens nothing; then one approval, checking, On, with the network', async ({
     context,
     page,
   }) => {
@@ -3922,10 +3933,17 @@ test.describe('a passkey writer turns tips on', () => {
       runs: 0,
       retries: 0,
     })
+    // The offer says the network it is on.
+    await expect(
+      sheet.getByText('Stellar testnet. No cash value.', { exact: true })
+    ).toBeVisible()
     await settle(page)
     await turnOn(sheet).click()
     expect((await store(page)).retries).toBe(1)
-    await expect(turnOn(sheet)).toHaveText('Checking…')
+    await expect(turnOn(sheet)).toHaveText('Preparing…')
+    await expect(
+      sheet.getByText('Preparing the request for your passkey.')
+    ).toBeVisible()
     await settle(page)
     const checking = await centre(turnOn(sheet))
     await page.mouse.click(checking.x, checking.y)
@@ -3953,8 +3971,42 @@ test.describe('a passkey writer turns tips on', () => {
     await expect(
       sheet.getByText('Tips: On. You keep 97.5% of every tip.')
     ).toBeVisible()
+    // The share, with the network it is on.
+    await expect(
+      sheet.getByText('Stellar testnet. No cash value.', { exact: true })
+    ).toBeVisible()
     await expect(turnOn(sheet)).toHaveCount(0)
     await expect(sheet.getByText(/wallet/i)).toHaveCount(0)
+  })
+
+  test('no connection after the press: said plainly, no button; the block comes back by itself', async ({
+    context,
+    page,
+  }) => {
+    await context.addCookies([
+      { name: 'qt_passkey_offline', value: '1', url: BASE },
+    ])
+    const sheet = await publishWithPasskey(context, page, 'ready')
+    // Reached without a press: nothing is said of a request.
+    await expect(
+      sheet.getByText('Tips are off for this article until you turn them on.')
+    ).toBeVisible()
+    await settle(page)
+    await turnOn(sheet).click()
+    await expect(turnOn(sheet)).toHaveText('Preparing…')
+    // No answer within the bound, and no connection.
+    await expect(
+      sheet.getByText(
+        'No connection right now. Tips can be turned on when it is back. Your article stays published.'
+      )
+    ).toBeVisible({ timeout: 12_000 })
+    await expect(turnOn(sheet)).toHaveCount(0)
+    expect((await store(page)).runs).toBe(0)
+    // The connection is back and the answer arrives: the block goes on.
+    await context.clearCookies({ name: 'qt_passkey_offline' })
+    await setTips(page, 'ready')
+    await expect(turnOn(sheet)).toHaveText('Approve with passkey')
+    await expect(sheet.getByText(/No connection/)).toHaveCount(0)
   })
 
   test('an answer for another article, author or title: nothing is asked, and no button', async ({

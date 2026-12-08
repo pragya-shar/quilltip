@@ -11,6 +11,7 @@
  *   the account's own (fails closed);
  * - the account's answer for the article, as checked: cookie
  *   `qt_passkey_article` = `mismatch` | `unavailable` (default `ok`);
+ * - the connection: cookie `qt_passkey_offline` = `1` plays no connection;
  * - the request: `window.__turnOnTips` = { state, runs, retries }, 'idle'
  *   until a press (a mount asks for nothing); `retries` counts the presses
  *   that ask for a request. A test sets `state` with
@@ -86,6 +87,7 @@ export function useTurnOnTips(input: {
     state,
     closed: usePasskeyTipsClosed(),
     article,
+    connected: !/(?:^|; )qt_passkey_offline=1(?:;|$)/.test(document.cookie),
     run: () => {
       if (store.state !== 'ready') return
       store.runs++

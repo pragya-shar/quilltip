@@ -468,6 +468,9 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
               >
                 {PASSKEY_PUBLISH_WORDS.email}
               </Button>
+              <p className="qt-write-publish__note">
+                {PASSKEY_PUBLISH_WORDS.emailNoTips}
+              </p>
             </>
           ) : null}
           {/* The reason, under the buttons, in room kept for two lines

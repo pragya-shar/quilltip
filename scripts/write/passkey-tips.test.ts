@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   PASSKEY_TIPS_WORDS as W,
+  passkeyTipsFoot,
   passkeyTipsView,
   slowWords,
   type TurnOnTipsState,
@@ -111,12 +112,61 @@ describe('turning tips on', () => {
     })
   })
 
-  it('checking: tips are off, and the button says it is checking (a tap opens nothing)', () => {
-    expect(by('checking')).toEqual({
+  it('loading, reached without a press: tips are off, the button waits, and no request is spoken of', () => {
+    expect(by('loading')).toEqual({
       words: W.off,
-      action: { kind: 'turn-on', label: 'Checking…', waits: true },
+      action: { kind: 'turn-on', label: 'Turn on tips', waits: true },
       busy: false,
     })
+  })
+
+  it('checking, after a press: words while the request is prepared, and a tap opens nothing', () => {
+    expect(by('checking')).toEqual({
+      words: W.preparing,
+      action: { kind: 'turn-on', label: 'Preparing…', waits: true },
+      busy: false,
+    })
+  })
+
+  it('no answer and no connection: said plainly, with no button; other states are unchanged', () => {
+    for (const tips of ['loading', 'checking'] as const)
+      expect(view({ tips, offline: true })).toEqual({
+        words: W.offline,
+        action: null,
+        busy: false,
+      })
+    expect(W.offline).toMatch(/connection/)
+    expect(W.offline).toMatch(/published/)
+    for (const tips of ['idle', 'ready', 'confirming', 'on'] as const)
+      expect(view({ tips, offline: true })).toEqual(view({ tips }))
+  })
+
+  it('the network beside the share and the offer, as the wallet step says it', () => {
+    const foot = 'Stellar testnet. No cash value.'
+    for (const tips of ['idle', 'loading', 'checking', 'ready', 'on'] as const)
+      expect(passkeyTipsFoot(view({ tips })!)).toBe(foot)
+    expect(
+      passkeyTipsFoot(
+        view({
+          registration: {
+            state: 'registered',
+            published: true,
+            payoutOutdated: false,
+          },
+        })!
+      )
+    ).toBe(foot)
+    // No offer and no share: no line.
+    for (const input of [
+      { tips: 'approving' as const },
+      { tips: 'idle' as const, closed: true },
+      { tips: 'idle' as const, offline: true, article: 'mismatch' as const },
+      { tips: 'checking' as const, offline: true },
+    ])
+      expect(passkeyTipsFoot(view(input)!)).toBeNull()
+    expect(passkeyTipsFoot({ words: null, action: null, busy: false })).toBe(
+      null
+    )
   })
 
   it('ready: names the one thing the passkey approves, and the press opens the passkey', () => {
@@ -219,7 +269,7 @@ describe('turning tips on', () => {
   it('a request that ran out of time: nothing approved, and a press checks again', () => {
     expect(by('expired')).toEqual({
       words: W.expired,
-      action: { kind: 'retry', label: 'Check again' },
+      action: { kind: 'retry', label: 'Try again' },
       busy: false,
     })
   })
