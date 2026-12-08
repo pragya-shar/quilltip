@@ -7,13 +7,16 @@
  *   switch answers open;
  * - a press keeps the kept press first, then runs, and drops what it kept
  *   whenever no account was made; only a passkey that made the account
- *   lets the kept press follow.
+ *   lets the kept press follow;
+ * - a lost answer is sent once more at most: after that, or after a reload,
+ *   the sheet says no tap here can publish with that passkey.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PasskeyResult } from '@/lib/passkey/ceremony'
 import { PASSKEY_PUBLISH_WORDS } from '@/lib/drafts/passkeyPublish'
+import { CHALLENGE_LIFE_MS, sessionLostStore } from '@/lib/passkey/lostPasskey'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -86,6 +89,7 @@ beforeEach(() => {
   h.run = () => null
   calls.length = 0
   last = null
+  sessionLostStore().clear()
 })
 afterEach(async () => {
   await act(async () => root?.unmount())
@@ -166,5 +170,67 @@ describe('a press keeps, runs, then drops unless an account was made', () => {
     expect(calls).toEqual(['keep', 'drop'])
     expect(last!.note).toBe(PASSKEY_PUBLISH_WORDS.lost)
     expect(last!.lost).toBe(true)
+  })
+})
+
+describe('a lost answer: one resend, then sign in with that passkey', () => {
+  const lostAnswer = (): Promise<PasskeyResult> =>
+    Promise.resolve({ ok: false, failure: { kind: 'unknown' } })
+  beforeEach(() => {
+    h.switchAnswer = { status: 'success', data: true }
+  })
+
+  it('the first lost answer offers the one resend', async () => {
+    h.run = lostAnswer
+    await mount()
+    await press()
+    expect(last!.resend).toBe(true)
+    expect(last!.spent).toBe(false)
+  })
+
+  it('after the resend, no tap here publishes: the sheet says so', async () => {
+    h.run = lostAnswer
+    await mount()
+    await press()
+    await press()
+    expect(last!.resend).toBe(false)
+    expect(last!.spent).toBe(true)
+    expect(last!.lost).toBe(true)
+    expect(last!.note).toBe(PASSKEY_PUBLISH_WORDS.lost)
+  })
+
+  it('a resend that ends otherwise leaves nothing lost', async () => {
+    let answer: PasskeyResult = { ok: false, failure: { kind: 'unknown' } }
+    h.run = () => Promise.resolve(answer)
+    await mount()
+    await press()
+    answer = { ok: false, failure: { kind: 'cancelled' } }
+    await press()
+    expect(last!.lost).toBe(false)
+    expect(last!.resend).toBe(false)
+    expect(last!.spent).toBe(false)
+  })
+
+  it('after a reload with a lost passkey kept in this tab: spent from the start', async () => {
+    sessionLostStore().write({
+      credentialId: 'a'.repeat(22),
+      answerExpiresAt: Date.now() + CHALLENGE_LIFE_MS,
+      challengeId: null,
+    })
+    await mount()
+    expect(last!.spent).toBe(true)
+    expect(last!.resend).toBe(false)
+    expect(last!.note).toBe(PASSKEY_PUBLISH_WORDS.lost)
+  })
+
+  it('signed in, a kept lost passkey changes nothing', async () => {
+    sessionLostStore().write({
+      credentialId: 'a'.repeat(22),
+      answerExpiresAt: Date.now() + CHALLENGE_LIFE_MS,
+      challengeId: null,
+    })
+    await mount(false)
+    expect(last!.spent).toBe(false)
+    expect(last!.note).toBeNull()
   })
 })
