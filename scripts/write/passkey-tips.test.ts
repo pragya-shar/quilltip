@@ -103,19 +103,27 @@ describe('the account', () => {
 describe('turning tips on', () => {
   const by = (tips: TurnOnTipsState) => view({ tips })
 
-  it('checking: tips are off, and the button says it is checking (a tap opens nothing)', () => {
-    for (const tips of ['idle', 'checking'] as const)
-      expect(by(tips)).toEqual({
-        words: W.off,
-        action: { kind: 'turn-on', label: 'Checking…', waits: true },
-        busy: false,
-      })
+  it('idle: tips are off, and Turn on tips asks for the request (nothing is asked before it)', () => {
+    expect(by('idle')).toEqual({
+      words: W.off,
+      action: { kind: 'retry', label: 'Turn on tips' },
+      busy: false,
+    })
   })
 
-  it('ready: Turn on tips, usable', () => {
-    expect(by('ready')).toEqual({
+  it('checking: tips are off, and the button says it is checking (a tap opens nothing)', () => {
+    expect(by('checking')).toEqual({
       words: W.off,
-      action: { kind: 'turn-on', label: 'Turn on tips', waits: false },
+      action: { kind: 'turn-on', label: 'Checking…', waits: true },
+      busy: false,
+    })
+  })
+
+  it('ready: names the one thing the passkey approves, and the press opens the passkey', () => {
+    expect(by('ready')).toEqual({
+      words:
+        'Ready. Your passkey approves one thing: register “The shelf” for tips. Stellar testnet. No money moves.',
+      action: { kind: 'turn-on', label: 'Approve with passkey', waits: false },
       busy: false,
     })
   })
@@ -174,6 +182,40 @@ describe('turning tips on', () => {
       expect(words).toMatch(/published|live/)
   })
 
+  it('a failure says what is known: not confirmed, never that nothing changed', () => {
+    expect(W.failed).not.toMatch(/nothing changed|nothing was sent/i)
+    expect(W.failed).toMatch(/not confirmed/)
+    expect(W.failed).toMatch(/stays published/)
+  })
+
+  it('code that did not load: not available right now, and Try again', () => {
+    expect(by('unavailable')).toEqual({
+      words: W.unavailable,
+      action: { kind: 'retry', label: 'Try again' },
+      busy: false,
+    })
+    expect(W.unavailable).toMatch(/right now/)
+    expect(W.unavailable).toMatch(/stays published/)
+  })
+
+  it('an answer for another article, author or title: nothing is asked, no button', () => {
+    for (const tips of ['idle', 'ready', 'failed'] as const)
+      expect(view({ tips, article: 'mismatch' })).toEqual({
+        words: W.notChecked,
+        action: null,
+        busy: false,
+      })
+    expect(view({ tips: 'idle', article: 'unavailable' })).toEqual({
+      words: W.unavailable,
+      action: null,
+      busy: false,
+    })
+    expect(view({ tips: 'idle', article: 'loading' })?.action).toEqual({
+      kind: 'retry',
+      label: 'Turn on tips',
+    })
+  })
+
   it('a request that ran out of time: nothing approved, and a press checks again', () => {
     expect(by('expired')).toEqual({
       words: W.expired,
@@ -182,18 +224,23 @@ describe('turning tips on', () => {
     })
   })
 
-  it("Quilltip's limits: said in plain words, with no button that would ask again", () => {
-    expect(by('budget')).toEqual({ words: W.budget, action: null, busy: false })
+  it("Quilltip's limits: said in plain words; Try again asks once, on the press", () => {
+    const again = { kind: 'retry', label: 'Try again' }
+    expect(by('budget')).toEqual({
+      words: W.budget,
+      action: again,
+      busy: false,
+    })
     expect(W.budget).toMatch(/today/)
     expect(W.budget).toMatch(/tomorrow/)
     expect(by('limited')).toEqual({
       words: W.limited,
-      action: null,
+      action: again,
       busy: false,
     })
     expect(by('waiting')).toEqual({
       words: W.waiting,
-      action: null,
+      action: again,
       busy: false,
     })
     for (const words of [W.budget, W.limited, W.waiting]) {

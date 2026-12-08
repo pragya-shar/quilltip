@@ -37,6 +37,8 @@ export type TurnOnTipsState =
   | 'limited'
   /** Two other articles' requests are open. */
   | 'waiting'
+  /** The page's code for this did not load. */
+  | 'unavailable'
 
 /** Whether a writer's passkey can be made, and tips turned on with it, on
  * this deployment (Convex settings; undefined while loading). */
@@ -46,8 +48,10 @@ export type PasskeyAvailability = {
 }
 
 export type PasskeyTipsAction =
-  /** Turn on tips; `waits` while the account opens or the request is checked. */
+  /** The passkey approval, for the request held; `waits` while the account
+   * opens or the request is checked. */
   | { kind: 'turn-on'; label: string; waits: boolean }
+  /** A press that asks for a request: the first Turn on tips, Try again. */
   | { kind: 'retry'; label: string }
   | { kind: 'retry-account'; label: string }
 
@@ -73,7 +77,7 @@ export const PASSKEY_TIPS_WORDS = {
   refused:
     'Tips are still off. Nothing was approved. Your article stays published.',
   failed:
-    'Tips are still off. The network did not confirm it, and nothing changed. Your article stays published.',
+    'The network has not confirmed tips for this article. Try again to check where the request stands. Your article stays published.',
   changed: 'This article changed, so nothing was approved. Try again.',
   expired:
     'This request ran out of time, so nothing was approved. Check again, then turn on tips.',
@@ -83,14 +87,22 @@ export const PASSKEY_TIPS_WORDS = {
     'Too many tries for now, so nothing was approved. Try again later. Your article stays published.',
   waiting:
     'Two other articles are waiting for your passkey, so nothing was approved. Try again in a few minutes. Your article stays published.',
+  unavailable:
+    'Tips cannot be turned on right now. Your article stays published.',
+  notChecked:
+    'This article could not be checked, so nothing was approved. Your article stays published.',
 } as const
 
 /** The configured network is slower than usual. */
 export const slowWords = (network: string) =>
   `${network} is slower than usual. Your article is live; tips can wait.`
 
+const approves = (title: string, network: string) =>
+  `Your passkey approves one thing: register “${title.trim() || 'Untitled'}” for tips. ${network}. No money moves.`
 const approving = (title: string, network: string) =>
-  `Turning on tips. Your passkey approves one thing: register “${title.trim() || 'Untitled'}” for tips. ${network}. No money moves.`
+  `Turning on tips. ${approves(title, network)}`
+const readyWords = (title: string, network: string) =>
+  `Ready. ${approves(title, network)}`
 
 /**
  * What the block shows, or null when the wallet's tips step applies.
@@ -111,6 +123,9 @@ export function passkeyTipsView(input: {
   /** This page cannot sign for the account: the build names no verifier,
    * or one other than the account's own. Fails closed: no share, no action. */
   closed?: boolean
+  /** The account's answer for the article, checked against this block's
+   * article, the signed-in writer and `title` (`lib/passkey/tipsArticle`). */
+  article?: 'loading' | 'ok' | 'mismatch' | 'unavailable'
 }): PasskeyTipsView | null {
   const { stage, availability, tips } = input
   const network = input.network ?? stellarNetworkName()
@@ -154,8 +169,20 @@ export function passkeyTipsView(input: {
           action: { kind: 'retry-account', label: 'Try again' },
           busy: false,
         }
+  // Another article, author or title than this block's: nothing is asked.
+  if (input.article === 'mismatch')
+    return { words: PASSKEY_TIPS_WORDS.notChecked, action: null, busy: false }
+  if (input.article === 'unavailable')
+    return { words: PASSKEY_TIPS_WORDS.unavailable, action: null, busy: false }
+  const again = { kind: 'retry', label: 'Try again' } as const
   switch (tips) {
     case 'idle':
+      // The press asks for the request; nothing is asked before it.
+      return {
+        words: PASSKEY_TIPS_WORDS.off,
+        action: { kind: 'retry', label: 'Turn on tips' },
+        busy: false,
+      }
     case 'checking':
       // A tap now opens no prompt; the button says why.
       return {
@@ -164,9 +191,10 @@ export function passkeyTipsView(input: {
         busy: false,
       }
     case 'ready':
+      // The second press opens the passkey sheet, from the tap itself.
       return {
-        words: PASSKEY_TIPS_WORDS.off,
-        action: turnOn(false),
+        words: readyWords(input.title, network),
+        action: turnOn(false, 'Approve with passkey'),
         busy: false,
       }
     case 'approving':
@@ -204,11 +232,18 @@ export function passkeyTipsView(input: {
         action: { kind: 'retry', label: 'Check again' },
         busy: false,
       }
+    // Asked again only on a press; the server says if the limit holds.
     case 'budget':
-      return { words: PASSKEY_TIPS_WORDS.budget, action: null, busy: false }
+      return { words: PASSKEY_TIPS_WORDS.budget, action: again, busy: false }
     case 'limited':
-      return { words: PASSKEY_TIPS_WORDS.limited, action: null, busy: false }
+      return { words: PASSKEY_TIPS_WORDS.limited, action: again, busy: false }
     case 'waiting':
-      return { words: PASSKEY_TIPS_WORDS.waiting, action: null, busy: false }
+      return { words: PASSKEY_TIPS_WORDS.waiting, action: again, busy: false }
+    case 'unavailable':
+      return {
+        words: PASSKEY_TIPS_WORDS.unavailable,
+        action: again,
+        busy: false,
+      }
   }
 }

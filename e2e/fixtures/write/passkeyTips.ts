@@ -9,8 +9,12 @@
  * - whether this page can sign for the account: cookie
  *   `qt_passkey_closed` = `1` plays a build whose verifier is absent or not
  *   the account's own (fails closed);
- * - the request: `window.__turnOnTips` = { state, runs, retries };
- *   a test sets `state` with `window.__setTurnOnTips(state)`.
+ * - the account's answer for the article, as checked: cookie
+ *   `qt_passkey_article` = `mismatch` | `unavailable` (default `ok`);
+ * - the request: `window.__turnOnTips` = { state, runs, retries }, 'idle'
+ *   until a press (a mount asks for nothing); `retries` counts the presses
+ *   that ask for a request. A test sets `state` with
+ *   `window.__setTurnOnTips(state)`.
  */
 import { useSyncExternalStore } from 'react'
 import type {
@@ -31,7 +35,7 @@ const w = window as unknown as {
   __setTurnOnTips?: (state: TurnOnTipsState) => void
 }
 const store: Store = (w.__turnOnTips ??= {
-  state: 'ready',
+  state: 'idle',
   runs: 0,
   retries: 0,
   article: null,
@@ -56,8 +60,21 @@ export function usePasskeyTipsClosed(): boolean | undefined {
   return /(?:^|; )qt_passkey_closed=1(?:;|$)/.test(document.cookie)
 }
 
-export function useTurnOnTips(article: unknown) {
-  store.article = article
+const ARTICLE_CHECKS = ['ok', 'mismatch', 'unavailable'] as const
+type ArticleCheck = (typeof ARTICLE_CHECKS)[number]
+
+export function useTurnOnTips(input: {
+  articleId: string
+  title: string
+  enabled: boolean
+}) {
+  store.article = input
+  const cookie = document.cookie.match(
+    /(?:^|; )qt_passkey_article=([^;]*)/
+  )?.[1]
+  const article: ArticleCheck = ARTICLE_CHECKS.includes(cookie as ArticleCheck)
+    ? (cookie as ArticleCheck)
+    : 'ok'
   const state = useSyncExternalStore(
     (listener) => {
       listeners.add(listener)
@@ -67,6 +84,8 @@ export function useTurnOnTips(article: unknown) {
   )
   return {
     state,
+    closed: usePasskeyTipsClosed(),
+    article,
     run: () => {
       if (store.state !== 'ready') return
       store.runs++

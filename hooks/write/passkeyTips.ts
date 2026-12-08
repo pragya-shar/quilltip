@@ -7,13 +7,24 @@
  * whether this page can sign for the account at all, and the turning-on
  * request. One module, so the browser fixture swaps this file.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { useConvex, useMutation, useQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useQueryState } from '@/lib/convex/useQueryState'
 import type { TipsChain } from '@/lib/passkey/tipsChain'
 import type { TurnOnTipsServer } from '@/lib/passkey/turnOnTips'
+import {
+  checkTipsArticle,
+  type TipsArticleCheck,
+  type TipsArticleRow,
+} from '@/lib/passkey/tipsArticle'
 import {
   useTurnOnTips as useTurnOnTipsWith,
   type TurnOnTipsWiring,
@@ -60,13 +71,47 @@ export function useWriterPasskeyAvailability():
 const NOT_YET: PasskeyAvailability = { registration: false, turnOnTips: false }
 
 /** The article as it is published, which the request hashes itself. */
-export type TipsArticle = {
-  id: string
-  authorId: string
-  title: string
-  content: unknown
-  contentVersion: number
+export type { TipsArticle } from '@/lib/passkey/turnOnTips'
+
+/**
+ * Code this module loads after the page (the build's chain, the verifier
+ * check) that did not load: the tips block says tips are not available
+ * right now, and its Try again loads it again. Nothing is signed meanwhile.
+ */
+let loadFailed = false
+let loadAttempt = 0
+const loadListeners = new Set<() => void>()
+const subscribeLoad = (listener: () => void) => {
+  loadListeners.add(listener)
+  return () => {
+    loadListeners.delete(listener)
+  }
 }
+function failLoad() {
+  if (loadFailed) return
+  loadFailed = true
+  for (const listener of loadListeners) listener()
+}
+/** Loads again what did not load. */
+export function reloadPasskeyTips() {
+  if (!loadFailed) return
+  loadFailed = false
+  loadAttempt++
+  buildChainRead = null
+  for (const listener of loadListeners) listener()
+}
+const useLoadFailed = () =>
+  useSyncExternalStore(
+    subscribeLoad,
+    () => loadFailed,
+    () => false
+  )
+const useLoadAttempt = () =>
+  useSyncExternalStore(
+    subscribeLoad,
+    () => loadAttempt,
+    () => 0
+  )
 
 /**
  * The build's chain for the registration, read once. Its network and token
@@ -77,6 +122,7 @@ let buildChain: TipsChain | null | undefined
 let buildChainRead: Promise<TipsChain | null> | null = null
 function useBuildChain(): TipsChain | null | undefined {
   const [chain, setChain] = useState(buildChain)
+  const attempt = useLoadAttempt()
   useEffect(() => {
     if (buildChain !== undefined) {
       setChain(buildChain)
@@ -86,13 +132,19 @@ function useBuildChain(): TipsChain | null | undefined {
     buildChainRead ??= import('@/lib/passkey/tipsChain').then(
       ({ buildTipsChain }) => (buildChain = buildTipsChain())
     )
-    void buildChainRead.then((read) => {
-      if (!gone) setChain(read)
-    })
+    buildChainRead.then(
+      (read) => {
+        if (!gone) setChain(read)
+      },
+      () => {
+        buildChainRead = null
+        failLoad()
+      }
+    )
     return () => {
       gone = true
     }
-  }, [])
+  }, [attempt])
   return chain
 }
 
@@ -131,6 +183,7 @@ export function usePasskeyTipsClosed(): boolean | undefined {
   const mine = useQuery(api.passkeys.myPasskey)
   const birth = useReadyBirth()
   const build = useBuildChain()
+  const attempt = useLoadAttempt()
   const verifier = build?.chain.verifierContractId ?? null
   const [checked, setChecked] = useState<{ key: string; ok: boolean } | null>(
     null
@@ -143,15 +196,20 @@ export function usePasskeyTipsClosed(): boolean | undefined {
     if (!key || !verifier || !credentialId || !publicKey || !expected) return
     let gone = false
     // The hash's XDR helpers stay out of the page's first load.
-    void import('@/lib/passkey/approve').then(({ accountBirthHash }) => {
-      if (gone) return
-      const hash = accountBirthHash(credentialId, publicKey, verifier)
-      setChecked({ key, ok: hash !== null && hash === expected })
-    })
+    import('@/lib/passkey/approve').then(
+      ({ accountBirthHash }) => {
+        if (gone) return
+        const hash = accountBirthHash(credentialId, publicKey, verifier)
+        setChecked({ key, ok: hash !== null && hash === expected })
+      },
+      () => {
+        if (!gone) failLoad()
+      }
+    )
     return () => {
       gone = true
     }
-  }, [key, verifier, credentialId, publicKey, expected])
+  }, [key, verifier, credentialId, publicKey, expected, attempt])
   if (build === undefined) return undefined
   if (build === null) return true
   if (mine === undefined) return undefined
@@ -173,12 +231,13 @@ function birthKey(birth: Birth, verifier: string): string {
 /**
  * The writer's deployed passkey account and its passkey (id and raw public
  * key), from the deploy record; only once this page has checked that it can
- * sign for the account. One object while those values stay the same, so the
- * request is not made again on a render.
+ * sign for the account (`closed` is false). One object while those values
+ * stay the same, so a render builds nothing new.
  */
-function useWriterPasskey(): TurnOnTipsWiring['account'] {
+function useWriterPasskey(
+  closed: boolean | undefined
+): TurnOnTipsWiring['account'] {
   const birth = useReadyBirth()
-  const closed = usePasskeyTipsClosed()
   const address = closed === false && birth ? birth.contractId : null
   const credentialId = birth?.credentialId ?? null
   const publicKey = birth?.publicKey ?? null
@@ -218,21 +277,52 @@ function useTurnOnTipsServer(): TurnOnTipsServer | null {
 }
 
 /**
- * Turning tips on with the writer's passkey (`hooks/passkey/useTurnOnTips`).
- * The page checks and signs the registration itself: the writer's account
- * and passkey, the build's chain and RPC, the server's two calls, and the
- * network's confirmation (`chain.articles.getRegistration`). Until every
- * part is here the request stays 'idle' and nothing loads. `run` is called
- * from the tap itself and does nothing unless `state` is 'ready'. A new
- * request is asked for once when the block first shows, and after that only
- * on a press.
+ * Turning tips on with the writer's passkey (`hooks/passkey/useTurnOnTips`)
+ * for one article. The page checks and signs the registration itself: the
+ * article as the account answers it, checked against this block's article,
+ * the signed-in writer and the title the approval names
+ * (`lib/passkey/tipsArticle.ts`); the writer's account and passkey, checked
+ * against the build's verifier (`closed`); the build's chain and RPC; the
+ * server's two calls; and the network's confirmation
+ * (`chain.articles.getRegistration`). A mount reads these and asks for
+ * nothing: the first request is made on the writer's press (`retry`), and
+ * `run`, the second press, opens the passkey sheet. Until every part is here
+ * the state is 'checking' and nothing loads; a part that did not load is
+ * 'unavailable', and `retry` loads it again.
  */
-export function useTurnOnTips(article: TipsArticle | null): {
+export function useTurnOnTips(input: {
+  articleId: string
+  /** The title the approval names. */
+  title: string
+  /** This deployment lets a passkey writer turn tips on, and the account is
+   * ready: only then is the article read. */
+  enabled: boolean
+}): {
   state: TurnOnTipsState
+  /** This page cannot sign for the account (`usePasskeyTipsClosed`). */
+  closed: boolean | undefined
+  /** The account's answer for the article, as checked. */
+  article: TipsArticleCheck['kind']
   run: () => void
   retry: () => void
 } {
-  const account = useWriterPasskey()
+  const { articleId, title, enabled } = input
+  const closed = usePasskeyTipsClosed()
+  const failed = useLoadFailed()
+  const user = useQuery(api.users.getCurrentUser, enabled ? {} : 'skip')
+  const row = useQuery(
+    api.articles.getArticleById,
+    enabled && closed === false ? { id: articleId as Id<'articles'> } : 'skip'
+  ) as TipsArticleRow | null | undefined
+  const userId =
+    user === undefined ? undefined : user ? (user._id as string) : null
+  // One object while the answer stays the same: no new check on a render.
+  const check = useMemo(
+    () => checkTipsArticle(row, { articleId, userId, title }),
+    [row, articleId, userId, title]
+  )
+  const article = check.kind === 'ok' ? check.article : null
+  const account = useWriterPasskey(closed)
   const server = useTurnOnTipsServer()
   const build = useBuildChain()
   // "On" is the indexer's confirmation from Core's event. Read without
@@ -254,5 +344,19 @@ export function useTurnOnTips(article: TipsArticle | null): {
     }),
     [account, build, server, registered]
   )
-  return useTurnOnTipsWith(article, wiring)
+  const tips = useTurnOnTipsWith(article, wiring)
+  const tipsRetry = tips.retry
+  const retry = useCallback(() => {
+    if (loadFailed) reloadPasskeyTips()
+    else tipsRetry()
+  }, [tipsRetry])
+  const state: TurnOnTipsState =
+    tips.state === 'on'
+      ? 'on'
+      : failed
+        ? 'unavailable'
+        : tips.wired
+          ? tips.state
+          : 'checking'
+  return { state, closed, article: check.kind, run: tips.run, retry }
 }

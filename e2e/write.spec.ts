@@ -3833,11 +3833,17 @@ test.describe('a passkey writer turns tips on', () => {
     return sheet
   }
   const turnOn = (sheet: Locator) =>
-    sheet.getByRole('button', { name: /^(Turn on tips|Checking…)$/ })
+    sheet.getByRole('button', {
+      name: /^(Turn on tips|Checking…|Approve with passkey)$/,
+    })
   const store = (page: Page) =>
     page.evaluate(
       () =>
-        (window as unknown as { __turnOnTips: { runs: number } }).__turnOnTips
+        (
+          window as unknown as {
+            __turnOnTips: { runs: number; retries: number; state: string }
+          }
+        ).__turnOnTips
     )
   const setTips = (page: Page, state: string) =>
     page.evaluate(
@@ -3888,19 +3894,33 @@ test.describe('a passkey writer turns tips on', () => {
     await expect(turnOn(sheet)).not.toHaveAttribute('aria-disabled', 'true')
   })
 
-  test('checking, then ready: a tap while checking opens nothing; then one approval, checking, On', async ({
+  test('Turn on tips asks for the request; a tap while checking opens nothing; then one approval, checking, On', async ({
     context,
     page,
   }) => {
     const sheet = await publishWithPasskey(context, page, 'ready')
-    await setTips(page, 'checking')
+    // Showing the block asks for nothing: the first press does.
+    await expect(turnOn(sheet)).toHaveText('Turn on tips')
+    expect(await store(page)).toMatchObject({
+      state: 'idle',
+      runs: 0,
+      retries: 0,
+    })
+    await settle(page)
+    await turnOn(sheet).click()
+    expect((await store(page)).retries).toBe(1)
     await expect(turnOn(sheet)).toHaveText('Checking…')
     await settle(page)
     const checking = await centre(turnOn(sheet))
     await page.mouse.click(checking.x, checking.y)
     expect((await store(page)).runs).toBe(0)
     await setTips(page, 'ready')
-    await expect(turnOn(sheet)).toHaveText('Turn on tips')
+    await expect(
+      sheet.getByText(
+        'Ready. Your passkey approves one thing: register “The shelf” for tips. Stellar testnet. No money moves.'
+      )
+    ).toBeVisible()
+    await expect(turnOn(sheet)).toHaveText('Approve with passkey')
     await settle(page)
     await turnOn(sheet).click()
     expect((await store(page)).runs).toBe(1)
@@ -3919,6 +3939,24 @@ test.describe('a passkey writer turns tips on', () => {
     ).toBeVisible()
     await expect(turnOn(sheet)).toHaveCount(0)
     await expect(sheet.getByText(/wallet/i)).toHaveCount(0)
+  })
+
+  test('an answer for another article, author or title: nothing is asked, and no button', async ({
+    context,
+    page,
+  }) => {
+    await context.addCookies([
+      { name: 'qt_passkey_article', value: 'mismatch', url: BASE },
+    ])
+    const sheet = await publishWithPasskey(context, page, 'ready')
+    await expect(
+      sheet.getByText(
+        'This article could not be checked, so nothing was approved. Your article stays published.'
+      )
+    ).toBeVisible()
+    await expect(turnOn(sheet)).toHaveCount(0)
+    expect(await store(page)).toMatchObject({ runs: 0, retries: 0 })
+    await context.clearCookies({ name: 'qt_passkey_article' })
   })
 
   test('the account did not open: Try again; refused, the line says later and the button goes', async ({

@@ -1,10 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { useQuery } from 'convex/react'
 import { Button } from '@/system/components/Button'
-import { api } from '@/convex/_generated/api'
-import type { Id } from '@/convex/_generated/dataModel'
 import type { RegistrationState } from '@/lib/drafts/tipsRegistrar'
 import {
   ACCOUNT_SLOW_MS,
@@ -12,18 +9,17 @@ import {
   type PasskeyStage,
 } from '@/lib/drafts/passkeyTips'
 import {
-  usePasskeyTipsClosed,
   useTurnOnTips,
   useWriterPasskeyAvailability,
-  type TipsArticle,
 } from '@/hooks/write/passkeyTips'
 
 /**
  * The tips block for a passkey writer (lib/drafts/passkeyTips): the
  * account opening, tips off with one Turn on tips, the one passkey approval,
  * checking, on; and every way it can stop, with the article published
- * throughout. Turn on tips calls the request from the tap itself, so the
- * passkey prompt opens with nothing awaited first.
+ * throughout. Nothing is asked of the server until the writer presses Turn
+ * on tips; the second press, Approve with passkey, opens the passkey prompt
+ * from the tap itself, with nothing awaited first.
  */
 export function PasskeyTips({
   articleId,
@@ -40,36 +36,14 @@ export function PasskeyTips({
   retryAccount: () => Promise<boolean>
 }) {
   const availability = useWriterPasskeyAvailability()
-  // This page cannot sign for the account: not available, nothing loads.
-  const closed = usePasskeyTipsClosed()
-  // The article as published: the request hashes exactly what is shown.
-  const row = useQuery(
-    api.articles.getArticleById,
-    availability?.turnOnTips && stage === 'ready' && closed === false
-      ? { id: articleId as Id<'articles'> }
-      : 'skip'
-  ) as
-    | {
-        _id: string
-        authorId: string
-        title: string
-        content: unknown
-        contentVersion?: number
-        published?: boolean
-      }
-    | null
-    | undefined
-  const article: TipsArticle | null =
-    row?.published && row.contentVersion !== undefined
-      ? {
-          id: row._id,
-          authorId: row.authorId,
-          title: row.title,
-          content: row.content,
-          contentVersion: row.contentVersion,
-        }
-      : null
-  const tips = useTurnOnTips(article)
+  // The article as published, checked against this block's article, the
+  // signed-in writer and this title; and whether this page can sign for the
+  // account at all (`closed`: not available, nothing loads).
+  const tips = useTurnOnTips({
+    articleId,
+    title,
+    enabled: availability?.turnOnTips === true && stage === 'ready',
+  })
 
   // An account that is still opening past ACCOUNT_SLOW_MS is said to be
   // slow; counted from when this block first saw it opening.
@@ -93,7 +67,8 @@ export function PasskeyTips({
     title,
     slow,
     retryRefused,
-    closed: closed === true,
+    closed: tips.closed === true,
+    article: tips.article,
   })
   if (!view || view.words === null) return null
 
