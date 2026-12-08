@@ -29,6 +29,12 @@ export type TurnOnTipsState =
   | 'refused'
   | 'changed'
   | 'failed'
+  /** The held request ran out of time: a press checks again. */
+  | 'expired'
+  /** Quilltip's budget for turning tips on is spent for today. */
+  | 'budget'
+  /** Too many tries for now. */
+  | 'limited'
 
 /** Whether a writer's passkey can be made, and tips turned on with it, on
  * this deployment (Convex settings; undefined while loading). */
@@ -67,6 +73,12 @@ export const PASSKEY_TIPS_WORDS = {
   failed:
     'Tips are still off. The network did not confirm it, and nothing changed. Your article stays published.',
   changed: 'This article changed, so nothing was approved. Try again.',
+  expired:
+    'This request ran out of time, so nothing was approved. Check again, then turn on tips.',
+  budget:
+    'Quilltip has turned on tips for as many articles as it can today. Try again tomorrow. Your article stays published.',
+  limited:
+    'Too many tries for now, so nothing was approved. Try again later. Your article stays published.',
 } as const
 
 /** The configured network is slower than usual. */
@@ -92,6 +104,9 @@ export function passkeyTipsView(input: {
   retryRefused?: boolean
   /** The configured network's name (`stellarNetworkName`). */
   network?: string
+  /** This page cannot sign for the account: the build names no verifier,
+   * or one other than the account's own. Fails closed: no share, no action. */
+  closed?: boolean
 }): PasskeyTipsView | null {
   const { stage, availability, tips } = input
   const network = input.network ?? stellarNetworkName()
@@ -108,6 +123,11 @@ export function passkeyTipsView(input: {
     return { words: TIPS_NOT_HERE_STEP, action: null, busy: false }
   if (!availability.turnOnTips)
     return { words: PASSKEY_TIPS_WORDS.interim, action: null, busy: false }
+  // On already: said whatever this page can sign.
+  if (input.registration?.state === 'registered')
+    return { words: PASSKEY_TIPS_WORDS.on, action: null, busy: false }
+  if (input.closed)
+    return { words: TIPS_NOT_HERE_STEP, action: null, busy: false }
   const turnOn = (
     waits: boolean,
     label = 'Turn on tips'
@@ -174,5 +194,15 @@ export function passkeyTipsView(input: {
         action: { kind: 'retry', label: 'Try again' },
         busy: false,
       }
+    case 'expired':
+      return {
+        words: PASSKEY_TIPS_WORDS.expired,
+        action: { kind: 'retry', label: 'Check again' },
+        busy: false,
+      }
+    case 'budget':
+      return { words: PASSKEY_TIPS_WORDS.budget, action: null, busy: false }
+    case 'limited':
+      return { words: PASSKEY_TIPS_WORDS.limited, action: null, busy: false }
   }
 }

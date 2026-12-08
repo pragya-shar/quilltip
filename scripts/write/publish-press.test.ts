@@ -21,6 +21,11 @@ vi.mock('convex/react', async () => {
   const { getFunctionName } = await import('convex/server')
   return {
     useConvex: () => ({ query: async () => null }),
+    // Read-without-throwing queries (the passkey tips availability): none.
+    useQuery_experimental: () => ({
+      status: 'error',
+      error: new Error('not in this test'),
+    }),
     useQuery: (ref: never) => {
       const name = getFunctionName(ref)
       if (name === 'users:getCurrentUser')

@@ -174,6 +174,59 @@ describe('turning tips on', () => {
       expect(words).toMatch(/published|live/)
   })
 
+  it('a request that ran out of time: nothing approved, and a press checks again', () => {
+    expect(by('expired')).toEqual({
+      words: W.expired,
+      action: { kind: 'retry', label: 'Check again' },
+      busy: false,
+    })
+  })
+
+  it("Quilltip's limits: said in plain words, with no button that would ask again", () => {
+    expect(by('budget')).toEqual({ words: W.budget, action: null, busy: false })
+    expect(W.budget).toMatch(/today/)
+    expect(W.budget).toMatch(/tomorrow/)
+    expect(by('limited')).toEqual({
+      words: W.limited,
+      action: null,
+      busy: false,
+    })
+    for (const words of [W.budget, W.limited]) {
+      expect(words).toMatch(/published/)
+      expect(words).not.toMatch(/97\.5%|keep/)
+    }
+  })
+
+  it('a page that cannot sign for the account: not available, no share, no button', () => {
+    for (const tips of [
+      'idle',
+      'checking',
+      'ready',
+      'failed',
+      'expired',
+    ] as const)
+      expect(view({ tips, closed: true })).toEqual({
+        words: TIPS_NOT_HERE_STEP,
+        action: null,
+        busy: false,
+      })
+    for (const stage of ['setting-up', 'failed'] as const)
+      expect(view({ stage, closed: true })?.action).toBeNull()
+    expect(TIPS_NOT_HERE_STEP).not.toMatch(/97\.5%|of every tip/)
+    // Tips already on say so whatever this page can sign.
+    expect(
+      view({
+        closed: true,
+        tips: 'idle',
+        registration: {
+          state: 'registered',
+          published: true,
+          payoutOutdated: false,
+        },
+      })?.words
+    ).toBe(W.on)
+  })
+
   it('no wallet word anywhere in the block', () => {
     for (const words of Object.values(W)) expect(words).not.toMatch(/wallet/i)
   })

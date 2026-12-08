@@ -6,6 +6,9 @@
  * the turning-on request are played here and driven by the tests:
  * - availability: cookie `qt_passkey_tips` = `on` | `off` (default) |
  *   `loading`;
+ * - whether this page can sign for the account: cookie
+ *   `qt_passkey_closed` = `1` plays a build whose verifier is absent or not
+ *   the account's own (fails closed);
  * - the request: `window.__turnOnTips` = { state, runs, retries };
  *   a test sets `state` with `window.__setTurnOnTips(state)`.
  */
@@ -47,6 +50,10 @@ export function useWriterPasskeyAvailability():
   return value === 'on'
     ? { registration: true, turnOnTips: true }
     : { registration: false, turnOnTips: false }
+}
+
+export function usePasskeyTipsClosed(): boolean | undefined {
+  return /(?:^|; )qt_passkey_closed=1(?:;|$)/.test(document.cookie)
 }
 
 export function useTurnOnTips(article: unknown) {

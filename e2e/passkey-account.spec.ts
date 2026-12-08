@@ -479,9 +479,12 @@ test.describe('a writer publishes with a passkey, with real sign-up', () => {
     await expect(
       sheet.getByRole('button', { name: 'I have an account', exact: true })
     ).toBeVisible()
-    await expect(
-      sheet.getByText('You keep 97.5% of every tip.', { exact: true })
-    ).toBeVisible()
+    // This backend runs no sponsor, so a passkey writer cannot turn tips on
+    // here: the sheet promises no share.
+    await expect(sheet.locator('.qt-write-publish__row-text')).toHaveText(
+      'Shown once you are signed in'
+    )
+    await expect(sheet.getByText(/97\.5%/)).toHaveCount(0)
     await primary.click()
     // No second press: the passkey made the account, the name and the link
     // were kept by it, and the article was published once.
@@ -518,10 +521,15 @@ test.describe('a writer publishes with a passkey, with real sign-up', () => {
       expect(i, words).toBeGreaterThanOrEqual(0)
       return i
     }
+    const tipsLine = [
+      'Tips are not on for passkey accounts yet.',
+      'Tips are not available on Quilltip right now.',
+    ].find((words) => text.includes(words))
+    expect(tipsLine, 'a tips line').toBeDefined()
     const order = [
       at(`/${handle}/`),
       at('Copy link'),
-      at('Tips are not on for passkey accounts yet.'),
+      at(tipsLine!),
       at('Go to your article'),
     ]
     expect(order).toEqual([...order].sort((a, b) => a - b))

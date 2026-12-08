@@ -224,10 +224,9 @@ const CHECKING = 'Checking that tips are on. This can take a minute.'
 const REVIEW =
   'Quilltip is checking this request. Tips stay off until it is done.'
 const KEEP = `You keep ${WRITER_SHARE} of every tip.`
-/** The Tips row while signed out: the share every writer keeps, true for a
- * passkey and for email. Whether tips are on for this article is said on the
- * Published card, once the account is known. */
-export const SIGNED_OUT_TIPS = KEEP
+/** The Tips row while signed out, where no share can be promised yet
+ * (lib/drafts/tipsRow.ts says when it can). */
+export const SIGNED_OUT_TIPS = 'Shown once you are signed in'
 /** Where this deployment cannot register articles for tips: before
  * publishing (the Tips row) and after (no promise, no date, no share). */
 export const TIPS_NOT_HERE = 'Not available right now'

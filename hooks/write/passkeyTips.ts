@@ -3,12 +3,12 @@
 /**
  * Where Write's tips block reads a passkey writer's state from: the
  * account's stage (`passkeys.myPasskey`), whether this deployment lets a
- * passkey writer turn tips on, and the turning-on request. One module, so
- * the passkey work's own hooks replace the stand-ins here and nowhere else
- * (and the browser fixture swaps this file).
+ * passkey writer turn tips on (`sponsorStore.passkeyWriterAvailability`),
+ * whether this page can sign for the account at all, and the turning-on
+ * request. One module, so the browser fixture swaps this file.
  */
-import { useCallback, useMemo } from 'react'
-import { useMutation, useQuery } from 'convex/react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useConvex, useMutation, useQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useQueryState } from '@/lib/convex/useQueryState'
@@ -46,16 +46,16 @@ export function useMyPasskeyAccount(): {
 }
 
 /**
- * Whether a writer's passkey can be made, and tips turned on with it. Tips
- * stay not turnable until the backend offers the article's sponsored
- * registration (its availability query and the two calls below): a passkey
- * writer reads that tips are not on for passkey accounts yet, and no button
- * leads nowhere.
+ * Whether a writer's passkey can be made, and tips turned on with it, on
+ * this deployment. Undefined while the query has not answered; a backend
+ * that cannot answer (an error) is read as neither.
  */
 export function useWriterPasskeyAvailability():
   | PasskeyAvailability
   | undefined {
-  return NOT_YET
+  const answer = useQueryState(api.sponsorStore.passkeyWriterAvailability, {})
+  if (answer.status === 'pending') return undefined
+  return answer.status === 'success' ? answer.data : NOT_YET
 }
 const NOT_YET: PasskeyAvailability = { registration: false, turnOnTips: false }
 
@@ -71,21 +71,122 @@ export type TipsArticle = {
 /** The build's chain for the registration; read once. */
 const BUILD_CHAIN = buildTipsChain()
 
-/**
- * The writer's deployed passkey account and its passkey (id and raw public
- * key), as the backend reports them for the signed-in writer. Null until the
- * backend gives them (the sponsored registration work).
- */
-function useWriterPasskey(): TurnOnTipsWiring['account'] {
-  return null
+type Birth = {
+  credentialId: string
+  publicKey: string
+  contractId: string
+  birthConstructorArgsHash: string
+}
+
+/** The deployed account's record, when the account is ready. */
+function useReadyBirth(): Birth | null | undefined {
+  const mine = useQuery(api.passkeys.myPasskey)
+  if (mine === undefined) return undefined
+  const account = mine?.account
+  if (!account || account.stage !== 'ready') return null
+  const birth = account.birth
+  // The record must name the account the backend reports as deployed.
+  if (!birth || birth.contractId !== account.contractId) return null
+  return birth
 }
 
 /**
- * The server's prepare and submit for an article's sponsored registration.
- * Null until the backend offers them.
+ * Whether this page cannot sign for a passkey writer's account, so tips
+ * cannot be turned on here (fails closed):
+ * - the build names no chain or no WebAuthn verifier;
+ * - a ready account's own constructor arguments do not hash, with the
+ *   build's verifier, to the deploy record's `birthConstructorArgsHash`:
+ *   the account trusts another verifier than this build names;
+ * - a ready account has no complete deploy record.
+ * Undefined while the account or the check has not answered. False before
+ * the account is ready: there is nothing to sign for yet.
+ */
+export function usePasskeyTipsClosed(): boolean | undefined {
+  const mine = useQuery(api.passkeys.myPasskey)
+  const birth = useReadyBirth()
+  const verifier = BUILD_CHAIN?.chain.verifierContractId ?? null
+  const [checked, setChecked] = useState<{ key: string; ok: boolean } | null>(
+    null
+  )
+  const key = birth && verifier ? birthKey(birth, verifier) : null
+  const credentialId = birth?.credentialId
+  const publicKey = birth?.publicKey
+  const expected = birth?.birthConstructorArgsHash
+  useEffect(() => {
+    if (!key || !verifier || !credentialId || !publicKey || !expected) return
+    let gone = false
+    // The hash's XDR helpers stay out of the page's first load.
+    void import('@/lib/passkey/approve').then(({ accountBirthHash }) => {
+      if (gone) return
+      const hash = accountBirthHash(credentialId, publicKey, verifier)
+      setChecked({ key, ok: hash !== null && hash === expected })
+    })
+    return () => {
+      gone = true
+    }
+  }, [key, verifier, credentialId, publicKey, expected])
+  if (!BUILD_CHAIN) return true
+  if (mine === undefined) return undefined
+  if (mine?.account?.stage !== 'ready') return false
+  if (!key) return true
+  return checked?.key === key ? !checked.ok : undefined
+}
+
+function birthKey(birth: Birth, verifier: string): string {
+  return [
+    birth.contractId,
+    birth.credentialId,
+    birth.publicKey,
+    birth.birthConstructorArgsHash,
+    verifier,
+  ].join('|')
+}
+
+/**
+ * The writer's deployed passkey account and its passkey (id and raw public
+ * key), from the deploy record; only once this page has checked that it can
+ * sign for the account. One object while those values stay the same, so the
+ * request is not made again on a render.
+ */
+function useWriterPasskey(): TurnOnTipsWiring['account'] {
+  const birth = useReadyBirth()
+  const closed = usePasskeyTipsClosed()
+  const address = closed === false && birth ? birth.contractId : null
+  const credentialId = birth?.credentialId ?? null
+  const publicKey = birth?.publicKey ?? null
+  return useMemo(
+    () =>
+      address && credentialId && publicKey
+        ? { address, credentialId, publicKey }
+        : null,
+    [address, credentialId, publicKey]
+  )
+}
+
+/**
+ * The server's prepare and submit for an article's sponsored registration;
+ * null where this deployment does not offer them. One object while the
+ * answer stays the same.
  */
 function useTurnOnTipsServer(): TurnOnTipsServer | null {
-  return null
+  const on = useWriterPasskeyAvailability()?.turnOnTips === true
+  const convex = useConvex()
+  return useMemo<TurnOnTipsServer | null>(
+    () =>
+      on
+        ? {
+            prepare: (input) =>
+              convex.action(api.sponsor.prepareArticleRegistration, {
+                ...input,
+                articleId: input.articleId as Id<'articles'>,
+              }),
+            submit: async (input) => {
+              await convex.action(api.sponsor.submitArticleRegistration, input)
+            },
+          }
+        : null,
+    [on, convex]
+  )
 }
 
 /**
@@ -94,7 +195,9 @@ function useTurnOnTipsServer(): TurnOnTipsServer | null {
  * and passkey, the build's chain and RPC, the server's two calls, and the
  * network's confirmation (`chain.articles.getRegistration`). Until every
  * part is here the request stays 'idle' and nothing loads. `run` is called
- * from the tap itself and does nothing unless `state` is 'ready'.
+ * from the tap itself and does nothing unless `state` is 'ready'. A new
+ * request is asked for once when the block first shows, and after that only
+ * on a press.
  */
 export function useTurnOnTips(article: TipsArticle | null): {
   state: TurnOnTipsState

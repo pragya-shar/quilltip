@@ -135,8 +135,8 @@ describe('the Tips words before and after publishing', () => {
     )
   })
 
-  it('signed out, the share every writer keeps, and nothing about this article', () => {
-    expect(SIGNED_OUT_TIPS).toBe('You keep 97.5% of every tip.')
+  it('signed out, promises no share by itself (lib/drafts/tipsRow.ts decides)', () => {
+    expect(SIGNED_OUT_TIPS).not.toMatch(/%|keep|tip/i)
   })
 
   it('says nothing about tips until the account and the address are known', () => {

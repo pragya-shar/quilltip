@@ -12,6 +12,7 @@ import {
   type PasskeyStage,
 } from '@/lib/drafts/passkeyTips'
 import {
+  usePasskeyTipsClosed,
   useTurnOnTips,
   useWriterPasskeyAvailability,
   type TipsArticle,
@@ -39,10 +40,12 @@ export function PasskeyTips({
   retryAccount: () => Promise<boolean>
 }) {
   const availability = useWriterPasskeyAvailability()
+  // This page cannot sign for the account: not available, nothing loads.
+  const closed = usePasskeyTipsClosed()
   // The article as published: the request hashes exactly what is shown.
   const row = useQuery(
     api.articles.getArticleById,
-    availability?.turnOnTips && stage === 'ready'
+    availability?.turnOnTips && stage === 'ready' && closed === false
       ? { id: articleId as Id<'articles'> }
       : 'skip'
   ) as
@@ -90,6 +93,7 @@ export function PasskeyTips({
     title,
     slow,
     retryRefused,
+    closed: closed === true,
   })
   if (!view || view.words === null) return null
 
