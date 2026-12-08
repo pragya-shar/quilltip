@@ -98,7 +98,11 @@ async function signed(
   fee = '1000',
   now = NOW
 ) {
-  await t.mutation(internal.sponsorStore.claim, { requestId, userId })
+  await t.mutation(internal.sponsorStore.claim, {
+    requestId,
+    userId,
+    kind: 'balance',
+  })
   await t.mutation(internal.sponsorStore.markSigned, {
     requestId,
     txHash: `h${requestId.slice(0, 8)}`,
@@ -192,6 +196,7 @@ describe('who the sponsor serves', () => {
         t.mutation(internal.sponsorStore.claim, {
           requestId,
           userId: other,
+          kind: 'balance',
         })
       )
     ).toBe('SPONSOR_UNKNOWN_REQUEST')
@@ -200,6 +205,7 @@ describe('who the sponsor serves', () => {
         t.mutation(internal.sponsorStore.claim, {
           requestId,
           userId: owner,
+          kind: 'balance',
         })
       )
     ).toBe('ALLOWED')
@@ -261,6 +267,7 @@ describe('limits per user and for the day', () => {
     await t.mutation(internal.sponsorStore.claim, {
       requestId,
       userId: a,
+      kind: 'balance',
     })
     await t.mutation(internal.sponsorStore.finish, {
       requestId,
@@ -335,6 +342,7 @@ describe('one submit per request, before it expires', () => {
         t.mutation(internal.sponsorStore.claim, {
           requestId,
           userId: id,
+          kind: 'balance',
         })
       )
     ).toBe('ALLOWED')
@@ -343,6 +351,7 @@ describe('one submit per request, before it expires', () => {
         t.mutation(internal.sponsorStore.claim, {
           requestId,
           userId: id,
+          kind: 'balance',
         })
       )
     ).toBe('SPONSOR_BAD_STATE')
@@ -360,6 +369,7 @@ describe('one submit per request, before it expires', () => {
         t.mutation(internal.sponsorStore.claim, {
           requestId,
           userId: id,
+          kind: 'balance',
         })
       )
     ).toBe('SPONSOR_BAD_STATE')
@@ -370,7 +380,13 @@ describe('one submit per request, before it expires', () => {
     const id = await user(t, PASSKEY)
     const requestId = await prepared(t, id)
     const claim = () =>
-      code(t.mutation(internal.sponsorStore.claim, { requestId, userId: id }))
+      code(
+        t.mutation(internal.sponsorStore.claim, {
+          requestId,
+          userId: id,
+          kind: 'balance',
+        })
+      )
     // The store's own clock decides; the caller passes none.
     vi.setSystemTime(NOW + REQUEST_TTL_MS)
     expect(await claim()).toBe('SPONSOR_EXPIRED')
@@ -392,7 +408,11 @@ describe('one submit per request, before it expires', () => {
     await prepared(t, b, NOW + REQUEST_TTL_MS + 10, '2000100', '2500000')
     expect(
       await code(
-        t.mutation(internal.sponsorStore.claim, { requestId: first, userId: a })
+        t.mutation(internal.sponsorStore.claim, {
+          requestId: first,
+          userId: a,
+          kind: 'balance',
+        })
       )
     ).toBe('SPONSOR_EXPIRED')
   })
@@ -404,6 +424,7 @@ describe('one submit per request, before it expires', () => {
     await t.mutation(internal.sponsorStore.claim, {
       requestId,
       userId: id,
+      kind: 'balance',
     })
     await t.mutation(internal.sponsorStore.finish, {
       requestId,
@@ -522,6 +543,7 @@ describe('a sent transaction is never lost', () => {
     await t.mutation(internal.sponsorStore.claim, {
       requestId: r,
       userId: id,
+      kind: 'balance',
     })
     await t.mutation(internal.sponsorStore.markSigned, args)
     const row = await t.run((ctx) =>
@@ -548,6 +570,7 @@ describe('a sent transaction is never lost', () => {
     await t.mutation(internal.sponsorStore.claim, {
       requestId: r2,
       userId: id,
+      kind: 'balance',
     })
     const early = await t.query(internal.sponsorStore.openRows, {
       now: NOW + 60_000,
@@ -572,6 +595,7 @@ describe('the budget holds what open requests may cost', () => {
     await t.mutation(internal.sponsorStore.claim, {
       requestId: first,
       userId: a,
+      kind: 'balance',
     })
     expect(await code(prepared(t, b, NOW, '200', '1000'))).toBe(
       'SPONSOR_BUDGET_REACHED'

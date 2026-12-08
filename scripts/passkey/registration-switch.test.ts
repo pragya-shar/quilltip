@@ -533,6 +533,10 @@ describe('no tracked setting opens it', () => {
     ['convex/passkeys.ts', 'reads it'],
     ['.env.example', 'documents it, commented out'],
     ['scripts/auth-e2e/run.ts', 'opens it on its own local backend only'],
+    [
+      'scripts/chain/sponsor-registration.test.ts',
+      'sets it inside convex-test only, for the availability query',
+    ],
   ])
   /** Every tracked file is read; one that cannot be read fails the test. */
   const mentions = () =>

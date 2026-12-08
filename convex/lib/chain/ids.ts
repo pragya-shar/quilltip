@@ -111,6 +111,25 @@ export async function articleContentHashHex(
   return bytesToHex(await articleContentHash(article))
 }
 
+/**
+ * `arweave_id`: a 43-character base64url Arweave transaction ID as 32 bytes
+ * of lower-case hex, or null when it is not one.
+ */
+export function arweaveIdHex(txId: string | undefined | null): string | null {
+  if (!txId || !/^[A-Za-z0-9_-]{43}$/.test(txId)) return null
+  const base64 = txId.replace(/-/g, '+').replace(/_/g, '/') + '='
+  let binary: string
+  try {
+    binary = atob(base64)
+  } catch {
+    return null
+  }
+  if (binary.length !== 32) return null
+  const bytes = new Uint8Array(32)
+  for (let i = 0; i < 32; i++) bytes[i] = binary.charCodeAt(i)
+  return bytesToHex(bytes)
+}
+
 /** Prefix of the `article_ref` preimage. */
 export const ARTICLE_REF_PREFIX = 'quilltip:article:v1:'
 

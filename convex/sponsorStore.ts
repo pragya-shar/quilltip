@@ -1,11 +1,14 @@
 /**
  * The fee sponsor's records (`convex/sponsor.ts` calls these): who asked,
- * what was prepared, and the limits. Internal, except one public query:
- * `passkeyTipAvailable`, a single boolean for the newcomer sheet.
+ * what was prepared, and the limits. Internal, except two public queries:
+ * `passkeyTipAvailable`, a single boolean for the newcomer sheet, and
+ * `passkeyWriterAvailability`, two booleans for a passkey writer's tips block.
  *
- * Every sponsored balance call is bound to the user who asked and to that
- * user's own verified passkey account; an account deploy is recorded the
- * same way with no user. A request moves through
+ * Every sponsored balance call and article registration is bound to the user
+ * who asked and to that user's own verified passkey account; an account
+ * deploy is recorded the same way with no user. A registration also holds
+ * the article's `chainSubmissions` row, which receives the hash before the
+ * send and is confirmed by the indexer like any registration. A request moves through
  * reserved → prepared → submitting → pending (signed, hash stored BEFORE the
  * send) → sent, or to failed. So a request is submitted at most once, and a
  * transaction that may have reached the network is never recorded as failed
@@ -30,6 +33,16 @@ import { getAuthUserId } from '@convex-dev/auth/server'
 import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import { opsUserIds } from './chain/indexer'
+import { isRegistrationOpen } from './passkeys'
+import {
+  chainArticleFor,
+  currentAnchor,
+  passkeyAuthorContext,
+  recordRegistration,
+} from './chain/articles'
+import { markSubmitted } from './chain/submissions'
+import { readChainEnv } from './lib/chain/env'
+import { applyFailure } from './lib/chain/submissionStore'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import {
@@ -37,8 +50,14 @@ import {
   PER_USER_PER_HOUR,
   READINESS_LEASE_MS,
   READINESS_TTL_MS,
+  REGISTRATIONS_PER_DAY,
+  REGISTRATIONS_PER_HOUR,
+  REPREPARES_PER_DAY,
+  REPREPARES_PER_HOUR,
   REQUEST_TTL_MS,
+  SPONSORED_CALLS,
 } from './lib/sponsor/policy'
+import { SUBMIT_TIME_BOUND_S } from './lib/sponsor/run'
 
 const HOUR_MS = 60 * 60_000
 const DAY_MS = 24 * HOUR_MS
@@ -105,6 +124,37 @@ async function checkCommit(
   }
 }
 
+/** Refuses the first window that is full; a throw rolls all of them back. */
+async function consumeLimits(
+  ctx: MutationCtx,
+  now: number,
+  windows: ReadonlyArray<readonly [string, number, number]>
+): Promise<void> {
+  for (const [key, limit, windowMs] of windows) {
+    const r = await consumeFixedWindow(ctx, key, limit, windowMs, now)
+    if (!r.ok) {
+      sponsorError(
+        'SPONSOR_RATE_LIMITED',
+        `Too many sponsored calls. Try again in ${Math.ceil(r.retryAfterMs / 60_000)} min.`
+      )
+    }
+  }
+}
+
+async function checkBudgetOpen(
+  ctx: MutationCtx,
+  day: string,
+  budget: bigint
+): Promise<void> {
+  const { spent } = await daySpent(ctx, day)
+  if (spent + (await dayCommitted(ctx, day)) >= budget) {
+    sponsorError(
+      'SPONSOR_BUDGET_REACHED',
+      "Today's sponsored fees are used up."
+    )
+  }
+}
+
 function randomRequestId(): string {
   const bytes = new Uint8Array(16)
   crypto.getRandomValues(bytes)
@@ -152,28 +202,11 @@ export const reserve = internalMutation({
       )
     }
     const day = utcDay(args.now)
-    const { spent } = await daySpent(ctx, day)
-    if (
-      spent + (await dayCommitted(ctx, day)) >=
-      BigInt(args.dailyBudgetStroops)
-    ) {
-      sponsorError(
-        'SPONSOR_BUDGET_REACHED',
-        "Today's sponsored fees are used up."
-      )
-    }
-    for (const [key, limit, windowMs] of [
+    await checkBudgetOpen(ctx, day, BigInt(args.dailyBudgetStroops))
+    await consumeLimits(ctx, args.now, [
       [`sponsor:hour:${args.userId}`, PER_USER_PER_HOUR, HOUR_MS],
       [`sponsor:day:${args.userId}`, PER_USER_PER_DAY, DAY_MS],
-    ] as const) {
-      const r = await consumeFixedWindow(ctx, key, limit, windowMs, args.now)
-      if (!r.ok) {
-        sponsorError(
-          'SPONSOR_RATE_LIMITED',
-          `Too many sponsored calls. Try again in ${Math.ceil(r.retryAfterMs / 60_000)} min.`
-        )
-      }
-    }
+    ])
     const requestId = randomRequestId()
     await ctx.db.insert('sponsoredCalls', {
       requestId,
@@ -194,6 +227,210 @@ export const reserve = internalMutation({
       updatedAt: args.now,
     })
     return { requestId, reader }
+  },
+})
+
+/** Request statuses no submit has claimed: nothing was signed by the sponsor. */
+const UNCLAIMED = new Set(['reserved', 'prepared'])
+/** Request statuses whose transaction may land. */
+const IN_FLIGHT = new Set(['submitting', 'pending'])
+
+/**
+ * An article's registration for the caller's own deployed passkey account,
+ * paid by the sponsor (`sponsor.prepareArticleRegistration`). In one
+ * mutation:
+ * 1. the caller is a passkey writer with a deployed account and owns the
+ *    published article (`passkeyAuthorContext`);
+ * 2. registered already: `alreadyOn` for this address, nothing counted;
+ *    for another address `REGISTERED_ELSEWHERE`;
+ * 3. a request for the article that a submit claimed, or any submission for
+ *    it that can still land: `REGISTRATION_PENDING`. The caller's own
+ *    unclaimed requests for it are closed (nothing was sent);
+ * 4. the page's version, hash and Arweave id against the server's anchor:
+ *    `ARTICLE_CHANGED` on any difference. The call is built from the
+ *    server's anchor only;
+ * 5. the day's budget and the writer's limits (a first prepare counts as a
+ *    registration and a sponsored call; one that replaced an unclaimed
+ *    request counts as a re-prepare);
+ * 6. the article's records and the sponsor's request.
+ */
+export const reserveRegistration = internalMutation({
+  args: {
+    userId: v.id('users'),
+    articleId: v.id('articles'),
+    contentVersion: v.number(),
+    contentHash: v.string(),
+    arweaveId: v.union(v.string(), v.null()),
+    dailyBudgetStroops: v.string(),
+    now: v.number(),
+  },
+  handler: async (
+    ctx,
+    args
+  ): Promise<
+    | { alreadyOn: true }
+    | {
+        alreadyOn: false
+        requestId: string
+        reader: string
+        coreContractId: string
+        articleRef: string
+        contentHash: string
+        arweaveId: string | null
+      }
+  > => {
+    const c = await passkeyAuthorContext(ctx, args.userId, args.articleId)
+    const reader = c.verifiedAddress
+    const row = await chainArticleFor(ctx, c.article._id, c.chain.chainEpoch)
+    if (row?.status === 'REGISTERED') {
+      if (row.authorAddress === reader) return { alreadyOn: true }
+      sponsorError(
+        'REGISTERED_ELSEWHERE',
+        'This article is registered to another address.'
+      )
+    }
+
+    // The mutation's own clock decides what is expired, never a caller's.
+    const clock = Date.now()
+    const earlier = await ctx.db
+      .query('sponsoredCalls')
+      .withIndex('by_article', (q) => q.eq('articleId', c.article._id))
+      .order('desc')
+      .take(50)
+    if (earlier.some((r) => IN_FLIGHT.has(r.status))) {
+      sponsorError(
+        'REGISTRATION_PENDING',
+        'A registration for this article is still in progress.'
+      )
+    }
+    let superseded = 0
+    for (const r of earlier) {
+      if (!UNCLAIMED.has(r.status)) continue
+      await ctx.db.patch(r._id, {
+        status: 'failed',
+        error: 'SPONSOR_SUPERSEDED',
+        feeStroops: '0',
+        updatedAt: args.now,
+      })
+      if (r.article) {
+        await applyFailure(ctx, {
+          submissionId: r.article.chainSubmissionId,
+          from: 'PREPARED',
+          reason: 'sponsor_superseded',
+          now: args.now,
+        })
+      }
+      superseded++
+    }
+    if (row?.lastSubmissionId) {
+      const last = await ctx.db.get(row.lastSubmissionId)
+      if (
+        last &&
+        (last.status === 'SUBMITTED' ||
+          (last.status === 'PREPARED' &&
+            Math.floor(clock / 1000) <= last.maxTime))
+      ) {
+        sponsorError(
+          'REGISTRATION_PENDING',
+          'A registration for this article is still in progress.'
+        )
+      }
+    }
+
+    const anchor = await currentAnchor(c.article)
+    if (
+      args.contentVersion !== (c.article.contentVersion ?? 1) ||
+      args.contentHash !== anchor.contentHash ||
+      args.arweaveId !== anchor.arweaveId
+    ) {
+      sponsorError(
+        'ARTICLE_CHANGED',
+        'The article changed. Reload it and try again.'
+      )
+    }
+
+    const day = utcDay(args.now)
+    await checkBudgetOpen(ctx, day, BigInt(args.dailyBudgetStroops))
+    await consumeLimits(
+      ctx,
+      args.now,
+      superseded > 0
+        ? [
+            [
+              `sponsor:reprepare:hour:${args.userId}`,
+              REPREPARES_PER_HOUR,
+              HOUR_MS,
+            ],
+            [
+              `sponsor:reprepare:day:${args.userId}`,
+              REPREPARES_PER_DAY,
+              DAY_MS,
+            ],
+          ]
+        : [
+            [`sponsor:hour:${args.userId}`, PER_USER_PER_HOUR, HOUR_MS],
+            [`sponsor:day:${args.userId}`, PER_USER_PER_DAY, DAY_MS],
+            [
+              `sponsor:register:hour:${args.userId}`,
+              REGISTRATIONS_PER_HOUR,
+              HOUR_MS,
+            ],
+            [
+              `sponsor:register:day:${args.userId}`,
+              REGISTRATIONS_PER_DAY,
+              DAY_MS,
+            ],
+          ]
+    )
+
+    const requestId = randomRequestId()
+    const expiresAt = clock + REQUEST_TTL_MS
+    const submission = await recordRegistration(ctx, c, {
+      row,
+      requestId: `sp_${requestId}`,
+      author: reader,
+      splits: [],
+      anchor,
+      now: args.now,
+      // The latest the sponsor's transaction can land: a claim before
+      // `expiresAt`, then its own time bound.
+      maxTime: Math.ceil(expiresAt / 1000) + SUBMIT_TIME_BOUND_S + 60,
+    })
+    const e = submission.expectedArticle!
+    await ctx.db.insert('sponsoredCalls', {
+      requestId,
+      userId: args.userId,
+      reader,
+      call: 'register_article',
+      amount: '0',
+      key: null,
+      keyId: null,
+      articleId: c.article._id,
+      article: {
+        chainSubmissionId: submission._id,
+        coreContractId: c.chain.coreContractId,
+        articleRef: e.articleRef!,
+        contentHash: anchor.contentHash,
+        arweaveId: anchor.arweaveId,
+      },
+      status: 'reserved',
+      entries: [],
+      maxExpiration: 0,
+      feeStroops: '0',
+      day,
+      expiresAt,
+      createdAt: args.now,
+      updatedAt: args.now,
+    })
+    return {
+      alreadyOn: false,
+      requestId,
+      reader,
+      coreContractId: c.chain.coreContractId,
+      articleRef: e.articleRef!,
+      contentHash: anchor.contentHash,
+      arweaveId: anchor.arweaveId,
+    }
   },
 })
 
@@ -294,13 +531,27 @@ export const reserveDeploy = internalMutation({
  * not claimed before.
  */
 export const claim = internalMutation({
-  args: { requestId: v.string(), userId: v.id('users') },
+  args: {
+    requestId: v.string(),
+    userId: v.id('users'),
+    /** The entry that claims it: a balance call or a registration. */
+    kind: v.union(v.literal('balance'), v.literal('register_article')),
+  },
   handler: async (ctx, args) => {
     // The mutation's own clock, never a caller's.
     const now = Date.now()
     const row = await byRequest(ctx, args.requestId)
     if (!row.userId || row.userId !== (args.userId as Id<'users'>)) {
       sponsorError('SPONSOR_UNKNOWN_REQUEST', 'Unknown request.')
+    }
+    const kind =
+      row.call === 'register_article'
+        ? 'register_article'
+        : (SPONSORED_CALLS as readonly string[]).includes(row.call)
+          ? 'balance'
+          : null
+    if (kind !== args.kind || (kind === 'register_article' && !row.article)) {
+      sponsorError('SPONSOR_BAD_STATE', 'This request is of another kind.')
     }
     if (row.status !== 'prepared') {
       sponsorError('SPONSOR_BAD_STATE', 'This request was already used.')
@@ -309,6 +560,22 @@ export const claim = internalMutation({
     // it can never be claimed because the time check runs on every claim.
     if (now >= row.expiresAt) {
       sponsorError('SPONSOR_EXPIRED', 'The request expired. Nothing was sent.')
+    }
+    if (kind === 'register_article') {
+      // The article is read again before anything is signed: one deleted,
+      // unpublished or no longer the caller's after the prepare is not
+      // registered at the sponsor's cost. The request stays unclaimed.
+      const article = row.articleId ? await ctx.db.get(row.articleId) : null
+      if (!article) sponsorError('NOT_FOUND', 'Article not found.')
+      if (article.authorId !== row.userId) {
+        sponsorError(
+          'NOT_AUTHOR',
+          'Only the author can change this article on Stellar.'
+        )
+      }
+      if (!article.published) {
+        sponsorError('NOT_PUBLISHED', 'Publish the article first.')
+      }
     }
     await ctx.db.patch(row._id, { status: 'submitting', updatedAt: now })
     return row
@@ -332,6 +599,30 @@ export const markSigned = internalMutation({
     const row = await byRequest(ctx, args.requestId)
     if (row.status !== 'submitting') {
       sponsorError('SPONSOR_BAD_STATE', 'The request is not being submitted.')
+    }
+    if (row.call === 'register_article') {
+      // The article's submission takes the hash in the same mutation, so the
+      // indexer and the verifier know the transaction before it is sent.
+      const submission = row.article
+        ? await ctx.db.get(row.article.chainSubmissionId)
+        : null
+      const taken = await ctx.db
+        .query('chainSubmissions')
+        .withIndex('by_tx', (q) => q.eq('txHash', args.txHash))
+        .first()
+      if (
+        !submission ||
+        submission.status !== 'PREPARED' ||
+        submission.txHash ||
+        taken
+      ) {
+        sponsorError(
+          'SPONSOR_BAD_STATE',
+          'The article registration is not awaiting a transaction.'
+        )
+      }
+      await ctx.db.patch(submission._id, { maxTime: args.maxTime })
+      await markSubmitted(ctx, submission, args.txHash, args.now)
     }
     await ctx.db.patch(row._id, {
       status: 'pending',
@@ -389,6 +680,17 @@ export const fail = internalMutation({
       feeStroops: args.feeStroops ?? '0',
       updatedAt: args.now,
     })
+    if (row.article) {
+      // The article's submission follows: unsent, it fails now; sent, it
+      // fails only with the network's answer for this request's hash.
+      await applyFailure(ctx, {
+        submissionId: row.article.chainSubmissionId,
+        from: row.status === 'pending' ? 'SUBMITTED' : 'PREPARED',
+        reason: `sponsor:${args.error.slice(0, 60)}`,
+        ...(row.txHash ? { txHash: row.txHash } : {}),
+        now: args.now,
+      })
+    }
     // A transaction that reached the ledger and failed still cost a fee.
     if (args.feeStroops) {
       await addDaySpent(ctx, row.day, BigInt(args.feeStroops))
@@ -426,6 +728,52 @@ export const openRows = internalQuery({
       })),
       abandoned: abandoned.map((r) => r.requestId),
     }
+  },
+})
+
+/**
+ * For a rollback to a backend without registrations only (run by the
+ * operator with `convex run`): that backend's schema refuses
+ * `register_article` rows, so they go first. Refuses while one is in flight,
+ * because its transaction can still land; the reconciler closes those. An
+ * unclaimed one releases its article submission first, as a re-prepare does.
+ * Returns the rows, for the window's record; `dryRun` deletes nothing.
+ */
+export const dropRegistrationCalls = internalMutation({
+  args: { dryRun: v.boolean() },
+  handler: async (ctx, args) => {
+    const now = Date.now()
+    const rows: Doc<'sponsoredCalls'>[] = []
+    for await (const r of ctx.db.query('sponsoredCalls')) {
+      if (
+        r.call === 'register_article' ||
+        r.articleId !== undefined ||
+        r.article !== undefined
+      ) {
+        rows.push(r)
+      }
+    }
+    const inFlight = rows.filter((r) => IN_FLIGHT.has(r.status)).length
+    if (inFlight > 0) {
+      sponsorError(
+        'REGISTRATION_PENDING',
+        `${inFlight} registration(s) in flight. Wait for the reconciler, then run again.`
+      )
+    }
+    if (!args.dryRun) {
+      for (const r of rows) {
+        if (UNCLAIMED.has(r.status) && r.article) {
+          await applyFailure(ctx, {
+            submissionId: r.article.chainSubmissionId,
+            from: 'PREPARED',
+            reason: 'sponsor_rollback',
+            now,
+          })
+        }
+        await ctx.db.delete(r._id)
+      }
+    }
+    return { dropped: args.dryRun ? 0 : rows.length, rows }
   },
 })
 
@@ -580,6 +928,39 @@ export const passkeyTipAvailable = query({
     if (process.env.SPONSOR_ENABLED?.trim() !== 'true') return false
     if (process.env.PRACTICE_GRANTS_ENABLED?.trim() !== 'true') return false
     return (await signerReadinessRows(ctx)) !== null
+  },
+})
+
+/**
+ * The public answer for a passkey writer's tips block (Write):
+ * - `registration`: passkeys can be made here (`isRegistrationOpen`, the
+ *   same switch as `passkeys:registrationIsOpen`);
+ * - `turnOnTips`: the sponsor pays for an article's registration now: the
+ *   sponsor is switched on and ready, and v2 is on with a Core contract.
+ * Nothing about why leaves the server. `ready` is written only by
+ * mutations, so a subscribed client sees it change.
+ */
+export const passkeyWriterAvailability = query({
+  args: {},
+  returns: v.object({ registration: v.boolean(), turnOnTips: v.boolean() }),
+  handler: async (ctx) => {
+    const registration = isRegistrationOpen()
+    if (process.env.SPONSOR_ENABLED?.trim() !== 'true') {
+      return { registration, turnOnTips: false }
+    }
+    let chainOn = false
+    try {
+      const chain = readChainEnv()
+      chainOn = chain.v2Enabled && !!chain.coreContractId
+    } catch {
+      chainOn = false
+    }
+    if (!chainOn) return { registration, turnOnTips: false }
+    const sponsor = await ctx.db
+      .query('signerReadiness')
+      .withIndex('by_service', (q) => q.eq('service', 'sponsor'))
+      .unique()
+    return { registration, turnOnTips: sponsor?.ready === true }
   },
 })
 
