@@ -675,6 +675,37 @@ describe('turning tips on with a passkey', () => {
     expect(w.tips.state()).toBe('on')
   })
 
+  it('a refusal a press cannot change: no press prepares again; a new version does', async () => {
+    const refusal = (code: string) =>
+      Object.assign(new Error(code), { data: { code, message: code } })
+    for (const code of [
+      'NOT_AUTHOR',
+      'NOT_PUBLISHED',
+      'NOT_FOUND',
+      'REGISTERED_ELSEWHERE',
+    ]) {
+      const w = await world()
+      w.prepare.mockRejectedValueOnce(refusal(code))
+      start(w)
+      await reach(w, 'blocked')
+      w.tips.retry()
+      w.tips.run()
+      expect(w.tips.state()).toBe('blocked')
+      expect(w.prepare).toHaveBeenCalledTimes(1)
+      expect(w.a.get).not.toHaveBeenCalled()
+      // Another version of the article: a press checks it.
+      w.tips.show({ ...published, contentVersion: 2 })
+      expect(w.tips.state()).toBe('changed')
+    }
+    // Any other refusal may pass on a later press.
+    const other = await world()
+    other.prepare.mockRejectedValueOnce(refusal('SOMETHING_ELSE'))
+    start(other)
+    await reach(other, 'unavailable')
+    other.tips.retry()
+    await reach(other, 'ready')
+  })
+
   it("the server's codes: a changed article, an earlier send, a send whose result is not known", async () => {
     const refusal = (code: string) =>
       Object.assign(new Error(code), { data: { code, message: code } })

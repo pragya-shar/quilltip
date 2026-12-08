@@ -43,6 +43,8 @@ export type TurnOnTipsState =
   | 'waiting'
   /** The page's code for this did not load. */
   | 'unavailable'
+  /** Refused for a reason a press cannot change: no press is offered. */
+  | 'blocked'
 
 /** Whether a writer's passkey can be made, and tips turned on with it, on
  * this deployment (Convex settings; undefined while loading). */
@@ -98,6 +100,8 @@ export const PASSKEY_TIPS_WORDS = {
     'Two other articles are waiting for your passkey, so nothing was approved. Try again in a few minutes. Your article stays published.',
   unavailable:
     'Tips cannot be turned on right now. Your article stays published.',
+  blocked:
+    'Tips cannot be turned on for this article. Your article stays published.',
   notChecked:
     'This article could not be checked, so nothing was approved. Your article stays published.',
 } as const
@@ -107,7 +111,8 @@ export const PASSKEY_TIPS_WORDS = {
  * tips on, it says the network too, in the wallet's tips step's words.
  */
 export function passkeyTipsFoot(view: PasskeyTipsView): string | null {
-  if (!view.words) return null
+  // Once per screen: words that name the network already say it.
+  if (!view.words || /testnet/i.test(view.words)) return null
   const kind = view.action?.kind
   return view.words.includes(WRITER_SHARE) ||
     kind === 'retry' ||
@@ -284,5 +289,8 @@ export function passkeyTipsView(input: {
         action: again,
         busy: false,
       }
+    // The same press would get the same refusal: plain words, no button.
+    case 'blocked':
+      return { words: PASSKEY_TIPS_WORDS.blocked, action: null, busy: false }
   }
 }

@@ -141,10 +141,16 @@ describe('turning tips on', () => {
       expect(view({ tips, offline: true })).toEqual(view({ tips }))
   })
 
-  it('the network beside the share and the offer, as the wallet step says it', () => {
+  it('the network beside the share and the offer, as the wallet step says it, once per screen', () => {
     const foot = 'Stellar testnet. No cash value.'
-    for (const tips of ['idle', 'loading', 'checking', 'ready', 'on'] as const)
+    for (const tips of ['idle', 'loading', 'checking', 'on'] as const)
       expect(passkeyTipsFoot(view({ tips })!)).toBe(foot)
+    // Words that name the network already: no second line.
+    for (const tips of ['ready', 'approving'] as const) {
+      const shown = view({ tips })!
+      expect(shown.words).toMatch(/Stellar testnet/)
+      expect(passkeyTipsFoot(shown)).toBeNull()
+    }
     expect(
       passkeyTipsFoot(
         view({
@@ -264,6 +270,15 @@ describe('turning tips on', () => {
       kind: 'retry',
       label: 'Turn on tips',
     })
+  })
+
+  it('a refusal a press cannot change: plain words, no button', () => {
+    expect(by('blocked')).toEqual({
+      words: W.blocked,
+      action: null,
+      busy: false,
+    })
+    expect(W.blocked).toMatch(/published/)
   })
 
   it('a request that ran out of time: nothing approved, and a press checks again', () => {

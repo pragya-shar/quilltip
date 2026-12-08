@@ -71,6 +71,10 @@ export type TurnOnTipsState =
   /** Two of this writer's other requests are open (prepared, not yet
    * signed or ended): try again once they end. */
   | 'waiting'
+  /** The server refused for a reason a press cannot change (not the
+   * author, not published, registered to another address), or the article
+   * cannot be hashed: no press is offered. A new version shown checks again. */
+  | 'blocked'
   /** No request could be made, and nothing was signed: the page's code
    * for this did not load (set by the hook), the server's prepare failed, or
    * the page has no ledger reading. A press tries again. */
@@ -193,6 +197,14 @@ const BUSY: readonly TurnOnTipsState[] = [
   'sending',
   'confirming',
   'on',
+]
+
+/** The server's refusals a second press would get again. */
+const REFUSED_FOR_GOOD: readonly string[] = [
+  'NOT_AUTHOR',
+  'NOT_PUBLISHED',
+  'NOT_FOUND',
+  'REGISTERED_ELSEWHERE',
 ]
 
 /** States from which a press prepares (`retry`). */
@@ -326,7 +338,7 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
       } catch {
         if (mine !== generation) return
         log('CONTENT_UNANCHORED')
-        set('unavailable')
+        set('blocked')
         return
       }
       const arweaveId = arweaveIdHex(a.arweaveTxId)
@@ -349,6 +361,7 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
         else if (code === 'SPONSOR_BUDGET_REACHED') set('budget')
         else if (code === 'SPONSOR_RATE_LIMITED')
           set(openRequestsFull(error) ? 'waiting' : 'limited')
+        else if (code && REFUSED_FOR_GOOD.includes(code)) set('blocked')
         else set('unavailable')
         return
       }
