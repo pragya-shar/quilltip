@@ -47,6 +47,24 @@ export function openFirstTip(
 
 export { useFirstTip } from './firstTipState'
 
+/**
+ * A signed-out reader chose a line: the first tip's code loads, and the
+ * page's flow reads its offer now (components/newcomer/flow.ts `warm`).
+ * Plain reads only: no challenge is asked for until a press opens the
+ * sheet. Nothing is drawn; a failure is read again by the sheet.
+ */
+export function warmFirstTip(): void {
+  if (!firstTip.enabled() || firstTipUnderWay()) return
+  Promise.all([
+    import('@/components/newcomer/services'),
+    import('@/components/newcomer/pageFlow'),
+  ])
+    .then(([services, page]) =>
+      services.newcomerServices().then((live) => page.pageFlow(live).warm())
+    )
+    .catch(() => {})
+}
+
 let practiceRuns = 0
 
 /**

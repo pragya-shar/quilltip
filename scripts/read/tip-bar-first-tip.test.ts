@@ -316,6 +316,22 @@ describe('the tip bar with the first tip on', () => {
     })
   })
 
+  it('the bar tells the kit whether a line is chosen (the kit then asks for the offer before any press)', async () => {
+    const seen: (boolean | undefined)[] = []
+    const kit = {
+      useBar: (signedOut: boolean, chosen?: boolean) => {
+        seen.push(chosen)
+        return firstTipKit!.useBar(signedOut, chosen)
+      },
+    }
+    render({ newcomerKit: kit })
+    await flush()
+    const chosen = seen.at(-1)
+    render({ newcomerKit: kit, passage: null })
+    await flush()
+    expect({ chosen, none: seen.at(-1) }).toEqual({ chosen: true, none: false })
+  })
+
   it("the dock's balance waits while the first tip is under way, and comes back after", async () => {
     render()
     await pressSignedOut()
@@ -377,10 +393,12 @@ describe('the tip bar with the first tip on', () => {
     expect(opened.calls).toBe(0)
   })
 
-  it('the bar away from the article never starts a first tip', async () => {
+  it('the bar away from the article (the writer page) opens the first tip for its article', async () => {
+    // The writer page's dock passes the kit once it has loaded after the
+    // page: its press opens the same sheet as the article's.
     render({ away: true })
     await pressSignedOut()
-    expect(opened.calls).toBe(0)
+    expect(opened.calls).toBe(1)
   })
 
   it("signed out while the account opens: the line is held as the bar's target (its band stays)", async () => {

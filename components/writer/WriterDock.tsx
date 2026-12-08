@@ -1,14 +1,39 @@
 'use client'
 
+import { useEffect, useState } from 'react'
 import type { Id } from '@/convex/_generated/dataModel'
 import { AppLink } from '@/system/components/AppLink'
 import { ReaderIsland } from '@/components/read/ReaderIsland'
 import type { IslandArticle } from '@/components/read/readModel'
 import type { TipFirstPaint } from '@/components/read/tipFirstPaint'
+import type { UseFirstTipBar } from '@/components/read/firstTipKit'
 import { useOwnPage } from './useOwnPage'
 
 /** The dock's testnet line, the short form, always shown on this page. */
 const TESTNET_SHORT = 'Stellar testnet. No cash value.'
+
+type Kit = { useBar: UseFirstTipBar }
+
+/**
+ * A newcomer's first tip on this page, as on the article: the same sheet,
+ * for the article this dock names. The kit is loaded after the page, so
+ * the page's first load carries none of it; the sheet's code loads with
+ * the press (or the kit's own preload), as on the article. Undefined while
+ * it loads; null with the path off, or when it did not load.
+ */
+function useFirstTipKit(): Kit | null | undefined {
+  const [kit, setKit] = useState<Kit | null | undefined>(
+    process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey' ? undefined : null
+  )
+  useEffect(() => {
+    if (process.env.NEXT_PUBLIC_FIRST_TIP !== 'passkey') return
+    import('@/components/read/firstTipKit').then(
+      (module) => setKit(() => module.firstTipKit as Kit),
+      () => setKit(null)
+    )
+  }, [])
+  return kit
+}
 
 /**
  * The dock: the article view's tip bar for the writer's newest article
@@ -31,7 +56,11 @@ export function WriterDock({
   /** The article is the writer's newest published one. */
   newest: boolean
 }) {
-  if (useOwnPage(userId) !== false) return null
+  const kit = useFirstTipKit()
+  // Drawn once the first tip's kit is known: the bar's hooks are the kit's,
+  // so a bar drawn before it would be drawn again, and a press made on it
+  // in between would be lost.
+  if (useOwnPage(userId) !== false || kit === undefined) return null
   return (
     // One island per article: a press held for one writer's article is
     // never sent for another's, whatever the router keeps mounted.
@@ -40,6 +69,7 @@ export function WriterDock({
       article={article}
       tip={tip}
       lines={false}
+      newcomerKit={kit}
       note={
         <>
           Goes to{' '}

@@ -25,7 +25,7 @@ import { openSignIn, signInHref } from '@/shell/signIn'
 import { preloadSheet } from '@/shell/sheets/loadSheet'
 import { warmSheet } from '@/shell/sheets/preload'
 import { useBalanceReading } from '@/shell/balance'
-import type { FirstTipBar } from './firstTipKit'
+import type { FirstTipBar, UseFirstTipBar } from './firstTipKit'
 import { EARLY_PRESS_LIMIT_MS, useEarlyPress } from '@/hooks/read/useEarlyPress'
 import { takeEarlyTip } from '@/shell/earlyTip'
 // The store only (a first load may hold it): the session a press is made in.
@@ -130,7 +130,7 @@ type TipBarProps = {
   away?: boolean
   /** A newcomer's first tip (components/read/firstTipKit.tsx): passed by the
    * article view only, so no other page loads any of it. */
-  newcomerKit?: { useBar: (signedOut: boolean) => FirstTipBar }
+  newcomerKit?: { useBar: UseFirstTipBar } | null
   /**
    * The article's state is not known now (its live read failed): no new
    * tip is offered. A tip already on its way keeps its own phase.
@@ -419,7 +419,8 @@ export function TipBar({
   // one per render). Signed out, it loads the first tip's code before any
   // press.
   const useNewcomer = (FIRST_TIP && newcomerKit?.useBar) || useNoFirstTip
-  const newcomer = useNewcomer(signedOut)
+  // With a line chosen, the kit asks for the first tip's offer early.
+  const newcomer = useNewcomer(signedOut, !!passage)
   const newcomerHeld = FIRST_TIP && !!newcomer?.held
 
   // While a tip is taken, held, queued, sending or checked by the money
@@ -727,22 +728,24 @@ export function TipBar({
               short: short(ceiling).display,
             }
           : null
+        const tip =
+          kind === 'tip' && intentCeiling
+            ? tipIntent({
+                path: article.href,
+                articleId: article.id,
+                passage: linePassage,
+                // A ceiling, never an order: the public offer, or before
+                // the money layer has loaded, the one the server stated.
+                amount: intentCeiling,
+                writer: article.writer.name,
+              })
+            : null
         const intent =
           // Away from the article nothing resumes it: sign in, and tip again.
           away
             ? null
             : kind === 'tip'
-              ? intentCeiling
-                ? tipIntent({
-                    path: article.href,
-                    articleId: article.id,
-                    passage: linePassage,
-                    // A ceiling, never an order: the public offer, or before
-                    // the money layer has loaded, the one the server stated.
-                    amount: intentCeiling,
-                    writer: article.writer.name,
-                  })
-                : null
+              ? tip
               : linePassage
                 ? keepIntent({
                     path: article.href,
@@ -761,13 +764,14 @@ export function TipBar({
           router.push(href)
         }
         // A newcomer's tip: the first-tip sheet (a passkey, then this
-        // tip), on the article with that path on; else sign-in, as before.
+        // tip), with that path on; else sign-in, as before. Also away from
+        // the article (the writer page's dock): the sheet hands the tip to
+        // this bar, for the article it names, so nothing needs resuming.
         if (
           FIRST_TIP &&
-          kind === 'tip' &&
-          intent &&
+          tip &&
           newcomer?.open(
-            intent,
+            tip,
             passage,
             article.title,
             toSignIn,
@@ -1433,6 +1437,8 @@ export function TipBar({
           article (the writer page) its note carries the line. */}
       {article.tippable !== false && !away ? (
         // The system's testnet line (`TestnetNote`'s class), with marks.
+        // Unseen while the receipt is open (read.css): the screen carries
+        // the line there, once.
         <p
           className="qt-testnet qt-read__testnet-first"
           {...(notTippable || tip.unavailable === 'own-article'

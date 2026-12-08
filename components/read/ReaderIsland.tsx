@@ -1,6 +1,6 @@
 'use client'
 
-import type { FirstTipBar } from './firstTipKit'
+import type { UseFirstTipBar } from './firstTipKit'
 import type { Id } from '@/convex/_generated/dataModel'
 import {
   useCallback,
@@ -77,7 +77,7 @@ export function ReaderIsland({
   landing?: SharedLine | null
   /** A newcomer's first tip for the tip bar: the article view passes it;
    * no other page imports it. */
-  newcomerKit?: { useBar: (signedOut: boolean) => FirstTipBar }
+  newcomerKit?: { useBar: UseFirstTipBar } | null
 }) {
   // Lines tipped on this visit, marked from the press, and the reader's
   // earlier tips on this article, from the money layer's read.

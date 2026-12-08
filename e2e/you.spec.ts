@@ -25,8 +25,8 @@ async function tap(page: Page, target: Locator) {
   await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
 }
 
-async function open(page: Page, seed = 'signed-in') {
-  await page.goto(`/you?seed=${seed}`)
+async function open(page: Page, seed = 'signed-in', query = '') {
+  await page.goto(`/you?seed=${seed}${query}`)
   await page.evaluate(() => document.fonts.ready)
 }
 
@@ -581,7 +581,7 @@ test.describe('You rows at 320, 375 and 412, and at 200% text', () => {
 // Quilltip never recovers money; an email restores the profile only.
 const ONLY_YOU = 'Only you can send tips or withdraw from your balance.'
 const NO_BACKUP =
-  'If you lose every passkey and have no backup, this balance cannot be recovered.'
+  'If you lose every passkey and have no backup, your balance cannot be recovered.'
 
 test('under Account, an account that is not a passkey account is told only it can send tips or withdraw', async ({
   page,
@@ -603,6 +603,18 @@ test('a passkey account is told only what losing every passkey means', async ({
   // No way to add a backup passkey is offered until one exists.
   await expect(page.getByText(/backup passkey/i)).toHaveCount(0)
   await expect(page.locator('.qt-you')).not.toContainText(/email/i)
+})
+
+test('a passkey account is told which balance it would lose', async ({
+  page,
+}) => {
+  // The page shows no balance of its own: the sentence names the amount.
+  await open(page, 'passkey', '&balance=300')
+  const account = page.locator('section[aria-labelledby="you-account"]')
+  await expect(account.locator('.qt-you__money')).toHaveText(
+    'If you lose every passkey and have no backup, your $3.00 balance cannot be recovered.'
+  )
+  await expect(page.getByText(/this balance/)).toHaveCount(0)
 })
 
 test('a backend that does not say the account kind: no sentence on money', async ({

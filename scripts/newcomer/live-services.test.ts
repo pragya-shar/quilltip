@@ -496,6 +496,48 @@ describe('the grant, when its answer is late', () => {
   })
 })
 
+describe('a line chosen before the press (warm)', () => {
+  it('makes the two offer queries only: no challenge, no mutation, no request; the open reuses them', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    flows.length = 0
+    const fetched = vi.mocked(fetch).mock.calls.length
+    live.warm!()
+    live.warm!()
+    await new Promise((r) => setTimeout(r, 0))
+    const names = () =>
+      c.convex.query.mock.calls.map(([fn]) => getFunctionName(fn as never))
+    expect({
+      queries: names(),
+      challenges: flows.reduce((n, f) => n + f.prepare.mock.calls.length, 0),
+      mutations: c.convex.mutation.mock.calls.length,
+      actions: c.convex.action.mock.calls.length,
+      requests: vi.mocked(fetch).mock.calls.length - fetched,
+    }).toEqual({
+      queries: ['practiceOffer:offer', 'balance:publicTipTerms'],
+      challenges: 0,
+      mutations: 0,
+      actions: 0,
+      requests: 0,
+    })
+    // The press's open: its challenge, and the offer as read at the choice.
+    const prepared = await live.prepare()
+    expect(prepared.mode).toBe('grant')
+    expect(names()).toHaveLength(2)
+    expect(
+      flows
+        .filter((f) => f.kind === 'register')
+        .reduce((n, f) => n + f.prepare.mock.calls.length, 0)
+    ).toBe(1)
+    // Used once: a later open reads the offer again.
+    live.dispose?.(prepared.create)
+    await live.prepare()
+    expect(names()).toHaveLength(4)
+  })
+})
+
 describe('the start, after a sheet closed', () => {
   it('a closed sheet gives its passkey flow back: the next sheet gets a new one, never a refusal', async () => {
     const m = await load()

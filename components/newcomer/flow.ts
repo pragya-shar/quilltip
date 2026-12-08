@@ -1143,6 +1143,21 @@ export function createFlow(deps: Deps) {
       return offer.perTip.cents < offer.gift.cents ? offer.perTip : offer.gift
     },
 
+    /**
+     * A signed-out reader chose a line: the offer's plain reads are made
+     * now (`services.warm`), so the sheet a press opens waits only for its
+     * challenge. No challenge is asked for here: that spends a rate budget
+     * and keeps a row on the server, so only an open asks. Never while a
+     * sheet has its offer or asks for it, with a tip under way, or with no
+     * passkey support.
+     */
+    warm() {
+      if (prepared || preparing || passkey || run) return
+      if (signedInStart || view.name !== 'preparing') return
+      if (services.support() !== 'yes') return
+      services.warm?.()
+    },
+
     /** Whether the primary can create a passkey now. */
     canCreate: () => Boolean(prepared) && view.name === 'start',
 

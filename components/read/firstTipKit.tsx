@@ -122,7 +122,20 @@ const startedBefore = () => {
   }
 }
 
-function useFirstTipBar(signedOut: boolean): FirstTipBar {
+/** The offer, asked for once a line is chosen (shell/firstTipBar.ts). */
+const warm = () => {
+  load()
+    .then(([bar]) => bar.warmFirstTip())
+    .catch(() => {})
+}
+
+/** The kit's hook: is the reader signed out, and is a line chosen. */
+export type UseFirstTipBar = (
+  signedOut: boolean,
+  chosen?: boolean
+) => FirstTipBar
+
+function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
   // The store's state, reported by the hand-off (mounted from the press).
   const [newcomer, setNewcomer] = useState(IDLE)
   const [parts, setParts] = useState<typeof import('./firstTipParts') | null>(
@@ -143,6 +156,12 @@ function useFirstTipBar(signedOut: boolean): FirstTipBar {
   useEffect(() => {
     if (signedOut) void load().catch(() => {})
   }, [signedOut])
+  // A signed-out reader chose a line: the first tip's offer is asked for
+  // now, so a press opens the sheet on its start, not on a wait. Here, not
+  // in the bar, so a page that loads this kit after it carries none of it.
+  useEffect(() => {
+    if (signedOut && chosen) warm()
+  }, [signedOut, chosen])
   // A first tip under way (the root says so: shell/figureHold.ts): this bar
   // takes its part, whatever press started it, so the tip is sent here or
   // its end is said here, on this article or another.
@@ -206,6 +225,6 @@ function useFirstTipBar(signedOut: boolean): FirstTipBar {
 
 /** The first-tip kit, for the article's tip bar; undefined with the path
  * off, so a build with it off carries none of this module's code. */
-export const firstTipKit:
-  | { useBar: (signedOut: boolean) => FirstTipBar }
-  | undefined = FIRST_TIP ? { useBar: useFirstTipBar } : undefined
+export const firstTipKit: { useBar: UseFirstTipBar } | undefined = FIRST_TIP
+  ? { useBar: useFirstTipBar }
+  : undefined

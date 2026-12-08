@@ -172,6 +172,39 @@ describe('the start sheet', () => {
   })
 })
 
+describe('a line chosen before the press', () => {
+  it('makes the plain offer reads only: no challenge until a press opens the sheet', async () => {
+    const s = setup({ warm: vi.fn() })
+    s.flow.warm()
+    await tick()
+    expect(s.services.warm).toHaveBeenCalledTimes(1)
+    // No registration challenge: that spends a rate budget on the server.
+    expect(s.services.prepare).not.toHaveBeenCalled()
+    expect(s.flow.get()).toEqual({ name: 'preparing' })
+    s.flow.open(intent)
+    expect(s.services.prepare).toHaveBeenCalledTimes(1)
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'start', note: null })
+  })
+
+  it('reads nothing without passkey support, or while a sheet has its offer', async () => {
+    const none = setup({ support: () => 'in-app', warm: vi.fn() })
+    none.flow.warm()
+    expect(none.services.warm).not.toHaveBeenCalled()
+    const s = await opened(setup({ warm: vi.fn() }))
+    s.flow.warm()
+    expect(s.services.warm).not.toHaveBeenCalled()
+    expect(s.services.prepare).toHaveBeenCalledTimes(1)
+  })
+
+  it('services with no early read: a choice asks for nothing', async () => {
+    const s = setup()
+    s.flow.warm()
+    await tick()
+    expect(s.services.prepare).not.toHaveBeenCalled()
+  })
+})
+
 describe('the system sheet', () => {
   it.each([
     ['cancelled', 'cancelled'],

@@ -109,3 +109,76 @@ describe('the end of a sheet’s exit', () => {
     expect(document.activeElement).toBe(heading)
   })
 })
+
+describe('a view opened from inside a sheet that closes as it opens', () => {
+  // The first-tip sheet's "I have an account": the sheet closes and the
+  // sign-in view opens from its button, which is gone once the sheet is.
+  let inner: Root
+  let innerHost: HTMLDivElement
+  beforeEach(() => {
+    innerHost = document.createElement('div')
+    document.body.append(innerHost)
+    inner = createRoot(innerHost)
+  })
+  afterEach(() => {
+    act(() => inner.unmount())
+  })
+
+  const outer = (open: boolean) =>
+    createElement(
+      Sheet,
+      { open, onClose: () => {}, title: 'Your first tip' },
+      createElement('button', { type: 'button' }, 'I have an account')
+    )
+  const view = (open: boolean) =>
+    createElement(Sheet, { open, onClose: () => {}, title: 'Sign in' })
+
+  function openViewFromSheet() {
+    opener.focus()
+    act(() => root.render(outer(true)))
+    const have = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent === 'I have an account'
+    )!
+    vi.spyOn(have, 'getClientRects').mockImplementation(() =>
+      (have.closest('dialog') as HTMLDialogElement).open
+        ? ([{}] as unknown as DOMRectList)
+        : ([] as unknown as DOMRectList)
+    )
+    have.focus()
+    act(() => {
+      root.render(outer(false))
+      inner.render(view(true))
+    })
+    // The sheet's exit ends while the view is open.
+    act(() => vi.runAllTimers())
+    expect(document.querySelector('dialog[open]')?.textContent ?? '').toContain(
+      'Sign in'
+    )
+  }
+
+  it('returns focus to the control that opened the sheet', () => {
+    openViewFromSheet()
+    act(() => inner.render(view(false)))
+    act(() => vi.runAllTimers())
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('returns focus to the control in that control’s place when it is gone', () => {
+    // The tip bar's one button, replaced by a state change while the
+    // view was open: "Tip this line $1" in its place.
+    const slot = document.createElement('div')
+    slot.dataset.focusSlot = ''
+    slot.append(opener)
+    document.body.prepend(slot)
+    openViewFromSheet()
+    const next = document.createElement('button')
+    next.textContent = 'Tip this line $1'
+    vi.spyOn(next, 'getClientRects').mockReturnValue([
+      {},
+    ] as unknown as DOMRectList)
+    opener.replaceWith(next)
+    act(() => inner.render(view(false)))
+    act(() => vi.runAllTimers())
+    expect(document.activeElement).toBe(next)
+  })
+})
