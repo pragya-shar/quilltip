@@ -11,7 +11,7 @@ import {
   auditTextContrast,
   horizontalOverflow,
 } from './helpers/systemAudit'
-import { webAuthnAsFunction } from './helpers/webAuthn'
+import { passkeysOffered } from './helpers/webAuthn'
 
 // Write on the fixture account (e2e/fixtures/write). The rule above every
 // other: a writer's words are never lost. Each fault journey ends with the
@@ -3458,8 +3458,8 @@ test.describe('a newcomer publishes with one press', () => {
     page,
   }) => {
     await page.setViewportSize({ width: 375, height: 812 })
-    // A browser that can make passkeys, on every platform.
-    await page.addInitScript(webAuthnAsFunction)
+    // The page sees WebAuthn on every engine and host; no ceremony runs.
+    await page.addInitScript(passkeysOffered)
     await control('/__passkey?registration=1')
     // Passkey writers can turn tips on here.
     await page
@@ -3619,7 +3619,7 @@ test.describe('a newcomer publishes with one press', () => {
   test('until the switch answers open, the sheet is the email one with Publish ready', async ({
     page,
   }) => {
-    await page.addInitScript(webAuthnAsFunction)
+    await page.addInitScript(passkeysOffered)
     await control('/__passkey?registration=1')
     await control('/__delay?name=passkeys:registrationIsOpen&ms=4000')
     const sheet = await signedOutSheet(page)
