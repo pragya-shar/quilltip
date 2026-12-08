@@ -62,6 +62,22 @@ test('the article reads with no script, with plain links', async ({ page }) => {
   ).toBeLessThanOrEqual(0)
 })
 
+test('the testnet line is by the tip button with no script, said once', async ({
+  page,
+  request,
+}) => {
+  const html = await (await request.get(FIXTURE_ARTICLE_PATH)).text()
+  expect(html).toContain('Stellar testnet. No cash value.')
+  await page.goto(FIXTURE_ARTICLE_PATH)
+  // The visible line, not the first match in the DOM.
+  const shown = page.getByText(/Stellar testnet/).filter({ visible: true })
+  await expect(shown).toHaveCount(1)
+  await expect(shown).toHaveText('Stellar testnet. No cash value.')
+  await expect(
+    page.locator('.qt-read__dock .qt-read__testnet-first')
+  ).toBeVisible()
+})
+
 for (const path of [
   `/${FIXTURE_WRITER}/no-such-article`,
   '/nobody-writes-here/an-article',

@@ -534,9 +534,10 @@
     flex: none;
     font-variant-numeric: tabular-nums;
   }
-  /* The dock's testnet line: a signed-in reader, on every visit. The
-   * session mark is on <html> before the first paint, so the line is never
-   * added or removed under the reader. */
+  /* The dock's testnet line: every reader of an article that takes tips,
+   * signed in or not, with or without script, on every visit. It is in the
+   * server HTML in both session states, so it is never added or removed
+   * under the reader and the dock keeps one height. */
   .qt-read__testnet-first {
     margin: 0;
   }
@@ -549,8 +550,9 @@
   :root:has(.qt-receipt) .qt-read__testnet-first {
     visibility: hidden;
   }
-  :root:not([data-session='held']) .qt-read__testnet-first {
-    display: none;
+  /* The same while the first-tip sheet is open: its fine print says it. */
+  :root:has(dialog[open] .qt-newcomer__fine) .qt-read__testnet-first {
+    visibility: hidden;
   }
   /* One fine line under the dock's row, away from the article (the
    * writer page's dock): where the tip goes, and the testnet fact. */

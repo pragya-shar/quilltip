@@ -179,6 +179,10 @@ test.describe('the main path: one prompt', () => {
     await expect(sheet(page)).toContainText(
       'Quilltip runs on Stellar testnet. Tips have no cash value.'
     )
+    // The sheet says it; the dock behind keeps its own line's room unseen.
+    await expect(
+      page.getByText(/Stellar testnet/).filter({ visible: true })
+    ).toHaveCount(1)
     await expect(
       sheet(page).getByRole('button', { name: 'I have an account' })
     ).toBeVisible()
