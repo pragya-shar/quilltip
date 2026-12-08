@@ -154,7 +154,11 @@ export class NewcomerError extends Error {
 
 export interface NewcomerServices extends PracticeKeyServices {
   support(): PasskeySupport
-  /** When the sheet opens. */
+  /** A line was chosen: the offer's plain reads (queries) are made now, for
+   * the next `prepare()`. No challenge is asked for and nothing is kept on
+   * the server, so no rate budget is spent. Optional. */
+  warm?(): void
+  /** When the sheet opens: the offer, then the registration's challenge. */
   prepare(): Promise<Prepared>
   /** Whether a first tip with a passkey is available, as it changes (a
    * live query). Optional: without it, the answer from `prepare` holds. */

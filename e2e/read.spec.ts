@@ -1366,6 +1366,31 @@ test('the testnet sentence is above the bar before the first tip on this device,
   await expect(line).toHaveText(SENTENCE)
 })
 
+test('the testnet sentence is said once while the receipt is open', async ({
+  page,
+}) => {
+  const line = page.locator('.qt-read__dock .qt-read__testnet-first')
+  await open(page)
+  await tapLine(page, 'person next to')
+  await press(page, tipButton(page))
+  await expect(page.locator('.qt-read__dock .qt-tip__button')).toContainText(
+    'Sent'
+  )
+  await expect(line).toBeVisible()
+  await press(page, page.getByRole('button', { name: 'Receipt' }))
+  const sheet = page.getByRole('dialog', { name: 'Receipt' })
+  await expect(sheet).toContainText('Stellar testnet')
+  // The receipt carries it: the dock above "You tipped" keeps its room,
+  // unseen, so the screen says it once.
+  await expect(line).toBeHidden()
+  await expect(
+    page.getByText(/Stellar testnet/).filter({ visible: true })
+  ).toHaveCount(1)
+  await press(page, sheet.getByRole('button', { name: 'Keep reading' }))
+  await expect(sheet).toBeHidden()
+  await expect(line).toBeVisible()
+})
+
 test('the testnet sentence is not in the bar signed out, on the own article or with tips off', async ({
   page,
 }) => {

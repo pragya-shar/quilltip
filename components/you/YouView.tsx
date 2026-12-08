@@ -16,6 +16,8 @@ import { openSignIn, signInHref } from '@/shell/signIn'
 import { sheetStack } from '@/shell/sheetStack'
 import { SignOutControl } from '@/shell/signOut/SignOutControl'
 import { useProfile } from '@/hooks/profile/useProfile'
+import { useBalanceReading } from '@/shell/balance'
+import type { MoneyValue } from '@/system/money/figure'
 import { clearIntent } from '@/lib/auth/intent'
 import { isGeneratedHandle } from '@/lib/profile/handleRules'
 import { SITE_HOST } from '@/lib/profile/profileUrl'
@@ -37,16 +39,20 @@ import {
  */
 export const ONLY_YOU = 'Only you can send tips or withdraw from your balance.'
 /** Said to a passkey account instead of ONLY_YOU (its balance holds
- * practice money granted by Quilltip); still true once a backup exists. */
-export const NO_BACKUP =
-  'If you lose every passkey and have no backup, this balance cannot be recovered.'
+ * practice money granted by Quilltip); still true once a backup exists.
+ * The page shows no balance of its own, so the sentence names it: the
+ * amount once the shell's reading has it, else "your balance". */
+export const noBackup = (balance: MoneyValue | null) =>
+  `If you lose every passkey and have no backup, your ${
+    balance ? `${balance.display} ` : ''
+  }balance cannot be recovered.`
 
 /**
  * You: who you are on Quilltip and your account. The profile (photo,
  * name, handle, line) edits in a sheet; Sign out is the shell's control
  * (it says first what sign-out would strand, then runs the cleanups);
  * Delete account opens a sheet that says what deleting means; under it,
- * one sentence on money (ONLY_YOU, or NO_BACKUP for a passkey
+ * one sentence on money (ONLY_YOU, or noBackup for a passkey
  * account). Send feedback, last, opens a sheet. Only settings that work
  * are listed.
  *
@@ -56,6 +62,7 @@ export const NO_BACKUP =
  */
 export function YouView() {
   const view = useProfile()
+  const reading = useBalanceReading()
   const { signOut } = useAuthActions()
   const router = useRouter()
 
@@ -174,7 +181,9 @@ export function YouView() {
             sentence for the wrong kind would promise what is not true. */}
         {view.passkeyAccount === null ? null : (
           <p className="qt-you__plain qt-you__money">
-            {view.passkeyAccount ? NO_BACKUP : ONLY_YOU}
+            {view.passkeyAccount
+              ? noBackup(reading.status === 'ready' ? reading.available : null)
+              : ONLY_YOU}
           </p>
         )}
       </section>

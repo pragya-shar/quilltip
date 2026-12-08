@@ -683,6 +683,36 @@ test.describe('returning, signed in', () => {
     ).toBeVisible()
   })
 
+  test('the way to You: beside Search from the first paint, and never signed out', async ({
+    page,
+  }) => {
+    await seed(page, { token: true })
+    await watchShifts(page)
+    await page.goto('/?auth=signed-in')
+    const you = page.getByRole('link', { name: 'You and settings' })
+    await expect(you).toBeVisible()
+    await expect(you).toHaveAttribute('href', '/you')
+    await expect(you.locator('svg use')).toHaveAttribute('href', /#qt-i-you$/)
+    const box = (await you.boundingBox())!
+    expect(box.width).toBeGreaterThanOrEqual(44)
+    expect(box.height).toBeGreaterThanOrEqual(44)
+    // Left of Search, on its line; Search keeps its place.
+    const search = (await page
+      .getByRole('link', { name: 'Search' })
+      .boundingBox())!
+    expect(box.x + box.width).toBeLessThanOrEqual(search.x + 1)
+    expect(Math.abs(box.y - search.y)).toBeLessThan(2)
+    expect(await shift(page)).toBe(0)
+  })
+
+  test('signed out, Today has no way to You', async ({ page }) => {
+    await page.goto('/')
+    await expect(page.getByRole('link', { name: 'Search' })).toBeVisible()
+    await expect(
+      page.getByRole('link', { name: 'You and settings' })
+    ).toHaveCount(0)
+  })
+
   test('a row the last visit did not show waits for the next visit', async ({
     page,
   }) => {

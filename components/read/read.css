@@ -543,6 +543,12 @@
   .qt-read__testnet-first[data-unseen] {
     visibility: hidden;
   }
+  /* The receipt says the testnet line itself (sheets/Receipt.tsx): while
+   * it is open, the dock's keeps its room unseen, so the screen says it
+   * once. */
+  :root:has(.qt-receipt) .qt-read__testnet-first {
+    visibility: hidden;
+  }
   :root:not([data-session='held']) .qt-read__testnet-first {
     display: none;
   }

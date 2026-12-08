@@ -317,11 +317,18 @@ test.describe('with script', () => {
     expect(box.x + box.width).toBeLessThanOrEqual(
       await page.evaluate(() => document.documentElement.clientWidth)
     )
-    // No name given: a neutral mark, with no letter.
+    // No name given (a passkey reader): You's person icon, with no letter,
+    // never an empty circle.
     await page.goto('/shelf?auth=signed-in&you=unnamed')
     const neutral = page.getByRole('link', { name: 'You and settings' })
     await expect(neutral).toBeVisible()
     await expect(neutral).toHaveText('')
+    await expect(neutral.locator('svg use')).toHaveAttribute(
+      'href',
+      /#qt-i-you$/
+    )
+    const mark = (await neutral.locator('svg').boundingBox())!
+    expect(mark.width).toBeGreaterThanOrEqual(20)
     // A picture and no name: the picture.
     await page.goto('/shelf?auth=signed-in&you=picture')
     await expect(
