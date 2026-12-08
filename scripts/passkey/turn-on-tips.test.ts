@@ -589,22 +589,26 @@ describe('turning tips on with a passkey', () => {
     expect(w.prepare).toHaveBeenCalledTimes(2)
   })
 
-  it('says nothing was approved after a cancel, and checks again on retry', async () => {
+  it('a prompt opened by the writer’s own press and closed: held again, and one press opens it, with no new request', async () => {
     const w = await world()
     w.a.cancelNext()
     start(w)
     await reach(w, 'ready')
     w.tips.run()
     expect(w.a.get).toHaveBeenCalledTimes(1)
-    await reach(w, 'refused')
+    await vi.waitFor(() =>
+      expect(w.states.slice(-2)).toEqual(['approving', 'ready'])
+    )
     expect(w.submit).not.toHaveBeenCalled()
     w.a.signNext()
-    w.tips.retry()
-    await reach(w, 'ready')
-    expect(w.prepare).toHaveBeenCalledTimes(2)
+    w.tips.run()
+    await vi.waitFor(() => expect(w.submit).toHaveBeenCalledTimes(1))
+    expect(w.a.get).toHaveBeenCalledTimes(2)
+    expect(w.prepare).toHaveBeenCalledTimes(1)
+    expect(w.submit.mock.calls[0]?.[0].requestId).toBe(w.prepared[0]?.requestId)
   })
 
-  it('one press, one prompt: after a cancel, Try again once opens the passkey sheet', async () => {
+  it('one press, one prompt: closed when it opened by itself, and again from the writer’s press, it is held each time', async () => {
     const w = await world({ canPrompt: () => true })
     w.a.cancelNext()
     // The first press prepares and opens the sheet in the same action.
@@ -614,17 +618,40 @@ describe('turning tips on with a passkey', () => {
     // The opened sheet was closed: held again, nothing sent.
     await reach(w, 'ready')
     expect(w.submit).not.toHaveBeenCalled()
-    // The writer's own press after that: closed again, now refused.
+    // The writer's own press after that: closed again, held again.
+    w.tips.run()
+    await vi.waitFor(() => expect(w.a.get).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() =>
+      expect(w.states.slice(-2)).toEqual(['approving', 'ready'])
+    )
+    expect(w.states).not.toContain('refused')
+    // One press: the same request, signed and sent.
+    w.a.signNext()
+    w.tips.run()
+    await vi.waitFor(() => expect(w.submit).toHaveBeenCalledTimes(1))
+    expect(w.a.get).toHaveBeenCalledTimes(3)
+    expect(w.prepare).toHaveBeenCalledTimes(1)
+    expect(w.submit.mock.calls[0]?.[0].requestId).toBe(w.prepared[0]?.requestId)
+  })
+
+  it('a prompt closed after the request ran out of time: refused, and Try again prepares again', async () => {
+    const w = await world()
+    w.a.cancelNext()
+    start(w)
+    await reach(w, 'ready')
+    // The prompt stays open past the request's time bound, then closes.
+    w.a.get.mockImplementationOnce(async () => {
+      w.setNow(w.now() + 10 * 60_000)
+      throw Object.assign(new Error('cancelled'), { name: 'NotAllowedError' })
+    })
     w.tips.run()
     await reach(w, 'refused')
-    expect(w.a.get).toHaveBeenCalledTimes(2)
-    // One press of Try again: it prepares, and the sheet opens.
+    expect(w.submit).not.toHaveBeenCalled()
+    w.setReading({ sequence: SEQ, readAt: w.now() })
     w.a.signNext()
     w.tips.retry()
-    await vi.waitFor(() => expect(w.a.get).toHaveBeenCalledTimes(3))
+    await reach(w, 'ready')
     expect(w.prepare).toHaveBeenCalledTimes(2)
-    await vi.waitFor(() => expect(w.submit).toHaveBeenCalledTimes(1))
-    expect(w.submit.mock.calls[0]?.[0].requestId).toBe(w.prepared[1]?.requestId)
   })
 
   it('holds the request for a second press when the browser no longer counts the first', async () => {

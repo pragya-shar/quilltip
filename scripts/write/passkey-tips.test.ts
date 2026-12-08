@@ -142,17 +142,31 @@ describe('turning tips on', () => {
   })
 
   it('no connection while the network confirms: said plainly, the request still sent, nothing to press', () => {
-    for (const tips of ['sending', 'confirming'] as const)
-      expect(view({ tips, offline: true })).toEqual({
-        words: W.confirmingOffline,
-        action: null,
-        busy: true,
-      })
+    expect(view({ tips: 'confirming', offline: true })).toEqual({
+      words: W.confirmingOffline,
+      action: null,
+      busy: true,
+    })
     // In the words the block uses for no connection.
     expect(W.confirmingOffline).toMatch(/^No connection right now\. /)
     expect(W.confirmingOffline).toMatch(/sent/)
     expect(W.confirmingOffline).toMatch(/published/)
     expect(passkeyTipsFoot(view({ tips: 'confirming', offline: true })!)).toBe(
+      null
+    )
+  })
+
+  it('no connection while the approval is still being sent: never said to be sent, nothing to press', () => {
+    // The submit may wait for the connection: not known to be sent.
+    expect(view({ tips: 'sending', offline: true })).toEqual({
+      words: W.waitingOffline,
+      action: null,
+      busy: true,
+    })
+    expect(W.waitingOffline).toMatch(/^No connection right now\. /)
+    expect(W.waitingOffline).not.toMatch(/sent/)
+    expect(W.waitingOffline).toMatch(/published/)
+    expect(passkeyTipsFoot(view({ tips: 'sending', offline: true })!)).toBe(
       null
     )
   })
@@ -166,6 +180,13 @@ describe('turning tips on', () => {
     expect(
       view({ tips: 'idle', recorded: 'confirming', offline: true })
     ).toEqual({ words: W.confirmingOffline, action: null, busy: true })
+    // A record not read yet may be one prepared and never sent.
+    for (const tips of ['loading', 'idle'] as const)
+      expect(view({ tips, recorded: 'loading', offline: true })).toEqual({
+        words: W.waitingOffline,
+        action: null,
+        busy: true,
+      })
     // Nothing sent: tips are off, as before.
     for (const recorded of ['off', 'unfinished', 'failed'] as const)
       expect(view({ tips: 'idle', recorded })).toEqual(view({ tips: 'idle' }))
@@ -174,10 +195,12 @@ describe('turning tips on', () => {
       expect(view({ tips, recorded: 'confirming' })).toEqual(view({ tips }))
   })
 
-  it('a passkey prompt that closed: one line says so, and one press opens it again', () => {
+  it('a passkey prompt that ended unused: one line says so, and one press opens it again', () => {
+    // Closed, timed out, or refused by the browser: one error, one line
+    // true for each.
     expect(view({ tips: 'ready', cancelled: true })).toEqual({
       words:
-        'The passkey prompt closed, so nothing was approved. Your passkey approves one thing: register “The shelf” for tips. Stellar testnet. No money moves.',
+        'The passkey was not used, so nothing was sent. Your passkey approves one thing: register “The shelf” for tips. Stellar testnet. No money moves.',
       action: { kind: 'turn-on', label: 'Approve with passkey', waits: false },
       busy: false,
     })

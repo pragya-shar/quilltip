@@ -86,10 +86,17 @@ export const PASSKEY_TIPS_WORDS = {
   offline:
     'No connection right now. Tips can be turned on when it is back. Your article stays published.',
   checking: 'Checking that tips are on. This can take a minute.',
+  /** A request known to be sent (the server answered the submit, or its
+   * record says sent) waits for the network. */
   confirmingOffline:
     'No connection right now. Your request was sent, and whether tips are on shows when it is back. Your article stays published.',
-  /** Said before the held request's words, after its prompt closed. */
-  cancelled: 'The passkey prompt closed, so nothing was approved.',
+  /** Not known to be sent: the approval's submit may wait for the
+   * connection, or the request's record has not loaded. */
+  waitingOffline:
+    'No connection right now. Whether tips are on shows when it is back. Your article stays published.',
+  /** Said before the held request's words, after its passkey prompt ended
+   * unused: closed, timed out, or refused by the browser (one error). */
+  cancelled: 'The passkey was not used, so nothing was sent.',
   on: `Tips: On. You keep ${WRITER_SHARE} of every tip.`,
   refused:
     'Tips are still off. Nothing was approved. Your article stays published.',
@@ -220,16 +227,22 @@ export function passkeyTipsView(input: {
   // A request is with the network: the page's own, or, with none of the
   // page's own (after a reload), one the account's record says was sent or
   // has not said which yet. Checking, with nothing to press, until the
-  // network answers; with no connection, said so.
+  // network answers; with no connection, said so, and said to be sent only
+  // when it is known to be.
   const ownRequest = tips !== 'loading' && tips !== 'idle'
-  const sent = ownRequest
-    ? tips === 'sending' || tips === 'confirming'
-    : input.recorded === 'confirming' || input.recorded === 'loading'
-  if (sent)
+  const known = ownRequest
+    ? tips === 'confirming'
+    : input.recorded === 'confirming'
+  const withNetwork = ownRequest
+    ? known || tips === 'sending'
+    : known || input.recorded === 'loading'
+  if (withNetwork)
     return {
-      words: input.offline
-        ? PASSKEY_TIPS_WORDS.confirmingOffline
-        : PASSKEY_TIPS_WORDS.checking,
+      words: !input.offline
+        ? PASSKEY_TIPS_WORDS.checking
+        : known
+          ? PASSKEY_TIPS_WORDS.confirmingOffline
+          : PASSKEY_TIPS_WORDS.waitingOffline,
       action: null,
       busy: true,
     }

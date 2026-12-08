@@ -4102,7 +4102,43 @@ test.describe('a passkey writer turns tips on', () => {
     expect(await store(page)).toMatchObject({ runs: 0, retries: 0 })
   })
 
-  test('a passkey prompt that closed: one line says so, and one press opens it again', async ({
+  test('a passkey prompt that ended unused, opened by itself or by the writer: one line says so, and one press opens it again', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishWithPasskey(context, page, 'ready')
+    const unused = sheet.getByText(
+      'The passkey was not used, so nothing was sent. Your passkey approves one thing: register “The shelf” for tips. Stellar testnet. No money moves.'
+    )
+    await settle(page)
+    await turnOn(sheet).click()
+    // The request is prepared, and its prompt opens from the same press.
+    await setTips(page, 'approving')
+    // It ends unused: the request is held again.
+    await setTips(page, 'ready')
+    await expect(unused).toBeVisible()
+    await expect(turnOn(sheet)).toHaveText('Approve with passkey')
+    // The writer's own press opens it; it ends unused again: the same.
+    await settle(page)
+    await turnOn(sheet).click()
+    expect((await store(page)).runs).toBe(1)
+    await expect(
+      sheet.getByText(/^Turning on tips\. Your passkey approves one thing/)
+    ).toBeVisible()
+    await expect(unused).toHaveCount(0)
+    await setTips(page, 'ready')
+    await expect(unused).toBeVisible()
+    // One press opens it again; no new request is asked for.
+    await settle(page)
+    await turnOn(sheet).click()
+    expect(await store(page)).toMatchObject({ runs: 2, retries: 1 })
+    await expect(
+      sheet.getByText(/^Turning on tips\. Your passkey approves one thing/)
+    ).toBeVisible()
+    await expect(unused).toHaveCount(0)
+  })
+
+  test('no connection while the approval is being sent: never said to be sent; the block goes on when it is back', async ({
     context,
     page,
   }) => {
@@ -4112,22 +4148,23 @@ test.describe('a passkey writer turns tips on', () => {
     await setTips(page, 'ready')
     await settle(page)
     await turnOn(sheet).click()
-    expect((await store(page)).runs).toBe(1)
-    // The prompt closed with nothing approved: the request is held again.
-    await setTips(page, 'ready')
+    await context.addCookies([
+      { name: 'qt_passkey_offline', value: '1', url: BASE },
+    ])
+    await setTips(page, 'sending')
     await expect(
       sheet.getByText(
-        'The passkey prompt closed, so nothing was approved. Your passkey approves one thing: register “The shelf” for tips. Stellar testnet. No money moves.'
+        'No connection right now. Whether tips are on shows when it is back. Your article stays published.'
       )
-    ).toBeVisible()
-    await expect(turnOn(sheet)).toHaveText('Approve with passkey')
-    await settle(page)
-    await turnOn(sheet).click()
-    expect(await store(page)).toMatchObject({ runs: 2, retries: 1 })
+    ).toBeVisible({ timeout: 12_000 })
+    await expect(sheet.getByText(/was sent/)).toHaveCount(0)
+    await expect(turnOn(sheet)).toHaveAttribute('aria-disabled', 'true')
+    await context.clearCookies({ name: 'qt_passkey_offline' })
+    await setTips(page, 'confirming')
     await expect(
-      sheet.getByText(/^Turning on tips\. Your passkey approves one thing/)
+      sheet.getByText('Checking that tips are on. This can take a minute.')
     ).toBeVisible()
-    await expect(sheet.getByText(/prompt closed/)).toHaveCount(0)
+    await expect(sheet.getByText(/No connection/)).toHaveCount(0)
   })
 
   test('no connection while the network confirms: said plainly with the request still sent; On when it is back', async ({

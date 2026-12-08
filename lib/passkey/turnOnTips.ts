@@ -20,7 +20,8 @@
  *    prepares opens the sheet itself once the request is verified, but only
  *    while the browser still counts that press (`canPrompt`, the page's user
  *    activation); otherwise the request is held for the next press. A sheet
- *    opened that way that ends without a signature keeps the request held.
+ *    that ends without a signature, opened that way or by the writer's own
+ *    press, keeps the request held while it is still in time.
  * 4. A press while the request is being checked does nothing, and the state
  *    says so ('checking'): no prompt, no lost tap that looks like success.
  * 5. "On" only from the indexer's record of Core's event: the caller's
@@ -465,7 +466,7 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
     // the browser still counts it.
     if (pressed) {
       pressed = false
-      if (canPrompt()) run(true)
+      if (canPrompt()) run()
     }
   }
 
@@ -482,8 +483,7 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
     })
   }
 
-  /** `auto`: opened by the press that prepared, not by its own press. */
-  function run(auto = false): void {
+  function run(): void {
     if (disposed || state !== 'ready' || !held || !article) return
     if (versionKey(article) !== held.key) {
       pressed = true
@@ -560,10 +560,11 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
           return
         }
         log(code)
-        // A sheet the page opened itself that ended without a signature
-        // (closed, or refused by a browser that no longer counted the
-        // press): the request stays held for the writer's own press.
-        if (auto && code === 'PASSKEY_CANCELLED' && now() < kept.until) {
+        // A sheet that ended without a signature (closed, timed out, or
+        // refused by a browser that no longer counted the press), whether
+        // the press that prepared opened it or the writer's own: the
+        // request stays held for one press, with no new request.
+        if (code === 'PASSKEY_CANCELLED' && now() < kept.until) {
           hold(kept)
           return
         }

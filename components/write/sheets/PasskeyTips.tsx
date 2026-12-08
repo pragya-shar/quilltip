@@ -62,8 +62,9 @@ export function PasskeyTips({
     const timer = setTimeout(() => setSlow(true), ACCOUNT_SLOW_MS)
     return () => clearTimeout(timer)
   }, [stage])
-  // A held request whose passkey prompt closed with nothing approved: the
-  // only way from approving back to ready. Said until the state moves on.
+  // A held request whose passkey prompt ended unused (closed, timed out or
+  // refused by the browser), whichever press opened it: the only way from
+  // approving back to ready. Said until the state moves on.
   const [shown, setShown] = useState(tips.state)
   const [cancelled, setCancelled] = useState(false)
   if (shown !== tips.state) {
