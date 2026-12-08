@@ -50,11 +50,16 @@ const idle = (): LoaderState => 'idle'
  * unsaved, so leaving the page would ask "Leave page?". The same flow
  * without React is `createPasskeyFlow` (`lib/passkey/flow.ts`).
  */
-export function usePasskeyAuth(kind: PasskeyKind) {
+export function usePasskeyAuth(
+  kind: PasskeyKind,
+  { enabled = true }: { enabled?: boolean } = {}
+) {
   const convex = useConvex()
   const { signIn } = useAuthActions()
   const { isLoading, isAuthenticated } = useConvexAuth()
-  const signedOut = !isLoading && !isAuthenticated
+  // `enabled` false: nothing loads and no challenge is asked for (a screen
+  // that does not yet know passkeys can be made here).
+  const signedOut = enabled && !isLoading && !isAuthenticated
   const [pending, setPending] = useState(false)
   const signInRef = useRef(signIn)
   useEffect(() => {

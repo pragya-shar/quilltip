@@ -1,0 +1,92 @@
+/**
+ * A signed-out writer publishes by creating a passkey: what the
+ * Publish sheet offers and says. Pure: no React, no network.
+ *
+ * The passkey is offered first only where it can be made here: the browser
+ * has passkeys, the deployment's registration switch is open, and the
+ * server has not refused passkeys on this page. Anywhere else the sheet is
+ * the email one, unchanged.
+ */
+import type { PasskeyFailure } from '@/lib/passkey/ceremony'
+import type { LoaderState } from '@/lib/passkey/loader'
+
+export const PASSKEY_PUBLISH_WORDS = {
+  primary: 'Create a passkey and publish',
+  email: 'Use email instead',
+  fine: 'A passkey is your face, fingerprint or screen lock. No password.',
+  cancelled:
+    'No passkey was made. Nothing was published. Your draft is still here.',
+  unsupported:
+    'This browser cannot make a passkey, so nothing was published. You can create an account with email.',
+  offline: 'You are offline, so nothing was published. Your draft is here.',
+  /** The primary after a lost answer: a tap sends that passkey's answer
+   * again and never makes a second passkey. */
+  sendAgain: 'Try again with the same passkey',
+  lost: 'Your passkey was saved, but its answer did not arrive, so nothing was published. Tap I have an account and choose that passkey.',
+  exists:
+    'This device already has a Quilltip passkey, so nothing was published. Tap I have an account.',
+  networkFull:
+    'No new account can be made from this network right now, so nothing was published. This device saved a passkey named Quilltip that cannot sign in. You can delete it from your passwords.',
+  paused:
+    'New accounts are paused right now, so nothing was published. You can use email instead.',
+  tooLong: 'That took too long, so nothing was published. Try again.',
+  busy: 'Passkeys are busy right now, so no passkey was made and nothing was published. You can use email instead, or try again in a few minutes.',
+  notHere:
+    'Passkeys are not available on this page, so nothing was published. You can use email instead.',
+  failed: 'That did not work, so nothing was published. Try again.',
+} as const
+
+/**
+ * Whether the sheet leads with the passkey: undefined while it is not known
+ * yet and false where it cannot; the sheet is the email one unless true.
+ */
+export function offersPasskey(input: {
+  signedOut: boolean
+  supported: boolean
+  /** `passkeys.registrationIsOpen`; undefined while unanswered. */
+  registrationOpen: boolean | undefined
+  loader: LoaderState
+}): boolean | undefined {
+  if (!input.signedOut || !input.supported) return false
+  if (input.registrationOpen === undefined) return undefined
+  if (!input.registrationOpen) return false
+  // The server refuses passkeys on this page for good.
+  return input.loader !== 'unavailable'
+}
+
+/** The line above the primary after a passkey that did not publish. */
+export function passkeyPublishFailure(failure: PasskeyFailure): string {
+  const w = PASSKEY_PUBLISH_WORDS
+  switch (failure.kind) {
+    case 'cancelled':
+      return w.cancelled
+    case 'unsupported':
+      return w.unsupported
+    case 'offline':
+      return w.offline
+    case 'unknown':
+      return w.lost
+    case 'refused':
+      switch (failure.code) {
+        case 'PASSKEY_EXISTS':
+        case 'CREDENTIAL_IN_USE':
+          return w.exists
+        case 'PASSKEY_NETWORK_FULL':
+          return w.networkFull
+        case 'ACCOUNTS_PAUSED':
+          return w.paused
+        case 'CHALLENGE_EXPIRED':
+        case 'CHALLENGE_USED':
+        case 'CHALLENGE_NOT_FOUND':
+          return w.tooLong
+        case 'RATE_LIMITED':
+        case 'PASSKEY_BUSY':
+          return w.busy
+        case 'PASSKEY_UNAVAILABLE':
+        case 'ORIGIN_NOT_ALLOWED':
+          return w.notHere
+        default:
+          return w.failed
+      }
+  }
+}

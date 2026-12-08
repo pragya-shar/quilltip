@@ -404,3 +404,147 @@ test.describe('passkey account', () => {
     expect(challenges()).toBe(0)
   })
 })
+
+/** Waits until nothing on the page is moving: a press on the Publish sheet
+ * while it slides in can land beside the button. */
+const stillPage = (page: Page) =>
+  page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter(
+          (animation) => animation.effect?.getTiming().iterations !== Infinity
+        )
+        .map((animation) => animation.finished.catch(() => undefined))
+    )
+  )
+
+/** The account's calls this page sends over Convex's socket, by name. */
+function sentCalls(page: Page): (name: string) => number {
+  const sent: string[] = []
+  page.on('websocket', (socket) =>
+    socket.on('framesent', ({ payload }) => {
+      const text = typeof payload === 'string' ? payload : payload.toString()
+      const name = /"udfPath":"([^"]+)"/.exec(text)?.[1]
+      if (name) sent.push(name)
+    })
+  )
+  return (name) => sent.filter((n) => n === name).length
+}
+
+/** A signed-out draft on localhost and its Publish sheet, name and link
+ * filled in and checked free; returns the sheet and its passkey primary. */
+async function signedOutPublish(page: Page, title: string, handle: string) {
+  await page.goto(onLocalhost('/write/new'))
+  const body = page.locator('.ProseMirror')
+  await expect(body).toBeVisible()
+  await expect(page).toHaveURL(/\/write\/l-[0-9a-f-]{36}$/)
+  await page.getByLabel('Title').fill(title)
+  await body.click()
+  await page.keyboard.type('Written signed out. Published with a passkey.')
+  await page.getByRole('button', { name: 'Publish' }).click()
+  const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+  await sheet.getByLabel('Name').fill('Ines Duarte')
+  await sheet.getByLabel('Your link').fill(handle)
+  await expect(sheet.getByText('That link is free.')).toBeVisible()
+  const primary = sheet.getByRole('button', {
+    name: 'Create a passkey and publish',
+    exact: true,
+  })
+  // Busy until the passkey code and its challenge are here; a ready press
+  // opens the system sheet at once.
+  await expect(primary).not.toHaveAttribute('data-loading')
+  await stillPage(page)
+  return { sheet, primary }
+}
+
+test.describe('a writer publishes with a passkey, with real sign-up', () => {
+  test.use({ viewport: { width: 375, height: 812 } })
+
+  test('signed out: a name, a link, Create a passkey and publish: one passkey, Published, tips say passkeys are not on yet', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    const auth = await authenticatorFor(browserName, context, page)
+    const count = sentCalls(page)
+    const handle = `ines_${Date.now().toString(36)}`
+    const { sheet, primary } = await signedOutPublish(page, 'The shelf', handle)
+    // Email is the second way; "I have an account" stays.
+    await expect(primary).toHaveAttribute('data-variant', 'primary')
+    await expect(
+      sheet.getByRole('button', { name: 'Use email instead', exact: true })
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: 'I have an account', exact: true })
+    ).toBeVisible()
+    await primary.click()
+    // No second press: the passkey made the account, the name and the link
+    // were kept by it, and the article was published once.
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
+      timeout: 20_000,
+    })
+    expect(await auth.credentialIds(), 'exactly one passkey made').toHaveLength(
+      1
+    )
+    expect(count('handles:keepFirstProfile')).toBe(1)
+    expect(count('write:publish')).toBe(1)
+    // A passkey writer is not sent to a wallet: until passkey accounts can
+    // turn tips on here, the block says so, offers no button and promises
+    // no share. Where tips are off on this backend, that line wins.
+    await expect(
+      sheet
+        .getByText('Tips are not on for passkey accounts yet.', { exact: true })
+        .or(
+          sheet.getByText(
+            'Readers can read this article and keep its lines. Tips are not available on Quilltip right now.',
+            { exact: true }
+          )
+        )
+    ).toBeVisible()
+    await expect(sheet.getByText(/97\.5%/)).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: /turn on tips/i })
+    ).toHaveCount(0)
+    expect((await myPasskey(page))?.account).not.toBeNull()
+    await page.waitForTimeout(600)
+    await sheet.getByRole('button', { name: 'Go to your article' }).click()
+    await expect(page).toHaveURL(new RegExp(`/${handle}/`))
+    await expect(page.getByText('Ines Duarte').first()).toBeVisible()
+  })
+
+  test('a cancelled passkey publishes nothing, says so, and keeps the name and link', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    // Only Chromium's virtual authenticator can refuse a create (no user
+    // verification); WebKit's refuses only a sign-in, by having no passkey.
+    test.skip(
+      browserName !== 'chromium',
+      'Only the DevTools authenticator can refuse making a passkey'
+    )
+    const auth = await authenticatorFor(browserName, context, page)
+    const count = sentCalls(page)
+    const handle = `ines_${Date.now().toString(36)}`
+    const { sheet, primary } = await signedOutPublish(page, 'Not yet', handle)
+    await auth.refuseNext()
+    await primary.click()
+    await expect(
+      sheet.getByText(
+        'No passkey was made. Nothing was published. Your draft is still here.'
+      )
+    ).toBeVisible()
+    await expect(sheet.getByLabel('Name')).toHaveValue('Ines Duarte')
+    await expect(sheet.getByLabel('Your link')).toHaveValue(handle)
+    expect(await auth.credentialIds()).toHaveLength(0)
+    expect(count('write:publish')).toBe(0)
+    // Nothing kept for a later sign-in to publish.
+    expect(
+      await page.evaluate(() =>
+        sessionStorage.getItem('quilltip:sign-in-intent')
+      )
+    ).toBeNull()
+  })
+})

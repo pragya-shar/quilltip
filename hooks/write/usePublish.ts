@@ -30,10 +30,12 @@ import {
   type JustPublishedLine,
 } from '@/lib/drafts/justPublished'
 import { firstFullSentence } from '@/lib/drafts/shareLine'
+import { tipsRowWords } from '@/lib/drafts/tipsRow'
 import {
-  SIGNED_OUT_TIPS,
-  tipsBeforePublishing,
-} from '@/lib/drafts/tipsRegistrar'
+  useMyPasskeyAccount,
+  useWriterPasskeyAvailability,
+} from '@/hooks/write/passkeyTips'
+import type { PasskeyPublishHooks } from '@/hooks/write/usePasskeyPublish'
 import { publishWhenSaved, retryBase } from '@/lib/drafts/publishWhenSaved'
 import type { DraftSession } from '@/lib/drafts/session'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
@@ -48,6 +50,9 @@ export type PublishProps = {
   /** Signed out: Publish signs the writer up first, keeping the name and
    * link typed here for the publish that follows (EditorApp). */
   signIn?: (fields: { name: string; handle: string } | null) => void
+  /** Signed out, where passkeys can be made: "Create a passkey and
+   * publish" keeps the press around the passkey (EditorApp). */
+  passkey?: PasskeyPublishHooks
   /** Back from signing up: the name and link typed before it. */
   kept?: { name: string; handle: string }
 }
@@ -127,15 +132,23 @@ export function usePublish(props: PublishProps) {
     api.publishing.registrationState,
     serverId ? { articleId: serverId as Id<'articles'> } : 'skip'
   )
-  // Signed out, the account is not known yet, and whether this deployment
-  // takes tips is said with the account's state: no promise until then.
   const signedOut = user === null
-  const tipsWords = signedOut
-    ? SIGNED_OUT_TIPS
-    : tipsBeforePublishing(
-        serverId ? registration : undefined,
-        link === undefined ? undefined : link?.state === 'verified'
-      )
+  // The share is said only where this person can turn tips on here
+  // (lib/drafts/tipsRow.ts).
+  const passkey = useMyPasskeyAccount()
+  const availability = useWriterPasskeyAvailability()
+  const tipsInput = {
+    signedOut,
+    passkey: passkey.stage,
+    registration: serverId ? registration : undefined,
+    addressConfirmed:
+      link === undefined ? undefined : link?.state === 'verified',
+    passkeyTurnOnTips: availability?.turnOnTips,
+  }
+  /** The Tips row, given whether the sheet leads with the passkey (known
+   * to the sheet; it matters only signed out). */
+  const tipsWords = (passkeyOffer: boolean | undefined) =>
+    tipsRowWords({ ...tipsInput, passkeyOffer })
   // What an earlier editor set on the draft, which Write does not edit: a
   // cover image and tags, both kept unless the writer removes them here.
   const row = useQuery(
@@ -164,7 +177,9 @@ export function usePublish(props: PublishProps) {
   const loading =
     user === undefined ||
     (!signedOut &&
-      (link === undefined || !tipsWords || (!!serverId && row === undefined)))
+      (link === undefined ||
+        !tipsWords(undefined) ||
+        (!!serverId && row === undefined)))
   const line = session.record.shareLine?.text ?? firstFullSentence(doc)
 
   /** Publishes; `profile` when the first-article form was shown, or
@@ -361,6 +376,7 @@ export function usePublish(props: PublishProps) {
     signedOut,
     keepFirstProfile,
     signIn: props.signIn ?? null,
+    passkey: props.passkey ?? null,
     kept: props.kept ?? null,
     check,
     tipsWords,
