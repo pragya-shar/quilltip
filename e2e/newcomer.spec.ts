@@ -336,6 +336,77 @@ test.describe('the main path: one prompt', () => {
   })
 })
 
+test.describe('a slow start', () => {
+  test('pressed while the offer loads: taken at once, one prompt when it comes, and the tip is sent', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?prepareMs=1800')
+    await pressTip(page)
+    const primary = sheet(page).getByRole('button', {
+      name: /Create a passkey and tip \$1/,
+    })
+    await expect(primary).toBeVisible()
+    // Still preparing: the offer's words are not there yet.
+    await expect(sheet(page)).not.toContainText('practice money')
+    await primary.tap()
+    // Taken: busy at once, and never a second prompt from more presses.
+    await expect(primary).toHaveAttribute('aria-busy', 'true', {
+      timeout: 300,
+    })
+    await primary.tap({ force: true })
+    await expect(sheet(page)).toBeHidden({ timeout: 5_000 })
+    await expect(tipButton(page)).toContainText('Sending')
+    expect(await prompts(page)).toEqual(['create'])
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    expect(await prompts(page)).toEqual(['create'])
+  })
+
+  test("the sheet's code arrives late: the closing sheet keeps its words and leaves the accessibility tree", async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?openMs=3000')
+    // The sheet's code, asked for at the press, arrives after the first
+    // open's wait: the body is drawn through its lazy component.
+    await page.route('**/*.js*', async (route) => {
+      await new Promise((r) => setTimeout(r, 600))
+      await route.continue()
+    })
+    await pressTip(page)
+    await createPasskey(page)
+    // Every frame from the press until the sheet is gone: no other view's
+    // words, and no closing sheet in the accessibility tree.
+    const seen = await page.evaluate(
+      () =>
+        new Promise<string[]>((resolve) => {
+          const out = new Set<string>()
+          const t0 = performance.now()
+          const tick = () => {
+            for (const d of document.querySelectorAll('dialog')) {
+              const view = d
+                .querySelector('[data-view]')
+                ?.getAttribute('data-view')
+              if (view === 'still-opening') out.add('still-opening drawn')
+              if (d.dataset.closing !== undefined && !d.inert)
+                out.add('closing sheet in the accessibility tree')
+            }
+            if (performance.now() - t0 < 1500) requestAnimationFrame(tick)
+            else resolve([...out])
+          }
+          tick()
+        })
+    )
+    expect(seen).toEqual([])
+    await expect(sheet(page)).toBeHidden()
+    await expect(tipButton(page)).toContainText('Opening your account')
+  })
+})
+
 test.describe('when it stops', () => {
   test('cancelled at the system sheet: the same sentence, line still chosen, nothing sent', async ({
     page,

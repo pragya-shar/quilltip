@@ -1762,15 +1762,15 @@ async function creditTabPaidRange(
   newPaid: bigint
 ): Promise<void> {
   for (const receipt of await pairReceipts(ctx, voucher)) {
-    const before = receiptPaidNet(receipt, oldPaid)
-    const after = receiptPaidNet(receipt, newPaid)
-    if (after === before) continue
+    const before = paidPartOf(receipt, oldPaid)
+    const after = paidPartOf(receipt, newPaid)
+    if (after.net === before.net && after.gross === before.gross) continue
     const row = (await ctx.db.get(receipt.tipRowId)) as TipRow | null
     // The running figures: on hold, reserved, and collects held ahead.
     await syncPaidPart(ctx, receipt, {
       amountCents: receipt.amountCents ?? row?.amountCents ?? 0,
-      before: paidPartOf(receipt, oldPaid),
-      after: paidPartOf(receipt, newPaid),
+      before,
+      after,
       token: voucher.tokenContractId,
       now: Date.now(),
     })
@@ -1846,7 +1846,6 @@ async function syncReceiptMoneyOnly(
   )
   await syncReceiptMoney(ctx, receipt, {
     amountCents,
-    net: receiptNet(receipt),
     paid: paidPartOf(receipt, big(pair?.paidOnChain ?? '0')),
     token: pair?.tokenContractId ?? '',
     now,
@@ -1869,7 +1868,7 @@ async function setReceiptStatus(
     // Display figures only; base-unit earnings come from the pair formulas.
     const net = receiptNet(receipt)
     const gross = big(receipt.amount)
-    const cents = tabShareCents(row.amountCents, net, gross)
+    const cents = tabShareCents(row.amountCents, gross, gross)
     await creditAuthorEarnings(ctx, {
       authorId: receipt.authorId,
       articleId: receipt.articleId,

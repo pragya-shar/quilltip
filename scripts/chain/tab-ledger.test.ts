@@ -21,7 +21,7 @@ import {
   TAB_NOT_ACCEPTED,
   TAB_UNACCEPTED_SWEEP,
   netOf,
-  receiptPaidNet,
+  paidPartOf,
 } from '../../convex/lib/chain/tabLedger'
 import {
   networkIdOf,
@@ -1816,12 +1816,13 @@ describe('writer earnings summary with tab tips (#552)', () => {
             r.writerAddress === pair.writerAddress
         )
         for (const receipt of receipts) {
-          const paid = receiptPaidNet(receipt, BigInt(pair.paidOnChain))
-          if (paid <= BigInt(0)) continue
+          const paid = paidPartOf(receipt, BigInt(pair.paidOnChain))
+          if (paid.net <= BigInt(0)) continue
           const row = (await ctx.db.get(receipt.tipRowId))!
           tips += 1
           cents = roundCents(
-            cents + tabShareCents(row.amountCents, paid, BigInt(receipt.amount))
+            cents +
+              tabShareCents(row.amountCents, paid.gross, BigInt(receipt.amount))
           )
         }
       }

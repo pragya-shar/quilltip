@@ -474,7 +474,11 @@ describe('the reconciler closes by the chain, not by our clock', () => {
       dailyBudgetStroops: '20000000000',
       now: Date.now() - 10 * 60_000,
     })
-    await t.mutation(internal.sponsorStore.claim, { requestId, userId: id })
+    await t.mutation(internal.sponsorStore.claim, {
+      requestId,
+      userId: id,
+      kind: 'balance',
+    })
     // Left in submitting for longer than a request's lifetime.
     await t.run(async (ctx) => {
       const row = await ctx.db.query('sponsoredCalls').first()

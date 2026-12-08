@@ -95,6 +95,7 @@ export function useModal(
       slotRef.current = focusSlotOf(openerRef.current)
     }
     delete dialog.dataset.closing
+    dialog.inert = false
     // The page it opened on: a close after the path changed is on another.
     const openedOn = window.location.pathname
     const wasOpen = dialog.open
@@ -107,7 +108,9 @@ export function useModal(
     const first =
       dialog.querySelector<HTMLElement>('[data-autofocus]') ??
       dialog.querySelector<HTMLElement>('[data-modal-title]')
-    if (!wasOpen) {
+    // Opened again during its exit: `inert` at the close moved focus out
+    // of it, so focus goes back in, as on a first open.
+    if (!wasOpen || !dialog.contains(document.activeElement)) {
       if (first?.matches('[data-modal-title]')) focusDestination(first)
       else first?.focus({ preventScroll: true })
     }
@@ -155,6 +158,9 @@ export function useModal(
       openCount -= 1
       if (openCount === 0) delete root.dataset.scrollLocked
       dialog.dataset.closing = ''
+      // Closed for the reader from now: its exit is only drawn, and its
+      // words leave the accessibility tree and the reach of presses.
+      dialog.inert = true
       modalStack.remove(dialog)
       // The exit's end may come after the modal unmounted, and after a
       // navigation (a link inside the sheet). It only closes the element and

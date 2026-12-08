@@ -8,7 +8,7 @@ import {
   type DatabaseReader,
 } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
-import { receiptPaidNet, tabVoucher } from './lib/chain/tabLedger'
+import { paidPartOf, tabVoucher } from './lib/chain/tabLedger'
 import {
   addLifetimeTotals,
   addUnits,
@@ -99,7 +99,7 @@ async function tabRowTotals(
   )
   if (!pair) return null
   return tabPaidTotals(
-    receiptPaidNet(receipt, BigInt(pair.paidOnChain)),
+    paidPartOf(receipt, BigInt(pair.paidOnChain)),
     row.amountCents,
     BigInt(receipt.amount),
     pair.tokenContractId

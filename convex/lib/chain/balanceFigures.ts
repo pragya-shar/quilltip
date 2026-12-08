@@ -49,7 +49,6 @@ import {
   tabShareCents,
 } from '../authorEarnings'
 import { tabSettledOf } from '../lifetimeEarnings'
-import { BPS_DENOMINATOR, FEE_BPS } from './fees'
 import type { TabReceiptStatus } from './schema'
 
 const ZERO = BigInt(0)
@@ -178,16 +177,15 @@ export function unpaidCents(
 export function bucketCents(
   bucket: Bucket,
   amountCents: number,
-  net: bigint,
   amount: bigint,
   paid: PaidPart
 ): number {
   if (bucket === 'settled') return 0
-  const share = tabShareCents(amountCents, net, amount)
+  const share = tabShareCents(amountCents, amount, amount)
   if (bucket === 'pending') return share
   return Math.max(
     0,
-    roundCents(share - tabShareCents(amountCents, paid.net, amount))
+    roundCents(share - tabShareCents(amountCents, paid.gross, amount))
   )
 }
 
@@ -215,8 +213,8 @@ async function addPracticeSpent(
 
 /**
  * Moves one receipt's money from the status already applied to its current
- * status. `amountCents` is the tip's cents at tip time; `net` its writer
- * share in base units (`receiptNet`); `paid` what of it the pair has paid.
+ * status. `amountCents` is the tip's cents at tip time; `paid` what of it
+ * the pair has paid.
  * The cents moved are stored on the receipt (`moneyAppliedCents`,
  * `moneyReservedCents`), so the next move takes out exactly what this one
  * put in.
@@ -226,7 +224,6 @@ export async function syncReceiptMoney(
   receipt: Doc<'tabReceipts'>,
   args: {
     amountCents: number
-    net: bigint
     paid: PaidPart
     token: string
     now: number
@@ -237,7 +234,7 @@ export async function syncReceiptMoney(
   if (from === to) return
   const { now } = args
   const amount = BigInt(receipt.amount)
-  const share = tabShareCents(args.amountCents, args.net, amount)
+  const share = tabShareCents(args.amountCents, amount, amount)
 
   // Reader: the unpaid cents of a receipt that still reserves the balance.
   const reservedFrom = reservedHeld(receipt, args.amountCents)
@@ -293,13 +290,7 @@ export async function syncReceiptMoney(
       -1
     )
   }
-  const toCents = bucketCents(
-    bucketOf(to),
-    args.amountCents,
-    args.net,
-    amount,
-    args.paid
-  )
+  const toCents = bucketCents(bucketOf(to), args.amountCents, amount, args.paid)
   add(bucketOf(to), toCents, 1)
   await ctx.db.patch(row._id, patch)
   await ctx.db.patch(receipt._id, {
@@ -332,8 +323,8 @@ export async function syncPaidPart(
   const newlyNet = args.after.net - args.before.net
   if (newlyNet <= ZERO && args.after.gross <= args.before.gross) return
   const newlyShare = roundCents(
-    tabShareCents(args.amountCents, args.after.net, amount) -
-      tabShareCents(args.amountCents, args.before.net, amount)
+    tabShareCents(args.amountCents, args.after.gross, amount) -
+      tabShareCents(args.amountCents, args.before.gross, amount)
   )
   const applied = receipt.moneyAppliedStatus
   const receiptPatch: Partial<Doc<'tabReceipts'>> = {}
@@ -368,7 +359,7 @@ export async function syncPaidPart(
     const field = CENTS_FIELD[bucket]
     const held =
       receipt.moneyAppliedCents ??
-      tabShareCents(args.amountCents, receiptNetOf(receipt), amount)
+      tabShareCents(args.amountCents, amount, amount)
     const moved = Math.min(held, newlyShare)
     patch[field] = Math.max(0, roundCents((row[field] ?? 0) - moved))
     receiptPatch.moneyAppliedCents = roundCents(held - moved)
@@ -397,16 +388,6 @@ export async function syncPaidPart(
     await ctx.db.patch(row._id, { ...patch, updatedAt: now })
   if (Object.keys(receiptPatch).length > 0)
     await ctx.db.patch(receipt._id, receiptPatch)
-}
-
-/** `receiptNet` without importing the ledger (which imports this file). */
-function receiptNetOf(
-  r: Pick<Doc<'tabReceipts'>, 'amount' | 'cumulativeAfter'>
-) {
-  const netOf = (x: bigint) =>
-    x - (x * BigInt(FEE_BPS)) / BigInt(BPS_DENOMINATOR)
-  const after = BigInt(r.cumulativeAfter)
-  return netOf(after) - netOf(after - BigInt(r.amount))
 }
 
 /**

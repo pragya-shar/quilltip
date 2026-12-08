@@ -2,8 +2,9 @@ import { defineTable } from 'convex/server'
 import { v } from 'convex/values'
 
 /**
- * The fee sponsor (`convex/sponsor.ts`): one row per sponsored balance call,
- * and one fee total per UTC day. Spread into `convex/schema.ts`.
+ * The fee sponsor (`convex/sponsor.ts`): one row per sponsored call (a
+ * balance call, an account deploy or an article's registration), and one fee
+ * total per UTC day. Spread into `convex/schema.ts`.
  */
 export const sponsorTables = {
   sponsoredCalls: defineTable({
@@ -17,7 +18,8 @@ export const sponsorTables = {
       v.literal('deposit'),
       v.literal('register_key'),
       v.literal('revoke_key'),
-      v.literal('deploy')
+      v.literal('deploy'),
+      v.literal('register_article')
     ),
     /** Stroops deposited, as a decimal string. */
     amount: v.string(),
@@ -30,6 +32,22 @@ export const sponsorTables = {
       })
     ),
     keyId: v.union(v.null(), v.number()),
+    /** `register_article` only: the caller's published article. */
+    articleId: v.optional(v.id('articles')),
+    /**
+     * `register_article` only: what the call is built from, fixed at
+     * reserve from the server's own anchor, and the article's submission
+     * (which receives the hash before the send).
+     */
+    article: v.optional(
+      v.object({
+        chainSubmissionId: v.id('chainSubmissions'),
+        coreContractId: v.string(),
+        articleRef: v.string(),
+        contentHash: v.string(),
+        arweaveId: v.union(v.string(), v.null()),
+      })
+    ),
     /**
      * `reserved`: limits passed, not simulated yet. `prepared`: the auth
      * entries below are what the passkey must sign. `submitting`: claimed by
@@ -71,7 +89,8 @@ export const sponsorTables = {
     .index('by_user_created', ['userId', 'createdAt'])
     .index('by_day_status', ['day', 'status'])
     .index('by_status_updated', ['status', 'updatedAt'])
-    .index('by_reader', ['reader']),
+    .index('by_reader', ['reader'])
+    .index('by_article', ['articleId', 'createdAt']),
 
   /**
    * The last readiness check of a signing service (`sponsor`, `practice`):
