@@ -148,9 +148,10 @@ async function watchFor(page: Page, selector: string) {
     )
 }
 
-/** Waits out Write's press guard: for 400 ms after a sheet opens or changes
- * on the heels of a press, a pointer press on it does nothing (a finger's
- * second tap). A deliberate tap comes later; so do the tests'. */
+/** Waits out Write's press guard: when a sheet opens or changes on the
+ * heels of a press, a pointer press on it does nothing until 400 ms after
+ * that press, and for at least 100 ms after the change (a finger's second
+ * tap). A deliberate tap comes later; so do the tests'. */
 const settle = (page: Page) => page.waitForTimeout(450)
 
 /** A deliberate tap on a sheet's control: once it is shown and the sheet
@@ -2206,6 +2207,40 @@ test.describe('publishing', () => {
       page.getByRole('dialog', { name: 'Choose your wallet' })
     ).toBeVisible()
   })
+
+  for (const target of ['Turn on tips', 'Go to your article'] as const)
+    test(`after a slow publish, a tap on ${target} as soon as it shows works`, async ({
+      context,
+      page,
+    }) => {
+      await signIn(context, 'u1')
+      await readyDraft(page)
+      // The account answers the publish 900 ms after the press.
+      await control('/__delay?name=write:publish&ms=900')
+      await page.getByRole('button', { name: 'Publish' }).click()
+      const sheet = page.getByRole('dialog', { name: 'Publish' })
+      const publish = sheet.getByRole('button', { name: 'Publish' })
+      await expect(publish).toBeVisible()
+      await page.waitForTimeout(500)
+      await countPresses(page)
+      const at = await centre(publish)
+      await page.mouse.click(at.x, at.y)
+      await changed(
+        page,
+        `document.querySelector('dialog[open] .qt-write-live__title') !== null`
+      )
+      // A tap aimed at what the publish brought, as soon as a person can
+      // make it: no part of a double tap, so it is never held.
+      await page.waitForTimeout(150)
+      const there = await centre(sheet.getByRole('button', { name: target }))
+      await page.mouse.click(there.x, there.y)
+      if (target === 'Turn on tips')
+        await expect(
+          page.getByRole('dialog', { name: 'Choose your wallet' })
+        ).toBeVisible()
+      else await expect(page).toHaveURL(/\/kim\/the-shelf$/)
+      expect(await presses(page)).toBe(2)
+    })
 
   test('a double tap on Close closes the sheet once, and its second tap never reaches the editor; a tap 500 ms on works', async ({
     context,

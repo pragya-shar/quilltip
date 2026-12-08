@@ -113,6 +113,12 @@
     padding-block-start: var(--qt-space-4);
     border-block-start: 1px solid var(--qt-line);
   }
+  /* The writer's share and the testnet line under it, read as one. */
+  .qt-pocket__share {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-1);
+  }
   /* Held while the order of spending and earnings is not yet known. */
   .qt-pocket__earn-placeholder {
     display: flex;

@@ -5,6 +5,7 @@ import { Heading } from '@/system/components/Heading'
 import { Icon } from '@/system/components/Icon'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { Notice } from '@/system/components/Notice'
+import { TestnetNote } from '@/system/components/TestnetNote'
 import { PendingIcon, WithdrawIcon } from '@/system/icons'
 import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
@@ -27,7 +28,9 @@ const positive = (money: { cents: number } | null | undefined) =>
  * by their own rows. Withdraw appears only once the money layer can
  * withdraw; until then the first figure is called "Arrived", and one line
  * says the earnings stay here. A passkey account has no wallet, so it gets
- * no "Paid to your wallet" figure while nothing was paid to one.
+ * no "Paid to your wallet" figure while nothing was paid to one. The
+ * screen's one testnet line sits right under the share, so the 97.5% is
+ * never said without it (Pocket leaves its foot without one).
  */
 export function EarningsSection({
   earnings,
@@ -73,10 +76,13 @@ export function EarningsSection({
         data-lead={lead || undefined}
       >
         {heading}
-        <p className="qt-pocket__plain">
-          No earnings yet. Tips on your writing show up here, and you keep 97.5%
-          of each.
-        </p>
+        <div className="qt-pocket__share">
+          <p className="qt-pocket__plain">
+            No earnings yet. Tips on your writing show up here, and you keep
+            97.5% of each.
+          </p>
+          <TestnetNote />
+        </div>
       </section>
     )
   const available = ready ? earnings.available : null
@@ -159,9 +165,12 @@ export function EarningsSection({
           dollars at the time.
         </p>
       ) : null}
-      <p className="qt-pocket__fine">
-        These are your share. You keep 97.5% of every tip.
-      </p>
+      <div className="qt-pocket__share">
+        <p className="qt-pocket__fine">
+          These are your share. You keep 97.5% of every tip.
+        </p>
+        <TestnetNote />
+      </div>
     </section>
   )
 }
