@@ -802,7 +802,7 @@ test.describe('the other ways in', () => {
     await authenticator(page, context, browserName)
     await open(page)
     await expect(tipButton(page)).toHaveText(/Tip this line\s*\$1/)
-    // By keyboard, as the lab did: the control focused, then Enter.
+    // By keyboard: the control focused, then Enter.
     await tipButton(page).focus()
     await page.keyboard.press('Enter')
     const have = sheet(page).getByRole('button', { name: 'I have an account' })

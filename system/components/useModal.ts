@@ -32,15 +32,20 @@ const shown = (el: HTMLElement | null | undefined): el is HTMLElement =>
  * Where focus returns when a modal's opener is gone: the control that took
  * its place (a focus slot); else, when the opener sat in a modal that has
  * closed since, where that modal's own focus would return, and so on out.
+ * Each modal is passed once: two that name each other end the walk.
  */
-function standIn(by: OpenedBy): HTMLElement | null {
+function standIn(
+  by: OpenedBy,
+  seen = new Set<HTMLDialogElement>()
+): HTMLElement | null {
   const inSlot = slotControl(by.slot)
   if (inSlot) return inSlot
   const outer = by.outer
-  if (!outer || outer.open) return null
+  if (!outer || outer.open || seen.has(outer)) return null
+  seen.add(outer)
   const before = openedBy.get(outer)
   if (!before) return null
-  return shown(before.opener) ? before.opener : standIn(before)
+  return shown(before.opener) ? before.opener : standIn(before, seen)
 }
 
 const FOCUSABLE = [
