@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { Button } from '@/system/components/Button'
-import type { RegistrationState } from '@/lib/drafts/tipsRegistrar'
+import type { RegistrationState, TipsState } from '@/lib/drafts/tipsRegistrar'
 import {
   ACCOUNT_SLOW_MS,
   OFFLINE_AFTER_MS,
@@ -29,10 +29,14 @@ export function PasskeyTips({
   stage,
   retryAccount,
   registration,
+  recorded,
 }: {
   articleId: string
   /** The article's registration state, as the Tips step reads it. */
   registration: RegistrationState | null | undefined
+  /** Where the account's record says the request stands, with the
+   * request's own record (`tipsState`), as the Tips step reads it. */
+  recorded: TipsState['kind']
   title: string
   stage: PasskeyStage
   retryAccount: () => Promise<boolean>
@@ -58,9 +62,26 @@ export function PasskeyTips({
     const timer = setTimeout(() => setSlow(true), ACCOUNT_SLOW_MS)
     return () => clearTimeout(timer)
   }, [stage])
+  // A held request whose passkey prompt ended unused (closed, timed out or
+  // refused by the browser), whichever press opened it: the only way from
+  // approving back to ready. Said until the state moves on.
+  const [shown, setShown] = useState(tips.state)
+  const [cancelled, setCancelled] = useState(false)
+  if (shown !== tips.state) {
+    setShown(tips.state)
+    setCancelled(shown === 'approving' && tips.state === 'ready')
+  }
   // Waiting for an answer past OFFLINE_AFTER_MS with no connection: said
-  // plainly, and the block comes back by itself with the connection.
-  const waiting = tips.state === 'loading' || tips.state === 'checking'
+  // plainly, and the block comes back by itself with the connection. That
+  // is the request being prepared, or one sent being confirmed (the page's
+  // own, or after a reload the account's record of it).
+  const waiting =
+    tips.state === 'loading' ||
+    tips.state === 'checking' ||
+    tips.state === 'sending' ||
+    tips.state === 'confirming' ||
+    (tips.state === 'idle' &&
+      (recorded === 'confirming' || recorded === 'loading'))
   const [late, setLate] = useState(false)
   useEffect(() => {
     if (!waiting) {
@@ -84,6 +105,8 @@ export function PasskeyTips({
     closed: tips.closed === true,
     article: tips.article,
     offline: waiting && late && !tips.connected,
+    recorded,
+    cancelled,
   })
   if (!view || view.words === null) return null
   const foot = passkeyTipsFoot(view)

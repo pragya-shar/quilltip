@@ -211,6 +211,7 @@ export function TipsStep({
         <PasskeyTips
           articleId={articleId}
           registration={registration}
+          recorded={recorded.kind}
           title={title}
           stage={passkey.stage}
           retryAccount={passkey.retry}
