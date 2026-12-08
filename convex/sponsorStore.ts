@@ -46,6 +46,7 @@ import { applyFailure } from './lib/chain/submissionStore'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import {
+  OPEN_REGISTRATIONS_PER_USER,
   PER_USER_PER_DAY,
   PER_USER_PER_HOUR,
   READINESS_LEASE_MS,
@@ -301,6 +302,29 @@ export const reserveRegistration = internalMutation({
       sponsorError(
         'REGISTRATION_PENDING',
         'A registration for this article is still in progress.'
+      )
+    }
+    // At most OPEN_REGISTRATIONS_PER_USER open requests across the writer's
+    // articles, checked before any row is written. This article's own
+    // unclaimed request does not count: the prepare below replaces it.
+    const mine = await ctx.db
+      .query('sponsoredCalls')
+      .withIndex('by_user_created', (q) =>
+        q.eq('userId', args.userId).gte('createdAt', clock - DAY_MS)
+      )
+      .collect()
+    const open = mine.filter(
+      (r) =>
+        r.call === 'register_article' &&
+        (IN_FLIGHT.has(r.status) ||
+          (UNCLAIMED.has(r.status) &&
+            clock < r.expiresAt &&
+            r.articleId !== c.article._id))
+    ).length
+    if (open >= OPEN_REGISTRATIONS_PER_USER) {
+      sponsorError(
+        'SPONSOR_RATE_LIMITED',
+        'Too many registrations waiting for a signature. Try again in 5 min.'
       )
     }
     let superseded = 0

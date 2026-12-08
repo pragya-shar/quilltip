@@ -114,21 +114,33 @@ export const REGISTRATIONS_PER_DAY = 20
  * (3,000,100 stroops) against the day's budget until it is claimed,
  * replaced or expired (`REQUEST_TTL_MS`, 5 minutes).
  *
- * The most one account holds against the budget through registrations, in
- * one fixed 24 h window of the limits (twice that in a rolling 24 h):
- * - over the window: `REGISTRATIONS_PER_DAY` + `REPREPARES_PER_DAY` = 60
- *   requests of at most 5 minutes each: 300 minutes of one 3,000,100
- *   commitment (on average 625,021 stroops over the 24 h);
- * - at one moment: `REGISTRATIONS_PER_HOUR` + `REPREPARES_PER_HOUR` = 35
- *   open requests, 105,003,500 stroops, for at most 5 minutes (a request
- *   replaces only the writer's own earlier one for the same article, so
- *   this needs 35 articles with an unclaimed request each).
+ * The limits are fixed windows that start at a key's first use, so two
+ * windows can meet: a burst at the end of one and the start of the next
+ * counts against each once.
+ *
+ * The most one account holds against the budget through registrations:
+ * - over one 24 h window: `REGISTRATIONS_PER_DAY` + `REPREPARES_PER_DAY` =
+ *   60 requests of at most 5 minutes each: 300 minutes of one 3,000,100
+ *   commitment (on average 625,021 stroops over the 24 h); twice that in a
+ *   rolling 24 h;
+ * - at one moment: `OPEN_REGISTRATIONS_PER_USER` = 2 open requests,
+ *   6,000,200 stroops, whatever the windows. Without that cap the hour
+ *   limits allow 35 (105,003,500 stroops), and 70 (210,007,000) when the
+ *   hour and day windows end together.
  * A balance call has no re-prepare: each prepare counts against
  * `PER_USER_PER_HOUR` and `PER_USER_PER_DAY`, so 20 requests of at most
- * 2,000,100 a window, at most 6 open at once (12,000,600 stroops).
+ * 2,000,100 a window; at most 6 open at once (12,000,600 stroops), 12
+ * (24,001,200) when two hour windows meet.
  */
 export const REPREPARES_PER_HOUR = 30
 export const REPREPARES_PER_DAY = 40
+/**
+ * A writer's open registration requests, any article: reserved or
+ * prepared and not expired, or claimed by a submit and not finished. Each
+ * holds 3,000,100 stroops of the day's budget; the cap keeps one account
+ * from holding the budget with many unclaimed requests.
+ */
+export const OPEN_REGISTRATIONS_PER_USER = 2
 /** Default fee budget per UTC day for all users, in stroops (2,000 XLM). */
 export const DEFAULT_DAILY_BUDGET_STROOPS = BigInt(20_000_000_000)
 /** Default floor: below this the sponsor refuses and logs an alert (100 XLM). */

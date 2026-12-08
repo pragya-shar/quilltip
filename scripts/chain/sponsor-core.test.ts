@@ -14,7 +14,10 @@ import {
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import {
+  OPEN_REGISTRATIONS_PER_USER,
   REGISTER_ARTICLE_FEE_CAP,
+  REPREPARES_PER_DAY,
+  REPREPARES_PER_HOUR,
   SponsorRefusal,
   checkCoreSpec,
   checkRecordedAuthFor,
@@ -136,6 +139,14 @@ describe('the registration call', () => {
     // so it fails here first.
     expect(REGISTER_ARTICLE_FEE_CAP).toBe(BigInt(3_000_000))
     expect(commitStroops('register_article')).toBe(BigInt(3_000_100))
+  })
+
+  it('holds a writer to 2 open registrations and 40 re-prepares a day', () => {
+    // The bounds the policy comment states rest on these values: a change
+    // of one is a decision, so it fails here first.
+    expect(OPEN_REGISTRATIONS_PER_USER).toBe(2)
+    expect(REPREPARES_PER_DAY).toBe(40)
+    expect(REPREPARES_PER_HOUR).toBe(30)
   })
 })
 
