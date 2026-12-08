@@ -3,12 +3,27 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import { isPointerClick } from '@/system/pressGuard'
 
-/** How long pointer clicks on a sheet are held after it opens, or changes
- * its content, on the heels of a press. */
+/** How long after a press a second tap is part of a double tap. */
 export const SETTLE_MS = 400
+
+/** How soon after a change a tap cannot be aimed at what changed: no one
+ * sees a change and taps in less, so the finger was already on its way. */
+export const REACT_MS = 100
 
 /** How recent a press must be for an opening or a change to hold presses. */
 export const AFTER_PRESS_MS = 1000
+
+/**
+ * Until when pointer clicks are held after an opening or a change at `at`,
+ * with the last pointer press or release at `pressAt`; null when the change
+ * was not on the heels of a press. Counted from the press, not the change:
+ * a slow answer (a publish that takes a second) does not hold the tap the
+ * writer then aims at what it brought.
+ */
+export function holdAfterChange(at: number, pressAt: number): number | null {
+  if (at - pressAt > AFTER_PRESS_MS) return null
+  return Math.max(pressAt + SETTLE_MS, at + REACT_MS)
+}
 
 /** The last pointer press or release anywhere on the page. */
 let lastPointerAt = -Infinity
@@ -32,13 +47,15 @@ export function watchPointer() {
  * was, a wallet row where Turn on tips was). A lost press is safe; a
  * doubled one can publish twice or ask a wallet to sign.
  *
- * So, for `SETTLE_MS` after the element mounts or `step` changes within
- * `AFTER_PRESS_MS` of a press, pointer clicks on the sheet around it (its
- * controls, its Close, its scrim) do nothing; a change with no press
- * before it (the account confirming, a minute later) holds nothing. A
- * keyboard or assistive click always passes (the shell's own test of a
- * pointer click, `isPointerClick`), and so does every click after
- * `SETTLE_MS`. A held key's repeats never press anything in the sheet.
+ * So, when the element mounts or `step` changes within `AFTER_PRESS_MS` of
+ * a press, pointer clicks on the sheet around it (its controls, its Close,
+ * its scrim) do nothing until `SETTLE_MS` after that press, and for at
+ * least `REACT_MS` after the change (`holdAfterChange`). A change with no
+ * press before it (the account confirming, a minute later) holds nothing.
+ * A tap aimed at what a slow change brought works as soon as the writer can
+ * make it. A keyboard or assistive click always passes (the shell's own
+ * test of a pointer click, `isPointerClick`). A held key's repeats never
+ * press anything in the sheet.
  *
  * Presses after a sheet closes are the shell's: it holds every pointer
  * click for 400 ms after any modal closes, for any reason
@@ -53,8 +70,8 @@ export function useSettlingPresses<T extends HTMLElement>(
 
   // Before paint, so no press lands between the change and the hold.
   useLayoutEffect(() => {
-    if (performance.now() - lastPointerAt <= AFTER_PRESS_MS)
-      until.current = performance.now() + SETTLE_MS
+    const end = holdAfterChange(performance.now(), lastPointerAt)
+    if (end !== null) until.current = Math.max(until.current, end)
   }, [step])
 
   useEffect(() => {
