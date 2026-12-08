@@ -12,14 +12,6 @@ import { TestnetNote } from '@/system/components/TestnetNote'
 import { AddIcon, WriteIcon } from '@/system/icons'
 import { useDrafts } from '@/hooks/write/useDrafts'
 import { useWriterAuth } from '@/hooks/write/useWriterAuth'
-import {
-  useMyPasskeyAccount,
-  usePasskeyTipsClosed,
-  useWriterPasskeyAvailability,
-} from '@/hooks/write/passkeyTips'
-import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
-import { deskSaysShare } from '@/lib/drafts/tipsRow'
-import { WRITER_SHARE } from '@/lib/drafts/writerShare'
 import { DeskCurrent } from './DeskCurrent'
 import { DeskDeleted } from './DeskDeleted'
 import { DeskDraftRow } from './DeskDraftRow'
@@ -35,6 +27,12 @@ const NEW_ARTICLE = '/write/new'
 // downloads after hydration. Its only import site: two would make two
 // copies of its files. It draws nothing.
 const DeskDeviceCode = dynamic(() => import('@/hooks/write/deskDevice'), {
+  loading: () => null,
+})
+// The share sentence reads the passkey tips state; its code loads after the
+// page and says nothing until it has answered.
+const DeskShare = dynamic(() => import('./DeskShare'), {
+  ssr: false,
   loading: () => null,
 })
 
@@ -61,22 +59,6 @@ export function WriteDesk({
     desk.drafts.length === 0 &&
     desk.published.length === 0 &&
     desk.deleting.length === 0
-  // The share is a promise about money: said only where this person can
-  // turn tips on, by the Publish sheet's own rule.
-  const passkeysHere = usePasskeySupported()
-  const passkey = useMyPasskeyAccount()
-  const availability = useWriterPasskeyAvailability()
-  const passkeyClosed = usePasskeyTipsClosed()
-  const share =
-    !auth.loading &&
-    deskSaysShare({
-      signedOut: !auth.userId,
-      passkeysHere,
-      passkey: passkey.stage,
-      availability,
-      passkeyClosed,
-    })
-
   return (
     <div className="qt-page qt-write-desk">
       <DeskDeviceCode onReady={setDevice} />
@@ -103,7 +85,7 @@ export function WriteDesk({
           <p className="qt-write-desk__empty-line">{worth}</p>
           <p className="qt-write-desk__empty-body">
             Readers tip the exact line that got them.
-            {share ? ` You keep ${WRITER_SHARE} of every tip.` : null}
+            {auth.loading ? null : <DeskShare signedOut={!auth.userId} />}
             {/* Signed in, there is nothing left to set up. */}
             {auth.userId ? null : ' No setup: you sign in when you publish.'}
           </p>
