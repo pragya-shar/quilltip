@@ -512,6 +512,26 @@ test.describe('every money scenario', () => {
     await expect(earn.locator('.qt-money')).toHaveCount(0)
   })
 
+  test('the 97.5% is read with the testnet line right under it, said once on the screen', async ({
+    page,
+  }) => {
+    for (const scenario of ['ready', 'empty']) {
+      await page.goto(`/pocket?scenario=${scenario}&role=writer`)
+      const root = page.locator('.qt-pocket:visible')
+      await expect(
+        root.locator('.qt-pocket__earn .qt-pocket__share')
+      ).toHaveText(
+        /97\.5% of (every tip|each)\.\s*Quilltip runs on Stellar testnet\. Tips have no cash value\.$/
+      )
+      await expect(root.locator('.qt-testnet')).toHaveCount(1)
+    }
+    // No earnings: the line keeps its place at the foot.
+    await page.goto('/pocket?scenario=ready&role=reader')
+    const reader = page.locator('.qt-pocket:visible')
+    await expect(reader.locator('.qt-testnet')).toHaveCount(1)
+    await expect(reader.locator('.qt-pocket__share')).toHaveCount(0)
+  })
+
   test('a person who only reads sees no earnings', async ({ page }) => {
     await page.goto('/pocket?scenario=ready&role=reader')
     await expect(

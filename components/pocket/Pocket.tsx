@@ -282,7 +282,9 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
         </>
       )}
       <ActivitySection activity={activity} headingLevel={headingLevel} />
-      <TestnetNote />
+      {/* Where the earnings show, the one testnet line sits under their
+          97.5% (EarningsSection); otherwise here. */}
+      {!answering && isWriter === true ? null : <TestnetNote />}
     </div>
   )
 }
