@@ -62,20 +62,19 @@ test('the article reads with no script, with plain links', async ({ page }) => {
   ).toBeLessThanOrEqual(0)
 })
 
-test('the testnet line is by the tip button with no script, said once', async ({
-  page,
-  request,
-}) => {
-  const html = await (await request.get(FIXTURE_ARTICLE_PATH)).text()
-  expect(html).toContain('Stellar testnet. No cash value.')
+// The fixture article's id is not a document id, so the page has no tip
+// control and no amount: then no testnet line either. The line for an
+// article that takes tips is in the bar's server HTML for every reader
+// (scripts/read/dock-testnet-line.test.ts).
+test('with no tip control there is no testnet line', async ({ page }) => {
   await page.goto(FIXTURE_ARTICLE_PATH)
-  // The visible line, not the first match in the DOM.
-  const shown = page.getByText(/Stellar testnet/).filter({ visible: true })
-  await expect(shown).toHaveCount(1)
-  await expect(shown).toHaveText('Stellar testnet. No cash value.')
   await expect(
-    page.locator('.qt-read__dock .qt-read__testnet-first')
+    page.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
+  await expect(page.locator('.qt-read__dock')).toHaveCount(0)
+  await expect(
+    page.getByText(/Stellar testnet/).filter({ visible: true })
+  ).toHaveCount(0)
 })
 
 for (const path of [
