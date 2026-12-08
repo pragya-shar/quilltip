@@ -1144,9 +1144,11 @@ export function createFlow(deps: Deps) {
     },
 
     /**
-     * A signed-out reader chose a line: the offer's plain reads are made
-     * now (`services.warm`), so the sheet a press opens waits only for its
-     * challenge. No challenge is asked for here: that spends a rate budget
+     * A signed-out reader chose a line: the offer's plain reads are asked
+     * for (`services.warm`). They go out once the live services have joined
+     * this tab (a sheet opened here before, or a signed-in session); in a
+     * tab where none has, they go out with the press's own, and nothing is
+     * gained. No challenge is asked for here: that spends a rate budget
      * and keeps a row on the server, so only an open asks. Never while a
      * sheet has its offer or asks for it, with a tip under way, or with no
      * passkey support.

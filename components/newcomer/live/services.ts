@@ -342,10 +342,18 @@ export function liveServices(): NewcomerServices {
 
     warm() {
       if (warmed && Date.now() - warmed.at <= WARM_READS_MS) return
-      const token = sessionToken()
-      const reads = deps().then(({ convex }) => offerReads(convex))
-      reads.catch(() => {})
-      warmed = { at: Date.now(), token, reads }
+      // Keyed to the session the reads go out in: they wait for the join,
+      // and a sign-in or sign-out can come before it.
+      const kept: NonNullable<typeof warmed> = {
+        at: Date.now(),
+        token: null,
+        reads: deps().then(({ convex }) => {
+          kept.token = sessionToken()
+          return offerReads(convex)
+        }),
+      }
+      kept.reads.catch(() => {})
+      warmed = kept
     },
 
     async prepare(): Promise<Prepared> {

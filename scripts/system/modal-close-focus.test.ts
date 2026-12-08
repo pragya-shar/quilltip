@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Sheet } from '@/system/components/Sheet'
+import { focusStandIn, modalOpeners } from '@/system/components/useModal'
 import { resetPresses } from '@/system/pressGuard'
 
 // Where focus goes when a sheet's exit ends (200 ms after its close), and
@@ -180,5 +181,17 @@ describe('a view opened from inside a sheet that closes as it opens', () => {
     act(() => inner.render(view(false)))
     act(() => vi.runAllTimers())
     expect(document.activeElement).toBe(next)
+  })
+})
+
+describe('the stand-in for a gone opener', () => {
+  it('ends when two closed modals name each other: no endless walk', () => {
+    const a = document.createElement('dialog')
+    const b = document.createElement('dialog')
+    // Openers that are gone (not in the document), in no focus slot.
+    const gone = () => document.createElement('button')
+    modalOpeners.set(a, { opener: gone(), slot: null, outer: b })
+    modalOpeners.set(b, { opener: gone(), slot: null, outer: a })
+    expect(focusStandIn({ opener: gone(), slot: null, outer: a })).toBeNull()
   })
 })
