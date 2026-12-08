@@ -12,7 +12,7 @@ import { useConvex, useMutation, useQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useQueryState } from '@/lib/convex/useQueryState'
-import { buildTipsChain } from '@/lib/passkey/tipsChain'
+import type { TipsChain } from '@/lib/passkey/tipsChain'
 import type { TurnOnTipsServer } from '@/lib/passkey/turnOnTips'
 import {
   useTurnOnTips as useTurnOnTipsWith,
@@ -68,8 +68,33 @@ export type TipsArticle = {
   contentVersion: number
 }
 
-/** The build's chain for the registration; read once. */
-const BUILD_CHAIN = buildTipsChain()
+/**
+ * The build's chain for the registration, read once. Its network and token
+ * code load after the page (not in the desk's first load): undefined until
+ * then, null when the build names no usable chain.
+ */
+let buildChain: TipsChain | null | undefined
+let buildChainRead: Promise<TipsChain | null> | null = null
+function useBuildChain(): TipsChain | null | undefined {
+  const [chain, setChain] = useState(buildChain)
+  useEffect(() => {
+    if (buildChain !== undefined) {
+      setChain(buildChain)
+      return
+    }
+    let gone = false
+    buildChainRead ??= import('@/lib/passkey/tipsChain').then(
+      ({ buildTipsChain }) => (buildChain = buildTipsChain())
+    )
+    void buildChainRead.then((read) => {
+      if (!gone) setChain(read)
+    })
+    return () => {
+      gone = true
+    }
+  }, [])
+  return chain
+}
 
 type Birth = {
   credentialId: string
@@ -98,13 +123,15 @@ function useReadyBirth(): Birth | null | undefined {
  *   build's verifier, to the deploy record's `birthConstructorArgsHash`:
  *   the account trusts another verifier than this build names;
  * - a ready account has no complete deploy record.
- * Undefined while the account or the check has not answered. False before
- * the account is ready: there is nothing to sign for yet.
+ * Undefined while the build's chain, the account or the check has not
+ * answered. False before the account is ready: there is nothing to sign for
+ * yet.
  */
 export function usePasskeyTipsClosed(): boolean | undefined {
   const mine = useQuery(api.passkeys.myPasskey)
   const birth = useReadyBirth()
-  const verifier = BUILD_CHAIN?.chain.verifierContractId ?? null
+  const build = useBuildChain()
+  const verifier = build?.chain.verifierContractId ?? null
   const [checked, setChecked] = useState<{ key: string; ok: boolean } | null>(
     null
   )
@@ -125,7 +152,8 @@ export function usePasskeyTipsClosed(): boolean | undefined {
       gone = true
     }
   }, [key, verifier, credentialId, publicKey, expected])
-  if (!BUILD_CHAIN) return true
+  if (build === undefined) return undefined
+  if (build === null) return true
   if (mine === undefined) return undefined
   if (mine?.account?.stage !== 'ready') return false
   if (!key) return true
@@ -206,6 +234,7 @@ export function useTurnOnTips(article: TipsArticle | null): {
 } {
   const account = useWriterPasskey()
   const server = useTurnOnTipsServer()
+  const build = useBuildChain()
   // "On" is the indexer's confirmation from Core's event. Read without
   // throwing: a deployment without the chain's settings answers an error.
   const registration = useQueryState(
@@ -218,12 +247,12 @@ export function useTurnOnTips(article: TipsArticle | null): {
   const wiring = useMemo<TurnOnTipsWiring>(
     () => ({
       account,
-      chain: BUILD_CHAIN?.chain ?? null,
-      rpcUrl: BUILD_CHAIN?.rpcUrl ?? null,
+      chain: build?.chain ?? null,
+      rpcUrl: build?.rpcUrl ?? null,
       server,
       registered,
     }),
-    [account, server, registered]
+    [account, build, server, registered]
   )
   return useTurnOnTipsWith(article, wiring)
 }
