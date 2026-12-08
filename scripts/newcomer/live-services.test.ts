@@ -538,6 +538,91 @@ describe('a line chosen before the press (warm)', () => {
   })
 })
 
+describe('a warmed read, when it is not used', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0))
+  /** A stored session token naming `user`, valid for an hour. */
+  const tokenOf = (user: string) =>
+    `x.${Buffer.from(
+      JSON.stringify({
+        sub: `${user}|s1`,
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      })
+    ).toString('base64url')}.y`
+  const offerReads = (c: { convex: { query: ReturnType<typeof vi.fn> } }) =>
+    c.convex.query.mock.calls.filter(([fn]) =>
+      getFunctionName(fn as never).includes('practiceOffer')
+    ).length
+
+  it('a failed read: the open reads the offer again and starts', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    const query = c.convex.query.getMockImplementation()!
+    c.convex.query.mockImplementationOnce(async () => {
+      throw new Error('offline')
+    })
+    c.convex.query.mockImplementation(query)
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    live.warm!()
+    await tick()
+    const prepared = await live.prepare()
+    expect({ mode: prepared.mode, offerReads: offerReads(c) }).toEqual({
+      mode: 'grant',
+      offerReads: 2,
+    })
+  })
+
+  it('older than 60 s: the open reads the offer again', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    live.warm!()
+    await tick()
+    const later = Date.now() + 60_001
+    vi.spyOn(Date, 'now').mockReturnValue(later)
+    try {
+      await live.prepare()
+    } finally {
+      vi.mocked(Date.now).mockRestore()
+    }
+    expect(offerReads(c)).toBe(2)
+  })
+
+  it('read in another session than the open’s: read again (the session is the one the reads went out in)', async () => {
+    vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://deployment.invalid')
+    const items = new Map<string, string>()
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (k: string) => items.get(k) ?? null,
+        setItem: (k: string, v: string) => void items.set(k, v),
+        removeItem: (k: string) => void items.delete(k),
+      },
+    })
+    try {
+      const m = await load()
+      const { tokenKey } = await import('@/lib/payments/store')
+      window.localStorage.removeItem(tokenKey()!)
+      const c = convexWith({ grantFirst: async () => ({}) })
+      const live = m.liveServices()
+      // Chosen signed out, before the services joined: the reads wait.
+      live.warm!()
+      // Signed in as A, then joined: the reads go out in A's session.
+      window.localStorage.setItem(tokenKey()!, tokenOf('user-a'))
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      await tick()
+      expect(offerReads(c)).toBe(1)
+      // Signed out again, then a press: A's reads are not used.
+      window.localStorage.removeItem(tokenKey()!)
+      await live.prepare()
+      expect(offerReads(c)).toBe(2)
+    } finally {
+      vi.unstubAllEnvs()
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
 describe('the start, after a sheet closed', () => {
   it('a closed sheet gives its passkey flow back: the next sheet gets a new one, never a refusal', async () => {
     const m = await load()
