@@ -173,63 +173,35 @@ describe('the start sheet', () => {
 })
 
 describe('a line chosen before the press', () => {
-  it('asks for the offer at the choice: the sheet opens on its start', async () => {
-    const s = setup()
-    s.flow.warm()
-    expect(s.services.prepare).toHaveBeenCalledTimes(1)
-    await tick()
-    s.flow.open(intent)
-    // No wait: the start at once, and no second ask.
-    expect(s.flow.get()).toEqual({ name: 'start', note: null })
-    expect(s.services.prepare).toHaveBeenCalledTimes(1)
-  })
-
-  it('asks once, however many lines are chosen', async () => {
-    const s = setup()
-    s.flow.warm()
+  it('makes the plain offer reads only: no challenge until a press opens the sheet', async () => {
+    const s = setup({ warm: vi.fn() })
     s.flow.warm()
     await tick()
-    s.flow.warm()
-    expect(s.services.prepare).toHaveBeenCalledTimes(1)
-  })
-
-  it('gives the offer back when it ages with no sheet, and asks again only at the open', async () => {
-    const s = setup({ dispose: vi.fn() })
-    s.flow.warm()
-    await tick()
-    const aging = s.timers.find((t) => t.ms === PREPARED_MAX_MS)
-    expect(aging).toBeDefined()
-    aging!.run()
-    await tick()
-    expect(s.services.dispose).toHaveBeenCalledWith('challenge')
-    // Not asked again by itself.
-    expect(s.services.prepare).toHaveBeenCalledTimes(1)
-    s.flow.open(intent)
-    expect(s.services.prepare).toHaveBeenCalledTimes(2)
-  })
-
-  it('asks for nothing without passkey support, or while a sheet shows', async () => {
-    const none = setup({ support: () => 'in-app' })
-    none.flow.warm()
-    expect(none.services.prepare).not.toHaveBeenCalled()
-    const s = await opened(setup())
-    s.flow.warm()
-    expect(s.services.prepare).toHaveBeenCalledTimes(1)
-  })
-
-  it('a failed ask says nothing; the open asks again and says why', async () => {
-    const prepare = vi
-      .fn<NewcomerServices['prepare']>()
-      .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValue({ create: 'challenge', mode: 'grant', gift, perTip })
-    const s = setup({ prepare })
-    s.flow.warm()
-    await tick()
+    expect(s.services.warm).toHaveBeenCalledTimes(1)
+    // No registration challenge: that spends a rate budget on the server.
+    expect(s.services.prepare).not.toHaveBeenCalled()
     expect(s.flow.get()).toEqual({ name: 'preparing' })
     s.flow.open(intent)
+    expect(s.services.prepare).toHaveBeenCalledTimes(1)
     await tick()
-    expect(prepare).toHaveBeenCalledTimes(2)
     expect(s.flow.get()).toEqual({ name: 'start', note: null })
+  })
+
+  it('reads nothing without passkey support, or while a sheet has its offer', async () => {
+    const none = setup({ support: () => 'in-app', warm: vi.fn() })
+    none.flow.warm()
+    expect(none.services.warm).not.toHaveBeenCalled()
+    const s = await opened(setup({ warm: vi.fn() }))
+    s.flow.warm()
+    expect(s.services.warm).not.toHaveBeenCalled()
+    expect(s.services.prepare).toHaveBeenCalledTimes(1)
+  })
+
+  it('services with no early read: a choice asks for nothing', async () => {
+    const s = setup()
+    s.flow.warm()
+    await tick()
+    expect(s.services.prepare).not.toHaveBeenCalled()
   })
 })
 

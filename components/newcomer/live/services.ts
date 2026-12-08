@@ -316,8 +316,37 @@ export function liveServices(): NewcomerServices {
     return { held: true, endsAt, ...(leftMs !== undefined ? { leftMs } : {}) }
   }
 
+  /** The offer's two reads. */
+  const offerReads = (convex: LiveDeps['convex']) =>
+    Promise.all([
+      convex.query(api.practiceOffer.offer, {}),
+      convex.query(api.balance.publicTipTerms, {}),
+    ])
+  /** The offer's reads made when a line was chosen (`warm`), for the next
+   * `prepare()` of the same session while they are fresh. Used once. */
+  let warmed: {
+    at: number
+    token: string | null
+    reads: ReturnType<typeof offerReads>
+  } | null = null
+  const warmedReads = () => {
+    const kept = warmed
+    warmed = null
+    if (!kept || Date.now() - kept.at > WARM_READS_MS) return null
+    if (kept.token !== sessionToken()) return null
+    return kept.reads
+  }
+
   return {
     support: () => detectSupport(),
+
+    warm() {
+      if (warmed && Date.now() - warmed.at <= WARM_READS_MS) return
+      const token = sessionToken()
+      const reads = deps().then(({ convex }) => offerReads(convex))
+      reads.catch(() => {})
+      warmed = { at: Date.now(), token, reads }
+    },
 
     async prepare(): Promise<Prepared> {
       const { convex } = await deps()
@@ -325,9 +354,9 @@ export function liveServices(): NewcomerServices {
       // made here, so no registration is started (with passkey sign-up
       // closed the server would refuse it, and the sheet would say the tip
       // could not be started instead of offering a wallet).
-      const [offer, terms, keys] = await Promise.all([
-        convex.query(api.practiceOffer.offer, {}),
-        convex.query(api.balance.publicTipTerms, {}),
+      const early = warmedReads()
+      const [[offer, terms], keys] = await Promise.all([
+        early?.catch(() => offerReads(convex)) ?? offerReads(convex),
         keySupport(),
       ])
       const perTip = money(terms?.perTipCents ?? 0)
@@ -1079,6 +1108,10 @@ function keyEndsAt(
 ): number {
   return ledger.closedAt + (validUntilLedger - ledger.sequence) * LEDGER_MS
 }
+
+/** How long the offer's reads made at a line's choice stand for the
+ * sheet's own (the offer can close; a later open reads it again). */
+const WARM_READS_MS = 60_000
 
 /** About how long a ledger lasts. */
 const LEDGER_MS = 5_000

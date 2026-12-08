@@ -48,10 +48,10 @@ export function openFirstTip(
 export { useFirstTip } from './firstTipState'
 
 /**
- * A signed-out reader chose a line: the page's first-tip flow asks for its
- * offer now (components/newcomer/flow.ts `warm`), so the sheet a press
- * opens shows its start at once. Nothing is drawn; a failure is asked
- * again by the sheet.
+ * A signed-out reader chose a line: the first tip's code loads, and the
+ * page's flow reads its offer now (components/newcomer/flow.ts `warm`).
+ * Plain reads only: no challenge is asked for until a press opens the
+ * sheet. Nothing is drawn; a failure is read again by the sheet.
  */
 export function warmFirstTip(): void {
   if (!firstTip.enabled() || firstTipUnderWay()) return
