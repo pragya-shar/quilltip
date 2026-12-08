@@ -826,6 +826,9 @@ test.describe('the desk', () => {
     page,
   }) => {
     const body = page.locator('.qt-write-desk__empty-body')
+    // Signed out, the share is said only in a browser that can make
+    // passkeys. This one can (Playwright's WebKit on Linux has no WebAuthn).
+    await page.addInitScript(passkeysOffered)
     // Signed out, the empty desk says sign-in waits until Publish. Where a
     // passkey writer cannot turn tips on, it promises no share.
     await page.goto('/write')
@@ -840,6 +843,19 @@ test.describe('the desk', () => {
     await expect(body).toHaveText(
       'Readers tip the exact line that got them. You keep 97.5% of every tip. No setup: you sign in when you publish.'
     )
+    // A browser that cannot make passkeys: no share.
+    const bare = await context.newPage()
+    await bare.addInitScript(() =>
+      Object.defineProperty(window, 'PublicKeyCredential', {
+        value: undefined,
+        configurable: true,
+      })
+    )
+    await bare.goto('/write')
+    await expect(bare.locator('.qt-write-desk__empty-body')).toHaveText(
+      'Readers tip the exact line that got them. No setup: you sign in when you publish.'
+    )
+    await bare.close()
     // A build that cannot sign for a passkey account: no share.
     await context.addCookies([
       { name: 'qt_passkey_closed', value: '1', url: BASE },
