@@ -316,6 +316,22 @@ describe('the tip bar with the first tip on', () => {
     })
   })
 
+  it('the bar tells the kit whether a line is chosen (the kit then asks for the offer before any press)', async () => {
+    const seen: (boolean | undefined)[] = []
+    const kit = {
+      useBar: (signedOut: boolean, chosen?: boolean) => {
+        seen.push(chosen)
+        return firstTipKit!.useBar(signedOut, chosen)
+      },
+    }
+    render({ newcomerKit: kit })
+    await flush()
+    const chosen = seen.at(-1)
+    render({ newcomerKit: kit, passage: null })
+    await flush()
+    expect({ chosen, none: seen.at(-1) }).toEqual({ chosen: true, none: false })
+  })
+
   it("the dock's balance waits while the first tip is under way, and comes back after", async () => {
     render()
     await pressSignedOut()

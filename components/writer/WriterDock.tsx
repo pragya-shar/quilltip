@@ -6,13 +6,13 @@ import { AppLink } from '@/system/components/AppLink'
 import { ReaderIsland } from '@/components/read/ReaderIsland'
 import type { IslandArticle } from '@/components/read/readModel'
 import type { TipFirstPaint } from '@/components/read/tipFirstPaint'
-import type { FirstTipBar } from '@/components/read/firstTipKit'
+import type { UseFirstTipBar } from '@/components/read/firstTipKit'
 import { useOwnPage } from './useOwnPage'
 
 /** The dock's testnet line, the short form, always shown on this page. */
 const TESTNET_SHORT = 'Stellar testnet. No cash value.'
 
-type Kit = { useBar: (signedOut: boolean) => FirstTipBar }
+type Kit = { useBar: UseFirstTipBar }
 
 /**
  * A newcomer's first tip on this page, as on the article: the same sheet,

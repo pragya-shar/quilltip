@@ -25,7 +25,7 @@ import { openSignIn, signInHref } from '@/shell/signIn'
 import { preloadSheet } from '@/shell/sheets/loadSheet'
 import { warmSheet } from '@/shell/sheets/preload'
 import { useBalanceReading } from '@/shell/balance'
-import type { FirstTipBar } from './firstTipKit'
+import type { FirstTipBar, UseFirstTipBar } from './firstTipKit'
 import { EARLY_PRESS_LIMIT_MS, useEarlyPress } from '@/hooks/read/useEarlyPress'
 import { takeEarlyTip } from '@/shell/earlyTip'
 // The store only (a first load may hold it): the session a press is made in.
@@ -130,7 +130,7 @@ type TipBarProps = {
   away?: boolean
   /** A newcomer's first tip (components/read/firstTipKit.tsx): passed by the
    * article view only, so no other page loads any of it. */
-  newcomerKit?: { useBar: (signedOut: boolean) => FirstTipBar }
+  newcomerKit?: { useBar: UseFirstTipBar }
   /**
    * The article's state is not known now (its live read failed): no new
    * tip is offered. A tip already on its way keeps its own phase.
@@ -419,15 +419,9 @@ export function TipBar({
   // one per render). Signed out, it loads the first tip's code before any
   // press.
   const useNewcomer = (FIRST_TIP && newcomerKit?.useBar) || useNoFirstTip
-  const newcomer = useNewcomer(signedOut)
+  // With a line chosen, the kit asks for the first tip's offer early.
+  const newcomer = useNewcomer(signedOut, !!passage)
   const newcomerHeld = FIRST_TIP && !!newcomer?.held
-  // A signed-out reader chose a line: the first tip's offer is asked for
-  // now, so a press opens its sheet on the start, not on a wait.
-  const warmFirstTip = newcomer?.warm
-  const chosen = Boolean(passage)
-  useEffect(() => {
-    if (FIRST_TIP && signedOut && chosen) warmFirstTip?.()
-  }, [signedOut, chosen, warmFirstTip])
 
   // While a tip is taken, held, queued, sending or checked by the money
   // layer (its answer is late; the check ends as sent, found or refused),
