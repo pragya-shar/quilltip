@@ -18,15 +18,18 @@ type Kit = { useBar: UseFirstTipBar }
  * A newcomer's first tip on this page, as on the article: the same sheet,
  * for the article this dock names. The kit is loaded after the page, so
  * the page's first load carries none of it; the sheet's code loads with
- * the press (or the kit's own preload), as on the article.
+ * the press (or the kit's own preload), as on the article. Undefined while
+ * it loads; null with the path off, or when it did not load.
  */
-function useFirstTipKit(): Kit | undefined {
-  const [kit, setKit] = useState<Kit | undefined>()
+function useFirstTipKit(): Kit | null | undefined {
+  const [kit, setKit] = useState<Kit | null | undefined>(
+    process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey' ? undefined : null
+  )
   useEffect(() => {
     if (process.env.NEXT_PUBLIC_FIRST_TIP !== 'passkey') return
     import('@/components/read/firstTipKit').then(
-      (module) => setKit(() => module.firstTipKit),
-      () => {}
+      (module) => setKit(() => module.firstTipKit ?? null),
+      () => setKit(null)
     )
   }, [])
   return kit
@@ -54,18 +57,19 @@ export function WriterDock({
   newest: boolean
 }) {
   const kit = useFirstTipKit()
-  if (useOwnPage(userId) !== false) return null
+  // Drawn once the first tip's kit is known: the bar's hooks are the kit's,
+  // so a bar drawn before it would be drawn again, and a press made on it
+  // in between would be lost.
+  if (useOwnPage(userId) !== false || kit === undefined) return null
   return (
     // One island per article: a press held for one writer's article is
-    // never sent for another's, whatever the router keeps mounted. Drawn
-    // again once the first tip's kit arrives (its bar's hooks are the
-    // kit's), before a reader can press.
+    // never sent for another's, whatever the router keeps mounted.
     <ReaderIsland
-      key={kit ? `${article.id}:first-tip` : article.id}
+      key={article.id}
       article={article}
       tip={tip}
       lines={false}
-      newcomerKit={kit}
+      newcomerKit={kit ?? undefined}
       note={
         <>
           Goes to{' '}
