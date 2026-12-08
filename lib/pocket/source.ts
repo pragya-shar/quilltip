@@ -53,6 +53,9 @@ export type PocketSource = {
   useAddMoney(): MoneyAct | null
   /** Collecting a writer's earnings to their wallet. */
   useWithdraw(): MoneyAct | null
+  /** Whether this account is a passkey account, which no wallet can fund:
+   * null until known. Absent: a wallet account. */
+  usePasskeyAccount?(): boolean | null
 }
 
 const noop = () => {}

@@ -12,12 +12,19 @@ import { ADD_MONEY_PAGE, ADD_MONEY_SHEET } from '../sheetIds'
  * works with no script; once the Add money sheet is known, a press opens
  * the sheet over what the reader is doing instead.
  */
-export function AddMoneyLink({ children }: { children: ReactNode }) {
+export function AddMoneyLink({
+  children,
+  variant = 'secondary',
+}: {
+  children: ReactNode
+  /** `quiet`: one line under a writer's earnings, not a call to act. */
+  variant?: 'secondary' | 'quiet'
+}) {
   return (
     <AppLink
       href={ADD_MONEY_PAGE}
       className="qt-button"
-      data-variant="secondary"
+      data-variant={variant}
       data-size="m"
       {...warmSheet(ADD_MONEY_SHEET)}
       onClick={(event) => {

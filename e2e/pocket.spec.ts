@@ -172,7 +172,8 @@ const SCENARIOS: Record<string, Expect> = {
     texts: [
       'Held in Lumens. The dollar figure moves with the price.',
       'Money comes from a Stellar testnet wallet.',
-      'You can withdraw in a later update. Until then, what has arrived stays here.',
+      'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.',
+      'Moving earnings out of Quilltip comes later. Until then, they stay yours here.',
       'These are your share. You keep 97.5% of every tip.',
       'Quilltip runs on Stellar testnet. Tips have no cash value.',
     ],
@@ -306,6 +307,56 @@ const SCENARIOS: Record<string, Expect> = {
     absent: [/Practice money from Quilltip/, /Adding your own money/],
   },
 }
+
+test.describe('a writer with earnings and nothing to tip with', () => {
+  for (const kind of ['wallet', 'passkey'] as const)
+    test(`sees the earnings first, then one quiet line (${kind} account)`, async ({
+      page,
+    }, info) => {
+      await page.goto(
+        `/pocket?scenario=writer-zero${kind === 'passkey' ? '&passkey' : ''}`
+      )
+      const root = page.locator('.qt-pocket:visible')
+      const earnings = root.locator('[aria-labelledby="pocket-earnings"]')
+      const spend = root.locator('section[aria-label="Add money"]')
+      await expect(earnings).toBeVisible()
+      // The earnings come first: no reader's "$0.00 Ready to tip" above them.
+      const order = await earnings.evaluate(
+        (a, b) =>
+          Boolean(
+            a.compareDocumentPosition(b!) & Node.DOCUMENT_POSITION_FOLLOWING
+          ),
+        await spend.elementHandle()
+      )
+      expect(order).toBe(true)
+      await expect(root).not.toContainText('Ready to tip')
+      await expect(root).not.toContainText('Stellar testnet wallet.')
+      await expect(digits(root, 'Arrived')).toHaveText('$0.6825')
+      await expect(root).toContainText(
+        'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.'
+      )
+      await expect(root).toContainText(
+        'Moving earnings out of Quilltip comes later. Until then, they stay yours here.'
+      )
+      await expect(root.getByRole('button', { name: /^Withdraw/ })).toHaveCount(
+        0
+      )
+      if (kind === 'wallet') {
+        await expect(spend).toHaveText('Add testnet money')
+        await expect(
+          spend.getByRole('link', { name: 'Add testnet money' })
+        ).toHaveAttribute('data-variant', 'quiet')
+      } else {
+        await expect(spend).toHaveText('Adding your own money comes later.')
+        await expect(root).not.toContainText(/wallet/i)
+      }
+      if (info.project.name === 'chromium-390')
+        await page.screenshot({
+          path: info.outputPath(`writer-zero-${kind}.png`),
+          fullPage: true,
+        })
+    })
+})
 
 test.describe('who is here', () => {
   test('while auth loads, only a neutral placeholder shows', async ({
