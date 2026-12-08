@@ -81,20 +81,32 @@ async function own(a: TipsArticle) {
   }
 }
 
-function entryB64(v: {
-  articleRef: string
-  contentHash: string
-  arweaveId: string | null
-}): string {
+/** The entry a server builds; `o` makes it hostile. */
+type Hostile = {
+  contract?: string
+  fn?: string
+  author?: string
+  signer?: string
+  subs?: xdr.SorobanAuthorizedInvocation[]
+}
+
+function entryB64(
+  v: {
+    articleRef: string
+    contentHash: string
+    arweaveId: string | null
+  },
+  o: Hostile = {}
+): string {
   const root = new xdr.SorobanAuthorizedInvocation({
-    function: contractFn(CORE, 'register_article', [
-      new Address(WRITER).toScVal(),
+    function: contractFn(o.contract ?? CORE, o.fn ?? 'register_article', [
+      new Address(o.author ?? WRITER).toScVal(),
       bytes(v.articleRef),
       bytes(v.contentHash),
       v.arweaveId === null ? xdr.ScVal.scvVoid() : bytes(v.arweaveId),
       xdr.ScVal.scvVec([]),
     ]),
-    subInvocations: [],
+    subInvocations: o.subs ?? [],
   } as never)
   const C = xdr.SorobanCredentials as unknown as Record<
     string,
@@ -103,7 +115,7 @@ function entryB64(v: {
   return new xdr.SorobanAuthorizationEntry({
     credentials: C.sorobanCredentialsAddressV2!(
       new xdr.SorobanAddressCredentials({
-        address: new Address(WRITER).toScAddress(),
+        address: new Address(o.signer ?? WRITER).toScAddress(),
         nonce: NONCE,
         signatureExpirationLedger: 0,
         signature: xdr.ScVal.scvVoid(),
@@ -290,6 +302,12 @@ function macrotask(): Promise<void> {
   })
 }
 
+/** The block shows the article and the writer presses Turn on tips. */
+function start(w: World, a: TipsArticle = published) {
+  w.tips.show(a)
+  w.tips.retry()
+}
+
 async function reach(w: World, state: TurnOnTipsState) {
   await vi.waitFor(() => expect(w.tips.state()).toBe(state), {
     timeout: 3_000,
@@ -302,9 +320,51 @@ afterEach(() => {
 })
 
 describe('turning tips on with a passkey', () => {
-  it('holds a request built on the page’s own hash, and the press signs exactly it', async () => {
+  it('asks for nothing when an article is shown; the press asks once', async () => {
     const w = await world()
     w.tips.show(published)
+    expect(w.tips.state()).toBe('idle')
+    // A later version, and the same one again, before any press: nothing.
+    w.tips.show({ ...published, contentVersion: 2 })
+    w.tips.show({ ...published, contentVersion: 2 })
+    expect(w.tips.state()).toBe('idle')
+    w.tips.run()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(w.prepare).not.toHaveBeenCalled()
+    expect(w.a.get).not.toHaveBeenCalled()
+    w.tips.retry()
+    expect(w.tips.state()).toBe('checking')
+    await reach(w, 'ready')
+    expect(w.prepare).toHaveBeenCalledTimes(1)
+    expect(w.prepare.mock.calls[0]![0].contentVersion).toBe(2)
+  })
+
+  it('closes an open passkey sheet when the flow is dropped, and sends nothing', async () => {
+    const w = await world()
+    let signal: AbortSignal | undefined
+    w.a.get.mockImplementationOnce(
+      (options: CredentialRequestOptions) =>
+        new Promise<Credential>((_, reject) => {
+          signal = options.signal ?? undefined
+          signal?.addEventListener('abort', () =>
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          )
+        })
+    )
+    start(w)
+    await reach(w, 'ready')
+    w.tips.run()
+    expect(w.tips.state()).toBe('approving')
+    expect(signal?.aborted).toBe(false)
+    w.tips.dispose()
+    expect(signal?.aborted).toBe(true)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(w.submit).not.toHaveBeenCalled()
+  })
+
+  it('holds a request built on the page’s own hash, and the press signs exactly it', async () => {
+    const w = await world()
+    start(w)
     expect(w.tips.state()).toBe('checking')
     await reach(w, 'ready')
     const mine = await own(published)
@@ -353,7 +413,7 @@ describe('turning tips on with a passkey', () => {
 
   it('signs the held bytes even when the server’s answer object changes after the check', async () => {
     const w = await world()
-    w.tips.show(published)
+    start(w)
     await reach(w, 'ready')
     const verified = w.prepared[0]!.entry.b64
     const other = await own({ ...published, title: 'Another title' })
@@ -375,7 +435,7 @@ describe('turning tips on with a passkey', () => {
     const w = await world()
     const stale = await own({ ...published, title: 'An older title' })
     w.forge(() => ({ contentHash: stale.contentHash, entryValues: stale }))
-    w.tips.show(published)
+    start(w)
     await reach(w, 'changed')
     w.tips.run()
     expect(w.a.get).not.toHaveBeenCalled()
@@ -385,7 +445,7 @@ describe('turning tips on with a passkey', () => {
     const w = await world()
     const stale = await own({ ...published, title: 'An older title' })
     w.forge(() => ({ contentHash: stale.contentHash, entryValues: stale }))
-    w.tips.show(published)
+    start(w)
     await reach(w, 'changed')
     w.forge(null)
     w.tips.retry()
@@ -399,7 +459,7 @@ describe('turning tips on with a passkey', () => {
     const stale = await own({ ...published, title: 'An older title' })
     // The answer repeats the page's hash; the entry to sign carries another.
     w.forge(() => ({ entryValues: stale }))
-    w.tips.show(published)
+    start(w)
     await reach(w, 'changed')
     w.tips.run()
     expect(w.a.get).not.toHaveBeenCalled()
@@ -411,21 +471,21 @@ describe('turning tips on with a passkey', () => {
       const arweaveId = arweaveIdHex(ARWEAVE_TX)
       return { arweaveId, entryValues: { ...v, arweaveId } }
     })
-    w.tips.show(published)
+    start(w)
     await reach(w, 'changed')
     expect(w.a.get).not.toHaveBeenCalled()
   })
 
   it('accepts the Arweave id of the article the page shows', async () => {
     const w = await world()
-    w.tips.show({ ...published, arweaveTxId: ARWEAVE_TX })
+    start(w, { ...published, arweaveTxId: ARWEAVE_TX })
     await reach(w, 'ready')
     expect(w.prepare.mock.calls[0]![0].arweaveId).toBe(arweaveIdHex(ARWEAVE_TX))
   })
 
   it('opens nothing for a press while it checks, and says it is checking', async () => {
     const w = await world()
-    w.tips.show(published)
+    start(w)
     w.tips.run()
     expect(w.tips.state()).toBe('checking')
     expect(w.a.get).not.toHaveBeenCalled()
@@ -434,7 +494,7 @@ describe('turning tips on with a passkey', () => {
 
   it('leaves ready when another version is shown, and prepares it only on a press', async () => {
     const w = await world()
-    w.tips.show(published)
+    start(w)
     await reach(w, 'ready')
     const next = {
       ...published,
@@ -459,7 +519,7 @@ describe('turning tips on with a passkey', () => {
 
   it('does not check again for the same version shown twice', async () => {
     const w = await world()
-    w.tips.show(published)
+    start(w)
     await reach(w, 'ready')
     w.tips.show({ ...published })
     expect(w.tips.state()).toBe('ready')
@@ -472,9 +532,9 @@ describe('turning tips on with a passkey', () => {
     w.maxTimeFromNow(
       Math.ceil((MIN_REQUEST_TIME_MS + HOLD_MARGIN_MS) / 1000) + 1
     )
-    const start = w.now()
-    w.setNow(start + 1_000 - 60)
-    w.tips.show(published)
+    const t0 = w.now()
+    w.setNow(t0 + 1_000 - 60)
+    start(w)
     await reach(w, 'ready')
     w.maxTimeFromNow(300)
     await reach(w, 'expired')
@@ -491,7 +551,7 @@ describe('turning tips on with a passkey', () => {
   it('never holds a request already too close to its end, and asks for no other', async () => {
     const w = await world()
     w.maxTimeFromNow(Math.floor((MIN_REQUEST_TIME_MS + HOLD_MARGIN_MS) / 1000))
-    w.tips.show(published)
+    start(w)
     await reach(w, 'expired')
     await new Promise((r) => setTimeout(r, 50))
     expect(w.prepare).toHaveBeenCalledTimes(1)
@@ -501,7 +561,7 @@ describe('turning tips on with a passkey', () => {
   it('waits for the page’s own ledger reading before it is ready', async () => {
     const w = await world()
     w.setReading(null)
-    w.tips.show(published)
+    start(w)
     await new Promise((r) => setTimeout(r, 50))
     expect(w.tips.state()).toBe('checking')
     w.setReading({ sequence: SEQ, readAt: w.now() })
@@ -511,14 +571,14 @@ describe('turning tips on with a passkey', () => {
   it('refuses a server clock far ahead of the page’s reading', async () => {
     const w = await world()
     w.forge(() => ({ clock: { sequence: SEQ + 13, closedAt: 0 } }))
-    w.tips.show(published)
+    start(w)
     await reach(w, 'refused')
     expect(w.a.get).not.toHaveBeenCalled()
   })
 
   it('prepares again, with no prompt, when the reading went stale before the press', async () => {
     const w = await world()
-    w.tips.show(published)
+    start(w)
     await reach(w, 'ready')
     w.setReading({ sequence: SEQ, readAt: w.now() - 30_001 })
     w.tips.run()
@@ -532,7 +592,7 @@ describe('turning tips on with a passkey', () => {
   it('says nothing was approved after a cancel, and checks again on retry', async () => {
     const w = await world()
     w.a.cancelNext()
-    w.tips.show(published)
+    start(w)
     await reach(w, 'ready')
     w.tips.run()
     expect(w.a.get).toHaveBeenCalledTimes(1)
@@ -551,14 +611,14 @@ describe('turning tips on with a passkey', () => {
         submit: async () => {},
       },
     })
-    w.tips.show(published)
+    start(w)
     await reach(w, 'on')
   })
 
   it('fails when the send fails, and is on once the network confirms anyway', async () => {
     const w = await world()
     w.submit.mockRejectedValueOnce(new Error('lost'))
-    w.tips.show(published)
+    start(w)
     await reach(w, 'ready')
     w.tips.run()
     await reach(w, 'failed')
@@ -571,14 +631,14 @@ describe('turning tips on with a passkey', () => {
       Object.assign(new Error(code), { data: { code, message: code } })
     const changed = await world()
     changed.prepare.mockRejectedValueOnce(refusal('ARTICLE_CHANGED'))
-    changed.tips.show(published)
+    start(changed)
     await reach(changed, 'changed')
     changed.tips.run()
     expect(changed.a.get).not.toHaveBeenCalled()
 
     const pending = await world()
     pending.prepare.mockRejectedValueOnce(refusal('REGISTRATION_PENDING'))
-    pending.tips.show(published)
+    start(pending)
     await reach(pending, 'confirming')
     expect(pending.a.get).not.toHaveBeenCalled()
     pending.tips.confirmed()
@@ -586,14 +646,14 @@ describe('turning tips on with a passkey', () => {
 
     const unknown = await world()
     unknown.submit.mockRejectedValueOnce(refusal('SPONSOR_PENDING'))
-    unknown.tips.show(published)
+    start(unknown)
     await reach(unknown, 'ready')
     unknown.tips.run()
     await reach(unknown, 'confirming')
 
     const refused = await world()
     refused.submit.mockRejectedValueOnce(refusal('SPONSOR_EXPIRED'))
-    refused.tips.show(published)
+    start(refused)
     await reach(refused, 'ready')
     refused.tips.run()
     await reach(refused, 'failed')
@@ -604,17 +664,21 @@ describe('turning tips on with a passkey', () => {
       Object.assign(new Error(code), { data: { code, message: code } })
     const budget = await world()
     budget.prepare.mockRejectedValueOnce(refusal('SPONSOR_BUDGET_REACHED'))
-    budget.tips.show(published)
+    start(budget)
     await reach(budget, 'budget')
     budget.tips.run()
     await new Promise((r) => setTimeout(r, 20))
     expect(budget.prepare).toHaveBeenCalledTimes(1)
     expect(budget.a.get).not.toHaveBeenCalled()
     expect(budget.tips.state()).toBe('budget')
+    // Try again: one press, one request; the server says if the limit holds.
+    budget.tips.retry()
+    await reach(budget, 'ready')
+    expect(budget.prepare).toHaveBeenCalledTimes(2)
 
     const limited = await world()
     limited.prepare.mockRejectedValueOnce(refusal('SPONSOR_RATE_LIMITED'))
-    limited.tips.show(published)
+    start(limited)
     await reach(limited, 'limited')
     await new Promise((r) => setTimeout(r, 20))
     expect(limited.prepare).toHaveBeenCalledTimes(1)
@@ -631,16 +695,23 @@ describe('turning tips on with a passkey', () => {
         },
       })
     )
-    waiting.tips.show(published)
+    start(waiting)
     await reach(waiting, 'waiting')
     await new Promise((r) => setTimeout(r, 20))
     expect(waiting.prepare).toHaveBeenCalledTimes(1)
     expect(waiting.a.get).not.toHaveBeenCalled()
+    waiting.tips.retry()
+    await reach(waiting, 'ready')
+    expect(waiting.prepare).toHaveBeenCalledTimes(2)
+
+    limited.tips.retry()
+    await reach(limited, 'ready')
+    expect(limited.prepare).toHaveBeenCalledTimes(2)
   })
 
   it('shows of the same version ask for no second request', async () => {
     const w = await world()
-    w.tips.show(published)
+    start(w)
     await reach(w, 'ready')
     for (let i = 0; i < 5; i++) w.tips.show({ ...published })
     await new Promise((r) => setTimeout(r, 20))
@@ -651,7 +722,7 @@ describe('turning tips on with a passkey', () => {
   it('fails when the network does not confirm within its time', async () => {
     const codes: string[] = []
     const w = await world({ log: (code) => codes.push(code) })
-    w.tips.show(published)
+    start(w)
     await reach(w, 'ready')
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     w.tips.run()
@@ -669,7 +740,7 @@ describe('turning tips on with a passkey', () => {
 
   it('is idle with no article and drops a held request when the article goes', async () => {
     const w = await world()
-    w.tips.show(published)
+    start(w)
     await reach(w, 'ready')
     w.tips.show(null)
     expect(w.tips.state()).toBe('idle')
@@ -689,7 +760,7 @@ describe('turning tips on with a passkey', () => {
       await gate
       return answer
     })
-    w.tips.show(published)
+    start(w)
     await vi.waitFor(() => expect(w.prepare).toHaveBeenCalledTimes(1))
     const next = { ...published, contentVersion: 2 }
     w.tips.show(next)
@@ -704,6 +775,61 @@ describe('turning tips on with a passkey', () => {
     await reach(w, 'confirming')
     // The held request is the second version's.
     expect(w.submit.mock.calls[0]![0].requestId).toBe('r2')
+  })
+})
+
+describe('a hostile prepared entry, through the press', () => {
+  const transfer = () =>
+    new xdr.SorobanAuthorizedInvocation({
+      function: contractFn(chain.tokenContractId, 'transfer', [
+        new Address(WRITER).toScVal(),
+        new Address(c(9)).toScVal(),
+      ]),
+      subInvocations: [],
+    } as never)
+  const cases: [string, Hostile, TurnOnTipsState][] = [
+    ['another contract', { contract: c(40) }, 'refused'],
+    ['another function', { fn: 'transfer' }, 'refused'],
+    ['another author', { author: c(9) }, 'changed'],
+    ['another signing account', { signer: c(9) }, 'refused'],
+    ['a nested call', { subs: [transfer()] }, 'refused'],
+  ]
+  for (const [name, hostile, state] of cases) {
+    it(`${name}: nothing is signed`, async () => {
+      const w = await world()
+      w.forge((v) => ({
+        entry: { b64: entryB64(v, hostile), contexts: 1, expiration: EXPIRY },
+      }))
+      start(w)
+      await reach(w, state)
+      w.tips.run()
+      await new Promise((r) => setTimeout(r, 20))
+      expect(w.a.get).not.toHaveBeenCalled()
+      expect(w.submit).not.toHaveBeenCalled()
+    })
+  }
+
+  it('an expiry past the page’s own bound: nothing is signed', async () => {
+    const w = await world()
+    // The bound: the page's reading (SEQ) and the server's clock, plus 120.
+    w.forge((v) => ({
+      entry: { b64: entryB64(v), contexts: 1, expiration: SEQ + 121 },
+    }))
+    start(w)
+    await reach(w, 'refused')
+    w.tips.run()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(w.a.get).not.toHaveBeenCalled()
+    expect(w.submit).not.toHaveBeenCalled()
+  })
+
+  it('the expiry at the bound is held', async () => {
+    const w = await world()
+    w.forge((v) => ({
+      entry: { b64: entryB64(v), contexts: 1, expiration: SEQ + 120 },
+    }))
+    start(w)
+    await reach(w, 'ready')
   })
 })
 
@@ -724,7 +850,7 @@ describe('the hook that loads it', () => {
         !text.startsWith('import type')
     )
     expect(heavy).toEqual([])
-    // They load from inside the hook, after the block has an article.
+    // They load from inside the hook, on the writer's first press.
     expect(hookSource).toContain("import('@/lib/passkey/turnOnTips')")
     expect(hookSource).toContain("import('@/lib/passkey/ledgerClock')")
   })

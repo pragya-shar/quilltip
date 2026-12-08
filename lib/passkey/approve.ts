@@ -67,6 +67,8 @@ export type PasskeySignerOptions = {
   /** WebAuthn; the browser's by default. */
   credentials?: Pick<CredentialsContainer, 'get'>
   now?: () => number
+  /** Closes the system sheet when the caller drops the approval. */
+  signal?: AbortSignal
 }
 
 /** Ledgers past the page's own reading a signature may stay valid (as the sponsor's cap). */
@@ -221,6 +223,7 @@ function approve(
       userVerification: 'required',
       timeout: 120_000,
     },
+    ...(o.signal ? { signal: o.signal } : {}),
   })
   return asked.then(
     (result) => {
@@ -294,7 +297,9 @@ export function accountBirthHash(
   verifier: string
 ): string | null {
   try {
-    if (!/^[A-Za-z0-9_-]+$/.test(credentialId)) return null
+    // Not base64url: null, before the parser would log a refusal.
+    if (!/^[A-Za-z0-9_-]+$/.test(credentialId) || credentialId.length % 4 === 1)
+      return null
     const id = base64urlBytes(credentialId)
     const key = concat([fromHex(publicKeyHex), id])
     if (key.length !== 65 + id.length || key[0] !== 4) return null

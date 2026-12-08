@@ -7,9 +7,9 @@
  * checks what it signs. Rules:
  * 1. Ready only while a verified request is held for exactly the article
  *    version on screen. Any change of article or version, or the request
- *    running out of time, leaves ready. The page prepares once when the
- *    block first shows an article, and again only on a press: never on a
- *    timer and never on a render (the server counts every prepare).
+ *    running out of time, leaves ready. The page prepares only on a press:
+ *    never when an article is shown, never on a timer and never on a render
+ *    (the server counts every prepare against the writer's limits).
  * 2. The page computes the article's reference and content hash itself, with
  *    the server's own canonical function, from the article it shows. A
  *    prepared request built on any other values is refused: the article
@@ -19,11 +19,12 @@
  *    (Safari opens a passkey prompt only from inside the tap).
  * 4. A press while the request is being checked does nothing, and the state
  *    says so ('checking'): no prompt, no lost tap that looks like success.
- * 5. "On" only when the caller reports the network's confirmation
- *    (`confirmed()`), never from the send alone.
+ * 5. "On" only from the indexer's record of Core's event: the caller's
+ *    `confirmed()`, or a prepare that answers the article is registered
+ *    already (the server reads the same record). Never from the send alone.
  *
- * No React and no Stellar SDK. This module and what it imports load when
- * the tips block reaches "ready", never in a page's first load
+ * No React and no Stellar SDK. This module and what it imports load on the
+ * writer's first press, never in a page's first load
  * (`hooks/passkey/useTurnOnTips.ts`).
  */
 import {
@@ -66,6 +67,9 @@ export type TurnOnTipsState =
   /** Two of this writer's other requests are open (prepared, not yet
    * signed or ended): try again once they end. */
   | 'waiting'
+  /** The page's code for this did not load: a press loads it again. Set by
+   * the hook (`hooks/passkey/useTurnOnTips.ts`), never by the controller. */
+  | 'unavailable'
 
 /** The article as the page shows it, published. */
 export type TipsArticle = {
@@ -123,11 +127,14 @@ export type TurnOnTipsOptions = {
 
 export type TurnOnTips = {
   state(): TurnOnTipsState
-  /** The article version on screen; null when there is none. */
+  /** The article version on screen; null when there is none. Never
+   * prepares: a held request for another version is dropped. */
   show(article: TipsArticle | null): void
   /** From the tap itself. Does nothing unless the state is 'ready'. */
   run(): void
-  /** After 'refused' or 'failed': check again. */
+  /** A press: prepares the article on screen, from 'idle' or after a
+   * refusal, a failure, a change, a request that ran out of time or a
+   * limit. Nothing else prepares. */
   retry(): void
   /** The network confirmed the registration. */
   confirmed(): void
@@ -178,6 +185,18 @@ const BUSY: readonly TurnOnTipsState[] = [
   'on',
 ]
 
+/** States from which a press prepares (`retry`). */
+const PRESS_PREPARES: readonly TurnOnTipsState[] = [
+  'idle',
+  'refused',
+  'failed',
+  'changed',
+  'expired',
+  'budget',
+  'limited',
+  'waiting',
+]
+
 /** The identity of an article version, as far as the registration covers it. */
 function versionKey(a: TipsArticle): string {
   return JSON.stringify([
@@ -196,13 +215,13 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
   let state: TurnOnTipsState = 'idle'
   let article: TipsArticle | null = null
   let shownKey: string | null = null
-  /** An article was shown once: later versions wait for a press. */
-  let shownOnce = false
   let held: Held | null = null
   /** Each check and each send has its own number; an older one's answer is dropped. */
   let generation = 0
   let timer: ReturnType<typeof setTimeout> | null = null
   let disposed = false
+  /** Closes an open system sheet when the approval is dropped. */
+  let sheet: AbortController | null = null
 
   const set = (next: TurnOnTipsState) => {
     if (disposed || state === next) return
@@ -429,6 +448,7 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
     clearTimer()
     const mine = ++generation
     set('approving')
+    sheet = new AbortController()
     // The system sheet opens inside this call, from the tap.
     approvePasskeyRequest(
       {
@@ -440,10 +460,12 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
         ledger: o.ledger,
         credentials: o.credentials,
         now,
+        signal: sheet.signal,
       },
       request
     ).then(
       (signed) => {
+        sheet = null
         if (mine !== generation) return
         if (signed.kind !== 'auth' || signed.signedEntries.length !== 1) {
           log('SIGNED_SHAPE')
@@ -472,6 +494,7 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
           )
       },
       (error: unknown) => {
+        sheet = null
         if (mine !== generation) return
         const code =
           error instanceof PasskeyApprovalRefused
@@ -500,41 +523,31 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
       const key = next ? versionKey(next) : null
       article = next
       if (key === shownKey) return
-      const first = shownKey === null && !shownOnce
       shownKey = key
       // A request already approved or sent stays with the version it was for.
       if (BUSY.includes(state)) return
       if (!next) {
+        generation++
         clearTimer()
         held = null
         set('idle')
         return
       }
-      shownOnce = true
-      // Prepared once, when the block first shows an article. A later
-      // version waits for a press: the held request was for another one.
-      if (first) check()
-      else {
-        generation++
-        clearTimer()
-        held = null
-        set('changed')
-      }
+      // Nothing asked yet: the press prepares the version then on screen.
+      if (state === 'idle') return
+      // A request checked or held was for another version: a press asks again.
+      generation++
+      clearTimer()
+      held = null
+      set('changed')
     },
     run,
     retry() {
       if (disposed) return
       // 'changed': the page shows the article live, so a new check is
-      // made against the version on screen now.
-      if (
-        state === 'refused' ||
-        state === 'failed' ||
-        state === 'changed' ||
-        state === 'expired' ||
-        state === 'idle'
-      ) {
-        check()
-      }
+      // made against the version on screen now. The limits are asked again
+      // only on this press; the server says whether they still hold.
+      if (PRESS_PREPARES.includes(state)) check()
     },
     confirmed() {
       if (disposed) return
@@ -548,6 +561,8 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
       generation++
       clearTimer()
       held = null
+      sheet?.abort()
+      sheet = null
     },
   }
 }
