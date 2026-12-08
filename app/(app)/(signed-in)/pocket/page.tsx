@@ -2,6 +2,7 @@ import type { Metadata } from 'next'
 import { Button } from '@/system/components/Button'
 import { EmptyState } from '@/system/components/EmptyState'
 import { Heading } from '@/system/components/Heading'
+import { TestnetNote } from '@/system/components/TestnetNote'
 import { BalanceIcon } from '@/system/icons'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
@@ -20,7 +21,7 @@ export const metadata: Metadata = {
  * The title is in the server HTML, with the balance's reserved space when a
  * session token is held (its figures need the payments code) and a way to
  * sign in otherwise: a plain link that comes back here, which works with no
- * script.
+ * script, and the testnet line.
  */
 export default function PocketRoute() {
   return (
@@ -47,6 +48,9 @@ export default function PocketRoute() {
               </Button>
             }
           />
+          {/* In the server HTML, so it shows with no script. Only one of
+              the two regions shows at a time, so the line is said once. */}
+          <TestnetNote />
         </div>
       </div>
     </PushedScreen>
