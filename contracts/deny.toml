@@ -24,6 +24,7 @@ ignore = [
     # Evidence in .cargo/audit.toml. Remove when both lockfiles move to serde_json 1.0.157 or later, after 21 December 2026.
     { id = "RUSTSEC-2026-0649", reason = "serde_json 1.0.154 RawValue from untrusted JSON; host-only, not in the wasm32v1-none build; tests read only the committed test vectors; fixed release is less than 14 days old" },
     { id = "RUSTSEC-2026-0650", reason = "serde_json 1.0.154 stack overflow on untrusted JSON; host-only, not in the wasm32v1-none build; tests read only the committed test vectors; fixed release is less than 14 days old" },
+    { id = "RUSTSEC-2026-0659", reason = "serde_json 1.0.154 bool map keys from JSON text; host-only, not in the wasm32v1-none build; no map with bool keys, JSON is parsed only into Value; fixed release is less than 14 days old" },
 ]
 
 [licenses]
