@@ -16,7 +16,11 @@
  *    changed, and no prompt opens.
  * 3. The press signs, byte for byte, the entry verified and held in memory.
  *    Nothing is fetched or awaited between the press and the system sheet
- *    (Safari opens a passkey prompt only from inside the tap).
+ *    (Safari opens a passkey prompt only from inside the tap). A press that
+ *    prepares opens the sheet itself once the request is verified, but only
+ *    while the browser still counts that press (`canPrompt`, the page's user
+ *    activation); otherwise the request is held for the next press. A sheet
+ *    opened that way that ends without a signature keeps the request held.
  * 4. A press while the request is being checked does nothing, and the state
  *    says so ('checking'): no prompt, no lost tap that looks like success.
  * 5. "On" only from the indexer's record of Core's event: the caller's
@@ -67,8 +71,9 @@ export type TurnOnTipsState =
   /** Two of this writer's other requests are open (prepared, not yet
    * signed or ended): try again once they end. */
   | 'waiting'
-  /** The page's code for this did not load: a press loads it again. Set by
-   * the hook (`hooks/passkey/useTurnOnTips.ts`), never by the controller. */
+  /** No request could be made, and nothing was signed: the page's code
+   * for this did not load (set by the hook), the server's prepare failed, or
+   * the page has no ledger reading. A press tries again. */
   | 'unavailable'
 
 /** The article as the page shows it, published. */
@@ -121,6 +126,9 @@ export type TurnOnTipsOptions = {
   onChange?: (state: TurnOnTipsState) => void
   credentials?: Pick<CredentialsContainer, 'get'>
   now?: () => number
+  /** Whether the browser still counts the writer's press, so the passkey
+   * sheet may open now; `navigator.userActivation` by default. */
+  canPrompt?: () => boolean
   /** Logged codes only; never a value. */
   log?: (code: string) => void
 }
@@ -172,6 +180,8 @@ export const LEDGER_WAITS = 20
 
 type Held = {
   key: string
+  /** When the hold ends: before the server would refuse it as stale. */
+  until: number
   /** The call the page computed; the signer checks the entry against it again. */
   expected: ExpectedCall
   /** Frozen: the exact bytes verified are the bytes signed. */
@@ -195,6 +205,7 @@ const PRESS_PREPARES: readonly TurnOnTipsState[] = [
   'budget',
   'limited',
   'waiting',
+  'unavailable',
 ]
 
 /** The identity of an article version, as far as the registration covers it. */
@@ -211,6 +222,12 @@ function versionKey(a: TipsArticle): string {
 
 export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
   const now = o.now ?? Date.now
+  const canPrompt =
+    o.canPrompt ??
+    (() =>
+      typeof navigator !== 'undefined' &&
+      (navigator as { userActivation?: { isActive: boolean } }).userActivation
+        ?.isActive === true)
   const log = o.log ?? ((code: string) => console.warn(`[turnOnTips] ${code}`))
   let state: TurnOnTipsState = 'idle'
   let article: TipsArticle | null = null
@@ -222,6 +239,9 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
   let disposed = false
   /** Closes an open system sheet when the approval is dropped. */
   let sheet: AbortController | null = null
+  /** The check running now was asked for by a press: once it holds a
+   * request, the sheet may open without a second press. */
+  let pressed = false
 
   const set = (next: TurnOnTipsState) => {
     if (disposed || state === next) return
@@ -306,7 +326,7 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
       } catch {
         if (mine !== generation) return
         log('CONTENT_UNANCHORED')
-        set('failed')
+        set('unavailable')
         return
       }
       const arweaveId = arweaveIdHex(a.arweaveTxId)
@@ -329,7 +349,7 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
         else if (code === 'SPONSOR_BUDGET_REACHED') set('budget')
         else if (code === 'SPONSOR_RATE_LIMITED')
           set(openRequestsFull(error) ? 'waiting' : 'limited')
-        else set('failed')
+        else set('unavailable')
         return
       }
       if (mine !== generation) return
@@ -371,7 +391,7 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
     if (bound === 'wait') {
       if (waits >= LEDGER_WAITS) {
         log('LEDGER_UNKNOWN')
-        set('failed')
+        set('unavailable')
         return
       }
       later(LEDGER_WAIT_MS, () =>
@@ -414,8 +434,9 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
       contexts: prepared.entry.contexts,
       expiration: prepared.entry.expiration,
     })
-    held = {
+    hold({
       key,
+      until,
       expected,
       request: Object.freeze({
         requestId: prepared.requestId,
@@ -426,23 +447,37 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
           entries: Object.freeze([entry]) as AuthEntryToSign[],
         }),
       }),
+    })
+    // One press, one prompt: the press that prepared opens the sheet, while
+    // the browser still counts it.
+    if (pressed) {
+      pressed = false
+      if (canPrompt()) run(true)
     }
+  }
+
+  /** Holds a verified request until shortly before it would be stale. */
+  function hold(next: Held): void {
+    held = next
     set('ready')
     // Rule 1: leave ready before the request runs out of time; a press
     // checks again (no prepare on a timer).
-    later(Math.max(0, until - now()), () => {
+    later(Math.max(0, next.until - now()), () => {
       if (state !== 'ready') return
       held = null
       set('expired')
     })
   }
 
-  function run(): void {
+  /** `auto`: opened by the press that prepared, not by its own press. */
+  function run(auto = false): void {
     if (disposed || state !== 'ready' || !held || !article) return
     if (versionKey(article) !== held.key) {
+      pressed = true
       check()
       return
     }
+    const kept = held
     const { request, expected } = held
     held = null
     clearTimer()
@@ -507,10 +542,18 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
           code === 'LEDGER_DISAGREES'
         ) {
           log(code)
+          pressed = true
           check()
           return
         }
         log(code)
+        // A sheet the page opened itself that ended without a signature
+        // (closed, or refused by a browser that no longer counted the
+        // press): the request stays held for the writer's own press.
+        if (auto && code === 'PASSKEY_CANCELLED' && now() < kept.until) {
+          hold(kept)
+          return
+        }
         set('refused')
       }
     )
@@ -524,6 +567,7 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
       article = next
       if (key === shownKey) return
       shownKey = key
+      pressed = false
       // A request already approved or sent stays with the version it was for.
       if (BUSY.includes(state)) return
       if (!next) {
@@ -541,16 +585,20 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
       held = null
       set('changed')
     },
-    run,
+    run: () => run(),
     retry() {
       if (disposed) return
       // 'changed': the page shows the article live, so a new check is
       // made against the version on screen now. The limits are asked again
       // only on this press; the server says whether they still hold.
-      if (PRESS_PREPARES.includes(state)) check()
+      if (PRESS_PREPARES.includes(state)) {
+        pressed = true
+        check()
+      }
     },
     confirmed() {
       if (disposed) return
+      pressed = false
       generation++
       clearTimer()
       held = null

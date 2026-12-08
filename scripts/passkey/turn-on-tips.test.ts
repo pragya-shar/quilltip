@@ -604,6 +604,55 @@ describe('turning tips on with a passkey', () => {
     expect(w.prepare).toHaveBeenCalledTimes(2)
   })
 
+  it('one press, one prompt: after a cancel, Try again once opens the passkey sheet', async () => {
+    const w = await world({ canPrompt: () => true })
+    w.a.cancelNext()
+    // The first press prepares and opens the sheet in the same action.
+    start(w)
+    await vi.waitFor(() => expect(w.a.get).toHaveBeenCalledTimes(1))
+    expect(w.prepare).toHaveBeenCalledTimes(1)
+    // The opened sheet was closed: held again, nothing sent.
+    await reach(w, 'ready')
+    expect(w.submit).not.toHaveBeenCalled()
+    // The writer's own press after that: closed again, now refused.
+    w.tips.run()
+    await reach(w, 'refused')
+    expect(w.a.get).toHaveBeenCalledTimes(2)
+    // One press of Try again: it prepares, and the sheet opens.
+    w.a.signNext()
+    w.tips.retry()
+    await vi.waitFor(() => expect(w.a.get).toHaveBeenCalledTimes(3))
+    expect(w.prepare).toHaveBeenCalledTimes(2)
+    await vi.waitFor(() => expect(w.submit).toHaveBeenCalledTimes(1))
+    expect(w.submit.mock.calls[0][0].requestId).toBe(w.prepared[1].requestId)
+  })
+
+  it('holds the request for a second press when the browser no longer counts the first', async () => {
+    const w = await world({ canPrompt: () => false })
+    start(w)
+    await reach(w, 'ready')
+    expect(w.a.get).not.toHaveBeenCalled()
+    w.tips.run()
+    await vi.waitFor(() => expect(w.submit).toHaveBeenCalledTimes(1))
+  })
+
+  it('a show between the press and the answer opens no sheet', async () => {
+    const w = await world({ canPrompt: () => true })
+    w.tips.show(published)
+    w.tips.retry()
+    // The same version again: no new check, and the press still counts.
+    w.tips.show({ ...published })
+    await vi.waitFor(() => expect(w.a.get).toHaveBeenCalledTimes(1))
+    const v = await world({ canPrompt: () => true })
+    v.tips.show(published)
+    v.tips.retry()
+    // Another version before the answer: no sheet until the writer's press.
+    v.tips.show({ ...published, contentVersion: 2 })
+    await reach(v, 'changed')
+    v.tips.retry()
+    await vi.waitFor(() => expect(v.a.get).toHaveBeenCalledTimes(1))
+  })
+
   it('is on at once when the article is already registered', async () => {
     const w = await world({
       server: {
