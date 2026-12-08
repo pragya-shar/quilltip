@@ -14,7 +14,7 @@
  * - no answer and no connection: said plainly after the bound, and the
  *   block comes back with the connection.
  */
-import { createElement, type ReactElement } from 'react'
+import { createElement, Profiler, type ReactElement } from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -33,6 +33,8 @@ const h = vi.hoisted(() => ({
   ledgerReads: 0,
   /** The backend's connection. */
   connected: true,
+  /** The client's connection-state subscribers. */
+  onConnection: new Set<() => void>(),
 }))
 
 vi.mock('convex/react', async () => {
@@ -46,7 +48,15 @@ vi.mock('convex/react', async () => {
     throw new Error('not in this test')
   }
   // One client for the page's life, as the provider's.
-  const convex = { action, query: async () => null }
+  const convex = {
+    action,
+    query: async () => null,
+    connectionState: () => ({ isWebSocketConnected: h.connected }),
+    subscribeToConnectionState: (changed: () => void) => {
+      h.onConnection.add(changed)
+      return () => h.onConnection.delete(changed)
+    },
+  }
   return {
     useConvex: () => convex,
     useQuery: (ref: never, args: unknown) => {
@@ -79,7 +89,6 @@ vi.mock('convex/react', async () => {
       return { status: 'pending' }
     },
     useMutation: () => async () => null,
-    useConvexConnectionState: () => ({ isWebSocketConnected: h.connected }),
     useConvexAuth: () => ({ isLoading: false, isAuthenticated: true }),
   }
 })
@@ -219,6 +228,11 @@ const tipsButton = () =>
     )
   )
 const text = () => host.textContent ?? ''
+/** The client's connection goes down or comes back. */
+function setConnected(up: boolean) {
+  h.connected = up
+  for (const changed of h.onConnection) changed()
+}
 
 beforeEach(() => {
   vi.resetModules()
@@ -228,6 +242,7 @@ beforeEach(() => {
   h.prepares = []
   h.ledgerReads = 0
   h.connected = true
+  h.onConnection.clear()
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -338,7 +353,7 @@ describe('no answer and no connection', () => {
           await vi.advanceTimersByTimeAsync(ms)
         })
     }
-    h.connected = false
+    setConnected(false)
     await act(async () => tipsButton()!.click())
     await steps(20)
     expect(tipsButton()?.textContent).toBe('Preparing…')
@@ -346,9 +361,9 @@ describe('no answer and no connection', () => {
     await steps(1, OFFLINE_AFTER_MS)
     expect(text()).toContain(PASSKEY_TIPS_WORDS.offline)
     expect(tipsButton()).toBeUndefined()
-    // The connection is back: the block says what it is doing again.
-    h.connected = true
-    await inPublishSheet()
+    // The connection is back: the client says so, and the block says what
+    // it is doing again, with no new render from outside.
+    await act(async () => setConnected(true))
     await steps(2)
     expect(text()).not.toContain(PASSKEY_TIPS_WORDS.offline)
     expect(tipsButton()?.textContent).toBe('Preparing…')
@@ -368,5 +383,37 @@ describe('no answer and no connection', () => {
     })
     expect(text()).not.toContain(PASSKEY_TIPS_WORDS.offline)
     expect(tipsButton()?.textContent).toBe('Preparing…')
+  })
+})
+
+describe('the connection, read from the client', () => {
+  it('requests coming and going do not draw the block again: the answer is one boolean', async () => {
+    const { TipsStep } = await import('@/components/write/sheets/TipsStep')
+    let commits = 0
+    await draw(
+      createElement(
+        Profiler,
+        { id: 'tips', onRender: () => commits++ },
+        createElement(TipsStep, {
+          articleId: 'a1',
+          title: 'The shelf',
+          path: '/kim/the-shelf',
+          onGo: () => {},
+        })
+      )
+    )
+    await settle()
+    expect(h.onConnection.size).toBeGreaterThan(0)
+    const before = commits
+    // The client tells its subscribers on every change of its state (each
+    // request in flight); the socket stays up throughout.
+    await act(async () => {
+      for (let i = 0; i < 50; i++) setConnected(true)
+    })
+    await settle(2)
+    expect(commits).toBe(before)
+    // The socket going down is one change, drawn once.
+    await act(async () => setConnected(false))
+    expect(commits).toBe(before + 1)
   })
 })

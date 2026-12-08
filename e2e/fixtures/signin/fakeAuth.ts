@@ -316,6 +316,3 @@ export function useAction(fn?: unknown) {
   if (nameOf(fn) === 'confirm:confirmPassword') return confirmPassword
   return async () => undefined
 }
-
-/** The connection to the backend: always up in this fixture. */
-export const useConvexConnectionState = () => ({ isWebSocketConnected: true })

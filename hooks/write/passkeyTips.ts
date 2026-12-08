@@ -14,12 +14,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import {
-  useConvex,
-  useConvexConnectionState,
-  useMutation,
-  useQuery,
-} from 'convex/react'
+import { useConvex, useMutation, useQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useQueryState } from '@/lib/convex/useQueryState'
@@ -260,6 +255,26 @@ function useWriterPasskey(
  * null where this deployment does not offer them. One object while the
  * answer stays the same.
  */
+/**
+ * Whether the backend's socket is up, read from the client itself.
+ * `convex/react`'s own `useConvexConnectionState` is not used: importing it
+ * keeps it in the shared Convex chunk every route loads
+ * (`FORBIDDEN_FIRST_LOAD_TEXT`). Server rendering counts as connected; the
+ * block says nothing of a connection before its bound anyway.
+ */
+function useSocketConnected(): boolean {
+  const convex = useConvex()
+  const subscribe = useCallback(
+    (changed: () => void) => convex.subscribeToConnectionState(() => changed()),
+    [convex]
+  )
+  return useSyncExternalStore(
+    subscribe,
+    () => convex.connectionState().isWebSocketConnected,
+    () => true
+  )
+}
+
 function useTurnOnTipsServer(): TurnOnTipsServer | null {
   const on = useWriterPasskeyAvailability()?.turnOnTips === true
   const convex = useConvex()
@@ -325,10 +340,9 @@ export function useTurnOnTips(input: {
     window.addEventListener('online', back)
     return () => window.removeEventListener('online', back)
   }, [failed])
-  const connection = useConvexConnectionState()
+  const socket = useSocketConnected()
   const connected =
-    connection.isWebSocketConnected &&
-    !(typeof navigator !== 'undefined' && navigator.onLine === false)
+    socket && !(typeof navigator !== 'undefined' && navigator.onLine === false)
   const user = useQuery(api.users.getCurrentUser, enabled ? {} : 'skip')
   const row = useQuery(
     api.articles.getArticleById,

@@ -275,6 +275,3 @@ const client = {
 export function useConvex() {
   return client
 }
-
-/** The connection to the backend: always up in this fixture. */
-export const useConvexConnectionState = () => ({ isWebSocketConnected: true })
