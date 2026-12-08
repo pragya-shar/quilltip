@@ -36,6 +36,18 @@ const ME = { _id: 'u1' }
 const NO_ROWS: unknown[] = []
 let keptRows: unknown[] | undefined
 
+/**
+ * As lib/convex/useQueryState reads it. Only sheets this page declares and
+ * never opens here (Write's Publish) ask through it: never answered.
+ */
+export function useQuery_experimental(_options: {
+  query: FunctionReference<'query'>
+  args: unknown
+  throwOnError?: boolean
+}): { status: 'pending' } {
+  return { status: 'pending' }
+}
+
 export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
   if (args === 'skip') return undefined
   switch (getFunctionName(ref)) {

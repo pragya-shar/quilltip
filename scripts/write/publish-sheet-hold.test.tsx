@@ -47,6 +47,7 @@ vi.mock('convex/react', async () => {
       if (name === 'users:getCurrentUser')
         return h.signedOut ? null : { _id: 'u5' }
       if (name === 'walletLink:getMyWalletLink') return { state: 'none' }
+      if (name === 'passkeys:myPasskey') return null
       if (name === 'publishing:registrationState')
         return { state: 'unavailable', published: false }
       if (name === 'articles:getArticleById') return {}
@@ -57,6 +58,11 @@ vi.mock('convex/react', async () => {
       }
       return undefined
     },
+    // The passkey offer's switch. This DOM has no WebAuthn, so the hook
+    // never asks; were it asked, a pending answer still draws the email
+    // sheet, which leads with the passkey only once the switch answers open.
+    useQuery_experimental: () => ({ status: 'pending' }),
+    useConvexAuth: () => ({ isLoading: false, isAuthenticated: false }),
     useMutation: (ref: never) => {
       const name = getFunctionName(ref)
       return async (args: { handle?: string }) => {
@@ -71,6 +77,9 @@ vi.mock('convex/react', async () => {
   }
 })
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: () => {} }) }))
+vi.mock('@convex-dev/auth/react', () => ({
+  useAuthActions: () => ({ signIn: async () => {}, signOut: async () => {} }),
+}))
 vi.mock('@/shell/sheetStack', () => ({
   sheetStack: {
     get: () => [{ id: 'write-publish', open: true }],

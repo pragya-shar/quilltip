@@ -52,6 +52,7 @@ import { TodayStandIn } from './TodayStandIn'
 //   ?earnings=, ?earnings-later=  loading or unavailable, from the start
 //               or after a first answer
 //   ?writer-converted, ?unwired  see below
+//   ?passkey    the account is a passkey account (no wallet can fund it)
 //   ?open=      a declared sheet to open on load (withdraw, add-money), as a
 //               later caller might, whatever the balance offers
 // Tips "sent elsewhere" (/elsewhere) are kept in localStorage as the
@@ -234,6 +235,7 @@ const source: PocketSource = {
     )
     return actKind === 'withdraw' || actKind === 'withdraw-fail' ? act : null
   },
+  usePasskeyAccount: () => params.has('passkey'),
 }
 
 const reading: BalanceReading = {

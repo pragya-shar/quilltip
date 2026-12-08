@@ -12,10 +12,10 @@ import { BalanceIcon } from '@/system/icons'
 import { useBalanceReading } from '@/shell/balance'
 import { POCKET } from '@/shell/navigation'
 import { openSignIn } from '@/shell/signIn'
-import { useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { figuresShown, paymentsStore } from '@/lib/payments/store'
 import { usePocketSource } from '@/lib/pocket/source'
-import type { EarningsView } from '@/lib/pocket/types'
+import type { BalanceView, EarningsView } from '@/lib/pocket/types'
 import { activityLists } from './activityModel'
 import { ActivitySection } from './ActivitySection'
 import { ago } from './copy'
@@ -25,6 +25,82 @@ import { useNow } from '@/hooks/payments/useNow'
 import { PocketPlaceholder } from './PocketPlaceholder'
 import { usePracticeKeyRenewal } from './practiceRenewal'
 import { writerMemory } from './writerMemory'
+
+const someMoney = (money: { cents: number } | null | undefined) =>
+  (money?.cents ?? 0) > 0
+
+/**
+ * A writer with earnings whose tip balance is known to be empty: earnings
+ * lead, and adding money is one quiet line below them. An empty balance is
+ * an exact or converted zero the server answered, with no tip on its way
+ * out and a known price; a balance still loading, closing or unavailable
+ * keeps its own figure first.
+ */
+function leadsWithEarnings(balance: BalanceView, earnings: EarningsView) {
+  return emptyBalance(balance) && earningsLead(earnings)
+}
+
+/** The balance half: an answered zero, nothing on its way out, a price. */
+function emptyBalance(balance: BalanceView) {
+  if (balance.status !== 'ready' && balance.status !== 'none') return false
+  if (!balance.available || balance.available.cents > 0) return false
+  return !someMoney(balance.pending) && !balance.pricePausedUntil
+}
+
+/** The earnings half: answered, with a figure or tips running late. */
+function earningsLead(earnings: EarningsView) {
+  if (earnings.status !== 'ready') return false
+  return (
+    earnings.lagging ||
+    [
+      earnings.available,
+      earnings.pending,
+      earnings.onHold,
+      earnings.notPaid,
+      earnings.collected,
+    ].some(someMoney)
+  )
+}
+
+/**
+ * Whether the order of spending and earnings still waits on an answer: a
+ * person who writes, or may, with an answer still loading that could put
+ * the earnings first. A balance with money to tip, or earnings with
+ * nothing in them, settle it without the other answer.
+ */
+function orderOpen(
+  balance: BalanceView,
+  earnings: EarningsView,
+  isWriter: boolean | null
+) {
+  if (isWriter === false) return false
+  if (balance.status !== 'loading' && earnings.status !== 'loading')
+    return false
+  const balanceMayLead = balance.status === 'loading' || emptyBalance(balance)
+  const earningsMayLead =
+    earnings.status === 'loading' || earningsLead(earnings)
+  return balanceMayLead && earningsMayLead
+}
+
+/** How long one placeholder may hold both sections. */
+export const ORDER_HOLD_MS = 3_000
+
+/**
+ * True once an open order was given up for this mount: after
+ * ORDER_HOLD_MS, or at once while offline. The balance then keeps its own
+ * order, so an answer that comes later moves nothing already drawn.
+ */
+function useReleasedOrder(open: boolean, offline: boolean): boolean {
+  const [released, setReleased] = useState(false)
+  // Offline: given up in this render, before anything is drawn.
+  if (open && offline && !released) setReleased(true)
+  useEffect(() => {
+    if (!open || released) return
+    const timer = setTimeout(() => setReleased(true), ORDER_HOLD_MS)
+    return () => clearTimeout(timer)
+  }, [open, released])
+  return released
+}
 
 /** Whether this person writes, as the money layer says: true, false, or
  * null while it does not know (loading, signed out, unavailable). */
@@ -60,6 +136,12 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
   const reader = source.useActivity('reader')
   const writer = source.useActivity('writer')
   const now = useNow()
+  const open = orderOpen(
+    balance,
+    earnings,
+    writerSignal(earnings) ?? writerMemory.get(owner)
+  )
+  const released = useReleasedOrder(open, !balance.online)
   const signedOut =
     reading.auth === 'signed-out' || balance.status === 'signed-out'
   if (signedOut) {
@@ -123,6 +205,15 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
     earnings.status === 'unavailable' &&
     activity.status === 'unavailable'
   const asOf = balance.asOf ?? null
+  // While the order waits on an answer, one placeholder holds both
+  // sections, so the order chosen once both answered is the first one
+  // drawn. Given up after a short hold or offline: the balance's own order.
+  const answering = open && !released
+  const earningsFirst =
+    !open &&
+    !released &&
+    isWriter === true &&
+    leadsWithEarnings(balance, earnings)
   return (
     <div className="qt-pocket" data-writer={isWriter || undefined}>
       {down ? (
@@ -146,20 +237,50 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
           Tipping waits until you are back online.
         </Notice>
       ) : null}
-      <SpendableSection balance={balance} compact={isWriter === true} />
-      {isWriter === true ? (
-        <EarningsSection earnings={earnings} headingLevel={headingLevel} />
-      ) : isWriter === null && earnings.status === 'loading' ? (
-        // Not yet known whether this person writes: space held at a fixed
-        // height, with no heading or figures that could be wrong.
-        <div
-          className="qt-pocket__earn-placeholder"
-          aria-busy="true"
-          aria-label="Loading"
-        >
-          <Skeleton shape="block" height="100%" />
-        </div>
-      ) : null}
+      {answering ? (
+        // No heading, label or figure that could be wrong, and nothing that
+        // moves once the order is known.
+        <>
+          <MoneyFigure
+            value={null}
+            status="loading"
+            size={isWriter === true ? 'm' : 'xl'}
+          />
+          <div
+            className="qt-pocket__earn-placeholder"
+            aria-busy="true"
+            aria-label="Loading"
+          >
+            <Skeleton shape="block" height="100%" />
+          </div>
+        </>
+      ) : earningsFirst ? (
+        <>
+          <EarningsSection
+            earnings={earnings}
+            headingLevel={headingLevel}
+            lead
+          />
+          <SpendableSection balance={balance} compact quiet />
+        </>
+      ) : (
+        <>
+          <SpendableSection balance={balance} compact={isWriter === true} />
+          {isWriter === true ? (
+            <EarningsSection earnings={earnings} headingLevel={headingLevel} />
+          ) : isWriter === null && earnings.status === 'loading' ? (
+            // Not yet known whether this person writes: space held at a
+            // fixed height, with no heading or figures that could be wrong.
+            <div
+              className="qt-pocket__earn-placeholder"
+              aria-busy="true"
+              aria-label="Loading"
+            >
+              <Skeleton shape="block" height="100%" />
+            </div>
+          ) : null}
+        </>
+      )}
       <ActivitySection activity={activity} headingLevel={headingLevel} />
       <TestnetNote />
     </div>

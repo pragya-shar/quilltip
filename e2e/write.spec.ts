@@ -11,6 +11,7 @@ import {
   auditTextContrast,
   horizontalOverflow,
 } from './helpers/systemAudit'
+import { passkeysOffered } from './helpers/webAuthn'
 
 // Write on the fixture account (e2e/fixtures/write). The rule above every
 // other: a writer's words are never lost. Each fault journey ends with the
@@ -3429,6 +3430,123 @@ test.describe('a newcomer publishes with one press', () => {
     expect(me.username).toBe('noor_haddad')
   })
 
+  test('where passkeys can be made: the passkey leads, and Use email instead is the same email sign-up', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 812 })
+    // The page sees WebAuthn on every engine and host; no ceremony runs.
+    await page.addInitScript(passkeysOffered)
+    await control('/__passkey?registration=1')
+    const sheet = await signedOutSheet(page)
+    const primary = sheet.getByRole('button', {
+      name: 'Create a passkey and publish',
+      exact: true,
+    })
+    await expect(primary).toHaveAttribute('data-variant', 'primary')
+    // One primary; Publish itself is not offered beside it.
+    await expect(sheet.locator('[data-variant="primary"]')).toHaveCount(1)
+    await expect(
+      sheet.getByRole('button', { name: 'Publish', exact: true })
+    ).toHaveCount(0)
+    await expect(
+      sheet.getByText(
+        'A passkey is your face, fingerprint or screen lock. No password.'
+      )
+    ).toBeVisible()
+    // Both wait for a name.
+    const email = sheet.getByRole('button', {
+      name: 'Use email instead',
+      exact: true,
+    })
+    await expect(primary).toHaveAttribute('aria-disabled', 'true')
+    await expect(email).toHaveAttribute('aria-disabled', 'true')
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    const overflow = await horizontalOverflow(page)
+    expect(overflow.offenders).toEqual([])
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
+    for (const button of [primary, email]) {
+      const box = (await button.boundingBox())!
+      expect(box.height).toBeGreaterThanOrEqual(44)
+    }
+    await press(page, email)
+    expect(
+      await page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __signInProps: { intent: unknown; mode?: string }
+            }
+          ).__signInProps
+      )
+    ).toMatchObject({
+      intent: { kind: 'publish', name: 'Noor Haddad', handle: 'noor_haddad' },
+      mode: 'create',
+    })
+    await page.getByRole('button', { name: 'Create an account' }).click()
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
+      timeout: 15_000,
+    })
+    expect(await publishes()).toBe(1)
+  })
+
+  test('until the switch answers open, the sheet is the email one with Publish ready', async ({
+    page,
+  }) => {
+    await page.addInitScript(passkeysOffered)
+    await control('/__passkey?registration=1')
+    await control('/__delay?name=passkeys:registrationIsOpen&ms=4000')
+    const sheet = await signedOutSheet(page)
+    const publish = sheet.getByRole('button', { name: 'Publish', exact: true })
+    await expect(publish).toBeVisible()
+    await expect(publish).not.toHaveAttribute('data-loading')
+    await expect(sheet.getByRole('button', { name: /passkey/i })).toHaveCount(0)
+    // The switch answers open: the passkey leads.
+    await expect(
+      sheet.getByRole('button', {
+        name: 'Create a passkey and publish',
+        exact: true,
+      })
+    ).toBeVisible({ timeout: 10_000 })
+    await expect(
+      sheet.getByRole('button', { name: 'Use email instead', exact: true })
+    ).toBeVisible()
+  })
+
+  test('in a browser that cannot make passkeys, the sheet is the email one, also with the switch open', async ({
+    page,
+  }) => {
+    await page.addInitScript(() =>
+      Object.defineProperty(window, 'PublicKeyCredential', {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      })
+    )
+    await control('/__passkey?registration=1')
+    const sheet = await signedOutSheet(page)
+    await expect(
+      sheet.getByRole('button', { name: 'Publish', exact: true })
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: /passkey/i })).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: 'Use email instead' })
+    ).toHaveCount(0)
+  })
+
+  test('where passkeys cannot be made, the sheet is the email one', async ({
+    page,
+  }) => {
+    const sheet = await signedOutSheet(page)
+    await expect(
+      sheet.getByRole('button', { name: 'Publish', exact: true })
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: /passkey/i })).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: 'Use email instead' })
+    ).toHaveCount(0)
+  })
+
   test('a link already taken: stops with the nearest free one filled in, and one press publishes', async ({
     page,
   }) => {
@@ -3551,5 +3669,150 @@ test.describe('a refusal that names a part', () => {
     expect(overflow.offenders).toEqual([])
     expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
     await control('/__refuse?name=write:publish')
+  })
+})
+
+test.describe('a passkey writer turns tips on', () => {
+  /** Publishes as Kim, whose account the fixture plays as a passkey
+   * account at `stage`; returns the Published sheet. */
+  async function publishWithPasskey(
+    context: BrowserContext,
+    page: Page,
+    stage: 'setting-up' | 'ready' | 'failed',
+    tips: 'on' | 'off' = 'on'
+  ) {
+    await signIn(context, 'u1')
+    await context.addCookies([
+      { name: 'qt_passkey_tips', value: tips, url: BASE },
+    ])
+    await control(`/__passkey?user=u1&stage=${stage}`)
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'It was a good shelf. Oak.')
+    await expect(status(page)).toHaveText('Saved')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    // Before publishing, the Tips row promises the share only where this
+    // passkey writer can turn tips on here.
+    const row = sheet.locator('.qt-write-publish__row-text')
+    if (tips === 'off') {
+      await expect(row).toHaveText('Not on for passkey accounts yet')
+      await expect(sheet.getByText(/97\.5%/)).toHaveCount(0)
+    } else
+      await expect(row).toHaveText(
+        'Off until you turn them on, right after publishing. You keep 97.5% of every tip.'
+      )
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    return sheet
+  }
+  const turnOn = (sheet: Locator) =>
+    sheet.getByRole('button', { name: /^(Turn on tips|Checking…)$/ })
+  const store = (page: Page) =>
+    page.evaluate(
+      () =>
+        (window as unknown as { __turnOnTips: { runs: number } }).__turnOnTips
+    )
+  const setTips = (page: Page, state: string) =>
+    page.evaluate(
+      (state) =>
+        (
+          window as unknown as { __setTurnOnTips: (s: string) => void }
+        ).__setTurnOnTips(state),
+      state
+    )
+
+  test('where passkey writers cannot turn tips on yet: one line, no button, no wallet', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishWithPasskey(context, page, 'ready', 'off')
+    await expect(
+      sheet.getByText('Tips are not on for passkey accounts yet.', {
+        exact: true,
+      })
+    ).toBeVisible()
+    // No share is promised where tips cannot be turned on.
+    await expect(sheet.getByText(/97\.5%/)).toHaveCount(0)
+    await expect(turnOn(sheet)).toHaveCount(0)
+    await expect(sheet.getByText(/wallet|receiving address/i)).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: 'Go to your article' })
+    ).toBeVisible()
+  })
+
+  test('the account opening: the button waits and a tap opens nothing', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishWithPasskey(context, page, 'setting-up')
+    await expect(
+      sheet.getByText(
+        'Your account is opening. Tips can be turned on in a moment.'
+      )
+    ).toBeVisible()
+    await expect(turnOn(sheet)).toHaveAttribute('aria-disabled', 'true')
+    await settle(page)
+    // A finger can still tap it: nothing opens.
+    const waiting = await centre(turnOn(sheet))
+    await page.mouse.click(waiting.x, waiting.y)
+    expect((await store(page)).runs).toBe(0)
+    // The account opens: the same button becomes usable.
+    await control('/__passkey?user=u1&stage=ready')
+    await expect(turnOn(sheet)).not.toHaveAttribute('aria-disabled', 'true')
+  })
+
+  test('checking, then ready: a tap while checking opens nothing; then one approval, checking, On', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishWithPasskey(context, page, 'ready')
+    await setTips(page, 'checking')
+    await expect(turnOn(sheet)).toHaveText('Checking…')
+    await settle(page)
+    const checking = await centre(turnOn(sheet))
+    await page.mouse.click(checking.x, checking.y)
+    expect((await store(page)).runs).toBe(0)
+    await setTips(page, 'ready')
+    await expect(turnOn(sheet)).toHaveText('Turn on tips')
+    await settle(page)
+    await turnOn(sheet).click()
+    expect((await store(page)).runs).toBe(1)
+    await expect(
+      sheet.getByText(
+        'Turning on tips. Your passkey approves one thing: register “The shelf” for tips. Stellar testnet. No money moves.'
+      )
+    ).toBeVisible()
+    await setTips(page, 'confirming')
+    await expect(
+      sheet.getByText('Checking that tips are on. This can take a minute.')
+    ).toBeVisible()
+    await setTips(page, 'on')
+    await expect(
+      sheet.getByText('Tips: On. You keep 97.5% of every tip.')
+    ).toBeVisible()
+    await expect(turnOn(sheet)).toHaveCount(0)
+    await expect(sheet.getByText(/wallet/i)).toHaveCount(0)
+  })
+
+  test('the account did not open: Try again; refused, the line says later and the button goes', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishWithPasskey(context, page, 'failed')
+    await expect(
+      sheet.getByText(
+        'Your account did not open. Your article is live; tips can wait.'
+      )
+    ).toBeVisible()
+    await control('/__passkey?retry=0')
+    await press(page, sheet.getByRole('button', { name: 'Try again' }))
+    await expect(
+      sheet.getByText('Try again later. Your article stays published.')
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Try again' })).toHaveCount(
+      0
+    )
+    expect((await account()).articles[0]!.published).toBe(true)
   })
 })

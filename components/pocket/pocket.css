@@ -103,7 +103,17 @@
     border-block-start: 1px solid var(--qt-line);
     min-width: 0;
   }
-  /* Held while it is not yet known whether this person writes. */
+  /* First in the balance, the earnings open with no rule; the quiet line
+     about adding money below them takes the rule instead. */
+  .qt-pocket__earn[data-lead] {
+    padding-block-start: 0;
+    border-block-start: none;
+  }
+  .qt-pocket__quiet {
+    padding-block-start: var(--qt-space-4);
+    border-block-start: 1px solid var(--qt-line);
+  }
+  /* Held while the order of spending and earnings is not yet known. */
   .qt-pocket__earn-placeholder {
     display: flex;
     height: 9rem;

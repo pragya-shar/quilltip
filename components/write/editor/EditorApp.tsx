@@ -15,7 +15,11 @@ import { firstPage } from '@/shell/firstPage'
 import { SIGN_IN_SHEET, openSignIn, signInHref } from '@/shell/signIn'
 import { sheetStack } from '@/shell/sheetStack'
 import { draftIntent, publishIntent } from '@/lib/drafts/signInIntent'
-import { keptFields, signInModeFor } from '@/lib/drafts/resumedPublish'
+import {
+  keptFields,
+  passkeyPublishHooks,
+  signInModeFor,
+} from '@/lib/drafts/resumedPublish'
 import { saveIntent } from '@/lib/auth/intent'
 import { useResumedIntentWithOrigin } from '@/hooks/auth/useResumedIntent'
 import { provideRegistrar } from '../sheets/tips/registrar'
@@ -305,6 +309,14 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
               router.push(signInHref(path))
             }
           },
+          // "Create a passkey and publish": kept as for an email sign-up;
+          // the passkey that makes the account marks it created, so the
+          // publish follows (the resume below) with no second press.
+          passkey: passkeyPublishHooks({
+            draftId: session.localId,
+            path: () => window.location.pathname,
+            close: () => sheetStack.close('write-publish'),
+          }),
         })
         return
       }

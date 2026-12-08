@@ -6,6 +6,7 @@ import {
   type Locator,
   type Page,
 } from '@playwright/test'
+import { webAuthnAsFunction } from './helpers/webAuthn'
 
 // A newcomer's first tip on the fixture (e2e/fixtures/newcomer): from a
 // signed-out "Tip this line $1" to the tip sent and the line marked, with
@@ -150,39 +151,6 @@ async function createPasskey(
 /** The line as the article draws it. */
 const line = (page: Page, index = 4) =>
   page.locator(`[data-line="${index}"] .qt-mark`)
-
-/**
- * The passkey library accepts a browser only where PublicKeyCredential is a
- * function (lib/passkey/support.ts). WebKit on Linux, where CI runs it, has
- * an object there, and its virtual authenticator makes passkeys all the
- * same: the fixture gives the page a function with the same methods, as
- * e2e/signin.spec.ts does, so the suite runs the same path on every
- * platform. A browser with no PublicKeyCredential at all is left as it is.
- * A real reader in WebKit on Linux gets no passkey offer: the sheet says
- * "This browser cannot make a passkey." with Use a Stellar wallet and Keep
- * reading, and sign-in shows the email form alone.
- */
-function webAuthnAsFunction() {
-  const original = (window as unknown as { PublicKeyCredential?: unknown })
-    .PublicKeyCredential
-  if (typeof original !== 'object' || original === null) return
-  const stand = function PublicKeyCredential() {} as unknown as Record<
-    string,
-    unknown
-  >
-  for (let at: object | null = original; at; at = Object.getPrototypeOf(at))
-    for (const key of Object.getOwnPropertyNames(at)) {
-      if (key === 'constructor' || key in stand) continue
-      const value = (original as Record<string, unknown>)[key]
-      if (typeof value === 'function')
-        stand[key] = (value as (...a: unknown[]) => unknown).bind(original)
-    }
-  Object.defineProperty(window, 'PublicKeyCredential', {
-    configurable: true,
-    writable: true,
-    value: stand,
-  })
-}
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(webAuthnAsFunction)
@@ -365,6 +333,77 @@ test.describe('the main path: one prompt', () => {
     await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
     await expect(line(page, 4)).toHaveAttribute('data-state', /mine/)
     expect(await prompts(page)).toEqual(['create'])
+  })
+})
+
+test.describe('a slow start', () => {
+  test('pressed while the offer loads: taken at once, one prompt when it comes, and the tip is sent', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?prepareMs=1800')
+    await pressTip(page)
+    const primary = sheet(page).getByRole('button', {
+      name: /Create a passkey and tip \$1/,
+    })
+    await expect(primary).toBeVisible()
+    // Still preparing: the offer's words are not there yet.
+    await expect(sheet(page)).not.toContainText('practice money')
+    await primary.tap()
+    // Taken: busy at once, and never a second prompt from more presses.
+    await expect(primary).toHaveAttribute('aria-busy', 'true', {
+      timeout: 300,
+    })
+    await primary.tap({ force: true })
+    await expect(sheet(page)).toBeHidden({ timeout: 5_000 })
+    await expect(tipButton(page)).toContainText('Sending')
+    expect(await prompts(page)).toEqual(['create'])
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    expect(await prompts(page)).toEqual(['create'])
+  })
+
+  test("the sheet's code arrives late: the closing sheet keeps its words and leaves the accessibility tree", async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?openMs=3000')
+    // The sheet's code, asked for at the press, arrives after the first
+    // open's wait: the body is drawn through its lazy component.
+    await page.route('**/*.js*', async (route) => {
+      await new Promise((r) => setTimeout(r, 600))
+      await route.continue()
+    })
+    await pressTip(page)
+    await createPasskey(page)
+    // Every frame from the press until the sheet is gone: no other view's
+    // words, and no closing sheet in the accessibility tree.
+    const seen = await page.evaluate(
+      () =>
+        new Promise<string[]>((resolve) => {
+          const out = new Set<string>()
+          const t0 = performance.now()
+          const tick = () => {
+            for (const d of document.querySelectorAll('dialog')) {
+              const view = d
+                .querySelector('[data-view]')
+                ?.getAttribute('data-view')
+              if (view === 'still-opening') out.add('still-opening drawn')
+              if (d.dataset.closing !== undefined && !d.inert)
+                out.add('closing sheet in the accessibility tree')
+            }
+            if (performance.now() - t0 < 1500) requestAnimationFrame(tick)
+            else resolve([...out])
+          }
+          tick()
+        })
+    )
+    expect(seen).toEqual([])
+    await expect(sheet(page)).toBeHidden()
+    await expect(tipButton(page)).toContainText('Opening your account')
   })
 })
 

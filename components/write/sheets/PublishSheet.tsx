@@ -31,6 +31,8 @@ import {
 } from '@/lib/tiptap/sanitizeReadingDoc'
 import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
 import { TipsStep } from './TipsStep'
+import { usePasskeyPublish } from '@/hooks/write/usePasskeyPublish'
+import { PASSKEY_PUBLISH_WORDS } from '@/lib/drafts/passkeyPublish'
 
 /** The tags shown before "and N more". */
 const TAGS_SHOWN = 6
@@ -44,6 +46,9 @@ const TAGS_SHOWN = 6
 export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   const publish = usePublish(props)
   const convex = useConvex()
+  // Signed out where passkeys can be made: the passkey publishes first,
+  // email second.
+  const passkey = usePasskeyPublish(publish.signedOut, publish.passkey)
   // Signed out, the site's signed-out check answers; without an answer the
   // link is checked once the writer has signed up, before anything is
   // published.
@@ -213,6 +218,12 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
     }
     void publish.publish(form ? { name, saveHandle: handle.save } : null)
   }
+  // From the tap itself: the system sheet opens with nothing awaited.
+  const createWithPasskey = () => {
+    setTried(true)
+    if (blocked || !formReady) return
+    passkey.press({ name: name.trim(), handle: handle.handle })
+  }
 
   // The cover as the article page would draw it, or null.
   const coverShown = publish.cover
@@ -354,7 +365,7 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
         <div className="qt-write-publish__row">
           <span className="qt-write-publish__row-title">Tips</span>
           <span className="qt-write-publish__row-text">
-            {publish.tipsWords}
+            {publish.tipsWords(passkey.offer)}
           </span>
         </div>
       </div>
@@ -385,17 +396,48 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
       ) : null}
       {blocked || publish.alreadyLive ? null : (
         <>
-          <Button
-            type="button"
-            variant="primary"
-            size="l"
-            block
-            loading={publish.busy}
-            unavailable={notReady ?? undefined}
-            onClick={publishNow}
-          >
-            Publish
-          </Button>
+          {/* The passkey leads only once the switch answers open; until
+              then, and anywhere passkeys cannot be made, the sheet is the
+              email one, with Publish ready at once. */}
+          {passkey.offer !== true ? (
+            <Button
+              type="button"
+              variant="primary"
+              size="l"
+              block
+              loading={publish.busy}
+              unavailable={notReady ?? undefined}
+              onClick={publishNow}
+            >
+              Publish
+            </Button>
+          ) : (
+            <>
+              {/* After a choice, its note goes above the actions. */}
+              {passkey.note || passkey.limited ? (
+                <p className="qt-write-publish__note" role="status">
+                  {passkey.note ?? PASSKEY_PUBLISH_WORDS.busy}
+                </p>
+              ) : null}
+              <Button
+                type="button"
+                variant="primary"
+                size="l"
+                block
+                // While the passkey's code and challenge load.
+                loading={passkey.busy}
+                unavailable={
+                  notReady ??
+                  (passkey.limited ? PASSKEY_PUBLISH_WORDS.busy : undefined)
+                }
+                onClick={createWithPasskey}
+              >
+                {passkey.lost
+                  ? PASSKEY_PUBLISH_WORDS.sendAgain
+                  : PASSKEY_PUBLISH_WORDS.primary}
+              </Button>
+            </>
+          )}
           {publish.signIn ? (
             <Button
               type="button"
@@ -406,6 +448,23 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
             >
               I have an account
             </Button>
+          ) : null}
+          {passkey.offer ? (
+            <>
+              <p className="qt-write-publish__note">
+                {PASSKEY_PUBLISH_WORDS.fine}
+              </p>
+              <Button
+                type="button"
+                variant="quiet"
+                size="l"
+                block
+                unavailable={notReady ?? undefined}
+                onClick={publishNow}
+              >
+                {PASSKEY_PUBLISH_WORDS.email}
+              </Button>
+            </>
           ) : null}
           {/* The reason, under the buttons, in room kept for two lines
               while the form is shown: the sheet grows from the bottom, so

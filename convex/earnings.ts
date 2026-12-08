@@ -88,7 +88,8 @@ export const mine = query({
       .first()
     const settled = tab.cents
     const tabCollected = row?.tabCollectedCents ?? 0
-    const pendingCents = row?.tabPendingCents ?? 0
+    // Running sums of grid values: kept on the grid as shown.
+    const pendingCents = roundCents(row?.tabPendingCents ?? 0)
     const availableCents = Math.max(0, roundCents(settled - tabCollected))
     const walletCents = row?.v2EarnedCents ?? 0
     const collectedCents = roundCents(tabCollected + walletCents)
@@ -99,8 +100,8 @@ export const mine = query({
       availableCents,
       collectedCents,
       totalCents: roundCents(pendingCents + availableCents + collectedCents),
-      onHoldCents: row?.tabOnHoldCents ?? 0,
-      notPaidCents: row?.tabNotPaidCents ?? 0,
+      onHoldCents: roundCents(row?.tabOnHoldCents ?? 0),
+      notPaidCents: roundCents(row?.tabNotPaidCents ?? 0),
       pendingCount: row?.tabPendingCount ?? 0,
       /** When the oldest tip still on its way was accepted; null if none. */
       oldestPendingAt: oldestPending?.acceptedAt ?? null,

@@ -17,6 +17,8 @@ import {
   type RegistrarResult,
 } from '@/lib/drafts/tipsRegistrar'
 import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
+import { useMyPasskeyAccount } from '@/hooks/write/passkeyTips'
+import { PasskeyTips } from './PasskeyTips'
 import { loadRegistrar } from './tips/registrar'
 import {
   canShareSheet,
@@ -70,6 +72,13 @@ export function TipsStep({
     needsRequestDetail(registration) ? { articleId: id } : 'skip'
   )
   const link = useQuery(api.walletLink.getMyWalletLink)
+  // A writer whose account is a passkey account turns tips on with it
+  // (PasskeyTips); no passkey, or a sign-in-only one beside a wallet: here.
+  const passkey = useMyPasskeyAccount()
+  const passkeyWriter =
+    passkey.stage === 'setting-up' ||
+    passkey.stage === 'ready' ||
+    passkey.stage === 'failed'
   const [phase, setPhase] = useState<RegistrarPhase | null>(null)
   const [fee, setFee] = useState<string | null>(null)
   const [result, setResult] = useState<RegistrarResult | null>(null)
@@ -197,45 +206,57 @@ export function TipsStep({
           </div>
         </>
       ) : null}
-      <div className="qt-write-publish__rows">
-        <div className="qt-write-publish__row" aria-live="polite">
-          <span className="qt-write-publish__row-title">Tips</span>
-          <span className="qt-write-publish__row-text">{view.words}</span>
-          {view.action && view.where ? (
-            <span className="qt-write-publish__row-text">{view.where}</span>
+      {passkey.stage === undefined ? null : passkeyWriter ? (
+        <PasskeyTips
+          articleId={articleId}
+          registration={registration}
+          title={title}
+          stage={passkey.stage}
+          retryAccount={passkey.retry}
+        />
+      ) : (
+        <>
+          <div className="qt-write-publish__rows">
+            <div className="qt-write-publish__row" aria-live="polite">
+              <span className="qt-write-publish__row-title">Tips</span>
+              <span className="qt-write-publish__row-text">{view.words}</span>
+              {view.action && view.where ? (
+                <span className="qt-write-publish__row-text">{view.where}</span>
+              ) : null}
+            </div>
+          </div>
+          {view.notice ? (
+            <Notice tone={view.notice.tone} live title={view.notice.title}>
+              {view.notice.text}
+            </Notice>
           ) : null}
-        </div>
-      </div>
-      {view.notice ? (
-        <Notice tone={view.notice.tone} live title={view.notice.title}>
-          {view.notice.text}
-        </Notice>
-      ) : null}
-      {view.fix ? (
-        <Button variant="secondary" href={view.fix.href}>
-          {view.fix.label}
-        </Button>
-      ) : null}
-      {view.action ? (
-        <div className="qt-write-publish__actions">
-          {/* The button stays while the wallet is asked (busy, ignoring
+          {view.fix ? (
+            <Button variant="secondary" href={view.fix.href}>
+              {view.fix.label}
+            </Button>
+          ) : null}
+          {view.action ? (
+            <div className="qt-write-publish__actions">
+              {/* The button stays while the wallet is asked (busy, ignoring
               presses), so focus has somewhere to come back to. */}
-          <Button
-            variant="secondary"
-            size="l"
-            block
-            loading={view.busy}
-            onClick={() => void turnOn()}
-          >
-            {view.action === 'try-again'
-              ? 'Try again: turn on tips'
-              : 'Turn on tips'}
-          </Button>
-          {view.foot ? (
-            <p className="qt-write-publish__note">{view.foot}</p>
+              <Button
+                variant="secondary"
+                size="l"
+                block
+                loading={view.busy}
+                onClick={() => void turnOn()}
+              >
+                {view.action === 'try-again'
+                  ? 'Try again: turn on tips'
+                  : 'Turn on tips'}
+              </Button>
+              {view.foot ? (
+                <p className="qt-write-publish__note">{view.foot}</p>
+              ) : null}
+            </div>
           ) : null}
-        </div>
-      ) : null}
+        </>
+      )}
       {/* Last and quiet: the way to the article, known address or not. */}
       <Button variant="quiet" size="l" block onClick={onGo}>
         Go to your article

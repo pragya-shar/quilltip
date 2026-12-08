@@ -157,33 +157,36 @@ export function tipRowTotals(row: TipRow): Partial<LifetimeTotals> | null {
   return null
 }
 
+/** What of a receipt its pair has paid on chain: gross and the writer's net. */
+export type PaidOfReceipt = { gross: bigint; net: bigint }
+
 /**
- * What a tab tip adds once `paidNet` of its receipt is paid on chain: the
- * net itself, the tip's quoted cents in proportion to the paid share of the
- * receipt's gross (the same grid as `tabShareCents`), and the tip once, from
- * its first paid part. Nothing while nothing is paid.
+ * What a tab tip adds once `paid` of its receipt is paid on chain: the net
+ * itself, the writer's share of the paid gross in the tip's quoted cents
+ * (`tabShareCents`), and the tip once, from its first paid part. Nothing
+ * while nothing is paid.
  */
 export function tabPaidTotals(
-  paidNet: bigint,
+  paid: PaidOfReceipt,
   amountCents: number,
   gross: bigint,
   token: string
 ): Partial<LifetimeTotals> | null {
-  if (paidNet <= BigInt(0)) return null
+  if (paid.net <= BigInt(0)) return null
   return {
     tabTipCount: 1,
-    tabEarnedCents: tabShareCents(amountCents, paidNet, gross),
-    tabSettledBaseUnits: { [token]: paidNet.toString() },
+    tabEarnedCents: tabShareCents(amountCents, paid.gross, gross),
+    tabSettledBaseUnits: { [token]: paid.net.toString() },
   }
 }
 
-/** The change of a tab tip's totals when its paid net goes `before` → `after`. */
+/** The change of a tab tip's totals when its paid part goes `before` → `after`. */
 export function tabPaidDelta(
   amountCents: number,
   gross: bigint,
   token: string,
-  before: bigint,
-  after: bigint
+  before: PaidOfReceipt,
+  after: PaidOfReceipt
 ): Partial<LifetimeTotals> {
   const was = tabPaidTotals(before, amountCents, gross, token)
   const now = tabPaidTotals(after, amountCents, gross, token)
@@ -192,7 +195,7 @@ export function tabPaidDelta(
     tabEarnedCents: roundCents(
       (now?.tabEarnedCents ?? 0) - (was?.tabEarnedCents ?? 0)
     ),
-    tabSettledBaseUnits: { [token]: (after - before).toString() },
+    tabSettledBaseUnits: { [token]: (after.net - before.net).toString() },
   }
 }
 

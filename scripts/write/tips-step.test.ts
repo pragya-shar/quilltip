@@ -43,8 +43,11 @@ vi.mock('convex/react', async () => {
   }
   return {
     useConvex: () => ({}),
+    useMutation: () => async () => false,
     useQuery: (ref: never, args?: unknown) => {
       const name = getFunctionName(ref)
+      // A wallet writer: no passkey account.
+      if (name === 'passkeys:myPasskey') return null
       if (name === 'publishing:registrationState')
         return stateOf(h.registration as Record)
       if (name === 'chain/articles:getRegistration')

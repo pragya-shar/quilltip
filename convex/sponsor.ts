@@ -11,6 +11,12 @@
  * - `submit` (signed in): the signed entries must be the prepared ones; it
  *   re-simulates with the real signatures, checks the fee cap on the
  *   envelope it signs, records the hash, signs as source and sends.
+ * - `prepareArticleRegistration` and `submitArticleRegistration` (signed
+ *   in): the same pair for `Core.register_article` of the caller's own
+ *   published article, with the caller's deployed passkey account as author
+ *   and no shares, built only from the server's anchor
+ *   (`sponsorStore.reserveRegistration`). The interface for the page is
+ *   `TurnOnTipsServer` (`lib/passkey/turnOnTips.ts`).
  * - `deployAccount` (internal): a passkey account's birth through the
  *   allowlisted deployer and WASM; called after a verified registration.
  * - `reconcile` (internal, cron): closes requests from the network's answer.
@@ -53,8 +59,9 @@ import { ConvexError, v } from 'convex/values'
 import { internal } from './_generated/api'
 import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
-import { readChainEnv } from './lib/chain/env'
+import { readChainEnv, requireChainV2Enabled } from './lib/chain/env'
 import {
+  ARTICLE_STORE_CODES,
   codeOf,
   errorDetail,
   toClientError,
@@ -69,6 +76,7 @@ import {
   sponsorConfig,
   sponsorSecret,
   type BalanceCallSpec,
+  type CoreCallSpec,
   type SponsorConfig,
   type SponsoredCall,
 } from './lib/sponsor/policy'
@@ -92,6 +100,7 @@ const STORE_CODES = new Set([
   'SPONSOR_UNKNOWN_REQUEST',
   'SPONSOR_BAD_STATE',
   'SPONSOR_READER_NOT_PASSKEY',
+  ...ARTICLE_STORE_CODES,
 ])
 
 /**
@@ -559,6 +568,7 @@ export const submit = action({
       const row = await ctx.runMutation(internal.sponsorStore.claim, {
         requestId: args.requestId,
         userId,
+        kind: 'balance',
       })
       claimed = true
       await requireReady(ctx, s)
@@ -579,6 +589,176 @@ export const submit = action({
         now: Date.now(),
       })
       // Index the deposit and the key now rather than at the next minute.
+      await ctx.scheduler.runAfter(0, internal.chain.indexer.pollEvents, {})
+      return { txHash: result.hash, ledger: result.ledger }
+    } catch (error) {
+      if (claimed)
+        await closeAfterError(
+          ctx,
+          args.requestId,
+          error,
+          state.signed,
+          state.fee
+        )
+      throw await report(ctx, error, state.signed)
+    }
+  },
+})
+
+// ----- An article's registration -----
+
+const HEX32 = /^[0-9a-f]{64}$/
+
+/** What the page receives to sign: `PreparedRegistration` in `lib/passkey/turnOnTips.ts`. */
+export type PreparedArticleRegistration = {
+  requestId: string
+  articleId: string
+  contentVersion: number
+  articleRef: string
+  contentHash: string
+  arweaveId: string | null
+  clock: { sequence: number; closedAt: number }
+  maxTime: number
+  entry: { b64: string; contexts: number; expiration: number }
+}
+
+/**
+ * Prepares `Core.register_article` for the caller's own published article,
+ * authored by the caller's deployed passkey account, with no shares. The
+ * page's version, hash and Arweave id only detect a change
+ * (`ARTICLE_CHANGED`); the call is built from the server's anchor. Already
+ * registered to this account: `{ alreadyOn: true }`.
+ */
+export const prepareArticleRegistration = action({
+  args: {
+    articleId: v.id('articles'),
+    contentVersion: v.number(),
+    contentHash: v.string(),
+    arweaveId: v.union(v.null(), v.string()),
+  },
+  handler: async (
+    ctx,
+    args
+  ): Promise<PreparedArticleRegistration | { alreadyOn: true }> => {
+    const userId = await requireUser(ctx)
+    let requestId: string | null = null
+    try {
+      const s = settings()
+      if (
+        !Number.isInteger(args.contentVersion) ||
+        args.contentVersion < 1 ||
+        !HEX32.test(args.contentHash) ||
+        (args.arweaveId !== null && !HEX32.test(args.arweaveId))
+      ) {
+        refuse('SPONSOR_INVALID', 'Invalid article version.')
+      }
+      const now = Date.now()
+      const reserved = await ctx.runMutation(
+        internal.sponsorStore.reserveRegistration,
+        {
+          userId,
+          articleId: args.articleId,
+          contentVersion: args.contentVersion,
+          contentHash: args.contentHash,
+          arweaveId: args.arweaveId,
+          dailyBudgetStroops: s.cfg.dailyBudgetStroops.toString(),
+          now,
+        }
+      )
+      if (reserved.alreadyOn) return { alreadyOn: true }
+      requestId = reserved.requestId
+      await requireReady(ctx, s)
+      const spec: CoreCallSpec = {
+        call: 'register_article',
+        coreContractId: reserved.coreContractId,
+        reader: reserved.reader,
+        articleRef: reserved.articleRef,
+        contentHash: reserved.contentHash,
+        arweaveId: reserved.arweaveId,
+      }
+      const p = await runPrepare(deps(s), spec, now)
+      await ctx.runMutation(internal.sponsorStore.recordPrepared, {
+        requestId,
+        entries: p.entries,
+        maxExpiration: p.maxExpiration,
+        commitStroops: commitStroops(spec.call).toString(),
+        dailyBudgetStroops: s.cfg.dailyBudgetStroops.toString(),
+        now: Date.now(),
+      })
+      return {
+        requestId,
+        articleId: args.articleId,
+        contentVersion: args.contentVersion,
+        articleRef: spec.articleRef,
+        contentHash: spec.contentHash,
+        arweaveId: spec.arweaveId,
+        clock: { sequence: p.latestLedger, closedAt: Math.floor(now / 1000) },
+        maxTime: p.maxTime,
+        entry: {
+          b64: p.entries[0]!,
+          contexts: p.contexts,
+          expiration: p.latestLedger + SUGGESTED_EXPIRY_LEDGERS,
+        },
+      }
+    } catch (error) {
+      if (requestId)
+        await closeAfterError(ctx, requestId, error, false, undefined)
+      throw await report(ctx, error, false)
+    }
+  },
+})
+
+/**
+ * Submits a prepared registration with the passkey's signed entry. The
+ * article's submission receives the hash before the send
+ * (`sponsorStore.markSigned`); the indexer confirms the registration.
+ */
+export const submitArticleRegistration = action({
+  args: { requestId: v.string(), signedEntry: v.string() },
+  handler: async (ctx, args): Promise<{ txHash: string; ledger: number }> => {
+    const userId = await requireUser(ctx)
+    let claimed = false
+    const { state, hooks } = hooksFor(ctx, () => args.requestId)
+    try {
+      const s = settings()
+      const row = await ctx.runMutation(internal.sponsorStore.claim, {
+        requestId: args.requestId,
+        userId,
+        kind: 'register_article',
+      })
+      claimed = true
+      const a = row.article!
+      // The call is rebuilt from the request; Core must still be that one.
+      if (requireChainV2Enabled().coreContractId !== a.coreContractId) {
+        refuse(
+          'SPONSOR_CONFIG_INVALID',
+          'CORE_CONTRACT_ID changed since the request was prepared.'
+        )
+      }
+      await requireReady(ctx, s)
+      const spec: CoreCallSpec = {
+        call: 'register_article',
+        coreContractId: a.coreContractId,
+        reader: row.reader,
+        articleRef: a.articleRef,
+        contentHash: a.contentHash,
+        arweaveId: a.arweaveId,
+      }
+      const result = await runSubmit(
+        deps(s),
+        spec,
+        row.entries,
+        [args.signedEntry],
+        row.maxExpiration,
+        hooks
+      )
+      await ctx.runMutation(internal.sponsorStore.finish, {
+        requestId: args.requestId,
+        txHash: result.hash,
+        feeStroops: result.fee,
+        now: Date.now(),
+      })
+      // Confirm the registration now rather than at the next minute.
       await ctx.scheduler.runAfter(0, internal.chain.indexer.pollEvents, {})
       return { txHash: result.hash, ledger: result.ledger }
     } catch (error) {

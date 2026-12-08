@@ -1807,6 +1807,44 @@ describe('the account address', () => {
     expect(after?.account?.creationLedger).toBe(100)
   })
 
+  it("gives the signer's key only to its owner: never to another user or a signed-out call", async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const row = await t.run((ctx) =>
+      ctx.db
+        .query('passkeyCredentials')
+        .withIndex('by_user', (q) => q.eq('userId', made.userId))
+        .unique()
+    )
+    await claim(t, row!._id)
+    await t.mutation(internal.passkeyAccountStore.markDeployed, {
+      rowId: row!._id,
+      attempt: await attemptOf(t, row!._id),
+      contractId: row!.account!.contractId,
+      txHash: 'ab'.repeat(32),
+      ledger: 100,
+      birthWasmHash: 'cd'.repeat(32),
+      birthConstructorArgsHash: 'ef'.repeat(32),
+    })
+    const mine = await t
+      .withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+      .query(api.passkeys.myPasskey, {})
+    // What a writer's page signs with: the credential id (base64url) and
+    // the uncompressed P-256 key (65 bytes, hex).
+    expect(mine?.account?.birth?.credentialId).toMatch(/^[A-Za-z0-9_-]+$/)
+    expect(mine?.account?.birth?.publicKey).toMatch(/^04[0-9a-f]{128}$/)
+
+    const other = await createAccount(t)
+    const theirs = await t
+      .withIdentity({ subject: `${other.userId}|${other.sessionId}` })
+      .query(api.passkeys.myPasskey, {})
+    expect(theirs?.account?.birth ?? null).toBeNull()
+    expect(JSON.stringify(theirs)).not.toContain(made.credential.id)
+    expect(JSON.stringify(theirs)).not.toContain(row!.publicKeyRaw)
+
+    expect(await t.query(api.passkeys.myPasskey, {})).toBeNull()
+  })
+
   it('cannot be replaced by a wallet link or cleared from the profile', async () => {
     const t = newTest()
     const made = await createAccount(t)
