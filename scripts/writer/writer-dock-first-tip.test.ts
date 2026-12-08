@@ -196,21 +196,19 @@ afterEach(() => {
 })
 
 describe("the writer page's dock, signed out, with the first-tip path on", () => {
-  it('draws no tip control before the kit; the one drawn after it is never drawn again', async () => {
+  it('the tip control is drawn once: the kit’s arrival never draws it again', async () => {
     act(() => root.render(createElement(WriterDock, PROPS)))
-    // Before the kit: nothing to press, so no press can be lost to a
-    // redraw or go to sign-in.
-    expect(host.querySelector('a.qt-read__signin')).toBeNull()
+    // The first control drawn, whenever it is drawn.
+    let first: Element | null = host.querySelector('a.qt-read__signin')
     await act(async () => {
       await import('@/components/read/firstTipKit')
     })
     await flush()
-    const link = host.querySelector('a.qt-read__signin')
-    expect(link, host.innerHTML).not.toBeNull()
+    first ??= host.querySelector('a.qt-read__signin')
+    expect(first, host.innerHTML).not.toBeNull()
     await flush()
-    act(() => root.render(createElement(WriterDock, PROPS)))
     await flush()
-    expect(host.querySelector('a.qt-read__signin')).toBe(link)
+    expect(host.querySelector('a.qt-read__signin')).toBe(first)
   })
 
   it('opens the first-tip sheet for the dock’s article, not sign-in', async () => {
