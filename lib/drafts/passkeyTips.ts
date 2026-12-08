@@ -11,6 +11,7 @@ import {
   TIPS_NOT_HERE_STEP,
   stellarNetworkName,
   type RegistrationState,
+  type TipsState,
 } from './tipsRegistrar'
 import { WRITER_SHARE } from './writerShare'
 
@@ -85,6 +86,10 @@ export const PASSKEY_TIPS_WORDS = {
   offline:
     'No connection right now. Tips can be turned on when it is back. Your article stays published.',
   checking: 'Checking that tips are on. This can take a minute.',
+  confirmingOffline:
+    'No connection right now. Your request was sent, and whether tips are on shows when it is back. Your article stays published.',
+  /** Said before the held request's words, after its prompt closed. */
+  cancelled: 'The passkey prompt closed, so nothing was approved.',
   on: `Tips: On. You keep ${WRITER_SHARE} of every tip.`,
   refused:
     'Tips are still off. Nothing was approved. Your article stays published.',
@@ -154,9 +159,15 @@ export function passkeyTipsView(input: {
   /** The account's answer for the article, checked against this block's
    * article, the signed-in writer and `title` (`lib/passkey/tipsArticle`). */
   article?: 'loading' | 'ok' | 'mismatch' | 'unavailable'
-  /** Waiting ('loading', 'checking') past `OFFLINE_AFTER_MS`, with no
-   * connection. */
+  /** Waiting for an answer (preparing, or a sent request being confirmed)
+   * past `OFFLINE_AFTER_MS`, with no connection. */
   offline?: boolean
+  /** Where the account's record says the request stands (`tipsState`):
+   * after a reload the page holds no request of its own, and a request
+   * sent before it is still being confirmed. */
+  recorded?: TipsState['kind']
+  /** The held request's passkey prompt closed with nothing approved. */
+  cancelled?: boolean
 }): PasskeyTipsView | null {
   const { stage, availability, tips } = input
   const network = input.network ?? stellarNetworkName()
@@ -206,6 +217,22 @@ export function passkeyTipsView(input: {
   if (input.article === 'unavailable')
     return { words: PASSKEY_TIPS_WORDS.unavailable, action: null, busy: false }
   const again = { kind: 'retry', label: 'Try again' } as const
+  // A request is with the network: the page's own, or, with none of the
+  // page's own (after a reload), one the account's record says was sent or
+  // has not said which yet. Checking, with nothing to press, until the
+  // network answers; with no connection, said so.
+  const ownRequest = tips !== 'loading' && tips !== 'idle'
+  const sent = ownRequest
+    ? tips === 'sending' || tips === 'confirming'
+    : input.recorded === 'confirming' || input.recorded === 'loading'
+  if (sent)
+    return {
+      words: input.offline
+        ? PASSKEY_TIPS_WORDS.confirmingOffline
+        : PASSKEY_TIPS_WORDS.checking,
+      action: null,
+      busy: true,
+    }
   // No answer and no connection: said plainly; the block comes back by
   // itself when the connection does.
   if (input.offline && (tips === 'loading' || tips === 'checking'))
@@ -235,9 +262,12 @@ export function passkeyTipsView(input: {
         busy: false,
       }
     case 'ready':
-      // Held for a press when the sheet could not open from the first one.
+      // Held for a press when the sheet could not open from the first one,
+      // or again after its prompt closed: said so, and one press opens it.
       return {
-        words: readyWords(input.title, network),
+        words: input.cancelled
+          ? `${PASSKEY_TIPS_WORDS.cancelled} ${approves(input.title, network)}`
+          : readyWords(input.title, network),
         action: turnOn(false, 'Approve with passkey'),
         busy: false,
       }
@@ -249,6 +279,7 @@ export function passkeyTipsView(input: {
       }
     case 'sending':
     case 'confirming':
+      // Said above.
       return { words: PASSKEY_TIPS_WORDS.checking, action: null, busy: true }
     case 'on':
       return { words: PASSKEY_TIPS_WORDS.on, action: null, busy: false }

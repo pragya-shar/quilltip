@@ -15,11 +15,12 @@
 //   /__chain?v2=0&confirmMs=1500              tips on chain off; confirm delay
 //   /__chain?outcome=failed|expired           how a sent request ends
 //   /__chain?payoutOutdated=1                 tips go to an unconfirmed address
+//   /__chain?sent=ID                          a request for ID already sent
 //   /__touch?id=X                             move a draft's time, not its words
 //   /__reset                                  a fresh run
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
-import { call, newId, reset, stateOf } from './backend.mjs'
+import { call, markSent, newId, reset, stateOf } from './backend.mjs'
 
 const PORT = Number(process.env.WRITE_FIXTURE_PORT ?? 4300)
 const ORIGIN = `http://127.0.0.1:${PORT}`
@@ -216,6 +217,8 @@ Bun.serve({
         s.chainOutcome = url.searchParams.get('outcome')
       if (url.searchParams.has('payoutOutdated'))
         s.payoutOutdated = url.searchParams.get('payoutOutdated') === '1'
+      if (url.searchParams.has('sent'))
+        markSent(s, url.searchParams.get('sent'))
       return json({ ok: true })
     }
     if (url.pathname === '/__passkey') {

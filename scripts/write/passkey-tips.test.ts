@@ -137,8 +137,53 @@ describe('turning tips on', () => {
       })
     expect(W.offline).toMatch(/connection/)
     expect(W.offline).toMatch(/published/)
-    for (const tips of ['idle', 'ready', 'confirming', 'on'] as const)
+    for (const tips of ['idle', 'ready', 'on'] as const)
       expect(view({ tips, offline: true })).toEqual(view({ tips }))
+  })
+
+  it('no connection while the network confirms: said plainly, the request still sent, nothing to press', () => {
+    for (const tips of ['sending', 'confirming'] as const)
+      expect(view({ tips, offline: true })).toEqual({
+        words: W.confirmingOffline,
+        action: null,
+        busy: true,
+      })
+    // In the words the block uses for no connection.
+    expect(W.confirmingOffline).toMatch(/^No connection right now\. /)
+    expect(W.confirmingOffline).toMatch(/sent/)
+    expect(W.confirmingOffline).toMatch(/published/)
+    expect(passkeyTipsFoot(view({ tips: 'confirming', offline: true })!)).toBe(
+      null
+    )
+  })
+
+  it('after a reload, a request already sent: checking at once, with nothing to press, until the network answers', () => {
+    const checking = { words: W.checking, action: null, busy: true }
+    // The account's record says sent, or has not said yet which.
+    for (const recorded of ['confirming', 'loading'] as const)
+      for (const tips of ['loading', 'idle'] as const)
+        expect(view({ tips, recorded })).toEqual(checking)
+    expect(
+      view({ tips: 'idle', recorded: 'confirming', offline: true })
+    ).toEqual({ words: W.confirmingOffline, action: null, busy: true })
+    // Nothing sent: tips are off, as before.
+    for (const recorded of ['off', 'unfinished', 'failed'] as const)
+      expect(view({ tips: 'idle', recorded })).toEqual(view({ tips: 'idle' }))
+    // The page's own request says where it stands.
+    for (const tips of ['checking', 'ready', 'approving', 'refused'] as const)
+      expect(view({ tips, recorded: 'confirming' })).toEqual(view({ tips }))
+  })
+
+  it('a passkey prompt that closed: one line says so, and one press opens it again', () => {
+    expect(view({ tips: 'ready', cancelled: true })).toEqual({
+      words:
+        'The passkey prompt closed, so nothing was approved. Your passkey approves one thing: register “The shelf” for tips. Stellar testnet. No money moves.',
+      action: { kind: 'turn-on', label: 'Approve with passkey', waits: false },
+      busy: false,
+    })
+    // Only the held request after a closed prompt says it.
+    for (const tips of ['idle', 'checking', 'approving', 'refused'] as const)
+      expect(view({ tips, cancelled: true })).toEqual(view({ tips }))
   })
 
   it('the network beside the share and the offer, as the wallet step says it, once per screen', () => {

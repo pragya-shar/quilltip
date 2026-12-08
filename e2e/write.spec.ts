@@ -4044,6 +4044,131 @@ test.describe('a passkey writer turns tips on', () => {
     await expect(sheet.getByText(/No connection/)).toHaveCount(0)
   })
 
+  test('a reload while the network confirms: checking at once, never tips off or a usable button, then On', async ({
+    context,
+    page,
+  }) => {
+    await publishWithPasskey(context, page, 'ready')
+    const articleId = (await account()).articles[0]!._id
+    // Approved and sent before the reload; the network confirms 4 s later.
+    await control(`/__chain?confirmMs=4000&sent=${articleId}`)
+    // Everything the Tips row says, and whether a usable Turn on tips is
+    // there, from the first paint after the reload.
+    await page.addInitScript(() => {
+      const seen = { words: [] as string[], usable: false }
+      ;(window as unknown as { __tipsSeen: typeof seen }).__tipsSeen = seen
+      const look = () => {
+        for (const row of document.querySelectorAll(
+          '.qt-write-publish__row-text'
+        ))
+          if (row.textContent && !seen.words.includes(row.textContent))
+            seen.words.push(row.textContent)
+        for (const button of document.querySelectorAll('button'))
+          if (
+            button.textContent?.trim() === 'Turn on tips' &&
+            button.getAttribute('aria-disabled') !== 'true'
+          )
+            seen.usable = true
+      }
+      new MutationObserver(look).observe(document, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+      })
+    })
+    await page.reload()
+    await expect(page.getByText('This article is published.')).toBeVisible()
+    await expect(
+      page.getByText('Checking that tips are on. This can take a minute.')
+    ).toBeVisible()
+    await expect(
+      page.getByText('Tips: On. You keep 97.5% of every tip.')
+    ).toBeVisible({ timeout: 10_000 })
+    const seen = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __tipsSeen: { words: string[]; usable: boolean }
+          }
+        ).__tipsSeen
+    )
+    expect(seen.words).toEqual([
+      'Checking that tips are on. This can take a minute.',
+      'Tips: On. You keep 97.5% of every tip.',
+    ])
+    expect(seen.usable).toBe(false)
+    // Nothing was asked again.
+    expect(await store(page)).toMatchObject({ runs: 0, retries: 0 })
+  })
+
+  test('a passkey prompt that closed: one line says so, and one press opens it again', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishWithPasskey(context, page, 'ready')
+    await settle(page)
+    await turnOn(sheet).click()
+    await setTips(page, 'ready')
+    await settle(page)
+    await turnOn(sheet).click()
+    expect((await store(page)).runs).toBe(1)
+    // The prompt closed with nothing approved: the request is held again.
+    await setTips(page, 'ready')
+    await expect(
+      sheet.getByText(
+        'The passkey prompt closed, so nothing was approved. Your passkey approves one thing: register “The shelf” for tips. Stellar testnet. No money moves.'
+      )
+    ).toBeVisible()
+    await expect(turnOn(sheet)).toHaveText('Approve with passkey')
+    await settle(page)
+    await turnOn(sheet).click()
+    expect(await store(page)).toMatchObject({ runs: 2, retries: 1 })
+    await expect(
+      sheet.getByText(/^Turning on tips\. Your passkey approves one thing/)
+    ).toBeVisible()
+    await expect(sheet.getByText(/prompt closed/)).toHaveCount(0)
+  })
+
+  test('no connection while the network confirms: said plainly with the request still sent; On when it is back', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishWithPasskey(context, page, 'ready')
+    await settle(page)
+    await turnOn(sheet).click()
+    await setTips(page, 'ready')
+    await settle(page)
+    await turnOn(sheet).click()
+    await context.addCookies([
+      { name: 'qt_passkey_offline', value: '1', url: BASE },
+    ])
+    await setTips(page, 'confirming')
+    await expect(
+      sheet.getByText('Checking that tips are on. This can take a minute.')
+    ).toBeVisible()
+    // No answer within the bound, and no connection.
+    await expect(
+      sheet.getByText(
+        'No connection right now. Your request was sent, and whether tips are on shows when it is back. Your article stays published.'
+      )
+    ).toBeVisible({ timeout: 12_000 })
+    // Nothing to press: the request is still with the network.
+    await expect(turnOn(sheet)).toHaveAttribute('aria-busy', 'true')
+    await expect(turnOn(sheet)).toHaveAttribute('aria-disabled', 'true')
+    await expect(sheet.getByRole('button', { name: 'Try again' })).toHaveCount(
+      0
+    )
+    expect((await store(page)).runs).toBe(1)
+    // The connection is back and the network answers.
+    await context.clearCookies({ name: 'qt_passkey_offline' })
+    await setTips(page, 'on')
+    await expect(
+      sheet.getByText('Tips: On. You keep 97.5% of every tip.')
+    ).toBeVisible()
+    await expect(sheet.getByText(/No connection/)).toHaveCount(0)
+  })
+
   test('an answer for another article, author or title: nothing is asked, and no button', async ({
     context,
     page,

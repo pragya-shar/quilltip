@@ -101,6 +101,45 @@ export function reset(run) {
   runs.set(run, makeState())
 }
 
+/** The indexer reads a sent request from the network a moment later:
+ * confirmed, or (as a control asks) failed or expired. */
+function settleLater(s, c, sub) {
+  const outcome = s.chainOutcome ?? 'confirmed'
+  setTimeout(() => {
+    if (outcome === 'failed' || outcome === 'expired') {
+      sub.status = outcome === 'failed' ? 'FAILED' : 'EXPIRED'
+      return
+    }
+    sub.status = 'CONFIRMED'
+    c.registration = {
+      status: 'REGISTERED',
+      articleKey: sub.prepared.articleKey,
+    }
+  }, s.confirmAfterMs ?? 1500)
+}
+
+/**
+ * A request for `articleId` already sent, as by a passkey approval made
+ * before a reload (`/__chain?sent=`): the account's record says it was
+ * sent, and it settles as a sent one does.
+ */
+export function markSent(s, articleId) {
+  const c = s.chain.get(articleId) ?? { registration: null, submissions: [] }
+  s.chain.set(articleId, c)
+  const sub = {
+    id: newId('c'),
+    requestId: newId('r'),
+    status: 'SUBMITTED',
+    prepared: {
+      kind: 'register',
+      maxTime: Math.floor(Date.now() / 1000) + 300,
+      articleKey: 'cd'.repeat(32),
+    },
+  }
+  c.submissions.push(sub)
+  settleLater(s, c, sub)
+}
+
 /** The account's clock: real time, never repeating a value. */
 const now = (s) => (s.clock = Math.max(Date.now(), s.clock + 1))
 
@@ -607,21 +646,8 @@ const mutations = {
       if (!sub) continue
       sub.status = 'SUBMITTED'
       sub.txHash = txHash
-      // The indexer reads it from the network a moment later: confirmed,
-      // or (as a control asks) failed or expired.
-      const outcome = s.chainOutcome ?? 'confirmed'
-      setTimeout(() => {
-        if (outcome === 'failed' || outcome === 'expired') {
-          sub.status = outcome === 'failed' ? 'FAILED' : 'EXPIRED'
-          return
-        }
-        sub.status = 'CONFIRMED'
-        c.registration = {
-          status: 'REGISTERED',
-          articleKey: sub.prepared.articleKey,
-        }
-        void articleId
-      }, s.confirmAfterMs ?? 1500)
+      settleLater(s, c, sub)
+      void articleId
       return null
     }
     return null
