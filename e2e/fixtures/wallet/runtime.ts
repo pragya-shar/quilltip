@@ -528,3 +528,6 @@ export default function dynamic<P extends object>(
   return (props: P) =>
     createElement(Suspense, { fallback: null }, createElement(Lazy, props))
 }
+
+/** The connection to the backend: always up in this fixture. */
+export const useConvexConnectionState = () => ({ isWebSocketConnected: true })
