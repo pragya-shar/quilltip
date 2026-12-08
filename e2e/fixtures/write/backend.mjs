@@ -274,9 +274,10 @@ const queries = {
   'walletLink:getMyWalletLink': (s, user) => {
     const u = user && s.users.get(user)
     if (!u) return null
+    // As the account answers it: no wallet at all is 'none'.
     return u.verified
       ? { state: 'verified', address: WRITER.publicKey() }
-      : null
+      : { state: 'none', address: null, verifiedAt: null }
   },
   'handles:checkHandle': (s, user, { handle }) => {
     const u = needUser(s, user)

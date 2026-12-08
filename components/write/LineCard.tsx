@@ -2,8 +2,7 @@ import { Avatar } from '@/system/components/Avatar'
 import { writerLink } from '@/lib/drafts/writerLink'
 
 /**
- * The line card: what a shared article shows. The wordmark and the
- * writer's link on top, the line in the reading face with a soft marker,
+ * The line card: what a shared article shows. The writer's link on top, the line in the reading face with a soft marker,
  * the writer and the title below.
  */
 export function LineCard({
@@ -20,12 +19,11 @@ export function LineCard({
   const who = name?.trim() || 'You'
   return (
     <figure className="qt-write-card" aria-label="The line card">
-      <div className="qt-write-card__top">
-        <span className="qt-write-card__mark">Quilltip</span>
-        {handle ? (
+      {handle ? (
+        <div className="qt-write-card__top">
           <span className="qt-write-card__link">{writerLink(handle)}</span>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
       <blockquote className="qt-write-card__line">
         {line ? (
           <mark className="qt-write-card__marked">{line}</mark>

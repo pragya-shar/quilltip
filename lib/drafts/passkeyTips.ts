@@ -7,6 +7,7 @@
  * have a wallet, is not this block's (null): the wallet's tips step applies.
  */
 import {
+  TESTNET_FOOT,
   TIPS_NOT_HERE_STEP,
   stellarNetworkName,
   type RegistrationState,
@@ -19,6 +20,9 @@ export type PasskeyStage = 'none' | 'wallet' | 'setting-up' | 'ready' | 'failed'
 
 /** The turning-on request, as the passkey work's `useTurnOnTips` gives it. */
 export type TurnOnTipsState =
+  /** The block's own reads (the article, the account, the build's chain)
+   * have not all answered: no press is possible yet. */
+  | 'loading'
   | 'idle'
   | 'checking'
   | 'ready'
@@ -29,6 +33,18 @@ export type TurnOnTipsState =
   | 'refused'
   | 'changed'
   | 'failed'
+  /** The held request ran out of time: a press checks again. */
+  | 'expired'
+  /** Quilltip's budget for turning tips on is spent for today. */
+  | 'budget'
+  /** Too many tries for now. */
+  | 'limited'
+  /** Two other articles' requests are open. */
+  | 'waiting'
+  /** The page's code for this did not load. */
+  | 'unavailable'
+  /** Refused for a reason a press cannot change: no press is offered. */
+  | 'blocked'
 
 /** Whether a writer's passkey can be made, and tips turned on with it, on
  * this deployment (Convex settings; undefined while loading). */
@@ -38,11 +54,12 @@ export type PasskeyAvailability = {
 }
 
 export type PasskeyTipsAction =
-  /** Turn on tips; `waits` while the account opens or the request is checked. */
+  /** The passkey approval, for the request held; `waits` while the account
+   * opens or the request is checked. */
   | { kind: 'turn-on'; label: string; waits: boolean }
+  /** A press that asks for a request: the first Turn on tips, Try again. */
   | { kind: 'retry'; label: string }
   | { kind: 'retry-account'; label: string }
-  | { kind: 'reload'; label: string }
 
 export type PasskeyTipsView = {
   /** Null: draw nothing yet (still loading). */
@@ -55,28 +72,65 @@ export type PasskeyTipsView = {
 /** Past this, an opening account is said to be slow. */
 export const ACCOUNT_SLOW_MS = 10_000
 
+/** Past this without an answer, and with no connection, the block says so. */
+export const OFFLINE_AFTER_MS = 8_000
+
 export const PASSKEY_TIPS_WORDS = {
   interim: 'Tips are not on for passkey accounts yet.',
   opening: 'Your account is opening. Tips can be turned on in a moment.',
   didNotOpen: 'Your account did not open. Your article is live; tips can wait.',
   later: 'Try again later. Your article stays published.',
   off: 'Tips are off for this article until you turn them on.',
+  preparing: 'Preparing the request for your passkey.',
+  offline:
+    'No connection right now. Tips can be turned on when it is back. Your article stays published.',
   checking: 'Checking that tips are on. This can take a minute.',
   on: `Tips: On. You keep ${WRITER_SHARE} of every tip.`,
   refused:
     'Tips are still off. Nothing was approved. Your article stays published.',
   failed:
-    'Tips are still off. The network did not confirm it, and nothing changed. Your article stays published.',
-  changed:
-    'This article changed since it was published here. Reload it, then turn on tips.',
+    'The network has not confirmed tips for this article. Try again to check where the request stands. Your article stays published.',
+  changed: 'This article changed, so nothing was approved. Try again.',
+  expired: 'This request ran out of time, so nothing was approved. Try again.',
+  budget:
+    'Quilltip has turned on tips for as many articles as it can today. Try again tomorrow. Your article stays published.',
+  limited:
+    'Too many tries for now, so nothing was approved. Try again later. Your article stays published.',
+  waiting:
+    'Two other articles are waiting for your passkey, so nothing was approved. Try again in a few minutes. Your article stays published.',
+  unavailable:
+    'Tips cannot be turned on right now. Your article stays published.',
+  blocked:
+    'Tips cannot be turned on for this article. Your article stays published.',
+  notChecked:
+    'This article could not be checked, so nothing was approved. Your article stays published.',
 } as const
+
+/**
+ * The line under the block: where it states the share or offers to turn
+ * tips on, it says the network too, in the wallet's tips step's words.
+ */
+export function passkeyTipsFoot(view: PasskeyTipsView): string | null {
+  // Once per screen: words that name the network already say it.
+  if (!view.words || /testnet/i.test(view.words)) return null
+  const kind = view.action?.kind
+  return view.words.includes(WRITER_SHARE) ||
+    kind === 'retry' ||
+    kind === 'turn-on'
+    ? TESTNET_FOOT
+    : null
+}
 
 /** The configured network is slower than usual. */
 export const slowWords = (network: string) =>
   `${network} is slower than usual. Your article is live; tips can wait.`
 
+const approves = (title: string, network: string) =>
+  `Your passkey approves one thing: register “${title.trim() || 'Untitled'}” for tips. ${network}. No money moves.`
 const approving = (title: string, network: string) =>
-  `Turning on tips. Your passkey approves one thing: register “${title.trim() || 'Untitled'}” for tips. ${network}. No money moves.`
+  `Turning on tips. ${approves(title, network)}`
+const readyWords = (title: string, network: string) =>
+  `Ready. ${approves(title, network)}`
 
 /**
  * What the block shows, or null when the wallet's tips step applies.
@@ -94,6 +148,15 @@ export function passkeyTipsView(input: {
   retryRefused?: boolean
   /** The configured network's name (`stellarNetworkName`). */
   network?: string
+  /** This page cannot sign for the account: the build names no verifier,
+   * or one other than the account's own. Fails closed: no share, no action. */
+  closed?: boolean
+  /** The account's answer for the article, checked against this block's
+   * article, the signed-in writer and `title` (`lib/passkey/tipsArticle`). */
+  article?: 'loading' | 'ok' | 'mismatch' | 'unavailable'
+  /** Waiting ('loading', 'checking') past `OFFLINE_AFTER_MS`, with no
+   * connection. */
+  offline?: boolean
 }): PasskeyTipsView | null {
   const { stage, availability, tips } = input
   const network = input.network ?? stellarNetworkName()
@@ -110,6 +173,11 @@ export function passkeyTipsView(input: {
     return { words: TIPS_NOT_HERE_STEP, action: null, busy: false }
   if (!availability.turnOnTips)
     return { words: PASSKEY_TIPS_WORDS.interim, action: null, busy: false }
+  // On already: said whatever this page can sign.
+  if (input.registration?.state === 'registered')
+    return { words: PASSKEY_TIPS_WORDS.on, action: null, busy: false }
+  if (input.closed)
+    return { words: TIPS_NOT_HERE_STEP, action: null, busy: false }
   const turnOn = (
     waits: boolean,
     label = 'Turn on tips'
@@ -132,19 +200,45 @@ export function passkeyTipsView(input: {
           action: { kind: 'retry-account', label: 'Try again' },
           busy: false,
         }
+  // Another article, author or title than this block's: nothing is asked.
+  if (input.article === 'mismatch')
+    return { words: PASSKEY_TIPS_WORDS.notChecked, action: null, busy: false }
+  if (input.article === 'unavailable')
+    return { words: PASSKEY_TIPS_WORDS.unavailable, action: null, busy: false }
+  const again = { kind: 'retry', label: 'Try again' } as const
+  // No answer and no connection: said plainly; the block comes back by
+  // itself when the connection does.
+  if (input.offline && (tips === 'loading' || tips === 'checking'))
+    return { words: PASSKEY_TIPS_WORDS.offline, action: null, busy: false }
   switch (tips) {
-    case 'idle':
-    case 'checking':
-      // A tap now opens no prompt; the button says why.
+    case 'loading':
+      // Reached without a press: nothing is said of a request.
       return {
         words: PASSKEY_TIPS_WORDS.off,
-        action: turnOn(true, 'Checking…'),
+        action: turnOn(true),
+        busy: false,
+      }
+    case 'idle':
+      // The press asks for the request; nothing is asked before it.
+      return {
+        words: PASSKEY_TIPS_WORDS.off,
+        action: { kind: 'retry', label: 'Turn on tips' },
+        busy: false,
+      }
+    case 'checking':
+      // After a press: the request is prepared, and the passkey sheet opens
+      // from the same press when the browser allows it. A tap now opens
+      // nothing; the button says why.
+      return {
+        words: PASSKEY_TIPS_WORDS.preparing,
+        action: turnOn(true, 'Preparing…'),
         busy: false,
       }
     case 'ready':
+      // Held for a press when the sheet could not open from the first one.
       return {
-        words: PASSKEY_TIPS_WORDS.off,
-        action: turnOn(false),
+        words: readyWords(input.title, network),
+        action: turnOn(false, 'Approve with passkey'),
         busy: false,
       }
     case 'approving':
@@ -173,8 +267,30 @@ export function passkeyTipsView(input: {
     case 'changed':
       return {
         words: PASSKEY_TIPS_WORDS.changed,
-        action: { kind: 'reload', label: 'Reload' },
+        action: { kind: 'retry', label: 'Try again' },
         busy: false,
       }
+    case 'expired':
+      return {
+        words: PASSKEY_TIPS_WORDS.expired,
+        action: again,
+        busy: false,
+      }
+    // Asked again only on a press; the server says if the limit holds.
+    case 'budget':
+      return { words: PASSKEY_TIPS_WORDS.budget, action: again, busy: false }
+    case 'limited':
+      return { words: PASSKEY_TIPS_WORDS.limited, action: again, busy: false }
+    case 'waiting':
+      return { words: PASSKEY_TIPS_WORDS.waiting, action: again, busy: false }
+    case 'unavailable':
+      return {
+        words: PASSKEY_TIPS_WORDS.unavailable,
+        action: again,
+        busy: false,
+      }
+    // The same press would get the same refusal: plain words, no button.
+    case 'blocked':
+      return { words: PASSKEY_TIPS_WORDS.blocked, action: null, busy: false }
   }
 }

@@ -1,28 +1,27 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { useQuery } from 'convex/react'
 import { Button } from '@/system/components/Button'
-import { api } from '@/convex/_generated/api'
-import type { Id } from '@/convex/_generated/dataModel'
 import type { RegistrationState } from '@/lib/drafts/tipsRegistrar'
 import {
   ACCOUNT_SLOW_MS,
+  OFFLINE_AFTER_MS,
+  passkeyTipsFoot,
   passkeyTipsView,
   type PasskeyStage,
 } from '@/lib/drafts/passkeyTips'
 import {
   useTurnOnTips,
   useWriterPasskeyAvailability,
-  type TipsArticle,
 } from '@/hooks/write/passkeyTips'
 
 /**
  * The tips block for a passkey writer (lib/drafts/passkeyTips): the
  * account opening, tips off with one Turn on tips, the one passkey approval,
  * checking, on; and every way it can stop, with the article published
- * throughout. Turn on tips calls the request from the tap itself, so the
- * passkey prompt opens with nothing awaited first.
+ * throughout. Nothing is asked of the server until the writer presses Turn
+ * on tips; the second press, Approve with passkey, opens the passkey prompt
+ * from the tap itself, with nothing awaited first.
  */
 export function PasskeyTips({
   articleId,
@@ -39,34 +38,14 @@ export function PasskeyTips({
   retryAccount: () => Promise<boolean>
 }) {
   const availability = useWriterPasskeyAvailability()
-  // The article as published: the request hashes exactly what is shown.
-  const row = useQuery(
-    api.articles.getArticleById,
-    availability?.turnOnTips && stage === 'ready'
-      ? { id: articleId as Id<'articles'> }
-      : 'skip'
-  ) as
-    | {
-        _id: string
-        authorId: string
-        title: string
-        content: unknown
-        contentVersion?: number
-        published?: boolean
-      }
-    | null
-    | undefined
-  const article: TipsArticle | null =
-    row?.published && row.contentVersion !== undefined
-      ? {
-          id: row._id,
-          authorId: row.authorId,
-          title: row.title,
-          content: row.content,
-          contentVersion: row.contentVersion,
-        }
-      : null
-  const tips = useTurnOnTips(article)
+  // The article as published, checked against this block's article, the
+  // signed-in writer and this title; and whether this page can sign for the
+  // account at all (`closed`: not available, nothing loads).
+  const tips = useTurnOnTips({
+    articleId,
+    title,
+    enabled: availability?.turnOnTips === true && stage === 'ready',
+  })
 
   // An account that is still opening past ACCOUNT_SLOW_MS is said to be
   // slow; counted from when this block first saw it opening.
@@ -79,6 +58,18 @@ export function PasskeyTips({
     const timer = setTimeout(() => setSlow(true), ACCOUNT_SLOW_MS)
     return () => clearTimeout(timer)
   }, [stage])
+  // Waiting for an answer past OFFLINE_AFTER_MS with no connection: said
+  // plainly, and the block comes back by itself with the connection.
+  const waiting = tips.state === 'loading' || tips.state === 'checking'
+  const [late, setLate] = useState(false)
+  useEffect(() => {
+    if (!waiting) {
+      setLate(false)
+      return
+    }
+    const timer = setTimeout(() => setLate(true), OFFLINE_AFTER_MS)
+    return () => clearTimeout(timer)
+  }, [waiting])
   const [retryRefused, setRetryRefused] = useState(false)
   const [retrying, setRetrying] = useState(false)
 
@@ -90,8 +81,12 @@ export function PasskeyTips({
     title,
     slow,
     retryRefused,
+    closed: tips.closed === true,
+    article: tips.article,
+    offline: waiting && late && !tips.connected,
   })
   if (!view || view.words === null) return null
+  const foot = passkeyTipsFoot(view)
 
   const press = () => {
     const action = view.action
@@ -103,9 +98,6 @@ export function PasskeyTips({
         return
       case 'retry':
         tips.retry()
-        return
-      case 'reload':
-        tips.reload()
         return
       case 'retry-account':
         if (retrying) return
@@ -126,6 +118,8 @@ export function PasskeyTips({
           <span className="qt-write-publish__row-text">{view.words}</span>
         </div>
       </div>
+      {/* The share, or the offer to turn tips on, with the network it is on. */}
+      {foot ? <p className="qt-write-publish__note">{foot}</p> : null}
       {view.action || view.busy ? (
         <div className="qt-write-publish__actions">
           <Button

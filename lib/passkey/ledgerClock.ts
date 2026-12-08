@@ -1,6 +1,6 @@
 /**
  * The page's own reading of the network's latest ledger, for a passkey
- * signature's expiry (`lib/balance/passkeySigner.ts`). It asks the build's
+ * signature's expiry (`lib/passkey/approve.ts`). It asks the build's
  * Stellar RPC (`getLatestLedger`), never Quilltip's backend: a backend that
  * set the clock could keep one approval valid for months.
  *

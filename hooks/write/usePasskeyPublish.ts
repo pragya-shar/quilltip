@@ -6,10 +6,20 @@ import { useQueryState } from '@/lib/convex/useQueryState'
 import { usePasskeyAuth } from '@/hooks/auth/usePasskeyAuth'
 import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
 import { rememberPasskeyRegistration } from '@/lib/auth/passkeyRegistration'
+import { sessionLostStore } from '@/lib/passkey/lostPasskey'
 import {
+  PASSKEY_PUBLISH_WORDS,
   offersPasskey,
   passkeyPublishFailure,
 } from '@/lib/drafts/passkeyPublish'
+
+/**
+ * A passkey whose answer was lost: 'resend' while the next tap sends that
+ * same answer once more; 'spent' once it was sent again, or after a reload
+ * (a reload cannot send it), when no tap here can publish and the person
+ * signs in with that passkey instead.
+ */
+type Lost = 'none' | 'resend' | 'spent'
 
 /** What EditorApp does around a signed-out writer's passkey (it owns the
  * kept press, as for the email sign-up). */
@@ -59,8 +69,15 @@ export function usePasskeyPublish(
     loader: state,
   })
   const [note, setNote] = useState<string | null>(null)
-  const [lost, setLost] = useState(false)
+  const [lost, setLost] = useState<Lost>('none')
   const [made, setMade] = useState(false)
+  // A passkey kept as lost in this tab, from before a reload: its answer
+  // cannot be sent from here, so the sheet says so from the start.
+  useEffect(() => {
+    if (!asks || !sessionLostStore().read()) return
+    setLost((was) => (was === 'none' ? 'spent' : was))
+    setNote((was) => was ?? PASSKEY_PUBLISH_WORDS.lost)
+  }, [asks])
 
   /** From the tap, with nothing awaited before the system sheet. */
   const press = useCallback(
@@ -82,7 +99,14 @@ export function usePasskeyPublish(
           return
         }
         hooks.drop()
-        setLost(result.failure.kind === 'unknown')
+        // The first lost answer may be sent once more; after that, none.
+        setLost((was) =>
+          result.failure.kind !== 'unknown'
+            ? 'none'
+            : was === 'none'
+              ? 'resend'
+              : 'spent'
+        )
         setNote(passkeyPublishFailure(result.failure))
       })
     },
@@ -98,8 +122,13 @@ export function usePasskeyPublish(
     /** This network made enough accounts for now (the loader asks again). */
     limited: state === 'busy',
     note,
-    /** A passkey was made but its answer was lost: a tap sends that answer
-     * again and makes no second passkey. */
-    lost,
+    /** A passkey was made but its answer was lost. */
+    lost: lost !== 'none',
+    /** The next tap sends that answer once more and makes no second
+     * passkey. */
+    resend: lost === 'resend',
+    /** No tap here can publish with that passkey: the person signs in with
+     * it ("I have an account"). */
+    spent: lost === 'spent',
   }
 }

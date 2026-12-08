@@ -126,6 +126,12 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
 /** Text that marks IndexedDB use in built code; a global name survives minification. */
 export const FORBIDDEN_FIRST_LOAD_TEXT: { label: string; text: string }[] = [
   { label: 'IndexedDB access', text: 'indexedDB' },
+  // Kept in the shared Convex chunk once imported anywhere: read the
+  // client's `connectionState()` instead (hooks/write/passkeyTips.ts).
+  {
+    label: "convex/react's useConvexConnectionState",
+    text: '`useConvexConnectionState`',
+  },
 ]
 
 function pkg(name: string): RegExp {

@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   PASSKEY_TIPS_WORDS as W,
+  passkeyTipsFoot,
   passkeyTipsView,
   slowWords,
   type TurnOnTipsState,
@@ -103,19 +104,82 @@ describe('the account', () => {
 describe('turning tips on', () => {
   const by = (tips: TurnOnTipsState) => view({ tips })
 
-  it('checking: tips are off, and the button says it is checking (a tap opens nothing)', () => {
-    for (const tips of ['idle', 'checking'] as const)
-      expect(by(tips)).toEqual({
-        words: W.off,
-        action: { kind: 'turn-on', label: 'Checking…', waits: true },
-        busy: false,
-      })
+  it('idle: tips are off, and Turn on tips asks for the request (nothing is asked before it)', () => {
+    expect(by('idle')).toEqual({
+      words: W.off,
+      action: { kind: 'retry', label: 'Turn on tips' },
+      busy: false,
+    })
   })
 
-  it('ready: Turn on tips, usable', () => {
-    expect(by('ready')).toEqual({
+  it('loading, reached without a press: tips are off, the button waits, and no request is spoken of', () => {
+    expect(by('loading')).toEqual({
       words: W.off,
-      action: { kind: 'turn-on', label: 'Turn on tips', waits: false },
+      action: { kind: 'turn-on', label: 'Turn on tips', waits: true },
+      busy: false,
+    })
+  })
+
+  it('checking, after a press: words while the request is prepared, and a tap opens nothing', () => {
+    expect(by('checking')).toEqual({
+      words: W.preparing,
+      action: { kind: 'turn-on', label: 'Preparing…', waits: true },
+      busy: false,
+    })
+  })
+
+  it('no answer and no connection: said plainly, with no button; other states are unchanged', () => {
+    for (const tips of ['loading', 'checking'] as const)
+      expect(view({ tips, offline: true })).toEqual({
+        words: W.offline,
+        action: null,
+        busy: false,
+      })
+    expect(W.offline).toMatch(/connection/)
+    expect(W.offline).toMatch(/published/)
+    for (const tips of ['idle', 'ready', 'confirming', 'on'] as const)
+      expect(view({ tips, offline: true })).toEqual(view({ tips }))
+  })
+
+  it('the network beside the share and the offer, as the wallet step says it, once per screen', () => {
+    const foot = 'Stellar testnet. No cash value.'
+    for (const tips of ['idle', 'loading', 'checking', 'on'] as const)
+      expect(passkeyTipsFoot(view({ tips })!)).toBe(foot)
+    // Words that name the network already: no second line.
+    for (const tips of ['ready', 'approving'] as const) {
+      const shown = view({ tips })!
+      expect(shown.words).toMatch(/Stellar testnet/)
+      expect(passkeyTipsFoot(shown)).toBeNull()
+    }
+    expect(
+      passkeyTipsFoot(
+        view({
+          registration: {
+            state: 'registered',
+            published: true,
+            payoutOutdated: false,
+          },
+        })!
+      )
+    ).toBe(foot)
+    // No offer and no share: no line.
+    for (const input of [
+      { tips: 'approving' as const },
+      { tips: 'idle' as const, closed: true },
+      { tips: 'idle' as const, offline: true, article: 'mismatch' as const },
+      { tips: 'checking' as const, offline: true },
+    ])
+      expect(passkeyTipsFoot(view(input)!)).toBeNull()
+    expect(passkeyTipsFoot({ words: null, action: null, busy: false })).toBe(
+      null
+    )
+  })
+
+  it('ready: names the one thing the passkey approves, and the press opens the passkey', () => {
+    expect(by('ready')).toEqual({
+      words:
+        'Ready. Your passkey approves one thing: register “The shelf” for tips. Stellar testnet. No money moves.',
+      action: { kind: 'turn-on', label: 'Approve with passkey', waits: false },
       busy: false,
     })
   })
@@ -162,7 +226,7 @@ describe('turning tips on', () => {
     })
     expect(by('changed')).toEqual({
       words: W.changed,
-      action: { kind: 'reload', label: 'Reload' },
+      action: { kind: 'retry', label: 'Try again' },
       busy: false,
     })
     for (const words of [
@@ -172,6 +236,112 @@ describe('turning tips on', () => {
       slowWords('Stellar testnet'),
     ])
       expect(words).toMatch(/published|live/)
+  })
+
+  it('a failure says what is known: not confirmed, never that nothing changed', () => {
+    expect(W.failed).not.toMatch(/nothing changed|nothing was sent/i)
+    expect(W.failed).toMatch(/not confirmed/)
+    expect(W.failed).toMatch(/stays published/)
+  })
+
+  it('code that did not load: not available right now, and Try again', () => {
+    expect(by('unavailable')).toEqual({
+      words: W.unavailable,
+      action: { kind: 'retry', label: 'Try again' },
+      busy: false,
+    })
+    expect(W.unavailable).toMatch(/right now/)
+    expect(W.unavailable).toMatch(/stays published/)
+  })
+
+  it('an answer for another article, author or title: nothing is asked, no button', () => {
+    for (const tips of ['idle', 'ready', 'failed'] as const)
+      expect(view({ tips, article: 'mismatch' })).toEqual({
+        words: W.notChecked,
+        action: null,
+        busy: false,
+      })
+    expect(view({ tips: 'idle', article: 'unavailable' })).toEqual({
+      words: W.unavailable,
+      action: null,
+      busy: false,
+    })
+    expect(view({ tips: 'idle', article: 'loading' })?.action).toEqual({
+      kind: 'retry',
+      label: 'Turn on tips',
+    })
+  })
+
+  it('a refusal a press cannot change: plain words, no button', () => {
+    expect(by('blocked')).toEqual({
+      words: W.blocked,
+      action: null,
+      busy: false,
+    })
+    expect(W.blocked).toMatch(/published/)
+  })
+
+  it('a request that ran out of time: nothing approved, and a press checks again', () => {
+    expect(by('expired')).toEqual({
+      words: W.expired,
+      action: { kind: 'retry', label: 'Try again' },
+      busy: false,
+    })
+  })
+
+  it("Quilltip's limits: said in plain words; Try again asks once, on the press", () => {
+    const again = { kind: 'retry', label: 'Try again' }
+    expect(by('budget')).toEqual({
+      words: W.budget,
+      action: again,
+      busy: false,
+    })
+    expect(W.budget).toMatch(/today/)
+    expect(W.budget).toMatch(/tomorrow/)
+    expect(by('limited')).toEqual({
+      words: W.limited,
+      action: again,
+      busy: false,
+    })
+    expect(by('waiting')).toEqual({
+      words: W.waiting,
+      action: again,
+      busy: false,
+    })
+    for (const words of [W.budget, W.limited, W.waiting]) {
+      expect(words).toMatch(/published/)
+      expect(words).not.toMatch(/97\.5%|keep/)
+    }
+  })
+
+  it('a page that cannot sign for the account: not available, no share, no button', () => {
+    for (const tips of [
+      'idle',
+      'checking',
+      'ready',
+      'failed',
+      'expired',
+    ] as const)
+      expect(view({ tips, closed: true })).toEqual({
+        words: TIPS_NOT_HERE_STEP,
+        action: null,
+        busy: false,
+      })
+    for (const stage of ['setting-up', 'failed'] as const)
+      expect(view({ stage, closed: true })?.action).toBeNull()
+    expect(TIPS_NOT_HERE_STEP).not.toMatch(/97\.5%|of every tip/)
+    // Tips already on say so whatever this page can sign.
+    expect(
+      view({
+        closed: true,
+        tips: 'idle',
+        registration: {
+          state: 'registered',
+          published: true,
+          payoutOutdated: false,
+        },
+      })?.words
+    ).toBe(W.on)
   })
 
   it('no wallet word anywhere in the block', () => {

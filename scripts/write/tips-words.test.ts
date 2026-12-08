@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  EMAIL_NO_TIPS_STEP,
   NO_WALLET,
   SIGNED_OUT_TIPS,
   TIPS_NOT_HERE,
@@ -103,6 +104,25 @@ const after = (pair: Pair) =>
   })
 
 describe('the Tips words before and after publishing', () => {
+  it('an email writer with no wallet: plain words, no jargon, no action, the article published', () => {
+    const noAddress = pairs.find((p) => p.name === 'no confirmed address')!
+    const step = tipsStepView({
+      recorded: tipsState(noAddress.after, noAddress.detail, 0),
+      phase: null,
+      result: null,
+      feeStroops: null,
+      title: 'The shelf',
+      address: null,
+      noWallet: true,
+    })
+    expect(step.words).toBe(EMAIL_NO_TIPS_STEP)
+    expect(step.words).toMatch(/email sign-in/)
+    expect(step.words).toMatch(/published/)
+    expect(step.words).not.toMatch(/Stellar|address|wallet|testnet/i)
+    expect(step.action).toBeNull()
+    expect(step.foot).toBeNull()
+  })
+
   it.each(pairs)('$name', (pair) => {
     const words = tipsBeforePublishing(pair.before, pair.address)!
     const step = after(pair)
@@ -135,7 +155,7 @@ describe('the Tips words before and after publishing', () => {
     )
   })
 
-  it('signed out, promises no share: whether tips work is known with the account', () => {
+  it('signed out, promises no share by itself (lib/drafts/tipsRow.ts decides)', () => {
     expect(SIGNED_OUT_TIPS).not.toMatch(/%|keep|tip/i)
   })
 

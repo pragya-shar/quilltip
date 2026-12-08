@@ -479,6 +479,12 @@ test.describe('a writer publishes with a passkey, with real sign-up', () => {
     await expect(
       sheet.getByRole('button', { name: 'I have an account', exact: true })
     ).toBeVisible()
+    // This backend runs no sponsor, so a passkey writer cannot turn tips on
+    // here: the sheet promises no share.
+    await expect(sheet.locator('.qt-write-publish__row-text')).toHaveText(
+      'Shown once you are signed in'
+    )
+    await expect(sheet.getByText(/97\.5%/)).toHaveCount(0)
     await primary.click()
     // No second press: the passkey made the account, the name and the link
     // were kept by it, and the article was published once.
@@ -507,6 +513,26 @@ test.describe('a writer publishes with a passkey, with real sign-up', () => {
     await expect(
       sheet.getByRole('button', { name: /turn on tips/i })
     ).toHaveCount(0)
+    // The Published card: the address and the share actions first, then
+    // tips, then the way to the article.
+    const text = await sheet.innerText()
+    const at = (words: string) => {
+      const i = text.indexOf(words)
+      expect(i, words).toBeGreaterThanOrEqual(0)
+      return i
+    }
+    const tipsLine = [
+      'Tips are not on for passkey accounts yet.',
+      'Tips are not available on Quilltip right now.',
+    ].find((words) => text.includes(words))
+    expect(tipsLine, 'a tips line').toBeDefined()
+    const order = [
+      at(`/${handle}/`),
+      at('Copy link'),
+      at(tipsLine!),
+      at('Go to your article'),
+    ]
+    expect(order).toEqual([...order].sort((a, b) => a - b))
     expect((await myPasskey(page))?.account).not.toBeNull()
     await page.waitForTimeout(600)
     await sheet.getByRole('button', { name: 'Go to your article' }).click()

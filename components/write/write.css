@@ -745,10 +745,6 @@
     font-size: var(--qt-text-ui-s);
     color: var(--qt-ink-2);
   }
-  .qt-write-card__mark {
-    font-weight: var(--qt-weight-ui-strong);
-    color: var(--qt-ink);
-  }
   .qt-write-card__link {
     min-width: 0;
     overflow-wrap: anywhere;
