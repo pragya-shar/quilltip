@@ -619,6 +619,23 @@ describe('turning tips on with a passkey', () => {
     await new Promise((r) => setTimeout(r, 20))
     expect(limited.prepare).toHaveBeenCalledTimes(1)
     expect(limited.a.get).not.toHaveBeenCalled()
+
+    // Two other articles' requests are open: said apart from the hour limits.
+    const waiting = await world()
+    waiting.prepare.mockRejectedValueOnce(
+      Object.assign(new Error('SPONSOR_RATE_LIMITED'), {
+        data: {
+          code: 'SPONSOR_RATE_LIMITED',
+          message:
+            'Too many registrations waiting for a signature. Try again in 5 min.',
+        },
+      })
+    )
+    waiting.tips.show(published)
+    await reach(waiting, 'waiting')
+    await new Promise((r) => setTimeout(r, 20))
+    expect(waiting.prepare).toHaveBeenCalledTimes(1)
+    expect(waiting.a.get).not.toHaveBeenCalled()
   })
 
   it('shows of the same version ask for no second request', async () => {

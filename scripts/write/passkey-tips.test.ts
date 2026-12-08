@@ -191,7 +191,12 @@ describe('turning tips on', () => {
       action: null,
       busy: false,
     })
-    for (const words of [W.budget, W.limited]) {
+    expect(by('waiting')).toEqual({
+      words: W.waiting,
+      action: null,
+      busy: false,
+    })
+    for (const words of [W.budget, W.limited, W.waiting]) {
       expect(words).toMatch(/published/)
       expect(words).not.toMatch(/97\.5%|keep/)
     }

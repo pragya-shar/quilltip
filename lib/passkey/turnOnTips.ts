@@ -63,6 +63,9 @@ export type TurnOnTipsState =
   | 'budget'
   /** This writer asked too often for now: try again later. */
   | 'limited'
+  /** Two of this writer's other requests are open (prepared, not yet
+   * signed or ended): try again once they end. */
+  | 'waiting'
 
 /** The article as the page shows it, published. */
 export type TipsArticle = {
@@ -139,6 +142,17 @@ export function serverCode(error: unknown): string | null {
   const e = error as { data?: { code?: unknown }; code?: unknown } | null
   const code = e?.data?.code ?? e?.code
   return typeof code === 'string' ? code : null
+}
+
+/**
+ * The per-writer limit on open requests: the server refuses with
+ * `SPONSOR_RATE_LIMITED`, as for its other limits, and names the open
+ * requests in its message.
+ */
+export function openRequestsFull(error: unknown): boolean {
+  const message = (error as { data?: { message?: unknown } } | null)?.data
+    ?.message
+  return typeof message === 'string' && /waiting for a signature/i.test(message)
 }
 
 /** How long the network has to confirm a sent registration. */
@@ -294,7 +308,8 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
         // An earlier send for this article may still land.
         else if (code === 'REGISTRATION_PENDING') awaitConfirmation()
         else if (code === 'SPONSOR_BUDGET_REACHED') set('budget')
-        else if (code === 'SPONSOR_RATE_LIMITED') set('limited')
+        else if (code === 'SPONSOR_RATE_LIMITED')
+          set(openRequestsFull(error) ? 'waiting' : 'limited')
         else set('failed')
         return
       }

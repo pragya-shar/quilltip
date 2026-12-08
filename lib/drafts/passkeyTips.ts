@@ -35,6 +35,8 @@ export type TurnOnTipsState =
   | 'budget'
   /** Too many tries for now. */
   | 'limited'
+  /** Two other articles' requests are open. */
+  | 'waiting'
 
 /** Whether a writer's passkey can be made, and tips turned on with it, on
  * this deployment (Convex settings; undefined while loading). */
@@ -79,6 +81,8 @@ export const PASSKEY_TIPS_WORDS = {
     'Quilltip has turned on tips for as many articles as it can today. Try again tomorrow. Your article stays published.',
   limited:
     'Too many tries for now, so nothing was approved. Try again later. Your article stays published.',
+  waiting:
+    'Two other articles are waiting for your passkey, so nothing was approved. Try again in a few minutes. Your article stays published.',
 } as const
 
 /** The configured network is slower than usual. */
@@ -204,5 +208,7 @@ export function passkeyTipsView(input: {
       return { words: PASSKEY_TIPS_WORDS.budget, action: null, busy: false }
     case 'limited':
       return { words: PASSKEY_TIPS_WORDS.limited, action: null, busy: false }
+    case 'waiting':
+      return { words: PASSKEY_TIPS_WORDS.waiting, action: null, busy: false }
   }
 }
