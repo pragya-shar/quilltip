@@ -419,29 +419,33 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
                   {passkey.note ?? PASSKEY_PUBLISH_WORDS.busy}
                 </p>
               ) : null}
-              <Button
-                type="button"
-                variant="primary"
-                size="l"
-                block
-                // While the passkey's code and challenge load.
-                loading={passkey.busy}
-                unavailable={
-                  notReady ??
-                  (passkey.limited ? PASSKEY_PUBLISH_WORDS.busy : undefined)
-                }
-                onClick={createWithPasskey}
-              >
-                {passkey.lost
-                  ? PASSKEY_PUBLISH_WORDS.sendAgain
-                  : PASSKEY_PUBLISH_WORDS.primary}
-              </Button>
+              {/* Once the lost answer cannot be sent again, no tap here can
+                  publish: I have an account leads instead. */}
+              {passkey.spent ? null : (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="l"
+                  block
+                  // While the passkey's code and challenge load.
+                  loading={passkey.busy}
+                  unavailable={
+                    notReady ??
+                    (passkey.limited ? PASSKEY_PUBLISH_WORDS.busy : undefined)
+                  }
+                  onClick={createWithPasskey}
+                >
+                  {passkey.resend
+                    ? PASSKEY_PUBLISH_WORDS.sendAgain
+                    : PASSKEY_PUBLISH_WORDS.primary}
+                </Button>
+              )}
             </>
           )}
           {publish.signIn ? (
             <Button
               type="button"
-              variant="quiet"
+              variant={passkey.spent ? 'primary' : 'quiet'}
               size="l"
               block
               onClick={() => publish.signIn?.(null)}
@@ -464,6 +468,9 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
               >
                 {PASSKEY_PUBLISH_WORDS.email}
               </Button>
+              <p className="qt-write-publish__note">
+                {PASSKEY_PUBLISH_WORDS.emailNoTips}
+              </p>
             </>
           ) : null}
           {/* The reason, under the buttons, in room kept for two lines

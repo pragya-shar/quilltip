@@ -224,8 +224,8 @@ const CHECKING = 'Checking that tips are on. This can take a minute.'
 const REVIEW =
   'Quilltip is checking this request. Tips stay off until it is done.'
 const KEEP = `You keep ${WRITER_SHARE} of every tip.`
-/** The Tips row while signed out: whether tips work here, and for this
- * writer, is known only with an account, so no share is promised yet. */
+/** The Tips row while signed out, where no share can be promised yet
+ * (lib/drafts/tipsRow.ts says when it can). */
 export const SIGNED_OUT_TIPS = 'Shown once you are signed in'
 /** Where this deployment cannot register articles for tips: before
  * publishing (the Tips row) and after (no promise, no date, no share). */
@@ -237,6 +237,10 @@ export const TIPS_NOT_HERE_STEP =
 export const NEEDS_ADDRESS = 'Need an address for your earnings'
 export const NEEDS_ADDRESS_STEP =
   'Tips need a Stellar testnet address for your earnings, and it cannot be added here yet. Your article is published and reads as usual.'
+/** A writer who signed in with email and has no wallet: plain words, as
+ * there is no step for them yet. */
+export const EMAIL_NO_TIPS_STEP =
+  'Tips are not available for email sign-in yet. Your article is published and reads as usual.'
 /** Under Turn on tips, once, quiet: the one testnet line of the sheet. */
 export const TESTNET_FOOT = 'Stellar testnet. No cash value.'
 /** The step's code for a writer whose browser has no wallet that works on
@@ -288,6 +292,9 @@ export function tipsStepView(input: {
   address: string | null
   /** The network's name (`stellarNetworkName`). */
   network?: string
+  /** The writer has no wallet at all (`walletLink.getMyWalletLink`
+   * 'none'): an email sign-in. */
+  noWallet?: boolean
 }): StepView {
   const { recorded, phase, result } = input
   const network = input.network ?? stellarNetworkName()
@@ -335,7 +342,9 @@ export function tipsStepView(input: {
           : 'Tips for this article are paused. They go to an address that is no longer your confirmed address for earnings, and it cannot be confirmed here yet.',
       })
     case 'no-address':
-      return view({ words: NEEDS_ADDRESS_STEP })
+      return view({
+        words: input.noWallet ? EMAIL_NO_TIPS_STEP : NEEDS_ADDRESS_STEP,
+      })
     case 'review':
       return view({ words: REVIEW })
     case 'confirming':

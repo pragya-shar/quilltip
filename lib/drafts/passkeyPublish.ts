@@ -13,6 +13,8 @@ import type { LoaderState } from '@/lib/passkey/loader'
 export const PASSKEY_PUBLISH_WORDS = {
   primary: 'Create a passkey and publish',
   email: 'Use email instead',
+  /** Under "Use email instead": what the email way gives up for now. */
+  emailNoTips: 'With email, your article publishes without tips for now.',
   fine: 'A passkey is your face, fingerprint or screen lock. No password.',
   cancelled:
     'No passkey was made. Nothing was published. Your draft is still here.',

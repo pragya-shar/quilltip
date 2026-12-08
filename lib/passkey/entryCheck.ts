@@ -81,7 +81,7 @@ export type EntryCheck =
       /**
        * The entry's signature payload: sha256 of its `HashIdPreimage` on the
        * build's network. The account's own digest is built on it
-       * (`lib/balance/passkeySigner.ts`).
+       * (`lib/passkey/approve.ts`).
        */
       digest: Uint8Array
       /** Invocations the entry authorizes (root and nested), one rule id each. */
@@ -123,7 +123,7 @@ export const ENTRY_REFUSED_MESSAGE = 'Nothing was approved.'
  * (C…), as the signed-in page knows it. `expiration` is the ledger up to
  * which the signature will be valid, as prepared, and bounded by
  * `maxExpiration`, which the signer computes from the page's own ledger
- * reading (`lib/balance/passkeySigner.ts`). A bound that is not a positive
+ * reading (`lib/passkey/approve.ts`). A bound that is not a positive
  * integer (a missing clock gives NaN) refuses the entry.
  */
 export function checkEntryToSign(

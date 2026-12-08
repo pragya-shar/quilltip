@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   PASSKEY_TIPS_NOT_YET,
+  deskSaysShare,
   tipsRowWords,
   type TipsRowInput,
 } from '@/lib/drafts/tipsRow'
@@ -16,7 +17,8 @@ import {
   type RegistrationState,
 } from '@/lib/drafts/tipsRegistrar'
 
-const KEEP = 'You keep 97.5% of every tip.'
+/** On the passkey path the share is said with its network. */
+const KEEP = 'You keep 97.5% of every tip. Stellar testnet. No cash value.'
 const OFF_KEEP = `Off until you turn them on, right after publishing. ${KEEP}`
 
 const REGISTRATIONS: Record<string, RegistrationState | null | undefined> = {
@@ -39,11 +41,14 @@ const STAGES = [
 const TURN_ON = [undefined, false, true] as const
 const ADDRESS = [undefined, false, true] as const
 const OFFER = [undefined, false, true] as const
+const CLOSED = [undefined, false, true] as const
 
 /** The rule, written out once more as a table, case by case. */
 function expected(i: TipsRowInput, registrationName: string): string | null {
   if (i.signedOut)
-    return i.passkeyOffer === true && i.passkeyTurnOnTips === true
+    return i.passkeyOffer === true &&
+      i.passkeyTurnOnTips === true &&
+      i.passkeyClosed === false
       ? KEEP
       : SIGNED_OUT_TIPS
   if (i.passkey === undefined) return null
@@ -61,7 +66,9 @@ function expected(i: TipsRowInput, registrationName: string): string | null {
     case 'registered':
       return `On. ${KEEP}`
   }
-  if (i.passkeyTurnOnTips === undefined) return null
+  if (i.passkeyClosed) return TIPS_NOT_HERE
+  if (i.passkeyTurnOnTips === undefined || i.passkeyClosed === undefined)
+    return null
   return i.passkeyTurnOnTips ? OFF_KEEP : PASSKEY_TIPS_NOT_YET
 }
 
@@ -73,36 +80,51 @@ describe('tipsRowWords', () => {
         for (const [name, registration] of Object.entries(REGISTRATIONS))
           for (const passkeyTurnOnTips of TURN_ON)
             for (const addressConfirmed of ADDRESS)
-              for (const passkeyOffer of OFFER) {
-                const input: TipsRowInput = {
-                  signedOut,
-                  passkeyOffer,
-                  passkey,
-                  registration,
-                  addressConfirmed,
-                  passkeyTurnOnTips,
+              for (const passkeyOffer of OFFER)
+                for (const passkeyClosed of CLOSED) {
+                  const input: TipsRowInput = {
+                    signedOut,
+                    passkeyOffer,
+                    passkeyClosed,
+                    passkey,
+                    registration,
+                    addressConfirmed,
+                    passkeyTurnOnTips,
+                  }
+                  const words = tipsRowWords(input)
+                  expect(words, JSON.stringify(input)).toBe(
+                    expected(input, name)
+                  )
+                  // Never a share beside "not available", never on a sheet
+                  // that leads with email, and never for a passkey writer
+                  // who cannot turn tips on here.
+                  if (registration?.state === 'unavailable' && !signedOut)
+                    expect(words ?? '').not.toMatch(/97\.5%/)
+                  if (signedOut && passkeyOffer !== true)
+                    expect(words ?? '').not.toMatch(/97\.5%/)
+                  if (
+                    !signedOut &&
+                    (passkey === 'setting-up' ||
+                      passkey === 'ready' ||
+                      passkey === 'failed') &&
+                    passkeyTurnOnTips !== true &&
+                    registration?.state !== 'registered'
+                  )
+                    expect(words ?? '').not.toMatch(/97\.5%/)
+                  // A page that cannot sign, or has not checked yet,
+                  // promises no share before tips are on.
+                  if (
+                    passkeyClosed !== false &&
+                    (signedOut ||
+                      passkey === 'setting-up' ||
+                      passkey === 'ready' ||
+                      passkey === 'failed') &&
+                    registration?.state !== 'registered'
+                  )
+                    expect(words ?? '').not.toMatch(/97\.5%/)
+                  cases++
                 }
-                const words = tipsRowWords(input)
-                expect(words, JSON.stringify(input)).toBe(expected(input, name))
-                // Never a share beside "not available", never on a sheet
-                // that leads with email, and never for a passkey writer
-                // who cannot turn tips on here.
-                if (registration?.state === 'unavailable' && !signedOut)
-                  expect(words ?? '').not.toMatch(/97\.5%/)
-                if (signedOut && passkeyOffer !== true)
-                  expect(words ?? '').not.toMatch(/97\.5%/)
-                if (
-                  !signedOut &&
-                  (passkey === 'setting-up' ||
-                    passkey === 'ready' ||
-                    passkey === 'failed') &&
-                  passkeyTurnOnTips !== true &&
-                  registration?.state !== 'registered'
-                )
-                  expect(words ?? '').not.toMatch(/97\.5%/)
-                cases++
-              }
-    expect(cases).toBe(2 * 6 * 7 * 3 * 3 * 3)
+    expect(cases).toBe(2 * 6 * 7 * 3 * 3 * 3 * 3)
   })
 
   it('signed out: the share only where the passkey leads and can turn tips on', () => {
@@ -112,6 +134,7 @@ describe('tipsRowWords', () => {
     ) =>
       tipsRowWords({
         signedOut: true,
+        passkeyClosed: false,
         passkeyOffer,
         passkey: undefined,
         registration: undefined,
@@ -133,6 +156,7 @@ describe('tipsRowWords', () => {
       expect(
         tipsRowWords({
           signedOut: false,
+          passkeyClosed: false,
           passkeyOffer: undefined,
           passkey: 'ready',
           registration: REGISTRATIONS.unavailable,
@@ -141,5 +165,83 @@ describe('tipsRowWords', () => {
         })
       ).toBe(TIPS_NOT_HERE)
     expect(PASSKEY_TIPS_NOT_YET).not.toMatch(/%|keep/i)
+  })
+})
+
+describe('deskSaysShare', () => {
+  const on = { registration: true, turnOnTips: true }
+  it('every state: only where this person can turn tips on with a passkey', () => {
+    const avail = [
+      undefined,
+      { registration: false, turnOnTips: false },
+      { registration: true, turnOnTips: false },
+      { registration: false, turnOnTips: true },
+      on,
+    ]
+    let cases = 0
+    for (const signedOut of [true, false])
+      for (const passkeysHere of [true, false])
+        for (const passkey of STAGES)
+          for (const availability of avail)
+            for (const passkeyClosed of CLOSED) {
+              const says = deskSaysShare({
+                signedOut,
+                passkeysHere,
+                passkey,
+                availability,
+                passkeyClosed,
+              })
+              const want =
+                availability?.turnOnTips === true &&
+                passkeyClosed === false &&
+                (signedOut
+                  ? passkeysHere && availability.registration
+                  : passkey === 'setting-up' ||
+                    passkey === 'ready' ||
+                    passkey === 'failed')
+              expect(
+                says,
+                JSON.stringify({
+                  signedOut,
+                  passkeysHere,
+                  passkey,
+                  availability,
+                  passkeyClosed,
+                })
+              ).toBe(want)
+              cases++
+            }
+    expect(cases).toBe(2 * 2 * 6 * 5 * 3)
+  })
+
+  it('never for a writer with another account, nor where nothing can be signed', () => {
+    for (const passkey of ['none', 'wallet', undefined] as const)
+      expect(
+        deskSaysShare({
+          signedOut: false,
+          passkeysHere: true,
+          passkey,
+          availability: on,
+          passkeyClosed: false,
+        })
+      ).toBe(false)
+    expect(
+      deskSaysShare({
+        signedOut: true,
+        passkeysHere: true,
+        passkey: undefined,
+        availability: on,
+        passkeyClosed: true,
+      })
+    ).toBe(false)
+    expect(
+      deskSaysShare({
+        signedOut: true,
+        passkeysHere: false,
+        passkey: undefined,
+        availability: on,
+        passkeyClosed: false,
+      })
+    ).toBe(false)
   })
 })

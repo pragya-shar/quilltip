@@ -33,6 +33,7 @@ import { firstFullSentence } from '@/lib/drafts/shareLine'
 import { tipsRowWords } from '@/lib/drafts/tipsRow'
 import {
   useMyPasskeyAccount,
+  usePasskeyTipsClosed,
   useWriterPasskeyAvailability,
 } from '@/hooks/write/passkeyTips'
 import type { PasskeyPublishHooks } from '@/hooks/write/usePasskeyPublish'
@@ -137,6 +138,7 @@ export function usePublish(props: PublishProps) {
   // (lib/drafts/tipsRow.ts).
   const passkey = useMyPasskeyAccount()
   const availability = useWriterPasskeyAvailability()
+  const passkeyClosed = usePasskeyTipsClosed()
   const tipsInput = {
     signedOut,
     passkey: passkey.stage,
@@ -144,6 +146,7 @@ export function usePublish(props: PublishProps) {
     addressConfirmed:
       link === undefined ? undefined : link?.state === 'verified',
     passkeyTurnOnTips: availability?.turnOnTips,
+    passkeyClosed,
   }
   /** The Tips row, given whether the sheet leads with the passkey (known
    * to the sheet; it matters only signed out). */

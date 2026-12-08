@@ -146,6 +146,18 @@ describe('forbiddenText', () => {
       ])
     ).toEqual(['IndexedDB access: a.js'])
   })
+
+  it("flags convex/react's connection-state hook, kept in every route's Convex chunk", () => {
+    expect(
+      forbiddenText([
+        {
+          file: 'c.js',
+          contents:
+            'throw Error("Could not find Convex client! `useConvexConnectionState` must be used")',
+        },
+      ])
+    ).toEqual(["convex/react's useConvexConnectionState: c.js"])
+  })
 })
 
 describe('budgets', () => {
