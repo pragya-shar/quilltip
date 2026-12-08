@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement as h, Suspense } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { renderToString } from 'react-dom/server'
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { tipIntent } from '@/lib/auth/intent'
@@ -16,6 +17,7 @@ import {
   type Prepared,
 } from '@/components/newcomer/services'
 import { pageFlow, resetPageFlow } from '@/components/newcomer/pageFlow'
+import { PREPARED_MAX_MS } from '@/components/newcomer/flow'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -390,6 +392,70 @@ describe('true words on every view', () => {
     )
     expect(buttons(el)).toContain('Get $5 and tip $1')
     expect(text(el)).not.toContain('passkey')
+  })
+
+  it('a signed-in start before its offer answers: no passkey words, and nothing to press', async () => {
+    answer.prepare = () => new Promise<Prepared>(() => {})
+    const el = await show(100, { signedIn: true })
+    expect(text(el)).not.toContain('passkey')
+    expect(buttons(el).filter((b) => /tip \$1/.test(b ?? ''))).toEqual([])
+  })
+
+  it('a signed-in start waiting for its offer says it is busy', async () => {
+    answer.prepare = () => new Promise<Prepared>(() => {})
+    const el = await show(100, { signedIn: true })
+    expect(el.querySelector('.qt-skeleton')).not.toBeNull()
+    expect(
+      el.querySelector('.qt-newcomer__actions')?.getAttribute('aria-busy')
+    ).toBe('true')
+  })
+
+  it('a signed-in start, before the flow opens it: no passkey words from its first paint', () => {
+    // The render before the flow's open effect (no effects on the server).
+    const html = renderToString(
+      h(FirstTip, {
+        props: { intent: intentOf(100), signedIn: true },
+        close: vi.fn(),
+      })
+    )
+    expect(html).not.toContain('passkey')
+    expect(html).toContain('qt-skeleton')
+  })
+
+  it('a signed-in start whose offer aged and could not be asked again: a pressable Try again that sends nothing', async () => {
+    const grants = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
+    answer.grantGift = grants
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+      shouldAdvanceTime: true,
+    })
+    try {
+      const el = await show(100, { signedIn: true })
+      expect(buttons(el)).toContain('Get $5 and tip $1')
+      // The offer is dropped at its age, and asked for again: no answer.
+      answer.prepare = async () => {
+        throw new NewcomerError('network')
+      }
+      await act(async () => {
+        vi.advanceTimersByTime(PREPARED_MAX_MS + 1)
+      })
+      await settle()
+      expect(el.querySelector('.qt-skeleton')).toBeNull()
+      const retry = [...el.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Try again'
+      )
+      expect(retry, buttons(el).join(' | ')).toBeDefined()
+      expect(retry!.disabled).toBe(false)
+      // Its press asks again and sends nothing; the offer then names the
+      // gift once more.
+      answer.prepare = defaults.prepare
+      await act(async () => retry!.click())
+      await settle()
+      expect(grants).not.toHaveBeenCalled()
+      expect(buttons(el)).toContain('Get $5 and tip $1')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('after a reload left the account without its grant: the signed-in start asks the grant once, opens no passkey prompt, and readies the tip', async () => {
