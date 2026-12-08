@@ -130,7 +130,7 @@ type TipBarProps = {
   away?: boolean
   /** A newcomer's first tip (components/read/firstTipKit.tsx): passed by the
    * article view only, so no other page loads any of it. */
-  newcomerKit?: { useBar: UseFirstTipBar }
+  newcomerKit?: { useBar: UseFirstTipBar } | null
   /**
    * The article's state is not known now (its live read failed): no new
    * tip is offered. A tip already on its way keeps its own phase.

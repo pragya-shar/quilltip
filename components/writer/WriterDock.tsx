@@ -28,7 +28,7 @@ function useFirstTipKit(): Kit | null | undefined {
   useEffect(() => {
     if (process.env.NEXT_PUBLIC_FIRST_TIP !== 'passkey') return
     import('@/components/read/firstTipKit').then(
-      (module) => setKit(() => module.firstTipKit ?? null),
+      (module) => setKit(() => module.firstTipKit as Kit),
       () => setKit(null)
     )
   }, [])
@@ -69,7 +69,7 @@ export function WriterDock({
       article={article}
       tip={tip}
       lines={false}
-      newcomerKit={kit ?? undefined}
+      newcomerKit={kit}
       note={
         <>
           Goes to{' '}
