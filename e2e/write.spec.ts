@@ -3554,7 +3554,7 @@ test.describe('a newcomer publishes with one press', () => {
     page,
   }) => {
     await page.setViewportSize({ width: 375, height: 812 })
-    await page.addInitScript(webAuthnAsFunction)
+    await page.addInitScript(passkeysOffered)
     await control('/__passkey?registration=1')
     // Passkey writers can turn tips on on this deployment, but this build
     // names no verifier, or another than the account's own.
@@ -3577,7 +3577,7 @@ test.describe('a newcomer publishes with one press', () => {
     page,
   }) => {
     await page.setViewportSize({ width: 375, height: 812 })
-    await page.addInitScript(webAuthnAsFunction)
+    await page.addInitScript(passkeysOffered)
     // This tab kept a passkey whose answer was lost before the reload.
     await page.addInitScript(() => {
       const at = Date.now()
