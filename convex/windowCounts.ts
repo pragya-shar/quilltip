@@ -1,21 +1,41 @@
 /**
  * What an operator reads during a testnet window, in one call and with no
- * export (internal): `npx convex run windowCounts:read '{}'`.
+ * export (internal): `npx convex run windowCounts:read '{}'`. One optional
+ * argument, `scheduled`, sets how many of the newest scheduled-job rows to
+ * read (default `SCHEDULED_READ`, clamped to whole numbers from 0 to
+ * `SCHEDULED_READ_MAX`).
  *
  * It returns counts, stages, statuses, booleans, readiness causes, function
  * names and stroop totals only: no address, key, id, amount of one row, or
  * argument of a scheduled job. Each count reads at most `LIMIT + 1` rows and
  * says when it stopped there. The whole read stays under `MAX_READS`
  * documents, well below a function's document-read limit (16,384), so it
- * answers on a busy day too.
+ * answers on a busy day too. The scheduled-jobs table is read separately and
+ * kept small: see `SCHEDULED_READ`.
  */
+import { v } from 'convex/values'
 import { internalQuery, type QueryCtx } from './_generated/server'
 import { daySpent, utcDay } from './sponsorStore'
 
 /** Rows read per index range, plus one to tell a capped count. */
 export const LIMIT = 400
-/** The newest scheduled jobs read; older ones are not counted. */
-export const SCHEDULED_READ = 2000
+/**
+ * The newest scheduled jobs read by default; older ones are not counted. When
+ * the table holds as many rows as were read, `scheduled.complete` is false and
+ * `scheduled.open` covers only the newest rows read. A system-table
+ * read costs more than a document read: 2,000 rows took 16 to 17 s on a busy
+ * backend and then timed out ("too many system operations"). The table has no
+ * documented index by state, so the read stays short instead.
+ */
+export const SCHEDULED_READ = 100
+/** The most scheduled jobs one read may ask for. */
+export const SCHEDULED_READ_MAX = 200
+
+/** A caller's `scheduled` as a whole number from 0 to `SCHEDULED_READ_MAX`. */
+export function scheduledToRead(asked: number | undefined): number {
+  if (asked === undefined || Number.isNaN(asked)) return SCHEDULED_READ
+  return Math.min(SCHEDULED_READ_MAX, Math.max(0, Math.floor(asked)))
+}
 
 export const STAGES = [
   'pending',
@@ -39,7 +59,7 @@ const SINGLE_ROWS = 4
 /** The most documents one read touches. */
 export const MAX_READS =
   (STAGES.length + CALL_STATUSES.length + GRANT_STATUSES.length) * (LIMIT + 1) +
-  SCHEDULED_READ +
+  SCHEDULED_READ_MAX +
   SINGLE_ROWS
 
 type Count = { count: number; capped: boolean }
@@ -65,8 +85,8 @@ async function readiness(ctx: QueryCtx, service: string) {
 }
 
 export const read = internalQuery({
-  args: {},
-  handler: async (ctx) => {
+  args: { scheduled: v.optional(v.number()) },
+  handler: async (ctx, args) => {
     const now = Date.now()
     const day = utcDay(now)
 
@@ -129,10 +149,14 @@ export const read = internalQuery({
       .unique()
 
     // Jobs waiting or running, by function name only.
-    const jobs = await ctx.db.system
-      .query('_scheduled_functions')
-      .order('desc')
-      .take(SCHEDULED_READ)
+    const toRead = scheduledToRead(args.scheduled)
+    const jobs =
+      toRead === 0
+        ? []
+        : await ctx.db.system
+            .query('_scheduled_functions')
+            .order('desc')
+            .take(toRead)
     const scheduled: Record<string, number> = {}
     for (const job of jobs) {
       const kind = job.state.kind
@@ -160,7 +184,7 @@ export const read = internalQuery({
       scheduled: {
         open: scheduled,
         read: jobs.length,
-        complete: jobs.length < SCHEDULED_READ,
+        complete: toRead > 0 && jobs.length < toRead,
       },
     }
   },

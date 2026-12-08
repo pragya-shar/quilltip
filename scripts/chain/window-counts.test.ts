@@ -18,7 +18,9 @@ import {
   LIMIT,
   MAX_READS,
   SCHEDULED_READ,
+  SCHEDULED_READ_MAX,
   STAGES,
+  scheduledToRead,
 } from '../../convex/windowCounts'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
@@ -92,12 +94,33 @@ const FUNCTION_READ_LIMIT = 16_384
 
 describe('the worst case of one read', () => {
   it('stays well under the document-read limit', () => {
-    // 14 index ranges of LIMIT + 1 rows, the newest jobs, and four single
+    // 14 index ranges of LIMIT + 1 rows, the most jobs a caller may ask for,
+    // and four single
     // rows; the committed total reuses rows already read.
     const ranges = STAGES.length + CALL_STATUSES.length + GRANT_STATUSES.length
     expect(ranges).toBe(14)
-    expect(MAX_READS).toBe(ranges * (LIMIT + 1) + SCHEDULED_READ + 4)
+    expect(MAX_READS).toBe(ranges * (LIMIT + 1) + SCHEDULED_READ_MAX + 4)
     expect(MAX_READS).toBeLessThanOrEqual(FUNCTION_READ_LIMIT / 2)
+  })
+
+  it('keeps the scheduled-jobs read short', () => {
+    // 2,000 system rows timed out on a busy backend: 100 by default, 200 at most.
+    expect(SCHEDULED_READ).toBe(100)
+    expect(SCHEDULED_READ_MAX).toBe(200)
+    expect(MAX_READS).toBe(14 * (LIMIT + 1) + 200 + 4)
+  })
+
+  it('clamps the asked number to whole numbers from 0 to the ceiling', () => {
+    expect(scheduledToRead(undefined)).toBe(100)
+    expect(scheduledToRead(Number.NaN)).toBe(100)
+    expect(scheduledToRead(0)).toBe(0)
+    expect(scheduledToRead(-5)).toBe(0)
+    expect(scheduledToRead(-Infinity)).toBe(0)
+    expect(scheduledToRead(7.9)).toBe(7)
+    expect(scheduledToRead(200)).toBe(200)
+    expect(scheduledToRead(201)).toBe(200)
+    expect(scheduledToRead(2000)).toBe(200)
+    expect(scheduledToRead(Infinity)).toBe(200)
   })
 })
 
@@ -216,5 +239,53 @@ describe('windowCounts:read', () => {
     expect(text).not.toContain(READER)
     expect(text).not.toContain('f'.repeat(64))
     expect(text).not.toMatch(/"_id"|requestId|userId|@example\.test/)
+  })
+
+  describe('the scheduled-jobs read', () => {
+    async function jobs(n: number) {
+      const t = convexTest(schema, modules)
+      await t.run(async (ctx) => {
+        for (let i = 0; i < n; i++)
+          await ctx.scheduler.runAfter(
+            60_000,
+            internal.passkeys.pruneChallenges,
+            {}
+          )
+      })
+      return t
+    }
+    const open = (r: { scheduled: { open: Record<string, number> } }) =>
+      Object.values(r.scheduled.open)
+
+    it('reads the newest SCHEDULED_READ jobs by default, and says it stopped', async () => {
+      const t = await jobs(SCHEDULED_READ + 5)
+      const r = await t.query(internal.windowCounts.read, {})
+      expect(r.scheduled.read).toBe(SCHEDULED_READ)
+      expect(r.scheduled.complete).toBe(false)
+      expect(open(r)).toEqual([SCHEDULED_READ])
+    })
+
+    it('reads all jobs when fewer exist than asked for', async () => {
+      const t = await jobs(3)
+      const r = await t.query(internal.windowCounts.read, { scheduled: 10 })
+      expect(r.scheduled).toMatchObject({ read: 3, complete: true })
+      expect(open(r)).toEqual([3])
+    })
+
+    it('never reads more than SCHEDULED_READ_MAX jobs', async () => {
+      const t = await jobs(SCHEDULED_READ_MAX + 5)
+      const r = await t.query(internal.windowCounts.read, { scheduled: 2000 })
+      expect(r.scheduled.read).toBe(SCHEDULED_READ_MAX)
+      expect(r.scheduled.complete).toBe(false)
+      expect(open(r)).toEqual([SCHEDULED_READ_MAX])
+    })
+
+    it('reads none at 0 or below', async () => {
+      const t = await jobs(3)
+      for (const scheduled of [0, -1]) {
+        const r = await t.query(internal.windowCounts.read, { scheduled })
+        expect(r.scheduled).toEqual({ open: {}, read: 0, complete: false })
+      }
+    })
   })
 })
