@@ -29,6 +29,14 @@ test('with no script, /pocket asks to sign in and shows no figures', async ({
   await expect(
     page.locator('main [data-session-switch] > [data-when="held"]')
   ).toBeHidden()
+  // The testnet line is in the server HTML, said once.
+  await expect(prompt.locator('.qt-testnet')).toHaveText(
+    'Quilltip runs on Stellar testnet. Tips have no cash value.'
+  )
+  await expect(page.locator('.qt-testnet:visible')).toHaveCount(1)
+  await expect(
+    page.getByText(/Stellar testnet\.? .*no cash value/i)
+  ).toBeVisible()
   await expect(
     page.locator('.qt-skeleton:visible, [data-skeleton]:visible')
   ).toHaveCount(0)

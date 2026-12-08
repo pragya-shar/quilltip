@@ -390,6 +390,11 @@ test.describe('who is here', () => {
       '/login?returnTo=%2Fpocket'
     )
     expect(await root.textContent()).not.toMatch(/\$\s?\d/)
+    // The testnet line, once on the screen.
+    await expect(root.locator('.qt-testnet')).toHaveText(
+      'Quilltip runs on Stellar testnet. Tips have no cash value.'
+    )
+    await expect(page.locator('.qt-testnet:visible')).toHaveCount(1)
   })
 
   test('signed out with a session that ended, one prompt asks to sign in and shows no money', async ({
@@ -407,6 +412,7 @@ test.describe('who is here', () => {
     await expect(root).not.toContainText('Ready to tip')
     await expect(root).not.toContainText('Activity')
     expect(await root.textContent()).not.toMatch(/\$\s?\d/)
+    await expect(page.locator('.qt-testnet:visible')).toHaveCount(1)
   })
 })
 
