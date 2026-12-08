@@ -184,6 +184,7 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import {
+  OPEN_REGISTRATIONS_PER_USER,
   PER_USER_PER_DAY,
   PER_USER_PER_HOUR,
   REGISTER_ARTICLE_FEE_CAP,
@@ -568,8 +569,10 @@ describe('W1: a hostile caller cannot make the sponsor pay for many registration
     const ids = [articleId]
     for (let i = 1; i <= REGISTRATIONS_PER_HOUR; i++)
       ids.push(await addArticle(t, id, { slug: `a${i}` }))
-    for (const a of ids.slice(0, REGISTRATIONS_PER_HOUR))
+    for (const a of ids.slice(0, REGISTRATIONS_PER_HOUR)) {
       expect((await outcome(prepare(as, a))).code).toBe('ALLOWED')
+      await expireOpen(t)
+    }
     const sixth = await outcome(prepare(as, ids[REGISTRATIONS_PER_HOUR]!))
     expect(sixth.code).toBe('SPONSOR_RATE_LIMITED')
   })
@@ -617,6 +620,47 @@ describe('W1: a hostile caller cannot make the sponsor pay for many registration
     expect((await outcome(prepare(as, articleId))).code).toBe(
       'REGISTRATION_PENDING'
     )
+  })
+
+  it('a request in flight refuses a new prepare even when its submission no longer blocks', async () => {
+    const { t, as, articleId } = await setup()
+    node.send = 'throws'
+    await submit(as, await prepared(as, articleId))
+    await t.run(async (ctx) => {
+      for (const s of await ctx.db.query('chainSubmissions').collect())
+        await ctx.db.patch(s._id, { status: 'FAILED' })
+    })
+    expect((await outcome(prepare(as, articleId))).code).toBe(
+      'REGISTRATION_PENDING'
+    )
+  })
+
+  it('a used-up budget refuses before any row, limit or simulation', async () => {
+    const { t, as, articleId } = await setup({
+      env: { SPONSOR_DAILY_BUDGET_STROOPS: '1000000' },
+    })
+    await t.run((ctx) =>
+      ctx.db.insert('sponsorDays', {
+        day: new Date().toISOString().slice(0, 10),
+        spentStroops: '1000000',
+      })
+    )
+    expect((await outcome(prepare(as, articleId))).code).toBe(
+      'SPONSOR_BUDGET_REACHED'
+    )
+    expect(await calls(t)).toEqual([])
+    expect(await t.run((ctx) => ctx.db.query('rateLimits').collect())).toEqual(
+      []
+    )
+    expect(node.simulated.filter((n) => n === 'register_article')).toEqual([])
+  })
+
+  it("the page's arguments are checked for shape before the article is read", async () => {
+    const { as, articleId } = await setup()
+    for (const o of [{ contentHash: 'not-hex' }, { contentVersion: 0 }])
+      expect((await outcome(prepare(as, articleId, o))).code).toBe(
+        'SPONSOR_INVALID'
+      )
   })
 
   it("the day's budget refuses the commitment before anything is signed", async () => {
@@ -992,6 +1036,95 @@ async function fill(t: T, key: string, count: number) {
     await ctx.db.insert('rateLimits', { key, windowStart: Date.now(), count })
   })
 }
+
+/** Every open prepared request runs out, as if its 5 minutes had passed. */
+async function expireOpen(t: T) {
+  await t.run(async (ctx) => {
+    for (const r of await ctx.db.query('sponsoredCalls').collect())
+      if (r.status === 'prepared')
+        await ctx.db.patch(r._id, { expiresAt: Date.now() - 1 })
+  })
+}
+
+describe(`W1: at most ${OPEN_REGISTRATIONS_PER_USER} open registration requests per writer`, () => {
+  async function articles(t: T, id: Id<'users'>, first: Id<'articles'>) {
+    const ids = [first]
+    for (let i = 1; i <= OPEN_REGISTRATIONS_PER_USER; i++)
+      ids.push(await addArticle(t, id, { slug: `open${i}` }))
+    return ids
+  }
+
+  it('refuses one more article before any row, limit or simulation', async () => {
+    const { t, id, as, articleId } = await setup()
+    const ids = await articles(t, id, articleId)
+    for (const a of ids.slice(0, OPEN_REGISTRATIONS_PER_USER))
+      await prepared(as, a)
+    const limits = await t.run((ctx) => ctx.db.query('rateLimits').collect())
+    const r = await outcome(prepare(as, ids[OPEN_REGISTRATIONS_PER_USER]!))
+    expect(r.code).toBe('SPONSOR_RATE_LIMITED')
+    expect(await calls(t)).toHaveLength(OPEN_REGISTRATIONS_PER_USER)
+    expect(await t.run((ctx) => ctx.db.query('rateLimits').collect())).toEqual(
+      limits
+    )
+    expect(node.simulated.filter((n) => n === 'register_article')).toHaveLength(
+      OPEN_REGISTRATIONS_PER_USER
+    )
+  })
+
+  it("an article's own open request does not count: a re-prepare is allowed", async () => {
+    const { t, id, as, articleId } = await setup()
+    const ids = await articles(t, id, articleId)
+    for (const a of ids.slice(0, OPEN_REGISTRATIONS_PER_USER))
+      await prepared(as, a)
+    expect((await outcome(prepare(as, ids[0]!))).code).toBe('ALLOWED')
+    const open = (await calls(t)).filter((r) => r.status === 'prepared')
+    expect(open).toHaveLength(OPEN_REGISTRATIONS_PER_USER)
+  })
+
+  it('an expired or sent request frees its place; one in flight keeps it', async () => {
+    const { t, id, as, articleId } = await setup()
+    const ids = await articles(t, id, articleId)
+    const last = ids[OPEN_REGISTRATIONS_PER_USER]!
+    // One sent, one expired: both free.
+    await submit(as, await prepared(as, ids[0]!))
+    await prepared(as, ids[1]!)
+    await expireOpen(t)
+    expect((await outcome(prepare(as, last))).code).toBe('ALLOWED')
+    // One in flight and one open: full.
+    node.send = 'throws'
+    await submit(as, await prepared(as, ids[1]!))
+    const fourth = await addArticle(t, id, { slug: 'open-last' })
+    expect((await outcome(prepare(as, fourth))).code).toBe(
+      'SPONSOR_RATE_LIMITED'
+    )
+  })
+
+  it("the writer's open balance calls do not count", async () => {
+    const { t, id, as, articleId } = await setup()
+    await t.run(async (ctx) => {
+      const now = Date.now()
+      for (let i = 0; i < OPEN_REGISTRATIONS_PER_USER; i++)
+        await ctx.db.insert('sponsoredCalls', {
+          requestId: `balance-${i}`,
+          userId: id,
+          reader: WRITER,
+          call: 'deposit',
+          amount: '1',
+          key: null,
+          keyId: null,
+          status: 'prepared',
+          entries: [],
+          maxExpiration: 0,
+          feeStroops: '2000100',
+          day: new Date(now).toISOString().slice(0, 10),
+          expiresAt: now + 60_000,
+          createdAt: now,
+          updatedAt: now,
+        })
+    })
+    expect((await outcome(prepare(as, articleId))).code).toBe('ALLOWED')
+  })
+})
 
 describe('W1: each limit refuses on its own', () => {
   const fresh: [string, (id: Id<'users'>) => string, number][] = [

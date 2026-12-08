@@ -9,7 +9,8 @@
  * - `no-price`: the balance is read but no price is known;
  * - `practice`, `practice-spent`, `practice-and-own`: practice money from
  *   Quilltip, as the server sends it, through the money layer's own view
- *   (./practiceSessions).
+ *   (./practiceSessions);
+ * - `writer-zero`: a writer with earnings and no balance to tip with.
  *
  * `role` shows one side only, as the fake's own option does.
  */
@@ -45,6 +46,7 @@ const EXTRAS = [
   'practice',
   'practice-spent',
   'practice-and-own',
+  'writer-zero',
 ] as const
 /** The fake's scenarios that render a signed-in balance, then the extras. */
 export const SCENARIOS = [
@@ -89,8 +91,9 @@ export function scenario(
   role: Role = 'both'
 ): FixtureViews {
   switch (name) {
-    case 'none': {
-      const v = fromFake('empty', now, role)
+    case 'none':
+    case 'writer-zero': {
+      const v = fromFake(name === 'none' ? 'empty' : 'ready', now, role)
       return {
         ...v,
         balance: {

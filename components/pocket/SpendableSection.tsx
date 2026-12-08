@@ -10,6 +10,7 @@ import { warmSheet } from '@/shell/sheets/preload'
 import { ADD_MONEY_SHEET, EXACT_AMOUNT_SHEET } from './sheetIds'
 import { usePocketSource } from '@/lib/pocket/source'
 import { AddMoneyLink } from './money/AddMoneyLink'
+import { QuietAdd } from './QuietAdd'
 import { QuickTipsSection } from './money/QuickTipsSection'
 import type { BalanceView } from '@/lib/pocket/types'
 import { PRICE_PAUSE_BALANCE_WORDS } from '@/lib/payments/pricePause'
@@ -27,17 +28,27 @@ import { PRICE_PAUSE_BALANCE_WORDS } from '@/lib/payments/pricePause'
  * its exact dollars, no token amount, no wallet and no quick tips, since a
  * reader who holds it approves nothing for it. In a balance that also holds
  * the reader's own money, one line says how much of the figure it is.
+ *
+ * `quiet`: a writer whose tip balance is empty, below their earnings. No
+ * figure: one line about adding money, only one that is true for this
+ * account (a passkey account cannot be funded from a wallet), and quick
+ * tips, which hold the control that turns a device's quick tips off.
  */
 export function SpendableSection({
   balance,
   compact,
+  quiet = false,
 }: {
   balance: BalanceView
   /** A writer: the earnings below lead, so this figure is smaller. */
   compact: boolean
+  quiet?: boolean
 }) {
   const source = usePocketSource()
   const addMoney = source.useAddMoney()
+  const usePasskeyAccount = source.usePasskeyAccount ?? walletAccount
+  const passkey = usePasskeyAccount()
+  if (quiet) return <QuietAdd balance={balance} passkey={passkey} />
   const status =
     balance.status === 'loading'
       ? 'loading'
@@ -182,3 +193,6 @@ export function SpendableSection({
     </section>
   )
 }
+
+/** A source that does not say: a wallet account. */
+const walletAccount = () => false
