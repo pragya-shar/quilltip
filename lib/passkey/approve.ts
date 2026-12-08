@@ -278,6 +278,40 @@ export function accountDigest(
   )
 }
 
+// ----- The account's signer -----
+
+/**
+ * sha256 of the account's constructor arguments built with `verifier`, as
+ * lower-case hex: one `External(verifier, publicKey ‖ credentialId)` signer
+ * and no policies. It equals the deploy record's `birthConstructorArgsHash`
+ * exactly when the account's one signer names that verifier and this
+ * passkey, so the page can check the build's verifier against the account
+ * before it signs anything. Null for a malformed key, id or verifier.
+ */
+export function accountBirthHash(
+  credentialId: string,
+  publicKeyHex: string,
+  verifier: string
+): string | null {
+  try {
+    if (!/^[A-Za-z0-9_-]+$/.test(credentialId)) return null
+    const id = base64urlBytes(credentialId)
+    const key = concat([fromHex(publicKeyHex), id])
+    if (key.length !== 65 + id.length || key[0] !== 4) return null
+    const signer = scVec([
+      symbol('External'),
+      contractAddress(verifier),
+      bytes(key),
+    ])
+    const args = scVec([scVec([signer]), scMap([])])
+    return Array.from(sha256(args), (b) =>
+      b.toString(16).padStart(2, '0')
+    ).join('')
+  } catch {
+    return null
+  }
+}
+
 // ----- The signed entry -----
 
 function webAuthnSigData(

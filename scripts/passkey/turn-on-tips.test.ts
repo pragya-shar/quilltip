@@ -432,7 +432,7 @@ describe('turning tips on with a passkey', () => {
     await reach(w, 'ready')
   })
 
-  it('leaves ready and checks again when another version is shown', async () => {
+  it('leaves ready when another version is shown, and prepares it only on a press', async () => {
     const w = await world()
     w.tips.show(published)
     await reach(w, 'ready')
@@ -442,9 +442,13 @@ describe('turning tips on with a passkey', () => {
       title: 'On small tips, again',
     }
     w.tips.show(next)
-    expect(w.tips.state()).toBe('checking')
+    expect(w.tips.state()).toBe('changed')
     w.tips.run()
     expect(w.a.get).not.toHaveBeenCalled()
+    await new Promise((r) => setTimeout(r, 20))
+    // No prepare on a render.
+    expect(w.prepare).toHaveBeenCalledTimes(1)
+    w.tips.retry()
     await reach(w, 'ready')
     expect(w.prepare).toHaveBeenCalledTimes(2)
     expect(w.prepare.mock.calls[1]![0].contentVersion).toBe(2)
@@ -462,7 +466,7 @@ describe('turning tips on with a passkey', () => {
     expect(w.prepare).toHaveBeenCalledTimes(1)
   })
 
-  it('leaves ready before the request runs out of time, and prepares a new one', async () => {
+  it('leaves ready before the request runs out of time, and prepares a new one only on a press', async () => {
     const w = await world()
     // Held for 60 ms past the margins.
     w.maxTimeFromNow(
@@ -473,20 +477,24 @@ describe('turning tips on with a passkey', () => {
     w.tips.show(published)
     await reach(w, 'ready')
     w.maxTimeFromNow(300)
-    await vi.waitFor(() => expect(w.prepare).toHaveBeenCalledTimes(2), {
-      timeout: 3_000,
-      interval: 5,
-    })
+    await reach(w, 'expired')
+    // No prepare on a timer.
+    await new Promise((r) => setTimeout(r, 200))
+    expect(w.prepare).toHaveBeenCalledTimes(1)
+    w.tips.run()
+    expect(w.a.get).not.toHaveBeenCalled()
+    w.tips.retry()
     await reach(w, 'ready')
-    expect(w.states).toContain('checking')
+    expect(w.prepare).toHaveBeenCalledTimes(2)
   })
 
-  it('never holds a request already too close to its end', async () => {
+  it('never holds a request already too close to its end, and asks for no other', async () => {
     const w = await world()
     w.maxTimeFromNow(Math.floor((MIN_REQUEST_TIME_MS + HOLD_MARGIN_MS) / 1000))
     w.tips.show(published)
-    await reach(w, 'failed')
-    expect(w.prepare).toHaveBeenCalledTimes(3)
+    await reach(w, 'expired')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(w.prepare).toHaveBeenCalledTimes(1)
     expect(w.a.get).not.toHaveBeenCalled()
   })
 
@@ -591,6 +599,38 @@ describe('turning tips on with a passkey', () => {
     await reach(refused, 'failed')
   })
 
+  it("the sponsor's day and hour limits: said, and asked for again only on a press", async () => {
+    const refusal = (code: string) =>
+      Object.assign(new Error(code), { data: { code, message: code } })
+    const budget = await world()
+    budget.prepare.mockRejectedValueOnce(refusal('SPONSOR_BUDGET_REACHED'))
+    budget.tips.show(published)
+    await reach(budget, 'budget')
+    budget.tips.run()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(budget.prepare).toHaveBeenCalledTimes(1)
+    expect(budget.a.get).not.toHaveBeenCalled()
+    expect(budget.tips.state()).toBe('budget')
+
+    const limited = await world()
+    limited.prepare.mockRejectedValueOnce(refusal('SPONSOR_RATE_LIMITED'))
+    limited.tips.show(published)
+    await reach(limited, 'limited')
+    await new Promise((r) => setTimeout(r, 20))
+    expect(limited.prepare).toHaveBeenCalledTimes(1)
+    expect(limited.a.get).not.toHaveBeenCalled()
+  })
+
+  it('shows of the same version ask for no second request', async () => {
+    const w = await world()
+    w.tips.show(published)
+    await reach(w, 'ready')
+    for (let i = 0; i < 5; i++) w.tips.show({ ...published })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(w.prepare).toHaveBeenCalledTimes(1)
+    expect(w.tips.state()).toBe('ready')
+  })
+
   it('fails when the network does not confirm within its time', async () => {
     const codes: string[] = []
     const w = await world({ log: (code) => codes.push(code) })
@@ -636,13 +676,16 @@ describe('turning tips on with a passkey', () => {
     await vi.waitFor(() => expect(w.prepare).toHaveBeenCalledTimes(1))
     const next = { ...published, contentVersion: 2 }
     w.tips.show(next)
-    await reach(w, 'ready')
+    expect(w.tips.state()).toBe('changed')
     release()
     await new Promise((r) => setTimeout(r, 20))
-    expect(w.tips.state()).toBe('ready')
+    // The late first answer is dropped: nothing is held.
+    expect(w.tips.state()).toBe('changed')
+    w.tips.retry()
+    await reach(w, 'ready')
     w.tips.run()
     await reach(w, 'confirming')
-    // The held request is the second version's; the late first answer is dropped.
+    // The held request is the second version's.
     expect(w.submit.mock.calls[0]![0].requestId).toBe('r2')
   })
 })

@@ -7,7 +7,9 @@
  * checks what it signs. Rules:
  * 1. Ready only while a verified request is held for exactly the article
  *    version on screen. Any change of article or version, or the request
- *    running out of time, leaves ready and checks again.
+ *    running out of time, leaves ready. The page prepares once when the
+ *    block first shows an article, and again only on a press: never on a
+ *    timer and never on a render (the server counts every prepare).
  * 2. The page computes the article's reference and content hash itself, with
  *    the server's own canonical function, from the article it shows. A
  *    prepared request built on any other values is refused: the article
@@ -55,6 +57,12 @@ export type TurnOnTipsState =
   | 'refused'
   | 'changed'
   | 'failed'
+  /** The held request ran out of time: a press checks again. */
+  | 'expired'
+  /** The day's sponsored budget is spent: nothing until tomorrow. */
+  | 'budget'
+  /** This writer asked too often for now: try again later. */
+  | 'limited'
 
 /** The article as the page shows it, published. */
 export type TipsArticle = {
@@ -140,8 +148,6 @@ export const HOLD_MARGIN_MS = 5_000
 /** How often a check waits for the page's ledger reading, and how many times. */
 export const LEDGER_WAIT_MS = 1_000
 export const LEDGER_WAITS = 20
-/** Prepared requests in a row that may run out of time before the check fails. */
-export const MAX_STALE_PREPARES = 3
 
 type Held = {
   key: string
@@ -176,6 +182,8 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
   let state: TurnOnTipsState = 'idle'
   let article: TipsArticle | null = null
   let shownKey: string | null = null
+  /** An article was shown once: later versions wait for a press. */
+  let shownOnce = false
   let held: Held | null = null
   /** Each check and each send has its own number; an older one's answer is dropped. */
   let generation = 0
@@ -239,7 +247,7 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
     }
   }
 
-  function check(stale = 0): void {
+  function check(): void {
     const a = article
     clearTimer()
     held = null
@@ -285,6 +293,8 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
         if (code === 'ARTICLE_CHANGED') set('changed')
         // An earlier send for this article may still land.
         else if (code === 'REGISTRATION_PENDING') awaitConfirmation()
+        else if (code === 'SPONSOR_BUDGET_REACHED') set('budget')
+        else if (code === 'SPONSOR_RATE_LIMITED') set('limited')
         else set('failed')
         return
       }
@@ -310,7 +320,7 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
         contentHash,
         arweaveId,
       }
-      verify(mine, key, prepared, expected, stale, 0)
+      verify(mine, key, prepared, expected, 0)
     })()
   }
 
@@ -320,7 +330,6 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
     key: string,
     prepared: PreparedRegistration,
     expected: ExpectedCall,
-    stale: number,
     waits: number
   ): void {
     if (mine !== generation || disposed) return
@@ -332,7 +341,7 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
         return
       }
       later(LEDGER_WAIT_MS, () =>
-        verify(mine, key, prepared, expected, stale, waits + 1)
+        verify(mine, key, prepared, expected, waits + 1)
       )
       return
     }
@@ -361,12 +370,9 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
       now() >= until ||
       prepared.entry.expiration < bound.reading.sequence + MIN_SIGNATURE_LEDGERS
     ) {
-      if (stale + 1 >= MAX_STALE_PREPARES) {
-        log('REQUEST_STALE')
-        set('failed')
-        return
-      }
-      check(stale + 1)
+      // Too little time left to sign: a press checks again.
+      log('REQUEST_STALE')
+      set('expired')
       return
     }
     const entry: AuthEntryToSign = Object.freeze({
@@ -388,9 +394,12 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
       }),
     }
     set('ready')
-    // Rule 1: leave ready before the request runs out of time.
+    // Rule 1: leave ready before the request runs out of time; a press
+    // checks again (no prepare on a timer).
     later(Math.max(0, until - now()), () => {
-      if (state === 'ready') check()
+      if (state !== 'ready') return
+      held = null
+      set('expired')
     })
   }
 
@@ -476,10 +485,26 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
       const key = next ? versionKey(next) : null
       article = next
       if (key === shownKey) return
+      const first = shownKey === null && !shownOnce
       shownKey = key
       // A request already approved or sent stays with the version it was for.
       if (BUSY.includes(state)) return
-      check()
+      if (!next) {
+        clearTimer()
+        held = null
+        set('idle')
+        return
+      }
+      shownOnce = true
+      // Prepared once, when the block first shows an article. A later
+      // version waits for a press: the held request was for another one.
+      if (first) check()
+      else {
+        generation++
+        clearTimer()
+        held = null
+        set('changed')
+      }
     },
     run,
     retry() {
@@ -490,6 +515,7 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
         state === 'refused' ||
         state === 'failed' ||
         state === 'changed' ||
+        state === 'expired' ||
         state === 'idle'
       ) {
         check()
