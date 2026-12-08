@@ -258,3 +258,6 @@ export function useModal(
 
   return ref
 }
+
+/** For tests: the walk to a stand-in, and what opened each modal. */
+export { standIn as focusStandIn, openedBy as modalOpeners }
