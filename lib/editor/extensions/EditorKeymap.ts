@@ -1,5 +1,5 @@
 import { Extension, type Editor } from '@tiptap/core'
-import { TextSelection } from '@tiptap/pm/state'
+import { Selection, TextSelection } from '@tiptap/pm/state'
 
 type Options = {
   /** Opens the Add a link sheet (Mod-K). */
@@ -12,6 +12,10 @@ type Options = {
  * task a browser runs after any input waiting: on a busy page a key pressed
  * just after a selection is handled first, and would act on the caret the
  * editor read last (a link typed in as text, a mark on nothing).
+ *
+ * A caret at the very start of the text is not taken: a browser puts the
+ * caret there when focus comes back (a Tab into the text), and the editor
+ * then puts its own selection back. ProseMirror's view has the same guard.
  */
 export function readPageSelection(editor: Editor): void {
   const { view } = editor
@@ -23,13 +27,14 @@ export function readPageSelection(editor: Editor): void {
   let anchor: number
   let head: number
   try {
-    anchor = view.posAtDOM(page.anchorNode, page.anchorOffset)
-    head = view.posAtDOM(page.focusNode, page.focusOffset)
+    anchor = view.posAtDOM(page.anchorNode, page.anchorOffset, 1)
+    head = view.posAtDOM(page.focusNode, page.focusOffset, 1)
   } catch {
     return
   }
   const { selection, doc } = view.state
   if (anchor < 0 || head < 0) return
+  if (anchor === head && head === Selection.near(doc.resolve(0), 1).from) return
   if (selection.anchor === anchor && selection.head === head) return
   view.dispatch(
     view.state.tr.setSelection(

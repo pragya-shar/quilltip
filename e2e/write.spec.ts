@@ -1468,6 +1468,46 @@ test.describe('the editor', () => {
     await expect(body(page).locator('strong')).toHaveText('A word to bold.')
   })
 
+  test('Mod-B pressed as focus comes back to the text bolds the words selected before', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Bold')
+    await typeInBody(page, 'A word to bold.')
+    // Select "word" and let the editor read it (after its check 20 ms after
+    // focus, as in selectAllWords).
+    await body(page).evaluate(() => new Promise((done) => setTimeout(done, 25)))
+    await body(page).evaluate((node) => {
+      const text = node.querySelector('p')!.firstChild!
+      const range = document.createRange()
+      range.setStart(text, 2)
+      range.setEnd(text, 6)
+      getSelection()!.removeAllRanges()
+      getSelection()!.addRange(range)
+    })
+    await body(page).evaluate(() => new Promise((done) => setTimeout(done, 50)))
+    await title(page).focus()
+    // Focus comes back by keys (as a Tab does): the browser puts the caret at
+    // the start of the text, and the key comes in the same task, before the
+    // editor puts its own selection back.
+    await body(page).evaluate((node) => {
+      node.focus()
+      const apple = /Mac|iP(hone|[oa]d)/.test(navigator.platform)
+      node.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'b',
+          code: 'KeyB',
+          metaKey: apple,
+          ctrlKey: !apple,
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    })
+    await expect(body(page).locator('strong')).toHaveText('word')
+    await expect(body(page)).toHaveText('A word to bold.')
+  })
+
   test('Change the link: the whole link changes from a caret inside it', async ({
     page,
   }) => {
