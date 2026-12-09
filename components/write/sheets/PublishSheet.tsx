@@ -22,7 +22,7 @@ import {
   handleBaseFromName,
   handleFormatError,
 } from '@/lib/profile/handleRules'
-import { WRITER_LINK_PREFIX } from '@/lib/drafts/writerLink'
+import { writerLinkPrefix } from '@/lib/drafts/writerLink'
 import { LineCard } from '../LineCard'
 import { CoverThumb } from './CoverThumb'
 import {
@@ -260,7 +260,7 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
           <TextField
             className="qt-write-publish__link"
             label="Your link"
-            prefix={WRITER_LINK_PREFIX}
+            prefix={writerLinkPrefix()}
             autoComplete="off"
             autoCapitalize="none"
             autoCorrect="off"
@@ -372,7 +372,9 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
 
       {blocked ? (
         <Notice tone="info" title="Not ready to publish">
-          <ul className="qt-write-publish__reasons">
+          {/* The role: Safari drops a list's role with its markers. */}
+          {/* eslint-disable-next-line jsx-a11y/no-redundant-roles -- Safari */}
+          <ul className="qt-write-publish__reasons" role="list">
             {publish.check.refusals.map((refusal) => (
               <li key={refusal.reason}>{refusal.words}</li>
             ))}

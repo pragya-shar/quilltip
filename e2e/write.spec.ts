@@ -1874,7 +1874,10 @@ test.describe('publishing', () => {
     const live = page.getByRole('region', { name: 'It’s live' })
     const card = live.getByLabel('The line card')
     await expect(card).toContainText('Oak, put up by someone who meant it.')
-    await expect(card).toContainText('quilltip.me/noor_writes')
+    // Off the site, the writer's link names the host the page is on: the
+    // site's address would lead to another deployment.
+    await expect(card).toContainText(`${new URL(BASE).host}/noor_writes`)
+    await expect(card).not.toContainText('quilltip.me')
     await live.getByRole('button', { name: 'Copy link' }).click()
     // The sheet's own copy may still be saying so.
     await expect(page.getByText('Link copied.').last()).toBeVisible()
@@ -4582,5 +4585,98 @@ test.describe('the editor with the on-screen keyboard up', () => {
     if (info.project.use.hasTouch) await close.tap()
     else await close.click()
     await expect(page).toHaveURL(/\/write$/)
+  })
+})
+
+test.describe('the desk and the Publish sheet, laid out', () => {
+  test('the empty desk keeps room for the share, so New article is where it was drawn whether or not the share is said', async ({
+    context,
+    page,
+  }) => {
+    await page.addInitScript(passkeysOffered)
+    const body = page.locator('.qt-write-desk__empty-body')
+    const newArticle = page.getByRole('link', { name: 'New article' })
+    const place = async () => ({
+      body: (await body.boundingBox())!.height,
+      button: (await newArticle.boundingBox())!.y,
+    })
+    // Said: passkey writers can turn tips on here.
+    await context.addCookies([
+      { name: 'qt_passkey_tips', value: 'on', url: BASE },
+    ])
+    await page.goto('/write')
+    await expect(body).toContainText('You keep 97.5% of every tip.')
+    const said = await place()
+    // Not said: the same room, nothing below moved.
+    await context.clearCookies({ name: 'qt_passkey_tips' })
+    await page.goto('/write')
+    await expect(body).toHaveText(
+      'Readers tip the exact line that got them. No setup: you sign in when you publish.'
+    )
+    expect(await place()).toEqual(said)
+    // The room holds no words: none to read or find.
+    await expect(page.getByText('You keep 97.5% of every tip.')).toHaveCount(0)
+  })
+
+  test('an empty draft’s Publish sheet: the reasons start at their title, and the card’s note keeps its own line height', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    // A title too short, and no words: two reasons, and no line to show.
+    await title(page).fill('Hi')
+    await expect(status(page)).toHaveText('Saved')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    const notice = sheet
+      .locator('.qt-notice')
+      .filter({ hasText: 'Not ready to publish' })
+    const reasons = notice.getByRole('listitem')
+    await expect(reasons).toHaveCount(2)
+    // Read in one frame once the sheet has stopped moving in.
+    const edges = () =>
+      notice.evaluate(async (node) => {
+        await Promise.all(
+          document.getAnimations().map((animation) => animation.finished)
+        )
+        const left = (selector: string) =>
+          [...node.querySelectorAll(selector)].map(
+            (element) => element.getBoundingClientRect().left
+          )
+        return { title: left('.qt-notice__title')[0]!, reasons: left('li') }
+      })
+    const { title: titleLeft, reasons: reasonLefts } = await edges()
+    for (const left of reasonLefts)
+      expect(Math.abs(left - titleLeft)).toBeLessThan(0.5)
+    // The card's note in its own lines, not the quote's taller ones.
+    const note = sheet.getByText('No sentence yet.', { exact: false })
+    const lines = await note.evaluate((node) => ({
+      height: node.getBoundingClientRect().height,
+      quote: node.parentElement!.getBoundingClientRect().height,
+      line: parseFloat(getComputedStyle(node).lineHeight),
+    }))
+    expect(lines.line).toBeCloseTo(13 * 1.35, 0)
+    expect(lines.quote).toBeCloseTo(lines.height, 0)
+    expect(lines.height / lines.line).toBeCloseTo(
+      Math.round(lines.height / lines.line),
+      1
+    )
+  })
+
+  test('Publish shows its hover colour only to a pointer that hovers', async ({
+    context,
+    page,
+  }, info) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    const publish = page.locator('.qt-write__publish')
+    const background = () =>
+      publish.evaluate((node) => getComputedStyle(node).backgroundColor)
+    await page.mouse.move(0, 0)
+    const resting = await background()
+    await publish.hover()
+    if (info.project.use.hasTouch) expect(await background()).toBe(resting)
+    else await expect.poll(background).not.toBe(resting)
   })
 })
