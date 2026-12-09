@@ -262,9 +262,7 @@
     align-items: center;
     gap: var(--qt-space-2);
     min-height: calc(var(--qt-hit) + var(--qt-space-4));
-    /* Close's glyph lines up with the text; Publish ends where the text
-     * does, not nearer the screen's edge. */
-    margin-inline-start: calc(-1 * var(--qt-space-3));
+    margin-inline: calc(-1 * var(--qt-space-3));
     /* One safe-area inset, its own: up over the page's, so the controls
      * are where they stay once the bar sticks. */
     margin-block-start: calc(-1 * var(--qt-safe-top));
