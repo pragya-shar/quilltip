@@ -14,6 +14,7 @@ import { QuietAdd } from './QuietAdd'
 import { QuickTipsSection } from './money/QuickTipsSection'
 import type { BalanceView } from '@/lib/pocket/types'
 import { PRICE_PAUSE_BALANCE_WORDS } from '@/lib/payments/pricePause'
+import { ADD_MONEY_LATER, PRACTICE_ON_ITS_WAY } from '@/lib/pocket/addMoneyWay'
 
 /**
  * What the person can tip with now: one figure, exactly as the money layer
@@ -162,11 +163,9 @@ export function SpendableSection({
               It can only be tipped.
             </p>
           ) : balance.practice?.grantWaiting ? (
-            <p className="qt-pocket__fine">
-              Your practice money is on its way.
-            </p>
+            <p className="qt-pocket__fine">{PRACTICE_ON_ITS_WAY}</p>
           ) : null}
-          <p className="qt-pocket__fine">Adding your own money comes later.</p>
+          <p className="qt-pocket__fine">{ADD_MONEY_LATER}</p>
         </div>
       ) : addMoney ? (
         <Button

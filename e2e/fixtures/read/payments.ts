@@ -332,6 +332,22 @@ function deviceOf(): Partial<
   return {}
 }
 
+/** `holds=practice`: only practice money, all of it tipped. */
+const holds = params.get('holds') === 'practice' ? 'practice' : null
+const practiceOf = (): Partial<BalanceView> =>
+  holds
+    ? {
+        holds,
+        practiceLeft: money(0),
+        practice: {
+          started: true,
+          keyHere: true,
+          grantsOn: true,
+          grantWaiting: false,
+        },
+      }
+    : {}
+
 function balanceView(s: typeof state): BalanceView {
   if (scenario === 'signed-out' || scenario === 'loading') return base.balance
   if (scenario === 'unavailable') return base.balance
@@ -343,6 +359,7 @@ function balanceView(s: typeof state): BalanceView {
       amounts: [],
       limits: null,
       ...deviceOf(),
+      ...practiceOf(),
     }
   return {
     ...base.balance,

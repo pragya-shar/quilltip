@@ -18,6 +18,10 @@ vi.mock('@/hooks/read/payments', () => ({
   useTip: () => ({ state: { phase: 'idle' }, unavailable: state.unavailable }),
 }))
 vi.mock('@/lib/payments/target', () => ({ targetKey: () => 'k' }))
+// The account kind is read from the profile: no backend here.
+vi.mock('@/hooks/profile/usePasskeyAccount', () => ({
+  usePasskeyAccount: () => false,
+}))
 vi.mock('@/lib/stellar/v2/tab/session-key', () => ({
   supportsWebCryptoEd25519: () => state.engine(),
 }))

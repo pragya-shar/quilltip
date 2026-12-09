@@ -13,6 +13,7 @@ import {
   type TipTarget,
 } from '@/hooks/read/payments'
 import { targetKey } from '@/lib/payments/target'
+import { usePasskeyAccount } from '@/hooks/profile/usePasskeyAccount'
 import {
   keyCheckOf,
   type DeviceCause,
@@ -52,6 +53,11 @@ export type LiveTipValue = {
    * the page: before a press, and when the pause is met only at a press.
    */
   pause?: { before: string; atPress: string; figure: string }
+  /**
+   * A passkey account, which no wallet can fund (`addMoneyWay`): null
+   * until the profile answers. Absent: an account a wallet funds.
+   */
+  passkey?: boolean | null
 }
 
 const PAUSE = {
@@ -82,6 +88,7 @@ const short = (amount: Money): Money => ({
  */
 export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   const balance = useBalance()
+  const passkey = usePasskeyAccount()
   const target = useMemo<TipTarget>(
     () =>
       // The island loads this only for a valid article id.
@@ -176,8 +183,9 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
         keyHold: shownHold,
         keyCause,
         pause: PAUSE,
+        passkey,
       }),
-    [tip, balance, outcome, shownHold, keyCause, onLive]
+    [tip, balance, outcome, shownHold, keyCause, passkey, onLive]
   )
   useEffect(() => () => onLive(null), [onLive])
   return null

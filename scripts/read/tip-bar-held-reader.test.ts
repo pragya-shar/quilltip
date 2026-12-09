@@ -415,6 +415,76 @@ describe('words that guard a rule', () => {
     expect(button?.textContent).toBe('Add money to tip $1')
   })
 
+  describe('an account at $0, by how it can add money', () => {
+    const noBalance = (
+      balance: Record<string, unknown>,
+      passkey?: boolean | null
+    ): LiveTipValue => ({
+      ...live(controller({ unavailable: 'no-balance' })),
+      balance: { status: 'ready', limits: null, ...balance } as never,
+      ...(passkey === undefined ? {} : { passkey }),
+    })
+    const SPENT = {
+      holds: 'practice',
+      practice: {
+        started: true,
+        keyHere: true,
+        grantsOn: true,
+        grantWaiting: false,
+      },
+    }
+
+    it('a passkey account whose practice money is spent: one line, no Add money', () => {
+      for (const passage of [null, L1]) {
+        render({ passage, live: noBalance(SPENT, true) })
+        expect(heldButtons().filter((b) => b.includes('Add money'))).toEqual([])
+        expect(held()).toBe(
+          'Your practice money is spent. Adding your own money comes later.'
+        )
+      }
+    })
+
+    it('only practice money says so before the account kind is known', () => {
+      render({ passage: null, live: noBalance(SPENT, null) })
+      expect(heldButtons()).toEqual([])
+      expect(held()).toContain('Adding your own money comes later.')
+    })
+
+    it('a passkey account with no practice money: the same line, no Add money', () => {
+      render({ passage: null, live: noBalance({ holds: 'own' }, true) })
+      expect(heldButtons()).toEqual([])
+      expect(held()).toBe('Adding your own money comes later.')
+    })
+
+    it('practice money on its way: said, with no Add money', () => {
+      render({
+        passage: null,
+        live: noBalance(
+          { ...SPENT, practice: { ...SPENT.practice, grantWaiting: true } },
+          true
+        ),
+      })
+      expect(heldButtons()).toEqual([])
+      expect(held()).toBe('Your practice money is on its way.')
+    })
+
+    it('the account kind not known yet: no control that may change, an empty line in its place', () => {
+      render({ passage: null, live: noBalance({ holds: 'own' }, null) })
+      expect(heldButtons()).toEqual([])
+      expect(held()).toBe('')
+      expect(
+        host.querySelector('[data-when="held"] .qt-read__dock-line')
+      ).not.toBeNull()
+    })
+
+    it('a wallet account keeps Add money with the need', () => {
+      for (const passage of [null, L1]) {
+        render({ passage, live: noBalance({ holds: 'own' }, false) })
+        expect(heldButtons()).toEqual(['Add money to tip $1'])
+      }
+    })
+  })
+
   it('away from the article with no note given, the note is the testnet line', async () => {
     const { TESTNET_SENTENCE } = await import('@/components/read/testnet')
     render({ away: true, note: null })

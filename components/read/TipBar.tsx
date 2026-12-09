@@ -52,6 +52,11 @@ import type { TipFirstPaint } from './tipFirstPaint'
 import { amountWithin } from './amountWithin'
 import { saveReturnTop } from './returnLine'
 import { TESTNET_SENTENCE } from './testnet'
+import {
+  ADD_MONEY_LATER,
+  addMoneyWay,
+  PRACTICE_ON_ITS_WAY,
+} from '@/lib/pocket/addMoneyWay'
 
 /** The arrival after a first publish: loaded only when it is armed. */
 const LiveArrivalSlot = lazyPart(() =>
@@ -826,6 +831,16 @@ export function TipBar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resumeCeiling, tip.ready, signedOut, tip.amounts.length])
 
+  // How this account can add money, by the balance page's own rule
+  // (`addMoneyWay`): only practice money, or a passkey account, has none.
+  // The kind is the money layer's to report; absent, a wallet account.
+  const addWay = balance
+    ? addMoneyWay(balance, live?.passkey === undefined ? false : live.passkey)
+    : null
+  // Practice money was this balance's, and none is left to tip with.
+  const practiceSpent =
+    balance?.holds === 'practice' || balance?.practice?.started === true
+
   // What a tip at the default would need, when the balance is short.
   // A reader with no balance has no amounts yet: the amount the button
   // stated before (the server's offer) is what they were about to tip.
@@ -1072,8 +1087,8 @@ export function TipBar({
           {need ? `Tip ${short(need).display}` : 'Tip'}
         </Button>
       ) : FIRST_TIP && newcomer?.giftOnWay ? (
-        <p className="qt-read__dock-line">Your practice money is on its way.</p>
-      ) : (
+        <p className="qt-read__dock-line">{PRACTICE_ON_ITS_WAY}</p>
+      ) : addWay === 'add' ? (
         <Button
           variant="primary"
           icon={TipIcon}
@@ -1082,6 +1097,21 @@ export function TipBar({
         >
           {need ? `Add money to tip ${short(need).display}` : 'Add money'}
         </Button>
+      ) : addWay === 'on-its-way' ? (
+        <p className="qt-read__dock-line">{PRACTICE_ON_ITS_WAY}</p>
+      ) : addWay === 'later' ? (
+        // An account that cannot add money (only practice money, or a
+        // passkey account, which no wallet can fund): no way to add money
+        // that would lead nowhere, one line that is true for it.
+        <p className="qt-read__dock-line">
+          {practiceSpent
+            ? `Your practice money is spent. ${ADD_MONEY_LATER}`
+            : ADD_MONEY_LATER}
+        </p>
+      ) : (
+        // The account kind is not known yet: nothing that may turn into
+        // another control when it is. The control's box keeps its height.
+        <p className="qt-read__dock-line" aria-busy="true" />
       )
   } else if (tip.blocked === 'price') {
     // No price known: no button to offer, stopped or paused or not.
@@ -1431,19 +1461,17 @@ export function TipBar({
     <Dock className="qt-read__dock">
       {/* For every reader who can tip here, signed in or not: the testnet
           fact, above the dock's rows, in the server HTML (so with no
-          script too), on every visit. On the reader's
-          own article, or once tips prove off, it keeps its room unseen, so
-          the bar never changes size under the reader. Away from the
-          article (the writer page) its note carries the line. */}
+          script too), on every visit. On the reader's own article too,
+          where the balance still shows. Once tips prove off it keeps its
+          room unseen, so the bar never changes size under the reader. Away
+          from the article (the writer page) its note carries the line. */}
       {article.tippable !== false && !away ? (
         // The system's testnet line (`TestnetNote`'s class), with marks.
         // Unseen while the receipt is open (read.css): the screen carries
         // the line there, once.
         <p
           className="qt-testnet qt-read__testnet-first"
-          {...(notTippable || tip.unavailable === 'own-article'
-            ? { 'data-unseen': '', 'aria-hidden': true }
-            : {})}
+          {...(notTippable ? { 'data-unseen': '', 'aria-hidden': true } : {})}
         >
           {TESTNET_SENTENCE}
         </p>

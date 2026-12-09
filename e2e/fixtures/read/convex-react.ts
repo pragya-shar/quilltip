@@ -32,7 +32,10 @@ const LIVE_ARTICLE =
         live === 'tipped'
         ? { ...ARTICLE, updatedAt: ARTICLE.updatedAt + 1 }
         : ARTICLE
-const ME = { _id: 'u1' }
+// `acct=passkey`: a passkey account, which no wallet can fund; else a
+// wallet account. `acct=slow`: the profile has not answered yet.
+const acct = params.get('acct')
+const ME = { _id: 'u1', username: 'reader', passkeyAccount: acct === 'passkey' }
 const NO_ROWS: unknown[] = []
 let keptRows: unknown[] | undefined
 
@@ -63,7 +66,7 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
           }
         : null
     case 'users:getCurrentUser':
-      return ME
+      return acct === 'slow' ? undefined : ME
     // The reader's own kept lines: the id, offsets and text only.
     case 'highlights:getMyKeptLines':
       if (kept === 'throw')
