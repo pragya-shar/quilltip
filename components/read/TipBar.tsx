@@ -34,12 +34,7 @@ import { paymentsStore } from '@/lib/payments/store'
 // The target key alone (no runtime): which target a controller sends for.
 import { targetsShown } from './targetsShown'
 // Types only: the money layer's code is in `LiveTip`, loaded after the page.
-import type {
-  Money,
-  TipController,
-  TipPhase,
-  UnavailableReason,
-} from '@/hooks/read/payments'
+import type { Money, TipController, TipPhase } from '@/hooks/read/payments'
 import { BalanceCaption } from './BalanceCaption'
 import { RECEIPT_SHEET, type ReceiptProps } from './receipt'
 import { tipStops } from './tipStops'
@@ -179,22 +174,6 @@ export const SENDING_LONG_MS = 4000
 /** A tip still sending after this long has waited (the money layer's
  * shared limit for a call that does not answer). */
 export const WAITED_MS = 15_000
-
-/** A few words for a reader who cannot tip here from the balance. */
-const UNAVAILABLE_WORDS: Partial<Record<UnavailableReason, string>> = {
-  closing: 'Your balance is closing',
-  'settlement-off': 'Tipping is paused',
-  'not-loaded': 'Tipping is not available now',
-  absent: 'Tipping is not available now',
-}
-
-/** Why no amount can be sent now, when a limit stops it. */
-const BLOCKED_WORDS: Partial<
-  Record<NonNullable<TipController['blocked']>, string>
-> = {
-  cap: 'Above your limit for one tip',
-  daily: 'You have reached today’s tipping limit',
-}
 
 /** A tip whose outcome is not known yet (the system's words for it). */
 const CHECKING_WORDS = 'Checking your tip'
@@ -1107,12 +1086,12 @@ export function TipBar({
       </p>
     )
   } else {
+    // The words come with the money layer (`LiveTip`), the only source of
+    // a reason or a limit.
     const words =
       tip.unavailable && !paused
-        ? (UNAVAILABLE_WORDS[tip.unavailable] ?? 'Tipping is not available now')
-        : tip.blocked && BLOCKED_WORDS[tip.blocked]
-          ? BLOCKED_WORDS[tip.blocked]
-          : null
+        ? (live?.words?.[tip.unavailable] ?? 'Tipping is not available now')
+        : (tip.blocked && live?.words?.[tip.blocked]) || null
     held = (
       <TipControl
         // The hold is the controller's: its phase and controls pass

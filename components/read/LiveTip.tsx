@@ -11,6 +11,7 @@ import {
   type TipController,
   type TipMeta,
   type TipTarget,
+  type UnavailableReason,
 } from '@/hooks/read/payments'
 import { targetKey } from '@/lib/payments/target'
 import { usePasskeyAccount } from '@/hooks/profile/usePasskeyAccount'
@@ -55,6 +56,14 @@ export type LiveTipValue = {
    */
   pause?: { before: string; atPress: string; figure: string }
   /**
+   * A few words for a reader who cannot tip here from the balance, or whom
+   * a limit stops, by reason; any other reason says tipping is not
+   * available now.
+   */
+  words?: Partial<
+    Record<UnavailableReason | NonNullable<TipController['blocked']>, string>
+  >
+  /**
    * The way forward when no amount fits (`dockAddMoney`): the add-money
    * sheet, or a line for an account that cannot add money (a passkey
    * account, which no wallet can fund, or only practice money); null until
@@ -68,6 +77,13 @@ const PAUSE = {
   atPress: PRICE_PAUSE_AT_PRESS,
   // Beside the bar's balance figure, drawn at the remembered price.
   figure: PRICE_PAUSE_FIGURE,
+}
+
+const WORDS: LiveTipValue['words'] = {
+  closing: 'Your balance is closing',
+  'settlement-off': 'Tipping is paused',
+  cap: 'Above your limit for one tip',
+  daily: 'You have reached today’s tipping limit',
 }
 
 export type LiveTipProps = {
@@ -186,6 +202,7 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
         keyHold: shownHold,
         keyCause,
         pause: PAUSE,
+        words: WORDS,
         addMoney: dockAddMoney(balance, passkey),
       }),
     [tip, balance, outcome, shownHold, keyCause, passkey, onLive]
