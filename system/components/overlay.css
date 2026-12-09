@@ -7,6 +7,10 @@
   }
   html[data-scroll-locked] {
     overflow: hidden;
+    /* iOS Safari colours the band behind the status bar from the page,
+     * never from a modal's scrim: while a modal is open the page is the
+     * scrim's colour, so the scrim reaches the top of the screen. */
+    background-color: var(--qt-scrim-paper);
   }
 
   /* Sheet and dialog: a native modal <dialog> that fills the viewport; the
@@ -59,6 +63,24 @@
     padding-block-end: var(--qt-safe-bottom);
     animation: qt-sheet-in var(--qt-dur-sheet) var(--qt-ease-sheet);
     transition: transform var(--qt-dur-sheet) var(--qt-ease-sheet);
+  }
+  /* The keyboard is up (modalViewport.ts): the dialog's foot is under it,
+   * and the sheet's surface fills that foot, so the page never shows
+   * between the sheet and the keyboard. The home indicator is under the
+   * keyboard, so the panel needs no room for it. */
+  .qt-modal[data-keyboard][open] {
+    padding-block-end: var(--qt-modal-below, 0px);
+  }
+  .qt-modal[data-keyboard] .qt-modal__panel {
+    padding-block-end: 0;
+  }
+  .qt-modal[data-keyboard][data-kind='sheet'] .qt-modal__panel::after {
+    content: '';
+    position: absolute;
+    inset-inline: -1px;
+    inset-block-start: 100%;
+    block-size: var(--qt-modal-below, 0px);
+    background: var(--qt-surface);
   }
   .qt-modal__panel[data-dragging] {
     transition: none;
@@ -158,6 +180,9 @@
     justify-content: center;
     padding: var(--qt-gutter);
   }
+  .qt-modal[data-keyboard][data-kind='dialog'][open] {
+    padding-block-end: calc(var(--qt-gutter) + var(--qt-modal-below, 0px));
+  }
   .qt-modal[data-kind='dialog'] .qt-modal__panel {
     max-width: 24rem;
     padding: var(--qt-space-6) 0 0;
@@ -187,6 +212,12 @@
     .qt-modal[data-kind='sheet'][open] {
       justify-content: center;
       padding: var(--qt-space-8);
+    }
+    .qt-modal[data-keyboard][data-kind='sheet'][open] {
+      padding-block-end: calc(var(--qt-space-8) + var(--qt-modal-below, 0px));
+    }
+    .qt-modal[data-keyboard][data-kind='sheet'] .qt-modal__panel::after {
+      content: none;
     }
     .qt-modal[data-kind='sheet'] .qt-modal__panel {
       max-width: 28rem;
@@ -326,6 +357,18 @@
   /* --qt-dock-h already counts from the viewport's bottom edge. */
   :root[data-docked] .qt-toasts {
     --qt-toast-lift: calc(var(--qt-dock-h, 0px) - var(--qt-safe-bottom));
+  }
+  /* The on-screen keyboard is up (system/keyboardInset.ts): toasts sit
+   * above it and the bars the browser floats over it, and above a docked
+   * bar that rose with it. The home indicator is under the keyboard. */
+  :root[data-keyboard] .qt-toasts {
+    --qt-toast-lift: 0px;
+    inset-block-end: calc(
+      var(--qt-keyboard-h, 0px) + var(--qt-toast-lift) + var(--qt-space-3)
+    );
+  }
+  :root[data-keyboard][data-docked] .qt-toasts {
+    --qt-toast-lift: var(--qt-dock-h, 0px);
   }
   @media (min-width: 64rem) {
     .qt-toasts {

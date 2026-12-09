@@ -506,6 +506,31 @@ test('the pushed header leaves on a scroll down and returns on the reader’s sc
     .toBe(0)
 })
 
+test('in a home-screen app the pushed header stops below the status bar, and hides wholly', async ({
+  page,
+}) => {
+  await openReading(page)
+  // A home-screen app on a phone with a notch reports this inset.
+  await page.evaluate(() =>
+    document.documentElement.style.setProperty('--qt-safe-top', '47px')
+  )
+  const header = pushedHeader(page)
+  await page.mouse.move(200, 400)
+  await wheel(page, 900)
+  await expect(header).toHaveAttribute('data-hidden', '')
+  await expect
+    .poll(async () => {
+      const box = (await header.boundingBox())!
+      return Math.round(box.y + box.height)
+    })
+    .toBeLessThanOrEqual(0)
+  await wheel(page, -120)
+  await expect(header).not.toHaveAttribute('data-hidden', '')
+  await expect
+    .poll(async () => Math.round((await header.boundingBox())!.y))
+    .toBe(47)
+})
+
 test('the pushed header carries the title only after 140 px of scroll', async ({
   page,
 }) => {
@@ -660,6 +685,58 @@ test('signed out, a registered sign-in sheet opens over the page', async ({
   await expect(sheet).toBeHidden()
 })
 
+test('while a sheet is open the page takes the scrim’s colour, up to the top of the screen', async ({
+  page,
+}) => {
+  // iOS Safari colours the band behind the status bar from the page, not
+  // from the scrim.
+  await page.goto('/shelf?balance=signed-out&signin=sheet')
+  const ground = () =>
+    page.evaluate(
+      () => getComputedStyle(document.documentElement).backgroundColor
+    )
+  const paper = await ground()
+  await press(nav(page).getByRole('link', { name: 'Sign in' }))
+  const sheet = page.getByRole('dialog', { name: 'Sign in to Quilltip' })
+  await expect(sheet).toBeVisible()
+  expect(await ground()).not.toBe(paper)
+  await page.keyboard.press('Escape')
+  await expect(sheet).toBeHidden()
+  await expect.poll(ground).toBe(paper)
+})
+
+// A visual viewport the test can shrink, as the on-screen keyboard does in
+// iOS Safari (the layout stays; the visible area gets shorter). Returns the
+// way to set the keyboard's height.
+async function fakeKeyboard(page: Page) {
+  await page.addInitScript(() => {
+    const viewport = new EventTarget()
+    let covered = 0
+    Object.defineProperties(viewport, {
+      height: { get: () => window.innerHeight - covered },
+      width: { get: () => window.innerWidth },
+      offsetTop: { get: () => 0 },
+      offsetLeft: { get: () => 0 },
+      pageTop: { get: () => window.scrollY },
+      scale: { get: () => 1 },
+    })
+    Object.defineProperty(window, 'visualViewport', {
+      value: viewport,
+      configurable: true,
+    })
+    ;(window as unknown as { __keyboard: (h: number) => void }).__keyboard = (
+      h
+    ) => {
+      covered = h
+      viewport.dispatchEvent(new Event('resize'))
+    }
+  })
+  return (h: number) =>
+    page.evaluate((px) => {
+      ;(window as unknown as { __keyboard: (h: number) => void }).__keyboard(px)
+    }, h)
+}
+
 for (const [width, height, keyboard] of [
   [390, 844, 336],
   [360, 640, 260],
@@ -669,36 +746,7 @@ for (const [width, height, keyboard] of [
   }) => {
     test.skip(wide(), 'Phone widths')
     await page.setViewportSize({ width, height })
-    // A visual viewport the test can shrink, as the on-screen keyboard does
-    // in iOS Safari (the layout stays; the visible area gets shorter).
-    await page.addInitScript(() => {
-      const viewport = new EventTarget()
-      let covered = 0
-      Object.defineProperties(viewport, {
-        height: { get: () => window.innerHeight - covered },
-        width: { get: () => window.innerWidth },
-        offsetTop: { get: () => 0 },
-        offsetLeft: { get: () => 0 },
-        pageTop: { get: () => window.scrollY },
-        scale: { get: () => 1 },
-      })
-      Object.defineProperty(window, 'visualViewport', {
-        value: viewport,
-        configurable: true,
-      })
-      ;(window as unknown as { __keyboard: (h: number) => void }).__keyboard = (
-        h
-      ) => {
-        covered = h
-        viewport.dispatchEvent(new Event('resize'))
-      }
-    })
-    const setKeyboard = (h: number) =>
-      page.evaluate((px) => {
-        ;(window as unknown as { __keyboard: (h: number) => void }).__keyboard(
-          px
-        )
-      }, h)
+    const setKeyboard = await fakeKeyboard(page)
     await page.goto('/shelf?balance=signed-out&signin=sheet')
     await page.evaluate(() => window.scrollTo(0, 200))
     const scrolled = await page.evaluate(() => window.scrollY)
@@ -729,6 +777,21 @@ for (const [width, height, keyboard] of [
       'the other way in',
       sheet.getByRole('button', { name: 'Create an account' })
     )
+    // The sheet's surface reaches on under the bars the browser floats over
+    // the keyboard: no page shows between the sheet and the keyboard.
+    await expect
+      .poll(() =>
+        sheet.evaluate((dialog) =>
+          Math.round(dialog.getBoundingClientRect().bottom)
+        )
+      )
+      .toBe(height)
+    expect(
+      await sheet.locator('.qt-modal__panel').evaluate((panel) => {
+        const below = getComputedStyle(panel, '::after')
+        return { content: below.content, height: below.height }
+      })
+    ).toEqual({ content: '""', height: `${keyboard}px` })
     await expect(field).toBeFocused()
     expect(await page.evaluate(() => window.scrollY), 'the page behind').toBe(
       scrolled
@@ -1120,6 +1183,45 @@ for (const width of [360, 390]) {
   })
 }
 
+for (const [width, height] of [
+  [390, 844],
+  [320, 568],
+] as const)
+  test(`a toast sits above the keyboard, and above the tip bar once it closes (${width} by ${height})`, async ({
+    page,
+  }) => {
+    test.skip(wide(), 'Phone widths')
+    await page.setViewportSize({ width, height })
+    const setKeyboard = await fakeKeyboard(page)
+    await page.goto('/reading')
+    const dock = page.locator('.qt-dock')
+    await press(dock.getByRole('button', { name: /^Tip Tomás/ }))
+    const toast = page
+      .locator('.qt-toast')
+      .filter({ hasText: 'You tipped Tomás' })
+    await expect(toast).toBeVisible()
+    const keyboard = Math.round(height * 0.4)
+    await setKeyboard(keyboard)
+    const visible = height - keyboard
+    await expect
+      .poll(
+        async () => {
+          const box = (await toast.boundingBox())!
+          return box.y >= 0 && box.y + box.height <= visible
+        },
+        { message: `the toast inside the visible area (0 to ${visible} px)` }
+      )
+      .toBe(true)
+    await setKeyboard(0)
+    await expect
+      .poll(async () => {
+        const a = (await toast.boundingBox())!
+        const b = (await dock.boundingBox())!
+        return a.y + a.height <= b.y
+      })
+      .toBe(true)
+  })
+
 test('when the balance code fails to load, the overlay says so and the page stays', async ({
   page,
 }) => {
@@ -1170,6 +1272,47 @@ test('a pushed screen hides the phone bar, keeps a way back, and does not animat
     page.getByRole('link', { name: 'Read more articles' })
   ).toHaveAttribute('href', '/articles')
 })
+
+for (const [width, height] of [
+  [390, 844],
+  [320, 568],
+] as const)
+  test(`a pushed screen reached by a link slides in with its fixed bars at the foot and nothing wider than the screen (${width} px)`, async ({
+    page,
+  }) => {
+    test.skip(wide(), 'Phone widths')
+    await page.setViewportSize({ width, height })
+    await page.goto('/reading')
+    // A fixed bar in the screen, as the editor's toolbar is; then the
+    // screen arrives as it does after a link inside the app.
+    const slide = await page.evaluate(async () => {
+      const screen = document.querySelector<HTMLElement>('.qt-pushed')!
+      const bar = document.createElement('div')
+      bar.style.cssText =
+        'position: fixed; inset-inline: 0; bottom: 0; height: 40px'
+      screen.append(bar)
+      screen.setAttribute('data-arrived', '')
+      const running = screen.getAnimations().length > 0
+      const frames: { bottom: number; wide: number }[] = []
+      const end = performance.now() + 600
+      while (performance.now() < end) {
+        await new Promise((done) => requestAnimationFrame(done))
+        frames.push({
+          bottom: Math.round(bar.getBoundingClientRect().bottom),
+          wide: document.documentElement.scrollWidth,
+        })
+      }
+      return { running, frames }
+    })
+    expect(slide.running, 'the screen slides in').toBe(true)
+    expect(slide.frames.length).toBeGreaterThan(5)
+    for (const frame of slide.frames) {
+      expect(frame.bottom, 'the fixed bar at the foot of the screen').toBe(
+        height
+      )
+      expect(frame.wide, 'the page no wider than the screen').toBe(width)
+    }
+  })
 
 test('the phone bar sits above the content, never over the last line', async ({
   page,

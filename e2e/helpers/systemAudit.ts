@@ -74,12 +74,16 @@ export async function auditTextContrast(
       const style = getComputedStyle(el)
       return style.visibility !== 'hidden' && style.display !== 'none'
     }
+    // While a modal is open, the page behind it is inert and under the
+    // scrim: only what is in the modal (or above it) is read.
+    const modal = document.querySelector('dialog:modal')
     const exempt = (el: Element) =>
       Boolean(
         el.closest(
           ':disabled, [aria-disabled="true"], [aria-hidden="true"], .qt-visually-hidden, .qt-skip, [inert], dialog:not([open]), code'
         )
-      )
+      ) ||
+      (modal !== null && !modal.contains(el) && !el.closest(':popover-open'))
     const failures: ContrastFailure[] = []
     const walker = document.createTreeWalker(
       document.body,
@@ -160,7 +164,11 @@ export async function auditControlContrast(
     }
     const root = getComputedStyle(document.documentElement)
     const failures: ContrastFailure[] = []
+    // While a modal is open, the page behind it is inert and under the
+    // scrim: only what is in the modal is checked.
+    const modal = document.querySelector('dialog:modal')
     const check = (el: Element, color: string, label: string) => {
+      if (modal && !modal.contains(el)) return
       const ground = groundOf(el)
       const r = ratio(rgb([ground, color]), rgb([ground]))
       if (r + 0.01 < 3)
