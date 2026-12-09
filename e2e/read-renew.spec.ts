@@ -26,11 +26,18 @@ async function open(page: Page, query: string) {
   await page.evaluate(() => document.fonts.ready)
 }
 
-/** A finger tap at the middle of `target`, once it is visible. */
+/** A finger tap at the middle of `target`, once it is visible and laid
+ * out (the dock may draw its button again as the money layer answers). */
 async function tap(page: Page, target: Locator) {
-  await expect(target).toBeVisible()
-  const box = (await target.boundingBox())!
-  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+  let box: Awaited<ReturnType<Locator['boundingBox']>> = null
+  await expect
+    .poll(async () => {
+      box = (await target.isVisible()) ? await target.boundingBox() : null
+      return box !== null
+    })
+    .toBe(true)
+  const { x, y, width, height } = box!
+  await page.touchscreen.tap(x + width / 2, y + height / 2)
 }
 
 const dock = (page: Page) => page.locator('.qt-read__dock')
