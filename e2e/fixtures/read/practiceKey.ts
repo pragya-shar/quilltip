@@ -16,6 +16,7 @@ import { setUpQuickTipsHere } from './payments'
 //   network         no answer: nothing registered
 //   sign-in-again   past the renewal window: refused, then registered
 //                   after the account's passkey confirms it
+//   paused          practice money is paused: refused every time
 //
 // The fixture has no deployment, so no session token: the store reads the
 // signed-in reader's pair from here.
@@ -40,6 +41,7 @@ if (renew) {
       counts.__keyAsks = (counts.__keyAsks ?? 0) + 1
       await new Promise((resolve) => setTimeout(resolve, keyMs))
       if (renew === 'network') return { ok: false, reason: 'network' }
+      if (renew === 'paused') return { ok: false, reason: 'paused' }
       if (refuseOnce > 0) {
         refuseOnce -= 1
         return { ok: false, reason: 'sign-in-again' }

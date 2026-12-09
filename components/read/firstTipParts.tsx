@@ -73,13 +73,20 @@ export function pressHere(start: () => boolean): true {
       ran = true
       const id = start() ? firstTip.get() : null
       if (!id || id.phase !== 'opening') return Promise.resolve()
-      // Held while this press's key step runs.
+      // Held while this press's key step runs (it has its own time limit),
+      // and no longer than this reader stays signed in here.
       return new Promise<void>((done) => {
-        const stop = firstTip.subscribe(() => {
-          const now = firstTip.get()
-          if (now.phase === 'opening' && now.id === id.id) return
-          stop()
+        const end = () => {
+          stopStep()
+          stopSession()
           done()
+        }
+        const stopStep = firstTip.subscribe(() => {
+          const now = firstTip.get()
+          if (now.phase !== 'opening' || now.id !== id.id) end()
+        })
+        const stopSession = paymentsStore.subscribe(() => {
+          if (paymentsStore.get().session?.split('|')[0] !== reader) end()
         })
       })
     },

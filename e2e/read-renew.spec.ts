@@ -143,6 +143,59 @@ test('past the renewal window: the sheet asks the reader to confirm it is them, 
   expect(await accepted(page)).toBe(0)
 })
 
+test('practice money paused: the sheet says so, and no tip is sent', async ({
+  page,
+}) => {
+  await open(page, `${RENEWING}&renew=paused`)
+  await tap(page, dockButton(page, 'Tip Tomás $1'))
+  const sheet = page.getByRole('dialog').filter({ visible: true })
+  await expect(sheet).toContainText(
+    'Practice money is paused right now, so the tip was not sent.',
+    { timeout: 10_000 }
+  )
+  await expect(sheet).not.toContainText('wallet')
+  expect({ asks: await keyAsks(page), tips: await accepted(page) }).toEqual({
+    asks: 1,
+    tips: 0,
+  })
+})
+
+test('a tab closed while its key step runs leaves no lock: the next tab asks for the key and tips', async ({
+  context,
+  page,
+}) => {
+  await open(page, `${RENEWING}&renew=ok&keyMs=60000`)
+  await tap(page, dockButton(page, 'Tip Tomás $1'))
+  await expect(dock(page)).toContainText('Sending')
+  await page.close()
+  const other = await context.newPage()
+  await open(other, `${RENEWING}&renew=ok`)
+  await tap(other, dockButton(other, 'Tip Tomás $1'))
+  await expect(dock(other)).toContainText('Sent', { timeout: 10_000 })
+  await expect(other.getByText('Your tip was not sent.')).toHaveCount(0)
+  expect({ asks: await keyAsks(other), tips: await accepted(other) }).toEqual({
+    asks: 1,
+    tips: 1,
+  })
+})
+
+test('a browser without Web Locks: the choices, as before, and no key request', async ({
+  page,
+}) => {
+  await open(
+    page,
+    `${RENEWING.replace('pay=device', 'pay=no-key')}&cause=no-lock&renew=ok`
+  )
+  await tap(page, dockButton(page, 'Tip Tomás $1'))
+  await expect(
+    page.getByRole('dialog', { name: 'Tip Tomás $1' }).filter({ visible: true })
+  ).toContainText('This browser cannot tip from your balance.')
+  expect({ asks: await keyAsks(page), tips: await accepted(page) }).toEqual({
+    asks: 0,
+    tips: 0,
+  })
+})
+
 test('practice money that does not cover the press: its line in the button’s place, no key request, no wallet sheet', async ({
   page,
 }) => {

@@ -20,9 +20,9 @@ export const suites: readonly FixtureSuite[] = [
     // The article built with the first-tip path on: a passkey reader's
     // press on a phone without a live key for their practice money (the key
     // step, then that one tip), and every other account's own press, at a
-    // phone width in Chromium and WebKit.
+    // phone width in Chromium and WebKit. Under a minute: it runs in the
+    // surfaces shard.
     name: 'read-renew',
-    shard: 'read',
     server: 'e2e/fixtures/read/server.mjs',
     port: 4222,
     spec: 'e2e/read-renew.spec.ts',

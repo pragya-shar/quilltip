@@ -7,7 +7,8 @@ import { ADD_MONEY_LATER, dockAddMoney } from '@/lib/pocket/addMoneyWay'
  * reader is signed in, their practice money started, this phone holds no
  * live key for it, and the practice money left covers the press. Practice
  * money not known covers nothing. One rule for the article's tip bar
- * (through `LiveTip`, loaded after the page).
+ * (through `LiveTip`, loaded after the page) and the newcomer suite's
+ * stand-in bar (e2e/fixtures/newcomer/page.tsx).
  */
 export function sendsFromPracticeHere(press: {
   signedIn: boolean

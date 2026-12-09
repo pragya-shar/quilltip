@@ -343,6 +343,22 @@ describe('the set-up button of a passkey account whose practice money covers the
     })
   })
 
+  it('a price that moves while the key is asked for: the tip goes with the price of the press, never the new one', async () => {
+    // The signer then judges the signature against the press price, and
+    // refuses a move past its bounds before anything is signed
+    // (scripts/payments/first-tip-engine-signer.test.ts).
+    const tip = controller()
+    render({ live: live(tip) })
+    await flush()
+    await press(/^Tip this line/)
+    keys.price = PRESS_USD * 3
+    await answerKey({ ok: true })
+    await deviceReady(tip)
+    expect(vi.mocked(tip.tip).mock.calls).toEqual([
+      [{ pressPriceUsd: PRESS_USD }],
+    ])
+  })
+
   it('with no price known at the press, the tip is not sent: never at a later price', async () => {
     keys.price = null
     const tip = controller()
@@ -415,6 +431,32 @@ describe('the set-up button of a passkey account whose practice money covers the
       sheets: [],
       said: ['Your tip was not sent.'],
       usable: true,
+    })
+  })
+
+  it('the press holds its tab lock while its key step runs, and lets go when the step ends or the reader signs out', async () => {
+    const name = `quilltip:practice-press:${READER}`
+    const tip = controller()
+    render({ live: live(tip) })
+    await flush()
+    await press(/^Tip this line/)
+    const during = held.has(name)
+    await answerKey({ ok: false, reason: 'network' })
+    const afterRefusal = held.has(name)
+    await press(/^Tip this line/)
+    const again = held.has(name)
+    act(() => paymentsStore.setSession(null))
+    await flush()
+    expect({
+      during,
+      afterRefusal,
+      again,
+      afterSignOut: held.has(name),
+    }).toEqual({
+      during: true,
+      afterRefusal: false,
+      again: true,
+      afterSignOut: false,
     })
   })
 
