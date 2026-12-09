@@ -7,6 +7,7 @@ import { giftMark } from './giftMark'
 import type {
   GiftKeyResult,
   GiftRefusal,
+  NewcomerServices,
   PracticeKeyServices,
 } from './services'
 import { words } from './words'
@@ -228,7 +229,8 @@ export function practiceHereAfterSignIn(
  */
 export async function tipFromPracticeHere(
   intent: TipIntent,
-  services: Pick<PracticeKeyServices, 'registerGiftKey' | 'account'>,
+  services: Pick<PracticeKeyServices, 'registerGiftKey' | 'account'> &
+    Partial<Pick<NewcomerServices, 'notePress'>>,
   options: {
     id: string
     /** The signed-in reader who pressed: the bar sends only from them. */
@@ -242,6 +244,11 @@ export async function tipFromPracticeHere(
     options.user === undefined ? services.account() : options.user
   )
   const start = clock.now()
+  // XLM's price at the press, read before the key is asked for: the bar
+  // hands this tip only at it, and with none known it is not sent.
+  const pressPrice = (services.notePress?.() ?? Promise.resolve(null)).catch(
+    () => null
+  )
   const ask = async (): Promise<GiftKeyResult> => {
     try {
       // For the reader who pressed, never whoever is signed in once the
@@ -260,6 +267,7 @@ export async function tipFromPracticeHere(
   // A quiet renewal under way answers this press too; if it fails, the
   // press asks for its own key (registerKey).
   const answer = await ask()
+  const priceUsd = answer.ok === true ? await pressPrice : null
   // Only the press that is still showing.
   const now = firstTip.get()
   if (now.phase !== 'opening' || now.id !== id) return
@@ -271,6 +279,7 @@ export async function tipFromPracticeHere(
       passage: intent.passage,
       amount: intent.amount,
       account: options.user ?? null,
+      ...(priceUsd ? { priceUsd } : {}),
       // This phone's first key came with this press: said once, with Sent.
       ...(first ? { note: words.practiceReady } : {}),
     })
