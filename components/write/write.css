@@ -263,7 +263,27 @@
     gap: var(--qt-space-2);
     min-height: calc(var(--qt-hit) + var(--qt-space-4));
     margin-inline: calc(-1 * var(--qt-space-3));
+    /* One safe-area inset, its own: up over the page's, so the controls
+     * are where they stay once the bar sticks. */
+    margin-block-start: calc(-1 * var(--qt-safe-top));
     padding-block-start: var(--qt-safe-top);
+    background: var(--qt-paper);
+  }
+  /* The on-screen keyboard is up (WritingToolbar moves the bars): the top
+   * bar stays shown, never hidden by the scroll that follows the caret. */
+  .qt-write[data-keyboard] .qt-pushed__header[data-hidden] {
+    transform: none;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  /* Moved down to the visible part's top: the paper goes on up behind the
+   * status bar, so no text shows above the bar. */
+  .qt-write[data-keyboard] .qt-write__top::before {
+    content: '';
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: 100%;
+    block-size: 100vh;
     background: var(--qt-paper);
   }
   .qt-write__status {
@@ -436,7 +456,8 @@
   }
 
   .qt-write__body {
-    min-height: 40vh;
+    /* The small viewport: an empty body ends above a phone's bars. */
+    min-height: 40svh;
     caret-color: var(--qt-marker-ink);
     outline: none;
     overflow-wrap: break-word;
@@ -539,6 +560,24 @@
     padding-block-end: var(--qt-safe-bottom);
     background: var(--qt-surface);
     box-shadow: 0 -1px 0 var(--qt-line);
+  }
+  /* The layout viewport, top to foot, on <body>: the bars' fit measures
+   * from it (viewportFit.ts). */
+  .qt-write-layout-box {
+    position: fixed;
+    inset-block: 0;
+    inset-inline-start: 0;
+    inline-size: 0;
+    pointer-events: none;
+    visibility: hidden;
+  }
+  /* Lifted above the keyboard, away from the dock's own edge, which the
+   * keyboard covers or leaves as a stray line. */
+  .qt-write[data-keyboard] .qt-write__toolbar {
+    box-shadow: 0 -1px 0 var(--qt-line);
+  }
+  .qt-write[data-keyboard] .qt-write__dock {
+    box-shadow: none;
   }
   .qt-write__toolbar {
     display: flex;
