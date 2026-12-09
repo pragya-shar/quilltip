@@ -5,7 +5,7 @@ import { ACCOUNT, session } from './session'
 
 // The sign-in sheet's body in this fixture (the real one needs Convex
 // Auth): it shows which form it opened with and signs in on a press, so a
-// test can follow "I have an account" and "Use a Stellar wallet instead".
+// test can follow "I have an account" and "Create an account, then link a Stellar wallet".
 // It makes no passkey prompt; the real sign-in's is one.
 export default function SignInStandIn({
   props,
