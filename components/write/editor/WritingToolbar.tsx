@@ -21,8 +21,18 @@ import {
   fitBars,
   focusBox,
   readViewport,
+  toolbarFits,
   type BarsFit,
 } from './viewportFit'
+
+/** One line of the writer's text, in pixels. */
+function textLine(root: Element | null): number {
+  const text = root?.querySelector('.qt-write__body p') ?? root
+  if (!text) return 0
+  const style = getComputedStyle(text)
+  const line = parseFloat(style.lineHeight)
+  return Number.isFinite(line) ? line : 1.2 * parseFloat(style.fontSize)
+}
 
 /** How long after focus moves, or the keyboard comes up, the page follows
  * the caret into the band between the bars. */
@@ -46,7 +56,8 @@ const LIMIT_WORDS: Record<LimitName, string> = {
  * the keyboard, the top bar below the top of the screen. Measured on every
  * change of the visible part of the page and every scroll, in the frame
  * after it; nothing re-renders. Without a keyboard both stay as the styles
- * put them.
+ * put them. Where the visible part cannot hold both bars and two lines of
+ * the text (a phone on its side), the toolbar is not drawn until it can.
  *
  * While the screen slides in, its transform holds the dock to the page's
  * box, not the screen: nothing is measured then, and the fit runs again
@@ -60,7 +71,12 @@ function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
     if (!toolbar || !dock || !vv) return
     const root = toolbar.closest<HTMLElement>('.qt-write')
     const bar = root?.querySelector<HTMLElement>('.qt-write__top') ?? null
-    let applied: BarsFit = { shift: 0, lift: 0, keyboard: false }
+    let applied: BarsFit & { tools: boolean } = {
+      shift: 0,
+      lift: 0,
+      keyboard: false,
+      tools: true,
+    }
     let frame = 0
     // Until when the page follows the caret: the browser's own scroll to a
     // field that takes focus, and the bars' new places, settle over a few
@@ -86,17 +102,28 @@ function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
       )
         return
       // Where each bar is without what was applied before.
-      const next = fitBars(reading, {
+      const fit = fitBars(reading, {
         barTop: bar
           ? bar.getBoundingClientRect().top - applied.shift
           : reading.layoutTop,
         toolbarBottom: toolbar.getBoundingClientRect().bottom + applied.lift,
         layoutBottom: reading.layoutBottom,
       })
+      // Too little room for both bars and the text: the toolbar goes, and
+      // stays at the dock, under the keyboard.
+      const tools =
+        !fit.keyboard ||
+        toolbarFits(reading.height, {
+          bar: bar?.offsetHeight ?? 0,
+          toolbar: toolbar.offsetHeight,
+          line: textLine(root),
+        })
+      const next = { ...fit, lift: tools ? fit.lift : 0, tools }
       if (
         next.shift === applied.shift &&
         next.lift === applied.lift &&
-        next.keyboard === applied.keyboard
+        next.keyboard === applied.keyboard &&
+        next.tools === applied.tools
       ) {
         if (next.keyboard) reveal()
         return
@@ -108,6 +135,7 @@ function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
       if (bar)
         bar.style.transform = next.shift ? `translateY(${next.shift}px)` : ''
       root?.toggleAttribute('data-keyboard', next.keyboard)
+      root?.toggleAttribute('data-no-tools', !next.tools)
       if (next.keyboard) reveal()
     }
     const schedule = () => {
@@ -150,6 +178,7 @@ function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
       toolbar.style.transform = ''
       if (bar) bar.style.transform = ''
       root?.removeAttribute('data-keyboard')
+      root?.removeAttribute('data-no-tools')
     }
   }, [toolbarRef])
 }

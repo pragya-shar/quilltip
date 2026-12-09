@@ -4644,6 +4644,68 @@ test.describe('the editor with the on-screen keyboard up', () => {
     expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
   })
 
+  test('a phone turned on its side with the keyboard up: the toolbar goes, the top bar and the caret stay in view, and both bars come back with the room', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    const root = page.locator('.qt-write')
+    const bar = page.locator('.qt-write__top')
+    const toolbar = page.locator('.qt-write__toolbar')
+    await typeInBody(page, forty.join('\n'))
+    await body(page).locator('p').nth(20).click()
+    // Upright, the keyboard up: both bars, the toolbar on the keyboard.
+    const upright = page.viewportSize()!
+    await keyboard(page, 336)
+    await expect(root).toHaveAttribute('data-keyboard', '')
+    await expect(toolbar).toBeVisible()
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBe(upright.height - 336)
+    // Turned on its side: 390 high, of which the keyboard and the bars
+    // Safari floats above it leave 118.
+    await page.setViewportSize({
+      width: upright.height,
+      height: upright.width,
+    })
+    const covers = upright.width - 118
+    await keyboard(page, covers)
+    await expect(root).toHaveAttribute('data-no-tools', '')
+    await expect(toolbar).toBeHidden()
+    // The top bar in view, and its controls reachable.
+    await expect
+      .poll(async () => Math.round((await span(bar)).top))
+      .toBeGreaterThanOrEqual(0)
+    await expect(page.getByRole('button', { name: 'Publish' })).toBeVisible()
+    // Typing on: the caret stays between the top bar and the keyboard,
+    // with nothing over it.
+    for (let i = 0; i < 3; i++) await page.keyboard.press('Enter')
+    await page.keyboard.type('On its side.')
+    await expect
+      .poll(async () => {
+        const caret = await caretSpan(page)
+        return caret.top >= (await span(bar)).bottom && caret.bottom <= 118
+      })
+      .toBe(true)
+    // The keyboard goes: the toolbar is back where the styles put it.
+    await keyboard(page, null)
+    await expect(root).not.toHaveAttribute('data-keyboard')
+    await expect(root).not.toHaveAttribute('data-no-tools')
+    await expect(toolbar).toBeVisible()
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBeLessThanOrEqual(upright.width)
+    // Upright again with the keyboard: the toolbar is back on it.
+    await page.setViewportSize(upright)
+    await keyboard(page, 336)
+    await expect(root).not.toHaveAttribute('data-no-tools')
+    await expect(toolbar).toBeVisible()
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBe(upright.height - 336)
+  })
+
   test('after the Publish sheet, one tap on Close closes the editor, and a keyboard is still back on Publish', async ({
     page,
   }, info) => {

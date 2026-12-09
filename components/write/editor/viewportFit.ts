@@ -90,6 +90,34 @@ export function fitBars(reading: ViewportReading, place: BarsPlace): BarsFit {
 /** Room kept between the caret and a bar. */
 export const CARET_GAP_PX = 8
 
+/** Lines of the text the writer sees while typing, at the least. */
+export const LINES_IN_VIEW = 2
+
+/** The heights the clear band is made of, in pixels. */
+export type BandRoom = {
+  /** The top bar, as drawn. */
+  bar: number
+  /** The toolbar. */
+  toolbar: number
+  /** One line of the text. */
+  line: number
+}
+
+/**
+ * Whether the toolbar is drawn with the keyboard up: only where the visible
+ * part (`height`) holds the top bar, the toolbar and LINES_IN_VIEW lines of
+ * the text with their gaps. A phone on its side has room for the top bar
+ * and a line or two: the toolbar would cover the bar or the caret, so it
+ * goes until the keyboard does or the room comes back. The top bar stays:
+ * it holds the way out and Publish.
+ */
+export function toolbarFits(height: number, room: BandRoom): boolean {
+  return (
+    height >=
+    room.bar + room.toolbar + LINES_IN_VIEW * room.line + 2 * CARET_GAP_PX
+  )
+}
+
 /**
  * How far to scroll so the caret (`caret`, client coordinates) is inside
  * the clear band: below the top bar and above the toolbar, both as drawn.

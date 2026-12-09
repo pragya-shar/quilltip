@@ -590,6 +590,12 @@
   .qt-write[data-keyboard] .qt-write__dock {
     box-shadow: none;
   }
+  /* Too little room above the keyboard for both bars and the text (a phone
+   * on its side): the toolbar is not drawn, and keeps its size, so its
+   * room is measured again as the visible part changes. */
+  .qt-write[data-no-tools] .qt-write__dock {
+    visibility: hidden;
+  }
   .qt-write__toolbar {
     display: flex;
     align-items: center;
