@@ -1467,10 +1467,17 @@ test.describe('the editor', () => {
     )
   })
 
-  test('a new draft starts at its title, says Start writing, and shows no count until there are words', async ({
+  test('a new draft starts at its title (on a touch screen, at the writer’s tap), says Start writing, and shows no count until there are words', async ({
     page,
-  }) => {
+  }, info) => {
     await startDraft(page)
+    if (info.project.use.hasTouch) {
+      // No focus without a tap: a phone would hold it with no keyboard.
+      await afterFocusCheck(page)
+      await expect(title(page)).not.toBeFocused()
+      await expect(body(page)).not.toBeFocused()
+      await title(page).tap()
+    }
     await expect(title(page)).toBeFocused()
     const first = body(page).locator('p').first()
     await expect(first).toHaveAttribute('data-placeholder', 'Start writing')
@@ -4243,5 +4250,337 @@ test.describe('a passkey writer turns tips on', () => {
       0
     )
     expect((await account()).articles[0]!.published).toBe(true)
+  })
+})
+
+/**
+ * Stands in for a phone's on-screen keyboard, which a test browser does not
+ * have: the page's visual viewport as iOS Safari reports it, shorter than
+ * the layout viewport and moved down by `offsetTop`, with its `resize`
+ * event. `keyboard(page, null)` puts it away.
+ */
+async function fakeKeyboard(page: Page) {
+  await page.addInitScript(() => {
+    const viewport = new EventTarget()
+    const now = { height: null as number | null, offsetTop: 0 }
+    const height = () => now.height ?? window.innerHeight
+    Object.defineProperties(viewport, {
+      height: { get: height },
+      width: { get: () => window.innerWidth },
+      offsetTop: { get: () => now.offsetTop },
+      offsetLeft: { get: () => 0 },
+      pageTop: { get: () => window.scrollY + now.offsetTop },
+      pageLeft: { get: () => window.scrollX },
+      scale: { get: () => 1 },
+    })
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      get: () => viewport,
+    })
+    ;(window as unknown as { __keyboard: unknown }).__keyboard = (
+      covers: number | null,
+      offsetTop: number
+    ) => {
+      now.height = covers === null ? null : window.innerHeight - covers
+      now.offsetTop = offsetTop
+      viewport.dispatchEvent(new Event('resize'))
+    }
+  })
+}
+const keyboard = (page: Page, covers: number | null, offsetTop = 0) =>
+  page.evaluate(
+    ([c, o]) =>
+      (
+        window as unknown as {
+          __keyboard: (c: number | null, o: number) => void
+        }
+      ).__keyboard(c, o),
+    [covers, offsetTop] as const
+  )
+/** A box's top and bottom on the screen. */
+const span = (target: Locator) =>
+  target.evaluate((node) => {
+    const { top, bottom } = node.getBoundingClientRect()
+    return { top, bottom }
+  })
+/** The caret's line on the screen. */
+const caretSpan = (page: Page) =>
+  page.evaluate(() => {
+    const range = window.getSelection()!.getRangeAt(0)
+    const { top, bottom } =
+      range.getClientRects()[0] ?? range.getBoundingClientRect()
+    return { top, bottom }
+  })
+const forty = Array.from({ length: 40 }, (_, i) => `Line ${i + 1}.`)
+
+test.describe('the editor with the on-screen keyboard up', () => {
+  test('the top bar and the toolbar stay in the visible part, the toolbar on the keyboard, the caret between them', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    const root = page.locator('.qt-write')
+    const bar = page.locator('.qt-write__top')
+    const toolbar = page.locator('.qt-write__toolbar')
+    await typeInBody(page, forty.join('\n'))
+    // Without the keyboard both bars are where the styles put them.
+    await expect(root).not.toHaveAttribute('data-keyboard')
+    const height = page.viewportSize()!.height
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBeLessThanOrEqual(height)
+    const covers = 300
+    // The caret near the top of the page, then the keyboard comes up.
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await body(page).locator('p').nth(2).click()
+    await keyboard(page, covers)
+    await expect(root).toHaveAttribute('data-keyboard', '')
+    // The toolbar sits on the keyboard's edge.
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBe(height - covers)
+    // Typing on: the caret stays between the bars.
+    for (let i = 0; i < 14; i++) await page.keyboard.press('Enter')
+    await page.keyboard.type('Below.')
+    const caret = await caretSpan(page)
+    expect(caret.bottom).toBeLessThanOrEqual((await span(toolbar)).top)
+    expect(caret.top).toBeGreaterThanOrEqual((await span(bar)).bottom)
+    // The page scrolled down: the top bar is still shown, and Close is
+    // what a press at its centre reaches.
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+    expect((await span(bar)).top).toBeGreaterThanOrEqual(0)
+    const at = (await page
+      .getByRole('link', { name: 'Close the editor' })
+      .boundingBox())!
+    expect(
+      await page.evaluate(
+        ([x, y]) =>
+          document
+            .elementFromPoint(x, y)
+            ?.closest('a')
+            ?.getAttribute('aria-label') ?? null,
+        [at.x + at.width / 2, at.y + at.height / 2] as const
+      )
+    ).toBe('Close the editor')
+    // The visible part moved down the page, as iOS does: both bars follow.
+    await keyboard(page, covers + 100, 100)
+    await expect
+      .poll(async () => Math.round((await span(bar)).top))
+      .toBeGreaterThanOrEqual(100)
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBe(height - covers)
+    // The keyboard goes: both bars go back.
+    await keyboard(page, null)
+    await expect(root).not.toHaveAttribute('data-keyboard')
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBeLessThanOrEqual(height)
+    await expect(toolbar).not.toHaveAttribute('style', /translate/)
+  })
+
+  test('under a status bar the top bar takes its inset once: its controls do not move when it sticks', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s status bar')
+    await startDraft(page)
+    // A phone's status bar, as the safe-area inset gives it.
+    await page.addStyleTag({
+      content: ':root { --qt-safe-top: 47px !important; }',
+    })
+    const close = page.getByRole('link', { name: 'Close the editor' })
+    const bar = page.locator('.qt-write__top')
+    // As loaded: the bar at the top, its controls below the status bar.
+    await expect.poll(async () => Math.round((await span(bar)).top)).toBe(0)
+    const atLoad = (await close.boundingBox())!.y
+    expect(atLoad).toBeGreaterThanOrEqual(47)
+    await typeInBody(page, forty.join('\n'))
+    // Down the page the bar sticks where it was loaded: its controls, which
+    // sit its own inset below its top, stay where they were.
+    await page.evaluate(() => window.scrollTo(0, 400))
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(400)
+    expect(Math.round((await span(bar)).top)).toBe(0)
+  })
+
+  /** A long draft kept on this device, then the desk, its screen's slide
+   * made long (a slow phone): the editor mounts while it slides in. */
+  async function openFromDesk(page: Page) {
+    await startDraft(page)
+    await title(page).fill('A long draft')
+    await typeInBody(page, forty.join('\n'))
+    await expect(status(page)).toHaveText('On this device')
+    await page.waitForTimeout(400)
+    await page.goto('/write')
+    await page.addStyleTag({
+      content:
+        '.qt-pushed[data-arrived] { animation-duration: 1500ms !important; }',
+    })
+    // The fixture's links load a whole page; the application's links move
+    // inside it, so the editor's screen slides in.
+    await page.evaluate(() =>
+      document.addEventListener(
+        'click',
+        (event) => {
+          const link = (event.target as Element).closest('a')
+          if (!link) return
+          event.preventDefault()
+          history.pushState({ __NA: true }, '', link.getAttribute('href'))
+          window.dispatchEvent(new Event('qt-fixture:arrived'))
+        },
+        { capture: true, once: true }
+      )
+    )
+    await page
+      .getByRole('link', { name: /A long draft/ })
+      .first()
+      .click()
+    await expect(page.locator('.qt-pushed[data-arrived]')).toHaveCount(1)
+    await expect(page.locator('.qt-write__toolbar')).toBeVisible()
+  }
+  const slideDone = (page: Page) =>
+    expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            document
+              .querySelector('.qt-pushed')
+              ?.getAnimations()
+              .filter((a) => a.playState === 'running').length ?? 0
+        )
+      )
+      .toBe(0)
+
+  test('a long draft opened from the desk: once its screen has slid in, both bars are where the styles put them', async ({
+    page,
+  }) => {
+    await openFromDesk(page)
+    await slideDone(page)
+    // No input after the slide: nothing else would correct a stale fit.
+    await page.waitForTimeout(300)
+    await expect(page.locator('.qt-write')).not.toHaveAttribute('data-keyboard')
+    const toolbar = page.locator('.qt-write__toolbar')
+    const height = page.viewportSize()!.height
+    const box = await span(toolbar)
+    expect(Math.round(box.bottom)).toBeLessThanOrEqual(height)
+    expect(box.top).toBeGreaterThan(height / 2)
+    expect(
+      await toolbar.evaluate((node) => (node as HTMLElement).style.transform)
+    ).toBe('')
+    expect(
+      await page
+        .locator('.qt-write__top')
+        .evaluate((node) => (node as HTMLElement).style.transform)
+    ).toBe('')
+  })
+
+  test('a long draft opened from the desk, a tap into the text as it slides in, then the keyboard: the bars fit it', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await openFromDesk(page)
+    // During the slide: the tap, and the keyboard coming up.
+    await body(page).locator('p').nth(3).click()
+    const covers = 300
+    await keyboard(page, covers)
+    await slideDone(page)
+    const height = page.viewportSize()!.height
+    const toolbar = page.locator('.qt-write__toolbar')
+    const bar = page.locator('.qt-write__top')
+    await expect(page.locator('.qt-write')).toHaveAttribute('data-keyboard', '')
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBe(height - covers)
+    await expect
+      .poll(async () => Math.round((await span(bar)).top))
+      .toBeGreaterThanOrEqual(0)
+    const caret = await caretSpan(page)
+    expect(caret.bottom).toBeLessThanOrEqual((await span(toolbar)).top)
+    expect(caret.top).toBeGreaterThanOrEqual((await span(bar)).bottom)
+  })
+
+  test('320 px wide with the keyboard up: both bars fit the width, every control on the screen', async ({
+    browserName,
+    page,
+  }, info) => {
+    test.skip(
+      browserName !== 'webkit' || !info.project.use.hasTouch,
+      'the narrowest phone, in Safari’s engine'
+    )
+    await page.setViewportSize({ width: 320, height: 568 })
+    await fakeKeyboard(page)
+    await startDraft(page)
+    await typeInBody(page, forty.slice(0, 12).join('\n'))
+    await keyboard(page, 260)
+    await expect(page.locator('.qt-write')).toHaveAttribute('data-keyboard', '')
+    const toolbar = page.locator('.qt-write__toolbar')
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBe(568 - 260)
+    const controls = [
+      page.getByRole('link', { name: 'Close the editor' }),
+      page.getByRole('button', { name: 'Read it' }),
+      page.getByRole('button', { name: 'Publish' }),
+      ...(await toolbar.getByRole('button').all()),
+    ]
+    // Each control inside the screen above the keyboard, once the top bar
+    // has slid back in.
+    const inside = async (control: Locator) => {
+      const box = (await control.boundingBox())!
+      return (
+        box.x >= 0 &&
+        box.x + box.width <= 320 &&
+        box.y >= 0 &&
+        box.y + box.height <= 568 - 260
+      )
+    }
+    for (const control of controls)
+      await expect.poll(() => inside(control)).toBe(true)
+    const overflow = await horizontalOverflow(page)
+    expect(overflow.offenders).toEqual([])
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
+  })
+
+  test('after the Publish sheet, one tap on Close closes the editor, and a keyboard is still back on Publish', async ({
+    page,
+  }, info) => {
+    // From the desk, as a writer comes: Close goes back there.
+    await page.goto('/write')
+    await press(page, page.getByRole('link', { name: 'New article' }).first())
+    await expect(body(page)).toBeVisible()
+    await typeInBody(page, forty.join('\n'))
+    // Down the page: the top bar has slid away.
+    const header = page.locator('.qt-pushed__header')
+    await page.evaluate(() => window.scrollTo(0, 400))
+    await expect(header).toHaveAttribute('data-hidden', '')
+    // By keyboard: Publish opens the sheet, Escape closes it, and focus is
+    // back on Publish, which shows the top bar.
+    const publish = page.getByRole('button', { name: 'Publish' })
+    await publish.focus()
+    await page.keyboard.press('Enter')
+    const sheet = page.getByRole('dialog')
+    await expect(sheet).toBeVisible()
+    await settle(page)
+    await page.keyboard.press('Escape')
+    await expect(sheet).toHaveCount(0)
+    await expect(publish).toBeFocused()
+    await expect(header).not.toHaveAttribute('data-hidden')
+    // Write holds a press made on the heels of a sheet closing; a writer's
+    // next tap comes later.
+    await page.waitForTimeout(500)
+    // A tap on a link takes no focus in Safari: focus leaves Publish for
+    // the page as the finger lands. Here as there, that one tap closes.
+    await page.evaluate(() =>
+      window.addEventListener(
+        'pointerdown',
+        () => (document.activeElement as HTMLElement | null)?.blur(),
+        { capture: true, once: true }
+      )
+    )
+    const close = page.getByRole('link', { name: 'Close the editor' })
+    if (info.project.use.hasTouch) await close.tap()
+    else await close.click()
+    await expect(page).toHaveURL(/\/write$/)
   })
 })

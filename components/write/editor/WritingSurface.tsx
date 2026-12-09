@@ -8,6 +8,8 @@ import { editableDoc, storedDoc } from '@/lib/editor/storedDoc'
 import { writingExtensions } from '@/lib/editor/writingExtensions'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
 import { showToast } from '@/system/toast'
+import type { EditorView } from '@tiptap/pm/view'
+import { clearBandScroll } from './viewportFit'
 
 /** Said when an edit would nest text deeper than the account stores. */
 export const TOO_DEEP =
@@ -20,6 +22,26 @@ function sayTooDeep() {
   if (now - saidAt < 4_000) return
   saidAt = now
   showToast({ title: TOO_DEEP, tone: 'info' })
+}
+
+/**
+ * Scrolls the page so the caret is between the editor's bars as they are
+ * drawn, inside the visible part of the page. Returns false (the editor's
+ * own scroll) where the bars or the visual viewport cannot be read.
+ */
+function revealCaret(view: EditorView): boolean {
+  const root = view.dom.closest('.qt-write')
+  if (!root) return false
+  let caret: { top: number; bottom: number }
+  try {
+    caret = view.coordsAtPos(view.state.selection.head)
+  } catch {
+    return false
+  }
+  const by = clearBandScroll(root, caret)
+  if (by === null) return false
+  if (by !== 0) window.scrollBy({ top: by, behavior: 'instant' })
+  return true
 }
 
 type Props = {
@@ -102,6 +124,9 @@ export const WritingSurface = memo(
           handlers.current.onImageFile(file)
           return true
         },
+        // The caret is kept clear of the top bar and the toolbar, which
+        // sit over the page (and over the keyboard's edge while it is up).
+        handleScrollToSelection: (view) => revealCaret(view),
         handleDrop: (_view, event) => {
           const file = pictureFile(event.dataTransfer, 'drop')
           if (!file) return false

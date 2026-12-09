@@ -19,7 +19,9 @@
  * - While a pointer is down with text selected (a selection being dragged),
  *   it does not show: it would cover the handles.
  * - Focus inside it shows it, whatever the scroll, at once and with
- *   nothing to scroll into view: the page stays where it was.
+ *   nothing to scroll into view: the page stays where it was. Focus that
+ *   leaves it for a press on the header itself keeps it shown until the
+ *   next scroll, so the press reaches its control.
  */
 
 import { writeHeaderRoom } from './headerRoom'
@@ -198,6 +200,8 @@ export function watchHeader(
   const passive = { passive: true, signal: stop.signal }
   const capture = { capture: true, signal: stop.signal }
   let pointerDown = false
+  // Whether the latest press began on the header (cleared by a key).
+  let pressedHeader = false
   const publish = (on: boolean) => {
     report.shown(on)
     writeHeaderRoom(node, on)
@@ -278,6 +282,7 @@ export function watchHeader(
   window.addEventListener(
     'keydown',
     (event) => {
+      pressedHeader = false
       const key = SCROLL_KEYS.get(event.key)
       if (
         key === undefined ||
@@ -304,6 +309,7 @@ export function watchHeader(
   window.addEventListener(
     'pointerdown',
     (event) => {
+      pressedHeader = node.contains(event.target as Node | null)
       // A press on the page's scrollbar is the reader's scroll, either way.
       if (onPageScrollbar(event, root)) return intent(0)
       pointerDown = true
@@ -339,6 +345,10 @@ export function watchHeader(
       if (node.contains(event.relatedTarget as Node | null)) return
       pinned = null
       model.focus(false)
+      // Focus leaving for a press on the header itself (a tap on a link,
+      // which takes no focus in Safari): the header stays where the press
+      // landed, so the press reaches its control. The next scroll decides.
+      if (pressedHeader) return
       onScroll()
     },
     { signal: stop.signal }
