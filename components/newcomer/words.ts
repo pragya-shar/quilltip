@@ -173,7 +173,8 @@ export const words = {
   // A second unknown outcome, or an expired one: Try again signs in.
   accountUnconfirmed:
     'Your account could not be confirmed. Your passkey is saved, and you can sign in with it. Nothing was sent.',
-  accountsPaused: 'New accounts are paused right now. Nothing was sent.',
+  accountsPaused:
+    'New passkey accounts are paused right now. Nothing was sent.',
   // The passkey's registration ran out of time before the account opened.
   accountExpired: 'The time to open your account ran out. Nothing was sent.',
   timedOut:
