@@ -19,7 +19,7 @@ import {
  * `passkeyAccount`: whether their address is, or is becoming, their passkey
  * account (`hasPasskeyAccount`). Only this query, for the caller's own
  * account, says it; no public read does. You uses it to say what losing
- * its passkey means.
+ * every passkey means.
  */
 export const getCurrentUser = query({
   args: {},
