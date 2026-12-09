@@ -11,10 +11,10 @@ import { showToast } from '@/system/toast'
  * header's own Back (a plain icon button), which keeps the page's first
  * load small.
  */
-async function shareOnce(url: string) {
+async function shareOnce(url: string, title: string) {
   if (typeof navigator.share === 'function') {
     try {
-      await navigator.share({ url })
+      await navigator.share({ title, url })
       return
     } catch (error) {
       // Closed by the reader: their choice, nothing to say.
@@ -35,12 +35,13 @@ async function shareOnce(url: string) {
 /** A share under way: a second press does nothing until it ends. */
 let pending = false
 
-export function WriterShare({ href }: { href: string }) {
+/** `title`: the writer's name, which the share sheet shows. */
+export function WriterShare({ href, title }: { href: string; title: string }) {
   const share = async () => {
     if (pending) return
     pending = true
     try {
-      await shareOnce(new URL(href, window.location.origin).href)
+      await shareOnce(new URL(href, window.location.origin).href, title)
     } finally {
       pending = false
     }

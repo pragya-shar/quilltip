@@ -72,7 +72,7 @@ export function WriterView({
           fallbackHref="/"
           backLabel="Back to Today"
           title={writer.name}
-          actions={<WriterShare href={writer.href} />}
+          actions={<WriterShare href={writer.href} title={writer.name} />}
         />
         <header className="qt-writer__head" aria-labelledby={TITLE_ID}>
           <Avatar name={writer.name} src={writer.avatar} size={56} decorative />

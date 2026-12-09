@@ -25,7 +25,8 @@ const DISMISS_SHARE = 0.25
 const DISMISS_SPEED = 0.6 // px per ms
 
 /**
- * A bottom sheet on a phone, a centred panel from 40rem. Modal: it opens
+ * A bottom sheet on a phone (also on its side), a centred panel from 40rem
+ * wide and more than 30rem tall (overlay.css). Modal: it opens
  * with focus on its title (or on a control marked `data-autofocus`), never
  * on Close; Tab and Option+Tab wrap inside; Escape and the visible close
  * button close it; focus returns to what opened it; the page behind does

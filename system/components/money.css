@@ -154,6 +154,9 @@
   }
   /* The amount control: a chip that says the amount ("$1 ▾"). */
   .qt-tip__chip {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
     display: inline-flex;
     flex-shrink: 0;
     align-items: center;

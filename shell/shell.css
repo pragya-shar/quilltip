@@ -88,6 +88,9 @@
   }
   .qt-navbar__item {
     position: relative;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -107,6 +110,13 @@
       transform var(--qt-dur-press) var(--qt-ease-out);
   }
   .qt-navbar__item[aria-current='page'] {
+    background: var(--qt-sunk);
+    color: var(--qt-ink);
+  }
+  /* Pressed from the touch on, and held while the next page loads (the
+   * link's pending mark, NavPending.tsx): the tap is answered at once. */
+  .qt-navbar__item:active,
+  .qt-navbar__item:has(.qt-nav__pending[data-pending]) {
     background: var(--qt-sunk);
     color: var(--qt-ink);
   }
@@ -203,7 +213,8 @@
     .qt-navbar__list > li {
       display: flex;
       flex: 1 1 0;
-      min-width: 0;
+      /* Never below the item's own target: items never overlap. */
+      min-width: 44px;
     }
     .qt-navbar__list > li:last-child {
       flex: 2 1 auto;
@@ -230,6 +241,30 @@
       white-space: normal;
       overflow-wrap: anywhere;
       line-height: 1.1;
+    }
+  }
+  /* Narrower still (Safari's page zoom at 200%, a 390 pt screen is 195 px
+   * wide): three 44 px places and the balance do not fit in one row. The
+   * places keep a row and the balance or Sign in takes the row under them,
+   * each with its own target; both rows stay inside the paper ground. */
+  @container qt-navbar (width < 14rem) {
+    .qt-navbar__list {
+      flex-wrap: wrap;
+      gap: 2px;
+      padding: 2px;
+      border-radius: calc(var(--qt-hit) / 2 + 2px);
+    }
+    .qt-navbar__list > li {
+      flex: 1 1 44px;
+    }
+    .qt-navbar__list > li:last-child {
+      flex: 1 0 100%;
+    }
+    .qt-navbar__item {
+      flex-direction: row;
+      gap: var(--qt-space-2);
+      min-height: 44px;
+      padding-block: 0;
     }
   }
 
@@ -459,6 +494,9 @@
     }
     .qt-rail__item {
       position: relative;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
       display: flex;
       align-items: center;
       gap: var(--qt-space-3);
@@ -518,6 +556,10 @@
   .qt-pocket > .qt-empty {
     align-self: stretch;
     padding-block: var(--qt-space-6);
+  }
+  .qt-pocket > .qt-testnet {
+    align-self: center;
+    text-align: center;
   }
 
   /* The Pocket on a desktop: a panel on the right, beside the page. */

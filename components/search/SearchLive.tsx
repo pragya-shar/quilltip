@@ -40,10 +40,22 @@ export function SearchLive({ initial }: { initial: SearchData }) {
   const current = useRef(settled)
   current.current = settled
 
-  // An empty field on arrival waits for typing.
+  // Back to this page: the address keeps the query (replaced as it was
+  // typed), the page drawn for the entry may not. The field takes it again.
+  // An empty field on arrival waits for typing; on a touch screen focus
+  // outside a tap opens no keyboard, so the field waits for the tap.
   useEffect(() => {
     setLive(true)
-    if (!first) input.current?.focus({ preventScroll: true })
+    const kept = normalizeQuery(
+      new URLSearchParams(location.search).get('q') ?? ''
+    )
+    if (!first && kept) {
+      setText(kept)
+      setSettled(kept)
+      return
+    }
+    if (!first && !matchMedia('(pointer: coarse)').matches)
+      input.current?.focus({ preventScroll: true })
   }, [first])
 
   useEffect(() => {

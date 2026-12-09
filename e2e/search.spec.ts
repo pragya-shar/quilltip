@@ -11,6 +11,9 @@ const field = (page: Page) =>
   page.getByRole('searchbox', { name: 'Search writers and articles' })
 const results = (page: Page) =>
   page.getByRole('region', { name: 'Articles' }).getByRole('listitem')
+/** A touch screen: focus outside a tap opens no keyboard there. */
+const coarse = (page: Page) =>
+  page.evaluate(() => matchMedia('(pointer: coarse)').matches)
 
 test.describe('with no script', () => {
   test.beforeEach(({}, info) => {
@@ -44,11 +47,21 @@ test.describe('with script', () => {
     test.skip(noScript(info.project.name), 'Runs with JavaScript on')
   })
 
-  test('empty: the field, focused, a hint, and no placeholder lists', async ({
+  test('empty: the field, focused where a keyboard is at hand, a hint, and no placeholder lists', async ({
     page,
   }) => {
     await page.goto('/search')
-    await expect(field(page)).toBeFocused()
+    // Hydrated: the field's focus on arrival has run.
+    await page.waitForFunction(() => {
+      const input = document.querySelector('input[type="search"]')
+      return (
+        !!input && Object.keys(input).some((key) => key.startsWith('__react'))
+      )
+    })
+    // On a touch screen the field waits for the tap, which brings the
+    // keyboard: a focus ring with no keyboard asks for a second tap.
+    if (await coarse(page)) await expect(field(page)).not.toBeFocused()
+    else await expect(field(page)).toBeFocused()
     await expect(page.getByText('Find a writer or an article.')).toBeVisible()
     await expect(page.getByRole('region', { name: 'Articles' })).toHaveCount(0)
     await expect(
@@ -65,6 +78,7 @@ test.describe('with script', () => {
         ? 'Alt+Tab'
         : 'Tab'
     await page.goto('/search')
+    if (await coarse(page)) await field(page).focus()
     await expect(field(page)).toBeFocused()
     await page.keyboard.type('light')
     await page.keyboard.press('Enter')
@@ -141,6 +155,15 @@ test.describe('with script', () => {
     await expect(
       page.getByRole('heading', { level: 2, name: 'Writers' })
     ).toHaveClass(/qt-visually-hidden/)
+  })
+
+  test('back to a page drawn before the query was typed: the field and results come from the address', async ({
+    page,
+  }) => {
+    await page.goto('/search?q=lamp&drawn=empty')
+    await expect(field(page)).toHaveValue('lamp')
+    await expect(results(page)).toHaveCount(2)
+    await expect(page).toHaveURL(/\/search\?q=lamp$/)
   })
 
   test('Clear search empties the field and keeps the keyboard', async ({

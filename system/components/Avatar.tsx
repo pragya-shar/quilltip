@@ -29,7 +29,7 @@ function tint(name: string): number {
   return hash % 6
 }
 
-/** A person: their image, or their initials on a quiet tint. */
+/** A person: their image over their initials on a quiet tint. */
 export function Avatar({
   name,
   src,
@@ -47,6 +47,10 @@ export function Avatar({
       aria-label={decorative ? undefined : name}
       aria-hidden={decorative || undefined}
     >
+      {/* The initials lie under the photo: they show until it has
+          loaded, and when it does not load. No script: the article and
+          writer pages draw this on the server. */}
+      <span aria-hidden="true">{initials(name)}</span>
       {image ? (
         <img
           src={image}
@@ -58,9 +62,7 @@ export function Avatar({
           // The image host learns nothing about the page it is shown on.
           referrerPolicy="no-referrer"
         />
-      ) : (
-        <span aria-hidden="true">{initials(name)}</span>
-      )}
+      ) : null}
     </span>
   )
 }
