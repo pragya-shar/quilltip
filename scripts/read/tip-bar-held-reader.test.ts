@@ -35,6 +35,7 @@ import { formatMoney } from '@/lib/payments/money'
 import { tipOutcome } from '@/components/read/tipOutcome'
 import { useHeldTip } from '@/components/read/useHeldTip'
 import { paymentsStore } from '@/lib/payments/store'
+import { dockAddMoney } from '@/lib/pocket/addMoneyWay'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -422,10 +423,14 @@ describe('words that guard a rule', () => {
     ): LiveTipValue => ({
       ...live(controller({ unavailable: 'no-balance' })),
       balance: { status: 'ready', limits: null, ...balance } as never,
-      ...(passkey === undefined ? {} : { passkey }),
+      // As the lazy layer works it out; absent, a wallet account.
+      ...(passkey === undefined
+        ? {}
+        : { addMoney: dockAddMoney(balance as never, passkey) }),
     })
     const SPENT = {
       holds: 'practice',
+      available: money(0),
       practice: {
         started: true,
         keyHere: true,
@@ -441,6 +446,17 @@ describe('words that guard a rule', () => {
         expect(held()).toBe(
           'Your practice money is spent. Adding your own money comes later.'
         )
+      }
+    })
+
+    it('a few cents of practice money left: not spent, only the line', () => {
+      for (const passage of [null, L1]) {
+        render({
+          passage,
+          live: noBalance({ ...SPENT, available: money(40) }, true),
+        })
+        expect(heldButtons()).toEqual([])
+        expect(held()).toBe('Adding your own money comes later.')
       }
     })
 

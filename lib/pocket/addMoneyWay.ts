@@ -29,3 +29,30 @@ export function addMoneyWay(
 export const ADD_MONEY_LATER = 'Adding your own money comes later.'
 /** The line for `on-its-way`. */
 export const PRACTICE_ON_ITS_WAY = 'Your practice money is on its way.'
+
+/**
+ * The tip bar's way forward when no amount fits (`addMoneyWay`): `add`
+ * opens the add-money sheet; an account that cannot add money gets one
+ * line; null while the account kind is not known. Worked out where the
+ * balance is read (`LiveTip`), so the bar every signed-out reader loads
+ * carries none of it.
+ */
+export type DockAddMoney = 'add' | { line: string } | null
+
+export function dockAddMoney(
+  balance: Pick<BalanceView, 'holds' | 'practice' | 'available'>,
+  passkey: boolean | null
+): DockAddMoney {
+  const way = addMoneyWay(balance, passkey)
+  if (way === 'add' || way === null) return way
+  if (way === 'on-its-way') return { line: PRACTICE_ON_ITS_WAY }
+  // Spent only when none is left: a few cents short of every amount is not.
+  const spent =
+    (balance.holds === 'practice' || balance.practice?.started === true) &&
+    balance.available?.cents === 0
+  return {
+    line: spent
+      ? `Your practice money is spent. ${ADD_MONEY_LATER}`
+      : ADD_MONEY_LATER,
+  }
+}

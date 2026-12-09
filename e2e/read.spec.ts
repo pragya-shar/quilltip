@@ -1818,6 +1818,10 @@ test('an account that cannot add money gets one line, never Add money', async ({
   await open(page, '&pay=no-balance&acct=passkey')
   await expect(line).toHaveText('Adding your own money comes later.')
   await expect(addMoney).toHaveCount(0)
+  // A few cents of practice money left, short of every amount: not spent.
+  await open(page, '&pay=needs-funds&holds=practice&acct=passkey')
+  await expect(line).toHaveText('Adding your own money comes later.')
+  await expect(addMoney).toHaveCount(0)
 })
 
 test('while the account kind is not known, nothing flashes and the row keeps its height', async ({

@@ -17,6 +17,7 @@ import { paymentsStore } from '../../../lib/payments/store'
 import { targetKey } from '../../../lib/payments/target'
 import type {
   BalanceView,
+  Money,
   OwnTipsView,
   PaymentsRuntime,
   TipController,
@@ -332,13 +333,14 @@ function deviceOf(): Partial<
   return {}
 }
 
-/** `holds=practice`: only practice money, all of it tipped. */
+/** `holds=practice`: only practice money: all of it tipped, or (with
+ * `pay=needs-funds`) a few cents of it left. */
 const holds = params.get('holds') === 'practice' ? 'practice' : null
-const practiceOf = (): Partial<BalanceView> =>
+const practiceOf = (left: Money = money(0)): Partial<BalanceView> =>
   holds
     ? {
         holds,
-        practiceLeft: money(0),
+        practiceLeft: left,
         practice: {
           started: true,
           keyHere: true,
@@ -365,6 +367,7 @@ function balanceView(s: typeof state): BalanceView {
     ...base.balance,
     ...deviceOf(),
     available: scenario === 'no-price' ? null : convertedMoney(s.available),
+    ...practiceOf(convertedMoney(s.available)),
     price: scenario === 'no-price' ? null : base.balance.price,
     noAmountReason:
       scenario === 'no-price'

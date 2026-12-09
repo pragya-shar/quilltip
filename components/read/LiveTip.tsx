@@ -14,6 +14,7 @@ import {
 } from '@/hooks/read/payments'
 import { targetKey } from '@/lib/payments/target'
 import { usePasskeyAccount } from '@/hooks/profile/usePasskeyAccount'
+import { dockAddMoney, type DockAddMoney } from '@/lib/pocket/addMoneyWay'
 import {
   keyCheckOf,
   type DeviceCause,
@@ -54,10 +55,12 @@ export type LiveTipValue = {
    */
   pause?: { before: string; atPress: string; figure: string }
   /**
-   * A passkey account, which no wallet can fund (`addMoneyWay`): null
-   * until the profile answers. Absent: an account a wallet funds.
+   * The way forward when no amount fits (`dockAddMoney`): the add-money
+   * sheet, or a line for an account that cannot add money (a passkey
+   * account, which no wallet can fund, or only practice money); null until
+   * the account kind is known. Absent: an account a wallet funds.
    */
-  passkey?: boolean | null
+  addMoney?: DockAddMoney
 }
 
 const PAUSE = {
@@ -183,7 +186,7 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
         keyHold: shownHold,
         keyCause,
         pause: PAUSE,
-        passkey,
+        addMoney: dockAddMoney(balance, passkey),
       }),
     [tip, balance, outcome, shownHold, keyCause, passkey, onLive]
   )
