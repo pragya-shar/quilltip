@@ -7,7 +7,7 @@
  * platform. A browser with no PublicKeyCredential at all is left as it is.
  * Used by e2e/newcomer.spec.ts.
  * A real reader in WebKit on Linux gets no passkey offer: the sheet says
- * "This browser cannot make a passkey." with Use a Stellar wallet and Keep
+ * "This browser cannot make a passkey." with "Create account, then wallet" and Keep
  * reading, and sign-in shows the email form alone.
  */
 export function webAuthnAsFunction() {
