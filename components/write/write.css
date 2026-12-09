@@ -563,15 +563,15 @@
     background: var(--qt-surface);
     box-shadow: 0 -1px 0 var(--qt-line);
   }
-  /* A box at the layout viewport's top: the bars' fit measures from it
-   * (viewportFit.ts). */
-  .qt-write__layout-top {
+  /* The layout viewport, top to foot, on <body>: the bars' fit measures
+   * from it (viewportFit.ts). */
+  .qt-write-layout-box {
     position: fixed;
-    inset-block-start: 0;
+    inset-block: 0;
     inset-inline-start: 0;
     inline-size: 0;
-    block-size: 0;
     pointer-events: none;
+    visibility: hidden;
   }
   /* Lifted above the keyboard, away from the dock's own edge, which the
    * keyboard covers or leaves as a stray line. */

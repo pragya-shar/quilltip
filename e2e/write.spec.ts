@@ -4403,6 +4403,103 @@ test.describe('the editor with the on-screen keyboard up', () => {
     expect(Math.round((await span(bar)).top)).toBe(0)
   })
 
+  /** A long draft kept on this device, then the desk, its screen's slide
+   * made long (a slow phone): the editor mounts while it slides in. */
+  async function openFromDesk(page: Page) {
+    await startDraft(page)
+    await title(page).fill('A long draft')
+    await typeInBody(page, forty.join('\n'))
+    await expect(status(page)).toHaveText('On this device')
+    await page.waitForTimeout(400)
+    await page.goto('/write')
+    await page.addStyleTag({
+      content:
+        '.qt-pushed[data-arrived] { animation-duration: 1500ms !important; }',
+    })
+    // The fixture's links load a whole page; the application's links move
+    // inside it, so the editor's screen slides in.
+    await page.evaluate(() =>
+      document.addEventListener(
+        'click',
+        (event) => {
+          const link = (event.target as Element).closest('a')
+          if (!link) return
+          event.preventDefault()
+          history.pushState({ __NA: true }, '', link.getAttribute('href'))
+          window.dispatchEvent(new Event('qt-fixture:arrived'))
+        },
+        { capture: true, once: true }
+      )
+    )
+    await page
+      .getByRole('link', { name: /A long draft/ })
+      .first()
+      .click()
+    await expect(page.locator('.qt-pushed[data-arrived]')).toHaveCount(1)
+    await expect(page.locator('.qt-write__toolbar')).toBeVisible()
+  }
+  const slideDone = (page: Page) =>
+    expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            document
+              .querySelector('.qt-pushed')
+              ?.getAnimations()
+              .filter((a) => a.playState === 'running').length ?? 0
+        )
+      )
+      .toBe(0)
+
+  test('a long draft opened from the desk: once its screen has slid in, both bars are where the styles put them', async ({
+    page,
+  }) => {
+    await openFromDesk(page)
+    await slideDone(page)
+    // No input after the slide: nothing else would correct a stale fit.
+    await page.waitForTimeout(300)
+    await expect(page.locator('.qt-write')).not.toHaveAttribute('data-keyboard')
+    const toolbar = page.locator('.qt-write__toolbar')
+    const height = page.viewportSize()!.height
+    const box = await span(toolbar)
+    expect(Math.round(box.bottom)).toBeLessThanOrEqual(height)
+    expect(box.top).toBeGreaterThan(height / 2)
+    expect(
+      await toolbar.evaluate((node) => (node as HTMLElement).style.transform)
+    ).toBe('')
+    expect(
+      await page
+        .locator('.qt-write__top')
+        .evaluate((node) => (node as HTMLElement).style.transform)
+    ).toBe('')
+  })
+
+  test('a long draft opened from the desk, a tap into the text as it slides in, then the keyboard: the bars fit it', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await openFromDesk(page)
+    // During the slide: the tap, and the keyboard coming up.
+    await body(page).locator('p').nth(3).click()
+    const covers = 300
+    await keyboard(page, covers)
+    await slideDone(page)
+    const height = page.viewportSize()!.height
+    const toolbar = page.locator('.qt-write__toolbar')
+    const bar = page.locator('.qt-write__top')
+    await expect(page.locator('.qt-write')).toHaveAttribute('data-keyboard', '')
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBe(height - covers)
+    await expect
+      .poll(async () => Math.round((await span(bar)).top))
+      .toBeGreaterThanOrEqual(0)
+    const caret = await caretSpan(page)
+    expect(caret.bottom).toBeLessThanOrEqual((await span(toolbar)).top)
+    expect(caret.top).toBeGreaterThanOrEqual((await span(bar)).bottom)
+  })
+
   test('320 px wide with the keyboard up: both bars fit the width, every control on the screen', async ({
     browserName,
     page,

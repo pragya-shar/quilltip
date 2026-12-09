@@ -118,8 +118,7 @@ export function caretScroll(
  * read.
  */
 export function clearBandScroll(root: Element, box: Band): number | null {
-  const layoutTop = root.querySelector('.qt-write__layout-top')
-  const reading = layoutTop ? readViewport(layoutTop) : null
+  const reading = readViewport()
   if (!reading) return null
   const bar = root.querySelector('.qt-write__top')?.getBoundingClientRect()
   const toolbar = root
@@ -158,13 +157,36 @@ export function focusBox(): Band | null {
   return { top, bottom }
 }
 
-/** The page's reading now, from a fixed box at the layout viewport's top.
- * Null where the browser has no visual viewport. */
-export function readViewport(layoutTopBox: Element): ViewportReading | null {
+const LAYOUT_BOX = 'qt-write-layout-box'
+
+/**
+ * A box fixed to the layout viewport, top to foot, made once and kept as a
+ * child of <body>. A fixed box inside a screen takes that screen's box
+ * while an ancestor has a transform (a screen sliding in); none of this
+ * box's ancestors ever has one, so it is the layout viewport in every
+ * frame.
+ */
+export function layoutViewportBox(): Element {
+  const found = document.body.querySelector(`:scope > .${LAYOUT_BOX}`)
+  if (found) return found
+  const box = document.createElement('span')
+  box.className = LAYOUT_BOX
+  box.setAttribute('aria-hidden', 'true')
+  document.body.append(box)
+  return box
+}
+
+/** The page's reading now, and the layout viewport's foot in client
+ * coordinates. Null where the browser has no visual viewport. */
+export function readViewport():
+  | (ViewportReading & { layoutBottom: number })
+  | null {
   const vv = typeof window === 'undefined' ? null : window.visualViewport
   if (!vv) return null
+  const layout = layoutViewportBox().getBoundingClientRect()
   return {
-    layoutTop: layoutTopBox.getBoundingClientRect().top,
+    layoutTop: layout.top,
+    layoutBottom: layout.bottom,
     offsetTop: vv.offsetTop,
     height: vv.height,
     scale: vv.scale,

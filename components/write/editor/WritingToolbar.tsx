@@ -47,17 +47,17 @@ const LIMIT_WORDS: Record<LimitName, string> = {
  * change of the visible part of the page and every scroll, in the frame
  * after it; nothing re-renders. Without a keyboard both stay as the styles
  * put them.
+ *
+ * While the screen slides in, its transform holds the dock to the page's
+ * box, not the screen: nothing is measured then, and the fit runs again
+ * when an animation or transition of an ancestor of the dock ends.
  */
-function useBarsFit(
-  toolbarRef: RefObject<HTMLDivElement | null>,
-  layoutTopRef: RefObject<HTMLSpanElement | null>
-) {
+function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
   useEffect(() => {
     const toolbar = toolbarRef.current
-    const layoutTop = layoutTopRef.current
     const vv = window.visualViewport
     const dock = toolbar?.parentElement
-    if (!toolbar || !dock || !layoutTop || !vv) return
+    if (!toolbar || !dock || !vv) return
     const root = toolbar.closest<HTMLElement>('.qt-write')
     const bar = root?.querySelector<HTMLElement>('.qt-write__top') ?? null
     let applied: BarsFit = { shift: 0, lift: 0, keyboard: false }
@@ -75,16 +75,23 @@ function useBarsFit(
     }
     const apply = () => {
       frame = 0
-      const reading = readViewport(layoutTop)
+      const reading = readViewport()
       if (!reading) return
-      // Where each bar is without what was applied before. The dock is
-      // fixed at the layout viewport's foot.
+      // The dock is fixed at the layout viewport's foot. Away from it, an
+      // ancestor's transform holds it to that ancestor's box (the screen
+      // sliding in): every box read now is of the page, not the screen.
+      // The animation's end fits again.
+      if (
+        Math.abs(dock.getBoundingClientRect().bottom - reading.layoutBottom) > 1
+      )
+        return
+      // Where each bar is without what was applied before.
       const next = fitBars(reading, {
         barTop: bar
           ? bar.getBoundingClientRect().top - applied.shift
           : reading.layoutTop,
         toolbarBottom: toolbar.getBoundingClientRect().bottom + applied.lift,
-        layoutBottom: dock.getBoundingClientRect().bottom,
+        layoutBottom: reading.layoutBottom,
       })
       if (
         next.shift === applied.shift &&
@@ -111,12 +118,26 @@ function useBarsFit(
       revealUntil = performance.now() + REVEAL_MS
       schedule()
     }
+    // An ancestor of the dock done moving (the screen's slide, ended or
+    // cut short): the dock is on the screen again.
+    const onMoved = (event: Event) => {
+      if (event.target instanceof Node && event.target.contains(dock))
+        schedule()
+    }
+    const moves = [
+      'animationend',
+      'animationcancel',
+      'transitionend',
+      'transitioncancel',
+    ] as const
     apply()
     vv.addEventListener('resize', schedule)
     vv.addEventListener('scroll', schedule)
     window.addEventListener('scroll', schedule, { passive: true })
     window.addEventListener('resize', schedule)
     root?.addEventListener('focusin', onFocusIn)
+    for (const move of moves)
+      document.addEventListener(move, onMoved, { capture: true })
     return () => {
       cancelAnimationFrame(frame)
       vv.removeEventListener('resize', schedule)
@@ -124,11 +145,13 @@ function useBarsFit(
       window.removeEventListener('scroll', schedule)
       window.removeEventListener('resize', schedule)
       root?.removeEventListener('focusin', onFocusIn)
+      for (const move of moves)
+        document.removeEventListener(move, onMoved, { capture: true })
       toolbar.style.transform = ''
       if (bar) bar.style.transform = ''
       root?.removeAttribute('data-keyboard')
     }
-  }, [toolbarRef, layoutTopRef])
+  }, [toolbarRef])
 }
 
 /** The writing tools, above the keyboard, with the word and minute count. */
@@ -154,8 +177,7 @@ export function WritingToolbar({
   imageBlocked: string | null
 }) {
   const toolbarRef = useRef<HTMLDivElement>(null)
-  const layoutTopRef = useRef<HTMLSpanElement>(null)
-  useBarsFit(toolbarRef, layoutTopRef)
+  useBarsFit(toolbarRef)
   const doc = useSettledDoc(session) ?? session.editorDoc
   const { words, minutes, limit } = useMemo(() => {
     // How close the draft is to a limit, and the count.
@@ -169,11 +191,6 @@ export function WritingToolbar({
 
   return (
     <Dock className="qt-write__dock">
-      <span
-        ref={layoutTopRef}
-        className="qt-write__layout-top"
-        aria-hidden="true"
-      />
       <div
         ref={toolbarRef}
         className="qt-write__toolbar"
