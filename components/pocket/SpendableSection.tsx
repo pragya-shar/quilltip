@@ -74,9 +74,11 @@ export function SpendableSection({
   const noPrice =
     status === 'ready' && balance.noAmountReason === 'price' && !available
   // A passkey account acts on dollars only: the token amount is its record,
-  // one tap away (the exact amount), never the figure it reads first.
+  // one tap away (the exact amount), never the figure it reads first. Only
+  // an account known to be a wallet's reads it first: while the kind loads,
+  // the figure says no dollar value, so it never flips from a token amount.
   const tokenFigure =
-    noPrice && exact && passkey !== true ? exact.available : null
+    noPrice && exact && passkey === false ? exact.available : null
   const exactBehind = (converted || (noPrice && passkey === true)) && exact
   const outgoing =
     status === 'ready' && balance.pending && balance.pending.cents > 0

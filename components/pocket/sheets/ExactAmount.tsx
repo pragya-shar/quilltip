@@ -45,8 +45,11 @@ export default function ExactAmountBody(_: SheetBodyProps<unknown>) {
             <MoneyFigure value={available} size="s" />; the dollar figure moves
             with the price.
           </>
-        ) : (
+        ) : available ? (
           ' Its dollar figure moves with the price.'
+        ) : (
+          // No price, so no dollar figure on the page: none to explain.
+          ' With no price known, it has no dollar figure now.'
         )}{' '}
         Tips are sent in dollars.
       </p>

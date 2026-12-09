@@ -650,6 +650,22 @@ test.describe('every money scenario', () => {
     await expect(sheet.locator('.qt-pocket__token-figure')).toHaveText(
       /^[\d,]+(\.\d+)? XLM$/
     )
+    // With no dollar figure on the page, the sheet explains none.
+    await expect(sheet).toContainText(
+      'With no price known, it has no dollar figure now.'
+    )
+    await expect(sheet).not.toContainText('moves with the price')
+  })
+
+  test('with no price, while the account kind loads, the figure reads no dollar value and no token figure', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=no-price&passkey=loading')
+    const spend = page.locator('.qt-pocket__spend')
+    await expect(spend).toContainText('Dollar value not known')
+    await expect(spend.locator('.qt-money__label')).toHaveText('Ready to tip')
+    await expect(spend.locator('.qt-pocket__token-balance')).toHaveCount(0)
+    expect(await spend.textContent()).not.toMatch(/XLM|Lumens/)
   })
 
   test('an exact balance is not a button and says nothing about prices', async ({
