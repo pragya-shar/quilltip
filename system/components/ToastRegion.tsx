@@ -17,7 +17,6 @@ import {
   type ToastItem,
 } from '../toast'
 import { lazyPart, preloadWhenIdle } from '../lazyPart'
-import { watchKeyboard } from '../keyboardInset'
 
 const none: readonly ToastItem[] = []
 
@@ -46,8 +45,6 @@ const Toast = lazyPart(() => import('./Toast').then((module) => module.Toast))
 export function ToastRegion() {
   useOnlyOne('ToastRegion')
   useEffect(() => preloadWhenIdle(Toast), [])
-  // Toasts sit above the on-screen keyboard (overlay.css).
-  useEffect(() => watchKeyboard(), [])
   const items = useSyncExternalStore(
     toastStore.subscribe,
     toastStore.get,

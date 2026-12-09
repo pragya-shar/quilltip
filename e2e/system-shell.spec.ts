@@ -1327,13 +1327,23 @@ for (const [width, height] of [
       screen.append(bar)
       screen.setAttribute('data-arrived', '')
       const running = screen.getAnimations().length > 0
-      const frames: { bottom: number; wide: number }[] = []
+      const frames: {
+        bottom: number
+        scrolls: number
+        client: number
+        viewport: number
+      }[] = []
       const end = performance.now() + 600
       while (performance.now() < end) {
         await new Promise((done) => requestAnimationFrame(done))
         frames.push({
           bottom: Math.round(bar.getBoundingClientRect().bottom),
-          wide: document.documentElement.scrollWidth,
+          // A classic scrollbar takes its width from the client width,
+          // not from the viewport: the page fits when nothing scrolls
+          // sideways inside the client width.
+          scrolls: document.documentElement.scrollWidth,
+          client: document.documentElement.clientWidth,
+          viewport: window.innerWidth,
         })
       }
       return { running, frames }
@@ -1344,7 +1354,11 @@ for (const [width, height] of [
       expect(frame.bottom, 'the fixed bar at the foot of the screen').toBe(
         height
       )
-      expect(frame.wide, 'the page no wider than the screen').toBe(width)
+      expect(
+        frame.scrolls,
+        'the page no wider than the screen'
+      ).toBeLessThanOrEqual(frame.client)
+      expect(frame.client).toBeLessThanOrEqual(frame.viewport)
     }
   })
 
