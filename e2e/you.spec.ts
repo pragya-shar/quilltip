@@ -279,7 +279,7 @@ test('delete account says what it means, deletes nothing, and its one action is 
     'Quilltip cannot delete an account from the app yet. You can send a request to delete it. Sending it deletes nothing.'
   )
   await expect(sheet).toContainText(
-    'An account that holds money cannot be deleted: a balance, or earnings on their way or ready to withdraw.'
+    'An account that holds its own money cannot be deleted: a balance, or earnings on their way or ready to withdraw. Practice money does not count.'
   )
   await expect(sheet).not.toContainText(/settle/i)
   await expect(
@@ -304,7 +304,7 @@ test('delete account says what it means, deletes nothing, and its one action is 
   await expect(sheet.getByRole('button')).toHaveCount(2)
   await expect(sheet.getByRole('button', { name: 'Close' })).toHaveCount(1)
   await expect(
-    sheet.getByRole('button', { name: 'Ask to delete my account' })
+    sheet.getByRole('button', { name: 'Send a deletion request' })
   ).toHaveCount(1)
   await expect(
     sheet.getByRole('link', { name: 'legal@quilltip.me' })
@@ -313,7 +313,7 @@ test('delete account says what it means, deletes nothing, and its one action is 
 
   await tap(
     page,
-    sheet.getByRole('button', { name: 'Ask to delete my account' })
+    sheet.getByRole('button', { name: 'Send a deletion request' })
   )
   await expect(sheet).toBeHidden()
   const ask = page.getByRole('dialog', { name: 'Ask to delete your account' })
@@ -355,7 +355,7 @@ test.describe('delete account reads the balance from the shell', () => {
     return sheet
   }
   const rule =
-    'An account that holds money cannot be deleted: a balance, or earnings on their way or ready to withdraw.'
+    'An account that holds its own money cannot be deleted: a balance, or earnings on their way or ready to withdraw. Practice money does not count.'
 
   test('money held: the figure, and why the account stays', async ({
     page,
@@ -371,10 +371,44 @@ test.describe('delete account reads the balance from the shell', () => {
       'This account holds money, so it cannot be deleted. Earnings on their way or ready to withdraw also keep an account from being deleted.'
     )
     await expect(sheet).not.toContainText(rule)
+    // The figure brings the testnet line, once.
+    await expect(
+      sheet.getByText(/Stellar testnet/).filter({ visible: true })
+    ).toHaveText(['Stellar testnet. No cash value.'])
     await expect(
       sheet.getByRole('link', { name: 'See your balance' })
     ).toHaveAttribute('href', '/pocket')
     expect((await backend(page)).calls).toEqual([])
+  })
+
+  test('practice money only does not keep the account', async ({ page }) => {
+    const sheet = await deleteSheet(page, 'balance=300&holds=practice')
+    await expect(
+      sheet
+        .getByText(
+          'This is practice money. It does not keep the account from being deleted. Earnings on their way or ready to withdraw do.'
+        )
+        .filter({ visible: true })
+    ).toHaveCount(1)
+    await expect(sheet).not.toContainText('This account holds money')
+    await expect(
+      sheet.getByText(/Stellar testnet/).filter({ visible: true })
+    ).toHaveText(['Stellar testnet. No cash value.'])
+    await expect(
+      sheet.getByRole('button', { name: 'Send a deletion request' })
+    ).toBeVisible()
+  })
+
+  test('own money, or own and practice money, keeps the account', async ({
+    page,
+  }) => {
+    for (const holds of ['own', 'both']) {
+      const sheet = await deleteSheet(page, `balance=300&holds=${holds}`)
+      await expect(sheet).toContainText(
+        'This account holds money, so it cannot be deleted.'
+      )
+      await expect(sheet).not.toContainText('This is practice money')
+    }
   })
 
   test('a converted balance reads about', async ({ page }) => {
@@ -396,8 +430,54 @@ test.describe('delete account reads the balance from the shell', () => {
       await expect(sheet.locator('.qt-money')).toHaveCount(0)
       await expect(sheet).toContainText(rule)
       await expect(sheet).not.toContainText('This account holds money')
+      // No figure, no testnet line.
+      await expect(sheet.getByText(/Stellar testnet/)).toHaveCount(0)
     }
   })
+})
+
+test('the profile sheet opens with no field focused', async ({ page }) => {
+  // A focused field raises a phone's keyboard over Save.
+  await open(page)
+  await openProfile(page)
+  // Past the sheet's opening: its first focus has landed.
+  await page.waitForTimeout(600)
+  const focused = await page.evaluate(() => {
+    const el = document.activeElement
+    return el ? `${el.tagName} ${el.getAttribute('aria-label') ?? el.id}` : ''
+  })
+  expect(focused).not.toMatch(/^(INPUT|TEXTAREA|SELECT)/)
+})
+
+test('the feedback hint fits both kinds of account, and its counter stays on one line', async ({
+  page,
+}) => {
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 800 })
+    await open(page)
+    await tap(page, page.getByRole('button', { name: /^Send feedback/ }))
+    const sheet = page.getByRole('dialog', { name: 'Send feedback' })
+    await expect(sheet).toBeVisible()
+    await expect(
+      sheet
+        .getByText(
+          'Leave out passwords, secret keys and other private details.'
+        )
+        .filter({ visible: true })
+    ).toHaveCount(1)
+    await expect(sheet).not.toContainText(/wallet secret/i)
+    const count = sheet.locator('.qt-you__count')
+    await expect(count).toHaveText('0 / 2,000')
+    // One line: no taller than one line height.
+    const box = await count.evaluate((el) => {
+      const style = getComputedStyle(el)
+      return {
+        height: el.getBoundingClientRect().height,
+        line: parseFloat(style.lineHeight),
+      }
+    })
+    expect(box.height).toBeLessThan(box.line * 1.5)
+  }
 })
 
 test('feedback is sent once, in the sheet, with the server’s rules', async ({
@@ -580,8 +660,9 @@ test.describe('You rows at 320, 375 and 412, and at 200% text', () => {
 
 // Quilltip never recovers money; an email restores the profile only.
 const ONLY_YOU = 'Only you can send tips or withdraw from your balance.'
-const NO_BACKUP =
-  'If you lose every passkey and have no backup, your balance cannot be recovered.'
+const ONLY_PASSKEY =
+  'Your passkey is the only key to your balance. If you lose it, the balance cannot be recovered.'
+const TESTNET = 'Stellar testnet. No cash value.'
 
 test('under Account, an account that is not a passkey account is told only it can send tips or withdraw', async ({
   page,
@@ -589,32 +670,101 @@ test('under Account, an account that is not a passkey account is told only it ca
   await open(page)
   const account = page.locator('section[aria-labelledby="you-account"]')
   await expect(account.locator('.qt-you__money')).toHaveText(ONLY_YOU)
-  await expect(page.getByText(NO_BACKUP)).toHaveCount(0)
+  await expect(page.getByText(ONLY_PASSKEY)).toHaveCount(0)
   await expect(page.locator('.qt-you')).not.toContainText(/email/i)
 })
 
-test('a passkey account is told only what losing every passkey means', async ({
+test('a passkey account is told only what losing its passkey means', async ({
   page,
 }) => {
   await open(page, 'passkey')
   const account = page.locator('section[aria-labelledby="you-account"]')
-  await expect(account.locator('.qt-you__money')).toHaveText(NO_BACKUP)
+  await expect(account.locator('.qt-you__money')).toHaveText(ONLY_PASSKEY)
   await expect(page.getByText(ONLY_YOU)).toHaveCount(0)
   // No way to add a backup passkey is offered until one exists.
   await expect(page.getByText(/backup passkey/i)).toHaveCount(0)
   await expect(page.locator('.qt-you')).not.toContainText(/email/i)
 })
 
-test('a passkey account is told which balance it would lose', async ({
+test('a passkey account is told which balance it would lose, on testnet', async ({
   page,
 }) => {
-  // The page shows no balance of its own: the sentence names the amount.
+  // The page shows no balance of its own: the sentence names the amount,
+  // and the amount brings the testnet line, once.
   await open(page, 'passkey', '&balance=300')
   const account = page.locator('section[aria-labelledby="you-account"]')
-  await expect(account.locator('.qt-you__money')).toHaveText(
-    'If you lose every passkey and have no backup, your $3.00 balance cannot be recovered.'
-  )
+  const sentence = account
+    .getByText(
+      'Your passkey is the only key to your $3.00 balance. If you lose it, the balance cannot be recovered.'
+    )
+    .filter({ visible: true })
+  await expect(sentence).toHaveCount(1)
+  const testnet = page.getByText(/Stellar testnet/).filter({ visible: true })
+  await expect(testnet).toHaveCount(1)
+  await expect(testnet).toHaveText(TESTNET)
+  // Under the sentence, in the Account section.
+  await expect(account.getByText(TESTNET)).toBeVisible()
+  const [s, t] = await Promise.all([
+    sentence.boundingBox(),
+    testnet.boundingBox(),
+  ])
+  expect(t!.y).toBeGreaterThan(s!.y)
+  // No backup is promised: none exists.
+  await expect(page.getByText(/backup/i)).toHaveCount(0)
   await expect(page.getByText(/this balance/)).toHaveCount(0)
+})
+
+test('with no amount there is no testnet line', async ({ page }) => {
+  await open(page, 'passkey')
+  await expect(
+    page.getByText(ONLY_PASSKEY).filter({ visible: true })
+  ).toHaveCount(1)
+  await expect(page.getByText(/Stellar testnet/)).toHaveCount(0)
+  await open(page)
+  await expect(page.getByText(ONLY_YOU).filter({ visible: true })).toHaveCount(
+    1
+  )
+  await expect(page.getByText(/Stellar testnet/)).toHaveCount(0)
+})
+
+test.describe('Delete account stands apart from Sign out', () => {
+  for (const width of [320, 390])
+    test(`at ${width}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 })
+      await open(page, 'passkey', '&balance=300')
+      const signOut = page
+        .getByRole('button', { name: 'Sign out' })
+        .filter({ visible: true })
+      const remove = page
+        .getByRole('button', { name: 'Delete account' })
+        .filter({ visible: true })
+      await expect(signOut).toHaveCount(1)
+      await expect(remove).toHaveCount(1)
+      const [out, del] = await Promise.all([
+        signOut.boundingBox(),
+        remove.boundingBox(),
+      ])
+      // Below Sign out and the sentence on money, with clear room between.
+      expect(del!.y - (out!.y + out!.height)).toBeGreaterThanOrEqual(32)
+      expect(del!.height).toBeGreaterThanOrEqual(44)
+      expect(out!.height).toBeGreaterThanOrEqual(44)
+      expect(del!.x).toBeGreaterThanOrEqual(0)
+      expect(del!.x + del!.width).toBeLessThanOrEqual(width)
+      // The sentence and the testnet line wrap inside the page.
+      for (const line of [
+        page.locator('.qt-you__money > p').first(),
+        page.getByText(TESTNET).filter({ visible: true }),
+      ]) {
+        const box = (await line.boundingBox())!
+        expect(box.x + box.width).toBeLessThanOrEqual(width)
+      }
+      const overflow = await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth
+      )
+      expect(overflow).toBeLessThanOrEqual(0)
+    })
 })
 
 test('a backend that does not say the account kind: no sentence on money', async ({
@@ -626,5 +776,5 @@ test('a backend that does not say the account kind: no sentence on money', async
   ).toBeVisible()
   await expect(page.locator('.qt-you__money')).toHaveCount(0)
   await expect(page.getByText(ONLY_YOU)).toHaveCount(0)
-  await expect(page.getByText(NO_BACKUP)).toHaveCount(0)
+  await expect(page.getByText(ONLY_PASSKEY)).toHaveCount(0)
 })

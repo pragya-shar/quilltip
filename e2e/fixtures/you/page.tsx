@@ -8,7 +8,8 @@
  *   backend (new: an account as sign-up makes it, with no name and a
  *   made-up handle; passkey: a passkey account; older-backend: no
  *   passkeyAccount field)
- *   ?balance=<cents>[&converted=1]            the balance the shell reads
+ *   ?balance=<cents>[&converted=1][&holds=practice|own|both]   the balance
+ *   the shell reads, and whose money it is
  *   /                                         a stand-in Today, for sign-out
  */
 import { createRoot } from 'react-dom/client'
@@ -51,6 +52,11 @@ const held =
         display: '$' + (Number(balanceCents) / 100).toFixed(2),
         converted: params.get('converted') === '1',
       }
+const holdsParam = params.get('holds')
+const holds =
+  holdsParam === 'practice' || holdsParam === 'own' || holdsParam === 'both'
+    ? holdsParam
+    : null
 if (seed) {
   backend.reset((s) => {
     if (seed === 'signed-out') s.user = null
@@ -72,7 +78,7 @@ window.__you = {
 const useReading = (): BalanceReading =>
   backend.current().user
     ? held
-      ? { auth: 'signed-in', available: held, status: 'ready' }
+      ? { auth: 'signed-in', available: held, status: 'ready', holds }
       : { auth: 'signed-in', available: null, status: 'unavailable' }
     : { auth: 'signed-out', available: null, status: 'unavailable' }
 
