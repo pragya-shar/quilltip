@@ -685,24 +685,58 @@ test('signed out, a registered sign-in sheet opens over the page', async ({
   await expect(sheet).toBeHidden()
 })
 
-test('while a sheet is open the page takes the scrim’s colour, up to the top of the screen', async ({
+test('while a sheet is open the root takes the scrim’s colour for the status bar, and the page stays one scrim deep', async ({
   page,
 }) => {
-  // iOS Safari colours the band behind the status bar from the page, not
-  // from the scrim.
+  // iOS Safari colours the band behind the status bar from the root, not
+  // from the scrim, so the root takes the scrim over paper. The page's own
+  // ground stays paper: under the one scrim it keeps the tone it had, and
+  // nothing behind the sheet is darkened twice.
   await page.goto('/shelf?balance=signed-out&signin=sheet')
-  const ground = () =>
-    page.evaluate(
-      () => getComputedStyle(document.documentElement).backgroundColor
-    )
-  const paper = await ground()
+  const colours = () =>
+    page.evaluate(() => {
+      const resolve = (value: string) => {
+        const probe = document.createElement('div')
+        probe.style.backgroundColor = value
+        document.body.append(probe)
+        const colour = getComputedStyle(probe).backgroundColor
+        probe.remove()
+        return colour
+      }
+      // The first painted background behind the page's heading, as the
+      // contrast audit finds it.
+      let el: Element | null = document.querySelector('main h1')
+      let ground = ''
+      while (el) {
+        const bg = getComputedStyle(el).backgroundColor
+        if (bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
+          ground = bg
+          break
+        }
+        el = el.parentElement
+      }
+      return {
+        root: getComputedStyle(document.documentElement).backgroundColor,
+        ground,
+        groundIsRoot: el === document.documentElement,
+        paper: resolve('var(--qt-paper)'),
+        scrimPaper: resolve('var(--qt-scrim-paper)'),
+      }
+    })
+  const closed = await colours()
+  expect(closed.scrimPaper).not.toBe(closed.paper)
+  expect(closed.root).toBe(closed.paper)
+  expect(closed.ground).toBe(closed.paper)
   await press(nav(page).getByRole('link', { name: 'Sign in' }))
   const sheet = page.getByRole('dialog', { name: 'Sign in to Quilltip' })
   await expect(sheet).toBeVisible()
-  expect(await ground()).not.toBe(paper)
+  const open = await colours()
+  expect(open.root).toBe(open.scrimPaper)
+  expect(open.groundIsRoot).toBe(false)
+  expect(open.ground).toBe(open.paper)
   await page.keyboard.press('Escape')
   await expect(sheet).toBeHidden()
-  await expect.poll(ground).toBe(paper)
+  await expect.poll(async () => (await colours()).root).toBe(closed.paper)
 })
 
 // A visual viewport the test can shrink, as the on-screen keyboard does in

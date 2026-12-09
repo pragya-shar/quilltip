@@ -15,11 +15,18 @@
  * While anything watches, `--qt-keyboard-h` on <html> holds that room in
  * pixels and `data-keyboard` is set while there is any. Browsers that
  * resize the page for the keyboard report 0.
+ *
+ * A pinch-zoomed page also has a visible area shorter than the layout, so
+ * while the page is zoomed in (scale above 1.01) nothing is lifted: the
+ * zoom is not read as a keyboard.
  */
 
 /** Below this the visible area has not really moved (rounding, a bar's
  * last pixel), so nothing is lifted. */
 export const UP_FROM_PX = 40
+
+/** Above this scale the page is pinch-zoomed. */
+const ZOOMED_ABOVE = 1.01
 
 /** The room, in whole pixels: 0 when it is less than UP_FROM_PX. Pure. */
 export function keyboardInset(
@@ -40,11 +47,10 @@ function start(): () => void {
   const root = document.documentElement
   let written = -1
   const update = () => {
-    const room = keyboardInset(
-      root.clientHeight,
-      viewport.offsetTop,
-      viewport.height
-    )
+    const room =
+      viewport.scale > ZOOMED_ABOVE
+        ? 0
+        : keyboardInset(root.clientHeight, viewport.offsetTop, viewport.height)
     if (room === written) return
     written = room
     if (room) {

@@ -7,9 +7,9 @@
   }
   html[data-scroll-locked] {
     overflow: hidden;
-    /* iOS Safari colours the band behind the status bar from the page,
-     * never from a modal's scrim: while a modal is open the page is the
-     * scrim's colour, so the scrim reaches the top of the screen. */
+    /* iOS Safari colours the band behind the status bar from the root,
+     * never from a modal's scrim: while a modal is open the root is the
+     * scrim over paper, so the scrim reaches the top of the screen. */
     background-color: var(--qt-scrim-paper);
   }
 

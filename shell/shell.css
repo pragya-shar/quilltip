@@ -5,8 +5,12 @@
 @layer base, components, surfaces;
 
 @layer components {
+  /* The page's own paper. While a modal is open the root takes the scrim
+   * over paper for the status bar's band (overlay.css); the page stays
+   * paper under the one scrim, so it does not change at open or close. */
   .qt-shell {
     min-height: 100dvh;
+    background: var(--qt-paper);
   }
   .qt-shell__main {
     display: block;
@@ -372,11 +376,16 @@
    * bars (the editor's toolbar, the tip bar), which would then be drawn at
    * the foot of the page box, not of the screen, until the slide ends. An
    * offset moves the box without laying out its content again. The inline
-   * start offset slides from the reading side in either direction. */
-  .qt-pushed[data-arrived] {
+   * start offset slides from the reading side in either direction. The
+   * screen is positioned whether it slid in or not, so its absolutely
+   * positioned content resolves against the same box after a first load
+   * and after a navigation. */
+  .qt-pushed {
     position: relative;
     /* A length to slide to: from auto the offset would jump. */
     inset-inline-start: 0;
+  }
+  .qt-pushed[data-arrived] {
     animation: qt-push-in var(--qt-dur-sheet) var(--qt-ease-sheet);
   }
   @keyframes qt-push-in {
