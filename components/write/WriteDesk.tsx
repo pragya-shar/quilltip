@@ -12,6 +12,7 @@ import { TestnetNote } from '@/system/components/TestnetNote'
 import { AddIcon, WriteIcon } from '@/system/icons'
 import { useDrafts } from '@/hooks/write/useDrafts'
 import { useWriterAuth } from '@/hooks/write/useWriterAuth'
+import { DESK_SHARE } from '@/lib/drafts/writerShare'
 import { DeskCurrent } from './DeskCurrent'
 import { DeskDeleted } from './DeskDeleted'
 import { DeskDraftRow } from './DeskDraftRow'
@@ -20,6 +21,8 @@ import { DeskPublished } from './DeskPublished'
 import { DeskShowMore } from './DeskShowMore'
 
 const NEW_ARTICLE = '/write/new'
+const EMPTY_LEAD = 'Readers tip the exact line that got them.'
+const NO_SETUP = ' No setup: you sign in when you publish.'
 
 // This device's side of the desk (hooks/write/deskDevice.ts), named in the
 // page by the server so its files download with the page: the desk's
@@ -83,11 +86,18 @@ export function WriteDesk({
       ) : empty ? (
         <div className="qt-write-desk__empty">
           <p className="qt-write-desk__empty-line">{worth}</p>
-          <p className="qt-write-desk__empty-body">
-            Readers tip the exact line that got them.
-            {auth.loading ? null : <DeskShare signedOut={!auth.userId} />}
-            {/* Signed in, there is nothing left to set up. */}
-            {auth.userId ? null : ' No setup: you sign in when you publish.'}
+          {/* The share arrives after the rest: the paragraph keeps room for
+              its longest wording, so New article stays where it is drawn. */}
+          <p
+            className="qt-write-desk__empty-body"
+            data-room={`${EMPTY_LEAD} ${DESK_SHARE}${auth.userId ? '' : NO_SETUP}`}
+          >
+            <span>
+              {EMPTY_LEAD}
+              {auth.loading ? null : <DeskShare signedOut={!auth.userId} />}
+              {/* Signed in, there is nothing left to set up. */}
+              {auth.userId ? null : NO_SETUP}
+            </span>
           </p>
           <TestnetNote />
           <Button

@@ -30,7 +30,7 @@ export const PASSKEY_PUBLISH_WORDS = {
   networkFull:
     'No new account can be made from this network right now, so nothing was published. This device saved a passkey named Quilltip that cannot sign in. You can delete it from your passwords.',
   paused:
-    'New accounts are paused right now, so nothing was published. You can use email instead.',
+    'New passkey accounts are paused right now, so nothing was published. You can use email instead.',
   tooLong: 'That took too long, so nothing was published. Try again.',
   busy: 'Passkeys are busy right now, so no passkey was made and nothing was published. You can use email instead, or try again in a few minutes.',
   notHere:

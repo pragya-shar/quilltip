@@ -40,12 +40,23 @@
     color: var(--qt-ink);
     text-wrap: balance;
   }
+  /* The words said and, hidden in the same cell, the longest they can
+   * become (data-room): the share arriving later moves nothing below. */
   .qt-write-desk__empty-body {
+    display: grid;
     margin: 0;
     max-width: 30rem;
     font-size: var(--qt-text-ui);
     color: var(--qt-ink-2);
     text-wrap: pretty;
+  }
+  .qt-write-desk__empty-body > span,
+  .qt-write-desk__empty-body::after {
+    grid-area: 1 / 1;
+  }
+  .qt-write-desk__empty-body::after {
+    content: attr(data-room);
+    visibility: hidden;
   }
 
   /* The draft to continue: a paper card. */
@@ -676,9 +687,13 @@
 
 /* Publish, the line card and the arrival. */
 @layer surfaces {
+  /* The pill ends where the text does, not nearer the screen's edge. Its
+   * end margin comes out of its own padding, so its slot in the bar, and
+   * the status's room, keep their width. */
   .qt-write__publish {
     min-height: var(--qt-hit);
-    padding-inline: var(--qt-space-5);
+    margin-inline-end: var(--qt-space-3);
+    padding-inline: calc(var(--qt-space-5) - var(--qt-space-3) / 2);
     border: 0;
     border-radius: var(--qt-radius-pill);
     background: var(--qt-action-bg);
@@ -689,8 +704,12 @@
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
   }
-  .qt-write__publish:hover {
-    background: var(--qt-action-hover);
+  /* Only with a pointer that hovers: a phone keeps a tapped control in its
+   * hover state until the next tap elsewhere. */
+  @media (hover: hover) and (pointer: fine) {
+    .qt-write__publish:hover {
+      background: var(--qt-action-hover);
+    }
   }
   .qt-write__publish:focus-visible {
     outline: var(--qt-focus-width) solid var(--qt-focus);
@@ -714,6 +733,34 @@
   .qt-write-publish__link .qt-field__hint,
   .qt-write-publish__link .qt-field__error:not([data-empty]) {
     min-height: calc(2em * var(--qt-lh-ui-s));
+  }
+  /* The host before the handle keeps one line and at most a third of the
+   * field, so a preview's long host never takes the handle's room. A host
+   * too long drops its start, not its end: the box runs right to left only
+   * to put the ellipsis there. A host's dots and hyphens sit between
+   * letters or digits, so none of them moves; the slash, which would, is
+   * drawn after the box instead, just before the handle. The full address
+   * is in the line card below. */
+  .qt-write-publish__link .qt-field__prefix {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 33%;
+    margin-inline-end: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    overflow-wrap: normal;
+    text-overflow: ellipsis;
+    direction: rtl;
+  }
+  .qt-write-publish__link .qt-field__control::after {
+    content: '/';
+    content: '/' / '';
+    order: 1;
+    margin-inline-end: var(--qt-space-1);
+    color: var(--qt-ink-2);
+  }
+  .qt-write-publish__link .qt-field__input {
+    order: 2;
   }
   /* The published article's address, readable and selectable to copy. */
   .qt-write-publish__address {
@@ -760,9 +807,12 @@
     font-size: var(--qt-text-ui-s);
     color: var(--qt-ink-2);
   }
+  /* Each reason on its own line, at the title's edge: the notice's glyph
+   * leaves no room for markers to hang. */
   .qt-write-publish__reasons {
     margin: 0;
-    padding-inline-start: var(--qt-space-4);
+    padding: 0;
+    list-style: none;
     display: grid;
     gap: var(--qt-space-2);
   }
@@ -802,9 +852,13 @@
     box-decoration-break: clone;
     -webkit-box-decoration-break: clone;
   }
+  /* A block of its own: inline, its line would take the quote's taller
+   * line height. */
   .qt-write-card__none {
+    display: block;
     font-family: var(--qt-font-ui);
     font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui-s);
     color: var(--qt-ink-3);
   }
   .qt-write-card__foot {

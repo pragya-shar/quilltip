@@ -7,13 +7,14 @@ import {
 } from '@/hooks/write/passkeyTips'
 import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
 import { deskSaysShare } from '@/lib/drafts/tipsRow'
-import { WRITER_SHARE } from '@/lib/drafts/writerShare'
+import { DESK_SHARE } from '@/lib/drafts/writerShare'
 
 /**
  * The empty desk's share sentence. The share is a promise about money:
  * said only where this person can turn tips on, by the Publish sheet's own
  * rule (`deskSaysShare`). Loaded after the page, so the passkey tips code
- * stays out of the desk's first load; until then nothing is said.
+ * stays out of the desk's first load; until then nothing is said, in room
+ * the desk keeps for it.
  */
 export default function DeskShare({ signedOut }: { signedOut: boolean }) {
   const passkeysHere = usePasskeySupported()
@@ -27,5 +28,5 @@ export default function DeskShare({ signedOut }: { signedOut: boolean }) {
     availability,
     passkeyClosed,
   })
-  return share ? <>{` You keep ${WRITER_SHARE} of every tip.`}</> : null
+  return share ? <>{` ${DESK_SHARE}`}</> : null
 }

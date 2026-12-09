@@ -1874,7 +1874,10 @@ test.describe('publishing', () => {
     const live = page.getByRole('region', { name: 'It’s live' })
     const card = live.getByLabel('The line card')
     await expect(card).toContainText('Oak, put up by someone who meant it.')
-    await expect(card).toContainText('quilltip.me/noor_writes')
+    // Off the site, the writer's link names the host the page is on: the
+    // site's address would lead to another deployment.
+    await expect(card).toContainText(`${new URL(BASE).host}/noor_writes`)
+    await expect(card).not.toContainText('quilltip.me')
     await live.getByRole('button', { name: 'Copy link' }).click()
     // The sheet's own copy may still be saying so.
     await expect(page.getByText('Link copied.').last()).toBeVisible()
@@ -4582,5 +4585,262 @@ test.describe('the editor with the on-screen keyboard up', () => {
     if (info.project.use.hasTouch) await close.tap()
     else await close.click()
     await expect(page).toHaveURL(/\/write$/)
+  })
+})
+
+test.describe('the desk and the Publish sheet, laid out', () => {
+  test('the empty desk keeps room for the share, so New article is where it was drawn whether or not the share is said', async ({
+    context,
+    page,
+  }) => {
+    await page.addInitScript(passkeysOffered)
+    const body = page.locator('.qt-write-desk__empty-body')
+    const newArticle = page.getByRole('link', { name: 'New article' })
+    const place = async () => ({
+      body: (await body.boundingBox())!.height,
+      button: (await newArticle.boundingBox())!.y,
+    })
+    // Said: passkey writers can turn tips on here.
+    await context.addCookies([
+      { name: 'qt_passkey_tips', value: 'on', url: BASE },
+    ])
+    await page.goto('/write')
+    await expect(body).toContainText('You keep 97.5% of every tip.')
+    const said = await place()
+    // Not said: the same room, nothing below moved.
+    await context.clearCookies({ name: 'qt_passkey_tips' })
+    await page.goto('/write')
+    await expect(body).toHaveText(
+      'Readers tip the exact line that got them. No setup: you sign in when you publish.'
+    )
+    expect(await place()).toEqual(said)
+    // The room holds no words: none to read or find.
+    await expect(page.getByText('You keep 97.5% of every tip.')).toHaveCount(0)
+  })
+
+  test('an empty draft’s Publish sheet: the reasons start at their title, and the card’s note keeps its own line height', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    // A title too short, and no words: two reasons, and no line to show.
+    await title(page).fill('Hi')
+    await expect(status(page)).toHaveText('Saved')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    const notice = sheet
+      .locator('.qt-notice')
+      .filter({ hasText: 'Not ready to publish' })
+    const reasons = notice.getByRole('listitem')
+    await expect(reasons).toHaveCount(2)
+    // Read in one frame once the sheet has stopped moving in.
+    const edges = () =>
+      notice.evaluate(async (node) => {
+        await Promise.all(
+          document.getAnimations().map((animation) => animation.finished)
+        )
+        const left = (selector: string) =>
+          [...node.querySelectorAll(selector)].map(
+            (element) => element.getBoundingClientRect().left
+          )
+        return { title: left('.qt-notice__title')[0]!, reasons: left('li') }
+      })
+    const { title: titleLeft, reasons: reasonLefts } = await edges()
+    for (const left of reasonLefts)
+      expect(Math.abs(left - titleLeft)).toBeLessThan(0.5)
+    // The card's note in its own lines, not the quote's taller ones.
+    const note = sheet.getByText('No sentence yet.', { exact: false })
+    const lines = await note.evaluate((node) => ({
+      height: node.getBoundingClientRect().height,
+      quote: node.parentElement!.getBoundingClientRect().height,
+      line: parseFloat(getComputedStyle(node).lineHeight),
+    }))
+    expect(lines.line).toBeCloseTo(13 * 1.35, 0)
+    expect(lines.quote).toBeCloseTo(lines.height, 0)
+    expect(lines.height / lines.line).toBeCloseTo(
+      Math.round(lines.height / lines.line),
+      1
+    )
+  })
+
+  test('Publish shows its hover colour only to a pointer that hovers', async ({
+    context,
+    page,
+  }, info) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    const publish = page.locator('.qt-write__publish')
+    const background = () =>
+      publish.evaluate((node) => getComputedStyle(node).backgroundColor)
+    await page.mouse.move(0, 0)
+    const resting = await background()
+    await publish.hover()
+    if (info.project.use.hasTouch) expect(await background()).toBe(resting)
+    else await expect.poll(background).not.toBe(resting)
+  })
+
+  for (const width of [360, 390])
+    test(`at ${width} px Publish ends where the text does, and its slot in the bar keeps its width`, async ({
+      context,
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 780 })
+      await signIn(context, 'u1')
+      await startDraft(page)
+      await typeInBody(page, 'Words.')
+      const edges = await page.evaluate(() => {
+        const publish = document.querySelector('.qt-write__publish')!
+        const text = document.querySelector('.qt-write__body')!
+        const style = getComputedStyle(publish)
+        const pill = publish.getBoundingClientRect()
+        const box = text.getBoundingClientRect()
+        return {
+          pill: pill.right,
+          text: box.right - parseFloat(getComputedStyle(text).paddingRight),
+          pad: parseFloat(style.paddingLeft) + parseFloat(style.paddingRight),
+          margin: parseFloat(style.marginRight),
+        }
+      })
+      expect(Math.abs(edges.pill - edges.text)).toBeLessThan(0.5)
+      // The margin comes out of the padding: the slot is the pill's text
+      // plus the padding it had before, so the status keeps its room.
+      expect(edges.pad + edges.margin).toBe(40)
+    })
+
+  for (const width of [360, 390, 768])
+    test(`at ${width} px a signed-in writer's empty desk draws New article once, where it stays`, async ({
+      context,
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 780 })
+      await signIn(context, 'u3')
+      // Every frame from the first one: where New article is, once drawn.
+      await page.addInitScript(() => {
+        const seen: number[] = []
+        ;(window as unknown as { __places: number[] }).__places = seen
+        const look = () => {
+          const button = [...document.querySelectorAll('a')].find(
+            (a) => a.textContent?.trim() === 'New article'
+          )
+          if (button) seen.push(button.getBoundingClientRect().top + scrollY)
+          requestAnimationFrame(look)
+        }
+        requestAnimationFrame(look)
+      })
+      await page.goto('/write')
+      const body = page.locator('.qt-write-desk__empty-body')
+      await expect(body).toBeVisible()
+      // Signed in: no promise about signing in, in the words or the room.
+      await expect(body).not.toContainText('No setup')
+      expect(await body.getAttribute('data-room')).not.toContain('No setup')
+      await page.waitForTimeout(1500)
+      const places = await page.evaluate(
+        () => (window as unknown as { __places: number[] }).__places
+      )
+      expect(places.length).toBeGreaterThan(10)
+      expect(new Set(places.map((y) => Math.round(y))).size).toBe(1)
+    })
+
+  // A preview's host, as long as they come today.
+  const LONG_HOST = 'quilltip-git-overhaul-v3-bhvn.vercel.app'
+  async function firstPublishSheet(page: Page, context: BrowserContext) {
+    await signIn(context, 'u3')
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(
+      page,
+      'It was a good shelf. Oak, put up by someone who meant it.'
+    )
+    await expect(status(page)).toHaveText('Saved')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await expect(sheet.getByLabel('Your link')).toHaveValue('noor_haddad')
+    return sheet
+  }
+  // The field as drawn with `host` before the handle: the host is the page's
+  // own, so a test writes another in its place.
+  const linkField = (sheet: Locator, host: string) =>
+    sheet.locator('.qt-write-publish__link').evaluate((node, shown) => {
+      const prefix = node.querySelector<HTMLElement>('.qt-field__prefix')!
+      prefix.textContent = shown
+      const control = node.querySelector('.qt-field__control')!
+      const box = (el: Element) => el.getBoundingClientRect()
+      const end = document.createRange()
+      end.setStart(prefix.firstChild!, shown.length - 1)
+      end.setEnd(prefix.firstChild!, shown.length)
+      // The prefix and slash as one run of text would draw them.
+      const probe = document.createElement('span')
+      probe.textContent = `${shown}/`
+      probe.style.font = getComputedStyle(prefix).font
+      probe.style.position = 'absolute'
+      probe.style.whiteSpace = 'nowrap'
+      document.body.append(probe)
+      const run = box(probe).width
+      probe.remove()
+      return {
+        control: { width: box(control).width, height: box(control).height },
+        input: box(node.querySelector('.qt-field__input')!),
+        prefix: box(prefix),
+        cut: prefix.scrollWidth > prefix.clientWidth,
+        last: end.getBoundingClientRect(),
+        slash: getComputedStyle(control, '::after').content,
+        run,
+        gap: parseFloat(getComputedStyle(control, '::after').marginInlineEnd),
+      }
+    }, host)
+
+  for (const width of [360, 390])
+    test(`at ${width} px a preview's long host leaves the handle its room in Your link, on one line, and the site's host is drawn as before`, async ({
+      context,
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 780 })
+      const sheet = await firstPublishSheet(page, context)
+      const site = await linkField(sheet, 'quilltip.me')
+      // The site's host: whole, and the host and slash as wide as one run of
+      // `quilltip.me/` and the gap before the handle.
+      expect(site.cut).toBe(false)
+      expect(
+        Math.abs(site.input.left - site.prefix.left - (site.run + site.gap))
+      ).toBeLessThan(1)
+      const long = await linkField(sheet, LONG_HOST)
+      // One line: the field and the host keep their heights.
+      expect(long.control.height).toBe(site.control.height)
+      expect(long.prefix.height).toBe(site.prefix.height)
+      // The handle keeps more than half the field.
+      expect(long.input.width).toBeGreaterThanOrEqual(0.55 * long.control.width)
+      // The host's start is dropped, its end shown, then the slash, then the
+      // handle.
+      expect(long.cut).toBe(true)
+      expect(long.last.right).toBeLessThanOrEqual(long.prefix.right + 0.5)
+      expect(long.last.left).toBeGreaterThanOrEqual(long.prefix.left - 0.5)
+      expect(long.slash).toContain('/')
+      expect(long.input.left - long.prefix.right).toBeGreaterThan(0)
+      expect(long.input.left - long.prefix.right).toBeLessThan(16)
+    })
+
+  test("at 360 px the line card shows a preview's whole link inside the sheet, and Copy link is in reach", async ({
+    context,
+    page,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 780 })
+    const sheet = await firstPublishSheet(page, context)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    const link = sheet.locator('.qt-write-card__link')
+    await link.evaluate(
+      (node, host) => (node.textContent = `${host}/noor_haddad`),
+      LONG_HOST
+    )
+    await expect(link).toHaveText(`${LONG_HOST}/noor_haddad`)
+    const overflow = await horizontalOverflow(page)
+    expect(overflow.offenders).toEqual([])
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
+    const copy = sheet.getByRole('button', { name: 'Copy link' })
+    await copy.scrollIntoViewIfNeeded()
+    await expect(copy).toBeInViewport()
+    await copy.click({ trial: true })
   })
 })
