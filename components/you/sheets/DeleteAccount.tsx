@@ -3,6 +3,7 @@
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
+import { TestnetNote } from '@/system/components/TestnetNote'
 import { TextLink } from '@/system/components/TextLink'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { LEGAL_CONTACT_EMAIL } from '@/lib/copy/legal-shared'
@@ -22,8 +23,11 @@ import { FEEDBACK_SHEET } from '../sheetIds'
  * The balance comes from the shell's one reading (`useBalanceReading`),
  * which shows figures only while the payments store is bound to the
  * session the token names. When it shows money held, the sheet says so
- * with the figure; otherwise it states the rule. Earnings are not in that
- * reading, so the rule about them is always stated.
+ * with the figure and the testnet line; otherwise it states the rule.
+ * Practice money only (`holds: 'practice'`) has no cash value and can
+ * only be tipped away, so it keeps no account from being deleted; money of
+ * the reader's own does. Earnings are not in that reading, so the rule
+ * about them is always stated.
  */
 export default function DeleteAccountSheet({ close }: SheetBodyProps) {
   const reading = useBalanceReading()
@@ -34,6 +38,7 @@ export default function DeleteAccountSheet({ close }: SheetBodyProps) {
     reading.available.cents > 0
       ? reading.available
       : null
+  const practiceOnly = held !== null && reading.holds === 'practice'
   const ask = () => {
     close()
     sheetStack.open(FEEDBACK_SHEET, { request: 'delete' })
@@ -53,17 +58,26 @@ export default function DeleteAccountSheet({ close }: SheetBodyProps) {
             size="s"
             label="Ready to tip"
           />
-          <p className="qt-you__plain">
-            This account holds money, so it cannot be deleted. Earnings on their
-            way or ready to withdraw also keep an account from being deleted.{' '}
-            <TextLink href={POCKET.href}>See your balance</TextLink>
-          </p>
+          {practiceOnly ? (
+            <p className="qt-you__plain">
+              This is practice money. It does not keep the account from being
+              deleted. Earnings on their way or ready to withdraw do.{' '}
+              <TextLink href={POCKET.href}>See your balance</TextLink>
+            </p>
+          ) : (
+            <p className="qt-you__plain">
+              This account holds money, so it cannot be deleted. Earnings on
+              their way or ready to withdraw also keep an account from being
+              deleted. <TextLink href={POCKET.href}>See your balance</TextLink>
+            </p>
+          )}
+          <TestnetNote short />
         </div>
       ) : (
         <p className="qt-you__plain">
-          An account that holds money cannot be deleted: a balance, or earnings
-          on their way or ready to withdraw.{' '}
-          <TextLink href={POCKET.href}>See your balance</TextLink>
+          An account that holds its own money cannot be deleted: a balance, or
+          earnings on their way or ready to withdraw. Practice money does not
+          count. <TextLink href={POCKET.href}>See your balance</TextLink>
         </p>
       )}
 
@@ -90,7 +104,7 @@ export default function DeleteAccountSheet({ close }: SheetBodyProps) {
       <p className="qt-you__plain">Deleting cannot be undone.</p>
 
       <Button variant="secondary" block onClick={ask}>
-        Ask to delete my account
+        Send a deletion request
       </Button>
       <p className="qt-you__plain">
         You can also write to{' '}

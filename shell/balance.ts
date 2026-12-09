@@ -17,6 +17,9 @@ export type BalanceReading = {
   /** What a tip can use now. Null until the server answers. */
   available: MoneyValue | null
   status: FigureStatus
+  /** Whose money the balance is, when the money layer says: practice money
+   * only, the reader's own, or both. Absent when not known. */
+  holds?: 'practice' | 'own' | 'both' | null
 }
 
 export type BalanceSource = () => BalanceReading
