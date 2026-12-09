@@ -58,12 +58,12 @@ const held = () =>
   document.querySelector<HTMLAnchorElement>('a[data-when="held"]')!
 const marker = () => document.documentElement.getAttribute(SESSION_ATTR)
 
-async function itemFor(pair: string) {
+async function itemFor(pair: string, balance: BalanceView = BALANCE) {
   detach = paymentsStore.attachShell()
   tokenNames(pair)
   paymentsStore.setAuth('signed-in')
   paymentsStore.claim(pair)
-  paymentsStore.set({ balance: BALANCE })
+  paymentsStore.set({ balance })
   root = createRoot(document.body.appendChild(document.createElement('div')))
   await act(async () =>
     root!.render(
@@ -86,6 +86,20 @@ describe('the bar’s balance item under the session binding', () => {
     )
     expect(held().textContent).toContain('2.54')
     expect(marker()).toBe('held')
+  })
+
+  it('reads a known zero as $0.00, whether no balance is held yet or it is spent', async () => {
+    const zero = { ...BALANCE, available: money(0) }
+    const reads = () => {
+      expect(held().textContent).toMatch(/^\$0\.00/)
+      expect(held().getAttribute('aria-label')).toBe(
+        'Balance, 0 cents. Open balance'
+      )
+    }
+    await itemFor(A, { ...zero, status: 'none' })
+    reads()
+    await act(async () => paymentsStore.set({ balance: { ...zero } }))
+    reads()
   })
 
   it('hides the held link’s figure when the token names someone else', async () => {

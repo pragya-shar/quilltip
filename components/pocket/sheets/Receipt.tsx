@@ -3,16 +3,28 @@
 import '../pocket.css'
 import { Button } from '@/system/components/Button'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
+import { TestnetNote } from '@/system/components/TestnetNote'
 import { TextLink } from '@/system/components/TextLink'
 import { sheetStack } from '@/shell/sheetStack'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { usePocketSource } from '@/lib/pocket/source'
 import type { ActivityItem } from '@/lib/pocket/types'
-import { KEPT_TITLE, recordHref, rowWords, whenLong } from '../copy'
+import {
+  KEPT_TITLE,
+  recordHref,
+  rowWords,
+  SHORT_WHEN_PAID,
+  whenLong,
+} from '../copy'
 import { ReceiptFact as Fact } from '../ReceiptFact'
 import { rowAmount } from '../rowAmount'
 import { paymentsStore } from '@/lib/payments/store'
 import { AddMoneyLink } from '../money/AddMoneyLink'
+import {
+  ADD_MONEY_LATER,
+  addMoneyWay,
+  PRACTICE_ON_ITS_WAY,
+} from '@/lib/pocket/addMoneyWay'
 
 export type ReceiptProps = { item: ActivityItem }
 
@@ -26,7 +38,14 @@ export default function ReceiptBody({
   props,
   close,
 }: SheetBodyProps<ReceiptProps>) {
-  const { format } = usePocketSource()
+  const source = usePocketSource()
+  const { format } = source
+  const balance = source.useBalance()
+  const usePasskeyAccount = source.usePasskeyAccount ?? walletAccount
+  const passkey = usePasskeyAccount()
+  // How this account can add money (`addMoneyWay`): the wallet's page only
+  // for an account a wallet funds.
+  const way = addMoneyWay(balance, passkey)
   const item = props.item
   const reader = item.role === 'reader'
   const words = rowWords(item)
@@ -99,6 +118,10 @@ export default function ReceiptBody({
           ) : null}
         </dl>
       </div>
+      {/* The receipt shows dollars over the screen under it: it says the
+          testnet line itself, once. The exact amount and the public record
+          stay: they are the tip's true record. */}
+      <TestnetNote />
       {reader && item.waiting && item.requestId ? (
         // Sent only by this press, once, for the reader it belongs to.
         <div className="qt-pocket__add">
@@ -113,12 +136,23 @@ export default function ReceiptBody({
             {`Send ${item.amount.display}`}
           </Button>
         </div>
-      ) : reader && words.waitingForBalance ? (
+      ) : reader && words.waitingForBalance && way === 'add' ? (
         // What to do, with the action beside it.
         <div className="qt-pocket__add">
           <p className="qt-pocket__fine">{words.long}</p>
           <AddMoneyLink>Add testnet money</AddMoneyLink>
         </div>
+      ) : reader && words.waitingForBalance ? (
+        // An account that cannot add money (or not known yet): what
+        // happened, and no way to add money that would lead nowhere.
+        <p className="qt-pocket__fine">
+          {SHORT_WHEN_PAID}
+          {way === 'later'
+            ? ` ${ADD_MONEY_LATER}`
+            : way === 'on-its-way'
+              ? ` ${PRACTICE_ON_ITS_WAY}`
+              : null}
+        </p>
       ) : (
         <p className="qt-pocket__fine">{words.long}</p>
       )}
@@ -144,3 +178,6 @@ export default function ReceiptBody({
     </div>
   )
 }
+
+/** A source that does not say: a wallet account. */
+const walletAccount = () => false

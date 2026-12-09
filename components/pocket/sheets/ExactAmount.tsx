@@ -9,7 +9,8 @@ import { usePocketSource } from '@/lib/pocket/source'
 /**
  * The exact amount behind Ready to tip: the token amount the
  * balance is held in, and what the dollar figure means. Opened by pressing
- * the figure, only while the money layer marks it as converted.
+ * the figure while the money layer marks it as converted, or, for a passkey
+ * account, while no price is known (the figure then says no dollar value).
  */
 export default function ExactAmountBody(_: SheetBodyProps<unknown>) {
   const source = usePocketSource()
@@ -44,8 +45,11 @@ export default function ExactAmountBody(_: SheetBodyProps<unknown>) {
             <MoneyFigure value={available} size="s" />; the dollar figure moves
             with the price.
           </>
-        ) : (
+        ) : available ? (
           ' Its dollar figure moves with the price.'
+        ) : (
+          // No price, so no dollar figure on the page: none to explain.
+          ' With no price known, it has no dollar figure now.'
         )}{' '}
         Tips are sent in dollars.
       </p>

@@ -478,6 +478,23 @@ test.describe('every money scenario', () => {
     await expect(page.locator('.qt-pocket__rows')).not.toContainText('Wen Hsu')
   })
 
+  test('a passkey account is never sent to a wallet, at any balance', async ({
+    page,
+  }) => {
+    for (const scenario of ['ready', 'none', 'empty']) {
+      await page.goto(`/pocket?scenario=${scenario}&role=reader&passkey`)
+      const root = page.locator('.qt-pocket:visible')
+      await expect(root, scenario).toContainText(
+        'Adding your own money comes later.'
+      )
+      await expect(root, scenario).not.toContainText(/wallet/i)
+      await expect(
+        root.getByRole('link', { name: 'Add testnet money' }),
+        scenario
+      ).toHaveCount(0)
+    }
+  })
+
   test('says how money arrives today, at any balance, and promises no practice money', async ({
     page,
   }) => {
@@ -617,6 +634,40 @@ test.describe('every money scenario', () => {
     await expect(spend.locator('[data-skeleton]')).toHaveCount(0)
   })
 
+  test('with no price, a passkey account reads no token figure; the exact amount is one tap away', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=no-price&passkey')
+    const spend = page.locator('.qt-pocket__spend')
+    await expect(spend).toContainText('Dollar value not known')
+    await expect(spend.locator('.qt-money__label')).toHaveText('Ready to tip')
+    await expect(spend).toContainText(
+      'Dollar amounts are not available right now, so tipping is paused.'
+    )
+    expect(await spend.textContent()).not.toMatch(/XLM|Lumens|wallet|\$|≈/)
+    await press(page.getByRole('button', { name: /Show the exact amount/ }))
+    const sheet = page.getByRole('dialog', { name: 'Exact amount' })
+    await expect(sheet.locator('.qt-pocket__token-figure')).toHaveText(
+      /^[\d,]+(\.\d+)? XLM$/
+    )
+    // With no dollar figure on the page, the sheet explains none.
+    await expect(sheet).toContainText(
+      'With no price known, it has no dollar figure now.'
+    )
+    await expect(sheet).not.toContainText('moves with the price')
+  })
+
+  test('with no price, while the account kind loads, the figure reads no dollar value and no token figure', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=no-price&passkey=loading')
+    const spend = page.locator('.qt-pocket__spend')
+    await expect(spend).toContainText('Dollar value not known')
+    await expect(spend.locator('.qt-money__label')).toHaveText('Ready to tip')
+    await expect(spend.locator('.qt-pocket__token-balance')).toHaveCount(0)
+    expect(await spend.textContent()).not.toMatch(/XLM|Lumens/)
+  })
+
   test('an exact balance is not a button and says nothing about prices', async ({
     page,
   }) => {
@@ -684,6 +735,13 @@ test.describe('receipts and money sheets', () => {
       'href',
       /stellar\.expert\/explorer\/testnet\/tx\//
     )
+    // Dollars on the receipt: the testnet line with them, once.
+    await expect(
+      receipt.getByText(
+        'Quilltip runs on Stellar testnet. Tips have no cash value.'
+      )
+    ).toBeVisible()
+    await expect(receipt.locator('.qt-testnet')).toHaveCount(1)
     await page.keyboard.press('Escape')
     await expect(receipt).toBeHidden()
     await expect(pocket(page)).toBeVisible()
@@ -779,6 +837,28 @@ test.describe('receipts and money sheets', () => {
     await expect(
       receipt.getByRole('link', { name: 'Add testnet money' })
     ).toHaveAttribute('href', '/dashboard/tab')
+    // The receipt says the testnet line itself, once.
+    await expect(
+      receipt.getByText(
+        'Quilltip runs on Stellar testnet. Tips have no cash value.'
+      )
+    ).toHaveCount(1)
+  })
+
+  test('a passkey account: its receipt for a tip waiting for balance offers no wallet', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=failed&role=reader&passkey')
+    const row = page.locator('.qt-pocket:visible').locator('.qt-activity', {
+      has: page.getByRole('button', { name: /waiting for balance/ }),
+    })
+    await press(row.getByRole('button', { name: /waiting for balance/ }))
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt).toContainText(
+      'Your balance was short when this was paid out. Adding your own money comes later.'
+    )
+    await expect(receipt).not.toContainText('Add money and it goes through.')
+    await expect(receipt.getByRole('link', { name: /Add/ })).toHaveCount(0)
   })
 
   test('a double press that closes a sheet never presses the page under it; a press 500 ms later works', async ({

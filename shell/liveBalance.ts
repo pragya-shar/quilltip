@@ -15,9 +15,11 @@ const balanceOf = () => {
  * The live balance source. Auth comes from Convex; the amount is the money
  * layer's balance, read from `paymentsStore`: state only, the one payments
  * module a first load may hold, where `useBalance()` would bring the
- * runtime. `ready` and `closing` show the amount; no answer yet, or
- * `loading`, is loading; anything else (including no known price,
- * `available: null`) is unavailable, so the item says "Balance".
+ * runtime. `ready` and `closing` show the amount, and so does `none` (no
+ * balance yet: the money layer's exact zero), so a known zero always reads
+ * "$0.00"; no answer yet, or `loading`, is loading; anything else
+ * (including no known price, `available: null`) is unavailable, so the item
+ * says "Balance".
  */
 export function useLiveBalance(): BalanceReading {
   const { isAuthenticated, isLoading } = useConvexAuth()
@@ -45,7 +47,9 @@ export function useLiveBalance(): BalanceReading {
   if (!balance || balance.status === 'loading')
     return { auth, available: null, status: 'loading' }
   if (
-    (balance.status === 'ready' || balance.status === 'closing') &&
+    (balance.status === 'ready' ||
+      balance.status === 'closing' ||
+      balance.status === 'none') &&
     balance.available
   )
     return { auth, available: balance.available, status: 'ready' }

@@ -11,8 +11,11 @@ import {
   type TipController,
   type TipMeta,
   type TipTarget,
+  type UnavailableReason,
 } from '@/hooks/read/payments'
 import { targetKey } from '@/lib/payments/target'
+import { usePasskeyAccount } from '@/hooks/profile/usePasskeyAccount'
+import { dockAddMoney, type DockAddMoney } from '@/lib/pocket/addMoneyWay'
 import {
   keyCheckOf,
   type DeviceCause,
@@ -52,6 +55,21 @@ export type LiveTipValue = {
    * the page: before a press, and when the pause is met only at a press.
    */
   pause?: { before: string; atPress: string; figure: string }
+  /**
+   * A few words for a reader who cannot tip here from the balance, or whom
+   * a limit stops, by reason; any other reason says tipping is not
+   * available now.
+   */
+  words?: Partial<
+    Record<UnavailableReason | NonNullable<TipController['blocked']>, string>
+  >
+  /**
+   * The way forward when no amount fits (`dockAddMoney`): the add-money
+   * sheet, or a line for an account that cannot add money (a passkey
+   * account, which no wallet can fund, or only practice money); null until
+   * the account kind is known. Absent: an account a wallet funds.
+   */
+  addMoney?: DockAddMoney
 }
 
 const PAUSE = {
@@ -59,6 +77,13 @@ const PAUSE = {
   atPress: PRICE_PAUSE_AT_PRESS,
   // Beside the bar's balance figure, drawn at the remembered price.
   figure: PRICE_PAUSE_FIGURE,
+}
+
+const WORDS: LiveTipValue['words'] = {
+  closing: 'Your balance is closing',
+  'settlement-off': 'Tipping is paused',
+  cap: 'Above your limit for one tip',
+  daily: 'You have reached today’s tipping limit',
 }
 
 export type LiveTipProps = {
@@ -82,6 +107,7 @@ const short = (amount: Money): Money => ({
  */
 export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   const balance = useBalance()
+  const passkey = usePasskeyAccount()
   const target = useMemo<TipTarget>(
     () =>
       // The island loads this only for a valid article id.
@@ -176,8 +202,10 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
         keyHold: shownHold,
         keyCause,
         pause: PAUSE,
+        words: WORDS,
+        addMoney: dockAddMoney(balance, passkey),
       }),
-    [tip, balance, outcome, shownHold, keyCause, onLive]
+    [tip, balance, outcome, shownHold, keyCause, passkey, onLive]
   )
   useEffect(() => () => onLive(null), [onLive])
   return null

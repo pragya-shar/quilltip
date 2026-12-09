@@ -1420,15 +1420,25 @@ test('signed in, the testnet sentence is said once', async ({ page }) => {
   ).toHaveCount(1)
 })
 
-test('the testnet sentence keeps its room unseen on the own article or with tips off', async ({
+test('the testnet sentence keeps its room unseen with tips off', async ({
   page,
 }) => {
   const line = page.locator('.qt-read__dock .qt-read__testnet-first')
-  for (const query of ['&pay=own-article', '&tippable=no']) {
-    await open(page, query)
-    await expect(page.locator('.qt-read__dock')).toBeVisible()
-    await expect(line, query).toBeHidden()
-  }
+  await open(page, '&tippable=no')
+  await expect(page.locator('.qt-read__dock')).toBeVisible()
+  await expect(line).toBeHidden()
+})
+
+test('on the own article the balance shows, and the testnet sentence with it', async ({
+  page,
+}) => {
+  await open(page, '&pay=own-article')
+  const dock = page.locator('.qt-read__dock')
+  await expect(dock).toContainText('This is your article.')
+  await expect(dock.locator('.qt-read__testnet-first')).toBeVisible()
+  await expect(
+    page.getByText(/Stellar testnet/).filter({ visible: true })
+  ).toHaveCount(1)
 })
 
 test('every control on the tip bar is at least 44 by 44', async ({ page }) => {
@@ -1782,6 +1792,57 @@ test('with no balance, the button names what it adds money for', async ({
       exact: true,
     })
   ).toHaveCount(0)
+})
+
+test('an account that cannot add money gets one line, never Add money', async ({
+  page,
+}) => {
+  const dock = page.locator('.qt-read__dock')
+  const addMoney = dock.getByRole('button', { name: /Add money/ })
+  // A passkey account whose practice money is all tipped: as the balance
+  // page says it, no way to add money that leads nowhere.
+  await open(page, '&pay=no-balance&holds=practice&acct=passkey')
+  const line = dock.locator('.qt-read__control .qt-read__dock-line')
+  await expect(line).toHaveText(
+    'Your practice money is spent. Adding your own money comes later.'
+  )
+  await expect(addMoney).toHaveCount(0)
+  await expect(dock.locator('.qt-read__testnet-first')).toBeVisible()
+  // With a line chosen too.
+  await tapLine(page, 'person next to')
+  await expect(line).toHaveText(
+    'Your practice money is spent. Adding your own money comes later.'
+  )
+  await expect(addMoney).toHaveCount(0)
+  // A passkey account that never had practice money.
+  await open(page, '&pay=no-balance&acct=passkey')
+  await expect(line).toHaveText('Adding your own money comes later.')
+  await expect(addMoney).toHaveCount(0)
+  // A few cents of practice money left, short of every amount: not spent.
+  await open(page, '&pay=needs-funds&holds=practice&acct=passkey')
+  await expect(line).toHaveText('Adding your own money comes later.')
+  await expect(addMoney).toHaveCount(0)
+})
+
+test('while the account kind is not known, nothing flashes and the row keeps its height', async ({
+  page,
+}) => {
+  const control = page.locator('.qt-read__dock .qt-read__control')
+  await open(page, '&pay=no-balance')
+  const add = page
+    .locator('.qt-read__dock')
+    .getByRole('button', { name: 'Add money to tip $1' })
+  await expect(add).toBeVisible()
+  const height = (await control.boundingBox())!.height
+  await open(page, '&pay=no-balance&acct=slow')
+  await expect(page.locator('.qt-read__dock-row[data-live]')).toBeVisible()
+  await expect(
+    control.locator('.qt-read__dock-line[aria-busy="true"]')
+  ).toBeAttached()
+  await expect(
+    page.locator('.qt-read__dock').getByRole('button', { name: /Add money/ })
+  ).toHaveCount(0)
+  expect((await control.boundingBox())!.height).toBe(height)
 })
 
 // --- The arrival after a first publish (`?live=1`) ----------------------

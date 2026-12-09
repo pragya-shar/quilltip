@@ -34,12 +34,7 @@ import { paymentsStore } from '@/lib/payments/store'
 // The target key alone (no runtime): which target a controller sends for.
 import { targetsShown } from './targetsShown'
 // Types only: the money layer's code is in `LiveTip`, loaded after the page.
-import type {
-  Money,
-  TipController,
-  TipPhase,
-  UnavailableReason,
-} from '@/hooks/read/payments'
+import type { Money, TipController, TipPhase } from '@/hooks/read/payments'
 import { BalanceCaption } from './BalanceCaption'
 import { RECEIPT_SHEET, type ReceiptProps } from './receipt'
 import { tipStops } from './tipStops'
@@ -179,22 +174,6 @@ export const SENDING_LONG_MS = 4000
 /** A tip still sending after this long has waited (the money layer's
  * shared limit for a call that does not answer). */
 export const WAITED_MS = 15_000
-
-/** A few words for a reader who cannot tip here from the balance. */
-const UNAVAILABLE_WORDS: Partial<Record<UnavailableReason, string>> = {
-  closing: 'Your balance is closing',
-  'settlement-off': 'Tipping is paused',
-  'not-loaded': 'Tipping is not available now',
-  absent: 'Tipping is not available now',
-}
-
-/** Why no amount can be sent now, when a limit stops it. */
-const BLOCKED_WORDS: Partial<
-  Record<NonNullable<TipController['blocked']>, string>
-> = {
-  cap: 'Above your limit for one tip',
-  daily: 'You have reached today’s tipping limit',
-}
 
 /** A tip whose outcome is not known yet (the system's words for it). */
 const CHECKING_WORDS = 'Checking your tip'
@@ -826,6 +805,14 @@ export function TipBar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resumeCeiling, tip.ready, signedOut, tip.amounts.length])
 
+  // How this account can add money, by the balance page's own rule,
+  // worked out in the lazy layer (`dockAddMoney`): absent, a wallet account.
+  const addMoney = !balance
+    ? null
+    : live?.addMoney === undefined
+      ? 'add'
+      : live.addMoney
+
   // What a tip at the default would need, when the balance is short.
   // A reader with no balance has no amounts yet: the amount the button
   // stated before (the server's offer) is what they were about to tip.
@@ -1073,7 +1060,7 @@ export function TipBar({
         </Button>
       ) : FIRST_TIP && newcomer?.giftOnWay ? (
         <p className="qt-read__dock-line">Your practice money is on its way.</p>
-      ) : (
+      ) : addMoney === 'add' ? (
         <Button
           variant="primary"
           icon={TipIcon}
@@ -1082,6 +1069,14 @@ export function TipBar({
         >
           {need ? `Add money to tip ${short(need).display}` : 'Add money'}
         </Button>
+      ) : (
+        // An account that cannot add money: no way to add money that would
+        // lead nowhere, one line that is true for it. While the account
+        // kind is not known, an empty line: nothing that may turn into
+        // another control, and the control's box keeps its height.
+        <p className="qt-read__dock-line" aria-busy={!addMoney}>
+          {addMoney?.line}
+        </p>
       )
   } else if (tip.blocked === 'price') {
     // No price known: no button to offer, stopped or paused or not.
@@ -1091,12 +1086,12 @@ export function TipBar({
       </p>
     )
   } else {
+    // The words come with the money layer (`LiveTip`), the only source of
+    // a reason or a limit.
     const words =
       tip.unavailable && !paused
-        ? (UNAVAILABLE_WORDS[tip.unavailable] ?? 'Tipping is not available now')
-        : tip.blocked && BLOCKED_WORDS[tip.blocked]
-          ? BLOCKED_WORDS[tip.blocked]
-          : null
+        ? (live?.words?.[tip.unavailable] ?? 'Tipping is not available now')
+        : (tip.blocked && live?.words?.[tip.blocked]) || null
     held = (
       <TipControl
         // The hold is the controller's: its phase and controls pass
@@ -1431,19 +1426,17 @@ export function TipBar({
     <Dock className="qt-read__dock">
       {/* For every reader who can tip here, signed in or not: the testnet
           fact, above the dock's rows, in the server HTML (so with no
-          script too), on every visit. On the reader's
-          own article, or once tips prove off, it keeps its room unseen, so
-          the bar never changes size under the reader. Away from the
-          article (the writer page) its note carries the line. */}
+          script too), on every visit. On the reader's own article too,
+          where the balance still shows. Once tips prove off it keeps its
+          room unseen, so the bar never changes size under the reader. Away
+          from the article (the writer page) its note carries the line. */}
       {article.tippable !== false && !away ? (
         // The system's testnet line (`TestnetNote`'s class), with marks.
         // Unseen while the receipt is open (read.css): the screen carries
         // the line there, once.
         <p
           className="qt-testnet qt-read__testnet-first"
-          {...(notTippable || tip.unavailable === 'own-article'
-            ? { 'data-unseen': '', 'aria-hidden': true }
-            : {})}
+          {...(notTippable ? { 'data-unseen': '', 'aria-hidden': true } : {})}
         >
           {TESTNET_SENTENCE}
         </p>
