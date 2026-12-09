@@ -16,6 +16,10 @@ import {
 import { targetKey } from '@/lib/payments/target'
 import { usePasskeyAccount } from '@/hooks/profile/usePasskeyAccount'
 import { dockAddMoney, type DockAddMoney } from '@/lib/pocket/addMoneyWay'
+import { devicePressOf } from './practicePress'
+import { earlierWords } from './earlierWords'
+import { setUpOf } from './setUpWords'
+import { sentWords } from './sentWords'
 import {
   keyCheckOf,
   type DeviceCause,
@@ -70,6 +74,20 @@ export type LiveTipValue = {
    * the account kind is known. Absent: an account a wallet funds.
    */
   addMoney?: DockAddMoney
+  /**
+   * What a press of this amount on the set-up button does, for a passkey
+   * account (which no wallet can set up): true, it sends from practice
+   * money through this phone's key step (`sendsFromPracticeHere`); else the
+   * line the bar shows in the button's place (`dockAddMoney`'s). Null for
+   * any other account, or before the kind is known: the set-up, as before.
+   */
+  devicePress?: (amount: Money | null) => true | string | null
+  /** The words for this reader's earlier tips still being checked. */
+  earlier?: (count: number) => string
+  /** An accepted tip's sentence (`sentWords`), for its amount. */
+  sent?: (amount: Money, writer: string) => string
+  /** The set-up button's words and its sheet's verb (`setUpOf`). */
+  setUp?: ReturnType<typeof setUpOf>
 }
 
 const PAUSE = {
@@ -192,21 +210,23 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     : shownHold === 'no' && checked?.kind === deviceKind
       ? checked.cause
       : null
-  useEffect(
-    () =>
-      onLive({
-        tip,
-        balance,
-        short,
-        outcome,
-        keyHold: shownHold,
-        keyCause,
-        pause: PAUSE,
-        words: WORDS,
-        addMoney: dockAddMoney(balance, passkey),
-      }),
-    [tip, balance, outcome, shownHold, keyCause, passkey, onLive]
-  )
+  useEffect(() => {
+    onLive({
+      tip,
+      balance,
+      short,
+      outcome,
+      keyHold: shownHold,
+      keyCause,
+      pause: PAUSE,
+      words: WORDS,
+      addMoney: dockAddMoney(balance, passkey),
+      earlier: earlierWords,
+      sent: (amount, writer) => sentWords(short(amount), writer),
+      setUp: setUpOf(balance.deviceKind),
+      devicePress: devicePressOf(balance, passkey),
+    })
+  }, [tip, balance, outcome, shownHold, keyCause, passkey, onLive])
   useEffect(() => () => onLive(null), [onLive])
   return null
 }

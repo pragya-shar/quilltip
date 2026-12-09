@@ -42,6 +42,7 @@ import {
 } from '@/lib/payments/pricePause'
 import { tipStops } from '@/components/read/tipStops'
 import { tipOutcome } from '@/components/read/tipOutcome'
+import { sentWords } from '@/components/read/sentWords'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -104,6 +105,8 @@ const live = (tip: TipController): LiveTipValue => ({
   outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
   keyHold: 'unknown',
   keyCause: null,
+  sent: (m, writer) =>
+    sentWords({ ...m, display: formatMoney(m.cents, { short: true }) }, writer),
   pause: {
     before: PRICE_PAUSE_WORDS,
     atPress: PRICE_PAUSE_AT_PRESS,

@@ -1,0 +1,549 @@
+// @vitest-environment happy-dom
+// The real tip bar, first-tip kit, hand-off and key step, with the first-tip
+// path on: a passkey account whose phone holds no live key for its practice
+// money. A press that the practice money covers asks for this phone's key
+// (no sheet), then sends that one tip at the price read at the press. Every
+// other account keeps its own press.
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.hoisted(() => {
+  process.env.NEXT_PUBLIC_FIRST_TIP = 'passkey'
+})
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/tomas/ledger',
+  useRouter: () => ({
+    push: vi.fn(),
+    replace() {},
+    prefetch() {},
+    back() {},
+  }),
+}))
+vi.mock('next/dynamic', () => ({ default: () => () => null }))
+vi.mock('@/components/read/balanceCaption.css', () => ({}))
+vi.mock('@/components/read/firstTipNote.css', () => ({}))
+vi.mock('@/shell/Dock', async () => {
+  const { createElement } = await import('react')
+  return {
+    Dock: ({ children }: { children: unknown }) =>
+      createElement('div', { 'data-dock': '' }, children as never),
+  }
+})
+vi.mock('@/shell/balance', () => ({
+  useBalanceReading: () => ({
+    auth: 'signed-in',
+    available: null,
+    status: 'ready',
+  }),
+}))
+
+import { TipBar } from '@/components/read/TipBar'
+import { firstTipKit } from '@/components/read/firstTipKit'
+import type { LiveTipValue } from '@/components/read/LiveTip'
+import type { ChosenLine } from '@/components/read/LineEngine'
+import { devicePressOf } from '@/components/read/practicePress'
+import { setUpOf } from '@/components/read/setUpWords'
+import type { TipController } from '@/hooks/read/payments'
+import {
+  installNewcomerServices,
+  type GiftKeyResult,
+  type NewcomerServices,
+} from '@/components/newcomer/services'
+import { resetKeyAsks } from '@/components/newcomer/practiceHere'
+import { formatMoney } from '@/lib/payments/money'
+import { paymentsStore } from '@/lib/payments/store'
+import type { BalanceView, Money } from '@/lib/payments/types'
+import { ADD_MONEY_LATER } from '@/lib/pocket/addMoneyWay'
+import { FIRST_TIP_SHEET, firstTip, firstTipWriter } from '@/shell/firstTip'
+import { sheetStack } from '@/shell/sheetStack'
+import { dismissToast, toastStore } from '@/system/toast'
+
+const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
+const ARTICLE = {
+  id: ARTICLE_ID,
+  slug: 'ledger',
+  title: 'The Ledger',
+  href: '/tomas/ledger',
+  tippable: true,
+  version: {},
+  writer: { name: 'Tomás Reyes', firstName: 'Tomás', username: 'tomas' },
+} as never
+const money = (cents: number): Money => ({
+  cents,
+  display: formatMoney(cents),
+})
+const FIRST = {
+  control: true,
+  known: true,
+  offer: {
+    amount: { cents: 100, display: '$1.00' },
+    short: { cents: 100, display: '$1' },
+  },
+}
+const LINE: ChosenLine = {
+  text: 'A line.',
+  startOffset: 10,
+  endOffset: 17,
+  startContainerPath: 'text.10',
+  endContainerPath: 'text.17',
+  anchor: null,
+} as ChosenLine
+const READER = 'reader-1'
+const PRESS_USD = 0.1234
+
+function controller(over: Partial<TipController> = {}): TipController {
+  return {
+    state: { phase: 'idle' },
+    amount: money(100),
+    blocked: null,
+    amounts: [100, 200, 300, 500].map(money),
+    setAmount: vi.fn(),
+    tip: vi.fn(async () => {}),
+    reset: vi.fn(),
+    ready: true,
+    warming: false,
+    queued: false,
+    missed: false,
+    unavailable: 'device',
+    signedOut: null,
+    target: {
+      kind: 'passage',
+      articleId: ARTICLE_ID,
+      passage: LINE,
+    } as never,
+    ...over,
+  }
+}
+
+type Account = {
+  passkey: boolean | null
+  practiceCents: number | null
+  deviceKind?: BalanceView['deviceKind']
+}
+/** A passkey account with $3 of practice money and an ended key here. */
+const RENEWING: Account = {
+  passkey: true,
+  practiceCents: 300,
+  deviceKind: 'expired',
+}
+function live(
+  tip: TipController,
+  account: Account = RENEWING,
+  keyHold: LiveTipValue['keyHold'] = 'unknown'
+): LiveTipValue {
+  const balance = {
+    status: 'ready',
+    limits: null,
+    holds: 'practice',
+    deviceKind: account.deviceKind ?? 'expired',
+    available: money(account.practiceCents ?? 0),
+    practiceLeft:
+      account.practiceCents === null ? null : money(account.practiceCents),
+    practice: {
+      started: true,
+      keyHere: false,
+      grantsOn: true,
+      grantWaiting: false,
+    },
+  } as unknown as BalanceView
+  return {
+    tip,
+    balance,
+    short: (m) => ({ ...m, display: formatMoney(m.cents, { short: true }) }),
+    outcome: null,
+    keyHold,
+    keyCause: null,
+    setUp: setUpOf(balance.deviceKind),
+    devicePress: devicePressOf(balance, account.passkey),
+  }
+}
+
+/** The server's answers to this phone's key requests, one per request,
+ * each settled by the test. */
+const keys = {
+  asks: 0,
+  answers: [] as ((answer: GiftKeyResult) => void)[],
+  price: PRESS_USD as number | null,
+}
+const services = {
+  account: () => READER,
+  notePress: async () => keys.price,
+  registerGiftKey: () => {
+    keys.asks += 1
+    return new Promise<GiftKeyResult>((resolve) => keys.answers.push(resolve))
+  },
+} as unknown as NewcomerServices
+
+/** Web Locks across tabs, in memory: a name another tab holds is `held`. */
+const heldElsewhere = new Set<string>()
+const held = new Set<string>()
+const locks = {
+  async request(
+    name: string,
+    options: { ifAvailable?: boolean },
+    callback: (lock: unknown) => Promise<unknown> | unknown
+  ) {
+    if (held.has(name) || heldElsewhere.has(name)) {
+      if (options.ifAvailable) return callback(null)
+      throw new Error('This stand-in never waits.')
+    }
+    held.add(name)
+    try {
+      return await callback({ name })
+    } finally {
+      held.delete(name)
+    }
+  },
+}
+
+let root: Root
+let host: HTMLElement
+type Props = Parameters<typeof TipBar>[0]
+let props: Props
+let opened: { id: string; props: unknown }[] = []
+
+function render(over: Partial<Props> = {}) {
+  props = { ...props, ...over }
+  act(() => root.render(createElement(TipBar, props)))
+}
+const flush = () =>
+  act(async () => {
+    for (let i = 0; i < 6; i++) {
+      await vi.dynamicImportSettled()
+      await vi.advanceTimersByTimeAsync(0)
+    }
+  })
+const heldText = () =>
+  (host.querySelector('[data-when="held"]')?.textContent ?? '').trim()
+/** The visible tip button in the signed-in half, matched by its words. */
+const button = (words: RegExp) =>
+  [
+    ...host.querySelectorAll<HTMLButtonElement>('[data-when="held"] button'),
+  ].find((b) => words.test(b.textContent ?? ''))
+const press = async (words: RegExp) => {
+  const target = button(words)
+  expect(target, host.innerHTML).toBeDefined()
+  act(() => target!.click())
+  await flush()
+}
+const answerKey = async (answer: GiftKeyResult) => {
+  const next = keys.answers.shift()
+  expect(next, 'no key request is waiting').toBeDefined()
+  await act(async () => next!(answer))
+  await flush()
+}
+/** The key is registered: the money layer reads this phone as ready. */
+const deviceReady = async (tip: TipController) => {
+  render({ live: live({ ...tip, unavailable: null }) })
+  await flush()
+}
+const quickTipsOpened = () => opened.some((o) => o.id === 'quick-tips')
+const toasts = () => toastStore.get().map((t) => t.title)
+
+beforeEach(() => {
+  ;(
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true
+  vi.useFakeTimers()
+  Object.defineProperty(globalThis.navigator, 'locks', {
+    value: locks,
+    configurable: true,
+  })
+  keys.asks = 0
+  keys.answers = []
+  keys.price = PRESS_USD
+  held.clear()
+  heldElsewhere.clear()
+  opened = []
+  vi.spyOn(sheetStack, 'open').mockImplementation((id, sheetProps) => {
+    opened.push({ id: id as string, props: sheetProps })
+    return true
+  })
+  vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+  paymentsStore.setSession(`${READER}|s1`)
+  installNewcomerServices(services)
+  resetKeyAsks()
+  firstTip.setEnabled(true)
+  firstTipWriter.set({ phase: 'idle' })
+  for (const toast of toastStore.get()) dismissToast(toast.id)
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  props = {
+    article: ARTICLE,
+    firstPaint: FIRST as never,
+    live: live(controller()),
+    passage: LINE,
+    kept: false,
+    keepPending: false,
+    onKeepChange: () => {},
+    onLockChange: () => {},
+    onHoldLine: () => {},
+    onSent: () => {},
+    newcomerKit: firstTipKit,
+  }
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  // Any key request still open is answered, so no step outlives its test.
+  for (const answer of keys.answers) answer({ ok: false, reason: 'network' })
+  firstTipWriter.set({ phase: 'idle' })
+  installNewcomerServices(null)
+  paymentsStore.setSession(null)
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
+
+describe('the set-up button of a passkey account whose practice money covers the press', () => {
+  it('a key that ended: the tip words, no sheet, one key request, then this one tip at the price of the press', async () => {
+    const tip = controller()
+    render({ live: live(tip) })
+    await flush()
+    const words = button(/^Tip this line/)?.textContent
+    await press(/^Tip this line/)
+    const during = heldText()
+    await answerKey({ ok: true })
+    await deviceReady(tip)
+    expect({
+      words,
+      during,
+      quickTips: quickTipsOpened(),
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls,
+    }).toEqual({
+      words: 'Tip this line $1',
+      during: expect.stringContaining('Sending'),
+      quickTips: false,
+      asks: 1,
+      tips: [[{ pressPriceUsd: PRESS_USD }]],
+    })
+  })
+
+  it('a new phone (no key here at all): the same one press, one key request, one tip', async () => {
+    const tip = controller()
+    render({ live: live(tip, { ...RENEWING, deviceKind: 'none' }) })
+    await flush()
+    await press(/^Tip this line \$1$/)
+    await answerKey({ ok: true })
+    render({
+      live: live(
+        { ...tip, unavailable: null },
+        {
+          ...RENEWING,
+          deviceKind: 'ready',
+        }
+      ),
+    })
+    await flush()
+    expect({ asks: keys.asks, tips: vi.mocked(tip.tip).mock.calls }).toEqual({
+      asks: 1,
+      tips: [[{ pressPriceUsd: PRESS_USD }]],
+    })
+  })
+
+  it('with no price known at the press, the tip is not sent: never at a later price', async () => {
+    keys.price = null
+    const tip = controller()
+    render({ live: live(tip) })
+    await flush()
+    await press(/^Tip this line/)
+    await answerKey({ ok: true })
+    await deviceReady(tip)
+    expect({ asks: keys.asks, tips: vi.mocked(tip.tip).mock.calls }).toEqual({
+      asks: 1,
+      tips: [],
+    })
+  })
+
+  it('a double press, and a press before "Sending" shows: one key request, one tip, no sheet', async () => {
+    const tip = controller()
+    render({ live: live(tip) })
+    await flush()
+    const target = button(/^Tip this line/)!
+    // Two taps before anything loaded, then one more once it has.
+    act(() => {
+      target.click()
+      target.click()
+    })
+    await flush()
+    button(/^Tip this line/)?.click()
+    await flush()
+    await answerKey({ ok: true })
+    await deviceReady(tip)
+    expect({
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      sheets: opened.map((o) => o.id),
+      // The same press: never told it was not sent.
+      said: toasts(),
+    }).toEqual({ asks: 1, tips: 1, sheets: [], said: [] })
+  })
+
+  it('a press while this tip settles sends nothing more', async () => {
+    const tip = controller()
+    render({ live: live(tip) })
+    await flush()
+    await press(/^Tip this line/)
+    // The key request is still out: the bar holds the press ("Sending").
+    button(/^Tip this line/)?.click()
+    await flush()
+    await answerKey({ ok: true })
+    await deviceReady(tip)
+    expect({
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+    }).toEqual({ asks: 1, tips: 1 })
+  })
+
+  it('another tab of this browser is asking for the key: nothing is asked or sent here, no sheet, and the bar says not sent', async () => {
+    heldElsewhere.add(`quilltip:practice-press:${READER}`)
+    const tip = controller()
+    render({ live: live(tip) })
+    await flush()
+    await press(/^Tip this line/)
+    expect({
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      sheets: opened.map((o) => o.id),
+      said: toasts(),
+      usable: Boolean(button(/^Tip this line \$1$/)),
+    }).toEqual({
+      asks: 0,
+      tips: 0,
+      sheets: [],
+      said: ['Your tip was not sent.'],
+      usable: true,
+    })
+  })
+
+  it('no answer for the key: no tip, no sheet, and the button again; its next press asks again', async () => {
+    const tip = controller()
+    render({ live: live(tip) })
+    await flush()
+    await press(/^Tip this line/)
+    await answerKey({ ok: false, reason: 'network' })
+    const usable = Boolean(button(/^Tip this line \$1$/))
+    await press(/^Tip this line \$1$/)
+    expect({
+      usable,
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      sheets: opened.map((o) => o.id),
+    }).toEqual({ usable: true, asks: 2, tips: 0, sheets: [] })
+  })
+
+  it('past the renewal window: the first-tip sheet asks to confirm it is you, and no tip is sent', async () => {
+    const tip = controller()
+    render({ live: live(tip) })
+    await flush()
+    await press(/^Tip this line/)
+    await answerKey({ ok: false, reason: 'sign-in-again' })
+    expect({
+      sheets: opened.map((o) => ({
+        id: o.id,
+        refused: (o.props as { refused?: string }).refused,
+      })),
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      usable: Boolean(button(/^Tip this line \$1$/)),
+    }).toEqual({
+      sheets: [{ id: FIRST_TIP_SHEET, refused: 'sign-in-again' }],
+      tips: 0,
+      usable: true,
+    })
+  })
+
+  it('a press made before the money layer loaded is taken by the key step, never the set-up', async () => {
+    render({ live: null })
+    await flush()
+    const early = host.querySelector<HTMLButtonElement>(
+      '[data-when="held"] button.qt-tip__button'
+    )
+    expect(early, host.innerHTML).not.toBeNull()
+    act(() => early!.click())
+    await flush()
+    const tip = controller()
+    render({ live: live(tip) })
+    await flush()
+    await answerKey({ ok: true })
+    await deviceReady(tip)
+    expect({
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      quickTips: quickTipsOpened(),
+    }).toEqual({ asks: 1, tips: 1, quickTips: false })
+  })
+
+  it('a press that waited for the key check is taken by the key step once it answers', async () => {
+    const tip = controller()
+    render({ live: live(tip, RENEWING, 'checking') })
+    await flush()
+    await press(/^(Tip this line|Renew to tip)/)
+    render({ live: live(tip, RENEWING, 'unknown') })
+    await flush()
+    await answerKey({ ok: true })
+    await deviceReady(tip)
+    expect({
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      quickTips: quickTipsOpened(),
+    }).toEqual({ asks: 1, tips: 1, quickTips: false })
+  })
+})
+
+describe('every other account keeps its own press', () => {
+  it('practice money that does not cover the press: the add-money line in the button’s place, no key request, no wallet sheet', async () => {
+    render({ live: live(controller(), { ...RENEWING, practiceCents: 50 }) })
+    await flush()
+    expect({
+      held: heldText(),
+      buttons: host.querySelectorAll('[data-when="held"] button').length,
+      asks: keys.asks,
+    }).toEqual({ held: ADD_MONEY_LATER, buttons: 0, asks: 0 })
+  })
+
+  it('practice money not known covers nothing: the line, no key request', async () => {
+    render({ live: live(controller(), { ...RENEWING, practiceCents: null }) })
+    await flush()
+    expect({ held: heldText(), asks: keys.asks }).toEqual({
+      // The figure reads $0 here: the dock's line says the money is spent.
+      held: `Your practice money is spent. ${ADD_MONEY_LATER}`,
+      asks: 0,
+    })
+  })
+
+  it('a wallet account whose approval ended: "Renew to tip", and the quick-tips sheet to renew, as before', async () => {
+    const tip = controller()
+    render({ live: live(tip, { ...RENEWING, passkey: false }) })
+    await flush()
+    await press(/^Renew to tip \$1$/)
+    expect({
+      sheets: opened,
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+    }).toEqual({
+      sheets: [
+        { id: 'quick-tips', props: { need: money(100), verb: 'renew' } },
+      ],
+      asks: 0,
+      tips: 0,
+    })
+  })
+
+  it('tipping paused: no set-up button, and no key request', async () => {
+    render({
+      live: live(controller({ unavailable: 'settlement-off' })),
+    })
+    await flush()
+    for (const b of host.querySelectorAll<HTMLButtonElement>(
+      '[data-when="held"] button'
+    ))
+      act(() => b.click())
+    await flush()
+    expect({
+      setUp: Boolean(button(/^(Tip this line|Renew to tip|Set up to tip)/)),
+      asks: keys.asks,
+    }).toEqual({ setUp: false, asks: 0 })
+  })
+})

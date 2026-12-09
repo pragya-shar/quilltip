@@ -31,8 +31,10 @@ const loadRenewal =
  * The server renews silently only while the reader's passkey was used within
  * `RENEWAL_PASSKEY_DAYS` (convex/lib/practiceKeyDays.ts). Past that, it
  * refuses this renewal, and Balance still shows nothing about it: the
- * reader's next press opens the first-tip sheet's "Confirm it's you", one
- * passkey sign-in, and tipping goes on.
+ * reader's next tip press on an article asks for the key itself
+ * (components/read/practicePress.ts), the server refuses that too, and the
+ * first-tip sheet opens on "Confirm it's you": one passkey sign-in, the
+ * key, and the next press tips.
  *
  * The call names the reader whose figures these are (`owner`): the renewal
  * asks nothing when the token names another by then, and every later step

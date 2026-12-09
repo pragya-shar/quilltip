@@ -69,8 +69,11 @@ export type FirstTipBar = {
     title: string,
     toSignIn: () => void,
     release: () => void,
-    /** Signed in already: the grant, then the tip; no passkey. */
-    signedIn?: boolean
+    /** Signed in already: the grant, then the tip; no passkey. `here`:
+     * practice money covers the press and this phone has no key for it:
+     * no sheet, its key step, then this tip (`pressHere`); `toSignIn`
+     * answers only when the code does not load. */
+    signedIn?: boolean | 'here'
   ) => boolean
   /** In the control's place while the account opens, and while the ready
    * tip waits for this bar's balance. */
@@ -209,11 +212,15 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
         .then(([bar, p]) => {
           if (answered) return
           p.pressedOn(passage)
-          const opened = bar.openFirstTip(intent, {
-            anchor: passage?.anchor ?? null,
-            articleTitle: title,
-            ...(signedIn ? { signedIn: true } : {}),
-          })
+          // `here`: taken, whatever the step answers (`pressHere`).
+          const opened =
+            signedIn === 'here'
+              ? p.pressHere(() => bar.tipFromPracticeHere(intent))
+              : bar.openFirstTip(intent, {
+                  anchor: passage?.anchor ?? null,
+                  articleTitle: title,
+                  ...(signedIn ? { signedIn: true } : {}),
+                })
           if (opened) setParts(() => p)
           answer(opened)
         })

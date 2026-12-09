@@ -691,7 +691,11 @@ export function TipBar({
     /** Signed in, with an account whose first grant was never asked (a
      * reload while it opened): the first tip starts signed in, and if its
      * code does not load, Add money answers instead of sign-in. */
-    unasked: (() => void) | null = null
+    unasked: (() => void) | null = null,
+    /** Signed in, practice money covers this press and this phone has no
+     * key for it (`LiveTip`'s `devicePress`): this amount, exactly,
+     * through the key step; `unasked` answers if its code does not load. */
+    here?: Money
   ) => {
     // A first tip's press: drawn as pressed from the tap until its sheet
     // (or, if its code does not load, sign-in) answers.
@@ -699,7 +703,8 @@ export function TipBar({
       (FIRST_TIP && kind === 'tip' && newcomer?.hold(opener)) || (() => {})
     void intents().then(
       ({ tipIntent, keepIntent, saveIntent }) => {
-        const ceiling = offer?.amount ?? firstPaint.offer?.amount ?? null
+        const ceiling =
+          here ?? offer?.amount ?? firstPaint.offer?.amount ?? null
         const intentCeiling = ceiling
           ? {
               cents: ceiling.cents,
@@ -755,7 +760,7 @@ export function TipBar({
             article.title,
             toSignIn,
             release,
-            Boolean(unasked)
+            here ? 'here' : Boolean(unasked)
           )
         )
           return
@@ -779,11 +784,27 @@ export function TipBar({
    * the tip again: the next press tips. An approval that ended is renewed
    * instead.
    */
-  const setUpToTip = (amount: Money | null) => {
-    sheetStack.open(QUICK_TIPS_SHEET, {
-      ...(amount ? { need: amount } : {}),
-      verb: balance?.deviceKind === 'expired' ? 'renew' : 'set-up',
-    })
+  const setUpToTip = (amount: Money | null, opener: Element | null = null) => {
+    const sheet = () =>
+      sheetStack.open(QUICK_TIPS_SHEET, {
+        ...(amount ? { need: amount } : {}),
+        verb: live?.setUp?.verb,
+      })
+    // A passkey account (`devicePress`), which no wallet sets up: practice
+    // money that covers it, with no key here, sends it through this phone's
+    // key step (no sheet); else its line shows in the button's place, and
+    // the press does nothing more. If the step's code does not load,
+    // nothing is sent, and the bar says so.
+    const way = FIRST_TIP && live?.devicePress?.(amount)
+    if (way === true)
+      signInWith(
+        'tip',
+        article.href,
+        opener,
+        () => setSaid(MISSED_SAID),
+        amount!
+      )
+    else if (!way) sheet()
   }
 
   // After sign-in, once: the resumed tip's amount, within its ceiling.
@@ -1007,7 +1028,10 @@ export function TipBar({
     )
   } else if (!showDisabledTip && tip.unavailable === 'device') {
     // A balance, and this device is not set up to tip from it: one press,
-    // never a control that cannot be pressed. It leads to the set-up, or,
+    // never a control that cannot be pressed. A passkey account's practice
+    // money that covers it sends it, under the usual words, through this
+    // phone's key step; else that account sees its line here, never the
+    // wallet's set-up (`setUpToTip`). Else it leads to the set-up, or,
     // on a browser that cannot hold a protected key (`keyHold` 'no'), to
     // the choices (the line's address, Keep reading): a set-up cannot
     // finish there. Neither sends. A press while the check runs waits for
@@ -1015,26 +1039,30 @@ export function TipBar({
     // finish; the words change only when the answer is "no".
     const amount = deviceAmount
     const cannot = live?.keyHold === 'no'
-    held = (
-      <Button
-        variant="primary"
-        icon={TipIcon}
-        block
-        loading={waitingKey}
-        {...warmSheet(QUICK_TIPS_SHEET)}
-        onClick={() => {
-          if (live?.keyHold === 'checking') waitForKey()
-          else if (cannot) openNoKeyChoices()
-          else setUpToTip(amount)
-        }}
-      >
-        {cannot
-          ? amount
-            ? `${label} ${short(amount).display}`
-            : label
-          : `${balance?.deviceKind === 'expired' ? 'Renew to tip' : 'Set up to tip'}${amount ? ` ${short(amount).display}` : ''}`}
-      </Button>
-    )
+    const way = FIRST_TIP && live?.devicePress?.(amount)
+    held =
+      typeof way == 'string' ? (
+        <p className="qt-read__dock-line">{way}</p>
+      ) : (
+        <Button
+          variant="primary"
+          icon={TipIcon}
+          block
+          loading={waitingKey}
+          {...warmSheet(QUICK_TIPS_SHEET)}
+          onClick={(event) => {
+            if (live?.keyHold === 'checking') waitForKey()
+            else if (cannot) openNoKeyChoices()
+            else setUpToTip(amount, event.currentTarget)
+          }}
+        >
+          {cannot || way
+            ? amount
+              ? `${label} ${short(amount).display}`
+              : label
+            : `${live?.setUp?.words}${amount ? ` ${short(amount).display}` : ''}`}
+        </Button>
+      )
   } else if (
     !showDisabledTip &&
     (tip.unavailable === 'no-balance' || tip.blocked === 'balance')
@@ -1328,9 +1356,7 @@ export function TipBar({
       )
       return
     }
-    setSaid(
-      `Sent ${labelAmount(live ? live.short(state.amount) : state.amount)}. You tipped ${article.writer.firstName}.`
-    )
+    setSaid(live?.sent?.(state.amount, article.writer.firstName) ?? '')
     // Once per accepted tip.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sentId])
@@ -1538,9 +1564,7 @@ export function TipBar({
             // Balance one tap away. Display only; it goes at zero.
             <div className="qt-read__peek" data-row="earlier">
               <span className="qt-read__peek-words">
-                {earlier === 1
-                  ? 'Your earlier tip is still being checked'
-                  : `${earlier} earlier tips are still being checked`}
+                {live?.earlier?.(earlier)}
               </span>
               {inBalance}
             </div>

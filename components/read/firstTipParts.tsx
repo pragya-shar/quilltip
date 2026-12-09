@@ -3,6 +3,10 @@
 import dynamic from 'next/dynamic'
 import type { FirstTipState } from '@/shell/firstTipState'
 import { servicesInstalled } from '@/components/newcomer/services'
+import { firstTip } from '@/shell/firstTip'
+import { paymentsStore } from '@/lib/payments/store'
+import { crossTabLockName, withCrossTabLock } from '@/lib/browser/crossTabLock'
+import { showToast } from '@/system/toast'
 import type { ChosenLine } from './LineEngine'
 import type { FirstTipBar } from './firstTipKit'
 import FirstTipHandoff from './FirstTipHandoff'
@@ -41,6 +45,61 @@ const lineOf = (state: FirstTipState) =>
 /** A first-tip press on this line. */
 export function pressedOn(passage: ChosenLine | null) {
   if (passage) lines.set(placeOf(passage), passage)
+}
+
+/** This tab's renewal press, from the press until its key step ends. */
+let pressing = false
+
+/**
+ * A press that sends from practice money through this phone's key step
+ * (`tipFromPracticeHere`), one at a time. In this tab a second press while
+ * one is under way (a double tap, or a tap before "Sending" shows) is the
+ * same press: nothing more. Across this browser's tabs, the reader's press
+ * holds a lock until its key step ends: two key requests at once would
+ * renew the same key twice (the server takes one; the other would be
+ * refused, or registered as a new phone). The tab that finds the lock held
+ * asks for nothing and sends nothing, and says so. False from the step:
+ * a first tip under way here, which this press leaves alone.
+ */
+export function pressHere(start: () => boolean): true {
+  if (pressing) return true
+  pressing = true
+  paymentsStore.readSession()
+  const reader = paymentsStore.get().session?.split('|')[0] ?? ''
+  let ran = false
+  void withCrossTabLock(
+    crossTabLockName('practice-press', reader),
+    () => {
+      ran = true
+      const id = start() ? firstTip.get() : null
+      if (!id || id.phase !== 'opening') return Promise.resolve()
+      // Held while this press's key step runs.
+      return new Promise<void>((done) => {
+        const stop = firstTip.subscribe(() => {
+          const now = firstTip.get()
+          if (now.phase === 'opening' && now.id === id.id) return
+          stop()
+          done()
+        })
+      })
+    },
+    { ifAvailable: true }
+  )
+    .catch(() => null)
+    .then((result) => {
+      pressing = false
+      if (ran) return
+      showToast({
+        title: 'Your tip was not sent.',
+        ...(result && !result.ran && result.reason === 'held'
+          ? {
+              description:
+                'This phone is getting ready to tip in another tab. Tap again in a moment.',
+            }
+          : {}),
+      })
+    })
+  return true
 }
 
 /** What the bar draws and hands over, for the store's state now. */

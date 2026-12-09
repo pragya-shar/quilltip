@@ -33,6 +33,8 @@ import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
 import { formatMoney } from '@/lib/payments/money'
 import { tipOutcome } from '@/components/read/tipOutcome'
+import { setUpOf } from '@/components/read/setUpWords'
+import { sentWords } from '@/components/read/sentWords'
 import { useHeldTip } from '@/components/read/useHeldTip'
 import { paymentsStore } from '@/lib/payments/store'
 import { dockAddMoney } from '@/lib/pocket/addMoneyWay'
@@ -106,6 +108,9 @@ const live = (tip: TipController): LiveTipValue => ({
   outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
   keyHold: 'unknown',
   keyCause: null,
+  setUp: setUpOf(null),
+  sent: (m, writer) =>
+    sentWords({ ...m, display: formatMoney(m.cents, { short: true }) }, writer),
 })
 
 let root: Root
@@ -390,6 +395,7 @@ describe('words that guard a rule', () => {
           limits: null,
           deviceKind: 'expired',
         } as never,
+        setUp: setUpOf('expired'),
       },
     })
     const button = [...host.querySelectorAll('[data-when="held"] button')].find(

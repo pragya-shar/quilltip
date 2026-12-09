@@ -16,4 +16,18 @@ export const suites: readonly FixtureSuite[] = [
     config: 'e2e/fixtures/read/playwright.config.ts',
     env: { READ_FIXTURES: '1' },
   },
+  {
+    // The article built with the first-tip path on: a passkey reader's
+    // press on a phone without a live key for their practice money (the key
+    // step, then that one tip), and every other account's own press, at a
+    // phone width in Chromium and WebKit.
+    name: 'read-renew',
+    shard: 'read',
+    server: 'e2e/fixtures/read/server.mjs',
+    port: 4222,
+    spec: 'e2e/read-renew.spec.ts',
+    config: 'e2e/fixtures/read/renew.config.ts',
+    env: {},
+    serverEnv: { READ_FIXTURE_PORT: '4222', READ_FIXTURE_FIRST_TIP: '1' },
+  },
 ]

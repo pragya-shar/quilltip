@@ -1,0 +1,70 @@
+import type { BalanceView, Money } from '@/lib/payments/types'
+import { ADD_MONEY_LATER, dockAddMoney } from '@/lib/pocket/addMoneyWay'
+
+/**
+ * When a tip press sends from practice money through this phone's key step
+ * (`tipFromPracticeHere`, shell/firstTipBar.ts) instead of a set-up: the
+ * reader is signed in, their practice money started, this phone holds no
+ * live key for it, and the practice money left covers the press. Practice
+ * money not known covers nothing. One rule for the article's tip bar
+ * (through `LiveTip`, loaded after the page).
+ */
+export function sendsFromPracticeHere(press: {
+  signedIn: boolean
+  /** The reader's practice money started (its first grant). */
+  started: boolean
+  /** This phone holds a live key for the practice money. */
+  keyHere: boolean
+  /** The practice money left, in cents; null when not known. */
+  practiceCents: number | null
+  /** The press's amount, in cents. */
+  cents: number
+}): boolean {
+  return (
+    press.signedIn &&
+    press.started &&
+    !press.keyHere &&
+    press.practiceCents !== null &&
+    press.practiceCents >= press.cents
+  )
+}
+
+/**
+ * What a press on the set-up button does, for a passkey account (which no
+ * wallet can set up): true, it sends from practice money through this
+ * phone's key step (`sendsFromPracticeHere`); else the line the bar shows
+ * in the button's place, the add-money line the dock already shows for this
+ * account. Null for any other account, or before the kind is known: the
+ * set-up, as before. A key turned off here (`revoked`) is never made again
+ * by a press.
+ */
+export const devicePressOf =
+  (
+    balance: Pick<
+      BalanceView,
+      | 'status'
+      | 'deviceKind'
+      | 'practice'
+      | 'practiceLeft'
+      | 'holds'
+      | 'available'
+    >,
+    passkey: boolean | null
+  ) =>
+  (amount: Money | null): true | string | null => {
+    if (passkey !== true) return null
+    if (
+      amount &&
+      balance.deviceKind !== 'revoked' &&
+      sendsFromPracticeHere({
+        signedIn: balance.status !== 'signed-out',
+        started: balance.practice?.started === true,
+        keyHere: balance.practice?.keyHere === true,
+        practiceCents: balance.practiceLeft?.cents ?? null,
+        cents: amount.cents,
+      })
+    )
+      return true
+    const way = dockAddMoney(balance, passkey)
+    return way && way !== 'add' ? way.line : ADD_MONEY_LATER
+  }
