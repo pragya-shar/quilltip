@@ -126,6 +126,7 @@
   /* The counter stays on one line ("0 / 2,000"); the hint beside it wraps. */
   .qt-you__count {
     flex-shrink: 0;
+    align-self: flex-start;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
   }

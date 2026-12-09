@@ -8,8 +8,9 @@
  *   backend (new: an account as sign-up makes it, with no name and a
  *   made-up handle; passkey: a passkey account; older-backend: no
  *   passkeyAccount field)
- *   ?balance=<cents>[&converted=1][&holds=practice|own|both]   the balance
- *   the shell reads, and whose money it is
+ *   ?balance=<cents>[&converted=1]            the balance the shell reads
+ *   &holds=practice|own|both                  whose money it is, in the
+ *   money layer's store
  *   /                                         a stand-in Today, for sign-out
  */
 import { createRoot } from 'react-dom/client'
@@ -24,6 +25,8 @@ import {
   BalanceSourceContext,
   type BalanceReading,
 } from '../../../shell/balance'
+import { paymentsStore } from '../../../lib/payments/store'
+import type { BalanceView } from '../../../lib/payments/types'
 import YouRoute from '../../../app/(app)/(signed-in)/you/page'
 import * as backend from './backend'
 
@@ -57,6 +60,8 @@ const holds =
   holdsParam === 'practice' || holdsParam === 'own' || holdsParam === 'both'
     ? holdsParam
     : null
+// Only the field the delete sheet reads; the rest of a balance is unused here.
+if (holds) paymentsStore.set({ balance: { holds } as unknown as BalanceView })
 if (seed) {
   backend.reset((s) => {
     if (seed === 'signed-out') s.user = null
@@ -78,7 +83,7 @@ window.__you = {
 const useReading = (): BalanceReading =>
   backend.current().user
     ? held
-      ? { auth: 'signed-in', available: held, status: 'ready', holds }
+      ? { auth: 'signed-in', available: held, status: 'ready' }
       : { auth: 'signed-in', available: null, status: 'unavailable' }
     : { auth: 'signed-out', available: null, status: 'unavailable' }
 

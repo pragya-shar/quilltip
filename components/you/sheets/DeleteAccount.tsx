@@ -1,5 +1,6 @@
 'use client'
 
+import { useSyncExternalStore } from 'react'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
@@ -8,6 +9,7 @@ import { TextLink } from '@/system/components/TextLink'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { LEGAL_CONTACT_EMAIL } from '@/lib/copy/legal-shared'
 import { useBalanceReading } from '@/shell/balance'
+import { figuresShown, paymentsStore } from '@/lib/payments/store'
 import { POCKET } from '@/shell/navigation'
 import { sheetStack } from '@/shell/sheetStack'
 import { FEEDBACK_SHEET } from '../sheetIds'
@@ -24,11 +26,20 @@ import { FEEDBACK_SHEET } from '../sheetIds'
  * which shows figures only while the payments store is bound to the
  * session the token names. When it shows money held, the sheet says so
  * with the figure and the testnet line; otherwise it states the rule.
- * Practice money only (`holds: 'practice'`) has no cash value and can
- * only be tipped away, so it keeps no account from being deleted; money of
- * the reader's own does. Earnings are not in that reading, so the rule
+ * A balance of nothing but practice money (the money layer's `holds:
+ * 'practice'`, read from its store here: this sheet loads on its own, so
+ * the first load carries none of it) has no cash value and can only be
+ * tipped away, so it keeps no account from being deleted; money of the
+ * reader's own does. Earnings are not in that reading, so the rule
  * about them is always stated.
  */
+/** Whose money the balance is, only while the figures are shown. */
+const holdsNow = () => {
+  const s = paymentsStore.get()
+  return figuresShown(s) ? (s.balance?.holds ?? null) : null
+}
+const noHolds = () => null
+
 export default function DeleteAccountSheet({ close }: SheetBodyProps) {
   const reading = useBalanceReading()
   const held =
@@ -38,7 +49,8 @@ export default function DeleteAccountSheet({ close }: SheetBodyProps) {
     reading.available.cents > 0
       ? reading.available
       : null
-  const practiceOnly = held !== null && reading.holds === 'practice'
+  const holds = useSyncExternalStore(paymentsStore.subscribe, holdsNow, noHolds)
+  const practiceOnly = held !== null && holds === 'practice'
   const ask = () => {
     close()
     sheetStack.open(FEEDBACK_SHEET, { request: 'delete' })

@@ -381,7 +381,9 @@ test.describe('delete account reads the balance from the shell', () => {
     expect((await backend(page)).calls).toEqual([])
   })
 
-  test('practice money only does not keep the account', async ({ page }) => {
+  test('a balance of practice money does not keep the account', async ({
+    page,
+  }) => {
     const sheet = await deleteSheet(page, 'balance=300&holds=practice')
     await expect(
       sheet

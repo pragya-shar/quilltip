@@ -48,11 +48,6 @@ export function useLiveBalance(): BalanceReading {
     (balance.status === 'ready' || balance.status === 'closing') &&
     balance.available
   )
-    return {
-      auth,
-      available: balance.available,
-      status: 'ready',
-      holds: balance.holds ?? null,
-    }
+    return { auth, available: balance.available, status: 'ready' }
   return { auth, available: null, status: 'unavailable' }
 }
