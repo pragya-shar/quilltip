@@ -10,6 +10,7 @@ import { EmptyState } from '@/system/components/EmptyState'
 import { Heading } from '@/system/components/Heading'
 import { ListRow } from '@/system/components/ListRow'
 import { Skeleton } from '@/system/components/Skeleton'
+import { TestnetNote } from '@/system/components/TestnetNote'
 import { TextLink } from '@/system/components/TextLink'
 import { ARTICLE_LINK_PREFETCH } from '@/lib/articles/linkPrefetch'
 import { openSignIn, signInHref } from '@/shell/signIn'
@@ -39,21 +40,25 @@ import {
  */
 export const ONLY_YOU = 'Only you can send tips or withdraw from your balance.'
 /** Said to a passkey account instead of ONLY_YOU (its balance holds
- * practice money granted by Quilltip); still true once a backup exists.
- * The page shows no balance of its own, so the sentence names it: the
- * amount once the shell's reading has it, else "your balance". */
-export const noBackup = (balance: MoneyValue | null) =>
-  `If you lose every passkey and have no backup, your ${
+ * practice money granted by Quilltip). An account has one passkey (a
+ * second is refused in convex/passkeys.ts), and it alone moves the
+ * balance; an account that also has a password still signs in with it, so
+ * the sentence names the balance, not the way in. It names no backup: none
+ * exists. The page shows no balance of its own, so the sentence names it:
+ * the amount once the shell's reading has it, else "your balance". */
+export const onlyPasskey = (balance: MoneyValue | null) =>
+  `Your passkey is the only key to your ${
     balance ? `${balance.display} ` : ''
-  }balance cannot be recovered.`
+  }balance. If you lose it, the balance cannot be recovered.`
 
 /**
  * You: who you are on Quilltip and your account. The profile (photo,
  * name, handle, line) edits in a sheet; Sign out is the shell's control
  * (it says first what sign-out would strand, then runs the cleanups);
- * Delete account opens a sheet that says what deleting means; under it,
- * one sentence on money (ONLY_YOU, or noBackup for a passkey
- * account). Send feedback, last, opens a sheet. Only settings that work
+ * under it, one sentence on money (ONLY_YOU, or onlyPasskey for a
+ * passkey account, with the testnet line when it names an amount); then,
+ * set apart, Delete account opens a sheet that says what deleting means.
+ * Send feedback, last, opens a sheet. Only settings that work
  * are listed.
  *
  * A new account has no name and a handle Quilltip made up: until the
@@ -63,6 +68,7 @@ export const noBackup = (balance: MoneyValue | null) =>
 export function YouView() {
   const view = useProfile()
   const reading = useBalanceReading()
+  const amount = reading.status === 'ready' ? reading.available : null
   const { signOut } = useAuthActions()
   const router = useRouter()
 
@@ -160,9 +166,8 @@ export function YouView() {
       </section>
 
       {/* Quilltip never recovers money: an email restores the profile
-          only. A passkey account is told that losing every passkey loses
-          the balance; the row to add a backup passkey arrives with that
-          ceremony. */}
+          only. A passkey account is told that losing its passkey loses
+          the balance. Delete account comes last, set apart from Sign out. */}
       <section className="qt-you__section" aria-labelledby="you-account">
         <Heading level={2} variant="section" id="you-account">
           Account
@@ -173,19 +178,24 @@ export function YouView() {
             onSignedOut={() => router.push('/')}
           />
         </div>
-        <ListRow
-          title={<span className="qt-you__danger">Delete account</span>}
-          onPress={() => sheetStack.open(DELETE_ACCOUNT_SHEET)}
-        />
         {/* Only when the backend says which kind of account this is: a
             sentence for the wrong kind would promise what is not true. */}
-        {view.passkeyAccount === null ? null : (
-          <p className="qt-you__plain qt-you__money">
-            {view.passkeyAccount
-              ? noBackup(reading.status === 'ready' ? reading.available : null)
-              : ONLY_YOU}
-          </p>
+        {/* With a dollar amount, the testnet line under it: once on a
+            screen with a money figure, never on one without. */}
+        {view.passkeyAccount === null ? null : view.passkeyAccount ? (
+          <div className="qt-you__money">
+            <p className="qt-you__plain">{onlyPasskey(amount)}</p>
+            {amount ? <TestnetNote short /> : null}
+          </div>
+        ) : (
+          <p className="qt-you__plain qt-you__money">{ONLY_YOU}</p>
         )}
+        <div className="qt-you__delete-row">
+          <ListRow
+            title={<span className="qt-you__danger">Delete account</span>}
+            onPress={() => sheetStack.open(DELETE_ACCOUNT_SHEET)}
+          />
+        </div>
       </section>
 
       {/* No subtitle: the sheet it opens asks the question, and a hint

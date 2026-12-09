@@ -186,9 +186,9 @@ export function FeedbackForm({
         ) : null}
         <p id={hintId} className="qt-field__hint qt-you__hint">
           <span>
-            Leave out passwords, wallet secret keys and other private details.
+            Leave out passwords, secret keys and other private details.
           </span>
-          <span aria-hidden="true">
+          <span className="qt-you__count" aria-hidden="true">
             {message.length.toLocaleString('en-US')} /{' '}
             {FEEDBACK_MAX.toLocaleString('en-US')}
           </span>

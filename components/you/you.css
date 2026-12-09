@@ -42,9 +42,20 @@
     color: var(--qt-ink-2);
   }
   .qt-you__money {
-    margin-block-start: var(--qt-space-3);
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-1);
+    margin: var(--qt-space-3) 0 0;
     padding-inline: var(--qt-space-1);
     text-wrap: pretty;
+  }
+  .qt-you__money > p {
+    margin: 0;
+  }
+  /* Delete account stands apart from Sign out: a slip of the thumb on a
+     phone must not reach it. */
+  .qt-you__delete-row {
+    margin-block-start: var(--qt-space-8);
   }
   .qt-you__form,
   .qt-you__delete {
@@ -111,6 +122,12 @@
     display: flex;
     justify-content: space-between;
     gap: var(--qt-space-3);
+  }
+  /* The counter stays on one line ("0 / 2,000"); the hint beside it wraps. */
+  .qt-you__count {
+    flex-shrink: 0;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
   }
 }
 
