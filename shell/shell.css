@@ -5,8 +5,12 @@
 @layer base, components, surfaces;
 
 @layer components {
+  /* The page's own paper. While a modal is open the root takes the scrim
+   * over paper for the status bar's band (overlay.css); the page stays
+   * paper under the one scrim, so it does not change at open or close. */
   .qt-shell {
     min-height: 100dvh;
+    background: var(--qt-paper);
   }
   .qt-shell__main {
     display: block;
@@ -19,6 +23,10 @@
     padding-left: max(var(--qt-gutter), var(--qt-safe-left));
     padding-right: max(var(--qt-gutter), var(--qt-safe-right));
     padding-block-start: max(var(--qt-space-4), var(--qt-safe-top));
+    /* Nothing widens the page sideways (a pushed screen's slide-in starts
+     * 24 px over). Clip, not hidden: no scroll container, so sticky
+     * headers still stick to the page. */
+    overflow-x: clip;
   }
   .qt-shell__main:focus-visible {
     outline: none;
@@ -267,7 +275,11 @@
   .qt-pushed__header {
     min-block-size: var(--qt-hit);
     position: sticky;
-    inset-block-start: 0;
+    /* Below the status bar in a home-screen app; the band of paper reaches
+     * up over it (clip-path), so scrolled text never shows behind the
+     * clock. The header's own height, and so the page's scroll padding,
+     * does not change. */
+    inset-block-start: var(--qt-safe-top);
     z-index: 2;
     display: flex;
     align-items: center;
@@ -277,7 +289,7 @@
     margin-block-end: var(--qt-space-4);
     background: var(--qt-paper);
     box-shadow: 0 0 0 100vmax var(--qt-paper);
-    clip-path: inset(0 -100vmax);
+    clip-path: inset(calc(-1 * var(--qt-safe-top)) -100vmax 0);
     transition: transform var(--qt-dur-quick) var(--qt-ease-out);
   }
   /* Hidden: out of sight and out of the way of the text's presses; focus
@@ -296,7 +308,7 @@
     );
   }
   .qt-pushed__header[data-hidden] {
-    transform: translateY(-100%);
+    transform: translateY(calc(-100% - var(--qt-safe-top)));
     transition-duration: 200ms;
     pointer-events: none;
   }
@@ -349,24 +361,37 @@
     transform: scaleX(-1);
   }
 
+  /* Where the layout viewport starts, for the dock's measure (Dock.tsx). */
+  .qt-dock__origin {
+    position: fixed;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    inline-size: 0;
+    block-size: 0;
+    pointer-events: none;
+  }
   /* A pushed screen slides in when it was reached by navigation; never on
-   * a first load. Transform and opacity only. */
+   * a first load. The slide is a relative offset, not a transform: a
+   * transform would make the screen the containing block of its fixed
+   * bars (the editor's toolbar, the tip bar), which would then be drawn at
+   * the foot of the page box, not of the screen, until the slide ends. An
+   * offset moves the box without laying out its content again. The inline
+   * start offset slides from the reading side in either direction. The
+   * screen is positioned whether it slid in or not, so its absolutely
+   * positioned content resolves against the same box after a first load
+   * and after a navigation. */
+  .qt-pushed {
+    position: relative;
+    /* A length to slide to: from auto the offset would jump. */
+    inset-inline-start: 0;
+  }
   .qt-pushed[data-arrived] {
     animation: qt-push-in var(--qt-dur-sheet) var(--qt-ease-sheet);
   }
   @keyframes qt-push-in {
     from {
       opacity: 0.6;
-      transform: translateX(24px);
-    }
-  }
-  [dir='rtl'] .qt-pushed[data-arrived] {
-    animation-name: qt-push-in-rtl;
-  }
-  @keyframes qt-push-in-rtl {
-    from {
-      opacity: 0.6;
-      transform: translateX(-24px);
+      inset-inline-start: 24px;
     }
   }
   @media (pointer: coarse) {

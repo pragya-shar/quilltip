@@ -27,6 +27,13 @@
   --qt-line: oklch(0.885 0.012 85); /* hairlines, card rings */
   --qt-line-strong: oklch(0.6 0.012 85); /* control borders (3:1 on paper) */
   --qt-scrim: oklch(0.21 0.02 262 / 0.34); /* behind sheets */
+  /* The scrim over paper as one colour: the page's own colour while a
+   * modal is open (overlay.css). */
+  --qt-scrim-paper: color-mix(
+    in srgb,
+    oklch(0.21 0.02 262) 34%,
+    var(--qt-paper)
+  );
 
   /* Text: a deep blue-black ink. */
   --qt-ink: oklch(0.21 0.02 262); /* 16.5:1 on paper */
@@ -229,6 +236,7 @@
     --qt-line: oklch(0.31 0.013 262);
     --qt-line-strong: oklch(0.58 0.012 262);
     --qt-scrim: oklch(0 0 0 / 0.55);
+    --qt-scrim-paper: color-mix(in srgb, black 55%, var(--qt-paper));
     --qt-ink: oklch(0.95 0.008 85);
     --qt-ink-2: oklch(0.79 0.01 85);
     --qt-ink-3: oklch(0.68 0.01 85);
@@ -261,6 +269,7 @@
   --qt-line: oklch(0.31 0.013 262);
   --qt-line-strong: oklch(0.58 0.012 262);
   --qt-scrim: oklch(0 0 0 / 0.55);
+  --qt-scrim-paper: color-mix(in srgb, black 55%, var(--qt-paper));
   --qt-ink: oklch(0.95 0.008 85);
   --qt-ink-2: oklch(0.79 0.01 85);
   --qt-ink-3: oklch(0.68 0.01 85);

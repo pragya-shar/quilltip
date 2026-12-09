@@ -6,11 +6,12 @@ import { useOnlyOne } from '@/system/onlyOne'
 
 /**
  * A bar docked at the foot of a pushed screen (the tip bar). While it is on
- * screen it reports to the shell how far its top edge is from the bottom of
- * the viewport (`--qt-dock-h` and `data-docked` on <html>), updated on
- * resize and scroll, so toasts sit above it and never cover a control the
- * reader needs next. One per page: a second clears the lift when either
- * goes, so it is an error in development.
+ * screen it reports to the shell how far its top edge is above the bottom
+ * of the visible area (`--qt-dock-h` and `data-docked` on <html>; 0 while
+ * the keyboard covers it), updated on resize and scroll, so toasts sit
+ * above it and never cover a control the reader needs next. One per page:
+ * a second clears the lift when either goes, so it is an error in
+ * development.
  */
 export function Dock({
   children,
@@ -21,38 +22,29 @@ export function Dock({
 }) {
   useOnlyOne('Dock')
   const ref = useRef<HTMLDivElement>(null)
+  const mark = useRef<HTMLSpanElement>(null)
   useLayoutEffect(() => {
     const node = ref.current
     if (!node) return
-    const root = document.documentElement
-    let frame = 0
-    const report = () => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => {
-        const viewport = window.visualViewport?.height ?? window.innerHeight
-        const top = node.getBoundingClientRect().top
-        const lift = Math.max(0, Math.min(viewport, viewport - top))
-        root.style.setProperty('--qt-dock-h', `${Math.round(lift)}px`)
-      })
-    }
-    report()
-    root.setAttribute('data-docked', '')
-    const observer = new ResizeObserver(report)
-    observer.observe(node)
-    window.addEventListener('scroll', report, { passive: true })
-    window.addEventListener('resize', report)
+    // The measure (shell/dockMeasure.ts) is not in the page's first load:
+    // only toasts read the lift, and a toast raised before it lands moves
+    // up when it does.
+    let stop: (() => void) | undefined
+    let gone = false
+    void import('./dockMeasure').then(({ measureDock }) => {
+      if (!gone) stop = measureDock(node, () => mark.current)
+    })
     return () => {
-      cancelAnimationFrame(frame)
-      window.removeEventListener('scroll', report)
-      window.removeEventListener('resize', report)
-      observer.disconnect()
-      root.removeAttribute('data-docked')
-      root.style.removeProperty('--qt-dock-h')
+      gone = true
+      stop?.()
     }
   }, [])
   return (
-    <div ref={ref} className={cx('qt-dock', className)}>
-      {children}
-    </div>
+    <>
+      <div ref={ref} className={cx('qt-dock', className)}>
+        {children}
+      </div>
+      <span ref={mark} className="qt-dock__origin" aria-hidden="true" />
+    </>
   )
 }

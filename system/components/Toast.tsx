@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DoneIcon, FailIcon, InfoIcon } from '../icons'
 import { rescueFocus } from '../focusRescue'
+import { watchKeyboard } from '../keyboardInset'
 import { dismissToast, toastDuration, type ToastItem } from '../toast'
 import { Icon } from './Icon'
 
@@ -28,6 +29,10 @@ export function Toast({ item }: { item: ToastItem }) {
     const node = card.current
     return () => rescueFocus(node, cameFrom.current)
   }, [])
+  // While a toast is up it sits above the on-screen keyboard (overlay.css).
+  // The watch starts before the toast is painted, and lives in this part,
+  // not in the page's first load.
+  useLayoutEffect(() => watchKeyboard(), [])
   useEffect(() => {
     const node = card.current
     if (!node) return

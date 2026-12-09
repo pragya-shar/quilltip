@@ -1,3 +1,5 @@
+import { keyboardInset } from '../keyboardInset'
+
 /**
  * A modal <dialog> fitted to the visible area, above the on-screen
  * keyboard. iOS Safari leaves the layout as it is when the keyboard opens
@@ -71,13 +73,34 @@ function revealFocused(dialog: HTMLDialogElement) {
   )
 }
 
-/** Fits `dialog` to the visual viewport until the returned stop runs. */
+/**
+ * Fits `dialog` to the visual viewport until the returned stop runs. With
+ * the keyboard up, the dialog still reaches the foot of the layout
+ * viewport: the part under the visible area becomes its bottom padding
+ * (`--qt-modal-below`), where a sheet's surface continues
+ * (overlay.css), so the bars iOS floats over the keyboard show the sheet
+ * through them, not the page. The panel itself ends at the visible bottom.
+ */
 export function fitToViewport(dialog: HTMLDialogElement): () => void {
   const viewport = window.visualViewport
   const fit = () => {
     if (!viewport) return
-    dialog.style.top = `${Math.round(viewport.offsetTop)}px`
-    dialog.style.height = `${Math.round(viewport.height)}px`
+    const top = Math.round(viewport.offsetTop)
+    const height = Math.round(viewport.height)
+    const below = keyboardInset(
+      document.documentElement.clientHeight,
+      top,
+      height
+    )
+    dialog.style.top = `${top}px`
+    dialog.style.height = `${height + below}px`
+    if (below) {
+      dialog.style.setProperty('--qt-modal-below', `${below}px`)
+      dialog.setAttribute('data-keyboard', '')
+    } else {
+      dialog.style.removeProperty('--qt-modal-below')
+      dialog.removeAttribute('data-keyboard')
+    }
     revealFocused(dialog)
   }
   const onFocusIn = () => revealFocused(dialog)
