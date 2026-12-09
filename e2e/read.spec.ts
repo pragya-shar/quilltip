@@ -1391,11 +1391,40 @@ test('the testnet sentence is said once while the receipt is open', async ({
   await expect(line).toBeVisible()
 })
 
-test('the testnet sentence is not in the bar signed out, on the own article or with tips off', async ({
+test('signed out, the testnet sentence is by the tip button from the first paint, said once', async ({
+  page,
+}) => {
+  const SENTENCE = 'Stellar testnet. No cash value.'
+  await open(page, '&pay=signed-out')
+  // The visible line, not the first match in the DOM.
+  const shown = page.getByText(/Stellar testnet/).filter({ visible: true })
+  await expect(shown).toHaveCount(1)
+  await expect(shown).toHaveText(SENTENCE)
+  await expect(
+    page.locator('.qt-read__dock .qt-read__testnet-first')
+  ).toBeVisible()
+  // Next to the tip control, in the dock.
+  const dock = await page.locator('.qt-read__dock').boundingBox()
+  const said = await shown.boundingBox()
+  expect(said!.y).toBeGreaterThanOrEqual(dock!.y)
+  expect(said!.y).toBeLessThan(dock!.y + 40)
+})
+
+test('signed in, the testnet sentence is said once', async ({ page }) => {
+  await open(page)
+  await expect(
+    page.locator('.qt-read__dock .qt-read__testnet-first')
+  ).toBeVisible()
+  await expect(
+    page.getByText(/Stellar testnet/).filter({ visible: true })
+  ).toHaveCount(1)
+})
+
+test('the testnet sentence keeps its room unseen on the own article or with tips off', async ({
   page,
 }) => {
   const line = page.locator('.qt-read__dock .qt-read__testnet-first')
-  for (const query of ['&pay=signed-out', '&pay=own-article', '&tippable=no']) {
+  for (const query of ['&pay=own-article', '&tippable=no']) {
     await open(page, query)
     await expect(page.locator('.qt-read__dock')).toBeVisible()
     await expect(line, query).toBeHidden()

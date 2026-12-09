@@ -1429,9 +1429,9 @@ export function TipBar({
     // The shell's dock: it reports its height, so toasts sit above the
     // bar and never cover a control the reader needs next.
     <Dock className="qt-read__dock">
-      {/* For a signed-in reader who can tip here: the testnet fact, above
-          the dock's rows, from the first paint (shown or hidden by the
-          session mark set before paint), on every visit. On the reader's
+      {/* For every reader who can tip here, signed in or not: the testnet
+          fact, above the dock's rows, in the server HTML (so with no
+          script too), on every visit. On the reader's
           own article, or once tips prove off, it keeps its room unseen, so
           the bar never changes size under the reader. Away from the
           article (the writer page) its note carries the line. */}
