@@ -20,6 +20,7 @@
 //   /__reset                                  a fresh run
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
+import { buildIconSprite } from '../../../system/iconSprite.ts'
 import { call, markSent, newId, reset, stateOf } from './backend.mjs'
 
 const PORT = Number(process.env.WRITE_FIXTURE_PORT ?? 4300)
@@ -116,6 +117,8 @@ const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta n
 
 const PICTURE = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 533"><rect width="800" height="533" fill="#d9cfbf"/><rect x="120" y="90" width="560" height="360" fill="#f4efe6"/></svg>`
 
+const sprite = buildIconSprite()
+
 const json = (value, status = 200) =>
   new Response(JSON.stringify(value), {
     status,
@@ -137,6 +140,11 @@ Bun.serve({
   idleTimeout: 0,
   async fetch(request) {
     const url = new URL(request.url)
+    // The icon sprite, as the app serves it (app/icons.svg/route.ts).
+    if (url.pathname === '/icons.svg')
+      return new Response(sprite, {
+        headers: { 'Content-Type': 'image/svg+xml; charset=utf-8' },
+      })
     const jar = cookies(request)
     const run = url.searchParams.get('run') ?? jar.qt_run ?? 'default'
     const user = jar.qt_user || null

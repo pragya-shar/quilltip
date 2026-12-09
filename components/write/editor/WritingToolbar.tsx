@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, type RefObject } from 'react'
 import type { Editor } from '@tiptap/core'
 import { IconButton } from '@/system/components/IconButton'
 import { AddImageIcon, LinkIcon } from '@/system/icons'
@@ -16,6 +16,17 @@ import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
 import type { DraftSession } from '@/lib/drafts/session'
 import { useSettledDoc } from '@/hooks/write/useSettledDoc'
 import { TextStyleMenu } from './TextStyleMenu'
+import {
+  clearBandScroll,
+  fitBars,
+  focusBox,
+  readViewport,
+  type BarsFit,
+} from './viewportFit'
+
+/** How long after focus moves, or the keyboard comes up, the page follows
+ * the caret into the band between the bars. */
+const REVEAL_MS = 700
 
 const LIMIT_WORDS: Record<LimitName, string> = {
   size: 'of the size an article can be',
@@ -30,28 +41,94 @@ const LIMIT_WORDS: Record<LimitName, string> = {
 }
 
 /**
- * Lifts the toolbar above the on-screen keyboard where the browser does
- * not resize the page for it (iOS Safari): the gap between the layout
- * viewport and the visual viewport is the keyboard.
+ * Keeps the editor's bars where the writer can reach them while the
+ * on-screen keyboard is up (viewportFit.ts): the toolbar directly above
+ * the keyboard, the top bar below the top of the screen. Measured on every
+ * change of the visible part of the page and every scroll, in the frame
+ * after it; nothing re-renders. Without a keyboard both stay as the styles
+ * put them.
  */
-function useKeyboardLift() {
-  const [lift, setLift] = useState(0)
+function useBarsFit(
+  toolbarRef: RefObject<HTMLDivElement | null>,
+  layoutTopRef: RefObject<HTMLSpanElement | null>
+) {
   useEffect(() => {
+    const toolbar = toolbarRef.current
+    const layoutTop = layoutTopRef.current
     const vv = window.visualViewport
-    if (!vv) return
-    const update = () =>
-      setLift(
-        Math.max(0, Math.round(window.innerHeight - (vv.height + vv.offsetTop)))
-      )
-    update()
-    vv.addEventListener('resize', update)
-    vv.addEventListener('scroll', update)
-    return () => {
-      vv.removeEventListener('resize', update)
-      vv.removeEventListener('scroll', update)
+    const dock = toolbar?.parentElement
+    if (!toolbar || !dock || !layoutTop || !vv) return
+    const root = toolbar.closest<HTMLElement>('.qt-write')
+    const bar = root?.querySelector<HTMLElement>('.qt-write__top') ?? null
+    let applied: BarsFit = { shift: 0, lift: 0, keyboard: false }
+    let frame = 0
+    // Until when the page follows the caret: the browser's own scroll to a
+    // field that takes focus, and the bars' new places, settle over a few
+    // frames. A later scroll is the writer's, and is left alone.
+    let revealUntil = 0
+    const reveal = () => {
+      if (!root || performance.now() > revealUntil) return
+      if (!root.contains(document.activeElement)) return
+      const box = focusBox()
+      const by = box ? clearBandScroll(root, box) : null
+      if (by) window.scrollBy({ top: by, behavior: 'instant' })
     }
-  }, [])
-  return lift
+    const apply = () => {
+      frame = 0
+      const reading = readViewport(layoutTop)
+      if (!reading) return
+      // Where each bar is without what was applied before. The dock is
+      // fixed at the layout viewport's foot.
+      const next = fitBars(reading, {
+        barTop: bar
+          ? bar.getBoundingClientRect().top - applied.shift
+          : reading.layoutTop,
+        toolbarBottom: toolbar.getBoundingClientRect().bottom + applied.lift,
+        layoutBottom: dock.getBoundingClientRect().bottom,
+      })
+      if (
+        next.shift === applied.shift &&
+        next.lift === applied.lift &&
+        next.keyboard === applied.keyboard
+      ) {
+        if (next.keyboard) reveal()
+        return
+      }
+      if (next.keyboard && !applied.keyboard)
+        revealUntil = performance.now() + REVEAL_MS
+      applied = next
+      toolbar.style.transform = next.lift ? `translateY(${-next.lift}px)` : ''
+      if (bar)
+        bar.style.transform = next.shift ? `translateY(${next.shift}px)` : ''
+      root?.toggleAttribute('data-keyboard', next.keyboard)
+      if (next.keyboard) reveal()
+    }
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(apply)
+    }
+    // Focus moving to another field while the keyboard stays up.
+    const onFocusIn = () => {
+      revealUntil = performance.now() + REVEAL_MS
+      schedule()
+    }
+    apply()
+    vv.addEventListener('resize', schedule)
+    vv.addEventListener('scroll', schedule)
+    window.addEventListener('scroll', schedule, { passive: true })
+    window.addEventListener('resize', schedule)
+    root?.addEventListener('focusin', onFocusIn)
+    return () => {
+      cancelAnimationFrame(frame)
+      vv.removeEventListener('resize', schedule)
+      vv.removeEventListener('scroll', schedule)
+      window.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
+      root?.removeEventListener('focusin', onFocusIn)
+      toolbar.style.transform = ''
+      if (bar) bar.style.transform = ''
+      root?.removeAttribute('data-keyboard')
+    }
+  }, [toolbarRef, layoutTopRef])
 }
 
 /** The writing tools, above the keyboard, with the word and minute count. */
@@ -76,7 +153,9 @@ export function WritingToolbar({
   /** Why a picture cannot be added now, if it cannot. */
   imageBlocked: string | null
 }) {
-  const lift = useKeyboardLift()
+  const toolbarRef = useRef<HTMLDivElement>(null)
+  const layoutTopRef = useRef<HTMLSpanElement>(null)
+  useBarsFit(toolbarRef, layoutTopRef)
   const doc = useSettledDoc(session) ?? session.editorDoc
   const { words, minutes, limit } = useMemo(() => {
     // How close the draft is to a limit, and the count.
@@ -90,11 +169,16 @@ export function WritingToolbar({
 
   return (
     <Dock className="qt-write__dock">
+      <span
+        ref={layoutTopRef}
+        className="qt-write__layout-top"
+        aria-hidden="true"
+      />
       <div
+        ref={toolbarRef}
         className="qt-write__toolbar"
         role="toolbar"
         aria-label="Formatting"
-        style={lift ? { transform: `translateY(${-lift}px)` } : undefined}
       >
         <TextStyleMenu editor={editor} disabled={!editable} />
         <IconButton
