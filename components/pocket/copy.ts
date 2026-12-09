@@ -23,6 +23,10 @@ export type RowWords = {
   waitingForBalance?: true
 }
 
+/** A reader's tip waiting for their balance: what happened, without the
+ * call to add money, which only an account a wallet funds is given. */
+export const SHORT_WHEN_PAID = 'Your balance was short when this was paid out.'
+
 const paidInPart = (item: ActivityItem) => item.paid.cents > 0
 
 export function rowWords(item: ActivityItem): RowWords {
@@ -98,7 +102,7 @@ export function rowWords(item: ActivityItem): RowWords {
           // "On hold" is the internal name only; both sides read this.
           short: 'Waiting for balance',
           long: reader
-            ? 'Your balance was short when this was paid out. Add money and it goes through.'
+            ? `${SHORT_WHEN_PAID} Add money and it goes through.`
             : "Waiting on the reader's balance.",
           waitingForBalance: true,
         }

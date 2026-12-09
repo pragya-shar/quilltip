@@ -14,7 +14,11 @@ import { QuietAdd } from './QuietAdd'
 import { QuickTipsSection } from './money/QuickTipsSection'
 import type { BalanceView } from '@/lib/pocket/types'
 import { PRICE_PAUSE_BALANCE_WORDS } from '@/lib/payments/pricePause'
-import { ADD_MONEY_LATER, PRACTICE_ON_ITS_WAY } from '@/lib/pocket/addMoneyWay'
+import {
+  ADD_MONEY_LATER,
+  addMoneyWay,
+  PRACTICE_ON_ITS_WAY,
+} from '@/lib/pocket/addMoneyWay'
 
 /**
  * What the person can tip with now: one figure, exactly as the money layer
@@ -22,7 +26,8 @@ import { ADD_MONEY_LATER, PRACTICE_ON_ITS_WAY } from '@/lib/pocket/addMoneyWay'
  * out are said in words beside it (they are already out of it), never as a
  * second balance. Add money appears only once the money layer can add money;
  * until then a line says how money arrives today, with a link to the page
- * that does it. When the money layer knows no
+ * that does it, for an account a wallet funds (`addMoneyWay`); a passkey
+ * account is told adding its own money comes later. When the money layer knows no
  * price, the balance is the exact token amount and no dollar value is shown.
  *
  * Practice money from Quilltip is said as such:
@@ -50,6 +55,9 @@ export function SpendableSection({
   const usePasskeyAccount = source.usePasskeyAccount ?? walletAccount
   const passkey = usePasskeyAccount()
   if (quiet) return <QuietAdd balance={balance} passkey={passkey} />
+  // How this account can add money (`addMoneyWay`): a passkey account,
+  // which no wallet can fund, is never sent to the wallet's page.
+  const way = addMoneyWay(balance, passkey)
   const status =
     balance.status === 'loading'
       ? 'loading'
@@ -167,7 +175,7 @@ export function SpendableSection({
           ) : null}
           <p className="qt-pocket__fine">{ADD_MONEY_LATER}</p>
         </div>
-      ) : addMoney ? (
+      ) : addMoney && way === 'add' ? (
         <Button
           variant={compact ? 'secondary' : 'primary'}
           icon={AddIcon}
@@ -176,7 +184,7 @@ export function SpendableSection({
         >
           Add money
         </Button>
-      ) : status === 'ready' ? (
+      ) : status === 'ready' && way === 'add' ? (
         // How money arrives today, at a zero balance too: the current
         // balance page, until the money layer can add money here.
         // One sentence and one control at full height (44 px), not a
@@ -187,6 +195,9 @@ export function SpendableSection({
           </p>
           <AddMoneyLink>Add testnet money</AddMoneyLink>
         </div>
+      ) : status === 'ready' && way === 'later' ? (
+        // A passkey account: no wallet line and no way to its page.
+        <p className="qt-pocket__fine">{ADD_MONEY_LATER}</p>
       ) : null}
       {status === 'ready' && !practiceOnly ? <QuickTipsSection /> : null}
     </section>

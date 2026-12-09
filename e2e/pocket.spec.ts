@@ -478,6 +478,23 @@ test.describe('every money scenario', () => {
     await expect(page.locator('.qt-pocket__rows')).not.toContainText('Wen Hsu')
   })
 
+  test('a passkey account is never sent to a wallet, at any balance', async ({
+    page,
+  }) => {
+    for (const scenario of ['ready', 'none', 'empty']) {
+      await page.goto(`/pocket?scenario=${scenario}&role=reader&passkey`)
+      const root = page.locator('.qt-pocket:visible')
+      await expect(root, scenario).toContainText(
+        'Adding your own money comes later.'
+      )
+      await expect(root, scenario).not.toContainText(/wallet/i)
+      await expect(
+        root.getByRole('link', { name: 'Add testnet money' }),
+        scenario
+      ).toHaveCount(0)
+    }
+  })
+
   test('says how money arrives today, at any balance, and promises no practice money', async ({
     page,
   }) => {
@@ -779,6 +796,22 @@ test.describe('receipts and money sheets', () => {
     await expect(
       receipt.getByRole('link', { name: 'Add testnet money' })
     ).toHaveAttribute('href', '/dashboard/tab')
+  })
+
+  test('a passkey account: its receipt for a tip waiting for balance offers no wallet', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=failed&role=reader&passkey')
+    const row = page.locator('.qt-pocket:visible').locator('.qt-activity', {
+      has: page.getByRole('button', { name: /waiting for balance/ }),
+    })
+    await press(row.getByRole('button', { name: /waiting for balance/ }))
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt).toContainText(
+      'Your balance was short when this was paid out. Adding your own money comes later.'
+    )
+    await expect(receipt).not.toContainText('Add money and it goes through.')
+    await expect(receipt.getByRole('link', { name: /Add/ })).toHaveCount(0)
   })
 
   test('a double press that closes a sheet never presses the page under it; a press 500 ms later works', async ({
