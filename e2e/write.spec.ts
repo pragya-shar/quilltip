@@ -4707,4 +4707,140 @@ test.describe('the desk and the Publish sheet, laid out', () => {
       // plus the padding it had before, so the status keeps its room.
       expect(edges.pad + edges.margin).toBe(40)
     })
+
+  for (const width of [360, 390, 768])
+    test(`at ${width} px a signed-in writer's empty desk draws New article once, where it stays`, async ({
+      context,
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 780 })
+      await signIn(context, 'u3')
+      // Every frame from the first one: where New article is, once drawn.
+      await page.addInitScript(() => {
+        const seen: number[] = []
+        ;(window as unknown as { __places: number[] }).__places = seen
+        const look = () => {
+          const button = [...document.querySelectorAll('a')].find(
+            (a) => a.textContent?.trim() === 'New article'
+          )
+          if (button) seen.push(button.getBoundingClientRect().top + scrollY)
+          requestAnimationFrame(look)
+        }
+        requestAnimationFrame(look)
+      })
+      await page.goto('/write')
+      const body = page.locator('.qt-write-desk__empty-body')
+      await expect(body).toBeVisible()
+      // Signed in: no promise about signing in, in the words or the room.
+      await expect(body).not.toContainText('No setup')
+      expect(await body.getAttribute('data-room')).not.toContain('No setup')
+      await page.waitForTimeout(1500)
+      const places = await page.evaluate(
+        () => (window as unknown as { __places: number[] }).__places
+      )
+      expect(places.length).toBeGreaterThan(10)
+      expect(new Set(places.map((y) => Math.round(y))).size).toBe(1)
+    })
+
+  // A preview's host, as long as they come today.
+  const LONG_HOST = 'quilltip-git-overhaul-v3-bhvn.vercel.app'
+  async function firstPublishSheet(page: Page, context: BrowserContext) {
+    await signIn(context, 'u3')
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(
+      page,
+      'It was a good shelf. Oak, put up by someone who meant it.'
+    )
+    await expect(status(page)).toHaveText('Saved')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await expect(sheet.getByLabel('Your link')).toHaveValue('noor_haddad')
+    return sheet
+  }
+  // The field as drawn with `host` before the handle: the host is the page's
+  // own, so a test writes another in its place.
+  const linkField = (sheet: Locator, host: string) =>
+    sheet.locator('.qt-write-publish__link').evaluate((node, shown) => {
+      const prefix = node.querySelector<HTMLElement>('.qt-field__prefix')!
+      prefix.textContent = shown
+      const control = node.querySelector('.qt-field__control')!
+      const box = (el: Element) => el.getBoundingClientRect()
+      const end = document.createRange()
+      end.setStart(prefix.firstChild!, shown.length - 1)
+      end.setEnd(prefix.firstChild!, shown.length)
+      // The prefix and slash as one run of text would draw them.
+      const probe = document.createElement('span')
+      probe.textContent = `${shown}/`
+      probe.style.font = getComputedStyle(prefix).font
+      probe.style.position = 'absolute'
+      probe.style.whiteSpace = 'nowrap'
+      document.body.append(probe)
+      const run = box(probe).width
+      probe.remove()
+      return {
+        control: { width: box(control).width, height: box(control).height },
+        input: box(node.querySelector('.qt-field__input')!),
+        prefix: box(prefix),
+        cut: prefix.scrollWidth > prefix.clientWidth,
+        last: end.getBoundingClientRect(),
+        slash: getComputedStyle(control, '::after').content,
+        run,
+        gap: parseFloat(getComputedStyle(control, '::after').marginInlineEnd),
+      }
+    }, host)
+
+  for (const width of [360, 390])
+    test(`at ${width} px a preview's long host leaves the handle its room in Your link, on one line, and the site's host is drawn as before`, async ({
+      context,
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 780 })
+      const sheet = await firstPublishSheet(page, context)
+      const site = await linkField(sheet, 'quilltip.me')
+      // The site's host: whole, and the host and slash as wide as one run of
+      // `quilltip.me/` and the gap before the handle.
+      expect(site.cut).toBe(false)
+      expect(
+        Math.abs(site.input.left - site.prefix.left - (site.run + site.gap))
+      ).toBeLessThan(1)
+      const long = await linkField(sheet, LONG_HOST)
+      // One line: the field and the host keep their heights.
+      expect(long.control.height).toBe(site.control.height)
+      expect(long.prefix.height).toBe(site.prefix.height)
+      // The handle keeps more than half the field.
+      expect(long.input.width).toBeGreaterThanOrEqual(0.55 * long.control.width)
+      // The host's start is dropped, its end shown, then the slash, then the
+      // handle.
+      expect(long.cut).toBe(true)
+      expect(long.last.right).toBeLessThanOrEqual(long.prefix.right + 0.5)
+      expect(long.last.left).toBeGreaterThanOrEqual(long.prefix.left - 0.5)
+      expect(long.slash).toContain('/')
+      expect(long.input.left - long.prefix.right).toBeGreaterThan(0)
+      expect(long.input.left - long.prefix.right).toBeLessThan(16)
+    })
+
+  test("at 360 px the line card shows a preview's whole link inside the sheet, and Copy link is in reach", async ({
+    context,
+    page,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 780 })
+    const sheet = await firstPublishSheet(page, context)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    const link = sheet.locator('.qt-write-card__link')
+    await link.evaluate(
+      (node, host) => (node.textContent = `${host}/noor_haddad`),
+      LONG_HOST
+    )
+    await expect(link).toHaveText(`${LONG_HOST}/noor_haddad`)
+    const overflow = await horizontalOverflow(page)
+    expect(overflow.offenders).toEqual([])
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
+    const copy = sheet.getByRole('button', { name: 'Copy link' })
+    await copy.scrollIntoViewIfNeeded()
+    await expect(copy).toBeInViewport()
+    await copy.click({ trial: true })
+  })
 })

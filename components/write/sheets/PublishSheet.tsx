@@ -22,7 +22,7 @@ import {
   handleBaseFromName,
   handleFormatError,
 } from '@/lib/profile/handleRules'
-import { writerLinkPrefix } from '@/lib/drafts/writerLink'
+import { writerLinkHost } from '@/lib/drafts/writerLink'
 import { LineCard } from '../LineCard'
 import { CoverThumb } from './CoverThumb'
 import {
@@ -260,7 +260,9 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
           <TextField
             className="qt-write-publish__link"
             label="Your link"
-            prefix={writerLinkPrefix()}
+            // The host alone: the field's styles draw the slash after it,
+            // and drop a long host's start (write.css).
+            prefix={writerLinkHost()}
             autoComplete="off"
             autoCapitalize="none"
             autoCorrect="off"

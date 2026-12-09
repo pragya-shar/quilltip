@@ -734,6 +734,34 @@
   .qt-write-publish__link .qt-field__error:not([data-empty]) {
     min-height: calc(2em * var(--qt-lh-ui-s));
   }
+  /* The host before the handle keeps one line and at most a third of the
+   * field, so a preview's long host never takes the handle's room. A host
+   * too long drops its start, not its end: the box runs right to left only
+   * to put the ellipsis there. A host's dots and hyphens sit between
+   * letters or digits, so none of them moves; the slash, which would, is
+   * drawn after the box instead, just before the handle. The full address
+   * is in the line card below. */
+  .qt-write-publish__link .qt-field__prefix {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 33%;
+    margin-inline-end: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    overflow-wrap: normal;
+    text-overflow: ellipsis;
+    direction: rtl;
+  }
+  .qt-write-publish__link .qt-field__control::after {
+    content: '/';
+    content: '/' / '';
+    order: 1;
+    margin-inline-end: var(--qt-space-1);
+    color: var(--qt-ink-2);
+  }
+  .qt-write-publish__link .qt-field__input {
+    order: 2;
+  }
   /* The published article's address, readable and selectable to copy. */
   .qt-write-publish__address {
     margin: 0;
