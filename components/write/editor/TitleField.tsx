@@ -15,9 +15,9 @@ function fit(el: HTMLTextAreaElement) {
 
 /**
  * The title, in the reading face at display size. It grows with its text;
- * Enter moves to the body instead of adding a line. On a new draft it takes
- * focus once, when it first shows (a phone opens its keyboard only where
- * the tap that made the draft still counts).
+ * Enter moves to the body instead of adding a line. On a new draft with a
+ * mouse or trackpad it takes focus once, when it first shows; on a touch
+ * screen focus waits for the writer's tap.
  */
 export function TitleField({
   value,
@@ -37,6 +37,10 @@ export function TitleField({
   useEffect(() => {
     if (!focusOnOpen || focused.current) return
     focused.current = true
+    // Not on a touch screen: a phone opens its keyboard only for focus in
+    // a tap, so a scripted focus would hold the title with no keyboard,
+    // and the writer's own tap is where they mean to write.
+    if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return
     // Not over a choice the writer already made elsewhere on the page.
     const active = document.activeElement
     if (active && active !== document.body && !active.matches('main, #content'))

@@ -138,10 +138,10 @@ describe('the sheet at its edges', () => {
     expect(got).toMatchObject({
       view: 'no-gift',
       actions: [
-        { name: 'Use a Stellar wallet', block: 'true' },
+        { name: 'Create account, then wallet', block: 'true' },
         { name: 'Keep reading', block: 'true' },
       ],
-      all: ['Use a Stellar wallet', 'Keep reading', 'I have an account'],
+      all: ['Create account, then wallet', 'Keep reading', 'I have an account'],
       testnet: 1,
       passkeyWord: false,
       email: false,
@@ -171,7 +171,9 @@ describe('the sheet at its edges', () => {
       ),
     }
     expect(got.buttons).not.toContain('I have an account')
-    expect(got.buttons).not.toContain('Use a Stellar wallet instead')
+    expect(got.buttons).not.toContain(
+      'Create an account, then link a Stellar wallet'
+    )
   })
 
   it('the sign-in prompt of Try again: what the sheet shows while it is up', async () => {

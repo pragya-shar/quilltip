@@ -238,7 +238,7 @@ describe('true words on every view', () => {
     const list = buttons(el)
     expect({
       passkey: list.some((b) => /passkey/i.test(b ?? '')),
-      wallet: list.includes('Use a Stellar wallet'),
+      wallet: list.includes('Create account, then wallet'),
       keepReading: list.includes('Keep reading'),
       email: list.includes('Create an account with email'),
       testnet: testnet(el),
@@ -380,9 +380,9 @@ describe('true words on every view', () => {
     await act(async () => flow.create())
     await settle()
     expect(notice(el)).toBe(
-      'New accounts are paused right now. Nothing was sent.'
+      'New passkey accounts are paused right now. Nothing was sent.'
     )
-    expect(buttons(el)).toEqual(['Use a Stellar wallet', 'Keep reading'])
+    expect(buttons(el)).toEqual(['Create account, then wallet', 'Keep reading'])
   })
 
   it('a signed-in reader whose practice money never started: true words for an account, no passkey', async () => {

@@ -187,7 +187,9 @@ test.describe('the main path: one prompt', () => {
       sheet(page).getByRole('button', { name: 'I have an account' })
     ).toBeVisible()
     await expect(
-      sheet(page).getByRole('button', { name: 'Use a Stellar wallet instead' })
+      sheet(page).getByRole('button', {
+        name: 'Create an account, then link a Stellar wallet',
+      })
     ).toBeVisible()
     // No field to type in.
     await expect(sheet(page).getByRole('textbox')).toHaveCount(0)
@@ -488,7 +490,7 @@ test.describe('when it stops', () => {
       sheet(page).getByRole('button', { name: 'Keep reading' })
     ).toBeVisible()
     await sheet(page)
-      .getByRole('button', { name: 'Use a Stellar wallet' })
+      .getByRole('button', { name: 'Create account, then wallet' })
       .tap()
     await expect(page.locator('[data-fixture="sign-in"]')).toHaveAttribute(
       'data-mode',
@@ -671,7 +673,7 @@ test.describe('when it stops', () => {
     // an email account cannot lead to this tip without a wallet.
     await expect(
       sheet(page).locator('.qt-newcomer__actions').getByRole('button')
-    ).toHaveText(['Use a Stellar wallet', 'Keep reading'])
+    ).toHaveText(['Create account, then wallet', 'Keep reading'])
     await expect(
       sheet(page).getByRole('button', { name: 'I have an account' })
     ).toBeVisible()
@@ -681,6 +683,25 @@ test.describe('when it stops', () => {
     await sheet(page).getByRole('button', { name: 'Keep reading' }).tap()
     await expect(sheet(page)).toBeHidden()
     expect(await prompts(page)).toEqual([])
+  })
+
+  test('at 320 the wallet way says its whole name', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 700 })
+    await authenticator(page, context, browserName)
+    await open(page, '?mode=none')
+    await pressTip(page)
+    const button = sheet(page)
+      .getByRole('button', { name: 'Create account, then wallet' })
+      .filter({ visible: true })
+    await expect(button).toHaveCount(1)
+    const cut = await button
+      .locator('.qt-button__label')
+      .evaluate((el) => el.scrollWidth - el.clientWidth)
+    expect(cut).toBeLessThanOrEqual(0)
   })
 
   test('a browser that cannot hold a practice key: a wallet or Keep reading, no passkey, the line still chosen', async ({
@@ -696,7 +717,7 @@ test.describe('when it stops', () => {
     )
     await expect(
       sheet(page).locator('.qt-newcomer__actions').getByRole('button')
-    ).toHaveText(['Use a Stellar wallet', 'Keep reading'])
+    ).toHaveText(['Create account, then wallet', 'Keep reading'])
     await sheet(page).getByRole('button', { name: 'Keep reading' }).tap()
     await expect(sheet(page)).toBeHidden()
     await expect(line(page)).toHaveAttribute('data-state', /chosen/)
@@ -818,7 +839,7 @@ test.describe('the other ways in', () => {
     await expect(tipButton(page)).toBeFocused()
   })
 
-  test('"Use a Stellar wallet instead": an account, then Add money for this tip', async ({
+  test('"Create an account, then link a Stellar wallet": an account, then Add money for this tip', async ({
     page,
     context,
     browserName,
@@ -827,7 +848,9 @@ test.describe('the other ways in', () => {
     await open(page)
     await pressTip(page)
     await sheet(page)
-      .getByRole('button', { name: 'Use a Stellar wallet instead' })
+      .getByRole('button', {
+        name: 'Create an account, then link a Stellar wallet',
+      })
       .tap()
     await expect(page.locator('[data-fixture="sign-in"]')).toHaveAttribute(
       'data-mode',

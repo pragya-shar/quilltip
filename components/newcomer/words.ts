@@ -69,7 +69,9 @@ export const words = {
   changeAmount: 'Change the amount',
   waitingForPasskey: 'Waiting for your passkey',
   haveAccount: 'I have an account',
-  wallet: 'Use a Stellar wallet instead',
+  // The wallet way starts with an email account; the wallet is linked
+  // after it (Add money). The words say so before the press.
+  wallet: 'Create an account, then link a Stellar wallet',
   savesPasskey: 'Your phone saves the passkey with your passwords.',
   fine: 'Quilltip runs on Stellar testnet. Tips have no cash value. By continuing you agree to the ',
   terms: 'Terms',
@@ -154,7 +156,7 @@ export const words = {
   noGiftLead: 'Practice money is not available right now,',
   noGiftRest: ' so this tip needs a Stellar wallet.',
   noKeyLead: 'This browser cannot tip with practice money,',
-  useWallet: 'Use a Stellar wallet',
+  useWallet: 'Create account, then wallet',
 
   // On the bar while the account opens (the tip is taken, not sent).
   sending: (tip: string) => `Sending ${tip}`,
@@ -171,7 +173,8 @@ export const words = {
   // A second unknown outcome, or an expired one: Try again signs in.
   accountUnconfirmed:
     'Your account could not be confirmed. Your passkey is saved, and you can sign in with it. Nothing was sent.',
-  accountsPaused: 'New accounts are paused right now. Nothing was sent.',
+  accountsPaused:
+    'New passkey accounts are paused right now. Nothing was sent.',
   // The passkey's registration ran out of time before the account opened.
   accountExpired: 'The time to open your account ran out. Nothing was sent.',
   timedOut:
