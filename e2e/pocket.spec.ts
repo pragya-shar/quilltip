@@ -634,6 +634,24 @@ test.describe('every money scenario', () => {
     await expect(spend.locator('[data-skeleton]')).toHaveCount(0)
   })
 
+  test('with no price, a passkey account reads no token figure; the exact amount is one tap away', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=no-price&passkey')
+    const spend = page.locator('.qt-pocket__spend')
+    await expect(spend).toContainText('Dollar value not known')
+    await expect(spend.locator('.qt-money__label')).toHaveText('Ready to tip')
+    await expect(spend).toContainText(
+      'Dollar amounts are not available right now, so tipping is paused.'
+    )
+    expect(await spend.textContent()).not.toMatch(/XLM|Lumens|wallet|\$|≈/)
+    await press(page.getByRole('button', { name: /Show the exact amount/ }))
+    const sheet = page.getByRole('dialog', { name: 'Exact amount' })
+    await expect(sheet.locator('.qt-pocket__token-figure')).toHaveText(
+      /^[\d,]+(\.\d+)? XLM$/
+    )
+  })
+
   test('an exact balance is not a button and says nothing about prices', async ({
     page,
   }) => {

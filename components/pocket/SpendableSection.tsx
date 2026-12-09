@@ -73,7 +73,11 @@ export function SpendableSection({
   // for the figure. Never a dollar zero.
   const noPrice =
     status === 'ready' && balance.noAmountReason === 'price' && !available
-  const tokenFigure = noPrice && exact ? exact.available : null
+  // A passkey account acts on dollars only: the token amount is its record,
+  // one tap away (the exact amount), never the figure it reads first.
+  const tokenFigure =
+    noPrice && exact && passkey !== true ? exact.available : null
+  const exactBehind = (converted || (noPrice && passkey === true)) && exact
   const outgoing =
     status === 'ready' && balance.pending && balance.pending.cents > 0
       ? balance.pending
@@ -107,9 +111,9 @@ export function SpendableSection({
   )
   return (
     <section className="qt-pocket__spend" aria-label="Ready to tip">
-      {converted && exact ? (
-        // A converted figure is a button: it opens the exact token amount
-        // with an explanation.
+      {exactBehind ? (
+        // A converted figure, or a passkey account's figure with no price,
+        // is a button: it opens the exact token amount with an explanation.
         <button
           type="button"
           className="qt-pocket__figure-button"
