@@ -716,6 +716,31 @@ test('a passkey account is told which balance it would lose, on testnet', async 
   await expect(page.getByText(/this balance/)).toHaveCount(0)
 })
 
+test('at a zero balance the sentence names no figure and brings no testnet line', async ({
+  page,
+}) => {
+  // A known zero is nothing to lose: the sentence reads as with no amount.
+  await open(page, 'passkey', '&balance=0')
+  const account = page.locator('section[aria-labelledby="you-account"]')
+  await expect(
+    account.getByText(ONLY_PASSKEY).filter({ visible: true })
+  ).toHaveCount(1)
+  // The shell's balance item may still read $0.00; the Account section
+  // names no figure.
+  await expect(account.getByText(/\$0\.00/)).toHaveCount(0)
+  await expect(page.getByText(/Stellar testnet/)).toHaveCount(0)
+  // Above zero, the figure and the line come back together.
+  await open(page, 'passkey', '&balance=1')
+  await expect(
+    account
+      .getByText(
+        'Your passkey is the only key to your $0.01 balance. If you lose it, the balance cannot be recovered.'
+      )
+      .filter({ visible: true })
+  ).toHaveCount(1)
+  await expect(page.getByText(TESTNET).filter({ visible: true })).toHaveCount(1)
+})
+
 test('with no amount there is no testnet line', async ({ page }) => {
   await open(page, 'passkey')
   await expect(

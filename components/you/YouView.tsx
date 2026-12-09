@@ -45,10 +45,11 @@ export const ONLY_YOU = 'Only you can send tips or withdraw from your balance.'
  * balance; an account that also has a password still signs in with it, so
  * the sentence names the balance, not the way in. It names no backup: none
  * exists. The page shows no balance of its own, so the sentence names it:
- * the amount once the shell's reading has it, else "your balance". */
+ * the amount once the shell's reading has one above zero, else "your
+ * balance" (a zero is nothing to lose, and an unknown amount is not said). */
 export const onlyPasskey = (balance: MoneyValue | null) =>
   `Your passkey is the only key to your ${
-    balance ? `${balance.display} ` : ''
+    balance && balance.cents > 0 ? `${balance.display} ` : ''
   }balance. If you lose it, the balance cannot be recovered.`
 
 /**
@@ -68,7 +69,14 @@ export const onlyPasskey = (balance: MoneyValue | null) =>
 export function YouView() {
   const view = useProfile()
   const reading = useBalanceReading()
-  const amount = reading.status === 'ready' ? reading.available : null
+  // The amount the passkey sentence names: above zero only (`onlyPasskey`),
+  // and the testnet line comes with it, never without it.
+  const amount =
+    reading.status === 'ready' &&
+    reading.available &&
+    reading.available.cents > 0
+      ? reading.available
+      : null
   const { signOut } = useAuthActions()
   const router = useRouter()
 
