@@ -687,9 +687,13 @@
 
 /* Publish, the line card and the arrival. */
 @layer surfaces {
+  /* The pill ends where the text does, not nearer the screen's edge. Its
+   * end margin comes out of its own padding, so its slot in the bar, and
+   * the status's room, keep their width. */
   .qt-write__publish {
     min-height: var(--qt-hit);
-    padding-inline: var(--qt-space-5);
+    margin-inline-end: var(--qt-space-3);
+    padding-inline: calc(var(--qt-space-5) - var(--qt-space-3) / 2);
     border: 0;
     border-radius: var(--qt-radius-pill);
     background: var(--qt-action-bg);

@@ -4679,4 +4679,32 @@ test.describe('the desk and the Publish sheet, laid out', () => {
     if (info.project.use.hasTouch) expect(await background()).toBe(resting)
     else await expect.poll(background).not.toBe(resting)
   })
+
+  for (const width of [360, 390])
+    test(`at ${width} px Publish ends where the text does, and its slot in the bar keeps its width`, async ({
+      context,
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 780 })
+      await signIn(context, 'u1')
+      await startDraft(page)
+      await typeInBody(page, 'Words.')
+      const edges = await page.evaluate(() => {
+        const publish = document.querySelector('.qt-write__publish')!
+        const text = document.querySelector('.qt-write__body')!
+        const style = getComputedStyle(publish)
+        const pill = publish.getBoundingClientRect()
+        const box = text.getBoundingClientRect()
+        return {
+          pill: pill.right,
+          text: box.right - parseFloat(getComputedStyle(text).paddingRight),
+          pad: parseFloat(style.paddingLeft) + parseFloat(style.paddingRight),
+          margin: parseFloat(style.marginRight),
+        }
+      })
+      expect(Math.abs(edges.pill - edges.text)).toBeLessThan(0.5)
+      // The margin comes out of the padding: the slot is the pill's text
+      // plus the padding it had before, so the status keeps its room.
+      expect(edges.pad + edges.margin).toBe(40)
+    })
 })
