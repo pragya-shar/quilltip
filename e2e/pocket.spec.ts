@@ -701,6 +701,13 @@ test.describe('receipts and money sheets', () => {
       'href',
       /stellar\.expert\/explorer\/testnet\/tx\//
     )
+    // Dollars on the receipt: the testnet line with them, once.
+    await expect(
+      receipt.getByText(
+        'Quilltip runs on Stellar testnet. Tips have no cash value.'
+      )
+    ).toBeVisible()
+    await expect(receipt.locator('.qt-testnet')).toHaveCount(1)
     await page.keyboard.press('Escape')
     await expect(receipt).toBeHidden()
     await expect(pocket(page)).toBeVisible()
@@ -796,6 +803,12 @@ test.describe('receipts and money sheets', () => {
     await expect(
       receipt.getByRole('link', { name: 'Add testnet money' })
     ).toHaveAttribute('href', '/dashboard/tab')
+    // The receipt says the testnet line itself, once.
+    await expect(
+      receipt.getByText(
+        'Quilltip runs on Stellar testnet. Tips have no cash value.'
+      )
+    ).toHaveCount(1)
   })
 
   test('a passkey account: its receipt for a tip waiting for balance offers no wallet', async ({

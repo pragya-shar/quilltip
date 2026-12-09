@@ -3,6 +3,7 @@
 import '../pocket.css'
 import { Button } from '@/system/components/Button'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
+import { TestnetNote } from '@/system/components/TestnetNote'
 import { TextLink } from '@/system/components/TextLink'
 import { sheetStack } from '@/shell/sheetStack'
 import type { SheetBodyProps } from '@/shell/sheets/types'
@@ -117,6 +118,10 @@ export default function ReceiptBody({
           ) : null}
         </dl>
       </div>
+      {/* The receipt shows dollars over the screen under it: it says the
+          testnet line itself, once. The exact amount and the public record
+          stay: they are the tip's true record. */}
+      <TestnetNote />
       {reader && item.waiting && item.requestId ? (
         // Sent only by this press, once, for the reader it belongs to.
         <div className="qt-pocket__add">
