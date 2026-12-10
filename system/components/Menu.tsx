@@ -26,6 +26,10 @@ export type MenuItem = {
   | { href: string; onSelect?: undefined }
 )
 
+/** The hold under a closed list (system/menuHold.ts), loaded when a menu
+ * first opens: not in the page's first load, and here before any choice. */
+let holdUnder: ((list: HTMLElement | null) => void) | undefined
+
 type MenuProps = {
   /** The trigger's accessible name: "More actions". */
   label: string
@@ -68,6 +72,10 @@ export function Menu({ label, items, icon = MoreIcon, className }: MenuProps) {
 
   useEffect(() => {
     if (!open) return
+    if (!holdUnder)
+      void import('../menuHold').then((module) => {
+        holdUnder = module.holdUnder
+      })
     const onDown = (event: PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) setOpen(false)
     }
@@ -154,8 +162,10 @@ export function Menu({ label, items, icon = MoreIcon, className }: MenuProps) {
                 key={item.id}
                 {...common}
                 href={item.href}
-                onClick={() => {
-                  // The list goes: focus to the button that opened it.
+                onClick={(event) => {
+                  // The list goes: focus to the button that opened it, and
+                  // the rest of a doubled press reaches nothing under it.
+                  if (event.detail > 0) holdUnder?.(list.current)
                   trigger.current?.focus({ preventScroll: true })
                   setOpen(false)
                 }}
@@ -167,7 +177,10 @@ export function Menu({ label, items, icon = MoreIcon, className }: MenuProps) {
                 key={item.id}
                 {...common}
                 type="button"
-                onClick={() => {
+                onClick={(event) => {
+                  // The list goes: the rest of a doubled press reaches
+                  // nothing that was under it.
+                  if (event.detail > 0) holdUnder?.(list.current)
                   close()
                   item.onSelect()
                 }}

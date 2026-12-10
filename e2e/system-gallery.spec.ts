@@ -541,6 +541,75 @@ test('a link in a menu closes the menu onto its button', async ({ page }) => {
     .toBe('kept')
 })
 
+test('a second press right after a menu choice does not reach what was under the list', async ({
+  page,
+}) => {
+  await open(page)
+  const specimen = page.locator('[data-specimen="Menu"]')
+  await specimen.getByRole('button', { name: 'Share options' }).click()
+  const menu = page.getByRole('menu', { name: 'Share options' })
+  await expect(menu).toBeVisible()
+  const box = (await menu
+    .getByRole('menuitem', { name: 'Save image' })
+    .boundingBox())!
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  // A control under the list, as a draft's own link is under its menu.
+  await page.evaluate(
+    ({ left, top }) => {
+      const under = document.createElement('button')
+      under.id = 'under-the-menu'
+      under.textContent = 'Under'
+      under.style.cssText = `position: fixed; left: ${left - 20}px; top: ${top - 20}px; width: 40px; height: 40px`
+      under.addEventListener('click', () => {
+        under.dataset.pressed = ''
+      })
+      document.body.append(under)
+    },
+    { left: x, top: y }
+  )
+  // The choice, and the rest of a doubled press at once.
+  const press = () =>
+    hasTouch() ? page.touchscreen.tap(x, y) : page.mouse.click(x, y)
+  await press()
+  await expect(menu).toBeHidden()
+  await press()
+  await page.waitForTimeout(100)
+  await expect(page.locator('#under-the-menu')).not.toHaveAttribute(
+    'data-pressed',
+    ''
+  )
+  // A press elsewhere at once is the reader's own next step (an Undo, the
+  // next tool): it passes.
+  await page.evaluate(() => {
+    document.getElementById('under-the-menu')?.remove()
+    const elsewhere = document.createElement('button')
+    elsewhere.id = 'elsewhere'
+    elsewhere.textContent = 'Elsewhere'
+    elsewhere.style.cssText =
+      'position: fixed; right: 0; bottom: 0; z-index: 2147483647; width: 44px; height: 44px'
+    elsewhere.addEventListener('click', () => {
+      elsewhere.dataset.pressed = ''
+    })
+    document.body.append(elsewhere)
+  })
+  await specimen.getByRole('button', { name: 'Share options' }).click()
+  await expect(menu).toBeVisible()
+  await press()
+  await expect(menu).toBeHidden()
+  // The menu again at once, and a choice in it where the old list was:
+  // a new choice, which passes.
+  await specimen.getByRole('button', { name: 'Share options' }).click()
+  await expect(menu).toBeVisible()
+  await press()
+  await expect(menu).toBeHidden()
+  const other = (await page.locator('#elsewhere').boundingBox())!
+  const at = [other.x + other.width / 2, other.y + other.height / 2] as const
+  if (hasTouch()) await page.touchscreen.tap(...at)
+  else await page.mouse.click(...at)
+  await expect(page.locator('#elsewhere')).toHaveAttribute('data-pressed', '')
+})
+
 test("the hold's countdown band shows on the button in both themes", async ({
   page,
 }) => {
@@ -1663,6 +1732,64 @@ test("a person's image comes only from allowed sources, and sends no referrer", 
   await expect(other.locator('img')).toHaveCount(0)
   await expect(other).toHaveText('OH')
   await expect(row.getByRole('img', { name: 'No Image' })).toHaveText('NI')
+})
+
+test("a person's initials show while their image loads, and the image lies over them", async ({
+  page,
+}) => {
+  // A slow image: it comes when the test lets it.
+  let release = () => {}
+  const held = new Promise<void>((done) => (release = done))
+  await page.route('**/images/quilltip-logo.png', async (route) => {
+    await held
+    await route.fulfill({ path: 'public/images/quilltip-logo.png' })
+  })
+  await open(page)
+  const same = page
+    .locator('[data-avatar-sources]')
+    .getByRole('img', { name: 'Same Site' })
+  await same.scrollIntoViewIfNeeded()
+  const initials = same.locator('span[aria-hidden="true"]')
+  await expect(initials).toHaveText('SS')
+  await expect(initials).toBeVisible()
+  release()
+  const image = same.locator('img')
+  await expect
+    .poll(() =>
+      image.evaluate(
+        (img: HTMLImageElement) => img.complete && img.naturalWidth > 0
+      )
+    )
+    .toBe(true)
+  // The image fills the disc above the initials: at its centre a press
+  // finds the image.
+  const box = (await same.boundingBox())!
+  const top = await page.evaluate(
+    ([x, y]) => document.elementFromPoint(x!, y!)?.tagName ?? null,
+    [box.x + box.width / 2, box.y + box.height / 2]
+  )
+  expect(top).toBe('IMG')
+})
+
+test("a person's initials stay when their image does not load", async ({
+  page,
+}) => {
+  await page.route('**/images/quilltip-logo.png', (route) => route.abort())
+  await open(page)
+  const same = page
+    .locator('[data-avatar-sources]')
+    .getByRole('img', { name: 'Same Site' })
+  await same.scrollIntoViewIfNeeded()
+  const image = same.locator('img')
+  await expect
+    .poll(() => image.evaluate((img: HTMLImageElement) => img.complete))
+    .toBe(true)
+  expect(
+    await image.evaluate((img: HTMLImageElement) => img.naturalWidth)
+  ).toBe(0)
+  const initials = same.locator('span[aria-hidden="true"]')
+  await expect(initials).toHaveText('SS')
+  await expect(initials).toBeVisible()
 })
 
 test('icons draw from one sprite, and nothing moves while it arrives', async ({

@@ -92,6 +92,9 @@ export function findFixture(q: string, building = false): SearchFound {
  */
 export function searchData(search: string): SearchData {
   const params = new URLSearchParams(search)
+  // `drawn=empty`: the page drawn for an entry before its query was typed,
+  // as the app router restores it on Back while the address keeps `?q=`.
+  if (params.get('drawn') === 'empty') return { status: 'empty' }
   const q = normalizeQuery(params.get('q') ?? '')
   if (!q) return { status: 'empty' }
   if (params.get('backend') === 'down') return { status: 'unreachable', q }

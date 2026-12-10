@@ -85,6 +85,7 @@
   .qt-modal__panel[data-dragging] {
     transition: none;
     user-select: none;
+    -webkit-user-select: none;
   }
   .qt-modal[data-closing] .qt-modal__panel {
     transform: translateY(100%);
@@ -207,8 +208,21 @@
       transform var(--qt-dur-sheet-exit) var(--qt-ease-in);
   }
 
-  /* From 40rem the sheet is a centred panel. */
-  @media (min-width: 40rem) {
+  /* A short screen (a phone on its side, 30rem or less): the panel takes
+   * nearly all the height, so with the keyboard up a field still has room
+   * in the body; the sheet stays at the foot, as narrow as a centred one. */
+  @media (max-height: 30rem) {
+    .qt-modal__panel {
+      max-height: calc(100% - var(--qt-safe-top) - var(--qt-space-2));
+    }
+    .qt-modal[data-kind='sheet'] .qt-modal__panel {
+      max-width: 28rem;
+    }
+  }
+
+  /* From 40rem wide, and more than 30rem tall, the sheet is a centred
+   * panel. */
+  @media (min-width: 40rem) and (min-height: 30.01rem) {
     .qt-modal[data-kind='sheet'][open] {
       justify-content: center;
       padding: var(--qt-space-8);
@@ -415,6 +429,9 @@
   }
   .qt-menu__item {
     display: flex;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
     align-items: center;
     gap: var(--qt-space-3);
     min-height: var(--qt-hit);

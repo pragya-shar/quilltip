@@ -102,6 +102,9 @@
   /* Icon buttons */
   .qt-icon-button {
     display: inline-grid;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
     place-items: center;
     flex-shrink: 0;
     width: var(--qt-hit);

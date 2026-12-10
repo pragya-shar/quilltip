@@ -265,6 +265,12 @@
     line-height: 1;
     letter-spacing: 0.02em;
     user-select: none;
+    -webkit-user-select: none;
+  }
+  /* The photo lies over the initials, in the same cell: the initials show
+   * while it loads and when it fails (Avatar.tsx). */
+  .qt-avatar > * {
+    grid-area: 1 / 1;
   }
   .qt-avatar img {
     width: 100%;

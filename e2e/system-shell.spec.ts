@@ -61,6 +61,31 @@ test('one navigation: three places and the balance, as real links', async ({
   }
 })
 
+test('a tab looks pressed from the touch until its page arrives, and a long press selects and previews nothing', async ({
+  page,
+}) => {
+  test.skip(wide(), 'The phone bar')
+  await page.goto('/shelf')
+  const current = nav(page).getByRole('link', { name: 'Shelf' })
+  const next = nav(page).getByRole('link', { name: 'Today' })
+  const ground = (link: typeof next) =>
+    link.evaluate((el) => getComputedStyle(el).backgroundColor)
+  const pressed = await ground(current)
+  expect(await ground(next)).not.toBe(pressed)
+  // While its page loads (the link's pending mark), the tab stays pressed.
+  await next
+    .locator('.qt-nav__pending')
+    .evaluate((el) => el.setAttribute('data-pending', 'true'))
+  await expect.poll(() => ground(next)).toBe(pressed)
+  const style = await next.evaluate((el) => {
+    const s = getComputedStyle(el) as CSSStyleDeclaration & {
+      webkitUserSelect?: string
+    }
+    return { select: s.userSelect || s.webkitUserSelect }
+  })
+  expect(style.select).toBe('none')
+})
+
 test('signed out, the balance item reads Sign in', async ({ page }) => {
   await page.goto('/shelf?balance=signed-out')
   const item = nav(page).getByRole('link', { name: 'Sign in' })
@@ -840,6 +865,50 @@ for (const [width, height, keyboard] of [
       .toBe(height)
   })
 
+test('on a phone on its side, a sheet with a field keeps the field in view above the keyboard (844 by 390)', async ({
+  page,
+}) => {
+  test.skip(wide(), 'Phone widths')
+  const [width, height, keyboard] = [844, 390, 210]
+  await page.setViewportSize({ width, height })
+  const setKeyboard = await fakeKeyboard(page)
+  await page.goto('/shelf?balance=signed-out&signin=sheet')
+  await press(nav(page).getByRole('link', { name: 'Sign in' }))
+  const sheet = page.getByRole('dialog', { name: 'Sign in to Quilltip' })
+  await expect(sheet).toBeVisible()
+  const field = sheet.getByLabel('Password')
+  await field.focus()
+  await setKeyboard(keyboard)
+  const visible = height - keyboard
+  const inView = async (name: string, locator: Locator) => {
+    await expect
+      .poll(
+        async () => {
+          const box = (await locator.boundingBox())!
+          return box.y >= 0 && box.y + box.height <= visible
+        },
+        { message: `${name} inside the visible area (0 to ${visible} px)` }
+      )
+      .toBe(true)
+  }
+  await inView('the title', sheet.getByRole('heading', { level: 2 }))
+  await inView('the focused field', field)
+  // A sheet at the foot of the visible area, not a panel squeezed in the
+  // middle of it; the rest of its body scrolls into view.
+  await expect
+    .poll(async () => {
+      const panel = (await sheet.locator('.qt-modal__panel').boundingBox())!
+      return Math.round(panel.y + panel.height)
+    })
+    .toBe(visible)
+  expect(
+    await sheet
+      .locator('.qt-modal__body')
+      .evaluate((body) => body.scrollHeight > body.clientHeight)
+  ).toBe(true)
+  await expect(field).toBeFocused()
+})
+
 test('a declared sheet opens before its code has loaded, then fills in', async ({
   page,
 }) => {
@@ -1217,9 +1286,11 @@ for (const width of [360, 390]) {
   })
 }
 
-for (const [width, height] of [
-  [390, 844],
-  [320, 568],
+// A phone on its side (844 by 390) has the least visible area of all.
+for (const [width, height, keyboard] of [
+  [390, 844, 338],
+  [320, 568, 227],
+  [844, 390, 210],
 ] as const)
   test(`a toast sits above the keyboard, and above the tip bar once it closes (${width} by ${height})`, async ({
     page,
@@ -1234,7 +1305,6 @@ for (const [width, height] of [
       .locator('.qt-toast')
       .filter({ hasText: 'You tipped Tomás' })
     await expect(toast).toBeVisible()
-    const keyboard = Math.round(height * 0.4)
     await setKeyboard(keyboard)
     const visible = height - keyboard
     await expect
@@ -1246,6 +1316,9 @@ for (const [width, height] of [
         { message: `the toast inside the visible area (0 to ${visible} px)` }
       )
       .toBe(true)
+    // The tip bar stays at the foot, under the keyboard: it never rises
+    // into the little that is visible.
+    expect((await dock.boundingBox())!.y).toBeGreaterThanOrEqual(visible)
     await setKeyboard(0)
     await expect
       .poll(async () => {
@@ -1361,6 +1434,69 @@ for (const [width, height] of [
       expect(frame.client).toBeLessThanOrEqual(frame.viewport)
     }
   })
+
+// Safari's page zoom narrows the page in CSS pixels: a 390 pt screen at
+// 150% is 260 px wide, at 200% 195 px.
+for (const width of [260, 195]) {
+  test(`zoomed in, every item keeps its own target and none overlaps (${width} px)`, async ({
+    page,
+  }) => {
+    test.skip(wide(), 'The phone bar')
+    await page.setViewportSize({ width, height: 640 })
+    for (const state of ['signed-out', 'converted']) {
+      await page.goto(`/shelf?balance=${state}`)
+      const links = nav(page).getByRole('link')
+      await expect(links).toHaveCount(4)
+      // The page's own width: a classic scrollbar takes its room from it.
+      const client = await page.evaluate(
+        () => document.documentElement.clientWidth
+      )
+      expect(client, state).toBeLessThanOrEqual(width)
+      const boxes = []
+      for (const link of await links.all()) {
+        await expect(link, state).toBeVisible()
+        const box = (await link.boundingBox())!
+        expect(box.width, state).toBeGreaterThanOrEqual(44)
+        expect(box.height, state).toBeGreaterThanOrEqual(44)
+        expect(box.x, state).toBeGreaterThanOrEqual(0)
+        expect(box.x + box.width, state).toBeLessThanOrEqual(client)
+        boxes.push(box)
+      }
+      for (const [i, a] of boxes.entries())
+        for (const b of boxes.slice(i + 1)) {
+          const apart =
+            a.x + a.width <= b.x + 0.5 ||
+            b.x + b.width <= a.x + 0.5 ||
+            a.y + a.height <= b.y + 0.5 ||
+            b.y + b.height <= a.y + 0.5
+          expect(apart, `${state}: two items overlap`).toBe(true)
+        }
+      // Each place answers a press at its own centre.
+      for (const name of ['Today', 'Shelf', 'Write']) {
+        const link = nav(page).getByRole('link', { name })
+        const box = (await link.boundingBox())!
+        const hit = await page.evaluate(
+          ([x, y]) =>
+            document.elementFromPoint(x!, y!)?.closest('a')?.textContent ??
+            null,
+          [box.x + box.width / 2, box.y + box.height / 2]
+        )
+        expect(hit, `${state}: ${name}`).toContain(name)
+      }
+      // The bar stays within the page's room for it.
+      const bar = (await page
+        .locator('.qt-navbar .qt-navbar__list')
+        .boundingBox())!
+      const room = await page.evaluate(() =>
+        parseFloat(
+          getComputedStyle(document.querySelector('.qt-shell__main')!)
+            .paddingBottom
+        )
+      )
+      expect(640 - bar.y, state).toBeLessThanOrEqual(room)
+    }
+  })
+}
 
 test('the phone bar sits above the content, never over the last line', async ({
   page,
