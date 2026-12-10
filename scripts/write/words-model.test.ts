@@ -21,7 +21,10 @@
  *      the other (one line of versions is never split in two), and no two
  *      of the account's drafts do;
  *  (g) with no divergence the draft itself holds the newest words: no
- *      record holds words the writer typed over.
+ *      record holds words the writer typed over;
+ *  (h) signed in, each set is where the writer can open and edit it: in a
+ *      record that is not a published article's, or in an account draft
+ *      (words never sent are not hidden in a published article's record).
  * Words are built on others here when they start with them: each set
  * adds a word no other set has, so a fork has words of its own on both
  * sides and (f) holds for it.
@@ -561,6 +564,20 @@ class World {
         if (wordsOf(b.content).startsWith(`${older} `))
           this.fail(
             `account draft ${b.id} "${b.title}" is built on account draft ${a.id} "${a.title}" ("${older}") and kept beside it`
+          )
+      }
+    // (h)
+    if (this.signedIn)
+      for (const words of this.words) {
+        const editable =
+          records.some(
+            (r) =>
+              wordsOf(r.doc) === words &&
+              !(r.serverId && this.account.row(r.serverId)?.published)
+          ) || drafts.some((row) => wordsOf(row.content) === words)
+        if (!editable)
+          this.fail(
+            `words the writer typed are only in the record of a published article: "${words}"`
           )
       }
     // (g)
@@ -1282,6 +1299,71 @@ const FIXED: {
       'account pull',
       'type',
     ],
+  },
+  {
+    mode: 'signed-in',
+    seed: 835,
+    fix: 'published elsewhere, words stored here and never sent are kept where the writer can edit them',
+  },
+  {
+    mode: 'signed-in',
+    seed: 2429,
+    fix: 'published elsewhere, words stored here and never sent are kept where the writer can edit them',
+  },
+  {
+    mode: 'signed-in',
+    seed: 20979,
+    fix: 'published elsewhere, words stored here and never sent are kept where the writer can edit them',
+  },
+  {
+    mode: 'signed-in',
+    seed: 23745,
+    fix: 'published elsewhere, words stored here and never sent are kept where the writer can edit them',
+  },
+  {
+    mode: 'signed-in',
+    seed: 24221,
+    fix: 'published elsewhere, words stored here and never sent are kept where the writer can edit them',
+  },
+  {
+    mode: 'signed-in',
+    seed: 0,
+    fix: 'published elsewhere, the desk keeps and sends words a closed tab stored and never sent',
+    // A tab sends its first words to the account, types more, the device
+    // stores them, and the tab goes before its next save; the draft is
+    // published on another device; the desk sends waiting drafts.
+    script: [
+      'open',
+      'debounced save',
+      'debounced save',
+      'debounced save',
+      'debounced save',
+      'type',
+      'debounced save',
+      'navigate away',
+      'publish',
+      'account push',
+    ],
+  },
+  {
+    mode: 'signed-out',
+    seed: 2350,
+    fix: 'a cleared slot does not prove another page took the words: the record a closed editor’s late write made stays',
+  },
+  {
+    mode: 'signed-out',
+    seed: 24778,
+    fix: 'a cleared slot does not prove another page took the words: the record a closed editor’s late write made stays',
+  },
+  {
+    mode: 'signed-out',
+    seed: 25550,
+    fix: 'a cleared slot does not prove another page took the words: the record a closed editor’s late write made stays',
+  },
+  {
+    mode: 'signed-in',
+    seed: 23928,
+    fix: 'a cleared slot does not prove another page took the words: the record a closed editor’s late write made stays',
   },
 ]
 

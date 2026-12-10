@@ -1625,18 +1625,32 @@ export class DraftSession {
     // A record opened from the account alone (rev 0) holds no words of
     // its own, whatever its synced mark says.
     const unsynced = this.record.rev > 0 && hasUnsyncedWords(this.record)
-    // Nothing of this page's own is missing from what was published when
-    // it shows a stored version of the draft and changed nothing: the
-    // article was built on that version.
-    if (
-      (this.pending === null && !unsynced) ||
-      (!this.typedHere && this.storedRev === this.record.rev)
-    ) {
+    if ((this.pending === null && !unsynced) || (await this.nothingUnsent())) {
       this.locked = true
       this.onChange()
       return
     }
     await this.fork('published')
+  }
+
+  /**
+   * A page that changed nothing shows a stored version of the draft. Its
+   * words may still lack the account's confirmation that this device's
+   * record has: the page has nothing of its own the article may lack when
+   * that record is gone (its words were confirmed or kept) or holds no
+   * words the account has not confirmed. Words stored here and never sent
+   * are not in the article, whoever typed them: they are kept.
+   */
+  private async nothingUnsent(): Promise<boolean> {
+    if (this.typedHere || this.storedRev !== this.record.rev) return false
+    let stored: DraftRecord | null
+    try {
+      stored = await this.store.get(this.record.localId)
+    } catch {
+      return false
+    }
+    if (this.typedHere || this.storedRev !== this.record.rev) return false
+    return stored === null || !hasUnsyncedWords(stored)
   }
 
   /**
@@ -1821,11 +1835,6 @@ export class DraftSession {
     this.onChange()
   }
 
-  /** Shows the account's newer text; nothing here was unsaved. The editor
-   * shows it before anything else happens, so typing goes on top of it. */
-  /** An unchanged kept copy of a version `builtFrom` was built on: a
-   * record of this writer under the copy's title whose words are that
-   * version's (under the title these words have). */
   /** Whether these very words went to the emergency slot from this page
    * and another page took them in from there, and no copy of them is
    * left: the writer deleted it, and they are not kept again. */
@@ -1864,6 +1873,8 @@ export class DraftSession {
     return true
   }
 
+  /** Shows the account's newer text; nothing here was unsaved. The editor
+   * shows it before anything else happens, so typing goes on top of it. */
   private async adopt(row: AccountRow) {
     const fp = fingerprint(row.title, row.content)
     this.sent.clear()

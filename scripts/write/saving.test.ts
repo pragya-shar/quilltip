@@ -1300,6 +1300,21 @@ describe('another tab’s version in the slot, and a kept copy the account has',
     expect([wordsOf(slot), slot.rev]).toEqual(['tab A newer', 3])
   })
 
+  it('recovery acts on the slot version it read only while the slot holds it: one cleared meanwhile does not make the record again', async () => {
+    const s = await setup()
+    const id = newLocalId()
+    emergencyWrite(draftRecord(id, 'kept as a copy since', 1), s.storage)
+    const get = s.store.get.bind(s.store)
+    s.store.get = async (localId) => {
+      const stored = await get(localId)
+      // The page that put it there keeps these words and clears the slot.
+      s.storage.removeItem(EMERGENCY_KEY)
+      return stored
+    }
+    await recoverEmergency(s.store, s.storage)
+    expect(await get(id)).toBeNull()
+  })
+
   it('two tabs of one draft while the store is held: the second never writes over the first one’s words in the slot, and says so', async () => {
     const s = await setup()
     const a = await newDraft(s)
