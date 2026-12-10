@@ -1,0 +1,77 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it } from 'vitest'
+import { toastPlace, typingAt } from '@/system/toastRoom'
+
+// A phone upright: the visible area is 0..796; the toasts are 72 px tall,
+// at the foot (top edge 600) or at the top (top edge 12).
+const upright = { top: 0, bottom: 796 }
+
+describe('where toasts show', () => {
+  it('shows them at the foot when nothing is typed', () => {
+    expect(toastPlace(72, 600, 12, upright, null)).toBe('foot')
+  })
+
+  it('keeps the foot when the field is elsewhere', () => {
+    expect(toastPlace(72, 600, 12, upright, { top: 380, bottom: 432 })).toBe(
+      'foot'
+    )
+  })
+
+  it('moves them to the top when the foot covers the field', () => {
+    // A sheet over the keyboard: its field sits where the foot toast is.
+    expect(toastPlace(72, 340, 12, upright, { top: 382, bottom: 432 })).toBe(
+      'top'
+    )
+  })
+
+  it('moves them to the top when the foot is out of view', () => {
+    // The keyboard is up: the visible area ends at 447.
+    expect(toastPlace(72, 600, 12, { top: 0, bottom: 447 }, null)).toBe('top')
+  })
+
+  it('makes them wait when neither place fits', () => {
+    // A phone on its side, keyboard up: a 38 px strip.
+    const strip = { top: 0, bottom: 38 }
+    expect(toastPlace(72, 300, 12, strip, { top: 0, bottom: 30 })).toBe('wait')
+  })
+
+  it('makes them wait when both places cover the field', () => {
+    const field = { top: 0, bottom: 796 }
+    expect(toastPlace(72, 600, 12, upright, field)).toBe('wait')
+  })
+
+  it('allows a pixel of rounding at the edges', () => {
+    expect(toastPlace(72, 724.5, 12, upright, null)).toBe('foot')
+  })
+})
+
+describe('where the reader is typing', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  it('is nowhere when focus is not on a text field', () => {
+    document.body.innerHTML = '<button>Go</button>'
+    document.querySelector('button')!.focus()
+    expect(typingAt(null)).toBeNull()
+  })
+
+  it('is the text field that has focus', () => {
+    document.body.innerHTML = '<input type="url">'
+    const input = document.querySelector('input')!
+    input.focus()
+    expect(typingAt(null)).not.toBeNull()
+  })
+
+  it('is not a field inside the toasts themselves', () => {
+    document.body.innerHTML = '<div id="toasts"><input type="text"></div>'
+    document.querySelector('input')!.focus()
+    expect(typingAt(document.getElementById('toasts'))).toBeNull()
+  })
+
+  it('is nowhere for a checkbox', () => {
+    document.body.innerHTML = '<input type="checkbox">'
+    document.querySelector('input')!.focus()
+    expect(typingAt(null)).toBeNull()
+  })
+})

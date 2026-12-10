@@ -1,6 +1,10 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest'
-import { fieldOf, keepInViewDelta } from '@/system/components/modalViewport'
+import {
+  fieldOf,
+  keepInViewDelta,
+  needsWholeArea,
+} from '@/system/components/modalViewport'
 
 // The sheet's body above a keyboard, and a field with its keep block (the
 // password and both buttons), as client rectangles.
@@ -60,5 +64,20 @@ describe('the field a focused control belongs to', () => {
     const block = { top: 87, bottom: 335, height: 248 }
     // From 16 px above the label: up by 29.
     expect(keepInViewDelta(box, field, block)).toBe(-29)
+  })
+})
+
+describe('when a sheet takes the whole visible area', () => {
+  it('keeps its usual size while its body holds the field with room', () => {
+    // A phone upright, keyboard up: 300 px of body for a 52 px field.
+    expect(needsWholeArea(300, 52)).toBe(false)
+    // Exactly the field and 16 px above and below.
+    expect(needsWholeArea(84, 52)).toBe(false)
+  })
+
+  it('takes the whole area when the body cannot hold the field', () => {
+    // A phone on its side, keyboard up: the head fills the strip.
+    expect(needsWholeArea(0, 52)).toBe(true)
+    expect(needsWholeArea(83, 52)).toBe(true)
   })
 })

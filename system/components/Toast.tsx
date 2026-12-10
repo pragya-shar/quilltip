@@ -1,9 +1,16 @@
 'use client'
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { DoneIcon, FailIcon, InfoIcon } from '../icons'
 import { rescueFocus } from '../focusRescue'
 import { watchKeyboard } from '../keyboardInset'
+import { toastRoom, watchToastRoom } from '../toastRoom'
 import { dismissToast, toastDuration, type ToastItem } from '../toast'
 import { Icon } from './Icon'
 
@@ -13,6 +20,8 @@ const GLYPH = { done: DoneIcon, failure: FailIcon, info: InfoIcon }
  * One toast. It leaves on its own. Every tap passes through the card to
  * what is under it, except on its one action; focus on the action pauses
  * it (keyboard and screen reader), and so does a pointer resting on it.
+ * It also waits, unseen and with its time stopped, while there is no room
+ * to show it (system/toastRoom.ts).
  * When it leaves with focus on its action (the action pressed, or a newer
  * toast pushed it out), focus goes back where it came from
  * (system/focusRescue.ts).
@@ -33,6 +42,18 @@ export function Toast({ item }: { item: ToastItem }) {
   // The watch starts before the toast is painted, and lives in this part,
   // not in the page's first load.
   useLayoutEffect(() => watchKeyboard(), [])
+  // With no room to show it (system/toastRoom.ts) it waits, and so does
+  // its time.
+  useLayoutEffect(
+    () =>
+      watchToastRoom(card.current?.closest<HTMLElement>('.qt-toasts') ?? null),
+    []
+  )
+  const waiting = useSyncExternalStore(
+    toastRoom.subscribe,
+    toastRoom.waiting,
+    () => false
+  )
   useEffect(() => {
     const node = card.current
     if (!node) return
@@ -48,14 +69,14 @@ export function Toast({ item }: { item: ToastItem }) {
   }, [])
   const left = useRef(toastDuration(item))
   useEffect(() => {
-    if (paused) return
+    if (paused || waiting) return
     const started = Date.now()
     const id = window.setTimeout(() => dismissToast(item.id), left.current)
     return () => {
       window.clearTimeout(id)
       left.current -= Date.now() - started
     }
-  }, [paused, item.id])
+  }, [paused, waiting, item.id])
   return (
     <div
       ref={card}

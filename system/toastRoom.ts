@@ -1,0 +1,180 @@
+/**
+ * Where the toasts show. A toast never leaves the visible area and never
+ * covers the field being typed in. Its place is at the foot of the screen
+ * (overlay.css); when that place is not in view or covers the field, it
+ * shows at the top of the visible area instead; when neither fits (a phone
+ * on its side with the keyboard up has a visible strip shorter than one
+ * toast), it waits, unseen and with its time stopped, until one does.
+ *
+ * While any toast is up, the toast region carries `data-place="top"` or
+ * `data-waiting` (overlay.css; waiting toasts stay in their live regions,
+ * so they are still announced), and `toastRoom` tells each toast to stop
+ * its time while they wait.
+ */
+
+type Span = { top: number; bottom: number }
+
+/** Above this scale the page is pinch-zoomed: the visible area is the
+ * reader's to move, so the toasts keep their usual place. */
+const ZOOMED_ABOVE = 1.01
+
+export type ToastPlace = 'foot' | 'top' | 'wait'
+
+/**
+ * Where toasts `height` px tall show, given the top edge of each place,
+ * the visible area and the field being typed in, all in the same
+ * coordinates. Pure.
+ */
+export function toastPlace(
+  height: number,
+  foot: number,
+  top: number,
+  visible: Span,
+  focus: Span | null
+): ToastPlace {
+  const fits = (edge: number) =>
+    edge >= visible.top - 1 &&
+    edge + height <= visible.bottom + 1 &&
+    !(focus && focus.top < edge + height && focus.bottom > edge)
+  if (fits(foot)) return 'foot'
+  if (fits(top)) return 'top'
+  return 'wait'
+}
+
+const TEXT_INPUTS = new Set([
+  'text',
+  'search',
+  'email',
+  'url',
+  'tel',
+  'password',
+  'number',
+])
+
+/** Where the reader is typing, as a client rectangle: the caret in an
+ * editable area, else a text field; null when focus is not on one. */
+export function typingAt(region: Element | null): Span | null {
+  const active = document.activeElement
+  if (!(active instanceof HTMLElement) || region?.contains(active)) return null
+  if (active.isContentEditable) {
+    const selection = window.getSelection()
+    if (!selection?.rangeCount) return null
+    const range = selection.getRangeAt(0)
+    const rect = range.getClientRects()[0] ?? range.getBoundingClientRect()
+    return rect.height ? rect : null
+  }
+  const text =
+    active instanceof HTMLTextAreaElement ||
+    (active instanceof HTMLInputElement && TEXT_INPUTS.has(active.type))
+  return text ? active.getBoundingClientRect() : null
+}
+
+let waiting = false
+const listeners = new Set<() => void>()
+
+export const toastRoom = {
+  subscribe(listener: () => void) {
+    listeners.add(listener)
+    return () => listeners.delete(listener)
+  },
+  waiting: () => waiting,
+}
+
+function setWaiting(next: boolean) {
+  if (next === waiting) return
+  waiting = next
+  listeners.forEach((listener) => listener())
+}
+
+/** Places the toasts for the current view; returns whether they wait. */
+function place(region: HTMLElement): boolean {
+  const viewport = window.visualViewport
+  region.removeAttribute('data-place')
+  region.removeAttribute('data-waiting')
+  const height = region.offsetHeight
+  if (!viewport || viewport.scale > ZOOMED_ABOVE || !height) return false
+  region.style.setProperty('--qt-visible-top', `${viewport.offsetTop}px`)
+  // Fixed elements are placed in layout coordinates; client rectangles
+  // may count from elsewhere (iOS), so the field's rectangle is moved by
+  // the region's own difference.
+  const foot =
+    document.documentElement.clientHeight -
+    (parseFloat(getComputedStyle(region).bottom) || 0) -
+    height
+  const shift = foot - region.getBoundingClientRect().top
+  const typing = typingAt(region)
+  const focus = typing
+    ? { top: typing.top + shift, bottom: typing.bottom + shift }
+    : null
+  region.setAttribute('data-place', 'top')
+  const top = parseFloat(getComputedStyle(region).top) || 0
+  const where = toastPlace(
+    height,
+    foot,
+    top,
+    {
+      top: viewport.offsetTop,
+      bottom: viewport.offsetTop + viewport.height,
+    },
+    focus
+  )
+  if (where !== 'top') region.removeAttribute('data-place')
+  if (where === 'wait') region.setAttribute('data-waiting', '')
+  return where === 'wait'
+}
+
+let watchers = 0
+let stop: (() => void) | null = null
+
+function start(region: HTMLElement): () => void {
+  let frame = 0
+  const check = () => {
+    frame = 0
+    setWaiting(place(region))
+  }
+  const soon = () => {
+    if (!frame) frame = requestAnimationFrame(check)
+  }
+  check()
+  const viewport = window.visualViewport
+  const resized = new ResizeObserver(soon)
+  resized.observe(region)
+  viewport?.addEventListener('resize', soon)
+  viewport?.addEventListener('scroll', soon)
+  window.addEventListener('resize', soon)
+  document.addEventListener('focusin', soon)
+  document.addEventListener('focusout', soon)
+  document.addEventListener('selectionchange', soon)
+  return () => {
+    cancelAnimationFrame(frame)
+    resized.disconnect()
+    viewport?.removeEventListener('resize', soon)
+    viewport?.removeEventListener('scroll', soon)
+    window.removeEventListener('resize', soon)
+    document.removeEventListener('focusin', soon)
+    document.removeEventListener('focusout', soon)
+    document.removeEventListener('selectionchange', soon)
+    region.removeAttribute('data-waiting')
+    region.removeAttribute('data-place')
+    region.style.removeProperty('--qt-visible-top')
+    setWaiting(false)
+  }
+}
+
+/** Keeps the toast region's place and `toastRoom` current until
+ * the returned stop runs; the toasts that are up share one watch. */
+export function watchToastRoom(region: HTMLElement | null): () => void {
+  if (!region || typeof window === 'undefined') return () => {}
+  watchers += 1
+  if (watchers === 1) stop = start(region)
+  let stopped = false
+  return () => {
+    if (stopped) return
+    stopped = true
+    watchers -= 1
+    if (watchers === 0) {
+      stop?.()
+      stop = null
+    }
+  }
+}

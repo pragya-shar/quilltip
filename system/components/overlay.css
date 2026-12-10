@@ -82,6 +82,33 @@
     block-size: var(--qt-modal-below, 0px);
     background: var(--qt-surface);
   }
+  /* The visible area above the keyboard cannot hold the head and the
+   * focused field (modalViewport.ts, a phone on its side): the sheet takes
+   * all of it and scrolls as one, so the field and its button come into
+   * view. The fill under the visible area moves to the dialog, since the
+   * panel now scrolls. */
+  .qt-modal[data-whole] .qt-modal__panel {
+    max-height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .qt-modal[data-whole] .qt-modal__body {
+    flex: none;
+    overflow: visible;
+  }
+  .qt-modal[data-whole][data-kind='sheet'] .qt-modal__panel::after {
+    content: none;
+  }
+  .qt-modal[data-whole][data-kind='sheet']::after {
+    content: '';
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: 0;
+    margin-inline: auto;
+    inline-size: 100%;
+    block-size: var(--qt-modal-below, 0px);
+    background: var(--qt-surface);
+  }
   .qt-modal__panel[data-dragging] {
     transition: none;
     user-select: none;
@@ -215,7 +242,8 @@
     .qt-modal__panel {
       max-height: calc(100% - var(--qt-safe-top) - var(--qt-space-2));
     }
-    .qt-modal[data-kind='sheet'] .qt-modal__panel {
+    .qt-modal[data-kind='sheet'] .qt-modal__panel,
+    .qt-modal[data-whole][data-kind='sheet']::after {
       max-width: 28rem;
     }
   }
@@ -230,7 +258,8 @@
     .qt-modal[data-keyboard][data-kind='sheet'][open] {
       padding-block-end: calc(var(--qt-space-8) + var(--qt-modal-below, 0px));
     }
-    .qt-modal[data-keyboard][data-kind='sheet'] .qt-modal__panel::after {
+    .qt-modal[data-keyboard][data-kind='sheet'] .qt-modal__panel::after,
+    .qt-modal[data-whole][data-kind='sheet']::after {
       content: none;
     }
     .qt-modal[data-kind='sheet'] .qt-modal__panel {
@@ -313,6 +342,18 @@
     width: 100%;
     max-width: 26rem;
   }
+  /* No room to show them (system/toastRoom.ts): the toasts wait, unseen
+   * but still in their live regions, and come in when there is room. */
+  .qt-toasts__list {
+    transition: opacity var(--qt-dur-base) var(--qt-ease-out);
+  }
+  .qt-toasts[data-waiting] .qt-toasts__list {
+    opacity: 0;
+    transition: none;
+  }
+  .qt-toasts[data-waiting] .qt-toast__action {
+    pointer-events: none;
+  }
   .qt-toasts__list:not(:empty) + .qt-toasts__list:not(:empty) {
     margin-block-start: var(--qt-space-2);
   }
@@ -390,6 +431,15 @@
   }
   :root[data-keyboard][data-docked] .qt-toasts {
     --qt-toast-lift: var(--qt-dock-h, 0px);
+  }
+  /* Their foot place is out of view or covers the field being typed in
+   * (system/toastRoom.ts): the toasts show at the top of the visible
+   * area. After the keyboard rules, which it overrides. */
+  :root .qt-toasts[data-place='top'] {
+    inset-block-start: calc(
+      var(--qt-visible-top, 0px) + var(--qt-safe-top) + var(--qt-space-3)
+    );
+    inset-block-end: auto;
   }
   @media (min-width: 64rem) {
     .qt-toasts {
