@@ -1,11 +1,10 @@
 'use client'
 
 import { Button } from '@/system/components/Button'
-import { Icon } from '@/system/components/Icon'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
+import { PassageMark } from '@/system/components/PassageMark'
 import { Prose } from '@/system/components/Prose'
 import { TestnetNote } from '@/system/components/TestnetNote'
-import { DoneIcon } from '@/system/icons'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { roundCents, writerShareCents } from '@/convex/lib/authorEarnings'
 import { formatMoney } from '@/lib/payments/money'
@@ -40,13 +39,7 @@ export default function Receipt({
       {props.line ? (
         <Prose variant="line" className="qt-receipt__line">
           <p>
-            {/* A settled receipt uses the static mine mark and check. */}
-            <mark className="qt-mark" data-state="mine">
-              {props.line.text}
-            </mark>
-            <span className="qt-mark__check" aria-hidden="true">
-              <Icon icon={DoneIcon} size={16} />
-            </span>
+            <PassageMark state="mine">{props.line.text}</PassageMark>
           </p>
         </Prose>
       ) : null}
