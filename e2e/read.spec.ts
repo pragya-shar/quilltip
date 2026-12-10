@@ -820,7 +820,7 @@ function receiptShareCalls(page: Page) {
   return page.evaluate(
     () =>
       (window as Window & { receiptShareCalls?: ReceiptShareCall[] })
-        .receiptShareCalls
+        .receiptShareCalls ?? []
   )
 }
 

@@ -6,6 +6,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { beforeEach, expect, it, vi } from 'vitest'
 import Receipt from '@/components/read/sheets/Receipt'
+import type { Id } from '@/convex/_generated/dataModel'
 import { tipAmount } from '@/lib/payments/money'
 
 vi.mock('convex/react', () => ({ useMutation: () => vi.fn() }))
@@ -25,7 +26,7 @@ function rows(cents: number, line: string | null) {
         props: {
           amount: tipAmount(cents),
           article: {
-            id: 'a1',
+            id: 'a1' as Id<'articles'>,
             href: '/tomas/the-ledger',
             title: 'The Ledger',
             writer: { name: 'Tomás Reyes' },
