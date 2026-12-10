@@ -32,7 +32,9 @@ import {
 } from '@/lib/tiptap/sanitizeReadingDoc'
 import {
   clearEmergency,
+  clearEmergencyOf,
   emergencyWrite,
+  findKeptCopy,
   readEmergency,
   type DeviceStore,
 } from './deviceStore'
@@ -51,6 +53,7 @@ import {
   editorTitle,
   fingerprint,
   forkTitle,
+  keptCopyId,
   hasUnsyncedWords,
   isLocalId,
   localIdForServer,
@@ -765,10 +768,11 @@ export class DraftSession {
             DEVICE_SLOW_MS
           )
         : null
-    let result = await this.store
-      .write(snapshot, this.storedRev)
-      .finally(() => (this.stalled = false))
+    let result = await this.store.write(snapshot, this.storedRev)
     if (slow !== null) this.timers.clearTimeout(slow)
+    // Newer words reach the slot until the store confirms the newest
+    // revision itself, not only until this write answers.
+    if (!result.ok || this.record.rev <= snapshot.rev) this.stalled = false
     // The store holds this very revision with these very words: this
     // editor's own copy, moved in from the emergency slot by another page
     // while this one was away (the back-forward cache). Not a change.
@@ -1730,9 +1734,17 @@ export class DraftSession {
     // Kept already: another page found these words in the emergency slot
     // beside the other tab's version, and stored them as a copy. That copy
     // is this one; a second would hold the same words.
-    const twin = reason === 'device-changed' ? await this.keptTwin(old) : null
+    const twin =
+      reason === 'device-changed'
+        ? await findKeptCopy(this.store, old).catch(() => null)
+        : null
     const copy: DraftRecord = twin ?? {
-      localId: newLocalId(),
+      // Kept beside another tab's version: the id recovery would give the
+      // same words, so the two never make two copies.
+      localId:
+        reason === 'device-changed'
+          ? keptCopyId(old.localId, fingerprint(old.title, old.doc))
+          : newLocalId(),
       serverId: null,
       ownerId: old.ownerId,
       title: forkTitle(old.title),
@@ -1755,6 +1767,10 @@ export class DraftSession {
       twin !== null || (await this.store.commit({ put: [copy], remove: drop }))
     if (!stored && drop.length)
       stored = await this.store.commit({ put: [copy] })
+    // The slot's copy of these words, under the old id, is kept now: left
+    // there, recovery would keep it a second time.
+    if (stored && reason === 'device-changed')
+      clearEmergencyOf(old, this.storage)
     this.pending = null
     this.sent.clear()
     this.accountTrouble = null
@@ -1785,23 +1801,6 @@ export class DraftSession {
           : { kind: 'kept-both', title: copy.title }
     this.onChange()
     this.scheduleAccount(0)
-  }
-
-  /** A copy of this draft's words the store already keeps beside another
-   * tab's version of it (emergency-slot recovery), or null. */
-  private async keptTwin(old: DraftRecord): Promise<DraftRecord | null> {
-    const title = forkTitle(old.title)
-    const words = fingerprint(title, old.doc)
-    const all = await this.store.list().catch(() => [])
-    return (
-      all.find(
-        (r) =>
-          r.localId !== old.localId &&
-          r.serverId === null &&
-          r.title === title &&
-          fingerprint(r.title, r.doc) === words
-      ) ?? null
-    )
   }
 
   /** Resolves once no save is being sent or awaited (a save cut off

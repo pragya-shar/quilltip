@@ -17,7 +17,7 @@ import {
   fingerprint,
   forkTitle,
   hasUnsyncedWords,
-  newLocalId,
+  keptCopyId,
   parseRecord,
   type DraftRecord,
 } from './record'
@@ -490,21 +490,74 @@ export async function recoverEmergency(
     clearEmergency(held.localId, storage)
     return
   }
-  // The same revision with other words: two tabs each stored their own
-  // next revision of the draft. Both are kept, as the editor keeps both
-  // when its write meets another tab's: the slot's words as a copy.
-  const result =
-    stored && stored.rev === held.rev
-      ? await store.write(keptCopy(held), null)
-      : await store.write(held, stored?.rev ?? null)
+  if (stored && stored.rev === held.rev) {
+    // The same revision with other words: two tabs each stored their own
+    // next revision of the draft. Both are kept, as the editor keeps both
+    // when its write meets another tab's: the slot's words as a copy, once.
+    // The editor that left them, or another page, may have kept them
+    // already.
+    if (await findKeptCopy(store, held)) {
+      clearEmergency(held.localId, storage)
+      return
+    }
+    const copy = keptCopy(held)
+    const result = await store.write(copy, null)
+    // Another page kept the same copy first: done all the same.
+    if (
+      result.ok ||
+      (result.reason === 'conflict' &&
+        fingerprint(result.stored.title, result.stored.doc) ===
+          fingerprint(copy.title, copy.doc))
+    )
+      clearEmergency(held.localId, storage)
+    return
+  }
+  const result = await store.write(held, stored?.rev ?? null)
   if (result.ok) clearEmergency(held.localId, storage)
 }
 
+/** The copy the store already keeps of `record`'s words beside another
+ * version of it (same owner, the copy's title, the same words), or null. */
+export async function findKeptCopy(
+  store: DeviceStore,
+  record: DraftRecord
+): Promise<DraftRecord | null> {
+  const title = forkTitle(record.title)
+  const words = fingerprint(title, record.doc)
+  const all = await store.list()
+  return (
+    all.find(
+      (r) =>
+        r.localId !== record.localId &&
+        r.serverId === null &&
+        r.ownerId === record.ownerId &&
+        r.title === title &&
+        fingerprint(r.title, r.doc) === words
+    ) ?? null
+  )
+}
+
+/** Clears the slot when it holds `record`'s own words under its id: they
+ * are kept as a copy now. */
+export function clearEmergencyOf(
+  record: DraftRecord,
+  storage: Storage | null | undefined = safeLocalStorage()
+): void {
+  const held = readEmergency(storage)
+  if (
+    held &&
+    held.localId === record.localId &&
+    fingerprint(held.title, held.doc) === fingerprint(record.title, record.doc)
+  )
+    clearEmergency(record.localId, storage)
+}
+
 /** A draft's words kept as a draft of their own, beside the stored
- * version: the editor's own fork, as the store makes it. */
-function keptCopy(held: DraftRecord): DraftRecord {
+ * version: the editor's own fork, as the store makes it. Its id follows
+ * from the draft and the words. */
+export function keptCopy(held: DraftRecord): DraftRecord {
   const copy: DraftRecord = {
-    localId: newLocalId(),
+    localId: keptCopyId(held.localId, fingerprint(held.title, held.doc)),
     serverId: null,
     ownerId: held.ownerId,
     title: forkTitle(held.title),

@@ -918,6 +918,103 @@ describe('a page that leaves holds no store', () => {
     })
   })
 
+  it('the left tab comes back and keeps its words before any page recovers them: one copy', async () => {
+    const s = await setup()
+    const a = await newDraft(s)
+    a.change({ title: 'Two tabs', doc: doc('base') })
+    await tick(2_000)
+    const stored = (await s.store.get(a.localId))!
+    a.change({ doc: doc('tab A words') })
+    expect(a.pageHidden()).toBe(true)
+    await s.store.write({ ...stored, doc: doc('tab B words'), rev: 2 }, 1)
+    // Tab A comes back first: its late write meets tab B's revision, and
+    // it keeps its words as a copy.
+    await tick(0)
+    await tick(2_000)
+    expect(await s.store.list()).toHaveLength(2)
+    // Then a page opens the store: the slot's words are kept already.
+    await recoverEmergency(s.store, s.storage)
+    const all = await s.store.list()
+    expect(all.map((r) => documentWords(r.doc)).sort()).toEqual([
+      'tab A words',
+      'tab B words',
+    ])
+    expect(readEmergency(s.storage)?.localId).not.toBe(stored.localId)
+  })
+
+  it('two pages recover the same forked words at once: one copy', async () => {
+    const s = await setup()
+    const id = newLocalId()
+    await s.store.write(draftRecord(id, 'base', 1), null)
+    await s.store.write(draftRecord(id, 'tab B words', 2), 1)
+    emergencyWrite(draftRecord(id, 'tab A words', 2), s.storage)
+    await Promise.all([
+      recoverEmergency(s.store, s.storage),
+      recoverEmergency(s.store, s.storage),
+    ])
+    const all = await s.store.list()
+    expect(all.map((r) => documentWords(r.doc)).sort()).toEqual([
+      'tab A words',
+      'tab B words',
+    ])
+    expect(readEmergency(s.storage)).toBeNull()
+  })
+
+  it('another account’s copy of the same words is never taken for this tab’s', async () => {
+    const s = await setup()
+    const a = await newDraft(s)
+    a.change({ title: 'Two tabs', doc: doc('base') })
+    await tick(2_000)
+    const stored = (await s.store.get(a.localId))!
+    // Another account on this browser keeps a copy with the same words.
+    const theirs = {
+      ...draftRecord(newLocalId(), 'tab A words', 1),
+      ownerId: 'u2',
+      title: 'Two tabs (this device)',
+    }
+    await s.store.write(theirs, null)
+    a.change({ doc: doc('tab A words') })
+    expect(a.pageHidden()).toBe(true)
+    await s.store.write({ ...stored, doc: doc('tab B words'), rev: 2 }, 1)
+    await tick(0)
+    await tick(2_000)
+    const mine = (await s.store.list()).filter(
+      (r) => r.ownerId === 'u1' && documentWords(r.doc) === 'tab A words'
+    )
+    expect(mine).toHaveLength(1)
+    expect(mine[0]!.localId).toBe(a.localId)
+    expect((await s.store.get(theirs.localId))!.ownerId).toBe('u2')
+  })
+
+  it('a stalled write answers while the next one stalls: the newest words still go to the slot at once', async () => {
+    const s = await setup()
+    const session = await newDraft(s)
+    const write = s.store.write.bind(s.store)
+    let answer!: () => void
+    let calls = 0
+    s.store.write = (record, expected) => {
+      calls++
+      // The first write is held, then answers; the next is held for good.
+      if (calls === 1)
+        return new Promise((done) => {
+          answer = () => done(write(record, expected))
+        })
+      return new Promise(() => {})
+    }
+    session.change({ title: 'Held', doc: doc('one') })
+    await tick(DEVICE_SLOW_MS)
+    session.change({ doc: doc('one two') })
+    await tick(0)
+    expect(documentWords(readEmergency(s.storage)!.doc)).toBe('one two')
+    // The first write lands (revision 1); revision 2 is still only in the
+    // slot, and the store is held again.
+    answer()
+    await tick(0)
+    session.change({ doc: doc('one two three') })
+    await tick(0)
+    expect(documentWords(readEmergency(s.storage)!.doc)).toBe('one two three')
+  })
+
   it('a new draft opens without reading the store', async () => {
     const s = await setup()
     s.store.get = () => new Promise(() => {})

@@ -298,6 +298,18 @@ export function fingerprint(title: string, doc: JSONContent | null): string {
   return hash(canonicalJson({ title: accountTitle(title), doc: doc ?? null }))
 }
 
+/**
+ * The local id of the copy kept for a draft's words (`words`, their
+ * fingerprint) beside another version of it. The same draft and words give
+ * the same id, so two pages keeping them, or a page and the editor, make
+ * one record, not two.
+ */
+export function keptCopyId(localId: string, words: string): string {
+  const key = `${localId}|${words}`
+  const hex = `${hash(`a|${key}`)}${hash(`b|${key}`)}${hash(`c|${key}`)}`
+  return `l-${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
+
 const FORK_SUFFIX = ' (this device)'
 
 /** The title of a copy kept beside another version of the same draft: it
