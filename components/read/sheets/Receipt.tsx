@@ -10,12 +10,14 @@ import { roundCents, writerShareCents } from '@/convex/lib/authorEarnings'
 import { formatMoney } from '@/lib/payments/money'
 import { firstName } from '@/system/money/tip'
 import type { ReceiptProps } from '../receipt'
+import { KEEP_READING } from '../shareLine'
+import { ReceiptShare } from './ReceiptShare'
 
 /**
  * The receipt for a tip the server accepted: what was sent, to whom, for
  * which line, how it splits (97.5% to the writer, 2.5% to Quilltip, by the
  * server's own rule), from where, and that it is final. It names nobody
- * publicly and offers nothing that follows or shares. A lazily loaded sheet
+ * publicly and offers to share the line or article. A lazily loaded sheet
  * body (`shell/sheets/read.ts`): its code loads when it first opens.
  */
 export default function Receipt({
@@ -37,7 +39,7 @@ export default function Receipt({
       {props.line ? (
         <Prose variant="line" className="qt-receipt__line">
           <p>
-            <PassageMark state="mine">{props.line}</PassageMark>
+            <PassageMark state="mine">{props.line.text}</PassageMark>
           </p>
         </Prose>
       ) : null}
@@ -60,8 +62,9 @@ export default function Receipt({
         </div>
       </dl>
       <TestnetNote />
+      <ReceiptShare {...props} />
       <Button variant="primary" block onClick={close}>
-        Keep reading
+        {KEEP_READING}
       </Button>
     </div>
   )

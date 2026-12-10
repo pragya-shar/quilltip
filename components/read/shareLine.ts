@@ -12,16 +12,25 @@ export const SHARE_SHEET = 'read-share'
 export type ShareLineProps = {
   articleId: string
   /** The chosen line: the offsets the tip's prepare sends. */
-  passage: { startOffset: number; endOffset: number; text: string }
+  passage: {
+    startOffset: number
+    endOffset: number
+    text: string
+    anchor?: string | null
+  }
   /** The writer's full name. */
   writerName: string
   articleTitle: string
-  /** The article's own address with the line's anchor
-   * (`/{user}/{slug}#s-{p}-{k}`): shared when no code can be made. */
+  /** The article's own address, shared with the line's anchor when no code
+   * can be made. */
   fallbackHref: string
 }
 
 export const SHARE_LINE_TITLE = 'Share this line'
+export const SHARE_ARTICLE_TITLE = 'Share article'
+export const SHARE_LINE_READY = 'Share this line (ready)'
+export const KEEP_READING = 'Keep reading'
+export const LINK_COPIED = 'Link copied'
 
 export const SHARE_LINE_NOTE = 'The link opens the article at this line.'
 

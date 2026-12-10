@@ -25,16 +25,10 @@ export function ShareLineButton({
       onClick={() => {
         const props: ShareLineProps = {
           articleId: article.id,
-          passage: {
-            startOffset: line.startOffset,
-            endOffset: line.endOffset,
-            text: line.text,
-          },
+          passage: line,
           writerName: article.writer.name,
           articleTitle: article.title,
-          fallbackHref: line.anchor
-            ? `${article.href}#${line.anchor}`
-            : article.href,
+          fallbackHref: article.href,
         }
         sheetStack.open(SHARE_SHEET, props)
       }}

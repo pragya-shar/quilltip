@@ -613,7 +613,9 @@ export function TipBar({
       amount: state.amount,
       writerName: article.writer.name,
       articleTitle: article.title,
-      line: line?.text ?? null,
+      articleId: article.id,
+      fallbackHref: article.href,
+      line,
     })
     setPeekStays(waited.current || sendingFirstTip.current)
     peekFor.current = lineKey(line)
