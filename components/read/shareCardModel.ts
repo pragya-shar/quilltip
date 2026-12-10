@@ -1,8 +1,6 @@
 import type { ResolvedShare } from '@/lib/share/landing'
 import advances from '@/system/fonts/cards/advances.json'
 
-export const PREVIEW_CARD_SIZE = { width: 1200, height: 630 }
-
 const graphemes = new Intl.Segmenter()
 const glyphs: Record<string, readonly number[]> = advances
 const combiningMark = /\p{Mark}/u

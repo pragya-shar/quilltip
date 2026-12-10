@@ -872,14 +872,30 @@ test('after a slow answer the receipt shares the prepared address during the sec
     await route.continue()
   })
   const sheet = await openTipReceipt(page, true)
-  const share = sheet.getByRole('button', { name: 'Share this line' })
-  await press(page, share)
+  const receipt = sheet.locator('.qt-receipt')
+  const share = receipt.getByRole('button', { name: 'Share this line' })
+  await settled(page)
+  await sheetAtRest(share)
+  const box = (await share.boundingBox())!
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  const tapShare = () =>
+    touch(page) ? page.touchscreen.tap(x, y) : page.mouse.click(x, y)
+
+  // Hold the fallback timer still while making two presses on the same
+  // control. Release the address response only after the duplicate press.
+  await page.clock.install()
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000)
+  await tapShare()
   await expect(share).toHaveAttribute('aria-busy', 'true')
-  await press(page, share)
+  await tapShare()
   answerAddress()
+  await page.clock.resume()
   const ready = sheet.getByRole('button', { name: 'Share now' })
   await expect(ready).toBeVisible()
-  await expect(sheet.getByRole('status')).toHaveText('Share now')
+  await expect(sheet.locator('.qt-receipt').getByRole('status')).toHaveText(
+    'Share now'
+  )
   await press(page, ready)
   await expect
     .poll(async () =>
@@ -924,7 +940,9 @@ test('a refused article share is offered again and Keep reading works', async ({
   const sheet = await openTipReceipt(page, false)
   await press(page, sheet.getByRole('button', { name: 'Share article' }))
   await expect(sheet.getByRole('button', { name: 'Share now' })).toBeVisible()
-  await expect(sheet.getByRole('status')).toHaveText('Share now')
+  await expect(sheet.locator('.qt-receipt').getByRole('status')).toHaveText(
+    'Share now'
+  )
   await press(page, sheet.getByRole('button', { name: 'Keep reading' }))
   await expect(sheet).toBeHidden()
 })

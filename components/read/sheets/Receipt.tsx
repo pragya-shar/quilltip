@@ -1,16 +1,16 @@
 'use client'
 
 import { Button } from '@/system/components/Button'
+import { Icon } from '@/system/components/Icon'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
-import { PassageMark } from '@/system/components/PassageMark'
 import { Prose } from '@/system/components/Prose'
 import { TestnetNote } from '@/system/components/TestnetNote'
+import { DoneIcon } from '@/system/icons'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { roundCents, writerShareCents } from '@/convex/lib/authorEarnings'
 import { formatMoney } from '@/lib/payments/money'
 import { firstName } from '@/system/money/tip'
 import type { ReceiptProps } from '../receipt'
-import { KEEP_READING } from '../shareLine'
 import { ReceiptShare } from './ReceiptShare'
 
 /**
@@ -40,7 +40,13 @@ export default function Receipt({
       {props.line ? (
         <Prose variant="line" className="qt-receipt__line">
           <p>
-            <PassageMark state="mine">{props.line.text}</PassageMark>
+            {/* A settled receipt uses the static mine mark and check. */}
+            <mark className="qt-mark" data-state="mine">
+              {props.line.text}
+            </mark>
+            <span className="qt-mark__check" aria-hidden="true">
+              <Icon icon={DoneIcon} size={16} />
+            </span>
           </p>
         </Prose>
       ) : null}
@@ -65,7 +71,7 @@ export default function Receipt({
       <TestnetNote />
       <ReceiptShare {...props} />
       <Button variant="primary" block onClick={close}>
-        {KEEP_READING}
+        Keep reading
       </Button>
     </div>
   )

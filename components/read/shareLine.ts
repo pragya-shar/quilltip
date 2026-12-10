@@ -22,10 +22,6 @@ export type ShareLineProps = {
 }
 
 export const SHARE_LINE_TITLE = 'Share this line'
-export const SHARE_ARTICLE_TITLE = 'Share article'
-export const SHARE_NOW = 'Share now'
-export const KEEP_READING = 'Keep reading'
-export const LINK_COPIED = 'Link copied'
 
 export const SHARE_LINE_NOTE = 'The link opens the article at this line.'
 

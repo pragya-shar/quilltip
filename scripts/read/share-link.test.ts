@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { shareLink } from '../../system/shareLink'
+import { shareReceiptLink } from '../../components/read/sheets/shareReceiptLink'
 import { copyText } from '../../system/clipboard'
 import { showToast } from '../../system/toast'
 
@@ -17,7 +17,7 @@ afterEach(() => {
 test('sends the address and line text without a file', async () => {
   const share = vi.fn()
   vi.stubGlobal('navigator', { share, canShare: () => true })
-  await shareLink(url, { text })
+  await shareReceiptLink(url, { text })
   expect(share).toHaveBeenCalledWith({ url, text })
   expect(copyText).not.toHaveBeenCalled()
 })
@@ -25,7 +25,7 @@ test('sends the address and line text without a file', async () => {
 test('copies the address when system share is unavailable', async () => {
   vi.stubGlobal('navigator', {})
   vi.mocked(copyText).mockResolvedValue(true)
-  await shareLink(url)
+  await shareReceiptLink(url)
   expect(copyText).toHaveBeenCalledWith(url)
   expect(showToast).toHaveBeenCalledWith({ title: 'Link copied', tone: 'done' })
 })
@@ -37,7 +37,7 @@ test.each(['NotAllowedError', 'AbortError'])(
       share: vi.fn().mockRejectedValue(new DOMException('', name)),
     })
     const onRefused = vi.fn()
-    await shareLink(url, { onRefused })
+    await shareReceiptLink(url, { onRefused })
     expect(onRefused).toHaveBeenCalledTimes(name === 'AbortError' ? 0 : 1)
   }
 )

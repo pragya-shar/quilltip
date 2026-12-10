@@ -92,6 +92,12 @@ const nextConfig: NextConfig = {
     '/shelf': [
       '.next/server/app/(app)/(public)/[[]username]/[[]slug]/page_client-reference-manifest.js',
     ],
+    // The card loads Next's image renderer through Node.
+    '/p/*/card': [
+      './node_modules/next/og.js',
+      './node_modules/next/dist/server/og/image-response.js',
+      './node_modules/next/dist/compiled/@vercel/og/**/*',
+    ],
   },
   htmlLimitedBots: /.*/,
   // Playwright's default base URL is http://127.0.0.1:3100. `next dev` serves

@@ -5,7 +5,7 @@ import { ArticleView } from '@/components/read/ArticleView'
 import { loadArticle } from '@/components/read/loadArticle'
 import { toReadArticle } from '@/components/read/readModel'
 import { readNextBudget, readNextFor } from '@/components/read/readNext'
-import { cardField, PREVIEW_CARD_SIZE } from '@/components/read/shareCardModel'
+import { PREVIEW_CARD_SIZE } from '@/components/read/shareCardSize'
 import { articleTippable, publicTipTerms } from '@/components/read/tipState'
 import {
   articleParts,
@@ -144,10 +144,9 @@ export async function generateMetadata({
       url: `${url}/card`,
       ...PREVIEW_CARD_SIZE,
       alt:
-        (loaded.landing.kind === 'line' &&
-          cardField(loaded.landing.passage.text)) ||
-        cardField(article.title) ||
-        SITE_NAME,
+        loaded.landing.kind === 'line'
+          ? loaded.landing.passage.text
+          : article.title,
     },
   ]
   return {

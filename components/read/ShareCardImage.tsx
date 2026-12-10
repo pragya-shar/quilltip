@@ -1,16 +1,16 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { ImageResponse } from 'next/og'
+import type { ImageResponse } from 'next/og'
 import { shareCodeOfSegment, type ResolvedShare } from '@/lib/share/landing'
 import { readShare } from '@/lib/share/readShare'
 import {
   cardCredit,
   cardSizeStep,
-  PREVIEW_CARD_SIZE,
   cardTextRun,
   shareCardContent,
   wrapCardText,
 } from './shareCardModel'
+import { PREVIEW_CARD_SIZE } from './shareCardSize'
 
 const layout = {
   ...PREVIEW_CARD_SIZE,
@@ -132,7 +132,14 @@ export async function renderShareCard(
     fontSize: layout.byline,
     lineHeight: 1.32,
   } as const
-  return new ImageResponse(
+  // Keep the renderer's ESM bridge out of Turbopack, which otherwise adds
+  // an async-module runtime to every browser entry.
+  const { ImageResponse: NextImageResponse } = await import(
+    /* webpackIgnore: true */
+    /* turbopackIgnore: true */
+    'next/og.js'
+  )
+  return new NextImageResponse(
     <div
       style={{
         display: 'flex',

@@ -3,18 +3,18 @@
 import { useEffect, useRef, useState } from 'react'
 import { addressOnThisSite } from '@/lib/share/landing'
 import { Button } from '@/system/components/Button'
-import { shareLink } from '@/system/shareLink'
 import { showToast } from '@/system/toast'
 import type { ReceiptProps } from '../receipt'
 import {
-  LINK_COPIED,
-  SHARE_ARTICLE_TITLE,
   SHARE_LINE_NO_LINK,
-  SHARE_NOW,
   SHARE_LINE_TITLE,
   shareLineText,
 } from '../shareLine'
 import { useLineAddress } from '../useLineAddress'
+import { shareReceiptLink } from './shareReceiptLink'
+
+const SHARE_ARTICLE_TITLE = 'Share article'
+const SHARE_NOW = 'Share now'
 
 export function ReceiptShare({
   article,
@@ -45,9 +45,8 @@ export function ReceiptShare({
 
   const shareAt = (url: string) => {
     pending.current = true
-    return shareLink(url, {
+    return shareReceiptLink(url, {
       text: line ? shareLineText(line.text, article.writer.name) : undefined,
-      copiedTitle: LINK_COPIED,
       onRefused: (method) => {
         if (!mounted.current) return
         setAgain(true)
