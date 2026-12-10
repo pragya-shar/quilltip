@@ -143,10 +143,10 @@ export async function generateMetadata({
     {
       url: `${url}/card`,
       ...PREVIEW_CARD_SIZE,
-      alt:
-        loaded.landing.kind === 'line'
-          ? loaded.landing.passage.text
-          : article.title,
+      alt: (loaded.landing.kind === 'line'
+        ? loaded.landing.passage.text
+        : article.title
+      ).replace(/\p{Bidi_Control}/gu, ''),
     },
   ]
   return {

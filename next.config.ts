@@ -96,7 +96,11 @@ const nextConfig: NextConfig = {
     '/p/*/card': [
       './node_modules/next/og.js',
       './node_modules/next/dist/server/og/image-response.js',
-      './node_modules/next/dist/compiled/@vercel/og/**/*',
+      './node_modules/next/dist/compiled/@vercel/og/index.node.js',
+      './node_modules/next/dist/compiled/@vercel/og/resvg.wasm',
+      './node_modules/next/dist/compiled/@vercel/og/yoga.wasm',
+      './node_modules/next/dist/compiled/@vercel/og/Geist-Regular.ttf',
+      './node_modules/next/dist/compiled/@vercel/og/package.json',
     ],
   },
   htmlLimitedBots: /.*/,

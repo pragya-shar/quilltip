@@ -77,38 +77,36 @@ function localFont(name: string, bytes: Promise<Buffer>) {
   }))
 }
 
-let palette: Promise<Palette> | undefined
-let latin: ReturnType<typeof localFont> | undefined
-let extended: ReturnType<typeof localFont> | undefined
-let devanagari: ReturnType<typeof localFont> | undefined
-let emoji: ReturnType<typeof localFont> | undefined
-
-function cardFonts() {
-  const fonts = [
-    (latin ??= localFont(
-      'Literata',
-      readFile(join(process.cwd(), 'system/fonts/cards/literata.woff'))
-    )),
-  ]
-  fonts.push(
-    (extended ??= localFont(
-      'Literata Extended',
-      readFile(join(process.cwd(), 'system/fonts/cards/literata-extended.woff'))
-    )),
-    (devanagari ??= localFont(
-      'Noto Sans Devanagari',
-      readFile(join(process.cwd(), 'system/fonts/cards/noto-devanagari.woff'))
-    )),
-    (emoji ??= localFont(
-      'Noto Emoji',
-      readFile(join(process.cwd(), 'system/fonts/cards/noto-emoji.woff'))
-    ))
-  )
-  return Promise.all(fonts)
+function cacheRead<T>(read: () => Promise<T>) {
+  let pending: Promise<T> | undefined
+  return () =>
+    (pending ??= read().catch((error: unknown) => {
+      pending = undefined
+      throw error
+    }))
 }
 
-const fontFamily =
-  'Literata, Literata Extended, Noto Sans Devanagari, Noto Emoji'
+const readPalette = cacheRead(cardPalette)
+const readLatin = cacheRead(() =>
+  localFont(
+    'Literata',
+    readFile(join(process.cwd(), 'system/fonts/cards/literata.woff'))
+  )
+)
+const readExtended = cacheRead(() =>
+  localFont(
+    'Literata Extended',
+    readFile(join(process.cwd(), 'system/fonts/cards/literata-extended.woff'))
+  )
+)
+const readEmoji = cacheRead(() =>
+  localFont(
+    'Noto Emoji',
+    readFile(join(process.cwd(), 'system/fonts/cards/noto-emoji.woff'))
+  )
+)
+
+const fontFamily = 'Literata, Literata Extended, Noto Emoji'
 
 export async function renderShareCard(
   share: NonNullable<ResolvedShare>
@@ -122,8 +120,8 @@ export async function renderShareCard(
     ? wrapCardText(content.text, measure / fontSize, layout.lines[step])
     : ['Quilltip']
   const [colors, fonts] = await Promise.all([
-    (palette ??= cardPalette()),
-    cardFonts(),
+    readPalette(),
+    Promise.all([readLatin(), readExtended(), readEmoji()]),
   ])
   const credit = {
     maxWidth: measure,

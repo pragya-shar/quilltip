@@ -4,21 +4,30 @@ import advances from '@/system/fonts/cards/advances.json'
 const graphemes = new Intl.Segmenter()
 const glyphs: Record<string, readonly number[]> = advances
 const combiningMark = /\p{Mark}/u
+const pictographic = /\p{Extended_Pictographic}/u
+const unsupportedShape =
+  /[\p{Bidi_Control}\p{Script=Devanagari}\u200D\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u
 
-function width(text: string): number {
+function advance(segment: string): number {
+  if (pictographic.test(segment)) return glyphs[segment]?.[0] ?? 1300
   let units = 0
+  for (const char of segment)
+    units += glyphs[char]?.[0] ?? (combiningMark.test(char) ? 0 : 1000)
+  return units
+}
+
+function width(text: string, limit = Infinity): number {
+  let units = 0
+  const maxUnits = limit * 1000
   for (const { segment } of graphemes.segment(text)) {
-    if (/\p{Extended_Pictographic}/u.test(segment)) {
-      units += glyphs[segment]?.[0] ?? 1300
-      continue
-    }
-    for (const char of segment)
-      units += glyphs[char]?.[0] ?? (combiningMark.test(char) ? 0 : 1000)
+    units += advance(segment)
+    if (units > maxUnits) break
   }
   return units / 1000
 }
 
 export function cardSizeStep(text: string) {
+  if (text.length > 175) return 3
   // A line of wide capitals needs the same room as a longer line of prose.
   const length = Math.max(text.length, width(text) * 1.7)
   if (length <= 24) return 0
@@ -28,18 +37,27 @@ export function cardSizeStep(text: string) {
 }
 
 function fitEllipsis(text: string, measure: number, wholeWords: boolean) {
-  const last = Array.from(graphemes.segment(text), ({ segment }) => segment)
-  const clipped = width(text + '…') > measure
-  while (width(last.join('') + '…') > measure && last.length > 0) last.pop()
-  const kept = last.join('').trimEnd()
+  const available = measure * 1000 - advance('…')
+  let units = 0
+  let end = 0
+  for (const { segment, index } of graphemes.segment(text)) {
+    units += advance(segment)
+    if (units > available) break
+    end = index + segment.length
+  }
+  const kept = text.slice(0, end).trimEnd()
   const space = kept.lastIndexOf(' ')
   return (
-    (wholeWords && clipped && space > 0 ? kept.slice(0, space) : kept) + '…'
+    (wholeWords && end < text.length && space > 0
+      ? kept.slice(0, space)
+      : kept) + '…'
   )
 }
 
 export function cardCredit(text: string, measure: number): string {
-  return width(text) > measure ? fitEllipsis(text, measure, false) : text
+  return width(text, measure) > measure
+    ? fitEllipsis(text, measure, false)
+    : text
 }
 
 export function wrapCardText(text: string, measure: number, maxLines: number) {
@@ -48,7 +66,7 @@ export function wrapCardText(text: string, measure: number, maxLines: number) {
   let line = ''
   for (const word of words) {
     const candidate = line ? `${line} ${word}` : word
-    if (width(candidate) <= measure) {
+    if (width(candidate, measure) <= measure) {
       line = candidate
       continue
     }
@@ -61,16 +79,20 @@ export function wrapCardText(text: string, measure: number, maxLines: number) {
       line = ''
     }
     // Only an unbroken token can exceed the full measure on its own.
+    let units = 0
     for (const { segment } of graphemes.segment(word)) {
-      if (width(line + segment) > measure && line) {
+      const segmentUnits = advance(segment)
+      if (units + segmentUnits > measure * 1000 && line) {
         if (lines.length === maxLines - 1) {
           lines.push(fitEllipsis(line, measure, false))
           return lines
         }
         lines.push(line)
         line = ''
+        units = 0
       }
       line += segment
+      units += segmentUnits
     }
   }
   if (line) lines.push(line)
@@ -89,16 +111,15 @@ export function wrapCardText(text: string, measure: number, maxLines: number) {
   return lines
 }
 
-/** These four faces cover no right-to-left scripts. Also reject explicit
- * bidi controls, which can reverse otherwise covered left-to-right text. */
 export function cardField(text: string): string | null {
-  if (/\p{Bidi_Control}/u.test(text)) return null
   const value = text.normalize('NFC').trim().replace(/\s+/gu, ' ')
+  // The renderer cannot shape Devanagari or combine these emoji sequences.
+  if (unsupportedShape.test(value)) return null
   for (const { segment } of graphemes.segment(value)) {
     const characters = Array.from(segment)
     const coverage = glyphs[characters[0]!]?.[1] ?? 0
     // The renderer chooses the first face for the first character of a
-    // grapheme. Check that face can also draw the marks or joiners after it.
+    // grapheme. Check that face can also draw the marks after it.
     const face = coverage & -coverage
     if (!face || characters.some((char) => !((glyphs[char]?.[1] ?? 0) & face)))
       return null

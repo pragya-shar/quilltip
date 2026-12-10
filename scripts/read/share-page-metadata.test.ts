@@ -89,6 +89,21 @@ describe("a shared line's link preview", () => {
     expect(m.description).toBe('A ledger of small gifts.')
   })
 
+  it.each(['exact', 'changed'] as const)(
+    'strips directional controls from the %s card alt text',
+    async (status) => {
+      const share = shareOf(status)
+      if (share.resolved.passage)
+        share.resolved.passage.text = `\u202e${LINE}\u202c`
+      read.share = share
+      read.article = { ...ARTICLE, title: 'The \u2067ledger\u2069' }
+      const m = await meta()
+      const image = { alt: status === 'exact' ? LINE : 'The ledger' }
+      expect(m.openGraph?.images).toMatchObject([image])
+      expect(m.twitter?.images).toMatchObject([image])
+    }
+  )
+
   it('is a not-found page for no share, and for an article that is not the share’s', async () => {
     read.share = { kind: 'missing' }
     expect((await meta()).title).toBe('Page not found')

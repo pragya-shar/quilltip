@@ -30,6 +30,16 @@ test('copies the address when system share is unavailable', async () => {
   expect(showToast).toHaveBeenCalledWith({ title: 'Link copied', tone: 'done' })
 })
 
+test('reports a refused copy without showing a success toast', async () => {
+  vi.stubGlobal('navigator', {})
+  vi.mocked(copyText).mockResolvedValue(false)
+  const onRefused = vi.fn()
+  await shareReceiptLink(url, { onRefused })
+  expect(copyText).toHaveBeenCalledWith(url)
+  expect(onRefused).toHaveBeenCalledExactlyOnceWith('copy')
+  expect(showToast).not.toHaveBeenCalled()
+})
+
 test.each(['NotAllowedError', 'AbortError'])(
   '%s only offers a retry when the system refused the share',
   async (name) => {

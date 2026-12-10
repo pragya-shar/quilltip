@@ -52,6 +52,7 @@ test('a changed share leads with the title and has no marker or repeated title',
 })
 
 const unsupported = [
+  ['Devanagari', 'नदी के किनारे 🌿 हिंदी में लिखी पंक्ति'],
   ['Arabic', 'تغيّر لون النهر عند الفجر.'],
   ['Hebrew', 'הנהר שינה את צבעו עם שחר.'],
   ['Chinese', '清晨，河水变了颜色。'],
@@ -113,10 +114,74 @@ test('checks credits separately and rejects directional controls', () => {
   })
 })
 
-test('keeps covered Devanagari and emoji', () => {
-  const line = 'नदी के किनारे 🌿'
+test.each([
+  ['family joined with zero-width joiners', '👩‍👩‍👧‍👦'],
+  ['heart on fire', '❤️‍🔥'],
+  ['skin-tone modifier', '👍🏽'],
+  ['regional-indicator flag', '🇮🇳'],
+  ['lone regional indicator', '🇮'],
+  [
+    'tag flag',
+    '\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}',
+  ],
+])('falls back to the title for a %s', (_, emoji) => {
+  expect(shareCardContent(share(`The river ${emoji}`, 'The River'))).toEqual({
+    text: 'The River',
+    marked: false,
+    writer: 'Yasmin Patel',
+    title: null,
+  })
+})
+
+test('shows the wordmark when the title also needs unsupported shaping', () => {
+  expect(shareCardContent(share('क्षत्रिय श्री प्रेम', 'नदी का गीत'))).toEqual({
+    text: null,
+    marked: false,
+    writer: null,
+    title: null,
+  })
+})
+
+test('keeps an individual covered emoji', () => {
+  const line = 'On the banks of the river 🌿'
   expect(shareCardContent(share(line, 'The River')).text).toBe(line)
 })
+
+test.each(['line', 'title', 'writer name'] as const)(
+  'fits a 20,000-character %s in under 50 ms',
+  (field) => {
+    const measure = 40
+    const maxLines = 7
+    const text = 'M'.repeat(20_000)
+    // Four characters per em is more than enough of this input to fill the
+    // measured space, even at the maximum number of lines.
+    const bounded = text.slice(
+      0,
+      measure * 4 * (field === 'line' ? maxLines : 1)
+    )
+    function visible(value: string) {
+      const content = shareCardContent(
+        share(
+          field === 'line' ? value : 'The river rose.',
+          field === 'title' ? value : 'The River',
+          field === 'writer name' ? value : 'Yasmin Patel'
+        )
+      )
+      if (field === 'line')
+        return wrapCardText(content.text!, measure, maxLines)
+      return cardCredit(
+        field === 'title' ? content.title! : content.writer!,
+        measure
+      )
+    }
+    const expected = visible(bounded)
+    const start = performance.now()
+    const actual = visible(text)
+    expect(performance.now() - start).toBeLessThan(50)
+    expect(actual).toEqual(expected)
+    expect(actual.at(-1)).toMatch(/…$/u)
+  }
+)
 
 test('uses single spaces throughout a line and a credit', () => {
   const content = shareCardContent(
