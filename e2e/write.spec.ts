@@ -3780,6 +3780,12 @@ test.describe('a newcomer publishes with one press', () => {
     })
     return (name: string) => reads.filter((n) => n === name).length
   }
+  /** The account's own queries: its user, its wallet link, its passkey. */
+  const OWN_READS = [
+    'users:getCurrentUser',
+    'walletLink:getMyWalletLink',
+    'passkeys:myPasskey',
+  ]
 
   test('from signed out: name and link, one press, an account made, Published', async ({
     page,
@@ -3794,9 +3800,11 @@ test.describe('a newcomer publishes with one press', () => {
     await sheet.getByLabel('Name').fill('Noor Haddad')
     await expect(sheet.getByLabel('Your link')).toHaveValue('noor_haddad')
     await expect(sheet.getByText('That link is free.')).toBeVisible()
-    // Signed out, the sheet reads no account: there is none to read, and a
-    // read that fails would stop the sheet.
-    expect(reads('users:getCurrentUser')).toBe(0)
+    // Signed out, the sheet reads nothing of an account: there is none to
+    // read, and a read that fails would stop the sheet.
+    expect(OWN_READS.map((name) => [name, reads(name)])).toEqual(
+      OWN_READS.map((name) => [name, 0])
+    )
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     // The press goes with the intent: the name and the link.
     expect(
@@ -3826,7 +3834,7 @@ test.describe('a newcomer publishes with one press', () => {
     expect(await publishes()).toBe(1)
     expect((await account()).articles[0]!.published).toBe(true)
     // Signed up, the sheet reads the account it made.
-    expect(reads('users:getCurrentUser')).toBeGreaterThan(0)
+    for (const name of OWN_READS) expect(reads(name), name).toBeGreaterThan(0)
     const me = (await users()).find((u) => u._id === 'u5')!
     expect(me.name).toBe('Noor Haddad')
     expect(me.username).toBe('noor_haddad')
