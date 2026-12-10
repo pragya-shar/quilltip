@@ -60,6 +60,7 @@ import { RENEW_EVERY_MS, renewPracticeKeyQuietly } from '@/shell/firstTipBar'
 import { giftMark } from '@/components/newcomer/giftMark'
 import { sheetStack } from '@/shell/sheetStack'
 import { dismissToast, toastStore } from '@/system/toast'
+import { EARLY_PRESS_LIMIT_MS } from '@/hooks/read/useEarlyPress'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -120,6 +121,8 @@ function controller(over: Partial<TipController> = {}): TipController {
 
 type Account = {
   passkey: boolean | null
+  /** The kind still not known past its wait (`LiveTip`). */
+  kindLate?: boolean
   practiceCents: number | null
   deviceKind?: BalanceView['deviceKind']
 }
@@ -157,7 +160,7 @@ function live(
     keyHold,
     keyCause: null,
     setUp: setUpOf(balance.deviceKind),
-    devicePress: devicePressOf(balance, account.passkey),
+    devicePress: devicePressOf(balance, account.passkey, account.kindLate),
   }
 }
 
@@ -864,5 +867,88 @@ describe('a press and the quiet renewal keep out each other', () => {
       during: { held: true, waiting: 1 },
       after: false,
     })
+  })
+})
+
+describe('the reader who pressed, and the words at the end', () => {
+  const MISSED = 'Nothing was sent. Tap to tip again.'
+  const line = () =>
+    host.querySelector('[data-when="held"] .qt-read__dock-line')
+
+  it('another reader signs in while the key step’s code loads: no key request for them, no tip, and the bar says nothing was sent', async () => {
+    const tip = controller()
+    render({ live: live(tip) })
+    await flush()
+    const target = button(/^Tip this line/)
+    expect(target, host.innerHTML).toBeDefined()
+    act(() => target!.click())
+    act(() => paymentsStore.setSession('reader-2|s9'))
+    await flush()
+    expect({
+      asks: keys.asks,
+      phase: firstTip.get().phase,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      sheets: opened.map((o) => o.id),
+      said: said(),
+    }).toEqual({ asks: 0, phase: 'idle', tips: 0, sheets: [], said: MISSED })
+  })
+
+  it('the account’s kind never comes: no "tap again" with no button, then the plain unavailable line, and the button once the kind is known', async () => {
+    render({ live: null })
+    await flush()
+    await firstPaintPress()
+    const tip = controller()
+    render({ live: live(tip, { ...RENEWING, passkey: null }) })
+    await flush()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(EARLY_PRESS_LIMIT_MS + 100)
+    })
+    await flush()
+    const pastLimit = {
+      said: said(),
+      buttons: host.querySelectorAll('[data-when="held"] button').length,
+    }
+    render({ live: live(tip, { ...RENEWING, passkey: null, kindLate: true }) })
+    await flush()
+    const late = {
+      words: heldText(),
+      busy: line()?.getAttribute('aria-busy') ?? null,
+      buttons: host.querySelectorAll('[data-when="held"] button').length,
+    }
+    render({ live: live(tip, RENEWING) })
+    await flush()
+    expect({
+      pastLimit,
+      late,
+      button: Boolean(button(/^Tip this line \$1$/)),
+      asks: keys.asks,
+      sheets: opened.map((o) => o.id),
+      tips: vi.mocked(tip.tip).mock.calls.length,
+    }).toEqual({
+      pastLimit: { said: '', buttons: 0 },
+      late: {
+        words: 'Tipping is not available now',
+        busy: 'false',
+        buttons: 0,
+      },
+      button: true,
+      asks: 0,
+      sheets: [],
+      tips: 0,
+    })
+  })
+
+  it('no answer for the key: the bar says nothing was sent, and the button is back', async () => {
+    const tip = controller()
+    render({ live: live(tip) })
+    await flush()
+    await press(/^Tip this line/)
+    await answerKey({ ok: false, reason: 'network' })
+    expect({
+      said: said(),
+      usable: Boolean(button(/^Tip this line \$1$/)),
+      sheets: opened.map((o) => o.id),
+      tips: vi.mocked(tip.tip).mock.calls.length,
+    }).toEqual({ said: MISSED, usable: true, sheets: [], tips: 0 })
   })
 })

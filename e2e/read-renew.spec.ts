@@ -123,7 +123,7 @@ test('two tabs press at once: one asks for the key; the other asks nothing, send
   }).toEqual({ asks: 1, otherAsks: 0, tips: 1 })
 })
 
-test('no answer for the key: no tip, no sheet, and the button back for the next press', async ({
+test('no answer for the key: no tip, no sheet, the bar says nothing was sent, and the button back for the next press', async ({
   page,
 }) => {
   await open(page, `${RENEWING}&renew=network`)
@@ -132,6 +132,15 @@ test('no answer for the key: no tip, no sheet, and the button back for the next 
   await expect(dockButton(page, 'Tip Tomás $1')).toBeVisible({
     timeout: 10_000,
   })
+  // Shown above the button, and said once.
+  await expect(
+    page
+      .locator('.qt-read__peek-words')
+      .filter({ hasText: 'Nothing was sent. Tap to tip again.' })
+  ).toBeVisible()
+  await expect(page.locator('.qt-read__said')).toHaveText(
+    'Nothing was sent. Tap to tip again.'
+  )
   await expect(page.getByRole('dialog')).toHaveCount(0)
   expect({ asks: await keyAsks(page), tips: await accepted(page) }).toEqual({
     asks: 1,

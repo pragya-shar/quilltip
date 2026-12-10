@@ -285,16 +285,22 @@ export async function tipFromPracticeHere(
     })
     return
   }
-  firstTipWriter.set({ phase: 'refused', id, articleId: intent.articleId })
   // The practice money is spent, or today's is out: the first tip's
   // refusal, with its way on (Add money, or later). No answer: the bar
-  // says the tip was not sent, and the next press asks again.
+  // says nothing was sent (`notSent`, at the key step), and the next press
+  // asks again.
   const reason: GiftRefusal =
     answer.ok === 'none'
       ? 'run-out'
       : answer.ok === false
         ? answer.reason
         : 'network'
+  firstTipWriter.set({
+    phase: 'refused',
+    id,
+    articleId: intent.articleId,
+    ...(reason === 'network' ? { notSent: true, atKey: true } : {}),
+  })
   // 'sign-in-again' (a key past its renewal window, or a new phone on an
   // older session): the sheet asks for the account's own passkey once,
   // then this phone's key (flow.refusedHere).

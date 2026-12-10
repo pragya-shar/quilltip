@@ -1,6 +1,10 @@
 import type { BalanceView, Money } from '@/lib/payments/types'
 import { ADD_MONEY_LATER, dockAddMoney } from '@/lib/pocket/addMoneyWay'
 
+/** The account's kind not known in time: the tip bar's own words for
+ * tipping that is not available. */
+export const KIND_NOT_KNOWN = 'Tipping is not available now'
+
 /**
  * When a tip press sends from practice money through this phone's key step
  * (`tipFromPracticeHere`, shell/firstTipBar.ts) instead of a set-up: the
@@ -37,8 +41,9 @@ export function sendsFromPracticeHere(press: {
  * in the button's place, the add-money line the dock already shows for this
  * account. Null for any other account: the set-up, as before. An empty
  * line while the account's kind is not known: no set-up a passkey account
- * may not have, and a press waits. A key turned off here (`revoked`) is
- * never made again by a press.
+ * may not have, and a press waits; still not known past its limit
+ * (`kindLate`), the plain words that tipping is not available now. A key
+ * turned off here (`revoked`) is never made again by a press.
  */
 export const devicePressOf =
   (
@@ -51,10 +56,11 @@ export const devicePressOf =
       | 'holds'
       | 'available'
     >,
-    passkey: boolean | null
+    passkey: boolean | null,
+    kindLate = false
   ) =>
   (amount: Money | null): true | string | null => {
-    if (passkey === null) return ''
+    if (passkey === null) return kindLate ? KIND_NOT_KNOWN : ''
     if (passkey !== true) return null
     if (
       amount &&

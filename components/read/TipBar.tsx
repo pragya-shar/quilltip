@@ -711,6 +711,9 @@ export function TipBar({
     // (or, if its code does not load, sign-in) answers.
     const release =
       (FIRST_TIP && kind === 'tip' && newcomer?.hold(opener)) || (() => {})
+    // The reader at the press: the key step starts only for them.
+    paymentsStore.readSession()
+    const pair = paymentsStore.get().session
     void intents().then(
       ({ tipIntent, keepIntent, saveIntent }) => {
         const ceiling =
@@ -770,7 +773,7 @@ export function TipBar({
             article.title,
             toSignIn,
             release,
-            here ? 'here' : Boolean(unasked)
+            here ? { pair } : Boolean(unasked)
           )
         )
           return
@@ -813,7 +816,7 @@ export function TipBar({
     // nothing is sent, and the bar says so. A press that waited sends
     // only the amount and the line it stated: else nothing is sent, and
     // the bar says so.
-    const way = FIRST_TIP && live?.devicePress?.(amount)
+    const way = deviceWay
     if (
       stated &&
       (way === '' ||
@@ -975,6 +978,13 @@ export function TipBar({
     balance?.limits?.defaultTip ??
     firstPaint.offer?.amount ??
     null
+  // What a press on the device's button does (`devicePressOf`): true, the
+  // key step; a line in the button's place ('' while the kind is not
+  // known); null, the set-up.
+  const deviceWay =
+    FIRST_TIP &&
+    tip.unavailable === 'device' &&
+    live?.devicePress?.(deviceAmount)
   /** The choices for a browser that cannot hold a protected key. */
   const openNoKeyChoices = () => {
     // A balance above $0, or one whose figure is not read: the balance
@@ -1065,7 +1075,7 @@ export function TipBar({
     // finish; the words change only when the answer is "no".
     const amount = deviceAmount
     const cannot = live?.keyHold === 'no'
-    const way = FIRST_TIP && live?.devicePress?.(amount)
+    const way = deviceWay
     held =
       typeof way == 'string' ? (
         // While the account's kind is not known (''), an empty line, as
@@ -1227,7 +1237,7 @@ export function TipBar({
     if (tip.unavailable === 'device' && !newTipsOff && !signedOut && !closed) {
       // The account's kind not known yet: the press keeps waiting (up to
       // the early-press limit), never the set-up of another kind.
-      if (FIRST_TIP && live.devicePress?.(deviceAmount) === '') return
+      if (deviceWay === '') return
       paymentsStore.readSession()
       const recorded = early.take(paymentsStore.get().session)
       if (!recorded) return
@@ -1343,9 +1353,13 @@ export function TipBar({
     if (taken) button.setAttribute('aria-busy', 'true')
     else button.removeAttribute('aria-busy')
   }, [taken])
-  // A press that was not sent is said once, in a region mounted empty.
+  // A press that was not sent is said once, in a region mounted empty,
+  // and only with a button that can take the next tap: in a line's place
+  // (`deviceWay`), nothing.
   useEffect(() => {
-    setSaid(early.missed ? MISSED_SAID : '')
+    setSaid(early.missed && typeof deviceWay != 'string' ? MISSED_SAID : '')
+    // Once per miss.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [early.missed])
   // The price pause met at a press: that press's refusal gives way to the
   // pause's own words (nothing sent, not charged), said once.

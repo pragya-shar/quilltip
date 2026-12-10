@@ -14,6 +14,7 @@ import {
   type UnavailableReason,
 } from '@/hooks/read/payments'
 import { targetKey } from '@/lib/payments/target'
+import { TAP_WAIT_MS } from '@/lib/payments/store'
 import { usePasskeyAccount } from '@/hooks/profile/usePasskeyAccount'
 import { dockAddMoney, type DockAddMoney } from '@/lib/pocket/addMoneyWay'
 import { devicePressOf } from './practicePress'
@@ -126,6 +127,16 @@ const short = (amount: Money): Money => ({
 export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   const balance = useBalance()
   const passkey = usePasskeyAccount()
+  // The account's kind with no answer within a press's own wait: the bar
+  // says plainly that tipping is not available now, never a busy line
+  // without end (`devicePressOf`).
+  const [kindLate, setKindLate] = useState(false)
+  useEffect(() => {
+    setKindLate(false)
+    if (passkey !== null) return
+    const late = setTimeout(setKindLate, TAP_WAIT_MS, true)
+    return () => clearTimeout(late)
+  }, [passkey])
   const target = useMemo<TipTarget>(
     () =>
       // The island loads this only for a valid article id.
@@ -224,9 +235,9 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       earlier: earlierWords,
       sent: (amount, writer) => sentWords(short(amount), writer),
       setUp: setUpOf(balance.deviceKind),
-      devicePress: devicePressOf(balance, passkey),
+      devicePress: devicePressOf(balance, passkey, kindLate),
     })
-  }, [tip, balance, outcome, shownHold, keyCause, passkey, onLive])
+  }, [tip, balance, outcome, shownHold, keyCause, passkey, kindLate, onLive])
   useEffect(() => () => onLive(null), [onLive])
   return null
 }
