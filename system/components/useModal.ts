@@ -181,9 +181,14 @@ export function useModal(
     // (system/components/modalViewport.ts), loaded when a modal opens.
     let unfit: (() => void) | undefined
     let gone = false
-    void import('./modalViewport').then(({ fitToViewport }) => {
-      if (!gone) unfit = fitToViewport(dialog)
-    })
+    // Its code not arriving leaves the modal unfitted, never a page error;
+    // the next modal loads it afresh.
+    import('./modalViewport').then(
+      ({ fitToViewport }) => {
+        if (!gone) unfit = fitToViewport(dialog)
+      },
+      () => {}
+    )
     dialog.addEventListener('cancel', onCancel)
     dialog.addEventListener('keydown', onKey)
     return () => {

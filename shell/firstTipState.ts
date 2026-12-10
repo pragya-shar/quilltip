@@ -64,6 +64,10 @@ export type FirstTipState =
       id: string
       articleId: string
       notSent?: true
+      /** Ended at this phone's key step for a signed-in reader's press (no
+       * answer): said as nothing sent, with the button back for the next
+       * tap. */
+      atKey?: true
       /** Said as "You were not charged.", never "Your account is ready.":
        * ended while the account was still opening (whether it opened is
        * not known), or by tipping going off before the tip was taken. */

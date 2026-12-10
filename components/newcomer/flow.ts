@@ -16,6 +16,7 @@ import {
   type Prepared,
 } from './services'
 import { giftMark } from './giftMark'
+import { FLOW_LIMIT_MS } from './flowLimit'
 import { words, type Refusal } from './words'
 
 export type TipIntent = Extract<SignInIntent, { kind: 'tip' }>
@@ -140,11 +141,7 @@ type Deps = {
   sessionUser?: () => string | null
 }
 
-/** The wait in which a first tip's account and gift usually answer. Past
- * it nothing ends on a guess: an answer that may still land keeps the
- * attempt, the bar says "Still sending", and the grant is asked again
- * less often. */
-export const FLOW_LIMIT_MS = 30_000
+export { FLOW_LIMIT_MS }
 
 /** How often a sent, unconfirmed grant is asked again. */
 export const PENDING_RETRY_MS = 3_000

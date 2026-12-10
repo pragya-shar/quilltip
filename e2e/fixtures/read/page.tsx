@@ -18,6 +18,7 @@ import { ARTICLE } from './article'
 import { fakeRuntime, useFakeBalanceReading } from './payments'
 import { useFixtureTippedLines } from './tippedLines'
 import { firstTipWriter } from '../../../shell/firstTip'
+import './practiceKey'
 
 // The article view inside the real application shell, with no backend: the
 // body HTML is rendered by the fixture server with the server renderer and

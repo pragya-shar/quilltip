@@ -29,6 +29,7 @@ export const sheets: SheetDeclarations = {
   },
   'pocket-receipt': {
     title: 'Receipt',
+    afterSend: true,
     load: () => import('@/components/pocket/sheets/Receipt'),
   },
 }

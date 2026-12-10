@@ -334,16 +334,19 @@ function deviceOf(): Partial<
 }
 
 /** `holds=practice`: only practice money: all of it tipped, or (with
- * `pay=needs-funds`) a few cents of it left. */
+ * `pay=needs-funds`) a few cents of it left. `practiceKey=none`: this phone
+ * holds no live key for it; `practiceLeft=<cents>`: what is left of it. */
 const holds = params.get('holds') === 'practice' ? 'practice' : null
+const practiceLeft = params.get('practiceLeft')
 const practiceOf = (left: Money = money(0)): Partial<BalanceView> =>
   holds
     ? {
         holds,
-        practiceLeft: left,
+        practiceLeft:
+          practiceLeft === null ? left : money(Number(practiceLeft)),
         practice: {
           started: true,
-          keyHere: true,
+          keyHere: params.get('practiceKey') !== 'none',
           grantsOn: true,
           grantWaiting: false,
         },

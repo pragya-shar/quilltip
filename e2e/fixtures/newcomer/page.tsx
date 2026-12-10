@@ -23,6 +23,7 @@ import {
 // (the caption hides its figure until the first tip settles, as the
 // shell's balance does)
 import { tipIntent } from '../../../lib/auth/intent'
+import { sendsFromPracticeHere } from '../../../components/read/practicePress'
 import { installNewcomerServices } from '../../../components/newcomer/services'
 import { Heading } from '../../../system/components/Heading'
 import { PassageMark } from '../../../system/components/PassageMark'
@@ -257,16 +258,24 @@ function Article() {
       })
     // Signed in, practice money covers the press, and this phone has no
     // live key for it (a new phone, or one that ended before the quiet
-    // renewal): its key with no prompt; this press sends.
+    // renewal): its key with no prompt; this press sends. The article
+    // dock's own rule.
+    // False from the step (a first tip under way here): nothing more for
+    // this press, never a direct send.
     const built = intentFor()
     if (
       built &&
-      signedIn &&
-      s.giftKey !== 'ready' &&
-      s.balanceCents >= value.cents &&
+      sendsFromPracticeHere({
+        signedIn,
+        started: s.giftStarted,
+        keyHere: s.giftKey === 'ready',
+        practiceCents: s.balanceCents,
+        cents: value.cents,
+      })
+    ) {
       tipFromPracticeHere(built)
-    )
       return
+    }
     // Signed in, and this account's practice money never started: the
     // same start as a newcomer's, with no passkey.
     if (

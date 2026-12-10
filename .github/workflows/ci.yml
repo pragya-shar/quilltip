@@ -770,12 +770,15 @@ jobs:
           "$RUNNER_TEMP/auth-e2e-failure-notes"
           "$RUNNER_TEMP/auth-e2e-secrets.json"
 
-      # The page as each failed test left it (a text snapshot, no trace).
+      # The page as each failed test left it (a text snapshot), and its
+      # trace, both as the step above copied them.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() && steps.scrub.outcome == 'success'
         with:
           name: local-auth-failures
-          path: ${{ runner.temp }}/auth-e2e-failure-notes/**/error-context.md
+          path: |
+            ${{ runner.temp }}/auth-e2e-failure-notes/**/error-context.md
+            ${{ runner.temp }}/auth-e2e-failure-notes/**/trace.zip
           if-no-files-found: ignore
           retention-days: 3
 
@@ -828,7 +831,9 @@ jobs:
         if: failure() && steps.scrub.outcome == 'success'
         with:
           name: local-auth-webkit-failures
-          path: ${{ runner.temp }}/auth-e2e-failure-notes/**/error-context.md
+          path: |
+            ${{ runner.temp }}/auth-e2e-failure-notes/**/error-context.md
+            ${{ runner.temp }}/auth-e2e-failure-notes/**/trace.zip
           if-no-files-found: ignore
           retention-days: 3
 

@@ -11,6 +11,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LiveTipProps, LiveTipValue } from '@/components/read/LiveTip'
+import { setUpOf } from '@/components/read/setUpWords'
 import type { TipController } from '@/hooks/read/payments'
 import { formatMoney } from '@/lib/payments/money'
 
@@ -130,6 +131,7 @@ vi.mock('@/components/read/liveTipLoader', async () => {
         outcome: null,
         keyHold: world.device[article.id] ?? 'yes',
         keyCause: null,
+        setUp: setUpOf(null),
       }
       onLive(value)
       return () => onLive(null)

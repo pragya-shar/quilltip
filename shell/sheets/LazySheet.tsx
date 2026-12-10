@@ -1,6 +1,13 @@
 'use client'
 
-import { Suspense, useLayoutEffect, useMemo, useState } from 'react'
+import {
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { Sheet } from '@/system/components/Sheet'
 import { Skeleton } from '@/system/components/Skeleton'
 import { declaredSheet } from '.'
@@ -10,7 +17,7 @@ import {
   loadedSheetBody,
   preloadSheet,
 } from './loadSheet'
-import { SheetLoadBoundary } from './SheetLoadBoundary'
+import { BodyCommitted, SheetLoadBoundary } from './SheetLoadBoundary'
 import {
   FIRST_OPEN_WAIT_MS,
   holdPressedLook,
@@ -40,6 +47,19 @@ export function LazySheet({
   props: unknown
 }) {
   const [attempt, setAttempt] = useState(0)
+  // Whether this attempt's body has been on screen: before that, it can
+  // have sent nothing (SheetLoadBoundary says so only then).
+  const committed = useRef(false)
+  // The code did not arrive: forgotten when the sheet closes, so the next
+  // open loads afresh. One try by itself per open.
+  const loadFailed = useRef(false)
+  const retried = useRef(false)
+  useEffect(
+    () => () => {
+      if (loadFailed.current) forgetSheet(id)
+    },
+    [id]
+  )
   const [waited, setWaited] = useState(() => Boolean(loadedSheetBody(id)))
   // Before the next paint, so no frame shows neither the press nor the
   // sheet.
@@ -93,8 +113,19 @@ export function LazySheet({
       {Body ? (
         <SheetLoadBoundary
           key={attempt}
+          sheet={id}
+          afterSend={declaration.afterSend}
+          bodyCommitted={() => committed.current}
+          // A body whose code arrived is in `loaded` before React draws it.
+          loadFailed={() => !loadedSheetBody(id)}
+          onLoadFailed={() => {
+            loadFailed.current = true
+          }}
+          retryOnce={() => !retried.current && (retried.current = true)}
           onRetry={() => {
             forgetSheet(id)
+            committed.current = false
+            loadFailed.current = false
             setAttempt((n) => n + 1)
           }}
         >
@@ -112,6 +143,11 @@ export function LazySheet({
             }
           >
             <Body props={props} close={onClose} />
+            <BodyCommitted
+              onCommit={() => {
+                committed.current = true
+              }}
+            />
           </Suspense>
         </SheetLoadBoundary>
       ) : null}
