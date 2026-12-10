@@ -7,8 +7,11 @@ import { noteLeaving } from '@/shell/address'
 
 type AppLinkProps = Omit<ComponentProps<typeof Link>, 'href' | 'prefetch'> & {
   href: string
-  /** false: never prefetch. Without it, the shell's rule decides. */
-  prefetch?: false
+  /** false: never prefetch. true: the whole page ahead, where the shell's
+   * rule allows a prefetch at all (a page with no loading state, such as
+   * Search, otherwise waits for the server on the press). Without it, the
+   * shell's rule decides. */
+  prefetch?: boolean
 }
 
 /**
@@ -80,7 +83,7 @@ export function AppLink({
         // (shell/address.ts).
         if (!prevented) noteLeaving(href)
       }}
-      prefetch={policy === 'default' ? undefined : false}
+      prefetch={policy === 'default' ? prefetch || undefined : false}
       onPointerEnter={onPointerEnter}
       onTouchStart={onTouchStart}
       onFocus={onFocus}

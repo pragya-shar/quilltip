@@ -61,7 +61,14 @@ export function TodayView({
                   href="/you"
                   className="qt-today__you"
                 />
-                <IconButton icon={SearchIcon} label="Search" href="/search" />
+                {/* Search has no loading state: loaded ahead, it opens at
+                    once on the press, not after a server render. */}
+                <IconButton
+                  icon={SearchIcon}
+                  label="Search"
+                  href="/search"
+                  prefetch
+                />
               </div>
             </div>
             <p className="qt-today__intro">

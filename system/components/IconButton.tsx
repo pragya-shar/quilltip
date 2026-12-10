@@ -32,6 +32,8 @@ type AsButton = Common &
 
 type AsLink = Common & {
   href: string
+  /** As AppLink's: true loads the whole page ahead. */
+  prefetch?: boolean
   onClick?: () => void
   unavailable?: undefined
 }
@@ -60,7 +62,13 @@ export function IconButton(props: IconButtonProps) {
   const glyph = loading ? <Spinner /> : <Icon icon={icon} size={24} />
   if (props.href !== undefined) {
     return (
-      <Link href={props.href} onClick={props.onClick} ref={ref} {...data}>
+      <Link
+        href={props.href}
+        prefetch={props.prefetch}
+        onClick={props.onClick}
+        ref={ref}
+        {...data}
+      >
         {glyph}
       </Link>
     )

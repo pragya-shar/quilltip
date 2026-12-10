@@ -52,6 +52,7 @@ export function SearchForm({
           autoCorrect="off"
           spellCheck={false}
           enterKeyHint="search"
+          onBlur={(event) => showAfterKeyboard(event.currentTarget.form)}
         />
       </label>
       {text ? (
@@ -64,4 +65,28 @@ export function SearchForm({
       ) : null}
     </Form>
   )
+}
+
+/**
+ * After the keyboard closes, iOS leaves the page where it scrolled to show
+ * the field. On a short screen (a phone on its side) that is above the
+ * back row, out of view; the field comes back into view, under the row.
+ */
+function showAfterKeyboard(form: HTMLFormElement | null) {
+  const viewport = window.visualViewport
+  if (!form || !viewport) return
+  const check = () => {
+    viewport.removeEventListener('resize', check)
+    clearTimeout(late)
+    requestAnimationFrame(() => {
+      if (form.contains(document.activeElement)) return
+      const clear = parseFloat(
+        getComputedStyle(document.documentElement).scrollPaddingTop
+      )
+      if (form.getBoundingClientRect().top < (clear || 0))
+        form.scrollIntoView({ block: 'start' })
+    })
+  }
+  viewport.addEventListener('resize', check)
+  const late = setTimeout(check, 600)
 }
