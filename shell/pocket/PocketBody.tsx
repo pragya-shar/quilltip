@@ -1,9 +1,9 @@
 'use client'
 
-import { Suspense, useState } from 'react'
+import { Suspense, useMemo, useRef, useState } from 'react'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
-import { SheetLoadBoundary } from '../sheets/SheetLoadBoundary'
-import { forgetPocket, lazyPocketContent } from './loadPocket'
+import { BodyCommitted, SheetLoadBoundary } from '../sheets/SheetLoadBoundary'
+import { forgetPocket, lazyPocketContent, preloadPocket } from './loadPocket'
 
 /**
  * The balance's content inside the sheet or the panel: a figure-shaped
@@ -12,12 +12,32 @@ import { forgetPocket, lazyPocketContent } from './loadPocket'
  */
 export function PocketBody() {
   const [attempt, setAttempt] = useState(0)
+  const committed = useRef(false)
+  const retried = useRef(false)
+  // Whether this attempt's code arrived: told by the same load the content
+  // waits on, before React draws it. (A failed load forgets itself.)
+  const arrived = useRef(false)
+  useMemo(() => {
+    void attempt
+    arrived.current = false
+    preloadPocket().then(
+      () => {
+        arrived.current = true
+      },
+      () => {}
+    )
+  }, [attempt])
   const Content = lazyPocketContent()
   return (
     <SheetLoadBoundary
       key={attempt}
+      sheet="pocket"
+      bodyCommitted={() => committed.current}
+      loadFailed={() => !arrived.current}
+      retryOnce={() => !retried.current && (retried.current = true)}
       onRetry={() => {
         forgetPocket()
+        committed.current = false
         setAttempt((n) => n + 1)
       }}
     >
@@ -29,6 +49,11 @@ export function PocketBody() {
         }
       >
         <Content />
+        <BodyCommitted
+          onCommit={() => {
+            committed.current = true
+          }}
+        />
       </Suspense>
     </SheetLoadBoundary>
   )

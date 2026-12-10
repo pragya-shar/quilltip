@@ -13,12 +13,12 @@
  */
 import { createSign } from 'crypto'
 import {
-  test,
   expect,
   type BrowserContext,
   type Locator,
   type Page,
 } from '@playwright/test'
+import { test } from './auth/test'
 import {
   accountRow,
   addTwoSections,

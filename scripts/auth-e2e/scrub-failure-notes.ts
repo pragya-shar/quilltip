@@ -17,6 +17,8 @@
  * when this step fails.
  * - The output folder is walked without following links; only regular files
  *   named error-context.md are notes.
+ * - A note's sheet-failures.md (e2e/auth/test.ts), when one is beside it,
+ *   is added to its copy, under the same removals and checks.
  * - Removed from each note: the password (also inside a longer string, as
  *   the wrong-password test types it), the signing key, any private key
  *   block and any string shaped like a JWT. The copy is written only when
@@ -95,6 +97,15 @@ function findNotes(dir: string): string[] {
   return notes
 }
 
+/** The sheet failures e2e/auth/test.ts wrote beside a note (a regular
+ * file, not a link), added to the note's copy so the upload keeps them;
+ * empty when there are none. They are scrubbed and checked with it. */
+function sheetFailures(note: string): string {
+  const beside = join(dirname(note), 'sheet-failures.md')
+  if (!existsSync(beside) || !lstatSync(beside).isFile()) return ''
+  return `\n\n${readFileSync(beside, 'utf8')}`
+}
+
 export function copyCleanNotes(
   outputDir: string,
   cleanDir: string,
@@ -108,7 +119,9 @@ export function copyCleanNotes(
   if (!secrets) return { copied: 0, withheld: notes.length }
   const counts = { copied: 0, withheld: 0 }
   for (const note of notes) {
-    const copy = Buffer.from(scrubText(readFileSync(note, 'utf8'), secrets))
+    const copy = Buffer.from(
+      scrubText(readFileSync(note, 'utf8') + sheetFailures(note), secrets)
+    )
     if (!isClean(copy.toString('utf8'), secrets)) {
       counts.withheld += 1
       continue

@@ -306,3 +306,39 @@ test('a killed step uploads nothing', async () => {
   for (const file of filesUnder(clean))
     expectNoSecret(readFileSync(join(clean, file), 'utf8'), secrets)
 })
+
+test('a sheet failure written beside a note is kept in its copy, scrubbed', () => {
+  const { output, clean, testDir, secrets } = setup('- dialog "Publish"')
+  writeFileSync(
+    join(testDir, 'sheet-failures.md'),
+    `# Sheet failures\n\n- On screen: data-error="threw:Error"\n- Console: A sheet did not load (threw:Error, write-publish). ${JWT} ${secrets.password}\n`
+  )
+  expect(copyCleanNotes(output, clean, secrets)).toEqual({
+    copied: 1,
+    withheld: 0,
+  })
+  expect(filesUnder(clean)).toEqual([
+    'auth-return-signs-in-iphone-webkit/error-context.md',
+  ])
+  const copy = readFileSync(
+    join(clean, 'auth-return-signs-in-iphone-webkit/error-context.md'),
+    'utf8'
+  )
+  expect(copy).toContain('- dialog "Publish"')
+  expect(copy).toContain('data-error="threw:Error"')
+  expect(copy).toContain('A sheet did not load (threw:Error, write-publish).')
+  expectNoSecret(copy, secrets)
+})
+
+test('a linked sheet-failures.md is not followed', () => {
+  const { root, output, clean, testDir, secrets } = setup('- dialog "Publish"')
+  const elsewhere = join(root, 'elsewhere.md')
+  writeFileSync(elsewhere, 'outside the output folder')
+  symlinkSync(elsewhere, join(testDir, 'sheet-failures.md'))
+  copyCleanNotes(output, clean, secrets)
+  const copy = readFileSync(
+    join(clean, 'auth-return-signs-in-iphone-webkit/error-context.md'),
+    'utf8'
+  )
+  expect(copy).not.toContain('outside the output folder')
+})

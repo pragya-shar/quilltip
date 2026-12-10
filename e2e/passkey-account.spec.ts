@@ -8,7 +8,8 @@
  * WebAuthn needs a relying party name, so the pages are opened on
  * `localhost` (an IP address cannot be one).
  */
-import { test, expect, type BrowserContext, type Page } from '@playwright/test'
+import { expect, type BrowserContext, type Page } from '@playwright/test'
+import { test } from './auth/test'
 import { ConvexHttpClient } from 'convex/browser'
 import { api } from '../convex/_generated/api'
 

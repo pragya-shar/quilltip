@@ -19,6 +19,8 @@ const ALLOWED: Record<string, string> = {
     'sign-out: no copy of the session may stay in memory',
   'shell/signOut/thisDevice.ts: location.replace(':
     'sign-out: no copy of the session may stay in memory',
+  'shell/sheets/SheetLoadBoundary.tsx: location.reload(':
+    'a reload the reader asked for: the page is from an earlier version and its sheet code is gone from the server ("Quilltip has been updated", Reload)',
   'components/read/ReaderIsland.tsx: location.reload(':
     'a full reload the reader asked for ("This article was updated.", Reload); a later change may refresh the article in place',
   'components/signin/SignInPage.tsx: location.replace(':

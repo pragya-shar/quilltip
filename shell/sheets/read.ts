@@ -7,6 +7,7 @@ export const sheets: SheetDeclarations = {
   // names the id and its props).
   'read-receipt': {
     title: 'Receipt',
+    afterSend: true,
     load: () => import('@/components/read/sheets/Receipt'),
   },
   // Choices for a reader whose browser cannot tip from the balance.

@@ -1,0 +1,221 @@
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type Route,
+} from '@playwright/test'
+import { PRESS_HOLD_MS } from '../system/pressGuard'
+
+// A sheet whose code does not arrive, on a production build (the real
+// bundler, its chunk cache and its own retry; scripts/app-checks): what the
+// reader is told, and that Try again, an open after a failure and the
+// connection coming back each load the code afresh. The write desk's
+// Publish sheet loads its code on first open.
+
+test.skip(
+  !process.env.NO_SCRIPT_CHECK,
+  'Needs a production build (bun scripts/app-checks/run.ts)'
+)
+
+const CODE = /\/_next\/static\/.*\.js(\?|$)/
+
+type Block = 'abort' | '404' | 'script-only'
+
+/** Fails every code file the page has not loaded yet: aborted (no
+ * answer), answered 404 (an earlier version's file), or aborted for the
+ * script but answered for a check of the file (a passing fault). Returns
+ * how often each was asked for, and the release. */
+async function blockNewCode(page: Page, how: Block) {
+  const loaded = new Set(
+    await page.evaluate(() =>
+      performance.getEntriesByType('resource').map((entry) => entry.name)
+    )
+  )
+  const asked = new Map<string, number>()
+  const handler = async (route: Route) => {
+    const request = route.request()
+    const url = request.url().split('?')[0]!
+    if (loaded.has(request.url()) || loaded.has(url)) return route.continue()
+    asked.set(url, (asked.get(url) ?? 0) + 1)
+    if (how === '404')
+      return route.fulfill({ status: 404, contentType: 'text/plain', body: '' })
+    if (how === 'script-only' && request.method() === 'HEAD')
+      return route.continue()
+    return route.abort('failed')
+  }
+  await page.route(CODE, handler)
+  return { asked, release: () => page.unroute(CODE, handler) }
+}
+
+function pageErrors(page: Page) {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  return errors
+}
+
+/** The fixture article with a line chosen: its Share sheet's code is
+ * the only code a press on Share loads. */
+/** The write desk with a new draft open, its Publish sheet's code not
+ * loaded yet; with `words`, a title and a line typed. Returns Publish. */
+async function deskReady(page: Page, { words = true } = {}) {
+  await page.goto('/write/new')
+  const article = page.getByRole('textbox', { name: 'Article' })
+  await expect(article).toBeVisible()
+  await expect(page).toHaveURL(/\/write\/l-[0-9a-f-]{36}$/)
+  if (words) {
+    await page.getByLabel('Title').fill('Kept through a reload')
+    await article.click()
+    await page.keyboard.type('Typed just before Publish.')
+  }
+  await page.waitForLoadState('networkidle')
+  return page.getByRole('button', { name: 'Publish' })
+}
+
+const publishSheet = (page: Page) =>
+  page.getByRole('dialog', { name: 'Publish', exact: true })
+
+async function openPublish(page: Page, publish: Locator) {
+  await publish.click()
+  return publishSheet(page)
+}
+
+/** The sheet's own body (checking, or the name and link). */
+const body = (sheet: Locator) => sheet.locator('.qt-write-publish')
+
+test('no answer for the code: offline, nothing sent, tried four times; Try again loads it', async ({
+  page,
+}) => {
+  const errors = pageErrors(page)
+  const publish = await deskReady(page)
+  const block = await blockNewCode(page, 'abort')
+  const sheet = await openPublish(page, publish)
+  await expect(sheet.getByText('You’re offline')).toBeVisible({
+    timeout: 15_000,
+  })
+  await expect(sheet.getByText('Nothing was sent.')).toBeVisible()
+  await expect(sheet.locator('[data-error]')).toHaveAttribute(
+    'data-error',
+    'offline:ChunkLoadError'
+  )
+  // The bundler tries each file twice; the sheet once more after a wait.
+  // (The modal's viewport helper is not the sheet's: tried twice, and
+  // its failure is no page error.)
+  expect(Math.max(...block.asked.values())).toBeGreaterThanOrEqual(4)
+  const failed = [...block.asked.keys()]
+  await block.release()
+  const again = new Set<string>()
+  page.on('request', (request) => again.add(request.url().split('?')[0]!))
+  await sheet.getByRole('button', { name: 'Try again' }).click()
+  await expect(body(sheet)).toBeVisible()
+  await expect(sheet.locator('[data-error]')).toHaveCount(0)
+  expect(failed.filter((url) => again.has(url)).length).toBeGreaterThan(0)
+  // A modal's own lazy part failing is no page error.
+  expect(errors).toEqual([])
+})
+
+test('offline, the sheet says so and loads by itself when the connection comes back', async ({
+  page,
+  context,
+}) => {
+  const publish = await deskReady(page)
+  await context.setOffline(true)
+  const sheet = await openPublish(page, publish)
+  await expect(sheet.getByText('You’re offline')).toBeVisible({
+    timeout: 15_000,
+  })
+  await context.setOffline(false)
+  await expect(body(sheet)).toBeVisible()
+  await expect(sheet.getByText('You’re offline')).toHaveCount(0)
+})
+
+test('closed on the failure and opened again, the sheet loads afresh', async ({
+  page,
+}) => {
+  const publish = await deskReady(page)
+  const block = await blockNewCode(page, 'abort')
+  let sheet = await openPublish(page, publish)
+  await expect(sheet.locator('[data-error]')).toBeVisible({ timeout: 15_000 })
+  await page.keyboard.press('Escape')
+  await expect(sheet).toBeHidden()
+  await block.release()
+  // A pointer press within PRESS_HOLD_MS of a modal closing does nothing
+  // (system/pressGuard): the reader's next open comes later.
+  await page.waitForTimeout(PRESS_HOLD_MS + 100)
+  sheet = await openPublish(page, publish)
+  await expect(body(sheet)).toBeVisible()
+  await expect(sheet.locator('[data-error]')).toHaveCount(0)
+})
+
+test('code the server still has: the connection sentence, and Try again', async ({
+  page,
+}) => {
+  const publish = await deskReady(page)
+  await blockNewCode(page, 'script-only')
+  const sheet = await openPublish(page, publish)
+  await expect(sheet.getByText('This did not load')).toBeVisible({
+    timeout: 15_000,
+  })
+  await expect(
+    sheet.getByText('Check your connection. Nothing was sent.')
+  ).toBeVisible()
+  await expect(sheet.locator('[data-error]')).toHaveAttribute(
+    'data-error',
+    'network:ChunkLoadError'
+  )
+  await expect(sheet.getByRole('button', { name: 'Try again' })).toBeVisible()
+})
+
+test('code an earlier version had (404), nothing typed yet: updated, Reload, and no claim about a draft', async ({
+  page,
+}) => {
+  const publish = await deskReady(page, { words: false })
+  const block = await blockNewCode(page, '404')
+  const sheet = await openPublish(page, publish)
+  await expect(sheet.getByText('Quilltip has been updated')).toBeVisible({
+    timeout: 15_000,
+  })
+  await expect(
+    sheet.getByText('Reload to continue.', { exact: true })
+  ).toBeVisible()
+  await expect(sheet.getByText(/draft/)).toHaveCount(0)
+  await expect(sheet.locator('[data-error]')).toHaveAttribute(
+    'data-error',
+    'gone:ChunkLoadError'
+  )
+  await expect(sheet.getByRole('button', { name: 'Try again' })).toHaveCount(0)
+  await block.release()
+  await sheet.getByRole('button', { name: 'Reload' }).click()
+  await page.waitForLoadState('load')
+  await expect(publishSheet(page)).toHaveCount(0)
+})
+
+test('on the write desk, a 404 for Publish says the draft is saved, and it is there after Reload', async ({
+  page,
+}) => {
+  await page.goto('/write/new')
+  const article = page.getByRole('textbox', { name: 'Article' })
+  await expect(article).toBeVisible()
+  await expect(page).toHaveURL(/\/write\/l-[0-9a-f-]{36}$/)
+  await page.getByLabel('Title').fill('Kept through a reload')
+  await article.click()
+  await page.keyboard.type('Typed just before Publish.')
+  await page.waitForLoadState('networkidle')
+  const block = await blockNewCode(page, '404')
+  await page.getByRole('button', { name: 'Publish' }).click()
+  const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+  await expect(sheet.getByText('Quilltip has been updated')).toBeVisible({
+    timeout: 15_000,
+  })
+  await expect(
+    sheet.getByText('Reload to continue. Your draft is saved.')
+  ).toBeVisible()
+  const address = page.url()
+  await block.release()
+  await sheet.getByRole('button', { name: 'Reload' }).click()
+  await expect(page).toHaveURL(address)
+  await expect(page.getByLabel('Title')).toHaveValue('Kept through a reload')
+  await expect(page.getByRole('textbox', { name: 'Article' })).toContainText(
+    'Typed just before Publish.'
+  )
+})
