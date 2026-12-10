@@ -1299,6 +1299,11 @@ for (const [who, query] of [
     expect(line.y + line.height).toBeLessThanOrEqual(height)
     // The control sits beside the dock's lines, not under them.
     expect(box.x).toBeGreaterThan(line.x + line.width)
+    // Under half the height: pinned, once the dock has measured itself.
+    await expect(page.locator('html')).toHaveAttribute('data-docked', '')
+    await expect(page.locator('.qt-read__dock')).not.toHaveAttribute(
+      'data-in-flow'
+    )
   })
 
 test('a phone upright keeps the dock in rows: the control under the balance', async ({
@@ -1308,8 +1313,17 @@ test('a phone upright keeps the dock in rows: the control under the balance', as
   await open(page)
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
   const row = (await page.locator('.qt-read__row-one').boundingBox())!
-  const { box } = await dockBoxes(page, page.locator('.qt-read__dock-row'))
+  const { box, dock, height } = await dockBoxes(
+    page,
+    page.locator('.qt-read__dock-row')
+  )
   expect(box.y).toBeGreaterThanOrEqual(row.y + row.height)
+  // A tall screen: pinned at its foot.
+  await expect(page.locator('html')).toHaveAttribute('data-docked', '')
+  await expect(page.locator('.qt-read__dock')).not.toHaveAttribute(
+    'data-in-flow'
+  )
+  expect(Math.abs(dock.y + dock.height - height)).toBeLessThanOrEqual(1)
 })
 
 for (const [amount, offer] of [
@@ -1327,9 +1341,10 @@ for (const [amount, offer] of [
     await expect(link).toHaveAccessibleName(`Tip Tomás ${amount}`)
     const { box } = await dockBoxes(page, link)
     const row = (await page.locator('.qt-read__dock-row').boundingBox())!
-    // The button keeps to the dock's row on both sides.
+    // The button fills the dock's row, and keeps to it on both sides.
     expect(box.x).toBeGreaterThanOrEqual(row.x - 0.5)
     expect(box.x + box.width).toBeLessThanOrEqual(row.x + row.width + 0.5)
+    expect(box.width).toBeGreaterThanOrEqual(row.width - 1)
     await expect(link.locator('.qt-read__signin-amount')).toBeVisible()
     // The words are cut only when the button has no room left for them,
     // whatever the font's width: the free space goes to the words.
@@ -1384,6 +1399,73 @@ for (const [phone, width, height] of [
     const balance = (await page.locator('.qt-read__row-one').boundingBox())!
     expect(control.y).toBeGreaterThanOrEqual(balance.y + balance.height)
     expect(dock.x + dock.width).toBeLessThanOrEqual(width + 0.5)
+  })
+
+for (const [phone, width, height] of [
+  ['a 390-point phone', 426, 196],
+  ['a 320-point phone', 334, 188],
+] as const)
+  test(`at 200% page zoom on its side, ${phone}: the dock is not pinned; it sits after the article, and nothing covers the text`, async ({
+    page,
+  }) => {
+    test.skip(!touch(page), 'Phone sizes on the touch projects')
+    await page.setViewportSize({ width, height })
+    await open(page)
+    await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+    const dock = page.locator('.qt-read__dock')
+    // More than half the height: measured, then in the page's flow.
+    await expect(dock).toHaveAttribute('data-in-flow', '')
+    const share = await dock.evaluate(
+      (node) =>
+        (node as HTMLElement).offsetHeight /
+        (visualViewport!.height * visualViewport!.scale)
+    )
+    expect(share).toBeGreaterThan(0.5)
+    // At the top of the article the text has the whole screen.
+    await page.evaluate(() => window.scrollTo(0, 0))
+    const atTop = (await dock.boundingBox())!
+    expect(atTop.y).toBeGreaterThanOrEqual(height)
+    // After the article's end, with the testnet line.
+    const end = (await page.locator('.qt-read__end').boundingBox())!
+    expect(atTop.y).toBeGreaterThanOrEqual(end.y + end.height)
+    await expect(dock.locator('.qt-read__testnet-first')).toHaveText(
+      'Stellar testnet. No cash value.'
+    )
+    // The switch moves no text: the article's place in the page is the
+    // same pinned or not.
+    const place = () =>
+      page.evaluate(
+        () =>
+          document.getElementById('read-body')!.getBoundingClientRect().top +
+          window.scrollY
+      )
+    const inFlow = await place()
+    const pin = (on: boolean) =>
+      dock.evaluate((node, on) => {
+        ;(node as HTMLElement).style.position = on ? '' : 'static'
+      }, on)
+    await pin(true)
+    expect(await dock.evaluate((node) => getComputedStyle(node).position)).toBe(
+      'sticky'
+    )
+    const pinned = await place()
+    await pin(false)
+    expect(pinned).toBe(inFlow)
+    // Scrolling never decides it again: still in the flow, at the end.
+    for (const to of [0.3, 0.7, 1])
+      await page.evaluate(
+        (to) =>
+          window.scrollTo(
+            0,
+            (document.documentElement.scrollHeight - innerHeight) * to
+          ),
+        to
+      )
+    await page.waitForTimeout(100)
+    await expect(dock).toHaveAttribute('data-in-flow', '')
+    const atEnd = (await dock.boundingBox())!
+    expect(atEnd.y + atEnd.height).toBeLessThanOrEqual(height + 1)
+    await expect(tipButton(page)).toBeInViewport()
   })
 
 test('a long web address never widens the page, and an Arabic paragraph runs right to left', async ({

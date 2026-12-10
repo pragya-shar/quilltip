@@ -78,7 +78,9 @@ let practiceRuns = 0
  * nothing from this press.
  */
 export function tipFromPracticeHere(
-  intent: SignInIntent | null | undefined
+  intent: SignInIntent | null | undefined,
+  /** The reader who pressed, as the bar read it at the tap; else read now. */
+  reader?: string
 ): boolean {
   if (!firstTip.enabled() || !intent || intent.kind !== 'tip') return false
   // A first tip under way is never replaced: this press sends nothing.
@@ -92,9 +94,9 @@ export function tipFromPracticeHere(
     amount: intent.amount,
     detail: '',
   })
-  // The reader who pressed, read now: the bar sends only from them.
+  // The reader who pressed: the bar sends only from them.
   paymentsStore.readSession()
-  const user = paymentsStore.get().session?.split('|')[0] ?? null
+  const user = reader ?? paymentsStore.get().session?.split('|')[0] ?? null
   const refuse = () => {
     const now = firstTip.get()
     if (now.phase !== 'opening' || now.id !== id) return
