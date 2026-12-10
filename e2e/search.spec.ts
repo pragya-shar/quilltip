@@ -335,6 +335,8 @@ test.describe('with script', () => {
       const formTop = () =>
         form.evaluate((node) => node.getBoundingClientRect().top)
       const scrollY = () => page.evaluate(() => window.scrollY)
+      const focusStill = () =>
+        field(page).evaluate((node) => node.focus({ preventScroll: true }))
       // Focus; the keyboard opens and the browser moves the page 10 px past
       // the field's top; the reader acts; then Done.
       const typeThenDone = async (
@@ -342,13 +344,11 @@ test.describe('with script', () => {
       ): Promise<number> => {
         await setKeyboard(0)
         await page.evaluate(() => window.scrollTo(0, 0))
-        await field(page).focus()
+        // A focus that scrolls nothing: WebKit's own reveal of a focused
+        // field comes late and could land after the scroll below. The
+        // browser's move to the field is that scroll.
+        await focusStill()
         await setKeyboard(keyboard)
-        // WebKit scrolls the focused field into view a moment after the
-        // focus and after a viewport resize. Let that land at the top of the
-        // page, where it moves nothing, before the scroll below; if it lands
-        // after it, the page moves under the test, not by the code tested.
-        await page.waitForTimeout(150)
         const top = await form.evaluate(
           (node) => node.getBoundingClientRect().top + window.scrollY
         )
@@ -396,6 +396,25 @@ test.describe('with script', () => {
       }
     })
   }
+
+  test('with no on-screen keyboard, leaving the field moves nothing (844 by 390)', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 844, height: 390 })
+    await page.goto('/search?q=lamp')
+    await expect(results(page)).toHaveCount(2)
+    await page.evaluate(() => {
+      document.body.style.paddingBottom = '1200px'
+    })
+    // Focus, scroll as a scrollbar does (no touch, no wheel), then click a
+    // blank area: the field loses focus and the page stays at 600.
+    await field(page).evaluate((node) => node.focus({ preventScroll: true }))
+    await page.evaluate(() => window.scrollTo(0, 600))
+    await page.mouse.click(830, 380)
+    await expect(field(page)).not.toBeFocused()
+    await page.waitForTimeout(700)
+    expect(await page.evaluate(() => window.scrollY)).toBe(600)
+  })
 
   test('a long query is cut to 100 characters', async ({ page }) => {
     await page.goto(`/search?q=${'lamp'.repeat(80)}`)

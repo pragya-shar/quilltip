@@ -5,6 +5,7 @@ import type { Ref } from 'react'
 import { Icon } from '@/system/components/Icon'
 import { IconButton } from '@/system/components/IconButton'
 import { CloseIcon, SearchIcon } from '@/system/icons'
+import { keyboardOpened, screenHeight } from './keyboard'
 import { QUERY_MAX } from './query'
 
 /**
@@ -76,6 +77,9 @@ const LEAVES = 'a[href], button, [role="button"], [role="link"], summary'
  * After the keyboard closes, iOS leaves the page where it scrolled to show
  * the field. On a short screen (a phone on its side) that is above the
  * back row, out of view; the field comes back into view, under the row.
+ * Only after an on-screen keyboard opened while the field had focus
+ * (`./keyboard`): with none (a desktop, a hardware keyboard) the browser
+ * moved nothing, and the page stays where the reader left it.
  * With the keyboard up the visible strip can be a few pixels tall, so the
  * field's position cannot say whether the reader still sees it; the reader
  * can. The field does not come back when, between focusing it and the
@@ -91,6 +95,15 @@ function showAfterKeyboard(input: HTMLInputElement) {
   const viewport = window.visualViewport
   if (!form || !viewport) return
   let cancelled = false
+  // The tallest screen height since the focus, and whether it fell by a
+  // keyboard's height after it.
+  let tallest = screenHeight(viewport)
+  let opened = false
+  const resized = () => {
+    const now = screenHeight(viewport)
+    if (keyboardOpened(tallest, now)) opened = true
+    tallest = Math.max(tallest, now)
+  }
   // Where the page stood when the touch began, while it lasts.
   let touchFrom: number | null = null
   // Where it stood when a run of wheel events began, until 300 ms after.
@@ -133,6 +146,7 @@ function showAfterKeyboard(input: HTMLInputElement) {
     [window, 'wheel', wheel],
     [window, 'scroll', scroll],
     [viewport, 'scroll', scroll],
+    [viewport, 'resize', resized],
     [window, 'pointerdown', press],
     [window, 'click', press],
     [window, 'popstate', away],
@@ -147,8 +161,9 @@ function showAfterKeyboard(input: HTMLInputElement) {
   input.addEventListener(
     'blur',
     (event) => {
+      resized()
       if (leaves(event.relatedTarget)) cancelled = true
-      if (cancelled) return stop()
+      if (cancelled || !opened) return stop()
       const check = () => {
         viewport.removeEventListener('resize', check)
         clearTimeout(late)
