@@ -9,7 +9,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useConvex, usePaginatedQuery } from 'convex/react'
-import { api } from '@/convex/_generated/api'
+import { api } from '@/lib/convex/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { buildArticlePublicPath } from '@/lib/articles/public-url'
 import { DeleteQueue, type DeletePhase } from '@/lib/drafts/deleteQueue'
