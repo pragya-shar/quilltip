@@ -21,6 +21,8 @@ const ALLOWED: Record<string, string> = {
     'sign-out: no copy of the session may stay in memory',
   'shell/sheets/SheetLoadBoundary.tsx: location.reload(':
     'a reload the reader asked for: the page is from an earlier version and its sheet code is gone from the server ("Quilltip has been updated", Reload)',
+  'lib/auth/accountMove.ts: location.reload(':
+    'the session token moved to another account with no sign-out between: the Convex client still acts as the earlier account until the page loads again (once per move)',
   'components/read/ReaderIsland.tsx: location.reload(':
     'a full reload the reader asked for ("This article was updated.", Reload); a later change may refresh the article in place',
   'components/signin/SignInPage.tsx: location.replace(':

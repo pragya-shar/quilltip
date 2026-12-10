@@ -5,12 +5,21 @@ import { useAuthActions, useAuthToken } from '@convex-dev/auth/react'
 import { useConvexAuth } from 'convex/react'
 import { signInAfterSignOut } from '@/lib/auth/signOutFirst'
 import { tokenPair } from '@/lib/payments/store'
-import { browserStorage } from '@/lib/wallet/remembered-wallet'
 import { hasAuthToken } from '@/shell/prePaint'
 
 /** How long the page's Convex client may take to drop a session once its
  * sign-out has ended; past it, no sign-in is made. */
 export const CLIENT_SIGN_OUT_LIMIT_MS = 5_000
+
+/** This browser's local storage, or null where it cannot be read. Kept
+ * here rather than imported, so the sign-in pages load no wallet code. */
+function localStore(): Storage | null {
+  try {
+    return typeof window === 'undefined' ? null : window.localStorage
+  } catch {
+    return null
+  }
+}
 
 /**
  * Convex Auth's `signIn`, preceded by the app's sign-out whenever this
@@ -47,7 +56,7 @@ export function useSignInAfterSignOut(): ReturnType<
       signInAfterSignOut(
         {
           held: () => {
-            const storage = browserStorage()
+            const storage = localStore()
             return (
               tokenNow.current !== null ||
               (storage !== null && hasAuthToken(storage))
@@ -56,7 +65,7 @@ export function useSignInAfterSignOut(): ReturnType<
           signOut: async () => {
             const { markSignedIn, signOutHere } =
               await import('@/shell/signOut/session')
-            const storage = browserStorage()
+            const storage = localStore()
             // The cleanups run for a browser marked signed in.
             if (storage && hasAuthToken(storage)) markSignedIn(storage)
             const userId = tokenPair()?.split('|')[0] ?? null
