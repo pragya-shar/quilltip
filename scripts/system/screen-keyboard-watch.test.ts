@@ -14,6 +14,10 @@ function setView(width: number, height: number) {
   view.height = height
 }
 
+/** The layout's width: the visible area's, unless the page is
+ * pinch-zoomed. */
+let layoutWidth: number | null = null
+
 async function fresh() {
   vi.resetModules()
   return import('@/system/screenKeyboard')
@@ -22,6 +26,11 @@ async function fresh() {
 beforeEach(() => {
   view = Object.assign(new EventTarget(), { width: 402, height: 714, scale: 1 })
   vi.stubGlobal('visualViewport', view)
+  layoutWidth = null
+  Object.defineProperty(document.documentElement, 'clientWidth', {
+    configurable: true,
+    get: () => layoutWidth ?? view.width,
+  })
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query === '(pointer: coarse)',
   }))
@@ -86,6 +95,26 @@ describe('the screen watch, started at the first focus', () => {
     // 200 percent with the keyboard up: 201 by 242 CSS px is 402 by 484 pt.
     view.scale = 2
     setView(201, 242)
+    expect(keyboardUp()).toBe(true)
+  })
+
+  it('keeps its reading through a pinch zoom (measured samples)', async () => {
+    const { keyboardUp, watchScreen } = await fresh()
+    watchScreen({ width: 402, height: 714 })
+    setView(402, 384)
+    expect(keyboardUp()).toBe(true)
+    // Pinching with the keyboard up: 339.6 by 324.4 CSS px at the scale of
+    // the frame before, 1.1429, is 388 by 371 pt.
+    layoutWidth = 402
+    view.scale = 1.1429
+    setView(339.609375, 324.40625)
+    view.dispatchEvent(new Event('resize'))
+    expect(keyboardUp()).toBe(true)
+    // The pinch ends; the keyboard is still up.
+    layoutWidth = null
+    view.scale = 1
+    setView(402, 384)
+    view.dispatchEvent(new Event('resize'))
     expect(keyboardUp()).toBe(true)
   })
 

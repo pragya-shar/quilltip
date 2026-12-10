@@ -38,6 +38,10 @@
  * no room shows where the keyboard may cover it; the other way, a keyboard
  * read as up for good would keep every toast from showing.
  *
+ * Measured in the iOS Simulator (iPhone 18 Pro): a turn, with or without
+ * the keyboard, and a close followed by a turn each report the new width
+ * and height together in one reading, never one without the other.
+ *
  * It reads geometry, not the keyboard: a coarse-pointer screen that loses
  * more than KEYBOARD_DROP at one width (a split view) reads as a keyboard.
  */
@@ -108,6 +112,11 @@ export function whenWatching(listener: () => void): () => void {
 }
 
 function read(viewport: VisualViewport) {
+  // While the page is pinch-zoomed (the visible area narrower than the
+  // layout), Safari reports a size of one frame with the scale of another:
+  // up to 14 pt off in width, which would start the watch again with the
+  // keyboard down. The watch keeps its last reading until the pinch ends.
+  if (viewport.width < document.documentElement.clientWidth - 1) return
   watch = follow(watch, screenSize(viewport))
 }
 
