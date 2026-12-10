@@ -98,8 +98,10 @@ function focusedIn(dialog: HTMLDialogElement): HTMLElement | null {
     : null
 }
 
-/** Sets or clears `data-whole` for the current fit: a crowded sheet, or
- * the keyboard up and too little room for the focused field. The attribute
+/** Sets or clears `data-whole` for the current fit: with the keyboard up,
+ * too little room for the focused field; with it down, a crowded sheet.
+ * With the keyboard up the body is short by design (the panel's foot
+ * reaches under the keyboard), so only the field decides. The attribute
  * comes off first, so the room is measured in the usual layout; a panel
  * that stays whole keeps where the reader scrolled it, so a field already
  * in view does not move. */
@@ -110,13 +112,13 @@ function fitWhole(dialog: HTMLDialogElement, keyboard: boolean) {
   dialog.removeAttribute('data-whole')
   if (!panel || !body) return
   const field = keyboard ? focusedIn(dialog) : null
-  const whole =
-    crowded(
-      { content: panel.scrollHeight, room: panel.clientHeight },
-      { content: body.scrollHeight, room: body.clientHeight }
-    ) ||
-    (field !== null &&
-      needsWholeArea(body.clientHeight, fieldOf(field).offsetHeight))
+  const whole = keyboard
+    ? field !== null &&
+      needsWholeArea(body.clientHeight, fieldOf(field).offsetHeight)
+    : crowded(
+        { content: panel.scrollHeight, room: panel.clientHeight },
+        { content: body.scrollHeight, room: body.clientHeight }
+      )
   if (whole) {
     dialog.setAttribute('data-whole', '')
     if (at !== undefined) panel.scrollTop = at
