@@ -22,12 +22,23 @@ import {
   focusBox,
   readViewport,
   toolbarFits,
+  topBarPins,
   type BarsFit,
 } from './viewportFit'
 
-/** One line of the writer's text, in pixels. */
+/** The text's blocks: a line's height is its block's. */
+const BLOCKS = 'p, h2, h3, li, blockquote, pre'
+
+/** One line of the writer's text where the caret is, in pixels: the
+ * caret's block, else the first paragraph. */
 function textLine(root: Element | null): number {
-  const text = root?.querySelector('.qt-write__body p') ?? root
+  const body = root?.querySelector('.qt-write__body')
+  const node = window.getSelection()?.focusNode
+  const at = node instanceof Element ? node : node?.parentElement
+  const text =
+    (at && body?.contains(at) ? at.closest(BLOCKS) : null) ??
+    body?.querySelector('p') ??
+    root
   if (!text) return 0
   const style = getComputedStyle(text)
   const line = parseFloat(style.lineHeight)
@@ -57,7 +68,13 @@ const LIMIT_WORDS: Record<LimitName, string> = {
  * change of the visible part of the page and every scroll, in the frame
  * after it; nothing re-renders. Without a keyboard both stay as the styles
  * put them. Where the visible part cannot hold both bars and two lines of
- * the text (a phone on its side), the toolbar is not drawn until it can.
+ * the text (a phone on its side), the toolbar is not drawn until it can;
+ * where it cannot hold the top bar and two lines, the top bar is not
+ * pinned either (`data-unpinned`): it scrolls with the page.
+ *
+ * The caret's line comes first: while the writer types or moves the caret
+ * with keys, the page follows it into the band between what is pinned.
+ * A scroll of the writer's own, and a tap, are left alone.
  *
  * While the screen slides in, its transform holds the dock to the page's
  * box, not the screen: nothing is measured then, and the fit runs again
@@ -71,11 +88,12 @@ function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
     if (!toolbar || !dock || !vv) return
     const root = toolbar.closest<HTMLElement>('.qt-write')
     const bar = root?.querySelector<HTMLElement>('.qt-write__top') ?? null
-    let applied: BarsFit & { tools: boolean } = {
+    let applied: BarsFit & { tools: boolean; pinned: boolean } = {
       shift: 0,
       lift: 0,
       keyboard: false,
       tools: true,
+      pinned: true,
     }
     let frame = 0
     // Until when the page follows the caret: the browser's own scroll to a
@@ -111,23 +129,36 @@ function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
       })
       // Too little room for both bars and the text: the toolbar goes, and
       // stays at the dock, under the keyboard.
-      const tools =
-        !fit.keyboard ||
-        toolbarFits(reading.height, {
-          bar: bar?.offsetHeight ?? 0,
-          toolbar: toolbar.offsetHeight,
-          line: textLine(root),
-        })
-      const next = { ...fit, lift: tools ? fit.lift : 0, tools }
+      const room = {
+        bar: bar?.offsetHeight ?? 0,
+        toolbar: toolbar.offsetHeight,
+        line: textLine(root),
+      }
+      const tools = !fit.keyboard || toolbarFits(reading.height, room)
+      // Too little room for the top bar and the text: it scrolls away.
+      const pinned = topBarPins(reading.height, room, tools)
+      const next = {
+        ...fit,
+        shift: pinned ? fit.shift : 0,
+        lift: tools ? fit.lift : 0,
+        tools,
+        pinned,
+      }
       if (
         next.shift === applied.shift &&
         next.lift === applied.lift &&
         next.keyboard === applied.keyboard &&
-        next.tools === applied.tools
+        next.tools === applied.tools &&
+        next.pinned === applied.pinned
       ) {
         if (next.keyboard) reveal()
         return
       }
+      // The top bar pinned again or let go: its place without a shift is
+      // another one now, read in the next frame.
+      if (next.pinned !== applied.pinned) schedule()
+      // The toolbar goes: a style menu open on it goes with it.
+      if (applied.tools && !next.tools) closeMenus(toolbar)
       if (next.keyboard && !applied.keyboard)
         revealUntil = performance.now() + REVEAL_MS
       applied = next
@@ -136,9 +167,31 @@ function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
         bar.style.transform = next.shift ? `translateY(${next.shift}px)` : ''
       root?.toggleAttribute('data-keyboard', next.keyboard)
       root?.toggleAttribute('data-no-tools', !next.tools)
+      root?.toggleAttribute('data-unpinned', !next.pinned)
       if (next.keyboard) reveal()
     }
-    const schedule = () => {
+    // The caret moved by the writer's typing or keys: its line into the
+    // band. Not for a selection, nor for a press (the writer put the caret
+    // where they see it, or is choosing words).
+    let pressing = false
+    let caretFrame = 0
+    const keepCaret = () => {
+      caretFrame = 0
+      if (!root || pressing || !root.contains(document.activeElement)) return
+      if (!window.getSelection()?.isCollapsed) return
+      const box = focusBox()
+      const by = box ? clearBandScroll(root, box) : null
+      if (by) window.scrollBy({ top: by, behavior: 'instant' })
+    }
+    const onSelection = () => {
+      // The caret's block sets the line the room is counted in.
+      schedule()
+      if (!caretFrame) caretFrame = requestAnimationFrame(keepCaret)
+    }
+    const onPress = (event: Event) => {
+      pressing = event.type === 'pointerdown'
+    }
+    function schedule() {
       if (!frame) frame = requestAnimationFrame(apply)
     }
     // Focus moving to another field while the keyboard stays up.
@@ -164,10 +217,17 @@ function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
     window.addEventListener('scroll', schedule, { passive: true })
     window.addEventListener('resize', schedule)
     root?.addEventListener('focusin', onFocusIn)
+    document.addEventListener('selectionchange', onSelection)
+    for (const press of ['pointerdown', 'pointerup', 'pointercancel'])
+      window.addEventListener(press, onPress, { capture: true })
     for (const move of moves)
       document.addEventListener(move, onMoved, { capture: true })
     return () => {
       cancelAnimationFrame(frame)
+      cancelAnimationFrame(caretFrame)
+      document.removeEventListener('selectionchange', onSelection)
+      for (const press of ['pointerdown', 'pointerup', 'pointercancel'])
+        window.removeEventListener(press, onPress, { capture: true })
       vv.removeEventListener('resize', schedule)
       vv.removeEventListener('scroll', schedule)
       window.removeEventListener('scroll', schedule)
@@ -179,8 +239,20 @@ function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
       if (bar) bar.style.transform = ''
       root?.removeAttribute('data-keyboard')
       root?.removeAttribute('data-no-tools')
+      root?.removeAttribute('data-unpinned')
     }
   }, [toolbarRef])
+}
+
+/**
+ * Closes a menu open on the toolbar as Tab does: shut, with focus left
+ * where it is (not moved to a button that is not drawn).
+ */
+function closeMenus(toolbar: HTMLElement) {
+  for (const menu of toolbar.querySelectorAll('[role="menu"]'))
+    menu.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })
+    )
 }
 
 /** The writing tools, above the keyboard, with the word and minute count. */

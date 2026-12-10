@@ -280,16 +280,25 @@
     padding-block-start: var(--qt-safe-top);
     background: var(--qt-paper);
   }
-  /* The on-screen keyboard is up (WritingToolbar moves the bars): the top
-   * bar stays shown, never hidden by the scroll that follows the caret. */
-  .qt-write[data-keyboard] .qt-pushed__header[data-hidden] {
+  /* The on-screen keyboard is up (WritingToolbar moves the bars), or the
+   * writer types with a hardware keyboard: the top bar stays shown, never
+   * hidden by the scroll that follows the caret. */
+  .qt-write[data-keyboard] .qt-pushed__header[data-hidden],
+  .qt-write:has(.qt-write__body:focus, .qt-write__title:focus)
+    .qt-pushed__header[data-hidden] {
     transform: none;
     opacity: 1;
     pointer-events: auto;
   }
+  /* Too little room for the top bar and two lines of the text (a phone on
+   * its side with the keyboard up): the bar is not pinned. It scrolls with
+   * the page, and the caret's line is kept in view. */
+  .qt-write[data-unpinned] .qt-write__top {
+    position: relative;
+  }
   /* Moved down to the visible part's top: the paper goes on up behind the
    * status bar, so no text shows above the bar. */
-  .qt-write[data-keyboard] .qt-write__top::before {
+  .qt-write[data-keyboard]:not([data-unpinned]) .qt-write__top::before {
     content: '';
     position: absolute;
     inset-inline: 0;

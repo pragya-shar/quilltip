@@ -12,6 +12,7 @@ import {
   caretScroll,
   fitBars,
   toolbarFits,
+  topBarPins,
   visibleBand,
 } from '@/components/write/editor/viewportFit'
 
@@ -122,6 +123,52 @@ describe('the toolbar only where the text keeps two lines', () => {
   it('exactly the room for two lines keeps it; a pixel less does not', () => {
     expect(toolbarFits(least, room)).toBe(true)
     expect(toolbarFits(least - 1, room)).toBe(false)
+  })
+})
+
+describe('the top bar pinned only where two lines of the text fit under it', () => {
+  const room = { bar: 60, toolbar: 56, line: 30 }
+  const least = 60 + LINES_IN_VIEW * 30 + 2 * CARET_GAP_PX
+
+  it('a phone upright with the keyboard up: pinned, with the toolbar', () => {
+    expect(topBarPins(VISIBLE, room, true)).toBe(true)
+  })
+
+  it('on its side with the keyboard and Safari’s bars, 65 visible: not pinned', () => {
+    expect(topBarPins(65, room, false)).toBe(false)
+  })
+
+  it('on its side with the keyboard down, 287 visible: pinned', () => {
+    expect(topBarPins(287, room, true)).toBe(true)
+  })
+
+  it('exactly the room for the bar and two lines keeps it; a pixel less does not', () => {
+    expect(topBarPins(least, room, false)).toBe(true)
+    expect(topBarPins(least - 1, room, false)).toBe(false)
+  })
+
+  it('a drawn toolbar takes its room from the text too', () => {
+    expect(topBarPins(least, room, true)).toBe(false)
+    expect(topBarPins(least + 56, room, true)).toBe(true)
+  })
+})
+
+describe('no keyboard, the visible part below the layout viewport’s top', () => {
+  it('the stuck top bar moves down into the visible part; the toolbar stays', () => {
+    // Safari's bars over the page's top: the visible part starts 44 lower.
+    const reading = {
+      layoutTop: -44,
+      offsetTop: 44,
+      height: LAYOUT - 44 - 50,
+      scale: 1,
+    }
+    expect(
+      fitBars(reading, {
+        barTop: -44,
+        toolbarBottom: LAYOUT - 44,
+        layoutBottom: LAYOUT - 44,
+      })
+    ).toEqual({ shift: 44, lift: 0, keyboard: false })
   })
 })
 
