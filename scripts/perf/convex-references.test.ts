@@ -12,6 +12,7 @@ import { anyApi, getFunctionAddress } from 'convex/server'
 import { describe, expect, it } from 'vitest'
 import { api } from '@/lib/convex/api'
 import {
+  CONVEX_SERVER_ENTRY_WAITS,
   FIRST_LOAD_ROUTES,
   firstLoadModules,
   forbiddenModules,
@@ -23,8 +24,11 @@ const SOURCE_DIRS = ['app', 'components', 'hooks', 'lib', 'shell', 'system']
 /** The files on the measured pages' first load that hold function
  * references. */
 const FIRST_LOAD_USERS = [
+  'components/search/find.ts',
+  'components/signin/SignInForm.tsx',
   'components/today/rowsSource.ts',
   'components/writer/useOwnPage.ts',
+  'hooks/profile/useProfile.ts',
   'hooks/shelf/useLiveShelf.ts',
   'hooks/passages/usePassageActions.ts',
   'hooks/read/useArticleView.ts',
@@ -149,9 +153,11 @@ describe("the measured pages' first load", () => {
       '[project]/node_modules/convex/dist/esm/server/index.js',
       '[project]/node_modules/.bun/convex@1.48.0/node_modules/convex/dist/esm/server/schema.js',
     ]
-    expect(FIRST_LOAD_ROUTES.length).toBeGreaterThanOrEqual(5)
+    expect(FIRST_LOAD_ROUTES.length).toBeGreaterThanOrEqual(16)
     for (const route of FIRST_LOAD_ROUTES)
-      expect(forbiddenModules(modules, route), route).toHaveLength(3)
+      expect(forbiddenModules(modules, route), route).toHaveLength(
+        CONVEX_SERVER_ENTRY_WAITS.includes(route) ? 0 : 3
+      )
     expect(
       forbiddenModules(
         [
@@ -163,6 +169,11 @@ describe("the measured pages' first load", () => {
         '/[username]/[slug]'
       )
     ).toEqual([])
+  })
+
+  it('lets only /write wait, until its hooks/write files move', () => {
+    expect(CONVEX_SERVER_ENTRY_WAITS).toEqual(['/write'])
+    expect(FIRST_LOAD_ROUTES).toContain('/write')
   })
 
   it('finds them through the analyzer data as the build writes it, with or without a module suffix', () => {
