@@ -71,6 +71,24 @@ export function needsWholeArea(room: number, field: number, margin = 16) {
   return room < field + 2 * margin
 }
 
+/**
+ * Whether the sheet cannot hold its parts: zoomed in (Safari's Page Zoom at
+ * 200%), the head and the actions are taller than the panel, so the
+ * actions spill below its surface, or they leave the body less than a few
+ * lines (`lines` px) of what it holds. Then too the sheet scrolls as one.
+ * Heights in px: what the panel and the body hold, and their room. Pure.
+ */
+export function crowded(
+  panel: { content: number; room: number },
+  body: { content: number; room: number },
+  lines = 64
+) {
+  return (
+    panel.content > panel.room + 1 ||
+    body.room < Math.min(body.content, lines) - 1
+  )
+}
+
 function focusedIn(dialog: HTMLDialogElement): HTMLElement | null {
   const field = document.activeElement
   return field instanceof HTMLElement &&
@@ -80,20 +98,28 @@ function focusedIn(dialog: HTMLDialogElement): HTMLElement | null {
     : null
 }
 
-/** Sets or clears `data-whole` for the current fit. The attribute comes
- * off first, so the body's room is measured in the usual layout; a panel
+/** Sets or clears `data-whole` for the current fit: a crowded sheet, or
+ * the keyboard up and too little room for the focused field. The attribute
+ * comes off first, so the room is measured in the usual layout; a panel
  * that stays whole keeps where the reader scrolled it, so a field already
  * in view does not move. */
 function fitWhole(dialog: HTMLDialogElement, keyboard: boolean) {
-  const field = focusedIn(dialog)
-  const panel = field?.closest<HTMLElement>('.qt-modal__panel')
+  const panel = dialog.querySelector<HTMLElement>('.qt-modal__panel')
+  const body = dialog.querySelector<HTMLElement>('.qt-modal__body')
   const at = dialog.hasAttribute('data-whole') ? panel?.scrollTop : undefined
   dialog.removeAttribute('data-whole')
-  if (!keyboard || !field) return
-  const body = field.closest<HTMLElement>('.qt-modal__body')!
-  if (needsWholeArea(body.clientHeight, fieldOf(field).offsetHeight)) {
+  if (!panel || !body) return
+  const field = keyboard ? focusedIn(dialog) : null
+  const whole =
+    crowded(
+      { content: panel.scrollHeight, room: panel.clientHeight },
+      { content: body.scrollHeight, room: body.clientHeight }
+    ) ||
+    (field !== null &&
+      needsWholeArea(body.clientHeight, fieldOf(field).offsetHeight))
+  if (whole) {
     dialog.setAttribute('data-whole', '')
-    if (panel && at !== undefined) panel.scrollTop = at
+    if (at !== undefined) panel.scrollTop = at
   }
 }
 
