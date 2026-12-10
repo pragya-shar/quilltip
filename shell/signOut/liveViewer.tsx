@@ -2,7 +2,7 @@
 
 import { useConvex } from 'convex/react'
 import { useCallback, type ReactNode } from 'react'
-import { api } from '@/convex/_generated/api'
+import { api } from '@/lib/convex/api'
 import { SignOutViewerContext } from './viewer'
 
 /**

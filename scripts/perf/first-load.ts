@@ -121,6 +121,18 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
     pattern: /\[project\]\/components\/read\/firstTipKit\.tsx\b/,
     allowedOn: ['/[username]/[slug]'],
   },
+  {
+    // The public pages take their function references from lib/convex/api:
+    // `convex/_generated/api` imports `anyApi` from the `convex/server`
+    // entry, which brings schemas, validators and server helpers with it.
+    // The client's own `server/api.js` and its two helpers stay.
+    label: "convex/server's entry (convex/_generated/api: use lib/convex/api)",
+    pattern:
+      /\[project\]\/convex\/_generated\/api\.js$|node_modules\/(?:\.bun\/[^/]+\/node_modules\/)?convex\/dist\/esm\/server\/(?:index|schema)\.js$/,
+    allowedOn: FIRST_LOAD_ROUTES.filter(
+      (route) => route !== '/[username]/[slug]' && route !== '/[username]'
+    ),
+  },
 ]
 
 /** Text that marks IndexedDB use in built code; a global name survives minification. */
