@@ -16,7 +16,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { useConvex, useMutation, useQuery } from 'convex/react'
+import { useConvex, useConvexAuth, useMutation, useQuery } from 'convex/react'
 import { ConvexError } from 'convex/values'
 import { refusalCode } from './accountPort'
 import { useRouter } from 'next/navigation'
@@ -86,7 +86,20 @@ export function usePublish(props: PublishProps) {
     () => session.version,
     () => session.version
   )
-  const user = useQuery(api.users.getCurrentUser)
+  // Signed out there is no account to read: the sheet asks for it only
+  // with a session, as useWriterAuth does, so a signed-out writer's sheet
+  // never waits on it or fails with it. While the session changes (signing
+  // up from this sheet), the sheet keeps what it last knew until the
+  // account answers.
+  const { isLoading: authLoading, isAuthenticated } = useConvexAuth()
+  const account = useQuery(
+    api.users.getCurrentUser,
+    isAuthenticated ? {} : 'skip'
+  )
+  const now = isAuthenticated ? account : authLoading ? undefined : null
+  const known = useRef<typeof now>(undefined)
+  if (now !== undefined) known.current = now
+  const user = now !== undefined ? now : known.current
   const link = useQuery(api.walletLink.getMyWalletLink)
   const updateProfile = useMutation(api.users.updateProfile)
   const keepFirst = useMutation(api.handles.keepFirstProfile)

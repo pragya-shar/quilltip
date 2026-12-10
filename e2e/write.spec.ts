@@ -3738,10 +3738,24 @@ test.describe('a newcomer publishes with one press', () => {
   }
   const publishes = async () =>
     (await account()).calls.filter((c) => c.name === 'write:publish').length
+  /** How often this page read a query from the fixture account, by name. */
+  function readsOf(page: Page) {
+    const reads: string[] = []
+    page.on('request', (request) => {
+      if (!request.url().endsWith('/api/call')) return
+      const sent = request.postDataJSON() as {
+        kind?: string
+        name?: string
+      } | null
+      if (sent?.kind === 'query' && sent.name) reads.push(sent.name)
+    })
+    return (name: string) => reads.filter((n) => n === name).length
+  }
 
   test('from signed out: name and link, one press, an account made, Published', async ({
     page,
   }) => {
+    const reads = readsOf(page)
     const sheet = await signedOutSheet(page)
     // Signed out, the link follows the name and the site checks it;
     // Publish waits for a name.
@@ -3751,6 +3765,9 @@ test.describe('a newcomer publishes with one press', () => {
     await sheet.getByLabel('Name').fill('Noor Haddad')
     await expect(sheet.getByLabel('Your link')).toHaveValue('noor_haddad')
     await expect(sheet.getByText('That link is free.')).toBeVisible()
+    // Signed out, the sheet reads no account: there is none to read, and a
+    // read that fails would stop the sheet.
+    expect(reads('users:getCurrentUser')).toBe(0)
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     // The press goes with the intent: the name and the link.
     expect(
@@ -3779,6 +3796,8 @@ test.describe('a newcomer publishes with one press', () => {
     })
     expect(await publishes()).toBe(1)
     expect((await account()).articles[0]!.published).toBe(true)
+    // Signed up, the sheet reads the account it made.
+    expect(reads('users:getCurrentUser')).toBeGreaterThan(0)
     const me = (await users()).find((u) => u._id === 'u5')!
     expect(me.name).toBe('Noor Haddad')
     expect(me.username).toBe('noor_haddad')
