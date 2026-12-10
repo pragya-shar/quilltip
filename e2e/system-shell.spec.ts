@@ -865,7 +865,7 @@ for (const [width, height, keyboard] of [
       .toBe(height)
   })
 
-test('on a phone on its side, a sheet with a field keeps the field in view above the keyboard (844 by 390)', async ({
+test('on a phone on its side, a sheet takes the whole visible area and keeps its field in view above the keyboard (844 by 390)', async ({
   page,
 }) => {
   test.skip(wide(), 'Phone widths')
@@ -891,10 +891,11 @@ test('on a phone on its side, a sheet with a field keeps the field in view above
       )
       .toBe(true)
   }
-  await inView('the title', sheet.getByRole('heading', { level: 2 }))
   await inView('the focused field', field)
-  // A sheet at the foot of the visible area, not a panel squeezed in the
-  // middle of it; the rest of its body scrolls into view.
+  // The body cannot hold the field under the head: the sheet takes the
+  // whole visible area, down to the keyboard, and scrolls as one, head
+  // included.
+  await expect(sheet).toHaveAttribute('data-whole', '')
   await expect
     .poll(async () => {
       const panel = (await sheet.locator('.qt-modal__panel').boundingBox())!
@@ -903,10 +904,14 @@ test('on a phone on its side, a sheet with a field keeps the field in view above
     .toBe(visible)
   expect(
     await sheet
-      .locator('.qt-modal__body')
-      .evaluate((body) => body.scrollHeight > body.clientHeight)
+      .locator('.qt-modal__panel')
+      .evaluate((panel) => panel.scrollHeight > panel.clientHeight)
   ).toBe(true)
   await expect(field).toBeFocused()
+  // The keyboard goes: the sheet is a sheet again.
+  await setKeyboard(0)
+  await expect(sheet).not.toHaveAttribute('data-whole', '')
+  await expect(sheet.getByRole('heading', { level: 2 })).toBeInViewport()
 })
 
 test('a declared sheet opens before its code has loaded, then fills in', async ({
