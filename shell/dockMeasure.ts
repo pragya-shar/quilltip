@@ -24,7 +24,10 @@ const IN_FLIGHT = ['holding', 'sending', 'checking', 'sent'].reduce(
  * change the dock's height. */
 const ENDED =
   '.qt-tip:not([data-phase="idle"]):not([data-phase="unavailable"]), .qt-read__dock-retry, [data-wraps]'
-const FIELDS = 'input, textarea, [contenteditable]'
+/** A field that brings a keyboard up: not a checkbox, a radio, a slider
+ * or a button input, nor an element made not editable. */
+const FIELDS =
+  'textarea, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="file"], [type="color"], [type="hidden"])'
 /** Quiet after the last resize, no field focused, before the largest height
  * is taken again: a browser made shorter for good (split screen, a shorter
  * desktop browser) counts then; a browser bar or a keyboard on its way
@@ -56,8 +59,8 @@ export const SETTLED_AFTER_MS = 1000
  * And the dock holds still from a tap to its result: while a press is in
  * flight, or a first tip, nothing is decided; the decision held is made
  * when that ends. An end that stands (a line that wraps, add money,
- * offline) holds only the dock's own changes at this width: a new width
- * decides through it.
+ * offline) holds only the dock's own changes at this width: a new width,
+ * or a largest height lowered, decides through it.
  */
 export function measureDock(
   node: HTMLElement,
@@ -73,11 +76,11 @@ export function measureDock(
   let tallest = 0
   // A decision held (a press, a field with the keyboard up), made when the
   // hold ends; whether the first one is made (before it, an end standing at
-  // load is not a press's); and a new width not decided yet, which an end
-  // standing does not hold.
+  // load is not a press's); and a new view not decided yet (a new width, or
+  // a largest height lowered), which an end standing does not hold.
   let owed = false
   let decided = false
-  let newWidth = false
+  let newView = false
   // The visible height at the page's own scale: a pinch zoom does not count.
   const seen = () => {
     const visible = window.visualViewport
@@ -88,7 +91,7 @@ export function measureDock(
     if (innerWidth !== wide) {
       wide = innerWidth
       tallest = largeViewport()
-      newWidth = true
+      newView = true
     }
     tallest = Math.max(tallest, seen())
     if (
@@ -96,14 +99,14 @@ export function measureDock(
       document.activeElement?.matches(FIELDS) ||
       firstTipUnderWay() ||
       node.querySelector(IN_FLIGHT) ||
-      (decided && !newWidth && node.querySelector(ENDED))
+      (decided && !newView && node.querySelector(ENDED))
     ) {
       owed = true
       return
     }
     owed = false
     decided = true
-    newWidth = false
+    newView = false
     const share = node.offsetHeight / tallest
     if (share > IN_FLOW_ABOVE) inFlow(true)
     else if (share < PINNED_BELOW) inFlow(false)
@@ -134,6 +137,7 @@ export function measureDock(
     const height = Math.max(large, seen())
     if (height >= tallest) return
     tallest = height
+    newView = true
     resized()
   }
   const settleLater = () => {

@@ -1,7 +1,7 @@
 'use client'
 
 import { useQuery } from 'convex/react'
-import { api } from '@/convex/_generated/api'
+import { api } from '@/lib/convex/api'
 
 /** The fields that change when a writer edits a published article. */
 export type ArticleVersion = {

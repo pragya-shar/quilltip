@@ -254,6 +254,44 @@ describe('the dock holds still from a press to its result', () => {
     expect(dock().style.position).toBe('static')
   })
 
+  it('an end that stands does not hold a browser made shorter for good either', async () => {
+    vi.useFakeTimers()
+    lvh = 400
+    start(170)
+    const line = document.createElement('p')
+    line.className = 'qt-read__dock-line qt-read__dock-retry'
+    line.textContent = 'Tipping did not load. Try again'
+    dock().querySelector('.qt-read__control')!.append(line)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inFlow()).toBe(false)
+    // Split screen: 300 tall from now on, at the same width.
+    lvh = 300
+    view(300)
+    expect(inFlow()).toBe(false)
+    vi.advanceTimersByTime(SETTLED_AFTER_MS)
+    expect(inFlow()).toBe(true)
+  })
+
+  it('a focused checkbox, or an element made not editable, brings no keyboard and holds nothing', () => {
+    for (const html of [
+      '<input type="checkbox" aria-label="Keep" />',
+      '<input type="radio" aria-label="One" />',
+      '<div contenteditable="false" tabindex="0">Words</div>',
+    ]) {
+      stop?.()
+      start(160)
+      const control = document.createElement('div')
+      control.innerHTML = html
+      dock().append(control)
+      ;(control.firstElementChild as HTMLElement).focus()
+      grow(240)
+      expect(inFlow(), html).toBe(true)
+      control.remove()
+      grow(160)
+      expect(inFlow(), html).toBe(false)
+    }
+  })
+
   it('a press in flight holds a new width until its result', async () => {
     start(190)
     const control = dock().querySelector<HTMLElement>('.qt-read__control')!
