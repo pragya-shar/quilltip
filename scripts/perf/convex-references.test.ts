@@ -12,8 +12,8 @@ import { anyApi, getFunctionAddress } from 'convex/server'
 import { describe, expect, it } from 'vitest'
 import { api } from '@/lib/convex/api'
 import {
-  CONVEX_SERVER_ENTRY_WAITS,
   FIRST_LOAD_ROUTES,
+  FORBIDDEN_FIRST_LOAD_MODULES,
   firstLoadModules,
   forbiddenModules,
 } from './first-load'
@@ -30,6 +30,9 @@ const FIRST_LOAD_USERS = [
   'components/writer/useOwnPage.ts',
   'hooks/profile/useProfile.ts',
   'hooks/shelf/useLiveShelf.ts',
+  'hooks/write/deskQueries.ts',
+  'hooks/write/useDrafts.ts',
+  'hooks/write/useWriterAuth.ts',
   'hooks/passages/usePassageActions.ts',
   'hooks/read/useArticleView.ts',
   'hooks/read/useKeptLines.ts',
@@ -155,9 +158,7 @@ describe("the measured pages' first load", () => {
     ]
     expect(FIRST_LOAD_ROUTES.length).toBeGreaterThanOrEqual(16)
     for (const route of FIRST_LOAD_ROUTES)
-      expect(forbiddenModules(modules, route), route).toHaveLength(
-        CONVEX_SERVER_ENTRY_WAITS.includes(route) ? 0 : 3
-      )
+      expect(forbiddenModules(modules, route), route).toHaveLength(3)
     expect(
       forbiddenModules(
         [
@@ -171,9 +172,14 @@ describe("the measured pages' first load", () => {
     ).toEqual([])
   })
 
-  it('lets only /write wait, until its hooks/write files move', () => {
-    expect(CONVEX_SERVER_ENTRY_WAITS).toEqual(['/write'])
-    expect(FIRST_LOAD_ROUTES).toContain('/write')
+  it('excepts no route, /write and its editor included', () => {
+    const rule = FORBIDDEN_FIRST_LOAD_MODULES.find(({ label }) =>
+      label.startsWith("convex/server's entry")
+    )
+    expect(rule?.allowedOn).toBeUndefined()
+    expect(FIRST_LOAD_ROUTES).toEqual(
+      expect.arrayContaining(['/write', '/write/[id]'])
+    )
   })
 
   it('finds them through the analyzer data as the build writes it, with or without a module suffix', () => {
