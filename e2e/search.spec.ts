@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { fakeKeyboard } from './helpers/fakeKeyboard'
 
 // Search (`/search?q=…`) on its fixture server: the real components,
 // rendered on the server and hydrated in the real shell. Fixture results:
@@ -310,6 +311,54 @@ test.describe('with script', () => {
         () => document.documentElement.scrollWidth - innerWidth
       )
     ).toBeLessThanOrEqual(0)
+  })
+
+  test('after the keyboard, the field comes back only if it was in view (844 by 390)', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 844, height: 390 })
+    const setKeyboard = await fakeKeyboard(page)
+    await page.goto('/search?q=lamp')
+    await expect(results(page)).toHaveCount(2)
+    // Room to scroll the results well past the field.
+    await page.evaluate(() => {
+      document.body.style.paddingBottom = '1200px'
+    })
+    const form = page.locator('.qt-search__form')
+    const frames = () =>
+      page.evaluate(
+        () =>
+          new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done))
+          )
+      )
+    const typeThenDone = async (
+      scroll: (formTop: number) => number
+    ): Promise<number> => {
+      await page.evaluate(() => window.scrollTo(0, 0))
+      await field(page).focus()
+      await setKeyboard(200)
+      const top = await form.evaluate(
+        (node) => node.getBoundingClientRect().top + window.scrollY
+      )
+      const y = scroll(top)
+      await page.evaluate((to) => window.scrollTo(0, to), y)
+      expect(await page.evaluate(() => window.scrollY)).toBe(y)
+      await field(page).blur()
+      await setKeyboard(0)
+      await frames()
+      return y
+    }
+    // The reader scrolled the results with the keyboard up: no jump back.
+    const reader = await typeThenDone((top) => Math.round(top) + 600)
+    await page.waitForTimeout(700)
+    expect(await page.evaluate(() => window.scrollY)).toBe(reader)
+    // iOS left the field just above the top edge, still partly in view:
+    // it comes back into view.
+    await typeThenDone((top) => Math.round(top) + 10)
+    await expect
+      .poll(() => form.evaluate((node) => node.getBoundingClientRect().top))
+      .toBeGreaterThanOrEqual(0)
   })
 
   test('a long query is cut to 100 characters', async ({ page }) => {

@@ -71,15 +71,30 @@ export function SearchForm({
  * After the keyboard closes, iOS leaves the page where it scrolled to show
  * the field. On a short screen (a phone on its side) that is above the
  * back row, out of view; the field comes back into view, under the row.
+ * Only a field that was in view when it lost focus comes back, and only
+ * if the reader has not scrolled since: a reader who scrolled the results
+ * stays where they are.
  */
 function showAfterKeyboard(form: HTMLFormElement | null) {
   const viewport = window.visualViewport
   if (!form || !viewport) return
+  const box = form.getBoundingClientRect()
+  if (
+    box.bottom <= viewport.offsetTop ||
+    box.top >= viewport.offsetTop + viewport.height
+  )
+    return
+  let scrolled = false
+  const scroll = () => {
+    scrolled = true
+  }
   const check = () => {
     viewport.removeEventListener('resize', check)
+    removeEventListener('touchmove', scroll)
+    removeEventListener('wheel', scroll)
     clearTimeout(late)
     requestAnimationFrame(() => {
-      if (form.contains(document.activeElement)) return
+      if (scrolled || form.contains(document.activeElement)) return
       const clear = parseFloat(
         getComputedStyle(document.documentElement).scrollPaddingTop
       )
@@ -87,6 +102,8 @@ function showAfterKeyboard(form: HTMLFormElement | null) {
         form.scrollIntoView({ block: 'start' })
     })
   }
+  addEventListener('touchmove', scroll, { passive: true })
+  addEventListener('wheel', scroll, { passive: true })
   viewport.addEventListener('resize', check)
   const late = setTimeout(check, 600)
 }
