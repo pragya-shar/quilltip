@@ -107,9 +107,11 @@ export function EditorNotices({
       ) : null}
       {status.kind === 'not-saved' && status.oneSlot ? (
         <Notice tone="failure" live title="This draft is not saved yet">
-          This browser can keep only one unsaved draft while its storage is
-          full, and another draft holds that place. Keep this page open until it
-          says Saved, or copy your words before you leave.
+          {status.sameDraft
+            ? 'This browser could not store these words, and the one place it keeps for unsaved words holds this draft from another tab.'
+            : 'This browser can keep only one unsaved draft while its storage is full, and another draft holds that place.'}{' '}
+          Keep this page open until it says Saved, or copy your words before you
+          leave.
         </Notice>
       ) : null}
       {rowTrouble ? (

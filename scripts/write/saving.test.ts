@@ -1331,7 +1331,12 @@ describe('another tab’s version in the slot, and a kept copy the account has',
     b.change({ doc: doc('B one') })
     await tick(DEVICE_SLOW_MS)
     expect(wordsOf(readEmergency(s.storage)!)).toBe('A one')
-    expect(b.status).toEqual({ kind: 'not-saved', oneSlot: true })
+    // The place is held by this draft from the other tab, not another draft.
+    expect(b.status).toEqual({
+      kind: 'not-saved',
+      oneSlot: true,
+      sameDraft: true,
+    })
     expect(b.needsLeaveGuard).toBe(true)
     // Tab A's next words are built on its own: they replace them.
     a.change({ doc: doc('A one two') })
