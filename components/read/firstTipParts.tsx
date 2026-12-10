@@ -65,18 +65,31 @@ let pressing = false
  * renewal, the press goes on at once, and its key request waits for that
  * renewal's (`registerKey`), whose key answers the press too; the press
  * then holds the lock for the rest of its step. False from the step: a
- * first tip under way here, which this press leaves alone.
+ * first tip under way here, which this press leaves alone. Only for the
+ * reader who pressed (`pair`, the signed-in pair at the tap): when the step
+ * would start, another pair signed in here starts nothing, and `missed`
+ * says nothing was sent.
  */
-export function pressHere(start: () => boolean): true {
+export function pressHere(
+  pair: string | null,
+  start: (reader: string) => boolean,
+  missed: () => void
+): true {
   if (pressing) return true
   pressing = true
-  paymentsStore.readSession()
-  const reader = paymentsStore.get().session?.split('|')[0] ?? ''
+  const reader = pair?.split('|')[0] ?? ''
   const name = practiceKeyLock(reader)
   // The press's key step, held until it ends (it has its own time limit),
   // and no longer than this reader stays signed in here.
   const step = () => {
-    const id = start() ? firstTip.get() : null
+    paymentsStore.readSession()
+    // No one signed in at the tap (a draw from before a sign-out
+    // elsewhere): the step starts for no one either.
+    if (!pair || paymentsStore.get().session !== pair) {
+      missed()
+      return Promise.resolve()
+    }
+    const id = start(reader) ? firstTip.get() : null
     if (!id || id.phase !== 'opening') return Promise.resolve()
     return new Promise<void>((done) => {
       const end = () => {
