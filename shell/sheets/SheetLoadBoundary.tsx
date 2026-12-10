@@ -94,6 +94,12 @@ export class SheetLoadBoundary extends Component<Props, State> {
       navigator.onLine &&
       this.props.retryOnce?.()
     ) {
+      // Said in the console all the same, so a load that failed once and
+      // then arrived is not lost from the record.
+      console.warn(
+        `A sheet did not load (${failureName('retry', error)}${this.props.sheet ? `, ${this.props.sheet}` : ''}); trying once more.`,
+        error
+      )
       this.timer = setTimeout(() => this.retry(), SHEET_RETRY_MS)
       return
     }

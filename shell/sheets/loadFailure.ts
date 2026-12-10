@@ -86,9 +86,12 @@ export async function classifyFailure(
   }
 }
 
-/** A name for the failure that a test's notes can show: the kind, and the
- * error's own name. */
-export function failureName(kind: FailureKind, error: unknown): string {
+/** A name for the failure that a test's notes can show: the kind (`retry`
+ * for the one automatic second try), and the error's own name. */
+export function failureName(
+  kind: FailureKind | 'retry',
+  error: unknown
+): string {
   return `${kind}:${error instanceof Error ? error.name : typeof error}`
 }
 
