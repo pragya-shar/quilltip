@@ -1,0 +1,186 @@
+// @vitest-environment happy-dom
+/**
+ * The Publish sheet's account reads and the session: the account's own
+ * queries (its user, its wallet link, its passkey) go out only with a
+ * session (hooks/write/useSessionQuery.ts).
+ * - Signed out: none of them is read, and the sheet is signed out.
+ * - A cold load, while the session is loading: the sheet is loading, never
+ *   signed out (a signed-in writer never sees the sign-up form).
+ * - Signing up from the signed-out sheet: the last values stay while the
+ *   new account has not answered, so the form stays drawn; then its answers.
+ * - The session moving to another account: the earlier answer stays only
+ *   while the new one has not answered, then the new one replaces it.
+ */
+import { createElement } from 'react'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+const OWN = [
+  'users:getCurrentUser',
+  'walletLink:getMyWalletLink',
+  'passkeys:myPasskey',
+] as const
+
+const h = vi.hoisted(() => ({
+  auth: { isLoading: false, isAuthenticated: false },
+  /** The account's answers by query name; undefined: not answered yet. */
+  answers: {} as Record<string, unknown>,
+  /** Every query read in the last render (a skipped one is not read). */
+  reads: [] as string[],
+}))
+
+vi.mock('convex/react', async () => {
+  const { getFunctionName } = await import('convex/server')
+  return {
+    useConvex: () => ({ query: async () => null }),
+    useConvexAuth: () => h.auth,
+    useQuery_experimental: () => ({ status: 'pending' }),
+    // As the real hook: a skipped query is not read and has no value.
+    useQuery: (ref: never, args?: unknown) => {
+      if (args === 'skip') return undefined
+      const name = getFunctionName(ref)
+      h.reads.push(name)
+      return h.answers[name]
+    },
+    useMutation: () => async () => null,
+  }
+})
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: () => {} }) }))
+vi.mock('@/shell/sheetStack', () => ({
+  sheetStack: {
+    get: () => [{ id: 'write-publish', open: true }],
+    subscribe: () => () => {},
+    open: () => true,
+  },
+}))
+
+import { api } from '@/convex/_generated/api'
+import { useMyPasskeyAccount } from '@/hooks/write/passkeyTips'
+import { usePublish } from '@/hooks/write/usePublish'
+import { useSessionQuery } from '@/hooks/write/useSessionQuery'
+import type { DraftSession } from '@/lib/drafts/session'
+
+const session = {
+  subscribe: () => () => {},
+  version: 1,
+  editorDoc: {
+    type: 'doc',
+    content: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Oak. Pine.' }] },
+    ],
+  },
+  record: { title: 'The shelf', shareLine: null },
+  status: { kind: 'saved' },
+  held: false,
+  serverId: 'a1',
+  saveNow: async () => {},
+  settled: async () => {},
+  forget: async () => {},
+} as unknown as DraftSession
+
+let sheet: ReturnType<typeof usePublish> | null = null
+let link: unknown
+let passkey: string | undefined
+function App() {
+  sheet = usePublish({ session, shareLineLost: false })
+  link = useSessionQuery(api.walletLink.getMyWalletLink)
+  passkey = useMyPasskeyAccount().stage
+  return null
+}
+let root: Root
+
+/** Draws the sheet with this session and these answers; returns the
+ * account's own queries read in that render. */
+async function draw(
+  auth: { isLoading: boolean; isAuthenticated: boolean },
+  answers: Record<string, unknown>
+) {
+  h.auth = auth
+  h.answers = {
+    'publishing:registrationState': { state: 'unavailable', published: false },
+    'articles:getArticleById': {},
+    ...answers,
+  }
+  h.reads = []
+  await act(async () => root.render(createElement(App)))
+  return OWN.filter((name) => h.reads.includes(name))
+}
+
+const LOADING = { isLoading: true, isAuthenticated: false }
+const SIGNED_OUT = { isLoading: false, isAuthenticated: false }
+const SIGNED_IN = { isLoading: false, isAuthenticated: true }
+const kim = { _id: 'u1', name: 'Kim', username: 'kim' }
+const noor = { _id: 'u5', name: 'Noor', username: 'noor' }
+const account = (user: unknown) => ({
+  'users:getCurrentUser': user,
+  'walletLink:getMyWalletLink': { state: 'none', address: null },
+  'passkeys:myPasskey': null,
+})
+
+beforeEach(() => {
+  root = createRoot(document.createElement('div'))
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+})
+
+describe('the Publish sheet and the session', () => {
+  it('signed out: none of the account’s own queries is read, and the sheet is signed out', async () => {
+    expect(await draw(SIGNED_OUT, account(kim))).toEqual([])
+    expect(sheet!.signedOut).toBe(true)
+    expect(sheet!.loading).toBe(false)
+    expect(sheet!.user).toBeNull()
+    expect(link).toBeNull()
+    expect(passkey).toBe('none')
+  })
+
+  it('a cold load: loading while the session loads, never signed out, then the account', async () => {
+    expect(await draw(LOADING, account(kim))).toEqual([])
+    expect(sheet!.loading).toBe(true)
+    expect(sheet!.signedOut).toBe(false)
+    expect(sheet!.user).toBeUndefined()
+    // The session is here; the account has not answered.
+    expect(await draw(SIGNED_IN, {})).toEqual([...OWN])
+    expect(sheet!.loading).toBe(true)
+    expect(sheet!.signedOut).toBe(false)
+    await draw(SIGNED_IN, account(kim))
+    expect(sheet!.user).toEqual(kim)
+    expect(sheet!.signedOut).toBe(false)
+    expect(sheet!.loading).toBe(false)
+  })
+
+  it('signing up from the signed-out sheet: the form stays until the new account answers, then its answers', async () => {
+    await draw(SIGNED_OUT, {})
+    expect(sheet!.signedOut).toBe(true)
+    // Signed up: the session changes; the account has not answered.
+    expect(await draw(LOADING, {})).toEqual([])
+    expect(await draw(SIGNED_IN, {})).toEqual([...OWN])
+    expect(sheet!.user).toBeNull()
+    expect(sheet!.signedOut).toBe(true)
+    expect(sheet!.loading).toBe(false)
+    expect(link).toBeNull()
+    expect(passkey).toBe('none')
+    await draw(SIGNED_IN, {
+      ...account(noor),
+      'walletLink:getMyWalletLink': { state: 'verified', address: 'G' },
+      'passkeys:myPasskey': { backedUp: true, account: null },
+    })
+    expect(sheet!.user).toEqual(noor)
+    expect(sheet!.signedOut).toBe(false)
+    expect(link).toEqual({ state: 'verified', address: 'G' })
+    expect(passkey).toBe('wallet')
+  })
+
+  it('the session moving to another account: the earlier answer stays only until the new one answers', async () => {
+    await draw(SIGNED_IN, account(kim))
+    expect(sheet!.user).toEqual(kim)
+    await draw(SIGNED_IN, {})
+    expect(sheet!.user).toEqual(kim)
+    await draw(SIGNED_IN, account(noor))
+    expect(sheet!.user).toEqual(noor)
+  })
+})
