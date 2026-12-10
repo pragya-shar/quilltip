@@ -2021,6 +2021,35 @@ test.describe('publishing', () => {
     await expect(status(page)).toHaveText('Saved')
   }
 
+  test('a read of the sheet that fails: the writer is told, with Try again and Close, and Try again opens the sheet', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    // One of the sheet's own reads fails (as a backend that timed a query
+    // out): the sheet's body throws into its load boundary.
+    await control('/__fail?name=publishing:registrationState&on=1')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    const failed = sheet.locator('[data-error]')
+    await expect(failed).toHaveAttribute('data-error', /^threw:/)
+    await expect(failed).toContainText('This part stopped working')
+    await expect(
+      failed.getByRole('button', { name: 'Try again' })
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Close' })).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toHaveCount(0)
+    // The account answers again: Try again opens the sheet, ready to publish.
+    await control('/__fail?name=publishing:registrationState&on=0')
+    await failed.getByRole('button', { name: 'Try again' }).click()
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible()
+    await expect(sheet.locator('[data-error]')).toHaveCount(0)
+    await expect(sheet.getByLabel('The line card')).toContainText(
+      'It was a good shelf.'
+    )
+  })
+
   test('on a phone, a newcomer goes from the empty desk to a published article and never meets a wallet', async ({
     context,
     page,
