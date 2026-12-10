@@ -52,7 +52,7 @@ export function SearchForm({
           autoCorrect="off"
           spellCheck={false}
           enterKeyHint="search"
-          onBlur={(event) => showAfterKeyboard(event.currentTarget.form)}
+          onFocus={(event) => showAfterKeyboard(event.currentTarget)}
         />
       </label>
       {text ? (
@@ -71,39 +71,46 @@ export function SearchForm({
  * After the keyboard closes, iOS leaves the page where it scrolled to show
  * the field. On a short screen (a phone on its side) that is above the
  * back row, out of view; the field comes back into view, under the row.
- * Only a field that was in view when it lost focus comes back, and only
- * if the reader has not scrolled since: a reader who scrolled the results
- * stays where they are.
+ * With the keyboard up the visible strip can be a few pixels tall, so the
+ * field's position cannot say whether the reader still sees it; the reader
+ * can. The field comes back unless the reader scrolled between focusing it
+ * and the keyboard closing: a reader who scrolled the results stays where
+ * they are. Starts when the field takes focus.
  */
-function showAfterKeyboard(form: HTMLFormElement | null) {
+function showAfterKeyboard(input: HTMLInputElement) {
+  const form = input.form
   const viewport = window.visualViewport
   if (!form || !viewport) return
-  const box = form.getBoundingClientRect()
-  if (
-    box.bottom <= viewport.offsetTop ||
-    box.top >= viewport.offsetTop + viewport.height
-  )
-    return
   let scrolled = false
   const scroll = () => {
     scrolled = true
   }
-  const check = () => {
-    viewport.removeEventListener('resize', check)
+  const stop = () => {
     removeEventListener('touchmove', scroll)
     removeEventListener('wheel', scroll)
-    clearTimeout(late)
-    requestAnimationFrame(() => {
-      if (scrolled || form.contains(document.activeElement)) return
-      const clear = parseFloat(
-        getComputedStyle(document.documentElement).scrollPaddingTop
-      )
-      if (form.getBoundingClientRect().top < (clear || 0))
-        form.scrollIntoView({ block: 'start' })
-    })
   }
   addEventListener('touchmove', scroll, { passive: true })
   addEventListener('wheel', scroll, { passive: true })
-  viewport.addEventListener('resize', check)
-  const late = setTimeout(check, 600)
+  input.addEventListener(
+    'blur',
+    () => {
+      if (scrolled) return stop()
+      const check = () => {
+        viewport.removeEventListener('resize', check)
+        clearTimeout(late)
+        requestAnimationFrame(() => {
+          stop()
+          if (scrolled || form.contains(document.activeElement)) return
+          const clear = parseFloat(
+            getComputedStyle(document.documentElement).scrollPaddingTop
+          )
+          if (form.getBoundingClientRect().top < (clear || 0))
+            form.scrollIntoView({ block: 'start' })
+        })
+      }
+      viewport.addEventListener('resize', check)
+      const late = setTimeout(check, 600)
+    },
+    { once: true }
+  )
 }

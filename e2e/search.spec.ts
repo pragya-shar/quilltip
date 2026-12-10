@@ -313,7 +313,7 @@ test.describe('with script', () => {
     ).toBeLessThanOrEqual(0)
   })
 
-  test('after the keyboard, the field comes back only if it was in view (844 by 390)', async ({
+  test('after the keyboard, the field comes back unless the reader scrolled (844 by 390)', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 844, height: 390 })
@@ -332,30 +332,35 @@ test.describe('with script', () => {
             requestAnimationFrame(() => requestAnimationFrame(done))
           )
       )
-    const typeThenDone = async (
-      scroll: (formTop: number) => number
-    ): Promise<number> => {
+    // Focus, the keyboard leaves a 4 px strip (Safari on its side), iOS
+    // moves the visible area 10 px past the field's top, the reader may
+    // scroll, then Done.
+    const typeThenDone = async (reader: number): Promise<number> => {
       await page.evaluate(() => window.scrollTo(0, 0))
       await field(page).focus()
-      await setKeyboard(200)
+      await setKeyboard(386)
       const top = await form.evaluate(
         (node) => node.getBoundingClientRect().top + window.scrollY
       )
-      const y = scroll(top)
-      await page.evaluate((to) => window.scrollTo(0, to), y)
-      expect(await page.evaluate(() => window.scrollY)).toBe(y)
+      await page.evaluate((to) => window.scrollTo(0, to), Math.round(top) + 10)
+      if (reader)
+        await page.evaluate((by) => {
+          window.dispatchEvent(new Event('touchmove'))
+          window.scrollBy(0, by)
+        }, reader)
+      const y = await page.evaluate(() => window.scrollY)
       await field(page).blur()
       await setKeyboard(0)
       await frames()
       return y
     }
     // The reader scrolled the results with the keyboard up: no jump back.
-    const reader = await typeThenDone((top) => Math.round(top) + 600)
+    const reader = await typeThenDone(600)
     await page.waitForTimeout(700)
     expect(await page.evaluate(() => window.scrollY)).toBe(reader)
-    // iOS left the field just above the top edge, still partly in view:
-    // it comes back into view.
-    await typeThenDone((top) => Math.round(top) + 10)
+    // iOS left the field just above the top edge, the reader did not
+    // scroll: it comes back into view.
+    await typeThenDone(0)
     await expect
       .poll(() => form.evaluate((node) => node.getBoundingClientRect().top))
       .toBeGreaterThanOrEqual(0)
