@@ -1,23 +1,35 @@
 /**
- * The public pages' function references (lib/convex/api.ts) name the same
- * functions as `convex/_generated/api`, which is `convex/server`'s `anyApi`,
- * and the pages do not take them from the generated api again. The build's
- * own guard (`perf:first-load`, scripts/perf/first-load.ts) refuses the
- * generated api and the `convex/server` entry in those pages' first load.
+ * The measured pages' function references (lib/convex/api.ts) give the same
+ * function address as `convex/_generated/api`, which is `convex/server`'s
+ * `anyApi`, and the pages do not take them from the generated api again.
+ * The build's own guard (`perf:first-load`, scripts/perf/first-load.ts)
+ * refuses the generated api and the `convex/server` entry in every measured
+ * first load.
  */
 import { readFileSync, readdirSync, statSync } from 'fs'
 import path from 'path'
-import { anyApi, getFunctionName } from 'convex/server'
+import { anyApi, getFunctionAddress } from 'convex/server'
 import { describe, expect, it } from 'vitest'
 import { api } from '@/lib/convex/api'
-import { forbiddenModules } from './first-load'
+import {
+  CONVEX_SERVER_ENTRY_WAITS,
+  FIRST_LOAD_ROUTES,
+  firstLoadModules,
+  forbiddenModules,
+} from './first-load'
 
 const ROOT = path.resolve(__dirname, '../..')
 const SOURCE_DIRS = ['app', 'components', 'hooks', 'lib', 'shell', 'system']
 
-/** The files on the public pages' first load that hold function references. */
+/** The files on the measured pages' first load that hold function
+ * references. */
 const FIRST_LOAD_USERS = [
+  'components/search/find.ts',
+  'components/signin/SignInForm.tsx',
+  'components/today/rowsSource.ts',
   'components/writer/useOwnPage.ts',
+  'hooks/profile/useProfile.ts',
+  'hooks/shelf/useLiveShelf.ts',
   'hooks/passages/usePassageActions.ts',
   'hooks/read/useArticleView.ts',
   'hooks/read/useKeptLines.ts',
@@ -55,8 +67,11 @@ const used = [
 
 const at = (root: unknown, keys: string[]) =>
   keys.reduce((ref, key) => (ref as Record<string, unknown>)[key], root)
-const nameOf = (root: unknown, keys: string[]) =>
-  getFunctionName(at(root, keys) as Parameters<typeof getFunctionName>[0])
+/** What the Convex client reads from a reference: its address (a name, a
+ * function handle or a component's reference path), through
+ * `getFunctionName` and the calls behind it. */
+const addressOf = (root: unknown, keys: string[]) =>
+  getFunctionAddress(at(root, keys))
 const thrown = (run: () => unknown) => {
   try {
     run()
@@ -74,55 +89,75 @@ describe('the local function references', () => {
     }
   })
 
-  it('name every function those files use as the generated api does', () => {
-    expect(used.length).toBeGreaterThanOrEqual(9)
+  it('give every function those files use the address the generated api gives', () => {
+    expect(used.length).toBeGreaterThanOrEqual(12)
     for (const keys of used.map((ref) => ref.split('.'))) {
-      expect(nameOf(api, keys), keys.join('.')).toBe(nameOf(anyApi, keys))
+      expect(addressOf(api, keys), keys.join('.')).toEqual(
+        addressOf(anyApi, keys)
+      )
     }
   })
 
-  it('name a default export, a nested module, and refuse a module alone, as the generated api does', () => {
+  it('address a default export and a nested module, refuse a module alone, and carry the same tag, as the generated api does', () => {
     for (const keys of [
       ['articles', 'default'],
       ['payments', 'tips', 'record'],
       ['a', 'b', 'c', 'default'],
     ])
-      expect(nameOf(api, keys)).toBe(nameOf(anyApi, keys))
-    expect(thrown(() => nameOf(api, ['articles']))).toBe(
-      thrown(() => nameOf(anyApi, ['articles']))
+      expect(addressOf(api, keys)).toEqual(addressOf(anyApi, keys))
+    expect(thrown(() => addressOf(api, ['articles']))).toBe(
+      thrown(() => addressOf(anyApi, ['articles']))
     )
     const tag = (root: unknown) =>
       Object.prototype.toString.call(at(root, ['users', 'getCurrentUser']))
     expect(tag(api)).toBe(tag(anyApi))
-    // What the client reads from a reference (convex/server's
-    // getFunctionAddress): the name, else a component's reference path.
-    for (const symbol of [
-      Symbol.for('functionName'),
-      Symbol.for('toReferencePath'),
-    ])
-      expect(
-        Reflect.get(
-          at(api, ['highlights', 'createHighlight']) as object,
-          symbol
-        )
-      ).toBe(
-        Reflect.get(
-          at(anyApi, ['highlights', 'createHighlight']) as object,
-          symbol
-        )
-      )
   })
 })
 
-describe("the public pages' first load", () => {
-  it('refuses the generated api and the convex/server entry, and keeps the client its helpers', () => {
+/** An analyzer data file (`next experimental-analyze`): a 4-byte header
+ * length, then the header, with each source path split under its parent
+ * directories as the analyzer writes them. */
+function analyzeData(paths: string[]): Uint8Array {
+  const sources: { path: string; parent_source_index?: number }[] = [
+    { path: '[project]/' },
+  ]
+  for (const full of paths) {
+    let parent = 0
+    const parts = full.replace('[project]/', '').split(/(?<=\/)/)
+    for (const part of parts) {
+      sources.push({ parent_source_index: parent, path: part })
+      parent = sources.length - 1
+    }
+  }
+  const header = {
+    schema_version: 1,
+    sources,
+    output_files: [{ filename: '[client-fs]/_next/static/chunks/page.js' }],
+    chunk_groups: [{ kind: 'render_dependent', output_file_indices: [0] }],
+    chunk_parts: sources.map((_, index) => ({
+      source_index: index,
+      output_file_index: 0,
+      compressed_size: 1,
+    })),
+  }
+  const json = Buffer.from(JSON.stringify(header))
+  const length = Buffer.alloc(4)
+  length.writeUInt32BE(json.byteLength)
+  return Buffer.concat([length, json])
+}
+
+describe("the measured pages' first load", () => {
+  it('refuses the generated api and the convex/server entry on every measured route, and keeps the client its helpers', () => {
     const modules = [
       '[project]/convex/_generated/api.js',
       '[project]/node_modules/convex/dist/esm/server/index.js',
       '[project]/node_modules/.bun/convex@1.48.0/node_modules/convex/dist/esm/server/schema.js',
     ]
-    for (const route of ['/[username]/[slug]', '/[username]'])
-      expect(forbiddenModules(modules, route)).toHaveLength(3)
+    expect(FIRST_LOAD_ROUTES.length).toBeGreaterThanOrEqual(16)
+    for (const route of FIRST_LOAD_ROUTES)
+      expect(forbiddenModules(modules, route), route).toHaveLength(
+        CONVEX_SERVER_ENTRY_WAITS.includes(route) ? 0 : 3
+      )
     expect(
       forbiddenModules(
         [
@@ -134,5 +169,29 @@ describe("the public pages' first load", () => {
         '/[username]/[slug]'
       )
     ).toEqual([])
+  })
+
+  it('lets only /write wait, until its hooks/write files move', () => {
+    expect(CONVEX_SERVER_ENTRY_WAITS).toEqual(['/write'])
+    expect(FIRST_LOAD_ROUTES).toContain('/write')
+  })
+
+  it('finds them through the analyzer data as the build writes it, with or without a module suffix', () => {
+    for (const suffix of ['', ' [app-client] (ecmascript)']) {
+      const { modules } = firstLoadModules(
+        analyzeData([
+          `[project]/convex/_generated/api.js${suffix}`,
+          `[project]/node_modules/convex/dist/esm/server/schema.js${suffix}`,
+          `[project]/node_modules/convex/dist/esm/server/api.js${suffix}`,
+        ])
+      )
+      expect(
+        forbiddenModules(modules, '/[username]/[slug]'),
+        suffix || 'no suffix'
+      ).toEqual([
+        `convex/server's entry (convex/_generated/api: use lib/convex/api): [project]/convex/_generated/api.js${suffix}`,
+        `convex/server's entry (convex/_generated/api: use lib/convex/api): [project]/node_modules/convex/dist/esm/server/schema.js${suffix}`,
+      ])
+    }
   })
 })

@@ -50,6 +50,10 @@ export const FIRST_LOAD_ACCOUNTS: Record<string, FirstLoadAccount> =
  * loads after the article has rendered. Each entry matches the module's full
  * source path as the analyzer reports it.
  */
+/** The routes still allowed the `convex/server` entry, each for a stated
+ * reason at the rule below. */
+export const CONVEX_SERVER_ENTRY_WAITS: readonly string[] = ['/write']
+
 export const FORBIDDEN_FIRST_LOAD_MODULES: {
   label: string
   pattern: RegExp
@@ -122,16 +126,18 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
     allowedOn: ['/[username]/[slug]'],
   },
   {
-    // The public pages take their function references from lib/convex/api:
+    // The pages take their function references from lib/convex/api:
     // `convex/_generated/api` imports `anyApi` from the `convex/server`
     // entry, which brings schemas, validators and server helpers with it.
     // The client's own `server/api.js` and its two helpers stay.
     label: "convex/server's entry (convex/_generated/api: use lib/convex/api)",
     pattern:
-      /\[project\]\/convex\/_generated\/api\.js$|node_modules\/(?:\.bun\/[^/]+\/node_modules\/)?convex\/dist\/esm\/server\/(?:index|schema)\.js$/,
-    allowedOn: FIRST_LOAD_ROUTES.filter(
-      (route) => route !== '/[username]/[slug]' && route !== '/[username]'
-    ),
+      /\[project\]\/convex\/_generated\/api\.js\b|node_modules\/(?:\.bun\/[^/]+\/node_modules\/)?convex\/dist\/esm\/server\/(?:index|schema)\.js\b/,
+    // `/write` waits: its first-load files (hooks/write/useDrafts.ts,
+    // hooks/write/deskQueries.ts and hooks/write/useWriterAuth.ts) take the
+    // generated api until open editor work on hooks/write lands. Moving them
+    // is then a one-line change each; this list must not grow.
+    allowedOn: CONVEX_SERVER_ENTRY_WAITS,
   },
 ]
 

@@ -2,7 +2,7 @@
 
 import './signin.css'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { api } from '@/convex/_generated/api'
+import { api } from '@/lib/convex/api'
 import { useQueryState } from '@/lib/convex/useQueryState'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'

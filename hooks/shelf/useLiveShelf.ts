@@ -7,7 +7,7 @@ import {
   useQuery,
 } from 'convex/react'
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { api } from '@/convex/_generated/api'
+import { api } from '@/lib/convex/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import type { ShelfSource } from '@/components/shelf/source'
 import type { KeptView, ShelfTipsView, YouMark } from '@/components/shelf/types'
