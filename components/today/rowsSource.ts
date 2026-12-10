@@ -2,7 +2,7 @@
 
 import { createContext, useEffect, useState, useSyncExternalStore } from 'react'
 import { useQuery } from 'convex/react'
-import { api } from '@/convex/_generated/api'
+import { api } from '@/lib/convex/api'
 import { paymentsStore } from '@/lib/payments/store'
 import { draftToShow, type DraftSummary } from './draftRow'
 import { readPlaces, type ReadingPlace } from './readingPlace'
