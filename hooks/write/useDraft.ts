@@ -13,7 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useConvex } from 'convex/react'
 import type { JSONContent } from '@tiptap/core'
 import { holdOpen } from '@/lib/drafts/maintenance'
-import { writeStore } from '@/lib/drafts/openStore'
+import { newDraftStore, writeStore } from '@/lib/drafts/openStore'
 import { safeLocalStorage } from '@/lib/drafts/deviceStore'
 import { isLocalId, isServerId, newLocalId } from '@/lib/drafts/record'
 import {
@@ -48,6 +48,10 @@ export type DraftHandle = {
   version: number
   /** The draft belongs to another account (or to an account, signed out). */
   hidden: boolean
+  /** The draft is not open after `OPEN_SLOW_MS`: the device store has not
+   * answered (another page of this browser may hold it). The open goes on;
+   * the screen says so and offers a way on. */
+  slow: boolean
   /** Store and send now, then stop (Close). Resolves once the device has it. */
   close: () => Promise<void>
   /** The account's copy arrived (or changed). */
@@ -88,13 +92,21 @@ export function addressInBar(
   return address
 }
 
-function openTarget(address: DraftAddress, newId: string): OpenTarget {
+/** How long a draft may take to open before the screen says why it has
+ * not. A store that answers opens a draft within a second. */
+export const OPEN_SLOW_MS = 5_000
+
+/** `fresh`: the new id was not opened before, so nothing is stored under
+ * it. */
+function openTarget(
+  address: DraftAddress,
+  newId: string,
+  fresh: boolean
+): OpenTarget {
   if (address.kind === 'account')
     return { kind: 'account', serverId: address.serverId }
-  return {
-    kind: 'local',
-    localId: address.kind === 'local' ? address.localId : newId,
-  }
+  if (address.kind === 'new') return { kind: 'local', localId: newId, fresh }
+  return { kind: 'local', localId: address.localId }
 }
 
 /** What the editor screen shows of a session, as one value. */
@@ -128,6 +140,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   // A new draft's id is made once, before anything is stored.
   const newId = useRef<string>('')
   if (!newId.current) newId.current = newLocalId()
+  const newIdOpened = useRef(false)
 
   // The screen re-renders when what it shows changes (the status, a
   // notice, the draft's id), not at every keystroke: the words are in the
@@ -151,6 +164,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   // same draft (two sessions would each create the draft in the account).
   const openedFor = useRef<string | null>(null)
   const [settled, setSettled] = useState(0)
+  const [slow, setSlow] = useState(false)
   useEffect(() => {
     if (auth.loading || openedFor.current === addressKey) return
     // A navigation is under way (Back, a link): the address bar may name
@@ -169,8 +183,15 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     // Read now, before any wait: a Back during the wait would show the
     // previous entry's address to this page as it leaves.
     const target = addressInBar(address, window.location.pathname)
+    const fresh = target.kind === 'new' && !newIdOpened.current
+    if (target.kind === 'new') newIdOpened.current = true
+    const slowTimer = window.setTimeout(() => {
+      if (!cancelled) setSlow(true)
+    }, OPEN_SLOW_MS)
     void (async () => {
-      const store = await writeStore()
+      // A new draft reads nothing stored: it opens as soon as the store
+      // does, whatever another page of this browser is writing.
+      const store = fresh ? await newDraftStore() : await writeStore()
       const opened = await DraftSession.open(
         {
           store,
@@ -185,12 +206,14 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
           // leaving too, so the desk never sends it a second time.
           hold: holdOpen,
         },
-        openTarget(target, newId.current)
+        openTarget(target, newId.current, fresh)
       )
+      window.clearTimeout(slowTimer)
       if (cancelled) {
         void opened.close()
         return
       }
+      setSlow(false)
       const previous = sessionRef.current
       sessionRef.current = opened
       setSession(opened)
@@ -198,6 +221,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     })()
     return () => {
       cancelled = true
+      window.clearTimeout(slowTimer)
     }
     // Opens once per address; sign-in and sign-out are passed on below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -273,6 +297,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     session,
     version,
     hidden: !!session?.foreign,
+    slow: slow && !session,
     close,
     accountRow,
     onReplace,

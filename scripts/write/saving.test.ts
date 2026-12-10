@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { JSONContent } from '@tiptap/core'
 import {
+  DEVICE_SLOW_MS,
   DraftSession,
   announcedKind,
   sendWaitingDrafts,
@@ -10,7 +11,12 @@ import {
   type SessionOptions,
 } from '../../lib/drafts/session'
 import { documentWords } from '../../lib/drafts/documentText'
-import { readEmergency, type DeviceStore } from '../../lib/drafts/deviceStore'
+import {
+  emergencyWrite,
+  readEmergency,
+  recoverEmergency,
+  type DeviceStore,
+} from '../../lib/drafts/deviceStore'
 import { EMERGENCY_KEY, newLocalId } from '../../lib/drafts/record'
 import { FakeAccount, MemoryStorage, doc, freshStore } from './helpers'
 
@@ -691,5 +697,116 @@ describe('after publishing', () => {
     expect((await s.store.get(session.localId))?.doc).toEqual(
       doc('not there yet')
     )
+  })
+})
+
+describe('a page that leaves holds no store', () => {
+  // A page frozen right after it leaves (the back-forward cache) cannot
+  // finish a write it began, and that write would keep every other page
+  // of this browser from reading a draft until it came back.
+  it('a hidden page starts no device write in its own task; the next task does', async () => {
+    const s = await setup()
+    const session = await newDraft(s)
+    session.change({ title: 'Leaving', doc: doc('one') })
+    await tick(2_000)
+    let started = 0
+    const write = s.store.write.bind(s.store)
+    const update = s.store.update.bind(s.store)
+    s.store.write = (record, expected) => {
+      started++
+      return write(record, expected)
+    }
+    s.store.update = (localId, change) => {
+      started++
+      return update(localId, change)
+    }
+    session.change({ doc: doc('one two') })
+    session.setCaret({ pos: 4, rev: 2, block: 0, size: 7 })
+    expect(session.pageHidden()).toBe(true)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(started).toBe(0)
+    expect(documentWords(readEmergency(s.storage)!.doc)).toBe('one two')
+    await tick(0)
+    expect(started).toBeGreaterThan(0)
+    expect(documentWords((await s.store.get(session.localId))!.doc)).toBe(
+      'one two'
+    )
+  })
+
+  it('its own words, moved in from the slot by another page, are not taken for another tab’s', async () => {
+    const s = await setup()
+    const session = await newDraft(s)
+    session.change({ title: 'Back', doc: doc('one') })
+    await tick(2_000)
+    session.change({ doc: doc('one two') })
+    expect(session.pageHidden()).toBe(true)
+    // Another page opens the store while this one is away.
+    await recoverEmergency(s.store, s.storage)
+    // This page comes back: its own write runs.
+    await tick(0)
+    await tick(2_000)
+    const records = await s.store.list()
+    expect(records).toHaveLength(1)
+    expect(documentWords(records[0]!.doc)).toBe('one two')
+    expect(session.notice).toBeNull()
+    session.change({ doc: doc('one two three') })
+    await tick(2_000)
+    expect(documentWords((await s.store.get(session.localId))!.doc)).toBe(
+      'one two three'
+    )
+    expect(await s.store.list()).toHaveLength(1)
+  })
+
+  it('a device write that does not answer: the words go to the slot', async () => {
+    const s = await setup()
+    const session = await newDraft(s)
+    s.store.write = () => new Promise(() => {})
+    session.change({ title: 'Held', doc: doc('held store') })
+    await tick(DEVICE_SLOW_MS)
+    expect(documentWords(readEmergency(s.storage)!.doc)).toBe('held store')
+    expect(session.status.kind).toBe('unsent')
+  })
+
+  it('a device write that does not answer, and the slot holds another draft: Not saved', async () => {
+    const s = await setup()
+    const session = await newDraft(s)
+    const other = newLocalId()
+    emergencyWrite(
+      {
+        localId: other,
+        serverId: null,
+        ownerId: 'u1',
+        title: 'Other',
+        doc: doc('other words'),
+        rev: 1,
+        baseUpdatedAt: null,
+        baseFingerprint: null,
+        shareLine: null,
+        savedAt: 1,
+        syncedRev: null,
+      },
+      s.storage
+    )
+    s.store.write = () => new Promise(() => {})
+    session.change({ title: 'Held', doc: doc('held store') })
+    await tick(DEVICE_SLOW_MS - 100)
+    expect(session.status.kind).toBe('unsent')
+    await tick(200)
+    expect(session.status).toEqual({ kind: 'not-saved', oneSlot: true })
+    expect(readEmergency(s.storage)!.localId).toBe(other)
+  })
+
+  it('a new draft opens without reading the store', async () => {
+    const s = await setup()
+    s.store.get = () => new Promise(() => {})
+    s.store.findByServerId = () => new Promise(() => {})
+    const session = await DraftSession.open(s.options(), {
+      kind: 'local',
+      localId: newLocalId(),
+      fresh: true,
+    })
+    expect(session.loading).toBe(false)
+    expect(session.status.kind).toBe('new')
   })
 })
