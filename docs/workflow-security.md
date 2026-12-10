@@ -56,6 +56,10 @@
     and no flow document. There is exactly one `jobs:` line, with nothing
     after the colon, and it is the last top-level key: nothing but
     comments at column 0 after it.
+  - Under `jobs:`, each job name appears once, and each job's body starts
+    with a plain key at indent 4 (not a flow mapping).
+  - A quoted string ends on the line where it starts; a longer text is a
+    block scalar (`|` or `>`).
   - White space is space and tab only, and lines end in LF only (no CR,
     NEL, LS, PS, BOM or NBSP).
   - No double-quoted escape that can spell a letter (`\x`, `\u`, `\U`,
@@ -104,6 +108,12 @@
   line, also inside quotes, so `R: "echo ' #'; curl https://example.com"`
   hides that host from them. A shell can also build a URL at run time, so
   a text check of hosts cannot be complete.
+
+  Next: a parser-agreement check. The guard is to parse `ci.yml` with
+  Bun's built-in YAML parser as well, refuse the file unless the line
+  reader and the parser agree on the job names and on each guarded job's
+  `environment`, `secrets`, env names, `uses` and `with`, and run the same
+  rules on the parsed object. The subset above stays the first wall.
 
   The test does not check these conditions; check them when you review a
   change to the workflows or to `scripts/auth-e2e/run.ts`:

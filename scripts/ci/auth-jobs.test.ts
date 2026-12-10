@@ -321,8 +321,10 @@ const refused = (what: string) =>
 
 const TAG_OR_ANCHOR = 'a tag or an anchor (a value that starts with ! or &)'
 const LINE_BREAK = 'a line break other than LF (CR, NEL, LS or PS)'
-const COLUMN_0 =
-  'a line at column 0 after `jobs:` (a key after jobs or a line of a string)'
+/** Whether a problem says a line sits at column 0 after `jobs:`. */
+const afterJobs = (problems: string[]) =>
+  problems.some((problem) => problem.includes('at column 0 after `jobs:`'))
+const OPEN_QUOTE = 'a quoted string that does not end on its line'
 const ANY_COLUMN_0 =
   'a line at column 0 that is not a plain key, a comment or a blank line (a document marker, a flow document, a quoted or spaced key, a line of a string)'
 const JOBS_KEY = 'a jobs key other than one plain `jobs:` line'
@@ -426,7 +428,7 @@ describe('forms the guard cannot read fail, whatever their spelling', () => {
       otherJob(),
       '    env:\n      NOTE: "one\nhide\n      two"'
     )
-    expect(formProblems(`${changed}${copy}`)).toContain(refused(COLUMN_0))
+    expect(afterJobs(formProblems(`${changed}${copy}`))).toBe(true)
   })
 
   it('a line of a string at column 0 after jobs: that looks like a key fails the check', () => {
@@ -434,7 +436,7 @@ describe('forms the guard cannot read fail, whatever their spelling', () => {
       otherJob(),
       '    env:\n      NOTE: "one\nhide: x\n      two"'
     )
-    expect(formProblems(`${changed}${copy}`)).toContain(refused(COLUMN_0))
+    expect(afterJobs(formProblems(`${changed}${copy}`))).toBe(true)
   })
 })
 
@@ -553,5 +555,62 @@ describe('ci.yml keeps to the subset the guard reads', () => {
     ['an NBSP that starts a line after jobs:', `${workflow}\u00a0x: y\n`],
   ])('%s fails the check', (_, changed) => {
     expect(formProblems(changed)).toContain(refused(WHITE_SPACE))
+  })
+
+  it('a key after jobs: fails the check, with its line and where it goes', () => {
+    const changed = `${workflow}env:\n  A: b\n`
+    const line = changed.split('\n').indexOf('env:') + 1
+    expect(
+      formProblems(changed).some(
+        (problem) =>
+          problem.includes(`(line ${line}: env:)`) &&
+          problem.includes('Move a key above `jobs:`')
+      )
+    ).toBe(true)
+  })
+
+  it('a job body written as a flow mapping on the next line fails the check', () => {
+    const block = jobBlock(workflow, TRACE_JOBS[0])!
+    const flow = `  ${TRACE_JOBS[0]}:\n    {runs-on: ubuntu-latest, environment: preview, steps: [{run: "bun run test:e2e:auth"}]}\n`
+    const changed = workflow.replace(block, flow)
+    expect(formProblems(changed)).toContain(
+      refused(
+        `a body for the job ${TRACE_JOBS[0]} that does not start with a plain key at indent 4`
+      )
+    )
+    expect(traceJobProblems(changed)).toContain(
+      `${TRACE_JOBS[0]}: uses an environment`
+    )
+  })
+
+  it.each([
+    ['a double-quoted', '"a', 'b"'],
+    ['a single-quoted', "'a", "b'"],
+  ])(
+    '%s string that swallows a decoy job line fails the check',
+    (_, open, close) => {
+      const changed = withLine(
+        TRACE_JOBS[0],
+        `    env:\n      X: ${open}\n  quality:\n        ${close}\n    environment: preview`
+      )
+      expect(formProblems(changed)).toContain(refused(OPEN_QUOTE))
+    }
+  )
+
+  it('quoted strings that end on their line, with quotes inside, are no problem', () => {
+    const lines = [
+      '    env:',
+      "      A: 'it''s'",
+      '      B: "a \\"b\\" c"',
+      '      C: [ "x", \'y\' ]',
+    ]
+    expect(formProblems(withLine(otherJob(), lines.join('\n')))).toEqual([])
+  })
+
+  it('a job given twice fails the check', () => {
+    const changed = `${workflow}  ${TRACE_JOBS[0]}:\n    environment: preview\n`
+    expect(formProblems(changed)).toContain(
+      refused(`the job ${TRACE_JOBS[0]} twice (YAML parsers keep one)`)
+    )
   })
 })
