@@ -1,15 +1,18 @@
 import { firstTipUnderWay, firstTipState } from './firstTipState'
 
 /** Reading comes first: a sticky dock taller than this share of the
- * visible height sits in the page's flow instead (`data-in-flow`, and
+ * small viewport sits in the page's flow instead (`data-in-flow`, and
  * `position: static` set here, so the page's first load carries no rule
  * for it). */
 export const IN_FLOW_ABOVE = 0.5
 /** Pinned again only below this share: a small change in the dock's own
- * height outside a press never moves it back and forth. (The visible
- * height's own changes never reach the share: it is taken against the
- * largest one at this width.) */
+ * height outside a press never moves it back and forth. */
 export const PINNED_BELOW = 0.45
+/** Quiet after the last resize, no field focused, before a smaller small
+ * viewport at the same width counts: a browser made shorter for good
+ * (split screen) counts then; a keyboard that resizes the content, on its
+ * way down, does not last that long. */
+export const SETTLED_AFTER_MS = 1000
 
 /** A press in flight in the tip bar, from the tap to its result: one
  * taken (`data-taken`, TipBar), or the control holding, sending, checking
@@ -28,11 +31,6 @@ const ENDED =
  * or a button input, nor an element made not editable. */
 const FIELDS =
   'textarea, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="file"], [type="color"], [type="hidden"])'
-/** Quiet after the last resize, no field focused, before the largest height
- * is taken again: a browser made shorter for good (split screen, a shorter
- * desktop browser) counts then; a browser bar or a keyboard on its way
- * down does not last that long. */
-export const SETTLED_AFTER_MS = 1000
 
 /**
  * The dock's lift (shell/Dock.tsx): how far the docked bar's top edge is
@@ -42,25 +40,31 @@ export const SETTLED_AFTER_MS = 1000
  *
  * Also where a sticky dock sits. Measured, never guessed from the text
  * size: when the dock's own height is more than `IN_FLOW_ABOVE` of the
- * visible height (large text on a phone on its side), it is not pinned and
+ * small viewport (large text on a phone on its side), it is not pinned and
  * sits where it is in the page (after the article, after the writer's
  * list), so nothing covers the text. A sticky box keeps its place in the
- * flow, so the switch moves no text and keeps the reading place. Decided
- * when it loads and on a resize (of the dock or the visible area), never on
- * a scroll, and not while a field has the keyboard up.
+ * flow, so the switch moves no text and keeps the reading place.
  *
- * The visible height is the largest seen at this width (or the large
- * viewport, `100lvh`, if more): a browser bar that shows and hides, or a
- * keyboard on its way down, takes height only for a while, and never
- * decides. A new width (a rotation, a resized browser) starts again, and so
- * does a height that has stayed for `SETTLED_AFTER_MS` with no field
- * focused (the larger of it and `100lvh`): a browser made shorter for good.
+ * The share is the dock's height over the small viewport (`100svh`: the
+ * height with the browser's bars shown), both in CSS pixels. It is the one
+ * height that a browser bar showing or hiding, a pinch zoom or an iOS
+ * keyboard never changes, so a scroll never moves the dock; and a dock too
+ * tall with the bars shown stays in the flow when they hide. It changes
+ * with the width (a rotation, a resized browser) and Safari's page zoom,
+ * and the dock is placed again then; a smaller one at the same width
+ * counts once it has stayed `SETTLED_AFTER_MS` with no field focused (a
+ * browser made shorter for good, not a keyboard on its way down). (iOS
+ * Safari reports its page zoom as `visualViewport.scale`, with every
+ * height already in zoomed CSS pixels: no height here is multiplied by a
+ * scale.)
  *
- * And the dock holds still from a tap to its result: while a press is in
- * flight, or a first tip, nothing is decided; the decision held is made
- * when that ends. An end that stands (a line that wraps, add money,
- * offline) holds only the dock's own changes at this width: a new width,
- * or a largest height lowered, decides through it.
+ * Not decided while a field has the keyboard up (a keyboard that resizes
+ * the content shrinks the small viewport too). And the dock holds still
+ * from a tap to its result: while a press is in flight, or a first tip,
+ * nothing is decided; the decision held is made when that ends. An end
+ * that stands (a line that wraps, add money, offline) holds only the
+ * dock's own changes in this view: a new width or small viewport decides
+ * through it.
  */
 export function measureDock(
   node: HTMLElement,
@@ -73,29 +77,24 @@ export function measureDock(
   // made this one not sticky would need this read again.)
   const sticky = getComputedStyle(node).position === 'sticky'
   let wide = -1
-  let tallest = 0
+  let small = 0
   // A decision held (a press, a field with the keyboard up), made when the
   // hold ends; whether the first one is made (before it, an end standing at
-  // load is not a press's); and a new view not decided yet (a new width, or
-  // a largest height lowered), which an end standing does not hold.
+  // load is not a press's); and a new view not decided yet (a new width or
+  // small viewport), which an end standing does not hold.
   let owed = false
   let decided = false
   let newView = false
-  // The visible height at the page's own scale: a pinch zoom does not count.
-  const seen = () => {
-    const visible = window.visualViewport
-    return visible ? visible.height * visible.scale : innerHeight
-  }
   const place = () => {
     if (!sticky) return
-    if (innerWidth !== wide) {
+    const height = smallViewport()
+    if (innerWidth !== wide || height > small) {
       wide = innerWidth
-      tallest = largeViewport()
+      small = height
       newView = true
-    }
-    tallest = Math.max(tallest, seen())
+    } else if (height < small) settleLater()
     if (
-      !tallest ||
+      !small ||
       document.activeElement?.matches(FIELDS) ||
       firstTipUnderWay() ||
       node.querySelector(IN_FLIGHT) ||
@@ -107,36 +106,29 @@ export function measureDock(
     owed = false
     decided = true
     newView = false
-    const share = node.offsetHeight / tallest
+    const share = node.offsetHeight / small
     if (share > IN_FLOW_ABOVE) inFlow(true)
     else if (share < PINNED_BELOW) inFlow(false)
   }
-  // The large viewport's height (`100lvh`: the browser's bars put away),
-  // 0 where it is not known.
-  const largeViewport = () => {
+  // The small viewport's height (`100svh`), in CSS pixels; the root's
+  // client height (the same height in iOS Safari) where `svh` is not known.
+  const smallViewport = () => {
     const ruler = document.createElement('div')
     ruler.style.cssText =
-      'position:fixed;inset-block-start:0;block-size:100lvh;visibility:hidden;pointer-events:none'
+      'position:fixed;inset-block-start:0;block-size:100svh;visibility:hidden;pointer-events:none'
     document.body.append(ruler)
     const height = ruler.getBoundingClientRect().height
     ruler.remove()
-    return height
+    return height || root.clientHeight
   }
-  // A hold that ends: the decision it held.
-  const holdEnded = () => {
-    if (owed) resized()
-  }
-  // Quiet for a while, no field focused: the height now (or `100lvh`, if
-  // more and known) is the largest. Where `100lvh` is not known, the
-  // largest stays: a browser bar shown for a while never lowers it.
+  // Quiet for a while, no field focused: a smaller small viewport at this
+  // width counts.
   let quiet = 0
   const settled = () => {
-    if (document.activeElement?.matches(FIELDS)) return
-    const large = largeViewport()
-    if (!large || wide !== innerWidth) return
-    const height = Math.max(large, seen())
-    if (height >= tallest) return
-    tallest = height
+    if (document.activeElement?.matches(FIELDS) || wide !== innerWidth) return
+    const height = smallViewport()
+    if (!height || height >= small) return
+    small = height
     newView = true
     resized()
   }
@@ -144,9 +136,9 @@ export function measureDock(
     clearTimeout(quiet)
     quiet = window.setTimeout(settled, SETTLED_AFTER_MS)
   }
-  const viewResized = () => {
-    resized()
-    settleLater()
+  // A hold that ends: the decision it held.
+  const holdEnded = () => {
+    if (owed) resized()
   }
   // Focus leaves a field before it lands elsewhere: decide after.
   let left = 0
@@ -204,14 +196,14 @@ export function measureDock(
   document.addEventListener('focusout', focusLeft)
   const visible = window.visualViewport
   window.addEventListener('scroll', report, { passive: true })
-  window.addEventListener('resize', viewResized)
-  visible?.addEventListener('resize', viewResized)
+  window.addEventListener('resize', resized)
+  visible?.addEventListener('resize', resized)
   visible?.addEventListener('scroll', report)
   return () => {
     cancelAnimationFrame(frame)
     window.removeEventListener('scroll', report)
-    window.removeEventListener('resize', viewResized)
-    visible?.removeEventListener('resize', viewResized)
+    window.removeEventListener('resize', resized)
+    visible?.removeEventListener('resize', resized)
     visible?.removeEventListener('scroll', report)
     observer.disconnect()
     marks.disconnect()

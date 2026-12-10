@@ -1,24 +1,50 @@
 // @vitest-environment happy-dom
 /**
  * Where a sticky tip dock sits (shell/dockMeasure.ts): in the page's flow
- * when it is taller than half the visible height, else pinned. The visible
- * height is the largest seen at the current width, so a browser bar or a
- * keyboard on its way down never moves the dock; and the dock holds still
- * from a press to its result.
+ * when it is taller than half the small viewport (`100svh`), else pinned.
+ * The small viewport never moves with a browser bar, a pinch zoom or an iOS
+ * keyboard, so a scroll never moves the dock; and the dock holds still from
+ * a press to its result.
+ *
+ * The viewport is modelled as iOS Safari reports it, measured in the iOS
+ * Simulator (iPhone 18 Pro Max, Safari) on 2026-12-10: every height is in
+ * zoomed CSS pixels, Safari's page zoom is `visualViewport.scale`, and the
+ * bars change `innerHeight` and `visualViewport.height` between the small
+ * and the large viewport while `100svh` stays.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SETTLED_AFTER_MS, measureDock } from '@/shell/dockMeasure'
 
-let width = 800
-/** The large viewport (`100lvh`): 0, not known, unless a test sets it. */
-let lvh = 0
+type View = {
+  /** innerWidth, CSS px. */
+  width: number
+  /** `100svh` (and the root's client height): the bars shown. */
+  small: number
+  /** `100lvh`: the bars put away. */
+  large: number
+  /** Safari's page zoom, as `visualViewport.scale`. */
+  zoom: number
+}
+
+/** Measured views, with the dock's own height there (signed out). */
+const MEASURED = {
+  'upright at 100%': { width: 440, small: 796, large: 836, zoom: 1 },
+  'upright at 150%': { width: 293, small: 530.7, large: 557.3, zoom: 1.5 },
+  'upright at 200%': { width: 220, small: 398, large: 418, zoom: 2 },
+  'on its side at 150%': { width: 637, small: 220, large: 293.3, zoom: 1.5 },
+  'on its side at 200%': { width: 478, small: 165, large: 220, zoom: 2 },
+} as const satisfies Record<string, View>
+const UPRIGHT_DOCK = 100
+const SIDE_DOCK = 120
+
+let current: View = { ...MEASURED['upright at 100%'] }
 let dockHeight = 0
 let resizeDock: () => void = () => {}
 let stop: (() => void) | null = null
 
 const visible = Object.assign(new EventTarget(), {
-  height: 400,
-  width: 800,
+  height: 796,
+  width: 440,
   scale: 1,
   offsetTop: 0,
 })
@@ -35,15 +61,20 @@ class FakeResizeObserver {
 
 const rect = HTMLElement.prototype.getBoundingClientRect
 beforeEach(() => {
-  width = 800
-  lvh = 0
-  visible.height = 400
-  // happy-dom lays nothing out: the `100lvh` ruler measures `lvh`.
+  current = { ...MEASURED['upright at 100%'] }
+  visible.height = current.small
+  visible.width = current.width
+  visible.scale = 1
+  // happy-dom lays nothing out: the rulers measure the view.
   HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
     const box = rect.call(this)
-    return this.style.cssText.includes('100lvh')
-      ? ({ ...box.toJSON(), height: lvh } as DOMRect)
-      : box
+    const css = this.style.cssText
+    const height = css.includes('100svh')
+      ? current.small
+      : css.includes('100lvh')
+        ? current.large
+        : null
+    return height === null ? box : ({ ...box.toJSON(), height } as DOMRect)
   }
   Object.defineProperty(window, 'visualViewport', {
     configurable: true,
@@ -51,7 +82,15 @@ beforeEach(() => {
   })
   Object.defineProperty(window, 'innerWidth', {
     configurable: true,
-    get: () => width,
+    get: () => current.width,
+  })
+  Object.defineProperty(window, 'innerHeight', {
+    configurable: true,
+    get: () => visible.height,
+  })
+  Object.defineProperty(document.documentElement, 'clientHeight', {
+    configurable: true,
+    get: () => Math.round(current.small),
   })
   Object.defineProperty(globalThis, 'ResizeObserver', {
     configurable: true,
@@ -90,11 +129,29 @@ function start(height: number) {
   )
 }
 
-/** The visible area at `height` (and `to`, a new width). */
-function view(height: number, to = width) {
-  width = to
-  visible.height = height
+function resizeEvents() {
   visible.dispatchEvent(new Event('resize'))
+  window.dispatchEvent(new Event('resize'))
+}
+
+/** A new view (a rotation, a page zoom, a resized browser), bars shown. */
+function show(view: View, bars: 'shown' | 'hidden' = 'shown') {
+  current = { ...view }
+  visible.width = view.width
+  visible.scale = view.zoom
+  visible.height = bars === 'shown' ? view.small : view.large
+  resizeEvents()
+}
+
+/** A view with no bars that come and go (a desktop browser). */
+function plain(height: number, width = current.width) {
+  show({ width, small: height, large: height, zoom: 1 })
+}
+
+/** Safari's bars hide (a scroll down) or show again (a scroll up). */
+function bars(state: 'shown' | 'hidden') {
+  visible.height = state === 'shown' ? current.small : current.large
+  resizeEvents()
 }
 
 /** The dock's own height changes to `height`. */
@@ -107,89 +164,110 @@ const inFlow = () => dock().hasAttribute('data-in-flow')
 /** Mutation records, and a timer, are delivered. */
 const settle = () => new Promise((done) => setTimeout(done, 0))
 
-describe('the visible height is the largest at this width', () => {
-  it('a browser bar that takes 18% and gives it back never moves a dock at 48%', () => {
-    start(192)
-    expect(getComputedStyle(dock()).position).toBe('sticky')
-    const seen = [inFlow()]
-    for (const height of [328, 400, 328, 400, 328]) {
-      view(height)
-      seen.push(inFlow())
-    }
-    expect(seen).toEqual([false, false, false, false, false, false])
+/** Five scroll cycles, each with a quiet two seconds at either end. */
+function scrollCycles(): boolean[] {
+  const seen: boolean[] = []
+  for (let cycle = 0; cycle < 5; cycle++) {
+    bars('hidden')
+    vi.advanceTimersByTime(2000)
+    seen.push(inFlow())
+    bars('shown')
+    vi.advanceTimersByTime(2000)
+    seen.push(inFlow())
+  }
+  return seen
+}
+
+describe('iOS Safari page zoom, as measured', () => {
+  for (const [name, view, height, expected] of [
+    ['upright at 100%', MEASURED['upright at 100%'], UPRIGHT_DOCK, false],
+    ['upright at 150%', MEASURED['upright at 150%'], UPRIGHT_DOCK, false],
+    ['upright at 200%', MEASURED['upright at 200%'], UPRIGHT_DOCK, false],
+    ['on its side at 150%', MEASURED['on its side at 150%'], SIDE_DOCK, true],
+    ['on its side at 200%', MEASURED['on its side at 200%'], SIDE_DOCK, true],
+  ] as const)
+    for (const first of ['shown', 'hidden'] as const)
+      it(`${name}, loaded with the bars ${first}: ${expected ? 'in the flow' : 'pinned'}, and no scroll moves it`, () => {
+        vi.useFakeTimers()
+        show(view, first)
+        start(height)
+        expect(inFlow()).toBe(expected)
+        expect(scrollCycles()).toEqual(Array(10).fill(expected))
+      })
+
+  it('a rotation decides again, each way', () => {
+    show(MEASURED['upright at 200%'])
+    start(UPRIGHT_DOCK)
+    expect(inFlow()).toBe(false)
+    dockHeight = SIDE_DOCK
+    show(MEASURED['on its side at 200%'])
+    expect(inFlow()).toBe(true)
+    expect(dock().style.position).toBe('static')
+    dockHeight = UPRIGHT_DOCK
+    show(MEASURED['upright at 200%'])
+    expect(inFlow()).toBe(false)
     expect(dock().style.position).toBe('')
   })
 
-  it('a keyboard on its way down, with focus already back on a button, leaves a dock at normal text pinned', async () => {
+  it('a page zoom decides again: a dock with a wrapped line, pinned at 100%, sits in the flow at 200%', () => {
+    start(240)
+    expect(inFlow()).toBe(false)
+    show(MEASURED['upright at 200%'])
+    expect(inFlow()).toBe(true)
+    show(MEASURED['upright at 100%'])
+    expect(inFlow()).toBe(false)
+  })
+
+  it('a pinch zoom never decides', () => {
+    start(380)
+    expect(inFlow()).toBe(false)
+    visible.scale = 2
+    visible.height = current.small / 2
+    resizeEvents()
+    expect(inFlow()).toBe(false)
+  })
+})
+
+describe('the small viewport is the height', () => {
+  it('a browser bar that takes 18% and gives it back never moves a dock at 48%', () => {
+    vi.useFakeTimers()
+    show({ width: 800, small: 400, large: 488, zoom: 1 })
+    start(192)
+    expect(getComputedStyle(dock()).position).toBe('sticky')
+    expect(inFlow()).toBe(false)
+    expect(scrollCycles()).toEqual(Array(10).fill(false))
+    expect(dock().style.position).toBe('')
+  })
+
+  it('an iOS keyboard (the visible area only) never moves the dock', () => {
     start(120)
     const field = dock().querySelector('input')!
     field.focus()
-    view(180)
+    visible.height = 380
+    resizeEvents()
     expect(inFlow()).toBe(false)
-    // The sheet closes: focus goes back to its opener while the keyboard
-    // is still going down.
     dock().querySelector('button')!.focus()
-    await settle()
-    const seen: boolean[] = []
-    for (const height of [190, 240, 320, 400]) {
-      view(height)
-      seen.push(inFlow())
+    for (const height of [450, 600, 796]) {
+      visible.height = height
+      resizeEvents()
+      expect(inFlow()).toBe(false)
     }
-    expect(seen).toEqual([false, false, false, false])
   })
 
-  it('a new width starts again from the height seen there', () => {
-    start(190)
-    view(340)
-    // Still against the 400 seen at this width: pinned.
-    expect(inFlow()).toBe(false)
-    // A rotation: 340 is now the largest at the new width, and 190 is more
-    // than half of it.
-    view(340, 700)
-    expect(inFlow()).toBe(true)
-    expect(dock().style.position).toBe('static')
-  })
-
-  it('a browser made shorter for good counts once it has stayed a while', () => {
+  it('a keyboard that resizes the content decides nothing while a field has focus, nor on its way down', async () => {
     vi.useFakeTimers()
-    lvh = 400
-    start(170)
-    expect(inFlow()).toBe(false)
-    // Split screen: the browser is 300 tall from now on, at the same width.
-    lvh = 300
-    view(300)
-    // At once, still against 400: a bar or a keyboard may give it back.
-    expect(inFlow()).toBe(false)
-    vi.advanceTimersByTime(SETTLED_AFTER_MS)
-    // 170 is more than half of 300.
-    expect(inFlow()).toBe(true)
-  })
-
-  it('a browser bar that stays shown, with the large viewport known, still never moves a dock at 48%', () => {
-    vi.useFakeTimers()
-    lvh = 400
-    start(192)
-    view(328)
-    vi.advanceTimersByTime(SETTLED_AFTER_MS * 3)
-    expect(inFlow()).toBe(false)
-  })
-
-  it('a keyboard that shrinks the large viewport too never lowers the largest height while a field has focus, nor on its way down', () => {
-    vi.useFakeTimers()
-    lvh = 400
+    plain(400)
     start(120)
     dock().querySelector('input')!.focus()
-    // `resizes-content`: the layout, and so `100lvh`, shrinks with it.
-    lvh = 180
-    view(180)
+    // `resizes-content`: the small viewport shrinks with it.
+    plain(180)
     vi.advanceTimersByTime(SETTLED_AFTER_MS * 3)
     expect(inFlow()).toBe(false)
     dock().querySelector('button')!.focus()
-    vi.advanceTimersByTime(0)
+    await vi.advanceTimersByTimeAsync(0)
     const seen: boolean[] = []
     for (const height of [190, 240, 320, 400]) {
-      lvh = height
-      view(height)
+      plain(height)
       vi.advanceTimersByTime(100)
       seen.push(inFlow())
     }
@@ -198,7 +276,22 @@ describe('the visible height is the largest at this width', () => {
     expect(seen).toEqual([false, false, false, false, false])
   })
 
-  it('a dock taller than half of the largest height sits in the flow, and comes back below 45%', () => {
+  it('a browser made shorter for good counts once it has stayed a while', () => {
+    vi.useFakeTimers()
+    plain(400)
+    start(170)
+    expect(inFlow()).toBe(false)
+    // Split screen: the browser is 300 tall from now on, at the same width.
+    plain(300)
+    // At once, still against 400: a keyboard on its way down may give it back.
+    expect(inFlow()).toBe(false)
+    vi.advanceTimersByTime(SETTLED_AFTER_MS)
+    // 170 is more than half of 300.
+    expect(inFlow()).toBe(true)
+  })
+
+  it('a dock taller than half of the small viewport sits in the flow, and comes back below 45%', () => {
+    plain(400)
     start(240)
     expect(inFlow()).toBe(true)
     grow(190)
@@ -209,6 +302,8 @@ describe('the visible height is the largest at this width', () => {
 })
 
 describe('the dock holds still from a press to its result', () => {
+  beforeEach(() => plain(400, 800))
+
   it('an end line that makes the dock taller than half moves nothing until the line has gone', async () => {
     start(160)
     expect(inFlow()).toBe(false)
@@ -245,18 +340,17 @@ describe('the dock holds still from a press to its result', () => {
     line.textContent = 'Tipping did not load. Try again'
     dock().querySelector('.qt-read__control')!.append(line)
     await settle()
-    // At this width the end holds the dock's own change.
+    // In this view the end holds the dock's own change.
     grow(210)
     expect(inFlow()).toBe(false)
     // A rotation: 210 is more than half of 340.
-    view(340, 700)
+    plain(340, 700)
     expect(inFlow()).toBe(true)
     expect(dock().style.position).toBe('static')
   })
 
   it('an end that stands does not hold a browser made shorter for good either', async () => {
     vi.useFakeTimers()
-    lvh = 400
     start(170)
     const line = document.createElement('p')
     line.className = 'qt-read__dock-line qt-read__dock-retry'
@@ -265,11 +359,20 @@ describe('the dock holds still from a press to its result', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(inFlow()).toBe(false)
     // Split screen: 300 tall from now on, at the same width.
-    lvh = 300
-    view(300)
+    plain(300)
     expect(inFlow()).toBe(false)
     vi.advanceTimersByTime(SETTLED_AFTER_MS)
     expect(inFlow()).toBe(true)
+  })
+
+  it('an end that stands is not moved by the bars', async () => {
+    vi.useFakeTimers()
+    show({ width: 800, small: 400, large: 488, zoom: 1 })
+    start(190)
+    const tip = dock().querySelector<HTMLElement>('.qt-tip')!
+    tip.setAttribute('data-phase', 'needs-funds')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(scrollCycles()).toEqual(Array(10).fill(false))
   })
 
   it('a focused checkbox, or an element made not editable, brings no keyboard and holds nothing', () => {
@@ -296,7 +399,7 @@ describe('the dock holds still from a press to its result', () => {
     start(190)
     const control = dock().querySelector<HTMLElement>('.qt-read__control')!
     control.setAttribute('data-taken', 'true')
-    view(340, 700)
+    plain(340, 700)
     expect(inFlow()).toBe(false)
     control.removeAttribute('data-taken')
     await settle()

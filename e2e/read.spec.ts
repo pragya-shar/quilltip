@@ -1401,6 +1401,62 @@ for (const [phone, width, height] of [
     expect(dock.x + dock.width).toBeLessThanOrEqual(width + 0.5)
   })
 
+/**
+ * iOS Safari's page zoom, as measured in the iOS Simulator: the zoom is
+ * reported as `visualViewport.scale`, while every height is already in
+ * zoomed CSS pixels; and the browser's bars, hiding on a scroll down, add
+ * to `innerHeight` and the visible height but not to `100svh`. The
+ * viewport set is the height with the bars shown; `bars` hides or shows
+ * them by `by` pixels.
+ */
+async function pageZoom(page: Page, zoom: number) {
+  await page.addInitScript((zoom) => {
+    const visible = window.visualViewport!
+    const height = Object.getOwnPropertyDescriptor(
+      Object.getPrototypeOf(visible),
+      'height'
+    )!.get!
+    const inner = Object.getOwnPropertyDescriptor(window, 'innerHeight')!.get!
+    let hidden = 0
+    Object.defineProperty(visible, 'scale', { get: () => zoom })
+    Object.defineProperty(visible, 'height', {
+      get: () => height.call(visible) + hidden,
+    })
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      get: () => inner.call(window) + hidden,
+    })
+    Object.assign(window, {
+      bars: (by: number) => {
+        hidden = by
+        visible.dispatchEvent(new Event('resize'))
+        window.dispatchEvent(new Event('resize'))
+      },
+    })
+  }, zoom)
+}
+
+/** Five scroll cycles of the bars, by `by` pixels: whether the dock is in
+ * the flow after each step. */
+async function barCycles(page: Page, by: number) {
+  const dock = page.locator('.qt-read__dock')
+  const seen: boolean[] = []
+  for (let cycle = 0; cycle < 5; cycle++)
+    for (const step of [by, 0]) {
+      await page.evaluate(
+        (step) =>
+          (window as unknown as { bars: (by: number) => void }).bars(step),
+        step
+      )
+      // Past the quiet second after which a lasting height counts.
+      await page.waitForTimeout(1200)
+      seen.push(
+        await dock.evaluate((node) => node.hasAttribute('data-in-flow'))
+      )
+    }
+  return seen
+}
+
 for (const [phone, width, height] of [
   ['a 390-point phone', 426, 196],
   ['a 320-point phone', 334, 188],
@@ -1410,17 +1466,26 @@ for (const [phone, width, height] of [
   }) => {
     test.skip(!touch(page), 'Phone sizes on the touch projects')
     await page.setViewportSize({ width, height })
+    await pageZoom(page, 2)
     await open(page)
     await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
     const dock = page.locator('.qt-read__dock')
-    // More than half the height: measured, then in the page's flow.
+    // More than half the small viewport, both in CSS pixels: measured, then
+    // in the page's flow.
     await expect(dock).toHaveAttribute('data-in-flow', '')
-    const share = await dock.evaluate(
-      (node) =>
-        (node as HTMLElement).offsetHeight /
-        (visualViewport!.height * visualViewport!.scale)
-    )
+    const share = await dock.evaluate((node) => {
+      const ruler = document.createElement('div')
+      ruler.style.cssText = 'position:fixed;block-size:100svh'
+      document.body.append(ruler)
+      const small = ruler.getBoundingClientRect().height
+      ruler.remove()
+      return (node as HTMLElement).offsetHeight / small
+    })
     expect(share).toBeGreaterThan(0.5)
+    // The bars hiding and showing, as a scroll does, never move it.
+    expect(await barCycles(page, Math.round(height / 3))).toEqual(
+      Array(10).fill(true)
+    )
     // At the top of the article the text has the whole screen.
     await page.evaluate(() => window.scrollTo(0, 0))
     const atTop = (await dock.boundingBox())!
@@ -1467,6 +1532,22 @@ for (const [phone, width, height] of [
     expect(atEnd.y + atEnd.height).toBeLessThanOrEqual(height + 1)
     await expect(tipButton(page)).toBeInViewport()
   })
+
+test('at 200% page zoom upright: the dock stays pinned, and the bars never move it', async ({
+  page,
+}) => {
+  test.skip(!touch(page), 'Phone sizes on the touch projects')
+  // A 390-point phone at 200% zoom, upright, the bars shown.
+  await page.setViewportSize({ width: 195, height: 422 })
+  await pageZoom(page, 2)
+  await open(page)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(page.locator('html')).toHaveAttribute('data-docked', '')
+  await expect(page.locator('.qt-read__dock')).not.toHaveAttribute(
+    'data-in-flow'
+  )
+  expect(await barCycles(page, 20)).toEqual(Array(10).fill(false))
+})
 
 test('a long web address never widens the page, and an Arabic paragraph runs right to left', async ({
   page,
