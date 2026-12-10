@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { fakeKeyboard } from './helpers/fakeKeyboard'
 
 // Search (`/search?q=…`) on its fixture server: the real components,
 // rendered on the server and hydrated in the real shell. Fixture results:
@@ -310,6 +311,132 @@ test.describe('with script', () => {
         () => document.documentElement.scrollWidth - innerWidth
       )
     ).toBeLessThanOrEqual(0)
+  })
+
+  // The keyboard on a phone on its side (844 by 390): iOS leaves a 4 px
+  // strip (measured in Safari 27.2); the Android height is a plausible
+  // keyboard, not measured. A touch screen (as the phone projects already
+  // emulate): only a coarse primary pointer counts an on-screen keyboard.
+  test.describe('on a touch screen', () => {
+    test.use({ hasTouch: true })
+    for (const [model, keyboard] of [
+      ['ios', 386],
+      ['android', 240],
+    ] as const) {
+      test(`after the keyboard (${model}), the field comes back unless the reader scrolled or left (844 by 390)`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: 844, height: 390 })
+        const setKeyboard = await fakeKeyboard(page, model)
+        await page.goto('/search?q=lamp')
+        await expect(results(page)).toHaveCount(2)
+        // Room to scroll the results well past the field.
+        await page.evaluate(() => {
+          document.body.style.paddingBottom = '1200px'
+        })
+        const form = page.locator('.qt-search__form')
+        const formTop = () =>
+          form.evaluate((node) => node.getBoundingClientRect().top)
+        const scrollY = () => page.evaluate(() => window.scrollY)
+        const focusStill = () =>
+          field(page).evaluate((node) => node.focus({ preventScroll: true }))
+        // Focus; the keyboard opens and the browser moves the page 10 px past
+        // the field's top; the reader acts; then Done.
+        const typeThenDone = async (
+          reader: (() => Promise<unknown>) | null
+        ): Promise<number> => {
+          await setKeyboard(0)
+          await page.evaluate(() => window.scrollTo(0, 0))
+          // A focus that scrolls nothing: WebKit's own reveal of a focused
+          // field comes late and could land after the scroll below. The
+          // browser's move to the field is that scroll.
+          await focusStill()
+          await setKeyboard(keyboard)
+          const top = await form.evaluate(
+            (node) => node.getBoundingClientRect().top + window.scrollY
+          )
+          await page.evaluate(
+            (to) => window.scrollTo(0, to),
+            Math.round(top) + 10
+          )
+          if (reader) await reader()
+          const y = await scrollY()
+          await field(page).blur()
+          await setKeyboard(0)
+          return y
+        }
+        const touch = (by: number) => () =>
+          page.evaluate((px) => {
+            window.dispatchEvent(new Event('touchstart'))
+            window.dispatchEvent(new Event('touchmove'))
+            window.scrollBy(0, px)
+            window.dispatchEvent(new Event('touchmove'))
+            window.dispatchEvent(new Event('touchend'))
+          }, by)
+        const press = (selector: string) => () =>
+          page.evaluate((css) => {
+            const target = document.querySelector(css)
+            if (!target) throw new Error(`no ${css}`)
+            target.dispatchEvent(
+              new PointerEvent('pointerdown', { bubbles: true })
+            )
+          }, selector)
+        const settles = async (y: number) => {
+          await page.waitForTimeout(700)
+          expect(await scrollY()).toBe(y)
+        }
+
+        // The reader scrolled the results with the keyboard up: no jump.
+        await settles(await typeThenDone(touch(600)))
+        // The reader tapped a result or Back: the page does not scroll first.
+        await settles(await typeThenDone(press('.qt-search__results a[href]')))
+        await settles(
+          await typeThenDone(press('a[aria-label="Back to Today"]'))
+        )
+        // A touch that left the page where it was (3 px), or none at all: the
+        // field the browser left just above the top edge comes back.
+        for (const reader of [touch(3), null]) {
+          await typeThenDone(reader)
+          await expect.poll(formTop).toBeGreaterThanOrEqual(0)
+        }
+      })
+    }
+  })
+
+  // A desktop: the phone projects emulate touch, so this one turns it off;
+  // the primary pointer is then fine.
+  test.describe('on a desktop', () => {
+    test.use({ hasTouch: false, isMobile: false })
+    test('with no on-screen keyboard, leaving the field moves nothing (844 wide)', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 844, height: 390 })
+      await page.goto('/search?q=lamp')
+      await expect(results(page)).toHaveCount(2)
+      await page.evaluate(() => {
+        document.body.style.paddingBottom = '1200px'
+      })
+      // Focus, scroll as a scrollbar does (no touch, no wheel), then the
+      // field loses focus: the page stays at 600. Then the same with the
+      // window made 300 px shorter while the field has focus (a resize, a
+      // docked panel): more than a keyboard's drop, and no keyboard.
+      for (const shorter of [0, 300]) {
+        await page.setViewportSize({ width: 844, height: 690 })
+        await page.evaluate(() => window.scrollTo(0, 0))
+        await field(page).evaluate((node) =>
+          node.focus({ preventScroll: true })
+        )
+        if (shorter)
+          await page.setViewportSize({ width: 844, height: 690 - shorter })
+        await page.evaluate(() => window.scrollTo(0, 600))
+        // The field loses focus (a click on a blank area; WebKit without
+        // touch keeps the focus on such a click, so blur it directly).
+        await field(page).blur()
+        await expect(field(page)).not.toBeFocused()
+        await page.waitForTimeout(700)
+        expect(await page.evaluate(() => window.scrollY)).toBe(600)
+      }
+    })
   })
 
   test('a long query is cut to 100 characters', async ({ page }) => {

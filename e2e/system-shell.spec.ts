@@ -1,6 +1,7 @@
 import { holdLazyPart } from './helpers/lazyParts'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { expectFocusWraps, expectOpensOnTitle } from './helpers/modalFocus'
+import { fakeKeyboard } from './helpers/fakeKeyboard'
 import { signInPathFromRoutes } from '../lib/routing/signInPath'
 import sharp from 'sharp'
 
@@ -764,38 +765,6 @@ test('while a sheet is open the root takes the scrim’s colour for the status b
   await expect.poll(async () => (await colours()).root).toBe(closed.paper)
 })
 
-// A visual viewport the test can shrink, as the on-screen keyboard does in
-// iOS Safari (the layout stays; the visible area gets shorter). Returns the
-// way to set the keyboard's height.
-async function fakeKeyboard(page: Page) {
-  await page.addInitScript(() => {
-    const viewport = new EventTarget()
-    let covered = 0
-    Object.defineProperties(viewport, {
-      height: { get: () => window.innerHeight - covered },
-      width: { get: () => window.innerWidth },
-      offsetTop: { get: () => 0 },
-      offsetLeft: { get: () => 0 },
-      pageTop: { get: () => window.scrollY },
-      scale: { get: () => 1 },
-    })
-    Object.defineProperty(window, 'visualViewport', {
-      value: viewport,
-      configurable: true,
-    })
-    ;(window as unknown as { __keyboard: (h: number) => void }).__keyboard = (
-      h
-    ) => {
-      covered = h
-      viewport.dispatchEvent(new Event('resize'))
-    }
-  })
-  return (h: number) =>
-    page.evaluate((px) => {
-      ;(window as unknown as { __keyboard: (h: number) => void }).__keyboard(px)
-    }, h)
-}
-
 for (const [width, height, keyboard] of [
   [390, 844, 336],
   [360, 640, 260],
@@ -865,7 +834,7 @@ for (const [width, height, keyboard] of [
       .toBe(height)
   })
 
-test('on a phone on its side, a sheet with a field keeps the field in view above the keyboard (844 by 390)', async ({
+test('on a phone on its side, a sheet takes the whole visible area and keeps its field in view above the keyboard (844 by 390)', async ({
   page,
 }) => {
   test.skip(wide(), 'Phone widths')
@@ -891,10 +860,11 @@ test('on a phone on its side, a sheet with a field keeps the field in view above
       )
       .toBe(true)
   }
-  await inView('the title', sheet.getByRole('heading', { level: 2 }))
   await inView('the focused field', field)
-  // A sheet at the foot of the visible area, not a panel squeezed in the
-  // middle of it; the rest of its body scrolls into view.
+  // The body cannot hold the field under the head: the sheet takes the
+  // whole visible area, down to the keyboard, and scrolls as one, head
+  // included.
+  await expect(sheet).toHaveAttribute('data-whole', '')
   await expect
     .poll(async () => {
       const panel = (await sheet.locator('.qt-modal__panel').boundingBox())!
@@ -903,10 +873,47 @@ test('on a phone on its side, a sheet with a field keeps the field in view above
     .toBe(visible)
   expect(
     await sheet
-      .locator('.qt-modal__body')
-      .evaluate((body) => body.scrollHeight > body.clientHeight)
+      .locator('.qt-modal__panel')
+      .evaluate((panel) => panel.scrollHeight > panel.clientHeight)
   ).toBe(true)
   await expect(field).toBeFocused()
+  // A field with nothing kept around it stays where the reader scrolled
+  // it, while in view: the next viewport event or focus moves nothing.
+  const email = sheet.getByLabel('Email')
+  await email.focus()
+  await expect(sheet).toHaveAttribute('data-whole', '')
+  await inView('the email field', email)
+  const panel = sheet.locator('.qt-modal__panel')
+  const scrolled = await panel.evaluate((node) => {
+    const own = document
+      .activeElement!.closest('.qt-field')!
+      .getBoundingClientRect()
+    const box = node.getBoundingClientRect()
+    const above = Math.floor(own.top - box.top) - 17
+    const below = Math.floor(box.bottom - own.bottom) - 17
+    const step =
+      above >= below
+        ? Math.min(
+            24,
+            above,
+            node.scrollHeight - node.clientHeight - node.scrollTop
+          )
+        : -Math.min(24, below, node.scrollTop)
+    node.scrollTop += step
+    return { step, top: node.scrollTop }
+  })
+  expect(Math.abs(scrolled.step)).toBeGreaterThan(0)
+  await page.evaluate(() =>
+    window.visualViewport!.dispatchEvent(new Event('resize'))
+  )
+  await email.evaluate((input) =>
+    input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+  )
+  expect(await panel.evaluate((node) => node.scrollTop)).toBe(scrolled.top)
+  // The keyboard goes: the sheet is a sheet again.
+  await setKeyboard(0)
+  await expect(sheet).not.toHaveAttribute('data-whole', '')
+  await expect(sheet.getByRole('heading', { level: 2 })).toBeInViewport()
 })
 
 test('a declared sheet opens before its code has loaded, then fills in', async ({
@@ -1436,8 +1443,9 @@ for (const [width, height] of [
   })
 
 // Safari's page zoom narrows the page in CSS pixels: a 390 pt screen at
-// 150% is 260 px wide, at 200% 195 px.
-for (const width of [260, 195]) {
+// 150% is 260 px wide, at 200% 195 px; a 402 pt screen at 250% is 161 px,
+// where the bar takes three rows.
+for (const width of [260, 195, 161]) {
   test(`zoomed in, every item keeps its own target and none overlaps (${width} px)`, async ({
     page,
   }) => {
@@ -1497,7 +1505,7 @@ for (const width of [260, 195]) {
     }
   })
 
-  test(`zoomed in, a toast and a focused field stay clear of the bar's two rows (${width} px)`, async ({
+  test(`zoomed in, a toast and a focused field stay clear of the bar's rows (${width} px)`, async ({
     page,
   }) => {
     test.skip(wide(), 'The phone bar')

@@ -111,6 +111,14 @@
     font-size: var(--qt-text-ui-l);
     color: var(--qt-ink-2);
   }
+  /* A phone at 200% zoom (a page under 17rem, system/base.css): the label
+   * and the figure fill the row, and the title would show only a letter or
+   * two. The row's name still carries it (ResumeRows.tsx). */
+  @media (width < 17rem) {
+    .qt-today__row-title {
+      visibility: hidden;
+    }
+  }
   .qt-today__row-meta {
     flex-shrink: 0;
     font-size: var(--qt-text-ui-s);
