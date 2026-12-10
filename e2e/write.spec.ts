@@ -5061,6 +5061,95 @@ test.describe('the editor with the on-screen keyboard up', () => {
     await expect(root).toHaveAttribute('data-no-tools', '')
   })
 
+  test('with the keyboard up, the first tap on Text style opens it upward and leaves the caret, the keyboard and the page where they are', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    await typeInBody(page, forty.join('\n'))
+    // The caret in the middle of the text, the keyboard up.
+    await body(page).evaluate((node) => {
+      const line = node.querySelectorAll('p')[20]!.firstChild!
+      getSelection()!.collapse(line, 3)
+    })
+    await keyboard(page, 336)
+    await page.waitForTimeout(300)
+    const before = await page.evaluate(() => ({
+      y: window.scrollY,
+      caret: getSelection()!.focusOffset,
+      line: getSelection()!.focusNode!.textContent,
+    }))
+    const trigger = page.getByRole('button', { name: 'Text style' })
+    await trigger.tap()
+    const menu = page.getByRole('menu', { name: 'Text style' })
+    await expect(menu).toBeVisible()
+    // Upward: the whole list above the button.
+    const [list, button] = await Promise.all([span(menu), span(trigger)])
+    expect(list.bottom).toBeLessThanOrEqual(button.top)
+    // The text keeps focus (a phone keeps its keyboard), the caret and the
+    // page stay.
+    expect(
+      await page.evaluate(() =>
+        document.activeElement?.classList.contains('ProseMirror')
+      )
+    ).toBe(true)
+    expect(
+      await page.evaluate(() => ({
+        y: window.scrollY,
+        caret: getSelection()!.focusOffset,
+        line: getSelection()!.focusNode!.textContent,
+      }))
+    ).toEqual(before)
+    // A style applies where the caret is, and focus stays in the text.
+    await page.getByRole('menuitem', { name: 'Heading', exact: true }).tap()
+    await expect(menu).toHaveCount(0)
+    await expect(body(page).locator('h2')).toHaveText(before.line!)
+    expect(
+      await page.evaluate(() =>
+        document.activeElement?.classList.contains('ProseMirror')
+      )
+    ).toBe(true)
+  })
+
+  test('Text style from the keyboard opens on its first item, and Escape gives focus back to it', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await typeInBody(page, 'Some words.')
+    const trigger = page.getByRole('button', { name: 'Text style' })
+    await trigger.focus()
+    await page.keyboard.press('Enter')
+    const menu = page.getByRole('menu', { name: 'Text style' })
+    await expect(menu).toBeVisible()
+    await expect(
+      menu.getByRole('menuitem', { name: 'Paragraph' })
+    ).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(
+      menu.getByRole('menuitem', { name: 'Heading', exact: true })
+    ).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+  })
+
+  test('a Publish press made as soon as Publish is drawn opens the sheet, with the page’s later code slow to come', async ({
+    page,
+  }) => {
+    let late = false
+    await page.route(/\.js(\?|$)/, async (route) => {
+      if (late) await new Promise((done) => setTimeout(done, 2_000))
+      await route.continue()
+    })
+    await page.goto('/write/new', { waitUntil: 'commit' })
+    const publish = page.getByRole('button', { name: 'Publish' })
+    await publish.waitFor({ state: 'visible' })
+    late = true
+    await publish.click()
+    await expect(page.getByRole('dialog')).toBeVisible({ timeout: 10_000 })
+  })
+
   test('the toolbar goes with the Text style menu open: the menu closes with it', async ({
     page,
   }, info) => {

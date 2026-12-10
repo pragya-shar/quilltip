@@ -3,8 +3,9 @@
 import type { Editor } from '@tiptap/core'
 import { useEditorState } from '@tiptap/react'
 import { IconButton } from '@/system/components/IconButton'
-import { Menu, type MenuItem } from '@/system/components/Menu'
+import type { MenuItem } from '@/system/components/Menu'
 import { TextStyleIcon } from '@/system/icons'
+import { ToolMenu } from './ToolMenu'
 
 /**
  * Text style: with text selected, Bold, Italic and (on a link) Remove link,
@@ -72,10 +73,8 @@ export function TextStyleMenu({
     : []
 
   return (
-    <Menu
+    <ToolMenu
       label="Text style"
-      icon={TextStyleIcon}
-      className="qt-write__tool"
       items={[
         ...marks,
         {
