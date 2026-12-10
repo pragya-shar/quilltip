@@ -47,23 +47,26 @@ export function ToastRegion() {
   useEffect(() => preloadWhenIdle(Toast), [])
   // Toasts wait for room only while an on-screen keyboard is up
   // (system/screenKeyboard.ts). A keyboard opens after a field takes focus,
-  // so the watch starts at the first focus, from the screen's size then;
-  // its code loads only then, not with the page.
+  // so the watch starts at the first focus, or at once when focus is already
+  // in the page, from the screen's size then; its code loads only then, not
+  // with the page. A failed load tries again at the next focus.
   useEffect(() => {
     const start = () => {
       const view = window.visualViewport
       if (!view) return
+      window.removeEventListener('focusin', start, true)
       const seed = {
         width: view.width * view.scale,
         height: view.height * view.scale,
       }
-      void import('../screenKeyboard').then((module) =>
-        module.watchScreen(seed)
+      void import('../screenKeyboard').then(
+        (module) => module.watchScreen(seed),
+        () => window.addEventListener('focusin', start, true)
       )
     }
-    const options = { capture: true, once: true, passive: true }
-    window.addEventListener('focusin', start, options)
-    return () => window.removeEventListener('focusin', start, options)
+    window.addEventListener('focusin', start, true)
+    if (document.activeElement !== document.body) start()
+    return () => window.removeEventListener('focusin', start, true)
   }, [])
   const items = useSyncExternalStore(
     toastStore.subscribe,

@@ -32,7 +32,14 @@
  * Turning the phone changes the screen height by more than a keyboard
  * (upright 714, on its side 402), so heights compare only at one screen
  * width (the visual viewport's width times its scale, which zoom leaves as
- * it is). A new width starts the tallest again (`follow`).
+ * it is, within SAME_WIDTH). A new width starts the watch again, with the
+ * keyboard down (`follow`): a keyboard that stays up through a turn counts
+ * again once it closes and opens at the new width. Until then a toast with
+ * no room shows where the keyboard may cover it; the other way, a keyboard
+ * read as up for good would keep every toast from showing.
+ *
+ * It reads geometry, not the keyboard: a coarse-pointer screen that loses
+ * more than KEYBOARD_DROP at one width (a split view) reads as a keyboard.
  */
 export const KEYBOARD_DROP = 160
 
@@ -71,10 +78,8 @@ export type ScreenWatch = { width: number; tallest: number; up: boolean }
 
 /**
  * The watch after one more reading. A new width (the phone turned, a
- * window resized) starts the tallest again, as heights of two widths do
- * not compare. The keyboard stays as it was across a turn: while it was
- * up, the screen counts as just over KEYBOARD_DROP taller than now, until
- * a reading is taller still (the keyboard closed). Pure.
+ * window resized) starts it again with the keyboard down, as heights of
+ * two widths do not compare. Pure.
  */
 export function follow(
   watch: ScreenWatch | null,
@@ -86,16 +91,21 @@ export function follow(
       tallest: Math.max(watch.tallest, now.height),
       up: keyboardOpened(watch.tallest, now.height),
     }
-  const up = watch?.up ?? false
-  return {
-    width: now.width,
-    tallest: up ? now.height + KEYBOARD_DROP + 1 : now.height,
-    up,
-  }
+  return { width: now.width, tallest: now.height, up: false }
 }
 
 let watch: ScreenWatch | null = null
 let started = false
+const starts = new Set<() => void>()
+
+/** Calls `listener` when the watch starts: its code may load after a toast
+ * took its place (system/toastRoom.ts). Returns the stop. */
+export function whenWatching(listener: () => void): () => void {
+  starts.add(listener)
+  return () => {
+    starts.delete(listener)
+  }
+}
 
 function read(viewport: VisualViewport) {
   watch = follow(watch, screenSize(viewport))
@@ -103,9 +113,9 @@ function read(viewport: VisualViewport) {
 
 /**
  * Follows the screen for the life of the page, from `seed`: the screen's
- * size when a field first took focus, taken then, as this module may load
- * after the keyboard opened (system/components/ToastRegion.tsx). Once per
- * page.
+ * size when focus first came into the page, taken then, as this module may
+ * load after the keyboard opened (system/components/ToastRegion.tsx). Once
+ * per page.
  */
 export function watchScreen(seed: ScreenSize) {
   const viewport = typeof window === 'undefined' ? null : window.visualViewport
@@ -115,6 +125,7 @@ export function watchScreen(seed: ScreenSize) {
   const resized = () => read(viewport)
   resized()
   viewport.addEventListener('resize', resized)
+  starts.forEach((listener) => listener())
 }
 
 /** Whether an on-screen keyboard is up now, on a device that types on

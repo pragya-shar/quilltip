@@ -64,14 +64,41 @@ describe('the screen watch, started at the first focus', () => {
     expect(keyboardUp()).toBe(false)
   })
 
-  it('keeps a keyboard that was up through a turn after it started', async () => {
+  it('starts again with the keyboard down when the phone turns with it up', async () => {
     const { keyboardUp, watchScreen } = await fresh()
     watchScreen({ width: 402, height: 714 })
     setView(402, 384)
     view.dispatchEvent(new Event('resize'))
+    expect(keyboardUp()).toBe(true)
     setView(874, 110)
     view.dispatchEvent(new Event('resize'))
+    expect(keyboardUp()).toBe(false)
+    // It closes and opens again on its side: seen.
+    setView(874, 402)
+    view.dispatchEvent(new Event('resize'))
+    setView(874, 110)
     expect(keyboardUp()).toBe(true)
+  })
+
+  it('reads the width in points: zoom is not a turn', async () => {
+    const { keyboardUp, watchScreen } = await fresh()
+    watchScreen({ width: 402, height: 714 })
+    // 200 percent with the keyboard up: 201 by 242 CSS px is 402 by 484 pt.
+    view.scale = 2
+    setView(201, 242)
+    expect(keyboardUp()).toBe(true)
+  })
+
+  it('tells those who wait for it when it starts, once', async () => {
+    const { watchScreen, whenWatching } = await fresh()
+    const started = vi.fn()
+    const gone = vi.fn()
+    whenWatching(started)
+    whenWatching(gone)()
+    watchScreen({ width: 402, height: 714 })
+    watchScreen({ width: 402, height: 714 })
+    expect(started).toHaveBeenCalledTimes(1)
+    expect(gone).not.toHaveBeenCalled()
   })
 
   it('starts once: a later focus does not move the tallest', async () => {

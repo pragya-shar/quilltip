@@ -1,12 +1,16 @@
 /**
- * Where the toasts show. A toast never leaves the visible area and never
- * covers the field being typed in. Its place is at the foot of the screen
- * (overlay.css); when that place is not in view or covers the field, it
- * shows at the top of the visible area instead; when neither fits while
- * the reader types (a phone on its side with the keyboard up has a visible
- * strip shorter than one toast), it waits, unseen, until one does, and its
- * time starts again when it shows (Toast.tsx). It waits only while an
- * on-screen keyboard is up: with a hardware keyboard no room will come.
+ * Where the toasts show. Their place is at the foot of the screen
+ * (overlay.css); when that place is not in the visible area or covers the
+ * field being typed in, they show at the top of the visible area instead;
+ * when neither fits while the reader types on an on-screen keyboard (a
+ * phone on its side with the keyboard up has a visible strip shorter than
+ * one toast), they wait, unseen, until one does, and their time starts
+ * again when they show (Toast.tsx). Whether that keyboard is up is read
+ * from the screen's height (system/screenKeyboard.ts). When it is not up,
+ * or cannot be read (its watch has not started, its code failed to load,
+ * the browser has no visual viewport), no room will come by waiting, so
+ * the toasts keep their place at the foot, as with a hardware keyboard,
+ * even where it is out of view or covers the field.
  *
  * While any toast is up, the toast region carries `data-place="top"` or
  * `data-waiting` (overlay.css; waiting toasts stay in their live regions,
@@ -14,7 +18,7 @@
  * its time while they wait.
  */
 
-import { keyboardUp } from './screenKeyboard'
+import { keyboardUp, whenWatching } from './screenKeyboard'
 
 type Span = { top: number; bottom: number }
 
@@ -159,6 +163,8 @@ function start(region: HTMLElement): () => void {
     if (!frame) frame = requestAnimationFrame(check)
   }
   check()
+  // The keyboard's watch may start after this placement; place again then.
+  const unwatch = whenWatching(soon)
   const viewport = window.visualViewport
   const resized = new ResizeObserver(soon)
   resized.observe(region)
@@ -170,6 +176,7 @@ function start(region: HTMLElement): () => void {
   document.addEventListener('selectionchange', soon)
   return () => {
     cancelAnimationFrame(frame)
+    unwatch()
     resized.disconnect()
     viewport?.removeEventListener('resize', soon)
     viewport?.removeEventListener('scroll', soon)
