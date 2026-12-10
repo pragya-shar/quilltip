@@ -3,8 +3,14 @@ import { firstTipUnderWay, firstTipState } from './firstTipState'
 /** Reading comes first: a sticky dock taller than this share of the
  * small viewport sits in the page's flow instead (`data-in-flow`, and
  * `position: static` set here, so the page's first load carries no rule
- * for it). One line, no band: the same page in the same view is always
- * placed the same way, whatever came before. */
+ * for it). One line, no band. A fresh load, a rotation and a zoom step
+ * place the same page in the same view the same way. Three paths differ
+ * from a fresh load, by design: an end that stands keeps pinned a dock
+ * that grew past half (to 0.65, say), where a fresh load puts it in the
+ * flow; a smaller small viewport at the same width (a Safari banner)
+ * counts after `SETTLED_AFTER_MS`; and a rotation with a keyboard up that
+ * resizes the content (Android) puts the dock in the flow at the blur,
+ * until the keyboard is down. */
 export const IN_FLOW_ABOVE = 0.5
 /** Quiet, no field focused, before a smaller small viewport at the same
  * width counts: a browser made shorter for good (split screen) counts
