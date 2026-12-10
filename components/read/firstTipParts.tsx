@@ -83,7 +83,9 @@ export function pressHere(
   // and no longer than this reader stays signed in here.
   const step = () => {
     paymentsStore.readSession()
-    if (paymentsStore.get().session !== pair) {
+    // No one signed in at the tap (a draw from before a sign-out
+    // elsewhere): the step starts for no one either.
+    if (!pair || paymentsStore.get().session !== pair) {
       missed()
       return Promise.resolve()
     }

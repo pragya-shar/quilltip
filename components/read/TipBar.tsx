@@ -569,6 +569,9 @@ export function TipBar({
   // stays until the reader acts, as an end that waited does. A later tip
   // keeps the usual time.
   const firstTipSending = FIRST_TIP && !!newcomer?.sending(state)
+  // The pair signed in when a line came to stand in the button's place
+  // (`lineHere`).
+  const lineFor = useRef<string | null | undefined>(undefined)
   // The session pair now (a refresh keeps it): a press that waits is
   // dropped when it changes (below), and a peek shown for another goes.
   const session = useSyncExternalStore(
@@ -828,7 +831,9 @@ export function TipBar({
             !sameLine(stated.line, linePassage))))
     )
       early.miss()
-    else if (way === true)
+    else if (way === true) {
+      // A new press: an earlier one's "not sent" is not this one's.
+      early.clearMissed()
       signInWith(
         'tip',
         article.href,
@@ -836,7 +841,7 @@ export function TipBar({
         () => setSaid(MISSED_SAID),
         amount!
       )
-    else if (typeof way != 'string') sheet()
+    } else if (typeof way != 'string') sheet()
   }
 
   // After sign-in, once: the resumed tip's amount, within its ceiling.
@@ -1358,7 +1363,17 @@ export function TipBar({
   const lineHere = FIRST_TIP && typeof deviceWay == 'string'
   useEffect(
     () => {
-      if (!lineHere) setSaid(early.missed ? MISSED_SAID : '')
+      // A miss while a line stands is said once the button shows, and only
+      // if the pair signed in when the line came is still: another
+      // reader's "not sent" is not theirs.
+      let other = false
+      if (FIRST_TIP) {
+        if (lineHere) return void (lineFor.current ??= pairNow())
+        other = lineFor.current !== undefined && lineFor.current !== pairNow()
+        lineFor.current = undefined
+        if (other) early.clearMissed()
+      }
+      setSaid(early.missed && !other ? MISSED_SAID : '')
     },
     // A build without the first-tip path has no such line.
     // eslint-disable-next-line react-hooks/exhaustive-deps

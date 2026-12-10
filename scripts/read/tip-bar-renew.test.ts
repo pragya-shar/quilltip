@@ -874,6 +874,39 @@ describe('the reader who pressed, and the words at the end', () => {
   const MISSED = 'Nothing was sent. Tap to tip again.'
   const line = () =>
     host.querySelector('[data-when="held"] .qt-read__dock-line')
+  /** Web Locks that grant only when the test lets them: the grant. */
+  const gateLocks = () => {
+    const gate: { grant: (() => void) | null } = { grant: null }
+    Object.defineProperty(globalThis.navigator, 'locks', {
+      value: {
+        async request(
+          name: string,
+          options: { ifAvailable?: boolean; signal?: AbortSignal },
+          callback: (lock: unknown) => Promise<unknown> | unknown
+        ) {
+          await new Promise<void>((resolve) => {
+            gate.grant = resolve
+          })
+          return locks.request(name, options, callback)
+        },
+      },
+      configurable: true,
+    })
+    return gate
+  }
+  /** A press past the early limit while the account's kind is not known
+   * (a line in the button's place): missed. */
+  const missedOnALine = async (tip: TipController) => {
+    render({ live: null })
+    await flush()
+    await firstPaintPress()
+    render({ live: live(tip, { ...RENEWING, passkey: null }) })
+    await flush()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(EARLY_PRESS_LIMIT_MS + 100)
+    })
+    await flush()
+  }
 
   it('another reader signs in while the key step’s code loads: no key request for them, no tip, and the bar says nothing was sent', async () => {
     const tip = controller()
@@ -894,30 +927,14 @@ describe('the reader who pressed, and the words at the end', () => {
   })
 
   it('another reader signs in while the press waits for its lock: the step starts for no one, and the bar says nothing was sent', async () => {
-    // Web Locks that grant only when the test lets them.
-    let grant: (() => void) | null = null
-    Object.defineProperty(globalThis.navigator, 'locks', {
-      value: {
-        async request(
-          name: string,
-          options: { ifAvailable?: boolean; signal?: AbortSignal },
-          callback: (lock: unknown) => Promise<unknown> | unknown
-        ) {
-          await new Promise<void>((resolve) => {
-            grant = resolve
-          })
-          return locks.request(name, options, callback)
-        },
-      },
-      configurable: true,
-    })
+    const gate = gateLocks()
     const tip = controller()
     render({ live: live(tip) })
     await flush()
     await press(/^Tip this line/)
-    const waiting = { asks: keys.asks, granted: grant !== null }
+    const waiting = { asks: keys.asks, granted: gate.grant !== null }
     act(() => paymentsStore.setSession('reader-2|s9'))
-    await act(async () => grant?.())
+    await act(async () => gate.grant?.())
     await flush()
     expect({
       waiting,
@@ -996,5 +1013,110 @@ describe('the reader who pressed, and the words at the end', () => {
       sheets: opened.map((o) => o.id),
       tips: vi.mocked(tip.tip).mock.calls.length,
     }).toEqual({ said: MISSED, usable: true, sheets: [], tips: 0 })
+  })
+
+  it('the same reader with a new sign-in while the press waits for its lock: the step starts for no one', async () => {
+    const gate = gateLocks()
+    const tip = controller()
+    render({ live: live(tip) })
+    await flush()
+    await press(/^Tip this line/)
+    // The reader half is the same; the sign-in is not.
+    act(() => paymentsStore.setSession(`${READER}|s2`))
+    await act(async () => gate.grant?.())
+    await flush()
+    expect({
+      asks: keys.asks,
+      phase: firstTip.get().phase,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      said: said(),
+    }).toEqual({ asks: 0, phase: 'idle', tips: 0, said: MISSED })
+  })
+
+  it('a tap from a draw made before a sign-out elsewhere: the step starts for no one, and the bar says so at once', async () => {
+    const tip = controller()
+    render({ live: live(tip) })
+    await flush()
+    act(() => paymentsStore.setSession(null))
+    await flush()
+    await press(/^Tip this line/)
+    expect({
+      asks: keys.asks,
+      phase: firstTip.get().phase,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      said: said(),
+    }).toEqual({ asks: 0, phase: 'idle', tips: 0, said: MISSED })
+  })
+
+  it('a missed press, then a press that goes: "not sent" is not said while it sends, nor after Sent', async () => {
+    const tip = controller()
+    await missedOnALine(tip)
+    render({ live: live(tip, RENEWING) })
+    await flush()
+    const before = said()
+    await press(/^Tip this line/)
+    const sending = said()
+    await answerKey({ ok: true })
+    await deviceReady(tip)
+    const withSent = (state: TipController['state']) => ({
+      ...live({ ...tip, unavailable: null, state }),
+      sent: (amount: Money, name: string) =>
+        `Sent ${amount.display}. You tipped ${name}.`,
+    })
+    render({
+      live: withSent({
+        phase: 'sent',
+        requestId: 'sent-1',
+        amount: money(100),
+      }),
+    })
+    await flush()
+    const sent = said()
+    render({ live: withSent({ phase: 'idle' }) })
+    await flush()
+    expect({
+      before,
+      sending,
+      sent,
+      after: said(),
+      tips: vi.mocked(tip.tip).mock.calls.length,
+    }).toEqual({
+      before: MISSED,
+      sending: '',
+      sent: 'Sent $1.00. You tipped Tomás.',
+      after: '',
+      tips: 1,
+    })
+  })
+
+  it("one reader's missed press is never said to another who signs in", async () => {
+    const tip = controller()
+    await missedOnALine(tip)
+    act(() => paymentsStore.setSession('reader-2|s9'))
+    render({ live: live(tip, RENEWING) })
+    await flush()
+    expect({
+      said: said(),
+      button: Boolean(button(/^Tip this line \$1$/)),
+    }).toEqual({ said: '', button: true })
+  })
+
+  it("one reader's press still waiting when another signs in: dropped, never said to them, nothing asked", async () => {
+    const tip = controller()
+    render({ live: null })
+    await flush()
+    await firstPaintPress()
+    render({ live: live(tip, { ...RENEWING, passkey: null }) })
+    await flush()
+    act(() => paymentsStore.setSession('reader-2|s9'))
+    await flush()
+    render({ live: live(tip, RENEWING) })
+    await flush()
+    expect({
+      said: said(),
+      button: Boolean(button(/^Tip this line \$1$/)),
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+    }).toEqual({ said: '', button: true, asks: 0, tips: 0 })
   })
 })
