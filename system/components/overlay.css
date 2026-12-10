@@ -211,7 +211,7 @@
   /* A short screen (a phone on its side, 30rem or less): the panel takes
    * nearly all the height, so with the keyboard up a field still has room
    * in the body; the sheet stays at the foot, as narrow as a centred one. */
-  @media (max-height: 30rem) {
+  @media (height <= 30rem) {
     .qt-modal__panel {
       max-height: calc(100% - var(--qt-safe-top) - var(--qt-space-2));
     }
@@ -222,7 +222,7 @@
 
   /* From 40rem wide, and more than 30rem tall, the sheet is a centred
    * panel. */
-  @media (min-width: 40rem) and (min-height: 30.01rem) {
+  @media (min-width: 40rem) and (height > 30rem) {
     .qt-modal[data-kind='sheet'][open] {
       justify-content: center;
       padding: var(--qt-space-8);
@@ -298,6 +298,13 @@
     align-items: center;
     padding-inline: var(--qt-gutter);
     pointer-events: none;
+  }
+  /* The phone bar's two rows (a phone at 200% zoom; system/base.css): the
+   * toast rises over the second row too. */
+  @media (width < 17rem) {
+    .qt-toasts {
+      --qt-toast-lift: calc(var(--qt-nav-h) + var(--qt-space-5) + 32px);
+    }
   }
   .qt-toasts__list {
     display: flex;

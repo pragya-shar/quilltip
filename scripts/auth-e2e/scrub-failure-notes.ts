@@ -1,7 +1,8 @@
 /**
  * Copies the sign-in suite's failure notes (each failed test's
- * error-context.md) to a separate folder for upload, without the run's
- * secrets:
+ * error-context.md) and their traces to a separate folder for upload, once
+ * it finds in them none of the run's password, its signing key and
+ * JWT-shaped values:
  *
  *   bun scripts/auth-e2e/scrub-failure-notes.ts <output dir> <clean dir> <secrets file>
  *
@@ -10,6 +11,13 @@
  * The secrets are this run's own: run.ts writes the password and the signing
  * key to AUTH_E2E_SECRETS_FILE before the suite starts. Both are random per
  * run and exist only on the run's local anonymous backend.
+ *
+ * What it does not look for: other credentials of this run, such as a
+ * refresh token (`<id>|<session>`), a passkey's key, an encoded or
+ * compressed form of a secret, or pixels. Those are harmless only because
+ * the two jobs that upload read no repository secret and use a backend that
+ * exists only inside the job; scripts/ci/auth-jobs.test.ts fails if that
+ * changes (docs/workflow-security.md).
  *
  * Nothing is cleaned in place. CI uploads only <clean dir>, and only when this
  * step succeeds, so a note this step did not prove clean never reaches the
@@ -32,7 +40,8 @@
  * actions, the network, the page snapshots, screenshots) gets the same
  * removals, entry by entry, inside a private temporary folder:
  * - Every text entry gets the notes' removals. Every entry, text or not,
- *   must then hold none of the secrets, or the trace is not copied.
+ *   must then hold none of the password, the signing key and JWT-shaped
+ *   values, or the trace is not copied.
  * - The copy is zipped again, opened again and checked again before it is
  *   written beside the note's copy.
  * - A trace that is not a regular file, does not open, or holds anything

@@ -33,6 +33,15 @@
     (`-P` in `@actions/cache`'s `tar.ts`), so an entry saved by a push job could
     overwrite any file the runner user can write before the install runs. A
     cache entry is therefore as trusted as the push job that saved it.
+- The sign-in jobs (`e2e-auth`, `e2e-auth-webkit` in `ci.yml`) upload a
+  failed test's trace. Their scrub step removes the run's password, its
+  signing key and JWT-shaped values, not every credential a trace can hold.
+  So the upload is safe only while both jobs read no repository secret, use
+  no environment, and use a backend that exists only inside the job (the
+  local anonymous backend of `scripts/auth-e2e/run.ts`).
+  `scripts/ci/auth-jobs.test.ts` fails if either job reads `secrets`, gains
+  an `environment`, or names a host that is not local. To give these jobs a
+  secret or a cloud backend, remove the trace upload first.
 - Validate changed workflows with `actionlint .github/workflows/*.yml` and run
   `bun run check`. Inspect trigger, permission, fork/secret exposure, and required
   job aggregation changes in the diff.

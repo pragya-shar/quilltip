@@ -1,4 +1,5 @@
 import { holdLazyPart } from './helpers/lazyParts'
+import { PRESS_HOLD_MS } from '../system/pressGuard'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   auditControlContrast,
@@ -593,6 +594,10 @@ test('a second press right after a menu choice does not reach what was under the
     })
     document.body.append(elsewhere)
   })
+  // A choice made before the hold under the list has arrived (the first one
+  // on the page can be) holds every pointer press for its moment instead:
+  // wait that out. From here on the hold is the list's area only.
+  await page.waitForTimeout(PRESS_HOLD_MS)
   await specimen.getByRole('button', { name: 'Share options' }).click()
   await expect(menu).toBeVisible()
   await press()

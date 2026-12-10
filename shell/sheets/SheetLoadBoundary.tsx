@@ -1,6 +1,6 @@
 'use client'
 
-import { Component, useLayoutEffect, type ReactNode } from 'react'
+import { Component, createRef, useLayoutEffect, type ReactNode } from 'react'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { focusDestination } from '@/system/inputModality'
@@ -51,6 +51,17 @@ export function BodyCommitted({ onCommit }: { onCommit: () => void }) {
   return null
 }
 
+/** The title of the sheet or panel around `from`: where focus goes when
+ * the notice it held goes away. */
+function frameTitle(from: Element): HTMLElement | null {
+  const inDialog = from
+    .closest('dialog')
+    ?.querySelector<HTMLElement>('[data-modal-title]')
+  if (inDialog) return inDialog
+  const id = from.closest('[aria-labelledby]')?.getAttribute('aria-labelledby')
+  return id ? document.getElementById(id) : null
+}
+
 /**
  * A sheet whose code did not load, or whose body threw, says so inside the
  * sheet, never blank, and says why (shell/sheets/loadFailure):
@@ -77,6 +88,18 @@ export class SheetLoadBoundary extends Component<Props, State> {
   }
   private live = true
   private timer: ReturnType<typeof setTimeout> | undefined
+  /** The placeholder or the notice, whichever is drawn. */
+  private node = createRef<HTMLDivElement>()
+
+  /** Closing (a sheet or the Balance panel keeps `data-closing` for its
+   * exit) or gone: a try by itself would draw the body afresh, running its
+   * opening effects, inside a sheet the person closed. */
+  private closing(): boolean {
+    const node = this.node.current
+    if (!node || !node.isConnected) return true
+    const dialog = node.closest('dialog')
+    return Boolean(node.closest('[data-closing]')) || (!!dialog && !dialog.open)
+  }
 
   static getDerivedStateFromError(error: unknown): Partial<State> {
     return { failed: true, error, kind: null }
@@ -100,7 +123,9 @@ export class SheetLoadBoundary extends Component<Props, State> {
         `A sheet did not load (${failureName('retry', error)}${this.props.sheet ? `, ${this.props.sheet}` : ''}); trying once more.`,
         error
       )
-      this.timer = setTimeout(() => this.retry(), SHEET_RETRY_MS)
+      this.timer = setTimeout(() => {
+        if (!this.closing()) this.retry()
+      }, SHEET_RETRY_MS)
       return
     }
     void classifyFailure(error, { loadFailed }).then(async (kind) => {
@@ -127,6 +152,14 @@ export class SheetLoadBoundary extends Component<Props, State> {
 
   private backOnline = () => {
     window.removeEventListener('online', this.backOnline)
+    if (this.closing()) return
+    // Focus on the notice (Try again) goes to the sheet's title, as a
+    // press of Try again sends it, never to the page body.
+    const node = this.node.current
+    if (node?.contains(document.activeElement)) {
+      const title = frameTitle(node)
+      if (title) focusDestination(title)
+    }
     this.retry()
   }
 
@@ -142,6 +175,7 @@ export class SheetLoadBoundary extends Component<Props, State> {
     if (!kind)
       return (
         <div
+          ref={this.node}
           className="qt-sheet-loading"
           aria-busy="true"
           aria-label="Loading"
@@ -154,9 +188,7 @@ export class SheetLoadBoundary extends Component<Props, State> {
         onClick={(event) => {
           // This button goes with the notice: focus to the sheet's title
           // first, never to the page body.
-          const title = event.currentTarget
-            .closest('dialog')
-            ?.querySelector<HTMLElement>('[data-modal-title]')
+          const title = frameTitle(event.currentTarget)
           if (title) focusDestination(title)
           this.retry()
         }}
@@ -200,7 +232,7 @@ export class SheetLoadBoundary extends Component<Props, State> {
         break
     }
     return (
-      <div data-error={failureName(kind, error)}>
+      <div ref={this.node} data-error={failureName(kind, error)}>
         <Notice tone="failure" live title={title} action={action}>
           {sentence}
         </Notice>

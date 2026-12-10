@@ -18,11 +18,19 @@ function title(props: Props): string {
 export const sheets: SheetDeclarations = {
   'first-tip': {
     title,
-    // The sheet and the live bridge load together, so Try again reloads
-    // both (components/newcomer/sheets/FirstTipSheet).
-    load: () =>
-      import('@/components/newcomer/sheets/FirstTipSheet').then((module) =>
-        module.loadFirstTipSheet()
-      ),
+    // The sheet and the live bridge (built in with the first tip on) load
+    // together, both asked for at once, so Try again reloads both
+    // (components/newcomer/sheets/FirstTipSheet).
+    load: () => {
+      const bridge =
+        process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
+          ? import('@/components/newcomer/live/LiveBridge')
+          : null
+      // Its failure is told by the sheet's load, never left unhandled.
+      bridge?.catch(() => {})
+      return import('@/components/newcomer/sheets/FirstTipSheet').then(
+        (module) => module.loadFirstTipSheet(bridge && (() => bridge))
+      )
+    },
   },
 }

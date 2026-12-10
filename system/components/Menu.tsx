@@ -10,6 +10,7 @@ import {
   type KeyboardEvent,
 } from 'react'
 import { cx } from '../cx'
+import { holdPresses } from '../pressGuard'
 import { MoreIcon } from '../icons'
 import { Icon, type IconGlyph } from './Icon'
 
@@ -29,6 +30,11 @@ export type MenuItem = {
 /** The hold under a closed list (system/menuHold.ts), loaded when a menu
  * first opens: not in the page's first load, and here before any choice. */
 let holdUnder: ((list: HTMLElement | null) => void) | undefined
+
+/** A choice made before that hold arrived holds every pointer press on
+ * the page for the moment (system/pressGuard): never no hold at all. */
+const hold = (list: HTMLElement | null) =>
+  holdUnder ? holdUnder(list) : holdPresses()
 
 type MenuProps = {
   /** The trigger's accessible name: "More actions". */
@@ -73,9 +79,14 @@ export function Menu({ label, items, icon = MoreIcon, className }: MenuProps) {
   useEffect(() => {
     if (!open) return
     if (!holdUnder)
-      void import('../menuHold').then((module) => {
-        holdUnder = module.holdUnder
-      })
+      import('../menuHold').then(
+        (module) => {
+          holdUnder = module.holdUnder
+        },
+        // Not arrived: a choice holds every pointer press for the moment
+        // instead (`hold`), and the next open asks again.
+        () => {}
+      )
     const onDown = (event: PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) setOpen(false)
     }
@@ -165,7 +176,7 @@ export function Menu({ label, items, icon = MoreIcon, className }: MenuProps) {
                 onClick={(event) => {
                   // The list goes: focus to the button that opened it, and
                   // the rest of a doubled press reaches nothing under it.
-                  if (event.detail > 0) holdUnder?.(list.current)
+                  if (event.detail > 0) hold(list.current)
                   trigger.current?.focus({ preventScroll: true })
                   setOpen(false)
                 }}
@@ -180,7 +191,7 @@ export function Menu({ label, items, icon = MoreIcon, className }: MenuProps) {
                 onClick={(event) => {
                   // The list goes: the rest of a doubled press reaches
                   // nothing that was under it.
-                  if (event.detail > 0) holdUnder?.(list.current)
+                  if (event.detail > 0) hold(list.current)
                   close()
                   item.onSelect()
                 }}

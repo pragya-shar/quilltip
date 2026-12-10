@@ -23,11 +23,11 @@ export function preloadSheet(id: string): Promise<{ default: Body }> | null {
       },
       () => {}
     )
-    // A failed load stays failed, so the sheet says so; Try again
-    // (`forgetSheet`) loads afresh. That includes a load a warm-up started
-    // (`warmSheet` on hover or focus): if it failed, the sheet opens on
-    // "This did not load" even if the network is back, and one Try again
-    // loads it.
+    // A failed load is kept until the sheet forgets it (`forgetSheet`):
+    // its one try by itself, Try again, or a close after the failure
+    // (LazySheet), so the next open loads afresh. A load a warm-up started
+    // (`warmSheet` on hover or focus) is kept the same way: if it failed,
+    // the sheet that opens tries it once more by itself.
     started.set(id, promise)
   }
   return promise

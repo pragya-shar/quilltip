@@ -26,6 +26,7 @@ import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
 import { isLeaving, whenSettled } from '@/shell/address'
 import { replaceAddressInView } from '@/shell/renameAddress'
 import { watchDraftSafety } from '@/shell/draftSafety'
+import { draftStoredNow } from '@/lib/drafts/storedNow'
 import { makeAccountPort } from './accountPort'
 
 export type DraftAddress =
@@ -263,22 +264,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     const online = () => session.retryNow()
     // A notice that asks for a reload may say "Your draft is saved" only
     // when the latest words are stored now: on this device or the account.
-    const unwatch = watchDraftSafety(async () => {
-      await session.flushDevice()
-      const status = session.status
-      if (session.needsLeaveGuard) return false
-      switch (status.kind) {
-        case 'saved':
-        case 'device':
-        case 'unsent':
-        case 'saving':
-          return true
-        case 'device-only':
-          return status.reason !== 'held'
-        default:
-          return false
-      }
-    })
+    const unwatch = watchDraftSafety(() => draftStoredNow(session))
     document.addEventListener('visibilitychange', hidden)
     window.addEventListener('pagehide', pagehide)
     window.addEventListener('beforeunload', beforeunload)

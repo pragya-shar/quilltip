@@ -12,8 +12,9 @@ const field = (page: Page) =>
 const results = (page: Page) =>
   page.getByRole('region', { name: 'Articles' }).getByRole('listitem')
 /** A touch screen: focus outside a tap opens no keyboard there. */
+/** A touch-only screen: no pointer that could type at once. */
 const coarse = (page: Page) =>
-  page.evaluate(() => matchMedia('(pointer: coarse)').matches)
+  page.evaluate(() => !matchMedia('(any-pointer: fine)').matches)
 
 test.describe('with no script', () => {
   test.beforeEach(({}, info) => {
