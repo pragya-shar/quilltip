@@ -679,6 +679,28 @@ describe('a press that waited sends only what its button stated', () => {
     })
   })
 
+  it('pressed at $1 before the money layer loaded, which then offers $0.25 while the key check runs: after its answer, no key request, no tip, and the bar says nothing was sent', async () => {
+    render({ live: null })
+    await flush()
+    await firstPaintPress()
+    const tip = controller({ amount: money(25), amounts: [money(25)] })
+    render({ live: live(tip, RENEWING, 'checking') })
+    await flush()
+    render({ live: live(tip, RENEWING, 'unknown') })
+    await flush()
+    expect({
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      sheets: opened.map((o) => o.id),
+      said: said(),
+    }).toEqual({
+      asks: 0,
+      tips: 0,
+      sheets: [],
+      said: 'Nothing was sent. Tap to tip again.',
+    })
+  })
+
   it('pressed on one line while the key check runs, with another line chosen by its answer: no key request, no tip on either line', async () => {
     const tip = controller()
     render({ live: live(tip, RENEWING, 'checking') })
