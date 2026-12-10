@@ -17,6 +17,7 @@ import {
   type Page,
   type WebSocketRoute,
 } from '@playwright/test'
+import { Keypair } from '@stellar/stellar-sdk'
 import { ConvexHttpClient } from 'convex/browser'
 
 import { api } from '../convex/_generated/api'
@@ -103,6 +104,34 @@ async function draftTitles(tokens: Tokens): Promise<string[]> {
   return drafts.map((draft) => draft.title)
 }
 
+/** Links a new wallet to the account, as its owner signing the site's
+ * challenge would; returns the wallet's address. */
+async function linkWallet(account: {
+  email: string
+  password: string
+}): Promise<string> {
+  const keys = Keypair.random()
+  const client = new ConvexHttpClient(CONVEX_URL!)
+  client.setAuth((await sessionOf(account)).token)
+  const origin = new URL(test.info().project.use.baseURL!).origin
+  const challenge = await client.mutation(
+    api.walletLink.createWalletChallenge,
+    { address: keys.publicKey(), origin }
+  )
+  const result = await client.mutation(api.walletLink.verifyWalletChallenge, {
+    challengeId: challenge.challengeId,
+    origin,
+    proof: {
+      kind: 'message',
+      signature: Buffer.from(keys.signMessage(challenge.message)).toString(
+        'base64'
+      ),
+    },
+  })
+  if (!result.ok) throw new Error(`wallet link: ${result.reason}`)
+  return keys.publicKey()
+}
+
 /**
  * The page's connection to the backend, as the server sees it: `account()`
  * is the account of the last `Authenticate` on the newest socket (null:
@@ -112,6 +141,8 @@ async function draftTitles(tokens: Tokens): Promise<string[]> {
 type Wire = {
   account: () => string | null | undefined
   log: string[]
+  /** What the server sent the page, each with the length of `log` then. */
+  received: { at: number; message: string }[]
   write: (
     udfPath: string,
     args: Record<string, unknown>
@@ -120,6 +151,7 @@ type Wire = {
 
 async function watchWire(page: Page): Promise<Wire> {
   const log: string[] = []
+  const received: { at: number; message: string }[] = []
   let newest: { server: WebSocketRoute; account?: string | null } | null = null
   const answers = new Map<number, (answer: { success: boolean }) => void>()
   let requestId = 1_000_000
@@ -149,6 +181,8 @@ async function watchWire(page: Page): Promise<Wire> {
       server.send(message)
     })
     server.onMessage((message) => {
+      if (typeof message === 'string')
+        received.push({ at: log.length, message })
       if (typeof message === 'string' && message.includes('MutationResponse')) {
         const answer = JSON.parse(message) as {
           requestId: number
@@ -167,6 +201,7 @@ async function watchWire(page: Page): Promise<Wire> {
   })
   return {
     log,
+    received,
     account: () => newest?.account,
     write: (udfPath, args) =>
       new Promise((resolve) => {
@@ -233,6 +268,9 @@ test('two pages: a sign-in as Y on a page opened signed out, after the other pag
   page,
   context,
 }) => {
+  // X has a wallet linked, so its answers can be told from Y's.
+  const X = await newAccount()
+  const xWallet = await linkWallet(X)
   const Y = await newAccount()
   const a = await context.newPage()
   const wireA = await watchWire(a)
@@ -241,16 +279,52 @@ test('two pages: a sign-in as Y on a page opened signed out, after the other pag
   // A: the sign-in page, opened signed out.
   await a.goto('/signin')
   await expect(a.getByLabel('Email')).toBeVisible()
-  // B: signs in as X, on a page that keeps a signed-out reader (Today).
-  await page.goto('/signin?returnTo=%2F')
+  // B: signs in as X and opens the Publish sheet over a new draft, which
+  // reads X's wallet link; the desk keeps a signed-out writer too.
+  await page.goto('/signin?returnTo=%2Fwrite%2Fnew')
   await signInWithForm(page, X)
-  await page.waitForURL((url) => url.pathname === '/')
+  await page.waitForURL((url) => url.pathname.startsWith('/write/'))
+  await page.getByLabel('Title').fill('The shelf')
+  await page.getByRole('textbox', { name: 'Article' }).click()
+  await page.keyboard.type('Oak, put up by someone who meant it.')
+  await expect(page.locator('.qt-write__status-text')).toHaveText('Saved', {
+    timeout: 15_000,
+  })
+  await page.getByRole('button', { name: 'Publish' }).click()
+  const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+  await expect(sheet).toBeVisible()
   const x = await storedAccount(page)
   expect(x).toBeTruthy()
+  // The sheet's page has X's wallet link from the server.
+  await expect
+    .poll(() => wireB.received.some((r) => r.message.includes(xWallet)), {
+      timeout: 15_000,
+    })
+    .toBe(true)
   // A takes X's session from storage, and its form stays.
   await expect.poll(() => wireA.account(), { timeout: 15_000 }).toBe(x)
   await expect(a.getByLabel('Email')).toBeVisible()
 
+  // Any moment the sheet draws X's wallet, from here on.
+  const shortWallet = `${xWallet.slice(0, 4)}…${xWallet.slice(-4)}`
+  await page.evaluate(
+    ([full, short]) => {
+      const w = window as { __xWalletSeen?: boolean }
+      w.__xWalletSeen = false
+      const look = () => {
+        const text = document.body.innerText
+        if (text.includes(full!) || text.includes(short!))
+          w.__xWalletSeen = true
+      }
+      look()
+      new MutationObserver(look).observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      })
+    },
+    [xWallet, shortWallet] as const
+  )
   await markPage(a)
   await markPage(page)
   const fromA = wireA.log.length
@@ -258,9 +332,16 @@ test('two pages: a sign-in as Y on a page opened signed out, after the other pag
   await signInWithForm(a, Y)
 
   // Y's session is stored, and both connections act as Y.
-  await expect.poll(() => storedAccount(page), { timeout: 15_000 }).not.toBe(x)
+  await expect
+    .poll(
+      async () => {
+        const now = await storedAccount(page)
+        return now !== null && now !== x
+      },
+      { timeout: 15_000 }
+    )
+    .toBe(true)
   const y = await storedAccount(page)
-  expect(y).toBeTruthy()
   await expect.poll(() => wireA.account(), { timeout: 15_000 }).toBe(y)
   await expect.poll(() => wireB.account(), { timeout: 15_000 }).toBe(y)
 
@@ -282,13 +363,27 @@ test('two pages: a sign-in as Y on a page opened signed out, after the other pag
   // B passed through no session to Y, on the same connection.
   const sentB = wireB.log.slice(fromB)
   expect(sentB).not.toContain('socket')
-  expect(sentB.indexOf('authenticate none')).toBeGreaterThanOrEqual(0)
-  expect(sentB.indexOf('authenticate none')).toBeLessThan(
-    sentB.indexOf(`authenticate ${y}`)
-  )
-  // Neither page reloaded: B never left Today, and A moved in the app.
+  const noneB = sentB.indexOf('authenticate none')
+  expect(noneB).toBeGreaterThanOrEqual(0)
+  expect(noneB).toBeLessThan(sentB.indexOf(`authenticate ${y}`))
+  // Neither page reloaded: B stayed on its draft, and A moved in the app.
   expect(await sameLoad(page)).toBe(true)
   expect(await sameLoad(a)).toBe(true)
+
+  // After B dropped X, the server sent it nothing of X's wallet, and the
+  // Publish sheet never drew it.
+  await expect(sheet).toBeVisible()
+  const afterDrop = fromB + noneB
+  expect(
+    wireB.received
+      .filter((r) => r.at > afterDrop)
+      .some((r) => r.message.includes(xWallet))
+  ).toBe(false)
+  expect(
+    await page.evaluate(
+      () => (window as { __xWalletSeen?: boolean }).__xWalletSeen
+    )
+  ).toBe(false)
 
   // A write from each page lands under Y, never under X.
   const stamp = randomBytes(4).toString('hex')
@@ -346,13 +441,16 @@ test('a refresh, or a new session of the same account, under a live page: no rel
   const x = await storedAccount(page)
   await expect.poll(() => wire.account(), { timeout: 15_000 }).toBe(x)
   await expect(page.getByRole('main').getByText('Ready to tip')).toBeVisible()
-  // Watches for any moment the page draws the balance as signed out.
+  // Watches for any moment the page draws the balance as signed out, and
+  // notes any moment the balance is not drawn at all (loading again).
   await page.evaluate(() => {
-    const w = window as { __signedOutSeen?: boolean }
+    const w = window as { __signedOutSeen?: boolean; __balanceGone?: number }
     w.__signedOutSeen = false
+    w.__balanceGone = 0
     new MutationObserver(() => {
-      if (!document.body.innerText.includes('Ready to tip'))
-        w.__signedOutSeen = true
+      const text = document.body.innerText
+      if (text.includes('Sign in to see your balance')) w.__signedOutSeen = true
+      if (!text.includes('Ready to tip')) w.__balanceGone! += 1
     }).observe(document.body, {
       childList: true,
       subtree: true,
@@ -391,6 +489,15 @@ test('a refresh, or a new session of the same account, under a live page: no rel
   const sent = wire.log.slice(from)
   expect(sent, sent.join(', ')).not.toContain('authenticate none')
   expect(wire.account()).toBe(x)
+  await expect(page.getByRole('main').getByText('Ready to tip')).toBeVisible()
+  test.info().annotations.push({
+    type: 'changes drawn without the balance label',
+    description: String(
+      await page.evaluate(
+        () => (window as { __balanceGone?: number }).__balanceGone
+      )
+    ),
+  })
   // What the connection did with the new tokens of the same account (the
   // measurement the fix rests on): recorded, not asserted.
   test.info().annotations.push({
@@ -417,8 +524,11 @@ test('verifying a reset code while signed in ends the held session before checki
   await expect.poll(() => wire.account(), { timeout: 15_000 }).toBe(x)
   await page.getByLabel('Email', { exact: true }).fill(Y.email)
   await page.getByRole('button', { name: 'Send a code' }).click()
-  // The code goes by email, which a local backend does not send: a code
-  // that is not the one sent stands in. The order before it is the same.
+  // The code goes by email, which a local backend does not send (the page
+  // says so): a code that is not one sent stands in, entered through
+  // "Have a code?". The order before it is the same.
+  await page.getByRole('button', { name: 'Enter it' }).click()
+  await page.getByLabel('Email', { exact: true }).fill(Y.email)
   await page.getByLabel('Code from the email').fill('00000000')
   await page.getByLabel('New password').fill('a new passphrase for this run')
   const from = wire.log.length

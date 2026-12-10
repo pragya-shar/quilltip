@@ -8,11 +8,18 @@
  *   signed out (a signed-in writer never sees the sign-up form).
  * - Signing up from the signed-out sheet: signed out stays while the new
  *   account has not answered, so the form stays drawn; then its answers.
- * - The session moving to another account: nothing of the earlier account
- *   is shown; the sheet is loading until the new account answers.
- * - A token refresh for the same account: the sheet never shows loading or
- *   signed out. With Convex Auth and the Convex client, a refresh does not
- *   pass through loading (measured on a local backend).
+ * - The session moving to another account through a state the hook sees
+ *   (loading, or a new account's first answer pending): nothing of the
+ *   earlier account is shown; the sheet is loading until the new account
+ *   answers.
+ * - A token that names another account while the client stays signed in
+ *   and still answers for the earlier one: the hook cannot see it, and
+ *   shows what the client serves. The app's provider reloads the page in
+ *   that same commit (components/providers/AuthSessionProvider.tsx).
+ * - A routine token refresh for the same account: the sheet never shows
+ *   loading or signed out. With Convex Auth and the Convex client, a
+ *   refresh does not pass through loading (measured on a local backend).
+ *   Recovery after a rejected token (isRefreshing) keeps the answers too.
  */
 import { createElement } from 'react'
 import { act } from 'react'
@@ -38,6 +45,12 @@ const h = vi.hoisted(() => ({
   answers: {} as Record<string, unknown>,
   /** Every query read in the last render (a skipped one is not read). */
   reads: [] as string[],
+  /** The session token Convex Auth holds. */
+  token: null as string | null,
+  /** The reloads the app's provider asked for, by move. */
+  reloads: [] as string[],
+  /** Whether the app's auth provider wraps the sheet. */
+  provider: false,
 }))
 
 vi.mock('convex/react', async () => {
@@ -56,7 +69,21 @@ vi.mock('convex/react', async () => {
     useMutation: () => async () => null,
   }
 })
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: () => {} }) }))
+vi.mock('@convex-dev/auth/react', async (original) => ({
+  ...(await original<typeof import('@convex-dev/auth/react')>()),
+  useAuthToken: () => h.token,
+}))
+vi.mock('@/lib/auth/accountMove', async (original) => ({
+  ...(await original<typeof import('@/lib/auth/accountMove')>()),
+  reloadOnce: (move: string) => {
+    h.reloads.push(move)
+    return true
+  },
+}))
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: () => {} }),
+  usePathname: () => '/write/a1',
+}))
 vi.mock('@/shell/sheetStack', () => ({
   sheetStack: {
     get: () => [{ id: 'write-publish', open: true }],
@@ -66,6 +93,7 @@ vi.mock('@/shell/sheetStack', () => ({
 }))
 
 import { api } from '@/convex/_generated/api'
+import { AuthSessionProvider } from '@/components/providers/AuthSessionProvider'
 import { useMyPasskeyAccount } from '@/hooks/write/passkeyTips'
 import { usePublish } from '@/hooks/write/usePublish'
 import { useSessionQuery } from '@/hooks/write/useSessionQuery'
@@ -117,7 +145,12 @@ async function draw(
     ...answers,
   }
   h.reads = []
-  await act(async () => root.render(createElement(App)))
+  const app = createElement(App)
+  await act(async () =>
+    root.render(
+      h.provider ? createElement(AuthSessionProvider, null, app) : app
+    )
+  )
   return OWN.filter((name) => h.reads.includes(name))
 }
 
@@ -132,8 +165,15 @@ const account = (user: unknown) => ({
   'passkeys:myPasskey': null,
 })
 
+/** A session token whose subject is `<user>|<session>`. */
+const token = (sub: string) =>
+  `h.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.s`
+
 beforeEach(() => {
   root = createRoot(document.createElement('div'))
+  h.token = null
+  h.reloads = []
+  h.provider = false
 })
 afterEach(async () => {
   await act(async () => root.unmount())
@@ -212,9 +252,20 @@ describe('the Publish sheet and the session', () => {
     expect(passkey).toBe('none')
   })
 
-  it('a token refresh for the same account: the sheet is never loading or signed out', async () => {
-    const REFRESHING = { ...SIGNED_IN, isRefreshing: true }
-    for (const auth of [SIGNED_IN, REFRESHING, SIGNED_IN]) {
+  it('a routine token refresh for the same account: the sheet is never loading or signed out', async () => {
+    for (let n = 0; n < 3; n++) {
+      await draw(SIGNED_IN, account(kim))
+      expect(sheet!.user).toEqual(kim)
+      expect(sheet!.loading).toBe(false)
+      expect(sheet!.signedOut).toBe(false)
+      expect(link).toEqual({ state: 'none', address: null })
+      expect(passkey).toBe('none')
+    }
+  })
+
+  it('recovering after a rejected token, with the answers kept: the sheet is never loading or signed out', async () => {
+    const RECOVERING = { ...SIGNED_IN, isRefreshing: true }
+    for (const auth of [SIGNED_IN, RECOVERING, SIGNED_IN]) {
       await draw(auth, account(kim))
       expect(sheet!.user).toEqual(kim)
       expect(sheet!.loading).toBe(false)
@@ -222,5 +273,57 @@ describe('the Publish sheet and the session', () => {
       expect(link).toEqual({ state: 'none', address: null })
       expect(passkey).toBe('none')
     }
+  })
+
+  it('signed-out memory ends once the account answers on this mount', async () => {
+    await draw(SIGNED_OUT, {})
+    await draw(SIGNED_IN, account(kim))
+    await draw(SIGNED_IN, {})
+    expect(sheet!.user).toBeUndefined()
+    expect(sheet!.loading).toBe(true)
+    expect(sheet!.signedOut).toBe(false)
+    expect(link).toBeUndefined()
+    expect(passkey).toBeUndefined()
+  })
+
+  it('a signed-in session whose account answers null is shown as that answer, not as loading', async () => {
+    await draw(SIGNED_IN, account(kim))
+    await draw(SIGNED_IN, {
+      'users:getCurrentUser': null,
+      'walletLink:getMyWalletLink': null,
+      'passkeys:myPasskey': null,
+    })
+    expect(sheet!.user).toBeNull()
+    expect(sheet!.loading).toBe(false)
+    expect(sheet!.signedOut).toBe(true)
+    expect(link).toBeNull()
+    expect(passkey).toBe('none')
+  })
+
+  it('a token that names another account while the client still answers for the earlier one: the page reloads in that commit', async () => {
+    h.provider = true
+    const kimsLink = { state: 'verified', address: 'GKIM' }
+    const kims = {
+      ...account(kim),
+      'walletLink:getMyWalletLink': kimsLink,
+      'passkeys:myPasskey': { backedUp: true, account: null },
+    }
+    h.token = token('u1|s1')
+    await draw(SIGNED_IN, kims)
+    expect(sheet!.user).toEqual(kim)
+    expect(h.reloads).toEqual([])
+    // Another tab stores Noor's token over Kim's. The client stays signed
+    // in and still answers as Kim, so the hook shows Kim's answers: the
+    // account the server acts for on a press, not Noor's. The provider asks
+    // for the reload in the same commit, before any press can be handled.
+    h.token = token('u5|s2')
+    await draw(SIGNED_IN, kims)
+    expect(h.reloads).toEqual(['u1>u5'])
+    expect(sheet!.user).toEqual(kim)
+    expect(link).toEqual(kimsLink)
+    expect(passkey).toBe('wallet')
+    // No second reload for the same move.
+    await draw(SIGNED_IN, kims)
+    expect(h.reloads).toEqual(['u1>u5'])
   })
 })

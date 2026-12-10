@@ -18,10 +18,18 @@ type OwnQuery = FunctionReference<'query', 'public', Record<string, never>>
  * - Signed in from signed out on this screen (signing up from a sheet): null,
  *   as signed out, until the new account answers, so the screen keeps its
  *   signed-out form drawn; then the account's answer.
- * - Nothing an account answered is kept past its session: a value is shown
- *   only while it is the current session's answer. Without one (a session
- *   that loads again, or a new account's first answer pending) it is
- *   undefined, never another account's value.
+ * - Nothing an account answered is kept past a session state this hook can
+ *   see: without a current answer (a session that loads again, or a new
+ *   account's first answer pending) it is undefined, never an earlier
+ *   answer.
+ *
+ * The hook sees only what the Convex client reports. A token that names
+ * another account while the client stays signed in is not a state it can
+ * see: the client goes on answering for the earlier account, and so does
+ * this hook. The sign-in path keeps that from lasting. A sign-in over a held
+ * session signs it out first, so the client passes through signed out
+ * (lib/auth/signOutFirst.ts), and a token that moves to another account
+ * with no sign-out between reloads the page (lib/auth/accountMove.ts).
  */
 export function useSessionQuery<Query extends OwnQuery>(
   query: Query
