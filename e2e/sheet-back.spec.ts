@@ -13,12 +13,51 @@ test.skip(
 const at = (page: import('@playwright/test').Page) =>
   page.evaluate(() => Math.round(window.scrollY))
 
+/** Waits until the page has stopped changing height. A part drawn late
+ * moves everything under it: on /system the Holding tip control above the
+ * opener grows by 6 px when its projection loads, which starts once the
+ * page is idle after load (system/components/TipControl.tsx,
+ * lib/scheduling/afterLoadWhenIdle.ts). On a slow runner that is after the
+ * opener was scrolled into view, and a position read before it is not the
+ * one Back must keep. So: the page's own idle work first (an idle callback
+ * asked for after the page's, with the same 1.5 s timeout), then what it
+ * fetched, then two frames with no change in height. */
+async function settled(page: import('@playwright/test').Page) {
+  await page.waitForLoadState('networkidle')
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        'requestIdleCallback' in window
+          ? window.requestIdleCallback(() => resolve(), { timeout: 1500 })
+          : setTimeout(resolve, 200)
+      )
+  )
+  await page.waitForLoadState('networkidle')
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        let height = -1
+        let still = 0
+        const frame = () => {
+          const now = document.documentElement.scrollHeight
+          still = now === height ? still + 1 : 0
+          height = now
+          if (still >= 2) resolve()
+          else requestAnimationFrame(frame)
+        }
+        requestAnimationFrame(frame)
+      })
+  )
+}
+
 test('Back closes an open sheet and the page stays where it was', async ({
   page,
 }) => {
   await page.goto('/system')
   const opener = page.getByRole('button', { name: 'Open the sheet' })
   await opener.scrollIntoViewIfNeeded()
+  // Read where the page is only once nothing above the opener still grows.
+  await settled(page)
   const start = await at(page)
   expect(start).toBeGreaterThan(0)
   await opener.click()
