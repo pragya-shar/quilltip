@@ -1443,8 +1443,9 @@ for (const [width, height] of [
   })
 
 // Safari's page zoom narrows the page in CSS pixels: a 390 pt screen at
-// 150% is 260 px wide, at 200% 195 px.
-for (const width of [260, 195]) {
+// 150% is 260 px wide, at 200% 195 px; a 402 pt screen at 250% is 161 px,
+// where the bar takes three rows.
+for (const width of [260, 195, 161]) {
   test(`zoomed in, every item keeps its own target and none overlaps (${width} px)`, async ({
     page,
   }) => {
@@ -1504,7 +1505,7 @@ for (const width of [260, 195]) {
     }
   })
 
-  test(`zoomed in, a toast and a focused field stay clear of the bar's two rows (${width} px)`, async ({
+  test(`zoomed in, a toast and a focused field stay clear of the bar's rows (${width} px)`, async ({
     page,
   }) => {
     test.skip(wide(), 'The phone bar')

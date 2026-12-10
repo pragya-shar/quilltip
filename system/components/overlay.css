@@ -315,7 +315,11 @@
    * phone bar on a place, nothing on a pushed screen, a docked bar (the tip
    * bar) when one reports its height (shell/Dock.tsx). */
   .qt-toasts {
-    --qt-toast-lift: calc(var(--qt-nav-h) + var(--qt-space-5));
+    /* The phone bar's measured height, two or three rows when zoomed in
+     * (shell/NavBar.tsx). */
+    --qt-toast-lift: calc(
+      var(--qt-nav-room, var(--qt-nav-h)) + var(--qt-space-5)
+    );
     position: fixed;
     inset-inline: 0;
     inset-block-end: calc(
@@ -327,13 +331,6 @@
     align-items: center;
     padding-inline: var(--qt-gutter);
     pointer-events: none;
-  }
-  /* The phone bar's two rows (a phone at 200% zoom; system/base.css): the
-   * toast rises over the second row too. */
-  @media (width < 17rem) {
-    .qt-toasts {
-      --qt-toast-lift: calc(var(--qt-nav-h) + var(--qt-space-5) + 32px);
-    }
   }
   .qt-toasts__list {
     display: flex;
@@ -358,8 +355,11 @@
   .qt-toasts__list:not(:empty) + .qt-toasts__list:not(:empty) {
     margin-block-start: var(--qt-space-2);
   }
+  /* Narrow (a phone at 200% zoom), the action goes under the text, so the
+   * text keeps a readable line. */
   .qt-toast {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--qt-space-3);
     min-height: 3.5rem;
@@ -390,7 +390,7 @@
     color: var(--qt-toast-ink-2);
   }
   .qt-toast__text {
-    flex: 1;
+    flex: 1 1 4rem;
     min-width: 0;
   }
   .qt-toast__title {
@@ -402,6 +402,7 @@
     line-height: var(--qt-lh-ui-s);
   }
   .qt-toast__action {
+    margin-inline-start: auto;
     pointer-events: auto;
     min-height: var(--qt-hit);
     padding-inline: var(--qt-space-3);

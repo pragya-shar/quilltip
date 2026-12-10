@@ -2,9 +2,10 @@
  * Where the toasts show. A toast never leaves the visible area and never
  * covers the field being typed in. Its place is at the foot of the screen
  * (overlay.css); when that place is not in view or covers the field, it
- * shows at the top of the visible area instead; when neither fits (a phone
- * on its side with the keyboard up has a visible strip shorter than one
- * toast), it waits, unseen and with its time stopped, until one does.
+ * shows at the top of the visible area instead; when neither fits while
+ * the reader types (a phone on its side with the keyboard up has a visible
+ * strip shorter than one toast), it waits, unseen, until one does, and its
+ * time starts again when it shows (Toast.tsx).
  *
  * While any toast is up, the toast region carries `data-place="top"` or
  * `data-waiting` (overlay.css; waiting toasts stay in their live regions,
@@ -14,9 +15,16 @@
 
 type Span = { top: number; bottom: number }
 
-/** Above this scale the page is pinch-zoomed: the visible area is the
- * reader's to move, so the toasts keep their usual place. */
-const ZOOMED_ABOVE = 1.01
+/**
+ * Whether the page is pinch-zoomed: the visible area is narrower than the
+ * layout. The visible area is then the reader's to move, so the toasts keep
+ * their usual place. Safari's Page Zoom also reports a scale above 1 (2 at
+ * 200%), but there the visible area is as wide as the layout, and the
+ * toasts are placed as usual. Pure.
+ */
+export function pinchZoomed(visibleWidth: number, layoutWidth: number) {
+  return visibleWidth < layoutWidth - 1
+}
 
 export type ToastPlace = 'foot' | 'top' | 'wait'
 
@@ -38,7 +46,10 @@ export function toastPlace(
     !(focus && focus.top < edge + height && focus.bottom > edge)
   if (fits(foot)) return 'foot'
   if (fits(top)) return 'top'
-  return 'wait'
+  // Waiting is for the keyboard: it closes, and then there is room. With
+  // nothing typed, no room will come (a toast taller than the screen, at
+  // 200% zoom), so the toasts keep their place at the foot.
+  return focus ? 'wait' : 'foot'
 }
 
 const TEXT_INPUTS = new Set([
@@ -92,7 +103,12 @@ function place(region: HTMLElement): boolean {
   region.removeAttribute('data-place')
   region.removeAttribute('data-waiting')
   const height = region.offsetHeight
-  if (!viewport || viewport.scale > ZOOMED_ABOVE || !height) return false
+  if (
+    !viewport ||
+    pinchZoomed(viewport.width, document.documentElement.clientWidth) ||
+    !height
+  )
+    return false
   region.style.setProperty('--qt-visible-top', `${viewport.offsetTop}px`)
   // Fixed elements are placed in layout coordinates; client rectangles
   // may count from elsewhere (iOS), so the field's rectangle is moved by

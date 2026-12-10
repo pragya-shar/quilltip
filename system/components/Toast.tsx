@@ -42,8 +42,8 @@ export function Toast({ item }: { item: ToastItem }) {
   // The watch starts before the toast is painted, and lives in this part,
   // not in the page's first load.
   useLayoutEffect(() => watchKeyboard(), [])
-  // With no room to show it (system/toastRoom.ts) it waits, and so does
-  // its time.
+  // With no room to show it (system/toastRoom.ts) it waits, unseen, and
+  // its time starts again when it shows.
   useLayoutEffect(
     () =>
       watchToastRoom(card.current?.closest<HTMLElement>('.qt-toasts') ?? null),
@@ -67,16 +67,22 @@ export function Toast({ item }: { item: ToastItem }) {
       node.removeEventListener('animationcancel', done)
     }
   }, [])
-  const left = useRef(toastDuration(item))
+  // The time it was in view before it had to wait does not count.
+  const full = toastDuration(item)
+  const left = useRef(full)
   useEffect(() => {
-    if (paused || waiting) return
+    if (waiting) {
+      left.current = full
+      return
+    }
+    if (paused) return
     const started = Date.now()
     const id = window.setTimeout(() => dismissToast(item.id), left.current)
     return () => {
       window.clearTimeout(id)
       left.current -= Date.now() - started
     }
-  }, [paused, waiting, item.id])
+  }, [paused, waiting, full, item.id])
   return (
     <div
       ref={card}

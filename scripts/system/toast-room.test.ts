@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it } from 'vitest'
-import { toastPlace, typingAt } from '@/system/toastRoom'
+import { pinchZoomed, toastPlace, typingAt } from '@/system/toastRoom'
 
 // A phone upright: the visible area is 0..796; the toasts are 72 px tall,
 // at the foot (top edge 600) or at the top (top edge 12).
@@ -35,6 +35,12 @@ describe('where toasts show', () => {
     expect(toastPlace(72, 300, 12, strip, { top: 0, bottom: 30 })).toBe('wait')
   })
 
+  it('keeps the foot when neither place fits and nothing is typed', () => {
+    // Safari at 200%: a toast with a description and an action is taller
+    // than the 357 px screen. No keyboard will close to make room.
+    expect(toastPlace(348, 0, 12, { top: 0, bottom: 357 }, null)).toBe('foot')
+  })
+
   it('makes them wait when both places cover the field', () => {
     const field = { top: 0, bottom: 796 }
     expect(toastPlace(72, 600, 12, upright, field)).toBe('wait')
@@ -42,6 +48,24 @@ describe('where toasts show', () => {
 
   it('allows a pixel of rounding at the edges', () => {
     expect(toastPlace(72, 724.5, 12, upright, null)).toBe('foot')
+  })
+})
+
+describe('pinch zoom', () => {
+  it('is a visible area narrower than the layout', () => {
+    // Pinched to 2x on a 402 px page.
+    expect(pinchZoomed(201, 402)).toBe(true)
+  })
+
+  it('is not Page Zoom, where the visible area is as wide as the layout', () => {
+    // Safari at 200%: scale 2, and 201 px wide both ways; with the
+    // keyboard up, 238 px both ways.
+    expect(pinchZoomed(201, 201)).toBe(false)
+    expect(pinchZoomed(238, 238)).toBe(false)
+  })
+
+  it('allows a pixel of rounding', () => {
+    expect(pinchZoomed(400.4, 401)).toBe(false)
   })
 })
 
