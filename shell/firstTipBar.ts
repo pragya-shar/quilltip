@@ -168,21 +168,14 @@ export function renewPracticeKeyQuietly(
   // the lock. A tab that finds another tab's renewal under way skips, and
   // keeps no wait of its own, so a later call here may run.
   void withCrossTabLock(
-    crossTabLockName('practice-renewal', reader ?? ''),
+    practiceKeyLock(reader ?? ''),
     async () => {
-      const started = lastStart(reader)
-      // Another tab's start within RENEW_EVERY_MS stands for this one,
-      // here too.
-      if (
-        started !== null &&
-        started <= now &&
-        now - started < RENEW_EVERY_MS
-      ) {
-        mine.at = started
-        return
+      renewingHere.add(reader ?? '')
+      try {
+        await renewHeld()
+      } finally {
+        renewingHere.delete(reader ?? '')
       }
-      noteStart(reader, now)
-      await renew()
     },
     { ifAvailable: true }
   )
@@ -196,7 +189,34 @@ export function renewPracticeKeyQuietly(
     .finally(() => {
       mine.renewing = false
     })
+  async function renewHeld() {
+    const started = lastStart(reader)
+    // Another tab's start within RENEW_EVERY_MS stands for this one,
+    // here too.
+    if (started !== null && started <= now && now - started < RENEW_EVERY_MS) {
+      mine.at = started
+      return
+    }
+    noteStart(reader, now)
+    await renew()
+  }
 }
+
+/**
+ * The one lock, across this browser's tabs, for anything that asks the
+ * server for a reader's practice key here: a quiet renewal and a press's
+ * key step exclude each other, so two requests never renew the same key.
+ */
+export const practiceKeyLock = (reader: string) =>
+  crossTabLockName('practice-renewal', reader)
+
+/** The readers whose quiet renewal runs in this tab, holding their lock. */
+const renewingHere = new Set<string>()
+
+/** Whether this tab's own quiet renewal holds the reader's lock now: a
+ * press here waits for it (its key request answers the press too), where
+ * another tab's would make the press say it was not sent. */
+export const renewalHeldHere = (reader: string) => renewingHere.has(reader)
 
 /** Each reader's last quiet renewal start in this browser, across tabs.
  * With no Web Locks nothing runs: no key can be made there

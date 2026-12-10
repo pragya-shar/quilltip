@@ -260,6 +260,8 @@ function Article() {
     // live key for it (a new phone, or one that ended before the quiet
     // renewal): its key with no prompt; this press sends. The article
     // dock's own rule.
+    // False from the step (a first tip under way here): nothing more for
+    // this press, never a direct send.
     const built = intentFor()
     if (
       built &&
@@ -269,10 +271,11 @@ function Article() {
         keyHere: s.giftKey === 'ready',
         practiceCents: s.balanceCents,
         cents: value.cents,
-      }) &&
+      })
+    ) {
       tipFromPracticeHere(built)
-    )
       return
+    }
     // Signed in, and this account's practice money never started: the
     // same start as a newcomer's, with no passkey.
     if (

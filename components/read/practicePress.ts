@@ -35,9 +35,10 @@ export function sendsFromPracticeHere(press: {
  * wallet can set up): true, it sends from practice money through this
  * phone's key step (`sendsFromPracticeHere`); else the line the bar shows
  * in the button's place, the add-money line the dock already shows for this
- * account. Null for any other account, or before the kind is known: the
- * set-up, as before. A key turned off here (`revoked`) is never made again
- * by a press.
+ * account. Null for any other account: the set-up, as before. An empty
+ * line while the account's kind is not known: no set-up a passkey account
+ * may not have, and a press waits. A key turned off here (`revoked`) is
+ * never made again by a press.
  */
 export const devicePressOf =
   (
@@ -53,6 +54,7 @@ export const devicePressOf =
     passkey: boolean | null
   ) =>
   (amount: Money | null): true | string | null => {
+    if (passkey === null) return ''
     if (passkey !== true) return null
     if (
       amount &&

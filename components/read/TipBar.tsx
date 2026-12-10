@@ -227,8 +227,14 @@ function firstPaintTip(
 /** A button with no amount yet: the public terms were not read in time. */
 const NO_AMOUNT: Money = { cents: 0, display: '' }
 
+/** A line's place in the text. */
+type Place = { startOffset: number; endOffset: number } | null
+
+/** What a press's button stated: its amount and its line. */
+type Stated = { cents?: number | null; line: Place }
+
 /** Whether two lines (or none) are the same line of the text. */
-function sameLine(a: ChosenLine | null, b: ChosenLine | null) {
+function sameLine(a: Place, b: Place) {
   if (!a || !b) return a === b
   return a.startOffset === b.startOffset && a.endOffset === b.endOffset
 }
@@ -372,9 +378,13 @@ export function TipBar({
   const [waitingKey, setWaitingKey] = useState(false)
   // The session that press was made in (read when it began to wait).
   const waitSession = useRef<string | null | undefined>(undefined)
-  const waitForKey = () => {
+  // The amount and the line that press stated: the key step sends only
+  // those, never what the bar shows when the check answers.
+  const waitPress = useRef<Stated | undefined>(undefined)
+  const waitForKey = (stated: Stated) => {
     paymentsStore.readSession()
     waitSession.current = paymentsStore.get().session
+    waitPress.current = stated
     setWaitingKey(true)
   }
   // A check that never answers does not hold the press: past the limit
@@ -784,7 +794,13 @@ export function TipBar({
    * the tip again: the next press tips. An approval that ended is renewed
    * instead.
    */
-  const setUpToTip = (amount: Money | null, opener: Element | null = null) => {
+  const setUpToTip = (
+    amount: Money | null,
+    opener: Element | null = null,
+    /** A press that waited (for the money layer or the key check): what
+     * its button stated. */
+    stated?: Stated
+  ) => {
     const sheet = () =>
       sheetStack.open(QUICK_TIPS_SHEET, {
         ...(amount ? { need: amount } : {}),
@@ -794,9 +810,19 @@ export function TipBar({
     // money that covers it, with no key here, sends it through this phone's
     // key step (no sheet); else its line shows in the button's place, and
     // the press does nothing more. If the step's code does not load,
-    // nothing is sent, and the bar says so.
+    // nothing is sent, and the bar says so. A press that waited sends
+    // only the amount and the line it stated: else nothing is sent, and
+    // the bar says so.
     const way = FIRST_TIP && live?.devicePress?.(amount)
-    if (way === true)
+    if (
+      stated &&
+      (way === '' ||
+        (way === true &&
+          (amount?.cents !== stated.cents ||
+            !sameLine(stated.line, linePassage))))
+    )
+      early.miss()
+    else if (way === true)
       signInWith(
         'tip',
         article.href,
@@ -804,7 +830,7 @@ export function TipBar({
         () => setSaid(MISSED_SAID),
         amount!
       )
-    else if (!way) sheet()
+    else if (typeof way != 'string') sheet()
   }
 
   // After sign-in, once: the resumed tip's amount, within its ceiling.
@@ -979,7 +1005,7 @@ export function TipBar({
     // the bar says so.
     if (tip.unavailable !== 'device') return early.miss()
     if (keyHold === 'no') openNoKeyChoices()
-    else setUpToTip(deviceAmount)
+    else setUpToTip(deviceAmount, null, waitPress.current)
     // Once, when the answer comes (or the wait ends).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waitingKey, keyHold, keyWaitOver])
@@ -1042,7 +1068,12 @@ export function TipBar({
     const way = FIRST_TIP && live?.devicePress?.(amount)
     held =
       typeof way == 'string' ? (
-        <p className="qt-read__dock-line">{way}</p>
+        // While the account's kind is not known (''), an empty line, as
+        // the add-money line does: no set-up that a passkey account may
+        // not have, and the control's box keeps its height.
+        <p className="qt-read__dock-line" aria-busy={!way}>
+          {way}
+        </p>
       ) : (
         <Button
           variant="primary"
@@ -1051,7 +1082,8 @@ export function TipBar({
           loading={waitingKey}
           {...warmSheet(QUICK_TIPS_SHEET)}
           onClick={(event) => {
-            if (live?.keyHold === 'checking') waitForKey()
+            if (live?.keyHold === 'checking')
+              waitForKey({ cents: amount?.cents, line: linePassage })
             else if (cannot) openNoKeyChoices()
             else setUpToTip(amount, event.currentTarget)
           }}
@@ -1060,7 +1092,7 @@ export function TipBar({
             ? amount
               ? `${label} ${short(amount).display}`
               : label
-            : `${live?.setUp?.words}${amount ? ` ${short(amount).display}` : ''}`}
+            : `${live?.setUp?.words ?? 'Set up to tip'}${amount ? ` ${short(amount).display}` : ''}`}
         </Button>
       )
   } else if (
@@ -1193,11 +1225,16 @@ export function TipBar({
     // gets that button's one end (a wait for the key check, the choices, or
     // the set-up), never a silent drop.
     if (tip.unavailable === 'device' && !newTipsOff && !signedOut && !closed) {
+      // The account's kind not known yet: the press keeps waiting (up to
+      // the early-press limit), never the set-up of another kind.
+      if (FIRST_TIP && live.devicePress?.(deviceAmount) === '') return
       paymentsStore.readSession()
-      if (!early.take(paymentsStore.get().session)) return
-      if (live.keyHold === 'checking') waitForKey()
+      const recorded = early.take(paymentsStore.get().session)
+      if (!recorded) return
+      // Sent, if at all, only for the amount and the line it stated.
+      if (live.keyHold === 'checking') waitForKey(recorded)
       else if (live.keyHold === 'no') openNoKeyChoices()
-      else setUpToTip(deviceAmount)
+      else setUpToTip(deviceAmount, null, recorded)
       return
     }
     // Not sendable yet (an answer still settling, or no balance, signed

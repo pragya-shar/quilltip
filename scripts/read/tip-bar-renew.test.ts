@@ -56,6 +56,8 @@ import { paymentsStore } from '@/lib/payments/store'
 import type { BalanceView, Money } from '@/lib/payments/types'
 import { ADD_MONEY_LATER } from '@/lib/pocket/addMoneyWay'
 import { FIRST_TIP_SHEET, firstTip, firstTipWriter } from '@/shell/firstTip'
+import { RENEW_EVERY_MS, renewPracticeKeyQuietly } from '@/shell/firstTipBar'
+import { giftMark } from '@/components/newcomer/giftMark'
 import { sheetStack } from '@/shell/sheetStack'
 import { dismissToast, toastStore } from '@/system/toast'
 
@@ -166,8 +168,12 @@ const keys = {
   answers: [] as ((answer: GiftKeyResult) => void)[],
   price: PRESS_USD as number | null,
 }
+/** This browser's key as the server reads it: held, and ended a minute
+ * ago, so a quiet renewal asks to renew it. */
+const ENDED = { held: true as const, endsAt: 0, leftMs: -60_000 }
 const services = {
   account: () => READER,
+  giftKey: async () => ENDED,
   notePress: async () => keys.price,
   registerGiftKey: () => {
     keys.asks += 1
@@ -175,24 +181,38 @@ const services = {
   },
 } as unknown as NewcomerServices
 
-/** Web Locks across tabs, in memory: a name another tab holds is `held`. */
+/** Web Locks across tabs, in memory: a name another tab holds is `held`.
+ * A request that may wait queues until the name is let go, or its signal
+ * ends the wait. Every name asked for is noted, in order. */
 const heldElsewhere = new Set<string>()
 const held = new Set<string>()
+const asked: string[] = []
+const queued = new Map<string, (() => void)[]>()
 const locks = {
   async request(
     name: string,
-    options: { ifAvailable?: boolean },
+    options: { ifAvailable?: boolean; signal?: AbortSignal },
     callback: (lock: unknown) => Promise<unknown> | unknown
   ) {
+    asked.push(name)
     if (held.has(name) || heldElsewhere.has(name)) {
       if (options.ifAvailable) return callback(null)
-      throw new Error('This stand-in never waits.')
+      await new Promise<void>((resolve, reject) => {
+        const line = queued.get(name) ?? []
+        line.push(resolve)
+        queued.set(name, line)
+        options.signal?.addEventListener('abort', () => {
+          line.splice(line.indexOf(resolve), 1)
+          reject(new DOMException('The wait ended.', 'AbortError'))
+        })
+      })
     }
     held.add(name)
     try {
       return await callback({ name })
     } finally {
       held.delete(name)
+      queued.get(name)?.shift()?.()
     }
   },
 }
@@ -255,6 +275,9 @@ beforeEach(() => {
   keys.price = PRESS_USD
   held.clear()
   heldElsewhere.clear()
+  asked.length = 0
+  queued.clear()
+  window.localStorage.clear()
   opened = []
   vi.spyOn(sheetStack, 'open').mockImplementation((id, sheetProps) => {
     opened.push({ id: id as string, props: sheetProps })
@@ -414,7 +437,7 @@ describe('the set-up button of a passkey account whose practice money covers the
   })
 
   it('another tab of this browser is asking for the key: nothing is asked or sent here, no sheet, and the bar says not sent', async () => {
-    heldElsewhere.add(`quilltip:practice-press:${READER}`)
+    heldElsewhere.add(`quilltip:practice-renewal:${READER}`)
     const tip = controller()
     render({ live: live(tip) })
     await flush()
@@ -435,7 +458,7 @@ describe('the set-up button of a passkey account whose practice money covers the
   })
 
   it('the press holds its tab lock while its key step runs, and lets go when the step ends or the reader signs out', async () => {
-    const name = `quilltip:practice-press:${READER}`
+    const name = `quilltip:practice-renewal:${READER}`
     const tip = controller()
     render({ live: live(tip) })
     await flush()
@@ -573,6 +596,26 @@ describe('every other account keeps its own press', () => {
     })
   })
 
+  it('a wallet account whose key here was turned off: "Set up to tip", and the quick-tips sheet to set it up, as before', async () => {
+    const tip = controller()
+    render({
+      live: live(tip, { ...RENEWING, passkey: false, deviceKind: 'revoked' }),
+    })
+    await flush()
+    await press(/^Set up to tip \$1$/)
+    expect({
+      sheets: opened,
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+    }).toEqual({
+      sheets: [
+        { id: 'quick-tips', props: { need: money(100), verb: 'set-up' } },
+      ],
+      asks: 0,
+      tips: 0,
+    })
+  })
+
   it('tipping paused: no set-up button, and no key request', async () => {
     render({
       live: live(controller({ unavailable: 'settlement-off' })),
@@ -587,5 +630,239 @@ describe('every other account keeps its own press', () => {
       setUp: Boolean(button(/^(Tip this line|Renew to tip|Set up to tip)/)),
       asks: keys.asks,
     }).toEqual({ setUp: false, asks: 0 })
+  })
+})
+
+/** Another line of the same article. */
+const OTHER: ChosenLine = {
+  ...LINE,
+  text: 'Another line.',
+  startOffset: 40,
+  endOffset: 53,
+  startContainerPath: 'text.40',
+  endContainerPath: 'text.53',
+} as ChosenLine
+/** The words the bar says, once, for a press that was not sent. */
+const said = () =>
+  (host.querySelector('.qt-read__said')?.textContent ?? '').trim()
+/** The first paint's own button, before the money layer loads. */
+const firstPaintPress = async () => {
+  const early = host.querySelector<HTMLButtonElement>(
+    '[data-when="held"] button.qt-tip__button'
+  )
+  expect(early, host.innerHTML).not.toBeNull()
+  act(() => early!.click())
+  await flush()
+}
+
+describe('a press that waited sends only what its button stated', () => {
+  it('pressed at $1 before the money layer loaded, which then offers $0.25: no key request, no tip, and the bar says nothing was sent', async () => {
+    render({ live: null })
+    await flush()
+    await firstPaintPress()
+    const tip = controller({ amount: money(25), amounts: [money(25)] })
+    render({ live: live(tip) })
+    await flush()
+    expect({
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      sheets: opened.map((o) => o.id),
+      said: said(),
+    }).toEqual({
+      asks: 0,
+      tips: 0,
+      sheets: [],
+      said: 'Nothing was sent. Tap to tip again.',
+    })
+  })
+
+  it('pressed on one line while the key check runs, with another line chosen by its answer: no key request, no tip on either line', async () => {
+    const tip = controller()
+    render({ live: live(tip, RENEWING, 'checking') })
+    await flush()
+    await press(/^Tip this line/)
+    const onOther = controller({
+      target: {
+        kind: 'passage',
+        articleId: ARTICLE_ID,
+        passage: OTHER,
+      } as never,
+    })
+    render({ passage: OTHER, live: live(onOther, RENEWING, 'checking') })
+    await flush()
+    render({ passage: OTHER, live: live(onOther, RENEWING, 'unknown') })
+    await flush()
+    expect({
+      asks: keys.asks,
+      tips:
+        vi.mocked(tip.tip).mock.calls.length +
+        vi.mocked(onOther.tip).mock.calls.length,
+      said: said(),
+    }).toEqual({
+      asks: 0,
+      tips: 0,
+      said: 'Nothing was sent. Tap to tip again.',
+    })
+  })
+
+  it('an article tip pressed on the first paint never becomes a line tip when a line is chosen before the hand-over', async () => {
+    render({ live: null, passage: null })
+    await flush()
+    await firstPaintPress()
+    const tip = controller()
+    render({ passage: LINE, live: live(tip) })
+    await flush()
+    expect({
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      said: said(),
+    }).toEqual({
+      asks: 0,
+      tips: 0,
+      said: 'Nothing was sent. Tap to tip again.',
+    })
+  })
+})
+
+describe('a passkey account before its kind is known', () => {
+  it('no set-up button and no wallet sheet: an empty busy line, then the tip once the kind is known', async () => {
+    const tip = controller()
+    render({ live: live(tip, { ...RENEWING, passkey: null }) })
+    await flush()
+    const before = {
+      buttons: host.querySelectorAll('[data-when="held"] button').length,
+      busy:
+        host
+          .querySelector('[data-when="held"] .qt-read__dock-line')
+          ?.getAttribute('aria-busy') ?? null,
+      words: heldText(),
+    }
+    render({ live: live(tip, RENEWING) })
+    await flush()
+    await press(/^Tip this line \$1$/)
+    await answerKey({ ok: true })
+    await deviceReady(tip)
+    expect({
+      before,
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      quickTips: quickTipsOpened(),
+    }).toEqual({
+      before: { buttons: 0, busy: 'true', words: '' },
+      asks: 1,
+      tips: 1,
+      quickTips: false,
+    })
+  })
+
+  it('a press made before the money layer loaded waits for the kind, then goes through the key step, never the wallet sheet', async () => {
+    render({ live: null })
+    await flush()
+    await firstPaintPress()
+    const tip = controller()
+    render({ live: live(tip, { ...RENEWING, passkey: null }) })
+    await flush()
+    const waiting = { asks: keys.asks, sheets: opened.map((o) => o.id) }
+    render({ live: live(tip, RENEWING) })
+    await flush()
+    await answerKey({ ok: true })
+    await deviceReady(tip)
+    expect({
+      waiting,
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      quickTips: quickTipsOpened(),
+    }).toEqual({
+      waiting: { asks: 0, sheets: [] },
+      asks: 1,
+      tips: 1,
+      quickTips: false,
+    })
+  })
+})
+
+describe('a press and the quiet renewal keep out each other', () => {
+  /** A quiet renewal in this tab, each one later than the last. */
+  let at = 0
+  const renewQuietly = async () => {
+    at += 2 * RENEW_EVERY_MS
+    renewPracticeKeyQuietly(Date.now() + at)
+    await flush()
+  }
+  /** The lock names a step took, run once with nothing held. */
+  const namesOf = async (run: () => Promise<void>) => {
+    const from = asked.length
+    await run()
+    return asked.slice(from)
+  }
+  /** The one lock name a step took. */
+  const onlyName = (names: string[]) => {
+    expect(names.length).toBe(1)
+    return names[0] ?? ''
+  }
+
+  it('the lock a quiet renewal takes, held by another tab: a press here asks for nothing, sends nothing, and says not sent', async () => {
+    // A renewal for a reader whose key this browser never had asks
+    // nothing; its lock is all it takes.
+    const names = await namesOf(renewQuietly)
+    const name = onlyName(names)
+    heldElsewhere.add(name)
+    const tip = controller()
+    render({ live: live(tip) })
+    await flush()
+    await press(/^Tip this line/)
+    expect({
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      said: toasts(),
+    }).toEqual({ asks: 0, tips: 0, said: ['Your tip was not sent.'] })
+  })
+
+  it('the lock a press takes, held by another tab: a quiet renewal here asks for nothing and shows nothing; let go, the next one asks', async () => {
+    const tip = controller()
+    render({ live: live(tip) })
+    await flush()
+    const names = await namesOf(() => press(/^Tip this line/))
+    await answerKey({ ok: false, reason: 'network' })
+    for (const toast of toastStore.get()) dismissToast(toast.id)
+    const name = onlyName(names)
+    giftMark.set(READER)
+    heldElsewhere.add(name)
+    await renewQuietly()
+    const whileHeld = { asks: keys.asks, said: toasts(), sheets: opened.length }
+    heldElsewhere.delete(name)
+    await renewQuietly()
+    expect({ whileHeld, after: keys.asks }).toEqual({
+      whileHeld: { asks: 1, said: [], sheets: 0 },
+      after: 2,
+    })
+  })
+
+  it("this tab's own quiet renewal under way: a press here takes its key (one request), sends this one tip, and waits in line for the lock", async () => {
+    giftMark.set(READER)
+    await renewQuietly()
+    expect(keys.asks).toBe(1)
+    const tip = controller()
+    render({ live: live(tip) })
+    await flush()
+    await press(/^Tip this line/)
+    const name = `quilltip:practice-renewal:${READER}`
+    // The renewal holds the lock; the press waits in line to hold it next.
+    const during = { held: held.has(name), waiting: queued.get(name)?.length }
+    await answerKey({ ok: true })
+    await deviceReady(tip)
+    expect({
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      said: toasts(),
+      during,
+      after: held.has(name),
+    }).toEqual({
+      asks: 1,
+      tips: 1,
+      said: [],
+      during: { held: true, waiting: 1 },
+      after: false,
+    })
   })
 })

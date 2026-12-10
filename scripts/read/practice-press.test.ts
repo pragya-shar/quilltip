@@ -107,7 +107,12 @@ describe('devicePressOf: the set-up button for each account', () => {
       ADD_MONEY_LATER,
     ],
     ['wallet account', balance(), false, null],
-    ['account kind not known yet', balance(), null, null],
+    [
+      'account kind not known yet: an empty line, never the set-up',
+      balance(),
+      null,
+      '',
+    ],
   ] as const)('%s', (_, view, passkey, end) => {
     expect(devicePressOf(view, passkey)(DOLLAR)).toBe(end)
   })
