@@ -353,6 +353,7 @@
   }
   .qt-toasts[data-waiting] .qt-toast__action {
     pointer-events: none;
+    visibility: hidden;
   }
   .qt-toasts__list:not(:empty) + .qt-toasts__list:not(:empty) {
     margin-block-start: var(--qt-space-2);

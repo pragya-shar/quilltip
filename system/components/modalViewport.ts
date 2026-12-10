@@ -81,14 +81,20 @@ function focusedIn(dialog: HTMLDialogElement): HTMLElement | null {
 }
 
 /** Sets or clears `data-whole` for the current fit. The attribute comes
- * off first, so the body's room is measured in the usual layout. */
+ * off first, so the body's room is measured in the usual layout; a panel
+ * that stays whole keeps where the reader scrolled it, so a field already
+ * in view does not move. */
 function fitWhole(dialog: HTMLDialogElement, keyboard: boolean) {
-  dialog.removeAttribute('data-whole')
   const field = focusedIn(dialog)
+  const panel = field?.closest<HTMLElement>('.qt-modal__panel')
+  const at = dialog.hasAttribute('data-whole') ? panel?.scrollTop : undefined
+  dialog.removeAttribute('data-whole')
   if (!keyboard || !field) return
   const body = field.closest<HTMLElement>('.qt-modal__body')!
-  if (needsWholeArea(body.clientHeight, fieldOf(field).offsetHeight))
+  if (needsWholeArea(body.clientHeight, fieldOf(field).offsetHeight)) {
     dialog.setAttribute('data-whole', '')
+    if (panel && at !== undefined) panel.scrollTop = at
+  }
 }
 
 function revealFocused(dialog: HTMLDialogElement) {

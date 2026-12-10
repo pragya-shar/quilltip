@@ -1,6 +1,7 @@
 import { holdLazyPart } from './helpers/lazyParts'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { expectFocusWraps, expectOpensOnTitle } from './helpers/modalFocus'
+import { fakeKeyboard } from './helpers/fakeKeyboard'
 import { signInPathFromRoutes } from '../lib/routing/signInPath'
 import sharp from 'sharp'
 
@@ -764,38 +765,6 @@ test('while a sheet is open the root takes the scrim’s colour for the status b
   await expect.poll(async () => (await colours()).root).toBe(closed.paper)
 })
 
-// A visual viewport the test can shrink, as the on-screen keyboard does in
-// iOS Safari (the layout stays; the visible area gets shorter). Returns the
-// way to set the keyboard's height.
-async function fakeKeyboard(page: Page) {
-  await page.addInitScript(() => {
-    const viewport = new EventTarget()
-    let covered = 0
-    Object.defineProperties(viewport, {
-      height: { get: () => window.innerHeight - covered },
-      width: { get: () => window.innerWidth },
-      offsetTop: { get: () => 0 },
-      offsetLeft: { get: () => 0 },
-      pageTop: { get: () => window.scrollY },
-      scale: { get: () => 1 },
-    })
-    Object.defineProperty(window, 'visualViewport', {
-      value: viewport,
-      configurable: true,
-    })
-    ;(window as unknown as { __keyboard: (h: number) => void }).__keyboard = (
-      h
-    ) => {
-      covered = h
-      viewport.dispatchEvent(new Event('resize'))
-    }
-  })
-  return (h: number) =>
-    page.evaluate((px) => {
-      ;(window as unknown as { __keyboard: (h: number) => void }).__keyboard(px)
-    }, h)
-}
-
 for (const [width, height, keyboard] of [
   [390, 844, 336],
   [360, 640, 260],
@@ -908,6 +877,39 @@ test('on a phone on its side, a sheet takes the whole visible area and keeps its
       .evaluate((panel) => panel.scrollHeight > panel.clientHeight)
   ).toBe(true)
   await expect(field).toBeFocused()
+  // A field with nothing kept around it stays where the reader scrolled
+  // it, while in view: the next viewport event or focus moves nothing.
+  const email = sheet.getByLabel('Email')
+  await email.focus()
+  await expect(sheet).toHaveAttribute('data-whole', '')
+  await inView('the email field', email)
+  const panel = sheet.locator('.qt-modal__panel')
+  const scrolled = await panel.evaluate((node) => {
+    const own = document
+      .activeElement!.closest('.qt-field')!
+      .getBoundingClientRect()
+    const box = node.getBoundingClientRect()
+    const above = Math.floor(own.top - box.top) - 17
+    const below = Math.floor(box.bottom - own.bottom) - 17
+    const step =
+      above >= below
+        ? Math.min(
+            24,
+            above,
+            node.scrollHeight - node.clientHeight - node.scrollTop
+          )
+        : -Math.min(24, below, node.scrollTop)
+    node.scrollTop += step
+    return { step, top: node.scrollTop }
+  })
+  expect(Math.abs(scrolled.step)).toBeGreaterThan(0)
+  await page.evaluate(() =>
+    window.visualViewport!.dispatchEvent(new Event('resize'))
+  )
+  await email.evaluate((input) =>
+    input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+  )
+  expect(await panel.evaluate((node) => node.scrollTop)).toBe(scrolled.top)
   // The keyboard goes: the sheet is a sheet again.
   await setKeyboard(0)
   await expect(sheet).not.toHaveAttribute('data-whole', '')
