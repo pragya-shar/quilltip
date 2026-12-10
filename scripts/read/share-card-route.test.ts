@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import openGraphImage from '../../app/(app)/(public)/p/[code]/opengraph-image'
 import { GET } from '../../app/(app)/(public)/p/[code]/card/route'
 import { generateMetadata } from '../../app/(app)/(public)/p/[code]/page'
 import {
@@ -33,59 +32,46 @@ afterEach(() => {
 })
 
 const requestParams = (code: string) => ({ params: Promise.resolve({ code }) })
-const portrait = (props: ReturnType<typeof requestParams>) =>
-  GET(new Request('http://localhost/p/k7m2p9qa/card'), props)
+const getCard = (code: string) =>
+  GET(new Request(`http://localhost/p/${code}/card`), requestParams(code))
 
-test.each([
-  [openGraphImage, 1200, 630],
-  [portrait, 1080, 1350],
-] as const)(
-  'a public card route returns a cacheable PNG',
-  async (route, width, height) => {
-    const response = await route(requestParams(FIXTURE_SHARE_CODE))
-    expect(response.status).toBe(200)
-    expect(response.headers.get('Content-Type')).toBe('image/png')
-    expect(response.headers.get('Cache-Control')).toContain('s-maxage=60')
-    const png = await response.arrayBuffer()
-    const bytes = new DataView(png)
-    expect(bytes.getUint32(0)).toBe(0x89504e47)
-    expect(bytes.getUint32(16)).toBe(width)
-    expect(bytes.getUint32(20)).toBe(height)
-  }
-)
+test('a public card returns a cacheable 1200 by 630 PNG', async () => {
+  const response = await getCard(FIXTURE_SHARE_CODE)
+  expect(response.status).toBe(200)
+  expect(response.headers.get('Content-Type')).toBe('image/png')
+  expect(response.headers.get('Cache-Control')).toContain('s-maxage=60')
+  const bytes = new DataView(await response.arrayBuffer())
+  expect(bytes.getUint32(0)).toBe(0x89504e47)
+  expect(bytes.getUint32(16)).toBe(1200)
+  expect(bytes.getUint32(20)).toBe(630)
+})
 
-test.each([openGraphImage, portrait])(
-  'an unknown code returns a 404 without an image',
-  async (route) => {
-    const response = await route(requestParams('aaaaaaaa'))
-    expect(response.status).toBe(404)
-    expect(response.headers.get('Content-Type')).toBeNull()
-    expect(response.headers.get('Cache-Control')).toBe('no-store')
-  }
-)
+test('an unknown code returns a 404 without an image', async () => {
+  const response = await getCard('aaaaaaaa')
+  expect(response.status).toBe(404)
+  expect(response.headers.get('Content-Type')).toBeNull()
+  expect(response.headers.get('Cache-Control')).toBe('no-store')
+})
 
-test.each([openGraphImage, portrait])(
-  'a timed-out share read returns an uncacheable 503',
-  async (route) => {
-    vi.stubGlobal(
-      'fetch',
-      (_input: string, init: RequestInit) =>
-        new Promise((_resolve, reject) => {
-          init.signal?.addEventListener('abort', () =>
-            reject(init.signal?.reason)
-          )
-        })
-    )
-    const response = await route(requestParams(FIXTURE_SHARE_CODE))
-    expect(response.status).toBe(503)
-    expect(response.headers.get('Cache-Control')).toBe('no-store')
-  }
-)
+test('a timed-out share read returns an uncacheable 503', async () => {
+  vi.stubGlobal(
+    'fetch',
+    (_input: string, init: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () =>
+          reject(init.signal?.reason)
+        )
+      })
+  )
+  const response = await getCard(FIXTURE_SHARE_CODE)
+  expect(response.status).toBe(503)
+  expect(response.headers.get('Cache-Control')).toBe('no-store')
+})
 
 test('a share names its card and line in Open Graph and Twitter metadata', async () => {
   const metadata = await generateMetadata(requestParams(FIXTURE_SHARE_CODE))
   const image = {
-    url: `/p/${FIXTURE_SHARE_CODE}/opengraph-image`,
+    url: `/p/${FIXTURE_SHARE_CODE}/card`,
     width: 1200,
     height: 630,
     alt: FIXTURE_SHARE_LINE,

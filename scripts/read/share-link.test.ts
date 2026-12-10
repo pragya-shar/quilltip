@@ -1,28 +1,43 @@
-import { expect, test, vi } from 'vitest'
-import { shareLinkData } from '../../system/shareLink'
+import { afterEach, expect, test, vi } from 'vitest'
+import { shareLink } from '../../system/shareLink'
+import { copyText } from '../../system/clipboard'
+import { showToast } from '../../system/toast'
+
+vi.mock('../../system/clipboard', () => ({ copyText: vi.fn() }))
+vi.mock('../../system/toast', () => ({ showToast: vi.fn() }))
 
 const url = 'https://example.com/p/k7m2p9qa'
 const text = '“On the water.” Yasmin Patel on Quilltip'
-const file = new File([], 'quilltip-line.png', { type: 'image/png' })
 
-test('includes the file and the link when the browser accepts the file', () => {
-  const browser = { share: vi.fn(), canShare: vi.fn(() => true) }
-  expect(shareLinkData(browser, url, text, file)).toEqual({
-    url,
-    text,
-    files: [file],
-  })
-  expect(browser.canShare).toHaveBeenCalledWith({ files: [file] })
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
 })
 
-test('shares the link when the file is missing or unsupported', () => {
-  const browser = { share: vi.fn(), canShare: vi.fn(() => false) }
-  expect(shareLinkData(browser, url, text, file)).toEqual({ url, text })
-  expect(shareLinkData(browser, url)).toEqual({ url })
-  expect(browser.canShare).toHaveBeenCalledTimes(1)
+test('sends the address and line text without a file', async () => {
+  const share = vi.fn()
+  vi.stubGlobal('navigator', { share, canShare: () => true })
+  await shareLink(url, { text })
+  expect(share).toHaveBeenCalledWith({ url, text })
+  expect(copyText).not.toHaveBeenCalled()
 })
 
-test('selects the clipboard when the system share is unavailable', () => {
-  const browser = {} as Navigator
-  expect(shareLinkData(browser, url, text, file)).toBeNull()
+test('copies the address when system share is unavailable', async () => {
+  vi.stubGlobal('navigator', {})
+  vi.mocked(copyText).mockResolvedValue(true)
+  await shareLink(url)
+  expect(copyText).toHaveBeenCalledWith(url)
+  expect(showToast).toHaveBeenCalledWith({ title: 'Link copied', tone: 'done' })
 })
+
+test.each(['NotAllowedError', 'AbortError'])(
+  '%s only offers a retry when the system refused the share',
+  async (name) => {
+    vi.stubGlobal('navigator', {
+      share: vi.fn().mockRejectedValue(new DOMException('', name)),
+    })
+    const onRefused = vi.fn()
+    await shareLink(url, { onRefused })
+    expect(onRefused).toHaveBeenCalledTimes(name === 'AbortError' ? 0 : 1)
+  }
+)

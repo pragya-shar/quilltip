@@ -2,21 +2,20 @@ import type { ResolvedShare } from '@/lib/share/landing'
 import advances from '@/system/fonts/cards/advances.json'
 
 export const PREVIEW_CARD_SIZE = { width: 1200, height: 630 }
-export const PORTRAIT_CARD_SIZE = { width: 1080, height: 1350 }
 
 const graphemes = new Intl.Segmenter()
-const glyphAdvances: Record<string, number> = advances
+const glyphs: Record<string, readonly number[]> = advances
 const combiningMark = /\p{Mark}/u
 
 function width(text: string): number {
   let units = 0
   for (const { segment } of graphemes.segment(text)) {
     if (/\p{Extended_Pictographic}/u.test(segment)) {
-      units += glyphAdvances[segment] ?? 1300
+      units += glyphs[segment]?.[0] ?? 1300
       continue
     }
     for (const char of segment)
-      units += glyphAdvances[char] ?? (combiningMark.test(char) ? 0 : 1000)
+      units += glyphs[char]?.[0] ?? (combiningMark.test(char) ? 0 : 1000)
   }
   return units / 1000
 }
@@ -39,6 +38,10 @@ function fitEllipsis(text: string, measure: number, wholeWords: boolean) {
   return (
     (wholeWords && clipped && space > 0 ? kept.slice(0, space) : kept) + '…'
   )
+}
+
+export function cardCredit(text: string, measure: number): string {
+  return width(text) > measure ? fitEllipsis(text, measure, false) : text
 }
 
 export function wrapCardText(text: string, measure: number, maxLines: number) {
@@ -88,12 +91,38 @@ export function wrapCardText(text: string, measure: number, maxLines: number) {
   return lines
 }
 
+/** These four faces cover no right-to-left scripts. Also reject explicit
+ * bidi controls, which can reverse otherwise covered left-to-right text. */
+export function cardField(text: string): string | null {
+  if (/\p{Bidi_Control}/u.test(text)) return null
+  const value = text.normalize('NFC').trim().replace(/\s+/gu, ' ')
+  for (const { segment } of graphemes.segment(value)) {
+    const characters = Array.from(segment)
+    const coverage = glyphs[characters[0]!]?.[1] ?? 0
+    // The renderer chooses the first face for the first character of a
+    // grapheme. Check that face can also draw the marks or joiners after it.
+    const face = coverage & -coverage
+    if (!face || characters.some((char) => !((glyphs[char]?.[1] ?? 0) & face)))
+      return null
+  }
+  return value || null
+}
+
+/** The model already wrapped the passage. Shape each line as one run so
+ * Satori measures and draws its kerned words with the same spacing. */
+export function cardTextRun(text: string): string {
+  return text.replace(/ /g, '\u00a0')
+}
+
 export function shareCardContent(share: NonNullable<ResolvedShare>) {
   const passage = share.status === 'changed' ? null : share.passage
+  const line = passage ? cardField(passage.text) : null
+  const title = cardField(share.article.title)
+  const text = line ?? title
   return {
-    text: passage?.text ?? share.article.title,
-    marked: Boolean(passage),
-    writer: share.article.writerName,
-    title: passage ? share.article.title : null,
+    text,
+    marked: line !== null,
+    writer: text ? cardField(share.article.writerName) : null,
+    title: line ? title : null,
   }
 }

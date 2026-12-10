@@ -1,45 +1,29 @@
 import { copyText } from './clipboard'
 import { showToast } from './toast'
 
-export function shareLinkData(
-  browser: Pick<Navigator, 'share' | 'canShare'>,
-  url: string,
-  text?: string,
-  file?: File
-): ShareData | null {
-  if (typeof browser.share !== 'function') return null
-  const files = file ? [file] : undefined
-  return {
-    url,
-    ...(text ? { text } : {}),
-    ...(files && browser.canShare?.({ files }) ? { files } : {}),
-  }
-}
-
 /** Call this inside the press when the address is ready. WebKit requires
  * a user gesture to open the share sheet or write to the clipboard. */
 export async function shareLink(
   url: string,
   options: {
     text?: string
-    file?: File
     copiedTitle?: string
-    onShareRefused?: () => void
-    onCopyRefused?: () => void
+    onRefused?: (method: 'share' | 'copy') => void
   } = {}
 ): Promise<void> {
   if (typeof navigator === 'undefined') return
-  const data = shareLinkData(navigator, url, options.text, options.file)
-  if (data) {
+  if (typeof navigator.share === 'function') {
     try {
-      await navigator.share(data)
+      await navigator.share(
+        options.text ? { url, text: options.text } : { url }
+      )
     } catch (error) {
       if ((error as Error | null)?.name !== 'AbortError')
-        options.onShareRefused?.()
+        options.onRefused?.('share')
     }
     return
   }
   if (await copyText(url))
     showToast({ tone: 'done', title: options.copiedTitle ?? 'Link copied' })
-  else options.onCopyRefused?.()
+  else options.onRefused?.('copy')
 }

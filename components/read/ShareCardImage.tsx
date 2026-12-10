@@ -4,35 +4,24 @@ import { ImageResponse } from 'next/og'
 import { shareCodeOfSegment, type ResolvedShare } from '@/lib/share/landing'
 import { readShare } from '@/lib/share/readShare'
 import {
+  cardCredit,
   cardSizeStep,
   PREVIEW_CARD_SIZE,
-  PORTRAIT_CARD_SIZE,
+  cardTextRun,
   shareCardContent,
   wrapCardText,
 } from './shareCardModel'
 
-const layouts = {
-  preview: {
-    ...PREVIEW_CARD_SIZE,
-    inset: 90,
-    lift: 34,
-    type: [104, 76, 56, 46],
-    lines: [2, 3, 5, 7],
-    byline: 26,
-    wordmark: 25,
-  },
-  portrait: {
-    ...PORTRAIT_CARD_SIZE,
-    inset: 92,
-    lift: 126,
-    type: [120, 93, 70, 54],
-    lines: [3, 5, 8, 15],
-    byline: 30,
-    wordmark: 28,
-  },
+const layout = {
+  ...PREVIEW_CARD_SIZE,
+  inset: 90,
+  lift: 34,
+  type: [104, 76, 56, 46],
+  lines: [2, 3, 5, 7],
+  byline: 26,
+  wordmark: 25,
 } as const
 
-type Format = keyof typeof layouts
 type Palette = { paper: string; ink: string; byline: string; marker: string }
 
 /** Convert the CSS tokens to sRGB for the image renderer. */
@@ -94,36 +83,27 @@ let extended: ReturnType<typeof localFont> | undefined
 let devanagari: ReturnType<typeof localFont> | undefined
 let emoji: ReturnType<typeof localFont> | undefined
 
-function cardFonts(text: string) {
+function cardFonts() {
   const fonts = [
     (latin ??= localFont(
       'Literata',
       readFile(join(process.cwd(), 'system/fonts/cards/literata.woff'))
     )),
   ]
-  if (/[^\u0000-\u00ff]/u.test(text))
-    fonts.push(
-      (extended ??= localFont(
-        'Literata Extended',
-        readFile(
-          join(process.cwd(), 'system/fonts/cards/literata-extended.woff')
-        )
-      ))
-    )
-  if (/\p{Script=Devanagari}/u.test(text))
-    fonts.push(
-      (devanagari ??= localFont(
-        'Noto Sans Devanagari',
-        readFile(join(process.cwd(), 'system/fonts/cards/noto-devanagari.woff'))
-      ))
-    )
-  if (/\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(text))
-    fonts.push(
-      (emoji ??= localFont(
-        'Noto Emoji',
-        readFile(join(process.cwd(), 'system/fonts/cards/noto-emoji.woff'))
-      ))
-    )
+  fonts.push(
+    (extended ??= localFont(
+      'Literata Extended',
+      readFile(join(process.cwd(), 'system/fonts/cards/literata-extended.woff'))
+    )),
+    (devanagari ??= localFont(
+      'Noto Sans Devanagari',
+      readFile(join(process.cwd(), 'system/fonts/cards/noto-devanagari.woff'))
+    )),
+    (emoji ??= localFont(
+      'Noto Emoji',
+      readFile(join(process.cwd(), 'system/fonts/cards/noto-emoji.woff'))
+    ))
+  )
   return Promise.all(fonts)
 }
 
@@ -131,29 +111,24 @@ const fontFamily =
   'Literata, Literata Extended, Noto Sans Devanagari, Noto Emoji'
 
 export async function renderShareCard(
-  share: NonNullable<ResolvedShare>,
-  format: Format
+  share: NonNullable<ResolvedShare>
 ): Promise<ImageResponse> {
   const content = shareCardContent(share)
-  const layout = layouts[format]
   const { width, height, inset } = layout
   const measure = width - 2 * inset
-  const step = cardSizeStep(content.text)
+  const step = content.text ? cardSizeStep(content.text) : 0
   const fontSize = layout.type[step]
-  const lines = wrapCardText(
-    content.text,
-    measure / fontSize,
-    layout.lines[step]
-  )
+  const lines = content.text
+    ? wrapCardText(content.text, measure / fontSize, layout.lines[step])
+    : ['Quilltip']
   const [colors, fonts] = await Promise.all([
     (palette ??= cardPalette()),
-    cardFonts(`${content.text} ${content.writer} ${content.title ?? ''}`),
+    cardFonts(),
   ])
   const credit = {
     maxWidth: measure,
     overflow: 'hidden',
     whiteSpace: 'nowrap',
-    textOverflow: 'ellipsis',
     fontSize: layout.byline,
     lineHeight: 1.32,
   } as const
@@ -206,27 +181,43 @@ export async function renderShareCard(
                 }}
               />
             )}
-            <span>{line}</span>
+            <span>{cardTextRun(line)}</span>
           </div>
         ))}
-        <div style={{ ...credit, marginTop: format === 'preview' ? 24 : 34 }}>
-          {content.writer}
-        </div>
-        {content.title && (
-          <div style={{ ...credit, color: colors.byline }}>{content.title}</div>
+        {(content.writer || content.title) && (
+          <div
+            style={{ display: 'flex', flexDirection: 'column', marginTop: 24 }}
+          >
+            {content.writer && (
+              <div style={credit}>
+                {cardTextRun(
+                  cardCredit(content.writer, measure / layout.byline)
+                )}
+              </div>
+            )}
+            {content.title && (
+              <div style={{ ...credit, color: colors.byline }}>
+                {cardTextRun(
+                  cardCredit(content.title, measure / layout.byline)
+                )}
+              </div>
+            )}
+          </div>
         )}
       </div>
-      <div
-        style={{
-          position: 'absolute',
-          right: inset,
-          bottom: format === 'preview' ? 33 : 54,
-          fontSize: layout.wordmark,
-          color: colors.byline,
-        }}
-      >
-        Quilltip
-      </div>
+      {content.text && (
+        <div
+          style={{
+            position: 'absolute',
+            right: inset,
+            bottom: 33,
+            fontSize: layout.wordmark,
+            color: colors.byline,
+          }}
+        >
+          Quilltip
+        </div>
+      )}
     </div>,
     {
       width,
@@ -240,10 +231,10 @@ export async function renderShareCard(
   )
 }
 
-export async function shareCardResponse(segment: string, format: Format) {
+export async function shareCardResponse(segment: string) {
   const code = shareCodeOfSegment(segment)
   const share = code ? await readShare(code) : { kind: 'missing' as const }
-  if (share.kind === 'found') return renderShareCard(share.resolved, format)
+  if (share.kind === 'found') return renderShareCard(share.resolved)
   return new Response(null, {
     status: share.kind === 'missing' ? 404 : 503,
     headers: { 'Cache-Control': 'no-store' },
