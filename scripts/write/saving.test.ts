@@ -13,6 +13,7 @@ import {
 import { documentWords } from '../../lib/drafts/documentText'
 import {
   emergencyWrite,
+  keptCopy,
   readEmergency,
   recoverEmergency,
   type DeviceStore,
@@ -1015,6 +1016,77 @@ describe('a page that leaves holds no store', () => {
     expect(documentWords(readEmergency(s.storage)!.doc)).toBe('one two three')
   })
 
+  it('the writer edits the kept copy, then the left tab comes back: the edit stays, and the tab’s words are kept beside it', async () => {
+    const s = await setup()
+    const a = await newDraft(s)
+    a.change({ title: 'Two tabs', doc: doc('base') })
+    await tick(2_000)
+    const stored = (await s.store.get(a.localId))!
+    a.change({ doc: doc('tab A words') })
+    expect(a.pageHidden()).toBe(true)
+    await s.store.write({ ...stored, doc: doc('tab B words'), rev: 2 }, 1)
+    await recoverEmergency(s.store, s.storage)
+    const copy = (await s.store.list()).find(
+      (r) => r.title === 'Two tabs (this device)'
+    )!
+    await s.store.write({ ...copy, doc: doc('edited copy'), rev: 2 }, 1)
+    // Tab A comes back: its late write meets tab B's revision.
+    await tick(0)
+    await tick(2_000)
+    const all = (await s.store.list()).map((r) => documentWords(r.doc)).sort()
+    expect(all).toEqual(['edited copy', 'tab A words', 'tab B words'])
+  })
+
+  it('recovery finds the copy’s place taken by an edited copy: the slot’s words go beside it, and the slot is drained', async () => {
+    const s = await setup()
+    const id = newLocalId()
+    await s.store.write(draftRecord(id, 'base', 1), null)
+    await s.store.write(draftRecord(id, 'tab B words', 2), 1)
+    const held = draftRecord(id, 'tab A words', 2)
+    emergencyWrite(held, s.storage)
+    // The copy's own place, holding words the writer changed.
+    const place = keptCopy(held)
+    await s.store.write({ ...place, doc: doc('edited copy') }, null)
+    await recoverEmergency(s.store, s.storage)
+    const all = (await s.store.list()).map((r) => documentWords(r.doc)).sort()
+    expect(all).toEqual(['edited copy', 'tab A words', 'tab B words'])
+    expect(readEmergency(s.storage)).toBeNull()
+  })
+
+  it('a stalled store that answers, slower than the typing: no "Not saved" while it answers', async () => {
+    const s = await setup()
+    emergencyWrite(draftRecord(newLocalId(), 'other words', 1), s.storage)
+    const session = await newDraft(s)
+    const write = s.store.write.bind(s.store)
+    let answer!: () => void
+    let calls = 0
+    s.store.write = (record, expected) => {
+      calls++
+      if (calls === 1)
+        return new Promise((done) => {
+          answer = () => done(write(record, expected))
+        })
+      // Later writes answer, half a second late.
+      return new Promise((done) =>
+        setTimeout(() => done(write(record, expected)), 500)
+      )
+    }
+    session.change({ title: 'Held', doc: doc('one') })
+    await tick(DEVICE_SLOW_MS)
+    // Unanswered, and the slot holds another draft: not saved, truly.
+    expect(session.status).toEqual({ kind: 'not-saved', oneSlot: true })
+    session.change({ doc: doc('one two') })
+    answer()
+    await tick(0)
+    // The store answers again: the newer words are on their way to it.
+    expect(session.status.kind).not.toBe('not-saved')
+    await tick(500)
+    expect(session.status.kind).not.toBe('not-saved')
+    expect(documentWords((await s.store.get(session.localId))!.doc)).toBe(
+      'one two'
+    )
+  })
+
   it('a new draft opens without reading the store', async () => {
     const s = await setup()
     s.store.get = () => new Promise(() => {})
@@ -1027,4 +1099,88 @@ describe('a page that leaves holds no store', () => {
     expect(session.loading).toBe(false)
     expect(session.status.kind).toBe('new')
   })
+})
+
+describe('a forked draft’s words, kept in every order of what can happen', () => {
+  type Step = 'recover' | 'fork' | 'edit' | 'delete' | 'recover again'
+  const all: Step[] = ['recover', 'fork', 'edit', 'delete', 'recover again']
+  const orders = (n: number): Step[][] =>
+    n === 0
+      ? [[]]
+      : orders(n - 1).flatMap((head) =>
+          all.filter((step) => !head.includes(step)).map((s) => [...head, s])
+        )
+  const COPY = 'Two tabs (this device)'
+
+  for (const order of [...orders(2), ...orders(3)])
+    it(order.join(', '), async () => {
+      const s = await setup()
+      const a = await newDraft(s)
+      a.change({ title: 'Two tabs', doc: doc('base') })
+      await tick(2_000)
+      const stored = (await s.store.get(a.localId))!
+      // Tab A types and is left (frozen); tab B stores its own revision.
+      a.change({ doc: doc('tab A words') })
+      expect(a.pageHidden()).toBe(true)
+      await s.store.write({ ...stored, doc: doc('tab B words'), rev: 2 }, 1)
+
+      // What the store must keep: the words of every kept copy.
+      const expected: string[] = []
+      let slotHeld = true
+      let returned = false
+      let edits = 0
+      const keepTabA = () => {
+        if (!expected.includes('tab A words')) expected.push('tab A words')
+      }
+      const firstCopy = async () =>
+        (await s.store.list()).find((r) => r.title === COPY)
+
+      for (const step of order) {
+        if (step === 'recover' || step === 'recover again') {
+          await recoverEmergency(s.store, s.storage)
+          if (slotHeld) keepTabA()
+          slotHeld = false
+        } else if (step === 'fork') {
+          // Tab A comes back: its late write meets tab B's revision.
+          await tick(0)
+          await tick(2_000)
+          if (!returned) keepTabA()
+          returned = true
+          slotHeld = false
+        } else {
+          const copy = await firstCopy()
+          if (!copy) continue
+          const at = expected.indexOf(documentWords(copy.doc))
+          if (step === 'edit') {
+            const words = `edit ${++edits}`
+            await s.store.write(
+              { ...copy, doc: doc(words), rev: copy.rev + 1 },
+              copy.rev
+            )
+            expected[at] = words
+          } else {
+            await s.store.remove(copy.localId)
+            expected.splice(at, 1)
+          }
+        }
+      }
+
+      const records = await s.store.list()
+      // No words lost, none brought back.
+      expect(
+        records
+          .filter((r) => r.title === COPY)
+          .map((r) => documentWords(r.doc))
+          .sort()
+      ).toEqual([...expected].sort())
+      expect(documentWords((await s.store.get(stored.localId))!.doc)).toBe(
+        'tab B words'
+      )
+      // No identical twins.
+      const words = records.map((r) => `${r.title}|${documentWords(r.doc)}`)
+      expect(new Set(words).size).toBe(words.length)
+      // The slot is drained once its words are kept.
+      if (order.some((step) => step !== 'edit' && step !== 'delete'))
+        expect(readEmergency(s.storage)).toBeNull()
+    })
 })

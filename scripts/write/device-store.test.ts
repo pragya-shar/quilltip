@@ -176,6 +176,59 @@ describe('the device store', () => {
   })
 })
 
+describe('keeping a copy', () => {
+  it('stores a copy under its own id while the id is free', async () => {
+    const { store } = await freshStore()
+    const copy = record()
+    expect(await store.keep(copy)).toEqual(copy)
+    expect(await store.get(copy.localId)).toEqual(copy)
+  })
+
+  it('returns the copy that holds the same words already, and writes nothing', async () => {
+    const { store } = await freshStore()
+    const first = record()
+    await store.write(first, null)
+    const twin = record()
+    expect((await store.keep(twin))?.localId).toBe(first.localId)
+    expect(await store.list()).toHaveLength(1)
+  })
+
+  it('never writes over a record at the copy’s id: other words go under a new id', async () => {
+    const { store } = await freshStore()
+    const copy = record()
+    await store.write({ ...copy, doc: doc('Changed since.'), rev: 2 }, null)
+    const kept = await store.keep(copy)
+    expect(kept?.localId).not.toBe(copy.localId)
+    const words = (await store.list()).map((r) => JSON.stringify(r.doc))
+    expect(words.sort()).toEqual(
+      [doc('Changed since.'), copy.doc].map((d) => JSON.stringify(d)).sort()
+    )
+  })
+
+  it('another account’s copy of the same words is not taken for this one', async () => {
+    const { store } = await freshStore()
+    await store.write(record({ ownerId: 'u2' }), null)
+    const kept = await store.keep(record())
+    expect(kept?.ownerId).toBe('u1')
+    expect(await store.list()).toHaveLength(2)
+  })
+
+  it('without IndexedDB, the one slot is never written over', async () => {
+    const storage = new MemoryStorage()
+    const store = await openDeviceStore({ indexedDB: null, storage })
+    const other = record({ doc: doc('Another draft.') })
+    await store.write(other, null)
+    expect(await store.keep(record())).toBeNull()
+    expect(readEmergency(storage)?.localId).toBe(other.localId)
+    const empty = await openDeviceStore({
+      indexedDB: null,
+      storage: new MemoryStorage(),
+    })
+    const copy = record()
+    expect(await empty.keep(copy)).toEqual(copy)
+  })
+})
+
 describe('without IndexedDB', () => {
   it('holds the open draft in the emergency copy', async () => {
     const storage = new MemoryStorage()

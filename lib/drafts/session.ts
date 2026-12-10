@@ -34,7 +34,6 @@ import {
   clearEmergency,
   clearEmergencyOf,
   emergencyWrite,
-  findKeptCopy,
   readEmergency,
   type DeviceStore,
 } from './deviceStore'
@@ -268,9 +267,13 @@ export class DraftSession {
   private deviceTimer: unknown = null
   /** The device write a hidden page starts on the next task. */
   private leaveTimer: unknown = null
-  /** A device write is unanswered past DEVICE_SLOW_MS: each newer
-   * revision goes to the emergency slot as well, until it answers. */
+  /** A device write went unanswered past DEVICE_SLOW_MS: each newer
+   * revision goes to the emergency slot as well, until the store confirms
+   * the newest revision. */
   private stalled = false
+  /** A device write is unanswered past DEVICE_SLOW_MS now. Only then does
+   * a slot that cannot take the words mean they are not saved. */
+  private unanswered = false
   private accountTimer: unknown = null
   private caretTimer: unknown = null
   private retryTimer: unknown = null
@@ -763,15 +766,17 @@ export class DraftSession {
     if (this.storedRev === snapshot.rev && this.safeRev >= snapshot.rev) return
     const slow =
       this.store.kind === 'indexeddb'
-        ? this.timers.setTimeout(
-            () => this.deviceSlow(snapshot),
-            DEVICE_SLOW_MS
-          )
+        ? this.timers.setTimeout(() => {
+            this.unanswered = true
+            this.stalled = true
+            this.deviceSlow(snapshot)
+          }, DEVICE_SLOW_MS)
         : null
     let result = await this.store.write(snapshot, this.storedRev)
     if (slow !== null) this.timers.clearTimeout(slow)
     // Newer words reach the slot until the store confirms the newest
     // revision itself, not only until this write answers.
+    this.unanswered = false
     if (!result.ok || this.record.rev <= snapshot.rev) this.stalled = false
     // The store holds this very revision with these very words: this
     // editor's own copy, moved in from the emergency slot by another page
@@ -821,13 +826,15 @@ export class DraftSession {
    * saved. The write itself is still awaited.
    */
   private deviceSlow(snapshot: DraftRecord) {
-    this.stalled = true
     if (this.safeRev >= snapshot.rev || this.forgotten) return
     const slot = emergencyWrite(snapshot, this.storage)
     if (slot === 'written') {
       this.markSafe(snapshot)
       return
     }
+    // The store answers (only slower than the typing): its next write
+    // saves these words. Not a failure.
+    if (!this.unanswered) return
     this.deviceFailedAt = snapshot.rev
     this.slotTaken = slot === 'taken'
     this.onChange()
@@ -1731,20 +1738,14 @@ export class DraftSession {
     reason: 'account-changed' | 'device-changed' | 'account-gone' | 'published'
   ) {
     const old = this.record
-    // Kept already: another page found these words in the emergency slot
-    // beside the other tab's version, and stored them as a copy. That copy
-    // is this one; a second would hold the same words.
-    const twin =
-      reason === 'device-changed'
-        ? await findKeptCopy(this.store, old).catch(() => null)
-        : null
-    const copy: DraftRecord = twin ?? {
+    const kept = reason === 'device-changed'
+    // The words this copy takes, as they are now: the writer may type on
+    // while it is stored.
+    const words = fingerprint(old.title, old.doc)
+    let copy: DraftRecord = {
       // Kept beside another tab's version: the id recovery would give the
-      // same words, so the two never make two copies.
-      localId:
-        reason === 'device-changed'
-          ? keptCopyId(old.localId, fingerprint(old.title, old.doc))
-          : newLocalId(),
+      // same words (the store keeps them once, and never over a record).
+      localId: kept ? keptCopyId(old.localId, words) : newLocalId(),
       serverId: null,
       ownerId: old.ownerId,
       title: forkTitle(old.title),
@@ -1756,21 +1757,33 @@ export class DraftSession {
       savedAt: this.now(),
       syncedRev: null,
     }
-    if (!twin && old.kept) copy.kept = old.kept
-    if (!twin && old.original) copy.original = old.original
+    if (old.kept) copy.kept = old.kept
+    if (old.original) copy.original = old.original
     this.holdOpen(copy.localId)
-    const drop =
-      reason !== 'device-changed' && this.storedRev !== null
-        ? [{ localId: old.localId, ifRev: this.storedRev }]
-        : []
-    let stored =
-      twin !== null || (await this.store.commit({ put: [copy], remove: drop }))
-    if (!stored && drop.length)
-      stored = await this.store.commit({ put: [copy] })
-    // The slot's copy of these words, under the old id, is kept now: left
-    // there, recovery would keep it a second time.
-    if (stored && reason === 'device-changed')
-      clearEmergencyOf(old, this.storage)
+    let stored: boolean
+    if (kept) {
+      // These words kept already (another page moved them in from the
+      // slot) are adopted; a copy the writer has changed is never written
+      // over.
+      const held = await this.store.keep(copy).catch(() => null)
+      stored = held !== null
+      if (held && held.localId !== copy.localId) {
+        this.holdOpen(held.localId)
+        this.release(copy.localId)
+      }
+      if (held) copy = held
+      // The slot's copy of these words, under the old id, is kept now:
+      // left there, recovery would keep it again, after a delete too.
+      if (stored) clearEmergencyOf(old.localId, words, this.storage)
+    } else {
+      const drop =
+        this.storedRev !== null
+          ? [{ localId: old.localId, ifRev: this.storedRev }]
+          : []
+      stored = await this.store.commit({ put: [copy], remove: drop })
+      if (!stored && drop.length)
+        stored = await this.store.commit({ put: [copy] })
+    }
     this.pending = null
     this.sent.clear()
     this.accountTrouble = null
