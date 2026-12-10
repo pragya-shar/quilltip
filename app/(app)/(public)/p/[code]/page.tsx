@@ -3,8 +3,9 @@ import { headers } from 'next/headers'
 import { notFound, permanentRedirect } from 'next/navigation'
 import { ArticleView } from '@/components/read/ArticleView'
 import { loadArticle } from '@/components/read/loadArticle'
-import { readCover, toReadArticle } from '@/components/read/readModel'
+import { toReadArticle } from '@/components/read/readModel'
 import { readNextBudget, readNextFor } from '@/components/read/readNext'
+import { PREVIEW_CARD_SIZE } from '@/components/read/shareCardModel'
 import { articleTippable, publicTipTerms } from '@/components/read/tipState'
 import {
   articleParts,
@@ -127,6 +128,7 @@ export async function generateMetadata({
           ? 'Article unavailable'
           : 'Page not found',
       robots: { index: false },
+      openGraph: { images: [] },
     }
   const article = loaded.article
   const authorName = article.author.name || article.author.username
@@ -137,8 +139,16 @@ export async function generateMetadata({
     )
   )
   const url = sharePath(code)
-  const cover = readCover(article.coverImage)
-  const images = cover ? [{ url: cover }] : undefined
+  const images = [
+    {
+      url: `${url}/opengraph-image`,
+      ...PREVIEW_CARD_SIZE,
+      alt:
+        loaded.landing.kind === 'line'
+          ? loaded.landing.passage.text
+          : article.title,
+    },
+  ]
   return {
     title: article.title,
     referrer: 'no-referrer',
@@ -158,10 +168,10 @@ export async function generateMetadata({
       authors: [authorName],
     },
     twitter: {
-      card: images ? 'summary_large_image' : 'summary',
+      card: 'summary_large_image',
       title: article.title,
       description,
-      images: images?.map((image) => image.url),
+      images,
     },
   }
 }
