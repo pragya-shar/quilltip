@@ -9,8 +9,11 @@
  * Read from the raw text of .github/workflows/ci.yml only, without a YAML
  * parser. One YAML value has many spellings, so the file's form is made
  * canonical first, by refusal: no escape that can spell a letter (\x, \u,
- * \U, \N), no `$` joined to the next line, no alias or merge key, and no
+ * \U, \N), no `$` joined to the next line, no tag, anchor, alias, merge key
+ * or explicit `?` key, one document, no CR line ends, and no
  * pull_request_target or workflow_run trigger. Then text matching holds.
+ * Where the text cannot be read (no plain `jobs:` line, a job key in
+ * another form), the guard fails rather than pass.
  * The secret rule covers the whole file (comments, quoted strings, anchors
  * and other jobs included); only the host and backend checks drop comments.
  */
@@ -38,18 +41,29 @@ export function jobBlock(workflow: string, job: string): string | null {
   return [lines[start], ...(end === -1 ? rest : rest.slice(0, end))].join('\n')
 }
 
-/** The jobs under `jobs:` that make or upload the sign-in trace, found by
- * their text, not by name. */
-export function traceUploaders(workflow: string): string[] {
+/** The job keys under a plain `jobs:` line, and the lines at a job key's
+ * indent that are not a key this guard can read (a flow-valued job, say). */
+export function jobKeys(workflow: string): { names: string[]; odd: string[] } {
   const lines = workflow.split('\n')
   const from = lines.indexOf('jobs:')
   const names: string[] = []
+  const odd: string[] = []
+  if (from === -1) return { names, odd }
   for (const line of lines.slice(from + 1)) {
     if (/^[A-Za-z]/.test(line)) break
     const key = JOB_KEY.exec(line)
     if (key) names.push(key[2]!)
+    else if (/^ {2}[^\s#]/.test(line)) odd.push(line.trim())
   }
-  return names.filter((job) => TRACE_MARKS.test(jobBlock(workflow, job)!))
+  return { names, odd }
+}
+
+/** The jobs under `jobs:` that make or upload the sign-in trace, found by
+ * their text, not by name. */
+export function traceUploaders(workflow: string): string[] {
+  return jobKeys(workflow).names.filter((job) =>
+    TRACE_MARKS.test(jobBlock(workflow, job)!)
+  )
 }
 
 /** A line without its YAML comment (a `#` at the start or after a space,
@@ -85,6 +99,11 @@ const REFUSED_FORMS: [RegExp, string][] = [
   [/\\[xuUN]/, 'a double-quoted escape (\\x, \\u, \\U or \\N)'],
   [/\$\\\r?$/m, 'a `$` joined to the next line'],
   [/^\s*<<\s*:|[{,]\s*<<\s*:/m, 'a merge key (<<)'],
+  [/!!|!</, 'a tag (!! or !<...>)'],
+  [/(^|[\s[{,])&[A-Za-z0-9_-]/m, 'an anchor (&name)'],
+  [/^\s*\?(\s|$)|[{,]\s*\?\s/m, 'an explicit key (?)'],
+  [/\n(---|\.\.\.)(\s|$)/, 'a second document (--- or ...)'],
+  [/\r/, 'CR line ends'],
   [
     /^\s*(-\s+|[^\s#][^:#]*:\s+)\*[A-Za-z0-9_-]+\s*(#.*)?$|[[{,]\s*\*[A-Za-z0-9_-]+\s*[\]},]/m,
     'an alias (*name)',
@@ -111,6 +130,15 @@ export function traceJobProblems(workflow: string): string[] {
   for (const read of secretReads(workflow))
     problems.push(
       `ci.yml reads a secret (${read}). A job that needs one goes in another workflow file; or remove the trace upload, or prove the scrub covers it (docs/workflow-security.md).`
+    )
+  const { names, odd } = jobKeys(workflow)
+  if (names.length === 0)
+    problems.push(
+      'ci.yml: no jobs found under a plain `jobs:` line, so nothing below is checked (docs/workflow-security.md).'
+    )
+  for (const line of odd)
+    problems.push(
+      `ci.yml: a job key this guard cannot read (${line}). Write the job as a plain key with its body below (docs/workflow-security.md).`
     )
   const uploaders = traceUploaders(workflow)
   for (const job of uploaders)

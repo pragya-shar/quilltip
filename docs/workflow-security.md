@@ -46,16 +46,27 @@
   - a double-quoted escape that can spell a letter: `\x`, `\u`, `\U` or
     `\N`;
   - a `$` joined to the next line by a backslash;
-  - an alias (`*name`) or a merge key (`<<`);
+  - a tag (`!!` or `!<...>`), an anchor (`&name`), an alias (`*name`), a
+    merge key (`<<`) or an explicit key (`?`);
+  - a second document (`---` or `...` after the first line), or CR line
+    ends;
   - a `pull_request_target` or `workflow_run` trigger.
+
+  These refusals read the whole file as text, run scripts and comments
+  included: a step that runs `printf '\x1b'`, or a comment that names a
+  refused trigger, fails the test. An edit that needs such text must spell
+  it another way. Nothing in today's `ci.yml` trips them. The test also
+  fails when it cannot read the jobs: no plain `jobs:` line, or a line at a
+  job key's indent that is not a plain or quoted key with its body below
+  (a flow-valued job, say).
 
   On that canonical text, it fails if:
   - `ci.yml` reads a secret in any job, comment, quoted string or anchor, or
     at the workflow level, in any case: a `secrets` expression, or a
-    `secrets` key that is plain, quoted, in a flow mapping or an explicit
-    `?` key. A job that needs a secret goes in another workflow file. To give
-    the sign-in jobs a secret or a cloud backend, remove the trace upload
-    first, or prove that the scrub covers what the secret exposes.
+    `secrets` key that is plain, quoted or in a flow mapping. A job that
+    needs a secret goes in another workflow file. To give the sign-in jobs a
+    secret or a cloud backend, remove the trace upload first, or prove that
+    the scrub covers what the secret exposes.
   - a job that makes or uploads the sign-in trace is not one of the two
     guarded jobs. Such a job is found by the trace's file names and commands
     in its lines, under a key that is plain or quoted, with or without a

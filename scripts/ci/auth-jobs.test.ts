@@ -155,6 +155,60 @@ describe('the jobs that upload a trace', () => {
     )
   })
 
+  it.each([
+    [
+      'a !!str tag on the key',
+      '    !!str secrets: inherit',
+      'a tag (!! or !<...>)',
+    ],
+    [
+      'a tag in an explicit key',
+      '    ? !!str secrets\n    : inherit',
+      'a tag (!! or !<...>)',
+    ],
+    ['an anchor on the key', '    &k secrets: inherit', 'an anchor (&name)'],
+    [
+      'an explicit key as a block scalar',
+      '    ? >-\n      secrets\n    : inherit',
+      'an explicit key (?)',
+    ],
+  ])('a secrets key spelled with %s fails the check', (_, line, what) => {
+    expect(formProblems(withLine(TRACE_JOBS[0], line))).toContain(
+      `ci.yml uses ${what}. Write it in the plain form: this guard reads text, not YAML (docs/workflow-security.md).`
+    )
+  })
+
+  it('a second document fails the check', () => {
+    expect(formProblems(`${workflow}---\nname: other\n`)).toContain(
+      'ci.yml uses a second document (--- or ...). Write it in the plain form: this guard reads text, not YAML (docs/workflow-security.md).'
+    )
+  })
+
+  it('CR line ends fail the check', () => {
+    expect(traceJobProblems(workflow.replace(/\n/g, '\r\n'))).toContain(
+      'ci.yml uses CR line ends. Write it in the plain form: this guard reads text, not YAML (docs/workflow-security.md).'
+    )
+  })
+
+  it.each([
+    ['a comment', 'jobs: # every job'],
+    ['quotes', '"jobs":'],
+  ])('a jobs line with %s fails the check, as no job is found', (_, line) => {
+    expect(traceJobProblems(workflow.replace(/^jobs:$/m, line))).toContain(
+      'ci.yml: no jobs found under a plain `jobs:` line, so nothing below is checked (docs/workflow-security.md).'
+    )
+  })
+
+  it('a flow-valued job, placed first, fails the check', () => {
+    const flow =
+      '  first: { runs-on: ubuntu-latest, steps: [{ run: bun run test:e2e:auth }] }'
+    expect(
+      traceJobProblems(workflow.replace(/^jobs:$/m, `jobs:\n${flow}`))
+    ).toContain(
+      `ci.yml: a job key this guard cannot read (${flow.trim()}). Write the job as a plain key with its body below (docs/workflow-security.md).`
+    )
+  })
+
   it.each(['pull_request_target', 'workflow_run'])(
     'a %s trigger fails the check',
     (trigger) => {
