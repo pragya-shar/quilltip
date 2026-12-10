@@ -1402,12 +1402,15 @@ for (const [phone, width, height] of [
   })
 
 /**
- * iOS Safari's page zoom, as measured in the iOS Simulator: the zoom is
- * reported as `visualViewport.scale`, while every height is already in
- * zoomed CSS pixels; and the browser's bars, hiding on a scroll down, add
- * to `innerHeight` and the visible height but not to `100svh`. The
- * viewport set is the height with the bars shown; `bars` hides or shows
- * them by `by` pixels.
+ * The outcome only, at a small fixed viewport: where the dock sits, and that
+ * it does not move over five scroll cycles. Not a model of iOS Page Zoom:
+ * Playwright cannot lay a page out at a scale other than 1 with its heights
+ * in zoomed CSS pixels, as Safari does. Here the viewport set is the zoomed
+ * size in CSS pixels, with the bars shown; `visualViewport.scale` reads
+ * `zoom`; and `bars` adds `by` pixels to `innerHeight` and the visible
+ * height, as Safari's bars do when they hide on a scroll down, while
+ * `100svh` stays. The measured iOS views are in
+ * scripts/read/dock-place.test.ts.
  */
 async function pageZoom(page: Page, zoom: number) {
   await page.addInitScript((zoom) => {
@@ -1514,8 +1517,14 @@ for (const [phone, width, height] of [
       'sticky'
     )
     const pinned = await place()
+    const dockHeight = () =>
+      dock.evaluate((node) => (node as HTMLElement).offsetHeight)
+    const heightPinned = await dockHeight()
     await pin(false)
     expect(pinned).toBe(inFlow)
+    // The dock is as tall in the flow as pinned: its place never feeds back
+    // into its height.
+    expect(await dockHeight()).toBe(heightPinned)
     // Scrolling never decides it again: still in the flow, at the end.
     for (const to of [0.3, 0.7, 1])
       await page.evaluate(

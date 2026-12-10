@@ -3,15 +3,13 @@ import { firstTipUnderWay, firstTipState } from './firstTipState'
 /** Reading comes first: a sticky dock taller than this share of the
  * small viewport sits in the page's flow instead (`data-in-flow`, and
  * `position: static` set here, so the page's first load carries no rule
- * for it). */
+ * for it). One line, no band: the same page in the same view is always
+ * placed the same way, whatever came before. */
 export const IN_FLOW_ABOVE = 0.5
-/** Pinned again only below this share: a small change in the dock's own
- * height outside a press never moves it back and forth. */
-export const PINNED_BELOW = 0.45
-/** Quiet after the last resize, no field focused, before a smaller small
- * viewport at the same width counts: a browser made shorter for good
- * (split screen) counts then; a keyboard that resizes the content, on its
- * way down, does not last that long. */
+/** Quiet, no field focused, before a smaller small viewport at the same
+ * width counts: a browser made shorter for good (split screen) counts
+ * then; a keyboard that resizes the content, on its way down after its
+ * field lets go, does not last that long. */
 export const SETTLED_AFTER_MS = 1000
 
 /** A press in flight in the tip bar, from the tap to its result: one
@@ -45,18 +43,21 @@ const FIELDS =
  * list), so nothing covers the text. A sticky box keeps its place in the
  * flow, so the switch moves no text and keeps the reading place.
  *
- * The share is the dock's height over the small viewport (`100svh`: the
- * height with the browser's bars shown), both in CSS pixels. It is the one
- * height that a browser bar showing or hiding, a pinch zoom or an iOS
- * keyboard never changes, so a scroll never moves the dock; and a dock too
- * tall with the bars shown stays in the flow when they hide. It changes
- * with the width (a rotation, a resized browser) and Safari's page zoom,
- * and the dock is placed again then; a smaller one at the same width
- * counts once it has stayed `SETTLED_AFTER_MS` with no field focused (a
- * browser made shorter for good, not a keyboard on its way down). (iOS
- * Safari reports its page zoom as `visualViewport.scale`, with every
- * height already in zoomed CSS pixels: no height here is multiplied by a
- * scale.)
+ * The share is the dock's height as pinned over the small viewport
+ * (`100svh`: the height with the browser's bars shown), both in CSS
+ * pixels. The height is read with the dock pinned, so where it sits never
+ * feeds back into the share. Both are watched as boxes (one
+ * ResizeObserver, on a fixed `100svh` ruler and on the dock), not through
+ * resize events: a browser bar showing or hiding, a pinch zoom and an iOS
+ * keyboard change neither box, so they cannot reach the decision, and a
+ * dock too tall with the bars shown stays in the flow when they hide. The
+ * ruler changes with the width (a rotation, a resized browser) and with
+ * Safari's page zoom, and the dock is placed again then; a smaller one at
+ * the same width counts once it has stayed `SETTLED_AFTER_MS` with no
+ * field focused (a browser made shorter for good, not a keyboard on its
+ * way down). (iOS Safari reports its page zoom as `visualViewport.scale`,
+ * with every height already in zoomed CSS pixels: no height here is
+ * multiplied by a scale.)
  *
  * Not decided while a field has the keyboard up (a keyboard that resizes
  * the content shrinks the small viewport too). And the dock holds still
@@ -76,6 +77,14 @@ export function measureDock(
   // (Both docks keep one position in every layout today; a layout that
   // made this one not sticky would need this read again.)
   const sticky = getComputedStyle(node).position === 'sticky'
+  // The small viewport, as a box: fixed, as wide as the viewport and
+  // `100svh` tall, never seen. Its width tells a new view from a shorter
+  // one.
+  const ruler = document.createElement('div')
+  ruler.setAttribute('aria-hidden', 'true')
+  ruler.style.cssText =
+    'position:fixed;inset-block-start:0;inset-inline:0;block-size:100svh;visibility:hidden;pointer-events:none;contain:strict'
+  document.body.append(ruler)
   let wide = -1
   let small = 0
   // A decision held (a press, a field with the keyboard up), made when the
@@ -85,14 +94,21 @@ export function measureDock(
   let owed = false
   let decided = false
   let newView = false
-  const place = () => {
-    if (!sticky) return
-    const height = smallViewport()
-    if (innerWidth !== wide || height > small) {
-      wide = innerWidth
+  // The ruler's box: a new width, or a larger small viewport, is a new view
+  // at once; a smaller one at the same width waits to be settled. Its
+  // height is the root's client height (the same height in iOS Safari)
+  // where `svh` is not known.
+  const view = () => {
+    const box = ruler.getBoundingClientRect()
+    const height = box.height || root.clientHeight
+    if (box.width !== wide || height > small) {
+      wide = box.width
       small = height
       newView = true
     } else if (height < small) settleLater()
+  }
+  const place = () => {
+    if (!sticky) return
     if (
       !small ||
       document.activeElement?.matches(FIELDS) ||
@@ -106,28 +122,26 @@ export function measureDock(
     owed = false
     decided = true
     newView = false
-    const share = node.offsetHeight / small
-    if (share > IN_FLOW_ABOVE) inFlow(true)
-    else if (share < PINNED_BELOW) inFlow(false)
+    inFlow(pinnedHeight() / small > IN_FLOW_ABOVE)
   }
-  // The small viewport's height (`100svh`), in CSS pixels; the root's
-  // client height (the same height in iOS Safari) where `svh` is not known.
-  const smallViewport = () => {
-    const ruler = document.createElement('div')
-    ruler.style.cssText =
-      'position:fixed;inset-block-start:0;block-size:100svh;visibility:hidden;pointer-events:none'
-    document.body.append(ruler)
-    const height = ruler.getBoundingClientRect().height
-    ruler.remove()
-    return height || root.clientHeight
+  // The dock's height as pinned. A sticky box is the size of a static one,
+  // and no rule keys on the placement; read pinned all the same, so no
+  // rule added later can make a placement undo itself.
+  const pinnedHeight = () => {
+    if (!node.hasAttribute('data-in-flow')) return node.offsetHeight
+    inFlow(false)
+    const height = node.offsetHeight
+    inFlow(true)
+    return height
   }
   // Quiet for a while, no field focused: a smaller small viewport at this
   // width counts.
   let quiet = 0
   const settled = () => {
-    if (document.activeElement?.matches(FIELDS) || wide !== innerWidth) return
-    const height = smallViewport()
-    if (!height || height >= small) return
+    if (document.activeElement?.matches(FIELDS)) return
+    const box = ruler.getBoundingClientRect()
+    const height = box.height || root.clientHeight
+    if (box.width !== wide || !height || height >= small) return
     small = height
     newView = true
     resized()
@@ -155,6 +169,11 @@ export function measureDock(
     place()
     report()
   }
+  // A box changed: the ruler (a new view, or a shorter one) or the dock.
+  const boxes = () => {
+    view()
+    resized()
+  }
   const report = () => {
     cancelAnimationFrame(frame)
     // Two frames: a bar that rises with the keyboard moves in the frame
@@ -180,9 +199,11 @@ export function measureDock(
       })
     })
   }
+  view()
   resized()
   root.setAttribute('data-docked', '')
-  const observer = new ResizeObserver(resized)
+  const observer = new ResizeObserver(boxes)
+  observer.observe(ruler)
   observer.observe(node)
   // The bar's marks come and go with no resize: a press ends, a line goes.
   const marks = new MutationObserver(holdEnded)
@@ -194,18 +215,20 @@ export function measureDock(
   })
   const unsubscribe = firstTipState.subscribe(holdEnded)
   document.addEventListener('focusout', focusLeft)
+  // The visible area moves the lift only, never the placement.
   const visible = window.visualViewport
   window.addEventListener('scroll', report, { passive: true })
-  window.addEventListener('resize', resized)
-  visible?.addEventListener('resize', resized)
+  window.addEventListener('resize', report)
+  visible?.addEventListener('resize', report)
   visible?.addEventListener('scroll', report)
   return () => {
     cancelAnimationFrame(frame)
     window.removeEventListener('scroll', report)
-    window.removeEventListener('resize', resized)
-    visible?.removeEventListener('resize', resized)
+    window.removeEventListener('resize', report)
+    visible?.removeEventListener('resize', report)
     visible?.removeEventListener('scroll', report)
     observer.disconnect()
+    ruler.remove()
     marks.disconnect()
     unsubscribe()
     document.removeEventListener('focusout', focusLeft)
