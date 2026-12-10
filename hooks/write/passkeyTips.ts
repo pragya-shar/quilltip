@@ -15,7 +15,7 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { useConvex, useMutation, useQuery } from 'convex/react'
-import { api } from '@/convex/_generated/api'
+import { api } from '@/lib/convex/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useQueryState } from '@/lib/convex/useQueryState'
 import { useSessionQuery } from '@/hooks/write/useSessionQuery'
