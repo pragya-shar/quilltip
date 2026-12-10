@@ -638,3 +638,72 @@ describe('the dock holds still from a press to its result', () => {
     expect(document.querySelector('[aria-hidden="true"]')).toBeNull()
   })
 })
+
+describe('a field with the keyboard up holds the decision until the blur', () => {
+  it('a dock that grows while a field has focus moves only at the blur, once, from the sizes then', async () => {
+    vi.useFakeTimers()
+    plain(400)
+    start(120)
+    dock().querySelector('input')!.focus()
+    // An iOS keyboard: no box changes but the dock's own.
+    grow(300)
+    vi.advanceTimersByTime(SETTLED_AFTER_MS * 3)
+    expect(inFlow()).toBe(false)
+    const reads = heightReads
+    dock().querySelector('button')!.focus()
+    await vi.advanceTimersByTimeAsync(0)
+    // 300 is more than half of 400: one decision, with no box changed.
+    expect(heightReads - reads).toBe(1)
+    expect(inFlow()).toBe(true)
+    vi.advanceTimersByTime(SETTLED_AFTER_MS * 3)
+    expect(heightReads - reads).toBe(1)
+    expect(inFlow()).toBe(true)
+  })
+
+  it('a keyboard that resizes the content (Android): no decision while a field has focus; at the blur, one, against the small viewport before the keyboard', async () => {
+    vi.useFakeTimers()
+    plain(400)
+    start(120)
+    dock().querySelector('input')!.focus()
+    // `resizes-content`: the small viewport shrinks, and the dock grows.
+    plain(180, current.width, 250)
+    vi.advanceTimersByTime(SETTLED_AFTER_MS * 3)
+    expect(inFlow()).toBe(false)
+    const reads = heightReads
+    dock().querySelector('button')!.focus()
+    await vi.advanceTimersByTimeAsync(0)
+    // The keyboard is still up. The shorter small viewport never counted
+    // (a field had focus): 250 of 400 is more than half.
+    expect(heightReads - reads).toBe(1)
+    expect(inFlow()).toBe(true)
+    // The keyboard goes down: the same view as before it, the same place.
+    plain(400)
+    vi.advanceTimersByTime(SETTLED_AFTER_MS)
+    expect(inFlow()).toBe(true)
+  })
+
+  it('a rotation with the keyboard up (Android) decides at the blur, in the flow while the keyboard is up, then pinned as a fresh load is', async () => {
+    vi.useFakeTimers()
+    plain(800, 400, 100)
+    start(100)
+    dock().querySelector('input')!.focus()
+    // The keyboard comes up upright, then the phone turns on its side with
+    // it still up: a new width, a small viewport of 150, the dock in rows.
+    plain(450)
+    plain(150, 800, 120)
+    vi.advanceTimersByTime(SETTLED_AFTER_MS * 3)
+    // A field has focus: nothing is decided, not even for the new width.
+    expect(inFlow()).toBe(false)
+    dock().querySelector('button')!.focus()
+    await vi.advanceTimersByTimeAsync(0)
+    // At the blur, from the sizes then: 120 of 150, in the flow while the
+    // keyboard is on its way down.
+    expect(inFlow()).toBe(true)
+    // Down: a larger small viewport is a new view at once. 120 of 360 is
+    // pinned, as a fresh load on its side is.
+    plain(360)
+    expect(inFlow()).toBe(false)
+    vi.advanceTimersByTime(SETTLED_AFTER_MS * 3)
+    expect(inFlow()).toBe(false)
+  })
+})
