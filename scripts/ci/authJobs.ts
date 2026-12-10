@@ -9,11 +9,14 @@
  * Read from the raw text of .github/workflows/ci.yml only, without a YAML
  * parser. One YAML value has many spellings, so the file's form is made
  * canonical first, by refusal: no escape that can spell a letter (\x, \u,
- * \U, \N), no `$` joined to the next line, no tag, anchor, alias, merge key
- * or explicit `?` key, one document, no CR line ends, and no
+ * \U, \N), no `$` joined to the next line, no tag or anchor in any
+ * spelling (a value that starts with `!` or `&`), no alias, merge key or
+ * explicit `?` key, one document, no line break but LF, `jobs:` the last
+ * top-level key with nothing at column 0 after it, and no
  * pull_request_target or workflow_run trigger. Then text matching holds.
  * Where the text cannot be read (no plain `jobs:` line, a job key in
- * another form), the guard fails rather than pass.
+ * another form), the guard fails rather than pass. Job keys are read only
+ * below `jobs:`, so a decoy key above it hides nothing.
  * The secret rule covers the whole file (comments, quoted strings, anchors
  * and other jobs included); only the host and backend checks drop comments.
  */
@@ -31,10 +34,14 @@ const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
 /** A job's key under `jobs:`, plain or quoted, with or without a comment. */
 const JOB_KEY = /^ {2}(["']?)([A-Za-z0-9_-]+)\1:\s*(#.*)?$/
 
-/** The lines of a job, from its key to the next job's key. */
+/** The lines of a job under `jobs:`, from its key to the next job's key. */
 export function jobBlock(workflow: string, job: string): string | null {
   const lines = workflow.split('\n')
-  const start = lines.findIndex((line) => JOB_KEY.exec(line)?.[2] === job)
+  const from = lines.indexOf('jobs:')
+  if (from === -1) return null
+  const start = lines.findIndex(
+    (line, at) => at > from && JOB_KEY.exec(line)?.[2] === job
+  )
   if (start === -1) return null
   const rest = lines.slice(start + 1)
   const end = rest.findIndex((line) => JOB_KEY.test(line))
@@ -99,11 +106,20 @@ const REFUSED_FORMS: [RegExp, string][] = [
   [/\\[xuUN]/, 'a double-quoted escape (\\x, \\u, \\U or \\N)'],
   [/\$\\\r?$/m, 'a `$` joined to the next line'],
   [/^\s*<<\s*:|[{,]\s*<<\s*:/m, 'a merge key (<<)'],
-  [/!!|!</, 'a tag (!! or !<...>)'],
-  [/(^|[\s[{,])&[A-Za-z0-9_-]/m, 'an anchor (&name)'],
+  // A node starts at a line's first character (after the indent and any
+  // `- `, `? ` or `: `), after `: `, and after `[`, `{` or `,` (not the
+  // `{` of an expression `${{`). `!!` and `!<` anywhere.
+  [
+    /!!|!<|^[ \t]*(?:[-?:][ \t]+)*[!&]|:[ \t]+[!&]|(?<!\$\{?)[[{,][ \t]*[!&]/m,
+    'a tag or an anchor (a value that starts with ! or &)',
+  ],
   [/^\s*\?(\s|$)|[{,]\s*\?\s/m, 'an explicit key (?)'],
   [/\n(---|\.\.\.)(\s|$)/, 'a second document (--- or ...)'],
-  [/\r/, 'CR line ends'],
+  [/[\r\u0085\u2028\u2029]/, 'a line break other than LF (CR, NEL, LS or PS)'],
+  [
+    /^jobs:$(?:\n(?:[ \t].*|#.*|))*\n[^\s#]/m,
+    'a line at column 0 after `jobs:` (a second jobs key, a key after jobs or a line of a string)',
+  ],
   [
     /^\s*(-\s+|[^\s#][^:#]*:\s+)\*[A-Za-z0-9_-]+\s*(#.*)?$|[[{,]\s*\*[A-Za-z0-9_-]+\s*[\]},]/m,
     'an alias (*name)',

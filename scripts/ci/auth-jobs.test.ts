@@ -159,14 +159,18 @@ describe('the jobs that upload a trace', () => {
     [
       'a !!str tag on the key',
       '    !!str secrets: inherit',
-      'a tag (!! or !<...>)',
+      'a tag or an anchor (a value that starts with ! or &)',
     ],
     [
       'a tag in an explicit key',
       '    ? !!str secrets\n    : inherit',
-      'a tag (!! or !<...>)',
+      'a tag or an anchor (a value that starts with ! or &)',
     ],
-    ['an anchor on the key', '    &k secrets: inherit', 'an anchor (&name)'],
+    [
+      'an anchor on the key',
+      '    &k secrets: inherit',
+      'a tag or an anchor (a value that starts with ! or &)',
+    ],
     [
       'an explicit key as a block scalar',
       '    ? >-\n      secrets\n    : inherit',
@@ -186,7 +190,7 @@ describe('the jobs that upload a trace', () => {
 
   it('CR line ends fail the check', () => {
     expect(traceJobProblems(workflow.replace(/\n/g, '\r\n'))).toContain(
-      'ci.yml uses CR line ends. Write it in the plain form: this guard reads text, not YAML (docs/workflow-security.md).'
+      'ci.yml uses a line break other than LF (CR, NEL, LS or PS). Write it in the plain form: this guard reads text, not YAML (docs/workflow-security.md).'
     )
   })
 
@@ -308,5 +312,111 @@ describe('the jobs that upload a trace', () => {
         )
       )
     ).toEqual(['run.ts: the local backend address is not checked'])
+  })
+})
+
+/** The message for a form this guard refuses. */
+const refused = (what: string) =>
+  `ci.yml uses ${what}. Write it in the plain form: this guard reads text, not YAML (docs/workflow-security.md).`
+
+const TAG_OR_ANCHOR = 'a tag or an anchor (a value that starts with ! or &)'
+const LINE_BREAK = 'a line break other than LF (CR, NEL, LS or PS)'
+const COLUMN_0 =
+  'a line at column 0 after `jobs:` (a second jobs key, a key after jobs or a line of a string)'
+
+describe('forms the guard cannot read fail, whatever their spelling', () => {
+  it.each([
+    ['a non-specific tag', '    ! secrets: inherit'],
+    ['a local tag', '    !t secrets: inherit'],
+    ['a !!str tag', '    !!str secrets: inherit'],
+    ['a tag in an explicit key', '    ? !!str secrets\n    : inherit'],
+    ['an anchor of a punctuation name', '    &.k secrets: inherit'],
+    ['an anchor of a non-ASCII name', '    &é secrets: inherit'],
+    ['an anchor on a value', '    env: &.t\n      A: b'],
+    ['a tag in a flow mapping', '    with: { ! secrets: inherit }'],
+    ['a tag in a list', '    needs: [ !t x ]'],
+  ])('%s fails the check', (_, line) => {
+    expect(formProblems(withLine(TRACE_JOBS[0], line))).toContain(
+      refused(TAG_OR_ANCHOR)
+    )
+  })
+
+  it('an expression that starts with ! is no tag', () => {
+    expect(
+      formProblems(
+        withLine(otherJob(), '    if: ${{ !cancelled() && !failure() }}')
+      )
+    ).toEqual([])
+  })
+
+  it('shell and URL text with ! and & is no tag or anchor', () => {
+    const lines = [
+      '    env:',
+      '      A: a && b 2>&1 &>/dev/null & wait',
+      '      B: https://example.test/?a=1&b=2',
+      '      C: ${X:?msg}',
+      '    steps:',
+      '      - run: |',
+      '          test -n "$A" && echo ok',
+      '          ---',
+    ]
+    expect(formProblems(withLine(otherJob(), lines.join('\n')))).toEqual([])
+  })
+
+  it.each([
+    ['NEL', '\u0085'],
+    ['LS', ' '],
+    ['PS', ' '],
+    ['CR', '\r'],
+  ])('a %s line break fails the check', (_, mark) => {
+    const changed = withLine(
+      TRACE_JOBS[0],
+      `    with: {a: b}${mark}    secrets: inherit`
+    )
+    expect(formProblems(changed)).toContain(refused(LINE_BREAK))
+  })
+
+  it.each([
+    [
+      'a run-name string',
+      'run-name: "CI\n  e2e-auth:\n  e2e-auth-webkit:\n  run"',
+    ],
+    ['a top-level env', 'env:\n  e2e-auth:\n  e2e-auth-webkit:'],
+  ])(
+    'a decoy trace job key before jobs: in %s does not hide the real job',
+    (_, decoy) => {
+      const changed = withLine(
+        TRACE_JOBS[0],
+        '    environment: preview'
+      ).replace(/^permissions: \{\}$/m, `permissions: {}\n${decoy}`)
+      expect(traceJobProblems(changed)).toContain(
+        `${TRACE_JOBS[0]}: uses an environment`
+      )
+    }
+  )
+
+  const copy =
+    '  e2e-copy:\n    environment: preview\n    steps:\n      - run: bun run test:e2e:auth\n'
+
+  it('a second jobs: key fails the check', () => {
+    expect(formProblems(`${workflow}jobs:\n${copy}`)).toContain(
+      refused(COLUMN_0)
+    )
+  })
+
+  it('jobs: and job keys at column 0 inside a string before the real jobs fail the check', () => {
+    const changed = workflow.replace(
+      /^permissions: \{\}$/m,
+      'permissions: {}\nrun-name: "CI\njobs:\n  e2e-auth:\n  e2e-auth-webkit:\n"'
+    )
+    expect(formProblems(changed)).toContain(refused(COLUMN_0))
+  })
+
+  it('a line of a string at column 0 inside a job fails the check', () => {
+    const changed = withLine(
+      otherJob(),
+      '    env:\n      NOTE: "one\nhide\n      two"'
+    )
+    expect(formProblems(`${changed}${copy}`)).toContain(refused(COLUMN_0))
   })
 })

@@ -46,19 +46,28 @@
   - a double-quoted escape that can spell a letter: `\x`, `\u`, `\U` or
     `\N`;
   - a `$` joined to the next line by a backslash;
-  - a tag (`!!` or `!<...>`), an anchor (`&name`), an alias (`*name`), a
-    merge key (`<<`) or an explicit key (`?`);
-  - a second document (`---` or `...` after the first line), or CR line
-    ends;
+  - a tag or an anchor in any spelling: a value that starts with `!` or
+    `&` (at a line's start after the indent and any `- `, `? ` or `: `,
+    after `: `, or after `[`, `{` or `,`), and `!!` or `!<` anywhere; an
+    alias (`*name`), a merge key (`<<`) or an explicit key (`?`);
+  - a second document (`---` or `...` after the first line), or a line
+    break other than LF (CR, NEL, LS or PS);
+  - a line at column 0 after the plain `jobs:` line that is not a comment:
+    `jobs:` is the last top-level key, so such a line is a second `jobs:`
+    key, a key after it, or a line of a string that YAML parsers read
+    differently;
   - a `pull_request_target` or `workflow_run` trigger.
 
   These refusals read the whole file as text, run scripts and comments
-  included: a step that runs `printf '\x1b'`, or a comment that names a
-  refused trigger, fails the test. An edit that needs such text must spell
+  included: a step that runs `printf '\x1b'`, a run line that starts with
+  `!` or `[ !`, or a comment that names a refused trigger, fails the test.
+  An expression such as `${{ !cancelled() }}` does not. An edit that needs such text must spell
   it another way. Nothing in today's `ci.yml` trips them. The test also
   fails when it cannot read the jobs: no plain `jobs:` line, or a line at a
   job key's indent that is not a plain or quoted key with its body below
-  (a flow-valued job, say).
+  (a flow-valued job, say). It reads job keys only below `jobs:`, so a
+  key of the same name above it (in a string or a top-level `env`) hides
+  nothing.
 
   On that canonical text, it fails if:
   - `ci.yml` reads a secret in any job, comment, quoted string or anchor, or
