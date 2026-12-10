@@ -344,6 +344,11 @@ test.describe('with script', () => {
         await page.evaluate(() => window.scrollTo(0, 0))
         await field(page).focus()
         await setKeyboard(keyboard)
+        // WebKit scrolls the focused field into view a moment after the
+        // focus and after a viewport resize. Let that land at the top of the
+        // page, where it moves nothing, before the scroll below; if it lands
+        // after it, the page moves under the test, not by the code tested.
+        await page.waitForTimeout(150)
         const top = await form.evaluate(
           (node) => node.getBoundingClientRect().top + window.scrollY
         )
