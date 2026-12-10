@@ -37,6 +37,7 @@ import {
   useWriterPasskeyAvailability,
 } from '@/hooks/write/passkeyTips'
 import type { PasskeyPublishHooks } from '@/hooks/write/usePasskeyPublish'
+import { useSessionQuery } from '@/hooks/write/useSessionQuery'
 import { publishWhenSaved, retryBase } from '@/lib/drafts/publishWhenSaved'
 import type { DraftSession } from '@/lib/drafts/session'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
@@ -86,8 +87,11 @@ export function usePublish(props: PublishProps) {
     () => session.version,
     () => session.version
   )
-  const user = useQuery(api.users.getCurrentUser)
-  const link = useQuery(api.walletLink.getMyWalletLink)
+  // The account's own reads go out only with a session: signed out there
+  // is nothing to read, so a signed-out writer's sheet never waits on them
+  // or fails with them (useSessionQuery).
+  const user = useSessionQuery(api.users.getCurrentUser)
+  const link = useSessionQuery(api.walletLink.getMyWalletLink)
   const updateProfile = useMutation(api.users.updateProfile)
   const keepFirst = useMutation(api.handles.keepFirstProfile)
   const publishDraft = useMutation(api.write.publish)

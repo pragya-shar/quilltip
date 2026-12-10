@@ -639,30 +639,77 @@ test.describe('fault journeys', () => {
 // page's own thread is held instead, which stops it the same way, while a
 // second page of the same browser opens drafts.
 test.describe('a page left for the back-forward cache', () => {
-  /** The writer types `last`, the page is left, and it stops for `ms`. */
-  const leaveAndHold = (page: Page, ms: number, last: string) =>
-    body(page)
-      .evaluate(
-        async (node, { ms, last }) => {
-          ;(node as HTMLElement).focus()
-          document.execCommand('insertText', false, last)
-          // The editor reads the change in a microtask; the device write it
-          // asks for waits for a task, which never comes.
-          for (let i = 0; i < 10; i++) await Promise.resolve()
-          window.dispatchEvent(
-            new PageTransitionEvent('pagehide', { persisted: true })
-          )
-          // A browser freezes the page after the handlers and the work
-          // they queued as microtasks.
-          for (let i = 0; i < 50; i++) await Promise.resolve()
-          const until = performance.now() + ms
-          while (performance.now() < until) {
-            // Stopped.
+  /**
+   * The writer types `last` and the page is left for the back-forward
+   * cache. As on a frozen page, a store transaction begun by the pagehide
+   * handlers or the microtasks they queue stays open, and no timer set from
+   * pagehide on runs, until `thaw`. The page's thread is not stopped, so
+   * two pages may share a process.
+   */
+  const leaveFrozen = (page: Page, last: string) =>
+    body(page).evaluate(async (node, last) => {
+      let frozen = false
+      let hiding = false
+      const queued = new Map<number, () => void>()
+      let nextId = 1e9
+      const setTimer = window.setTimeout
+      const clearTimer = window.clearTimeout
+      window.setTimeout = ((
+        run: TimerHandler,
+        ms?: number,
+        ...args: unknown[]
+      ) => {
+        if (!frozen) return setTimer(run, ms, ...args)
+        const id = nextId++
+        queued.set(id, () => {
+          if (typeof run === 'function') run(...args)
+        })
+        return id
+      }) as typeof window.setTimeout
+      window.clearTimeout = ((id?: number) => {
+        if (id !== undefined && queued.delete(id)) return
+        clearTimer(id)
+      }) as typeof window.clearTimeout
+      const transaction = IDBDatabase.prototype.transaction
+      IDBDatabase.prototype.transaction = function (
+        this: IDBDatabase,
+        ...args: Parameters<IDBDatabase['transaction']>
+      ) {
+        const begun = transaction.apply(this, args)
+        if (hiding) {
+          const store = begun.objectStore(begun.objectStoreNames[0]!)
+          const keep = () => {
+            if (frozen) store.get('held').onsuccess = keep
           }
-        },
-        { ms, last }
+          keep()
+        }
+        return begun
+      }
+      ;(window as unknown as { __thaw: () => void }).__thaw = () => {
+        frozen = false
+        window.setTimeout = setTimer
+        window.clearTimeout = clearTimer
+        IDBDatabase.prototype.transaction = transaction
+        for (const run of queued.values()) run()
+        queued.clear()
+      }
+      ;(node as HTMLElement).focus()
+      document.execCommand('insertText', false, last)
+      // The editor reads the change in a microtask.
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+      frozen = true
+      hiding = true
+      window.dispatchEvent(
+        new PageTransitionEvent('pagehide', { persisted: true })
       )
-      .catch(() => {})
+      // The browser freezes the page once those microtasks have run.
+      for (let i = 0; i < 50; i++) await Promise.resolve()
+      hiding = false
+    }, last)
+
+  /** The left page runs again: what it queued while frozen runs now. */
+  const thaw = (page: Page) =>
+    page.evaluate(() => (window as unknown as { __thaw: () => void }).__thaw())
 
   /** The drafts this browser stores, read straight from IndexedDB. */
   const storedDrafts = (page: Page) =>
@@ -694,25 +741,25 @@ test.describe('a page left for the back-forward cache', () => {
     await typeInBody(page, 'Typed before leaving.')
     const left = new URL(page.url()).pathname
     // Those words are stored; the last ones are typed as the page leaves.
+    await expect(status(page)).toHaveText('On this device')
     await page.waitForTimeout(500)
-    const held = leaveAndHold(page, 10_000, ' And at the last moment.')
-    await page.waitForTimeout(300)
+    await leaveFrozen(page, ' And at the last moment.')
 
     const other = await context.newPage()
     await other.goto('/write/new')
-    await expect(body(other)).toBeVisible({ timeout: 3_000 })
+    await expect(body(other)).toBeVisible({ timeout: 10_000 })
     await typeInBody(other, 'A new start.')
     await expect(status(other)).toHaveText('On this device')
     // The left page's words, read back while it is still stopped.
     await other.goto(left)
     await expect(body(other)).toHaveText(
       'Typed before leaving. And at the last moment.',
-      { timeout: 3_000 }
+      { timeout: 10_000 }
     )
 
     // The writer comes back to the left page: its words are as they were,
     // and its own late write is not taken for another tab's.
-    await held
+    await thaw(page)
     await expect(body(page)).toHaveText(
       'Typed before leaving. And at the last moment.'
     )
@@ -736,41 +783,39 @@ test.describe('a page left for the back-forward cache', () => {
     await typeInBody(page, 'Stored a while ago.')
     await expect(status(page)).toHaveText('On this device')
     const kept = new URL(page.url()).pathname
-    // A write the page had begun when it was frozen: it waits for the page.
-    const held = page
-      .evaluate(async () => {
-        const db = await new Promise<IDBDatabase>((done) => {
-          const open = indexedDB.open('quilltip-drafts')
-          open.onsuccess = () => done(open.result)
-        })
-        const store = db
-          .transaction('drafts', 'readwrite')
-          .objectStore('drafts')
-        store.get('none').onsuccess = () => {}
-        for (let i = 0; i < 50; i++) await Promise.resolve()
-        const until = performance.now() + 12_000
-        while (performance.now() < until) {
-          // Stopped.
-        }
+    // A write the page had begun when it was frozen: it stays open until
+    // the page runs again.
+    await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((done) => {
+        const open = indexedDB.open('quilltip-drafts')
+        open.onsuccess = () => done(open.result)
       })
-      .catch(() => {})
-    await page.waitForTimeout(300)
+      const store = db.transaction('drafts', 'readwrite').objectStore('drafts')
+      let frozen = true
+      const keep = () => {
+        if (frozen) store.get('held').onsuccess = keep
+      }
+      keep()
+      ;(window as unknown as { __thaw: () => void }).__thaw = () => {
+        frozen = false
+      }
+    })
 
     const other = await context.newPage()
     await other.goto(kept)
     const notice = other.getByText(
       'Your drafts on this device are not answering.'
     )
-    await expect(notice).toBeVisible({ timeout: 8_000 })
+    await expect(notice).toBeVisible({ timeout: 15_000 })
     await expect(body(other)).toHaveCount(0)
     await other.getByRole('link', { name: 'Start a new draft' }).click()
-    await expect(body(other)).toBeVisible({ timeout: 3_000 })
+    await expect(body(other)).toBeVisible({ timeout: 10_000 })
     await typeInBody(other, 'Written while it waited.')
     // Kept on this device all the same: in the emergency copy.
     await expect(status(other)).toHaveText('On this device')
 
     // The other page runs again: both drafts are stored.
-    await held
+    await thaw(page)
     await other.goto(kept)
     await expect(body(other)).toHaveText('Stored a while ago.')
     await expect
@@ -780,6 +825,49 @@ test.describe('a page left for the back-forward cache', () => {
         )
       )
       .toBe(true)
+  })
+
+  test('the desk under a held store says why its drafts have not come, and offers a new draft', async ({
+    context,
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Kept')
+    await typeInBody(page, 'Stored a while ago.')
+    await expect(status(page)).toHaveText('On this device')
+    await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((done) => {
+        const open = indexedDB.open('quilltip-drafts')
+        open.onsuccess = () => done(open.result)
+      })
+      const store = db.transaction('drafts', 'readwrite').objectStore('drafts')
+      let frozen = true
+      const keep = () => {
+        if (frozen) store.get('held').onsuccess = keep
+      }
+      keep()
+      ;(window as unknown as { __thaw: () => void }).__thaw = () => {
+        frozen = false
+      }
+    })
+
+    const other = await context.newPage()
+    await other.goto('/write')
+    const notice = other.getByText(
+      'Your drafts on this device are not answering.'
+    )
+    await expect(notice).toBeVisible({ timeout: 15_000 })
+    await expect(
+      other.getByRole('link', { name: 'Start a new draft' })
+    ).toBeVisible()
+
+    // The page that held the store runs again: the drafts come, and the
+    // notice goes.
+    await thaw(page)
+    await expect(other.getByText('Kept', { exact: true })).toBeVisible({
+      timeout: 10_000,
+    })
+    await expect(notice).toHaveCount(0)
   })
 
   test('type, leave at once for a new draft, come back: every word is there', async ({
@@ -2020,6 +2108,35 @@ test.describe('publishing', () => {
     await typeInBody(page, words)
     await expect(status(page)).toHaveText('Saved')
   }
+
+  test('a read of the sheet that fails: the writer is told, with Try again and Close, and Try again opens the sheet', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    // One of the sheet's own reads fails (as a backend that timed a query
+    // out): the sheet's body throws into its load boundary.
+    await control('/__fail?name=publishing:registrationState&on=1')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    const failed = sheet.locator('[data-error]')
+    await expect(failed).toHaveAttribute('data-error', /^threw:/)
+    await expect(failed).toContainText('This part stopped working')
+    await expect(
+      failed.getByRole('button', { name: 'Try again' })
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Close' })).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toHaveCount(0)
+    // The account answers again: Try again opens the sheet, ready to publish.
+    await control('/__fail?name=publishing:registrationState&on=0')
+    await failed.getByRole('button', { name: 'Try again' }).click()
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible()
+    await expect(sheet.locator('[data-error]')).toHaveCount(0)
+    await expect(sheet.getByLabel('The line card')).toContainText(
+      'It was a good shelf.'
+    )
+  })
 
   test('on a phone, a newcomer goes from the empty desk to a published article and never meets a wallet', async ({
     context,
@@ -3738,10 +3855,30 @@ test.describe('a newcomer publishes with one press', () => {
   }
   const publishes = async () =>
     (await account()).calls.filter((c) => c.name === 'write:publish').length
+  /** How often this page read a query from the fixture account, by name. */
+  function readsOf(page: Page) {
+    const reads: string[] = []
+    page.on('request', (request) => {
+      if (!request.url().endsWith('/api/call')) return
+      const sent = request.postDataJSON() as {
+        kind?: string
+        name?: string
+      } | null
+      if (sent?.kind === 'query' && sent.name) reads.push(sent.name)
+    })
+    return (name: string) => reads.filter((n) => n === name).length
+  }
+  /** The account's own queries: its user, its wallet link, its passkey. */
+  const OWN_READS = [
+    'users:getCurrentUser',
+    'walletLink:getMyWalletLink',
+    'passkeys:myPasskey',
+  ]
 
   test('from signed out: name and link, one press, an account made, Published', async ({
     page,
   }) => {
+    const reads = readsOf(page)
     const sheet = await signedOutSheet(page)
     // Signed out, the link follows the name and the site checks it;
     // Publish waits for a name.
@@ -3751,6 +3888,11 @@ test.describe('a newcomer publishes with one press', () => {
     await sheet.getByLabel('Name').fill('Noor Haddad')
     await expect(sheet.getByLabel('Your link')).toHaveValue('noor_haddad')
     await expect(sheet.getByText('That link is free.')).toBeVisible()
+    // Signed out, the sheet reads nothing of an account: there is none to
+    // read, and a read that fails would stop the sheet.
+    expect(OWN_READS.map((name) => [name, reads(name)])).toEqual(
+      OWN_READS.map((name) => [name, 0])
+    )
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     // The press goes with the intent: the name and the link.
     expect(
@@ -3779,6 +3921,8 @@ test.describe('a newcomer publishes with one press', () => {
     })
     expect(await publishes()).toBe(1)
     expect((await account()).articles[0]!.published).toBe(true)
+    // Signed up, the sheet reads the account it made.
+    for (const name of OWN_READS) expect(reads(name), name).toBeGreaterThan(0)
     const me = (await users()).find((u) => u._id === 'u5')!
     expect(me.name).toBe('Noor Haddad')
     expect(me.username).toBe('noor_haddad')

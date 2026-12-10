@@ -47,6 +47,12 @@ export type DraftRecord = {
   /** Where the caret was when the writer last left, on this device only
    * (never sent): put back when the draft opens here again. */
   caret?: DraftCaret
+  /** Earlier versions these words were built on (`revEntry`), oldest
+   * first, at most `MAX_LINEAGE`: the store adds the version each write
+   * replaces, and a writer adds each version it sends to the device or
+   * puts in the emergency slot. A name says only that these words were
+   * built on that version, never that the version was stored. */
+  lineage?: string[]
 }
 
 /** A caret place: the position, the top-level block it was in, and the
@@ -236,6 +242,13 @@ export function parseRecord(value: unknown): DraftRecord | null {
   // A caret place that does not read is dropped: it is a convenience.
   const caret = parseCaret(v.caret)
   if (caret) record.caret = caret
+  // A lineage that does not read is dropped: without it nothing is taken
+  // as an earlier version, so words are kept, never lost.
+  if (
+    Array.isArray(v.lineage) &&
+    v.lineage.every((entry) => typeof entry === 'string')
+  )
+    record.lineage = (v.lineage as string[]).slice(-MAX_LINEAGE)
   return record
 }
 
@@ -296,4 +309,101 @@ function hash(text: string): string {
  */
 export function fingerprint(title: string, doc: JSONContent | null): string {
   return hash(canonicalJson({ title: accountTitle(title), doc: doc ?? null }))
+}
+
+/**
+ * The local id of the copy kept for a draft's words (`words`, their
+ * fingerprint) beside another version of it. The same draft and words give
+ * the same id, so two pages keeping them, or a page and the editor, make
+ * one record, not two.
+ */
+export function keptCopyId(localId: string, words: string): string {
+  const key = `${localId}|${words}`
+  const hex = `${hash(`a|${key}`)}${hash(`b|${key}`)}${hash(`c|${key}`)}`
+  return `l-${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
+
+/** How many earlier versions a record names (`lineage`). */
+export const MAX_LINEAGE = 64
+
+/** A version of a draft's words: its revision and their fingerprint. */
+export function revEntry(record: {
+  rev: number
+  title: string
+  doc: JSONContent
+}): string {
+  return `${record.rev}:${fingerprint(record.title, record.doc)}`
+}
+
+/** `lineage` with `entries` added at the end, each once, the newest
+ * `MAX_LINEAGE` kept. */
+export function extendLineage(
+  lineage: readonly string[] | undefined,
+  entries: readonly string[]
+): string[] {
+  const out = (lineage ?? []).filter((entry) => !entries.includes(entry))
+  for (const entry of entries) if (!out.includes(entry)) out.push(entry)
+  return out.slice(-MAX_LINEAGE)
+}
+
+/**
+ * Whether `record` holds the words of `version` (the same draft): they are
+ * its own (the same revision and words), or `record` was built on them (it
+ * names `version`, revision and words both). Only then may a copy of
+ * `version` (the emergency slot) be dropped for `record`, or written over
+ * it when `version` holds `record`; anything else is another tab's words,
+ * kept. Naming proves which version is older, never that one was stored.
+ */
+export function holdsVersion(
+  record: DraftRecord,
+  version: { rev: number; title: string; doc: JSONContent }
+): boolean {
+  const entry = revEntry(version)
+  return revEntry(record) === entry || (record.lineage ?? []).includes(entry)
+}
+
+/** Whether `record`'s words were built on words with fingerprint `fp`
+ * (an earlier version it names). */
+export function builtOn(record: DraftRecord, fp: string): boolean {
+  return (record.lineage ?? []).some(
+    (entry) => entry.slice(entry.indexOf(':') + 1) === fp
+  )
+}
+
+/** The latest revision at which `record` names the words `fp` (-1: it
+ * names none). */
+function namedAt(record: DraftRecord, fp: string): number {
+  let at = -1
+  for (const entry of record.lineage ?? []) {
+    const colon = entry.indexOf(':')
+    if (entry.slice(colon + 1) === fp)
+      at = Math.max(at, Number(entry.slice(0, colon)))
+  }
+  return at
+}
+
+/**
+ * Whether the words `fp` are a version `record` was built on that is later
+ * than the account's copy it last heard (its base), or it heard none: an
+ * account copy with those words holds nothing made elsewhere, and the
+ * record's words go on top of it. The base itself, or an earlier text put
+ * back elsewhere, is not: that is a change made elsewhere.
+ */
+export function builtSinceBase(record: DraftRecord, fp: string): boolean {
+  const at = namedAt(record, fp)
+  if (at < 0) return false
+  const base = record.baseFingerprint
+  if (base === null || base === undefined) return true
+  if (base === fp) return false
+  const baseAt = namedAt(record, base)
+  return baseAt >= 0 && at > baseAt
+}
+
+const FORK_SUFFIX = ' (this device)'
+
+/** The title of a copy kept beside another version of the same draft: it
+ * says the copy is this device's. */
+export function forkTitle(title: string): string {
+  const base = title.trim() || 'Untitled'
+  return base.endsWith(FORK_SUFFIX) ? base : `${base}${FORK_SUFFIX}`
 }
