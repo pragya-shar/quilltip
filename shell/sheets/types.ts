@@ -28,6 +28,9 @@ export type SheetDeclaration<P = never> = {
   /** One line under the title, when it helps. */
   description?: ReactNode
   load: () => Promise<{ default: ComponentType<SheetBodyProps<P>> }>
+  /** Opened after something was sent (a receipt): when it does not load,
+   * it never says "Nothing was sent". */
+  afterSend?: boolean
 }
 
 // Declarations of every package share one map; each sheet narrows its own

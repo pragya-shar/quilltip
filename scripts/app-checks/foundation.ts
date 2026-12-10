@@ -50,6 +50,19 @@ export const checks: readonly AppCheck[] = [
     ],
   },
   {
+    // A sheet whose code does not arrive, with the real bundler: offline,
+    // an earlier version's file (404), a passing fault, Try again, an open
+    // after a failure and the connection coming back. Chromium and WebKit.
+    name: 'a sheet whose code does not arrive',
+    command: [
+      'bunx',
+      'playwright',
+      'test',
+      '--config',
+      'e2e/fixtures/system/sheet-load.config.ts',
+    ],
+  },
+  {
     // No console error and no /_vercel request off Vercel: Today, an
     // article and the Shelf, Chromium and WebKit.
     name: 'no console errors',

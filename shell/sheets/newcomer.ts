@@ -18,6 +18,11 @@ function title(props: Props): string {
 export const sheets: SheetDeclarations = {
   'first-tip': {
     title,
-    load: () => import('@/components/newcomer/sheets/FirstTipSheet'),
+    // The sheet and the live bridge load together, so Try again reloads
+    // both (components/newcomer/sheets/FirstTipSheet).
+    load: () =>
+      import('@/components/newcomer/sheets/FirstTipSheet').then((module) =>
+        module.loadFirstTipSheet()
+      ),
   },
 }
