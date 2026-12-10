@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
+  formProblems,
   jobBlock,
   runnerProblems,
   traceJobProblems,
@@ -99,6 +100,92 @@ describe('the jobs that upload a trace', () => {
         problem.startsWith('ci.yml reads a secret')
       )
     ).toBe(true)
+  })
+
+  it.each([
+    [
+      'with a \\x escape for the $',
+      '    env:\n      KEY: "\\x24{{ secrets.KEY }}"',
+    ],
+    [
+      'with a \\x escape inside the word',
+      '    env:\n      KEY: "${{ \\x73ecrets.KEY }}"',
+    ],
+    ['with a \\u escape', '    env:\n      KEY: "\\u0024{{ secrets.KEY }}"'],
+    [
+      'with a \\U escape',
+      '    env:\n      KEY: "\\U00000024{{ secrets.KEY }}"',
+    ],
+    ['with a \\N escape', '    env:\n      KEY: "\\N${{ secrets.KEY }}"'],
+    [
+      'with the $ joined to the next line',
+      '    env:\n      KEY: "$\\\n        {{ secrets.KEY }}"',
+    ],
+    [
+      'with the word split over a line join',
+      '    env:\n      KEY: "${{ sec\\\n        rets.KEY }}"',
+    ],
+    ['as a quoted key', '    "secrets": inherit'],
+    ['as a single-quoted key', "    'secrets': inherit"],
+    [
+      'in a flow mapping',
+      '    with: { uses: ./.github/workflows/x.yml, secrets: inherit }',
+    ],
+    ['as an explicit key', '    ? secrets\n    : inherit'],
+  ])('a secret read %s fails the check', (_, line) => {
+    expect(traceJobProblems(withLine(TRACE_JOBS[0], line))).not.toEqual([])
+  })
+
+  it('ci.yml uses none of the refused YAML forms today', () => {
+    expect(formProblems(workflow)).toEqual([])
+  })
+
+  it.each([
+    ['an alias', '    env: *shared', 'an alias (*name)'],
+    ['an alias in a list', '    needs: [*first]', 'an alias (*name)'],
+    [
+      "a job's steps borrowed by alias",
+      '    steps: *tracesteps',
+      'an alias (*name)',
+    ],
+    ['a merge key', '    env:\n      <<: *shared', 'a merge key (<<)'],
+  ])('%s under jobs: fails the check', (_, line, what) => {
+    expect(formProblems(withLine(otherJob(), line))).toContain(
+      `ci.yml uses ${what}. Write it in the plain form: this guard reads text, not YAML (docs/workflow-security.md).`
+    )
+  })
+
+  it.each(['pull_request_target', 'workflow_run'])(
+    'a %s trigger fails the check',
+    (trigger) => {
+      const changed = workflow.replace(/^on:$/m, `on:\n  ${trigger}:`)
+      expect(formProblems(changed)).toContain(
+        'ci.yml uses a pull_request_target or workflow_run trigger. Write it in the plain form: this guard reads text, not YAML (docs/workflow-security.md).'
+      )
+    }
+  )
+
+  it.each([
+    ['a trailing comment', '  e2e-auth-copy: # a copy'],
+    ['a quoted key', '  "e2e-auth-copy":'],
+    ['a single-quoted key', "  'e2e-auth-copy':"],
+  ])('a trace job copied under a key with %s is found', (_, key) => {
+    const copy = jobBlock(workflow, TRACE_JOBS[0])!.replace(
+      `  ${TRACE_JOBS[0]}:`,
+      key
+    )
+    const changed = workflow.replace(/^jobs:$/m, `jobs:\n${copy}`)
+    expect(traceUploaders(changed)).toContain('e2e-auth-copy')
+    expect(traceJobProblems(changed)).toContain(
+      'e2e-auth-copy: makes or uploads the sign-in trace but is not in TRACE_JOBS'
+    )
+  })
+
+  it('a guarded job that is gone fails the check', () => {
+    // Renamed into a job that makes no trace, so only "not found" tells.
+    const block = jobBlock(workflow, TRACE_JOBS[1])!
+    const changed = workflow.replace(block, '  placeholder:\n    runs-on: x\n')
+    expect(traceJobProblems(changed)).toContain(`${TRACE_JOBS[1]}: not found`)
   })
 
   it.each(TRACE_JOBS)('%s fails the check with an environment', (job) => {

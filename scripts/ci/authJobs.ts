@@ -6,9 +6,13 @@
  * password, its signing key and JWT-shaped values; other credentials of the
  * run can stay in a trace, and are harmless only because of this.
  *
- * Read from the workflow's raw text, without a YAML parser. The secret rule
- * covers the whole file (comments, quoted strings, anchors and other jobs
- * included); only the host and backend checks drop comments.
+ * Read from the raw text of .github/workflows/ci.yml only, without a YAML
+ * parser. One YAML value has many spellings, so the file's form is made
+ * canonical first, by refusal: no escape that can spell a letter (\x, \u,
+ * \U, \N), no `$` joined to the next line, no alias or merge key, and no
+ * pull_request_target or workflow_run trigger. Then text matching holds.
+ * The secret rule covers the whole file (comments, quoted strings, anchors
+ * and other jobs included); only the host and backend checks drop comments.
  */
 
 /** The jobs that upload a failed test's trace. */
@@ -21,13 +25,16 @@ const TRACE_MARKS =
 /** Hosts a URL in these jobs may name: the runner itself. */
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
 
+/** A job's key under `jobs:`, plain or quoted, with or without a comment. */
+const JOB_KEY = /^ {2}(["']?)([A-Za-z0-9_-]+)\1:\s*(#.*)?$/
+
 /** The lines of a job, from its key to the next job's key. */
 export function jobBlock(workflow: string, job: string): string | null {
   const lines = workflow.split('\n')
-  const start = lines.findIndex((line) => line === `  ${job}:`)
+  const start = lines.findIndex((line) => JOB_KEY.exec(line)?.[2] === job)
   if (start === -1) return null
   const rest = lines.slice(start + 1)
-  const end = rest.findIndex((line) => /^ {2}[A-Za-z0-9_-]+:\s*$/.test(line))
+  const end = rest.findIndex((line) => JOB_KEY.test(line))
   return [lines[start], ...(end === -1 ? rest : rest.slice(0, end))].join('\n')
 }
 
@@ -39,8 +46,8 @@ export function traceUploaders(workflow: string): string[] {
   const names: string[] = []
   for (const line of lines.slice(from + 1)) {
     if (/^[A-Za-z]/.test(line)) break
-    const key = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line)
-    if (key) names.push(key[1]!)
+    const key = JOB_KEY.exec(line)
+    if (key) names.push(key[2]!)
   }
   return names.filter((job) => TRACE_MARKS.test(jobBlock(workflow, job)!))
 }
@@ -53,20 +60,52 @@ function withoutComment(line: string): string {
 }
 
 /** Where YAML text reads a secret: a `secrets` context inside an
- * expression, or a `secrets:` key (a called workflow's `inherit`), in any
- * case. The word alone, as in a step name or a file name, is not one. */
-function secretReads(code: string): string[] {
+ * expression, or a `secrets` key (a called workflow's `inherit`) plain,
+ * quoted, in a flow mapping or as an explicit `?` key, in any case. A
+ * backslash line join is undone first. The word alone, as in a step name
+ * or a file name, is not one. */
+function secretReads(text: string): string[] {
+  const code = text.replace(/\\\r?\n[ \t]*/g, '')
   const found: string[] = []
   for (const expression of code.match(/\$\{\{[\s\S]*?\}\}/g) ?? [])
     if (/\bsecrets\b/i.test(expression)) found.push(expression)
-  for (const key of code.match(/^\s*secrets\s*:.*$/gim) ?? [])
-    found.push(key.trim())
+  const keys = [
+    /^[ \t]*(?:\?[ \t]*)?(["']?)secrets\1[ \t]*:.*$/gim,
+    /[{,][ \t]*(["']?)secrets\1[ \t]*:.*$/gim,
+    /^[ \t]*\?[ \t]*(["']?)secrets\1[ \t]*$/gim,
+  ]
+  for (const key of keys)
+    for (const match of code.match(key) ?? []) found.push(match.trim())
   return found
+}
+
+/** The YAML forms ci.yml may not use, so that its text says what YAML
+ * reads (none is in it today). */
+const REFUSED_FORMS: [RegExp, string][] = [
+  [/\\[xuUN]/, 'a double-quoted escape (\\x, \\u, \\U or \\N)'],
+  [/\$\\\r?$/m, 'a `$` joined to the next line'],
+  [/^\s*<<\s*:|[{,]\s*<<\s*:/m, 'a merge key (<<)'],
+  [
+    /^\s*(-\s+|[^\s#][^:#]*:\s+)\*[A-Za-z0-9_-]+\s*(#.*)?$|[[{,]\s*\*[A-Za-z0-9_-]+\s*[\]},]/m,
+    'an alias (*name)',
+  ],
+  [
+    /\b(pull_request_target|workflow_run)\b/,
+    'a pull_request_target or workflow_run trigger',
+  ],
+]
+
+/** Why ci.yml's form is not the canonical one this guard reads. */
+export function formProblems(workflow: string): string[] {
+  return REFUSED_FORMS.filter(([form]) => form.test(workflow)).map(
+    ([, what]) =>
+      `ci.yml uses ${what}. Write it in the plain form: this guard reads text, not YAML (docs/workflow-security.md).`
+  )
 }
 
 /** Why the trace upload would no longer be safe; empty when it is. */
 export function traceJobProblems(workflow: string): string[] {
-  const problems: string[] = []
+  const problems: string[] = formProblems(workflow)
   // A secret anywhere in this workflow (another job's anchor, a needs
   // output, text after a `#` that YAML keeps) can reach a trace job.
   for (const read of secretReads(workflow))

@@ -39,32 +39,47 @@
   So the upload is safe only while these jobs read no repository secret, use
   no environment, and use a backend that exists only inside the job (the
   local anonymous backend of `scripts/auth-e2e/run.ts`).
-  `scripts/ci/auth-jobs.test.ts` fails if:
-  - `ci.yml` reads a secret anywhere, in any job, comment, quoted string or
-    anchor, in any case (a `secrets` expression or a `secrets:` key). A job
-    that needs a secret goes in another workflow file. To give the sign-in
-    jobs a secret or a cloud backend, remove the trace upload first, or prove
-    that the scrub covers what the secret exposes.
-  - a job that makes or uploads the sign-in trace, found by its text, is not
-    one of the two guarded jobs;
-  - either job gains an `environment`, names a host that is not local, or
-    sets the backend itself.
+  `scripts/ci/auth-jobs.test.ts` reads one file, `.github/workflows/ci.yml`,
+  as raw text, without a YAML parser. One YAML value has many spellings, so
+  the test first refuses the forms that would let the text differ from what
+  YAML reads. It fails if `ci.yml` uses any of these (it uses none today):
+  - a double-quoted escape that can spell a letter: `\x`, `\u`, `\U` or
+    `\N`;
+  - a `$` joined to the next line by a backslash;
+  - an alias (`*name`) or a merge key (`<<`);
+  - a `pull_request_target` or `workflow_run` trigger.
+
+  On that canonical text, it fails if:
+  - `ci.yml` reads a secret in any job, comment, quoted string or anchor, or
+    at the workflow level, in any case: a `secrets` expression, or a
+    `secrets` key that is plain, quoted, in a flow mapping or an explicit
+    `?` key. A job that needs a secret goes in another workflow file. To give
+    the sign-in jobs a secret or a cloud backend, remove the trace upload
+    first, or prove that the scrub covers what the secret exposes.
+  - a job that makes or uploads the sign-in trace is not one of the two
+    guarded jobs. Such a job is found by the trace's file names and commands
+    in its lines, under a key that is plain or quoted, with or without a
+    comment.
+  - either guarded job is missing, gains an `environment`, names a host that
+    is not local, or sets the backend itself.
+
+  The guard catches an accidental change. It is not a defence against a
+  deliberate one; review and branch protection cover that.
 
   The test does not check these conditions; check them when you review a
-  change to `ci.yml` or to `scripts/auth-e2e/run.ts`:
+  change to the workflows or to `scripts/auth-e2e/run.ts`:
   - `github.token` and the jobs' `permissions`. The token reaches a step only
     when a step maps it, and it ends with the job; keep these jobs at
     `contents: read`.
-  - The triggers. A `pull_request_target` or `workflow_run` trigger runs with
-    the base repository's rights; `ci.yml` uses only `push` and
-    `pull_request`.
   - The runners. These jobs run on GitHub-hosted runners, which are discarded
     after the job; a self-hosted runner can keep files, and so a trace,
     between jobs.
+  - Other workflow files, a reusable workflow that `ci.yml` calls, and an
+    action that a `uses:` step runs. The test reads none of them.
   - `scripts/auth-e2e/run.ts`. The test finds two strings in it (the
-    anonymous deployment and the local-address check). It does not prove
-    that they run, or that the job's environment cannot override the
-    backend it sets.
+    anonymous deployment and the local-address check). These are string
+    checks: they do not prove that the code runs, or that the job's
+    environment cannot override the backend it sets.
 
 - Validate changed workflows with `actionlint .github/workflows/*.yml` and run
   `bun run check`. Inspect trigger, permission, fork/secret exposure, and required
