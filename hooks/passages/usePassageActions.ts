@@ -2,7 +2,7 @@
 
 import { useMemo } from 'react'
 import { useMutation } from 'convex/react'
-import { api } from '@/convex/_generated/api'
+import { api } from '@/lib/convex/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { showToast } from '@/system/toast'
 import { passageActions } from './passageActions'
