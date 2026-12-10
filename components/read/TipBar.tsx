@@ -893,6 +893,7 @@ export function TipBar({
   const publicOffer =
     tip.signedOut?.amount ??
     (tip.ready ? null : (firstPaint.offer?.amount ?? null))
+  const label = passage ? 'Tip this line' : `Tip ${article.writer.firstName}`
   const signInLink = (
     <a
       className="qt-read__signin"
@@ -908,9 +909,7 @@ export function TipBar({
       <span className="qt-read__signin-nib" aria-hidden="true">
         <Icon icon={TipIcon} size={20} />
       </span>
-      <span className="qt-read__signin-words">
-        {passage ? 'Tip this line' : `Tip ${article.writer.firstName}`}
-      </span>
+      <span className="qt-read__signin-words">{label}</span>
       {publicOffer ? (
         <span className="qt-read__signin-amount">
           {short(publicOffer).display}
@@ -929,7 +928,6 @@ export function TipBar({
   else if (FIRST_TIP && newcomer?.held && priceRefused)
     priceEndHidden.current = true
   const hidePriceEnd = priceRefused && priceEndHidden.current
-  const label = passage ? 'Tip this line' : `Tip ${article.writer.firstName}`
   const shownAmount = tip.amount
     ? short(tip.amount)
     : (firstPaint.offer?.short ?? NO_AMOUNT)
@@ -980,12 +978,8 @@ export function TipBar({
   // The view loads with the first tip (the sheet opens long before).
   const newcomerOpening = FIRST_TIP ? newcomer?.opening(article) : null
   // The device state's amount: the tip's, else the default, else the
-  // server's offer.
-  const deviceAmount =
-    tip.amount ??
-    balance?.limits?.defaultTip ??
-    firstPaint.offer?.amount ??
-    null
+  // server's offer (`need`).
+  const deviceAmount = need
   // What a press on the device's button does (`devicePressOf`): true, the
   // key step; a line in the button's place ('' while the kind is not
   // known); null, the set-up.
@@ -1011,6 +1005,14 @@ export function TipBar({
     sheetStack.open(NO_KEY_TIP_SHEET, props)
   }
   const keyHold = live?.keyHold
+  /** The device button's one end for a press (`stated`, if it waited): a
+   * wait for the key check, the choices, or the set-up. */
+  const deviceEnd = (stated?: Stated, opener: Element | null = null) =>
+    keyHold === 'checking'
+      ? waitForKey(stated ?? { cents: deviceAmount?.cents, line: linePassage })
+      : keyHold === 'no'
+        ? openNoKeyChoices()
+        : setUpToTip(deviceAmount, opener, stated)
   useEffect(() => {
     if (!waitingKey || (keyHold === 'checking' && !keyWaitOver)) return
     setWaitingKey(false)
@@ -1098,12 +1100,7 @@ export function TipBar({
           block
           loading={waitingKey}
           {...warmSheet(QUICK_TIPS_SHEET)}
-          onClick={(event) => {
-            if (live?.keyHold === 'checking')
-              waitForKey({ cents: amount?.cents, line: linePassage })
-            else if (cannot) openNoKeyChoices()
-            else setUpToTip(amount, event.currentTarget)
-          }}
+          onClick={(event) => deviceEnd(undefined, event.currentTarget)}
         >
           {cannot || way
             ? amount
@@ -1248,9 +1245,7 @@ export function TipBar({
       const recorded = early.take(pairNow())
       if (!recorded) return
       // Sent, if at all, only for the amount and the line it stated.
-      if (live.keyHold === 'checking') waitForKey(recorded)
-      else if (live.keyHold === 'no') openNoKeyChoices()
-      else setUpToTip(deviceAmount, null, recorded)
+      deviceEnd(recorded)
       return
     }
     // Not sendable yet (an answer still settling, or no balance, signed
