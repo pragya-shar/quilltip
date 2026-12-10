@@ -12,6 +12,7 @@ import {
   jobBlock,
   runnerProblems,
   traceJobProblems,
+  traceUploaders,
   TRACE_JOBS,
 } from './authJobs'
 
@@ -24,6 +25,14 @@ const runScript = readFileSync(
   path.join(root, 'scripts/auth-e2e/run.ts'),
   'utf8'
 )
+
+/** A job that neither makes nor uploads the trace. */
+function otherJob(): string {
+  const jobs = workflow.slice(workflow.indexOf('\njobs:\n'))
+  for (const [, name] of jobs.matchAll(/^ {2}([A-Za-z0-9_-]+):\s*$/gm))
+    if (!traceUploaders(workflow).includes(name!)) return name!
+  throw new Error('no other job')
+}
 
 /** The workflow with `line` added to a job's first step list. */
 function withLine(job: string, line: string): string {
@@ -47,20 +56,49 @@ describe('the jobs that upload a trace', () => {
     }
   })
 
-  it.each(TRACE_JOBS)('%s fails the check when it reads a secret', (job) => {
-    expect(
-      traceJobProblems(
-        withLine(job, '    env:\n      KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}')
-      )
-    ).toContain(`${job}: reads a secret`)
-    expect(
-      traceJobProblems(
-        withLine(job, '    env:\n      ALL: ${{ toJSON(secrets) }}')
-      )
-    ).toContain(`${job}: reads a secret`)
-    expect(traceJobProblems(withLine(job, '    secrets: inherit'))).toContain(
-      `${job}: reads a secret`
+  it('the jobs that make or upload the trace are found by their text, and are the guarded ones', () => {
+    expect(traceUploaders(workflow)).toEqual([...TRACE_JOBS])
+    // A third job copied from the first, under another name.
+    const copy = jobBlock(workflow, TRACE_JOBS[0])!.replace(
+      `  ${TRACE_JOBS[0]}:`,
+      '  e2e-auth-copy:'
     )
+    const changed = workflow.replace(/^jobs:$/m, `jobs:\n${copy}`)
+    expect(traceJobProblems(changed)).toContain(
+      'e2e-auth-copy: makes or uploads the sign-in trace but is not in TRACE_JOBS'
+    )
+  })
+
+  it.each([
+    [
+      'in a trace job',
+      TRACE_JOBS[0],
+      '    env:\n      KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}',
+    ],
+    [
+      'as the whole context',
+      TRACE_JOBS[1],
+      '    env:\n      ALL: ${{ toJSON(secrets) }}',
+    ],
+    ["as a called workflow's key", TRACE_JOBS[0], '    secrets: inherit'],
+    ['in capitals', TRACE_JOBS[0], '    env:\n      KEY: ${{ SECRETS.KEY }}'],
+    [
+      'after a # inside a quoted string',
+      TRACE_JOBS[0],
+      '    env:\n      NOTE: "see #12 ${{ secrets.KEY }}"',
+    ],
+    ['in another job', otherJob(), '    env:\n      KEY: ${{ secrets.KEY }}'],
+    [
+      'in an anchor another job defines',
+      otherJob(),
+      '    env: &shared\n      KEY: ${{ secrets.KEY }}',
+    ],
+  ])('a secret read %s fails the check', (_, job, line) => {
+    expect(
+      traceJobProblems(withLine(job, line)).some((problem) =>
+        problem.startsWith('ci.yml reads a secret')
+      )
+    ).toBe(true)
   })
 
   it.each(TRACE_JOBS)('%s fails the check with an environment', (job) => {
@@ -108,7 +146,7 @@ describe('the jobs that upload a trace', () => {
       'env:\n  TOKEN: ${{ secrets.GITHUB_TOKEN }}\n\njobs:'
     )
     expect(traceJobProblems(changed)).toContain(
-      'the workflow-level env reads a secret'
+      'ci.yml reads a secret (${{ secrets.GITHUB_TOKEN }}). A job that needs one goes in another workflow file; or remove the trace upload, or prove the scrub covers it (docs/workflow-security.md).'
     )
   })
 

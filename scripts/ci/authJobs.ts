@@ -1,16 +1,22 @@
 /**
  * The condition that keeps the sign-in jobs' trace upload safe
- * (docs/workflow-security.md): the two jobs that upload a failed test's
- * trace use no repository secret and only a backend that exists inside the
- * job. The scrubber (scripts/auth-e2e/scrub-failure-notes.ts) removes the
- * run's password, its signing key and JWT-shaped values; other credentials
- * of the run can stay in a trace, and are harmless only because of this.
+ * (docs/workflow-security.md): the jobs that upload a failed test's trace
+ * use no repository secret and only a backend that exists inside the job.
+ * The scrubber (scripts/auth-e2e/scrub-failure-notes.ts) removes the run's
+ * password, its signing key and JWT-shaped values; other credentials of the
+ * run can stay in a trace, and are harmless only because of this.
  *
- * Read from the workflow's text: each job's block, comments dropped.
+ * Read from the workflow's raw text, without a YAML parser. The secret rule
+ * covers the whole file (comments, quoted strings, anchors and other jobs
+ * included); only the host and backend checks drop comments.
  */
 
 /** The jobs that upload a failed test's trace. */
 export const TRACE_JOBS = ['e2e-auth', 'e2e-auth-webkit'] as const
+
+/** What marks a job as one that makes or uploads the sign-in trace. */
+const TRACE_MARKS =
+  /auth-e2e-failure-notes|scrub-failure-notes|test:e2e:auth|trace\.zip/i
 
 /** Hosts a URL in these jobs may name: the runner itself. */
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
@@ -25,17 +31,18 @@ export function jobBlock(workflow: string, job: string): string | null {
   return [lines[start], ...(end === -1 ? rest : rest.slice(0, end))].join('\n')
 }
 
-/** The workflow's top-level `env:` and `defaults:` blocks, which reach
- * every job. */
-function topLevelBlocks(workflow: string): string {
+/** The jobs under `jobs:` that make or upload the sign-in trace, found by
+ * their text, not by name. */
+export function traceUploaders(workflow: string): string[] {
   const lines = workflow.split('\n')
-  const out: string[] = []
-  let inside = false
-  for (const line of lines) {
-    if (/^[A-Za-z]/.test(line)) inside = /^(env|defaults):/.test(line)
-    if (inside) out.push(line)
+  const from = lines.indexOf('jobs:')
+  const names: string[] = []
+  for (const line of lines.slice(from + 1)) {
+    if (/^[A-Za-z]/.test(line)) break
+    const key = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line)
+    if (key) names.push(key[1]!)
   }
-  return out.join('\n')
+  return names.filter((job) => TRACE_MARKS.test(jobBlock(workflow, job)!))
 }
 
 /** A line without its YAML comment (a `#` at the start or after a space,
@@ -45,33 +52,42 @@ function withoutComment(line: string): string {
   return at === -1 ? line : line.slice(0, at)
 }
 
-/** Whether YAML text reads a secret: a `secrets` context inside an
- * expression, or a `secrets:` key (a called workflow's `inherit`). The word
- * alone, as in a step name or a file name, is not one. */
-function readsSecret(code: string): boolean {
+/** Where YAML text reads a secret: a `secrets` context inside an
+ * expression, or a `secrets:` key (a called workflow's `inherit`), in any
+ * case. The word alone, as in a step name or a file name, is not one. */
+function secretReads(code: string): string[] {
+  const found: string[] = []
   for (const expression of code.match(/\$\{\{[\s\S]*?\}\}/g) ?? [])
-    if (/\bsecrets\b/.test(expression)) return true
-  return /^\s*secrets\s*:/m.test(code)
+    if (/\bsecrets\b/i.test(expression)) found.push(expression)
+  for (const key of code.match(/^\s*secrets\s*:.*$/gim) ?? [])
+    found.push(key.trim())
+  return found
 }
 
 /** Why the trace upload would no longer be safe; empty when it is. */
 export function traceJobProblems(workflow: string): string[] {
   const problems: string[] = []
-  const top = topLevelBlocks(workflow)
-    .split('\n')
-    .map(withoutComment)
-    .join('\n')
-  if (readsSecret(top)) problems.push('the workflow-level env reads a secret')
+  // A secret anywhere in this workflow (another job's anchor, a needs
+  // output, text after a `#` that YAML keeps) can reach a trace job.
+  for (const read of secretReads(workflow))
+    problems.push(
+      `ci.yml reads a secret (${read}). A job that needs one goes in another workflow file; or remove the trace upload, or prove the scrub covers it (docs/workflow-security.md).`
+    )
+  const uploaders = traceUploaders(workflow)
+  for (const job of uploaders)
+    if (!(TRACE_JOBS as readonly string[]).includes(job))
+      problems.push(
+        `${job}: makes or uploads the sign-in trace but is not in TRACE_JOBS`
+      )
   for (const job of TRACE_JOBS) {
     const block = jobBlock(workflow, job)
     if (block === null) {
       problems.push(`${job}: not found`)
       continue
     }
-    const code = block.split('\n').map(withoutComment).join('\n')
-    if (readsSecret(code)) problems.push(`${job}: reads a secret`)
-    if (/^\s+environment:/m.test(code))
+    if (/^\s+environment\s*:/im.test(block))
       problems.push(`${job}: uses an environment`)
+    const code = block.split('\n').map(withoutComment).join('\n')
     for (const url of code.match(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"`]+/gi) ?? []) {
       let host = ''
       try {
@@ -83,7 +99,7 @@ export function traceJobProblems(workflow: string): string[] {
       if (!LOCAL_HOSTS.has(name))
         problems.push(`${job}: names a host that is not local (${name})`)
     }
-    if (/CONVEX_(URL|DEPLOYMENT|DEPLOY_KEY|SITE_URL)/.test(code))
+    if (/CONVEX_(URL|DEPLOYMENT|DEPLOY_KEY|SITE_URL)/i.test(code))
       problems.push(`${job}: sets the backend itself`)
   }
   return problems

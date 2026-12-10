@@ -36,12 +36,36 @@
 - The sign-in jobs (`e2e-auth`, `e2e-auth-webkit` in `ci.yml`) upload a
   failed test's trace. Their scrub step removes the run's password, its
   signing key and JWT-shaped values, not every credential a trace can hold.
-  So the upload is safe only while both jobs read no repository secret, use
+  So the upload is safe only while these jobs read no repository secret, use
   no environment, and use a backend that exists only inside the job (the
   local anonymous backend of `scripts/auth-e2e/run.ts`).
-  `scripts/ci/auth-jobs.test.ts` fails if either job reads `secrets`, gains
-  an `environment`, or names a host that is not local. To give these jobs a
-  secret or a cloud backend, remove the trace upload first.
+  `scripts/ci/auth-jobs.test.ts` fails if:
+  - `ci.yml` reads a secret anywhere, in any job, comment, quoted string or
+    anchor, in any case (a `secrets` expression or a `secrets:` key). A job
+    that needs a secret goes in another workflow file. To give the sign-in
+    jobs a secret or a cloud backend, remove the trace upload first, or prove
+    that the scrub covers what the secret exposes.
+  - a job that makes or uploads the sign-in trace, found by its text, is not
+    one of the two guarded jobs;
+  - either job gains an `environment`, names a host that is not local, or
+    sets the backend itself.
+
+  The test does not check these conditions; check them when you review a
+  change to `ci.yml` or to `scripts/auth-e2e/run.ts`:
+  - `github.token` and the jobs' `permissions`. The token reaches a step only
+    when a step maps it, and it ends with the job; keep these jobs at
+    `contents: read`.
+  - The triggers. A `pull_request_target` or `workflow_run` trigger runs with
+    the base repository's rights; `ci.yml` uses only `push` and
+    `pull_request`.
+  - The runners. These jobs run on GitHub-hosted runners, which are discarded
+    after the job; a self-hosted runner can keep files, and so a trace,
+    between jobs.
+  - `scripts/auth-e2e/run.ts`. The test finds two strings in it (the
+    anonymous deployment and the local-address check). It does not prove
+    that they run, or that the job's environment cannot override the
+    backend it sets.
+
 - Validate changed workflows with `actionlint .github/workflows/*.yml` and run
   `bun run check`. Inspect trigger, permission, fork/secret exposure, and required
   job aggregation changes in the diff.
