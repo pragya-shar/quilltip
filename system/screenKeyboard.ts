@@ -95,43 +95,34 @@ export function follow(
 }
 
 let watch: ScreenWatch | null = null
-let watchers = 0
-let stop: (() => void) | null = null
+let started = false
 
 function read(viewport: VisualViewport) {
   watch = follow(watch, screenSize(viewport))
 }
 
-/** Follows the screen until the returned stop runs; watchers share one
- * listener. The shell starts it once, before any field takes focus. */
-export function watchScreen(): () => void {
+/**
+ * Follows the screen for the life of the page, from `seed`: the screen's
+ * size when a field first took focus, taken then, as this module may load
+ * after the keyboard opened (system/components/ToastRegion.tsx). Once per
+ * page.
+ */
+export function watchScreen(seed: ScreenSize) {
   const viewport = typeof window === 'undefined' ? null : window.visualViewport
-  if (!viewport) return () => {}
-  watchers += 1
-  if (watchers === 1) {
-    const resized = () => read(viewport)
-    resized()
-    viewport.addEventListener('resize', resized)
-    stop = () => viewport.removeEventListener('resize', resized)
-  }
-  let stopped = false
-  return () => {
-    if (stopped) return
-    stopped = true
-    watchers -= 1
-    if (watchers === 0) {
-      stop?.()
-      stop = null
-      watch = null
-    }
-  }
+  if (started || !viewport) return
+  started = true
+  watch = follow(null, seed)
+  const resized = () => read(viewport)
+  resized()
+  viewport.addEventListener('resize', resized)
 }
 
 /** Whether an on-screen keyboard is up now, on a device that types on
  * one. */
 export function keyboardUp(): boolean {
   const viewport = typeof window === 'undefined' ? null : window.visualViewport
-  if (!viewport || !window.matchMedia(ON_SCREEN_KEYBOARD).matches) return false
+  if (!watch || !viewport || !window.matchMedia(ON_SCREEN_KEYBOARD).matches)
+    return false
   read(viewport)
-  return watch!.up
+  return watch.up
 }

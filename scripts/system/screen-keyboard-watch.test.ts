@@ -1,0 +1,92 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The watch starts at the first focus, from the screen's size then, and its
+// code may load after the keyboard opened (system/components/ToastRegion.tsx).
+// Sizes are an iPhone 18 Pro's, in points at scale 1: upright 402 wide,
+// on its side 874 wide.
+
+type View = EventTarget & { width: number; height: number; scale: number }
+let view: View
+
+function setView(width: number, height: number) {
+  view.width = width
+  view.height = height
+}
+
+async function fresh() {
+  vi.resetModules()
+  return import('@/system/screenKeyboard')
+}
+
+beforeEach(() => {
+  view = Object.assign(new EventTarget(), { width: 402, height: 714, scale: 1 })
+  vi.stubGlobal('visualViewport', view)
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === '(pointer: coarse)',
+  }))
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('the screen watch, started at the first focus', () => {
+  it('sees no keyboard while no field has had focus', async () => {
+    const { keyboardUp } = await fresh()
+    setView(402, 384)
+    expect(keyboardUp()).toBe(false)
+  })
+
+  it('sees a keyboard that opened before its code loaded', async () => {
+    const { keyboardUp, watchScreen } = await fresh()
+    setView(402, 484)
+    watchScreen({ width: 402, height: 714 })
+    expect(keyboardUp()).toBe(true)
+  })
+
+  it('sees a keyboard that opens after it started, and that it closed', async () => {
+    const { keyboardUp, watchScreen } = await fresh()
+    watchScreen({ width: 402, height: 714 })
+    expect(keyboardUp()).toBe(false)
+    setView(402, 384)
+    view.dispatchEvent(new Event('resize'))
+    expect(keyboardUp()).toBe(true)
+    setView(402, 714)
+    view.dispatchEvent(new Event('resize'))
+    expect(keyboardUp()).toBe(false)
+  })
+
+  it('does not read a turn of the phone before its code loaded as a keyboard', async () => {
+    const { keyboardUp, watchScreen } = await fresh()
+    setView(874, 402)
+    watchScreen({ width: 402, height: 714 })
+    expect(keyboardUp()).toBe(false)
+  })
+
+  it('keeps a keyboard that was up through a turn after it started', async () => {
+    const { keyboardUp, watchScreen } = await fresh()
+    watchScreen({ width: 402, height: 714 })
+    setView(402, 384)
+    view.dispatchEvent(new Event('resize'))
+    setView(874, 110)
+    view.dispatchEvent(new Event('resize'))
+    expect(keyboardUp()).toBe(true)
+  })
+
+  it('starts once: a later focus does not move the tallest', async () => {
+    const { keyboardUp, watchScreen } = await fresh()
+    watchScreen({ width: 402, height: 714 })
+    setView(402, 484)
+    watchScreen({ width: 402, height: 484 })
+    expect(keyboardUp()).toBe(true)
+  })
+
+  it('sees no keyboard on a device with a fine pointer', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false }))
+    const { keyboardUp, watchScreen } = await fresh()
+    setView(402, 384)
+    watchScreen({ width: 402, height: 714 })
+    expect(keyboardUp()).toBe(false)
+  })
+})

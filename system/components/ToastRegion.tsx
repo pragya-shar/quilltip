@@ -17,7 +17,6 @@ import {
   type ToastItem,
 } from '../toast'
 import { lazyPart, preloadWhenIdle } from '../lazyPart'
-import { watchScreen } from '../screenKeyboard'
 
 const none: readonly ToastItem[] = []
 
@@ -46,10 +45,26 @@ const Toast = lazyPart(() => import('./Toast').then((module) => module.Toast))
 export function ToastRegion() {
   useOnlyOne('ToastRegion')
   useEffect(() => preloadWhenIdle(Toast), [])
-  // Toasts wait for room only while an on-screen keyboard is up, which is
-  // seen as a fall from the tallest screen since the page loaded
-  // (system/screenKeyboard.ts).
-  useEffect(() => watchScreen(), [])
+  // Toasts wait for room only while an on-screen keyboard is up
+  // (system/screenKeyboard.ts). A keyboard opens after a field takes focus,
+  // so the watch starts at the first focus, from the screen's size then;
+  // its code loads only then, not with the page.
+  useEffect(() => {
+    const start = () => {
+      const view = window.visualViewport
+      if (!view) return
+      const seed = {
+        width: view.width * view.scale,
+        height: view.height * view.scale,
+      }
+      void import('../screenKeyboard').then((module) =>
+        module.watchScreen(seed)
+      )
+    }
+    const options = { capture: true, once: true, passive: true }
+    window.addEventListener('focusin', start, options)
+    return () => window.removeEventListener('focusin', start, options)
+  }, [])
   const items = useSyncExternalStore(
     toastStore.subscribe,
     toastStore.get,
