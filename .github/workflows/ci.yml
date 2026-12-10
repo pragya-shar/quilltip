@@ -431,6 +431,9 @@ jobs:
       - name: Build against the fixture backend
         run: bun run build
         env:
+          # The build's type check needs about 2.3 GB of heap; Node's default
+          # on this 7 GB runner stops near 2 GB. 4 GB leaves 3 GB for the rest.
+          NODE_OPTIONS: '--max-old-space-size=4096'
           SKIP_ENV_VALIDATION: '1'
           NEXT_PUBLIC_CONVEX_URL: 'http://127.0.0.1:3299'
           NEXT_PUBLIC_STELLAR_NETWORK: 'TESTNET'
@@ -820,6 +823,9 @@ jobs:
         # --project takes several names, so it comes after the file.
         run: bun run test:e2e:auth passkey-account.spec.ts --project=iphone-webkit
         env:
+          # This step builds the app first (scripts/auth-e2e/run.ts); its type
+          # check needs more heap than Node's default on this runner, as above.
+          NODE_OPTIONS: '--max-old-space-size=4096'
           AUTH_E2E_SECRETS_FILE: ${{ runner.temp }}/auth-e2e-secrets.json
           AUTH_E2E_OUTPUT_DIR: ${{ runner.temp }}/auth-e2e-output
 
