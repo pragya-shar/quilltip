@@ -700,6 +700,21 @@ describe('after publishing', () => {
   })
 })
 
+/** A draft as the store keeps it, titled "Two tabs". */
+const draftRecord = (localId: string, words: string, rev: number) => ({
+  localId,
+  serverId: null,
+  ownerId: 'u1',
+  title: 'Two tabs',
+  doc: doc(words),
+  rev,
+  baseUpdatedAt: null,
+  baseFingerprint: null,
+  shareLine: null,
+  savedAt: rev,
+  syncedRev: null,
+})
+
 describe('a page that leaves holds no store', () => {
   // A page frozen right after it leaves (the back-forward cache) cannot
   // finish a write it began, and that write would keep every other page
@@ -740,10 +755,22 @@ describe('a page that leaves holds no store', () => {
     session.change({ title: 'Back', doc: doc('one') })
     await tick(2_000)
     session.change({ doc: doc('one two') })
+    // The page is frozen before its own write reads the store: a write it
+    // has begun waits until it runs again (on the base, the leave write
+    // began at once and landed before another page looked).
+    const write = s.store.write.bind(s.store)
+    const otherPage: DeviceStore = { ...s.store, write }
+    let resume!: () => void
+    const frozen = new Promise<void>((done) => (resume = done))
+    s.store.write = async (record, expected) => {
+      await frozen
+      return write(record, expected)
+    }
     expect(session.pageHidden()).toBe(true)
     // Another page opens the store while this one is away.
-    await recoverEmergency(s.store, s.storage)
+    await recoverEmergency(otherPage, s.storage)
     // This page comes back: its own write runs.
+    resume()
     await tick(0)
     await tick(2_000)
     const records = await s.store.list()
@@ -756,6 +783,43 @@ describe('a page that leaves holds no store', () => {
       'one two three'
     )
     expect(await s.store.list()).toHaveLength(1)
+  })
+
+  it('a stalled device write: every newer revision goes to the slot as it is typed', async () => {
+    const s = await setup()
+    const session = await newDraft(s)
+    s.store.write = () => new Promise(() => {})
+    session.change({ title: 'Held', doc: doc('one') })
+    await tick(DEVICE_SLOW_MS)
+    expect(documentWords(readEmergency(s.storage)!.doc)).toBe('one')
+    // Typed on while the store is still held: each change reaches the
+    // slot on the device write's own debounce, not when the page hides.
+    session.change({ doc: doc('one two') })
+    await tick(0)
+    expect(documentWords(readEmergency(s.storage)!.doc)).toBe('one two')
+    session.change({ doc: doc('one two three') })
+    await tick(0)
+    expect(readEmergency(s.storage)).toMatchObject({
+      localId: session.localId,
+      rev: 3,
+    })
+    expect(documentWords(readEmergency(s.storage)!.doc)).toBe('one two three')
+    expect(session.status.kind).toBe('unsent')
+    expect(session.needsLeaveGuard).toBe(false)
+  })
+
+  it('a stalled device write never puts its words over another draft’s in the slot', async () => {
+    const s = await setup()
+    const other = draftRecord(newLocalId(), 'other words', 1)
+    emergencyWrite(other, s.storage)
+    const session = await newDraft(s)
+    s.store.write = () => new Promise(() => {})
+    session.change({ title: 'Held', doc: doc('one') })
+    await tick(DEVICE_SLOW_MS)
+    session.change({ doc: doc('one two') })
+    await tick(0)
+    expect(readEmergency(s.storage)!.localId).toBe(other.localId)
+    expect(session.status).toEqual({ kind: 'not-saved', oneSlot: true })
   })
 
   it('a device write that does not answer: the words go to the slot', async () => {
@@ -795,6 +859,63 @@ describe('a page that leaves holds no store', () => {
     await tick(200)
     expect(session.status).toEqual({ kind: 'not-saved', oneSlot: true })
     expect(readEmergency(s.storage)!.localId).toBe(other)
+  })
+
+  it('the same revision with other words in the slot: both are kept', async () => {
+    const s = await setup()
+    const id = newLocalId()
+    await s.store.write(draftRecord(id, 'base', 1), null)
+    // Two tabs each reached revision 2: tab B stored its words; tab A's
+    // are in the slot, and tab A is gone (evicted from the cache).
+    await s.store.write(draftRecord(id, 'tab B words', 2), 1)
+    emergencyWrite(draftRecord(id, 'tab A words', 2), s.storage)
+    await recoverEmergency(s.store, s.storage)
+    const all = await s.store.list()
+    expect(all.map((r) => documentWords(r.doc)).sort()).toEqual([
+      'tab A words',
+      'tab B words',
+    ])
+    const kept = all.find((r) => documentWords(r.doc) === 'tab A words')!
+    expect(kept.localId).not.toBe(id)
+    expect(kept.title).toBe('Two tabs (this device)')
+    expect(readEmergency(s.storage)).toBeNull()
+  })
+
+  it('the same revision with the same words in the slot: one copy', async () => {
+    const s = await setup()
+    const id = newLocalId()
+    await s.store.write(draftRecord(id, 'base', 1), null)
+    await s.store.write(draftRecord(id, 'same words', 2), 1)
+    emergencyWrite(draftRecord(id, 'same words', 2), s.storage)
+    await recoverEmergency(s.store, s.storage)
+    expect(await s.store.list()).toHaveLength(1)
+    expect(readEmergency(s.storage)).toBeNull()
+  })
+
+  it('the left tab comes back after its words were kept as a copy: still one copy', async () => {
+    const s = await setup()
+    const a = await newDraft(s)
+    a.change({ title: 'Two tabs', doc: doc('base') })
+    await tick(2_000)
+    const stored = (await s.store.get(a.localId))!
+    a.change({ doc: doc('tab A words') })
+    expect(a.pageHidden()).toBe(true)
+    // While tab A is away, tab B stores its own revision 2, and a page
+    // opens the store: tab A's words are kept as a copy.
+    await s.store.write({ ...stored, doc: doc('tab B words'), rev: 2 }, 1)
+    await recoverEmergency(s.store, s.storage)
+    // Tab A comes back: its late write meets tab B's revision.
+    await tick(0)
+    await tick(2_000)
+    const all = await s.store.list()
+    expect(all).toHaveLength(2)
+    expect(all.filter((r) => documentWords(r.doc) === 'tab A words')).toEqual([
+      expect.objectContaining({ localId: a.localId }),
+    ])
+    expect(a.notice).toEqual({
+      kind: 'kept-both',
+      title: 'Two tabs (this device)',
+    })
   })
 
   it('a new draft opens without reading the store', async () => {

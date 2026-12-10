@@ -437,9 +437,9 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
                   </div>
                 }
               >
-                Another Quilltip page in this browser may be holding them.
-                Closing other Quilltip tabs can free them. This draft opens on
-                its own once they answer.
+                Another Quilltip page in this browser may be holding them: a
+                tab, or a page the browser kept from earlier. This draft opens
+                on its own once they answer.
               </Notice>
             </div>
           ) : null}

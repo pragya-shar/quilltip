@@ -297,3 +297,12 @@ function hash(text: string): string {
 export function fingerprint(title: string, doc: JSONContent | null): string {
   return hash(canonicalJson({ title: accountTitle(title), doc: doc ?? null }))
 }
+
+const FORK_SUFFIX = ' (this device)'
+
+/** The title of a copy kept beside another version of the same draft: it
+ * says the copy is this device's. */
+export function forkTitle(title: string): string {
+  const base = title.trim() || 'Untitled'
+  return base.endsWith(FORK_SUFFIX) ? base : `${base}${FORK_SUFFIX}`
+}

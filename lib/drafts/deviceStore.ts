@@ -14,7 +14,10 @@ import {
   DRAFTS_DB_VERSION,
   DRAFTS_STORE,
   EMERGENCY_KEY,
+  fingerprint,
+  forkTitle,
   hasUnsyncedWords,
+  newLocalId,
   parseRecord,
   type DraftRecord,
 } from './record'
@@ -480,10 +483,40 @@ export async function recoverEmergency(
   const held = readEmergency(storage)
   if (!held) return
   const stored = await store.get(held.localId)
-  if (stored && stored.rev >= held.rev) {
+  const same =
+    stored !== null &&
+    fingerprint(stored.title, stored.doc) === fingerprint(held.title, held.doc)
+  if (stored && (stored.rev > held.rev || (stored.rev === held.rev && same))) {
     clearEmergency(held.localId, storage)
     return
   }
-  const result = await store.write(held, stored?.rev ?? null)
+  // The same revision with other words: two tabs each stored their own
+  // next revision of the draft. Both are kept, as the editor keeps both
+  // when its write meets another tab's: the slot's words as a copy.
+  const result =
+    stored && stored.rev === held.rev
+      ? await store.write(keptCopy(held), null)
+      : await store.write(held, stored?.rev ?? null)
   if (result.ok) clearEmergency(held.localId, storage)
+}
+
+/** A draft's words kept as a draft of their own, beside the stored
+ * version: the editor's own fork, as the store makes it. */
+function keptCopy(held: DraftRecord): DraftRecord {
+  const copy: DraftRecord = {
+    localId: newLocalId(),
+    serverId: null,
+    ownerId: held.ownerId,
+    title: forkTitle(held.title),
+    doc: held.doc,
+    rev: 1,
+    baseUpdatedAt: null,
+    baseFingerprint: null,
+    shareLine: held.shareLine,
+    savedAt: held.savedAt,
+    syncedRev: null,
+  }
+  if (held.kept) copy.kept = held.kept
+  if (held.original) copy.original = held.original
+  return copy
 }

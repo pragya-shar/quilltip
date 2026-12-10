@@ -14,6 +14,7 @@ import { useConvex } from 'convex/react'
 import type { JSONContent } from '@tiptap/core'
 import { holdOpen } from '@/lib/drafts/maintenance'
 import { newDraftStore, writeStore } from '@/lib/drafts/openStore'
+import { OPEN_SLOW_MS } from '@/lib/drafts/openSlow'
 import { safeLocalStorage } from '@/lib/drafts/deviceStore'
 import { isLocalId, isServerId, newLocalId } from '@/lib/drafts/record'
 import {
@@ -91,10 +92,6 @@ export function addressInBar(
   if (isServerId(id)) return { kind: 'account', serverId: id }
   return address
 }
-
-/** How long a draft may take to open before the screen says why it has
- * not. A store that answers opens a draft within a second. */
-export const OPEN_SLOW_MS = 5_000
 
 /** `fresh`: the new id was not opened before, so nothing is stored under
  * it. */

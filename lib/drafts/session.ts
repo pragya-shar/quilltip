@@ -50,6 +50,7 @@ import {
   accountTitle,
   editorTitle,
   fingerprint,
+  forkTitle,
   hasUnsyncedWords,
   isLocalId,
   localIdForServer,
@@ -160,12 +161,6 @@ export const SLOW_SAVE_MS = 1_000
  * emergency slot, and the status says when they could not. The write is
  * still awaited (the next one waits behind it). */
 export const DEVICE_SLOW_MS = 2_000
-const FORK_SUFFIX = ' (this device)'
-
-function forkTitle(title: string): string {
-  const base = title.trim() || 'Untitled'
-  return base.endsWith(FORK_SUFFIX) ? base : `${base}${FORK_SUFFIX}`
-}
 
 /** The document as the editor holds it, or null when it cannot be opened
  * at all (past the reading limits). */
@@ -270,6 +265,9 @@ export class DraftSession {
   private deviceTimer: unknown = null
   /** The device write a hidden page starts on the next task. */
   private leaveTimer: unknown = null
+  /** A device write is unanswered past DEVICE_SLOW_MS: each newer
+   * revision goes to the emergency slot as well, until it answers. */
+  private stalled = false
   private accountTimer: unknown = null
   private caretTimer: unknown = null
   private retryTimer: unknown = null
@@ -726,6 +724,10 @@ export class DraftSession {
     if (this.deviceTimer !== null) this.timers.clearTimeout(this.deviceTimer)
     this.deviceTimer = this.timers.setTimeout(() => {
       this.deviceTimer = null
+      // The store does not answer: the newest words go to the slot now,
+      // not only once the page hides.
+      if (this.stalled && this.record.awaitsOwner === undefined)
+        this.deviceSlow({ ...this.record, savedAt: this.now() })
       void this.flushDevice()
     }, this.deviceDelayMs)
   }
@@ -763,7 +765,9 @@ export class DraftSession {
             DEVICE_SLOW_MS
           )
         : null
-    let result = await this.store.write(snapshot, this.storedRev)
+    let result = await this.store
+      .write(snapshot, this.storedRev)
+      .finally(() => (this.stalled = false))
     if (slow !== null) this.timers.clearTimeout(slow)
     // The store holds this very revision with these very words: this
     // editor's own copy, moved in from the emergency slot by another page
@@ -813,6 +817,7 @@ export class DraftSession {
    * saved. The write itself is still awaited.
    */
   private deviceSlow(snapshot: DraftRecord) {
+    this.stalled = true
     if (this.safeRev >= snapshot.rev || this.forgotten) return
     const slot = emergencyWrite(snapshot, this.storage)
     if (slot === 'written') {
@@ -1722,7 +1727,11 @@ export class DraftSession {
     reason: 'account-changed' | 'device-changed' | 'account-gone' | 'published'
   ) {
     const old = this.record
-    const copy: DraftRecord = {
+    // Kept already: another page found these words in the emergency slot
+    // beside the other tab's version, and stored them as a copy. That copy
+    // is this one; a second would hold the same words.
+    const twin = reason === 'device-changed' ? await this.keptTwin(old) : null
+    const copy: DraftRecord = twin ?? {
       localId: newLocalId(),
       serverId: null,
       ownerId: old.ownerId,
@@ -1735,14 +1744,15 @@ export class DraftSession {
       savedAt: this.now(),
       syncedRev: null,
     }
-    if (old.kept) copy.kept = old.kept
-    if (old.original) copy.original = old.original
+    if (!twin && old.kept) copy.kept = old.kept
+    if (!twin && old.original) copy.original = old.original
     this.holdOpen(copy.localId)
     const drop =
       reason !== 'device-changed' && this.storedRev !== null
         ? [{ localId: old.localId, ifRev: this.storedRev }]
         : []
-    let stored = await this.store.commit({ put: [copy], remove: drop })
+    let stored =
+      twin !== null || (await this.store.commit({ put: [copy], remove: drop }))
     if (!stored && drop.length)
       stored = await this.store.commit({ put: [copy] })
     this.pending = null
@@ -1775,6 +1785,23 @@ export class DraftSession {
           : { kind: 'kept-both', title: copy.title }
     this.onChange()
     this.scheduleAccount(0)
+  }
+
+  /** A copy of this draft's words the store already keeps beside another
+   * tab's version of it (emergency-slot recovery), or null. */
+  private async keptTwin(old: DraftRecord): Promise<DraftRecord | null> {
+    const title = forkTitle(old.title)
+    const words = fingerprint(title, old.doc)
+    const all = await this.store.list().catch(() => [])
+    return (
+      all.find(
+        (r) =>
+          r.localId !== old.localId &&
+          r.serverId === null &&
+          r.title === title &&
+          fingerprint(r.title, r.doc) === words
+      ) ?? null
+    )
   }
 
   /** Resolves once no save is being sent or awaited (a save cut off
