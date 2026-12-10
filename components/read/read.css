@@ -428,6 +428,7 @@
     background: var(--qt-press);
   }
   .qt-read__dock-row {
+    container: qt-dock-row / inline-size;
     display: flex;
     align-items: flex-end;
     gap: var(--qt-space-3);
@@ -504,6 +505,8 @@
   /* Signed out: the same button, as a link to sign in. */
   .qt-read__signin {
     flex: 1;
+    /* Never wider than the dock's row: the words take what is left. */
+    min-width: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -566,6 +569,52 @@
   .qt-read__signin-nib {
     display: inline-flex;
     color: var(--qt-action-icon);
+  }
+  /* A narrow row (large text, page zoom): the room goes to the words. The
+   * nib goes, the padding tightens, and the words may take two lines in
+   * the button's own height before they are cut. */
+  @container qt-dock-row (width < 16rem) {
+    .qt-read__signin {
+      gap: var(--qt-space-1);
+      padding-inline: var(--qt-space-3);
+    }
+    .qt-read__signin-nib {
+      display: none;
+    }
+    .qt-read__signin-words {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      line-height: 1.2;
+      text-align: center;
+      white-space: normal;
+    }
+  }
+
+  /* A short, wide screen (a phone on its side): the dock's lines on the
+   * left and the control on the right, so it keeps to about a third of the
+   * height. The testnet line and the control stay in view. */
+  @media (orientation: landscape) and (max-height: 32rem) {
+    .qt-read__dock {
+      grid-template-columns: minmax(0, 1fr) minmax(12rem, 18rem);
+      align-items: center;
+      column-gap: var(--qt-space-4);
+      row-gap: var(--qt-space-1);
+      /* The home indicator's inset is the bottom padding, not added to it. */
+      padding-block: var(--qt-space-2)
+        max(var(--qt-space-2), var(--qt-safe-bottom));
+    }
+    .qt-read__dock > * {
+      grid-column: 1;
+    }
+    .qt-read__dock > .qt-read__dock-row {
+      grid-column: 2;
+      grid-row: 1 / span 2;
+    }
+    .qt-read__dock-note {
+      padding-block-end: 0;
+    }
   }
 
   /* The choices sheet for a browser that cannot tip from the balance. */
