@@ -8,46 +8,64 @@ const upright = { top: 0, bottom: 796 }
 
 describe('where toasts show', () => {
   it('shows them at the foot when nothing is typed', () => {
-    expect(toastPlace(72, 600, 12, upright, null)).toBe('foot')
+    expect(toastPlace(72, 600, 12, upright, null, false)).toBe('foot')
   })
 
   it('keeps the foot when the field is elsewhere', () => {
-    expect(toastPlace(72, 600, 12, upright, { top: 380, bottom: 432 })).toBe(
-      'foot'
-    )
+    expect(
+      toastPlace(72, 600, 12, upright, { top: 380, bottom: 432 }, true)
+    ).toBe('foot')
   })
 
   it('moves them to the top when the foot covers the field', () => {
     // A sheet over the keyboard: its field sits where the foot toast is.
-    expect(toastPlace(72, 340, 12, upright, { top: 382, bottom: 432 })).toBe(
-      'top'
-    )
+    expect(
+      toastPlace(72, 340, 12, upright, { top: 382, bottom: 432 }, true)
+    ).toBe('top')
   })
 
   it('moves them to the top when the foot is out of view', () => {
     // The keyboard is up: the visible area ends at 447.
-    expect(toastPlace(72, 600, 12, { top: 0, bottom: 447 }, null)).toBe('top')
+    expect(toastPlace(72, 600, 12, { top: 0, bottom: 447 }, null, true)).toBe(
+      'top'
+    )
   })
 
   it('makes them wait when neither place fits', () => {
     // A phone on its side, keyboard up: a 38 px strip.
     const strip = { top: 0, bottom: 38 }
-    expect(toastPlace(72, 300, 12, strip, { top: 0, bottom: 30 })).toBe('wait')
+    expect(toastPlace(72, 300, 12, strip, { top: 0, bottom: 30 }, true)).toBe(
+      'wait'
+    )
   })
 
   it('keeps the foot when neither place fits and nothing is typed', () => {
     // Safari at 200%: a toast with a description and an action is taller
     // than the 357 px screen. No keyboard will close to make room.
-    expect(toastPlace(348, 0, 12, { top: 0, bottom: 357 }, null)).toBe('foot')
+    expect(toastPlace(348, 0, 12, { top: 0, bottom: 357 }, null, false)).toBe(
+      'foot'
+    )
   })
 
   it('makes them wait when both places cover the field', () => {
     const field = { top: 0, bottom: 796 }
-    expect(toastPlace(72, 600, 12, upright, field)).toBe('wait')
+    expect(toastPlace(72, 600, 12, upright, field, true)).toBe('wait')
+  })
+
+  it('keeps the foot when neither place fits and no on-screen keyboard is up', () => {
+    // A hardware keyboard, a phone on its side at 150 percent: no keyboard
+    // will close to make room, so the toast shows rather than wait for the
+    // whole focus (33 s measured).
+    const strip = { top: 0, bottom: 38 }
+    expect(toastPlace(72, 300, 12, strip, { top: 0, bottom: 30 }, false)).toBe(
+      'foot'
+    )
+    const field = { top: 0, bottom: 796 }
+    expect(toastPlace(72, 600, 12, upright, field, false)).toBe('foot')
   })
 
   it('allows a pixel of rounding at the edges', () => {
-    expect(toastPlace(72, 724.5, 12, upright, null)).toBe('foot')
+    expect(toastPlace(72, 724.5, 12, upright, null, false)).toBe('foot')
   })
 })
 

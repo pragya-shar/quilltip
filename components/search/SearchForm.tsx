@@ -5,7 +5,12 @@ import type { Ref } from 'react'
 import { Icon } from '@/system/components/Icon'
 import { IconButton } from '@/system/components/IconButton'
 import { CloseIcon, SearchIcon } from '@/system/icons'
-import { ON_SCREEN_KEYBOARD, keyboardOpened, screenHeight } from './keyboard'
+import {
+  ON_SCREEN_KEYBOARD,
+  follow,
+  screenSize,
+  type ScreenWatch,
+} from '@/system/screenKeyboard'
 import { QUERY_MAX } from './query'
 
 /**
@@ -78,7 +83,7 @@ const LEAVES = 'a[href], button, [role="button"], [role="link"], summary'
  * the field. On a short screen (a phone on its side) that is above the
  * back row, out of view; the field comes back into view, under the row.
  * Only after an on-screen keyboard opened while the field had focus
- * (`./keyboard`): with none (a desktop, a hardware keyboard) the browser
+ * (system/screenKeyboard.ts): with none (a desktop, a hardware keyboard) the browser
  * moved nothing, and the page stays where the reader left it.
  * With the keyboard up the visible strip can be a few pixels tall, so the
  * field's position cannot say whether the reader still sees it; the reader
@@ -95,15 +100,14 @@ function showAfterKeyboard(input: HTMLInputElement) {
   const viewport = window.visualViewport
   if (!form || !viewport) return
   let cancelled = false
-  // The tallest screen height since the focus, and whether it fell by a
-  // keyboard's height after it, on a device that types on one.
+  // The screen since the focus, and whether a keyboard came up in it, on
+  // a device that types on one. Turning the phone is not a keyboard.
   const touch = window.matchMedia(ON_SCREEN_KEYBOARD).matches
-  let tallest = screenHeight(viewport)
+  let watch: ScreenWatch = follow(null, screenSize(viewport))
   let opened = false
   const resized = () => {
-    const now = screenHeight(viewport)
-    if (touch && keyboardOpened(tallest, now)) opened = true
-    tallest = Math.max(tallest, now)
+    watch = follow(watch, screenSize(viewport))
+    if (touch && watch.up) opened = true
   }
   // Where the page stood when the touch began, while it lasts.
   let touchFrom: number | null = null

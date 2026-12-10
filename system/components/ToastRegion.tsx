@@ -17,6 +17,7 @@ import {
   type ToastItem,
 } from '../toast'
 import { lazyPart, preloadWhenIdle } from '../lazyPart'
+import { watchScreen } from '../screenKeyboard'
 
 const none: readonly ToastItem[] = []
 
@@ -45,6 +46,10 @@ const Toast = lazyPart(() => import('./Toast').then((module) => module.Toast))
 export function ToastRegion() {
   useOnlyOne('ToastRegion')
   useEffect(() => preloadWhenIdle(Toast), [])
+  // Toasts wait for room only while an on-screen keyboard is up, which is
+  // seen as a fall from the tallest screen since the page loaded
+  // (system/screenKeyboard.ts).
+  useEffect(() => watchScreen(), [])
   const items = useSyncExternalStore(
     toastStore.subscribe,
     toastStore.get,

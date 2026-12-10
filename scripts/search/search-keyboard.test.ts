@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
   KEYBOARD_DROP,
   ON_SCREEN_KEYBOARD,
+  follow,
   keyboardOpened,
   screenHeight,
-} from '@/components/search/keyboard'
+  type ScreenSize,
+} from '@/system/screenKeyboard'
 
 // Visual viewport heights in CSS pixels and scales. Rows marked "measured"
 // were read in iOS Safari on production builds; the others say where they
@@ -63,5 +65,49 @@ describe('whether the on-screen keyboard opened', () => {
 
   it('counts a keyboard only where the primary pointer is coarse', () => {
     expect(ON_SCREEN_KEYBOARD).toBe('(pointer: coarse)')
+  })
+})
+
+// Screen sizes in points: an iPhone 18 Pro upright (402 wide) and on its
+// side (874 wide), with the heights measured above.
+const upright = (height: number): ScreenSize => ({ width: 402, height })
+const side = (height: number): ScreenSize => ({ width: 874, height })
+const readings = (sizes: ScreenSize[]) =>
+  sizes.reduce<ReturnType<typeof follow> | null>(follow, null)!
+
+describe('following the screen through a turn of the phone', () => {
+  it('does not read turning the phone on its side as a keyboard', () => {
+    expect(readings([upright(714), side(402)]).up).toBe(false)
+    expect(readings([upright(714), side(402), side(330)]).up).toBe(false)
+  })
+
+  it('starts the tallest again at the new width', () => {
+    // On its side the bars alone move it by less than a keyboard.
+    expect(readings([upright(836), side(402), side(293)]).tallest).toBe(402)
+  })
+
+  it('still sees a keyboard that comes up after the turn', () => {
+    expect(readings([upright(714), side(402), side(110)]).up).toBe(true)
+  })
+
+  it('keeps a keyboard that was up through the turn, until it closes', () => {
+    const turned = readings([upright(714), upright(384), side(110)])
+    expect(turned.up).toBe(true)
+    expect(follow(turned, side(4)).up).toBe(true)
+    expect(follow(turned, side(402)).up).toBe(false)
+  })
+
+  it('sees the keyboard at one width as before', () => {
+    expect(readings([upright(714), upright(484)]).up).toBe(true)
+    expect(readings([upright(836), upright(796)]).up).toBe(false)
+  })
+
+  it('reads zoom as the same width (its CSS width times its scale)', () => {
+    // 200 percent: 201 CSS px at scale 2 is 402 points.
+    const zoomed = { width: 201 * 2, height: 357 * 2 }
+    expect(readings([upright(714), zoomed]).tallest).toBe(714)
+    expect(readings([upright(714), { width: 201.4 * 2, height: 714 }]).up).toBe(
+      false
+    )
   })
 })

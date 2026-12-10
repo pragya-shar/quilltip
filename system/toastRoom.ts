@@ -5,13 +5,16 @@
  * shows at the top of the visible area instead; when neither fits while
  * the reader types (a phone on its side with the keyboard up has a visible
  * strip shorter than one toast), it waits, unseen, until one does, and its
- * time starts again when it shows (Toast.tsx).
+ * time starts again when it shows (Toast.tsx). It waits only while an
+ * on-screen keyboard is up: with a hardware keyboard no room will come.
  *
  * While any toast is up, the toast region carries `data-place="top"` or
  * `data-waiting` (overlay.css; waiting toasts stay in their live regions,
  * so they are still announced), and `toastRoom` tells each toast to stop
  * its time while they wait.
  */
+
+import { keyboardUp } from './screenKeyboard'
 
 type Span = { top: number; bottom: number }
 
@@ -31,14 +34,16 @@ export type ToastPlace = 'foot' | 'top' | 'wait'
 /**
  * Where toasts `height` px tall show, given the top edge of each place,
  * the visible area and the field being typed in, all in the same
- * coordinates. Pure.
+ * coordinates, and whether an on-screen keyboard is up
+ * (system/screenKeyboard.ts). Pure.
  */
 export function toastPlace(
   height: number,
   foot: number,
   top: number,
   visible: Span,
-  focus: Span | null
+  focus: Span | null,
+  keyboard: boolean
 ): ToastPlace {
   const fits = (edge: number) =>
     edge >= visible.top - 1 &&
@@ -46,10 +51,11 @@ export function toastPlace(
     !(focus && focus.top < edge + height && focus.bottom > edge)
   if (fits(foot)) return 'foot'
   if (fits(top)) return 'top'
-  // Waiting is for the keyboard: it closes, and then there is room. With
-  // nothing typed, no room will come (a toast taller than the screen, at
-  // 200% zoom), so the toasts keep their place at the foot.
-  return focus ? 'wait' : 'foot'
+  // Waiting is for the on-screen keyboard: it closes, and then there is
+  // room. With nothing typed, or with no on-screen keyboard (a hardware
+  // keyboard, a desktop), no room will come (a toast taller than the
+  // screen, at 200% zoom), so the toasts keep their place at the foot.
+  return focus && keyboard ? 'wait' : 'foot'
 }
 
 const TEXT_INPUTS = new Set([
@@ -132,7 +138,8 @@ function place(region: HTMLElement): boolean {
       top: viewport.offsetTop,
       bottom: viewport.offsetTop + viewport.height,
     },
-    focus
+    focus,
+    focus !== null && keyboardUp()
   )
   if (where !== 'top') region.removeAttribute('data-place')
   if (where === 'wait') region.setAttribute('data-waiting', '')
