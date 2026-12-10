@@ -140,7 +140,9 @@ export type SessionOptions = {
 }
 
 export type OpenTarget =
-  | { kind: 'local'; localId: string }
+  /** `fresh`: an id this page just made, so nothing is stored under it
+   * and the draft opens without reading the store. */
+  | { kind: 'local'; localId: string; fresh?: boolean }
   | { kind: 'account'; serverId: string }
 
 const RETRY_MS = [2_000, 4_000, 8_000, 16_000, 30_000]
@@ -154,6 +156,10 @@ const CARET_DELAY_MS = 1_000
 /** A save answered within this says nothing: the bar keeps "On this
  * device" until the account confirms. A slower one says "Saving…". */
 export const SLOW_SAVE_MS = 1_000
+/** A device write still unanswered after this: the words also go to the
+ * emergency slot, and the status says when they could not. The write is
+ * still awaited (the next one waits behind it). */
+export const DEVICE_SLOW_MS = 2_000
 const FORK_SUFFIX = ' (this device)'
 
 function forkTitle(title: string): string {
@@ -262,6 +268,8 @@ export class DraftSession {
   private deviceFailedAt: number | null = null
   private deviceChain: Promise<void> = Promise.resolve()
   private deviceTimer: unknown = null
+  /** The device write a hidden page starts on the next task. */
+  private leaveTimer: unknown = null
   private accountTimer: unknown = null
   private caretTimer: unknown = null
   private retryTimer: unknown = null
@@ -366,6 +374,8 @@ export class DraftSession {
     options: SessionOptions,
     target: OpenTarget
   ): Promise<DraftSession> {
+    if (target.kind === 'local' && target.fresh)
+      return DraftSession.fresh(options, target)
     const found =
       target.kind === 'local'
         ? await options.store.get(target.localId)
@@ -418,6 +428,15 @@ export class DraftSession {
         ? publishedAs(target.localId, options.storage ?? null)
         : null
     if (published) target = { kind: 'account', serverId: published }
+    return DraftSession.fresh(options, target)
+  }
+
+  /** A draft with nothing stored: an empty record, saved from the first
+   * change on. */
+  private static fresh(
+    options: SessionOptions,
+    target: OpenTarget
+  ): DraftSession {
     const fresh: DraftRecord = {
       localId:
         target.kind === 'local'
@@ -737,7 +756,26 @@ export class DraftSession {
     }
     if (snapshot.rev === 0 && !snapshot.serverId) return
     if (this.storedRev === snapshot.rev && this.safeRev >= snapshot.rev) return
-    const result = await this.store.write(snapshot, this.storedRev)
+    const slow =
+      this.store.kind === 'indexeddb'
+        ? this.timers.setTimeout(
+            () => this.deviceSlow(snapshot),
+            DEVICE_SLOW_MS
+          )
+        : null
+    let result = await this.store.write(snapshot, this.storedRev)
+    if (slow !== null) this.timers.clearTimeout(slow)
+    // The store holds this very revision with these very words: this
+    // editor's own copy, moved in from the emergency slot by another page
+    // while this one was away (the back-forward cache). Not a change.
+    if (
+      !result.ok &&
+      result.reason === 'conflict' &&
+      result.stored.rev === snapshot.rev &&
+      fingerprint(result.stored.title, result.stored.doc) ===
+        fingerprint(snapshot.title, snapshot.doc)
+    )
+      result = { ok: true, record: result.stored }
     if (result.ok) {
       this.storedRev = result.record.rev
       if (this.ownRev <= snapshot.rev) this.ownRev = 0
@@ -765,6 +803,24 @@ export class DraftSession {
         this.slotTaken = slot === 'taken'
       }
     }
+    this.onChange()
+  }
+
+  /**
+   * A device write is not answered: another page of this browser holds the
+   * store (one frozen in the back-forward cache, say). The words go to the
+   * emergency slot; if it cannot take them the status says they are not
+   * saved. The write itself is still awaited.
+   */
+  private deviceSlow(snapshot: DraftRecord) {
+    if (this.safeRev >= snapshot.rev || this.forgotten) return
+    const slot = emergencyWrite(snapshot, this.storage)
+    if (slot === 'written') {
+      this.markSafe(snapshot)
+      return
+    }
+    this.deviceFailedAt = snapshot.rev
+    this.slotTaken = slot === 'taken'
     this.onChange()
   }
 
@@ -813,9 +869,16 @@ export class DraftSession {
 
   /**
    * The page is being hidden or closed: write the open draft to the
-   * emergency slot synchronously (IndexedDB may not finish), and start the
-   * device write. Returns whether the latest words are safe: on this
-   * device, or in the account.
+   * emergency slot synchronously, and start the device write on the next
+   * task. Returns whether the latest words are safe: on this device, or in
+   * the account.
+   *
+   * The device write never starts here. A page that leaves may be frozen
+   * right after this handler (the back-forward cache), and a write it had
+   * begun waits for the page to run again: until then it holds the store,
+   * and every other page of this browser waits to read a draft. The slot
+   * holds the words meanwhile, and the next page to open the store moves
+   * them in.
    */
   pageHidden(): boolean {
     if (this.held || this.locked || this.gone || this.loading || this.forgotten)
@@ -832,8 +895,13 @@ export class DraftSession {
         safe = true
       } else if (slot === 'taken') this.slotTaken = true
     }
-    void this.flushDevice().then(() => this.writeCaret())
-    if (this.syncs) void this.push()
+    // The account save too: it notes what it sends in the store first.
+    if (this.leaveTimer === null)
+      this.leaveTimer = this.timers.setTimeout(() => {
+        this.leaveTimer = null
+        void this.flushDevice().then(() => this.writeCaret())
+        if (this.syncs) void this.push()
+      }, 0)
     return safe || (this.record.syncedRev ?? -1) >= latest
   }
 
@@ -1774,6 +1842,7 @@ export class DraftSession {
         this.closed = true
         if (this.deviceTimer !== null)
           this.timers.clearTimeout(this.deviceTimer)
+        if (this.leaveTimer !== null) this.timers.clearTimeout(this.leaveTimer)
         if (this.accountTimer !== null)
           this.timers.clearTimeout(this.accountTimer)
         void this.settled().finally(() => this.release())

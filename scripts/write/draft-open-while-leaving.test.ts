@@ -20,6 +20,7 @@ const open = vi.hoisted(() => vi.fn())
 vi.mock('convex/react', () => ({ useConvex: () => ({}) }))
 vi.mock('../../lib/drafts/openStore', () => ({
   writeStore: async () => ({}),
+  newDraftStore: async () => ({}),
 }))
 vi.mock('../../lib/drafts/session', () => ({
   DraftSession: { open },

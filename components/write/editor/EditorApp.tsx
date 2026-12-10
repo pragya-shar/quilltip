@@ -419,6 +419,29 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
                 Your account did not answer. Trying again in a moment.
               </Notice>
             </div>
+          ) : draft.slow ? (
+            <div className="qt-write__column">
+              <Notice
+                tone="info"
+                title="Your drafts on this device are not answering."
+                action={
+                  <div className="qt-write__notice-actions">
+                    {address.kind !== 'new' ? (
+                      <Button variant="primary" href="/write/new">
+                        Start a new draft
+                      </Button>
+                    ) : null}
+                    <Button variant="secondary" href="/write">
+                      Go to your desk
+                    </Button>
+                  </div>
+                }
+              >
+                Another Quilltip page in this browser may be holding them.
+                Closing other Quilltip tabs can free them. This draft opens on
+                its own once they answer.
+              </Notice>
+            </div>
           ) : null}
         </EditorFrame>
       </>

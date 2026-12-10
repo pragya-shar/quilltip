@@ -441,20 +441,33 @@ function defaultIndexedDb(): IDBFactory | null {
 export async function openDeviceStore(
   env: StoreEnv = {}
 ): Promise<DeviceStore> {
+  const { store, recovered } = await openDeviceStoreFirst(env)
+  await recovered
+  return store
+}
+
+/**
+ * `openDeviceStore`, resolved as soon as the store is open: `recovered`
+ * settles once the emergency copy is moved in. A page that reads nothing
+ * stored (a new draft) starts at once; one that reads waits for it.
+ */
+export async function openDeviceStoreFirst(
+  env: StoreEnv = {}
+): Promise<{ store: DeviceStore; recovered: Promise<void> }> {
   const storage = env.storage === undefined ? safeLocalStorage() : env.storage
   const factory =
     env.indexedDB === undefined ? defaultIndexedDb() : env.indexedDB
-  if (!factory) return emergencyStore(storage)
+  const none = Promise.resolve()
+  if (!factory) return { store: emergencyStore(storage), recovered: none }
   let store: DeviceStore
   try {
     store = indexedDbStore(
       await openDatabase(factory, env.openTimeoutMs ?? 4000)
     )
   } catch {
-    return emergencyStore(storage)
+    return { store: emergencyStore(storage), recovered: none }
   }
-  await recoverEmergency(store, storage)
-  return store
+  return { store, recovered: recoverEmergency(store, storage) }
 }
 
 /** Moves the emergency copy into the store when it is newer; clears it

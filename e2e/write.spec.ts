@@ -634,6 +634,175 @@ test.describe('fault journeys', () => {
   })
 })
 
+// A page left for the back-forward cache is frozen right after its
+// pagehide: it runs nothing until the writer comes back to it. Here the
+// page's own thread is held instead, which stops it the same way, while a
+// second page of the same browser opens drafts.
+test.describe('a page left for the back-forward cache', () => {
+  /** The writer types `last`, the page is left, and it stops for `ms`. */
+  const leaveAndHold = (page: Page, ms: number, last: string) =>
+    body(page)
+      .evaluate(
+        async (node, { ms, last }) => {
+          ;(node as HTMLElement).focus()
+          document.execCommand('insertText', false, last)
+          // The editor reads the change in a microtask; the device write it
+          // asks for waits for a task, which never comes.
+          for (let i = 0; i < 10; i++) await Promise.resolve()
+          window.dispatchEvent(
+            new PageTransitionEvent('pagehide', { persisted: true })
+          )
+          // A browser freezes the page after the handlers and the work
+          // they queued as microtasks.
+          for (let i = 0; i < 50; i++) await Promise.resolve()
+          const until = performance.now() + ms
+          while (performance.now() < until) {
+            // Stopped.
+          }
+        },
+        { ms, last }
+      )
+      .catch(() => {})
+
+  /** The drafts this browser stores, read straight from IndexedDB. */
+  const storedDrafts = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise<{ localId: string; title: string; doc: Node }[]>((done) => {
+          const open = indexedDB.open('quilltip-drafts')
+          open.onsuccess = () => {
+            const all = open.result
+              .transaction('drafts')
+              .objectStore('drafts')
+              .getAll()
+            all.onsuccess = () =>
+              done(
+                (
+                  all.result as { localId: string; title: string; doc: Node }[]
+                ).filter((r) => !r.localId.includes('#'))
+              )
+          }
+        })
+    )
+
+  test('another page opens a new draft at once, and the left page’s last words are on this device', async ({
+    context,
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Left')
+    await typeInBody(page, 'Typed before leaving.')
+    const left = new URL(page.url()).pathname
+    // Those words are stored; the last ones are typed as the page leaves.
+    await page.waitForTimeout(500)
+    const held = leaveAndHold(page, 10_000, ' And at the last moment.')
+    await page.waitForTimeout(300)
+
+    const other = await context.newPage()
+    await other.goto('/write/new')
+    await expect(body(other)).toBeVisible({ timeout: 3_000 })
+    await typeInBody(other, 'A new start.')
+    await expect(status(other)).toHaveText('On this device')
+    // The left page's words, read back while it is still stopped.
+    await other.goto(left)
+    await expect(body(other)).toHaveText(
+      'Typed before leaving. And at the last moment.',
+      { timeout: 3_000 }
+    )
+
+    // The writer comes back to the left page: its words are as they were,
+    // and its own late write is not taken for another tab's.
+    await held
+    await expect(body(page)).toHaveText(
+      'Typed before leaving. And at the last moment.'
+    )
+    await page.waitForTimeout(1_000)
+    await expect(page.getByText('Both versions are kept')).toHaveCount(0)
+    const drafts = await storedDrafts(other)
+    expect(
+      drafts.filter((d) => words(d.doc).includes('at the last moment'))
+    ).toHaveLength(1)
+    expect(drafts.filter((d) => words(d.doc) === 'A new start.')).toHaveLength(
+      1
+    )
+  })
+
+  test('a store another page still holds: a draft that must be read says why, and a new draft opens', async ({
+    context,
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Kept')
+    await typeInBody(page, 'Stored a while ago.')
+    await expect(status(page)).toHaveText('On this device')
+    const kept = new URL(page.url()).pathname
+    // A write the page had begun when it was frozen: it waits for the page.
+    const held = page
+      .evaluate(async () => {
+        const db = await new Promise<IDBDatabase>((done) => {
+          const open = indexedDB.open('quilltip-drafts')
+          open.onsuccess = () => done(open.result)
+        })
+        const store = db
+          .transaction('drafts', 'readwrite')
+          .objectStore('drafts')
+        store.get('none').onsuccess = () => {}
+        for (let i = 0; i < 50; i++) await Promise.resolve()
+        const until = performance.now() + 12_000
+        while (performance.now() < until) {
+          // Stopped.
+        }
+      })
+      .catch(() => {})
+    await page.waitForTimeout(300)
+
+    const other = await context.newPage()
+    await other.goto(kept)
+    const notice = other.getByText(
+      'Your drafts on this device are not answering.'
+    )
+    await expect(notice).toBeVisible({ timeout: 8_000 })
+    await expect(body(other)).toHaveCount(0)
+    await other.getByRole('link', { name: 'Start a new draft' }).click()
+    await expect(body(other)).toBeVisible({ timeout: 3_000 })
+    await typeInBody(other, 'Written while it waited.')
+    // Kept on this device all the same: in the emergency copy.
+    await expect(status(other)).toHaveText('On this device')
+
+    // The other page runs again: both drafts are stored.
+    await held
+    await other.goto(kept)
+    await expect(body(other)).toHaveText('Stored a while ago.')
+    await expect
+      .poll(async () =>
+        (await storedDrafts(other)).some(
+          (d) => words(d.doc) === 'Written while it waited.'
+        )
+      )
+      .toBe(true)
+  })
+
+  test('type, leave at once for a new draft, come back: every word is there', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Straight on')
+    await typeInBody(page, 'First words.')
+    const left = new URL(page.url()).pathname
+    await body(page).evaluate((node) => {
+      ;(node as HTMLElement).focus()
+      document.execCommand('insertText', false, ' Last words.')
+      window.location.assign('/write/new')
+    })
+    await page.waitForURL(
+      (url) => url.pathname !== left && /^\/write\/l-/.test(url.pathname)
+    )
+    await expect(body(page)).toHaveText('')
+    await page.goto(left)
+    await expect(body(page)).toHaveText('First words. Last words.')
+  })
+})
+
 test.describe('the account and the session', () => {
   test('the session ends while the editor is open: says so, keeps the words, and Sign in comes back to this draft', async ({
     context,
