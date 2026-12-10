@@ -720,7 +720,10 @@ jobs:
 
   # Sign-in from protected routes (issue #575) with real Convex Auth on a
   # local anonymous Convex backend. No secrets: the run makes its own key and
-  # account.
+  # account. This job and the WebKit one upload a failed test's trace, which
+  # is safe only while both read no repository secret and use a backend that
+  # exists only inside the job (docs/workflow-security.md;
+  # scripts/ci/auth-jobs.test.ts fails otherwise).
   e2e-auth:
     name: Playwright (local auth)
     runs-on: ubuntu-latest
@@ -757,10 +760,14 @@ jobs:
           # Outside the workspace; nothing uploads from here.
           AUTH_E2E_OUTPUT_DIR: ${{ runner.temp }}/auth-e2e-output
 
-      # Copies each failure note it proves free of the run's password, key and
-      # tokens to its own folder. The upload reads only that folder, and only
-      # when this step succeeds: a note written later, or left by an error
-      # here, is not uploaded. Prints counts.
+      # Copies each failure note, and its trace, to its own folder once it
+      # finds in them none of the run's password, its signing key and
+      # JWT-shaped values. Other credentials of this run (a refresh token, a
+      # passkey key, an encoded form, pixels) are not looked for: they are
+      # harmless only because the backend is local and gone after the job.
+      # The upload reads only that folder, and only when this step succeeds:
+      # a note written later, or left by an error here, is not uploaded.
+      # Prints counts.
       - name: Copy the failure notes without secrets
         id: scrub
         if: always()
@@ -816,8 +823,9 @@ jobs:
           AUTH_E2E_SECRETS_FILE: ${{ runner.temp }}/auth-e2e-secrets.json
           AUTH_E2E_OUTPUT_DIR: ${{ runner.temp }}/auth-e2e-output
 
-      # As in the Linux job: only failure notes proven free of the run's
-      # password, key and tokens are uploaded.
+      # As in the Linux job: only failure notes and traces in which the step
+      # finds none of the run's password, its signing key and JWT-shaped
+      # values are uploaded, on the same condition.
       - name: Copy the failure notes without secrets
         id: scrub
         if: always()

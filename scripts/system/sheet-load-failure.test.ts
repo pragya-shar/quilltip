@@ -58,7 +58,7 @@ describe('sorting a failure', () => {
       ).toBe('gone')
   })
 
-  it('code the server still has is the connection; no answer at all is offline', async () => {
+  it('code the server still has, or no answer at all while online, is the connection', async () => {
     const error = chunkError()
     expect(
       await classifyFailure(error, {
@@ -75,7 +75,7 @@ describe('sorting a failure', () => {
         origin,
         probe: () => Promise.reject(new TypeError('Load failed')),
       })
-    ).toBe('offline')
+    ).toBe('network')
   })
 
   it('asks for the file the bundler named, on this origin', async () => {
@@ -137,6 +137,7 @@ describe('what the notice says', () => {
   afterEach(() => {
     act(() => root?.unmount())
     root = null
+    host?.closest('dialog')?.remove()
     host?.remove()
   })
 
@@ -155,12 +156,26 @@ describe('what the notice says', () => {
     {
       afterSend = false,
       retryOnce = undefined as (() => boolean) | undefined,
+      online = true,
+      frame = 'none' as 'none' | 'dialog' | 'closing',
     } = {}
   ) {
     const retries: string[] = []
     let loadFailedTold = 0
     host = document.createElement('div')
-    document.body.append(host)
+    if (frame === 'none') document.body.append(host)
+    else {
+      // A sheet: its title, and the body's place; or one in its exit.
+      const dialog = document.createElement('dialog')
+      dialog.setAttribute('open', '')
+      if (frame === 'closing') dialog.dataset.closing = ''
+      const title = document.createElement('h2')
+      title.dataset.modalTitle = ''
+      title.tabIndex = -1
+      title.textContent = 'Publish'
+      dialog.append(title, host)
+      document.body.append(dialog)
+    }
     root = createRoot(host)
     const Harness = () => {
       const committed = useRef(false)
@@ -195,7 +210,7 @@ describe('what the notice says', () => {
       })
     }
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+    const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(online)
     // The HEAD check for a named file: the server still has it.
     const fetch = vi
       .spyOn(globalThis, 'fetch')
@@ -263,6 +278,54 @@ describe('what the notice says', () => {
     expect(retries).toEqual(['retry'])
     expect(asked).toBe(2)
     expect(host.textContent).toContain('This did not load')
+  })
+
+  it('a sheet in its exit is not tried by itself: nothing draws in a closing sheet', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    const pending = draw('chunk', { retryOnce: () => true, frame: 'closing' })
+    await vi.advanceTimersByTimeAsync(SHEET_RETRY_MS + 100)
+    vi.useRealTimers()
+    const { retries } = await pending
+    expect(retries).toEqual([])
+  })
+
+  it('back online, the try by itself keeps focus in the sheet: on its title', async () => {
+    const { text, retries } = await draw('chunk', {
+      online: false,
+      frame: 'dialog',
+    })
+    expect(text).toContain('You’re offline')
+    host.querySelector('button')!.focus()
+    expect(document.activeElement?.textContent).toBe('Try again')
+    // The body fails again after the try: its HEAD check stays local.
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 200 }))
+    await act(async () => {
+      window.dispatchEvent(new Event('online'))
+      await new Promise((done) => setTimeout(done, 0))
+    })
+    fetch.mockRestore()
+    expect(retries).toEqual(['retry'])
+    expect(document.activeElement?.hasAttribute('data-modal-title')).toBe(true)
+  })
+
+  it('back online in a sheet that is closing: no try', async () => {
+    const { retries } = await draw('chunk', {
+      online: false,
+      frame: 'dialog',
+    })
+    host.closest('dialog')!.dataset.closing = ''
+    // The body fails again after the try: its HEAD check stays local.
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 200 }))
+    await act(async () => {
+      window.dispatchEvent(new Event('online'))
+      await new Promise((done) => setTimeout(done, 0))
+    })
+    fetch.mockRestore()
+    expect(retries).toEqual([])
   })
 
   it('a load that fails for another reason (a test fixture) is not tried by itself', async () => {

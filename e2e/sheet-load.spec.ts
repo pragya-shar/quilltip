@@ -83,20 +83,24 @@ async function openPublish(page: Page, publish: Locator) {
 /** The sheet's own body (checking, or the name and link). */
 const body = (sheet: Locator) => sheet.locator('.qt-write-publish')
 
-test('no answer for the code: offline, nothing sent, tried four times; Try again loads it', async ({
+test('no answer for the code while online: the connection, nothing sent, tried four times; Try again loads it', async ({
   page,
 }) => {
   const errors = pageErrors(page)
   const publish = await deskReady(page)
   const block = await blockNewCode(page, 'abort')
   const sheet = await openPublish(page, publish)
-  await expect(sheet.getByText('You’re offline')).toBeVisible({
+  // The browser says it is online: not "offline", whose try by itself
+  // would wait for a connection event that does not come.
+  await expect(sheet.getByText('This did not load')).toBeVisible({
     timeout: 15_000,
   })
-  await expect(sheet.getByText('Nothing was sent.')).toBeVisible()
+  await expect(
+    sheet.getByText('Check your connection. Nothing was sent.')
+  ).toBeVisible()
   await expect(sheet.locator('[data-error]')).toHaveAttribute(
     'data-error',
-    'offline:ChunkLoadError'
+    'network:ChunkLoadError'
   )
   // The bundler tries each file twice; the sheet once more after a wait.
   // (The modal's viewport helper is not the sheet's: tried twice, and
@@ -124,9 +128,16 @@ test('offline, the sheet says so and loads by itself when the connection comes b
   await expect(sheet.getByText('You’re offline')).toBeVisible({
     timeout: 15_000,
   })
+  // Focus on Try again: the try by itself keeps it in the sheet.
+  await sheet.getByRole('button', { name: 'Try again' }).focus()
   await context.setOffline(false)
   await expect(body(sheet)).toBeVisible()
   await expect(sheet.getByText('You’re offline')).toHaveCount(0)
+  expect(
+    await page.evaluate(
+      () => document.activeElement?.closest('dialog') !== null
+    )
+  ).toBe(true)
 })
 
 test('closed on the failure and opened again, the sheet loads afresh', async ({

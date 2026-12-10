@@ -52,10 +52,10 @@ const headStatus: Probe = async (url) => {
 /**
  * Sorts a failure for the notice. `loadFailed`: the body's code never
  * arrived (its loader rejected), so the failure is the load's, not the
- * body's. A load failure asks the server for the file the bundler named:
- * gone (404, 410), unreachable (offline), or there (a passing fault: the
- * connection). With no file named, an online browser gets the connection
- * sentence.
+ * body's. Offline only when the browser says so. Otherwise a load failure
+ * asks the server for the file the bundler named: gone (404, 410), or
+ * anything else (another status, no answer: the connection). With no file
+ * named, an online browser gets the connection sentence.
  */
 export async function classifyFailure(
   error: unknown,
@@ -78,11 +78,11 @@ export async function classifyFailure(
   try {
     const status = await probe(url)
     return status === 404 || status === 410 ? 'gone' : 'network'
-  } catch (cause) {
-    // Aborted after the wait: slow, not absent.
-    if (cause instanceof DOMException && cause.name === 'AbortError')
-      return 'network'
-    return 'offline'
+  } catch {
+    // No answer while the browser says it is online (slow, blocked, a
+    // captive portal, a name that does not resolve): not "offline", whose
+    // try by itself waits for an `online` event that would not come.
+    return 'network'
   }
 }
 
