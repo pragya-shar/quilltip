@@ -1531,6 +1531,70 @@ describe('published or deleted elsewhere', () => {
     expect(s.account.calls).toHaveLength(0)
   })
 
+  it('published elsewhere, a tab that typed nothing shows words another tab had the account confirm since: shown as published, no copy', async () => {
+    const s = await setup()
+    const a = await newDraft(s)
+    a.change({ title: 'Trip', doc: doc('first words') })
+    await tick(2_000)
+    await tick(0)
+    const id = a.serverId!
+    // The device stores the next words before they are sent.
+    a.change({ doc: doc('first words and more') })
+    await tick(600)
+    // A second tab opens the draft from the device: as far as it knows,
+    // the account lacks these words.
+    const b = await DraftSession.open(s.options(), {
+      kind: 'local',
+      localId: a.localId,
+    })
+    await tick(0)
+    // The first tab sends them, and the account confirms them.
+    await tick(2_000)
+    await tick(0)
+    const stored = (await s.store.get(a.localId))!
+    expect(stored.syncedRev).toBe(stored.rev)
+    s.account.publish(id)
+    await b.applyAccountRow(s.account.row(id))
+    await tick(2_000)
+    expect(b.status.kind).toBe('locked')
+    expect(b.notice).toBeNull()
+    expect(accountTexts(s.account)).toEqual(['Trip|first words and more'])
+    expect((await s.store.list()).map((r) => r.title)).toEqual(['Trip'])
+  })
+
+  it('published elsewhere, a tab that typed nothing shows words the account never confirmed: kept as a new draft, the writer is told', async () => {
+    const s = await setup()
+    const a = await newDraft(s)
+    a.change({ title: 'Trip', doc: doc('first words') })
+    await tick(2_000)
+    await tick(0)
+    const id = a.serverId!
+    // The device stores the next words; their save goes out and never
+    // lands.
+    s.account.mode = 'hang'
+    a.change({ doc: doc('first words and more') })
+    await tick(2_000)
+    await tick(0)
+    const b = await DraftSession.open(s.options(), {
+      kind: 'local',
+      localId: a.localId,
+    })
+    await tick(0)
+    s.account.mode = 'ok'
+    s.account.publish(id)
+    await b.applyAccountRow(s.account.row(id))
+    await tick(2_000)
+    await tick(0)
+    expect(b.notice).toEqual({
+      kind: 'published-elsewhere',
+      title: 'Trip (this device)',
+    })
+    expect(accountTexts(s.account).sort()).toEqual([
+      'Trip (this device)|first words and more',
+      'Trip|first words',
+    ])
+  })
+
   it('a published article opened from the account alone (after publishing, a reload): shown as published, never copied, nothing stored or sent', async () => {
     const s = await setup()
     const { id, session } = await accountDraft(s, 'start')

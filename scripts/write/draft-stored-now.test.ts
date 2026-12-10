@@ -104,6 +104,32 @@ describe('the check behind "Your draft is saved."', () => {
     expect(await noticeHears(session)).toBe(false)
   })
 
+  it('two tabs of one draft and refused device writes: true for the tab whose words the slot holds, false for the other', async () => {
+    const s = await setup()
+    const options = s.options({ account: null, userId: null })
+    const a = await DraftSession.open(options, {
+      kind: 'local',
+      localId: newLocalId(),
+    })
+    a.change({ title: 'Two tabs', doc: doc('base') })
+    await tick(2_000)
+    const b = await DraftSession.open(options, {
+      kind: 'local',
+      localId: a.localId,
+    })
+    await tick(0)
+    s.store.write = async () => ({
+      ok: false,
+      reason: 'failed',
+      error: new Error('quota'),
+    })
+    a.change({ doc: doc('tab A') })
+    expect(await noticeHears(a)).toBe(true)
+    // The slot keeps tab A's words: tab B's are not built on them.
+    b.change({ doc: doc('tab B') })
+    expect(await noticeHears(b)).toBe(false)
+  })
+
   it('a held draft (one the editor would cut short): false', async () => {
     const s = await setup()
     const withFootnote: JSONContent = {
