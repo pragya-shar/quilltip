@@ -41,6 +41,23 @@
   .qt-search__field input::-webkit-search-cancel-button {
     display: none;
   }
+  /* A phone at 200% zoom (a page under 17rem, system/base.css): the field
+   * takes the row. No magnifier, and Clear sits in the field's end. */
+  @media (width < 17rem) {
+    .qt-search__form {
+      position: relative;
+    }
+    .qt-search__field > svg {
+      display: none;
+    }
+    .qt-search__field:has(~ .qt-icon-button) {
+      padding-inline-end: var(--qt-hit);
+    }
+    .qt-search__form > .qt-icon-button {
+      position: absolute;
+      inset-inline-end: 0;
+    }
+  }
   .qt-search__hint,
   .qt-search__none p {
     margin: 0;
@@ -144,6 +161,17 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+  /* A phone at 200% zoom: Read more moves under the name when both do not
+   * fit, and a name too long for its line wraps, whole. */
+  @media (width < 17rem) {
+    .qt-search__meta {
+      flex-wrap: wrap;
+    }
+    .qt-search__by {
+      flex-basis: auto;
+      white-space: normal;
+    }
   }
   .qt-search__read {
     flex-shrink: 0;
