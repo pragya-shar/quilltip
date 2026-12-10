@@ -98,7 +98,7 @@ describe('the screen watch, started at the first focus', () => {
     expect(keyboardUp()).toBe(true)
   })
 
-  it('keeps its reading through a pinch zoom (measured samples)', async () => {
+  it('keeps its reading through a pinch zoom and its spring back (measured samples)', async () => {
     const { keyboardUp, watchScreen } = await fresh()
     watchScreen({ width: 402, height: 714 })
     setView(402, 384)
@@ -108,6 +108,11 @@ describe('the screen watch, started at the first focus', () => {
     layoutWidth = 402
     view.scale = 1.1429
     setView(339.609375, 324.40625)
+    view.dispatchEvent(new Event('resize'))
+    expect(keyboardUp()).toBe(true)
+    // Zoomed out past the page, it springs back: wider than the layout.
+    view.scale = 1
+    setView(414.3125, 428.21875)
     view.dispatchEvent(new Event('resize'))
     expect(keyboardUp()).toBe(true)
     // The pinch ends; the keyboard is still up.

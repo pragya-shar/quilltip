@@ -112,11 +112,13 @@ export function whenWatching(listener: () => void): () => void {
 }
 
 function read(viewport: VisualViewport) {
-  // While the page is pinch-zoomed (the visible area narrower than the
-  // layout), Safari reports a size of one frame with the scale of another:
-  // up to 14 pt off in width, which would start the watch again with the
-  // keyboard down. The watch keeps its last reading until the pinch ends.
-  if (viewport.width < document.documentElement.clientWidth - 1) return
+  // During a pinch zoom, and while the page springs back from one, the
+  // visible area is not as wide as the layout, and Safari's readings are
+  // off by up to 33 pt in width (a size of one frame with the scale of
+  // another), which would start the watch again with the keyboard down. The
+  // watch keeps its last reading until the pinch ends.
+  if (Math.abs(viewport.width - document.documentElement.clientWidth) > 1)
+    return
   watch = follow(watch, screenSize(viewport))
 }
 
