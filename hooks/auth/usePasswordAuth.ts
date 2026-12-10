@@ -1,13 +1,13 @@
 'use client'
 
 import { useCallback, useRef, useState } from 'react'
-import { useAuthActions } from '@convex-dev/auth/react'
 import {
   authFailure,
   type AuthFailure,
   type AuthMode,
 } from '@/lib/auth/authErrors'
 import { signInSession } from '@/lib/auth/session'
+import { useSignInAfterSignOut } from './useSignInAfterSignOut'
 
 export type PasswordDetails = { email: string; password: string }
 
@@ -22,7 +22,8 @@ export type PasswordAuthResult =
  * account asks for nothing else and sends no money.
  */
 export function usePasswordAuth() {
-  const { signIn } = useAuthActions()
+  // A session still held here ends first (lib/auth/signOutFirst.ts).
+  const signIn = useSignInAfterSignOut()
   const [pending, setPending] = useState(false)
   const running = useRef(false)
   const submit = useCallback(

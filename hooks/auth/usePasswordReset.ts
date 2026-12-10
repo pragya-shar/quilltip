@@ -9,6 +9,7 @@ import {
   resetVerifyErrorCopy,
 } from '@/lib/auth/passwordReset'
 import { AUTH_MESSAGES } from '@/lib/auth/authErrors'
+import { useSignInAfterSignOut } from './useSignInAfterSignOut'
 
 export type ResetFailure = {
   field: 'email' | 'code' | 'password' | null
@@ -36,6 +37,9 @@ const isNetwork = (error: unknown) =>
  */
 export function usePasswordReset() {
   const { signIn, signOut } = useAuthActions()
+  // Setting the password signs this browser in: a session still held here
+  // ends first (lib/auth/signOutFirst.ts). Asking for a code signs no one in.
+  const signInNew = useSignInAfterSignOut()
   const [pending, setPending] = useState(false)
   const running = useRef(false)
 
@@ -74,7 +78,7 @@ export function usePasswordReset() {
     (details: { email: string; code: string; password: string }) =>
       once(async (): Promise<ResetFailure | 'done'> => {
         try {
-          await signIn('password', {
+          await signInNew('password', {
             email: details.email.trim(),
             code: details.code,
             newPassword: details.password,
@@ -95,7 +99,7 @@ export function usePasswordReset() {
         forgetResetEmail()
         return 'done'
       }),
-    [once, signIn, signOut]
+    [once, signInNew, signOut]
   )
 
   return { requestCode, setNewPassword, pending }

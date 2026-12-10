@@ -79,6 +79,7 @@ vi.mock('convex/react', async () => {
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: () => {} }) }))
 vi.mock('@convex-dev/auth/react', () => ({
   useAuthActions: () => ({ signIn: async () => {}, signOut: async () => {} }),
+  useAuthToken: () => null,
 }))
 vi.mock('@/shell/sheetStack', () => ({
   sheetStack: {

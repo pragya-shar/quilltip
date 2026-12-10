@@ -5,6 +5,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
@@ -17,6 +18,7 @@ import {
   nextAnsweredToken,
   type ConvexAuthSnapshot,
 } from '@/lib/auth/sessionConfirmation'
+import { movedAccount, reloadOnce, tokenAccount } from '@/lib/auth/accountMove'
 
 type AuthSessionContextValue = {
   /**
@@ -81,7 +83,25 @@ function useAwaitingConfirmation(): boolean {
   return unconfirmed && timedOutToken !== token
 }
 
+/**
+ * Reloads the page, once, when the session token names another account
+ * with no sign-out between, in this tab or from another
+ * (lib/auth/accountMove.ts): the Convex client would otherwise go on acting
+ * as the earlier account. A refresh keeps the account and does nothing; a
+ * sign-out on the way (the token gone) keeps today's handling.
+ */
+function useReloadOnAccountMove() {
+  const token = useAuthToken()
+  const last = useRef<string | null>(null)
+  useEffect(() => {
+    const before = last.current
+    const after = (last.current = tokenAccount(token))
+    if (movedAccount(before, after)) reloadOnce(`${before}>${after}`)
+  }, [token])
+}
+
 export function AuthSessionProvider({ children }: { children: ReactNode }) {
+  useReloadOnAccountMove()
   const pathname = usePathname()
   const [failure, setFailure] = useState<{
     path: string

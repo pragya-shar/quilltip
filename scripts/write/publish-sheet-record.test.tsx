@@ -44,6 +44,7 @@ vi.mock('convex/react', async () => {
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: () => {} }) }))
 vi.mock('@convex-dev/auth/react', () => ({
   useAuthActions: () => ({ signIn: async () => {}, signOut: async () => {} }),
+  useAuthToken: () => null,
 }))
 // The Publish sheet is open in the shell's stack (`h.sheetOpen`).
 vi.mock('@/shell/sheetStack', () => ({

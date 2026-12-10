@@ -15,7 +15,10 @@ vi.mock('@convex-dev/auth/react', () => ({
   useAuthActions: () => ({ signIn: async () => undefined }),
   useAuthToken: () => auth.token,
 }))
-vi.mock('convex/react', () => ({ useConvex: () => ({ url: 'https://x' }) }))
+vi.mock('convex/react', () => ({
+  useConvex: () => ({ url: 'https://x' }),
+  useConvexAuth: () => ({ isLoading: false, isAuthenticated: false }),
+}))
 vi.mock('@/components/newcomer/live/services', () => ({
   joinLiveServices: () => {},
 }))

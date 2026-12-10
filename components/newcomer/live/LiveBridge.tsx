@@ -2,7 +2,8 @@
 
 import { useEffect } from 'react'
 import { useConvex } from 'convex/react'
-import { useAuthActions, useAuthToken } from '@convex-dev/auth/react'
+import { useAuthToken } from '@convex-dev/auth/react'
+import { useSignInAfterSignOut } from '@/hooks/auth/useSignInAfterSignOut'
 import { joinLiveServices } from './services'
 
 /** The session's token as the mounted bridges see it, and how many are
@@ -25,7 +26,8 @@ export const bridgeToken = (): string | null =>
  */
 export default function LiveBridge() {
   const convex = useConvex()
-  const { signIn } = useAuthActions()
+  // A session still held here ends first (lib/auth/signOutFirst.ts).
+  const signIn = useSignInAfterSignOut()
   const token = useAuthToken()
   useEffect(() => {
     // Signed out: null at once.
