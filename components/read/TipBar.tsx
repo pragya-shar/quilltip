@@ -1354,13 +1354,12 @@ export function TipBar({
     else button.removeAttribute('aria-busy')
   }, [taken])
   // A press that was not sent is said once, in a region mounted empty,
-  // and only with a button that can take the next tap: in a line's place
-  // (`deviceWay`), nothing.
+  // when a button can take the next tap: while a line stands in its place
+  // (`deviceWay`), it waits for the button.
+  const lineHere = typeof deviceWay == 'string'
   useEffect(() => {
-    setSaid(early.missed && typeof deviceWay != 'string' ? MISSED_SAID : '')
-    // Once per miss.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [early.missed])
+    if (!lineHere) setSaid(early.missed ? MISSED_SAID : '')
+  }, [early.missed, lineHere])
   // The price pause met at a press: that press's refusal gives way to the
   // pause's own words (nothing sent, not charged), said once.
   const pauseWords = live?.pause

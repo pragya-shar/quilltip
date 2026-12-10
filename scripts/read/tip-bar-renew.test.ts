@@ -893,7 +893,50 @@ describe('the reader who pressed, and the words at the end', () => {
     }).toEqual({ asks: 0, phase: 'idle', tips: 0, sheets: [], said: MISSED })
   })
 
-  it('the account’s kind never comes: no "tap again" with no button, then the plain unavailable line, and the button once the kind is known', async () => {
+  it('another reader signs in while the press waits for its lock: the step starts for no one, and the bar says nothing was sent', async () => {
+    // Web Locks that grant only when the test lets them.
+    let grant: (() => void) | null = null
+    Object.defineProperty(globalThis.navigator, 'locks', {
+      value: {
+        async request(
+          name: string,
+          options: { ifAvailable?: boolean; signal?: AbortSignal },
+          callback: (lock: unknown) => Promise<unknown> | unknown
+        ) {
+          await new Promise<void>((resolve) => {
+            grant = resolve
+          })
+          return locks.request(name, options, callback)
+        },
+      },
+      configurable: true,
+    })
+    const tip = controller()
+    render({ live: live(tip) })
+    await flush()
+    await press(/^Tip this line/)
+    const waiting = { asks: keys.asks, granted: grant !== null }
+    act(() => paymentsStore.setSession('reader-2|s9'))
+    await act(async () => grant?.())
+    await flush()
+    expect({
+      waiting,
+      asks: keys.asks,
+      phase: firstTip.get().phase,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      said: said(),
+      toasts: toasts(),
+    }).toEqual({
+      waiting: { asks: 0, granted: true },
+      asks: 0,
+      phase: 'idle',
+      tips: 0,
+      said: MISSED,
+      toasts: [],
+    })
+  })
+
+  it('the account’s kind never comes: no "tap again" with no button, then the plain unavailable line; the kind known, the button, and then the miss is said', async () => {
     render({ live: null })
     await flush()
     await firstPaintPress()
@@ -920,6 +963,7 @@ describe('the reader who pressed, and the words at the end', () => {
     expect({
       pastLimit,
       late,
+      said: said(),
       button: Boolean(button(/^Tip this line \$1$/)),
       asks: keys.asks,
       sheets: opened.map((o) => o.id),
@@ -931,6 +975,8 @@ describe('the reader who pressed, and the words at the end', () => {
         busy: 'false',
         buttons: 0,
       },
+      // Said once a button can take the next tap.
+      said: MISSED,
       button: true,
       asks: 0,
       sheets: [],
