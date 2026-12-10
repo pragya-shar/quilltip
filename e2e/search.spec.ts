@@ -313,58 +313,84 @@ test.describe('with script', () => {
     ).toBeLessThanOrEqual(0)
   })
 
-  test('after the keyboard, the field comes back unless the reader scrolled (844 by 390)', async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 844, height: 390 })
-    const setKeyboard = await fakeKeyboard(page)
-    await page.goto('/search?q=lamp')
-    await expect(results(page)).toHaveCount(2)
-    // Room to scroll the results well past the field.
-    await page.evaluate(() => {
-      document.body.style.paddingBottom = '1200px'
-    })
-    const form = page.locator('.qt-search__form')
-    const frames = () =>
-      page.evaluate(
-        () =>
-          new Promise((done) =>
-            requestAnimationFrame(() => requestAnimationFrame(done))
-          )
-      )
-    // Focus, the keyboard leaves a 4 px strip (Safari on its side), iOS
-    // moves the visible area 10 px past the field's top, the reader may
-    // scroll, then Done.
-    const typeThenDone = async (reader: number): Promise<number> => {
-      await page.evaluate(() => window.scrollTo(0, 0))
-      await field(page).focus()
-      await setKeyboard(386)
-      const top = await form.evaluate(
-        (node) => node.getBoundingClientRect().top + window.scrollY
-      )
-      await page.evaluate((to) => window.scrollTo(0, to), Math.round(top) + 10)
-      if (reader)
-        await page.evaluate((by) => {
+  // The keyboard on a phone on its side (844 by 390): iOS leaves a 4 px
+  // strip (measured in Safari 27.2); the Android height is a plausible
+  // keyboard, not measured.
+  for (const [model, keyboard] of [
+    ['ios', 386],
+    ['android', 240],
+  ] as const) {
+    test(`after the keyboard (${model}), the field comes back unless the reader scrolled or left (844 by 390)`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 844, height: 390 })
+      const setKeyboard = await fakeKeyboard(page, model)
+      await page.goto('/search?q=lamp')
+      await expect(results(page)).toHaveCount(2)
+      // Room to scroll the results well past the field.
+      await page.evaluate(() => {
+        document.body.style.paddingBottom = '1200px'
+      })
+      const form = page.locator('.qt-search__form')
+      const formTop = () =>
+        form.evaluate((node) => node.getBoundingClientRect().top)
+      const scrollY = () => page.evaluate(() => window.scrollY)
+      // Focus; the keyboard opens and the browser moves the page 10 px past
+      // the field's top; the reader acts; then Done.
+      const typeThenDone = async (
+        reader: (() => Promise<unknown>) | null
+      ): Promise<number> => {
+        await setKeyboard(0)
+        await page.evaluate(() => window.scrollTo(0, 0))
+        await field(page).focus()
+        await setKeyboard(keyboard)
+        const top = await form.evaluate(
+          (node) => node.getBoundingClientRect().top + window.scrollY
+        )
+        await page.evaluate(
+          (to) => window.scrollTo(0, to),
+          Math.round(top) + 10
+        )
+        if (reader) await reader()
+        const y = await scrollY()
+        await field(page).blur()
+        await setKeyboard(0)
+        return y
+      }
+      const touch = (by: number) => () =>
+        page.evaluate((px) => {
+          window.dispatchEvent(new Event('touchstart'))
           window.dispatchEvent(new Event('touchmove'))
-          window.scrollBy(0, by)
-        }, reader)
-      const y = await page.evaluate(() => window.scrollY)
-      await field(page).blur()
-      await setKeyboard(0)
-      await frames()
-      return y
-    }
-    // The reader scrolled the results with the keyboard up: no jump back.
-    const reader = await typeThenDone(600)
-    await page.waitForTimeout(700)
-    expect(await page.evaluate(() => window.scrollY)).toBe(reader)
-    // iOS left the field just above the top edge, the reader did not
-    // scroll: it comes back into view.
-    await typeThenDone(0)
-    await expect
-      .poll(() => form.evaluate((node) => node.getBoundingClientRect().top))
-      .toBeGreaterThanOrEqual(0)
-  })
+          window.scrollBy(0, px)
+          window.dispatchEvent(new Event('touchmove'))
+          window.dispatchEvent(new Event('touchend'))
+        }, by)
+      const press = (selector: string) => () =>
+        page.evaluate((css) => {
+          const target = document.querySelector(css)
+          if (!target) throw new Error(`no ${css}`)
+          target.dispatchEvent(
+            new PointerEvent('pointerdown', { bubbles: true })
+          )
+        }, selector)
+      const settles = async (y: number) => {
+        await page.waitForTimeout(700)
+        expect(await scrollY()).toBe(y)
+      }
+
+      // The reader scrolled the results with the keyboard up: no jump.
+      await settles(await typeThenDone(touch(600)))
+      // The reader tapped a result or Back: the page does not scroll first.
+      await settles(await typeThenDone(press('.qt-search__results a[href]')))
+      await settles(await typeThenDone(press('a[aria-label="Back to Today"]')))
+      // A touch that left the page where it was (3 px), or none at all: the
+      // field the browser left just above the top edge comes back.
+      for (const reader of [touch(3), null]) {
+        await typeThenDone(reader)
+        await expect.poll(formTop).toBeGreaterThanOrEqual(0)
+      }
+    })
+  }
 
   test('a long query is cut to 100 characters', async ({ page }) => {
     await page.goto(`/search?q=${'lamp'.repeat(80)}`)
