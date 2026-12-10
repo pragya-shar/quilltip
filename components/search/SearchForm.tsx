@@ -5,7 +5,7 @@ import type { Ref } from 'react'
 import { Icon } from '@/system/components/Icon'
 import { IconButton } from '@/system/components/IconButton'
 import { CloseIcon, SearchIcon } from '@/system/icons'
-import { keyboardOpened, screenHeight } from './keyboard'
+import { ON_SCREEN_KEYBOARD, keyboardOpened, screenHeight } from './keyboard'
 import { QUERY_MAX } from './query'
 
 /**
@@ -96,12 +96,13 @@ function showAfterKeyboard(input: HTMLInputElement) {
   if (!form || !viewport) return
   let cancelled = false
   // The tallest screen height since the focus, and whether it fell by a
-  // keyboard's height after it.
+  // keyboard's height after it, on a device that types on one.
+  const touch = window.matchMedia(ON_SCREEN_KEYBOARD).matches
   let tallest = screenHeight(viewport)
   let opened = false
   const resized = () => {
     const now = screenHeight(viewport)
-    if (keyboardOpened(tallest, now)) opened = true
+    if (touch && keyboardOpened(tallest, now)) opened = true
     tallest = Math.max(tallest, now)
   }
   // Where the page stood when the touch began, while it lasts.

@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
-  KEYBOARD_SHARE,
+  KEYBOARD_DROP,
+  ON_SCREEN_KEYBOARD,
   keyboardOpened,
   screenHeight,
 } from '@/components/search/keyboard'
 
 // Visual viewport heights in CSS pixels and scales. Rows marked "measured"
-// were read in Safari 27.2 on an iPhone 18 Pro simulator (a production
-// build); the others say where they come from.
+// were read in iOS Safari on production builds; the others say where they
+// come from.
 const screen = (height: number, scale = 1) => screenHeight({ height, scale })
 
 describe('whether the on-screen keyboard opened', () => {
@@ -16,43 +17,51 @@ describe('whether the on-screen keyboard opened', () => {
     expect(keyboardOpened(screen(402), screen(4))).toBe(true)
   })
 
-  it('sees it on its side at 200 percent (146 before, measured; the 4 px strip of 100 percent)', () => {
+  it('sees it on its side at 200 percent (146 before, measured; the 4 pt strip of 100 percent)', () => {
     expect(keyboardOpened(screen(146, 2), screen(2, 2))).toBe(true)
   })
 
-  it('sees it on its side at 300 percent, where the view is under 100 px (the 200 percent screen heights at scale 3)', () => {
+  it('sees it on its side at 300 percent, where the view is under 100 CSS px (the 200 percent screen heights at scale 3)', () => {
     expect(keyboardOpened(screen(97, 3), screen(1.4, 3))).toBe(true)
-    // A fixed drop of 100 CSS px could not see it here.
-    expect(97 - 1.4).toBeLessThan(100)
   })
 
-  it('sees it upright at 100 and at 200 percent (measured)', () => {
+  it('sees it upright at 100 percent and at Page Zoom (measured)', () => {
     expect(keyboardOpened(screen(714), screen(384))).toBe(true)
+    // The keyboard without its suggestion bar.
     expect(keyboardOpened(screen(714), screen(484))).toBe(true)
     expect(keyboardOpened(screen(423, 1.689), screen(227.3, 1.689))).toBe(true)
     expect(keyboardOpened(screen(423, 1.689), screen(296.4, 1.689))).toBe(true)
+  })
+
+  it("does not see Safari's bars on its side (measured, iPhone 18 Pro Max and 18 Pro)", () => {
+    expect(keyboardOpened(screen(293, 1.5), screen(220, 1.5))).toBe(false)
+    expect(keyboardOpened(screen(220, 2), screen(165, 2))).toBe(false)
+    expect(keyboardOpened(screen(402), screen(146, 2))).toBe(false)
+  })
+
+  it("does not see Safari's bars upright (measured)", () => {
+    expect(keyboardOpened(screen(836), screen(796))).toBe(false)
+    expect(keyboardOpened(screen(377, 2), screen(357, 2))).toBe(false)
+  })
+
+  it("does not see an iPad hardware keyboard's shortcut bar (about 55 pt; not measured)", () => {
+    expect(keyboardOpened(screen(1032), screen(977))).toBe(false)
+  })
+
+  it('does not see a pinch zoom that halves the height', () => {
+    expect(keyboardOpened(screen(714), screen(357, 2))).toBe(false)
   })
 
   it('does not see a desktop focus, where nothing changes', () => {
     expect(keyboardOpened(screen(720), screen(720))).toBe(false)
   })
 
-  it("does not see Safari's bars collapse or expand alone (measured: 357 and 377 at 200 percent)", () => {
-    expect(keyboardOpened(screen(377, 2), screen(357, 2))).toBe(false)
-    expect(keyboardOpened(screen(357, 2), screen(377, 2))).toBe(false)
+  it('keeps 160 pt between the bars (at most 110) and a keyboard (at least 214)', () => {
+    expect(KEYBOARD_DROP).toBeGreaterThan(110)
+    expect(KEYBOARD_DROP).toBeLessThan((423 - 296.4) * 1.689)
   })
 
-  it("does not see an iPad hardware keyboard's shortcut bar (about 55 px; not measured)", () => {
-    expect(keyboardOpened(screen(1032), screen(977))).toBe(false)
-  })
-
-  it('does not see a pinch zoom, which keeps the screen height', () => {
-    expect(keyboardOpened(screen(714), screen(357, 2))).toBe(false)
-  })
-
-  it('keeps every measured keyboard below the share and the bars above it', () => {
-    const keyboards = [110 / 402, 4 / 402, 384 / 714, 484 / 714, 296.4 / 423]
-    for (const left of keyboards) expect(left).toBeLessThan(KEYBOARD_SHARE)
-    expect(714 / 754).toBeGreaterThan(KEYBOARD_SHARE)
+  it('counts a keyboard only where the primary pointer is coarse', () => {
+    expect(ON_SCREEN_KEYBOARD).toBe('(pointer: coarse)')
   })
 })
