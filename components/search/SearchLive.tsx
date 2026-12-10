@@ -54,7 +54,9 @@ export function SearchLive({ initial }: { initial: SearchData }) {
       setSettled(kept)
       return
     }
-    if (!first && !matchMedia('(pointer: coarse)').matches)
+    // Any fine pointer (a mouse, or an iPad's trackpad keyboard) means
+    // typing can start at once; a touch-only screen waits for the tap.
+    if (!first && matchMedia('(any-pointer: fine)').matches)
       input.current?.focus({ preventScroll: true })
   }, [first])
 

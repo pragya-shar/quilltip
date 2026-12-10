@@ -1496,6 +1496,33 @@ for (const width of [260, 195]) {
       expect(640 - bar.y, state).toBeLessThanOrEqual(room)
     }
   })
+
+  test(`zoomed in, a toast and a focused field stay clear of the bar's two rows (${width} px)`, async ({
+    page,
+  }) => {
+    test.skip(wide(), 'The phone bar')
+    await page.setViewportSize({ width, height: 640 })
+    await page.goto('/')
+    const bar = (await page
+      .locator('.qt-navbar .qt-navbar__list')
+      .boundingBox())!
+    // The room a focused field scrolls clear of.
+    const room = await page.evaluate(() =>
+      parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom)
+    )
+    expect(room).toBeGreaterThanOrEqual(640 - bar.y)
+    await page
+      .locator('.qt-gallery__specimen', { hasText: 'Toasts' })
+      .getByRole('button', { name: 'Info' })
+      .click()
+    const toast = page.locator('.qt-toast').filter({ hasText: 'Link copied' })
+    await expect(toast).toBeVisible()
+    const box = (await toast.boundingBox())!
+    expect(
+      box.y + box.height,
+      `toast ${JSON.stringify(box)} bar ${JSON.stringify(bar)}`
+    ).toBeLessThanOrEqual(bar.y)
+  })
 }
 
 test('the phone bar sits above the content, never over the last line', async ({
