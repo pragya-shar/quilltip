@@ -1263,6 +1263,129 @@ test('no horizontal page scroll at 360, 375 and 390', async ({ page }) => {
   }
 })
 
+/** The dock's sign-in button: of its two copies (signed in, signed out), the one shown. */
+const signInButton = (page: Page) =>
+  page.locator('.qt-read__dock .qt-read__signin').filter({ visible: true })
+
+/** The dock's box, a part's box in it, and the screen's height. */
+async function dockBoxes(page: Page, part: Locator) {
+  await settled(page)
+  const dock = (await page.locator('.qt-read__dock').boundingBox())!
+  const box = (await part.boundingBox())!
+  return { dock, box, height: page.viewportSize()!.height }
+}
+
+for (const [who, query] of [
+  ['signed in', ''],
+  ['signed out', '&pay=signed-out&offer=high'],
+] as const)
+  test(`a phone on its side, ${who}: the dock keeps to about a third of the height, with the testnet line and the tip button in view`, async ({
+    page,
+  }) => {
+    test.skip(!touch(page), 'Phone sizes on the touch projects')
+    await page.setViewportSize({ width: 844, height: 300 })
+    await open(page, query)
+    const button = who === 'signed in' ? tipButton(page) : signInButton(page)
+    await expect(button).toHaveAccessibleName('Tip Tomás $1')
+    const testnet = page.locator('.qt-read__dock .qt-read__testnet-first')
+    await expect(testnet).toHaveText('Stellar testnet. No cash value.')
+    const { dock, box, height } = await dockBoxes(page, button)
+    // At least about 60% of the height is left for reading.
+    expect(dock.height / height).toBeLessThanOrEqual(0.4)
+    // The button and the testnet line are on the screen.
+    expect(box.y + box.height).toBeLessThanOrEqual(height)
+    const line = (await testnet.boundingBox())!
+    expect(line.y).toBeGreaterThanOrEqual(dock.y)
+    expect(line.y + line.height).toBeLessThanOrEqual(height)
+    // The control sits beside the dock's lines, not under them.
+    expect(box.x).toBeGreaterThan(line.x + line.width)
+  })
+
+test('a phone upright keeps the dock in rows: the control under the balance', async ({
+  page,
+}) => {
+  test.skip(!touch(page), 'Phone sizes on the touch projects')
+  await open(page)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  const row = (await page.locator('.qt-read__row-one').boundingBox())!
+  const { box } = await dockBoxes(page, page.locator('.qt-read__dock-row'))
+  expect(box.y).toBeGreaterThanOrEqual(row.y + row.height)
+})
+
+for (const [amount, offer] of [
+  ['$1', 'high'],
+  ['$0.10', 'low'],
+] as const)
+  test(`at 200% page zoom, signed out with ${amount}: the button keeps to the dock and shows the writer's name`, async ({
+    page,
+  }) => {
+    test.skip(!touch(page), 'Phone sizes on the touch projects')
+    // A 390-point phone at 200% zoom lays the page out 195 points wide.
+    await page.setViewportSize({ width: 195, height: 422 })
+    await open(page, `&pay=signed-out&offer=${offer}`)
+    const link = signInButton(page)
+    await expect(link).toHaveAccessibleName(`Tip Tomás ${amount}`)
+    const { box } = await dockBoxes(page, link)
+    const row = (await page.locator('.qt-read__dock-row').boundingBox())!
+    // The button keeps to the dock's row on both sides.
+    expect(box.x).toBeGreaterThanOrEqual(row.x - 0.5)
+    expect(box.x + box.width).toBeLessThanOrEqual(row.x + row.width + 0.5)
+    await expect(link.locator('.qt-read__signin-amount')).toBeVisible()
+    // The words are cut only when the button has no room left for them,
+    // whatever the font's width: the free space goes to the words.
+    const words = await link.evaluate((button) => {
+      const words = button.querySelector<HTMLElement>('.qt-read__signin-words')!
+      const style = getComputedStyle(button)
+      const shown = [...button.children].filter(
+        (child) => child.getClientRects().length > 0
+      ) as HTMLElement[]
+      const others = shown
+        .filter((child) => child !== words)
+        .reduce((sum, child) => sum + child.getBoundingClientRect().width, 0)
+      const room =
+        button.clientWidth -
+        parseFloat(style.paddingInlineStart) -
+        parseFloat(style.paddingInlineEnd) -
+        others -
+        parseFloat(style.columnGap) * (shown.length - 1)
+      return {
+        cut:
+          words.scrollWidth > words.clientWidth ||
+          words.scrollHeight > words.clientHeight,
+        spare: room - words.getBoundingClientRect().width,
+      }
+    })
+    if (words.cut) expect(words.spare).toBeLessThanOrEqual(1)
+  })
+
+for (const [phone, width, height] of [
+  ['a 390-point phone', 426, 196],
+  ['a 320-point phone', 334, 188],
+] as const)
+  test(`at 200% page zoom on its side, ${phone}: the dock stays in rows, the testnet line on one line and clear of the control`, async ({
+    page,
+  }) => {
+    test.skip(!touch(page), 'Phone sizes on the touch projects')
+    // Too narrow for the side-by-side dock: its lines would get no room.
+    await page.setViewportSize({ width, height })
+    await open(page)
+    await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+    const testnet = page.locator('.qt-read__dock .qt-read__testnet-first')
+    const { box: control, dock } = await dockBoxes(
+      page,
+      page.locator('.qt-read__dock-row')
+    )
+    const line = (await testnet.boundingBox())!
+    const lineHeight = await testnet.evaluate((node) =>
+      parseFloat(getComputedStyle(node).lineHeight)
+    )
+    expect(line.height).toBeLessThan(lineHeight * 1.5)
+    expect(line.y + line.height).toBeLessThanOrEqual(control.y)
+    const balance = (await page.locator('.qt-read__row-one').boundingBox())!
+    expect(control.y).toBeGreaterThanOrEqual(balance.y + balance.height)
+    expect(dock.x + dock.width).toBeLessThanOrEqual(width + 0.5)
+  })
+
 test('a long web address never widens the page, and an Arabic paragraph runs right to left', async ({
   page,
 }) => {
