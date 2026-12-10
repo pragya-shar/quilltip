@@ -18,6 +18,7 @@ import { useConvex, useMutation, useQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useQueryState } from '@/lib/convex/useQueryState'
+import { useSessionQuery } from '@/hooks/write/useSessionQuery'
 import type { TipsChain } from '@/lib/passkey/tipsChain'
 import type { TurnOnTipsServer } from '@/lib/passkey/turnOnTips'
 import {
@@ -42,7 +43,8 @@ export function useMyPasskeyAccount(): {
   stage: PasskeyStage | undefined
   retry: () => Promise<boolean>
 } {
-  const mine = useQuery(api.passkeys.myPasskey)
+  // Only with a session: signed out there is no passkey (useSessionQuery).
+  const mine = useSessionQuery(api.passkeys.myPasskey)
   const retryMine = useMutation(api.passkeyAccountStore.retryMyAccount)
   const retry = useCallback(() => retryMine({}).catch(() => false), [retryMine])
   const stage: PasskeyStage | undefined =
@@ -157,7 +159,8 @@ type Birth = {
 
 /** The deployed account's record, when the account is ready. */
 function useReadyBirth(): Birth | null | undefined {
-  const mine = useQuery(api.passkeys.myPasskey)
+  // Only with a session: signed out there is no passkey (useSessionQuery).
+  const mine = useSessionQuery(api.passkeys.myPasskey)
   if (mine === undefined) return undefined
   const account = mine?.account
   if (!account || account.stage !== 'ready') return null
@@ -180,7 +183,8 @@ function useReadyBirth(): Birth | null | undefined {
  * yet.
  */
 export function usePasskeyTipsClosed(): boolean | undefined {
-  const mine = useQuery(api.passkeys.myPasskey)
+  // Only with a session: signed out there is no passkey (useSessionQuery).
+  const mine = useSessionQuery(api.passkeys.myPasskey)
   const birth = useReadyBirth()
   const build = useBuildChain()
   const attempt = useLoadAttempt()

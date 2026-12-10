@@ -13,12 +13,67 @@ test.skip(
 const at = (page: import('@playwright/test').Page) =>
   page.evaluate(() => Math.round(window.scrollY))
 
+/** Waits until the opener has stayed in one place for STILL_MS. A part
+ * drawn late moves everything under it: on /system the Holding tip control
+ * above the opener grows by 6 px when its projection loads, which is asked
+ * for once the page is idle after load (system/components/TipControl.tsx,
+ * lib/scheduling/afterLoadWhenIdle.ts). On a slow runner that lands after
+ * the opener was scrolled into view, and a position read before it is not
+ * the one Back must keep. So: the network quiet after load, then an idle
+ * callback asked for after the page's own (with the same 1.5 s timeout), so
+ * that the projection has been asked for; then the opener's place (the
+ * page's scroll and the opener's top), read every frame, unchanged for
+ * STILL_MS. Fails with the last readings if it still moves after
+ * SETTLE_LIMIT_MS. */
+const STILL_MS = 500
+const SETTLE_LIMIT_MS = 10_000
+async function settled(
+  page: import('@playwright/test').Page,
+  opener: import('@playwright/test').Locator
+) {
+  await page.waitForLoadState('networkidle')
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        'requestIdleCallback' in window
+          ? window.requestIdleCallback(() => resolve(), { timeout: 1500 })
+          : setTimeout(resolve, 200)
+      )
+  )
+  const moved = await opener.evaluate(
+    (node, { still, limit }) =>
+      new Promise<string | null>((resolve) => {
+        const place = () =>
+          `${Math.round(window.scrollY)}/${Math.round(node.getBoundingClientRect().top)}`
+        const began = performance.now()
+        let last = place()
+        let since = began
+        const frame = (now: number) => {
+          const here = place()
+          if (here !== last) {
+            last = here
+            since = now
+          }
+          if (now - since >= still) resolve(null)
+          else if (now - began >= limit)
+            resolve(`still moving after ${limit} ms (scroll/top ${here})`)
+          else requestAnimationFrame(frame)
+        }
+        requestAnimationFrame(frame)
+      }),
+    { still: STILL_MS, limit: SETTLE_LIMIT_MS }
+  )
+  expect(moved, 'the page above the opener did not settle').toBeNull()
+}
+
 test('Back closes an open sheet and the page stays where it was', async ({
   page,
 }) => {
   await page.goto('/system')
   const opener = page.getByRole('button', { name: 'Open the sheet' })
   await opener.scrollIntoViewIfNeeded()
+  // Read where the page is only once nothing above the opener still grows.
+  await settled(page, opener)
   const start = await at(page)
   expect(start).toBeGreaterThan(0)
   await opener.click()
