@@ -13,6 +13,7 @@ import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { buildArticlePublicPath } from '@/lib/articles/public-url'
 import { DeleteQueue, type DeletePhase } from '@/lib/drafts/deleteQueue'
+import { OPEN_SLOW_MS } from '@/lib/drafts/openSlow'
 import type { DeskDevice } from './deskDevice'
 import type { DraftRecord } from '@/lib/drafts/record'
 import { deskDrafts, type DeskDraft } from '@/lib/drafts/desk'
@@ -82,6 +83,8 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
       ? publishedPages.results
       : undefined
   const [records, setRecords] = useState<DraftRecord[] | null>(null)
+  // This device's drafts have not come after OPEN_SLOW_MS.
+  const [deviceSlow, setDeviceSlow] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
   const [deleteVersion, setDeleteVersion] = useState(0)
 
@@ -94,13 +97,17 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
   useEffect(() => {
     if (auth.loading || !device) return
     let cancelled = false
+    const slow = setTimeout(() => setDeviceSlow(true), OPEN_SLOW_MS)
     void (async () => {
       const { writeStore, sendWaitingDrafts, makeAccountPort, makeRowReader } =
         device
       const store = await writeStore()
       if (cancelled) return
       const local = device.safeLocalStorage()
-      setRecords(await device.deviceRecords(store, local))
+      const listed = await device.deviceRecords(store, local)
+      clearTimeout(slow)
+      setDeviceSlow(false)
+      setRecords(listed)
       if (!auth.userId) return
       const open = await device.openDraftIds()
       // Held only once the account's first page is here (the desk never
@@ -129,6 +136,7 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
     })()
     return () => {
       cancelled = true
+      clearTimeout(slow)
     }
   }, [auth.loading, auth.userId, convex, device])
 
@@ -300,6 +308,9 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
 
   return {
     loading,
+    /** Loading, and this device's drafts have not come after
+     * OPEN_SLOW_MS: the store does not answer. */
+    deviceSlow: deviceSlow && records === null,
     drafts,
     published,
     moreDrafts: more(draftPages),

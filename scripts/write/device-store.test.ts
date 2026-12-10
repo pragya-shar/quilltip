@@ -9,6 +9,7 @@ import {
   EMERGENCY_KEY,
   LEGACY_BACKUP_KEY,
   newLocalId,
+  revEntry,
   type DraftRecord,
 } from '../../lib/drafts/record'
 import {
@@ -176,6 +177,59 @@ describe('the device store', () => {
   })
 })
 
+describe('keeping a copy', () => {
+  it('stores a copy under its own id while the id is free', async () => {
+    const { store } = await freshStore()
+    const copy = record()
+    expect(await store.keep(copy)).toEqual(copy)
+    expect(await store.get(copy.localId)).toEqual(copy)
+  })
+
+  it('returns the copy that holds the same words already, and writes nothing', async () => {
+    const { store } = await freshStore()
+    const first = record()
+    await store.write(first, null)
+    const twin = record()
+    expect((await store.keep(twin))?.localId).toBe(first.localId)
+    expect(await store.list()).toHaveLength(1)
+  })
+
+  it('never writes over a record at the copy’s id: other words go under a new id', async () => {
+    const { store } = await freshStore()
+    const copy = record()
+    await store.write({ ...copy, doc: doc('Changed since.'), rev: 2 }, null)
+    const kept = await store.keep(copy)
+    expect(kept?.localId).not.toBe(copy.localId)
+    const words = (await store.list()).map((r) => JSON.stringify(r.doc))
+    expect(words.sort()).toEqual(
+      [doc('Changed since.'), copy.doc].map((d) => JSON.stringify(d)).sort()
+    )
+  })
+
+  it('another account’s copy of the same words is not taken for this one', async () => {
+    const { store } = await freshStore()
+    await store.write(record({ ownerId: 'u2' }), null)
+    const kept = await store.keep(record())
+    expect(kept?.ownerId).toBe('u1')
+    expect(await store.list()).toHaveLength(2)
+  })
+
+  it('without IndexedDB, the one slot is never written over', async () => {
+    const storage = new MemoryStorage()
+    const store = await openDeviceStore({ indexedDB: null, storage })
+    const other = record({ doc: doc('Another draft.') })
+    await store.write(other, null)
+    expect(await store.keep(record())).toBeNull()
+    expect(readEmergency(storage)?.localId).toBe(other.localId)
+    const empty = await openDeviceStore({
+      indexedDB: null,
+      storage: new MemoryStorage(),
+    })
+    const copy = record()
+    expect(await empty.keep(copy)).toEqual(copy)
+  })
+})
+
 describe('without IndexedDB', () => {
   it('holds the open draft in the emergency copy', async () => {
     const storage = new MemoryStorage()
@@ -225,20 +279,55 @@ describe('without IndexedDB', () => {
 })
 
 describe('the emergency copy', () => {
-  it('moves into IndexedDB when it is newer, then clears', async () => {
+  it('moves into IndexedDB when it is newer and built on the stored version, then clears', async () => {
     const storage = new MemoryStorage()
     const idb = new IDBFactory()
     const first = await openDeviceStore({ indexedDB: idb, storage })
     const r = record({ rev: 3 })
     await first.write(r, null)
-    // The page closed before IndexedDB finished revision 4.
-    expect(writeEmergency({ ...r, rev: 4, title: 'Newer' }, storage)).toBe(true)
+    // The page closed before IndexedDB finished revision 4, which it built
+    // on the stored revision 3.
+    expect(
+      writeEmergency(
+        { ...r, rev: 4, title: 'Newer', lineage: [revEntry(r)] },
+        storage
+      )
+    ).toBe(true)
     const reopened = await openDeviceStore({ indexedDB: idb, storage })
     expect((await reopened.get(r.localId))?.title).toBe('Newer')
+    expect(await reopened.list()).toHaveLength(1)
     expect(storage.getItem(EMERGENCY_KEY)).toBeNull()
   })
 
-  it('is dropped when IndexedDB already holds that revision or later', async () => {
+  it('a newer revision not built on the stored version is kept beside it, never over it', async () => {
+    const storage = new MemoryStorage()
+    const idb = new IDBFactory()
+    const first = await openDeviceStore({ indexedDB: idb, storage })
+    const r = record({ rev: 3, title: 'Stored' })
+    await first.write(r, null)
+    // Another tab's revision 4 of the same draft, built on revision 2.
+    writeEmergency({ ...r, rev: 4, title: 'Other tab' }, storage)
+    const reopened = await openDeviceStore({ indexedDB: idb, storage })
+    const titles = (await reopened.list()).map((x) => x.title).sort()
+    expect(titles).toEqual(['Other tab (this device)', 'Stored'])
+    expect(storage.getItem(EMERGENCY_KEY)).toBeNull()
+  })
+
+  it('is dropped when IndexedDB holds those words, or a later version it names', async () => {
+    const storage = new MemoryStorage()
+    const idb = new IDBFactory()
+    const first = await openDeviceStore({ indexedDB: idb, storage })
+    const older = record({ rev: 4, title: 'Older' })
+    await first.write(older, null)
+    const r = { ...older, rev: 5, title: 'Stored' }
+    await first.write(r, 4)
+    writeEmergency(older, storage)
+    const reopened = await openDeviceStore({ indexedDB: idb, storage })
+    expect((await reopened.list()).map((x) => x.title)).toEqual(['Stored'])
+    expect(storage.getItem(EMERGENCY_KEY)).toBeNull()
+  })
+
+  it('an older revision with other words the store does not name is kept beside it', async () => {
     const storage = new MemoryStorage()
     const idb = new IDBFactory()
     const first = await openDeviceStore({ indexedDB: idb, storage })
@@ -246,7 +335,8 @@ describe('the emergency copy', () => {
     await first.write(r, null)
     writeEmergency({ ...r, rev: 4, title: 'Older' }, storage)
     const reopened = await openDeviceStore({ indexedDB: idb, storage })
-    expect((await reopened.get(r.localId))?.title).toBe('Stored')
+    const titles = (await reopened.list()).map((x) => x.title).sort()
+    expect(titles).toEqual(['Older (this device)', 'Stored'])
     expect(storage.getItem(EMERGENCY_KEY)).toBeNull()
   })
 

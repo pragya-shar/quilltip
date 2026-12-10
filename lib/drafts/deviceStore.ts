@@ -14,8 +14,15 @@ import {
   DRAFTS_DB_VERSION,
   DRAFTS_STORE,
   EMERGENCY_KEY,
+  extendLineage,
+  fingerprint,
+  forkTitle,
   hasUnsyncedWords,
+  holdsVersion,
+  keptCopyId,
+  newLocalId,
   parseRecord,
+  revEntry,
   type DraftRecord,
 } from './record'
 
@@ -53,6 +60,43 @@ export type DeviceStore = {
   }): Promise<boolean>
   /** Removes a record (`ifRev`: only at that revision). */
   remove(localId: string, ifRev?: number): Promise<boolean>
+  /**
+   * Keeps `copy`, a draft's words beside another version of that draft, in
+   * one transaction, and returns the record that holds them (null: not
+   * stored):
+   * - nothing is kept when `how.wanted`, asked inside the transaction, says
+   *   the copy is no longer wanted;
+   * - a copy that holds the same words already (same owner, same title,
+   *   whether or not the account has it) is returned, and nothing is
+   *   written;
+   * - else a record `how.onto` picks (a kept copy of a version these words
+   *   were built on, unchanged since) takes them as its next revision;
+   * - else `copy` is stored under its own id if that id is free, and under a
+   *   new id if a record holds it (a copy the writer has changed since).
+   * `from`: the draft the copy is made from, never taken for it (a copy of
+   * a kept copy has the same title).
+   */
+  keep(
+    copy: DraftRecord,
+    from?: string,
+    how?: KeepHow
+  ): Promise<DraftRecord | null>
+}
+
+export type KeepHow = {
+  onto?: (record: DraftRecord) => boolean
+  wanted?: () => boolean
+}
+
+/** Whether `record` holds the same words as `copy`, as its kept copy. A
+ * copy the account has (sent from the desk) is the same copy: a published
+ * one is no longer on this device. */
+function sameKept(record: DraftRecord, copy: DraftRecord): boolean {
+  return (
+    record.ownerId === copy.ownerId &&
+    record.title === copy.title &&
+    fingerprint(record.title, record.doc) === fingerprint(copy.title, copy.doc)
+  )
 }
 
 export type StoreEnv = {
@@ -68,6 +112,18 @@ function merged(stored: DraftRecord | null, next: DraftRecord): DraftRecord {
   if (!stored) return next
   const out: DraftRecord = {
     ...next,
+    // A new revision is built on the stored one (the write named it), and
+    // on the versions its writer put in the emergency slot since.
+    lineage:
+      next.rev > stored.rev
+        ? extendLineage(stored.lineage, [
+            revEntry(stored),
+            ...(next.lineage ?? []).filter((entry) => {
+              const rev = Number(entry.slice(0, entry.indexOf(':')))
+              return rev > stored.rev && rev < next.rev
+            }),
+          ])
+        : stored.lineage,
     serverId: next.serverId ?? stored.serverId,
     syncedRev:
       stored.syncedRev === null
@@ -274,6 +330,48 @@ function indexedDbStore(db: IDBDatabase): DeviceStore {
         return false
       }
     },
+    async keep(copy, from, how) {
+      try {
+        const { t, store } = tx('readwrite')
+        const finished = done(t)
+        const values = await request(store.getAll())
+        if (how?.wanted && !how.wanted()) {
+          await finished
+          return null
+        }
+        const records = values
+          .map(parseRecord)
+          .filter((r): r is DraftRecord => r !== null)
+        let kept =
+          records.find((r) => r.localId !== from && sameKept(r, copy)) ?? null
+        const onto = how?.onto
+        const base =
+          kept || !onto
+            ? null
+            : (records.find((r) => r.localId !== from && onto(r)) ?? null)
+        if (base) {
+          // Built on that copy's words: its next revision, which names it.
+          kept = {
+            ...base,
+            title: copy.title,
+            doc: copy.doc,
+            rev: base.rev + 1,
+            savedAt: copy.savedAt,
+            lineage: extendLineage(base.lineage, [revEntry(base)]),
+          }
+          store.put(kept)
+        }
+        if (!kept) {
+          const taken = records.some((r) => r.localId === copy.localId)
+          kept = taken ? { ...copy, localId: newLocalId() } : copy
+          store.put(kept)
+        }
+        await finished
+        return kept
+      } catch {
+        return null
+      }
+    },
   }
 }
 
@@ -302,7 +400,13 @@ export function emergencyWrite(
   if (held) {
     if (held.localId !== record.localId && hasUnsyncedWords(held))
       return 'taken'
-    if (held.localId === record.localId && held.rev > record.rev) return 'taken'
+    // The same draft: only words built on the slot's replace them. Another
+    // tab's version of it (each tab counts its own revisions) stays.
+    if (
+      held.localId === record.localId &&
+      (held.rev > record.rev || !holdsVersion(record, held))
+    )
+      return 'taken'
   }
   try {
     storage.setItem(EMERGENCY_KEY, JSON.stringify(record))
@@ -420,6 +524,15 @@ function emergencyStore(storage: Storage | null): DeviceStore {
       clearEmergency(undefined, storage)
       return true
     },
+    async keep(copy, from, how) {
+      // One slot, and it is never written over: the copy goes in only when
+      // the slot is empty.
+      if (how?.wanted && !how.wanted()) return null
+      const held = await read()
+      if (held)
+        return held.localId !== from && sameKept(held, copy) ? held : null
+      return writeEmergency(copy, storage) ? copy : null
+    },
   }
 }
 
@@ -470,8 +583,14 @@ export async function openDeviceStoreFirst(
   return { store, recovered: recoverEmergency(store, storage) }
 }
 
-/** Moves the emergency copy into the store when it is newer; clears it
- * once the store holds that revision or a later one. */
+/**
+ * Moves the emergency copy into the store. The slot is dropped only when
+ * the store already holds its words: the same words, or an earlier version
+ * the stored record names (`holdsVersion`). It is written over the stored
+ * record only when it was built on that record. Anything else is another
+ * tab's version of the draft, and is kept as a copy beside it. The slot is
+ * then cleared only while it still holds the version read here.
+ */
 export async function recoverEmergency(
   store: DeviceStore,
   storage: Storage | null
@@ -479,11 +598,104 @@ export async function recoverEmergency(
   if (store.kind !== 'indexeddb') return
   const held = readEmergency(storage)
   if (!held) return
-  const stored = await store.get(held.localId)
-  if (stored && stored.rev >= held.rev) {
-    clearEmergency(held.localId, storage)
-    return
+  const words = fingerprint(held.title, held.doc)
+  // A write that meets a newer revision looks again (another page wrote).
+  // Recovery acts on the version it read only while the slot still holds
+  // it: gone or replaced, the page that put it there has stored or kept
+  // these words, or words built on them, since.
+  for (let round = 0; round < 3; round++) {
+    const stored = await store.get(held.localId)
+    if (!slotHolds(held, storage)) return
+    if (!stored) {
+      const result = await store.write(held, null)
+      if (result.ok) return clearEmergencyIf(held, storage)
+      if (result.reason === 'failed') return
+      continue
+    }
+    const same = fingerprint(stored.title, stored.doc) === words
+    // The store has the slot's words: the stored record is the slot's
+    // version, has its words, or was built on it (it names it: newer words
+    // of the same editor). The slot goes.
+    if (holdsVersion(stored, held) || (same && held.rev <= stored.rev))
+      return clearEmergencyIf(held, storage)
+    // The slot was built on the stored version (it names it, sent or
+    // stored): those words are older, and the slot's go in the draft.
+    if (held.rev > stored.rev && holdsVersion(held, stored)) {
+      const result = await store.write(held, stored.rev)
+      if (result.ok) return clearEmergencyIf(held, storage)
+      if (result.reason === 'failed') return
+      continue
+    }
+    if (same) return clearEmergencyIf(held, storage)
+    break
   }
-  const result = await store.write(held, stored?.rev ?? null)
-  if (result.ok) clearEmergency(held.localId, storage)
+  // Another tab's version: both are kept, the slot's words as a copy,
+  // once (the editor that left them, or another page, may have kept them
+  // already). A copy the writer deletes later stays deleted.
+  const kept = await store.keep(keptCopy(held), undefined, {
+    wanted: () => slotHolds(held, storage),
+  })
+  if (kept) clearEmergencyIf(held, storage)
+}
+
+/** Whether the slot holds this very version of the draft (its revision
+ * and words). */
+function slotHolds(
+  version: DraftRecord,
+  storage: Storage | null | undefined
+): boolean {
+  const held = readEmergency(storage)
+  return (
+    !!held &&
+    held.localId === version.localId &&
+    held.rev === version.rev &&
+    revEntry(held) === revEntry(version)
+  )
+}
+
+/** Clears the slot while it holds this very version of the draft (its
+ * revision and words): a version written there since stays. */
+export function clearEmergencyIf(
+  version: DraftRecord,
+  storage: Storage | null | undefined = safeLocalStorage()
+): void {
+  if (slotHolds(version, storage)) clearEmergency(version.localId, storage)
+}
+
+/** Clears the slot when it holds draft `localId` with these words
+ * (`words`, their fingerprint): they are kept as a copy now. */
+export function clearEmergencyOf(
+  localId: string,
+  words: string,
+  storage: Storage | null | undefined = safeLocalStorage()
+): void {
+  const held = readEmergency(storage)
+  if (
+    held &&
+    held.localId === localId &&
+    fingerprint(held.title, held.doc) === words
+  )
+    clearEmergency(localId, storage)
+}
+
+/** A draft's words kept as a draft of their own, beside the stored
+ * version: the editor's own fork, as the store makes it. Its id follows
+ * from the draft and the words. */
+export function keptCopy(held: DraftRecord): DraftRecord {
+  const copy: DraftRecord = {
+    localId: keptCopyId(held.localId, fingerprint(held.title, held.doc)),
+    serverId: null,
+    ownerId: held.ownerId,
+    title: forkTitle(held.title),
+    doc: held.doc,
+    rev: 1,
+    baseUpdatedAt: null,
+    baseFingerprint: null,
+    shareLine: held.shareLine,
+    savedAt: held.savedAt,
+    syncedRev: null,
+  }
+  if (held.kept) copy.kept = held.kept
+  if (held.original) copy.original = held.original
+  return copy
 }

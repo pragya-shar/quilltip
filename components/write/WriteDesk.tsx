@@ -74,6 +74,21 @@ export function WriteDesk({
         )}
       </div>
 
+      {desk.deviceSlow ? (
+        <Notice
+          tone="info"
+          live
+          title="Your drafts on this device are not answering."
+          action={
+            <Button variant="primary" href={NEW_ARTICLE}>
+              Start a new draft
+            </Button>
+          }
+        >
+          Another Quilltip page in this browser may be holding them: a tab, or a
+          page the browser kept from earlier. They show here once it lets go.
+        </Notice>
+      ) : null}
       {desk.loading ? (
         <div
           className="qt-write-desk__loading"
