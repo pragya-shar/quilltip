@@ -1327,17 +1327,63 @@ for (const [amount, offer] of [
     await expect(link).toHaveAccessibleName(`Tip Tomás ${amount}`)
     const { box } = await dockBoxes(page, link)
     const row = (await page.locator('.qt-read__dock-row').boundingBox())!
+    // The button keeps to the dock's row on both sides.
+    expect(box.x).toBeGreaterThanOrEqual(row.x - 0.5)
     expect(box.x + box.width).toBeLessThanOrEqual(row.x + row.width + 0.5)
-    // The words are whole: not cut at the side, not clamped below.
-    const words = await link
-      .locator('.qt-read__signin-words')
-      .evaluate((node) => ({
-        cut:
-          node.scrollWidth > node.clientWidth ||
-          node.scrollHeight > node.clientHeight,
-      }))
-    expect(words.cut).toBe(false)
     await expect(link.locator('.qt-read__signin-amount')).toBeVisible()
+    // The words are cut only when the button has no room left for them,
+    // whatever the font's width: the free space goes to the words.
+    const words = await link.evaluate((button) => {
+      const words = button.querySelector<HTMLElement>('.qt-read__signin-words')!
+      const style = getComputedStyle(button)
+      const shown = [...button.children].filter(
+        (child) => child.getClientRects().length > 0
+      ) as HTMLElement[]
+      const others = shown
+        .filter((child) => child !== words)
+        .reduce((sum, child) => sum + child.getBoundingClientRect().width, 0)
+      const room =
+        button.clientWidth -
+        parseFloat(style.paddingInlineStart) -
+        parseFloat(style.paddingInlineEnd) -
+        others -
+        parseFloat(style.columnGap) * (shown.length - 1)
+      return {
+        cut:
+          words.scrollWidth > words.clientWidth ||
+          words.scrollHeight > words.clientHeight,
+        spare: room - words.getBoundingClientRect().width,
+      }
+    })
+    if (words.cut) expect(words.spare).toBeLessThanOrEqual(1)
+  })
+
+for (const [phone, width, height] of [
+  ['a 390-point phone', 426, 196],
+  ['a 320-point phone', 334, 188],
+] as const)
+  test(`at 200% page zoom on its side, ${phone}: the dock stays in rows, the testnet line on one line and clear of the control`, async ({
+    page,
+  }) => {
+    test.skip(!touch(page), 'Phone sizes on the touch projects')
+    // Too narrow for the side-by-side dock: its lines would get no room.
+    await page.setViewportSize({ width, height })
+    await open(page)
+    await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+    const testnet = page.locator('.qt-read__dock .qt-read__testnet-first')
+    const { box: control, dock } = await dockBoxes(
+      page,
+      page.locator('.qt-read__dock-row')
+    )
+    const line = (await testnet.boundingBox())!
+    const lineHeight = await testnet.evaluate((node) =>
+      parseFloat(getComputedStyle(node).lineHeight)
+    )
+    expect(line.height).toBeLessThan(lineHeight * 1.5)
+    expect(line.y + line.height).toBeLessThanOrEqual(control.y)
+    const balance = (await page.locator('.qt-read__row-one').boundingBox())!
+    expect(control.y).toBeGreaterThanOrEqual(balance.y + balance.height)
+    expect(dock.x + dock.width).toBeLessThanOrEqual(width + 0.5)
   })
 
 test('a long web address never widens the page, and an Arabic paragraph runs right to left', async ({
