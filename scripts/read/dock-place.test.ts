@@ -86,7 +86,8 @@ const row = (phone: string, zoom: number, posture: Row['posture']) =>
   DEVICE_MEASURED.find(
     (r) => r.phone === phone && r.zoom === zoom && r.posture === posture
   )!
-const name = (r: Row) => `${r.phone}, ${r.posture} at ${Math.round(r.zoom * 100)}%`
+const name = (r: Row) =>
+  `${r.phone}, ${r.posture} at ${Math.round(r.zoom * 100)}%`
 
 let current: View = { width: 800, small: 400, large: 400, zoom: 1 }
 /** The dock's height pinned, and in the flow (the same unless a case says). */
@@ -229,12 +230,13 @@ function resizeEvents() {
 
 /** A new view (a rotation, a page zoom, a resized browser), with the dock
  * at its height there. */
-function show(
-  view: View,
-  bars: 'shown' | 'hidden' = 'shown',
-  height?: number
-) {
-  current = { width: view.width, small: view.small, large: view.large, zoom: view.zoom }
+function show(view: View, bars: 'shown' | 'hidden' = 'shown', height?: number) {
+  current = {
+    width: view.width,
+    small: view.small,
+    large: view.large,
+    zoom: view.zoom,
+  }
   visible.width = view.width
   visible.scale = view.zoom
   visible.height = bars === 'shown' ? view.small : view.large
@@ -294,9 +296,17 @@ describe('iOS Safari Page Zoom, device-measured', () => {
   // whatever came before: a fresh load, a rotation from the other posture,
   // or a zoom step from the next zoom.
   for (const r of DEVICE_MEASURED) {
-    const other = row(r.phone, r.zoom, r.posture === 'upright' ? 'on its side' : 'upright')
+    const other = row(
+      r.phone,
+      r.zoom,
+      r.posture === 'upright' ? 'on its side' : 'upright'
+    )
     const zooms = [1, 1.15, 1.25, 1.5, 1.75, 2]
-    const next = row(r.phone, zooms[zooms.indexOf(r.zoom) + 1] ?? 1.75, r.posture)
+    const next = row(
+      r.phone,
+      zooms[zooms.indexOf(r.zoom) + 1] ?? 1.75,
+      r.posture
+    )
     it(`${name(r)}: the same after a rotation, a zoom step or bars hidden first`, () => {
       vi.useFakeTimers()
       const placed: boolean[] = []
