@@ -17,8 +17,13 @@
     min-width: 0;
     min-height: 100dvh;
     /* Room for the floating bar and its paper fade, the home indicator
-     * and a host toolbar: the last line clears the fade. */
-    padding-block-end: calc(var(--qt-nav-ground) + var(--qt-safe-bottom));
+     * and a host toolbar: the last line clears the fade. Zoomed in, the
+     * bar's second and third rows add their measured height
+     * (`--qt-nav-room`, shell/NavBar.tsx). */
+    padding-block-end: calc(
+      var(--qt-nav-ground) + var(--qt-nav-room, var(--qt-nav-h)) -
+        var(--qt-nav-h) + var(--qt-safe-bottom)
+    );
     /* Safe areas are physical (a notch is on a side of the glass). */
     padding-left: max(var(--qt-gutter), var(--qt-safe-left));
     padding-right: max(var(--qt-gutter), var(--qt-safe-right));
@@ -59,7 +64,10 @@
     z-index: var(--qt-z-nav);
     display: flex;
     justify-content: center;
-    min-height: calc(var(--qt-nav-ground) + var(--qt-safe-bottom));
+    min-height: calc(
+      var(--qt-nav-ground) + var(--qt-nav-room, var(--qt-nav-h)) -
+        var(--qt-nav-h) + var(--qt-safe-bottom)
+    );
     align-items: flex-end;
     /* The side room stays 16 px with large text, for the bar's sake. */
     padding: var(--qt-space-8) min(var(--qt-gutter), 16px)

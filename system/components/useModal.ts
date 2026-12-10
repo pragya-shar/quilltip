@@ -136,6 +136,9 @@ export function useModal(
     // The page it opened on: a close after the path changed is on another.
     const openedOn = window.location.pathname
     const wasOpen = dialog.open
+    // Where the page stood before the modal's field took focus: iOS may
+    // scroll the locked page to reveal that field (modalViewport.ts).
+    const pageAt = { x: window.scrollX, y: window.scrollY }
     if (!wasOpen) dialog.showModal()
     // Its own clicks pass during a hold that began before it opened
     // (system/pressGuard.ts).
@@ -185,7 +188,7 @@ export function useModal(
     // the next modal loads it afresh.
     import('./modalViewport').then(
       ({ fitToViewport }) => {
-        if (!gone) unfit = fitToViewport(dialog)
+        if (!gone) unfit = fitToViewport(dialog, pageAt)
       },
       () => {}
     )

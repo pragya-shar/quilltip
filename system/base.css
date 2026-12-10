@@ -27,20 +27,12 @@
     scroll-padding-top: calc(
       var(--qt-safe-top) + var(--qt-space-4) + var(--qt-pushed-header-h, 0px)
     );
+    /* Clear of the phone bar, at its measured height: two or three rows
+     * when zoomed in (shell/NavBar.tsx). */
     scroll-padding-bottom: calc(
-      var(--qt-nav-h) + var(--qt-safe-bottom) + var(--qt-space-8)
+      var(--qt-nav-room, var(--qt-nav-h)) + var(--qt-safe-bottom) +
+        var(--qt-space-8)
     );
-  }
-  /* A phone at 200% zoom: the phone bar takes two rows, about 30 px taller
-   * (shell/shell.css, qt-navbar under 14rem, which is a page under 16rem;
-   * 17rem leaves room for a classic scrollbar): a focused field scrolls
-   * clear of the second row too. */
-  @media (width < 17rem) {
-    html {
-      scroll-padding-bottom: calc(
-        var(--qt-nav-h) + var(--qt-safe-bottom) + var(--qt-space-8) + 32px
-      );
-    }
   }
   body {
     min-height: 100dvh;

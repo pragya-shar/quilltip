@@ -60,10 +60,77 @@ export function fieldOf(control: HTMLElement): HTMLElement {
   return control.closest<HTMLElement>('.qt-field') ?? control
 }
 
-function revealFocused(dialog: HTMLDialogElement) {
+/**
+ * Whether the sheet's body, `room` px tall between the head and the
+ * actions, is too short to show the focused field (`field` px) with a
+ * little room around it. Then the sheet takes the whole visible area and
+ * scrolls as one (`data-whole` on the dialog, overlay.css), head included,
+ * so the field and what acts on it come first.
+ */
+export function needsWholeArea(room: number, field: number, margin = 16) {
+  return room < field + 2 * margin
+}
+
+/**
+ * Whether the sheet cannot hold its parts: zoomed in (Safari's Page Zoom at
+ * 200%), the head and the actions are taller than the panel, so the
+ * actions spill below its surface, or they leave the body less than a few
+ * lines (`lines` px) of what it holds. Then too the sheet scrolls as one.
+ * Heights in px: what the panel and the body hold, and their room. Pure.
+ */
+export function crowded(
+  panel: { content: number; room: number },
+  body: { content: number; room: number },
+  lines = 64
+) {
+  return (
+    panel.content > panel.room + 1 ||
+    body.room < Math.min(body.content, lines) - 1
+  )
+}
+
+function focusedIn(dialog: HTMLDialogElement): HTMLElement | null {
   const field = document.activeElement
-  if (!(field instanceof HTMLElement) || !dialog.contains(field)) return
-  const body = field.closest<HTMLElement>('.qt-modal__body')
+  return field instanceof HTMLElement &&
+    dialog.contains(field) &&
+    field.closest('.qt-modal__body')
+    ? field
+    : null
+}
+
+/** Sets or clears `data-whole` for the current fit: with the keyboard up,
+ * too little room for the focused field; with it down, a crowded sheet.
+ * With the keyboard up the body is short by design (the panel's foot
+ * reaches under the keyboard), so only the field decides. The attribute
+ * comes off first, so the room is measured in the usual layout; a panel
+ * that stays whole keeps where the reader scrolled it, so a field already
+ * in view does not move. */
+function fitWhole(dialog: HTMLDialogElement, keyboard: boolean) {
+  const panel = dialog.querySelector<HTMLElement>('.qt-modal__panel')
+  const body = dialog.querySelector<HTMLElement>('.qt-modal__body')
+  const at = dialog.hasAttribute('data-whole') ? panel?.scrollTop : undefined
+  dialog.removeAttribute('data-whole')
+  if (!panel || !body) return
+  const field = keyboard ? focusedIn(dialog) : null
+  const whole = keyboard
+    ? field !== null &&
+      needsWholeArea(body.clientHeight, fieldOf(field).offsetHeight)
+    : crowded(
+        { content: panel.scrollHeight, room: panel.clientHeight },
+        { content: body.scrollHeight, room: body.clientHeight }
+      )
+  if (whole) {
+    dialog.setAttribute('data-whole', '')
+    if (at !== undefined) panel.scrollTop = at
+  }
+}
+
+function revealFocused(dialog: HTMLDialogElement) {
+  const field = focusedIn(dialog)
+  if (!field) return
+  const body = field.closest<HTMLElement>(
+    dialog.hasAttribute('data-whole') ? '.qt-modal__panel' : '.qt-modal__body'
+  )
   if (!body) return
   const keep = field.closest<HTMLElement>('[data-sheet-keep]')
   body.scrollTop += keepInViewDelta(
@@ -81,10 +148,19 @@ function revealFocused(dialog: HTMLDialogElement) {
  * (overlay.css), so the bars iOS floats over the keyboard show the sheet
  * through them, not the page. The panel itself ends at the visible bottom.
  */
-export function fitToViewport(dialog: HTMLDialogElement): () => void {
+export function fitToViewport(
+  dialog: HTMLDialogElement,
+  pageAt: { x: number; y: number } = { x: window.scrollX, y: window.scrollY }
+): () => void {
   const viewport = window.visualViewport
   const fit = () => {
     if (!viewport) return
+    // The page is locked while a modal is open, yet iOS scrolls it to
+    // reveal a field that takes focus with the keyboard already up. The
+    // visual viewport then sits at the foot of the layout and reports no
+    // keyboard, and the sheet stops short of it. The page goes back.
+    if (window.scrollX !== pageAt.x || window.scrollY !== pageAt.y)
+      window.scrollTo(pageAt.x, pageAt.y)
     const top = Math.round(viewport.offsetTop)
     const height = Math.round(viewport.height)
     const below = keyboardInset(
@@ -101,9 +177,13 @@ export function fitToViewport(dialog: HTMLDialogElement): () => void {
       dialog.style.removeProperty('--qt-modal-below')
       dialog.removeAttribute('data-keyboard')
     }
+    fitWhole(dialog, below > 0)
     revealFocused(dialog)
   }
-  const onFocusIn = () => revealFocused(dialog)
+  const onFocusIn = () => {
+    fitWhole(dialog, dialog.hasAttribute('data-keyboard'))
+    revealFocused(dialog)
+  }
   fit()
   viewport?.addEventListener('resize', fit)
   viewport?.addEventListener('scroll', fit)

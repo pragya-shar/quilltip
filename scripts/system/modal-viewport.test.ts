@@ -1,6 +1,11 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest'
-import { fieldOf, keepInViewDelta } from '@/system/components/modalViewport'
+import {
+  crowded,
+  fieldOf,
+  keepInViewDelta,
+  needsWholeArea,
+} from '@/system/components/modalViewport'
 
 // The sheet's body above a keyboard, and a field with its keep block (the
 // password and both buttons), as client rectangles.
@@ -60,5 +65,53 @@ describe('the field a focused control belongs to', () => {
     const block = { top: 87, bottom: 335, height: 248 }
     // From 16 px above the label: up by 29.
     expect(keepInViewDelta(box, field, block)).toBe(-29)
+  })
+})
+
+describe('when a sheet takes the whole visible area', () => {
+  it('keeps its usual size while its body holds the field with room', () => {
+    // A phone upright, keyboard up: 300 px of body for a 52 px field.
+    expect(needsWholeArea(300, 52)).toBe(false)
+    // Exactly the field and 16 px above and below.
+    expect(needsWholeArea(84, 52)).toBe(false)
+  })
+
+  it('takes the whole area when the body cannot hold the field', () => {
+    // A phone on its side, keyboard up: the head fills the strip.
+    expect(needsWholeArea(0, 52)).toBe(true)
+    expect(needsWholeArea(83, 52)).toBe(true)
+  })
+})
+
+describe('when a sheet cannot hold its parts', () => {
+  it('keeps its usual size when its body scrolls inside', () => {
+    // A phone upright: a long body, 280 px of it in view.
+    expect(
+      crowded({ content: 700, room: 700 }, { content: 900, room: 280 })
+    ).toBe(false)
+    // A short body shown whole.
+    expect(
+      crowded({ content: 300, room: 300 }, { content: 40, room: 40 })
+    ).toBe(false)
+  })
+
+  it('scrolls as one when the actions spill below the panel', () => {
+    // Page Zoom at 200%: the head and the actions are taller than the
+    // panel, and the body has no room at all.
+    expect(
+      crowded({ content: 520, room: 317 }, { content: 120, room: 0 })
+    ).toBe(true)
+  })
+
+  it('scrolls as one when the body shows less than a few lines', () => {
+    expect(
+      crowded({ content: 317, room: 317 }, { content: 120, room: 20 })
+    ).toBe(true)
+  })
+
+  it('allows a pixel of rounding', () => {
+    expect(
+      crowded({ content: 300.6, room: 300 }, { content: 64, room: 63.2 })
+    ).toBe(false)
   })
 })
