@@ -445,7 +445,19 @@ async function signedOutPublish(page: Page, title: string, handle: string) {
   await page.keyboard.type('Written signed out. Published with a passkey.')
   await page.getByRole('button', { name: 'Publish' }).click()
   const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
-  await sheet.getByLabel('Name').fill('Ines Duarte')
+  // The sheet opens on its form, or its load boundary says it did not (a
+  // read that failed, as a backend that timed a query out): that fails
+  // here, with its kind, and not as a wait on a field that never comes.
+  const name = sheet.getByLabel('Name')
+  const failed = sheet.locator('[data-error]')
+  await expect(name.or(failed).first()).toBeVisible()
+  expect(
+    await failed.evaluateAll((nodes) =>
+      nodes.map((node) => node.getAttribute('data-error'))
+    ),
+    'the Publish sheet did not load'
+  ).toEqual([])
+  await name.fill('Ines Duarte')
   await sheet.getByLabel('Your link').fill(handle)
   await expect(sheet.getByText('That link is free.')).toBeVisible()
   const primary = sheet.getByRole('button', {

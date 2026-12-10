@@ -42,6 +42,9 @@ vi.mock('convex/react', async () => {
     }
   }
   return {
+    // Signed in: the Tips step comes after publishing (the account's own
+    // reads go out only with a session).
+    useConvexAuth: () => ({ isLoading: false, isAuthenticated: true }),
     useConvex: () => ({}),
     useMutation: () => async () => false,
     useQuery: (ref: never, args?: unknown) => {

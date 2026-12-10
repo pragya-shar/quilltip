@@ -21,6 +21,9 @@ vi.mock('convex/react', async () => {
   const { getFunctionName } = await import('convex/server')
   return {
     useConvex: () => ({ query: async () => null }),
+    // Signed in, as the account below answers (usePublish reads it only
+    // with a session).
+    useConvexAuth: () => ({ isLoading: false, isAuthenticated: true }),
     // Read-without-throwing queries (the passkey tips availability): none.
     useQuery_experimental: () => ({
       status: 'error',

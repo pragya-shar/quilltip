@@ -2109,6 +2109,35 @@ test.describe('publishing', () => {
     await expect(status(page)).toHaveText('Saved')
   }
 
+  test('a read of the sheet that fails: the writer is told, with Try again and Close, and Try again opens the sheet', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    // One of the sheet's own reads fails (as a backend that timed a query
+    // out): the sheet's body throws into its load boundary.
+    await control('/__fail?name=publishing:registrationState&on=1')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    const failed = sheet.locator('[data-error]')
+    await expect(failed).toHaveAttribute('data-error', /^threw:/)
+    await expect(failed).toContainText('This part stopped working')
+    await expect(
+      failed.getByRole('button', { name: 'Try again' })
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Close' })).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toHaveCount(0)
+    // The account answers again: Try again opens the sheet, ready to publish.
+    await control('/__fail?name=publishing:registrationState&on=0')
+    await failed.getByRole('button', { name: 'Try again' }).click()
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible()
+    await expect(sheet.locator('[data-error]')).toHaveCount(0)
+    await expect(sheet.getByLabel('The line card')).toContainText(
+      'It was a good shelf.'
+    )
+  })
+
   test('on a phone, a newcomer goes from the empty desk to a published article and never meets a wallet', async ({
     context,
     page,
@@ -3826,10 +3855,30 @@ test.describe('a newcomer publishes with one press', () => {
   }
   const publishes = async () =>
     (await account()).calls.filter((c) => c.name === 'write:publish').length
+  /** How often this page read a query from the fixture account, by name. */
+  function readsOf(page: Page) {
+    const reads: string[] = []
+    page.on('request', (request) => {
+      if (!request.url().endsWith('/api/call')) return
+      const sent = request.postDataJSON() as {
+        kind?: string
+        name?: string
+      } | null
+      if (sent?.kind === 'query' && sent.name) reads.push(sent.name)
+    })
+    return (name: string) => reads.filter((n) => n === name).length
+  }
+  /** The account's own queries: its user, its wallet link, its passkey. */
+  const OWN_READS = [
+    'users:getCurrentUser',
+    'walletLink:getMyWalletLink',
+    'passkeys:myPasskey',
+  ]
 
   test('from signed out: name and link, one press, an account made, Published', async ({
     page,
   }) => {
+    const reads = readsOf(page)
     const sheet = await signedOutSheet(page)
     // Signed out, the link follows the name and the site checks it;
     // Publish waits for a name.
@@ -3839,6 +3888,11 @@ test.describe('a newcomer publishes with one press', () => {
     await sheet.getByLabel('Name').fill('Noor Haddad')
     await expect(sheet.getByLabel('Your link')).toHaveValue('noor_haddad')
     await expect(sheet.getByText('That link is free.')).toBeVisible()
+    // Signed out, the sheet reads nothing of an account: there is none to
+    // read, and a read that fails would stop the sheet.
+    expect(OWN_READS.map((name) => [name, reads(name)])).toEqual(
+      OWN_READS.map((name) => [name, 0])
+    )
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     // The press goes with the intent: the name and the link.
     expect(
@@ -3867,6 +3921,8 @@ test.describe('a newcomer publishes with one press', () => {
     })
     expect(await publishes()).toBe(1)
     expect((await account()).articles[0]!.published).toBe(true)
+    // Signed up, the sheet reads the account it made.
+    for (const name of OWN_READS) expect(reads(name), name).toBeGreaterThan(0)
     const me = (await users()).find((u) => u._id === 'u5')!
     expect(me.name).toBe('Noor Haddad')
     expect(me.username).toBe('noor_haddad')
