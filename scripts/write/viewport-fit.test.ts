@@ -8,8 +8,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   CARET_GAP_PX,
+  LINES_IN_VIEW,
   caretScroll,
   fitBars,
+  toolbarFits,
   visibleBand,
 } from '@/components/write/editor/viewportFit'
 
@@ -101,6 +103,25 @@ describe('no keyboard: the bars stay where the styles put them', () => {
         layoutBottom: LAYOUT,
       })
     ).toEqual({ shift: 0, lift: 0, keyboard: false })
+  })
+})
+
+describe('the toolbar only where the text keeps two lines', () => {
+  // The top bar 60, the toolbar 56, a line of the text 30.
+  const room = { bar: 60, toolbar: 56, line: 30 }
+  const least = 60 + 56 + LINES_IN_VIEW * 30 + 2 * CARET_GAP_PX
+
+  it('a phone upright with the keyboard up: room for both bars and the text', () => {
+    expect(toolbarFits(VISIBLE, room)).toBe(true)
+  })
+
+  it('a phone on its side with the keyboard up, 118 visible: the toolbar goes', () => {
+    expect(toolbarFits(118, room)).toBe(false)
+  })
+
+  it('exactly the room for two lines keeps it; a pixel less does not', () => {
+    expect(toolbarFits(least, room)).toBe(true)
+    expect(toolbarFits(least - 1, room)).toBe(false)
   })
 })
 
