@@ -3,7 +3,7 @@
  * from a summary row per article (no article bodies), as many pages as the
  * writer asks for. The only place that names them.
  */
-import { api } from '@/convex/_generated/api'
+import { api } from '@/lib/convex/api'
 
 /** The most recently updated first. */
 export const deskDraftsQuery = api.write.deskDrafts
