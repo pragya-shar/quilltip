@@ -191,8 +191,18 @@ async function pressMod(page: Page, key: string) {
  * does: a page selection the editor reads. Not by Mod-A, which WebKit on
  * Linux (Safari's identity, Linux keys) takes as "to the line's start", a
  * pairing no device has.
+ *
+ * It first waits out the check the editor makes 20 ms after it gains focus
+ * (prosemirror-view): a page selection the editor has not read by then is
+ * put back to the editor's own. A test clicks, types and selects by script
+ * within that time, and lost the selection to the caret; a person's
+ * selection comes later, and one made with a pointer the editor reads as
+ * it is made.
  */
-const selectAllWords = (page: Page) => body(page).selectText()
+async function selectAllWords(page: Page) {
+  await body(page).evaluate(() => new Promise((done) => setTimeout(done, 25)))
+  await body(page).selectText()
+}
 const title = (page: Page) => page.getByLabel('Title')
 const status = (page: Page) => page.locator('.qt-write__status-text')
 
@@ -1407,6 +1417,95 @@ test.describe('the editor', () => {
     await page.keyboard.type(' More.')
     await expect(body(page)).toHaveText('A word to link. More.')
     await expect(body(page).locator('a')).toHaveText('A word to link.')
+  })
+
+  // A browser runs waiting input before the page's selectionchange, so on a
+  // busy page a shortcut pressed just after a selection can reach the editor
+  // before the editor has read that selection. Here the selection and the
+  // key are in one task: the key always comes first.
+  const selectThenPress = (page: Page, key: string) =>
+    body(page).evaluate((node, pressed) => {
+      const range = document.createRange()
+      range.selectNodeContents(node.querySelector('p')!)
+      const selection = getSelection()!
+      selection.removeAllRanges()
+      selection.addRange(range)
+      const apple = /Mac|iP(hone|[oa]d)/.test(navigator.platform)
+      node.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: pressed,
+          code: `Key${pressed.toUpperCase()}`,
+          metaKey: apple,
+          ctrlKey: !apple,
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    }, key)
+
+  test('Mod-K before the editor has read the selection still links the selected words', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Links')
+    await typeInBody(page, 'A word to link.')
+    await selectThenPress(page, 'k')
+    const sheet = page.getByRole('dialog', { name: 'Add a link' })
+    await expect(sheet).toBeVisible()
+    await sheet.getByLabel('Link address').fill('example.com')
+    await sheet.getByRole('button', { name: 'Add link' }).click()
+    await expect(body(page)).toHaveText('A word to link.')
+    await expect(body(page).locator('a')).toHaveText('A word to link.')
+  })
+
+  test('Mod-B before the editor has read the selection bolds the selected words', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Bold')
+    await typeInBody(page, 'A word to bold.')
+    await selectThenPress(page, 'b')
+    await expect(body(page).locator('strong')).toHaveText('A word to bold.')
+  })
+
+  test('Mod-B pressed as focus comes back to the text bolds the words selected before', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Bold')
+    await typeInBody(page, 'A word to bold.')
+    // Select "word" and let the editor read it (after its check 20 ms after
+    // focus, as in selectAllWords).
+    await body(page).evaluate(() => new Promise((done) => setTimeout(done, 25)))
+    await body(page).evaluate((node) => {
+      const text = node.querySelector('p')!.firstChild!
+      const range = document.createRange()
+      range.setStart(text, 2)
+      range.setEnd(text, 6)
+      getSelection()!.removeAllRanges()
+      getSelection()!.addRange(range)
+    })
+    await body(page).evaluate(() => new Promise((done) => setTimeout(done, 50)))
+    await title(page).focus()
+    // Focus comes back by keys (as a Tab does): the browser puts the caret at
+    // the start of the text, and the key comes in the same task, before the
+    // editor puts its own selection back.
+    await body(page).evaluate((node) => {
+      node.focus()
+      const apple = /Mac|iP(hone|[oa]d)/.test(navigator.platform)
+      node.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'b',
+          code: 'KeyB',
+          metaKey: apple,
+          ctrlKey: !apple,
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    })
+    await expect(body(page).locator('strong')).toHaveText('word')
+    await expect(body(page)).toHaveText('A word to bold.')
   })
 
   test('Change the link: the whole link changes from a caret inside it', async ({
