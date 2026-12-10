@@ -29,7 +29,7 @@ vi.mock('@/lib/stellar/v2/tab/session-key', () => ({
 vi.mock('@/lib/stellar/v2/tab/idb', () => ({ openTabDb: async () => ({}) }))
 
 import { LiveTip, type LiveTipValue } from '@/components/read/LiveTip'
-import { TAP_WAIT_MS } from '@/lib/payments/store'
+import { KIND_WAIT_MS } from '@/components/read/practicePress'
 
 const ARTICLE = {
   id: 'a',
@@ -124,7 +124,7 @@ describe("the bar's key check always answers", () => {
 })
 
 describe("the account's kind with no answer", () => {
-  it('an empty busy line within a press’s own wait, then plainly not available; the kind once known takes over', async () => {
+  it('an empty busy line while the profile is only slow, then plainly not available; the kind once known takes over', async () => {
     vi.useFakeTimers()
     try {
       state.balance = {
@@ -136,14 +136,25 @@ describe("the account's kind with no answer", () => {
       await mount()
       const PRESS = { cents: 100, display: '$1.00' }
       const waiting = last().devicePress?.(PRESS)
+      // A slow profile on a phone network: still the busy line at 10 s.
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(TAP_WAIT_MS)
+        await vi.advanceTimersByTimeAsync(10_000)
+      })
+      const slow = last().devicePress?.(PRESS)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(KIND_WAIT_MS - 10_000)
       })
       const late = last().devicePress?.(PRESS)
       state.passkey = false
       await mount()
-      expect({ waiting, late, known: last().devicePress?.(PRESS) }).toEqual({
+      expect({
+        waiting,
+        slow,
+        late,
+        known: last().devicePress?.(PRESS),
+      }).toEqual({
         waiting: '',
+        slow: '',
         late: 'Tipping is not available now',
         known: null,
       })

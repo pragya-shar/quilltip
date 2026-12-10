@@ -7,7 +7,6 @@ import {
   type ReactNode,
 } from 'react'
 import type { SignInIntent } from '@/lib/auth/intent'
-import { paymentsStore } from '@/lib/payments/store'
 import type { Money } from '@/lib/payments/types'
 import { holdPressedLook } from '@/shell/sheets/pressedOpener'
 import type { FirstTipState } from '@/shell/firstTipState'
@@ -74,7 +73,8 @@ export type FirstTipBar = {
      * practice money covers the press and this phone has no key for it:
      * no sheet, its key step, then this tip (`pressHere`), only for the
      * reader at the press (the signed-in pair then); `toSignIn` answers when
-     * the code does not load, or another reader is signed in by then. */
+     * the code does not load, or another reader is signed in by the time
+     * the step would start. */
     signedIn?: boolean | { pair: string | null }
   ) => boolean
   /** In the control's place while the account opens, and while the ready
@@ -213,21 +213,22 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
       load()
         .then(([bar, p]) => {
           if (answered) return
-          // Another reader signed in here while the code loaded: nothing
-          // starts for them, and the bar says nothing was sent.
-          const here = typeof signedIn == 'object'
-          paymentsStore.readSession()
-          if (here && paymentsStore.get().session !== signedIn.pair)
-            return answer(false)
           p.pressedOn(passage)
-          // `here`: taken, whatever the step answers (`pressHere`).
-          const opened = here
-            ? p.pressHere(() => bar.tipFromPracticeHere(intent))
-            : bar.openFirstTip(intent, {
-                anchor: passage?.anchor ?? null,
-                articleTitle: title,
-                ...(signedIn ? { signedIn: true } : {}),
-              })
+          // `here`: taken, whatever the step answers (`pressHere`), and
+          // started only for the reader at the tap: another one signed in
+          // by then starts nothing, and the bar says nothing was sent.
+          const opened =
+            typeof signedIn == 'object'
+              ? p.pressHere(
+                  signedIn.pair,
+                  (reader) => bar.tipFromPracticeHere(intent, reader),
+                  toSignIn
+                )
+              : bar.openFirstTip(intent, {
+                  anchor: passage?.anchor ?? null,
+                  articleTitle: title,
+                  ...(signedIn ? { signedIn: true } : {}),
+                })
           if (opened) setParts(() => p)
           answer(opened)
         })
