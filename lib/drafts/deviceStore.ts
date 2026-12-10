@@ -63,16 +63,29 @@ export type DeviceStore = {
   /**
    * Keeps `copy`, a draft's words beside another version of that draft, in
    * one transaction, and returns the record that holds them (null: not
-   * stored). It never replaces a record:
+   * stored):
+   * - nothing is kept when `how.wanted`, asked inside the transaction, says
+   *   the copy is no longer wanted;
    * - a copy that holds the same words already (same owner, same title,
    *   whether or not the account has it) is returned, and nothing is
    *   written;
+   * - else a record `how.onto` picks (a kept copy of a version these words
+   *   were built on, unchanged since) takes them as its next revision;
    * - else `copy` is stored under its own id if that id is free, and under a
    *   new id if a record holds it (a copy the writer has changed since).
    * `from`: the draft the copy is made from, never taken for it (a copy of
    * a kept copy has the same title).
    */
-  keep(copy: DraftRecord, from?: string): Promise<DraftRecord | null>
+  keep(
+    copy: DraftRecord,
+    from?: string,
+    how?: KeepHow
+  ): Promise<DraftRecord | null>
+}
+
+export type KeepHow = {
+  onto?: (record: DraftRecord) => boolean
+  wanted?: () => boolean
 }
 
 /** Whether `record` holds the same words as `copy`, as its kept copy. A
@@ -317,16 +330,37 @@ function indexedDbStore(db: IDBDatabase): DeviceStore {
         return false
       }
     },
-    async keep(copy, from) {
+    async keep(copy, from, how) {
       try {
         const { t, store } = tx('readwrite')
         const finished = done(t)
         const values = await request(store.getAll())
+        if (how?.wanted && !how.wanted()) {
+          await finished
+          return null
+        }
         const records = values
           .map(parseRecord)
           .filter((r): r is DraftRecord => r !== null)
         let kept =
           records.find((r) => r.localId !== from && sameKept(r, copy)) ?? null
+        const onto = how?.onto
+        const base =
+          kept || !onto
+            ? null
+            : (records.find((r) => r.localId !== from && onto(r)) ?? null)
+        if (base) {
+          // Built on that copy's words: its next revision, which names it.
+          kept = {
+            ...base,
+            title: copy.title,
+            doc: copy.doc,
+            rev: base.rev + 1,
+            savedAt: copy.savedAt,
+            lineage: extendLineage(base.lineage, [revEntry(base)]),
+          }
+          store.put(kept)
+        }
         if (!kept) {
           const taken = records.some((r) => r.localId === copy.localId)
           kept = taken ? { ...copy, localId: newLocalId() } : copy
@@ -490,9 +524,10 @@ function emergencyStore(storage: Storage | null): DeviceStore {
       clearEmergency(undefined, storage)
       return true
     },
-    async keep(copy, from) {
+    async keep(copy, from, how) {
       // One slot, and it is never written over: the copy goes in only when
       // the slot is empty.
+      if (how?.wanted && !how.wanted()) return null
       const held = await read()
       if (held)
         return held.localId !== from && sameKept(held, copy) ? held : null
@@ -565,8 +600,12 @@ export async function recoverEmergency(
   if (!held) return
   const words = fingerprint(held.title, held.doc)
   // A write that meets a newer revision looks again (another page wrote).
+  // Recovery acts on the version it read only while the slot still holds
+  // it: gone or replaced, the page that put it there has stored or kept
+  // these words, or words built on them, since.
   for (let round = 0; round < 3; round++) {
     const stored = await store.get(held.localId)
+    if (!slotHolds(held, storage)) return
     if (!stored) {
       const result = await store.write(held, null)
       if (result.ok) return clearEmergencyIf(held, storage)
@@ -574,8 +613,13 @@ export async function recoverEmergency(
       continue
     }
     const same = fingerprint(stored.title, stored.doc) === words
+    // The store has the slot's words: the stored record is the slot's
+    // version, has its words, or was built on it (it names it: newer words
+    // of the same editor). The slot goes.
     if (holdsVersion(stored, held) || (same && held.rev <= stored.rev))
       return clearEmergencyIf(held, storage)
+    // The slot was built on the stored version (it names it, sent or
+    // stored): those words are older, and the slot's go in the draft.
     if (held.rev > stored.rev && holdsVersion(held, stored)) {
       const result = await store.write(held, stored.rev)
       if (result.ok) return clearEmergencyIf(held, storage)
@@ -588,7 +632,25 @@ export async function recoverEmergency(
   // Another tab's version: both are kept, the slot's words as a copy,
   // once (the editor that left them, or another page, may have kept them
   // already). A copy the writer deletes later stays deleted.
-  if (await store.keep(keptCopy(held))) clearEmergencyIf(held, storage)
+  const kept = await store.keep(keptCopy(held), undefined, {
+    wanted: () => slotHolds(held, storage),
+  })
+  if (kept) clearEmergencyIf(held, storage)
+}
+
+/** Whether the slot holds this very version of the draft (its revision
+ * and words). */
+function slotHolds(
+  version: DraftRecord,
+  storage: Storage | null | undefined
+): boolean {
+  const held = readEmergency(storage)
+  return (
+    !!held &&
+    held.localId === version.localId &&
+    held.rev === version.rev &&
+    revEntry(held) === revEntry(version)
+  )
 }
 
 /** Clears the slot while it holds this very version of the draft (its
@@ -597,14 +659,7 @@ export function clearEmergencyIf(
   version: DraftRecord,
   storage: Storage | null | undefined = safeLocalStorage()
 ): void {
-  const held = readEmergency(storage)
-  if (
-    held &&
-    held.localId === version.localId &&
-    held.rev === version.rev &&
-    revEntry(held) === revEntry(version)
-  )
-    clearEmergency(version.localId, storage)
+  if (slotHolds(version, storage)) clearEmergency(version.localId, storage)
 }
 
 /** Clears the slot when it holds draft `localId` with these words

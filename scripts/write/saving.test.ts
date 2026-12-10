@@ -18,7 +18,14 @@ import {
   recoverEmergency,
   type DeviceStore,
 } from '../../lib/drafts/deviceStore'
-import { EMERGENCY_KEY, fingerprint, newLocalId } from '../../lib/drafts/record'
+import {
+  EMERGENCY_KEY,
+  MAX_LINEAGE,
+  extendLineage,
+  fingerprint,
+  newLocalId,
+  revEntry,
+} from '../../lib/drafts/record'
 import { FakeAccount, MemoryStorage, doc, freshStore } from './helpers'
 
 /** Lets IndexedDB (which runs on real macrotasks) finish its work. */
@@ -1315,5 +1322,264 @@ describe('another tab’s version in the slot, and a kept copy the account has',
     a.change({ doc: doc('A one two') })
     await tick(DEVICE_SLOW_MS)
     expect(wordsOf(readEmergency(s.storage)!)).toBe('A one two')
+  })
+})
+
+describe('a device write sent but not answered when the page leaves', () => {
+  // A name in a lineage says only that later words were built on that
+  // version: it proves which version is older, never that a version was
+  // stored. The slot is dropped only for a stored record that is its
+  // version, has its words, or was built on it.
+  const wordsOf = (r: { doc: JSONContent }) => documentWords(r.doc)
+  const signedOut = { account: null, userId: null }
+  const never = () => new Promise<never>(() => {})
+
+  /** Revision 1 is stored; revision 2 is sent to the device, where `write`
+   * decides what happens to it; revision 3 is typed; the page leaves and
+   * is gone (it hears no answer). */
+  async function leaveWithWriteSent(s: Setup, write: DeviceStore['write']) {
+    const session = await newDraft(s, signedOut)
+    session.change({ title: 'Sent', doc: doc('one') })
+    await tick(0)
+    const stored = (await s.store.get(session.localId))!
+    expect(stored.rev).toBe(1)
+    s.store.write = write
+    session.change({ doc: doc('one two') })
+    await tick(0)
+    session.change({ doc: doc('one two three') })
+    expect(session.pageHidden()).toBe(true)
+    return { session, stored }
+  }
+
+  it('the write lands: recovery puts the slot’s words in the draft itself, no copy', async () => {
+    const s = await setup()
+    const base = s.store.write.bind(s.store)
+    await leaveWithWriteSent(s, async (record, expected) => {
+      await base(record, expected)
+      return never()
+    })
+    expect((await s.store.list()).map(wordsOf)).toEqual(['one two'])
+    // The next page loads.
+    await recoverEmergency({ ...s.store, write: base }, s.storage)
+    const records = await s.store.list()
+    expect(records.map(wordsOf)).toEqual(['one two three'])
+    expect(records[0]!.rev).toBe(3)
+    expect(readEmergency(s.storage)).toBeNull()
+  })
+
+  it('the write never lands, or lands after recovery: the slot’s words go in the draft, nothing is dropped', async () => {
+    const s = await setup()
+    const base = s.store.write.bind(s.store)
+    let release!: () => void
+    const late = new Promise<void>((done) => (release = done))
+    let landed: Awaited<ReturnType<DeviceStore['write']>> | null = null
+    await leaveWithWriteSent(s, async (record, expected) => {
+      await late
+      landed = await base(record, expected)
+      return never()
+    })
+    await recoverEmergency({ ...s.store, write: base }, s.storage)
+    expect((await s.store.list()).map(wordsOf)).toEqual(['one two three'])
+    expect(readEmergency(s.storage)).toBeNull()
+    // The left page's write lands now: it meets the newer revision.
+    release()
+    await tick(0)
+    expect(landed).toMatchObject({ ok: false, reason: 'conflict' })
+    const records = await s.store.list()
+    expect(records.map(wordsOf)).toEqual(['one two three'])
+    expect(records[0]!.rev).toBe(3)
+  })
+
+  it('the write is refused: the slot’s words go in the draft, nothing is dropped', async () => {
+    const s = await setup()
+    const base = s.store.write.bind(s.store)
+    await leaveWithWriteSent(s, async () => ({
+      ok: false,
+      reason: 'failed',
+      error: new Error('quota'),
+    }))
+    await recoverEmergency({ ...s.store, write: base }, s.storage)
+    expect((await s.store.list()).map(wordsOf)).toEqual(['one two three'])
+    expect(readEmergency(s.storage)).toBeNull()
+  })
+
+  it('another tab stores other words at the sent revision: the versions differ, so both are kept', async () => {
+    const s = await setup()
+    const base = s.store.write.bind(s.store)
+    let release!: () => void
+    const late = new Promise<void>((done) => (release = done))
+    const { session, stored } = await leaveWithWriteSent(
+      s,
+      async (record, expected) => {
+        await late
+        await base(record, expected)
+        return never()
+      }
+    )
+    // Revision 2 of another tab: the same number, other words. The slot
+    // names revision 2 with this page's words, which is not this version.
+    await base({ ...stored, doc: doc('one other'), rev: 2 }, 1)
+    release()
+    await tick(0)
+    await recoverEmergency({ ...s.store, write: base }, s.storage)
+    const records = await s.store.list()
+    expect(records.map(wordsOf).sort()).toEqual(['one other', 'one two three'])
+    const draft = records.find((r) => r.localId === session.localId)!
+    expect(wordsOf(draft)).toBe('one other')
+    expect(readEmergency(s.storage)).toBeNull()
+  })
+
+  it('the stored version has fallen off the slot’s names: no proof, so a copy is kept and nothing is dropped', async () => {
+    const s = await setup()
+    const localId = newLocalId()
+    const stored = draftRecord(localId, 'one', 1)
+    expect((await s.store.write(stored, null)).ok).toBe(true)
+    let lineage = [revEntry(stored)]
+    for (let rev = 2; rev < 2 + MAX_LINEAGE; rev++)
+      lineage = extendLineage(lineage, [
+        revEntry(draftRecord(localId, `one ${rev}`, rev)),
+      ])
+    expect(lineage).toHaveLength(MAX_LINEAGE)
+    expect(lineage).not.toContain(revEntry(stored))
+    const slot = {
+      ...draftRecord(localId, 'one two', 2 + MAX_LINEAGE),
+      lineage,
+    }
+    expect(emergencyWrite(slot, s.storage)).toBe('written')
+    await recoverEmergency(s.store, s.storage)
+    const records = await s.store.list()
+    expect(records.map(wordsOf).sort()).toEqual(['one', 'one two'])
+    expect(readEmergency(s.storage)).toBeNull()
+  })
+
+  /** A draft an earlier page stored ("one", revision 1, naming nothing),
+   * open in a tab: the version it opens is named by the tab alone. */
+  async function openStored(s: Setup) {
+    const localId = newLocalId()
+    const stored = { ...draftRecord(localId, 'one', 1), ownerId: null }
+    expect((await s.store.write(stored, null)).ok).toBe(true)
+    const session = await DraftSession.open(s.options(signedOut), {
+      kind: 'local',
+      localId,
+    })
+    return { session, stored }
+  }
+
+  for (const write of ['lands', 'never lands', 'lands after recovery'])
+    it(`one tab stalls and dies, its write ${write}: one record, the newest words, no copy`, async () => {
+      const s = await setup()
+      const base = s.store.write.bind(s.store)
+      const { session, stored } = await openStored(s)
+      let release!: () => void
+      const late = new Promise<void>((done) => (release = done))
+      s.store.write = async (record, expected) => {
+        if (write !== 'lands') await late
+        if (write !== 'never lands') await base(record, expected)
+        return never()
+      }
+      session.change({ doc: doc('one two') })
+      await tick(DEVICE_SLOW_MS)
+      session.change({ doc: doc('one two three') })
+      await tick(0)
+      expect(wordsOf(readEmergency(s.storage)!)).toBe('one two three')
+      // The page dies (no answer reaches it); the next page recovers.
+      await recoverEmergency({ ...s.store, write: base }, s.storage)
+      release()
+      await tick(0)
+      const records = await s.store.list()
+      expect(
+        records.map(
+          (r) =>
+            `${r.localId === stored.localId ? 'draft' : 'copy'}|${wordsOf(r)}`
+        )
+      ).toEqual(['draft|one two three'])
+      expect(readEmergency(s.storage)).toBeNull()
+    })
+
+  it('a later slot version not built on the stored one is not opened over it: both are kept', async () => {
+    const s = await setup()
+    const localId = newLocalId()
+    const first = { ...draftRecord(localId, 'one', 1), ownerId: null }
+    expect((await s.store.write(first, null)).ok).toBe(true)
+    // Another tab stores revision 2 with its own words.
+    const other = { ...first, doc: doc('one other'), rev: 2 }
+    expect((await s.store.write(other, 1)).ok).toBe(true)
+    // This browser's slot: revision 3, built on revision 1 only.
+    const slot = {
+      ...first,
+      doc: doc('one two three'),
+      rev: 3,
+      lineage: [revEntry(first)],
+    }
+    expect(emergencyWrite(slot, s.storage)).toBe('written')
+    const session = await DraftSession.open(s.options(signedOut), {
+      kind: 'local',
+      localId,
+    })
+    expect(wordsOf(session.record)).toBe('one other')
+    expect(wordsOf(readEmergency(s.storage)!)).toBe('one two three')
+    await session.close()
+    await recoverEmergency(s.store, s.storage)
+    expect((await s.store.list()).map(wordsOf).sort()).toEqual([
+      'one other',
+      'one two three',
+    ])
+    expect(readEmergency(s.storage)).toBeNull()
+  })
+
+  for (const n of [MAX_LINEAGE, MAX_LINEAGE + 1, 200])
+    it(`${n} slot writes in one stall keep the stored version named: one record, no copy`, async () => {
+      const s = await setup()
+      const base = s.store.write.bind(s.store)
+      const { session, stored } = await openStored(s)
+      s.store.write = never
+      let words = 'one w1'
+      session.change({ doc: doc(words) })
+      await tick(DEVICE_SLOW_MS)
+      // Each change goes to the slot as it is typed.
+      for (let i = 2; i <= n; i++) {
+        words += ` w${i}`
+        session.change({ doc: doc(words) })
+        await tick(0)
+      }
+      const slot = readEmergency(s.storage)!
+      expect(slot.rev).toBe(n + 1)
+      expect(wordsOf(slot)).toBe(words)
+      expect(slot.lineage!.length).toBeLessThanOrEqual(MAX_LINEAGE)
+      expect(slot.lineage).toContain(revEntry(stored))
+      expect(session.pageHidden()).toBe(true)
+      await recoverEmergency({ ...s.store, write: base }, s.storage)
+      const records = await s.store.list()
+      expect(
+        records.map((r) => `${r.localId === stored.localId}|${wordsOf(r)}`)
+      ).toEqual([`true|${words}`])
+      expect(readEmergency(s.storage)).toBeNull()
+    })
+
+  it('200 refused device writes keep the stored version named: one record, no copy', async () => {
+    const s = await setup()
+    const base = s.store.write.bind(s.store)
+    const { session, stored } = await openStored(s)
+    s.store.write = async () => ({
+      ok: false,
+      reason: 'failed',
+      error: new Error('quota'),
+    })
+    let words = 'one'
+    for (let i = 1; i <= 200; i++) {
+      words += ` w${i}`
+      session.change({ doc: doc(words) })
+      await tick(0)
+    }
+    const slot = readEmergency(s.storage)!
+    expect(wordsOf(slot)).toBe(words)
+    expect(slot.lineage).toContain(revEntry(stored))
+    expect(session.pageHidden()).toBe(true)
+    await recoverEmergency({ ...s.store, write: base }, s.storage)
+    const records = await s.store.list()
+    expect(
+      records.map((r) => `${r.localId === stored.localId}|${wordsOf(r)}`)
+    ).toEqual([`true|${words}`])
+    expect(readEmergency(s.storage)).toBeNull()
   })
 })

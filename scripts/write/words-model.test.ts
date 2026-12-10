@@ -15,7 +15,16 @@
  *      they are in no record and not in the slot.
  * At the end, with every page settled, left and loaded again:
  *  (c) the emergency slot is empty, and (a) and (b) hold for every set;
- *  (e) a copy the writer deleted has not come back.
+ *  (e) a copy the writer deleted has not come back;
+ *  (f) a copy is kept only where versions diverged: no two records of one
+ *      writer, whatever their titles, hold words of which one was built on
+ *      the other (one line of versions is never split in two), and no two
+ *      of the account's drafts do;
+ *  (g) with no divergence the draft itself holds the newest words: no
+ *      record holds words the writer typed over.
+ * Words are built on others here when they start with them: each set
+ * adds a word no other set has, so a fork has words of its own on both
+ * sides and (f) holds for it.
  *
  * A failure prints its mode, seed and steps. MODEL_SEED=<n> replays one
  * seed (with MODEL_MODE), MODEL_TRACE=1 prints what each step left and
@@ -99,14 +108,20 @@ function claimsSafe(status: DraftStatus): boolean {
 const COPY_SUFFIX = ' (this device)'
 
 /** One page of the browser. Frozen: in the back-forward cache, so nothing
- * of it runs. Stalled: its store does not answer (another page holds it). */
+ * of it runs. Stalled: its store does not answer (another page holds it).
+ * Slow: its store does the work but answers late, so a page that goes away
+ * meanwhile leaves the work done and never hears of it. */
 type Page = {
   name: string
+  /** Which load of the tab this is: the work of an earlier load, gone
+   * with it, never runs again. */
+  load: number
   store: DeviceStore | null
   session: DraftSession | null
   closing: boolean
   frozen: boolean
   stalled: boolean
+  slow: boolean
   dead: boolean
   later: (() => void)[]
   waiters: (() => void)[]
@@ -118,14 +133,16 @@ type Page = {
   pending: Promise<unknown> | null
 }
 
-function newPage(name: string): Page {
+function newPage(name: string, load = 0): Page {
   return {
     name,
+    load,
     store: null,
     session: null,
     closing: false,
     frozen: false,
     stalled: false,
+    slow: false,
     dead: false,
     later: [],
     waiters: [],
@@ -143,20 +160,23 @@ function wake(page: Page) {
 }
 
 /** Waits while `blocked` holds; never returns for a page that is gone. */
-async function gate(page: Page, blocked: () => boolean) {
-  while (blocked() || page.dead) {
-    if (page.dead) return new Promise<never>(() => {})
+async function gate(page: Page, load: number, blocked: () => boolean) {
+  const gone = () => page.dead || page.load !== load
+  while (blocked() || gone()) {
+    if (gone()) return new Promise<never>(() => {})
     await new Promise<void>((resume) => page.waiters.push(resume))
   }
 }
 
 /** The store as one page sees it: nothing starts while the page is frozen
- * or the store is held, and no answer arrives while the page is frozen. */
+ * or the store is held, and no answer arrives while the page is frozen or
+ * the store is slow. */
 function pageStore(base: DeviceStore, page: Page): DeviceStore {
+  const load = page.load
   const run = async <R>(op: () => Promise<R>): Promise<R> => {
-    await gate(page, () => page.frozen || page.stalled)
+    await gate(page, load, () => page.frozen || page.stalled)
     const result = await op()
-    await gate(page, () => page.frozen)
+    await gate(page, load, () => page.frozen || page.slow)
     return result
   }
   const note = (what: string) => {
@@ -187,12 +207,12 @@ function pageStore(base: DeviceStore, page: Page): DeviceStore {
         note(`remove ${id.slice(-4)} at ${ifRev}`)
         return base.remove(id, ifRev)
       }),
-    keep: (copy, from) =>
+    keep: (copy, from, how) =>
       run(() => {
         note(
           `keep ${copy.localId.slice(-4)} "${copy.title}" (${wordsOf(copy.doc)})`
         )
-        return base.keep(copy, from)
+        return base.keep(copy, from, how)
       }),
   }
 }
@@ -200,11 +220,12 @@ function pageStore(base: DeviceStore, page: Page): DeviceStore {
 /** A page's timers: nothing fires while it is frozen (it fires on thaw). */
 function pageTimers(page: Page): Timers {
   type Handle = { cancelled: boolean; id: unknown }
+  const load = page.load
   return {
     setTimeout: (run, ms) => {
       const handle: Handle = { cancelled: false, id: null }
       handle.id = setTimeout(() => {
-        if (handle.cancelled || page.dead) return
+        if (handle.cancelled || page.dead || page.load !== load) return
         if (page.frozen)
           page.later.push(() => {
             if (!handle.cancelled) run()
@@ -223,14 +244,15 @@ function pageTimers(page: Page): Timers {
 
 /** The account as one page reaches it: no answer while it is frozen. */
 function pageAccount(account: FakeAccount, page: Page): AccountPort {
+  const load = page.load
   const run = async <R>(op: () => Promise<R>): Promise<R> => {
-    await gate(page, () => page.frozen)
+    await gate(page, load, () => page.frozen)
     try {
       const result = await op()
-      await gate(page, () => page.frozen)
+      await gate(page, load, () => page.frozen)
       return result
     } catch (error) {
-      await gate(page, () => page.frozen)
+      await gate(page, load, () => page.frozen)
       throw error
     }
   }
@@ -254,6 +276,8 @@ class World {
   /** The model: every set of words to keep. */
   readonly words = new Set<string>()
   readonly deleted = new Set<string>()
+  /** Words a page replaced by typing on them. */
+  readonly typedOver = new Set<string>()
   readonly steps: string[] = []
   private token = 0
   private drafts = 0
@@ -304,7 +328,10 @@ class World {
 
   /** A fresh page load: the store opens, and moves the slot in. */
   async load(page: Page): Promise<DeviceStore> {
-    Object.assign(page, newPage(page.name))
+    Object.assign(
+      page,
+      newPage(page.name, page.dead ? page.load + 1 : page.load)
+    )
     const raw = await openDeviceStore({
       indexedDB: this.idb,
       storage: this.storage,
@@ -352,6 +379,7 @@ class World {
         : { doc: doc(next) }
     )
     this.words.delete(old)
+    if (old) this.typedOver.add(old)
     this.words.add(next)
     page.leftSafe = null
   }
@@ -359,6 +387,7 @@ class World {
   thaw(page: Page) {
     page.frozen = false
     page.stalled = false
+    page.slow = false
     const later = page.later
     page.later = []
     for (const run of later) run()
@@ -514,6 +543,34 @@ class World {
         records.some((r) => wordsOf(r.doc) === words)
       )
         this.fail(`a copy the writer deleted came back: "${words}"`)
+    // (f)
+    for (const a of records)
+      for (const b of records) {
+        const older = wordsOf(a.doc)
+        if (a === b || !older || a.ownerId !== b.ownerId) continue
+        if (wordsOf(b.doc).startsWith(`${older} `))
+          this.fail(
+            `record ${this.name(b.localId)} "${b.title}" is built on record ${this.name(a.localId)} "${a.title}" ("${older}") and kept beside it`
+          )
+      }
+    const drafts = rows.filter((row) => !row.published)
+    for (const a of drafts)
+      for (const b of drafts) {
+        const older = wordsOf(a.content)
+        if (a === b || !older) continue
+        if (wordsOf(b.content).startsWith(`${older} `))
+          this.fail(
+            `account draft ${b.id} "${b.title}" is built on account draft ${a.id} "${a.title}" ("${older}") and kept beside it`
+          )
+      }
+    // (g)
+    for (const r of records) {
+      const words = wordsOf(r.doc)
+      if (this.typedOver.has(words) && !this.words.has(words))
+        this.fail(
+          `record ${this.name(r.localId)} "${r.title}" holds words the writer typed over: "${words}"`
+        )
+    }
   }
 
   /** Every page settles: frozen ones come back or are dropped, stores
@@ -525,7 +582,7 @@ class World {
       if (page.frozen && page !== this.c && this.rng() < 0.5) {
         this.steps.push(`(rest) ${page.name} is dropped from the cache`)
         this.evict(page)
-      } else if (page.frozen || page.stalled) {
+      } else if (page.frozen || page.stalled || page.slow) {
         this.steps.push(`(rest) ${page.name} comes back`)
         this.thaw(page)
       }
@@ -650,6 +707,40 @@ const STEPS: Step[] = [
     },
   },
   {
+    name: 'slow answers',
+    weight: 1,
+    run: async (w) => {
+      const pages = w.editors.filter(
+        (p) => p.session && live(p) && !p.stalled && !p.slow
+      )
+      if (!pages.length) return null
+      const page = w.pick(pages)
+      page.slow = true
+      await tick(0)
+      return `${page.name}'s store saves but answers late`
+    },
+  },
+  {
+    name: 'navigate away',
+    weight: 1,
+    run: async (w) => {
+      const pages = w.editors.filter((p) => p.session && live(p) && !p.closing)
+      if (!pages.length) return null
+      const page = w.pick(pages)
+      // The writer goes to another page of the site: the editor hides and
+      // is gone. Work its store already took is done; it hears no answer.
+      // Not safe to leave: the leave guard keeps the writer here.
+      if (!page.session!.pageHidden()) {
+        page.leftSafe = false
+        await tick(0)
+        return `${page.name} is left (not safe), the writer stays`
+      }
+      w.evict(page)
+      await tick(0)
+      return `${page.name} navigates away`
+    },
+  },
+  {
     name: 'freeze',
     weight: 2,
     run: async (w) => {
@@ -667,7 +758,7 @@ const STEPS: Step[] = [
     weight: 2,
     run: async (w) => {
       const pages = [w.a, w.b, w.c].filter(
-        (p) => !p.dead && (p.frozen || p.stalled)
+        (p) => !p.dead && (p.frozen || p.stalled || p.slow)
       )
       if (!pages.length) return null
       const page = w.pick(pages)
@@ -682,7 +773,7 @@ const STEPS: Step[] = [
     weight: 2,
     run: async (w) => {
       if (w.c.pending) return null
-      Object.assign(w.c, newPage('C'))
+      Object.assign(w.c, newPage('C', w.c.load + 1))
       const held = w.rng() < 0.5
       w.c.stalled = held
       let done = false
@@ -906,9 +997,10 @@ describe('the writer’s words, against a model of them', () => {
 })
 
 /**
- * Orders that lost or doubled words before the fix each names, kept as
- * fixed cases: each one fails with that fix alone taken out. A case with a
- * `script` gives its steps in order (too rare to be drawn).
+ * Orders that lost, doubled or split words before the fix each names, kept
+ * as fixed cases: each one fails with that fix alone taken out. A case with
+ * a `script` gives its steps in order (rare when drawn); its seed picks only
+ * pages and branches.
  */
 const FIXED: {
   mode: Mode
@@ -918,22 +1010,22 @@ const FIXED: {
 }[] = [
   {
     mode: 'signed-in',
-    seed: 2429,
+    seed: 11610,
     fix: 'a kept copy the account has is the copy a returning tab finds',
   },
   {
     mode: 'signed-out',
-    seed: 2526,
+    seed: 1848,
     fix: 'a higher stored revision with other words keeps the slot’s words',
   },
   {
     mode: 'signed-in',
-    seed: 1852,
+    seed: 605,
     fix: 'a slot write replaces only words it was built on',
   },
   {
-    mode: 'signed-out',
-    seed: 49,
+    mode: 'signed-in',
+    seed: 1038,
     fix: 'a stored write clears only the slot words it holds',
   },
   {
@@ -957,9 +1049,243 @@ const FIXED: {
       'thaw',
     ],
   },
+  {
+    mode: 'signed-out',
+    seed: 0,
+    fix: 'a device write’s version is named when the write is sent',
+    // A device write lands but its answer is late; the page types on and
+    // goes to another page of the site; the next page recovers the slot.
+    script: [
+      'open',
+      'debounced save',
+      'slow answers',
+      'type',
+      'debounced save',
+      'type',
+      'navigate away',
+      'recover',
+    ],
+  },
+  {
+    mode: 'signed-out',
+    seed: 2163,
+    fix: 'a page’s own write goes on top of a stored version its words were built on',
+  },
+  {
+    mode: 'signed-out',
+    seed: 5,
+    fix: 'a page’s own write that meets a stored version built on its words shows it',
+    // A tab leaves, types and stalls; recovery stores its slot; the tab
+    // types on and its first write answers late.
+    script: [
+      'open',
+      'leave',
+      'type',
+      'stalled save',
+      'recover',
+      'type',
+      'debounced save',
+      'open',
+      'type',
+    ],
+  },
+  {
+    mode: 'signed-out',
+    seed: 1697,
+    fix: 'a fork clears an earlier version of its words from the slot',
+  },
+  {
+    mode: 'signed-in',
+    seed: 0,
+    fix: 'a fork goes on top of an unchanged kept copy its words were built on (every fork keeps through keep)',
+    // Two tabs of a sent draft; one types and forks when the account copy
+    // changes elsewhere; the other has taken its words and types on.
+    script: [
+      'open',
+      'debounced save',
+      'account push',
+      'account push',
+      'type',
+      'type',
+      'open',
+      'debounced save',
+      'account pull',
+      'type',
+    ],
+  },
+  {
+    mode: 'signed-in',
+    seed: 6,
+    fix: 'published elsewhere, a page that changed nothing keeps no copy',
+    // A second tab opens the draft and never types; the first types, the
+    // draft is sent and published.
+    script: [
+      'stalled save',
+      'open',
+      'debounced save',
+      'open',
+      'type',
+      'storage refuses',
+      'debounced save',
+      'type',
+      'account push',
+      'recover',
+      'publish',
+    ],
+  },
+  {
+    mode: 'signed-out',
+    seed: 1226,
+    fix: 'a closed editor does not keep again words whose copy was deleted',
+  },
+  {
+    mode: 'signed-in',
+    seed: 1,
+    fix: 'reading the device for an account change keeps words typed meanwhile',
+    script: [
+      'open',
+      'leave',
+      'open',
+      'type',
+      'stalled save',
+      'type',
+      'debounced save',
+      'storage refuses',
+      'recover',
+      'recover',
+    ],
+  },
+  {
+    mode: 'signed-in',
+    seed: 5,
+    fix: 'a first create answered already made does not take its words as sent',
+    script: [
+      'recover',
+      'recover',
+      'open',
+      'type',
+      'open',
+      'account push',
+      'type',
+      'leave',
+      'type',
+      'account pull',
+      'type',
+    ],
+  },
+  {
+    mode: 'signed-in',
+    seed: 7,
+    fix: 'publishing clears only this editor’s versions from the slot',
+    script: [
+      'debounced save',
+      'stalled save',
+      'open',
+      'type',
+      'open',
+      'type',
+      'stalled save',
+      'type',
+      'account push',
+      'publish',
+    ],
+  },
+  {
+    mode: 'signed-in',
+    seed: 2972,
+    fix: 'words typed during a fork are its next version',
+  },
+  {
+    mode: 'signed-in',
+    seed: 783,
+    fix: 'a stored write names the slot versions it was built on',
+  },
+  {
+    mode: 'signed-in',
+    seed: 1668,
+    fix: 'memory names the version just stored',
+  },
+  {
+    mode: 'signed-out',
+    seed: 1518,
+    fix: 'the version a page opens is named',
+  },
+  {
+    mode: 'signed-out',
+    seed: 1349,
+    fix: 'a later slot replaces the stored record only when it names it',
+  },
+  {
+    mode: 'signed-in',
+    seed: 5700,
+    fix: 'an account copy of a version these words were built on is their base, at open',
+  },
+  {
+    mode: 'signed-in',
+    seed: 7874,
+    fix: 'an account copy of a version these words were built on is their base, when it comes',
+  },
+  {
+    mode: 'signed-in',
+    seed: 5128,
+    fix: 'a page with nothing unstored shows a later stored version built on its words',
+  },
+  {
+    mode: 'signed-in',
+    seed: 9273,
+    fix: 'an account copy older than the one the device record heard is not taken',
+  },
+  {
+    mode: 'signed-in',
+    seed: 2185,
+    fix: 'an account copy of a version these words were built on is their base, when a save is refused',
+  },
+  {
+    mode: 'signed-out',
+    seed: 4569,
+    fix: 'recovery keeps a slot version only while the slot holds it',
+  },
+  {
+    mode: 'signed-in',
+    seed: 1,
+    fix: 'a first create answered already made goes on top of the account copy its words were built on',
+    // Two tabs of a new draft send their first create at once: the second
+    // tab typed on the first tab's words, and its create meets the draft
+    // the first one made.
+    script: [
+      'open',
+      'debounced save',
+      'open',
+      'type',
+      'debounced save',
+      'debounced save',
+      'debounced save',
+    ],
+  },
+  {
+    mode: 'signed-in',
+    seed: 2,
+    fix: 'forks run one at a time: words typed while the first stores its copy are not forked again',
+    // The store stalls; the account copy changes elsewhere, and the page
+    // forks while its copy waits for the store; the writer types; the
+    // account copy changes again.
+    script: [
+      'open',
+      'debounced save',
+      'debounced save',
+      'debounced save',
+      'debounced save',
+      'stalled save',
+      'type',
+      'account pull',
+      'type',
+      'account pull',
+      'type',
+    ],
+  },
 ]
 
-describe('orders that lost or doubled words before', () => {
+describe('orders that lost, doubled or split words before', () => {
   for (const { mode, seed, fix, script } of FIXED)
     it(
       `${mode}, seed ${seed}: ${fix}`,

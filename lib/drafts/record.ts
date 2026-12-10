@@ -49,9 +49,9 @@ export type DraftRecord = {
   caret?: DraftCaret
   /** Earlier versions these words were built on (`revEntry`), oldest
    * first, at most `MAX_LINEAGE`: the store adds the version each write
-   * replaces, and a writer adds the versions it put in the emergency slot.
-   * Words that are one of these, or the record's own, are in this record;
-   * any others are not known to be. */
+   * replaces, and a writer adds each version it sends to the device or
+   * puts in the emergency slot. A name says only that these words were
+   * built on that version, never that the version was stored. */
   lineage?: string[]
 }
 
@@ -348,9 +348,11 @@ export function extendLineage(
 
 /**
  * Whether `record` holds the words of `version` (the same draft): they are
- * its own, or an earlier version it names. Only then may a copy of
- * `version` (the emergency slot) be dropped or written over; anything else
- * is another tab's words, kept.
+ * its own (the same revision and words), or `record` was built on them (it
+ * names `version`, revision and words both). Only then may a copy of
+ * `version` (the emergency slot) be dropped for `record`, or written over
+ * it when `version` holds `record`; anything else is another tab's words,
+ * kept. Naming proves which version is older, never that one was stored.
  */
 export function holdsVersion(
   record: DraftRecord,
@@ -366,6 +368,35 @@ export function builtOn(record: DraftRecord, fp: string): boolean {
   return (record.lineage ?? []).some(
     (entry) => entry.slice(entry.indexOf(':') + 1) === fp
   )
+}
+
+/** The latest revision at which `record` names the words `fp` (-1: it
+ * names none). */
+function namedAt(record: DraftRecord, fp: string): number {
+  let at = -1
+  for (const entry of record.lineage ?? []) {
+    const colon = entry.indexOf(':')
+    if (entry.slice(colon + 1) === fp)
+      at = Math.max(at, Number(entry.slice(0, colon)))
+  }
+  return at
+}
+
+/**
+ * Whether the words `fp` are a version `record` was built on that is later
+ * than the account's copy it last heard (its base), or it heard none: an
+ * account copy with those words holds nothing made elsewhere, and the
+ * record's words go on top of it. The base itself, or an earlier text put
+ * back elsewhere, is not: that is a change made elsewhere.
+ */
+export function builtSinceBase(record: DraftRecord, fp: string): boolean {
+  const at = namedAt(record, fp)
+  if (at < 0) return false
+  const base = record.baseFingerprint
+  if (base === null || base === undefined) return true
+  if (base === fp) return false
+  const baseAt = namedAt(record, base)
+  return baseAt >= 0 && at > baseAt
 }
 
 const FORK_SUFFIX = ' (this device)'

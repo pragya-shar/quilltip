@@ -32,6 +32,7 @@ import {
 } from '@/lib/tiptap/sanitizeReadingDoc'
 import {
   clearEmergency,
+  clearEmergencyIf,
   clearEmergencyOf,
   emergencyWrite,
   readEmergency,
@@ -50,6 +51,7 @@ import {
   EMPTY_DOC,
   accountTitle,
   builtOn,
+  builtSinceBase,
   editorTitle,
   extendLineage,
   fingerprint,
@@ -57,6 +59,7 @@ import {
   holdsVersion,
   keptCopyId,
   hasUnsyncedWords,
+  MAX_LINEAGE,
   revEntry,
   isLocalId,
   localIdForServer,
@@ -240,6 +243,27 @@ type Pending = {
   since: number
 }
 
+/** Picks a kept copy of `old` whose words are a version `builtFrom` was
+ * built on, unchanged since (its title is still the copy's). */
+function keptBase(
+  old: DraftRecord,
+  builtFrom: DraftRecord
+): ((record: DraftRecord) => boolean) | undefined {
+  const names = new Set(
+    (builtFrom.lineage ?? []).map((entry) =>
+      entry.slice(entry.indexOf(':') + 1)
+    )
+  )
+  if (!names.size) return undefined
+  const title = forkTitle(old.title)
+  return (r) =>
+    r.localId !== old.localId &&
+    r.ownerId === old.ownerId &&
+    r.title === title &&
+    r.awaitsOwner === undefined &&
+    names.has(fingerprint(old.title, r.doc))
+}
+
 export class DraftSession {
   private readonly store: DeviceStore
   private readonly storage: Storage | null
@@ -325,6 +349,9 @@ export class DraftSession {
   /** The writer's latest change here that the device has not stored yet
    * (0: none). */
   private ownRev = 0
+  /** The writer changed something in this editor (not only versions it
+   * was shown). */
+  private typedHere = false
   /** Revisions up to here were stored by another tab, which sends them. */
   private foreignRev = -1
   /** The emergency slot refused this draft for another draft's words. */
@@ -495,12 +522,19 @@ export class DraftSession {
   }
 
   /** What the device is sent now: memory, naming the versions this page
-   * put in the emergency slot. */
+   * put in the emergency slot. At most half the names are slot versions,
+   * so typing through a long stall never pushes out the newest versions
+   * these words were built on: the record's own names end with the last
+   * version known stored and at most the one write still unanswered (a
+   * refused write's version is named only as a slot version). */
   private snapshot(): DraftRecord {
     return {
       ...this.record,
       savedAt: this.now(),
-      lineage: extendLineage(this.record.lineage, this.slotted),
+      lineage: extendLineage(
+        this.record.lineage,
+        this.slotted.slice(-MAX_LINEAGE / 2)
+      ),
     }
   }
 
@@ -675,6 +709,7 @@ export class DraftSession {
     }
     this.record.rev += 1
     this.ownRev = this.record.rev
+    this.typedHere = true
     this.record.savedAt = this.now()
     this.limitOver = null
     this.failures = 0
@@ -723,6 +758,7 @@ export class DraftSession {
     this.record.shareLine = shareLine
     this.record.rev += 1
     this.ownRev = this.record.rev
+    this.typedHere = true
     this.scheduleDevice()
     // The text did not change: the account is asked for nothing new, and
     // the status comes back to Saved at once.
@@ -738,6 +774,7 @@ export class DraftSession {
     this.record.ownerId = this.userId
     this.record.rev += 1
     this.ownRev = this.record.rev
+    this.typedHere = true
     await this.flushDevice()
     this.onChange()
     await this.push()
@@ -753,6 +790,7 @@ export class DraftSession {
     this.record.doc = this.editorDoc
     this.record.rev += 1
     this.ownRev = this.record.rev
+    this.typedHere = true
     this.onChange()
     await this.flushDevice()
     this.scheduleAccount(0)
@@ -798,7 +836,7 @@ export class DraftSession {
     return run
   }
 
-  private async writeDevice(): Promise<void> {
+  private async writeDevice(tries = 0): Promise<void> {
     // A fork storing its copy decides which draft these words go to.
     if (this.forking) await this.forking.catch(() => {})
     if (this.forgotten) return
@@ -808,6 +846,13 @@ export class DraftSession {
     const snapshot = this.snapshot()
     if (snapshot.rev === 0 && !snapshot.serverId) return
     if (this.storedRev === snapshot.rev && this.safeRev >= snapshot.rev) return
+    // Later words are built on this version whether or not the write lands:
+    // a slot written before it answers (the page hides) names it, so the
+    // store's copy of it is an earlier version of the slot's words. A name
+    // says what words were built on, never that the version was stored.
+    this.record.lineage = extendLineage(this.record.lineage, [
+      revEntry(snapshot),
+    ])
     const slow =
       this.store.kind === 'indexeddb'
         ? this.timers.setTimeout(() => {
@@ -852,15 +897,43 @@ export class DraftSession {
       if (this.store.kind === 'indexeddb')
         clearEmergencyUpTo(this.storage, result.record)
     } else if (result.reason === 'conflict') {
+      // The store holds a version these words were built on (this editor's
+      // own, moved in from the slot by another page, say): they go on top
+      // of it, in this draft.
+      const now = this.snapshot()
+      if (
+        tries < 3 &&
+        result.stored.rev < now.rev &&
+        holdsVersion(now, result.stored)
+      ) {
+        this.storedRev = result.stored.rev
+        return this.writeDevice(tries + 1)
+      }
       // Another tab stored this draft. With nothing of this editor's own
-      // missing from that copy, it is this draft's latest: it is shown.
-      if (this.ownRev === 0 && !this.pending) {
+      // missing from that copy (none typed here, or that copy holds these
+      // words or was built on them), it is this draft's latest: it is
+      // shown. So it is when the editor has closed and another page kept
+      // these words as a copy that the writer has deleted since (words an
+      // open editor still shows are kept again).
+      if (
+        !this.pending &&
+        (this.ownRev === 0 ||
+          holdsVersion(result.stored, now) ||
+          (this.closing !== null && (await this.keptAndDeleted())))
+      ) {
         this.takeStored(result.stored)
         return
       }
       await this.fork('device-changed')
       return
     } else {
+      // Refused, so not stored: the version is named from here on as a
+      // slot version (or not at all), so a run of refused writes never
+      // pushes the stored version out of the names.
+      const sent = revEntry(snapshot)
+      this.record.lineage = (this.record.lineage ?? []).filter(
+        (entry) => entry !== sent
+      )
       const slot = this.toSlot(snapshot)
       if (slot === 'written') this.markSafe(snapshot)
       else {
@@ -1360,9 +1433,10 @@ export class DraftSession {
         this.scheduleAccount(0)
         return
       }
-      if (this.sent.has(fp)) {
+      if (this.sent.has(fp) || builtSinceBase(this.record, fp)) {
         // Another of this device's texts landed first (the desk, another
-        // tab): it is the base, and these words go again on top of it.
+        // tab), or a version these words were built on: it is the base,
+        // and these words go again on top of it.
         this.record.baseFingerprint = fp
         this.record.baseUpdatedAt = row.updatedAt
         await this.store.update(this.record.localId, (r) => ({
@@ -1486,6 +1560,13 @@ export class DraftSession {
       await this.knownRow(row, fp)
       return
     }
+    // A version these words were built on (another tab sent it): nothing
+    // made elsewhere is in it, and these words go on top of it.
+    if (builtSinceBase(this.record, fp)) {
+      await this.knownRow(row, fp)
+      if (this.dirty) this.scheduleAccount(0)
+      return
+    }
     // A change made somewhere else.
     if (this.dirty) {
       await this.fork('account-changed')
@@ -1498,6 +1579,9 @@ export class DraftSession {
       await this.fork('account-changed')
       return
     }
+    // The copy read has heard a later answer than this one, which says
+    // nothing new.
+    if (this.olderThanBase(row)) return
     if (this.ownRow(row, fp)) {
       await this.knownRow(row, fp)
       return
@@ -1541,7 +1625,13 @@ export class DraftSession {
     // A record opened from the account alone (rev 0) holds no words of
     // its own, whatever its synced mark says.
     const unsynced = this.record.rev > 0 && hasUnsyncedWords(this.record)
-    if (this.pending === null && !unsynced) {
+    // Nothing of this page's own is missing from what was published when
+    // it shows a stored version of the draft and changed nothing: the
+    // article was built on that version.
+    if (
+      (this.pending === null && !unsynced) ||
+      (!this.typedHere && this.storedRev === this.record.rev)
+    ) {
       this.locked = true
       this.onChange()
       return
@@ -1648,9 +1738,10 @@ export class DraftSession {
       return
     }
     const fpRecord = fingerprint(this.record.title, this.record.doc)
-    if (fpRecord === fpRow || ours) {
+    if (fpRecord === fpRow || ours || builtSinceBase(this.record, fpRow)) {
       // The account holds this device's words, or the text its changes
-      // started from (then the device's are newer and are sent).
+      // started from, or a later version they were built on (another tab
+      // sent it): then the device's are newer and are sent.
       if (fpRecord === fpRow) this.record.syncedRev = this.record.rev
       this.record.baseFingerprint = fpRow
       this.record.baseUpdatedAt = row.updatedAt
@@ -1732,6 +1823,47 @@ export class DraftSession {
 
   /** Shows the account's newer text; nothing here was unsaved. The editor
    * shows it before anything else happens, so typing goes on top of it. */
+  /** An unchanged kept copy of a version `builtFrom` was built on: a
+   * record of this writer under the copy's title whose words are that
+   * version's (under the title these words have). */
+  /** Whether these very words went to the emergency slot from this page
+   * and another page took them in from there, and no copy of them is
+   * left: the writer deleted it, and they are not kept again. */
+  private async keptAndDeleted(): Promise<boolean> {
+    const entry = revEntry(this.record)
+    if (!this.slotted.includes(entry)) return false
+    const slot = readEmergency(this.storage)
+    if (
+      slot &&
+      slot.localId === this.record.localId &&
+      revEntry(slot) === entry
+    )
+      return false
+    const records = await this.store.list().catch(() => null)
+    if (!records) return false
+    const words = fingerprint(forkTitle(this.record.title), this.record.doc)
+    return !records.some(
+      (r) =>
+        r.localId !== this.record.localId &&
+        r.ownerId === this.record.ownerId &&
+        fingerprint(r.title, r.doc) === words
+    )
+  }
+
+  /** Takes this device's record of the draft when this page has nothing
+   * unstored and that record is a later version built on these words. */
+  private async laterStoredTaken(): Promise<boolean> {
+    const unstored = () =>
+      this.ownRev !== 0 || this.pending !== null || this.storedRev === null
+    if (unstored()) return false
+    const stored = await this.store.get(this.record.localId).catch(() => null)
+    if (unstored() || this.closed || !stored) return false
+    if (stored.rev <= this.record.rev || !holdsVersion(stored, this.record))
+      return false
+    this.takeStored(stored)
+    return true
+  }
+
   private async adopt(row: AccountRow) {
     const fp = fingerprint(row.title, row.content)
     this.sent.clear()
@@ -1815,7 +1947,15 @@ export class DraftSession {
       await this.forking
       return
     }
-    const run = this.forkNow(reason)
+    const run = (async () => {
+      // A page whose words are all stored has nothing of its own to keep
+      // when this device's record of the draft is a later version built
+      // on them (another tab typed on): it shows that version, and that
+      // tab's words meet the account's.
+      if (reason === 'account-changed' && (await this.laterStoredTaken()))
+        return
+      await this.forkNow(reason)
+    })()
     this.forking = run
     try {
       await run
@@ -1828,6 +1968,9 @@ export class DraftSession {
     reason: 'account-changed' | 'device-changed' | 'account-gone' | 'published'
   ) {
     const old = this.record
+    // The versions the copy's words were built on, this page's slot
+    // versions among them.
+    const builtFrom = this.snapshot()
     const kept = reason === 'device-changed'
     // The words this copy takes, as they are now: the writer may type on
     // while it is stored (`change` writes to `old`, see below).
@@ -1856,8 +1999,13 @@ export class DraftSession {
     if (kept || this.store.kind === 'indexeddb') {
       // Kept once: these words kept already (another page moved them in
       // from the slot, or forked them too) are adopted; a copy the writer
-      // has changed is never written over.
-      const held = await this.store.keep(copy, old.localId).catch(() => null)
+      // has changed is never written over. A copy kept already of a version
+      // these words were built on, and unchanged since (another tab forked
+      // those words, or recovery kept them from the slot), takes them as
+      // its next version, not a second copy beside it.
+      const held = await this.store
+        .keep(copy, old.localId, { onto: keptBase(old, builtFrom) })
+        .catch(() => null)
       stored = held !== null
       if (held && held.localId !== copy.localId) {
         this.holdOpen(held.localId)
@@ -1867,6 +2015,11 @@ export class DraftSession {
       // The slot's copy of these words, under the old id, is kept now:
       // left there, recovery would keep it again, after a delete too.
       if (stored) clearEmergencyOf(old.localId, words, this.storage)
+      // So is an earlier version of them there (this page put it there):
+      // the copy holds words built on it.
+      const slot = stored ? readEmergency(this.storage) : null
+      if (slot && slot.localId === old.localId && holdsVersion(builtFrom, slot))
+        clearEmergencyIf(slot, this.storage)
       // Any other reason: this device's copy of the old draft goes once
       // its words are kept, at the revision this editor stored (a later
       // one is another tab's, and stays).
