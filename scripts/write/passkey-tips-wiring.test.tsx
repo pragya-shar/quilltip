@@ -214,8 +214,25 @@ async function inEditor() {
   )
 }
 
-/** Lets the block's own loads (the build's chain, the check) finish. */
-async function settle(times = 20) {
+/**
+ * Lets the block's own loads (the build's chain, the check, and after a
+ * press the code it loads) go on until `ready` holds. A loaded machine can
+ * take far longer than a fixed wait, so the wait is for the state itself;
+ * it fails, naming `what`, past a bound inside the test's own 5 s.
+ */
+async function until(ready: () => boolean, what: string, bound = 4_000) {
+  const end = Date.now() + bound
+  while (!ready()) {
+    if (Date.now() > end) throw new Error(`no ${what} after ${bound} ms`)
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 5))
+    })
+  }
+}
+/** The block is drawn with its button, its own loads done. */
+const offered = () => tipsButton()?.textContent === 'Turn on tips'
+/** A few turns for a check that nothing happens. */
+async function settle(times = 2) {
   for (let i = 0; i < times; i++)
     await act(async () => {
       await new Promise((r) => setTimeout(r, 5))
@@ -259,7 +276,7 @@ describe('mounting the tips block asks for nothing', () => {
   ] as const) {
     it(`in ${where}: no request and no ledger reading until the press`, async () => {
       await mount()
-      await settle()
+      await until(offered, 'Turn on tips button')
       expect(tipsButton()?.textContent).toBe('Turn on tips')
       expect(text()).toContain(PASSKEY_TIPS_WORDS.off)
       // A render, and a second mount, ask for nothing either.
@@ -267,12 +284,14 @@ describe('mounting the tips block asks for nothing', () => {
       await act(async () => root.unmount())
       root = createRoot(host)
       await mount()
+      await until(offered, 'Turn on tips button after a second mount')
       await settle()
       expect(h.prepares).toEqual([])
       expect(h.ledgerReads).toBe(0)
 
       // The press: one request, for the version and Arweave id published.
       await act(async () => tipsButton()!.click())
+      await until(() => h.prepares.length > 0, 'request after the press')
       await settle()
       expect(h.prepares).toHaveLength(1)
       expect(h.prepares[0]).toMatchObject({
@@ -312,6 +331,7 @@ describe('this page cannot sign for the account: not available, nothing asked', 
     it(name, async () => {
       arrange()
       await inPublishSheet()
+      await until(() => text().includes(TIPS_NOT_HERE_STEP), 'closed step')
       await settle()
       expect(text()).toContain(TIPS_NOT_HERE_STEP)
       expect(tipsButton()).toBeUndefined()
@@ -330,6 +350,10 @@ describe('an answer for another article, or by another author', () => {
     it(`${name}: nothing is asked, and no button`, async () => {
       h.row = row
       await inPublishSheet()
+      await until(
+        () => text().includes(PASSKEY_TIPS_WORDS.notChecked),
+        'not-checked words'
+      )
       await settle()
       expect(text()).toContain(PASSKEY_TIPS_WORDS.notChecked)
       expect(tipsButton()).toBeUndefined()
@@ -345,7 +369,7 @@ describe('no answer and no connection', () => {
 
   it('after the press: said plainly past the bound, with no button; back with the connection', async () => {
     await inPublishSheet()
-    await settle()
+    await until(offered, 'Turn on tips button')
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const steps = async (n: number, ms = 5) => {
       for (let i = 0; i < n; i++)
@@ -371,7 +395,7 @@ describe('no answer and no connection', () => {
 
   it('connected, a slow answer is not called a lost connection', async () => {
     await inPublishSheet()
-    await settle()
+    await until(offered, 'Turn on tips button')
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     await act(async () => tipsButton()!.click())
     for (let i = 0; i < 20; i++)
@@ -402,6 +426,7 @@ describe('the connection, read from the client', () => {
         })
       )
     )
+    await until(offered, 'Turn on tips button')
     await settle()
     expect(h.onConnection.size).toBeGreaterThan(0)
     const before = commits
@@ -410,7 +435,7 @@ describe('the connection, read from the client', () => {
     await act(async () => {
       for (let i = 0; i < 50; i++) setConnected(true)
     })
-    await settle(2)
+    await settle()
     expect(commits).toBe(before)
     // The socket going down is one change, drawn once.
     await act(async () => setConnected(false))
