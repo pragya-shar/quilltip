@@ -62,7 +62,9 @@ vi.mock('convex/react', async () => {
     // never asks; were it asked, a pending answer still draws the email
     // sheet, which leads with the passkey only once the switch answers open.
     useQuery_experimental: () => ({ status: 'pending' }),
-    useConvexAuth: () => ({ isLoading: false, isAuthenticated: false }),
+    // The session follows the account above (usePublish reads it only
+    // with a session).
+    useConvexAuth: () => ({ isLoading: false, isAuthenticated: !h.signedOut }),
     useMutation: (ref: never) => {
       const name = getFunctionName(ref)
       return async (args: { handle?: string }) => {
