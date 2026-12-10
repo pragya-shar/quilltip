@@ -18,7 +18,7 @@ import {
   recoverEmergency,
   type DeviceStore,
 } from '../../lib/drafts/deviceStore'
-import { EMERGENCY_KEY, newLocalId } from '../../lib/drafts/record'
+import { EMERGENCY_KEY, fingerprint, newLocalId } from '../../lib/drafts/record'
 import { FakeAccount, MemoryStorage, doc, freshStore } from './helpers'
 
 /** Lets IndexedDB (which runs on real macrotasks) finish its work. */
@@ -1183,4 +1183,137 @@ describe('a forked draft’s words, kept in every order of what can happen', () 
       if (order.some((step) => step !== 'edit' && step !== 'delete'))
         expect(readEmergency(s.storage)).toBeNull()
     })
+})
+
+describe('another tab’s version in the slot, and a kept copy the account has', () => {
+  const COPY = 'Two tabs (this device)'
+  const wordsOf = (r: { doc: JSONContent }) => documentWords(r.doc)
+  /** Tab A types and is left; tab B stores its own revision 2. */
+  async function forked(s: Setup) {
+    const a = await newDraft(s)
+    a.change({ title: 'Two tabs', doc: doc('base') })
+    await tick(2_000)
+    const stored = (await s.store.get(a.localId))!
+    a.change({ doc: doc('tab A words') })
+    expect(a.pageHidden()).toBe(true)
+    await s.store.write({ ...stored, doc: doc('tab B words'), rev: 2 }, 1)
+    return { a, stored }
+  }
+
+  it('signed in: the desk sends the kept copy, then the tab comes back: one copy on the device and one in the account', async () => {
+    const s = await setup()
+    const { stored } = await forked(s)
+    await recoverEmergency(s.store, s.storage)
+    await sendWaitingDrafts({
+      store: s.store,
+      userId: 'u1',
+      account: s.account,
+      readRow: async (id) => s.account.row(id),
+      open: new Set([stored.localId]),
+      storage: s.storage,
+    })
+    const sent = (await s.store.list()).filter((r) => r.title === COPY)
+    expect(sent.map((r) => r.serverId !== null)).toEqual([true])
+    await tick(0)
+    await tick(2_000)
+    await tick(2_000)
+    const copies = (await s.store.list()).filter((r) => r.title === COPY)
+    expect(copies.map(wordsOf)).toEqual(['tab A words'])
+    const rows = [...s.account.rows.values()].filter((r) => r.title === COPY)
+    expect(rows).toHaveLength(1)
+  })
+
+  it('a kept copy the account has, changed on another device and pulled back, is not taken for the old words', async () => {
+    const s = await setup()
+    const { stored } = await forked(s)
+    await recoverEmergency(s.store, s.storage)
+    await sendWaitingDrafts({
+      store: s.store,
+      userId: 'u1',
+      account: s.account,
+      readRow: async (id) => s.account.row(id),
+      open: new Set([stored.localId]),
+      storage: s.storage,
+    })
+    const copy = (await s.store.list()).find((r) => r.title === COPY)!
+    s.account.editElsewhere(copy.serverId!, COPY, doc('changed elsewhere'))
+    const pulled = await DraftSession.open(s.options(), {
+      kind: 'local',
+      localId: copy.localId,
+    })
+    await pulled.applyAccountRow(s.account.row(copy.serverId!))
+    await pulled.close()
+    await tick(0)
+    await tick(2_000)
+    await tick(2_000)
+    const words = (await s.store.list())
+      .filter((r) => r.title === COPY)
+      .map(wordsOf)
+      .sort()
+    expect(words).toEqual(['changed elsewhere', 'tab A words'])
+  })
+
+  it('tab B stores two revisions before any page recovers: tab A’s words are kept beside them', async () => {
+    const s = await setup()
+    const { stored } = await forked(s)
+    await s.store.write({ ...stored, doc: doc('tab B words more'), rev: 3 }, 2)
+    await recoverEmergency(s.store, s.storage)
+    const all = (await s.store.list())
+      .map((r) => `${r.title}|${wordsOf(r)}`)
+      .sort()
+    expect(all).toEqual([`${COPY}|tab A words`, 'Two tabs|tab B words more'])
+    expect(readEmergency(s.storage)).toBeNull()
+  })
+
+  it('recovery clears the slot only while it holds the version read: a newer one written meanwhile stays', async () => {
+    const s = await setup()
+    const id = newLocalId()
+    await s.store.write(draftRecord(id, 'base', 1), null)
+    await s.store.write(draftRecord(id, 'tab B words', 2), 1)
+    const held = draftRecord(id, 'tab A words', 2)
+    emergencyWrite(held, s.storage)
+    const keep = s.store.keep.bind(s.store)
+    s.store.keep = async (copy, from) => {
+      const kept = await keep(copy, from)
+      // The tab that wrote the slot leaves now, with its next revision.
+      expect(
+        emergencyWrite(
+          {
+            ...draftRecord(id, 'tab A newer', 3),
+            // Built on its own version in the slot (`revEntry`).
+            lineage: [`2:${fingerprint(held.title, held.doc)}`],
+          },
+          s.storage
+        )
+      ).toBe('written')
+      return kept
+    }
+    await recoverEmergency(s.store, s.storage)
+    const slot = readEmergency(s.storage)!
+    expect([wordsOf(slot), slot.rev]).toEqual(['tab A newer', 3])
+  })
+
+  it('two tabs of one draft while the store is held: the second never writes over the first one’s words in the slot, and says so', async () => {
+    const s = await setup()
+    const a = await newDraft(s)
+    a.change({ title: 'Two tabs', doc: doc('base') })
+    await tick(2_000)
+    const b = await DraftSession.open(s.options(), {
+      kind: 'local',
+      localId: a.localId,
+    })
+    await tick(0)
+    s.store.write = () => new Promise(() => {})
+    a.change({ doc: doc('A one') })
+    await tick(DEVICE_SLOW_MS)
+    b.change({ doc: doc('B one') })
+    await tick(DEVICE_SLOW_MS)
+    expect(wordsOf(readEmergency(s.storage)!)).toBe('A one')
+    expect(b.status).toEqual({ kind: 'not-saved', oneSlot: true })
+    expect(b.needsLeaveGuard).toBe(true)
+    // Tab A's next words are built on its own: they replace them.
+    a.change({ doc: doc('A one two') })
+    await tick(DEVICE_SLOW_MS)
+    expect(wordsOf(readEmergency(s.storage)!)).toBe('A one two')
+  })
 })

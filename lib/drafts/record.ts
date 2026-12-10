@@ -47,6 +47,12 @@ export type DraftRecord = {
   /** Where the caret was when the writer last left, on this device only
    * (never sent): put back when the draft opens here again. */
   caret?: DraftCaret
+  /** Earlier versions these words were built on (`revEntry`), oldest
+   * first, at most `MAX_LINEAGE`: the store adds the version each write
+   * replaces, and a writer adds the versions it put in the emergency slot.
+   * Words that are one of these, or the record's own, are in this record;
+   * any others are not known to be. */
+  lineage?: string[]
 }
 
 /** A caret place: the position, the top-level block it was in, and the
@@ -236,6 +242,13 @@ export function parseRecord(value: unknown): DraftRecord | null {
   // A caret place that does not read is dropped: it is a convenience.
   const caret = parseCaret(v.caret)
   if (caret) record.caret = caret
+  // A lineage that does not read is dropped: without it nothing is taken
+  // as an earlier version, so words are kept, never lost.
+  if (
+    Array.isArray(v.lineage) &&
+    v.lineage.every((entry) => typeof entry === 'string')
+  )
+    record.lineage = (v.lineage as string[]).slice(-MAX_LINEAGE)
   return record
 }
 
@@ -308,6 +321,51 @@ export function keptCopyId(localId: string, words: string): string {
   const key = `${localId}|${words}`
   const hex = `${hash(`a|${key}`)}${hash(`b|${key}`)}${hash(`c|${key}`)}`
   return `l-${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
+
+/** How many earlier versions a record names (`lineage`). */
+export const MAX_LINEAGE = 64
+
+/** A version of a draft's words: its revision and their fingerprint. */
+export function revEntry(record: {
+  rev: number
+  title: string
+  doc: JSONContent
+}): string {
+  return `${record.rev}:${fingerprint(record.title, record.doc)}`
+}
+
+/** `lineage` with `entries` added at the end, each once, the newest
+ * `MAX_LINEAGE` kept. */
+export function extendLineage(
+  lineage: readonly string[] | undefined,
+  entries: readonly string[]
+): string[] {
+  const out = (lineage ?? []).filter((entry) => !entries.includes(entry))
+  for (const entry of entries) if (!out.includes(entry)) out.push(entry)
+  return out.slice(-MAX_LINEAGE)
+}
+
+/**
+ * Whether `record` holds the words of `version` (the same draft): they are
+ * its own, or an earlier version it names. Only then may a copy of
+ * `version` (the emergency slot) be dropped or written over; anything else
+ * is another tab's words, kept.
+ */
+export function holdsVersion(
+  record: DraftRecord,
+  version: { rev: number; title: string; doc: JSONContent }
+): boolean {
+  const entry = revEntry(version)
+  return revEntry(record) === entry || (record.lineage ?? []).includes(entry)
+}
+
+/** Whether `record`'s words were built on words with fingerprint `fp`
+ * (an earlier version it names). */
+export function builtOn(record: DraftRecord, fp: string): boolean {
+  return (record.lineage ?? []).some(
+    (entry) => entry.slice(entry.indexOf(':') + 1) === fp
+  )
 }
 
 const FORK_SUFFIX = ' (this device)'

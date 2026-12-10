@@ -14,12 +14,15 @@ import {
   DRAFTS_DB_VERSION,
   DRAFTS_STORE,
   EMERGENCY_KEY,
+  extendLineage,
   fingerprint,
   forkTitle,
   hasUnsyncedWords,
+  holdsVersion,
   keptCopyId,
   newLocalId,
   parseRecord,
+  revEntry,
   type DraftRecord,
 } from './record'
 
@@ -61,18 +64,22 @@ export type DeviceStore = {
    * Keeps `copy`, a draft's words beside another version of that draft, in
    * one transaction, and returns the record that holds them (null: not
    * stored). It never replaces a record:
-   * - a copy that holds the same words already (same owner, same title, no
-   *   article) is returned, and nothing is written;
+   * - a copy that holds the same words already (same owner, same title,
+   *   whether or not the account has it) is returned, and nothing is
+   *   written;
    * - else `copy` is stored under its own id if that id is free, and under a
    *   new id if a record holds it (a copy the writer has changed since).
+   * `from`: the draft the copy is made from, never taken for it (a copy of
+   * a kept copy has the same title).
    */
-  keep(copy: DraftRecord): Promise<DraftRecord | null>
+  keep(copy: DraftRecord, from?: string): Promise<DraftRecord | null>
 }
 
-/** Whether `record` holds the same words as `copy`, as its kept copy. */
+/** Whether `record` holds the same words as `copy`, as its kept copy. A
+ * copy the account has (sent from the desk) is the same copy: a published
+ * one is no longer on this device. */
 function sameKept(record: DraftRecord, copy: DraftRecord): boolean {
   return (
-    record.serverId === null &&
     record.ownerId === copy.ownerId &&
     record.title === copy.title &&
     fingerprint(record.title, record.doc) === fingerprint(copy.title, copy.doc)
@@ -92,6 +99,18 @@ function merged(stored: DraftRecord | null, next: DraftRecord): DraftRecord {
   if (!stored) return next
   const out: DraftRecord = {
     ...next,
+    // A new revision is built on the stored one (the write named it), and
+    // on the versions its writer put in the emergency slot since.
+    lineage:
+      next.rev > stored.rev
+        ? extendLineage(stored.lineage, [
+            revEntry(stored),
+            ...(next.lineage ?? []).filter((entry) => {
+              const rev = Number(entry.slice(0, entry.indexOf(':')))
+              return rev > stored.rev && rev < next.rev
+            }),
+          ])
+        : stored.lineage,
     serverId: next.serverId ?? stored.serverId,
     syncedRev:
       stored.syncedRev === null
@@ -298,7 +317,7 @@ function indexedDbStore(db: IDBDatabase): DeviceStore {
         return false
       }
     },
-    async keep(copy) {
+    async keep(copy, from) {
       try {
         const { t, store } = tx('readwrite')
         const finished = done(t)
@@ -306,7 +325,8 @@ function indexedDbStore(db: IDBDatabase): DeviceStore {
         const records = values
           .map(parseRecord)
           .filter((r): r is DraftRecord => r !== null)
-        let kept = records.find((r) => sameKept(r, copy)) ?? null
+        let kept =
+          records.find((r) => r.localId !== from && sameKept(r, copy)) ?? null
         if (!kept) {
           const taken = records.some((r) => r.localId === copy.localId)
           kept = taken ? { ...copy, localId: newLocalId() } : copy
@@ -346,7 +366,13 @@ export function emergencyWrite(
   if (held) {
     if (held.localId !== record.localId && hasUnsyncedWords(held))
       return 'taken'
-    if (held.localId === record.localId && held.rev > record.rev) return 'taken'
+    // The same draft: only words built on the slot's replace them. Another
+    // tab's version of it (each tab counts its own revisions) stays.
+    if (
+      held.localId === record.localId &&
+      (held.rev > record.rev || !holdsVersion(record, held))
+    )
+      return 'taken'
   }
   try {
     storage.setItem(EMERGENCY_KEY, JSON.stringify(record))
@@ -464,11 +490,12 @@ function emergencyStore(storage: Storage | null): DeviceStore {
       clearEmergency(undefined, storage)
       return true
     },
-    async keep(copy) {
+    async keep(copy, from) {
       // One slot, and it is never written over: the copy goes in only when
       // the slot is empty.
       const held = await read()
-      if (held) return sameKept(held, copy) ? held : null
+      if (held)
+        return held.localId !== from && sameKept(held, copy) ? held : null
       return writeEmergency(copy, storage) ? copy : null
     },
   }
@@ -521,8 +548,14 @@ export async function openDeviceStoreFirst(
   return { store, recovered: recoverEmergency(store, storage) }
 }
 
-/** Moves the emergency copy into the store when it is newer; clears it
- * once the store holds that revision or a later one. */
+/**
+ * Moves the emergency copy into the store. The slot is dropped only when
+ * the store already holds its words: the same words, or an earlier version
+ * the stored record names (`holdsVersion`). It is written over the stored
+ * record only when it was built on that record. Anything else is another
+ * tab's version of the draft, and is kept as a copy beside it. The slot is
+ * then cleared only while it still holds the version read here.
+ */
 export async function recoverEmergency(
   store: DeviceStore,
   storage: Storage | null
@@ -530,27 +563,48 @@ export async function recoverEmergency(
   if (store.kind !== 'indexeddb') return
   const held = readEmergency(storage)
   if (!held) return
-  const stored = await store.get(held.localId)
-  const same =
-    stored !== null &&
-    fingerprint(stored.title, stored.doc) === fingerprint(held.title, held.doc)
-  if (stored && (stored.rev > held.rev || (stored.rev === held.rev && same))) {
-    clearEmergency(held.localId, storage)
-    return
+  const words = fingerprint(held.title, held.doc)
+  // A write that meets a newer revision looks again (another page wrote).
+  for (let round = 0; round < 3; round++) {
+    const stored = await store.get(held.localId)
+    if (!stored) {
+      const result = await store.write(held, null)
+      if (result.ok) return clearEmergencyIf(held, storage)
+      if (result.reason === 'failed') return
+      continue
+    }
+    const same = fingerprint(stored.title, stored.doc) === words
+    if (holdsVersion(stored, held) || (same && held.rev <= stored.rev))
+      return clearEmergencyIf(held, storage)
+    if (held.rev > stored.rev && holdsVersion(held, stored)) {
+      const result = await store.write(held, stored.rev)
+      if (result.ok) return clearEmergencyIf(held, storage)
+      if (result.reason === 'failed') return
+      continue
+    }
+    if (same) return clearEmergencyIf(held, storage)
+    break
   }
-  if (stored && stored.rev === held.rev) {
-    // The same revision with other words: two tabs each stored their own
-    // next revision of the draft. Both are kept, as the editor keeps both
-    // when its write meets another tab's: the slot's words as a copy, once.
-    // The editor that left them, or another page, may have kept them
-    // already.
-    // Kept, or kept already: the slot's words are in the store, and a
-    // copy the writer deletes later stays deleted.
-    if (await store.keep(keptCopy(held))) clearEmergency(held.localId, storage)
-    return
-  }
-  const result = await store.write(held, stored?.rev ?? null)
-  if (result.ok) clearEmergency(held.localId, storage)
+  // Another tab's version: both are kept, the slot's words as a copy,
+  // once (the editor that left them, or another page, may have kept them
+  // already). A copy the writer deletes later stays deleted.
+  if (await store.keep(keptCopy(held))) clearEmergencyIf(held, storage)
+}
+
+/** Clears the slot while it holds this very version of the draft (its
+ * revision and words): a version written there since stays. */
+export function clearEmergencyIf(
+  version: DraftRecord,
+  storage: Storage | null | undefined = safeLocalStorage()
+): void {
+  const held = readEmergency(storage)
+  if (
+    held &&
+    held.localId === version.localId &&
+    held.rev === version.rev &&
+    revEntry(held) === revEntry(version)
+  )
+    clearEmergency(version.localId, storage)
 }
 
 /** Clears the slot when it holds draft `localId` with these words
