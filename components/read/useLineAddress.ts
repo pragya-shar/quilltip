@@ -17,9 +17,7 @@ import { SHARE_CODE_WAIT_MS, type ShareLineProps } from './shareLine'
  * answer is null and the sheet says so.
  */
 export function useLineAddress(
-  props: Pick<ShareLineProps, 'articleId' | 'fallbackHref'> & {
-    passage: ShareLineProps['passage'] | null
-  }
+  props: Pick<ShareLineProps, 'articleId' | 'passage' | 'fallbackHref'> | null
 ) {
   const create = useMutation(api.shares.create)
   const [address, setAddress] = useState<string | null>(null)
@@ -33,17 +31,11 @@ export function useLineAddress(
     }
   }, [])
   const make = () => {
-    const { passage } = props
-    const fallback = passage?.anchor
-      ? `${props.fallbackHref}#${passage.anchor}`
-      : props.fallbackHref
-    if (!passage)
-      return Promise.resolve(
-        addressOnThisSite(fallback, window.location.origin)
-      )
+    if (!props) return Promise.resolve(null)
+    const { passage, fallbackHref } = props
     made.current ??= new Promise<string>((resolve) => {
       // The first answer wins: the code, or the fallback after the wait.
-      const timer = setTimeout(() => resolve(fallback), SHARE_CODE_WAIT_MS)
+      const timer = setTimeout(() => resolve(fallbackHref), SHARE_CODE_WAIT_MS)
       const answer = (path: string) => {
         clearTimeout(timer)
         resolve(path)
@@ -55,13 +47,15 @@ export function useLineAddress(
           endOffset: passage.endOffset,
         },
       }).then(
-        ({ code }) => answer(isShareCode(code) ? sharePath(code) : fallback),
-        () => answer(fallback)
+        ({ code }) =>
+          answer(isShareCode(code) ? sharePath(code) : fallbackHref),
+        () => answer(fallbackHref)
       )
     }).then((path) => {
       const origin = window.location.origin
       const answer =
-        addressOnThisSite(path, origin) ?? addressOnThisSite(fallback, origin)
+        addressOnThisSite(path, origin) ??
+        addressOnThisSite(fallbackHref, origin)
       if (mounted.current) {
         if (answer) setAddress(answer)
         else setFailed(true)

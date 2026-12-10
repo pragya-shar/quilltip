@@ -37,16 +37,20 @@ async function portraitFile(url: string): Promise<File | undefined> {
 }
 
 export function ReceiptShare({
-  articleId,
-  fallbackHref,
+  article,
   line,
-  writerName,
-}: Pick<ReceiptProps, 'articleId' | 'fallbackHref' | 'line' | 'writerName'>) {
-  const { make } = useLineAddress({
-    articleId,
-    passage: line,
-    fallbackHref,
-  })
+}: Pick<ReceiptProps, 'article' | 'line'>) {
+  const { make } = useLineAddress(
+    line
+      ? {
+          articleId: article.id,
+          passage: line,
+          fallbackHref: line.anchor
+            ? `${article.href}#${line.anchor}`
+            : article.href,
+        }
+      : null
+  )
   const ready = useRef<{ url: string; file?: File }>(null)
   const pending = useRef(false)
   const mounted = useRef(false)
@@ -66,7 +70,7 @@ export function ReceiptShare({
       else showToast({ title: data.url })
     }
     return shareLink(data.url, {
-      text: line ? shareLineText(line.text, writerName) : undefined,
+      text: line ? shareLineText(line.text, article.writer.name) : undefined,
       file: data.file,
       copiedTitle: LINK_COPIED,
       onShareRefused: refused,
@@ -80,7 +84,7 @@ export function ReceiptShare({
     if (pending.current) return
     setAgain(false)
     if (!line) {
-      const url = addressOnThisSite(fallbackHref, window.location.origin)
+      const url = addressOnThisSite(article.href, window.location.origin)
       if (url) {
         pending.current = true
         void shareAt({ url }, false)

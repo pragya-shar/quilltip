@@ -27,14 +27,15 @@ export default function Receipt({
   const cents = props.amount.cents
   const writerCents = writerShareCents(cents)
   const quilltipCents = roundCents(cents - writerCents)
-  const writer = firstName(props.writerName) || props.writerName
+  const writerName = props.article.writer.name
+  const writer = firstName(writerName) || writerName
   return (
     <div className="qt-receipt">
       <MoneyFigure size="l" value={props.amount} />
       <p className="qt-receipt__to">
         {props.line
-          ? `to ${props.writerName} for this line`
-          : `to ${props.writerName} for “${props.articleTitle}”`}
+          ? `to ${writerName} for this line`
+          : `to ${writerName} for “${props.article.title}”`}
       </p>
       {props.line ? (
         <Prose variant="line" className="qt-receipt__line">

@@ -4,9 +4,11 @@
 // it is final.
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { beforeEach, expect, it } from 'vitest'
+import { beforeEach, expect, it, vi } from 'vitest'
 import Receipt from '@/components/read/sheets/Receipt'
 import { tipAmount } from '@/lib/payments/money'
+
+vi.mock('convex/react', () => ({ useMutation: () => vi.fn() }))
 
 beforeEach(() => {
   ;(
@@ -22,12 +24,24 @@ function rows(cents: number, line: string | null) {
       createElement(Receipt, {
         props: {
           amount: tipAmount(cents),
-          writerName: 'Tomás Reyes',
-          articleTitle: 'The Ledger',
-          line,
+          article: {
+            id: 'a1',
+            href: '/tomas/the-ledger',
+            title: 'The Ledger',
+            writer: { name: 'Tomás Reyes' },
+          },
+          line:
+            line === null
+              ? null
+              : {
+                  text: line,
+                  startOffset: 0,
+                  endOffset: line.length,
+                  anchor: 's-0-0',
+                },
         },
         close: () => {},
-      } as never)
+      })
     )
   )
   const pairs = Array.from(host.querySelectorAll('.qt-receipt__row')).map(

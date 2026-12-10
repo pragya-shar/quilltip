@@ -1,15 +1,15 @@
 import type { Money } from '@/hooks/read/payments'
 import type { ChosenLine } from './LineEngine'
+import type { IslandArticle } from './readModel'
 
 /** The receipt sheet's id (declared in shell/sheets/read.ts). */
 export const RECEIPT_SHEET = 'read-receipt'
 
 export type ReceiptProps = {
   amount: Money
-  writerName: string
-  articleTitle: string
-  articleId: string
-  fallbackHref: string
+  article: Pick<IslandArticle, 'id' | 'href' | 'title'> & {
+    writer: Pick<IslandArticle['writer'], 'name'>
+  }
   /** The tipped line, or null for a tip on the whole article. */
-  line: ChosenLine | null
+  line: Pick<ChosenLine, 'text' | 'startOffset' | 'endOffset' | 'anchor'> | null
 }
