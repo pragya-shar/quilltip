@@ -14,6 +14,8 @@ export const FIRST_TIP_NOT_SENT = 'Your account is ready. The tip was not sent.'
 /** Ended while the account was still opening: only the tip is known. */
 export const FIRST_TIP_NOT_CHARGED =
   'The tip was not sent. You were not charged.'
+/** A signed-in reader's press that its key step ended unsent. */
+export const FIRST_TIP_KEY_NOT_SENT = 'Nothing was sent. Tap to tip again.'
 /** The same ends, said on another article's bar: the tip named. */
 export { firstTipNotSentElsewhere }
 
@@ -79,9 +81,11 @@ export default function FirstTipView({
   const words = !ended
     ? FIRST_TIP_NOT_SENT
     : here
-      ? ended.unconfirmed
-        ? FIRST_TIP_NOT_CHARGED
-        : FIRST_TIP_NOT_SENT
+      ? ended.atKey
+        ? FIRST_TIP_KEY_NOT_SENT
+        : ended.unconfirmed
+          ? FIRST_TIP_NOT_CHARGED
+          : FIRST_TIP_NOT_SENT
       : ended.about
         ? firstTipNotSentElsewhere(ended.about, !!ended.unconfirmed)
         : FIRST_TIP_NOT_SENT

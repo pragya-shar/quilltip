@@ -3,6 +3,12 @@
 import dynamic from 'next/dynamic'
 import type { FirstTipState } from '@/shell/firstTipState'
 import { servicesInstalled } from '@/components/newcomer/services'
+import { firstTip } from '@/shell/firstTip'
+import { paymentsStore } from '@/lib/payments/store'
+import { withCrossTabLock } from '@/lib/browser/crossTabLock'
+import { FLOW_LIMIT_MS } from '@/components/newcomer/flowLimit'
+import { practiceKeyLock, renewalHeldHere } from '@/shell/firstTipBar'
+import { showToast } from '@/system/toast'
 import type { ChosenLine } from './LineEngine'
 import type { FirstTipBar } from './firstTipKit'
 import FirstTipHandoff from './FirstTipHandoff'
@@ -41,6 +47,94 @@ const lineOf = (state: FirstTipState) =>
 /** A first-tip press on this line. */
 export function pressedOn(passage: ChosenLine | null) {
   if (passage) lines.set(placeOf(passage), passage)
+}
+
+/** This tab's renewal press, from the press until its key step ends. */
+let pressing = false
+
+/**
+ * A press that sends from practice money through this phone's key step
+ * (`tipFromPracticeHere`), one at a time. In this tab a second press while
+ * one is under way (a double tap, or a tap before "Sending" shows) is the
+ * same press: nothing more. Across this browser's tabs, the reader's press
+ * holds a lock until its key step ends: two key requests at once would
+ * renew the same key twice (the server takes one; the other would be
+ * refused, or registered as a new phone). It is the quiet renewal's lock
+ * too (`practiceKeyLock`). The tab that finds it held by another tab asks
+ * for nothing and sends nothing, and says so. Held by this tab's own quiet
+ * renewal, the press goes on at once, and its key request waits for that
+ * renewal's (`registerKey`), whose key answers the press too; the press
+ * then holds the lock for the rest of its step. False from the step: a
+ * first tip under way here, which this press leaves alone.
+ */
+export function pressHere(start: () => boolean): true {
+  if (pressing) return true
+  pressing = true
+  paymentsStore.readSession()
+  const reader = paymentsStore.get().session?.split('|')[0] ?? ''
+  const name = practiceKeyLock(reader)
+  // The press's key step, held until it ends (it has its own time limit),
+  // and no longer than this reader stays signed in here.
+  const step = () => {
+    const id = start() ? firstTip.get() : null
+    if (!id || id.phase !== 'opening') return Promise.resolve()
+    return new Promise<void>((done) => {
+      const end = () => {
+        stopStep()
+        stopSession()
+        done()
+      }
+      const stopStep = firstTip.subscribe(() => {
+        const now = firstTip.get()
+        if (now.phase !== 'opening' || now.id !== id.id) end()
+      })
+      const stopSession = paymentsStore.subscribe(() => {
+        if (paymentsStore.get().session?.split('|')[0] !== reader) end()
+      })
+    })
+  }
+  if (renewalHeldHere(reader)) {
+    // A throw in the step ends the press like any other end.
+    const running = new Promise<void>((resolve) => resolve(step())).catch(
+      () => {}
+    )
+    // Taken when the renewal lets go, kept while the step runs; a step
+    // that ended first lets go at once. A wait that ends changes nothing
+    // in the step.
+    const stop = new AbortController()
+    const bound = setTimeout(() => stop.abort(), FLOW_LIMIT_MS)
+    void withCrossTabLock(name, () => running, { signal: stop.signal })
+      .catch(() => null)
+      .finally(() => clearTimeout(bound))
+    void running.finally(() => {
+      pressing = false
+    })
+    return true
+  }
+  let ran = false
+  void withCrossTabLock(
+    name,
+    () => {
+      ran = true
+      return step()
+    },
+    { ifAvailable: true }
+  )
+    .catch(() => null)
+    .then((result) => {
+      pressing = false
+      if (ran) return
+      showToast({
+        title: 'Your tip was not sent.',
+        ...(result && !result.ran && result.reason === 'held'
+          ? {
+              description:
+                'This phone is getting ready to tip in another tab. Tap again in a moment.',
+            }
+          : {}),
+      })
+    })
+  return true
 }
 
 /** What the bar draws and hands over, for the store's state now. */

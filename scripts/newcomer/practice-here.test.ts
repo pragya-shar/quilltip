@@ -219,6 +219,43 @@ describe('a signed-in press on a new phone, practice money covering it', () => {
     expect(readers).toEqual(['reader-pressed'])
   })
 
+  it('the ready tip carries the price read at the press, before the key request; with none known it carries none', async () => {
+    const order: string[] = []
+    const priced = {
+      account: () => 'reader-1',
+      notePress: vi.fn(async () => {
+        order.push('price')
+        return 0.1234
+      }),
+      registerGiftKey: vi.fn(async () => {
+        order.push('key')
+        return { ok: true } as GiftKeyResult
+      }),
+    }
+    opening('p-price')
+    await tipFromPracticeHere(intent, priced, {
+      id: 'p-price',
+      user: 'reader-1',
+      clock: fakeClock(),
+    })
+    expect(order).toEqual(['price', 'key'])
+    expect(firstTip.get()).toMatchObject({ phase: 'ready', priceUsd: 0.1234 })
+    // The price could not be read: no price on the tip, so the bar never
+    // hands it (FirstTipHandoff ends it unsent).
+    const unpriced = {
+      ...priced,
+      notePress: vi.fn(async () => null),
+    }
+    opening('p-none')
+    await tipFromPracticeHere(intent, unpriced, {
+      id: 'p-none',
+      user: 'reader-1',
+      clock: fakeClock(),
+    })
+    expect(firstTip.get()).toMatchObject({ phase: 'ready', id: 'p-none' })
+    expect(firstTip.get()).not.toHaveProperty('priceUsd')
+  })
+
   it('a press, and the step after a sign-in, never ask for a renewal only: a new phone keeps its own way', async () => {
     const press = answers({ ok: true })
     opening('p1')

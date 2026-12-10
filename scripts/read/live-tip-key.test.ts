@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   balance: {} as Record<string, unknown>,
   unavailable: null as string | null,
   engine: async (): Promise<boolean> => true,
+  passkey: false as boolean | null,
 }))
 
 vi.mock('@/hooks/read/payments', () => ({
@@ -20,7 +21,7 @@ vi.mock('@/hooks/read/payments', () => ({
 vi.mock('@/lib/payments/target', () => ({ targetKey: () => 'k' }))
 // The account kind is read from the profile: no backend here.
 vi.mock('@/hooks/profile/usePasskeyAccount', () => ({
-  usePasskeyAccount: () => false,
+  usePasskeyAccount: () => state.passkey,
 }))
 vi.mock('@/lib/stellar/v2/tab/session-key', () => ({
   supportsWebCryptoEd25519: () => state.engine(),
@@ -28,6 +29,7 @@ vi.mock('@/lib/stellar/v2/tab/session-key', () => ({
 vi.mock('@/lib/stellar/v2/tab/idb', () => ({ openTabDb: async () => ({}) }))
 
 import { LiveTip, type LiveTipValue } from '@/components/read/LiveTip'
+import { TAP_WAIT_MS } from '@/lib/payments/store'
 
 const ARTICLE = {
   id: 'a',
@@ -50,6 +52,7 @@ beforeEach(() => {
   process.on('unhandledRejection', onRejection)
   state.unavailable = 'device'
   state.engine = async () => true
+  state.passkey = false
   root = createRoot(document.createElement('div'))
 })
 afterEach(() => {
@@ -117,5 +120,35 @@ describe("the bar's key check always answers", () => {
     expect(last().keyHold).toBe('no')
     expect(last().keyCause).toBe('no-lock')
     expect(engine).not.toHaveBeenCalled()
+  })
+})
+
+describe("the account's kind with no answer", () => {
+  it('an empty busy line within a press’s own wait, then plainly not available; the kind once known takes over', async () => {
+    vi.useFakeTimers()
+    try {
+      state.balance = {
+        status: 'ready',
+        deviceReady: false,
+        deviceKind: 'none',
+      }
+      state.passkey = null
+      await mount()
+      const PRESS = { cents: 100, display: '$1.00' }
+      const waiting = last().devicePress?.(PRESS)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TAP_WAIT_MS)
+      })
+      const late = last().devicePress?.(PRESS)
+      state.passkey = false
+      await mount()
+      expect({ waiting, late, known: last().devicePress?.(PRESS) }).toEqual({
+        waiting: '',
+        late: 'Tipping is not available now',
+        known: null,
+      })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
