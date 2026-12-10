@@ -12,6 +12,7 @@ import { TodayOpening } from './TodayOpening'
 import { READING_PLACE_KEY } from './readingPlace'
 import { reserveScript } from './rowsMemory'
 import type { TodayData } from './types'
+import { SearchAhead } from './SearchAhead'
 
 const RESERVE_SCRIPT = reserveScript(READING_PLACE_KEY)
 
@@ -61,14 +62,8 @@ export function TodayView({
                   href="/you"
                   className="qt-today__you"
                 />
-                {/* Search has no loading state: loaded ahead, it opens at
-                    once on the press, not after a server render. */}
-                <IconButton
-                  icon={SearchIcon}
-                  label="Search"
-                  href="/search"
-                  prefetch
-                />
+                <IconButton icon={SearchIcon} label="Search" href="/search" />
+                <SearchAhead />
               </div>
             </div>
             <p className="qt-today__intro">
