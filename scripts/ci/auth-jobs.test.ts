@@ -184,7 +184,7 @@ describe('the jobs that upload a trace', () => {
 
   it('a second document fails the check', () => {
     expect(formProblems(`${workflow}---\nname: other\n`)).toContain(
-      'ci.yml uses a second document (--- or ...). Write it in the plain form: this guard reads text, not YAML (docs/workflow-security.md).'
+      refused(ANY_COLUMN_0)
     )
   })
 
@@ -322,7 +322,16 @@ const refused = (what: string) =>
 const TAG_OR_ANCHOR = 'a tag or an anchor (a value that starts with ! or &)'
 const LINE_BREAK = 'a line break other than LF (CR, NEL, LS or PS)'
 const COLUMN_0 =
-  'a line at column 0 after `jobs:` (a second jobs key, a key after jobs or a line of a string)'
+  'a line at column 0 after `jobs:` (a key after jobs or a line of a string)'
+const ANY_COLUMN_0 =
+  'a line at column 0 that is not a plain key, a comment or a blank line (a document marker, a flow document, a quoted or spaced key, a line of a string)'
+const JOBS_KEY = 'a jobs key other than one plain `jobs:` line'
+const ALIAS = 'an alias (*name)'
+const QUOTED_KEY = 'a quoted key ("key": or \'key\':)'
+const SPACED_KEY = "a space before a key's colon (key :)"
+const ODD_KEY = 'a key that is not plain ([A-Za-z0-9_-]+)'
+const WHITE_SPACE =
+  'white space other than space and tab (a BOM, NBSP or another space)'
 
 describe('forms the guard cannot read fail, whatever their spelling', () => {
   it.each([
@@ -400,7 +409,7 @@ describe('forms the guard cannot read fail, whatever their spelling', () => {
 
   it('a second jobs: key fails the check', () => {
     expect(formProblems(`${workflow}jobs:\n${copy}`)).toContain(
-      refused(COLUMN_0)
+      refused(JOBS_KEY)
     )
   })
 
@@ -409,7 +418,7 @@ describe('forms the guard cannot read fail, whatever their spelling', () => {
       /^permissions: \{\}$/m,
       'permissions: {}\nrun-name: "CI\njobs:\n  e2e-auth:\n  e2e-auth-webkit:\n"'
     )
-    expect(formProblems(changed)).toContain(refused(COLUMN_0))
+    expect(formProblems(changed)).toContain(refused(JOBS_KEY))
   })
 
   it('a line of a string at column 0 inside a job fails the check', () => {
@@ -418,5 +427,131 @@ describe('forms the guard cannot read fail, whatever their spelling', () => {
       '    env:\n      NOTE: "one\nhide\n      two"'
     )
     expect(formProblems(`${changed}${copy}`)).toContain(refused(COLUMN_0))
+  })
+
+  it('a line of a string at column 0 after jobs: that looks like a key fails the check', () => {
+    const changed = withLine(
+      otherJob(),
+      '    env:\n      NOTE: "one\nhide: x\n      two"'
+    )
+    expect(formProblems(`${changed}${copy}`)).toContain(refused(COLUMN_0))
+  })
+})
+
+/** The workflow with `jobs:` spelled `key`, an environment on e2e-auth,
+ * and a decoy plain `jobs:` inside a string at the end. */
+function decoyJobs(key: string): string {
+  return `${withLine(TRACE_JOBS[0], '    environment: preview').replace(/^jobs:$/m, key)}run-name: 'x\njobs:\n'\n`
+}
+
+describe('ci.yml keeps to the subset the guard reads', () => {
+  it('a $ joined to the next line fails the check as a form', () => {
+    expect(
+      formProblems(
+        withLine(otherJob(), '    env:\n      KEY: "$\\\n        {{ x }}"')
+      )
+    ).toContain(refused('a `$` joined to the next line'))
+  })
+
+  it('ci.yml, pr-hygiene.yml and the Playwright action use only that subset', () => {
+    for (const file of [
+      '.github/workflows/ci.yml',
+      '.github/workflows/pr-hygiene.yml',
+      '.github/actions/playwright-browsers/action.yml',
+    ])
+      expect(formProblems(readFileSync(path.join(root, file), 'utf8'))).toEqual(
+        []
+      )
+  })
+
+  it('a secrets key spelled through an anchor and an alias fails the check', () => {
+    const anchored = withLine(otherJob(), '    env: {"K":&s secrets}')
+    const changed = anchored.replace(
+      /^jobs:$/m,
+      'jobs:\n  called:\n    uses: ./.github/workflows/x.yml\n    *s : inherit'
+    )
+    expect(traceJobProblems(changed)).toContain(refused(TAG_OR_ANCHOR))
+    expect(traceJobProblems(changed)).toContain(refused(ALIAS))
+  })
+
+  it('an environment key spelled through an anchor and an alias fails the check', () => {
+    const changed = withLine(
+      TRACE_JOBS[0],
+      '    env: {"K":&e environment}\n    *e : preview'
+    )
+    expect(traceJobProblems(changed)).toContain(refused(TAG_OR_ANCHOR))
+    expect(traceJobProblems(changed)).toContain(refused(ALIAS))
+  })
+
+  it.each([
+    ['a tag next to a quoted key', '    with: {"K":!t v}'],
+    ['an anchor next to a quoted key', '    with: {"K":&x v}'],
+    ['a tag after - ', '    services:\n      - !t x'],
+    ['an anchor after - ', '    services:\n      - &x y'],
+  ])('%s fails the check', (_, line) => {
+    expect(formProblems(withLine(otherJob(), line))).toContain(
+      refused(TAG_OR_ANCHOR)
+    )
+  })
+
+  it.each([
+    ['an alias as a block key', '    *s : inherit'],
+    ['an alias next to a colon', '    with: {a:*s}'],
+    ['an alias in a block list', '    services:\n      - *s'],
+    ['an alias in a flow list', '    needs: [ *s ]'],
+  ])('%s fails the check', (_, line) => {
+    expect(formProblems(withLine(otherJob(), line))).toContain(refused(ALIAS))
+  })
+
+  it.each([
+    ['a double-quoted key', '    "environment": preview'],
+    ['a single-quoted key', "    'environment': preview"],
+    ['a quoted key in a flow mapping', '    with: {"a": b}'],
+  ])('%s fails the check', (_, line) => {
+    expect(formProblems(withLine(TRACE_JOBS[0], line))).toContain(
+      refused(QUOTED_KEY)
+    )
+  })
+
+  it.each([
+    ['a block key', '    environment : preview'],
+    ['a flow key', '    with: {a : b}'],
+  ])('a space before the colon of %s fails the check', (_, line) => {
+    expect(formProblems(withLine(TRACE_JOBS[0], line))).toContain(
+      refused(SPACED_KEY)
+    )
+  })
+
+  it.each([
+    ['a block key with a dot', '    env.x: y'],
+    ['a flow key with a dot', '    with: {a.b: c}'],
+  ])('%s fails the check', (_, line) => {
+    expect(formProblems(withLine(otherJob(), line))).toContain(refused(ODD_KEY))
+  })
+
+  it.each([
+    ['a quoted jobs key', '"jobs":'],
+    ['a spaced jobs key', 'jobs :'],
+  ])('%s with a decoy plain jobs: in a string fails the check', (_, key) => {
+    expect(formProblems(decoyJobs(key))).toContain(refused(ANY_COLUMN_0))
+  })
+
+  it('a jobs key with a comment and a decoy plain jobs: in a string fails the check', () => {
+    expect(formProblems(decoyJobs('jobs: # all'))).toContain(refused(JOBS_KEY))
+  })
+
+  it.each([
+    ['a flow document', `{name: CI, jobs: {}}\n${workflow}`],
+    ['a document marker with an anchor', `--- &a\n${workflow}`],
+    ['a document marker with a tag', `--- !t\n${workflow}`],
+  ])('%s fails the check', (_, changed) => {
+    expect(formProblems(changed)).toContain(refused(ANY_COLUMN_0))
+  })
+
+  it.each([
+    ['a BOM at the start', `\ufeff${workflow}`],
+    ['an NBSP that starts a line after jobs:', `${workflow}\u00a0x: y\n`],
+  ])('%s fails the check', (_, changed) => {
+    expect(formProblems(changed)).toContain(refused(WHITE_SPACE))
   })
 })

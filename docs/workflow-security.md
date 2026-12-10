@@ -41,32 +41,46 @@
   local anonymous backend of `scripts/auth-e2e/run.ts`).
   `scripts/ci/auth-jobs.test.ts` reads one file, `.github/workflows/ci.yml`,
   as raw text, without a YAML parser. One YAML value has many spellings, so
-  the test first refuses the forms that would let the text differ from what
-  YAML reads. It fails if `ci.yml` uses any of these (it uses none today):
-  - a double-quoted escape that can spell a letter: `\x`, `\u`, `\U` or
-    `\N`;
-  - a `$` joined to the next line by a backslash;
-  - a tag or an anchor in any spelling: a value that starts with `!` or
-    `&` (at a line's start after the indent and any `- `, `? ` or `: `,
-    after `: `, or after `[`, `{` or `,`), and `!!` or `!<` anywhere; an
-    alias (`*name`), a merge key (`<<`) or an explicit key (`?`);
-  - a second document (`---` or `...` after the first line), or a line
-    break other than LF (CR, NEL, LS or PS);
-  - a line at column 0 after the plain `jobs:` line that is not a comment:
-    `jobs:` is the last top-level key, so such a line is a second `jobs:`
-    key, a key after it, or a line of a string that YAML parsers read
-    differently;
-  - a `pull_request_target` or `workflow_run` trigger.
+  the test first holds `ci.yml` to a subset of YAML that a line reader
+  reads the same way a YAML parser does. It fails on anything outside this
+  subset (today's `ci.yml`, `pr-hygiene.yml` and the Playwright action
+  file are inside it):
+  - Keys are plain: `[A-Za-z0-9_-]+` and then `:`, with no space before the
+    colon. No quoted key, no `?` key and no merge key (`<<`).
+  - No tag, anchor or alias. A `!`, `&` or `*name` may not start a node: at
+    a line's start after the indent and any `- `, `? ` or `: `, after `:`
+    (with or without a space), or after `[`, `{` or `,`. `!!` and `!<` are
+    refused anywhere.
+  - The top level is a block mapping. At column 0 there are only plain
+    keys, comments and blank lines, so no document marker (`---`, `...`)
+    and no flow document. There is exactly one `jobs:` line, with nothing
+    after the colon, and it is the last top-level key: nothing but
+    comments at column 0 after it.
+  - White space is space and tab only, and lines end in LF only (no CR,
+    NEL, LS, PS, BOM or NBSP).
+  - No double-quoted escape that can spell a letter (`\x`, `\u`, `\U`,
+    `\N`), no `$` joined to the next line by a backslash, and no
+    `pull_request_target` or `workflow_run` trigger.
 
-  These refusals read the whole file as text, run scripts and comments
-  included: a step that runs `printf '\x1b'`, a run line that starts with
-  `!` or `[ !`, or a comment that names a refused trigger, fails the test.
-  An expression such as `${{ !cancelled() }}` does not. An edit that needs such text must spell
-  it another way. Nothing in today's `ci.yml` trips them. The test also
-  fails when it cannot read the jobs: no plain `jobs:` line, or a line at a
-  job key's indent that is not a plain or quoted key with its body below
-  (a flow-valued job, say). It reads job keys only below `jobs:`, so a
-  key of the same name above it (in a string or a top-level `env`) hides
+  The test reads the whole file as text, run scripts, expressions and
+  comments included. A block value that starts with an expression
+  (`key: ${{ ... }}`) is a plain scalar, so the key rules skip the rest of
+  its line. Text that trips a rule, and what to write instead:
+
+  | Trips a rule                                                                                                | Write instead                                          |
+  | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+  | `printf '\x1b'`                                                                                             | `printf '\033'`                                        |
+  | a run line that starts with `!` or `[ !`, or `{ ! cmd; }`                                                   | `if grep -q x f; then exit 1; fi`, or `test ! -f x`    |
+  | `if: !cancelled()` (YAML reads it as a tag)                                                                 | `if: ${{ !cancelled() }}`, or `if: "!cancelled()"`     |
+  | `, !`, `,!`, `: &` or `:&` anywhere, also inside an expression (`format('{0}', !x)`) or an echo (`"a, !b"`) | reword: `format('{0}', x == false)`, `echo "a, not b"` |
+  | `echo "a": b` or another quote just before a colon                                                          | move the colon inside the quotes                       |
+  | `cmd :` (a space and a colon at a line end)                                                                 | drop the space, or use `true` for the no-op            |
+  | a comment or a string that names a refused trigger                                                          | spell it another way                                   |
+
+  The test also fails when it cannot read the jobs: no `jobs:` line, or a
+  line at a job key's indent that is not a plain key with its body below
+  (a flow-valued job, say). It reads job keys only below `jobs:`, so a key
+  of the same name above it (in a string or a top-level `env`) hides
   nothing.
 
   On that canonical text, it fails if:
@@ -85,6 +99,11 @@
 
   The guard catches an accidental change. It is not a defence against a
   deliberate one; review and branch protection cover that.
+
+  Known limit: the host and backend checks drop the text after ` #` on a
+  line, also inside quotes, so `R: "echo ' #'; curl https://example.com"`
+  hides that host from them. A shell can also build a URL at run time, so
+  a text check of hosts cannot be complete.
 
   The test does not check these conditions; check them when you review a
   change to the workflows or to `scripts/auth-e2e/run.ts`:
