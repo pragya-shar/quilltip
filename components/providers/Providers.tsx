@@ -3,13 +3,12 @@
 import { createContext, useContext } from 'react'
 import dynamic from 'next/dynamic'
 import { ConvexAuthProvider } from '@convex-dev/auth/react'
-import { GatedConvexClient } from '@/lib/auth/gatedClient'
 import { ErrorBoundary } from '@/components/error/ErrorBoundary'
 import { WalletErrorFallback } from '@/components/error/WalletErrorFallback'
 import { ThemeProvider } from '@/components/theme/ThemeProvider'
 import { WalletActivationProvider } from './WalletActivationContext'
 import { WalletProvider } from './WalletProvider'
-import { AuthSessionProvider } from './AuthSessionProvider'
+import { AuthSessionProvider, GatedConvexClient } from './AuthSessionProvider'
 
 // The toaster (sonner, about 9.5 KB gzip) loads after the page, starting at
 // hydration rather than at the first toast. sonner replays toasts raised

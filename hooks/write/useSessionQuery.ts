@@ -31,7 +31,7 @@ type OwnQuery = FunctionReference<'query', 'public', Record<string, never>>
  * (lib/auth/signOutFirst.ts). A token that moves to another account with
  * no sign-out between is never handed to the connection: the client drops
  * its session and reports signed out, and this hook with it
- * (lib/auth/gatedClient.ts).
+ * (components/providers/AuthSessionProvider.tsx).
  */
 export function useSessionQuery<Query extends OwnQuery>(
   query: Query

@@ -1,9 +1,11 @@
 'use client'
 
 import { ConvexAuthProvider } from '@convex-dev/auth/react'
-import { GatedConvexClient } from '@/lib/auth/gatedClient'
 import type { ReactNode } from 'react'
-import { AuthSessionProvider } from '@/components/providers/AuthSessionProvider'
+import {
+  AuthSessionProvider,
+  GatedConvexClient,
+} from '@/components/providers/AuthSessionProvider'
 import { BalanceSourceContext } from './balance'
 import { useLiveBalance } from './liveBalance'
 import { LiveSignOutViewer } from './signOut/liveViewer'
