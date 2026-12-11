@@ -444,6 +444,26 @@ describe('the sign-in entry', () => {
     expect(socket.frames.slice(before)).toEqual([])
   })
 
+  it('a page that holds an account signs nothing in, also before it hears its session go', async () => {
+    const { gate } = await client()
+    await signedIn(gate, 'x|s1')
+    // Removed by another tab; this page has not heard it yet.
+    localStorage.removeItem(KEY)
+    const signIn = signingInAs('y|s9')
+    await expect(enter(gate, signIn)).rejects.toThrow('moved')
+    expect(signIn).not.toHaveBeenCalled()
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('a retired page signs nothing in, whatever it holds', async () => {
+    const { gate } = await client()
+    gate.retired = true
+    const signIn = signingInAs('y|s9')
+    await expect(enter(gate, signIn)).rejects.toThrow('moved')
+    expect(signIn).not.toHaveBeenCalled()
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
   it('a page with a session stored by another tab signs nothing in: it loads afresh', async () => {
     const { gate } = await client()
     localStorage.setItem(KEY, token('x|s1'))

@@ -319,10 +319,25 @@ test('a sign-in the backend never answers says so on the sign-in page', async ({
   ).toBeVisible({ timeout: CONFIRM_MS + 10_000 })
   expect(Date.now() - started).toBeGreaterThan(CONFIRM_MS - 3_000)
   await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
-  // A second sign-in gets its own wait.
+  // A second sign-in, with the first one's session still stored here,
+  // signs nothing more in: the page loads its target afresh, once. With no
+  // one confirming the token there either, the protected page never shows.
+  await page.evaluate(() => {
+    ;(window as unknown as { __before?: boolean }).__before = true
+  })
   await signIn(page)
-  await expect(page.getByText('Signing you in…')).toBeVisible()
-  await staysOn(page, loginUrl('/dashboard/stats'), 3_000)
+  await expect
+    .poll(
+      () =>
+        page
+          .evaluate(
+            () => (window as unknown as { __before?: boolean }).__before
+          )
+          .catch(() => true),
+      { timeout: 15_000 }
+    )
+    .not.toBe(true)
+  await page.waitForTimeout(3_000)
   expect(
     await page.evaluate(
       () => (window as unknown as { __sawProtected?: boolean }).__sawProtected
