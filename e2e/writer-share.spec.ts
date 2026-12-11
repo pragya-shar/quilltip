@@ -211,16 +211,24 @@ for (const writer of [long, arabic]) {
 test('cancelling system share keeps the code open without copying', async ({
   page,
 }) => {
-  await stub(page, 'cancel')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await stub(page, 'pending')
   await open(page)
   const button = sheet(page).getByRole('button', { name: 'Share link' })
   await button.press('Enter')
+  await expect(button).toHaveAttribute('aria-busy', 'true')
+  await page.evaluate(async () => {
+    Reflect.get(window, 'answerWriterShare')('AbortError')
+    await new Promise(requestAnimationFrame)
+  })
+  await expect(button).toBeEnabled()
+  await expect(button).toBeFocused()
+  await expect(toasts(page)).toBeEmpty()
+  await page.keyboard.press('Enter')
   await expect
     .poll(async () => (await actions(page))?.map(({ type }) => type))
-    .toEqual(['share'])
-  await expect(button).toBeEnabled()
-  await expect(sheet(page)).toBeVisible()
-  await expect(toasts(page)).toBeEmpty()
+    .toEqual(['share', 'share'])
+  await expect(button).toHaveAttribute('aria-busy', 'true')
 })
 
 test('a refused system share and copy offer the address by hand', async ({
