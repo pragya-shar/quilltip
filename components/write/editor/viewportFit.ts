@@ -47,6 +47,32 @@ export function visibleBand(reading: ViewportReading): Band {
 
 /** Above this the page is zoomed: the bars stay where the page puts them. */
 const ZOOMED = 1.01
+
+/** A visible part narrower or wider than the layout viewport by more than
+ * this, in CSS px, is a pinch (Safari's Page Zoom changes both together). */
+const SAME_WIDTH_PX = 1
+
+export type PinchReading = {
+  /** `visualViewport.width`. */
+  width: number
+  /** The layout viewport's width without scrollbars
+   * (`document.documentElement.clientWidth`), as `visualViewport.width`
+   * is measured. */
+  layoutWidth: number
+}
+
+/**
+ * Whether the writer has pinched the page: scaled above ZOOMED, or a
+ * visible part of another width than the layout viewport (the spring back
+ * from a pinch reports a scale near 1 before its width). The editor then
+ * changes neither its bars nor the page's scroll.
+ */
+export function pinched(reading: ViewportReading & PinchReading): boolean {
+  return (
+    reading.scale > ZOOMED ||
+    Math.abs(reading.width - reading.layoutWidth) > SAME_WIDTH_PX
+  )
+}
 /** The visible part shorter than the layout viewport by less than this is
  * not a keyboard (rounding, the browser's own bars). */
 export const KEYBOARD_MIN_PX = 120
@@ -243,7 +269,7 @@ export function layoutViewportBox(): Element {
 /** The page's reading now, and the layout viewport's foot in client
  * coordinates. Null where the browser has no visual viewport. */
 export function readViewport():
-  | (ViewportReading & { layoutBottom: number })
+  | (ViewportReading & PinchReading & { layoutBottom: number })
   | null {
   const vv = typeof window === 'undefined' ? null : window.visualViewport
   if (!vv) return null
@@ -251,6 +277,8 @@ export function readViewport():
   return {
     layoutTop: layout.top,
     layoutBottom: layout.bottom,
+    width: vv.width,
+    layoutWidth: document.documentElement.clientWidth,
     offsetTop: vv.offsetTop,
     height: vv.height,
     scale: vv.scale,

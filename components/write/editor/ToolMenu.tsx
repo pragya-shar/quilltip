@@ -45,32 +45,63 @@ export function ToolMenu({
       list.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []
     )
 
-  useLayoutEffect(() => {
-    if (open !== 'first' && open !== 'last') return
-    const all = entries()
-    ;(open === 'last' ? all.at(-1) : all[0])?.focus({ preventScroll: true })
-  }, [open])
+  // An item into view inside the list (it scrolls in a short visible
+  // part); the page does not move.
+  const showItem = (item: Element | null) => {
+    const node = list.current
+    if (!node || !(item instanceof HTMLElement) || !node.contains(item)) return
+    const pad = parseFloat(getComputedStyle(node).paddingTop) || 0
+    const top = item.offsetTop
+    const bottom = top + item.offsetHeight
+    if (top - pad < node.scrollTop) node.scrollTop = Math.max(0, top - pad)
+    else if (bottom + pad > node.scrollTop + node.clientHeight)
+      node.scrollTop = bottom + pad - node.clientHeight
+  }
 
   // Upward, the list ends at the toolbar and starts no higher than the
   // visible part's top (a short screen, large text, the keyboard up): what
-  // does not fit scrolls inside the list.
+  // does not fit scrolls inside the list. Without room for one item it does
+  // not open, or closes. The limit is set before an item takes focus, and
+  // the focused item stays in view inside the list when the room changes.
   useLayoutEffect(() => {
     const node = list.current
     if (!open || !node) return
     const viewport = window.visualViewport
-    const fit = () => {
+    const fits = () => {
       const reading = readViewport()
       const top = reading ? visibleBand(reading).top : 0
-      const room = node.getBoundingClientRect().bottom - top - MENU_MARGIN
-      node.style.maxHeight = `${Math.max(Math.floor(room), 0)}px`
+      const room = Math.floor(
+        node.getBoundingClientRect().bottom - top - MENU_MARGIN
+      )
+      const first = node.querySelector<HTMLElement>('[role="menuitem"]')
+      const one = first
+        ? first.offsetTop +
+          first.offsetHeight +
+          (node.offsetHeight - node.clientHeight)
+        : 0
+      if (room < one) return false
+      node.style.maxHeight = `${room}px`
+      return true
     }
-    fit()
+    if (!fits()) {
+      close()
+      return
+    }
+    if (open === 'first' || open === 'last') {
+      const all = entries()
+      const item = open === 'last' ? all.at(-1) : all[0]
+      item?.focus({ preventScroll: true })
+      showItem(item ?? null)
+    }
     // The toolbar moves on the same events, after a render: measure on the
     // next frame.
     let frame = 0
     const later = () => {
       cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(fit)
+      frame = requestAnimationFrame(() => {
+        if (fits()) showItem(document.activeElement)
+        else close()
+      })
     }
     viewport?.addEventListener('resize', later)
     viewport?.addEventListener('scroll', later)
@@ -102,7 +133,7 @@ export function ToolMenu({
     }
   }, [open])
 
-  const close = () => {
+  function close() {
     const keyed = list.current?.contains(document.activeElement)
     setOpen(false)
     if (keyed) trigger.current?.focus({ preventScroll: true })
@@ -111,8 +142,11 @@ export function ToolMenu({
   const onListKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const all = entries()
     const at = all.indexOf(document.activeElement as HTMLElement)
-    const go = (index: number) =>
-      all[(index + all.length) % all.length]?.focus()
+    const go = (index: number) => {
+      const item = all[(index + all.length) % all.length]
+      item?.focus({ preventScroll: true })
+      showItem(item ?? null)
+    }
     if (event.key === 'ArrowDown') go(at + 1)
     else if (event.key === 'ArrowUp') go(at - 1)
     else if (event.key === 'Home') go(0)

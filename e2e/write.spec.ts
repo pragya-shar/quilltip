@@ -4677,16 +4677,22 @@ test.describe('a passkey writer turns tips on', () => {
 async function fakeKeyboard(page: Page) {
   await page.addInitScript(() => {
     const viewport = new EventTarget()
-    const now = { height: null as number | null, offsetTop: 0 }
+    const now = {
+      height: null as number | null,
+      offsetTop: 0,
+      scale: 1,
+    }
     const height = () => now.height ?? window.innerHeight
     Object.defineProperties(viewport, {
       height: { get: height },
-      width: { get: () => window.innerWidth },
+      width: {
+        get: () => document.documentElement.clientWidth / now.scale,
+      },
       offsetTop: { get: () => now.offsetTop },
       offsetLeft: { get: () => 0 },
       pageTop: { get: () => window.scrollY + now.offsetTop },
       pageLeft: { get: () => window.scrollX },
-      scale: { get: () => 1 },
+      scale: { get: () => now.scale },
     })
     Object.defineProperty(window, 'visualViewport', {
       configurable: true,
@@ -4694,23 +4700,33 @@ async function fakeKeyboard(page: Page) {
     })
     ;(window as unknown as { __keyboard: unknown }).__keyboard = (
       covers: number | null,
-      offsetTop: number
+      offsetTop: number,
+      scale: number
     ) => {
       now.height = covers === null ? null : window.innerHeight - covers
       now.offsetTop = offsetTop
+      now.scale = scale
       viewport.dispatchEvent(new Event('resize'))
     }
   })
 }
-const keyboard = (page: Page, covers: number | null, offsetTop = 0) =>
+/** The fake visual viewport: `covers` px of the layout viewport's foot
+ * hidden (a keyboard), `offsetTop` its top, `scale` a pinch (the visible
+ * part narrower by the same factor). */
+const keyboard = (
+  page: Page,
+  covers: number | null,
+  offsetTop = 0,
+  scale = 1
+) =>
   page.evaluate(
-    ([c, o]) =>
+    ([c, o, z]) =>
       (
         window as unknown as {
-          __keyboard: (c: number | null, o: number) => void
+          __keyboard: (c: number | null, o: number, z: number) => void
         }
-      ).__keyboard(c, o),
-    [covers, offsetTop] as const
+      ).__keyboard(c, o, z),
+    [covers, offsetTop, scale] as const
   )
 /** A box's top and bottom on the screen. */
 const span = (target: Locator) =>
@@ -5208,6 +5224,172 @@ test.describe('the editor with the on-screen keyboard up', () => {
     await menu.getByRole('menuitem', { name: 'Heading', exact: true }).tap()
     await expect(menu).toHaveCount(0)
     await expect(body(page).locator('h2')).toHaveText('Some words.')
+  })
+
+  test('with large text and the keyboard up, ArrowUp on Text style focuses the last item inside the list, and the page stays', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    await typeInBody(page, 'Some words.')
+    await page.addStyleTag({
+      content: '.qt-write__toolbar .qt-menu__item { min-height: 120px; }',
+    })
+    await keyboard(page, 336)
+    await page.waitForTimeout(300)
+    const y = await page.evaluate(() => window.scrollY)
+    const trigger = page.getByRole('button', { name: 'Text style' })
+    await trigger.focus()
+    await page.keyboard.press('ArrowUp')
+    const menu = page.getByRole('menu', { name: 'Text style' })
+    const last = menu.getByRole('menuitem', { name: 'Numbered list' })
+    await expect(last).toBeFocused()
+    const [list, item] = await Promise.all([span(menu), span(last)])
+    expect(item.top).toBeGreaterThanOrEqual(list.top)
+    expect(item.bottom).toBeLessThanOrEqual(list.bottom)
+    // A smaller visible part keeps the focused item inside the list.
+    await keyboard(page, 336, 80)
+    await page.waitForTimeout(100)
+    const [list2, item2] = await Promise.all([span(menu), span(last)])
+    expect(item2.top).toBeGreaterThanOrEqual(list2.top)
+    expect(item2.bottom).toBeLessThanOrEqual(list2.bottom)
+    // Arrows move inside the list the same way.
+    await page.keyboard.press('Home')
+    const first = menu.getByRole('menuitem', { name: 'Paragraph' })
+    await expect(first).toBeFocused()
+    const [list3, item3] = await Promise.all([span(menu), span(first)])
+    expect(item3.top).toBeGreaterThanOrEqual(list3.top)
+    expect(await page.evaluate(() => window.scrollY)).toBe(y)
+  })
+
+  test('the Text style menu starts at the visible part’s top where the layout viewport’s top is not at 0', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    await typeInBody(page, 'Some words.')
+    // As iOS reports it with the keyboard up: the layout viewport's top
+    // 150 above the screen's, the visible part 150 below it.
+    await page.addStyleTag({
+      content:
+        '.qt-write__toolbar .qt-menu__item { min-height: 120px; } body { transform: translateY(-150px); }',
+    })
+    await keyboard(page, 336, 150)
+    await page.getByRole('button', { name: 'Text style' }).tap()
+    const menu = page.getByRole('menu', { name: 'Text style' })
+    await expect(menu).toBeVisible()
+    const list = await span(menu)
+    expect(list.top).toBeGreaterThanOrEqual(0)
+    expect(list.top).toBeLessThan(40)
+  })
+
+  test('with no room for one item above the toolbar, Text style does not open and leaves nothing to focus', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    await typeInBody(page, 'Some words.')
+    const trigger = page.getByRole('button', { name: 'Text style' })
+    const toolbarTop = (await span(page.locator('.qt-write__toolbar'))).top
+    // The visible part starts just above the toolbar.
+    await keyboard(page, null, Math.round(toolbarTop) - 20)
+    await trigger.tap()
+    await page.waitForTimeout(100)
+    await expect(page.getByRole('menu')).toHaveCount(0)
+    await expect(page.getByRole('menuitem')).toHaveCount(0)
+    await trigger.focus()
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(100)
+    await expect(page.getByRole('menu')).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  test('Text style from the keyboard wraps: up from the first item is the last, down from the last is the first', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await typeInBody(page, 'Some words.')
+    await page.getByRole('button', { name: 'Text style' }).focus()
+    await page.keyboard.press('Enter')
+    const menu = page.getByRole('menu', { name: 'Text style' })
+    const first = menu.getByRole('menuitem', { name: 'Paragraph' })
+    const last = menu.getByRole('menuitem', { name: 'Numbered list' })
+    await expect(first).toBeFocused()
+    await page.keyboard.press('ArrowUp')
+    await expect(last).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(first).toBeFocused()
+  })
+
+  test('a pinch changes neither the bars nor the page’s scroll, and a spring back that leaves the height behind for a frame is no keyboard', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    await typeInBody(page, forty.join('\n'))
+    const root = page.locator('.qt-write')
+    const state = () =>
+      page.evaluate(() => {
+        const node = document.querySelector('.qt-write')!
+        return {
+          y: window.scrollY,
+          keyboard: node.hasAttribute('data-keyboard'),
+          unpinned: node.hasAttribute('data-unpinned'),
+          tools: !node.hasAttribute('data-no-tools'),
+          bar: (document.querySelector('.qt-write__top') as HTMLElement).style
+            .transform,
+        }
+      })
+    await page.waitForTimeout(300)
+    const before = await state()
+    expect(before.keyboard).toBe(false)
+    // Pinched in to 3x: a visible part a third of the size, low on the page.
+    await keyboard(page, 560, 200, 3)
+    await page.waitForTimeout(100)
+    // The caret moves (keys or typing): the page does not follow it.
+    await body(page).evaluate((node) => {
+      const line = node.querySelectorAll('p')[35]!.firstChild!
+      getSelection()!.collapse(line, 2)
+    })
+    await page.waitForTimeout(200)
+    expect(await state()).toEqual(before)
+    // The spring back: scale 1 with the old height and offset for a frame.
+    await page.evaluate(() => {
+      const node = document.querySelector('.qt-write')!
+      const seen: string[] = []
+      new MutationObserver((records) => {
+        for (const r of records)
+          if (node.hasAttribute(r.attributeName!)) seen.push(r.attributeName!)
+      }).observe(node, { attributes: true })
+      ;(window as unknown as { __seen: string[] }).__seen = seen
+    })
+    await page.evaluate(() => {
+      const set = (
+        window as unknown as {
+          __keyboard: (c: number | null, o: number, z: number) => void
+        }
+      ).__keyboard
+      set(560, 200, 1)
+      return new Promise((done) =>
+        requestAnimationFrame(() => {
+          set(null, 0, 1)
+          done(null)
+        })
+      )
+    })
+    await page.waitForTimeout(300)
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __seen: string[] }).__seen
+      )
+    ).not.toContain('data-keyboard')
+    await expect(root).not.toHaveAttribute('data-keyboard')
+    await expect(root).not.toHaveAttribute('data-unpinned')
   })
 
   test('Text style from the keyboard opens on its first item, and Escape gives focus back to it', async ({

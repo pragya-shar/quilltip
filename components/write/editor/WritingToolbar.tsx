@@ -20,6 +20,7 @@ import {
   clearBandScroll,
   fitBars,
   focusBox,
+  pinched,
   readViewport,
   toolbarFits,
   topBarPins,
@@ -100,8 +101,15 @@ function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
     // field that takes focus, and the bars' new places, settle over a few
     // frames. A later scroll is the writer's, and is left alone.
     let revealUntil = 0
+    // A pinch seen and not yet settled back (see `apply`).
+    let zoomed = false
+    let settled: string | null = null
+    const pinchedNow = () => {
+      const reading = readViewport()
+      return zoomed || (reading !== null && pinched(reading))
+    }
     const reveal = () => {
-      if (!root || performance.now() > revealUntil) return
+      if (!root || performance.now() > revealUntil || pinchedNow()) return
       if (!root.contains(document.activeElement)) return
       const box = focusBox()
       const by = box ? clearBandScroll(root, box) : null
@@ -111,6 +119,25 @@ function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
       frame = 0
       const reading = readViewport()
       if (!reading) return
+      // A pinch: neither the bars nor the page's scroll change. Back at
+      // scale, the fit waits for two equal readings in a row: the spring
+      // back leaves the height and offset behind for a frame or more, and
+      // they are not a keyboard.
+      if (pinched(reading)) {
+        zoomed = true
+        settled = null
+        return
+      }
+      if (zoomed) {
+        const key = `${reading.height}:${reading.offsetTop}:${reading.layoutTop}`
+        if (key !== settled) {
+          settled = key
+          schedule()
+          return
+        }
+        zoomed = false
+        settled = null
+      }
       // The dock is fixed at the layout viewport's foot. Away from it, an
       // ancestor's transform holds it to that ancestor's box (the screen
       // sliding in): every box read now is of the page, not the screen.
@@ -178,6 +205,7 @@ function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
     const keepCaret = () => {
       caretFrame = 0
       if (!root || pressing || !root.contains(document.activeElement)) return
+      if (pinchedNow()) return
       if (!window.getSelection()?.isCollapsed) return
       const box = focusBox()
       const by = box ? clearBandScroll(root, box) : null
