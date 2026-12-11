@@ -2,6 +2,7 @@
 
 import { useCallback } from 'react'
 import { useAuthActions } from '@convex-dev/auth/react'
+import { useSignIn } from '@/hooks/auth/useSignIn'
 import { useConvexAuth } from 'convex/react'
 import type { Value } from 'convex/values'
 import { useCurrentUser } from '@/hooks/convex/useUsers'
@@ -39,7 +40,8 @@ interface AuthContextType {
 
 export function useAuth(): AuthContextType {
   const { beginSignOut, failSignOut, awaitingConfirmation } = useAuthSession()
-  const { signIn, signOut: convexSignOut } = useAuthActions()
+  const { signOut: convexSignOut } = useAuthActions()
+  const signIn = useSignIn()
   const { isAuthenticated, isLoading: authLoading } = useConvexAuth()
   const userQuery = useCurrentUser()
 

@@ -1,4 +1,5 @@
 import type { SignInIntent } from '@/lib/auth/intent'
+import { isMoved } from '@/lib/auth/moved'
 import {
   SLOW_AFTER_MS,
   firstTip,
@@ -1255,6 +1256,10 @@ export function createFlow(deps: Deps) {
         (error) => {
           lock.release()
           firstTipWriter.pressing(false)
+          // Answered on a page that loads afresh as the new account
+          // (lib/auth/accountMove.ts): no key step, grant or tip here, and
+          // no failure to show; the load shows the account.
+          if (isMoved(error)) return
           const kind = failureOf(error)
           if (kind === 'unsupported') {
             set({ name: 'unsupported', why: 'no' })

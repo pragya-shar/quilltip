@@ -2,6 +2,8 @@
 
 import { useCallback, useRef, useState } from 'react'
 import { useAuthActions } from '@convex-dev/auth/react'
+import { SIGN_OUT_SERVER_LIMIT_MS } from '@/shell/signOut/serverLimit'
+import { isMoved, useSignIn } from './useSignIn'
 import {
   forgetResetEmail,
   rememberResetEmail,
@@ -31,11 +33,16 @@ const isNetwork = (error: unknown) =>
 /**
  * Resetting a password with an emailed code: ask for a code, then set a new
  * password with it. The reset also signs this browser in; it signs out
- * again, so the journey ends with signing in with the new password, as on
- * every other device. One request at a time.
+ * again, waiting for the server no longer than any sign-out does, so the
+ * journey ends with signing in with the new password, as on every other
+ * device, from a full load of the sign-in page (components/signin/
+ * ResetPassword.tsx). A reset that lands on another account than the
+ * page's retires the page first (lib/auth/accountMove.ts). One request at
+ * a time.
  */
 export function usePasswordReset() {
-  const { signIn, signOut } = useAuthActions()
+  const signIn = useSignIn()
+  const { signOut } = useAuthActions()
   const [pending, setPending] = useState(false)
   const running = useRef(false)
 
@@ -81,17 +88,20 @@ export function usePasswordReset() {
             flow: 'reset-verification',
           })
         } catch (error) {
-          if (isNetwork(error))
-            return { field: null, message: AUTH_MESSAGES.network }
-          const code = codeOf(error)
-          const message = resetVerifyErrorCopy(code)
-          if (code === 'PASSWORD_RESET_INVALID_CODE')
-            return { field: 'code', message }
-          if (code === 'INVALID_PASSWORD')
-            return { field: 'password', message: AUTH_MESSAGES.weakPassword }
-          return { field: null, message }
+          if (!isMoved(error)) {
+            if (isNetwork(error))
+              return { field: null, message: AUTH_MESSAGES.network }
+            return verifyFailure(codeOf(error))
+          }
         }
-        await signOut().catch(() => undefined)
+        let timer: ReturnType<typeof setTimeout> | undefined
+        await Promise.race([
+          signOut().catch(() => undefined),
+          new Promise((done) => {
+            timer = setTimeout(done, SIGN_OUT_SERVER_LIMIT_MS)
+          }),
+        ])
+        clearTimeout(timer)
         forgetResetEmail()
         return 'done'
       }),
@@ -99,4 +109,13 @@ export function usePasswordReset() {
   )
 
   return { requestCode, setNewPassword, pending }
+}
+
+/** What a refused code or password says, and where. */
+function verifyFailure(code: string | null): ResetFailure {
+  const message = resetVerifyErrorCopy(code)
+  if (code === 'PASSWORD_RESET_INVALID_CODE') return { field: 'code', message }
+  if (code === 'INVALID_PASSWORD')
+    return { field: 'password', message: AUTH_MESSAGES.weakPassword }
+  return { field: null, message }
 }

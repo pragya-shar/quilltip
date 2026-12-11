@@ -97,6 +97,15 @@ describe('sign-in completions', () => {
     const reset = read('hooks/auth/usePasswordReset.ts')
     const verify = reset.indexOf("flow: 'reset-verification'")
     expect(verify).toBeGreaterThan(-1)
-    expect(reset.indexOf('await signOut()', verify)).toBeGreaterThan(verify)
+    expect(reset.indexOf('signOut()', verify)).toBeGreaterThan(verify)
+  })
+
+  it('a reset ends on the sign-in page by a full load', () => {
+    const page = read('components/signin/ResetPassword.tsx')
+    const done = page.slice(page.indexOf("if (step === 'done')"))
+    // A plain link: an app link would move inside the app.
+    const link = done.slice(done.indexOf('<a\n'), done.indexOf('</a>'))
+    expect(link).toMatch(/href=\{signInHref\(/)
+    expect(link).toMatch(/Sign in/)
   })
 })

@@ -117,7 +117,24 @@ export function isRecordId(value: string): boolean {
  * editor's backup waits for its writer and is shown to nobody. */
 export function visibleTo(record: DraftRecord, userId: string | null): boolean {
   if (record.awaitsOwner !== undefined) return false
+  if (unownedAccountCopy(record)) return false
   return record.ownerId === null || record.ownerId === userId
+}
+
+/**
+ * A copy of an account's draft that no account made: its address opened
+ * signed out. The account's words are only the account's, so such a copy
+ * is never written, opened, shown or sent; the editor asks for sign-in
+ * instead. One that earlier versions stored is moved as the store opens
+ * (lib/drafts/deviceStore.ts `asDeviceDraft`). (An earlier editor's backup
+ * names its article too, and waits for its writer: not this.)
+ */
+export function unownedAccountCopy(record: DraftRecord): boolean {
+  return (
+    record.serverId !== null &&
+    record.ownerId === null &&
+    record.awaitsOwner === undefined
+  )
 }
 
 export function hasUnsyncedWords(record: DraftRecord): boolean {

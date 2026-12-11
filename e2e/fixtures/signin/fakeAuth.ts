@@ -204,8 +204,12 @@ const nameOf = (fn: unknown) => {
   }
 }
 
+// The page's client as the sign-in entry reads it (hooks/auth/useSignIn.ts):
+// it never holds an account and is never retired, and no session is stored
+// under its key, so every sign-in goes through to the fake above.
+const client = { url: 'https://fixture.invalid' }
 export function useConvex() {
-  return null
+  return client
 }
 
 // The signed-in person's own row (users.getCurrentUser), for the confirm

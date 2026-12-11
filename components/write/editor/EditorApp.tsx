@@ -37,7 +37,7 @@ import { useCaretPlace } from '@/hooks/write/useCaretPlace'
 import { hasSentence } from '@/lib/drafts/shareLine'
 import { EditorFrame } from '../EditorFrame'
 import { AccountRowWatch } from './AccountRowWatch'
-import { EditorNotices } from './EditorNotices'
+import { EditorNotices, notSavedText } from './EditorNotices'
 import { EditorStatus } from './EditorStatus'
 import { LinkSheet } from './LinkSheet'
 import { ReadIt } from './ReadIt'
@@ -98,7 +98,8 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   // The title shows what the session opened, and any newer version.
   const opened = useRef<string | null>(null)
   useEffect(() => {
-    if (!session || session.loading) return
+    // Not while the draft is not here: signing in may still open it.
+    if (!session || session.loading || session.status.kind === 'gone') return
     const key = `${session.localId}:${session.serverId}`
     if (opened.current === key) return
     opened.current = key
@@ -373,7 +374,8 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
 
   // An account draft with no copy on this device, and no one signed in:
   // nothing can open it here until the writer signs in, so say that, never
-  // an empty page or "not here".
+  // an empty page or "not here". Nothing of it is stored here meanwhile
+  // (lib/drafts/record.ts, unownedAccountCopy).
   if (
     address.kind === 'account' &&
     !auth.loading &&
@@ -383,7 +385,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     return (
       <EditorFrame onClose={storeAndLeave}>
         <div className="qt-write__column">
-          <SignedOutNotice onSignIn={signIn} />
+          <SignedOutNotice onSignIn={signIn} inAccount />
         </div>
       </EditorFrame>
     )
@@ -453,7 +455,14 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     return (
       <EditorFrame onClose={storeAndLeave}>
         <div className="qt-write__column">
-          <SignedOutNotice onSignIn={signIn} />
+          <SignedOutNotice
+            onSignIn={signIn}
+            notSaved={
+              status.kind === 'not-saved'
+                ? notSavedText(status.sameDraft)
+                : undefined
+            }
+          />
         </div>
       </EditorFrame>
     )

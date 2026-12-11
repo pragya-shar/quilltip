@@ -1,6 +1,5 @@
 'use client'
 
-import { useRouter } from 'next/navigation'
 import { useAuthActions } from '@convex-dev/auth/react'
 import { Avatar } from '@/system/components/Avatar'
 import { Icon } from '@/system/components/Icon'
@@ -78,7 +77,6 @@ export function YouView() {
       ? reading.available
       : null
   const { signOut } = useAuthActions()
-  const router = useRouter()
 
   if (view.status === 'loading')
     return (
@@ -181,10 +179,7 @@ export function YouView() {
           Account
         </Heading>
         <div className="qt-you__sign-out">
-          <SignOutControl
-            signOut={signOutHere}
-            onSignedOut={() => router.push('/')}
-          />
+          <SignOutControl signOut={signOutHere} />
         </div>
         {/* Only when the backend says which kind of account this is: a
             sentence for the wrong kind would promise what is not true. */}

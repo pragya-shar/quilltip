@@ -9,7 +9,7 @@ import {
 } from 'react'
 import { useConvex, useConvexAuth } from 'convex/react'
 import { ConvexHttpClient } from 'convex/browser'
-import { useAuthActions } from '@convex-dev/auth/react'
+import { useSignIn } from './useSignIn'
 import type { PasskeyKind, PasskeyResult } from '@/lib/passkey/ceremony'
 import { passkeysSupported } from '@/lib/passkey/support'
 import {
@@ -55,7 +55,7 @@ export function usePasskeyAuth(
   { enabled = true }: { enabled?: boolean } = {}
 ) {
   const convex = useConvex()
-  const { signIn } = useAuthActions()
+  const signIn = useSignIn()
   const { isLoading, isAuthenticated } = useConvexAuth()
   // `enabled` false: nothing loads and no challenge is asked for (a screen
   // that does not yet know passkeys can be made here).

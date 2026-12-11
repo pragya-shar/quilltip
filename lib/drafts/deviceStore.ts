@@ -23,8 +23,10 @@ import {
   newLocalId,
   parseRecord,
   revEntry,
+  unownedAccountCopy,
   type DraftRecord,
 } from './record'
+import { documentSignature } from './documentText'
 
 export type WriteResult =
   | { ok: true; record: DraftRecord }
@@ -97,6 +99,37 @@ function sameKept(record: DraftRecord, copy: DraftRecord): boolean {
     record.title === copy.title &&
     fingerprint(record.title, record.doc) === fingerprint(copy.title, copy.doc)
   )
+}
+
+/** Whether a record holds anything a writer would miss: a title, words or
+ * media, or an original the editor could not open. */
+export function hasWords(record: DraftRecord): boolean {
+  return (
+    record.title.trim() !== '' ||
+    documentSignature(record.doc) !== '' ||
+    record.original !== undefined
+  )
+}
+
+/**
+ * A copy of an account's draft that no account made (`unownedAccountCopy`:
+ * earlier versions stored one when the draft's address opened signed out,
+ * and let the person write in it), as a draft of this device: a new id, no
+ * account draft, and its words, title, time and unsaved state as they
+ * were. It reaches an account only as a new draft ("Add to your account"),
+ * never as the draft whose id it carried. The same copy always gets the
+ * same id, so two pages moving it make one draft.
+ */
+export function asDeviceDraft(record: DraftRecord): DraftRecord {
+  const { sentFingerprints: _sent, lineage: _lineage, ...rest } = record
+  return {
+    ...rest,
+    localId: keptCopyId(record.localId, fingerprint(record.title, record.doc)),
+    serverId: null,
+    baseUpdatedAt: null,
+    baseFingerprint: null,
+    syncedRev: null,
+  }
 }
 
 export type StoreEnv = {
@@ -248,12 +281,15 @@ function indexedDbStore(db: IDBDatabase): DeviceStore {
       const values = await request(store.index('serverId').getAll(serverId))
       const records = values
         .map(parseRecord)
-        .filter((r): r is DraftRecord => r !== null)
+        .filter((r): r is DraftRecord => r !== null && !unownedAccountCopy(r))
         .sort((a, b) => b.savedAt - a.savedAt || b.rev - a.rev)
       return records[0] ?? null
     },
     list: all,
     async write(record, expectedRev) {
+      // An account's draft is stored only as a copy that account made.
+      if (unownedAccountCopy(record))
+        return { ok: false, reason: 'failed', error: new Error('unowned') }
       try {
         const { t, store } = tx('readwrite')
         const finished = done(t)
@@ -395,7 +431,7 @@ export function emergencyWrite(
   record: DraftRecord,
   storage: Storage | null | undefined = safeLocalStorage()
 ): SlotWrite {
-  if (!storage) return 'refused'
+  if (!storage || unownedAccountCopy(record)) return 'refused'
   const held = readEmergency(storage)
   if (held) {
     if (held.localId !== record.localId && hasUnsyncedWords(held))
@@ -472,13 +508,18 @@ function emergencyStore(storage: Storage | null): DeviceStore {
     },
     async findByServerId(serverId) {
       const held = await read()
-      return held?.serverId === serverId ? held : null
+      return held?.serverId === serverId && !unownedAccountCopy(held)
+        ? held
+        : null
     },
     async list() {
       const held = await read()
       return held ? [held] : []
     },
     async write(record, expectedRev) {
+      // An account's draft is stored only as a copy that account made.
+      if (unownedAccountCopy(record))
+        return { ok: false, reason: 'failed', error: new Error('unowned') }
       const held = await read()
       const stored = held?.localId === record.localId ? held : null
       const decision = decide(stored, record, expectedRev)
@@ -571,16 +612,60 @@ export async function openDeviceStoreFirst(
   const factory =
     env.indexedDB === undefined ? defaultIndexedDb() : env.indexedDB
   const none = Promise.resolve()
+  settleSlot(storage)
   if (!factory) return { store: emergencyStore(storage), recovered: none }
-  let store: DeviceStore
+  let db: IDBDatabase
   try {
-    store = indexedDbStore(
-      await openDatabase(factory, env.openTimeoutMs ?? 4000)
-    )
+    db = await openDatabase(factory, env.openTimeoutMs ?? 4000)
   } catch {
     return { store: emergencyStore(storage), recovered: none }
   }
-  return { store, recovered: recoverEmergency(store, storage) }
+  const store = indexedDbStore(db)
+  return {
+    store,
+    recovered: settleStored(db)
+      .catch(() => {})
+      .then(() => recoverEmergency(store, storage)),
+  }
+}
+
+/*
+ * No record keeps an account draft's id without an owner
+ * (`unownedAccountCopy`). As the store opens, before anything reads it, a
+ * copy of that shape with no words is removed, and one with words becomes
+ * a draft of this device (`asDeviceDraft`): in the emergency slot first,
+ * then in IndexedDB in one transaction. Run again, or by two tabs at
+ * once, it changes nothing more. A copy it cannot move (storage blocked)
+ * stays hidden, as every reader skips it.
+ */
+
+function settleSlot(storage: Storage | null): void {
+  const held = readEmergency(storage)
+  if (!storage || !held || !unownedAccountCopy(held)) return
+  try {
+    if (hasWords(held))
+      storage.setItem(EMERGENCY_KEY, JSON.stringify(asDeviceDraft(held)))
+    else storage.removeItem(EMERGENCY_KEY)
+  } catch {
+    // Storage blocked: nothing moves.
+  }
+}
+
+async function settleStored(db: IDBDatabase): Promise<void> {
+  const t = db.transaction(DRAFTS_STORE, 'readwrite')
+  const store = t.objectStore(DRAFTS_STORE)
+  const finished = done(t)
+  for (const record of (await request(store.getAll())).map(parseRecord)) {
+    if (!record || !unownedAccountCopy(record)) continue
+    store.delete(record.localId)
+    if (!hasWords(record)) continue
+    const moved = asDeviceDraft(record)
+    // Moved already by another page: its words are there, maybe changed
+    // since.
+    if ((await request(store.getKey(moved.localId))) === undefined)
+      store.put(moved)
+  }
+  await finished
 }
 
 /**

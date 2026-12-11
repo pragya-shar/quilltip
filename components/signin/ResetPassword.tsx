@@ -129,14 +129,17 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
         <p className="qt-signin__status" ref={heading} tabIndex={-1}>
           Your password is changed. Sign in with it.
         </p>
-        <Button
-          variant="primary"
-          size="l"
-          block
+        {/* A plain link, so a full load: the reset's session leaves no
+            client behind it (hooks/auth/usePasswordReset.ts). */}
+        <a
+          className="qt-button"
+          data-variant="primary"
+          data-size="l"
+          data-block
           href={signInHref(returnTo === '/' ? undefined : returnTo)}
         >
-          Sign in
-        </Button>
+          <span className="qt-button__label">Sign in</span>
+        </a>
       </div>
     )
 

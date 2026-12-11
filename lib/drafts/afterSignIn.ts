@@ -7,7 +7,7 @@
  * registry is in this tree.
  */
 import { deviceStore } from './openStore'
-import type { DraftRecord } from './record'
+import { unownedAccountCopy, type DraftRecord } from './record'
 
 /** The sentence for drafts written here signed out, or null. An earlier
  * editor's backup waiting for its writer is not one of them. */
@@ -15,7 +15,11 @@ export function draftsOnDeviceSentence(
   records: readonly DraftRecord[]
 ): string | null {
   const count = records.filter(
-    (r) => r.ownerId === null && r.awaitsOwner === undefined && r.rev > 0
+    (r) =>
+      r.ownerId === null &&
+      r.awaitsOwner === undefined &&
+      !unownedAccountCopy(r) &&
+      r.rev > 0
   ).length
   if (!count) return null
   return count === 1

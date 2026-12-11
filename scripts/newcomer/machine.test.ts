@@ -278,6 +278,39 @@ describe('nothing before the press, nothing after a cancel', () => {
       mark: true,
     })
   })
+
+  it('a registration answered on a page that loads afresh as the new account: no key step, grant or tip, and no failure shown', async () => {
+    const cp = manual<CreatedPasskey>()
+    const r = rig({ createPasskey: cp.fn })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    const moved = Object.assign(new Error('moved'), { name: 'AccountMoved' })
+    cp.calls[0]!.reject(moved)
+    await flush()
+    await flush()
+    expect({
+      view: r.flow.get(),
+      openAccount: r.services.openAccount.mock.calls.length,
+      deviceKey: r.services.deviceKey.mock.calls.length,
+      registerGiftKey: r.services.registerGiftKey.mock.calls.length,
+      grantGift: r.services.grantGift.mock.calls.length,
+      bar: firstTip.get().phase,
+      barPhasesSeen: [...phases],
+      stored: [...r.storage.items.keys()],
+      mark: giftMark.had('acct'),
+    }).toEqual({
+      view: { name: 'prompting' },
+      openAccount: 0,
+      deviceKey: 0,
+      registerGiftKey: 0,
+      grantGift: 0,
+      bar: 'idle',
+      barPhasesSeen: [],
+      stored: [],
+      mark: false,
+    })
+  })
 })
 
 describe('one press, at most one account, one grant request, one tip', () => {
@@ -1967,6 +2000,37 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
       ended: { name: 'refused', reason: 'sign-in-again', why: 'signed-out' },
       signIns: 1,
       tip: 'ready',
+    })
+  })
+
+  it('signed out in another tab, then "Sign in and tip" whose sign-in fails: no tip, the same screen offers the sign-in again', async () => {
+    let who: string | null = 'acct'
+    const grantGift = vi.fn(
+      async (): Promise<GiftResult> => ({ ok: 'pending' })
+    )
+    const signInWithPasskey = vi.fn(async () => {
+      throw new Error('The session held here did not end')
+    })
+    const r = rig({ grantGift, signInWithPasskey }, { sessionUser: () => who })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    who = null
+    await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS + 100)
+    const asked = grantGift.mock.calls.length
+    r.flow.retry()
+    for (let i = 0; i < 6; i++) await flush()
+    expect({
+      view: r.flow.get(),
+      signIns: signInWithPasskey.mock.calls.length,
+      grants: grantGift.mock.calls.length - asked,
+      tip: firstTip.get().phase,
+    }).toEqual({
+      view: { name: 'refused', reason: 'sign-in-again', why: 'signed-out' },
+      signIns: 1,
+      grants: 0,
+      tip: expect.not.stringMatching(/^(ready|sending|sent)$/),
     })
   })
 

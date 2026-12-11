@@ -29,6 +29,7 @@ import type {
   PublicKeyCredentialCreationOptionsJSON,
   PublicKeyCredentialRequestOptionsJSON,
 } from '@simplewebauthn/browser'
+import { isMoved } from '@/lib/auth/moved'
 import { passkeysSupported } from './support'
 
 import {
@@ -329,6 +330,13 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
           return withId({ ok: true }, a)
         },
         (error: unknown): PasskeyResult => {
+          if (kind === 'register' && isMoved(error)) {
+            // Answered on a page that loads afresh as the new account
+            // (lib/auth/accountMove.ts): the account exists, nothing is
+            // lost, and nothing goes on here.
+            keepLost(null)
+            throw error
+          }
           const code = serverCode(error)
           if (kind === 'register' && a.credentialId) {
             // The first send reached the server: the account may exist.

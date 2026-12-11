@@ -1,15 +1,14 @@
 'use client'
 
-import { createContext, useContext } from 'react'
+import { createContext, useContext, useState } from 'react'
 import dynamic from 'next/dynamic'
-import { ConvexAuthProvider } from '@convex-dev/auth/react'
-import { ConvexReactClient } from 'convex/react'
 import { ErrorBoundary } from '@/components/error/ErrorBoundary'
 import { WalletErrorFallback } from '@/components/error/WalletErrorFallback'
 import { ThemeProvider } from '@/components/theme/ThemeProvider'
 import { WalletActivationProvider } from './WalletActivationContext'
 import { WalletProvider } from './WalletProvider'
-import { AuthSessionProvider } from './AuthSessionProvider'
+import { ConvexAuthProvider } from '@convex-dev/auth/react'
+import { AuthSessionProvider, GatedConvexClient } from './AuthSessionProvider'
 
 // The toaster (sonner, about 9.5 KB gzip) loads after the page, starting at
 // hydration rather than at the first toast. sonner replays toasts raised
@@ -21,7 +20,7 @@ const Toaster = dynamic(
   () => import('@/components/ui/sonner').then((mod) => mod.Toaster),
   { ssr: false }
 )
-const convex = new ConvexReactClient(process.env.NEXT_PUBLIC_CONVEX_URL!)
+const convex = new GatedConvexClient(process.env.NEXT_PUBLIC_CONVEX_URL!)
 
 /**
  * What a client component needs to write an inline script into the server
@@ -53,9 +52,14 @@ export default function Providers({
   nonce,
   earlyMenuScript,
 }: ProvidersProps) {
+  // The page's client, or the one that takes its place when the page load
+  // is retired (lib/auth/accountMove.ts): the same provider with a new
+  // client re-renders, so nothing below loses its state.
+  const [client, swap] = useState(convex)
+  client.swap = swap
   return (
     <EarlyScriptContext.Provider value={{ nonce, menu: earlyMenuScript }}>
-      <ConvexAuthProvider client={convex}>
+      <ConvexAuthProvider client={client}>
         <AuthSessionProvider>
           <ThemeProvider nonce={nonce}>
             <WalletActivationProvider>

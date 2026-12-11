@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useRef, useState } from 'react'
-import { useAuthActions } from '@convex-dev/auth/react'
+import { isMoved, useSignIn } from './useSignIn'
 import {
   authFailure,
   type AuthFailure,
@@ -22,7 +22,7 @@ export type PasswordAuthResult =
  * account asks for nothing else and sends no money.
  */
 export function usePasswordAuth() {
-  const { signIn } = useAuthActions()
+  const signIn = useSignIn()
   const [pending, setPending] = useState(false)
   const running = useRef(false)
   const submit = useCallback(
@@ -42,6 +42,8 @@ export function usePasswordAuth() {
         signInSession.markSignedIn()
         return { ok: true }
       } catch (error) {
+        // The page loads afresh instead: nothing goes on here.
+        if (isMoved(error)) return null
         return {
           ok: false,
           failure: authFailure(

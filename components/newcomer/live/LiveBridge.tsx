@@ -2,7 +2,8 @@
 
 import { useEffect } from 'react'
 import { useConvex } from 'convex/react'
-import { useAuthActions, useAuthToken } from '@convex-dev/auth/react'
+import { useAuthToken } from '@convex-dev/auth/react'
+import { useSignIn } from '@/hooks/auth/useSignIn'
 import { joinLiveServices } from './services'
 
 /** The session's token as the mounted bridges see it, and how many are
@@ -25,7 +26,10 @@ export const bridgeToken = (): string | null =>
  */
 export default function LiveBridge() {
   const convex = useConvex()
-  const { signIn } = useAuthActions()
+  // The page's one sign-in entry: on a page that held, or now holds,
+  // another account it rejects, and the flow starts no key step, grant or
+  // tip here (lib/auth/accountMove.ts).
+  const signIn = useSignIn()
   const token = useAuthToken()
   useEffect(() => {
     // Signed out: null at once.
@@ -41,7 +45,7 @@ export default function LiveBridge() {
   useEffect(() => {
     joinLiveServices({
       convex,
-      signIn: (provider, params) => signIn(provider, params),
+      signIn,
       token: bridgeToken,
     })
   }, [convex, signIn])

@@ -1,0 +1,766 @@
+// @vitest-environment happy-dom
+// One page load, one account (components/providers/AuthSessionProvider.tsx,
+// lib/auth/accountMove.ts), on a real Convex client whose socket is a fake
+// that records each frame the client sends. A page load takes the first
+// account; a token for another account, or its own token leaving storage,
+// retires it: the provider gets a client that never takes a token, the
+// earlier client closes, and nothing more leaves the earlier socket.
+import { makeFunctionReference } from 'convex/server'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { GatedConvexClient } from '@/components/providers/AuthSessionProvider'
+
+const ADDRESS = 'https://local.convex.cloud'
+const KEY = `__convexAuthJWT_${ADDRESS.replace(/[^a-zA-Z0-9]/g, '')}`
+
+const token = (sub: string) =>
+  `h.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.s`
+
+/** Every socket the clients open, with the frames each sent. */
+let sockets: FakeSocket[] = []
+class FakeSocket {
+  static CONNECTING = 0
+  static OPEN = 1
+  static CLOSING = 2
+  static CLOSED = 3
+  readyState = 0
+  frames: string[] = []
+  onopen?: () => void
+  onclose?: (event: { code: number; reason: string }) => void
+  onmessage?: unknown
+  onerror?: unknown
+  constructor() {
+    sockets.push(this)
+    setTimeout(() => {
+      if (this.readyState !== 0) return
+      this.readyState = 1
+      this.onopen?.()
+    }, 0)
+  }
+  send(data: string) {
+    this.frames.push((JSON.parse(data) as { type: string }).type)
+  }
+  close() {
+    this.readyState = 3
+    setTimeout(() => this.onclose?.({ code: 1000, reason: '' }), 0)
+  }
+  addEventListener() {}
+  removeEventListener() {}
+}
+
+let reloads: ReturnType<typeof vi.fn<() => void>>
+let move: typeof import('@/lib/auth/accountMove')
+let added: [
+  string,
+  EventListenerOrEventListenerObject,
+  boolean | AddEventListenerOptions | undefined,
+][] = []
+
+beforeEach(async () => {
+  vi.resetModules()
+  sockets = []
+  sessionStorage.clear()
+  localStorage.clear()
+  window.history.replaceState(null, '', '/write')
+  reloads = vi.fn<() => void>()
+  vi.spyOn(window.location, 'reload').mockImplementation(reloads)
+  const add = window.addEventListener.bind(window)
+  vi.spyOn(window, 'addEventListener').mockImplementation(
+    (type: string, listener: EventListenerOrEventListenerObject, options?) => {
+      added.push([type, listener, options])
+      add(type, listener, options)
+    }
+  )
+  move = await import('@/lib/auth/accountMove')
+  // What the client loads the check through, loaded once ahead.
+  await import('@/shell/signOut/session')
+}, 20_000)
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  for (const [type, listener, options] of added)
+    window.removeEventListener(type, listener, options)
+  added = []
+})
+
+const settle = () => new Promise((done) => setTimeout(done, 5))
+
+/** A client with the fake socket, and what the provider would put in its
+ * place. */
+async function client() {
+  const { GatedConvexClient } =
+    await import('@/components/providers/AuthSessionProvider')
+  const gate = new GatedConvexClient(ADDRESS, {
+    webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+    unsavedChangesWarning: false,
+  })
+  const swaps: GatedConvexClient[] = []
+  gate.swap = (fresh) => swaps.push(fresh)
+  return { gate, swaps }
+}
+
+/** Signs `gate` in as `sub`, the way the provider does, on an open socket. */
+async function signedIn(gate: GatedConvexClient, sub: string) {
+  localStorage.setItem(KEY, token(sub))
+  gate.setAuth(async () => localStorage.getItem(KEY))
+  // The check loads with the sign-out session module, the first time.
+  await vi.waitFor(() => expect(gate.handed).toBe(token(sub)), {
+    timeout: 5_000,
+  })
+  await settle()
+}
+
+/** What another tab's storage write looks like here. */
+function storedElsewhere(value: string | null, key: string | null = KEY) {
+  if (key === KEY) {
+    if (value === null) localStorage.removeItem(KEY)
+    else localStorage.setItem(KEY, value)
+  }
+  window.dispatchEvent(
+    new StorageEvent('storage', {
+      key,
+      newValue: value,
+      storageArea: localStorage,
+    })
+  )
+}
+
+/** The browser's \`pageshow\`, restored from the back-forward cache or not. */
+const shown = (persisted: boolean) =>
+  Object.assign(new Event('pageshow'), { persisted })
+
+const closed = (gate: GatedConvexClient) =>
+  (gate as unknown as { closed: boolean }).closed
+
+describe('the account a page load takes', () => {
+  it('is the first one; a refresh and a new session of it pass', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    expect(gate.bound).toBe('x')
+    await signedIn(gate, 'x|s2')
+    expect(gate.bound).toBe('x')
+    expect(swaps).toEqual([])
+    expect(gate.retired).toBeUndefined()
+  })
+
+  it('is never one whose token does not read', async () => {
+    const { gate } = await client()
+    const answer = await move.checked(gate, [async () => 'not a token'], {
+      forceRefreshToken: false,
+    })
+    expect(answer).toBeNull()
+    expect(gate.bound).toBeUndefined()
+    expect(gate.retired).toBeUndefined()
+  })
+})
+
+describe('a token for another account', () => {
+  it('in the token fetch: the client is closed before the fetch answers, and the page loads once', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const order: string[] = []
+    const close = gate.close.bind(gate)
+    gate.close = () => {
+      order.push('closed')
+      return close()
+    }
+    const answer = move
+      .checked(gate, [async () => token('y|s9')], { forceRefreshToken: true })
+      .then((value) => order.push(`answered ${value}`))
+    await answer
+    expect(order).toEqual(['closed', 'answered null'])
+    expect(swaps).toHaveLength(1)
+    expect(swaps[0]!.retired).toBe(true)
+    expect(swaps[0]!.bound).toBe('x')
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('whose account does not read: retires a page that holds one', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const answer = await move.checked(gate, [async () => 'not a token'], {
+      forceRefreshToken: true,
+    })
+    expect(answer).toBeNull()
+    expect(swaps).toHaveLength(1)
+    expect(closed(gate)).toBe(true)
+  })
+
+  it('stored by another tab, on a running socket: no frame leaves it after', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const socket = sockets[0]!
+    expect(socket.readyState).toBe(1)
+    const before = socket.frames.length
+    storedElsewhere(token('y|s9'))
+    expect(swaps).toHaveLength(1)
+    expect(closed(gate)).toBe(true)
+    // A reconnect would send again: none comes.
+    window.dispatchEvent(new Event('online'))
+    await settle()
+    await settle()
+    expect(socket.frames.slice(before)).toEqual([])
+    expect(sockets).toHaveLength(1)
+  })
+
+  it('on a paused socket, with a mutation held back: nothing is ever sent', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const socket = sockets[0]!
+    let answer!: (value: string) => void
+    gate.setAuth(() => new Promise<string>((done) => (answer = done)))
+    await settle()
+    const before = socket.frames.length
+    void gate
+      .mutation(makeFunctionReference<'mutation'>('articles:createDraft'), {})
+      .catch(() => {})
+    localStorage.setItem(KEY, token('y|s9'))
+    answer(token('y|s9'))
+    await settle()
+    expect(swaps).toHaveLength(1)
+    expect(closed(gate)).toBe(true)
+    window.dispatchEvent(new Event('online'))
+    await settle()
+    await settle()
+    expect(socket.frames.slice(before)).toEqual([])
+  })
+
+  it('stored by another tab while the socket is paused: nothing is sent', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const socket = sockets[0]!
+    let answer!: (value: string) => void
+    gate.setAuth(() => new Promise<string>((done) => (answer = done)))
+    await settle()
+    const before = socket.frames.length
+    storedElsewhere(token('y|s9'))
+    expect(swaps).toHaveLength(1)
+    answer(token('x|s1'))
+    await settle()
+    await settle()
+    expect(socket.frames.slice(before)).toEqual([])
+  })
+})
+
+describe('a retired page load', () => {
+  it('a fetch under way when it is retired answers none', async () => {
+    const { gate } = await client()
+    await signedIn(gate, 'x|s1')
+    let answer!: (value: string) => void
+    const answered = move.checked(
+      gate,
+      [() => new Promise<string>((done) => (answer = done))],
+      { forceRefreshToken: true }
+    )
+    storedElsewhere(token('y|s9'))
+    answer(token('x|s1'))
+    expect(await answered).toBeNull()
+  })
+
+  it('its new client, given the token it was retired for: no second load', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    storedElsewhere(token('y|s9'))
+    expect(reloads).toHaveBeenCalledTimes(1)
+    await move.checked(swaps[0]!, [async () => token('y|s9')], {
+      forceRefreshToken: false,
+    })
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('its new client takes no token, of either account', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    storedElsewhere(token('y|s9'))
+    const fresh = swaps[0]!
+    for (const sub of ['x|s1', 'y|s9'])
+      expect(
+        await move.checked(fresh, [async () => token(sub)], {
+          forceRefreshToken: false,
+        })
+      ).toBeNull()
+    expect(fresh.bound).toBe('x')
+  })
+
+  it('another account stored later (another tab): no second load', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    storedElsewhere(null)
+    expect(reloads).toHaveBeenCalledTimes(1)
+    for (const sub of ['y|s9', 'x|s3']) {
+      storedElsewhere(token(sub))
+      expect(
+        await move.checked(swaps[0]!, [async () => token(sub)], {
+          forceRefreshToken: false,
+        })
+      ).toBeNull()
+    }
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('a refused load is not asked again: not on focus, a return to view, or a later show', async () => {
+    const { gate } = await client()
+    await signedIn(gate, 'x|s1')
+    storedElsewhere(token('y|s9'))
+    expect(reloads).toHaveBeenCalledTimes(1)
+    window.dispatchEvent(new Event('focus'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(shown(true))
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('on a sign-in page: no load of its own', async () => {
+    window.history.replaceState(null, '', '/signin?returnTo=%2Fwrite')
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    storedElsewhere(token('y|s9'))
+    expect(swaps).toHaveLength(1)
+    expect(reloads).not.toHaveBeenCalled()
+  })
+})
+
+describe('what the page learns from another tab', () => {
+  it('its own token removed (a sign-out there): retired, and loads once', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    storedElsewhere(null)
+    expect(swaps).toHaveLength(1)
+    expect(closed(gate)).toBe(true)
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('is acted on before any storage listener the page added later (as the auth library does)', async () => {
+    const { gate } = await client()
+    const seen: (boolean | undefined)[] = []
+    window.addEventListener('storage', () => seen.push(gate.retired))
+    await signedIn(gate, 'x|s1')
+    storedElsewhere(token('y|s9'))
+    expect(seen).toEqual([true])
+  })
+
+  it('a new session of the same account: taken at once, no retirement', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const setAuth = vi.spyOn(gate, 'setAuth')
+    storedElsewhere(token('x|s2'))
+    expect(setAuth).toHaveBeenCalledTimes(1)
+    await settle()
+    await settle()
+    expect(gate.handed).toBe(token('x|s2'))
+    expect(swaps).toEqual([])
+  })
+
+  it('reads the stored value, not the event, and only its own key in lasting storage', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const setAuth = vi.spyOn(gate, 'setAuth')
+    // An event that says another account while storage still holds this one.
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: KEY,
+        newValue: token('y|s9'),
+        storageArea: localStorage,
+      })
+    )
+    storedElsewhere(token('y|s9'), '__convexAuthJWT_another')
+    sessionStorage.setItem(KEY, token('y|s9'))
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: KEY,
+        newValue: token('y|s9'),
+        storageArea: sessionStorage,
+      })
+    )
+    expect(swaps).toEqual([])
+    expect(setAuth).not.toHaveBeenCalled()
+  })
+
+  it('a page load that never held an account: nothing', async () => {
+    const { gate, swaps } = await client()
+    // Signed out, with the watcher on.
+    await move.checked(gate, [async () => null], { forceRefreshToken: false })
+    storedElsewhere(token('y|s9'))
+    storedElsewhere(null)
+    expect(swaps).toEqual([])
+    expect(gate.retired).toBeUndefined()
+  })
+
+  it('an event for another key or storage area is no reason to read its own key', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    // Its own key changed with no event of its own (as in this tab).
+    localStorage.setItem(KEY, token('y|s9'))
+    storedElsewhere(token('y|s9'), '__convexAuthJWT_another')
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: KEY,
+        newValue: token('y|s9'),
+        storageArea: sessionStorage,
+      })
+    )
+    expect(swaps).toEqual([])
+  })
+})
+
+describe('the sign-in entry', () => {
+  let assigns: ReturnType<typeof vi.fn<(to: string | URL) => void>>
+  beforeEach(() => {
+    assigns = vi.fn<(to: string | URL) => void>()
+    vi.spyOn(window.location, 'assign').mockImplementation(assigns)
+  })
+
+  /** Convex Auth's sign-in as this tab sees it: it stores the new session
+   * itself, so no storage event arrives here. */
+  const signingInAs = (sub: string, during?: () => Promise<void>) =>
+    vi.fn(async () => {
+      await during?.()
+      localStorage.setItem(KEY, token(sub))
+      return { signingIn: true }
+    })
+
+  const enter = (
+    gate: GatedConvexClient,
+    signIn: ReturnType<typeof signingInAs>,
+    flow = 'signIn'
+  ) => move.enter(gate, signIn, 'password', { flow })
+
+  it('a page with no account and no stored session signs in, and goes on', async () => {
+    const { gate } = await client()
+    const signIn = signingInAs('y|s9')
+    await expect(enter(gate, signIn)).resolves.toEqual({ signingIn: true })
+    expect(signIn).toHaveBeenCalledTimes(1)
+    expect(reloads).not.toHaveBeenCalled()
+    expect(assigns).not.toHaveBeenCalled()
+  })
+
+  it('a page that holds an account signs nothing in: it loads afresh', async () => {
+    const { gate } = await client()
+    await signedIn(gate, 'x|s1')
+    const socket = sockets[0]!
+    const before = socket.frames.length
+    const signIn = signingInAs('y|s9')
+    await expect(enter(gate, signIn)).rejects.toThrow('moved')
+    expect(signIn).not.toHaveBeenCalled()
+    expect(reloads).toHaveBeenCalledTimes(1)
+    expect(socket.frames.slice(before)).toEqual([])
+  })
+
+  it('a page that holds an account signs nothing in, also before it hears its session go', async () => {
+    const { gate } = await client()
+    await signedIn(gate, 'x|s1')
+    // Removed by another tab; this page has not heard it yet.
+    localStorage.removeItem(KEY)
+    const signIn = signingInAs('y|s9')
+    await expect(enter(gate, signIn)).rejects.toThrow('moved')
+    expect(signIn).not.toHaveBeenCalled()
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('a retired page signs nothing in, whatever it holds', async () => {
+    const { gate } = await client()
+    gate.retired = true
+    const signIn = signingInAs('y|s9')
+    await expect(enter(gate, signIn)).rejects.toThrow('moved')
+    expect(signIn).not.toHaveBeenCalled()
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('a page with a session stored by another tab signs nothing in: it loads afresh', async () => {
+    const { gate } = await client()
+    localStorage.setItem(KEY, token('x|s1'))
+    const signIn = signingInAs('y|s9')
+    await expect(enter(gate, signIn)).rejects.toThrow('moved')
+    expect(signIn).not.toHaveBeenCalled()
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('a retired editor: a full load of the same page, no sign-in', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    storedElsewhere(null)
+    expect(reloads).toHaveBeenCalledTimes(1)
+    const signIn = signingInAs('y|s9')
+    await expect(enter(swaps[0]!, signIn)).rejects.toThrow('moved')
+    expect(signIn).not.toHaveBeenCalled()
+    expect(reloads).toHaveBeenCalledTimes(2)
+  })
+
+  it('a retired sign-in page: a full load of its target (this site only), no sign-in', async () => {
+    window.history.replaceState(null, '', '/signin?returnTo=%2Fwrite')
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    storedElsewhere(null)
+    expect(reloads).not.toHaveBeenCalled()
+    const signIn = signingInAs('y|s9')
+    await expect(enter(swaps[0]!, signIn)).rejects.toThrow('moved')
+    expect(signIn).not.toHaveBeenCalled()
+    expect(String(assigns.mock.calls[0]?.[0])).toBe(
+      `${window.location.origin}/write`
+    )
+    window.history.replaceState(
+      null,
+      '',
+      `/signin?returnTo=${encodeURIComponent('https://elsewhere.example/x')}`
+    )
+    await expect(enter(swaps[0]!, signIn)).rejects.toThrow('moved')
+    expect(assigns.mock.calls[1]?.[0]).toBe('/')
+  })
+
+  it('a sign-in that answers as Y on a page that took X meanwhile, with no storage event: nothing leaves X after the answer, and nothing goes on', async () => {
+    const { gate, swaps } = await client()
+    let before = 0
+    const signIn = signingInAs('y|s9', async () => {
+      await signedIn(gate, 'x|s1')
+      before = sockets[0]!.frames.length
+    })
+    let wentOn = false
+    await expect(
+      enter(gate, signIn).then(() => (wentOn = true))
+    ).rejects.toThrow('moved')
+    await settle()
+    expect(wentOn).toBe(false)
+    expect(sockets[0]!.frames.slice(before)).toEqual([])
+    expect(closed(gate)).toBe(true)
+    expect(swaps[0]!.retired).toBe(true)
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('the same answer on a sign-in page, which loads nothing when retired: the sign-in loads its target once', async () => {
+    window.history.replaceState(null, '', '/signin?returnTo=%2Fwrite')
+    const { gate } = await client()
+    const signIn = signingInAs('y|s9', () => signedIn(gate, 'x|s1'))
+    await expect(enter(gate, signIn)).rejects.toThrow('moved')
+    expect(closed(gate)).toBe(true)
+    expect(reloads).not.toHaveBeenCalled()
+    expect(assigns).toHaveBeenCalledTimes(1)
+    expect(String(assigns.mock.calls[0]?.[0])).toBe(
+      `${window.location.origin}/write`
+    )
+  })
+
+  it('the same answer for a move that loaded within the window: the retire loads nothing, so the sign-in loads once', async () => {
+    sessionStorage.setItem('quilltip:account-moved', `x>y@${Date.now()}`)
+    const { gate } = await client()
+    const signIn = signingInAs('y|s9', () => signedIn(gate, 'x|s1'))
+    await expect(enter(gate, signIn)).rejects.toThrow('moved')
+    expect(closed(gate)).toBe(true)
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  const register = (
+    gate: GatedConvexClient,
+    signIn: ReturnType<typeof signingInAs>
+  ) => move.enter(gate, signIn, 'passkey', { flow: 'register' })
+
+  it('a passkey registration on a page with no account: it signs in, and goes on', async () => {
+    const { gate } = await client()
+    const signIn = signingInAs('z|s5')
+    await expect(register(gate, signIn)).resolves.toEqual({ signingIn: true })
+    expect(signIn).toHaveBeenCalledTimes(1)
+    expect(reloads).not.toHaveBeenCalled()
+    expect(assigns).not.toHaveBeenCalled()
+  })
+
+  it('a passkey registration, its passkey made, on a page that holds X: it is sent, then the page is retired and loads once, and nothing goes on', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const signIn = signingInAs('z|s5')
+    await expect(register(gate, signIn)).rejects.toThrow('moved')
+    expect(signIn).toHaveBeenCalledTimes(1)
+    expect(closed(gate)).toBe(true)
+    expect(swaps[0]!.retired).toBe(true)
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('a passkey registration on a retired page: it is sent, nothing goes on, and no second load', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    storedElsewhere(null)
+    expect(reloads).toHaveBeenCalledTimes(1)
+    const signIn = signingInAs('z|s5')
+    await expect(register(swaps[0]!, signIn)).rejects.toThrow('moved')
+    expect(signIn).toHaveBeenCalledTimes(1)
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('a passkey registration while another tab’s session is stored, the page holding none yet: it is sent, and goes on', async () => {
+    const { gate } = await client()
+    localStorage.setItem(KEY, token('y|s9'))
+    const signIn = signingInAs('z|s5')
+    await expect(register(gate, signIn)).resolves.toEqual({ signingIn: true })
+    expect(signIn).toHaveBeenCalledTimes(1)
+  })
+
+  it('a passkey sign-in on a page that holds an account is still refused before it is sent', async () => {
+    const { gate } = await client()
+    await signedIn(gate, 'x|s1')
+    const signIn = signingInAs('y|s9')
+    await expect(
+      move.enter(gate, signIn, 'passkey', { flow: 'signIn' })
+    ).rejects.toThrow('moved')
+    expect(signIn).not.toHaveBeenCalled()
+  })
+
+  it('asking for a reset code starts no session: it goes straight through', async () => {
+    const { gate } = await client()
+    await signedIn(gate, 'x|s1')
+    const signIn = vi.fn(async () => ({ signingIn: false }))
+    await expect(enter(gate, signIn as never, 'reset')).resolves.toEqual({
+      signingIn: false,
+    })
+    expect(reloads).not.toHaveBeenCalled()
+  })
+
+  it('a reset that lands on another account: it signs in, the page is retired, and the reset loads nothing itself', async () => {
+    window.history.replaceState(null, '', '/signin/reset')
+    const { gate } = await client()
+    await signedIn(gate, 'x|s1')
+    const signIn = signingInAs('y|s9')
+    await expect(enter(gate, signIn, 'reset-verification')).rejects.toThrow(
+      'moved'
+    )
+    expect(signIn).toHaveBeenCalledTimes(1)
+    expect(closed(gate)).toBe(true)
+    expect(reloads).not.toHaveBeenCalled()
+    expect(assigns).not.toHaveBeenCalled()
+  })
+})
+
+describe('a page shown again', () => {
+  it('restored from the back-forward cache with another account stored: retired', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    localStorage.setItem(KEY, token('y|s9'))
+    window.dispatchEvent(shown(false))
+    expect(swaps).toEqual([])
+    window.dispatchEvent(shown(true))
+    expect(swaps).toHaveLength(1)
+    expect(closed(gate)).toBe(true)
+  })
+
+  it('made visible with its session gone: retired', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    localStorage.removeItem(KEY)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(swaps).toHaveLength(1)
+  })
+
+  it('a stored session that cannot be read counts as another account', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const read = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
+      throw new Error('denied')
+    })
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(swaps).toHaveLength(1)
+    // Put back here: the storage spy outlives the file's restore.
+    read.mockRestore()
+  })
+})
+
+describe('a sign-out that ended', () => {
+  /** The server never answers; the stored session is erased here. */
+  const endedHere = async () => {
+    localStorage.removeItem(KEY)
+    throw new Error('no answer')
+  }
+  const signOut = () => import('@/shell/signOut/session')
+
+  it('on this device only, its load refused: the page is retired first, and nothing leaves as the account after', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const socket = sockets[0]!
+    const before = socket.frames.length
+    const { signOutEverywhere } = await signOut()
+    expect(
+      await signOutEverywhere(endedHere, 'x', localStorage, async () => {})
+    ).toBe('this-device')
+    expect(swaps).toHaveLength(1)
+    expect(swaps[0]!.retired).toBe(true)
+    expect(closed(gate)).toBe(true)
+    // The load is the sign-out's own, asked for next: none here.
+    expect(reloads).not.toHaveBeenCalled()
+    // The network comes back: nothing more leaves as the account.
+    window.dispatchEvent(new Event('online'))
+    await settle()
+    await settle()
+    expect(socket.frames.slice(before)).toEqual([])
+    expect(sockets).toHaveLength(1)
+    // The client the provider holds now takes no token, whatever it is
+    // handed, and sends as nobody.
+    swaps[0]!.setAuth(async () => token('x|s1'))
+    void swaps[0]!
+      .mutation(makeFunctionReference<'mutation'>('articles:createDraft'), {})
+      .catch(() => {})
+    await settle()
+    await settle()
+    const later = sockets.slice(1).flatMap((s) => s.frames)
+    expect(later).toContain('Mutation')
+    expect(later).not.toContain('Authenticate')
+  })
+
+  it('confirmed by the server: retired as well', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const { signOutEverywhere } = await signOut()
+    expect(
+      await signOutEverywhere(
+        async () => localStorage.removeItem(KEY),
+        'x',
+        localStorage,
+        async () => {}
+      )
+    ).toBe('confirmed')
+    expect(swaps).toHaveLength(1)
+    expect(closed(gate)).toBe(true)
+    expect(reloads).not.toHaveBeenCalled()
+  })
+
+  it('unverified (the erase could not be confirmed): nothing is retired', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const stuck = {
+      length: 1,
+      key: () => KEY,
+      getItem: (k: string) => (k === KEY ? token('x|s1') : null),
+      setItem: () => {},
+      removeItem: () => {
+        throw new Error('Read-only storage')
+      },
+    }
+    const { signOutEverywhere } = await signOut()
+    expect(
+      await signOutEverywhere(
+        () => Promise.reject(new Error('no answer')),
+        'x',
+        stuck,
+        async () => {}
+      )
+    ).toBe('unverified')
+    expect(swaps).toEqual([])
+    expect(closed(gate)).toBe(false)
+  })
+
+  it('the gallery’s, which signs nobody out: nothing is retired', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const { leaveHere } = await import('@/shell/signOut/signOutFlow')
+    await leaveHere(async () => {}, null, true)
+    expect(swaps).toEqual([])
+    expect(closed(gate)).toBe(false)
+  })
+
+  it('the one that needs none of the sign-out’s code: retired before it moves', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const moves: number[] = []
+    vi.spyOn(window.location, 'replace').mockImplementation(() =>
+      moves.push(swaps.length)
+    )
+    const { endOnThisDevice } = await import('@/shell/signOut/thisDevice')
+    expect(await endOnThisDevice(endedHere, 50)).toBe(true)
+    expect(moves).toEqual([1])
+    expect(closed(gate)).toBe(true)
+    expect(reloads).not.toHaveBeenCalled()
+  })
+})

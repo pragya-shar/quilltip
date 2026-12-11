@@ -167,11 +167,14 @@ export function createFlowLoader(load: () => Promise<LoadedFlow>) {
       // The challenge is used once; the button waits for the next one.
       if (started) {
         set('loading')
-        void started.finally(() => {
+        const next = () => {
           if (gone || state !== 'loading') return
           state = 'idle'
           start()
-        })
+        }
+        // A registration answered on a page that loads afresh rejects
+        // (lib/passkey/ceremony.ts); its caller hears it.
+        void started.then(next, next)
       }
       return started
     }

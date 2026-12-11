@@ -92,23 +92,28 @@ export function usePasskeyPublish(
         return
       }
       setNote(null)
-      void started.then((result) => {
-        if (result.ok) {
-          setMade(true)
-          hooks.made()
-          return
-        }
-        hooks.drop()
-        // The first lost answer may be sent once more; after that, none.
-        setLost((was) =>
-          result.failure.kind !== 'unknown'
-            ? 'none'
-            : was === 'none'
-              ? 'resend'
-              : 'spent'
-        )
-        setNote(passkeyPublishFailure(result.failure))
-      })
+      void started.then(
+        (result) => {
+          if (result.ok) {
+            setMade(true)
+            hooks.made()
+            return
+          }
+          hooks.drop()
+          // The first lost answer may be sent once more; after that, none.
+          setLost((was) =>
+            result.failure.kind !== 'unknown'
+              ? 'none'
+              : was === 'none'
+                ? 'resend'
+                : 'spent'
+          )
+          setNote(passkeyPublishFailure(result.failure))
+        },
+        // Answered on a page that loads afresh as the new account: nothing
+        // goes on here, and what was kept for this press is dropped.
+        () => hooks.drop()
+      )
     },
     [hooks, pending, made, run]
   )
