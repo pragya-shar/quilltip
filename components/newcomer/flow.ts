@@ -43,6 +43,9 @@ export type StartNote =
   | 'not-started'
   /** The challenge aged out and a new one came: one more tap. */
   | 'tap-again'
+  /** Another account's session signed this page out: no passkey here,
+   * only a full load goes on. */
+  | 'page-retired'
 
 /** What the sheet shows. */
 /** Why a sign-in is needed, besides the session's age. */
@@ -96,6 +99,10 @@ export type View =
   | { name: 'account-wait'; retryAt: number }
   /** The account exists with a passkey that is not on this device. */
   | { name: 'account-elsewhere' }
+  /** Another account's session signed this page out, and its load was
+   * refused: nothing is sent from here; only a full load goes on. The
+   * saved passkey is kept for that load. */
+  | { name: 'page-retired' }
   /** The sheet is closed; the tip bar shows the rest. */
   | { name: 'away' }
 
@@ -452,7 +459,9 @@ export function createFlow(deps: Deps) {
         : error.detail.busy === 'shared'
           ? 'busy-shared'
           : 'busy-network'
-    return failureOf(error) === 'network' ? 'offline' : 'not-started'
+    const kind = failureOf(error)
+    if (kind === 'page-retired') return 'page-retired'
+    return kind === 'network' ? 'offline' : 'not-started'
   }
 
   /** The start sheet, or what stands in for it before the press. */
@@ -544,7 +553,12 @@ export function createFlow(deps: Deps) {
         // No answer, a registration that ran out of time, or any failure
         // after the answer was sent: the account may exist. The bounded
         // path follows (one resend, then the sign-in), never a replay.
-        if (kind === 'network' || kind === 'expired' || kind === 'failed')
+        if (
+          kind === 'network' ||
+          kind === 'expired' ||
+          kind === 'failed' ||
+          kind === 'page-retired'
+        )
           accountUnknown = true
         accountExpired = kind === 'expired'
         throw error
@@ -906,6 +920,8 @@ export function createFlow(deps: Deps) {
       if (account) {
         // Signed in; the gift had no answer, or this browser kept no key.
         set({ name: 'refused', reason: refusalOf(error) })
+      } else if (failureOf(error) === 'page-retired') {
+        set({ name: 'page-retired' })
       } else {
         const kind = failureOf(error)
         set({
@@ -1289,7 +1305,9 @@ export function createFlow(deps: Deps) {
                 ? 'exists'
                 : kind === 'network'
                   ? 'offline'
-                  : 'failed'
+                  : kind === 'page-retired'
+                    ? 'page-retired'
+                    : 'failed'
           showStart(note)
         }
       )

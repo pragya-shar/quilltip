@@ -126,7 +126,8 @@ export function usePasskeyPublish(
     busy: pending || made || state === 'idle' || state === 'loading',
     /** This network made enough accounts for now (the loader asks again). */
     limited: state === 'busy',
-    note,
+    // A retired page asks for no challenge: said at once, before any press.
+    note: state === 'retired' ? PASSKEY_PUBLISH_WORDS.retired : note,
     /** A passkey was made but its answer was lost. */
     lost: lost !== 'none',
     /** The next tap sends that answer once more and makes no second

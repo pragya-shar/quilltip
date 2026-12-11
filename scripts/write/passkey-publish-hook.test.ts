@@ -185,6 +185,40 @@ describe('a press keeps, runs, then drops unless an account was made', () => {
   })
 })
 
+describe('a page another account signed out (retired)', () => {
+  beforeEach(() => {
+    h.switchAnswer = { status: 'success', data: true }
+  })
+
+  it('says so before any press, and keeps the passkey sheet', async () => {
+    h.state = 'retired'
+    await mount()
+    expect(last!.offer).toBe(true)
+    expect(last!.note).toBe(PASSKEY_PUBLISH_WORDS.retired)
+    expect(PASSKEY_PUBLISH_WORDS.retired).toBe(
+      'This page is signed out. Load it again to go on.'
+    )
+  })
+
+  it('a press the ceremony refuses drops the kept press and says so', async () => {
+    h.run = () =>
+      Promise.resolve({
+        ok: false,
+        failure: { kind: 'refused', code: 'PAGE_RETIRED' },
+      })
+    await mount()
+    await press()
+    expect(calls).toEqual(['keep', 'drop'])
+    expect(last!.note).toBe(PASSKEY_PUBLISH_WORDS.retired)
+    expect(last!.lost).toBe(false)
+  })
+
+  it('a page that is not retired says nothing before a press', async () => {
+    await mount()
+    expect(last!.note).toBeNull()
+  })
+})
+
 describe('a lost answer: one resend, then sign in with that passkey', () => {
   const lostAnswer = (): Promise<PasskeyResult> =>
     Promise.resolve({ ok: false, failure: { kind: 'unknown' } })

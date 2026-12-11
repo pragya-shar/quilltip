@@ -8,6 +8,7 @@
  * WebAuthn needs a relying party name, so the pages are opened on
  * `localhost` (an IP address cannot be one).
  */
+import { randomBytes } from 'crypto'
 import { expect, type BrowserContext, type Page } from '@playwright/test'
 import { test } from './auth/test'
 import { ConvexHttpClient } from 'convex/browser'
@@ -585,5 +586,152 @@ test.describe('a writer publishes with a passkey, with real sign-up', () => {
         sessionStorage.getItem('quilltip:sign-in-intent')
       )
     ).toBeNull()
+  })
+})
+
+/** A new password account on the local backend, with a throwaway password. */
+async function newPasswordAccount(): Promise<{
+  email: string
+  password: string
+}> {
+  const account = {
+    email: `writer-${randomBytes(6).toString('hex')}@example.test`,
+    password: `Aa1${randomBytes(12).toString('hex')}`,
+  }
+  const client = new ConvexHttpClient(CONVEX_URL!)
+  await client.action(api.auth.signIn, {
+    provider: 'password',
+    params: { ...account, flow: 'signUp', name: 'Retired page' },
+  })
+  return account
+}
+
+test.describe('a page another tab signed out, its reload refused', () => {
+  test.use({ viewport: { width: 375, height: 812 } })
+
+  test('makes no passkey: the Publish sheet says it is signed out, asks for no challenge and opens no system sheet', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    test.setTimeout(90_000)
+    const auth = await authenticatorFor(browserName, context, page)
+    const count = sentCalls(page)
+    // Registration challenges asked for once the page is retired (the
+    // sign-in page asks for its own sign-in challenge before that).
+    let counting = false
+    let begins = 0
+    page.on('request', (request) => {
+      if (!counting) return
+      const url = new URL(request.url())
+      if (
+        url.pathname === '/api/passkey/registration' ||
+        /passkeys:beginRegistration/.test(request.postData() ?? '')
+      )
+        begins += 1
+    })
+    // Every call that would open the system sheet, counted in the page.
+    await page.addInitScript(() => {
+      const box = window as { passkeyCreates?: number }
+      box.passkeyCreates = 0
+      const credentials = navigator.credentials
+      if (!credentials?.create) return
+      const create = credentials.create.bind(credentials)
+      Object.defineProperty(credentials, 'create', {
+        configurable: true,
+        value: (options?: CredentialCreationOptions) => {
+          box.passkeyCreates = (box.passkeyCreates ?? 0) + 1
+          return create(options)
+        },
+      })
+    })
+    const creates = () =>
+      page.evaluate(
+        () => (window as { passkeyCreates?: number }).passkeyCreates ?? -1
+      )
+    const account = await newPasswordAccount()
+    await page.goto(onLocalhost('/signin?returnTo=%2Fwrite'))
+    await page.getByLabel('Email').fill(account.email)
+    await page.getByLabel('Password', { exact: true }).fill(account.password)
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await page.waitForURL((url) => url.pathname === '/write')
+    await tokenOf(page)
+    // The server confirmed the writer: the empty desk drops its signed-out
+    // line only once the account has answered, so the page holds it.
+    await expect(
+      page.getByText('Readers tip the exact line that got them.')
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(
+      page.getByText('No setup: you sign in when you publish.')
+    ).toHaveCount(0, { timeout: 15_000 })
+    // The reader stays when the page asks to load again.
+    await page.evaluate(() => {
+      ;(window as { sameLoad?: boolean }).sameLoad = true
+      window.addEventListener('beforeunload', (event) => {
+        event.preventDefault()
+        event.returnValue = ''
+      })
+    })
+    let asked = 0
+    page.on('dialog', (dialog) => {
+      if (dialog.type() === 'beforeunload') asked += 1
+      void dialog.dismiss()
+    })
+
+    // Another tab of this browser signs the account out.
+    const other = await context.newPage()
+    await other.goto(onLocalhost('/robots.txt'))
+    await other.evaluate(() => {
+      for (const key of Object.keys(localStorage))
+        if (key.startsWith('__convexAuth')) localStorage.removeItem(key)
+    })
+    await other.close()
+    await expect
+      .poll(() => asked, { timeout: 15_000 })
+      .toBeGreaterThanOrEqual(1)
+    counting = true
+
+    // Still the same load, now signed out: a new draft on this device.
+    await page.getByRole('link', { name: 'New article' }).first().click()
+    await expect(page).toHaveURL(/\/write\/l-[0-9a-f-]{36}$/, {
+      timeout: 15_000,
+    })
+    expect(
+      await page.evaluate(() => (window as { sameLoad?: boolean }).sameLoad)
+    ).toBe(true)
+    const body = page.locator('.ProseMirror')
+    await expect(body).toBeVisible()
+    await page.getByLabel('Title').fill('After the sign-out')
+    await body.click()
+    await page.keyboard.type('Written on a page that was signed out.')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    const note = sheet.getByText(
+      'This page is signed out. Load it again to go on.',
+      { exact: true }
+    )
+    await expect(note).toBeVisible({ timeout: 15_000 })
+    // A name and a link, so a press reaches the passkey step.
+    await sheet.getByLabel('Name').fill('Ines Duarte')
+    await sheet.getByLabel('Your link').fill(`ines_${Date.now().toString(36)}`)
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    const primary = sheet.getByRole('button', {
+      name: 'Create a passkey and publish',
+      exact: true,
+    })
+    await expect(primary).toBeVisible()
+    await stillPage(page)
+    await primary.click()
+    await page.waitForTimeout(1_500)
+
+    await expect(note).toBeVisible()
+    expect(begins, 'no passkey challenge was asked for').toBe(0)
+    expect(await creates(), 'no system sheet was asked for').toBe(0)
+    expect(await auth.credentialIds(), 'no passkey was made').toHaveLength(0)
+    expect(count('write:publish')).toBe(0)
+    expect(
+      await page.evaluate(() => (window as { sameLoad?: boolean }).sameLoad)
+    ).toBe(true)
   })
 })

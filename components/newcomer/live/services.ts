@@ -3,6 +3,7 @@ import { api } from '@/convex/_generated/api'
 import { createPasskeyFlow, type PasskeyFlow } from '@/lib/passkey/flow'
 import type { PasskeyResult } from '@/lib/passkey/ceremony'
 import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
+import { PAGE_RETIRED, clientRetired } from '@/lib/passkey/pageRetired'
 import { deviceKeyFor, deviceKeyStore } from '@/lib/addMoney/deviceKey'
 import {
   browserReservationDeps,
@@ -180,6 +181,9 @@ export function liveServices(): NewcomerServices {
     (register ??= createPasskeyFlow('register', {
       convex: passkeyConvex as never,
       signIn,
+      // A page another account's session retired makes no passkey: the
+      // page's client, as last joined (a retired page's is retired too).
+      retired: () => clientRetired(joined?.convex),
     }))
   /** One bound flow per lost passkey (its wait counts from its first
    * answer), prepared before the tap that runs it. */
@@ -272,6 +276,7 @@ export function liveServices(): NewcomerServices {
         throw new NewcomerError('accounts-paused')
       if (failure.code === 'CHALLENGE_EXPIRED')
         throw new NewcomerError('expired')
+      if (failure.code === PAGE_RETIRED) throw new NewcomerError('page-retired')
     }
     throw new NewcomerError(
       failure.kind === 'offline' ? 'network' : 'failed',
@@ -389,6 +394,8 @@ export function liveServices(): NewcomerServices {
           // Passkey sign-up closed since the offer was read: the same
           // start as no gift.
           if (codeOf(error) === 'PASSKEY_UNAVAILABLE') return true
+          if (codeOf(error) === PAGE_RETIRED)
+            throw new NewcomerError('page-retired', error)
           const cause = BUSY[codeOf(error) ?? '']
           if (cause) throw new NewcomerError('busy', error, { busy: cause })
           if (codeOf(error) === 'ACCOUNTS_PAUSED')
@@ -431,6 +438,8 @@ export function liveServices(): NewcomerServices {
         if (failure.kind === 'offline') throw new NewcomerError('network')
         if (failure.code === 'PASSKEY_NETWORK_FULL')
           throw new NewcomerError('network-full')
+        if (failure.code === PAGE_RETIRED)
+          throw new NewcomerError('page-retired')
         const cause = BUSY[failure.code]
         if (cause) throw new NewcomerError('busy', failure, { busy: cause })
         if (failure.code === 'ACCOUNTS_PAUSED')
@@ -454,7 +463,16 @@ export function liveServices(): NewcomerServices {
       }
       const again = made.flow.run()
       if (!again) throw new NewcomerError('network')
-      made.result = await again
+      const answer = await again
+      // A page another account's session retired sends nothing: the
+      // passkey and its lost answer are kept as they were, for a load.
+      if (
+        !answer.ok &&
+        answer.failure.kind === 'refused' &&
+        answer.failure.code === PAGE_RETIRED
+      )
+        return accountOf(answer)
+      made.result = answer
       return accountOf(made.result)
     },
 

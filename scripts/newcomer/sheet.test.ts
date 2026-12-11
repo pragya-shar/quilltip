@@ -221,6 +221,17 @@ describe('true words on every view', () => {
     expect(notice(el)).not.toMatch(/and\s+of practice money|comes out of it/)
   })
 
+  it('on a retired page, the start says it is signed out and asks for a load', async () => {
+    answer.prepare = () => Promise.reject(new NewcomerError('page-retired'))
+    const el = await show(100)
+    const note = el.querySelector('#qt-newcomer-note')
+    expect(note?.textContent).toBe(
+      'This page is signed out. Load it again to go on.'
+    )
+    expect(note?.textContent).toBe(words.pageRetired)
+    expect(createPasskey).not.toHaveBeenCalled()
+  })
+
   it('offline at open with $50 pressed: no sum this tip cannot take', async () => {
     answer.prepare = () => Promise.reject(new NewcomerError('network'))
     const el = await show(5000)
@@ -369,6 +380,34 @@ describe('true words on every view', () => {
       buttons: ['Try again', 'Keep reading'],
       testnet: 1,
       sent: false,
+    })
+  })
+
+  it('Try again on a page another account signed out: the reload line, Keep reading only, nothing sent', async () => {
+    let calls = 0
+    answer.openAccount = () =>
+      Promise.reject(
+        new NewcomerError(++calls === 1 ? 'network' : 'page-retired')
+      )
+    const signedInBefore = signInWithPasskey.mock.calls.length
+    const el = await show(100)
+    const flow = pageFlow(services)
+    await act(async () => flow.create())
+    await settle()
+    await act(async () => flow.retry())
+    await settle()
+    expect({
+      view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+      notice: notice(el),
+      buttons: buttons(el),
+      sent: /\bSent\b/.test(text(el)),
+      signIns: signInWithPasskey.mock.calls.length - signedInBefore,
+    }).toEqual({
+      view: 'page-retired',
+      notice: 'This page is signed out. Load it again to go on.',
+      buttons: ['Keep reading'],
+      sent: false,
+      signIns: 0,
     })
   })
 

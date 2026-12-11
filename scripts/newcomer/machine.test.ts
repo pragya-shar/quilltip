@@ -1765,9 +1765,40 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     }).toEqual({ sends: 2, signIns: 1, passkeys: 1, bar: 'ready' })
   })
 
+  it('Try again on a page another account signed out: the resend is refused there, and the sheet says to load the page, with no sign-in and no new passkey', async () => {
+    const r = rig({
+      openAccount: vi
+        .fn()
+        .mockRejectedValueOnce(new NewcomerError('network'))
+        .mockRejectedValueOnce(new NewcomerError('page-retired')),
+      signInWithPasskey: vi.fn(async () => ({ account: 'acct' })),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect(r.flow.get()).toEqual({ name: 'account-failed', reason: 'unknown' })
+    r.flow.retry()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      view: r.flow.get(),
+      sends: r.services.openAccount.mock.calls.length,
+      signIns: r.services.signInWithPasskey.mock.calls.length,
+      passkeys: r.services.createPasskey.mock.calls.length,
+    }).toEqual({
+      view: { name: 'page-retired' },
+      sends: 2,
+      signIns: 0,
+      passkeys: 1,
+    })
+    // The saved passkey may have made the account: a later try signs in
+    // with it, never with a new one.
+    expect(r.flow.retrySignsIn()).toBe(true)
+  })
+
   it('a prepare that fails says offline only when the network did not answer', async () => {
     const seen: unknown[] = []
-    for (const kind of ['network', 'failed'] as const) {
+    for (const kind of ['network', 'failed', 'page-retired'] as const) {
       const r = rig({
         prepare: vi.fn(() => Promise.reject(new NewcomerError(kind))),
       })
@@ -1778,6 +1809,8 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     expect(seen).toEqual([
       { name: 'start', note: 'offline' },
       { name: 'start', note: 'not-started' },
+      // A retired page asks for no challenge: said, never "not started".
+      { name: 'start', note: 'page-retired' },
     ])
   })
 

@@ -31,6 +31,7 @@ import type {
 } from '@simplewebauthn/browser'
 import { isMoved } from '@/lib/auth/moved'
 import { passkeysSupported } from './support'
+import { PAGE_RETIRED } from './pageRetired'
 
 import {
   CHALLENGE_LIFE_MS,
@@ -109,6 +110,13 @@ export type CeremonyDeps = {
    * offering the button as ready.
    */
   onStale?: () => void
+  /**
+   * Creating: true once the page is retired (another account's session
+   * reached this browser, and the full load was refused). Read before a
+   * challenge is asked for and before the system sheet: such a page makes
+   * no passkey (`PAGE_RETIRED`).
+   */
+  retired?: () => boolean
 }
 
 /** Renew a held challenge this long before it ends. */
@@ -246,6 +254,9 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
   // that ends later must not start renewals no screen is waiting for.
   let disposed = false
 
+  /** Creating on a retired page: no challenge, no system sheet. */
+  const retiredHere = () => kind === 'register' && deps.retired?.() === true
+
   /** When each held challenge ends by this page's clock. */
   const endsHere = new WeakMap<Prepared, number>()
 
@@ -274,6 +285,13 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
   /** Fetches a challenge ahead of the tap. Safe to call again. */
   function prepare(): Promise<Prepared> {
     if (disposed) return Promise.reject(new Error('passkey ceremony closed'))
+    if (retiredHere()) {
+      return Promise.reject(
+        Object.assign(new Error(PAGE_RETIRED), {
+          data: { code: PAGE_RETIRED, message: PAGE_RETIRED },
+        })
+      )
+    }
     // After a lost answer nothing is fetched: the next tap sends that answer
     // once more, or the screen signs in with that passkey.
     if (lost) return Promise.resolve(lostPrepared ?? NO_CHALLENGE)
@@ -383,6 +401,13 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
    */
   function run(): Promise<PasskeyResult> | null {
     if (running) return null
+    // Before anything is sent or shown, a lost answer's resend included.
+    if (retiredHere()) {
+      return Promise.resolve({
+        ok: false,
+        failure: { kind: 'refused', code: PAGE_RETIRED },
+      })
+    }
     if (kind === 'register' && lost) {
       const a = lost.answer
       if (a && a.p.expiresAt - now() > RESEND_MARGIN_MS) {

@@ -211,6 +211,7 @@ describe('the system sheet', () => {
     ['expired', 'cancelled'],
     ['exists', 'exists'],
     ['network', 'offline'],
+    ['page-retired', 'page-retired'],
     ['failed', 'failed'],
   ] as const)(
     '%s: back to the same sentence with the note %s, nothing sent',

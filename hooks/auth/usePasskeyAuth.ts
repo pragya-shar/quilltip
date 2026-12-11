@@ -12,6 +12,7 @@ import { ConvexHttpClient } from 'convex/browser'
 import { useSignIn } from './useSignIn'
 import type { PasskeyKind, PasskeyResult } from '@/lib/passkey/ceremony'
 import { passkeysSupported } from '@/lib/passkey/support'
+import { clientRetired } from '@/lib/passkey/pageRetired'
 import {
   startPasskeyLoader,
   type FlowLoader,
@@ -42,7 +43,8 @@ const idle = (): LoaderState => 'idle'
  * `failed`, a tap loads again; `busy` (creating) means this network has
  * made enough accounts for now, asked again later by itself or on a tap;
  * `unavailable` means the server refuses passkeys on this page, so no tap
- * is offered. `run` returns null unless
+ * is offered; `retired` (creating) means the page was signed out by another
+ * account's session, so only a full load goes on. `run` returns null unless
  * `ready` with a fresh challenge.
  *
  * The challenge goes over plain HTTP with no session, not through the
@@ -89,6 +91,10 @@ export function usePasskeyAuth(
             signIn: (provider, params) => signInRef.current(provider, params),
             // A renewal that failed: the button stops reading ready.
             onStale,
+            // Creating: a page another account's session retired makes no
+            // passkey. The provider's client is the page's gate; a retired
+            // page holds a fresh client that is retired too.
+            retired: () => clientRetired(convex),
           })
         ),
     })

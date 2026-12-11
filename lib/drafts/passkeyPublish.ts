@@ -9,6 +9,7 @@
  */
 import type { PasskeyFailure } from '@/lib/passkey/ceremony'
 import type { LoaderState } from '@/lib/passkey/loader'
+import { PAGE_RETIRED, PAGE_RETIRED_WORDS } from '@/lib/passkey/pageRetired'
 
 export const PASSKEY_PUBLISH_WORDS = {
   primary: 'Create a passkey and publish',
@@ -36,6 +37,9 @@ export const PASSKEY_PUBLISH_WORDS = {
   notHere:
     'Passkeys are not available on this page, so nothing was published. You can use email instead.',
   failed: 'That did not work, so nothing was published. Try again.',
+  /** Another account's session signed this page out, and it was not
+   * loaded again: no passkey is made here. */
+  retired: PAGE_RETIRED_WORDS,
 } as const
 
 /**
@@ -87,6 +91,8 @@ export function passkeyPublishFailure(failure: PasskeyFailure): string {
         case 'PASSKEY_UNAVAILABLE':
         case 'ORIGIN_NOT_ALLOWED':
           return w.notHere
+        case PAGE_RETIRED:
+          return w.retired
         default:
           return w.failed
       }

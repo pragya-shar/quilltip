@@ -746,6 +746,56 @@ describe('the start, after a sheet closed', () => {
   })
 })
 
+describe('a page another account signed out (retired)', () => {
+  it("the registration flow reads the page client's retired field, as last joined", async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    await m.liveServices().prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    const retired = (register.deps as { retired?: () => boolean }).retired!
+    expect(retired()).toBe(false)
+    // The provider swaps in a retired client; the bridge joins it.
+    m.joinLiveServices({
+      convex: { ...c.convex, retired: true } as never,
+      signIn: vi.fn(),
+    })
+    expect(retired()).toBe(true)
+  })
+
+  it('a refused challenge is the page-retired start, never "could not be started"', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    register.prepare.mockRejectedValueOnce(refusal('PAGE_RETIRED'))
+    await expect(live.prepare()).rejects.toMatchObject({
+      name: 'NewcomerError',
+      kind: 'page-retired',
+    })
+  })
+
+  it('a press the ceremony refuses is the page-retired failure', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const prepared = await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    register.run.mockReturnValueOnce(
+      Promise.resolve({
+        ok: false,
+        failure: { kind: 'refused', code: 'PAGE_RETIRED' },
+      })
+    )
+    await expect(live.createPasskey(prepared.create!)).rejects.toMatchObject({
+      kind: 'page-retired',
+    })
+  })
+})
+
 describe('the watch beside a pending grant', () => {
   const setup = async () => {
     const m = await load()
@@ -1526,6 +1576,33 @@ describe('the passkey, when its answer is late', () => {
       bound: signIns.map((f) => f.deps.credentialId),
       boundPrepared: signIns[0]?.prepare.mock.calls.length,
     }).toEqual({ creates: 2, bound: ['cred-1'], boundPrepared: 1 })
+  })
+
+  it('the resend refused on a retired page: page-retired, and the saved passkey is kept for the load', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const prepared = await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    const unknown = {
+      ok: false,
+      failure: { kind: 'unknown' },
+      credentialId: 'cred-1',
+    }
+    register.run.mockResolvedValueOnce(unknown).mockResolvedValueOnce({
+      ok: false,
+      failure: { kind: 'refused', code: 'PAGE_RETIRED' },
+    })
+    const made = await live.createPasskey(prepared.create)
+    await expect(live.openAccount(made)).rejects.toMatchObject({
+      kind: 'network',
+    })
+    await expect(live.openAccount(made)).rejects.toMatchObject({
+      kind: 'page-retired',
+    })
+    // The press's own answer stays: unknown, with its passkey.
+    expect((made.passkey as { result: unknown }).result).toEqual(unknown)
   })
 
   it('an opened account names the user its sign-in made, so the bar can send the tip', async () => {

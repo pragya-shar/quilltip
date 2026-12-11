@@ -6,6 +6,7 @@ import { firstTipTitle, goToFirstTipArticle } from '@/shell/firstTipWords'
  * Each view names testnet once at most.
  */
 import type { GiftRefusal } from './services'
+import { PAGE_RETIRED_WORDS } from '@/lib/passkey/pageRetired'
 
 /** Why the account is ready but the tip was not sent. */
 /** 'unanswered': the grant had no answer within its bound; the tip never
@@ -84,6 +85,9 @@ export const words = {
   offline: 'You are offline. Nothing was sent.',
   // A prepare refused for a reason that is not the network.
   notStarted: 'This tip could not be started, so nothing was sent.',
+  /** Another account's session signed this page out, and it was not
+   * loaded again: no passkey is made here. */
+  pageRetired: PAGE_RETIRED_WORDS,
   // The challenge aged out: a new one came; WebKit needs a second tap.
   tapAgain: 'Tap once more to create your passkey.',
   // The in-app view's Copy link, when copying did not work.

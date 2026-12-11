@@ -257,6 +257,57 @@ describe('createFlowLoader', () => {
     }
   })
 
+  it('a retired page reads retired: no tap asks for a challenge again, and a run it refuses ends there', async () => {
+    const refused = () =>
+      Object.assign(new Error('x'), { data: { code: 'PAGE_RETIRED' } })
+    const flow = {
+      ...fakeFlow(),
+      prepare: vi.fn(async () => {
+        throw refused()
+      }),
+    }
+    const loader = createFlowLoader(async () => flow as LoadedFlow)
+    loader.start()
+    await tick()
+    expect(loader.state()).toBe('retired')
+    expect(loader.run()).toBeNull()
+    loader.start()
+    loader.refresh()
+    await tick()
+    expect(loader.state()).toBe('retired')
+    expect(flow.prepare).toHaveBeenCalledTimes(1)
+    expect(flow.run).not.toHaveBeenCalled()
+
+    // Ready from before the page was retired: the tap's run is refused by
+    // the flow, and the next challenge is refused too.
+    let retired = false
+    const before = {
+      ...fakeFlow(),
+      prepare: vi.fn(async () => {
+        if (retired) throw refused()
+        return {}
+      }),
+      run: vi.fn(() =>
+        Promise.resolve({
+          ok: false,
+          failure: { kind: 'refused', code: 'PAGE_RETIRED' },
+        } as const)
+      ),
+    }
+    const second = createFlowLoader(async () => before as LoadedFlow)
+    second.start()
+    await tick()
+    expect(second.state()).toBe('ready')
+    retired = true
+    expect(await second.run()).toMatchObject({
+      failure: { code: 'PAGE_RETIRED' },
+    })
+    await tick()
+    expect(second.state()).toBe('retired')
+    expect(second.run()).toBeNull()
+    expect(before.run).toHaveBeenCalledTimes(1)
+  })
+
   it('every busy answer reads busy, never unavailable', async () => {
     for (const code of [
       'PASSKEY_BUSY_NETWORK',
