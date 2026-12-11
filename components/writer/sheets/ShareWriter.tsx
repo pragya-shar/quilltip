@@ -64,11 +64,7 @@ export default function ShareWriter({
 
   return (
     <div className="qt-writer-share">
-      <QrCode
-        value={url}
-        label={`QR code for ${name}'s page`}
-        mark="/images/quilltip-logo.png"
-      />
+      <QrCode value={url} label={`QR code for ${name}'s page`} mark />
       <p
         className="qt-modal__title qt-writer-share__name"
         dir="auto"

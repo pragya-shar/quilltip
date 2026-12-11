@@ -12,11 +12,11 @@ export function QrCode({
 }: {
   value: string
   label: string
-  mark?: string
+  mark?: boolean
 }) {
   const [code, setCode] = useState<{
     value: string
-    mark: string | undefined
+    mark: boolean | undefined
     matrix: ReturnType<typeof qrMatrix>
   } | null>(null)
   useEffect(() => {
@@ -63,8 +63,10 @@ export function QrCode({
             height={window.side}
             shapeRendering="crispEdges"
           />
+          {/* The centre mark is fixed same-origin artwork. */}
+          {/* eslint-disable-next-line no-restricted-syntax */}
           <image
-            href={mark}
+            href="/images/quilltip-logo.png"
             x={start + window.margin}
             y={start + window.margin}
             width={window.side - window.margin * 2}
