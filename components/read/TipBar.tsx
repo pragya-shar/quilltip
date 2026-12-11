@@ -617,7 +617,6 @@ export function TipBar({
       ? (lineOf.current.get(state.requestId) ?? null)
       : (pressed.current?.passage ?? null)
     onSent({ requestId: state.requestId, amount: state.amount, passage: line })
-    setSaid(live?.sent?.(state.amount, article.writer.firstName) ?? '')
     // The receipt's code loads now, so it is there by the press.
     TipReceipt.preload()
     setPeek({
@@ -641,16 +640,9 @@ export function TipBar({
   latestTip.current = tip
   const sentRequest = state.phase === 'sent' ? state.requestId : null
   useEffect(() => {
-    if (!sentRequest) {
-      setSaid((now) =>
-        now.startsWith('Sent ') ? (early.missed ? MISSED_SAID : '') : now
-      )
-      return
-    }
+    if (!sentRequest) return
     const reset = setTimeout(() => latestTip.current.reset(), SENT_HOLD_MS)
     return () => clearTimeout(reset)
-    // A change to the missed-press note does not restart the Sent hold.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sentRequest])
   useEffect(() => {
     if (!peek || peek.held) return
@@ -1412,6 +1404,24 @@ export function TipBar({
       )
     }
   }, [paused, pauseWords])
+  // An accepted tip is said once in the same region: "Sent $1. You tipped
+  // Tomás." (the button's own status may be out of view or not focused).
+  const sentId = state.phase === 'sent' ? state.requestId : null
+  useEffect(() => {
+    // Sent has given way: its words go, so the next accepted tip (the same
+    // words, the same amount) changes the region again and is said.
+    if (!sentId || state.phase !== 'sent') {
+      // A press here that was not sent is still not sent: its words return.
+      setSaid((now) =>
+        now.startsWith('Sent ') ? (early.missed ? MISSED_SAID : '') : now
+      )
+      return
+    }
+    setSaid(live?.sent?.(state.amount, article.writer.firstName) ?? '')
+    // Once per accepted tip.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sentId])
+
   // A first tip under way: no balance figure until its tip is accepted
   // (the practice money arrives before the tip does).
   const showsMoney =

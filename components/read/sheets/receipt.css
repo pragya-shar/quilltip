@@ -1,3 +1,5 @@
+@layer base, components, surfaces;
+
 @layer surfaces {
   .qt-read__peek-tick {
     display: inline-flex;
