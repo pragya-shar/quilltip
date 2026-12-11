@@ -631,6 +631,25 @@ test.describe('a page another tab signed out, its reload refused', () => {
       )
         begins += 1
     })
+    // Every call that would open the system sheet, counted in the page.
+    await page.addInitScript(() => {
+      const box = window as { passkeyCreates?: number }
+      box.passkeyCreates = 0
+      const credentials = navigator.credentials
+      if (!credentials?.create) return
+      const create = credentials.create.bind(credentials)
+      Object.defineProperty(credentials, 'create', {
+        configurable: true,
+        value: (options?: CredentialCreationOptions) => {
+          box.passkeyCreates = (box.passkeyCreates ?? 0) + 1
+          return create(options)
+        },
+      })
+    })
+    const creates = () =>
+      page.evaluate(
+        () => (window as { passkeyCreates?: number }).passkeyCreates ?? -1
+      )
     const account = await newPasswordAccount()
     await page.goto(onLocalhost('/signin?returnTo=%2Fwrite'))
     await page.getByLabel('Email').fill(account.email)
@@ -638,6 +657,14 @@ test.describe('a page another tab signed out, its reload refused', () => {
     await page.getByRole('button', { name: 'Sign in', exact: true }).click()
     await page.waitForURL((url) => url.pathname === '/write')
     await tokenOf(page)
+    // The server confirmed the writer: the empty desk drops its signed-out
+    // line only once the account has answered, so the page holds it.
+    await expect(
+      page.getByText('Readers tip the exact line that got them.')
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(
+      page.getByText('No setup: you sign in when you publish.')
+    ).toHaveCount(0, { timeout: 15_000 })
     // The reader stays when the page asks to load again.
     await page.evaluate(() => {
       ;(window as { sameLoad?: boolean }).sameLoad = true
@@ -700,6 +727,7 @@ test.describe('a page another tab signed out, its reload refused', () => {
 
     await expect(note).toBeVisible()
     expect(begins, 'no passkey challenge was asked for').toBe(0)
+    expect(await creates(), 'no system sheet was asked for').toBe(0)
     expect(await auth.credentialIds(), 'no passkey was made').toHaveLength(0)
     expect(count('write:publish')).toBe(0)
     expect(
