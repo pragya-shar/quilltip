@@ -640,9 +640,11 @@ export class DraftSession {
     const latest = this.record.rev
     const accountHas = (this.record.syncedRev ?? -1) >= latest
     if (this.safeRev < latest && this.deviceFailedAt !== null && !accountHas)
-      return this.slotTaken
-        ? { kind: 'not-saved', oneSlot: true }
-        : { kind: 'not-saved' }
+      return !this.slotTaken
+        ? { kind: 'not-saved' }
+        : readEmergency(this.storage)?.localId === this.record.localId
+          ? { kind: 'not-saved', oneSlot: true, sameDraft: true }
+          : { kind: 'not-saved', oneSlot: true }
     if (latest === 0 && !this.record.serverId) return { kind: 'new' }
     if (!this.syncs) return { kind: 'device' }
     if (this.limitOver)

@@ -17,6 +17,10 @@
  *   result.
  * - The top bar moves down by as much as its top is above the visible
  *   part; the toolbar moves up by as much as its foot is below it.
+ * - Without a keyboard the top bar, stuck at the layout viewport's top,
+ *   moves down by as much as the visible part starts below that (Safari
+ *   on a phone on its side): it is pinned inside the visible part, never
+ *   under the browser's own bars. The toolbar stays at the foot.
  * - A zoomed page (pinch) is left as the browser lays it out.
  */
 
@@ -41,14 +45,39 @@ export function visibleBand(reading: ViewportReading): Band {
   return { top, bottom: top + reading.height }
 }
 
-/** Above this the page is zoomed: the bars stay where the page puts them. */
-const ZOOMED = 1.01
-/** The visible part shorter than the layout viewport by less than this is
- * not a keyboard (rounding, the browser's own bars). */
+/** A visible part narrower or wider than the layout viewport by more than
+ * this, in CSS px, is a pinch. The browser's page zoom changes both
+ * widths together: it reports a scale above 1 (2 at 200 percent) with the
+ * two widths equal, and it is not a pinch. */
+const SAME_WIDTH_PX = 1
+
+export type PinchReading = {
+  /** `visualViewport.width`. */
+  width: number
+  /** The layout viewport's width without scrollbars
+   * (`document.documentElement.clientWidth`), as `visualViewport.width`
+   * is measured. */
+  layoutWidth: number
+}
+
+/**
+ * Whether the writer has pinched the page: a visible part of another width
+ * than the layout viewport. Not the scale: page zoom scales the page too,
+ * and its widths stay equal. The editor then changes neither its bars nor
+ * the page's scroll.
+ */
+export function pinched(reading: PinchReading): boolean {
+  return Math.abs(reading.width - reading.layoutWidth) > SAME_WIDTH_PX
+}
+/** The visible part shorter than the layout viewport by less than this,
+ * in screen points (CSS px times the scale), is not a keyboard (rounding,
+ * the browser's own bars). In points, so a keyboard about 336 points tall
+ * still counts at 300 percent page zoom, where it covers only 112 CSS px. */
 export const KEYBOARD_MIN_PX = 120
 
 export type BarsFit = {
-  /** How far the top bar moves down, in pixels. */
+  /** How far the top bar moves down, in pixels (0 where it is not
+   * pinned). */
   shift: number
   /** How far the toolbar moves up, in pixels. */
   lift: number
@@ -69,17 +98,30 @@ export type BarsPlace = {
  * The fit for the bars, all places in client coordinates. A keyboard is
  * up where the visible part is much shorter than the layout viewport; the
  * browser may then show the layout viewport's foot or any part above it,
- * so both bars are measured against the visible part.
+ * so both bars are measured against the visible part. Without one, only
+ * the stuck top bar is, against the visible part's top; a bar above the
+ * layout viewport is not stuck (the page scrolled it away) and stays.
  */
-export function fitBars(reading: ViewportReading, place: BarsPlace): BarsFit {
-  if (reading.scale > ZOOMED) return { shift: 0, lift: 0, keyboard: false }
+export function fitBars(
+  reading: ViewportReading & PinchReading,
+  place: BarsPlace
+): BarsFit {
+  if (pinched(reading)) return { shift: 0, lift: 0, keyboard: false }
   const band = visibleBand(reading)
+  // Every length here is in CSS px, page zoom or not; only the keyboard
+  // test compares a device's size, in points.
   const keyboard =
-    place.layoutBottom - reading.layoutTop - reading.height >= KEYBOARD_MIN_PX
-  // Only for a keyboard: without one both bars keep the styles' place, and
-  // the top bar the shell's own behaviour (it sticks, and hides on a
-  // scroll down).
-  if (!keyboard) return { shift: 0, lift: 0, keyboard }
+    (place.layoutBottom - reading.layoutTop - reading.height) * reading.scale >=
+    KEYBOARD_MIN_PX
+  if (!keyboard)
+    return {
+      shift: Math.max(
+        0,
+        Math.round(band.top - Math.max(place.barTop, reading.layoutTop))
+      ),
+      lift: 0,
+      keyboard,
+    }
   return {
     shift: Math.max(0, Math.round(band.top - place.barTop)),
     lift: Math.max(0, Math.round(place.toolbarBottom - band.bottom)),
@@ -119,6 +161,28 @@ export function toolbarFits(height: number, room: BandRoom): boolean {
 }
 
 /**
+ * Whether the top bar stays pinned: only where the visible part (`height`)
+ * holds it, the toolbar when it is drawn (`tools`), and LINES_IN_VIEW
+ * lines of the text with their gaps. Under that (a phone on its side with
+ * the keyboard up and Safari's bars) the line the writer types comes
+ * first: the top bar scrolls with the page, and the caret's line is kept
+ * in view.
+ */
+export function topBarPins(
+  height: number,
+  room: BandRoom,
+  tools: boolean
+): boolean {
+  return (
+    height >=
+    room.bar +
+      (tools ? room.toolbar : 0) +
+      LINES_IN_VIEW * room.line +
+      2 * CARET_GAP_PX
+  )
+}
+
+/**
  * How far to scroll so the caret (`caret`, client coordinates) is inside
  * the clear band: below the top bar and above the toolbar, both as drawn.
  * Positive scrolls the page down. 0 when it is in the band already.
@@ -141,17 +205,19 @@ export function caretScroll(
 
 /**
  * How far to scroll the page so `box` (client coordinates) is in the clear
- * band of the editor `root`: below its top bar and above its toolbar, both
- * as drawn, inside the visible part. Null where the visible part cannot be
- * read.
+ * band of the editor `root`: below its top bar while it is pinned, and
+ * above its toolbar while it is drawn, inside the visible part. Null where
+ * the visible part cannot be read.
  */
 export function clearBandScroll(root: Element, box: Band): number | null {
   const reading = readViewport()
   if (!reading) return null
-  const bar = root.querySelector('.qt-write__top')?.getBoundingClientRect()
-  const toolbar = root
-    .querySelector('.qt-write__toolbar')
-    ?.getBoundingClientRect()
+  const bar = root.hasAttribute('data-unpinned')
+    ? null
+    : root.querySelector('.qt-write__top')?.getBoundingClientRect()
+  const toolbar = root.hasAttribute('data-no-tools')
+    ? null
+    : root.querySelector('.qt-write__toolbar')?.getBoundingClientRect()
   return caretScroll(
     box,
     visibleBand(reading),
@@ -207,7 +273,7 @@ export function layoutViewportBox(): Element {
 /** The page's reading now, and the layout viewport's foot in client
  * coordinates. Null where the browser has no visual viewport. */
 export function readViewport():
-  | (ViewportReading & { layoutBottom: number })
+  | (ViewportReading & PinchReading & { layoutBottom: number })
   | null {
   const vv = typeof window === 'undefined' ? null : window.visualViewport
   if (!vv) return null
@@ -215,6 +281,8 @@ export function readViewport():
   return {
     layoutTop: layout.top,
     layoutBottom: layout.bottom,
+    width: vv.width,
+    layoutWidth: document.documentElement.clientWidth,
     offsetTop: vv.offsetTop,
     height: vv.height,
     scale: vv.scale,
