@@ -15,6 +15,7 @@ import {
 } from '../../lib/drafts/session'
 import { documentWords } from '../../lib/drafts/documentText'
 import {
+  asDeviceDraft,
   emergencyWrite,
   openDeviceStore,
   readEmergency,
@@ -422,5 +423,26 @@ describe('a copy an earlier version stored', () => {
       ])
     }
     expect(readEmergency(d.storage)).toBeNull()
+  })
+
+  it('met again once its draft of this device has newer words: the newer words stay', async () => {
+    let d = await device()
+    const left = stray('a00001', {
+      rev: 3,
+      title: 'Again',
+      doc: doc('As it was.'),
+    })
+    const since = {
+      ...asDeviceDraft(left),
+      rev: 5,
+      doc: doc('Written since the move.'),
+    }
+    expect(await d.store.commit({ put: [left, since] })).toBe(true)
+    d = await reopened(d)
+    const records = await d.store.list()
+    expect(records.map((r) => [r.localId, r.serverId, r.rev])).toEqual([
+      [since.localId, null, 5],
+    ])
+    expect(documentWords(records[0]!.doc)).toBe('Written since the move.')
   })
 })
