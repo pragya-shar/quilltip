@@ -75,6 +75,22 @@ describe('SignOutControl', () => {
     expect(signOut).toHaveBeenCalledTimes(1)
   })
 
+  it('a sign-out the server confirmed ends with a full load', async () => {
+    const assign = vi
+      .spyOn(window.location, 'assign')
+      .mockImplementation(() => {})
+    try {
+      const signOut = vi.fn(async () => {})
+      act(() => root.render(control(signOut)))
+      await pressSignOut()
+      await act(async () => {
+        await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/'))
+      })
+    } finally {
+      assign.mockRestore()
+    }
+  })
+
   it('never waits for an id that does not come', async () => {
     const signOut = vi.fn(async () => {})
     act(() => root.render(control(signOut, () => new Promise(() => {}))))

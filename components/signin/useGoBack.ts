@@ -7,9 +7,11 @@ import type { GoBackPlan } from './goBack'
 
 /**
  * Goes back to `destination` once signed in. A page the build names as
- * the shell's is reached inside the app: the same client already holds the
- * new session, and no unload happens, so nothing can ask "Leave page?".
- * Anything else (a legacy page, with its own layout and client, or a path
+ * the shell's is reached inside the app, when this page load holds no
+ * account yet or still holds the stored one: the same client holds the
+ * session, and no unload happens, so nothing can ask "Leave page?". A page
+ * load retired or bound to another account takes a full load
+ * (lib/auth/accountMove.ts). Anything else (a legacy page, with its own layout and client, or a path
  * the build does not name) takes a full page load. That load waits until
  * the auth library's refresh of the new token has begun and ended
  * (`leaveWhenQuiet`, which asks the page with a marked `beforeunload`),

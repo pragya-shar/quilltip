@@ -97,6 +97,6 @@ describe('sign-in completions', () => {
     const reset = read('hooks/auth/usePasswordReset.ts')
     const verify = reset.indexOf("flow: 'reset-verification'")
     expect(verify).toBeGreaterThan(-1)
-    expect(reset.indexOf('await signOut()', verify)).toBeGreaterThan(verify)
+    expect(reset.indexOf('signOut()', verify)).toBeGreaterThan(verify)
   })
 })

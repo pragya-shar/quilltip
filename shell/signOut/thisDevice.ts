@@ -7,6 +7,7 @@
  */
 
 import { clearIntent } from '@/lib/auth/intent'
+import { tokenSubject } from '@/lib/auth/tokenSubject'
 import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
 import { signInSession } from '@/lib/auth/session'
 import { forgetAllRememberedWallets } from '@/lib/wallet/remembered-wallet'
@@ -50,10 +51,36 @@ function storedSessionKeys(storage: MarkerStorage): string[] {
   return keys
 }
 
-/** A device-only sign-out succeeds once both stored credentials are gone. */
-export function eraseStoredSession(storage: MarkerStorage | null): boolean {
+/**
+ * The session stored now, as its `<userId>|<sessionId>` subject: what a
+ * sign-out starts with, and the only session its erase may remove.
+ */
+export function storedSession(storage: MarkerStorage | null): string | null {
+  try {
+    for (const key of storedSessionKeys(storage!))
+      if (key.startsWith('__convexAuthJWT'))
+        return tokenSubject(storage!.getItem(key))
+  } catch {
+    // No storage: nothing is stored.
+  }
+  return null
+}
+
+/**
+ * A device-only sign-out succeeds once both stored credentials are gone.
+ * Given the session the sign-out started with, a newer session stored
+ * since (a sign-in in another tab) is left as it is, and counts as done:
+ * this sign-out's own session is no longer stored.
+ */
+export function eraseStoredSession(
+  storage: MarkerStorage | null,
+  startedWith?: string | null
+): boolean {
   if (!storage) return false
   try {
+    const now = storedSession(storage)
+    if (startedWith !== undefined && now !== null && now !== startedWith)
+      return true
     for (const key of storedSessionKeys(storage)) storage.removeItem(key)
     return storedSessionKeys(storage).length === 0
   } catch {
@@ -89,21 +116,23 @@ function browserLocks(): LockManager | null {
 export async function eraseUnderRefreshLock(
   storage: MarkerStorage | null,
   waitMs = REFRESH_LOCK_WAIT_MS,
-  locks: LockManager | null = browserLocks()
+  locks: LockManager | null = browserLocks(),
+  startedWith?: string | null
 ): Promise<boolean> {
   if (!storage) return false
-  if (!locks) return eraseStoredSession(storage)
+  const erase = () => eraseStoredSession(storage, startedWith)
+  if (!locks) return erase()
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), waitMs)
   try {
     return await locks.request(
       REFRESH_LOCK,
       { signal: controller.signal },
-      () => eraseStoredSession(storage)
+      erase
     )
   } catch {
     // Not granted in time, or the lock could not be asked for.
-    return eraseStoredSession(storage)
+    return erase()
   } finally {
     clearTimeout(timer)
   }
@@ -117,12 +146,17 @@ export async function eraseUnderRefreshLock(
  */
 export function eraseAgainOnLeave(
   storage: MarkerStorage | null,
-  target: EventTarget | null = typeof window === 'undefined' ? null : window
+  target: EventTarget | null = typeof window === 'undefined' ? null : window,
+  startedWith?: string | null
 ) {
   if (!storage || !target) return
-  target.addEventListener('pagehide', () => eraseStoredSession(storage), {
-    once: true,
-  })
+  target.addEventListener(
+    'pagehide',
+    () => eraseStoredSession(storage, startedWith),
+    {
+      once: true,
+    }
+  )
 }
 
 export const UNVERIFIED_SIGN_OUT =
@@ -188,16 +222,22 @@ async function endOnce(
   // Nothing the person was about to do waits for the next person, and a
   // legacy page that never showed the shell is marked signed in, so the
   // next shell page runs the cleanups.
+  const startedWith = storedSession(storage)
   signInSession.settle()
   clearIntent()
   forgetLostPasskey()
   if (storage && hasAuthToken(storage)) markSignedIn(storage)
   forgetAllRememberedWallets(storage)
   const answered = signOut ? await settlesWithin(signOut, limitMs) : false
-  const erased = await eraseUnderRefreshLock(storage)
+  const erased = await eraseUnderRefreshLock(
+    storage,
+    undefined,
+    undefined,
+    startedWith
+  )
   forgetAllRememberedWallets(storage)
   if (!erased) return false
-  eraseAgainOnLeave(storage)
+  eraseAgainOnLeave(storage, undefined, startedWith)
   if (!answered) noteSignedOutThisDevice()
   window.location.replace('/signin')
   return true

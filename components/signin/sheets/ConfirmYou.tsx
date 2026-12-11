@@ -140,11 +140,7 @@ export default function ConfirmYouBody({
       </form>
       <div className="qt-confirm__other">
         <span>Not you?</span>
-        <SignOutControl
-          variant="quiet"
-          signOut={signOut}
-          onSignedOut={() => window.location.assign('/')}
-        />
+        <SignOutControl variant="quiet" signOut={signOut} />
       </div>
     </div>
   )

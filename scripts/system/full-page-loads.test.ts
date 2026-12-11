@@ -22,7 +22,15 @@ const ALLOWED: Record<string, string> = {
   'shell/sheets/SheetLoadBoundary.tsx: location.reload(':
     'a reload the reader asked for: the page is from an earlier version and its sheet code is gone from the server ("Quilltip has been updated", Reload)',
   'lib/auth/accountMove.ts: location.reload(':
-    'a page load that took one account sees a token for another, or loses its own to a sign-out in another tab: its client is closed and the page loads again to start afresh (once per move, then on focus if the reader stayed)',
+    'a page load that took one account sees a token for another, or loses its own to a sign-out in another tab: its client is closed and the page loads again to start afresh, once per move; and a sign-in on a page that holds an account loads it afresh instead',
+  'lib/auth/accountMove.ts: location.assign(':
+    'a sign-in on a sign-in page whose page load holds an account, or is retired: a full load of its target instead',
+  'shell/signOut/SignOutControl.tsx: location.assign(':
+    "sign-out: the account's end is the page's end; no copy of the session may stay in memory",
+  'components/signin/ResetPassword.tsx: location.assign(':
+    "after a reset, the sign-in page by a full load: the reset's session leaves no client behind",
+  'components/write/editor/SignedOutNotice.tsx: location.reload(':
+    'a page retired by an account change whose own load the reader refused: the load, offered as a button',
   'components/read/ReaderIsland.tsx: location.reload(':
     'a full reload the reader asked for ("This article was updated.", Reload); a later change may refresh the article in place',
   'components/signin/useGoBack.ts: location.replace(':
@@ -45,8 +53,6 @@ const ALLOWED: Record<string, string> = {
     'the sign-in link with no script; with one, every press is handled',
   'system/gallery/Gallery.tsx: <a href=':
     'the gallery index, to a place on this page',
-  'components/signin/sheets/ConfirmYou.tsx: location.assign(':
-    'sign-out ("Not you?"): no copy of the session may stay in memory',
   'components/write/sheets/WalletPickerSheet.tsx: <a href=':
     "a wallet's install page, another site, in a new tab",
 }

@@ -13,8 +13,11 @@ type Flow = Awaited<ReturnType<typeof loadSignOutFlow>>
 type SignOutControlProps = {
   /** Convex Auth's `useAuthActions().signOut`. */
   signOut: () => Promise<void>
-  /** After the sign-out, where the surface goes next. */
-  onSignedOut?: () => void
+  /** After the sign-out, the address the full load goes to. */
+  signedOutTo?: string
+  /** The gallery only, whose sign-out signs nobody out: said instead of
+   * the load. */
+  demo?: () => void
   /** The packages' warnings by default (shell/signOut/<package>.ts). */
   warnings?: readonly SignOutWarning[]
   limitMs?: number
@@ -40,7 +43,8 @@ type SignOutControlProps = {
  */
 export function SignOutControl({
   signOut,
-  onSignedOut,
+  signedOutTo = '/',
+  demo,
   warnings,
   limitMs,
   variant = 'secondary',
@@ -75,7 +79,10 @@ export function SignOutControl({
         window.location.replace('/signin')
         return
       }
-      onSignedOut?.()
+      // The account's end is the page's end: a full load, so nothing of
+      // the session stays in this page's memory or connection.
+      if (demo) demo()
+      else window.location.assign(signedOutTo)
     } finally {
       setLeaving(false)
       setSaid(null)

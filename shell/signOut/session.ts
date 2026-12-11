@@ -34,6 +34,7 @@ import {
   SIGN_OUT_SERVER_LIMIT_MS,
   eraseAgainOnLeave,
   eraseUnderRefreshLock,
+  storedSession,
   noteSignedOutThisDevice,
 } from './thisDevice'
 import {
@@ -58,7 +59,7 @@ export { SIGN_OUT_SERVER_LIMIT_MS, eraseStoredSession } from './thisDevice'
 // The account check of every page's Convex client loads with this module,
 // which every page already loads on its own when needed, so the check adds
 // no loader of its own to a page (components/providers/AuthSessionProvider.tsx).
-export { checked } from '@/lib/auth/accountMove'
+export { checked, enter } from '@/lib/auth/accountMove'
 
 /**
  * How a sign-out ended: 'confirmed' when Convex Auth's `signOut` resolved
@@ -133,6 +134,9 @@ async function signOutOnce(
   serverLimitMs = SIGN_OUT_SERVER_LIMIT_MS
 ): Promise<SignOutOutcome> {
   setSigningOut(true)
+  // The one session this sign-out may erase: a newer one stored while it
+  // runs (a sign-in in another tab) stays.
+  const startedWith = storedSession(storage)
   const forget = () => forgetAllRememberedWallets(storage)
   const target = typeof window === 'undefined' ? null : window
   target?.addEventListener('pagehide', forget)
@@ -159,12 +163,18 @@ async function signOutOnce(
     ])
     clearTimeout(timer)
     if (!answered) {
-      if (!(await eraseUnderRefreshLock(storage))) return 'unverified'
-      eraseAgainOnLeave(storage)
+      const erased = await eraseUnderRefreshLock(
+        storage,
+        undefined,
+        undefined,
+        startedWith
+      )
+      if (!erased) return 'unverified'
+      eraseAgainOnLeave(storage, undefined, startedWith)
     } else {
       // The library erased outside the refresh lock: a refresh in another
       // tab that answers after it could write a token back.
-      await eraseUnderRefreshLock(storage)
+      await eraseUnderRefreshLock(storage, undefined, undefined, startedWith)
     }
     await settleSignedOut(storage, run, { unfinished })
     return answered ? 'confirmed' : 'this-device'

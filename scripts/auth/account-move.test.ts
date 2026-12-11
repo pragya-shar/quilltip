@@ -38,6 +38,11 @@ describe('the account a token names', () => {
     expect(move.tokenAccount(token(7))).toBeNull()
     expect(move.tokenAccount(token(''))).toBeNull()
   })
+
+  it('is null unless the subject is exactly a user and a session', () => {
+    for (const sub of ['u1', 'u1|', '|s1', 'u1|s1|x', '|'])
+      expect(move.tokenAccount(token(sub))).toBeNull()
+  })
 })
 
 describe('reloading for a move', () => {

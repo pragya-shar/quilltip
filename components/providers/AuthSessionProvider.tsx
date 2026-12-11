@@ -50,6 +50,17 @@ export class GatedConvexClient extends ConvexReactClient {
   /** Puts another client in this one's place: the provider's state
    * (shell/AppProviders.tsx, components/providers/Providers.tsx). */
   declare swap?: (client: GatedConvexClient) => void
+  /** The account check's storage listener, set with the first session.
+   * Listened for from the client's making, at module load, so it runs
+   * before any other storage listener of the page: one registered later
+   * (the auth library's) acts on the change at once, through React. */
+  declare storage?: (event: StorageEvent) => void
+
+  constructor(...args: ConstructorParameters<typeof ConvexReactClient>) {
+    super(...args)
+    if (typeof window !== 'undefined')
+      window.addEventListener('storage', (event) => this.storage?.(event))
+  }
 
   override setAuth(...config: AuthConfig) {
     super.setAuth(

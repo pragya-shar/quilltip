@@ -133,7 +133,13 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
           variant="primary"
           size="l"
           block
-          href={signInHref(returnTo === '/' ? undefined : returnTo)}
+          onClick={() =>
+            // A full load: the reset's session leaves no client behind it
+            // (hooks/auth/usePasswordReset.ts).
+            window.location.assign(
+              signInHref(returnTo === '/' ? undefined : returnTo)
+            )
+          }
         >
           Sign in
         </Button>

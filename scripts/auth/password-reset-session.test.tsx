@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 // The session around a password reset (hooks/auth/usePasswordReset.ts):
 // asking for a code leaves the session as it is; a valid code signs this
-// browser in, and the reset signs out again, so the journey ends with
-// signing in with the new password; a refused code signs nothing out.
+// browser in, and the reset signs out again, waiting no longer than any
+// sign-out, so the journey ends with signing in with the new password; a
+// reset that retires a page holding another account signs out all the
+// same; a refused code signs nothing out.
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -10,7 +12,26 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const h = vi.hoisted(() => ({
   steps: [] as string[],
   fail: null as unknown,
+  moved: false,
+  signOutAnswers: true,
 }))
+
+vi.mock('convex/react', () => ({
+  useConvex: () => ({ url: 'https://local.convex.cloud' }),
+}))
+
+// The entry as it is, except that a page holding another account is
+// retired by the reset's sign-in (scripts/auth/account-gate.test.ts).
+vi.mock('@/shell/signOut/session', async () => {
+  const move = await import('@/lib/auth/accountMove')
+  return {
+    enter: async (...args: Parameters<typeof move.enter>) => {
+      const result = await move.enter(...args)
+      if (h.moved) throw new move.AccountMoved()
+      return result
+    },
+  }
+})
 
 vi.mock('@convex-dev/auth/react', () => ({
   useAuthActions: () => ({
@@ -21,11 +42,13 @@ vi.mock('@convex-dev/auth/react', () => ({
     },
     signOut: async () => {
       h.steps.push('signOut')
+      if (!h.signOutAnswers) await new Promise(() => {})
     },
   }),
 }))
 
 const { usePasswordReset } = await import('@/hooks/auth/usePasswordReset')
+const { SIGN_OUT_SERVER_LIMIT_MS } = await import('@/shell/signOut/thisDevice')
 
 let reset: ReturnType<typeof usePasswordReset>
 function Screen() {
@@ -38,7 +61,12 @@ beforeEach(() => {
   ;(
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
-  Object.assign(h, { steps: [], fail: null })
+  Object.assign(h, {
+    steps: [],
+    fail: null,
+    moved: false,
+    signOutAnswers: true,
+  })
   root = createRoot(document.createElement('div'))
   act(() => root.render(createElement(Screen)))
 })
@@ -62,6 +90,27 @@ describe('a password reset', () => {
   it('a valid code: signed in by the reset, then signed out again', async () => {
     expect(await reset.setNewPassword(details)).toBe('done')
     expect(h.steps).toEqual(['signIn reset-verification', 'signOut'])
+  })
+
+  it('a valid code on a page that held another account: retired, and signed out all the same', async () => {
+    h.moved = true
+    expect(await reset.setNewPassword(details)).toBe('done')
+    expect(h.steps).toEqual(['signIn reset-verification', 'signOut'])
+  })
+
+  it('a sign-out the server does not answer: done after the sign-out limit', async () => {
+    vi.useFakeTimers()
+    try {
+      h.signOutAnswers = false
+      let outcome: unknown = null
+      void reset.setNewPassword(details).then((done) => (outcome = done))
+      await vi.advanceTimersByTimeAsync(SIGN_OUT_SERVER_LIMIT_MS - 1)
+      expect(outcome).toBeNull()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(outcome).toBe('done')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('a refused code: no sign-out', async () => {

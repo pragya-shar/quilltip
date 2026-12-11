@@ -181,6 +181,42 @@ describe('the erase waits for a refresh under way', () => {
   })
 })
 
+describe('the erase removes only the session the sign-out started with', () => {
+  const jwt = (sub: string) =>
+    `h.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.s`
+
+  it('a newer session stored while the server does not answer (a sign-in in another tab) stays, also as the page goes', async () => {
+    const storage = memoryStorage({ [TOKEN]: jwt('x|s1'), [REFRESH]: 'r' })
+    const outcome = signOutHere(
+      async () => {
+        storage.setItem(TOKEN, jwt('y|s9'))
+        storage.setItem(REFRESH, 'y-refresh')
+        await never()
+      },
+      storage,
+      WHO,
+      async () => {},
+      null
+    )
+    await vi.advanceTimersByTimeAsync(
+      SIGN_OUT_SERVER_LIMIT_MS + REFRESH_LOCK_WAIT_MS
+    )
+    expect(await outcome).toBe('this-device')
+    window.dispatchEvent(new Event('pagehide'))
+    expect(storage.getItem(TOKEN)).toBe(jwt('y|s9'))
+    expect(storage.getItem(REFRESH)).toBe('y-refresh')
+  })
+
+  it('its own session is erased; another session, even of the same account, stays', async () => {
+    const storage = memoryStorage({ [TOKEN]: jwt('x|s1'), [REFRESH]: 'r' })
+    expect(await eraseUnderRefreshLock(storage, 10, null, 'x|s1')).toBe(true)
+    expect(storage.map.size).toBe(0)
+    storage.setItem(TOKEN, jwt('x|s2'))
+    expect(await eraseUnderRefreshLock(storage, 10, null, 'x|s1')).toBe(true)
+    expect(storage.getItem(TOKEN)).toBe(jwt('x|s2'))
+  })
+})
+
 describe('one sign-out at a time', () => {
   it('a second press while one runs gets the same outcome and signs out once', async () => {
     const storage = memoryStorage({ [TOKEN]: 't', [SIGNED_IN_MARKER]: '1' })

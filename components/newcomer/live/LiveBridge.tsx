@@ -2,33 +2,9 @@
 
 import { useEffect } from 'react'
 import { useConvex } from 'convex/react'
-import { useAuthActions, useAuthToken } from '@convex-dev/auth/react'
-import type { GatedConvexClient } from '@/components/providers/AuthSessionProvider'
-import { NewcomerError } from '../services'
+import { useAuthToken } from '@convex-dev/auth/react'
+import { useSignIn } from '@/hooks/auth/useSignIn'
 import { joinLiveServices } from './services'
-import { sessionToken } from './storedToken'
-
-/**
- * Convex Auth's `signIn` for the first tip, on a page load that may already
- * have held an account. A sign-in that ends as another account retires the
- * page (lib/auth/accountMove.ts), which then loads again as that account:
- * it fails here, so the flow starts no tip on this page. A passkey made
- * here (`register`) is a new account, whose sign-in goes on: failing it
- * would keep the passkey as lost, and the page is retired all the same.
- */
-export async function signInHere(
-  convex: Pick<GatedConvexClient, 'bound'>,
-  signIn: () => Promise<{ signingIn: boolean }>,
-  made = false
-) {
-  const result = await signIn()
-  if (result.signingIn && convex.bound && !made) {
-    const { tokenAccount } = await import('@/lib/auth/accountMove')
-    if (tokenAccount(sessionToken()) !== convex.bound)
-      throw new NewcomerError('failed', 'another account')
-  }
-  return result
-}
 
 /** The session's token as the mounted bridges see it, and how many are
  * mounted. With none mounted the getter answers null, so nothing of an
@@ -50,7 +26,10 @@ export const bridgeToken = (): string | null =>
  */
 export default function LiveBridge() {
   const convex = useConvex()
-  const { signIn } = useAuthActions()
+  // The page's one sign-in entry: on a page that held, or now holds,
+  // another account it rejects, and the flow starts no key step, grant or
+  // tip here (lib/auth/accountMove.ts).
+  const signIn = useSignIn()
   const token = useAuthToken()
   useEffect(() => {
     // Signed out: null at once.
@@ -66,12 +45,7 @@ export default function LiveBridge() {
   useEffect(() => {
     joinLiveServices({
       convex,
-      signIn: (provider, params) =>
-        signInHere(
-          convex as GatedConvexClient,
-          () => signIn(provider, params),
-          params.flow === 'register'
-        ),
+      signIn,
       token: bridgeToken,
     })
   }, [convex, signIn])

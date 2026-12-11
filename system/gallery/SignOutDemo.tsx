@@ -32,7 +32,7 @@ export function SignOutDemo({ broken = false }: { broken?: boolean }) {
   return (
     <SignOutControl
       signOut={async () => {}}
-      onSignedOut={() =>
+      demo={() =>
         showToast({
           title: broken
             ? 'Signed out (gallery), no checks answered'

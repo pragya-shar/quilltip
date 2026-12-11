@@ -1,33 +1,39 @@
 /**
- * One page load, one account: the check the Convex client applies to each
- * token it hands its connection (components/providers/AuthSessionProvider.tsx),
- * loaded with the first session.
+ * One page load, one account. An account boundary is a page boundary: it is
+ * made where a session starts (`enter`, every sign-in) and checked where a
+ * token reaches the connection (`checked`, the Convex client of
+ * components/providers/AuthSessionProvider.tsx), loaded with the first
+ * session.
  *
  * The page takes the first account whose token reaches its connection. A
- * refresh, or a new session of that account, passes. When a token for any
- * other account arrives (a sign-in here or in another tab), or when that
- * account's token leaves this browser's storage (a sign-out in another tab),
- * the page is retired, before its connection sends anything more:
- * 1. its connection pauses: the token fetch under way does not answer until
- *    step 3, and nothing is sent while it waits;
+ * refresh, or a new session of that account, passes. A page signs in only
+ * while it holds no account, is not retired, and this browser stores no
+ * session; any other sign-in is one full load instead. Whenever this
+ * browser's stored session names another account than the page's (a token
+ * for it reaches the connection, another tab stores or removes one, a
+ * sign-in here answers, the page is shown again), the page is retired before
+ * its connection sends anything more:
+ * 1. its connection ends: nothing more is sent, and a token fetch under
+ *    way answers none;
  * 2. the provider takes a fresh client that never takes a token, so the page
  *    shows its signed-out state and its hooks keep working;
  * 3. the earlier client closes, with its queue and its connection: nothing
  *    it held back is ever sent, as either account;
- * 4. the page asks for one full load, and asks again when it is next focused
- *    or shown if the reader stayed (the editor's "Leave page?"). The sign-in
- *    pages do not: a sign-in there leaves by a full load of its own
- *    (components/signin/SignInPage.tsx), and the reset page says what
- *    happened before its reader goes on.
- * A retired page never takes a token again. A page that never held an
- * account takes the first one. A token whose account does not read counts as
- * another account.
+ * 4. the page asks for one full load, once. If the reader stays (the
+ *    editor's "Leave page?"), the page says it is signed out and offers the
+ *    load as a button. The sign-in pages do not ask: a sign-in there is a
+ *    full load, and the reset page says what happened first.
+ * A retired page never takes a token again. A token whose account does not
+ * read, or a stored session that cannot be read, counts as another account.
  */
 import { flushSync } from 'react-dom'
 import type {
   AuthConfig,
   GatedConvexClient,
 } from '@/components/providers/AuthSessionProvider'
+import { tokenAccount, tokenSubject } from './tokenSubject'
+
+export { tokenAccount } from './tokenSubject'
 
 /** The part of the client this module keeps. */
 type Gate = Pick<
@@ -41,23 +47,8 @@ type Gate = Pick<
   | 'setAuth'
   | 'close'
   | 'url'
+  | 'storage'
 >
-
-/** The subject a session token names (`<userId>|<sessionId>`), or null. */
-function subject(token: string | null | undefined): string | null {
-  try {
-    const payload = token!.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/')
-    const { sub } = JSON.parse(atob(payload)) as { sub?: unknown }
-    return typeof sub === 'string' && sub ? sub : null
-  } catch {
-    return null
-  }
-}
-
-/** The account a session token names, or null (none, or unreadable). */
-export function tokenAccount(token: string | null | undefined): string | null {
-  return subject(token)?.split('|')[0] || null
-}
 
 /** What the tab keeps of its last reload: the move and when. */
 const ACCOUNT_MOVE_KEY = 'quilltip:account-moved'
@@ -92,17 +83,7 @@ export function reloadOnce(
   return true
 }
 
-/** Asks for the load for `move`, and again on each later focus or show
- * (a load the reader refused). Not on the sign-in pages. */
-function askReload(move: string) {
-  if (window.location.pathname.startsWith('/signin')) return
-  reloadOnce(move)
-  const again = () => {
-    if (document.visibilityState === 'visible') window.location.reload()
-  }
-  window.addEventListener('focus', again)
-  document.addEventListener('visibilitychange', again)
-}
+const onSignInPage = () => window.location.pathname.startsWith('/signin')
 
 /**
  * Retires the page (see above) and answers once the earlier client is
@@ -112,9 +93,11 @@ function retire(gate: Gate, move: string): Promise<null> {
   let closed!: (none: null) => void
   gate.retiring = new Promise<null>((done) => (closed = done))
   gate.retired = true
-  // A fetch that answers only once the client is closed: the connection
-  // pauses now, and a paused connection sends nothing.
-  gate.setAuth(async () => null)
+  // The connection ends now, before anything else of the page can act on
+  // the change: an ended connection sends nothing, and its auth stops, so
+  // no token fetch under way can resume it. The client itself closes once
+  // the provider holds the new one (its hooks still read it until then).
+  void (gate as unknown as { sync: { close(): Promise<void> } }).sync.close()
   const Client = gate.constructor as new (
     url: string,
     options?: unknown
@@ -124,12 +107,10 @@ function retire(gate: Gate, move: string): Promise<null> {
   const fresh = new Client(gate.url, (gate as { options?: unknown }).options)
   fresh.retired = true
   fresh.bound = gate.bound
-  // The session stored as it retires: a later sign-in on this page differs.
-  fresh.handed = storedToken(gate)
   flushSync(() => gate.swap?.(fresh))
   void gate.close()
   closed(null)
-  if (typeof window !== 'undefined') askReload(move)
+  if (typeof window !== 'undefined' && !onSignInPage()) reloadOnce(move)
   return gate.retiring
 }
 
@@ -137,12 +118,13 @@ function retire(gate: Gate, move: string): Promise<null> {
 const tokenKey = (gate: Pick<Gate, 'url'>) =>
   `__convexAuthJWT_${gate.url.replace(/[^a-zA-Z0-9]/g, '')}`
 
-/** The session token this browser stores for `gate`, or '' (none). */
-function storedToken(gate: Pick<Gate, 'url'>): string {
+/** The session token this browser stores for `gate`: '' when there is
+ * none, undefined when storage cannot be read. */
+function storedToken(gate: Pick<Gate, 'url'>): string | undefined {
   try {
     return window.localStorage.getItem(tokenKey(gate)) ?? ''
   } catch {
-    return ''
+    return undefined
   }
 }
 
@@ -151,40 +133,49 @@ export const storedAccount = (gate: Pick<Gate, 'url'>) =>
   tokenAccount(storedToken(gate))
 
 /**
- * A retired page's own client is given a session (a sign-in made on this
- * page, in a sheet, or in another tab): it takes none, and the page loads
- * again to start as that account. The sign-in pages load their target
- * themselves (components/signin/useGoBack.ts).
+ * The one decision for every observer (another tab's write, a sign-in here
+ * that answered, the page shown again): a page holding an account is
+ * retired when the stored session names another, or none, or cannot be
+ * read; a new session of the same account is taken at once. True when the
+ * page is retired.
  */
-function signedInSince(gate: Gate) {
-  const now = storedAccount(gate)
-  if (!now || now === tokenAccount(gate.handed)) return
-  gate.handed = storedToken(gate)
-  if (!window.location.pathname.startsWith('/signin')) window.location.reload()
+export function reconcile(gate: Gate): boolean {
+  if (gate.retired) return true
+  if (!gate.bound) return false
+  const stored = storedToken(gate)
+  const account = stored === undefined ? undefined : tokenAccount(stored)
+  if (account !== gate.bound) {
+    void retire(gate, `${gate.bound}>${account}`)
+    return true
+  }
+  if (tokenSubject(stored) !== tokenSubject(gate.handed) && gate.config)
+    gate.setAuth(...gate.config)
+  return false
 }
 
 const watched = new WeakSet<Gate>()
 
 /**
- * From the first session on, a token another tab stores, or removes, is
- * checked at once, before this page's connection sends anything more. Only
- * this client's own key in this browser's lasting storage counts, and it is
- * read as stored now, not from the event.
+ * From the first session on, the page reconciles when another tab writes
+ * this client's own key in this browser's lasting storage (read as stored
+ * now, not from the event), and when the page is shown again (restored from
+ * the back-forward cache, or made visible).
  */
 function watch(gate: Gate) {
   if (watched.has(gate) || typeof window === 'undefined') return
   watched.add(gate)
-  window.addEventListener('storage', (event) => {
-    const key = tokenKey(gate)
+  // Through the client's own listener, the page's first (components/
+  // providers/AuthSessionProvider.tsx): before the auth library's, or the
+  // app's, can act on the change and send.
+  gate.storage = (event) => {
     if (event.storageArea !== window.localStorage) return
-    if (event.key !== null && event.key !== key) return
-    if (gate.retired || !gate.bound) return
-    const stored = window.localStorage.getItem(key)
-    const account = tokenAccount(stored)
-    if (account !== gate.bound) void retire(gate, `${gate.bound}>${account}`)
-    else if (subject(stored) !== subject(gate.handed) && gate.config)
-      // A new session of the same account: taken at once.
-      gate.setAuth(...gate.config)
+    if (event.key === null || event.key === tokenKey(gate)) reconcile(gate)
+  }
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) reconcile(gate)
+  })
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') reconcile(gate)
   })
 }
 
@@ -195,10 +186,7 @@ export async function checked(
   config: AuthConfig,
   args: Parameters<AuthConfig[0]>[0]
 ): Promise<string | null | undefined> {
-  if (gate.retired) {
-    if (!gate.retiring && typeof window !== 'undefined') signedInSince(gate)
-    return gate.retiring ?? null
-  }
+  if (gate.retired) return gate.retiring ?? null
   gate.config = config
   watch(gate)
   const token = await config[0](args)
@@ -212,4 +200,68 @@ export async function checked(
     return retire(gate, `${gate.bound}>${account}`)
   gate.handed = token
   return token
+}
+
+/** A sign-in that this page does not go on with: it loads afresh. */
+export class AccountMoved extends Error {
+  constructor() {
+    super('moved')
+    this.name = 'AccountMoved'
+  }
+}
+
+/** One full load: a sign-in page's target (same site only), or this
+ * address. */
+function loadAfresh() {
+  const { pathname, search, href, origin } = window.location
+  let to = href
+  if (pathname.startsWith('/signin')) {
+    try {
+      const url = new URL(
+        new URLSearchParams(search).get('returnTo') || '/',
+        origin
+      )
+      to = url.origin === origin ? url.href : '/'
+    } catch {
+      to = '/'
+    }
+  }
+  if (to === href) window.location.reload()
+  else window.location.assign(to)
+}
+
+/**
+ * Every sign-in that starts a session (hooks/auth/useSignIn.ts). Asking for
+ * a code (`flow: 'reset'`) starts none and goes straight through. Otherwise
+ * a page that holds an account, is retired, or sees a session stored in
+ * this browser signs nothing in: it loads afresh, and this rejects with
+ * `AccountMoved`. The reset's verification skips that check (its base
+ * order signs out after). When the sign-in answers, the page reconciles
+ * before anything goes on: on another account it is retired, and this
+ * rejects with `AccountMoved`, so no caller goes on with it.
+ */
+export async function enter<T>(
+  gate: Gate,
+  signIn: (provider: string, params?: Record<string, unknown>) => Promise<T>,
+  provider: string,
+  params?: Record<string, unknown>
+): Promise<T> {
+  const flow = params?.flow
+  if (flow === 'reset') return signIn(provider, params)
+  if (
+    flow !== 'reset-verification' &&
+    (gate.retired || gate.bound || storedToken(gate) !== '')
+  ) {
+    loadAfresh()
+    throw new AccountMoved()
+  }
+  const result = await signIn(provider, params)
+  if (reconcile(gate)) {
+    // Retired here: the sign-in pages asked for no load, and a load the
+    // window held back is asked for now, by this sign-in. The reset signs
+    // out first and loads the sign-in page itself.
+    if (!reloading && flow !== 'reset-verification') loadAfresh()
+    throw new AccountMoved()
+  }
+  return result
 }

@@ -37,7 +37,7 @@ import { useCaretPlace } from '@/hooks/write/useCaretPlace'
 import { hasSentence } from '@/lib/drafts/shareLine'
 import { EditorFrame } from '../EditorFrame'
 import { AccountRowWatch } from './AccountRowWatch'
-import { EditorNotices } from './EditorNotices'
+import { EditorNotices, notSavedText } from './EditorNotices'
 import { EditorStatus } from './EditorStatus'
 import { LinkSheet } from './LinkSheet'
 import { ReadIt } from './ReadIt'
@@ -453,7 +453,14 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     return (
       <EditorFrame onClose={storeAndLeave}>
         <div className="qt-write__column">
-          <SignedOutNotice onSignIn={signIn} />
+          <SignedOutNotice
+            onSignIn={signIn}
+            notSaved={
+              status.kind === 'not-saved'
+                ? notSavedText(status.sameDraft)
+                : undefined
+            }
+          />
         </div>
       </EditorFrame>
     )
