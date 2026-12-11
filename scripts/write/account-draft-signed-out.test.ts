@@ -6,11 +6,17 @@
  * empty copy over the account's row, and "Add to your account" never sends
  * one. Drafts written signed out at their own address keep working.
  */
+import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DraftSession, type SessionOptions } from '../../lib/drafts/session'
+import {
+  DraftSession,
+  sendWaitingDrafts,
+  type SessionOptions,
+} from '../../lib/drafts/session'
 import { documentWords } from '../../lib/drafts/documentText'
 import {
   emergencyWrite,
+  openDeviceStore,
   readEmergency,
   type DeviceStore,
 } from '../../lib/drafts/deviceStore'
@@ -18,6 +24,7 @@ import { deskDrafts, type AccountDraft } from '../../lib/drafts/desk'
 import { draftsOnDeviceSentence } from '../../lib/drafts/afterSignIn'
 import {
   EMERGENCY_KEY,
+  isLocalId,
   localIdForServer,
   newLocalId,
   unownedAccountCopy,
@@ -44,11 +51,18 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-type Device = { store: DeviceStore; storage: MemoryStorage }
+type Device = { store: DeviceStore; storage: MemoryStorage; idb: IDBFactory }
 async function device(): Promise<Device> {
   const storage = new MemoryStorage()
-  const { store } = await freshStore(storage)
-  return { store, storage }
+  const { store, idb } = await freshStore(storage)
+  return { store, storage, idb }
+}
+/** The same device, as the next page opens its store. */
+async function reopened(d: Device): Promise<Device> {
+  return {
+    ...d,
+    store: await openDeviceStore({ indexedDB: d.idb, storage: d.storage }),
+  }
 }
 const opts = (
   d: Device,
@@ -264,5 +278,149 @@ describe('drafts written signed out at their own address', () => {
       ownerless: true,
     })
     expect(draftsOnDeviceSentence(records)).not.toBeNull()
+  })
+})
+
+describe('a copy an earlier version stored', () => {
+  it('with words: a draft of this device, opened signed out, on the desk, counted after sign-in, and never sent', async () => {
+    const { x, serverId } = await accountDraft()
+    let d = await device()
+    const left = stray(serverId, {
+      rev: 4,
+      title: 'Kept',
+      doc: doc('Written on the copy.'),
+      savedAt: 7,
+    })
+    expect(await d.store.commit({ put: [left] })).toBe(true)
+    d = await reopened(d)
+    const records = await d.store.list()
+    expect(records).toHaveLength(1)
+    const moved = records[0]!
+    expect(moved).toMatchObject({
+      serverId: null,
+      ownerId: null,
+      title: 'Kept',
+      rev: 4,
+      savedAt: 7,
+      syncedRev: null,
+    })
+    expect(isLocalId(moved.localId)).toBe(true)
+    expect(documentWords(moved.doc)).toBe('Written on the copy.')
+    expect(await d.store.findByServerId(serverId)).toBeNull()
+
+    const s = await DraftSession.open(opts(d, null, null), {
+      kind: 'local',
+      localId: moved.localId,
+    })
+    expect(s.status.kind).not.toBe('gone')
+    expect(documentWords(s.editorDoc)).toBe('Written on the copy.')
+    await s.close()
+    expect(deskDrafts(undefined, records, null)[0]).toMatchObject({
+      title: 'Kept',
+      ownerless: true,
+    })
+    expect(draftsOnDeviceSentence(records)).not.toBeNull()
+
+    // Signed in as X: X's draft opens with X's words, and the copy is
+    // sent nowhere.
+    const sent = await sendWaitingDrafts({
+      store: d.store,
+      userId: 'uX',
+      account: x,
+      readRow: async (id) => x.row(id),
+      open: new Set(),
+      storage: d.storage,
+    })
+    expect(sent).toBe(0)
+    const opened = await DraftSession.open(opts(d, 'uX', x), {
+      kind: 'account',
+      serverId,
+    })
+    await opened.applyAccountRow(x.row(serverId))
+    await tick(2_500)
+    expect(opened.status.kind).toBe('saved')
+    expect(documentWords(opened.editorDoc)).toBe('X wrote this.')
+    expect(documentWords(x.row(serverId)!.content)).toBe('X wrote this.')
+    expect(x.creates).toBe(1)
+  })
+
+  it('with no words: removed, and its writer opens their draft with no conflict and no second copy', async () => {
+    const { x, serverId } = await accountDraft()
+    let d = await device()
+    expect(await d.store.commit({ put: [stray(serverId, { rev: 2 })] })).toBe(
+      true
+    )
+    d = await reopened(d)
+    expect(await d.store.list()).toEqual([])
+    const s = await DraftSession.open(opts(d, 'uX', x), {
+      kind: 'account',
+      serverId,
+    })
+    await s.applyAccountRow(x.row(serverId))
+    await tick(2_500)
+    s.change({ doc: doc('X wrote this. And more.') })
+    await tick(5_000)
+    expect(s.status.kind).toBe('saved')
+    expect(documentWords(x.row(serverId)!.content)).toBe(
+      'X wrote this. And more.'
+    )
+    const records = await d.store.list()
+    expect(records.map((r) => [r.serverId, r.ownerId, r.title])).toEqual([
+      [serverId, 'uX', 'River'],
+    ])
+  })
+
+  it('in the emergency slot, with IndexedDB or without: one with words is moved, a blank one cleared', async () => {
+    for (const idb of [new IDBFactory(), null]) {
+      const storage = new MemoryStorage()
+      storage.setItem(
+        EMERGENCY_KEY,
+        JSON.stringify(
+          stray('a00001', { rev: 2, title: 'Slot', doc: doc('In the slot.') })
+        )
+      )
+      const store = await openDeviceStore({ indexedDB: idb, storage })
+      const records = await store.list()
+      expect(records).toHaveLength(1)
+      expect(records[0]).toMatchObject({
+        serverId: null,
+        ownerId: null,
+        title: 'Slot',
+        rev: 2,
+      })
+      expect(isLocalId(records[0]!.localId)).toBe(true)
+      expect(documentWords(records[0]!.doc)).toBe('In the slot.')
+
+      const blank = new MemoryStorage()
+      blank.setItem(EMERGENCY_KEY, JSON.stringify(stray('a00002', { rev: 1 })))
+      const empty = await openDeviceStore({ indexedDB: idb, storage: blank })
+      expect(readEmergency(blank)).toBeNull()
+      expect(
+        (await empty.list()).filter((r) => r.title === '' && r.rev === 1)
+      ).toEqual([])
+    }
+  })
+
+  it('run again, or by two pages at once, makes one draft', async () => {
+    let d = await device()
+    const left = stray('a00001', {
+      rev: 3,
+      title: 'Twice',
+      doc: doc('Once only.'),
+    })
+    expect(await d.store.commit({ put: [left] })).toBe(true)
+    d.storage.setItem(EMERGENCY_KEY, JSON.stringify(left))
+    const [a, b] = await Promise.all([
+      openDeviceStore({ indexedDB: d.idb, storage: d.storage }),
+      openDeviceStore({ indexedDB: d.idb, storage: d.storage }),
+    ])
+    d = await reopened(d)
+    for (const store of [a, b, d.store]) {
+      const records = await store.list()
+      expect(records.map((r) => [r.serverId, r.title, r.rev])).toEqual([
+        [null, 'Twice', 3],
+      ])
+    }
+    expect(readEmergency(d.storage)).toBeNull()
   })
 })

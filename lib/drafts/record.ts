@@ -124,9 +124,10 @@ export function visibleTo(record: DraftRecord, userId: string | null): boolean {
 /**
  * A copy of an account's draft that no account made: its address opened
  * signed out. The account's words are only the account's, so such a copy
- * is never stored, opened, shown or sent; the editor asks for sign-in
- * instead. (An earlier editor's backup names its article too, and waits
- * for its writer: not this.)
+ * is never written, opened, shown or sent; the editor asks for sign-in
+ * instead. One that earlier versions stored is moved as the store opens
+ * (lib/drafts/deviceStore.ts `asDeviceDraft`). (An earlier editor's backup
+ * names its article too, and waits for its writer: not this.)
  */
 export function unownedAccountCopy(record: DraftRecord): boolean {
   return (

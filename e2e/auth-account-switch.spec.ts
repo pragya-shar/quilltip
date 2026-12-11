@@ -963,3 +963,86 @@ test('an editor with nothing unsaved: a sign-out in another tab loads it once, s
     (await draftTitles(await sessionOf(X))).filter((t) => t === title)
   ).toEqual([title])
 })
+
+test('a copy an earlier version left under an account draft, with words written on it: on the next load it is a draft of this device, and the account draft opens with its own words', async ({
+  page,
+}) => {
+  const X = await newAccount()
+  const title = `Theirs ${randomBytes(4).toString('hex')}`
+  const left = `Left ${randomBytes(4).toString('hex')}`
+  await page.goto('/signin?returnTo=%2Fwrite%2Fnew')
+  await signInWithForm(page, X)
+  await page.waitForURL(
+    (url) =>
+      /^\/write\/[^/]+$/.test(url.pathname) && !url.pathname.endsWith('/new')
+  )
+  await page.getByLabel('Title').fill(title)
+  await page.getByRole('textbox', { name: 'Article' }).click()
+  await page.keyboard.type('Words of the account draft.')
+  await expect(page.locator('.qt-write__status-text')).toHaveText('Saved', {
+    timeout: 15_000,
+  })
+  await page.waitForURL((url) => !url.pathname.startsWith('/write/l-'))
+  const address = new URL(page.url()).pathname
+  const serverId = address.slice('/write/'.length)
+
+  // What an earlier version stored after a signed-out visit to this
+  // address, and the words written on it then.
+  await page.evaluate(
+    ({ serverId, left }) =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open('quilltip-drafts', 1)
+        open.onerror = () => reject(open.error)
+        open.onsuccess = () => {
+          const tx = open.result.transaction('drafts', 'readwrite')
+          tx.objectStore('drafts').put({
+            localId: `s-${serverId}`,
+            serverId,
+            ownerId: null,
+            title: left,
+            doc: {
+              type: 'doc',
+              content: [
+                {
+                  type: 'paragraph',
+                  content: [{ type: 'text', text: 'Words on the copy.' }],
+                },
+              ],
+            },
+            rev: 3,
+            baseUpdatedAt: null,
+            baseFingerprint: null,
+            shareLine: null,
+            savedAt: Date.now(),
+            syncedRev: null,
+          })
+          tx.oncomplete = () => {
+            open.result.close()
+            resolve()
+          }
+          tx.onerror = () => reject(tx.error)
+        }
+      }),
+    { serverId, left }
+  )
+
+  // The account draft opens with its own words: no copy is taken for it.
+  await page.goto(address)
+  await expect
+    .poll(() => fieldHolds(page, title), { timeout: 15_000 })
+    .toBe(true)
+  await expect(page.getByRole('textbox', { name: 'Article' })).toContainText(
+    'Words of the account draft.'
+  )
+  expect(await page.locator('body').innerText()).not.toContain(left)
+
+  // The desk lists both: the account's draft, and the copy as a draft of
+  // this device, which reaches the account only when added.
+  await page.goto('/write')
+  await expect(page.getByText(title)).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText(left)).toBeVisible()
+  await expect(page.getByText('1 draft on this device')).toBeVisible()
+  const titles = await draftTitles(await sessionOf(X))
+  expect(titles.filter((t) => t === title)).toEqual([title])
+  expect(titles).not.toContain(left)
+})

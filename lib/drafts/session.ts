@@ -35,6 +35,7 @@ import {
   clearEmergencyIf,
   clearEmergencyOf,
   emergencyWrite,
+  hasWords,
   readEmergency,
   type DeviceStore,
   type SlotWrite,
@@ -215,14 +216,6 @@ export function wouldLoseContent(
   const version = editorVersion(stored, sources)
   return (
     version === null || documentSignature(version) !== documentSignature(stored)
-  )
-}
-
-function hasWords(record: DraftRecord): boolean {
-  return (
-    record.title.trim() !== '' ||
-    documentSignature(record.doc) !== '' ||
-    record.original !== undefined
   )
 }
 
