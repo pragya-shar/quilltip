@@ -767,6 +767,205 @@ test("Share beside Keep opens the chosen line's Share sheet with its own address
   expect((await server(page)).requests).toBe(0)
 })
 
+const RECEIPT_SHARE_PATH = '/p/k7m2p9qa'
+
+type ReceiptShareCall = {
+  url: string
+  text?: string
+  fileCount: number
+  duringPress: boolean
+}
+
+async function stubReceiptShare(
+  page: Page,
+  options: { expired?: boolean; cancel?: boolean; refuseOnce?: boolean }
+) {
+  await page.addInitScript(({ expired, cancel, refuseOnce }) => {
+    const calls: ReceiptShareCall[] = []
+    Object.assign(window, { receiptShareCalls: calls })
+    // Model a browser where a delayed answer loses the original gesture.
+    let duringPress = false
+    document.addEventListener(
+      'click',
+      () => {
+        duringPress = true
+      },
+      true
+    )
+    document.addEventListener('click', () => {
+      duringPress = false
+    })
+    Object.defineProperties(navigator, {
+      canShare: { value: () => true },
+      share: {
+        value: async (data: ShareData) => {
+          calls.push({
+            url: data.url!,
+            text: data.text,
+            fileCount: data.files?.length ?? 0,
+            duringPress,
+          })
+          if (cancel) throw new DOMException('Dismissed', 'AbortError')
+          if ((expired && !duringPress) || (refuseOnce && calls.length === 1))
+            throw new DOMException('Gesture expired', 'NotAllowedError')
+        },
+      },
+    })
+  }, options)
+}
+
+function receiptShareCalls(page: Page) {
+  return page.evaluate(
+    () =>
+      (window as Window & { receiptShareCalls?: ReceiptShareCall[] })
+        .receiptShareCalls ?? []
+  )
+}
+
+async function openTipReceipt(page: Page, line: boolean) {
+  await open(page)
+  if (line) await tapLine(page, 'person next to')
+  await press(page, tipButton(page))
+  await press(page, page.getByRole('button', { name: 'Receipt' }))
+  return page.getByRole('dialog', { name: 'Receipt' })
+}
+
+test('a line receipt shares its address from one press', async ({ page }) => {
+  await stubReceiptShare(page, {})
+  const cardReads: string[] = []
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === `${RECEIPT_SHARE_PATH}/card`)
+      cardReads.push(request.url())
+  })
+  const sheet = await openTipReceipt(page, true)
+  const actions = sheet.locator('.qt-receipt').getByRole('button')
+  await expect(actions).toHaveText(['Share this line', 'Keep reading'])
+  await expect(actions.last()).toHaveAttribute('data-variant', 'primary')
+  expect(cardReads).toEqual([])
+  const address = new URL(RECEIPT_SHARE_PATH, page.url()).href
+  await press(page, actions.first())
+  await expect
+    .poll(() => receiptShareCalls(page))
+    .toEqual([
+      {
+        url: address,
+        text: `“${LINES.gate}” Tomás Reyes on Quilltip`,
+        fileCount: 0,
+        duringPress: false,
+      },
+    ])
+  expect(cardReads).toEqual([])
+})
+
+test('after a slow answer the receipt shares the prepared address during the second press', async ({
+  page,
+}) => {
+  await stubReceiptShare(page, { expired: true })
+  let answerAddress!: () => void
+  let requests = 0
+  const waitingForAddress = new Promise<void>((resolve) => {
+    answerAddress = resolve
+  })
+  await page.route('**/api/mutations?*', async (route) => {
+    requests++
+    await waitingForAddress
+    await route.continue()
+  })
+  const sheet = await openTipReceipt(page, true)
+  const receipt = sheet.locator('.qt-receipt')
+  const share = receipt.getByRole('button', { name: 'Share this line' })
+  await settled(page)
+  await sheetAtRest(share)
+  const box = (await share.boundingBox())!
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  const tapShare = () =>
+    touch(page) ? page.touchscreen.tap(x, y) : page.mouse.click(x, y)
+
+  // Hold the fallback timer still while making two presses on the same
+  // control. Release the address response only after the duplicate press.
+  await page.clock.install()
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000)
+  await tapShare()
+  await expect(share).toHaveAttribute('aria-busy', 'true')
+  await tapShare()
+  answerAddress()
+  await page.clock.resume()
+  const ready = sheet.getByRole('button', { name: 'Share now' })
+  await expect(ready).toBeVisible()
+  await expect(sheet.locator('.qt-receipt').getByRole('status')).toHaveText(
+    'Share now'
+  )
+  await press(page, ready)
+  await expect
+    .poll(async () =>
+      (await receiptShareCalls(page)).map(({ url, fileCount, duringPress }) => [
+        new URL(url).pathname,
+        fileCount,
+        duringPress,
+      ])
+    )
+    .toEqual([
+      [RECEIPT_SHARE_PATH, 0, false],
+      [RECEIPT_SHARE_PATH, 0, true],
+    ])
+  expect(requests).toBe(1)
+})
+
+test('an article receipt shares the article address during the press without a file', async ({
+  page,
+}) => {
+  await stubReceiptShare(page, {})
+  const sheet = await openTipReceipt(page, false)
+  await expect(sheet.locator('.qt-receipt').getByRole('button')).toHaveText([
+    'Share article',
+    'Keep reading',
+  ])
+  await press(page, sheet.getByRole('button', { name: 'Share article' }))
+  await expect
+    .poll(() => receiptShareCalls(page))
+    .toEqual([
+      {
+        url: new URL(ARTICLE_PATH, page.url()).href,
+        fileCount: 0,
+        duringPress: true,
+      },
+    ])
+})
+
+test('a refused article share is offered again and Keep reading works', async ({
+  page,
+}) => {
+  await stubReceiptShare(page, { refuseOnce: true })
+  const sheet = await openTipReceipt(page, false)
+  await press(page, sheet.getByRole('button', { name: 'Share article' }))
+  await expect(sheet.getByRole('button', { name: 'Share now' })).toBeVisible()
+  await expect(sheet.locator('.qt-receipt').getByRole('status')).toHaveText(
+    'Share now'
+  )
+  await press(page, sheet.getByRole('button', { name: 'Keep reading' }))
+  await expect(sheet).toBeHidden()
+})
+
+test('cancelling a share leaves Keep reading working', async ({ page }) => {
+  await stubReceiptShare(page, { cancel: true })
+  const sheet = await openTipReceipt(page, true)
+  await press(page, sheet.getByRole('button', { name: 'Share this line' }))
+  await expect
+    .poll(() => receiptShareCalls(page))
+    .toEqual([
+      {
+        url: new URL(RECEIPT_SHARE_PATH, page.url()).href,
+        text: `“${LINES.gate}” Tomás Reyes on Quilltip`,
+        fileCount: 0,
+        duringPress: false,
+      },
+    ])
+  await expect(sheet.getByRole('button', { name: 'Share now' })).toHaveCount(0)
+  await press(page, sheet.getByRole('button', { name: 'Keep reading' }))
+  await expect(sheet).toBeHidden()
+})
+
 test("a shared line's page chooses its line and places it at the reading line", async ({
   page,
 }) => {

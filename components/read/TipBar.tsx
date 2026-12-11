@@ -609,12 +609,7 @@ export function TipBar({
     onSent({ requestId: state.requestId, amount: state.amount, passage: line })
     // The receipt's code loads now, so it is there by the press.
     void preloadSheet(RECEIPT_SHEET)?.catch(() => {})
-    setPeek({
-      amount: state.amount,
-      writerName: article.writer.name,
-      articleTitle: article.title,
-      line: line?.text ?? null,
-    })
+    setPeek({ amount: state.amount, article, line })
     setPeekStays(waited.current || sendingFirstTip.current)
     peekFor.current = lineKey(line)
     peekSession.current = session
