@@ -816,13 +816,15 @@ export default function FirstTipBody({
                                 ? 'exists'
                                 : note === 'not-started'
                                   ? 'notStarted'
-                                  : note === 'tap-again'
-                                    ? 'tapAgain'
-                                    : note === 'lost'
-                                      ? 'lost'
-                                      : note === 'timed-out'
-                                        ? 'timedOut'
-                                        : 'offline'
+                                  : note === 'page-retired'
+                                    ? 'pageRetired'
+                                    : note === 'tap-again'
+                                      ? 'tapAgain'
+                                      : note === 'lost'
+                                        ? 'lost'
+                                        : note === 'timed-out'
+                                          ? 'timedOut'
+                                          : 'offline'
                         ]
                       : ''}
             </p>

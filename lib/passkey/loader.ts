@@ -12,7 +12,10 @@
  *   is asked again by itself after
  *   `BUSY_RETRY_MS`, and a tap asks again at once;
  * - `unavailable`: the server refuses passkeys on this page for good
- *   (`PASSKEY_UNAVAILABLE`, `ORIGIN_NOT_ALLOWED`); no tap can change that.
+ *   (`PASSKEY_UNAVAILABLE`, `ORIGIN_NOT_ALLOWED`); no tap can change that;
+ * - `retired`: creating on a page another account's session retired
+ *   (`PAGE_RETIRED`); no challenge is asked for and no tap can change that,
+ *   only a full load.
  *
  * `run` is called from the tap. When the flow is ready with a fresh
  * challenge it calls the flow's own `run` at once, with nothing awaited
@@ -23,6 +26,7 @@
  * sheet opened after an await could be refused.
  */
 import type { PasskeyResult } from './ceremony'
+import { PAGE_RETIRED } from './pageRetired'
 
 export type LoaderState =
   | 'idle'
@@ -31,6 +35,7 @@ export type LoaderState =
   | 'failed'
   | 'busy'
   | 'unavailable'
+  | 'retired'
 
 export type LoadedFlow = {
   prepare(): Promise<unknown>
@@ -112,7 +117,7 @@ export function createFlowLoader(load: () => Promise<LoadedFlow>) {
    */
   function start() {
     if (gone || state === 'loading' || state === 'ready') return
-    if (state === 'unavailable') return
+    if (state === 'unavailable' || state === 'retired') return
     set('loading')
     const loading = flow ? Promise.resolve(flow) : loadWithin(load)
     loading
@@ -142,7 +147,13 @@ export function createFlowLoader(load: () => Promise<LoadedFlow>) {
             }, BUSY_RETRY_MS)
             return
           }
-          set(code && PERMANENT.has(code) ? 'unavailable' : 'failed')
+          set(
+            code === PAGE_RETIRED
+              ? 'retired'
+              : code && PERMANENT.has(code)
+                ? 'unavailable'
+                : 'failed'
+          )
         }
       )
   }

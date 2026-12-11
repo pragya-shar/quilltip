@@ -102,6 +102,8 @@ export function createPasskeyFlow(
     signIn: CeremonyDeps['signIn']
     /** Told when the held challenge is gone and its renewal failed. */
     onStale?: () => void
+    /** Creating: whether the page is retired (`CeremonyDeps['retired']`). */
+    retired?: () => boolean
     /**
      * Creating: how the challenge is fetched. By default through the site's
      * route (`/api/passkey/registration`), which adds the caller key the
@@ -142,6 +144,7 @@ export function createPasskeyFlow(
           )) as Prepared),
     signIn: deps.signIn,
     onStale: deps.onStale,
+    retired: deps.retired,
   })
   return {
     prepare: () => ceremony.prepare(),

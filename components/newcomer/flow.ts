@@ -43,6 +43,9 @@ export type StartNote =
   | 'not-started'
   /** The challenge aged out and a new one came: one more tap. */
   | 'tap-again'
+  /** Another account's session signed this page out: no passkey here,
+   * only a full load goes on. */
+  | 'page-retired'
 
 /** What the sheet shows. */
 /** Why a sign-in is needed, besides the session's age. */
@@ -452,7 +455,9 @@ export function createFlow(deps: Deps) {
         : error.detail.busy === 'shared'
           ? 'busy-shared'
           : 'busy-network'
-    return failureOf(error) === 'network' ? 'offline' : 'not-started'
+    const kind = failureOf(error)
+    if (kind === 'page-retired') return 'page-retired'
+    return kind === 'network' ? 'offline' : 'not-started'
   }
 
   /** The start sheet, or what stands in for it before the press. */
@@ -1289,7 +1294,9 @@ export function createFlow(deps: Deps) {
                 ? 'exists'
                 : kind === 'network'
                   ? 'offline'
-                  : 'failed'
+                  : kind === 'page-retired'
+                    ? 'page-retired'
+                    : 'failed'
           showStart(note)
         }
       )
