@@ -17,6 +17,7 @@ import {
 import { deskDrafts, type AccountDraft } from '../../lib/drafts/desk'
 import { draftsOnDeviceSentence } from '../../lib/drafts/afterSignIn'
 import {
+  EMERGENCY_KEY,
   localIdForServer,
   newLocalId,
   unownedAccountCopy,
@@ -107,7 +108,9 @@ describe('an account draft opened signed out', () => {
   it('stores nothing on this device, in the store or the emergency slot', async () => {
     const { serverId } = await accountDraft()
     const d = await device()
+    const write = vi.spyOn(d.store, 'write')
     const s = await openedSignedOut(d, serverId)
+    expect(write).not.toHaveBeenCalled()
     expect(await d.store.list()).toEqual([])
     expect(readEmergency(d.storage)).toBeNull()
     await s.close()
@@ -176,6 +179,24 @@ describe('an account draft opened signed out', () => {
 })
 
 describe('a device record never holds an account draft no account made', () => {
+  it('a copy an earlier version left in the emergency slot is not opened', async () => {
+    const { x, serverId } = await accountDraft()
+    const d = await device()
+    d.storage.setItem(
+      EMERGENCY_KEY,
+      JSON.stringify(stray(serverId, { rev: 3, title: 'Left', doc: doc() }))
+    )
+    const s = await DraftSession.open(opts(d, 'uX', x), {
+      kind: 'account',
+      serverId,
+    })
+    await s.applyAccountRow(x.row(serverId))
+    await tick(2_500)
+    expect(s.status.kind).toBe('saved')
+    expect(documentWords(s.editorDoc)).toBe('X wrote this.')
+    expect(s.record.title).toBe('River')
+  })
+
   it('the store and the emergency slot refuse one', async () => {
     const d = await device()
     const result = await d.store.write(stray('a00001'), null)

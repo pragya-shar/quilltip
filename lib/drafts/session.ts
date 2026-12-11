@@ -1048,7 +1048,6 @@ export class DraftSession {
     if (this.held || this.locked || this.gone || this.loading || this.forgotten)
       return true
     if (this.record.awaitsOwner !== undefined) return true
-    if (unownedAccountCopy(this.record)) return true
     const latest = this.record.rev
     if (latest === 0 && !this.record.serverId) return true
     let safe = this.safeRev >= latest
