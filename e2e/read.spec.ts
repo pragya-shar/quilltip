@@ -795,8 +795,8 @@ async function stubReceiptShare(
   await page.addInitScript(
     ({ expired, cancel, refuseOnce, hold, copy, holdOnce, rejectCopy }) => {
       const calls: ReceiptShareCall[] = []
-      let copies = 0
-      Object.assign(window, { receiptShareCalls: calls })
+      const copyCalls: string[] = []
+      Object.assign(window, { receiptShareCalls: calls, copyCalls })
       if (rejectCopy) {
         Object.assign(window, { copyBySelection: false })
         Object.defineProperty(document, 'execCommand', {
@@ -824,8 +824,8 @@ async function stubReceiptShare(
           value: {
             writeText: async (url: string) => {
               Object.assign(window, { copiedTipAddress: url })
-              copies++
-              if (hold || (holdOnce && copies === 1))
+              copyCalls.push(url)
+              if (hold || (holdOnce && copyCalls.length === 1))
                 await new Promise<void>((resolve, reject) => {
                   Object.assign(window, {
                     dismissNativeShare: rejectCopy
@@ -1058,7 +1058,6 @@ test('opening Receipt ends a pending share without late feedback or focus change
 })
 
 for (const { copy, rejectCopy, method } of [
-  { copy: false, rejectCopy: false, method: 'system share' },
   { copy: true, rejectCopy: false, method: 'clipboard' },
   { copy: true, rejectCopy: true, method: 'clipboard that later refuses' },
 ]) {
@@ -1099,8 +1098,60 @@ for (const { copy, rejectCopy, method } of [
   })
 }
 
+for (const { cancel, refuseOnce, result } of [
+  { cancel: false, refuseOnce: false, result: 'success' },
+  { cancel: true, refuseOnce: false, result: 'cancellation' },
+  { cancel: false, refuseOnce: true, result: 'refusal' },
+]) {
+  test(`the tip share accepts a native ${result} after eight seconds`, async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await stubReceiptShare(page, { hold: true, cancel, refuseOnce })
+    const peek = await tippedLinePeek(page)
+    const share = peek.getByRole('button', { name: 'Share this line' })
+    await share.focus()
+    await page.keyboard.press('Enter')
+    await expect
+      .poll(async () => (await receiptShareCalls(page)).length)
+      .toBe(1)
+    await page.clock.fastForward(60_000)
+    await expect(share).toHaveAttribute('aria-busy', 'true')
+    await expect(shareFeedback(page)).toBeEmpty()
+    await endShare(page)
+    if (refuseOnce)
+      await expect(
+        peek.getByRole('button', { name: 'Share now' })
+      ).toBeEnabled()
+    else {
+      await expect(peek).toBeHidden()
+      await expect(page.getByRole('main')).toBeFocused()
+    }
+    await expect(shareFeedback(page)).toBeEmpty()
+  })
+}
+
+test('closing the receipt ignores a deferred share result', async ({
+  page,
+}) => {
+  await page.clock.install()
+  await stubReceiptShare(page, { hold: true, refuseOnce: true })
+  const sheet = await openTipReceipt(page, false)
+  const share = sheet.getByRole('button', { name: 'Share article' })
+  await share.focus()
+  await page.keyboard.press('Enter')
+  await expect.poll(async () => (await receiptShareCalls(page)).length).toBe(1)
+  await page.clock.fastForward(60_000)
+  await expect(share).toHaveAttribute('aria-busy', 'true')
+  await expect(shareFeedback(page)).toBeEmpty()
+  await sheet.getByRole('button', { name: 'Keep reading' }).press('Enter')
+  await endShare(page)
+  await expect(sheet).toBeHidden()
+  await expect(shareFeedback(page)).toBeEmpty()
+})
+
 test('an outside pointer press dismisses a pending share', async ({ page }) => {
-  await stubReceiptShare(page, { hold: true, copy: true })
+  await stubReceiptShare(page, { hold: true })
   const peek = await tippedLinePeek(page)
   await press(page, peek.getByRole('button', { name: 'Share this line' }))
   await expect
@@ -1112,11 +1163,11 @@ test('an outside pointer press dismisses a pending share', async ({ page }) => {
   await expect(shareFeedback(page)).toBeEmpty()
 })
 
-test('a share can retry its prepared link after the bound while a waited tip stays', async ({
+test('a copy can retry its prepared link after the bound while a waited tip stays', async ({
   page,
 }) => {
   await page.clock.install()
-  await stubReceiptShare(page, { holdOnce: true })
+  await stubReceiptShare(page, { holdOnce: true, copy: true })
   await page.request.post(`/api/hold?run=${run}`)
   await open(page, '&pay=late')
   await tapLine(page, 'person next to')
@@ -1130,17 +1181,23 @@ test('a share can retry its prepared link after the bound while a waited tip sta
   const peek = sharePeek(page)
   const share = peek.getByRole('button', { name: 'Share this line' })
   await press(page, share)
-  await expect.poll(async () => (await receiptShareCalls(page)).length).toBe(1)
+  const writes = () =>
+    page.evaluate(() => (window as Window & { copyCalls?: string[] }).copyCalls)
+  const url = new URL(RECEIPT_SHARE_PATH, page.url()).href
+  await expect.poll(writes).toEqual([url])
   await page.clock.fastForward(8100)
   await expect(shareFeedback(page)).toHaveText('Sharing could not be confirmed')
   await expect(share).toBeEnabled()
   await press(page, share)
   await expect(peek).toBeHidden()
   expect(await shareRows(page)).toHaveLength(1)
-  const [first, retry] = await receiptShareCalls(page)
-  expect(retry).toEqual({ ...first, duringPress: true })
+  expect(await writes()).toEqual([url, url])
+  const confirmation = shareFeedback(page).getByText('Link copied', {
+    exact: true,
+  })
+  await expect(confirmation).toHaveCount(1)
   await endShare(page)
-  await expect(shareFeedback(page)).toHaveText('Sharing could not be confirmed')
+  await expect(confirmation).toHaveCount(1)
 })
 
 type ReceiptChunk = typeof import('./fixtures/read/receiptLoader').receiptChunk

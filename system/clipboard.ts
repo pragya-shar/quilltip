@@ -37,12 +37,22 @@ function copyBySelection(text: string): boolean {
     document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null
-  document.body.append(area)
+  const parent =
+    active?.closest('dialog[open]') ??
+    Array.from(document.querySelectorAll('dialog:modal')).at(-1) ??
+    document.body
+  parent.append(area)
   let copied = false
   try {
+    area.focus({ preventScroll: true })
     area.select()
     area.setSelectionRange(0, text.length)
-    copied = document.execCommand('copy')
+    copied =
+      document.activeElement === area &&
+      area.selectionStart === 0 &&
+      area.selectionEnd === text.length &&
+      text.length > 0 &&
+      document.execCommand('copy')
   } catch {
     copied = false
   } finally {

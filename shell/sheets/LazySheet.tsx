@@ -47,6 +47,7 @@ export function LazySheet({
   props: unknown
 }) {
   const [attempt, setAttempt] = useState(0)
+  const [footer, setFooter] = useState<HTMLDivElement | null>(null)
   // Whether this attempt's body has been on screen: before that, it can
   // have sent nothing (SheetLoadBoundary says so only then).
   const committed = useRef(false)
@@ -106,7 +107,9 @@ export function LazySheet({
       open={open && waited}
       onClose={onClose}
       title={title}
+      hideTitle={declaration.hideTitle}
       description={declaration.description}
+      actions={declaration.footer && <div ref={setFooter} />}
     >
       {/* Nothing in the body until the wait ends: no hidden placeholder,
           and no lazy body suspending while the code may still arrive. */}
@@ -142,7 +145,7 @@ export function LazySheet({
               </div>
             }
           >
-            <Body props={props} close={onClose} />
+            <Body props={props} close={onClose} open={open} footer={footer} />
             <BodyCommitted
               onCommit={() => {
                 committed.current = true
