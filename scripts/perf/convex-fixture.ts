@@ -46,6 +46,9 @@ const PARAGRAPHS = [
   'Noor still walks past it most days. She looks up now. Sometimes she thinks about writing to Ade again, just to say thank you properly, but she suspects he already knows.',
 ]
 
+export const FIXTURE_SHARE_CODE = 'k7m2p9qa'
+export const FIXTURE_SHARE_LINE = PARAGRAPHS[0]!
+
 const FIXTURE_AUTHOR = {
   id: 'fixtureauthor0000000000000000000',
   name: 'Fixture Writer',
@@ -235,6 +238,31 @@ export function answerFixtureQuery(
   args: QueryArgs
 ): { value: unknown } | undefined {
   switch (path) {
+    case 'shares:resolve': {
+      const article = publishedBySlug(writerHandle, FIXTURE_SLUG)
+      if (args.code !== FIXTURE_SHARE_CODE || !article) return { value: null }
+      return {
+        value: {
+          status: 'exact',
+          article: {
+            id: article._id,
+            slug: article.slug,
+            title: article.title,
+            writerName: article.author.name,
+            href: `/${writerHandle}/${article.slug}`,
+            contentVersion: article.contentVersion,
+          },
+          passage: {
+            passageId: 'fixture-share-line',
+            sentenceStart: 0,
+            sentenceEnd: 0,
+            startOffset: 0,
+            endOffset: FIXTURE_SHARE_LINE.length,
+            text: FIXTURE_SHARE_LINE,
+          },
+        },
+      }
+    }
     case 'publicRoutes:resolvePublicRoute': {
       if (args.username !== writerHandle) {
         // An earlier handle redirects to the current one.
