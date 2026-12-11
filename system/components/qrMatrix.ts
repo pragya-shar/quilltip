@@ -38,13 +38,23 @@ export function qrMatrix(
   return { modules, mark: null }
 }
 
-export function qrPath(matrix: BitMatrix) {
+export function qrPath(matrix: BitMatrix, mark?: MarkWindow | null) {
   const { data, size } = matrix
   let path = ''
   for (let index = 0; index < data.length; index++) {
     if (!data[index]) continue
-    const x = (index % size) + QR_QUIET_ZONE
-    const y = Math.floor(index / size) + QR_QUIET_ZONE
+    const column = index % size
+    const row = Math.floor(index / size)
+    if (
+      mark &&
+      column >= mark.start &&
+      column < mark.start + mark.side &&
+      row >= mark.start &&
+      row < mark.start + mark.side
+    )
+      continue
+    const x = column + QR_QUIET_ZONE
+    const y = row + QR_QUIET_ZONE
     path += `M${x} ${y}h1v1h-1z`
   }
   return path

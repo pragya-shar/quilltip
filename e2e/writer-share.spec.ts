@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { create } from 'qrcode'
+import sharp from 'sharp'
 import { FIXTURE_WRITER } from '../scripts/perf/convex-fixture'
 import { qrMatrix, qrPath } from '../system/components/qrMatrix'
 
@@ -10,6 +11,7 @@ const long = {
   name: 'Alexandria Montgomery Fitzwilliam de la Cruz Montgomery Hall',
 }
 const arabic = { path: '/fixture-writer-arabic', name: 'ليلى أحمد منصور' }
+const markPath = '/images/quilltip-mark.png'
 const linkButton = (page: Page) =>
   page.getByRole('button', { name: 'Share', exact: true })
 const sheet = (page: Page, writer = name) =>
@@ -138,7 +140,7 @@ test('opens the code and returns focus to Share after sharing', async ({
   const matrix = qrMatrix(create, url.href, true)
   expect(
     (await code(page).locator('path').getAttribute('d')) ===
-      qrPath(matrix.modules)
+      qrPath(matrix.modules, matrix.mark)
   ).toBe(true)
   await page.keyboard.press('Enter')
   await expect(sheet(page)).toBeHidden()
@@ -361,9 +363,9 @@ test('a missing mark leaves the whole unmarked matrix visible', async ({
   page,
 }) => {
   await stub(page, 'absent')
-  await page.route('**/images/quilltip-logo.png', (route) => route.abort())
+  await page.route(`**${markPath}`, (route) => route.abort())
   const failed = page.waitForEvent('requestfailed', {
-    predicate: (request) => request.url().endsWith('/images/quilltip-logo.png'),
+    predicate: (request) => new URL(request.url()).pathname === markPath,
   })
   const url = await open(page)
   await failed
@@ -374,6 +376,154 @@ test('a missing mark leaves the whole unmarked matrix visible', async ({
     (await code(page).locator('path').getAttribute('d')) ===
       qrPath(matrix.modules)
   ).toBe(true)
+})
+
+test('the unmarked matrix stays visible until the artwork loads', async ({
+  page,
+}) => {
+  await stub(page, 'absent')
+  const art = Promise.withResolvers<void>()
+  await page.route(`**${markPath}`, async (route) => {
+    await art.promise
+    await route.continue()
+  })
+  const url = await open(page)
+  const symbol = code(page)
+  try {
+    await expect(symbol.locator('image')).toHaveAttribute('opacity', '0')
+    const { modules } = qrMatrix(create, url.href, false)
+    expect(
+      (await symbol.locator('path').getAttribute('d')) === qrPath(modules)
+    ).toBe(true)
+  } finally {
+    art.resolve()
+  }
+  await expect(symbol.locator('image')).toHaveAttribute('opacity', '1')
+})
+
+test.describe('the centre of the QR', () => {
+  test.use({ deviceScaleFactor: 2, viewport: { width: 375, height: 667 } })
+
+  test('the transparent mark leaves a paper border on all four sides', async ({
+    page,
+  }) => {
+    await stub(page, 'absent')
+    const images: string[] = []
+    page.on('request', (request) => {
+      if (request.resourceType() === 'image')
+        images.push(new URL(request.url()).pathname)
+    })
+    const url = await open(page, {
+      path: '/fixture-writer-with-long-handle',
+      name,
+    })
+    const symbol = code(page)
+    const image = symbol.locator('image')
+    await expect(image).toHaveAttribute('href', markPath)
+    await expect(image).toHaveAttribute('opacity', '1')
+    expect(images).toContain(markPath)
+    expect(images).not.toContain('/images/quilltip-logo.png')
+    await expect(symbol).toHaveAttribute('viewBox', '0 0 45 45')
+    await expect(sheet(page).locator('.qt-modal__panel')).toHaveCSS(
+      'transform',
+      'none'
+    )
+    const bounds = (await symbol.boundingBox())!
+    const modulePitch = (bounds.width * 2) / 45
+    expect(bounds.width).toBeGreaterThan(250)
+    expect(Number.isInteger(modulePitch)).toBe(false)
+    const left = Math.floor(bounds.x)
+    const top = Math.floor(bounds.y)
+    const clip = {
+      x: left,
+      y: top,
+      width: Math.ceil(bounds.x + bounds.width) - left,
+      height: Math.ceil(bounds.y + bounds.height) - top,
+    }
+    const shot = await page.screenshot({ clip })
+    const { data, info } = await sharp(shot)
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true })
+    // Rasterize a reference ring as unit paths in a second capture. Both
+    // engines snap fractional module edges, so coordinates alone cannot
+    // identify which side of a module owns a boundary pixel.
+    await symbol.evaluate((svg: SVGSVGElement) => {
+      const art = svg.querySelector('image')!
+      const x = art.x.baseVal.value
+      const y = art.y.baseVal.value
+      const units = art.width.baseVal.value
+      const range = Array.from({ length: units }, (_, index) => index)
+      const ring = [
+        [-1, ...range, units].map((i) => [x + i, y - 1]),
+        range.map((i) => [x + units, y + i]),
+        [-1, ...range, units].map((i) => [x + i, y + units]),
+        range.map((i) => [x - 1, y + i]),
+      ]
+      for (const [i, edge] of ring.entries()) {
+        const mask = document.createElementNS(svg.namespaceURI, 'path')
+        mask.setAttribute(
+          'd',
+          edge.map(([col, row]) => `M${col} ${row}h1v1h-1z`).join('')
+        )
+        mask.setAttribute(
+          'fill',
+          ['#ff0000', '#00ff00', '#0000ff', '#ff00ff'][i]!
+        )
+        mask.setAttribute('shape-rendering', 'crispEdges')
+        svg.append(mask)
+      }
+    })
+    const mask = await sharp(await page.screenshot({ clip }))
+      .removeAlpha()
+      .raw()
+      .toBuffer()
+    expect(mask.length).toBe(data.length)
+    const { modules, mark } = qrMatrix(create, url.href, true)
+    if (!mark) throw new Error('Expected a marked symbol')
+    const reference = []
+    const limit = mark.start + mark.side
+    for (let row = 0; row < modules.size; row++) {
+      for (let col = 0; col < modules.size; col++) {
+        const inside =
+          row >= mark.start && row < limit && col >= mark.start && col < limit
+        if (!inside && modules.get(row, col))
+          reference.push(`M${col + 4} ${row + 4}h1v1h-1z`)
+      }
+    }
+    await symbol.evaluate((svg, path) => {
+      const [modules, ...mask] = svg.querySelectorAll('path')
+      modules!.setAttribute('d', path)
+      for (const edge of mask) edge.remove()
+    }, reference.join(''))
+    const wanted = await sharp(await page.screenshot({ clip }))
+      .removeAlpha()
+      .raw()
+      .toBuffer()
+    // The crop can start just outside the SVG. One module in still lands
+    // well inside the four-module quiet zone at either scrollbar width.
+    const inset = Math.floor(modulePitch)
+    const paperOffset = (inset * info.width + inset) * info.channels
+    const paper = data.subarray(paperOffset, paperOffset + info.channels)
+    const directions = [0xff0000, 0x00ff00, 0x0000ff, 0xff00ff]
+    const paperPixels = [0, 0, 0, 0]
+    const differences = [0, 0, 0, 0]
+    for (let offset = 0; offset < mask.length; offset += info.channels) {
+      const edge = directions.indexOf(mask.readUIntBE(offset, 3))
+      if (edge === -1) continue
+      const pixel = data.subarray(offset, offset + info.channels)
+      if (pixel.equals(paper)) paperPixels[edge]!++
+      // Pixels at a fractional outside edge may share a sample with the
+      // adjacent module. The reference draws that same outside edge.
+      if (!pixel.equals(wanted.subarray(offset, offset + info.channels)))
+        differences[edge]!++
+    }
+    // A module contributes its interior even if either edge gets rounded.
+    const interior = Math.floor(modulePitch - 2)
+    const shortEdge = mark.side - 2 * mark.margin
+    expect(Math.min(...paperPixels)).toBeGreaterThan(shortEdge * interior ** 2)
+    expect(differences).toEqual([0, 0, 0, 0])
+  })
 })
 
 test('an unavailable encoder keeps Share usable and retries on the next open', async ({

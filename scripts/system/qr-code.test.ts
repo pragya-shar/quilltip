@@ -21,10 +21,45 @@ test('draws the dark modules in row order with a four-module quiet zone', () => 
   for (let row = 0; row < modules.size; row++)
     for (let column = 0; column < modules.size; column++)
       if (modules.get(row, column)) positions.push([column + 4, row + 4])
-  const drawn = [...qrPath(modules).matchAll(/M(\d+) (\d+)h1v1h-1z/g)].map(
-    ([, x, y]) => [Number(x), Number(y)]
+  expect(qrPath(modules)).toBe(
+    positions.map(([x, y]) => `M${x} ${y}h1v1h-1z`).join('')
   )
-  expect(drawn).toEqual(positions)
+})
+
+test('removes exactly the dark modules inside the mark window', () => {
+  const url = 'https://quilltip.com/fixture-writer-with-long-handle'
+  const { modules, mark } = qrMatrix(QR.create, url, true)
+  if (!mark) throw new Error('Expected a marked symbol')
+  const drawn = new Set(
+    [...qrPath(modules, mark).matchAll(/M(\d+) (\d+)h1v1h-1z/g)].map(
+      ([, x, y]) => `${Number(x) - 4},${Number(y) - 4}`
+    )
+  )
+  const marks = Array.from(
+    { length: mark.side },
+    (_, offset) => mark.start + offset
+  )
+  const window = new Set(marks.flatMap((x) => marks.map((y) => `${x},${y}`)))
+  let removed = 0
+  for (let row = 0; row < modules.size; row++) {
+    for (let column = 0; column < modules.size; column++) {
+      if (!modules.get(row, column)) continue
+      const point = `${column},${row}`
+      if (window.has(point)) {
+        expect(drawn.has(point), `dark module inside window at ${point}`).toBe(
+          false
+        )
+        removed++
+      } else {
+        expect(
+          drawn.delete(point),
+          `dark module outside window at ${point}`
+        ).toBe(true)
+      }
+    }
+  }
+  expect(drawn.size).toBe(0)
+  expect(removed).toBeGreaterThan(0)
 })
 
 test('centres the mark inside the area limit, including its light margin', () => {
