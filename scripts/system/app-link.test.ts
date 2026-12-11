@@ -159,3 +159,16 @@ it('an href the rule cannot read keeps next/link', () => {
     expect(a.hasAttribute('data-next-link'), href).toBe(true)
   }
 })
+
+it('`reload` makes a plain link to any address: a full page load', () => {
+  const a = draw(
+    createElement(AppLink, { href: '/signin', reload: true }, 'Sign in')
+  )
+  expect(a.getAttribute('href')).toBe('/signin')
+  expect(a.hasAttribute('data-next-link')).toBe(false)
+  expect(
+    draw(createElement(AppLink, { href: '/signin' }, 'Sign in')).hasAttribute(
+      'data-next-link'
+    )
+  ).toBe(true)
+})
