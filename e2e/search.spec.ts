@@ -237,8 +237,12 @@ test.describe('with script', () => {
   test('a tap anywhere on a result opens the article', async ({ page }) => {
     await page.goto('/search?q=light')
     const box = (await results(page).first().boundingBox())!
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height - 12)
-    await expect(page).toHaveURL(/\/noor\/ras-al-hadd$/)
+    // The wait is for the navigation itself, bound by the test's time, not
+    // by an assertion's 5 s: a loaded machine can take longer to open it.
+    await Promise.all([
+      page.waitForURL(/\/noor\/ras-al-hadd$/),
+      page.mouse.click(box.x + box.width / 2, box.y + box.height - 12),
+    ])
   })
 
   test('nothing found says so, with the query as text', async ({ page }) => {
@@ -252,7 +256,9 @@ test.describe('with script', () => {
   test('a read that fails says so and offers to try the same search again', async ({
     page,
   }) => {
-    await page.goto('/search?q=lamp&backend=down')
+    // Live reads fail too, so no live answer can replace the failed state
+    // before the test reads it.
+    await page.goto('/search?q=lamp&backend=down&live=down')
     await expect(
       page.getByRole('heading', {
         name: 'Search could not be loaded right now.',
