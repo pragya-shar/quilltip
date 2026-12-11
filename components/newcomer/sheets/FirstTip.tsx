@@ -315,6 +315,29 @@ export default function FirstTipBody({
       )
     }
 
+    case 'page-retired':
+      return (
+        <div className="qt-newcomer" data-view="page-retired">
+          {to}
+          {line}
+          <p className="qt-newcomer__notice" id="qt-newcomer-page-retired">
+            {words.pageRetired}
+          </p>
+          <div className="qt-newcomer__actions">
+            <Button
+              variant="primary"
+              size="l"
+              block
+              data-autofocus
+              aria-describedby="qt-newcomer-page-retired"
+              onClick={close}
+            >
+              {words.keepReading}
+            </Button>
+          </div>
+        </div>
+      )
+
     case 'other-tab':
       return (
         <div className="qt-newcomer" data-view="other-tab">

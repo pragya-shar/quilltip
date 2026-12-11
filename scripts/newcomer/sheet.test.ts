@@ -383,6 +383,34 @@ describe('true words on every view', () => {
     })
   })
 
+  it('Try again on a page another account signed out: the reload line, Keep reading only, nothing sent', async () => {
+    let calls = 0
+    answer.openAccount = () =>
+      Promise.reject(
+        new NewcomerError(++calls === 1 ? 'network' : 'page-retired')
+      )
+    const signedInBefore = signInWithPasskey.mock.calls.length
+    const el = await show(100)
+    const flow = pageFlow(services)
+    await act(async () => flow.create())
+    await settle()
+    await act(async () => flow.retry())
+    await settle()
+    expect({
+      view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+      notice: notice(el),
+      buttons: buttons(el),
+      sent: /\bSent\b/.test(text(el)),
+      signIns: signInWithPasskey.mock.calls.length - signedInBefore,
+    }).toEqual({
+      view: 'page-retired',
+      notice: 'This page is signed out. Load it again to go on.',
+      buttons: ['Keep reading'],
+      sent: false,
+      signIns: 0,
+    })
+  })
+
   it('new accounts paused: no account was made, a wallet or Keep reading, no Try again', async () => {
     answer.openAccount = () =>
       Promise.reject(new NewcomerError('accounts-paused'))

@@ -99,6 +99,10 @@ export type View =
   | { name: 'account-wait'; retryAt: number }
   /** The account exists with a passkey that is not on this device. */
   | { name: 'account-elsewhere' }
+  /** Another account's session signed this page out, and its load was
+   * refused: nothing is sent from here; only a full load goes on. The
+   * saved passkey is kept for that load. */
+  | { name: 'page-retired' }
   /** The sheet is closed; the tip bar shows the rest. */
   | { name: 'away' }
 
@@ -549,7 +553,12 @@ export function createFlow(deps: Deps) {
         // No answer, a registration that ran out of time, or any failure
         // after the answer was sent: the account may exist. The bounded
         // path follows (one resend, then the sign-in), never a replay.
-        if (kind === 'network' || kind === 'expired' || kind === 'failed')
+        if (
+          kind === 'network' ||
+          kind === 'expired' ||
+          kind === 'failed' ||
+          kind === 'page-retired'
+        )
           accountUnknown = true
         accountExpired = kind === 'expired'
         throw error
@@ -911,6 +920,8 @@ export function createFlow(deps: Deps) {
       if (account) {
         // Signed in; the gift had no answer, or this browser kept no key.
         set({ name: 'refused', reason: refusalOf(error) })
+      } else if (failureOf(error) === 'page-retired') {
+        set({ name: 'page-retired' })
       } else {
         const kind = failureOf(error)
         set({

@@ -1578,6 +1578,33 @@ describe('the passkey, when its answer is late', () => {
     }).toEqual({ creates: 2, bound: ['cred-1'], boundPrepared: 1 })
   })
 
+  it('the resend refused on a retired page: page-retired, and the saved passkey is kept for the load', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const prepared = await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    const unknown = {
+      ok: false,
+      failure: { kind: 'unknown' },
+      credentialId: 'cred-1',
+    }
+    register.run.mockResolvedValueOnce(unknown).mockResolvedValueOnce({
+      ok: false,
+      failure: { kind: 'refused', code: 'PAGE_RETIRED' },
+    })
+    const made = await live.createPasskey(prepared.create)
+    await expect(live.openAccount(made)).rejects.toMatchObject({
+      kind: 'network',
+    })
+    await expect(live.openAccount(made)).rejects.toMatchObject({
+      kind: 'page-retired',
+    })
+    // The press's own answer stays: unknown, with its passkey.
+    expect((made.passkey as { result: unknown }).result).toEqual(unknown)
+  })
+
   it('an opened account names the user its sign-in made, so the bar can send the tip', async () => {
     const m = await load()
     const { paymentsStore } = await import('@/lib/payments/store')

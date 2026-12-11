@@ -276,6 +276,7 @@ export function liveServices(): NewcomerServices {
         throw new NewcomerError('accounts-paused')
       if (failure.code === 'CHALLENGE_EXPIRED')
         throw new NewcomerError('expired')
+      if (failure.code === PAGE_RETIRED) throw new NewcomerError('page-retired')
     }
     throw new NewcomerError(
       failure.kind === 'offline' ? 'network' : 'failed',
@@ -462,7 +463,16 @@ export function liveServices(): NewcomerServices {
       }
       const again = made.flow.run()
       if (!again) throw new NewcomerError('network')
-      made.result = await again
+      const answer = await again
+      // A page another account's session retired sends nothing: the
+      // passkey and its lost answer are kept as they were, for a load.
+      if (
+        !answer.ok &&
+        answer.failure.kind === 'refused' &&
+        answer.failure.code === PAGE_RETIRED
+      )
+        return accountOf(answer)
+      made.result = answer
       return accountOf(made.result)
     },
 

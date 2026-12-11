@@ -1765,6 +1765,34 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     }).toEqual({ sends: 2, signIns: 1, passkeys: 1, bar: 'ready' })
   })
 
+  it('Try again on a page another account signed out: the resend is refused there, and the sheet says to load the page, with no sign-in and no new passkey', async () => {
+    const r = rig({
+      openAccount: vi
+        .fn()
+        .mockRejectedValueOnce(new NewcomerError('network'))
+        .mockRejectedValueOnce(new NewcomerError('page-retired')),
+      signInWithPasskey: vi.fn(async () => ({ account: 'acct' })),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect(r.flow.get()).toEqual({ name: 'account-failed', reason: 'unknown' })
+    r.flow.retry()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      view: r.flow.get(),
+      sends: r.services.openAccount.mock.calls.length,
+      signIns: r.services.signInWithPasskey.mock.calls.length,
+      passkeys: r.services.createPasskey.mock.calls.length,
+    }).toEqual({
+      view: { name: 'page-retired' },
+      sends: 2,
+      signIns: 0,
+      passkeys: 1,
+    })
+  })
+
   it('a prepare that fails says offline only when the network did not answer', async () => {
     const seen: unknown[] = []
     for (const kind of ['network', 'failed', 'page-retired'] as const) {
