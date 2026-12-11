@@ -546,6 +546,60 @@ describe('the sign-in entry', () => {
     expect(reloads).toHaveBeenCalledTimes(1)
   })
 
+  const register = (
+    gate: GatedConvexClient,
+    signIn: ReturnType<typeof signingInAs>
+  ) => move.enter(gate, signIn, 'passkey', { flow: 'register' })
+
+  it('a passkey registration on a page with no account: it signs in, and goes on', async () => {
+    const { gate } = await client()
+    const signIn = signingInAs('z|s5')
+    await expect(register(gate, signIn)).resolves.toEqual({ signingIn: true })
+    expect(signIn).toHaveBeenCalledTimes(1)
+    expect(reloads).not.toHaveBeenCalled()
+    expect(assigns).not.toHaveBeenCalled()
+  })
+
+  it('a passkey registration, its passkey made, on a page that holds X: it is sent, then the page is retired and loads once, and nothing goes on', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const signIn = signingInAs('z|s5')
+    await expect(register(gate, signIn)).rejects.toThrow('moved')
+    expect(signIn).toHaveBeenCalledTimes(1)
+    expect(closed(gate)).toBe(true)
+    expect(swaps[0]!.retired).toBe(true)
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('a passkey registration on a retired page: it is sent, nothing goes on, and no second load', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    storedElsewhere(null)
+    expect(reloads).toHaveBeenCalledTimes(1)
+    const signIn = signingInAs('z|s5')
+    await expect(register(swaps[0]!, signIn)).rejects.toThrow('moved')
+    expect(signIn).toHaveBeenCalledTimes(1)
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('a passkey registration while another tab’s session is stored, the page holding none yet: it is sent, and goes on', async () => {
+    const { gate } = await client()
+    localStorage.setItem(KEY, token('y|s9'))
+    const signIn = signingInAs('z|s5')
+    await expect(register(gate, signIn)).resolves.toEqual({ signingIn: true })
+    expect(signIn).toHaveBeenCalledTimes(1)
+  })
+
+  it('a passkey sign-in on a page that holds an account is still refused before it is sent', async () => {
+    const { gate } = await client()
+    await signedIn(gate, 'x|s1')
+    const signIn = signingInAs('y|s9')
+    await expect(
+      move.enter(gate, signIn, 'passkey', { flow: 'signIn' })
+    ).rejects.toThrow('moved')
+    expect(signIn).not.toHaveBeenCalled()
+  })
+
   it('asking for a reset code starts no session: it goes straight through', async () => {
     const { gate } = await client()
     await signedIn(gate, 'x|s1')

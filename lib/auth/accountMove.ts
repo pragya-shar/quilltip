@@ -250,10 +250,12 @@ function loadAfresh() {
  * a code (`flow: 'reset'`) starts none and goes straight through. Otherwise
  * a page that holds an account, is retired, or sees a session stored in
  * this browser signs nothing in: it loads afresh, and this rejects with
- * `AccountMoved`. The reset's verification skips that check (its base
- * order signs out after). When the sign-in answers, the page reconciles
- * before anything goes on: on another account it is retired, and this
- * rejects with `AccountMoved`, so no caller goes on with it.
+ * `AccountMoved`. Two skip that check: the reset's verification (its base
+ * order signs out after), and a passkey registration, whose passkey the
+ * device has made already: refused here, it would stay on the device with
+ * no account. When the sign-in answers, the page reconciles before
+ * anything goes on: on another account it is retired, and this rejects
+ * with `AccountMoved`, so no caller goes on with it.
  */
 export async function enter<T>(
   gate: Gate,
@@ -265,6 +267,7 @@ export async function enter<T>(
   if (flow === 'reset') return signIn(provider, params)
   if (
     flow !== 'reset-verification' &&
+    !(provider === 'passkey' && flow === 'register') &&
     (gate.retired || gate.bound || storedToken(gate) !== '')
   ) {
     loadAfresh()

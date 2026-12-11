@@ -36,6 +36,4 @@ export function useSignIn(): SignIn {
   )
 }
 
-/** Whether a sign-in did not go on because the page loads afresh. */
-export const isMoved = (error: unknown) =>
-  error instanceof Error && error.name === 'AccountMoved'
+export { isMoved } from '@/lib/auth/moved'

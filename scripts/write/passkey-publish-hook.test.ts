@@ -171,6 +171,18 @@ describe('a press keeps, runs, then drops unless an account was made', () => {
     expect(last!.note).toBe(PASSKEY_PUBLISH_WORDS.lost)
     expect(last!.lost).toBe(true)
   })
+
+  it('answered on a page that loads afresh as the new account: drops the press, says nothing, and nothing is lost', async () => {
+    h.run = () =>
+      Promise.reject(
+        Object.assign(new Error('moved'), { name: 'AccountMoved' })
+      )
+    await mount()
+    await press()
+    expect(calls).toEqual(['keep', 'drop'])
+    expect(last!.note).toBeNull()
+    expect(last!.lost).toBe(false)
+  })
 })
 
 describe('a lost answer: one resend, then sign in with that passkey', () => {

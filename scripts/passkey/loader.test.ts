@@ -171,6 +171,29 @@ describe('createFlowLoader', () => {
     expect(loader.state()).toBe('ready')
   })
 
+  it('a run that rejects (answered on a page that loads afresh): its caller hears it, the loader fetches the next challenge, and nothing is left unhandled', async () => {
+    const moved = Object.assign(new Error('moved'), { name: 'AccountMoved' })
+    const flow = {
+      ...fakeFlow(),
+      run: vi.fn(() => Promise.reject(moved)),
+    }
+    const loader = createFlowLoader(async () => flow as unknown as LoadedFlow)
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      loader.start()
+      await tick()
+      await expect(loader.run()).rejects.toBe(moved)
+      await tick()
+      await tick()
+      expect(loader.state()).toBe('ready')
+      expect(flow.prepare).toHaveBeenCalledTimes(2)
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
+  })
+
   it('ready but with no fresh challenge (ended, renewal failed, timers held back): a tap fetches and opens nothing', async () => {
     const flow = fakeFlow()
     const loader = createFlowLoader(async () => flow)

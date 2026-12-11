@@ -278,6 +278,39 @@ describe('nothing before the press, nothing after a cancel', () => {
       mark: true,
     })
   })
+
+  it('a registration answered on a page that loads afresh as the new account: no key step, grant or tip, and no failure shown', async () => {
+    const cp = manual<CreatedPasskey>()
+    const r = rig({ createPasskey: cp.fn })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    const moved = Object.assign(new Error('moved'), { name: 'AccountMoved' })
+    cp.calls[0]!.reject(moved)
+    await flush()
+    await flush()
+    expect({
+      view: r.flow.get(),
+      openAccount: r.services.openAccount.mock.calls.length,
+      deviceKey: r.services.deviceKey.mock.calls.length,
+      registerGiftKey: r.services.registerGiftKey.mock.calls.length,
+      grantGift: r.services.grantGift.mock.calls.length,
+      bar: firstTip.get().phase,
+      barPhasesSeen: [...phases],
+      stored: [...r.storage.items.keys()],
+      mark: giftMark.had('acct'),
+    }).toEqual({
+      view: { name: 'prompting' },
+      openAccount: 0,
+      deviceKey: 0,
+      registerGiftKey: 0,
+      grantGift: 0,
+      bar: 'idle',
+      barPhasesSeen: [],
+      stored: [],
+      mark: false,
+    })
+  })
 })
 
 describe('one press, at most one account, one grant request, one tip', () => {

@@ -751,6 +751,26 @@ describe('the lost passkey across a reload', () => {
     d.dispose()
   })
 
+  it('an answer on a page that loads afresh as the new account: nothing is kept as lost, and the run rejects so nothing goes on', async () => {
+    startRegistration.mockResolvedValue({ id: ID, rawId: ID })
+    const store = memoryStore()
+    const c = createCeremony('register', {
+      begin,
+      signIn,
+      now: () => now,
+      lost: store,
+    })
+    await c.prepare()
+    const moved = Object.assign(new Error('moved'), { name: 'AccountMoved' })
+    signIn.mockRejectedValueOnce(moved)
+    await expect(c.run()).rejects.toBe(moved)
+    expect(signIn).toHaveBeenCalledTimes(1)
+    expect(store.write).not.toHaveBeenCalled()
+    expect(store.held()).toBeNull()
+    expect(c.lostCredential()).toBeNull()
+    c.dispose()
+  })
+
   it("keeps the answer's expiry when the resend finds the challenge used", async () => {
     startRegistration.mockResolvedValue({ id: ID, rawId: ID })
     const store = memoryStore()
