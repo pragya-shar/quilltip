@@ -1,5 +1,5 @@
-// The page reloads, once, when its session token names another account
-// with no sign-out between (lib/auth/accountMove.ts).
+// What a retired page load reads of a token, and its once-only reload
+// (lib/auth/accountMove.ts).
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 type Move = typeof import('@/lib/auth/accountMove')
@@ -37,22 +37,6 @@ describe('the account a token names', () => {
     expect(move.tokenAccount('h.%%%.s')).toBeNull()
     expect(move.tokenAccount(token(7))).toBeNull()
     expect(move.tokenAccount(token(''))).toBeNull()
-  })
-})
-
-describe('a move', () => {
-  it('is one account to another', () => {
-    expect(move.movedAccount('u1', 'u2')).toBe(true)
-  })
-
-  it('is not a refresh or a new session of the same account', () => {
-    expect(move.movedAccount('u1', 'u1')).toBe(false)
-  })
-
-  it('is not a sign-in or a sign-out (the token was or becomes none)', () => {
-    expect(move.movedAccount(null, 'u2')).toBe(false)
-    expect(move.movedAccount('u1', null)).toBe(false)
-    expect(move.movedAccount(null, null)).toBe(false)
   })
 })
 

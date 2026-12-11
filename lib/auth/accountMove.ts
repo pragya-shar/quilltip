@@ -1,45 +1,66 @@
 /**
- * The account check the Convex client applies to each token it hands its
- * connection (components/providers/AuthSessionProvider.tsx), loaded with the first session. A
- * token that names another account, with no sign-out between, is never
- * handed over: the connection holds no session, and the page asks to load
- * again, once, to start with the new account. If the reader stays (the
- * editor's "Leave page?"), the page stays signed out here and asks again
- * when it is next focused or shown. Only the account part of the token's
- * subject (`<userId>|<sessionId>`) counts: a refresh, or a new session of
- * the same account, passes, and a new session reaches the connection at
- * once.
+ * One page load, one account: the check the Convex client applies to each
+ * token it hands its connection (components/providers/AuthSessionProvider.tsx),
+ * loaded with the first session.
+ *
+ * The page takes the first account whose token reaches its connection. A
+ * refresh, or a new session of that account, passes. When a token for any
+ * other account arrives (a sign-in here or in another tab), or when that
+ * account's token leaves this browser's storage (a sign-out in another tab),
+ * the page is retired, before its connection sends anything more:
+ * 1. its connection pauses: the token fetch under way does not answer until
+ *    step 3, and nothing is sent while it waits;
+ * 2. the provider takes a fresh client that never takes a token, so the page
+ *    shows its signed-out state and its hooks keep working;
+ * 3. the earlier client closes, with its queue and its connection: nothing
+ *    it held back is ever sent, as either account;
+ * 4. the page asks for one full load, and asks again when it is next focused
+ *    or shown if the reader stayed (the editor's "Leave page?"). The sign-in
+ *    pages do not: a sign-in there leaves by a full load of its own
+ *    (components/signin/SignInPage.tsx), and the reset page says what
+ *    happened before its reader goes on.
+ * A retired page never takes a token again. A page that never held an
+ * account takes the first one. A token whose account does not read counts as
+ * another account.
  */
+import { flushSync } from 'react-dom'
 import type {
   AuthConfig,
   GatedConvexClient,
 } from '@/components/providers/AuthSessionProvider'
 
+/** The part of the client this module keeps. */
 type Gate = Pick<
   GatedConvexClient,
-  'handed' | 'moved' | 'config' | 'setAuth' | 'clearAuth'
+  | 'bound'
+  | 'handed'
+  | 'retired'
+  | 'retiring'
+  | 'config'
+  | 'swap'
+  | 'setAuth'
+  | 'close'
+  | 'url'
 >
 
-/** The account a session token names, or null (none, or unreadable). */
-export function tokenAccount(token: string | null): string | null {
+/** The subject a session token names (`<userId>|<sessionId>`), or null. */
+function subject(token: string | null | undefined): string | null {
   try {
     const payload = token!.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/')
-    const account = (JSON.parse(atob(payload)) as { sub: string }).sub.split(
-      '|'
-    )[0]
-    return account || null
+    const { sub } = JSON.parse(atob(payload)) as { sub?: unknown }
+    return typeof sub === 'string' && sub ? sub : null
   } catch {
     return null
   }
 }
 
-/** Whether the session moved from one account to another with no
- * sign-out between (a sign-out passes through null). */
-export const movedAccount = (before: string | null, after: string | null) =>
-  before !== null && after !== null && before !== after
+/** The account a session token names, or null (none, or unreadable). */
+export function tokenAccount(token: string | null | undefined): string | null {
+  return subject(token)?.split('|')[0] || null
+}
 
 /** What the tab keeps of its last reload: the move and when. */
-export const ACCOUNT_MOVE_KEY = 'quilltip:account-moved'
+const ACCOUNT_MOVE_KEY = 'quilltip:account-moved'
 /** A move seen again within this long after its reload reloads no more. */
 export const ACCOUNT_MOVE_WINDOW_MS = 60_000
 
@@ -71,110 +92,124 @@ export function reloadOnce(
   return true
 }
 
-let askingAgain = false
-
-/** Asks for the reload for `move`, and again on the next focus or show
- * while the page is still moved (a reload the reader refused). */
-function askReload(move: string, gate: Gate) {
+/** Asks for the load for `move`, and again on each later focus or show
+ * (a load the reader refused). Not on the sign-in pages. */
+function askReload(move: string) {
+  if (window.location.pathname.startsWith('/signin')) return
   reloadOnce(move)
-  if (askingAgain || typeof window === 'undefined') return
-  askingAgain = true
   const again = () => {
-    if (gate.moved && document.visibilityState === 'visible')
-      window.location.reload()
+    if (document.visibilityState === 'visible') window.location.reload()
   }
   window.addEventListener('focus', again)
   document.addEventListener('visibilitychange', again)
 }
 
+/**
+ * Retires the page (see above) and answers once the earlier client is
+ * closed. `move` names the accounts, for the once-only reload.
+ */
+function retire(gate: Gate, move: string): Promise<null> {
+  let closed!: (none: null) => void
+  gate.retiring = new Promise<null>((done) => (closed = done))
+  gate.retired = true
+  // A fetch that answers only once the client is closed: the connection
+  // pauses now, and a paused connection sends nothing.
+  gate.setAuth(async () => null)
+  const Client = gate.constructor as new (
+    url: string,
+    options?: unknown
+  ) => GatedConvexClient
+  // The same address keeps the auth library's storage keys; the options
+  // are the client's own (none in the app).
+  const fresh = new Client(gate.url, (gate as { options?: unknown }).options)
+  fresh.retired = true
+  fresh.bound = gate.bound
+  // The session stored as it retires: a later sign-in on this page differs.
+  fresh.handed = storedToken(gate)
+  flushSync(() => gate.swap?.(fresh))
+  void gate.close()
+  closed(null)
+  if (typeof window !== 'undefined') askReload(move)
+  return gate.retiring
+}
+
+/** The auth library's key for this client's session token. */
+const tokenKey = (gate: Pick<Gate, 'url'>) =>
+  `__convexAuthJWT_${gate.url.replace(/[^a-zA-Z0-9]/g, '')}`
+
+/** The session token this browser stores for `gate`, or '' (none). */
+function storedToken(gate: Pick<Gate, 'url'>): string {
+  try {
+    return window.localStorage.getItem(tokenKey(gate)) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+/** The account of the session token this browser stores for `gate`. */
+export const storedAccount = (gate: Pick<Gate, 'url'>) =>
+  tokenAccount(storedToken(gate))
+
+/**
+ * A retired page's own client is given a session (a sign-in made on this
+ * page, in a sheet, or in another tab): it takes none, and the page loads
+ * again to start as that account. The sign-in pages load their target
+ * themselves (components/signin/useGoBack.ts).
+ */
+function signedInSince(gate: Gate) {
+  const now = storedAccount(gate)
+  if (!now || now === tokenAccount(gate.handed)) return
+  gate.handed = storedToken(gate)
+  if (!window.location.pathname.startsWith('/signin')) window.location.reload()
+}
+
+const watched = new WeakSet<Gate>()
+
+/**
+ * From the first session on, a token another tab stores, or removes, is
+ * checked at once, before this page's connection sends anything more. Only
+ * this client's own key in this browser's lasting storage counts, and it is
+ * read as stored now, not from the event.
+ */
+function watch(gate: Gate) {
+  if (watched.has(gate) || typeof window === 'undefined') return
+  watched.add(gate)
+  window.addEventListener('storage', (event) => {
+    const key = tokenKey(gate)
+    if (event.storageArea !== window.localStorage) return
+    if (event.key !== null && event.key !== key) return
+    if (gate.retired || !gate.bound) return
+    const stored = window.localStorage.getItem(key)
+    const account = tokenAccount(stored)
+    if (account !== gate.bound) void retire(gate, `${gate.bound}>${account}`)
+    else if (subject(stored) !== subject(gate.handed) && gate.config)
+      // A new session of the same account: taken at once.
+      gate.setAuth(...gate.config)
+  })
+}
+
 /** The connection's token fetch, checked: the provider's fetcher, then
- * `admit`. Keeps what the provider gave, to fetch again with. */
+ * the account rule. Keeps what the provider gave, to fetch again with. */
 export async function checked(
   gate: Gate,
   config: AuthConfig,
   args: Parameters<AuthConfig[0]>[0]
 ): Promise<string | null | undefined> {
-  gate.config = config
-  const token = await config[0](args)
-  return token && admit(token, gate)
-}
-
-/** The token to hand the connection: `token`, or null when it names
- * another account than the one the connection took last. */
-export function admit(token: string, gate: Gate): string | null {
-  watch(gate)
-  if (gate.moved) return null
-  const before = tokenAccount(gate.handed ?? null)
-  const after = tokenAccount(token)
-  if (movedAccount(before, after)) {
-    gate.moved = true
-    askReload(`${before}>${after}`, gate)
-    return null
+  if (gate.retired) {
+    if (!gate.retiring && typeof window !== 'undefined') signedInSince(gate)
+    return gate.retiring ?? null
   }
+  gate.config = config
+  watch(gate)
+  const token = await config[0](args)
+  if (gate.retired) return gate.retiring ?? null
+  if (!token) return token
+  const account = tokenAccount(token)
+  if (!gate.bound) {
+    if (!account) return null
+    gate.bound = account
+  } else if (account !== gate.bound)
+    return retire(gate, `${gate.bound}>${account}`)
   gate.handed = token
   return token
-}
-
-/** The session a token names (`<userId>|<sessionId>`), or null. */
-function tokenSession(token: string | null): string | null {
-  try {
-    const payload = token!.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/')
-    return (JSON.parse(atob(payload)) as { sub: string }).sub || null
-  } catch {
-    return null
-  }
-}
-
-/** The page saw the stored token change to another session than the
- * connection holds: the connection fetches again through `admit`, which
- * holds back another account and passes a new session of the same one. A
- * refresh keeps the session and is left to the client's own schedule. */
-export function observe(token: string, gate: Gate) {
-  if (gate.moved || gate.handed == null) return
-  if (movedAccount(tokenAccount(gate.handed), tokenAccount(token)))
-    recheck(gate, true)
-  else if (tokenSession(gate.handed) !== tokenSession(token)) recheck(gate)
-}
-
-/** The connection's own clear, kept from the one `watch` puts in its
- * place. */
-const clears = new WeakMap<Gate, () => void>()
-
-/**
- * From the first session on, the client learns two things it is not told:
- * - a sign-out here: Convex's provider clears the connection's session
- *   when the auth library holds none (`ConvexProviderWithAuth`), so that
- *   clear also starts the next account afresh;
- * - a token stored by another tab: its `storage` event makes the
- *   connection check it at once, as the auth library takes it.
- */
-function watch(gate: Gate) {
-  if (clears.has(gate)) return
-  const clear = gate.clearAuth.bind(gate)
-  clears.set(gate, clear)
-  gate.clearAuth = () => {
-    gate.handed = null
-    gate.moved = false
-    clear()
-  }
-  if (typeof window === 'undefined') return
-  window.addEventListener('storage', (event) => {
-    const token = event.newValue
-    if (token && event.key?.startsWith('__convexAuthJWT'))
-      // After the auth library's own listener has taken it.
-      setTimeout(() => observe(token, gate), 0)
-  })
-}
-
-/**
- * Fetches the token again through the check, with what the provider last
- * gave. `drop`: the stored token names another account, so the
- * connection's session ends first. The fetch pauses the connection, and a
- * clear made while it is paused never reaches the server, which would go
- * on acting as the earlier account.
- */
-export function recheck(gate: Gate, drop = false) {
-  if (!gate.config) return
-  if (drop) (clears.get(gate) ?? gate.clearAuth.bind(gate))()
-  gate.setAuth(...gate.config)
 }

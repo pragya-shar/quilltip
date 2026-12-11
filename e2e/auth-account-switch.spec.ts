@@ -1,9 +1,10 @@
 /**
- * One browser, two accounts: a sign-in over a held session, and a session
- * token that moves to another account under a live page. The app signs
- * the held session out first. A token for another account with no sign-out
- * between never reaches a page's connection: the connection holds no
- * session, and the page asks to load again onto the new account.
+ * One browser, two accounts: one page load, one account. A page load acts
+ * as the first account it takes. A token for another account (a sign-in
+ * here or in another tab), or its own token leaving this browser (a sign-out
+ * in another tab), retires it: its connection is closed before it sends
+ * anything more, the page shows its signed-out state, and it asks to load
+ * again, onto whatever account this browser now holds.
  *
  * The account a page acts as is read where the server reads it: the last
  * `Authenticate` the page's own connection sent (a user's token, or none).
@@ -154,6 +155,9 @@ type Wire = {
   /** The full subject (`<user>|<session>`) the connection last sent. */
   subject: () => string | null | undefined
   log: string[]
+  /** Takes the page off the network (its connection drops, and new ones
+   * fail) or back on. */
+  offline: (off: boolean) => Promise<void>
   /** What the server sent the page, each with the length of `log` then. */
   received: { at: number; message: string }[]
   write: (
@@ -172,7 +176,17 @@ async function watchWire(page: Page): Promise<Wire> {
   } | null = null
   const answers = new Map<number, (answer: { success: boolean }) => void>()
   let requestId = 1_000_000
+  let cut = false
+  let current: WebSocketRoute | null = null
   await page.routeWebSocket(/\/api\/[^/]+\/sync/, (ws) => {
+    if (cut) {
+      // Off the network: the connection fails, and the client keeps what
+      // it would send.
+      log.push('socket refused')
+      void ws.close({ code: 4000, reason: 'offline' })
+      return
+    }
+    current = ws
     const server = ws.connectToServer()
     const socket: {
       server: WebSocketRoute
@@ -223,6 +237,15 @@ async function watchWire(page: Page): Promise<Wire> {
   return {
     log,
     received,
+    offline: async (off) => {
+      cut = off
+      if (off && current) {
+        const ws = current
+        current = null
+        newest = null
+        await ws.close({ code: 4000, reason: 'offline' })
+      }
+    },
     account: () => newest?.account,
     subject: () => newest?.subject,
     write: (udfPath, args) =>
@@ -249,8 +272,21 @@ const markPage = (page: Page) =>
 const sameLoad = (page: Page) =>
   page.evaluate(() => (window as { __sameLoad?: boolean }).__sameLoad === true)
 
-const storedAccount = async (page: Page) =>
-  accountOf(await page.evaluate((key) => localStorage.getItem(key), tokenKey()))
+// The page may be loading again when it is read (a retired page reloads), so
+// a read that a navigation interrupts is made again once the new load is in.
+const storedAccount = async (
+  page: Page
+): Promise<ReturnType<typeof accountOf>> => {
+  const read = () =>
+    page.evaluate((key) => localStorage.getItem(key), tokenKey())
+  try {
+    return accountOf(await read())
+  } catch (error) {
+    if (!/Execution context was destroyed/.test(String(error))) throw error
+    await page.waitForLoadState()
+    return accountOf(await read())
+  }
+}
 
 const draft = (title: string) => ({
   title,
@@ -286,7 +322,80 @@ async function storeFromAnotherPage(context: BrowserContext, tokens: Tokens) {
   await other.close()
 }
 
-test('two pages: a sign-in as Y on a page opened signed out, after the other page signed in as X, leaves both pages on Y with no reload, and their writes land under Y', async ({
+/** What a sign-out in another tab of this browser leaves here: its
+ * session removed from storage, which every other page hears. */
+async function signOutFromAnotherPage(context: BrowserContext) {
+  const other = await context.newPage()
+  await other.goto('/robots.txt')
+  await other.evaluate(
+    ([jwtKey, refresh]) => {
+      localStorage.removeItem(jwtKey)
+      localStorage.removeItem(refresh)
+    },
+    [tokenKey(), refreshKey()] as const
+  )
+  await other.close()
+}
+
+/** Signs in with whichever form is showing: the sign-in sheet over the
+ * page, or the sign-in page. */
+async function signInWithShownForm(
+  page: Page,
+  account: { email: string; password: string }
+) {
+  const form = page.locator('form').filter({ has: page.getByLabel('Email') })
+  await expect(form).toBeVisible({ timeout: 15_000 })
+  await form.getByLabel('Email').fill(account.email)
+  await form.getByLabel('Password', { exact: true }).fill(account.password)
+  await form.getByRole('button', { name: 'Sign in', exact: true }).click()
+}
+
+/** Whether any field on the page holds `text`. */
+const fieldHolds = (page: Page, text: string) =>
+  page.evaluate(
+    (t) =>
+      [...document.querySelectorAll('input, textarea')].some((field) =>
+        (field as HTMLInputElement).value.includes(t)
+      ),
+    text
+  )
+
+/** Opens a new draft signed in as `account`, with `title` and words typed
+ * in, and the editor's "Leave page?" standing as while words are unsent.
+ * Returns how often the page asked, and a switch for the reader's answer. */
+async function editorWithWords(
+  page: Page,
+  account: { email: string; password: string },
+  title: string
+) {
+  await page.goto('/signin?returnTo=%2Fwrite%2Fnew')
+  await signInWithForm(page, account)
+  await page.waitForURL(
+    (url) =>
+      /^\/write\/[^/]+$/.test(url.pathname) && !url.pathname.endsWith('/new')
+  )
+  await page.getByLabel('Title').fill(title)
+  await page.getByRole('textbox', { name: 'Article' }).click()
+  await page.keyboard.type('Words of this draft.')
+  await expect(page.locator('.qt-write__status-text')).toHaveText('Saved', {
+    timeout: 15_000,
+  })
+  await page.evaluate(() =>
+    window.addEventListener('beforeunload', (event) => {
+      event.preventDefault()
+      event.returnValue = ''
+    })
+  )
+  const reader = { asked: 0, stay: true }
+  page.on('dialog', (dialog) => {
+    if (dialog.type() !== 'beforeunload') return void dialog.dismiss()
+    reader.asked += 1
+    void (reader.stay ? dialog.dismiss() : dialog.accept())
+  })
+  return reader
+}
+
+test('two pages holding X: a sign-in as Y on one never reaches either page’s first connection; each loads once onto Y, and their writes land under Y', async ({
   page,
   context,
 }) => {
@@ -302,7 +411,7 @@ test('two pages: a sign-in as Y on a page opened signed out, after the other pag
   await a.goto('/signin')
   await expect(a.getByLabel('Email')).toBeVisible()
   // B: signs in as X and opens the Publish sheet over a new draft, which
-  // reads X's wallet link; the desk keeps a signed-out writer too.
+  // reads X's wallet link.
   await page.goto('/signin?returnTo=%2Fwrite%2Fnew')
   await signInWithForm(page, X)
   await page.waitForURL((url) => url.pathname.startsWith('/write/'))
@@ -313,11 +422,11 @@ test('two pages: a sign-in as Y on a page opened signed out, after the other pag
     timeout: 15_000,
   })
   await page.getByRole('button', { name: 'Publish' }).click()
-  const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
-  await expect(sheet).toBeVisible()
+  await expect(
+    page.getByRole('dialog', { name: 'Publish', exact: true })
+  ).toBeVisible()
   const x = await storedAccount(page)
   expect(x).toBeTruthy()
-  // The sheet's page has X's wallet link from the server.
   await expect
     .poll(() => wireB.received.some((r) => r.message.includes(xWallet)), {
       timeout: 15_000,
@@ -327,33 +436,17 @@ test('two pages: a sign-in as Y on a page opened signed out, after the other pag
   await expect.poll(() => wireA.account(), { timeout: 15_000 }).toBe(x)
   await expect(a.getByLabel('Email')).toBeVisible()
 
-  // Any moment the sheet draws X's wallet, from here on.
-  const shortWallet = `${xWallet.slice(0, 4)}…${xWallet.slice(-4)}`
-  await page.evaluate(
-    ([full, short]) => {
-      const w = window as { __xWalletSeen?: boolean }
-      w.__xWalletSeen = false
-      const look = () => {
-        const text = document.body.innerText
-        if (text.includes(full!) || text.includes(short!))
-          w.__xWalletSeen = true
-      }
-      look()
-      new MutationObserver(look).observe(document.body, {
-        childList: true,
-        subtree: true,
-        characterData: true,
-      })
-    },
-    [xWallet, shortWallet] as const
-  )
   await markPage(a)
   await markPage(page)
+  let loadsA = 0
+  let loadsB = 0
+  a.on('load', () => (loadsA += 1))
+  page.on('load', () => (loadsB += 1))
   const fromA = wireA.log.length
   const fromB = wireB.log.length
   await signInWithForm(a, Y)
 
-  // Y's session is stored, and both connections act as Y.
+  // Y's session is stored, and each page acts as Y on a new load.
   await expect
     .poll(
       async () => {
@@ -366,46 +459,28 @@ test('two pages: a sign-in as Y on a page opened signed out, after the other pag
   const y = await storedAccount(page)
   await expect.poll(() => wireA.account(), { timeout: 15_000 }).toBe(y)
   await expect.poll(() => wireB.account(), { timeout: 15_000 }).toBe(y)
+  expect(await sameLoad(a)).toBe(false)
+  expect(await sameLoad(page)).toBe(false)
 
-  // A signed X out first, on X's connection; the connection dropped X;
-  // then the sign-in went out with no session; then Y.
+  // Neither page's first connection sent Y's token, or anything after it
+  // was retired: A's sent its sign-in and then nothing; B's nothing at all.
   const sentA = wireA.log.slice(fromA)
-  expect(sentA).not.toContain('socket')
-  const order = [
-    sentA.indexOf('action auth:signOut'),
-    sentA.indexOf('authenticate none'),
-    sentA.indexOf('action auth:signIn'),
-    sentA.indexOf(`authenticate ${y}`),
-  ]
-  expect(
-    order.every((at) => at >= 0),
-    sentA.join(', ')
-  ).toBe(true)
-  expect([...order].sort((p, q) => p - q)).toEqual(order)
-  // B passed through no session to Y, on the same connection.
+  const newA = sentA.indexOf('socket')
+  expect(newA, sentA.join(', ')).toBeGreaterThanOrEqual(0)
+  expect(sentA.slice(0, newA), sentA.join(', ')).toEqual(['action auth:signIn'])
   const sentB = wireB.log.slice(fromB)
-  expect(sentB).not.toContain('socket')
-  const noneB = sentB.indexOf('authenticate none')
-  expect(noneB).toBeGreaterThanOrEqual(0)
-  expect(noneB).toBeLessThan(sentB.indexOf(`authenticate ${y}`))
-  // Neither page reloaded: B stayed on its draft, and A moved in the app.
-  expect(await sameLoad(page)).toBe(true)
-  expect(await sameLoad(a)).toBe(true)
-
-  // After B dropped X, the server sent it nothing of X's wallet, and the
-  // Publish sheet never drew it.
-  await expect(sheet).toBeVisible()
-  const afterDrop = fromB + noneB
+  const newB = sentB.indexOf('socket')
+  expect(newB, sentB.join(', ')).toBeGreaterThanOrEqual(0)
+  expect(sentB.slice(0, newB), sentB.join(', ')).toEqual([])
+  // B's new load was sent nothing of X's wallet.
   expect(
     wireB.received
-      .filter((r) => r.at > afterDrop)
+      .filter((r) => r.at > fromB + newB)
       .some((r) => r.message.includes(xWallet))
   ).toBe(false)
-  expect(
-    await page.evaluate(
-      () => (window as { __xWalletSeen?: boolean }).__xWalletSeen
-    )
-  ).toBe(false)
+  // Once each: still one load a while later.
+  await page.waitForTimeout(3_000)
+  expect([loadsA, loadsB]).toEqual([1, 1])
 
   // A write from each page lands under Y, never under X.
   const stamp = randomBytes(4).toString('hex')
@@ -461,7 +536,7 @@ test('a session token that moves to another account under a live page: the conne
   await expect(page.getByRole('main').getByText('Ready to tip')).toBeVisible()
 })
 
-test('a token for another account under the editor, its reload refused: the page holds no session, says so, and a save and a publish on it land under neither account', async ({
+test('a token for another account under the editor, its reload refused: its first connection sends nothing more, the page says it is signed out, and a save and a publish on it land under neither account', async ({
   page,
   context,
 }) => {
@@ -506,15 +581,16 @@ test('a token for another account under the editor, its reload refused: the page
   const y = accountOf(ySession.token)
   await storeFromAnotherPage(context, ySession)
 
-  // The page asked to load again; the reader stayed. Its connection holds
-  // no session.
+  // The page asked to load again; the reader stayed. Its first connection
+  // is closed, and its new one acts as nobody.
   await expect.poll(() => asked, { timeout: 15_000 }).toBeGreaterThanOrEqual(1)
   await expect
-    .poll(() => wire.account(), {
+    .poll(() => wire.log.slice(from).includes('socket'), {
       timeout: 15_000,
       message: `x ${x}, y ${y}: ${wire.log.slice(from).join(', ')}`,
     })
-    .toBe(null)
+    .toBe(true)
+  expect(wire.account() ?? null).toBeNull()
   expect(await sameLoad(page)).toBe(true)
 
   // The editor says so, with the words kept on this device, and offers no
@@ -539,9 +615,14 @@ test('a token for another account under the editor, its reload refused: the page
   const publish = await wire.write('articles:publishArticle', { id })
   expect([save.success, publish.success]).toEqual([false, false])
 
-  // Nothing went out as X or as Y on this load.
+  // Nothing went out as X or as Y on this load: the first connection sent
+  // nothing more, and the one new connection no session.
   const sent = wire.log.slice(from)
-  expect(sent, sent.join(', ')).not.toContain('socket')
+  expect(sent.slice(0, sent.indexOf('socket')), sent.join(', ')).toEqual([])
+  expect(
+    sent.filter((s) => s.startsWith('socket')),
+    sent.join(', ')
+  ).toEqual(['socket'])
   expect(sent, sent.join(', ')).not.toContain(`authenticate ${x}`)
   expect(sent, sent.join(', ')).not.toContain(`authenticate ${y}`)
   expect(await sameLoad(page)).toBe(true)
@@ -644,7 +725,7 @@ test('a refresh, or a new session of the same account, under a live page: no rel
   expect(wire.subject()).toBe(subjectOf(replacement.token))
 })
 
-test('asking for a reset code while signed in ends the held session first, and the screen says so', async ({
+test('asking for a reset code while signed in keeps the session, and a refused code changes nothing', async ({
   page,
 }) => {
   const Y = await newAccount()
@@ -653,54 +734,30 @@ test('asking for a reset code while signed in ends the held session first, and t
   await signInWithForm(page, X)
   await page.waitForURL((url) => url.pathname === '/pocket')
   const x = await storedAccount(page)
-  const xRefresh = await page.evaluate(
-    (key) => localStorage.getItem(key),
-    refreshKey()
-  )
 
   await page.goto('/signin/reset')
   await expect.poll(() => wire.account(), { timeout: 15_000 }).toBe(x)
+  await markPage(page)
   await page.getByLabel('Email', { exact: true }).fill(Y.email)
   const from = wire.log.length
   await page.getByRole('button', { name: 'Send a code' }).click()
-  // Sent or not (a local backend sends no email), the screen says this
-  // browser is signed out now.
+  // Sent or not (a local backend sends no email), the screen says a code
+  // was sent if the address has an account; nothing about the session.
   await expect(
-    page.getByText('You are signed out here.', { exact: false })
+    page
+      .getByText('Check your email')
+      .or(page.getByText('no code was sent', { exact: false }))
   ).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText('signed out', { exact: false })).toHaveCount(0)
+  expect(wire.log.slice(from)).toContain('action auth:signIn')
+  expect(wire.log.slice(from)).not.toContain('action auth:signOut')
+  expect(await storedAccount(page)).toBe(x)
+  expect(wire.account()).toBe(x)
 
-  const sent = wire.log.slice(from)
-  const order = [
-    sent.indexOf('action auth:signOut'),
-    sent.indexOf('authenticate none'),
-    sent.indexOf('action auth:signIn'),
-  ]
-  expect(
-    order.every((at) => at >= 0),
-    sent.join(', ')
-  ).toBe(true)
-  expect([...order].sort((p, q) => p - q)).toEqual(order)
-  // The sign-out carried X's own session: nothing else was on the
-  // connection before it.
-  expect(
-    wire.log
-      .slice(0, from + order[0]!)
-      .filter((s) => s.startsWith('authenticate '))
-      .at(-1)
-  ).toBe(`authenticate ${x}`)
-  // Signed out here, and X's session ended on the server: its refresh
-  // token renews nothing.
-  expect(await storedAccount(page)).toBeNull()
-  const renewed = await new ConvexHttpClient(CONVEX_URL!)
-    .action(api.auth.signIn, { refreshToken: xRefresh! })
-    .then(
-      (result) => (result as { tokens?: Tokens | null }).tokens ?? null,
-      () => null
-    )
-  expect(renewed).toBeNull()
-
-  // A code checked afterwards goes out on no session.
-  await page.getByRole('button', { name: 'Enter it' }).click()
+  // A refused code: still X, on the same load.
+  await page
+    .getByRole('button', { name: /^(Enter it|Enter your code)$/ })
+    .click()
   await page.getByLabel('Email', { exact: true }).fill(Y.email)
   await page.getByLabel('Code from the email').fill('00000000')
   await page.getByLabel('New password').fill('a new passphrase for this run')
@@ -708,5 +765,171 @@ test('asking for a reset code while signed in ends the held session first, and t
   await page.getByRole('button', { name: 'Change password' }).click()
   await expect(page.getByText('That code didn’t work.')).toBeVisible()
   expect(wire.log.slice(check)).not.toContain('action auth:signOut')
-  expect(wire.account()).toBeNull()
+  expect(await storedAccount(page)).toBe(x)
+  expect(wire.account()).toBe(x)
+  expect(await sameLoad(page)).toBe(true)
+})
+
+test('a draft creation held back off the network under X never reaches the server once the browser moves to Y; Y never sees its words, and X is offered them again', async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(120_000)
+  const X = await newAccount()
+  const Y = await newAccount()
+  const wire = await watchWire(page)
+  await page.goto('/signin?returnTo=%2Fwrite%2Fnew')
+  await signInWithForm(page, X)
+  await page.waitForURL(
+    (url) =>
+      /^\/write\/[^/]+$/.test(url.pathname) && !url.pathname.endsWith('/new')
+  )
+  const x = await storedAccount(page)
+  await expect.poll(() => wire.account(), { timeout: 15_000 }).toBe(x)
+  // The editor's "Leave page?", as it stands while words are unsent; the
+  // reader answers Stay, so the page holds what it queued.
+  await page.evaluate(() =>
+    window.addEventListener('beforeunload', (event) => {
+      event.preventDefault()
+      event.returnValue = ''
+    })
+  )
+  page.on('dialog', (dialog) => void dialog.dismiss())
+
+  // Off the network, X writes a new draft: the editor's creation of it in
+  // the account waits in the client.
+  await wire.offline(true)
+  const stamp = randomBytes(4).toString('hex')
+  const title = `Offline ${stamp}`
+  await page.getByLabel('Title').fill(title)
+  await page.getByRole('textbox', { name: 'Article' }).click()
+  await page.keyboard.type('Words written as X, off the network.')
+  await page.waitForTimeout(2_000)
+  await expect(page.locator('.qt-write__status-text')).not.toHaveText('Saved')
+  const from = wire.log.length
+
+  // Another tab stores Y's session; the page is retired and says so.
+  const ySession = await sessionOf(Y)
+  const y = accountOf(ySession.token)
+  await storeFromAnotherPage(context, ySession)
+  await expect(
+    page.getByRole('main').getByText('You are signed out')
+  ).toBeVisible({ timeout: 15_000 })
+
+  // Back on the network: only a new connection comes, as nobody; nothing
+  // held back is sent, as X or as Y.
+  await wire.offline(false)
+  await expect
+    .poll(() => wire.log.slice(from).includes('socket'), { timeout: 30_000 })
+    .toBe(true)
+  await page.waitForTimeout(3_000)
+  const sent = wire.log.slice(from)
+  expect(
+    sent.filter((s) => !s.startsWith('socket')),
+    sent.join(', ')
+  ).toEqual([])
+  expect(
+    sent.filter((s) => s === 'socket'),
+    sent.join(', ')
+  ).toEqual(['socket'])
+  expect(wire.account() ?? null).toBeNull()
+  expect(
+    (await draftTitles(await sessionOf(X))).filter((t) => t.includes(stamp))
+  ).toEqual([])
+  expect(
+    (await draftTitles(await sessionOf(Y))).filter((t) => t.includes(stamp))
+  ).toEqual([])
+
+  // A fresh load as Y: X's words are not on Y's screen or in Y's drafts.
+  const other = await context.newPage()
+  const otherWire = await watchWire(other)
+  await other.goto('/write')
+  await expect.poll(() => otherWire.account(), { timeout: 15_000 }).toBe(y)
+  await other.waitForTimeout(2_000)
+  expect(await other.locator('body').innerText()).not.toContain(title)
+  expect(await fieldHolds(other, title)).toBe(false)
+
+  // X signs in again, from a fresh load once Y is signed out: X's words are
+  // offered.
+  await signOutFromAnotherPage(context)
+  await other.goto('/signin?returnTo=%2Fwrite')
+  await signInWithForm(other, X)
+  await expect.poll(() => otherWire.account(), { timeout: 15_000 }).toBe(x)
+  await other.waitForURL((url) => url.pathname === '/write')
+  await expect(other.getByText(title)).toBeVisible({ timeout: 15_000 })
+})
+
+for (const next of ['Y', 'X'] as const)
+  test(`X signs out in another tab while the editor holds words and its reload is refused: the page says it is signed out and keeps them; signing in as ${next} from it lands there by a full load${next === 'Y' ? ', with none of X’s words' : ', with X’s words'}`, async ({
+    page,
+    context,
+  }) => {
+    const X = await newAccount()
+    const Y = await newAccount()
+    const wire = await watchWire(page)
+    const stamp = randomBytes(4).toString('hex')
+    const title = `Mine ${stamp}`
+    const reader = await editorWithWords(page, X, title)
+    const x = await storedAccount(page)
+    await expect.poll(() => wire.account(), { timeout: 15_000 }).toBe(x)
+    await markPage(page)
+    const from = wire.log.length
+
+    await signOutFromAnotherPage(context)
+
+    // The page asked to load again; the reader stayed. It says it is signed
+    // out, with the words kept, and its first connection sent nothing more.
+    await expect
+      .poll(() => reader.asked, { timeout: 15_000 })
+      .toBeGreaterThanOrEqual(1)
+    const main = page.getByRole('main')
+    await expect(main.getByText('You are signed out')).toBeVisible()
+    await expect(main.getByText('Your words are kept.')).toBeVisible()
+    expect(await sameLoad(page)).toBe(true)
+    const sent = wire.log.slice(from)
+    expect(sent.slice(0, sent.indexOf('socket')), sent.join(', ')).toEqual([])
+
+    // The reader follows Sign in on this page and leaves when asked.
+    reader.stay = false
+    await main.getByRole('button', { name: 'Sign in', exact: true }).click()
+    const who = next === 'Y' ? Y : X
+    await signInWithShownForm(page, who)
+    const expected = next === 'Y' ? accountOf((await sessionOf(Y)).token) : x
+    await expect
+      .poll(() => sameLoad(page).catch(() => true), { timeout: 15_000 })
+      .toBe(false)
+    await expect.poll(() => wire.account(), { timeout: 15_000 }).toBe(expected)
+    await page.waitForURL((url) => url.pathname.startsWith('/write'))
+    if (next === 'Y') {
+      await page.waitForTimeout(2_000)
+      expect(await page.locator('body').innerText()).not.toContain(title)
+      expect(await fieldHolds(page, title)).toBe(false)
+    } else {
+      await expect
+        .poll(() => fieldHolds(page, title), { timeout: 15_000 })
+        .toBe(true)
+    }
+  })
+
+test('a page holding no words: a sign-out in another tab loads it again once, and never again', async ({
+  page,
+  context,
+}) => {
+  let loads = 0
+  page.on('load', () => (loads += 1))
+  const wire = await watchWire(page)
+  await page.goto('/signin?returnTo=%2Fpocket')
+  await signInWithForm(page, X)
+  await page.waitForURL((url) => url.pathname === '/pocket')
+  const x = await storedAccount(page)
+  await expect.poll(() => wire.account(), { timeout: 15_000 }).toBe(x)
+  const before = loads
+
+  await signOutFromAnotherPage(context)
+
+  await expect.poll(() => loads, { timeout: 15_000 }).toBe(before + 1)
+  await page.waitForTimeout(5_000)
+  expect(loads).toBe(before + 1)
+  expect(await storedAccount(page)).toBeNull()
+  expect(wire.account() ?? null).toBeNull()
 })

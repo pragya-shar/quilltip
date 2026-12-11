@@ -65,41 +65,10 @@ function isNetwork(error: unknown): boolean {
   )
 }
 
-/** A sign-in over a held session that stopped before signing in
- * (lib/auth/signOutFirst.ts), by what is true afterwards. */
-export const SWITCH_STOPPED = {
-  signedIn:
-    'Nothing changed: you are still signed in to the account that was here. Try again.',
-  signedOut:
-    'You are signed out here, and no other account was signed in. Try again.',
-} as const
-/** Added to a failure that came after the earlier session had ended. */
-export const NOW_SIGNED_OUT = 'You are signed out here.'
-
-/** What `error` from a sign-in says, and what is true after it. */
 export function authFailure(
   error: unknown,
   mode: AuthMode,
   online = true
-): AuthFailure {
-  const stopped = error as { name?: string; stillSignedIn?: boolean } | null
-  if (stopped?.name === 'SignOutUnfinished')
-    return {
-      field: null,
-      message: stopped.stillSignedIn
-        ? SWITCH_STOPPED.signedIn
-        : SWITCH_STOPPED.signedOut,
-    }
-  const failure = failureOf(error, mode, online)
-  return (error as { signedOutFirst?: boolean } | null)?.signedOutFirst
-    ? { ...failure, message: `${failure.message} ${NOW_SIGNED_OUT}` }
-    : failure
-}
-
-function failureOf(
-  error: unknown,
-  mode: AuthMode,
-  online: boolean
 ): AuthFailure {
   const code = codeOf(error)
   if (!online || (!code && isNetwork(error)))

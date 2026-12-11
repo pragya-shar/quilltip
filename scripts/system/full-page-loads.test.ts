@@ -22,13 +22,13 @@ const ALLOWED: Record<string, string> = {
   'shell/sheets/SheetLoadBoundary.tsx: location.reload(':
     'a reload the reader asked for: the page is from an earlier version and its sheet code is gone from the server ("Quilltip has been updated", Reload)',
   'lib/auth/accountMove.ts: location.reload(':
-    'the session token moved to another account with no sign-out between: the Convex client still acts as the earlier account until the page loads again (once per move)',
+    'a page load that took one account sees a token for another, or loses its own to a sign-out in another tab: its client is closed and the page loads again to start afresh (once per move, then on focus if the reader stayed)',
   'components/read/ReaderIsland.tsx: location.reload(':
     'a full reload the reader asked for ("This article was updated.", Reload); a later change may refresh the article in place',
-  'components/signin/SignInPage.tsx: location.replace(':
-    'only to a page outside the new app (goBackPlan); in-app targets use the router',
-  'components/signin/SignInPage.tsx: location.assign(':
-    'only to a page outside the new app (goBackPlan); in-app targets use the router',
+  'components/signin/useGoBack.ts: location.replace(':
+    'to a page outside the new app (goBackPlan), or from a page load that held another account before this sign-in (it is retired); other in-app targets use the router',
+  'components/signin/useGoBack.ts: location.assign(':
+    'to a page outside the new app (goBackPlan), or from a page load that held another account before this sign-in (it is retired); other in-app targets use the router',
   'system/components/ReadingUnavailable.tsx: <a href=':
     'Try again must work with no script',
   'system/components/AppLink.tsx: <a href=':

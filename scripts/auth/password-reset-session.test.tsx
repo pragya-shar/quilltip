@@ -1,37 +1,31 @@
 // @vitest-environment happy-dom
-// A password reset asked for with a session held here
-// (hooks/auth/usePasswordReset.ts): the code is sent after the sign-out
-// first, and the reset screen says this browser is signed out; a switch
-// that stopped says what is still true; a failure after the sign-out says
-// the person is signed out here.
+// The session around a password reset (hooks/auth/usePasswordReset.ts):
+// asking for a code leaves the session as it is; a valid code signs this
+// browser in, and the reset signs out again, so the journey ends with
+// signing in with the new password; a refused code signs nothing out.
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
-  held: false,
-  calls: [] as Record<string, unknown>[],
+  steps: [] as string[],
   fail: null as unknown,
 }))
 
 vi.mock('@convex-dev/auth/react', () => ({
-  useAuthActions: () => ({ signIn: async () => {}, signOut: async () => {} }),
-}))
-vi.mock('@/hooks/auth/useSignInAfterSignOut', () => {
-  const signIn = Object.assign(
-    async (_provider: string, params: Record<string, unknown>) => {
-      h.calls.push(params)
+  useAuthActions: () => ({
+    signIn: async (_provider: string, params: { flow: string }) => {
+      h.steps.push(`signIn ${params.flow}`)
       if (h.fail) throw h.fail
-      return { signingIn: false }
+      return { signingIn: params.flow === 'reset-verification' }
     },
-    { held: () => h.held }
-  )
-  return { useSignInAfterSignOut: () => signIn }
-})
+    signOut: async () => {
+      h.steps.push('signOut')
+    },
+  }),
+}))
 
 const { usePasswordReset } = await import('@/hooks/auth/usePasswordReset')
-const { NOW_SIGNED_OUT, SWITCH_STOPPED } = await import('@/lib/auth/authErrors')
-const { SignOutUnfinished } = await import('@/lib/auth/signOutFirst')
 
 let reset: ReturnType<typeof usePasswordReset>
 function Screen() {
@@ -44,65 +38,39 @@ beforeEach(() => {
   ;(
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
-  Object.assign(h, { held: false, calls: [], fail: null })
+  Object.assign(h, { steps: [], fail: null })
   root = createRoot(document.createElement('div'))
   act(() => root.render(createElement(Screen)))
 })
-afterEach(() => act(() => root.unmount()))
 
-const ask = () => act(() => reset.requestCode(' r@example.test '))
-
-describe('asking for a reset code', () => {
-  it('with no session here: sent', async () => {
-    expect(await ask()).toBe('sent')
-    expect(h.calls).toEqual([{ email: 'r@example.test', flow: 'reset' }])
-  })
-
-  it('with a session here: sent after the sign-out, and the screen is told', async () => {
-    h.held = true
-    expect(await ask()).toBe('sent-signed-out')
-  })
-
-  it('a sign-out that did not end: the copy says what is still true', async () => {
-    h.held = true
-    h.fail = new SignOutUnfinished(true)
-    expect(await ask()).toEqual({
-      field: null,
-      message: SWITCH_STOPPED.signedIn,
-    })
-    h.fail = new SignOutUnfinished(false)
-    expect(await ask()).toEqual({
-      field: null,
-      message: SWITCH_STOPPED.signedOut,
-    })
-  })
-
-  it('a failure after the sign-out: the copy adds that this browser is signed out', async () => {
-    h.held = true
-    h.fail = Object.assign(new Error('refused'), { signedOutFirst: true })
-    const said = await ask()
-    expect((said as { message: string }).message.endsWith(NOW_SIGNED_OUT)).toBe(
-      true
-    )
-  })
+afterEach(() => {
+  act(() => root.unmount())
 })
 
-describe('setting the new password', () => {
-  it('a wrong code after the sign-out: the field error adds that this browser is signed out', async () => {
-    h.fail = Object.assign(new Error('bad code'), {
+const details = {
+  email: 'reader@example.test',
+  code: '12345678',
+  password: 'a new password 1',
+}
+
+describe('a password reset', () => {
+  it('asking for a code signs nothing out', async () => {
+    expect(await reset.requestCode(details.email)).toBe('sent')
+    expect(h.steps).toEqual(['signIn reset'])
+  })
+
+  it('a valid code: signed in by the reset, then signed out again', async () => {
+    expect(await reset.setNewPassword(details)).toBe('done')
+    expect(h.steps).toEqual(['signIn reset-verification', 'signOut'])
+  })
+
+  it('a refused code: no sign-out', async () => {
+    h.fail = Object.assign(new Error('refused'), {
       data: 'PASSWORD_RESET_INVALID_CODE',
-      signedOutFirst: true,
     })
-    const said = await act(() =>
-      reset.setNewPassword({
-        email: 'r@example.test',
-        code: '00000000',
-        password: 'a long new password',
-      })
-    )
-    expect(said).toMatchObject({ field: 'code' })
-    expect((said as { message: string }).message.endsWith(NOW_SIGNED_OUT)).toBe(
-      true
-    )
+    expect(await reset.setNewPassword(details)).toMatchObject({
+      field: 'code',
+    })
+    expect(h.steps).toEqual(['signIn reset-verification'])
   })
 })

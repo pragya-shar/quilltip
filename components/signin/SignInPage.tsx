@@ -1,8 +1,7 @@
 'use client'
 
 import './signin.css'
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { useRouter } from 'next/navigation'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Heading } from '@/system/components/Heading'
 import { Notice } from '@/system/components/Notice'
 import {
@@ -11,45 +10,11 @@ import {
 } from '@/shell/signOut/note'
 import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
 import type { AuthMode } from '@/lib/auth/authErrors'
-import { leaveWhenQuiet } from '@/lib/auth/leaveWhenQuiet'
 import { keepHandedIntent } from '@/lib/auth/intentStore'
 import { sameSitePath } from '@/lib/auth/returnPath'
 import { SignInForm } from './SignInForm'
 import type { GoBackPlan } from './goBack'
-
-/**
- * Goes back to `destination` once signed in. A page the build names as
- * the shell's is reached inside the app: the same client already holds the
- * new session, and no unload happens, so nothing can ask "Leave page?".
- * Anything else (a legacy page, with its own layout and client, or a path
- * the build does not name) takes a full page load. That load waits until
- * the auth library's refresh of the new token has begun and ended
- * (`leaveWhenQuiet`, which asks the page with a marked `beforeunload`),
- * since the library asks "Leave page?" while it runs. If the refresh has
- * not begun within 600 ms, or not ended within 2 s, the page leaves anyway
- * and the browser may still ask.
- */
-function useGoBack(plan: GoBackPlan) {
-  const router = useRouter()
-  return useCallback(
-    (how: 'push' | 'replace') => {
-      if (plan.kind === 'in-app') {
-        router[how](plan.target)
-        return
-      }
-      void leaveWhenQuiet(
-        () =>
-          how === 'replace'
-            ? window.location.replace(plan.target)
-            : window.location.assign(plan.target),
-        plan.limitMs,
-        window,
-        plan.awaitGuardMs
-      )
-    },
-    [router, plan]
-  )
-}
+import { useGoBack } from './useGoBack'
 
 /** How long a held session token may keep the form hidden while auth has
  * not answered; after that the form shows, so a slow backend never leaves

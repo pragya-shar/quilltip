@@ -34,9 +34,7 @@ import {
   SIGN_OUT_SERVER_LIMIT_MS,
   eraseAgainOnLeave,
   eraseUnderRefreshLock,
-  guardLateErase,
   noteSignedOutThisDevice,
-  storedSessionToken,
 } from './thisDevice'
 import {
   SIGN_OUT_BEFORE,
@@ -57,6 +55,10 @@ import {
 
 export { SIGNED_IN_MARKER, isSigningOut, markSignedIn } from './state'
 export { SIGN_OUT_SERVER_LIMIT_MS, eraseStoredSession } from './thisDevice'
+// The account check of every page's Convex client loads with this module,
+// which every page already loads on its own when needed, so the check adds
+// no loader of its own to a page (components/providers/AuthSessionProvider.tsx).
+export { checked } from '@/lib/auth/accountMove'
 
 /**
  * How a sign-out ended: 'confirmed' when Convex Auth's `signOut` resolved
@@ -145,12 +147,9 @@ async function signOutOnce(
     // Convex Auth erases the stored sign-in only after the server answers.
     // The SDK handles server refusals internally. A rejected call can also
     // mean its local erase failed, so verify the device fallback in that case.
-    // The session this sign-out ends: a later erase removes only it.
-    const started = storedSessionToken(storage)
     let timer: ReturnType<typeof setTimeout> | undefined
-    const call = signOut()
     const answered = await Promise.race([
-      call.then(
+      signOut().then(
         () => true,
         () => false
       ),
@@ -160,16 +159,12 @@ async function signOutOnce(
     ])
     clearTimeout(timer)
     if (!answered) {
-      guardLateErase(storage, started, call)
-      if (
-        !(await eraseUnderRefreshLock(storage, undefined, undefined, started))
-      )
-        return 'unverified'
-      eraseAgainOnLeave(storage, undefined, started)
+      if (!(await eraseUnderRefreshLock(storage))) return 'unverified'
+      eraseAgainOnLeave(storage)
     } else {
       // The library erased outside the refresh lock: a refresh in another
       // tab that answers after it could write a token back.
-      await eraseUnderRefreshLock(storage, undefined, undefined, started)
+      await eraseUnderRefreshLock(storage)
     }
     await settleSignedOut(storage, run, { unfinished })
     return answered ? 'confirmed' : 'this-device'

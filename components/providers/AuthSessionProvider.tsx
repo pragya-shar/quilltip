@@ -21,50 +21,42 @@ import {
 export type AuthConfig = Parameters<ConvexReactClient['setAuth']>
 
 /**
- * The Convex client of every page, with the session token checked where it
- * reaches the connection: the connection acts as the account the page was
- * showing, or as nobody, never as another account.
+ * The Convex client of every page. Each token it hands its connection is
+ * checked first (lib/auth/accountMove.ts, loaded through shell/signOut/session.ts): a page
+ * load acts as the first
+ * account it takes, then as nobody, never as another account.
  *
  * Why here. Convex Auth's provider hands its token fetcher to Convex's
- * `ConvexProviderWithAuth`, which passes it to `client.setAuth`. Every token
- * the connection ever sends comes through that fetcher. When Convex Auth
- * stores a token for another account over a held one (another tab signed
- * in, with no sign-out here), the provider does not call `setAuth` again,
- * and the connection goes on as the earlier account until its next fetch.
- * So the fetcher handed to the connection is wrapped here:
- * - a token for the account the connection last took, or a first token,
- *   passes;
- * - a token for another account, with no signed-out state between, is
- *   never handed over: the fetcher answers none, so the client drops its
- *   session and reports signed out at once, and the page asks to load again
- *   (lib/auth/accountMove.ts);
- * - as soon as another tab stores a token for another session, the
- *   connection fetches again through the check, with the same callbacks
- *   the provider gave, so its state stays in step. For another account it
- *   ends the connection's session first (lib/auth/accountMove.ts).
- * Not elsewhere: a check in a page or a hook acts only after a render, while
- * the connection may already send; a custom `storage` for Convex Auth would
- * break its sync between tabs, which compares the storage object; and the
- * library is used as published.
- * The comparison loads with the first session, so a signed-out page carries
- * none of it. It sits in this module, which every page already loads, so a
- * page with no session carries only the few lines of the class.
+ * `ConvexProviderWithAuth`, which passes it to `client.setAuth`; every token
+ * the connection sends comes through that fetcher. A check in a page or a
+ * hook acts only after a render, while the connection may already send; a
+ * custom `storage` for Convex Auth would break its sync between tabs, which
+ * compares the storage object; and the library is used as published. The
+ * check loads with the first session, so a page with no session carries
+ * only these lines and the provider's state that can swap it.
  */
 export class GatedConvexClient extends ConvexReactClient {
-  /** The token last handed to the connection; none before the first, or
-   * since a sign-out. Kept by lib/auth/accountMove.ts. */
-  declare handed?: string | null
-  /** The session moved to another account under this page: the connection
-   * holds none until the page loads again or signs out. */
-  declare moved?: boolean
-  /** What the provider last gave `setAuth`, to fetch again with. Kept by
-   * lib/auth/accountMove.ts. */
+  /** The account this page load took first. */
+  declare bound?: string
+  /** The token last handed to the connection. */
+  declare handed?: string
+  /** The page took a token for another account, or lost its own: this
+   * client is closed, or never takes a token. */
+  declare retired?: boolean
+  /** Answers once this client is closed. */
+  declare retiring?: Promise<null>
+  /** What the provider last gave `setAuth`, to fetch again with. */
   declare config?: AuthConfig
+  /** Puts another client in this one's place: the provider's state
+   * (shell/AppProviders.tsx, components/providers/Providers.tsx). */
+  declare swap?: (client: GatedConvexClient) => void
 
   override setAuth(...config: AuthConfig) {
     super.setAuth(
-      async (args) =>
-        (await import('@/lib/auth/accountMove')).checked(this, config, args),
+      (args) =>
+        import('@/shell/signOut/session').then((m) =>
+          m.checked(this, config, args)
+        ),
       config[1],
       config[2]
     )

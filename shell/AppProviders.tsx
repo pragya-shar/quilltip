@@ -1,7 +1,7 @@
 'use client'
 
+import { useState, type ReactNode } from 'react'
 import { ConvexAuthProvider } from '@convex-dev/auth/react'
-import type { ReactNode } from 'react'
 import {
   AuthSessionProvider,
   GatedConvexClient,
@@ -22,8 +22,13 @@ const convex = new GatedConvexClient(process.env.NEXT_PUBLIC_CONVEX_URL!)
  * or suspends, so content is in the first response.
  */
 export function AppProviders({ children }: { children: ReactNode }) {
+  // The page's client, or the one that takes its place when the page load
+  // is retired (lib/auth/accountMove.ts): the same provider with a new
+  // client re-renders, so nothing below loses its state.
+  const [client, swap] = useState(convex)
+  client.swap = swap
   return (
-    <ConvexAuthProvider client={convex}>
+    <ConvexAuthProvider client={client}>
       <AuthSessionProvider>
         <BalanceSourceContext.Provider value={useLiveBalance}>
           <LiveSignOutViewer>{children}</LiveSignOutViewer>
