@@ -11,14 +11,17 @@ import type { GatedConvexClient } from '@/components/providers/AuthSessionProvid
  * draft. On a page retired by an account change (lib/auth/accountMove.ts)
  * the way back is a full load of the page, offered here once its own load
  * was refused. `notSaved` is the not-saved sentence when the words could
- * not be kept on this device.
+ * not be kept on this device. `inAccount`: the draft is only in an
+ * account (its address opened signed out), and nothing of it is here.
  */
 export function SignedOutNotice({
   onSignIn,
   notSaved,
+  inAccount = false,
 }: {
   onSignIn: () => void
   notSaved?: string
+  inAccount?: boolean
 }) {
   const retired = (useConvex() as GatedConvexClient).retired
   return (
@@ -39,7 +42,9 @@ export function SignedOutNotice({
       }
     >
       {notSaved ??
-        'Your words are kept. Words not yet in your account are saved on this device. Sign in to keep writing this draft.'}
+        (inAccount
+          ? 'This draft is in an account. Sign in to open it.'
+          : 'Your words are kept. Words not yet in your account are saved on this device. Sign in to keep writing this draft.')}
     </Notice>
   )
 }

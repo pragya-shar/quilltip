@@ -23,6 +23,7 @@ import {
   newLocalId,
   parseRecord,
   revEntry,
+  unownedAccountCopy,
   type DraftRecord,
 } from './record'
 
@@ -248,12 +249,15 @@ function indexedDbStore(db: IDBDatabase): DeviceStore {
       const values = await request(store.index('serverId').getAll(serverId))
       const records = values
         .map(parseRecord)
-        .filter((r): r is DraftRecord => r !== null)
+        .filter((r): r is DraftRecord => r !== null && !unownedAccountCopy(r))
         .sort((a, b) => b.savedAt - a.savedAt || b.rev - a.rev)
       return records[0] ?? null
     },
     list: all,
     async write(record, expectedRev) {
+      // An account's draft is stored only as a copy that account made.
+      if (unownedAccountCopy(record))
+        return { ok: false, reason: 'failed', error: new Error('unowned') }
       try {
         const { t, store } = tx('readwrite')
         const finished = done(t)
@@ -395,7 +399,7 @@ export function emergencyWrite(
   record: DraftRecord,
   storage: Storage | null | undefined = safeLocalStorage()
 ): SlotWrite {
-  if (!storage) return 'refused'
+  if (!storage || unownedAccountCopy(record)) return 'refused'
   const held = readEmergency(storage)
   if (held) {
     if (held.localId !== record.localId && hasUnsyncedWords(held))
@@ -472,13 +476,18 @@ function emergencyStore(storage: Storage | null): DeviceStore {
     },
     async findByServerId(serverId) {
       const held = await read()
-      return held?.serverId === serverId ? held : null
+      return held?.serverId === serverId && !unownedAccountCopy(held)
+        ? held
+        : null
     },
     async list() {
       const held = await read()
       return held ? [held] : []
     },
     async write(record, expectedRev) {
+      // An account's draft is stored only as a copy that account made.
+      if (unownedAccountCopy(record))
+        return { ok: false, reason: 'failed', error: new Error('unowned') }
       const held = await read()
       const stored = held?.localId === record.localId ? held : null
       const decision = decide(stored, record, expectedRev)

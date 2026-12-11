@@ -814,7 +814,7 @@ test('a draft creation held back off the network under X never reaches the serve
 })
 
 for (const next of ['Y', 'X'] as const)
-  test(`X signs out in another tab while the editor holds words and its reload is refused: the page says it is signed out and keeps them; then its load, offered on the page, and signing in as ${next} ${next === 'Y' ? 'show none of X’s words' : 'show X’s draft on the desk'}`, async ({
+  test(`X signs out in another tab while the editor holds words and its reload is refused: the page says it is signed out and keeps them; then its load, offered on the page, and signing in as ${next} land there${next === 'Y' ? ', with none of X’s words' : ', with X’s words'}`, async ({
     page,
     context,
   }) => {
@@ -871,11 +871,12 @@ for (const next of ['Y', 'X'] as const)
       expect(await page.locator('body').innerText()).not.toContain(title)
       expect(await fieldHolds(page, title)).toBe(false)
     } else {
-      // The new load opened this draft's address signed out, so the editor
-      // started a draft on this device; X's words are in X's account, on
-      // the desk. Reopening the draft in place is listed as a follow-up.
-      await page.goto('/write')
-      await expect(page.getByText(title)).toBeVisible({ timeout: 15_000 })
+      await expect
+        .poll(() => fieldHolds(page, title), { timeout: 15_000 })
+        .toBe(true)
+      await expect(
+        page.getByRole('textbox', { name: 'Article' })
+      ).toContainText('Words of this draft.')
     }
   })
 
@@ -900,4 +901,65 @@ test('a page holding no words: a sign-out in another tab loads it again once, an
   expect(loads).toBe(before + 1)
   expect(await storedAccount(page)).toBeNull()
   expect(wire.account() ?? null).toBeNull()
+})
+
+test('an editor with nothing unsaved: a sign-out in another tab loads it once, signed out, showing nothing of the draft; X signs in there and the draft opens with X’s words', async ({
+  page,
+  context,
+}) => {
+  const X = await newAccount()
+  let loads = 0
+  page.on('load', () => (loads += 1))
+  const wire = await watchWire(page)
+  const title = `Mine ${randomBytes(4).toString('hex')}`
+  await page.goto('/signin?returnTo=%2Fwrite%2Fnew')
+  await signInWithForm(page, X)
+  await page.waitForURL(
+    (url) =>
+      /^\/write\/[^/]+$/.test(url.pathname) && !url.pathname.endsWith('/new')
+  )
+  await page.getByLabel('Title').fill(title)
+  await page.getByRole('textbox', { name: 'Article' }).click()
+  await page.keyboard.type('Words of this draft.')
+  await expect(page.locator('.qt-write__status-text')).toHaveText('Saved', {
+    timeout: 15_000,
+  })
+  await page.waitForURL((url) => !url.pathname.startsWith('/write/l-'))
+  const address = new URL(page.url()).pathname
+  const x = named(await storedAccount(page), 'X')
+  await expect.poll(() => as(wire.account()), { timeout: 15_000 }).toBe(as(x))
+  const before = loads
+
+  await signOutFromAnotherPage(context)
+
+  // One load, by itself, signed out, at the draft's address: it asks for
+  // sign-in and shows nothing of the draft.
+  await expect.poll(() => loads, { timeout: 15_000 }).toBe(before + 1)
+  expect(new URL(page.url()).pathname).toBe(address)
+  const main = page.getByRole('main')
+  await expect(main.getByText('You are signed out')).toBeVisible({
+    timeout: 15_000,
+  })
+  expect(await page.locator('body').innerText()).not.toContain(title)
+  expect(await fieldHolds(page, title)).toBe(false)
+  await page.waitForTimeout(2_000)
+  expect(loads).toBe(before + 1)
+
+  await main.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await signInWithShownForm(page, X)
+  await expect.poll(() => as(wire.account()), { timeout: 15_000 }).toBe(as(x))
+  await expect
+    .poll(() => fieldHolds(page, title), { timeout: 15_000 })
+    .toBe(true)
+  await expect(page.getByRole('textbox', { name: 'Article' })).toContainText(
+    'Words of this draft.'
+  )
+
+  // The desk lists it once, as X's, with its words.
+  await page.goto('/write')
+  await expect(page.getByText(title)).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText('Add to your account')).toHaveCount(0)
+  expect(
+    (await draftTitles(await sessionOf(X))).filter((t) => t === title)
+  ).toEqual([title])
 })

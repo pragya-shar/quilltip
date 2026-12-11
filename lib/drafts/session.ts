@@ -64,6 +64,7 @@ import {
   isLocalId,
   localIdForServer,
   newLocalId,
+  unownedAccountCopy,
   type DraftCaret,
   type DraftRecord,
 } from './record'
@@ -425,10 +426,11 @@ export class DraftSession {
       target.kind === 'local'
         ? await options.store.get(target.localId)
         : await options.store.findByServerId(target.serverId)
-    const slot =
+    const kept =
       options.store.kind === 'indexeddb'
         ? readEmergency(options.storage ?? null)
         : null
+    const slot = kept && !unownedAccountCopy(kept) ? kept : null
     // A later revision in the slot is opened only when it was built on the
     // stored one; another tab's version stays there for recovery to keep.
     const slotIsLater =
@@ -802,6 +804,19 @@ export class DraftSession {
   setAccount(userId: string | null, account: AccountPort | null) {
     this.userId = userId
     this.account = account
+    // An account's draft opened signed out, with nothing of it here, was
+    // not here for no one: signed in now, the account is asked for it.
+    if (
+      userId &&
+      this.gone &&
+      unownedAccountCopy(this.record) &&
+      this.storedRev === null &&
+      this.safeRev === 0
+    ) {
+      this.gone = false
+      this.reconciled = false
+      this.loading = true
+    }
     // A new sign-in: the account is asked again.
     this.accountSignedOut = false
     if (!account) this.cancelAccountTimers()
@@ -847,6 +862,8 @@ export class DraftSession {
     if (this.held && this.storedRev !== null) return
     const snapshot = this.snapshot()
     if (snapshot.rev === 0 && !snapshot.serverId) return
+    // An account's draft opened signed out: nothing of it is kept here.
+    if (unownedAccountCopy(snapshot)) return
     if (this.storedRev === snapshot.rev && this.safeRev >= snapshot.rev) return
     // Later words are built on this version whether or not the write lands:
     // a slot written before it answers (the page hides) names it, so the
@@ -1031,6 +1048,7 @@ export class DraftSession {
     if (this.held || this.locked || this.gone || this.loading || this.forgotten)
       return true
     if (this.record.awaitsOwner !== undefined) return true
+    if (unownedAccountCopy(this.record)) return true
     const latest = this.record.rev
     if (latest === 0 && !this.record.serverId) return true
     let safe = this.safeRev >= latest
@@ -1529,6 +1547,19 @@ export class DraftSession {
       return
     }
     this.rowTrouble = false
+    // An account's draft opened with nothing of it here, and found not
+    // there: that answer can be one given before a sign-in on this page.
+    // Nothing is stored or typed, so the account's row, when it comes, is
+    // still its first copy.
+    if (
+      this.gone &&
+      row &&
+      unownedAccountCopy(this.record) &&
+      this.storedRev === null
+    ) {
+      this.gone = false
+      this.reconciled = false
+    }
     if (!this.reconciled) {
       this.reconciled = true
       await this.reconcile(row)
