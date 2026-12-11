@@ -264,6 +264,8 @@ export function answerFixtureQuery(
       }
     }
     case 'publicRoutes:resolvePublicRoute': {
+      if (args.slug === undefined && writerNameSample(args.username))
+        return { value: { kind: 'found' } }
       if (args.username !== writerHandle) {
         // An earlier handle redirects to the current one.
         const moved =
@@ -288,9 +290,11 @@ export function answerFixtureQuery(
     case 'publicRoutes:publicRouteExists':
       return {
         value:
-          args.username === writerHandle &&
-          (args.slug === undefined ||
-            publishedBySlug(writerHandle, args.slug) !== null),
+          (args.slug === undefined &&
+            Boolean(writerNameSample(args.username))) ||
+          (args.username === writerHandle &&
+            (args.slug === undefined ||
+              publishedBySlug(writerHandle, args.slug) !== null)),
       }
     case 'articles:getArticleBySlug':
       return {
@@ -397,8 +401,22 @@ export function answerFixtureQuery(
 // --- The writer package's answers (writer page) ------------------------
 // `writerPage.page` for /fixture-writer: the writer's public fields and the
 // published fixture articles, newest first, in the query's shape.
+const writerNameSamples: Record<string, string> = {
+  'fixture-writer-long':
+    'Alexandria Montgomery Fitzwilliam de la Cruz Montgomery Hall',
+  'fixture-writer-hindi': 'अनुपमा श्रीवास्तव',
+}
+
+function writerNameSample(handle: unknown) {
+  return typeof handle === 'string' && Object.hasOwn(writerNameSamples, handle)
+    ? writerNameSamples[handle]
+    : undefined
+}
+
 function writerPageFixture(args: QueryArgs) {
-  if (args.username !== writerHandle) return null
+  const handle = String(args.username)
+  const sample = writerNameSample(handle)
+  if (args.username !== writerHandle && !sample) return null
   const limit = Math.max(1, Math.min(100, Number(args.limit) || 10))
   const rows = [...publishedRows()].sort(
     (a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0)
@@ -406,8 +424,8 @@ function writerPageFixture(args: QueryArgs) {
   return {
     writer: {
       userId: FIXTURE_AUTHOR.id,
-      username: FIXTURE_WRITER,
-      name: FIXTURE_AUTHOR.name,
+      username: sample ? handle : FIXTURE_WRITER,
+      name: sample ?? FIXTURE_AUTHOR.name,
       bio: 'Writes short stories about streets and the people on them.',
       avatar: null,
       // As its user read: no verified address.

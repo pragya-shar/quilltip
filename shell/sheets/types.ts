@@ -6,6 +6,8 @@ export type SheetBodyProps<P = unknown> = {
   props: P
   /** Closes this sheet (focus returns to what opened it). */
   close: () => void
+  /** False during the exit animation, before the body unmounts. */
+  open?: boolean
 }
 
 /**
@@ -25,6 +27,8 @@ export type SheetBodyProps<P = unknown> = {
  */
 export type SheetDeclaration<P = never> = {
   title: string | ((props: P) => string)
+  /** The body displays the title in its own layout. */
+  hideTitle?: boolean
   /** One line under the title, when it helps. */
   description?: ReactNode
   load: () => Promise<{ default: ComponentType<SheetBodyProps<P>> }>

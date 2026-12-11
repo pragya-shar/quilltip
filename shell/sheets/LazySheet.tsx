@@ -106,6 +106,7 @@ export function LazySheet({
       open={open && waited}
       onClose={onClose}
       title={title}
+      hideTitle={declaration.hideTitle}
       description={declaration.description}
     >
       {/* Nothing in the body until the wait ends: no hidden placeholder,
@@ -142,7 +143,7 @@ export function LazySheet({
               </div>
             }
           >
-            <Body props={props} close={onClose} />
+            <Body props={props} close={onClose} open={open} />
             <BodyCommitted
               onCommit={() => {
                 committed.current = true

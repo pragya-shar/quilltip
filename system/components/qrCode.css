@@ -1,0 +1,18 @@
+@layer base, components, surfaces;
+
+@layer components {
+  .qt-qr-code {
+    display: block;
+    inline-size: 100%;
+    block-size: auto;
+    aspect-ratio: 1;
+    border-radius: var(--qt-radius-card);
+    background: var(--qt-qr-paper);
+    fill: var(--qt-qr-ink);
+    forced-color-adjust: none;
+  }
+
+  .qt-qr-code__paper {
+    fill: var(--qt-qr-paper);
+  }
+}

@@ -34,10 +34,19 @@ export const SHEET_PACKAGES = {
   you,
 } satisfies Record<string, SheetDeclarations>
 
-export const SHEET_DECLARATIONS: SheetDeclarations = Object.assign(
-  {},
-  ...Object.values(SHEET_PACKAGES)
-)
+export const SHEET_DECLARATIONS: SheetDeclarations = {
+  ...ops,
+  ...pocket,
+  ...read,
+  ...resources,
+  ...search,
+  ...shelf,
+  ...signin,
+  ...today,
+  ...write,
+  ...writer,
+  ...you,
+}
 
 export function declaredSheet(
   id: string

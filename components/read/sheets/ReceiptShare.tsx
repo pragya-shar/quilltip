@@ -3,6 +3,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { addressOnThisSite } from '@/lib/share/landing'
 import { Button } from '@/system/components/Button'
+import { shareAddress, shareDeadline } from '@/system/shareAttempt'
 import { showToast } from '@/system/toast'
 import type { ReceiptProps } from '../receipt'
 import {
@@ -11,15 +12,12 @@ import {
   shareLineText,
 } from '../shareLine'
 import { useLineAddress } from '../useLineAddress'
-import { shareReceiptLink } from './shareReceiptLink'
 
 const SHARE_ARTICLE_TITLE = 'Share article'
 const SHARE_NOW = 'Share now'
 const SHARE_UNCONFIRMED = 'Sharing could not be confirmed'
-export const SHARE_ATTEMPT_MS = 8000
-
 export type ShareState = 'pending' | 'shared' | 'released' | 'retry'
-type Attempt = { until: number; timer: ReturnType<typeof setTimeout> }
+type Attempt = ReturnType<typeof shareDeadline>
 
 export function ReceiptShare({
   article,
@@ -45,7 +43,7 @@ export function ReceiptShare({
   const [again, setAgain] = useState(false)
   useLayoutEffect(
     () => () => {
-      clearTimeout(pending.current?.timer)
+      pending.current?.end()
       pending.current = null
     },
     []
@@ -55,7 +53,7 @@ export function ReceiptShare({
     pending.current === attempt && !peek?.signal.aborted
 
   const finish = (attempt: Attempt, state: ShareState) => {
-    clearTimeout(attempt.timer)
+    attempt.end()
     pending.current = null
     setMaking(false)
     peek?.onShareState(state)
@@ -67,16 +65,11 @@ export function ReceiptShare({
     showToast({ title: SHARE_UNCONFIRMED })
   }
 
-  const inTime = (attempt: Attempt) => {
-    if (!isCurrent(attempt)) return false
-    if (Date.now() < attempt.until) return true
-    expire(attempt)
-    return false
-  }
+  const inTime = (attempt: Attempt) => isCurrent(attempt) && attempt.current()
 
   const shareAt = async (url: string, attempt: Attempt) => {
     let copyRefused = false
-    const result = await shareReceiptLink(url, {
+    const result = await shareAddress(url, {
       text: line ? shareLineText(line.text, article.writer.name) : undefined,
       canUseSelection: () => inTime(attempt),
       onRefused: (method) => {
@@ -98,10 +91,7 @@ export function ReceiptShare({
     if (pending.current && inTime(pending.current)) return
     if (peek?.signal.aborted) return
     setAgain(false)
-    const attempt = {
-      until: Date.now() + SHARE_ATTEMPT_MS,
-      timer: setTimeout(() => expire(attempt), SHARE_ATTEMPT_MS),
-    }
+    const attempt: Attempt = shareDeadline(() => expire(attempt))
     pending.current = attempt
     setMaking(true)
     peek?.onShareState('pending')
