@@ -180,12 +180,10 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
   )
 }
 
+/** Inside AuthSessionProvider, which both root providers put around every
+ * page (shell/AppProviders.tsx, components/providers/Providers.tsx). */
 export function useAuthSession(): AuthSessionContextValue {
-  const context = useContext(AuthSessionContext)
-  if (!context) {
-    throw new Error('useAuth must be used within AuthSessionProvider')
-  }
-  return context
+  return useContext(AuthSessionContext)!
 }
 
 /** The path a sign-out started on, while the URL is still there (#608). */

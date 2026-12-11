@@ -103,7 +103,7 @@ describe('sign-in completions', () => {
   it('a reset ends on the sign-in page by a full load', () => {
     const page = read('components/signin/ResetPassword.tsx')
     const done = page.slice(page.indexOf("if (step === 'done')"))
-    // A plain link: next/link would move inside the app.
+    // A plain link: an app link would move inside the app.
     const link = done.slice(done.indexOf('<a\n'), done.indexOf('</a>'))
     expect(link).toMatch(/href=\{signInHref\(/)
     expect(link).toMatch(/Sign in/)
