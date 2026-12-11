@@ -372,6 +372,9 @@
     font-size: var(--qt-text-ui);
     font-weight: var(--qt-weight-ui-strong);
   }
+  .qt-read__peek[data-row='peek'] > .qt-read__chip:last-child {
+    margin-inline-start: auto;
+  }
   .qt-read__peek-tick {
     display: inline-flex;
     color: var(--qt-marker-ink);
@@ -627,36 +630,6 @@
   .qt-nokey__to {
     color: var(--qt-ink-2);
     overflow-wrap: anywhere;
-  }
-
-  /* The receipt sheet. */
-  .qt-receipt {
-    display: grid;
-    gap: var(--qt-space-3);
-  }
-  .qt-receipt__to {
-    color: var(--qt-ink-2);
-    overflow-wrap: anywhere;
-  }
-  .qt-receipt__line {
-    margin-block: var(--qt-space-2);
-  }
-  .qt-receipt__rows {
-    display: grid;
-  }
-  .qt-receipt__row {
-    display: flex;
-    justify-content: space-between;
-    gap: var(--qt-space-4);
-    padding-block: var(--qt-space-3);
-    border-block-start: 1px dashed var(--qt-line);
-  }
-  .qt-receipt__row dt {
-    color: var(--qt-ink-2);
-  }
-  .qt-receipt__row dd {
-    margin: 0;
-    font-weight: var(--qt-weight-ui-strong);
   }
 
   @media (min-width: 1024px) {

@@ -5,12 +5,11 @@ import { useMutation } from 'convex/react'
 import { api } from '@/lib/convex/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { showToast } from '@/system/toast'
-import { passageActions } from './passageActions'
+import type { Passage } from '@/hooks/read/passageOffsets'
 
 /**
- * Keep, remove (with Undo), restore, appreciate and note a line, over the
- * highlight mutations. Every outcome is said once, by a toast; with
- * `quiet`, failures only (the control's own state says the rest).
+ * The reader's Keep toggle. Set up the mutations when the reader opens
+ * the article, and load the action logic when they use the toggle.
  */
 export function usePassageActions({ quiet = false }: { quiet?: boolean } = {}) {
   const create = useMutation(api.highlights.createHighlight)
@@ -18,20 +17,35 @@ export function usePassageActions({ quiet = false }: { quiet?: boolean } = {}) {
   const restore = useMutation(api.highlights.restoreHighlight)
   const appreciate = useMutation(api.highlights.setPassageAppreciation)
   const update = useMutation(api.highlights.updateHighlight)
-  return useMemo(
-    () =>
-      passageActions<Id<'highlights'>>(
-        {
-          create: (args) =>
-            create({ ...args, articleId: args.articleId as Id<'articles'> }),
-          remove,
-          restore,
-          appreciate,
-          update,
-        },
-        showToast,
-        { quiet }
-      ),
-    [create, remove, restore, appreciate, update, quiet]
-  )
+  return useMemo(() => {
+    const actions = () =>
+      import('./passageActions').then(
+        ({ passageActions }) =>
+          passageActions<Id<'highlights'>>(
+            {
+              create: (args) =>
+                create({
+                  ...args,
+                  articleId: args.articleId as Id<'articles'>,
+                }),
+              remove,
+              restore,
+              appreciate,
+              update,
+            },
+            showToast,
+            { quiet }
+          ),
+        () => {
+          showToast({ title: 'That did not save. Try again.', tone: 'failure' })
+          return null
+        }
+      )
+    return {
+      keep: async (articleId: string, passage: Passage) =>
+        (await actions())?.keep(articleId, passage) ?? null,
+      remove: async (id: Id<'highlights'>) =>
+        (await actions())?.remove(id) ?? false,
+    }
+  }, [create, remove, restore, appreciate, update, quiet])
 }

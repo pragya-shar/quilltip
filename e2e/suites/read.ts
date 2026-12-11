@@ -11,7 +11,7 @@ export const suites: readonly FixtureSuite[] = [
     name: 'read',
     shard: 'read',
     server: 'e2e/fixtures/read/server.mjs',
-    port: 4220,
+    port: Number(process.env.READ_FIXTURE_PORT ?? 4220),
     spec: 'e2e/read.spec.ts',
     config: 'e2e/fixtures/read/playwright.config.ts',
     env: { READ_FIXTURES: '1' },

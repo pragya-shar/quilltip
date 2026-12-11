@@ -1,5 +1,6 @@
 'use client'
 
+import './receipt.css'
 import { Button } from '@/system/components/Button'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { PassageMark } from '@/system/components/PassageMark'
@@ -11,6 +12,8 @@ import { formatMoney } from '@/lib/payments/money'
 import { firstName } from '@/system/money/tip'
 import type { ReceiptProps } from '../receipt'
 import { ReceiptShare } from './ReceiptShare'
+
+export { ReceiptShare } from './ReceiptShare'
 
 /**
  * The receipt for a tip the server accepted: what was sent, to whom, for
@@ -62,10 +65,12 @@ export default function Receipt({
         </div>
       </dl>
       <TestnetNote />
-      <ReceiptShare {...props} />
-      <Button variant="primary" block onClick={close}>
-        Keep reading
-      </Button>
+      <div className="qt-receipt__actions">
+        <ReceiptShare {...props} />
+        <Button variant="primary" block onClick={close}>
+          Keep reading
+        </Button>
+      </div>
     </div>
   )
 }
