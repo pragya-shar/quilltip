@@ -1595,6 +1595,93 @@ describe('published or deleted elsewhere', () => {
     ])
   })
 
+  it('published elsewhere, the writer types in a tab that typed nothing while its device record is read: kept as a new draft with those words, the writer is told', async () => {
+    const s = await setup()
+    const a = await newDraft(s)
+    a.change({ title: 'Trip', doc: doc('first words') })
+    await tick(2_000)
+    await tick(0)
+    const id = a.serverId!
+    a.change({ doc: doc('first words and more') })
+    await tick(600)
+    const b = await DraftSession.open(s.options(), {
+      kind: 'local',
+      localId: a.localId,
+    })
+    await tick(0)
+    // The first tab sends the words, and the account confirms them: read
+    // now, the device record would let the second tab lock.
+    await tick(2_000)
+    await tick(0)
+    // The writer types in the second tab while it reads that record.
+    const get = s.store.get.bind(s.store)
+    let typed = false
+    s.store.get = async (localId) => {
+      const stored = await get(localId)
+      if (!typed) {
+        typed = true
+        b.change({ doc: doc('first words and more, typed here') })
+      }
+      return stored
+    }
+    s.account.publish(id)
+    await b.applyAccountRow(s.account.row(id))
+    await tick(2_000)
+    await tick(0)
+    expect(typed).toBe(true)
+    expect(b.status.kind).not.toBe('locked')
+    expect(b.notice).toEqual({
+      kind: 'published-elsewhere',
+      title: 'Trip (this device)',
+    })
+    expect(accountTexts(s.account).sort()).toEqual([
+      'Trip (this device)|first words and more, typed here',
+      'Trip|first words and more',
+    ])
+  })
+
+  it('published elsewhere, a tab that typed nothing cannot read its device record: kept as a new draft, the writer is told, never locked on a guess', async () => {
+    const s = await setup()
+    const a = await newDraft(s)
+    a.change({ title: 'Trip', doc: doc('first words') })
+    await tick(2_000)
+    await tick(0)
+    const id = a.serverId!
+    a.change({ doc: doc('first words and more') })
+    await tick(600)
+    const b = await DraftSession.open(s.options(), {
+      kind: 'local',
+      localId: a.localId,
+    })
+    await tick(0)
+    // The first tab sends the words, and the account confirms them: read
+    // now, the device record would let the second tab lock.
+    await tick(2_000)
+    await tick(0)
+    // The read of that record fails once.
+    const get = s.store.get.bind(s.store)
+    let failed = false
+    s.store.get = async (localId) => {
+      if (failed) return get(localId)
+      failed = true
+      throw new Error('the store did not answer')
+    }
+    s.account.publish(id)
+    await b.applyAccountRow(s.account.row(id))
+    await tick(2_000)
+    await tick(0)
+    expect(failed).toBe(true)
+    expect(b.status.kind).not.toBe('locked')
+    expect(b.notice).toEqual({
+      kind: 'published-elsewhere',
+      title: 'Trip (this device)',
+    })
+    expect(accountTexts(s.account).sort()).toEqual([
+      'Trip (this device)|first words and more',
+      'Trip|first words and more',
+    ])
+  })
+
   it('a published article opened from the account alone (after publishing, a reload): shown as published, never copied, nothing stored or sent', async () => {
     const s = await setup()
     const { id, session } = await accountDraft(s, 'start')

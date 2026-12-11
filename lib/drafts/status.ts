@@ -36,8 +36,10 @@ export type DraftStatus =
     }
   /** Neither this device nor the account holds the latest words.
    * `oneSlot`: this browser keeps one draft when its storage refuses, and
-   * another draft's unsaved words hold that place. */
-  | { kind: 'not-saved'; oneSlot?: boolean }
+   * these words could not take that place. `sameDraft`: a read of the place
+   * at that moment showed this draft's own words from another tab; without
+   * it the holder is unknown (empty, unreadable or another draft). */
+  | { kind: 'not-saved'; oneSlot?: boolean; sameDraft?: boolean }
   /** Published: not edited here. */
   | { kind: 'locked' }
   /** Not on this device and not in this account. */
