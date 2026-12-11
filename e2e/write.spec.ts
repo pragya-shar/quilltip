@@ -5473,6 +5473,14 @@ test.describe('the editor with the on-screen keyboard up', () => {
     await startDraft(page)
     const header = page.locator('.qt-pushed__header')
     await typeInBody(page, [...forty, ...forty].join('\n'))
+    // The caret's line follows the last key in a later frame: the moves
+    // below come after it.
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done))
+        )
+    )
     // Back to the first line, then down by keys: the page follows the caret
     // down, and stays far from its end (where the top bar shows anyway).
     await body(page).evaluate((node) => {
