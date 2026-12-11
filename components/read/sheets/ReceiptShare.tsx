@@ -1,8 +1,7 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { addressOnThisSite } from '@/lib/share/landing'
-import { rescueFocus } from '@/system/focusRescue'
 import { Button } from '@/system/components/Button'
 import { showToast } from '@/system/toast'
 import type { ReceiptProps } from '../receipt'
@@ -16,15 +15,18 @@ import { shareReceiptLink } from './shareReceiptLink'
 
 const SHARE_ARTICLE_TITLE = 'Share article'
 const SHARE_NOW = 'Share now'
+const SHARE_UNCONFIRMED = 'Sharing could not be confirmed'
+export const SHARE_ATTEMPT_MS = 8000
 
-export type ShareState = 'pending' | 'shared' | 'cancelled' | 'dismissed'
+export type ShareState = 'pending' | 'shared' | 'released' | 'retry'
+type Attempt = { until: number; timer: ReturnType<typeof setTimeout> }
 
 export function ReceiptShare({
   article,
   line,
   peek,
 }: Pick<ReceiptProps, 'article' | 'line'> & {
-  peek?: { expiresAt: number; onShareState: (state: ShareState) => void }
+  peek?: { signal: AbortSignal; onShareState: (state: ShareState) => void }
 }) {
   const { make } = useLineAddress(
     line
@@ -37,76 +39,86 @@ export function ReceiptShare({
         }
       : null
   )
-  const chip = useRef<HTMLButtonElement>(null)
   const ready = useRef<string>(null)
-  const pending = useRef(false)
-  const mounted = useRef(false)
+  const pending = useRef<Attempt | null>(null)
   const [making, setMaking] = useState(false)
   const [again, setAgain] = useState(false)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
+  useLayoutEffect(
+    () => () => {
+      clearTimeout(pending.current?.timer)
+      pending.current = null
+    },
+    []
+  )
 
-  useEffect(() => {
-    if (!peek || !again) return
-    const onTap = (event: MouseEvent) => {
-      if ((event.target as Element | null)?.closest('.qt-read__peek')) return
-      rescueFocus(chip.current)
-      peek.onShareState('dismissed')
-    }
-    document.addEventListener('click', onTap, true)
-    return () => document.removeEventListener('click', onTap, true)
-  }, [again, peek])
+  const isCurrent = (attempt: Attempt) =>
+    pending.current === attempt && !peek?.signal.aborted
 
-  const shareAt = (url: string) => {
-    pending.current = true
-    return shareReceiptLink(url, {
+  const finish = (attempt: Attempt, state: ShareState) => {
+    clearTimeout(attempt.timer)
+    pending.current = null
+    setMaking(false)
+    peek?.onShareState(state)
+  }
+
+  const expire = (attempt: Attempt) => {
+    if (!isCurrent(attempt)) return
+    finish(attempt, 'released')
+    showToast({ title: SHARE_UNCONFIRMED })
+  }
+
+  const inTime = (attempt: Attempt) => {
+    if (!isCurrent(attempt)) return false
+    if (Date.now() < attempt.until) return true
+    expire(attempt)
+    return false
+  }
+
+  const shareAt = async (url: string, attempt: Attempt) => {
+    let copyRefused = false
+    const result = await shareReceiptLink(url, {
       text: line ? shareLineText(line.text, article.writer.name) : undefined,
       onRefused: (method) => {
-        if (!mounted.current) return
-        setAgain(true)
-        if (method === 'copy') showToast({ title: url })
+        copyRefused = method === 'copy'
       },
-    }).then((result) => {
-      pending.current = false
-      if (!mounted.current || !peek || result === 'refused') return
-      if (result === 'shared' || Date.now() >= peek.expiresAt)
-        rescueFocus(chip.current)
-      peek.onShareState(result)
     })
+    if (!inTime(attempt)) return
+    if (result === 'refused') {
+      setAgain(true)
+      finish(attempt, 'retry')
+      if (copyRefused) showToast({ title: url })
+    } else {
+      finish(attempt, result === 'cancelled' ? 'released' : 'shared')
+      if (result === 'copied') showToast({ tone: 'done', title: 'Link copied' })
+    }
   }
 
   const onShare = () => {
-    if (pending.current) return
+    if (pending.current && inTime(pending.current)) return
+    if (peek?.signal.aborted) return
     setAgain(false)
-    if (!line) {
-      const url = addressOnThisSite(article.href, window.location.origin)
-      if (url) {
-        peek?.onShareState('pending')
-        void shareAt(url)
-      }
-      return
+    const attempt = {
+      until: Date.now() + SHARE_ATTEMPT_MS,
+      timer: setTimeout(() => expire(attempt), SHARE_ATTEMPT_MS),
     }
+    pending.current = attempt
+    setMaking(true)
     peek?.onShareState('pending')
     // Ready: the native share or clipboard call runs within this press.
-    if (ready.current) return void shareAt(ready.current)
-    pending.current = true
-    setMaking(true)
-    void make().then((url) => {
-      if (!mounted.current) return
+    const prepared = line
+      ? ready.current
+      : addressOnThisSite(article.href, window.location.origin)
+    if (prepared) return void shareAt(prepared, attempt)
+    const address = line ? make() : Promise.resolve(null)
+    void address.then((url) => {
+      if (!inTime(attempt)) return
       if (!url) {
-        pending.current = false
-        setMaking(false)
-        peek?.onShareState('cancelled')
+        finish(attempt, 'released')
         showToast({ title: SHARE_LINE_NO_LINK })
         return
       }
       ready.current = url
-      setMaking(false)
-      void shareAt(url)
+      void shareAt(url, attempt)
     })
   }
 
@@ -119,9 +131,8 @@ export function ReceiptShare({
     <>
       {peek ? (
         <button
-          ref={chip}
           type="button"
-          className="qt-read__chip qt-read__share-peek"
+          className="qt-read__chip"
           aria-busy={making || undefined}
           aria-disabled={making || undefined}
           onClick={onShare}

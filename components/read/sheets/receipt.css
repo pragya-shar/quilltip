@@ -1,15 +1,6 @@
 @layer base, components, surfaces;
 
 @layer surfaces {
-  .qt-read__peek-tick {
-    display: inline-flex;
-    color: var(--qt-marker-ink);
-  }
-
-  .qt-read__share-peek {
-    margin-inline-end: auto;
-  }
-
   .qt-receipt,
   .qt-receipt__actions {
     display: grid;
@@ -39,6 +30,11 @@
     margin: 0;
     font-weight: var(--qt-weight-ui-strong);
   }
+  .qt-receipt__actions .qt-button__label {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
 
   @media (max-height: 730px) {
     .qt-receipt {
@@ -51,13 +47,19 @@
       position: sticky;
       inset-block-end: 0;
       z-index: 1;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+      display: flex;
+      flex-wrap: wrap;
       gap: var(--qt-space-2);
       padding-block-start: var(--qt-space-2);
       background: var(--qt-surface);
     }
     .qt-receipt__actions .qt-button {
+      flex: 1 1 8rem;
+      min-width: 0;
       padding-inline: var(--qt-space-2);
+    }
+    .qt-receipt__actions .qt-button[data-variant='primary'] {
+      flex-grow: 1.2;
     }
   }
 }

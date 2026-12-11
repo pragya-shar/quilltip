@@ -13,7 +13,7 @@ import { firstName } from '@/system/money/tip'
 import type { ReceiptProps } from '../receipt'
 import { ReceiptShare } from './ReceiptShare'
 
-export { ReceiptPeekLead } from './ReceiptPeekLead'
+export { ReceiptShare } from './ReceiptShare'
 
 /**
  * The receipt for a tip the server accepted: what was sent, to whom, for

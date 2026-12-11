@@ -16,13 +16,12 @@ import { Icon } from '@/system/components/Icon'
 import { KeepButton } from '@/system/components/KeepButton'
 import { TipControl } from '@/system/components/TipControl'
 import { watchFocusSlot } from '@/system/focusSlot'
-import { TipIcon } from '@/system/icons'
+import { DoneIcon, TipIcon } from '@/system/icons'
 import { Dock } from '@/shell/Dock'
 import { sheetFor } from '@/shell/sheetRegistry'
 import { declaredSheet } from '@/shell/sheets'
 import { sheetStack } from '@/shell/sheetStack'
-import { openSignIn, signInHref } from '@/shell/signIn'
-import { preloadSheet } from '@/shell/sheets/loadSheet'
+import { signInHref } from '@/shell/signIn'
 import { warmSheet } from '@/shell/sheets/preload'
 import { useBalanceReading } from '@/shell/balance'
 import type { FirstTipBar, UseFirstTipBar } from './firstTipKit'
@@ -36,9 +35,8 @@ import { targetsShown } from './targetsShown'
 // Types only: the money layer's code is in `LiveTip`, loaded after the page.
 import type { Money, TipController, TipPhase } from '@/hooks/read/payments'
 import { BalanceCaption } from './BalanceCaption'
-import { RECEIPT_SHEET, type ReceiptProps } from './receipt'
-import type { ReceiptPeekLead } from './sheets/Receipt'
-import type { ReceiptPeek } from './sheets/ReceiptPeekLead'
+import { RECEIPT_SHEET } from './receipt'
+import { useReceiptPeek, warmReceipt } from './useReceiptPeek'
 import { tipStops } from './tipStops'
 import type { ChosenLine } from './LineEngine'
 import type { BandHold } from './bandHold'
@@ -47,22 +45,12 @@ import { NO_KEY_TIP_SHEET, type NoKeyTipProps } from './noKeyTip'
 import type { IslandArticle } from './readModel'
 import type { TipFirstPaint } from './tipFirstPaint'
 import { amountWithin } from './amountWithin'
-import { saveReturnTop } from './returnLine'
 import { TESTNET_SENTENCE } from './testnet'
 
 /** The arrival after a first publish: loaded only when it is armed. */
 const LiveArrivalSlot = lazyPart(() =>
   import('./LiveArrivalSlot').then((module) => module.LiveArrivalSlot)
 ).Part
-const TipReceipt = lazyPart(() =>
-  preloadSheet(RECEIPT_SHEET)!.then(
-    (module) =>
-      (module as typeof module & { ReceiptPeekLead: typeof ReceiptPeekLead })
-        .ReceiptPeekLead
-  )
-)
-
-/** No first tip on this bar: what every page but the article gets. */
 /** A build with the first-tip path on (NEXT_PUBLIC_FIRST_TIP=passkey): a
  * build constant, so a build with it off drops every use of the kit below. */
 const FIRST_TIP = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
@@ -70,7 +58,7 @@ const FIRST_TIP = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
 const useNoFirstTip = (_signedOut: boolean): FirstTipBar | null => null
 
 /** The sign-in intent builders and store: loaded on a signed-out press. */
-const intents = () => import('./signInIntent')
+const intents = () => import('./signInPress')
 
 /** What a tip that the server accepted was for. */
 export type SentTip = {
@@ -168,8 +156,6 @@ export const KEY_WAIT_MS = 5000
 /** Presses this close together are one. A press just after a sheet or
  * dialog closes is the shell's to hold (its press guard). */
 const PRESS_GUARD_MS = 400
-/** How long the receipt peek stays above the bar. */
-const PEEK_MS = 6000
 
 /**
  * How long "Sent $1" stays before the bar returns to idle (the design's
@@ -495,7 +481,8 @@ export function TipBar({
     // A new tip: the last one's wait and its staying peek are over.
     waited.current = false
     sendingFirstTip.current = false
-    setPeek(null)
+    closePeek()
+    if (line) void warmReceipt()
     void tip.tip(pressPriceUsd === undefined ? undefined : { pressPriceUsd })
   }
   /** A press on the tip button, with the amount the button stated. */
@@ -509,6 +496,7 @@ export function TipBar({
     // A double press is not two tips. (The second tap of a double tap that
     // closed a sheet above the bar is held by the shell's press guard.)
     if (pressed.current && now - pressed.current.at < PRESS_GUARD_MS) return
+    if (passage) void warmReceipt()
     if (!live || !tip.ready || !aligned) {
       // Taken now, for this line and this amount; sent once the controller
       // is ready for this target, and only if it would send the same.
@@ -598,7 +586,12 @@ export function TipBar({
 
   // Report each accepted tip once, with the line captured at the press.
   const reported = useRef<string | null>(null)
-  const [peek, setPeek] = useState<ReceiptPeek | null>(null)
+  const {
+    peek,
+    row: peekRow,
+    show: showPeek,
+    close: closePeek,
+  } = useReceiptPeek(passage, session)
   useEffect(() => {
     if (state.phase !== 'sent' || reported.current === state.requestId) return
     reported.current = state.requestId
@@ -606,25 +599,10 @@ export function TipBar({
       ? (lineOf.current.get(state.requestId) ?? null)
       : (pressed.current?.passage ?? null)
     onSent({ requestId: state.requestId, amount: state.amount, passage: line })
-    // The receipt's code loads now, so it is there by the press.
-    TipReceipt.preload()
-    const receipt = {
-      amount: state.amount,
-      article,
-      line,
-      session,
-      selected: passage,
-      expiresAt:
-        waited.current || sendingFirstTip.current
-          ? Infinity
-          : Date.now() + PEEK_MS,
-    }
-    setPeek(receipt)
-    // The untouched peek expires even if the receipt code failed to load.
-    if (receipt.expiresAt !== Infinity)
-      setTimeout(setPeek, PEEK_MS, (current: ReceiptPeek | null) =>
-        current === receipt ? null : current
-      )
+    showPeek(
+      { amount: state.amount, article, line },
+      waited.current || sendingFirstTip.current
+    )
     waited.current = false
     sendingFirstTip.current = false
     // One report per request id; the callbacks are stable enough.
@@ -640,10 +618,6 @@ export function TipBar({
     const reset = setTimeout(() => latestTip.current.reset(), SENT_HOLD_MS)
     return () => clearTimeout(reset)
   }, [sentRequest])
-  // A receipt for an earlier session cannot stay on this page.
-  useEffect(() => {
-    if (peek && session !== peek.session) setPeek(null)
-  }, [peek, session])
   // The chosen line's row (Keep, the balance): while a peek shows, the
   // dock's first row is the peek's, whatever the tip's phase, so it holds
   // its full time and, once gone, never comes back.
@@ -693,51 +667,17 @@ export function TipBar({
     // The reader at the press: the key step starts only for them.
     const pair = pairNow()
     void intents().then(
-      ({ tipIntent, keepIntent, saveIntent }) => {
-        const ceiling =
-          here ?? offer?.amount ?? firstPaint.offer?.amount ?? null
-        const intentCeiling = ceiling
-          ? {
-              cents: ceiling.cents,
-              display: ceiling.display,
-              short: short(ceiling).display,
-            }
-          : null
-        const tip =
-          kind === 'tip' && intentCeiling
-            ? tipIntent({
-                path: article.href,
-                articleId: article.id,
-                passage: linePassage,
-                // A ceiling, never an order: the public offer, or before
-                // the money layer has loaded, the one the server stated.
-                amount: intentCeiling,
-                writer: article.writer.name,
-              })
-            : null
-        const intent =
-          // Away from the article nothing resumes it: sign in, and tip again.
-          away
-            ? null
-            : kind === 'tip'
-              ? tip
-              : linePassage
-                ? keepIntent({
-                    path: article.href,
-                    articleId: article.id,
-                    passage: linePassage,
-                  })
-                : null
-        const toSignIn = () => {
-          if (unasked) return unasked()
-          if (openSignIn(intent ?? undefined)) return
-          if (intent) {
-            saveIntent(intent)
-            saveReturnTop(article.href)
-          }
-          // The sign-in page is in the app: no page load.
-          router.push(href)
-        }
+      ({ prepareReadSignIn }) => {
+        const { tip, toSignIn } = prepareReadSignIn({
+          kind,
+          article,
+          passage: linePassage,
+          ceiling: here ?? offer?.amount ?? firstPaint.offer?.amount ?? null,
+          short,
+          away,
+          next: unasked ?? (() => router.push(href)),
+          unasked: !!unasked,
+        })
         // A newcomer's tip: the first-tip sheet (a passkey, then this
         // tip), with that path on; else sign-in, as before. Also away from
         // the article (the writer page's dock): the sheet hands the tip to
@@ -1570,15 +1510,25 @@ export function TipBar({
         >
           {balanceCaption}
           {peek ? (
-            <div className="qt-read__peek" data-row="peek">
-              <TipReceipt.Part tip={peek} passage={passage} setPeek={setPeek} />
+            <div ref={peekRow} className="qt-read__peek" data-row="peek">
+              {!peek.receipt.line ? (
+                <>
+                  <span className="qt-read__peek-tick" aria-hidden="true">
+                    <Icon icon={DoneIcon} size={16} />
+                  </span>
+                  <span className="qt-read__peek-words">
+                    You tipped {article.writer.firstName || article.writer.name}
+                  </span>
+                </>
+              ) : peek.Share ? (
+                <peek.Share {...peek.receipt} peek={peek} />
+              ) : null}
               <button
                 type="button"
                 className="qt-read__chip"
                 onClick={() => {
-                  sheetStack.open(RECEIPT_SHEET, peek)
-                  // Acted on: a staying peek goes once its receipt opens.
-                  if (peek.expiresAt === Infinity || peek.held) setPeek(null)
+                  closePeek()
+                  sheetStack.open(RECEIPT_SHEET, peek.receipt)
                 }}
               >
                 Receipt

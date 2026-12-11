@@ -372,6 +372,13 @@
     font-size: var(--qt-text-ui);
     font-weight: var(--qt-weight-ui-strong);
   }
+  .qt-read__peek[data-row='peek'] > .qt-read__chip:last-child {
+    margin-inline-start: auto;
+  }
+  .qt-read__peek-tick {
+    display: inline-flex;
+    color: var(--qt-marker-ink);
+  }
   .qt-read__peek-words {
     flex: 1;
     min-width: 0;

@@ -1,5 +1,4 @@
 import { copyText } from '@/system/clipboard'
-import { showToast } from '@/system/toast'
 
 /** Call this inside the press when the address is ready. WebKit requires
  * a user gesture to open the share sheet or write to the clipboard. */
@@ -9,7 +8,7 @@ export async function shareReceiptLink(
     text?: string
     onRefused?: (method: 'share' | 'copy') => void
   } = {}
-): Promise<'shared' | 'cancelled' | 'refused'> {
+): Promise<'shared' | 'copied' | 'cancelled' | 'refused'> {
   if (typeof navigator === 'undefined') return 'cancelled'
   if (typeof navigator.share === 'function') {
     try {
@@ -23,10 +22,7 @@ export async function shareReceiptLink(
       return 'refused'
     }
   }
-  if (await copyText(url)) {
-    showToast({ tone: 'done', title: 'Link copied' })
-    return 'shared'
-  }
+  if (await copyText(url)) return 'copied'
   options.onRefused?.('copy')
   return 'refused'
 }

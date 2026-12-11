@@ -11,7 +11,10 @@ const lazies = new Map<string, ComponentType<SheetBodyProps<unknown>>>()
 const loaded = new Map<string, Body>()
 
 /** Starts loading a declared sheet's body; safe to call many times. */
-export function preloadSheet(id: string): Promise<{ default: Body }> | null {
+export function preloadSheet(
+  id: string,
+  retryRejectedWarmup = false
+): Promise<{ default: Body }> | null {
   const declaration = declaredSheet(id)
   if (!declaration) return null
   let promise = started.get(id)
@@ -30,6 +33,12 @@ export function preloadSheet(id: string): Promise<{ default: Body }> | null {
     // the sheet that opens tries it once more by itself.
     started.set(id, promise)
   }
+  // A caller offering its own fallback can retry a rejected warm-up
+  // without changing the retry behavior of sheets opened by the shell.
+  if (retryRejectedWarmup)
+    void promise.catch(() => {
+      if (started.get(id) === promise) forgetSheet(id)
+    })
   return promise
 }
 

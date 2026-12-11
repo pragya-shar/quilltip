@@ -3,6 +3,7 @@ import { SHEET_DECLARATIONS, SHEET_PACKAGES } from '@/shell/sheets'
 import { registerSheet } from '@/shell/sheetRegistry'
 import { sheetStack } from '@/shell/sheetStack'
 import { vi } from 'vitest'
+import { forgetSheet, preloadSheet } from '@/shell/sheets/loadSheet'
 
 describe('declared sheets (shell/sheets)', () => {
   it('has one file per package', () => {
@@ -82,5 +83,29 @@ describe('the sheet stack', () => {
       'already registered'
     )
     expect(() => registerSheet('pocket', Other)).toThrow()
+  })
+})
+
+describe('sheet warm-up', () => {
+  it('retries a rejected warm-up only when the caller asks', async () => {
+    const id = 'read-receipt'
+    const module = { default: () => null }
+    const load = vi
+      .spyOn(SHEET_DECLARATIONS[id]!, 'load')
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockResolvedValue(module)
+    try {
+      const first = preloadSheet(id)
+      await expect(first).rejects.toThrow('Unavailable')
+      expect(preloadSheet(id)).toBe(first)
+      await expect(preloadSheet(id, true)).rejects.toThrow('Unavailable')
+      await expect(preloadSheet(id, true)).rejects.toThrow('Unavailable')
+      await expect(preloadSheet(id, true)).resolves.toBe(module)
+      expect(load).toHaveBeenCalledTimes(3)
+    } finally {
+      forgetSheet(id)
+      load.mockRestore()
+    }
   })
 })
