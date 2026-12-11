@@ -49,8 +49,10 @@ export function ToastRegion() {
   // (system/screenKeyboard.ts). A keyboard opens after a field takes focus,
   // so the watch starts at the first focus, or at once when focus is already
   // in the page, from the screen's size then; its code loads only then, not
-  // with the page. A failed load tries again at the next focus.
+  // with the page. A failed load tries again at the next focus. A load that
+  // ends after the region left does nothing.
   useEffect(() => {
+    let live = true
     const start = () => {
       const view = window.visualViewport
       if (!view) return
@@ -60,13 +62,16 @@ export function ToastRegion() {
         height: view.height * view.scale,
       }
       void import('../screenKeyboard').then(
-        (module) => module.watchScreen(seed),
-        () => window.addEventListener('focusin', start, true)
+        (module) => live && module.watchScreen(seed),
+        () => live && window.addEventListener('focusin', start, true)
       )
     }
     window.addEventListener('focusin', start, true)
     if (document.activeElement !== document.body) start()
-    return () => window.removeEventListener('focusin', start, true)
+    return () => {
+      live = false
+      window.removeEventListener('focusin', start, true)
+    }
   }, [])
   const items = useSyncExternalStore(
     toastStore.subscribe,

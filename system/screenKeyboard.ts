@@ -34,9 +34,10 @@
  * width (the visual viewport's width times its scale, which zoom leaves as
  * it is, within SAME_WIDTH). A new width starts the watch again, with the
  * keyboard down (`follow`): a keyboard that stays up through a turn counts
- * again once it closes and opens at the new width. Until then a toast with
- * no room shows where the keyboard may cover it; the other way, a keyboard
- * read as up for good would keep every toast from showing.
+ * again once it closes and opens at the new width. Until the screen has
+ * been taller by more than a keyboard at the new width, `keyboardUp` cannot
+ * tell that the keyboard is down, and says so (null); the toasts then look
+ * at the screen's foot instead (system/toastRoom.ts).
  *
  * Measured in the iOS Simulator (iPhone 18 Pro): a turn, with or without
  * the keyboard, and a close followed by a turn each report the new width
@@ -76,9 +77,14 @@ export function keyboardOpened(tallest: number, now: number) {
   return tallest - now > KEYBOARD_DROP
 }
 
-/** The tallest screen height at one screen width, and whether the last
- * reading put a keyboard up. */
-export type ScreenWatch = { width: number; tallest: number; up: boolean }
+/** The first and the tallest screen height at one screen width, and
+ * whether the last reading put a keyboard up. */
+export type ScreenWatch = {
+  width: number
+  first: number
+  tallest: number
+  up: boolean
+}
 
 /**
  * The watch after one more reading. A new width (the phone turned, a
@@ -92,10 +98,11 @@ export function follow(
   if (watch && Math.abs(now.width - watch.width) <= SAME_WIDTH)
     return {
       width: watch.width,
+      first: watch.first,
       tallest: Math.max(watch.tallest, now.height),
       up: keyboardOpened(watch.tallest, now.height),
     }
-  return { width: now.width, tallest: now.height, up: false }
+  return { width: now.width, first: now.height, tallest: now.height, up: false }
 }
 
 let watch: ScreenWatch | null = null
@@ -139,12 +146,16 @@ export function watchScreen(seed: ScreenSize) {
   starts.forEach((listener) => listener())
 }
 
-/** Whether an on-screen keyboard is up now, on a device that types on
- * one. */
-export function keyboardUp(): boolean {
+/**
+ * Whether an on-screen keyboard is up now, on a device that types on one.
+ * Null when it may be: the first reading at this width may have been taken
+ * with the keyboard up (a turn with it up), and no reading since was
+ * taller by more than a keyboard.
+ */
+export function keyboardUp(): boolean | null {
   const viewport = typeof window === 'undefined' ? null : window.visualViewport
   if (!watch || !viewport || !window.matchMedia(ON_SCREEN_KEYBOARD).matches)
     return false
   read(viewport)
-  return watch.up
+  return watch.up || (keyboardOpened(watch.tallest, watch.first) ? false : null)
 }

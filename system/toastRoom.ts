@@ -6,11 +6,17 @@
  * phone on its side with the keyboard up has a visible strip shorter than
  * one toast), they wait, unseen, until one does, and their time starts
  * again when they show (Toast.tsx). Whether that keyboard is up is read
- * from the screen's height (system/screenKeyboard.ts). When it is not up,
- * or cannot be read (its watch has not started, its code failed to load,
- * the browser has no visual viewport), no room will come by waiting, so
- * the toasts keep their place at the foot, as with a hardware keyboard,
- * even where it is out of view or covers the field.
+ * from the screen's height (system/screenKeyboard.ts). After a turn, until
+ * the screen has been seen without the keyboard at its new width, that
+ * reading cannot say the keyboard is down; then the toasts read the gap
+ * between the foot of the layout and the foot of the visible area, and a
+ * gap of more than a keyboard (KEYBOARD_DROP) counts as a keyboard up
+ * (`footCovered`). Each resize of the visible area places them again, so
+ * they show when it closes. When the keyboard is not up, or cannot be read
+ * (its watch has not started, its code failed to load, the browser has no
+ * visual viewport, the pointer is not coarse), no room will come by
+ * waiting, so the toasts keep their place at the foot, as with a hardware
+ * keyboard, even where it is out of view or covers the field.
  *
  * While any toast is up, the toast region carries `data-place="top"` or
  * `data-waiting` (overlay.css; waiting toasts stay in their live regions,
@@ -18,7 +24,7 @@
  * its time while they wait.
  */
 
-import { keyboardUp, whenWatching } from './screenKeyboard'
+import { KEYBOARD_DROP, keyboardUp, whenWatching } from './screenKeyboard'
 
 type Span = { top: number; bottom: number }
 
@@ -31,6 +37,23 @@ type Span = { top: number; bottom: number }
  */
 export function pinchZoomed(visibleWidth: number, layoutWidth: number) {
   return visibleWidth < layoutWidth - 1
+}
+
+/**
+ * Whether the visible area ends more than a keyboard (in points) above the
+ * foot of the layout, which an on-screen keyboard does. Not when the two
+ * are not as wide: a pinch zoom moves the visible area, and its readings
+ * mix frames (system/screenKeyboard.ts). Pure.
+ */
+export function footCovered(
+  layout: { width: number; height: number },
+  visible: { width: number; height: number; offsetTop: number; scale: number }
+) {
+  return (
+    Math.abs(visible.width - layout.width) <= 1 &&
+    (layout.height - visible.offsetTop - visible.height) * visible.scale >
+      KEYBOARD_DROP
+  )
 }
 
 export type ToastPlace = 'foot' | 'top' | 'wait'
@@ -143,7 +166,15 @@ function place(region: HTMLElement): boolean {
       bottom: viewport.offsetTop + viewport.height,
     },
     focus,
-    focus !== null && keyboardUp()
+    focus !== null &&
+      (keyboardUp() ??
+        footCovered(
+          {
+            width: document.documentElement.clientWidth,
+            height: document.documentElement.clientHeight,
+          },
+          viewport
+        ))
   )
   if (where !== 'top') region.removeAttribute('data-place')
   if (where === 'wait') region.setAttribute('data-waiting', '')

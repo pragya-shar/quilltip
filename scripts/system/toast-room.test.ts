@@ -1,6 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it } from 'vitest'
-import { pinchZoomed, toastPlace, typingAt } from '@/system/toastRoom'
+import {
+  footCovered,
+  pinchZoomed,
+  toastPlace,
+  typingAt,
+} from '@/system/toastRoom'
 
 // A phone upright: the visible area is 0..796; the toasts are 72 px tall,
 // at the foot (top edge 600) or at the top (top edge 12).
@@ -115,5 +120,48 @@ describe('where the reader is typing', () => {
     document.body.innerHTML = '<input type="checkbox">'
     document.querySelector('input')!.focus()
     expect(typingAt(null)).toBeNull()
+  })
+})
+
+// Measured in the iOS Simulator (iPhone 18 Pro), in CSS px: on its side the
+// layout is 874 by 292; with the keyboard up the visible area is 874 wide,
+// -32 tall, 115 down. Upright the layout is 402 by 714; with the keyboard
+// up the visible area is 384 tall.
+describe('whether a keyboard covers the foot of the screen', () => {
+  const side = { width: 874, height: 292 }
+  const view = (height: number, offsetTop = 0, width = 874, scale = 1) => ({
+    width,
+    height,
+    offsetTop,
+    scale,
+  })
+
+  it('is so when the visible area ends more than a keyboard above the foot', () => {
+    expect(footCovered(side, view(-32, 115))).toBe(true)
+    expect(footCovered({ width: 402, height: 714 }, view(384, 0, 402))).toBe(
+      true
+    )
+  })
+
+  it('is not so with no keyboard, or a gap of a keyboard or less', () => {
+    expect(footCovered(side, view(292))).toBe(false)
+    expect(footCovered(side, view(132))).toBe(false)
+    expect(footCovered(side, view(131))).toBe(true)
+  })
+
+  it('counts the gap in points: 120 CSS px at 150 percent is 180 pt', () => {
+    expect(
+      footCovered({ width: 268, height: 476 }, view(356, 0, 268, 1.5))
+    ).toBe(true)
+    expect(
+      footCovered({ width: 268, height: 476 }, view(370, 0, 268, 1.5))
+    ).toBe(false)
+  })
+
+  it('is not so while the visible area and the layout are not as wide', () => {
+    // A pinch springing back: the visible area is wider than the layout.
+    expect(footCovered(side, view(-32, 115, 876))).toBe(false)
+    expect(footCovered(side, view(-32, 115, 872))).toBe(false)
+    expect(footCovered(side, view(-32, 115, 875))).toBe(true)
   })
 })

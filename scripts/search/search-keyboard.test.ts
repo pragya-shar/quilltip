@@ -123,6 +123,7 @@ describe('following the screen through a turn of the phone', () => {
     // On its side the bars alone move it by less than a keyboard.
     expect(readings([upright(836), side(402), side(293)])).toEqual({
       width: 874,
+      first: 402,
       tallest: 402,
       up: false,
     })
@@ -133,10 +134,11 @@ describe('following the screen through a turn of the phone', () => {
   })
 
   it('starts again with the keyboard down when the phone turns with it up', () => {
-    // Read as down for the rest of the turn: one toast may show where the
-    // keyboard covers it. Read as up, every toast would wait for good.
+    // Read as down, and the first height at the new width kept: the toasts
+    // do not trust "down" until the screen is taller by a keyboard
+    // (system/toastRoom.ts). Read as up, every toast would wait for good.
     const turned = readings([upright(714), upright(384), side(110)])
-    expect(turned).toEqual({ width: 874, tallest: 110, up: false })
+    expect(turned).toEqual({ width: 874, first: 110, tallest: 110, up: false })
     // The keyboard closes on its side, then opens again: seen.
     expect(
       readings([upright(714), upright(384), side(110), side(402), side(110)]).up
@@ -145,6 +147,7 @@ describe('following the screen through a turn of the phone', () => {
     // closes and opens.
     expect(follow(turned, upright(384))).toEqual({
       width: 402,
+      first: 384,
       tallest: 384,
       up: false,
     })

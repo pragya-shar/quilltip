@@ -57,10 +57,25 @@ describe('the screen watch, started at the first focus', () => {
   it('sees a keyboard that opens after it started, and that it closed', async () => {
     const { keyboardUp, watchScreen } = await fresh()
     watchScreen({ width: 402, height: 714 })
-    expect(keyboardUp()).toBe(false)
+    // Its first reading may have had a keyboard up: not known.
+    expect(keyboardUp()).toBe(null)
     setView(402, 384)
     view.dispatchEvent(new Event('resize'))
     expect(keyboardUp()).toBe(true)
+    setView(402, 714)
+    view.dispatchEvent(new Event('resize'))
+    expect(keyboardUp()).not.toBe(true)
+  })
+
+  it('knows the keyboard is down once the screen was taller by one at this width', async () => {
+    const { keyboardUp, watchScreen } = await fresh()
+    setView(402, 384)
+    watchScreen({ width: 402, height: 384 })
+    expect(keyboardUp()).toBe(null)
+    // Taller by 160 pt: not yet a keyboard's height.
+    setView(402, 544)
+    view.dispatchEvent(new Event('resize'))
+    expect(keyboardUp()).toBe(null)
     setView(402, 714)
     view.dispatchEvent(new Event('resize'))
     expect(keyboardUp()).toBe(false)
@@ -70,7 +85,7 @@ describe('the screen watch, started at the first focus', () => {
     const { keyboardUp, watchScreen } = await fresh()
     setView(874, 402)
     watchScreen({ width: 402, height: 714 })
-    expect(keyboardUp()).toBe(false)
+    expect(keyboardUp()).not.toBe(true)
   })
 
   it('starts again with the keyboard down when the phone turns with it up', async () => {
@@ -81,10 +96,12 @@ describe('the screen watch, started at the first focus', () => {
     expect(keyboardUp()).toBe(true)
     setView(874, 110)
     view.dispatchEvent(new Event('resize'))
-    expect(keyboardUp()).toBe(false)
+    // Not read as up, and not known to be down (system/toastRoom.ts).
+    expect(keyboardUp()).toBe(null)
     // It closes and opens again on its side: seen.
     setView(874, 402)
     view.dispatchEvent(new Event('resize'))
+    expect(keyboardUp()).toBe(false)
     setView(874, 110)
     expect(keyboardUp()).toBe(true)
   })

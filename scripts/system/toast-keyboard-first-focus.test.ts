@@ -185,4 +185,53 @@ describe('starting the watch', () => {
     await settle()
     expect(watchScreen).toHaveBeenCalledTimes(1)
   })
+
+  it('does nothing when its code loads after the region left', async () => {
+    mockWatch()
+    await mountRegion()
+    field().focus()
+    act(() => root?.unmount())
+    root = null
+    await settle()
+    expect(watchScreen).not.toHaveBeenCalled()
+  })
+
+  it('does not try again after the region left while its code failed to load', async () => {
+    mockWatch(true)
+    await mountRegion()
+    field().focus()
+    act(() => root?.unmount())
+    root = null
+    await settle()
+    field().focus()
+    await settle()
+    expect(attempts).toBe(1)
+  })
+})
+
+describe('a browser with no visual viewport', () => {
+  it('takes focus with no error, and keeps the toasts at the foot', async () => {
+    vi.stubGlobal('visualViewport', undefined)
+    const errors: unknown[] = []
+    const onError = (event: ErrorEvent) => errors.push(event.error)
+    window.addEventListener('error', onError)
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      // Focus before the region mounts, and after.
+      field().focus()
+      await mountRegion()
+      field().focus()
+      await settle()
+      const { watchToastRoom, toastRoom } = await import('@/system/toastRoom')
+      const stop = watchToastRoom(toastRegion())
+      await settle()
+      expect(toastRoom.waiting()).toBe(false)
+      stop()
+      expect(errors).toEqual([])
+      expect(logged).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('error', onError)
+      logged.mockRestore()
+    }
+  })
 })
