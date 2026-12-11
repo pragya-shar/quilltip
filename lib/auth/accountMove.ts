@@ -7,7 +7,8 @@
  * editor's "Leave page?"), the page stays signed out here and asks again
  * when it is next focused or shown. Only the account part of the token's
  * subject (`<userId>|<sessionId>`) counts: a refresh, or a new session of
- * the same account, passes.
+ * the same account, passes, and a new session reaches the connection at
+ * once.
  */
 import type { GatedConvexClient } from './gatedClient'
 
@@ -95,12 +96,23 @@ export function admit(token: string, gate: Gate): string | null {
   return token
 }
 
-/** The page saw the stored token change: a move to another account makes
- * the connection fetch again through `admit`, which holds it back. */
+/** The session a token names (`<userId>|<sessionId>`), or null. */
+function tokenSession(token: string | null): string | null {
+  try {
+    const payload = token!.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/')
+    return (JSON.parse(atob(payload)) as { sub: string }).sub || null
+  } catch {
+    return null
+  }
+}
+
+/** The page saw the stored token change to another session than the
+ * connection holds: the connection fetches again through `admit`, which
+ * holds back another account and passes a new session of the same one. A
+ * refresh keeps the session and is left to the client's own schedule. */
 export function observe(token: string, gate: Gate) {
-  if (
-    !gate.moved &&
-    movedAccount(tokenAccount(gate.handed), tokenAccount(token))
-  )
-    gate.recheck()
+  if (gate.moved || gate.handed === null) return
+  if (movedAccount(tokenAccount(gate.handed), tokenAccount(token)))
+    gate.recheck(true)
+  else if (tokenSession(gate.handed) !== tokenSession(token)) gate.recheck()
 }

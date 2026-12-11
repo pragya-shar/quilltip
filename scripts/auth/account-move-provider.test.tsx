@@ -14,9 +14,11 @@ const gate = vi.hoisted(() => ({
   handed: null as string | null,
   moved: false,
   rechecks: 0,
+  drops: 0,
   forgets: 0,
-  recheck() {
+  recheck(drop = false) {
     gate.rechecks++
+    if (drop) gate.drops++
   },
   forget() {
     gate.forgets++
@@ -137,6 +139,30 @@ describe('the token the client hands its connection', () => {
   })
 })
 
+describe('a fetch again for another account', () => {
+  it('ends the connection’s session before the fetch, so no paused clear is lost', async () => {
+    const c = await client()
+    const { stored } = connect(c)
+    const order: string[] = []
+    const clear = c.clearAuth.bind(c)
+    c.clearAuth = () => {
+      order.push('clear')
+      clear()
+    }
+    stored.token = token('x|s1')
+    c.recheck()
+    await vi.waitFor(() => expect(c.handed).toBe(token('x|s1')))
+    expect(order).toEqual([])
+    stored.token = token('y|s2')
+    c.recheck(true)
+    order.push('fetch')
+    expect(order).toEqual(['clear', 'fetch'])
+    await vi.waitFor(() => expect(c.moved).toBe(true))
+    c.forget()
+    c.close()
+  })
+})
+
 describe('a reload the reader refused', () => {
   it('the page stays signed out here and asks again when it is next focused or shown', async () => {
     const { admit } = await import('@/lib/auth/accountMove')
@@ -165,7 +191,13 @@ describe('the provider, as the stored token changes under a live page', () => {
     ;(
       globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
     ).IS_REACT_ACT_ENVIRONMENT = true
-    Object.assign(gate, { handed: null, moved: false, rechecks: 0, forgets: 0 })
+    Object.assign(gate, {
+      handed: null,
+      moved: false,
+      rechecks: 0,
+      drops: 0,
+      forgets: 0,
+    })
     host = document.createElement('div')
     document.body.append(host)
     root = createRoot(host)
@@ -187,18 +219,35 @@ describe('the provider, as the stored token changes under a live page', () => {
         root.render(createElement(AuthSessionProvider, null, 'page'))
       )
       await act(() => new Promise((done) => setTimeout(done, 0)))
-      if (next !== null && gate.rechecks === 0) gate.handed = next
+      // The connection takes a token of the account it holds, or a first.
+      const held = gate.handed?.split('.')[1]
+      const holds = held
+        ? (JSON.parse(atob(held)) as { sub: string }).sub.split('|')[0]
+        : null
+      const names = next?.split('.')[1]
+      const account = names
+        ? (JSON.parse(atob(names)) as { sub: string }).sub.split('|')[0]
+        : null
+      if (next !== null && (holds === null || holds === account))
+        gate.handed = next
     }
   }
 
-  it('to another account with no sign-out between: the connection fetches again through the check', async () => {
+  it('to another account with no sign-out between: the connection ends its session, then fetches again through the check', async () => {
     await run([token('x|s1'), token('y|s2')])
     expect(gate.rechecks).toBe(1)
+    expect(gate.drops).toBe(1)
   })
 
-  it('a refresh, or a new session of the same account: no new fetch', async () => {
-    await run([token('x|s1'), token('x|s1'), token('x|s2'), token('x|s3')])
+  it('a refresh: no new fetch', async () => {
+    await run([token('x|s1'), `${token('x|s1')}2`, token('x|s1')])
     expect(gate.rechecks).toBe(0)
+  })
+
+  it('a new session of the same account: the connection fetches it at once', async () => {
+    await run([token('x|s1'), token('x|s2'), token('x|s3')])
+    expect(gate.rechecks).toBe(2)
+    expect(gate.drops).toBe(0)
   })
 
   it('a sign-out: the next account starts afresh', async () => {

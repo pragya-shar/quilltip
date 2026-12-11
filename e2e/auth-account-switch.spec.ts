@@ -1,8 +1,9 @@
 /**
  * One browser, two accounts: a sign-in over a held session, and a session
  * token that moves to another account under a live page. The app signs
- * the held session out first and reloads a page when the account changes
- * without an intervening sign-out.
+ * the held session out first. A token for another account with no sign-out
+ * between never reaches a page's connection: the connection holds no
+ * session, and the page asks to load again onto the new account.
  *
  * The account a page acts as is read where the server reads it: the last
  * `Authenticate` the page's own connection sent (a user's token, or none).
@@ -50,6 +51,16 @@ const accountOf = (token: string | null | undefined): string | null =>
           Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8')
         ) as { sub: string }
       ).sub.split('|')[0] ?? null)
+    : null
+
+/** A session token's whole subject: `<user>|<session>`. */
+const subjectOf = (token: string | null | undefined): string | null =>
+  token
+    ? (
+        JSON.parse(
+          Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8')
+        ) as { sub: string }
+      ).sub
     : null
 
 type Tokens = { token: string; refreshToken: string }
@@ -140,6 +151,8 @@ async function linkWallet(account: {
  */
 type Wire = {
   account: () => string | null | undefined
+  /** The full subject (`<user>|<session>`) the connection last sent. */
+  subject: () => string | null | undefined
   log: string[]
   /** What the server sent the page, each with the length of `log` then. */
   received: { at: number; message: string }[]
@@ -152,14 +165,20 @@ type Wire = {
 async function watchWire(page: Page): Promise<Wire> {
   const log: string[] = []
   const received: { at: number; message: string }[] = []
-  let newest: { server: WebSocketRoute; account?: string | null } | null = null
+  let newest: {
+    server: WebSocketRoute
+    account?: string | null
+    subject?: string | null
+  } | null = null
   const answers = new Map<number, (answer: { success: boolean }) => void>()
   let requestId = 1_000_000
   await page.routeWebSocket(/\/api\/[^/]+\/sync/, (ws) => {
     const server = ws.connectToServer()
-    const socket: { server: WebSocketRoute; account?: string | null } = {
-      server,
-    }
+    const socket: {
+      server: WebSocketRoute
+      account?: string | null
+      subject?: string | null
+    } = { server }
     newest = socket
     log.push('socket')
     ws.onMessage((message) => {
@@ -173,6 +192,8 @@ async function watchWire(page: Page): Promise<Wire> {
         if (sent.type === 'Authenticate') {
           socket.account =
             sent.tokenType === 'User' ? accountOf(sent.value) : null
+          socket.subject =
+            sent.tokenType === 'User' ? subjectOf(sent.value) : null
           log.push(`authenticate ${socket.account ?? 'none'}`)
         } else if (sent.type === 'Action' || sent.type === 'Mutation') {
           log.push(`${sent.type.toLowerCase()} ${sent.udfPath}`)
@@ -203,6 +224,7 @@ async function watchWire(page: Page): Promise<Wire> {
     log,
     received,
     account: () => newest?.account,
+    subject: () => newest?.subject,
     write: (udfPath, args) =>
       new Promise((resolve) => {
         const id = requestId++
@@ -401,7 +423,7 @@ test('two pages: a sign-in as Y on a page opened signed out, after the other pag
   expect(underX.filter((title) => title.endsWith(stamp))).toEqual([])
 })
 
-test('a session token that moves to another account under a live page reloads it once, onto that account', async ({
+test('a session token that moves to another account under a live page: the connection never takes it, and the page loads once, onto that account', async ({
   page,
   context,
 }) => {
@@ -419,15 +441,130 @@ test('a session token that moves to another account under a live page reloads it
   // Another tab stores Y's session over X's, with no sign-out between.
   const ySession = await sessionOf(Y)
   const y = accountOf(ySession.token)
+  const from = wire.log.length
   await storeFromAnotherPage(context, ySession)
 
   await expect.poll(() => wire.account(), { timeout: 15_000 }).toBe(y)
   expect(await sameLoad(page)).toBe(false)
+  // The page's first connection never sent Y's token: Y arrived only on
+  // the connection of the new load.
+  const sent = wire.log.slice(from)
+  const reloaded = sent.indexOf('socket')
+  expect(reloaded, sent.join(', ')).toBeGreaterThanOrEqual(0)
+  expect(sent.slice(0, reloaded), sent.join(', ')).not.toContain(
+    `authenticate ${y}`
+  )
   // Once: still one load a while later.
   await page.waitForTimeout(3_000)
   expect(loads).toBe(1)
   expect(wire.account()).toBe(y)
   await expect(page.getByRole('main').getByText('Ready to tip')).toBeVisible()
+})
+
+test('a token for another account under the editor, its reload refused: the page holds no session, says so, and a save and a publish on it land under neither account', async ({
+  page,
+  context,
+}) => {
+  const X = await newAccount()
+  const Y = await newAccount()
+  const wire = await watchWire(page)
+  await page.goto('/signin?returnTo=%2Fwrite%2Fnew')
+  await signInWithForm(page, X)
+  await page.waitForURL(
+    (url) =>
+      /^\/write\/[^/]+$/.test(url.pathname) && !url.pathname.endsWith('/new')
+  )
+  const stamp = randomBytes(4).toString('hex')
+  await page.getByLabel('Title').fill(`Kept ${stamp}`)
+  await page.getByRole('textbox', { name: 'Article' }).click()
+  await page.keyboard.type('Words written as X.')
+  await expect(page.locator('.qt-write__status-text')).toHaveText('Saved', {
+    timeout: 15_000,
+  })
+  const x = await storedAccount(page)
+  await expect.poll(() => wire.account(), { timeout: 15_000 }).toBe(x)
+  // The editor's "Leave page?", as it stands while words are unsent; the
+  // reader answers Stay.
+  await page.evaluate(() =>
+    window.addEventListener('beforeunload', (event) => {
+      event.preventDefault()
+      event.returnValue = ''
+    })
+  )
+  let asked = 0
+  let stay = true
+  page.on('dialog', (dialog) => {
+    if (dialog.type() !== 'beforeunload') return void dialog.dismiss()
+    asked += 1
+    void (stay ? dialog.dismiss() : dialog.accept())
+  })
+  await markPage(page)
+  const from = wire.log.length
+
+  // Another tab stores Y's session over X's, with no sign-out between.
+  const ySession = await sessionOf(Y)
+  const y = accountOf(ySession.token)
+  await storeFromAnotherPage(context, ySession)
+
+  // The page asked to load again; the reader stayed. Its connection holds
+  // no session.
+  await expect.poll(() => asked, { timeout: 15_000 }).toBeGreaterThanOrEqual(1)
+  await expect
+    .poll(() => wire.account(), {
+      timeout: 15_000,
+      message: `x ${x}, y ${y}: ${wire.log.slice(from).join(', ')}`,
+    })
+    .toBe(null)
+  expect(await sameLoad(page)).toBe(true)
+
+  // The editor says so, with the words kept on this device, and offers no
+  // save or publish.
+  const main = page.getByRole('main')
+  await expect(main.getByText('You are signed out')).toBeVisible()
+  await expect(main.getByText('Your words are kept.')).toBeVisible()
+  await expect(page.getByLabel('Title')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Publish' })).toHaveCount(0)
+  // A save and a publish sent through the page's own connection: refused.
+  const asX = new ConvexHttpClient(CONVEX_URL!)
+  asX.setAuth((await sessionOf(X)).token)
+  const drafts = (await asX.query(api.articles.getUserDrafts, {})) as {
+    _id: string
+    title: string
+  }[]
+  const id = drafts.find((d) => d.title === `Kept ${stamp}`)!._id
+  const save = await wire.write('articles:updateArticle', {
+    id,
+    title: `Moved ${stamp}`,
+  })
+  const publish = await wire.write('articles:publishArticle', { id })
+  expect([save.success, publish.success]).toEqual([false, false])
+
+  // Nothing went out as X or as Y on this load.
+  const sent = wire.log.slice(from)
+  expect(sent, sent.join(', ')).not.toContain('socket')
+  expect(sent, sent.join(', ')).not.toContain(`authenticate ${x}`)
+  expect(sent, sent.join(', ')).not.toContain(`authenticate ${y}`)
+  expect(await sameLoad(page)).toBe(true)
+  // X's draft on the server is as it was; Y has nothing of it.
+  const article = (await asX.query(api.articles.getArticleById, {
+    id: id as never,
+  })) as { title: string; published: boolean } | null
+  expect(article).toMatchObject({ title: `Kept ${stamp}`, published: false })
+  const yTitles = await draftTitles(await sessionOf(Y))
+  expect(yTitles.filter((title) => title.includes(stamp))).toEqual([])
+
+  // Shown again, the page asks again; this time the reader leaves, and the
+  // page loads onto Y.
+  const before = asked
+  stay = false
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect.poll(() => asked, { timeout: 15_000 }).toBeGreaterThan(before)
+  await expect
+    .poll(() => sameLoad(page).catch(() => true), {
+      timeout: 15_000,
+    })
+    .toBe(false)
+  await expect.poll(() => wire.account(), { timeout: 15_000 }).toBe(y)
 })
 
 test('a refresh, or a new session of the same account, under a live page: no reload and no signed-out moment', async ({
@@ -477,8 +614,13 @@ test('a refresh, or a new session of the same account, under a live page: no rel
   await storeFromAnotherPage(context, refreshed.tokens!)
   // A new session of the same account, signed in by another tab.
   await page.waitForTimeout(1_000)
-  await storeFromAnotherPage(context, await sessionOf(X))
-  await page.waitForTimeout(3_000)
+  const replacement = await sessionOf(X)
+  await storeFromAnotherPage(context, replacement)
+  // The connection takes the new session, on the same connection.
+  await expect
+    .poll(() => wire.subject(), { timeout: 15_000 })
+    .toBe(subjectOf(replacement.token))
+  await page.waitForTimeout(2_000)
 
   expect(await sameLoad(page)).toBe(true)
   expect(
@@ -498,15 +640,11 @@ test('a refresh, or a new session of the same account, under a live page: no rel
       )
     ),
   })
-  // What the connection did with the new tokens of the same account (the
-  // measurement the fix rests on): recorded, not asserted.
-  test.info().annotations.push({
-    type: 'same-account tokens on the connection',
-    description: sent.join(', ') || 'nothing sent',
-  })
+  expect(sent, sent.join(', ')).not.toContain('socket')
+  expect(wire.subject()).toBe(subjectOf(replacement.token))
 })
 
-test('verifying a reset code while signed in ends the held session before checking the code', async ({
+test('asking for a reset code while signed in ends the held session first, and the screen says so', async ({
   page,
 }) => {
   const Y = await newAccount()
@@ -523,17 +661,13 @@ test('verifying a reset code while signed in ends the held session before checki
   await page.goto('/signin/reset')
   await expect.poll(() => wire.account(), { timeout: 15_000 }).toBe(x)
   await page.getByLabel('Email', { exact: true }).fill(Y.email)
-  await page.getByRole('button', { name: 'Send a code' }).click()
-  // The code goes by email, which a local backend does not send (the page
-  // says so): a code that is not one sent stands in, entered through
-  // "Have a code?". The order before it is the same.
-  await page.getByRole('button', { name: 'Enter it' }).click()
-  await page.getByLabel('Email', { exact: true }).fill(Y.email)
-  await page.getByLabel('Code from the email').fill('00000000')
-  await page.getByLabel('New password').fill('a new passphrase for this run')
   const from = wire.log.length
-  await page.getByRole('button', { name: 'Change password' }).click()
-  await expect(page.getByText('That code didn’t work.')).toBeVisible()
+  await page.getByRole('button', { name: 'Send a code' }).click()
+  // Sent or not (a local backend sends no email), the screen says this
+  // browser is signed out now.
+  await expect(
+    page.getByText('You are signed out here.', { exact: false })
+  ).toBeVisible({ timeout: 15_000 })
 
   const sent = wire.log.slice(from)
   const order = [
@@ -564,4 +698,15 @@ test('verifying a reset code while signed in ends the held session before checki
       () => null
     )
   expect(renewed).toBeNull()
+
+  // A code checked afterwards goes out on no session.
+  await page.getByRole('button', { name: 'Enter it' }).click()
+  await page.getByLabel('Email', { exact: true }).fill(Y.email)
+  await page.getByLabel('Code from the email').fill('00000000')
+  await page.getByLabel('New password').fill('a new passphrase for this run')
+  const check = wire.log.length
+  await page.getByRole('button', { name: 'Change password' }).click()
+  await expect(page.getByText('That code didn’t work.')).toBeVisible()
+  expect(wire.log.slice(check)).not.toContain('action auth:signOut')
+  expect(wire.account()).toBeNull()
 })

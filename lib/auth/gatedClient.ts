@@ -23,6 +23,7 @@ type AuthConfig = Parameters<ConvexReactClient['setAuth']>
  * - `recheck` makes the connection fetch again through the check as soon as
  *   the page sees the stored token move (components/providers/AuthSessionProvider.tsx),
  *   with the same callbacks the provider gave, so its state stays in step.
+ *   For another account it ends the connection's session first.
  * The comparison loads with the first session, so a signed-out page carries
  * none of it.
  */
@@ -48,9 +49,16 @@ export class GatedConvexClient extends ConvexReactClient {
     )
   }
 
-  /** Fetches the token again through the check. */
-  recheck() {
-    if (this.config) this.setAuth(...this.config)
+  /**
+   * Fetches the token again through the check. `drop`: the stored token
+   * names another account, so the connection's session ends first. The
+   * fetch pauses the connection, and a clear made while it is paused never
+   * reaches the server, which would go on acting as the earlier account.
+   */
+  recheck(drop = false) {
+    if (!this.config) return
+    if (drop) this.clearAuth()
+    this.setAuth(...this.config)
   }
 
   /** The page is signed out: the next account starts afresh. */
