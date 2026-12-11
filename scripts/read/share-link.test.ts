@@ -24,7 +24,7 @@ test('copies the address when system share is unavailable', async () => {
   vi.stubGlobal('navigator', {})
   vi.mocked(copyText).mockResolvedValue(true)
   await expect(shareReceiptLink(url)).resolves.toBe('copied')
-  expect(copyText).toHaveBeenCalledWith(url)
+  expect(copyText).toHaveBeenCalledWith(url, undefined)
 })
 
 test('reports a refused copy separately from a successful one', async () => {
@@ -32,7 +32,7 @@ test('reports a refused copy separately from a successful one', async () => {
   vi.mocked(copyText).mockResolvedValue(false)
   const onRefused = vi.fn()
   await expect(shareReceiptLink(url, { onRefused })).resolves.toBe('refused')
-  expect(copyText).toHaveBeenCalledWith(url)
+  expect(copyText).toHaveBeenCalledWith(url, undefined)
   expect(onRefused).toHaveBeenCalledExactlyOnceWith('copy')
 })
 

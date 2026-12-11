@@ -5,9 +5,13 @@
  * It tries the Clipboard API first, then a selected, off-screen text area
  * with `execCommand('copy')`, which old browsers and some private windows
  * still allow. It returns false when neither copied, so the caller can show
- * the text for a copy by hand. It never throws.
+ * the text for a copy by hand.
+ * `canUseSelection` lets a caller drop the fallback when its attempt ends.
  */
-export async function copyText(text: string): Promise<boolean> {
+export async function copyText(
+  text: string,
+  canUseSelection?: () => boolean
+): Promise<boolean> {
   try {
     if (navigator.clipboard && window.isSecureContext) {
       await navigator.clipboard.writeText(text)
@@ -16,7 +20,7 @@ export async function copyText(text: string): Promise<boolean> {
   } catch {
     // Refused (no permission, not focused): try the selection below.
   }
-  return copyBySelection(text)
+  return (canUseSelection?.() ?? true) && copyBySelection(text)
 }
 
 function copyBySelection(text: string): boolean {

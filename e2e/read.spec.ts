@@ -789,13 +789,23 @@ async function stubReceiptShare(
     hold?: boolean
     copy?: boolean
     holdOnce?: boolean
+    rejectCopy?: boolean
   }
 ) {
   await page.addInitScript(
-    ({ expired, cancel, refuseOnce, hold, copy, holdOnce }) => {
+    ({ expired, cancel, refuseOnce, hold, copy, holdOnce, rejectCopy }) => {
       const calls: ReceiptShareCall[] = []
       let copies = 0
       Object.assign(window, { receiptShareCalls: calls })
+      if (rejectCopy) {
+        Object.assign(window, { copyBySelection: false })
+        Object.defineProperty(document, 'execCommand', {
+          value: () => {
+            Object.assign(window, { copyBySelection: true })
+            return false
+          },
+        })
+      }
       // Model a browser where a delayed answer loses the original gesture.
       let duringPress = false
       document.addEventListener(
@@ -816,8 +826,13 @@ async function stubReceiptShare(
               Object.assign(window, { copiedTipAddress: url })
               copies++
               if (hold || (holdOnce && copies === 1))
-                await new Promise<void>((resolve) => {
-                  Object.assign(window, { dismissNativeShare: resolve })
+                await new Promise<void>((resolve, reject) => {
+                  Object.assign(window, {
+                    dismissNativeShare: rejectCopy
+                      ? () =>
+                          reject(new DOMException('Refused', 'NotAllowedError'))
+                      : resolve,
+                  })
                 })
             },
           },
@@ -1042,13 +1057,16 @@ test('opening Receipt ends a pending share without late feedback or focus change
   await expect(page.getByRole('main')).toBeFocused()
 })
 
-for (const copy of [false, true]) {
-  const method = copy ? 'clipboard' : 'system share'
+for (const { copy, rejectCopy, method } of [
+  { copy: false, rejectCopy: false, method: 'system share' },
+  { copy: true, rejectCopy: false, method: 'clipboard' },
+  { copy: true, rejectCopy: true, method: 'clipboard that later refuses' },
+]) {
   test(`an unresolved ${method} ends at the deadline and ignores a late result`, async ({
     page,
   }) => {
     await page.clock.install()
-    await stubReceiptShare(page, { hold: true, copy })
+    await stubReceiptShare(page, { hold: true, copy, rejectCopy })
     const peek = await tippedLinePeek(page)
     const share = peek.getByRole('button', { name: 'Share this line' })
     await share.focus()
@@ -1071,6 +1089,13 @@ for (const copy of [false, true]) {
     )
     await expect(page.getByRole('main')).toBeFocused()
     expect(await shareRows(page)).toHaveLength(1)
+    if (rejectCopy)
+      expect(
+        await page.evaluate(
+          () =>
+            (window as Window & { copyBySelection?: boolean }).copyBySelection
+        )
+      ).toBe(false)
   })
 }
 

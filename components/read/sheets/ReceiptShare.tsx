@@ -78,6 +78,7 @@ export function ReceiptShare({
     let copyRefused = false
     const result = await shareReceiptLink(url, {
       text: line ? shareLineText(line.text, article.writer.name) : undefined,
+      canUseSelection: () => inTime(attempt),
       onRefused: (method) => {
         copyRefused = method === 'copy'
       },

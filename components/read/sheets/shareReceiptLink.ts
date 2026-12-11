@@ -7,6 +7,7 @@ export async function shareReceiptLink(
   options: {
     text?: string
     onRefused?: (method: 'share' | 'copy') => void
+    canUseSelection?: () => boolean
   } = {}
 ): Promise<'shared' | 'copied' | 'cancelled' | 'refused'> {
   if (typeof navigator === 'undefined') return 'cancelled'
@@ -22,7 +23,7 @@ export async function shareReceiptLink(
       return 'refused'
     }
   }
-  if (await copyText(url)) return 'copied'
+  if (await copyText(url, options.canUseSelection)) return 'copied'
   options.onRefused?.('copy')
   return 'refused'
 }
