@@ -625,9 +625,8 @@ export function TipBar({
     setPeek(receipt)
     // The untouched peek expires even if the receipt code failed to load.
     if (receipt.expiresAt !== Infinity)
-      setTimeout(
-        () => setPeek((current) => (current === receipt ? null : current)),
-        PEEK_MS
+      setTimeout(setPeek, PEEK_MS, (current: ReceiptPeek | null) =>
+        current === receipt ? null : current
       )
     waited.current = false
     sendingFirstTip.current = false
@@ -1393,11 +1392,10 @@ export function TipBar({
   }, [paused, pauseWords])
   // An accepted tip is said once in the same region: "Sent $1. You tipped
   // Tomás." (the button's own status may be out of view or not focused).
-  const sentId = state.phase === 'sent' ? state.requestId : null
   useEffect(() => {
     // Sent has given way: its words go, so the next accepted tip (the same
     // words, the same amount) changes the region again and is said.
-    if (!sentId || state.phase !== 'sent') {
+    if (state.phase !== 'sent') {
       // A press here that was not sent is still not sent: its words return.
       setSaid((now) =>
         now.startsWith('Sent ') ? (early.missed ? MISSED_SAID : '') : now
@@ -1407,7 +1405,7 @@ export function TipBar({
     setSaid(live?.sent?.(state.amount, article.writer.firstName) ?? '')
     // Once per accepted tip.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sentId])
+  }, [sentRequest])
 
   // A first tip under way: no balance figure until its tip is accepted
   // (the practice money arrives before the tip does).
@@ -1493,6 +1491,9 @@ export function TipBar({
   // without it.
   const dockNote = note ?? (away ? TESTNET_SENTENCE : null)
   const available = reading.available
+  const balanceCaption = showsMoney ? (
+    <BalanceCaption available={available} compact={lineRow} />
+  ) : null
 
   return (
     // The shell's dock: it reports its height, so toasts sit above the
@@ -1563,11 +1564,7 @@ export function TipBar({
             }}
           />
           {lineAction}
-          {balanceOffered ? (
-            inBalance
-          ) : showsMoney ? (
-            <BalanceCaption available={available} compact />
-          ) : null}
+          {balanceOffered ? inBalance : balanceCaption}
         </div>
       ) : null}
       {/* Held for every reader who can tip here, whatever it holds now (a
@@ -1582,7 +1579,7 @@ export function TipBar({
           className="qt-read__row-one"
           data-peek={peek || earlier > 0 || balanceOffered ? '' : undefined}
         >
-          {showsMoney ? <BalanceCaption available={available} /> : null}
+          {balanceCaption}
           {peek ? (
             <div className="qt-read__peek" data-row="peek">
               <TipReceipt.Part tip={peek} setPeek={setPeek} />
