@@ -38,6 +38,7 @@ import type { Money, TipController, TipPhase } from '@/hooks/read/payments'
 import { BalanceCaption } from './BalanceCaption'
 import { RECEIPT_SHEET, type ReceiptProps } from './receipt'
 import type { ReceiptPeekLead } from './sheets/Receipt'
+import type { ReceiptPeek } from './sheets/ReceiptPeekLead'
 import { tipStops } from './tipStops'
 import type { ChosenLine } from './LineEngine'
 import type { BandHold } from './bandHold'
@@ -601,15 +602,7 @@ export function TipBar({
 
   // Report each accepted tip once, with the line captured at the press.
   const reported = useRef<string | null>(null)
-  const [peek, setPeek] = useState<
-    | (ReceiptProps & {
-        session: typeof session
-        expiresAt: number
-        held?: boolean
-      })
-    | null
-  >(null)
-  const peekStays = peek?.expiresAt === Infinity
+  const [peek, setPeek] = useState<ReceiptPeek | null>(null)
   useEffect(() => {
     if (state.phase !== 'sent' || reported.current === state.requestId) return
     reported.current = state.requestId
@@ -619,7 +612,7 @@ export function TipBar({
     onSent({ requestId: state.requestId, amount: state.amount, passage: line })
     // The receipt's code loads now, so it is there by the press.
     TipReceipt.preload()
-    setPeek({
+    const receipt = {
       amount: state.amount,
       article,
       line,
@@ -628,7 +621,14 @@ export function TipBar({
         waited.current || sendingFirstTip.current
           ? Infinity
           : Date.now() + PEEK_MS,
-    })
+    }
+    setPeek(receipt)
+    // The untouched peek expires even if the receipt code failed to load.
+    if (receipt.expiresAt !== Infinity)
+      setTimeout(
+        () => setPeek((current) => (current === receipt ? null : current)),
+        PEEK_MS
+      )
     waited.current = false
     sendingFirstTip.current = false
     // One report per request id; the callbacks are stable enough.
@@ -644,19 +644,6 @@ export function TipBar({
     const reset = setTimeout(() => latestTip.current.reset(), SENT_HOLD_MS)
     return () => clearTimeout(reset)
   }, [sentRequest])
-  useEffect(() => {
-    if (!peek || peek.held) return
-    if (!peekStays) {
-      const hide = setTimeout(setPeek, peek.expiresAt - Date.now(), null)
-      return () => clearTimeout(hide)
-    }
-    const onTap = (event: PointerEvent) => {
-      if (!(event.target as Element | null)?.closest('.qt-read__peek'))
-        setPeek(null)
-    }
-    document.addEventListener('pointerdown', onTap, true)
-    return () => document.removeEventListener('pointerdown', onTap, true)
-  }, [peek, peekStays])
   // A different account or a newly chosen line ends this receipt peek.
   const peekLine = useRef(lineKey(passage))
   useEffect(() => {
@@ -1598,24 +1585,14 @@ export function TipBar({
           {showsMoney ? <BalanceCaption available={available} /> : null}
           {peek ? (
             <div className="qt-read__peek" data-row="peek">
-              <TipReceipt.Part
-                tip={peek}
-                onShareState={(state) => {
-                  if (state === 'shared' || state === 'dismissed') setPeek(null)
-                  else
-                    setPeek(
-                      (current) =>
-                        current && { ...current, held: state === 'pending' }
-                    )
-                }}
-              />
+              <TipReceipt.Part tip={peek} setPeek={setPeek} />
               <button
                 type="button"
                 className="qt-read__chip"
                 onClick={() => {
                   sheetStack.open(RECEIPT_SHEET, peek)
                   // Acted on: a staying peek goes once its receipt opens.
-                  if (peekStays || peek.held) setPeek(null)
+                  if (peek.expiresAt === Infinity || peek.held) setPeek(null)
                 }}
               >
                 Receipt

@@ -24,6 +24,8 @@ vi.mock('next/navigation', () => ({
 // with the press, by import(): the real ones.
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
+vi.mock('@/components/read/sheets/receipt.css', () => ({}))
+vi.mock('convex/react', () => ({ useMutation: () => vi.fn() }))
 vi.mock('@/components/read/firstTipNote.css', () => ({}))
 vi.mock('@/shell/Dock', async () => {
   const { createElement } = await import('react')
@@ -53,6 +55,8 @@ const reading = vi.hoisted(() => ({
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
 import { TipBar } from '@/components/read/TipBar'
+import { RECEIPT_SHEET } from '@/components/read/receipt'
+import { preloadSheet } from '@/shell/sheets/loadSheet'
 import { firstTipKit } from '@/components/read/firstTipKit'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
@@ -775,6 +779,9 @@ describe("a first tip's receipt stays until the reader acts", () => {
         } as never)
       ),
       passage: null,
+    })
+    await act(async () => {
+      await preloadSheet(RECEIPT_SHEET)
     })
     await flush()
     return target
