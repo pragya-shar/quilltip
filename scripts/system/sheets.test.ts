@@ -26,6 +26,7 @@ describe('declared sheets (shell/sheets)', () => {
     const ids = Object.values(SHEET_PACKAGES).flatMap((p) => Object.keys(p))
     expect(new Set(ids).size).toBe(ids.length)
     expect(ids).not.toContain('pocket')
+    expect(Object.keys(SHEET_DECLARATIONS).sort()).toEqual(ids.sort())
   })
 
   it('gives every sheet a title and a loader', () => {

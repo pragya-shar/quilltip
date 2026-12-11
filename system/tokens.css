@@ -52,8 +52,11 @@
   --qt-marker-ink: oklch(
     0.46 0.13 135
   ); /* money in, line counts, kept underline, place tick (6.4:1) */
-  --qt-on-marker: oklch(
-    0.21 0.02 262
+  /* Scan colors stay dark on light in every theme. */
+  --qt-fixed-paper: oklch(0.97 0.006 85);
+  --qt-fixed-ink: oklch(0.21 0.02 262);
+  --qt-on-marker: var(
+    --qt-fixed-ink
   ); /* text on any marker fill, both themes */
 
   --qt-action-bg: var(--qt-ink);
@@ -66,7 +69,7 @@
   --qt-sent-ink: var(--qt-on-marker);
 
   --qt-toast-bg: oklch(0.24 0.02 262);
-  --qt-toast-ink: oklch(0.97 0.006 85); /* 15.1:1 */
+  --qt-toast-ink: var(--qt-fixed-paper); /* 15.1:1 */
   --qt-toast-ink-2: oklch(0.82 0.008 85);
   --qt-toast-accent: var(--qt-marker);
   --qt-toast-danger: oklch(0.78 0.13 27);

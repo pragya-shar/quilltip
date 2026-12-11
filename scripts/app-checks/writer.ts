@@ -14,4 +14,14 @@ export const checks: readonly AppCheck[] = [
       'e2e/fixtures/writer/no-script.config.ts',
     ],
   },
+  {
+    name: 'writer share sheet',
+    command: [
+      'bunx',
+      'playwright',
+      'test',
+      '--config',
+      'e2e/fixtures/writer/share.config.ts',
+    ],
+  },
 ]

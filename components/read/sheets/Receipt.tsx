@@ -25,6 +25,7 @@ export { ReceiptShare } from './ReceiptShare'
 export default function Receipt({
   props,
   close,
+  open,
 }: SheetBodyProps<ReceiptProps>) {
   const cents = props.amount.cents
   const writerCents = writerShareCents(cents)
@@ -66,7 +67,7 @@ export default function Receipt({
       </dl>
       <TestnetNote />
       <div className="qt-receipt__actions">
-        <ReceiptShare {...props} />
+        <ReceiptShare {...props} open={open} />
         <Button variant="primary" block onClick={close}>
           Keep reading
         </Button>
