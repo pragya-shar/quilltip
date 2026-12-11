@@ -12,7 +12,6 @@ import type { UploadState } from '@/hooks/write/useBodyImageUpload'
 import { PublishedNotice } from './PublishedNotice'
 import { SignedOutNotice } from './SignedOutNotice'
 
-/** What the writer needs to know about this draft, next to it. */
 /**
  * The not-saved notice. It names a cause only when the read of the one
  * place this browser keeps for unsaved words showed this draft from another
@@ -21,11 +20,12 @@ import { SignedOutNotice } from './SignedOutNotice'
 export function notSavedText(sameDraft?: boolean): string {
   return `${
     sameDraft
-      ? 'These words are not saved on this device: the one place this browser keeps for unsaved words holds this draft from another tab.'
+      ? 'These words are not saved on this device: this draft has unsaved words in another tab, and this browser can keep only one copy.'
       : 'These words are not saved on this device.'
   } Keep this page open until it says Saved, or copy your words before you leave.`
 }
 
+/** What the writer needs to know about this draft, next to it. */
 export function EditorNotices({
   notice,
   status,

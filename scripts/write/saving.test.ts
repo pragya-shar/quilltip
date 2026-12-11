@@ -1383,7 +1383,9 @@ describe('another tab’s version in the slot, and a kept copy the account has',
   })
 
   it('the not-saved notice names this draft from another tab only when the read showed it, and never says the storage is full', () => {
-    expect(notSavedText(true)).toContain('holds this draft from another tab')
+    expect(notSavedText(true)).toContain(
+      'this draft has unsaved words in another tab'
+    )
     for (const said of [notSavedText(true), notSavedText(false)]) {
       expect(said).not.toMatch(/full|another draft holds/)
       expect(said).toMatch(/^These words are not saved on this device/)
