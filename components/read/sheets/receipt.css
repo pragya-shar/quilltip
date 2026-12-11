@@ -1,0 +1,65 @@
+@layer base, components, surfaces;
+
+@layer surfaces {
+  .qt-receipt,
+  .qt-receipt__actions {
+    display: grid;
+    gap: var(--qt-space-3);
+  }
+  .qt-receipt__to {
+    color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
+  }
+  .qt-receipt__line {
+    margin-block: var(--qt-space-2);
+  }
+  .qt-receipt__rows {
+    display: grid;
+  }
+  .qt-receipt__row {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--qt-space-4);
+    padding-block: var(--qt-space-3);
+    border-block-start: 1px dashed var(--qt-line);
+  }
+  .qt-receipt__row dt {
+    color: var(--qt-ink-2);
+  }
+  .qt-receipt__row dd {
+    margin: 0;
+    font-weight: var(--qt-weight-ui-strong);
+  }
+  .qt-receipt__actions .qt-button__label {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  @media (max-height: 730px) {
+    .qt-receipt {
+      gap: var(--qt-space-2);
+    }
+    .qt-receipt .qt-receipt__row {
+      padding-block: var(--qt-space-2);
+    }
+    .qt-receipt__actions {
+      position: sticky;
+      inset-block-end: 0;
+      z-index: 1;
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--qt-space-2);
+      padding-block-start: var(--qt-space-2);
+      background: var(--qt-surface);
+    }
+    .qt-receipt__actions .qt-button {
+      flex: 1 1 8rem;
+      min-width: 0;
+      padding-inline: var(--qt-space-2);
+    }
+    .qt-receipt__actions .qt-button[data-variant='primary'] {
+      flex-grow: 1.2;
+    }
+  }
+}

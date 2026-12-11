@@ -10,6 +10,7 @@ import type { Id } from '@/convex/_generated/dataModel'
 import { tipAmount } from '@/lib/payments/money'
 
 vi.mock('convex/react', () => ({ useMutation: () => vi.fn() }))
+vi.mock('@/components/read/sheets/receipt.css', () => ({}))
 
 beforeEach(() => {
   ;(

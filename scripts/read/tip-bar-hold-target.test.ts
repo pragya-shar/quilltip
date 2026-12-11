@@ -12,6 +12,8 @@ vi.mock('next/navigation', () => ({
 }))
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
+vi.mock('@/components/read/sheets/receipt.css', () => ({}))
+vi.mock('convex/react', () => ({ useMutation: () => vi.fn() }))
 vi.mock('@/shell/Dock', async () => {
   const { createElement } = await import('react')
   return {
@@ -29,6 +31,8 @@ const reading = vi.hoisted(() => ({
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
 import { TipBar } from '@/components/read/TipBar'
+import { RECEIPT_SHEET } from '@/components/read/receipt'
+import { preloadSheet } from '@/shell/sheets/loadSheet'
 import { paymentsStore } from '@/lib/payments/store'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
@@ -301,7 +305,7 @@ describe('an end that followed a wait stays until the reader acts', () => {
     expect(peek()).not.toBeNull()
   })
 
-  it('it goes when the reader chooses another line', () => {
+  it('it goes when the reader chooses another line', async () => {
     render({
       live: lineState({
         phase: 'failed',
@@ -313,6 +317,9 @@ describe('an end that followed a wait stays until the reader acts', () => {
     render({ chosen: null })
     act(() => vi.advanceTimersByTime(2000))
     render({ live: lineState({ phase: 'idle' }) })
+    await act(async () => {
+      await preloadSheet(RECEIPT_SHEET)
+    })
     expect(peek()).not.toBeNull()
     render({
       chosen: { ...LINE, startOffset: 40, endOffset: 50 } as ChosenLine,
@@ -359,7 +366,7 @@ describe("the money layer's check of a late answer", () => {
     expect(host.querySelector('.qt-read__peek')).not.toBeNull()
   })
 
-  it('a tap anywhere but on the receipt lets a staying peek go; a scroll does not', () => {
+  it('a tap anywhere but on the receipt lets a staying peek go; a scroll does not', async () => {
     render({
       live: lineState({
         phase: 'checking',
@@ -373,6 +380,9 @@ describe("the money layer's check of a late answer", () => {
     render({ chosen: null })
     act(() => vi.advanceTimersByTime(3100))
     render({ live: lineState({ phase: 'idle' }) })
+    await act(async () => {
+      await preloadSheet(RECEIPT_SHEET)
+    })
     act(() => void window.dispatchEvent(new Event('scroll')))
     expect(host.querySelector('.qt-read__peek')).not.toBeNull()
     act(
