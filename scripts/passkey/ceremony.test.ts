@@ -503,6 +503,93 @@ describe('passkey ceremony', () => {
   })
 })
 
+describe('creating on a retired page', () => {
+  const retiredCode = {
+    ok: false,
+    failure: { kind: 'refused', code: 'PAGE_RETIRED' },
+  }
+  const withRetired = (kind: 'register' | 'signIn', retired: () => boolean) =>
+    createCeremony(kind, { begin, signIn, now: () => now, retired })
+
+  it('asks for no challenge: prepare is refused with the page-retired code', async () => {
+    const c = withRetired('register', () => true)
+    await expect(c.prepare()).rejects.toMatchObject({
+      data: { code: 'PAGE_RETIRED' },
+    })
+    expect(begin).not.toHaveBeenCalled()
+    expect(c.hasFresh()).toBe(false)
+    c.dispose()
+  })
+
+  it('opens no system sheet and sends nothing, with a challenge held from before', async () => {
+    let retired = false
+    const c = withRetired('register', () => retired)
+    await c.prepare()
+    expect(c.hasFresh()).toBe(true)
+    retired = true
+    expect(await c.run()).toEqual(retiredCode)
+    expect(startRegistration).not.toHaveBeenCalled()
+    expect(signIn).not.toHaveBeenCalled()
+    // Nothing more is asked for after the refusal.
+    await Promise.resolve()
+    expect(begin).toHaveBeenCalledTimes(1)
+    c.dispose()
+  })
+
+  it('does not send a lost answer again', async () => {
+    let retired = false
+    const c = withRetired('register', () => retired)
+    await c.prepare()
+    signIn.mockRejectedValueOnce(
+      Object.assign(new TypeError('Failed to fetch'), { name: 'TypeError' })
+    )
+    expect(await c.run()).toMatchObject({ failure: { kind: 'unknown' } })
+    expect(signIn).toHaveBeenCalledTimes(1)
+    retired = true
+    expect(await c.run()).toEqual(retiredCode)
+    expect(signIn).toHaveBeenCalledTimes(1)
+    c.dispose()
+  })
+
+  it('a page that is not retired creates as before', async () => {
+    const c = withRetired('register', () => false)
+    await c.prepare()
+    expect(await c.run()).toEqual({ ok: true, credentialId: 'x' })
+    expect(startRegistration).toHaveBeenCalledTimes(1)
+    expect(signIn).toHaveBeenCalledTimes(1)
+    await c.prepare()
+    c.dispose()
+  })
+
+  it('a sign-in with a passkey is unchanged', async () => {
+    const c = withRetired('signIn', () => true)
+    await c.prepare()
+    expect(begin).toHaveBeenCalledTimes(1)
+    expect(await c.run()).toEqual({ ok: true, credentialId: 'x' })
+    expect(startAuthentication).toHaveBeenCalledTimes(1)
+    await c.prepare()
+    c.dispose()
+  })
+
+  it('the flow passes the check through to the ceremony', async () => {
+    const { createPasskeyFlow } = await import('../../lib/passkey/flow')
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const flow = createPasskeyFlow('register', {
+      convex: { mutation: vi.fn() },
+      signIn,
+      retired: () => true,
+    })
+    await expect(flow.prepare()).rejects.toMatchObject({
+      data: { code: 'PAGE_RETIRED' },
+    })
+    expect(fetch).not.toHaveBeenCalled()
+    expect(await flow.run()).toEqual(retiredCode)
+    expect(startRegistration).not.toHaveBeenCalled()
+    flow.dispose()
+  })
+})
+
 describe('the passkey flow without React (lib/passkey/flow.ts)', () => {
   it('creating: fetches the challenge through the site route and marks the session signed in only on success', async () => {
     const { createPasskeyFlow } = await import('../../lib/passkey/flow')

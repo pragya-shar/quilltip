@@ -221,6 +221,17 @@ describe('true words on every view', () => {
     expect(notice(el)).not.toMatch(/and\s+of practice money|comes out of it/)
   })
 
+  it('on a retired page, the start says it is signed out and asks for a load', async () => {
+    answer.prepare = () => Promise.reject(new NewcomerError('page-retired'))
+    const el = await show(100)
+    const note = el.querySelector('#qt-newcomer-note')
+    expect(note?.textContent).toBe(
+      'This page is signed out. Load it again to go on.'
+    )
+    expect(note?.textContent).toBe(words.pageRetired)
+    expect(createPasskey).not.toHaveBeenCalled()
+  })
+
   it('offline at open with $50 pressed: no sum this tip cannot take', async () => {
     answer.prepare = () => Promise.reject(new NewcomerError('network'))
     const el = await show(5000)

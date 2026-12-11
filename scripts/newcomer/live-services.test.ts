@@ -746,6 +746,56 @@ describe('the start, after a sheet closed', () => {
   })
 })
 
+describe('a page another account signed out (retired)', () => {
+  it("the registration flow reads the page client's retired field, as last joined", async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    await m.liveServices().prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    const retired = (register.deps as { retired?: () => boolean }).retired!
+    expect(retired()).toBe(false)
+    // The provider swaps in a retired client; the bridge joins it.
+    m.joinLiveServices({
+      convex: { ...c.convex, retired: true } as never,
+      signIn: vi.fn(),
+    })
+    expect(retired()).toBe(true)
+  })
+
+  it('a refused challenge is the page-retired start, never "could not be started"', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    register.prepare.mockRejectedValueOnce(refusal('PAGE_RETIRED'))
+    await expect(live.prepare()).rejects.toMatchObject({
+      name: 'NewcomerError',
+      kind: 'page-retired',
+    })
+  })
+
+  it('a press the ceremony refuses is the page-retired failure', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const prepared = await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    register.run.mockReturnValueOnce(
+      Promise.resolve({
+        ok: false,
+        failure: { kind: 'refused', code: 'PAGE_RETIRED' },
+      })
+    )
+    await expect(live.createPasskey(prepared.create!)).rejects.toMatchObject({
+      kind: 'page-retired',
+    })
+  })
+})
+
 describe('the watch beside a pending grant', () => {
   const setup = async () => {
     const m = await load()

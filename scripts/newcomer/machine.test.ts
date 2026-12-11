@@ -1767,7 +1767,7 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
 
   it('a prepare that fails says offline only when the network did not answer', async () => {
     const seen: unknown[] = []
-    for (const kind of ['network', 'failed'] as const) {
+    for (const kind of ['network', 'failed', 'page-retired'] as const) {
       const r = rig({
         prepare: vi.fn(() => Promise.reject(new NewcomerError(kind))),
       })
@@ -1778,6 +1778,8 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     expect(seen).toEqual([
       { name: 'start', note: 'offline' },
       { name: 'start', note: 'not-started' },
+      // A retired page asks for no challenge: said, never "not started".
+      { name: 'start', note: 'page-retired' },
     ])
   })
 
