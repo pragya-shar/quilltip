@@ -377,8 +377,9 @@ test('a tip on a line is sent once, keeps the line in view, and has a receipt', 
   expect(accepted[0]!.target.passage?.text).toBe(LINES.gate)
 
   // The tipped line stays visible above the dock and the confirmation.
-  const toast = page.getByText('You tipped Tomás', { exact: true })
-  await expect(toast).toBeVisible()
+  await expect(
+    sharePeek(page).getByRole('button', { name: 'Share this line' })
+  ).toBeVisible()
   const measure = () =>
     page.evaluate((line) => {
       const body = document.getElementById('read-body')!
@@ -778,9 +779,15 @@ type ReceiptShareCall = {
 
 async function stubReceiptShare(
   page: Page,
-  options: { expired?: boolean; cancel?: boolean; refuseOnce?: boolean }
+  options: {
+    expired?: boolean
+    cancel?: boolean
+    refuseOnce?: boolean
+    hold?: boolean
+    copy?: boolean
+  }
 ) {
-  await page.addInitScript(({ expired, cancel, refuseOnce }) => {
+  await page.addInitScript(({ expired, cancel, refuseOnce, hold, copy }) => {
     const calls: ReceiptShareCall[] = []
     Object.assign(window, { receiptShareCalls: calls })
     // Model a browser where a delayed answer loses the original gesture.
@@ -797,18 +804,34 @@ async function stubReceiptShare(
     })
     Object.defineProperties(navigator, {
       canShare: { value: () => true },
-      share: {
-        value: async (data: ShareData) => {
-          calls.push({
-            url: data.url!,
-            text: data.text,
-            fileCount: data.files?.length ?? 0,
-            duringPress,
-          })
-          if (cancel) throw new DOMException('Dismissed', 'AbortError')
-          if ((expired && !duringPress) || (refuseOnce && calls.length === 1))
-            throw new DOMException('Gesture expired', 'NotAllowedError')
+      clipboard: {
+        value: {
+          writeText: async (url: string) => {
+            Object.assign(window, { copiedTipAddress: url })
+          },
         },
+      },
+      share: {
+        value: copy
+          ? undefined
+          : async (data: ShareData) => {
+              calls.push({
+                url: data.url!,
+                text: data.text,
+                fileCount: data.files?.length ?? 0,
+                duringPress,
+              })
+              if (hold)
+                await new Promise<void>((resolve) => {
+                  Object.assign(window, { dismissNativeShare: resolve })
+                })
+              if (cancel) throw new DOMException('Dismissed', 'AbortError')
+              if (
+                (expired && !duringPress) ||
+                (refuseOnce && calls.length === 1)
+              )
+                throw new DOMException('Gesture expired', 'NotAllowedError')
+            },
       },
     })
   }, options)
@@ -828,6 +851,174 @@ async function openTipReceipt(page: Page, line: boolean) {
   await press(page, tipButton(page))
   await press(page, page.getByRole('button', { name: 'Receipt' }))
   return page.getByRole('dialog', { name: 'Receipt' })
+}
+
+const sharePeek = (page: Page) =>
+  page.locator('.qt-read__peek[data-row="peek"]')
+
+async function tippedLinePeek(page: Page) {
+  await open(page)
+  await tapLine(page, 'person next to')
+  await press(page, tipButton(page))
+  await expect(
+    sharePeek(page).getByRole('button', { name: 'Share this line' })
+  ).toBeVisible()
+  return sharePeek(page)
+}
+
+async function shareRows(page: Page) {
+  const response = await page.request.get(`/api/mutations?run=${run}`)
+  const writes = (await response.json()) as Array<{ name: string }>
+  return writes.filter((write) => write.name === 'shares:create')
+}
+
+test('the tip share chip sends the line once and restores focus after sharing', async ({
+  page,
+}) => {
+  await stubReceiptShare(page, { hold: true })
+  const peek = await tippedLinePeek(page)
+  const share = peek.getByRole('button', { name: 'Share this line' })
+  await expect(peek).not.toContainText('You tipped')
+  await expect(share).toHaveClass(/qt-read__chip/)
+  expect(await shareRows(page)).toHaveLength(0)
+  await share.focus()
+  await page.keyboard.press('Enter')
+  await expect
+    .poll(() => receiptShareCalls(page))
+    .toEqual([
+      {
+        url: new URL(RECEIPT_SHARE_PATH, page.url()).href,
+        text: `“${LINES.gate}” Tomás Reyes on Quilltip`,
+        fileCount: 0,
+        duringPress: false,
+      },
+    ])
+  await expect(peek).toBeVisible()
+  await page.evaluate(() =>
+    (window as Window & { dismissNativeShare: () => void }).dismissNativeShare()
+  )
+  await expect(peek).toBeHidden()
+  await expect(page.getByRole('main')).toBeFocused()
+  expect(await shareRows(page)).toHaveLength(1)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+test('the tip share chip copies the address and closes the peek', async ({
+  page,
+}) => {
+  await stubReceiptShare(page, { copy: true })
+  const peek = await tippedLinePeek(page)
+  await press(page, peek.getByRole('button', { name: 'Share this line' }))
+  await expect(page.locator('.qt-toasts').getByRole('status')).toHaveText(
+    'Link copied'
+  )
+  expect(
+    await page.evaluate(
+      () => (window as Window & { copiedTipAddress: string }).copiedTipAddress
+    )
+  ).toBe(new URL(RECEIPT_SHARE_PATH, page.url()).href)
+  await expect(peek).toBeHidden()
+})
+
+test('a refused tip share waits past the original timer and retries the prepared link', async ({
+  page,
+}) => {
+  await stubReceiptShare(page, { refuseOnce: true })
+  const peek = await tippedLinePeek(page)
+  await press(page, peek.getByRole('button', { name: 'Share this line' }))
+  await expect(peek.getByRole('status')).toHaveText('Share now')
+  const retry = peek.getByRole('button', { name: 'Share now' })
+  await page.waitForTimeout(6200)
+  await expect(retry).toBeVisible()
+  await press(page, retry)
+  await expect(peek).toBeHidden()
+  expect(await shareRows(page)).toHaveLength(1)
+  const [first, second] = await receiptShareCalls(page)
+  expect(second).toEqual({ ...first, duringPress: true })
+})
+
+test('a tap outside dismisses a refused tip share', async ({ page }) => {
+  await stubReceiptShare(page, { refuseOnce: true })
+  const peek = await tippedLinePeek(page)
+  await press(page, peek.getByRole('button', { name: 'Share this line' }))
+  await expect(peek.getByRole('button', { name: 'Share now' })).toBeVisible()
+  await press(page, page.getByRole('heading', { level: 1 }))
+  await expect(peek).toBeHidden()
+})
+
+test('cancelling a tip share is quiet and keeps the original deadline', async ({
+  page,
+}) => {
+  await stubReceiptShare(page, { hold: true, cancel: true })
+  const peek = await tippedLinePeek(page)
+  const share = peek.getByRole('button', { name: 'Share this line' })
+  await share.focus()
+  await page.keyboard.press('Enter')
+  await expect.poll(async () => (await receiptShareCalls(page)).length).toBe(1)
+  await page.waitForTimeout(6200)
+  await expect(share).toBeVisible()
+  await page.evaluate(() =>
+    (window as Window & { dismissNativeShare: () => void }).dismissNativeShare()
+  )
+  await expect(peek).toBeHidden({ timeout: 2000 })
+  await expect(page.getByRole('main')).toBeFocused()
+  await expect(page.locator('.qt-toasts').getByRole('status')).toBeEmpty()
+})
+
+test('an article tip still gives a timed receipt without a share chip', async ({
+  page,
+}) => {
+  await open(page)
+  await press(page, tipButton(page))
+  const peek = sharePeek(page)
+  await expect(peek).toContainText('You tipped Tomás')
+  await expect(peek.getByRole('button')).toHaveText(['Receipt'])
+  expect(await shareRows(page)).toHaveLength(0)
+  await expect(peek).toBeHidden({ timeout: 8000 })
+})
+
+for (const size of [
+  { width: 375, height: 667 },
+  { width: 390, height: 844 },
+]) {
+  test(`receipt actions fit the first view at ${size.width} by ${size.height}`, async ({
+    page,
+  }) => {
+    test.skip(!touch(page), 'Phone layout')
+    await page.setViewportSize(size)
+    const sheet = await openTipReceipt(page, true)
+    const share = sheet.getByRole('button', { name: 'Share this line' })
+    await sheetAtRest(share)
+    const measures = await sheet
+      .locator('.qt-receipt__actions')
+      .evaluate((footer) => ({
+        scroll: footer.closest('.qt-modal__body')!.scrollTop,
+        buttons: [...footer.querySelectorAll('button')].map((button) => {
+          const rect = button.getBoundingClientRect()
+          return {
+            y: rect.top,
+            visible:
+              rect.bottom <= window.innerHeight &&
+              button.contains(
+                document.elementFromPoint(
+                  rect.x + rect.width / 2,
+                  rect.y + rect.height / 2
+                )
+              ),
+            height: rect.height,
+          }
+        }),
+      }))
+    expect(measures.scroll).toBe(0)
+    expect(
+      measures.buttons.map(({ visible, height }) => visible && height >= 44)
+    ).toEqual([true, true])
+    if (size.height === 667)
+      expect(measures.buttons[0]!.y).toEqual(measures.buttons[1]!.y)
+    else expect(measures.buttons[0]!.y).toBeLessThan(measures.buttons[1]!.y)
+    await press(page, sheet.getByRole('button', { name: 'Keep reading' }))
+    await expect(sheet).toBeHidden()
+  })
 }
 
 test('a line receipt shares its address from one press', async ({ page }) => {
@@ -2072,7 +2263,10 @@ test('after a tip, the confirmation is a quiet row in the bar: one announcement,
   // The tip control's "Sent" holds focus; the peek is not a live region and
   // no toast repeats it.
   const peek = page.locator('.qt-read__peek')
-  await expect(peek).toContainText('You tipped Tomás')
+  await expect(
+    peek.getByRole('button', { name: 'Share this line' })
+  ).toBeVisible()
+  await expect(page.locator('.qt-read__said')).toContainText('You tipped Tomás')
   expect(await peek.getAttribute('role')).toBeNull()
   expect(await peek.getAttribute('aria-live')).toBeNull()
   await expect(page.locator('.qt-toast')).toHaveCount(0)
@@ -3497,11 +3691,9 @@ test('the receipt peek takes the place of the balance row: the dock keeps its he
   // The bar as it is once a tip is sent and the line let go: the balance
   // row first. Its height is the one the peek must keep.
   await press(page, tipButton(page))
-  await expect(
-    page.getByText('You tipped Tomás', { exact: true })
-  ).toBeVisible()
+  await expect(sharePeek(page)).toBeVisible()
   const withPeek = await height()
-  await expect(page.getByText('You tipped Tomás', { exact: true })).toBeHidden({
+  await expect(sharePeek(page)).toBeHidden({
     timeout: 8000,
   })
   expect(await height()).toBe(withPeek)
@@ -3555,7 +3747,7 @@ test('the receipt peek holds its row for its full time, the line chosen after Se
   await expect(page.locator('mark.qt-mark[data-state~="chosen"]')).toHaveCount(
     1
   )
-  await expect(page.getByText('You tipped Tomás', { exact: true })).toBeHidden({
+  await expect(sharePeek(page)).toBeHidden({
     timeout: 8000,
   })
   // Gone: the line's row now, and the peek does not come back.

@@ -33,6 +33,10 @@ declare global {
 }
 
 const query = new URLSearchParams(location.search)
+const articleFixture =
+  query.get('writer') === 'long'
+    ? { ...ARTICLE, author: { ...ARTICLE.author, name: 'Bartholomew Reyes' } }
+    : ARTICLE
 
 // The shell's pre-paint marker, as its script sets it for a browser that
 // holds a session token: every scenario but a signed-out visitor.
@@ -173,7 +177,7 @@ const page = (
         >
           <ArticleView
             article={{
-              ...toReadArticle(ARTICLE, Date.UTC(2026, 10, 28)),
+              ...toReadArticle(articleFixture, Date.UTC(2026, 10, 28)),
               // As the server render reads it: `?tippable=no` is an article
               // not registered for tips.
               tippable: query.get('tippable') === 'no' ? false : true,

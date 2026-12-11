@@ -18,7 +18,10 @@ export default defineConfig({
   workers: 2,
   reporter: 'list',
   timeout: 60_000,
-  use: { baseURL: 'http://127.0.0.1:4220', trace: 'on-first-retry' },
+  use: {
+    baseURL: `http://127.0.0.1:${process.env.READ_FIXTURE_PORT ?? 4220}`,
+    trace: 'on-first-retry',
+  },
   projects: [
     {
       name: 'chromium-390',

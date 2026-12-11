@@ -9,19 +9,24 @@ export async function shareReceiptLink(
     text?: string
     onRefused?: (method: 'share' | 'copy') => void
   } = {}
-): Promise<void> {
-  if (typeof navigator === 'undefined') return
+): Promise<'shared' | 'cancelled' | 'refused'> {
+  if (typeof navigator === 'undefined') return 'cancelled'
   if (typeof navigator.share === 'function') {
     try {
       await navigator.share(
         options.text ? { url, text: options.text } : { url }
       )
+      return 'shared'
     } catch (error) {
-      if ((error as Error | null)?.name !== 'AbortError')
-        options.onRefused?.('share')
+      if ((error as Error | null)?.name === 'AbortError') return 'cancelled'
+      options.onRefused?.('share')
+      return 'refused'
     }
-    return
   }
-  if (await copyText(url)) showToast({ tone: 'done', title: 'Link copied' })
-  else options.onRefused?.('copy')
+  if (await copyText(url)) {
+    showToast({ tone: 'done', title: 'Link copied' })
+    return 'shared'
+  }
+  options.onRefused?.('copy')
+  return 'refused'
 }

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { addressOnThisSite } from '@/lib/share/landing'
+import { rescueFocus } from '@/system/focusRescue'
 import { Button } from '@/system/components/Button'
 import { showToast } from '@/system/toast'
 import type { ReceiptProps } from '../receipt'
@@ -16,10 +17,15 @@ import { shareReceiptLink } from './shareReceiptLink'
 const SHARE_ARTICLE_TITLE = 'Share article'
 const SHARE_NOW = 'Share now'
 
+export type ShareState = 'pending' | 'shared' | 'cancelled' | 'dismissed'
+
 export function ReceiptShare({
   article,
   line,
-}: Pick<ReceiptProps, 'article' | 'line'>) {
+  peek,
+}: Pick<ReceiptProps, 'article' | 'line'> & {
+  peek?: { expiresAt: number; onShareState: (state: ShareState) => void }
+}) {
   const { make } = useLineAddress(
     line
       ? {
@@ -31,6 +37,7 @@ export function ReceiptShare({
         }
       : null
   )
+  const chip = useRef<HTMLButtonElement>(null)
   const ready = useRef<string>(null)
   const pending = useRef(false)
   const mounted = useRef(false)
@@ -43,6 +50,17 @@ export function ReceiptShare({
     }
   }, [])
 
+  useEffect(() => {
+    if (!peek || !again) return
+    const onTap = (event: MouseEvent) => {
+      if ((event.target as Element | null)?.closest('.qt-read__peek')) return
+      rescueFocus(chip.current)
+      peek.onShareState('dismissed')
+    }
+    document.addEventListener('click', onTap, true)
+    return () => document.removeEventListener('click', onTap, true)
+  }, [again, peek])
+
   const shareAt = (url: string) => {
     pending.current = true
     return shareReceiptLink(url, {
@@ -52,8 +70,12 @@ export function ReceiptShare({
         setAgain(true)
         if (method === 'copy') showToast({ title: url })
       },
-    }).finally(() => {
+    }).then((result) => {
       pending.current = false
+      if (!mounted.current || !peek || result === 'refused') return
+      if (result === 'shared' || Date.now() >= peek.expiresAt)
+        rescueFocus(chip.current)
+      peek.onShareState(result)
     })
   }
 
@@ -62,9 +84,13 @@ export function ReceiptShare({
     setAgain(false)
     if (!line) {
       const url = addressOnThisSite(article.href, window.location.origin)
-      if (url) void shareAt(url)
+      if (url) {
+        peek?.onShareState('pending')
+        void shareAt(url)
+      }
       return
     }
+    peek?.onShareState('pending')
     // Ready: the native share or clipboard call runs within this press.
     if (ready.current) return void shareAt(ready.current)
     pending.current = true
@@ -74,6 +100,7 @@ export function ReceiptShare({
       if (!url) {
         pending.current = false
         setMaking(false)
+        peek?.onShareState('cancelled')
         showToast({ title: SHARE_LINE_NO_LINK })
         return
       }
@@ -83,12 +110,29 @@ export function ReceiptShare({
     })
   }
 
-  const initialLabel = line ? SHARE_LINE_TITLE : SHARE_ARTICLE_TITLE
+  const label = again
+    ? SHARE_NOW
+    : line
+      ? SHARE_LINE_TITLE
+      : SHARE_ARTICLE_TITLE
   return (
     <>
-      <Button variant="secondary" block loading={making} onClick={onShare}>
-        {again ? SHARE_NOW : initialLabel}
-      </Button>
+      {peek ? (
+        <button
+          ref={chip}
+          type="button"
+          className="qt-read__chip qt-read__share-peek"
+          aria-busy={making || undefined}
+          aria-disabled={making || undefined}
+          onClick={onShare}
+        >
+          {label}
+        </button>
+      ) : (
+        <Button variant="secondary" block loading={making} onClick={onShare}>
+          {label}
+        </Button>
+      )}
       <span className="qt-visually-hidden" role="status">
         {again ? SHARE_NOW : ''}
       </span>
