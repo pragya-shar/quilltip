@@ -619,7 +619,7 @@ export function TipBar({
     onSent({ requestId: state.requestId, amount: state.amount, passage: line })
     setSaid(live?.sent?.(state.amount, article.writer.firstName) ?? '')
     // The receipt's code loads now, so it is there by the press.
-    void preloadSheet(RECEIPT_SHEET)?.catch(() => {})
+    TipReceipt.preload()
     setPeek({
       amount: state.amount,
       article,
@@ -1590,7 +1590,6 @@ export function TipBar({
             <div className="qt-read__peek" data-row="peek">
               <TipReceipt.Part
                 tip={peek}
-                writer={article.writer.firstName}
                 onShareState={(state) => {
                   if (state === 'shared' || state === 'dismissed') setPeek(null)
                   else

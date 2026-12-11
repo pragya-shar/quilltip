@@ -895,7 +895,8 @@ test('the tip share chip sends the line once and restores focus after sharing', 
     ])
   await expect(peek).toBeVisible()
   await page.evaluate(() =>
-    (window as Window & { dismissNativeShare: () => void }).dismissNativeShare()
+    (window as Window & { dismissNativeShare?: () => void })
+      .dismissNativeShare!()
   )
   await expect(peek).toBeHidden()
   await expect(page.getByRole('main')).toBeFocused()
@@ -914,7 +915,7 @@ test('the tip share chip copies the address and closes the peek', async ({
   )
   expect(
     await page.evaluate(
-      () => (window as Window & { copiedTipAddress: string }).copiedTipAddress
+      () => (window as Window & { copiedTipAddress?: string }).copiedTipAddress
     )
   ).toBe(new URL(RECEIPT_SHARE_PATH, page.url()).href)
   await expect(peek).toBeHidden()
@@ -958,7 +959,8 @@ test('cancelling a tip share is quiet and keeps the original deadline', async ({
   await page.waitForTimeout(6200)
   await expect(share).toBeVisible()
   await page.evaluate(() =>
-    (window as Window & { dismissNativeShare: () => void }).dismissNativeShare()
+    (window as Window & { dismissNativeShare?: () => void })
+      .dismissNativeShare!()
   )
   await expect(peek).toBeHidden({ timeout: 2000 })
   await expect(page.getByRole('main')).toBeFocused()
