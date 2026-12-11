@@ -524,6 +524,28 @@ describe('the sign-in entry', () => {
     expect(reloads).toHaveBeenCalledTimes(1)
   })
 
+  it('the same answer on a sign-in page, which loads nothing when retired: the sign-in loads its target once', async () => {
+    window.history.replaceState(null, '', '/signin?returnTo=%2Fwrite')
+    const { gate } = await client()
+    const signIn = signingInAs('y|s9', () => signedIn(gate, 'x|s1'))
+    await expect(enter(gate, signIn)).rejects.toThrow('moved')
+    expect(closed(gate)).toBe(true)
+    expect(reloads).not.toHaveBeenCalled()
+    expect(assigns).toHaveBeenCalledTimes(1)
+    expect(String(assigns.mock.calls[0]?.[0])).toBe(
+      `${window.location.origin}/write`
+    )
+  })
+
+  it('the same answer for a move that loaded within the window: the retire loads nothing, so the sign-in loads once', async () => {
+    sessionStorage.setItem('quilltip:account-moved', `x>y@${Date.now()}`)
+    const { gate } = await client()
+    const signIn = signingInAs('y|s9', () => signedIn(gate, 'x|s1'))
+    await expect(enter(gate, signIn)).rejects.toThrow('moved')
+    expect(closed(gate)).toBe(true)
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
   it('asking for a reset code starts no session: it goes straight through', async () => {
     const { gate } = await client()
     await signedIn(gate, 'x|s1')
