@@ -11,10 +11,14 @@ import {
 import { Icon } from '@/system/components/Icon'
 import type { MenuItem } from '@/system/components/Menu'
 import { TextStyleIcon } from '@/system/icons'
+import { readViewport, visibleBand } from './viewportFit'
 
 /** The hold under a closed list (system/menuHold.ts), loaded when the menu
  * first opens. */
 let holdUnder: ((list: HTMLElement | null) => void) | undefined
+
+/** The gap kept between the open list and the visible part's top, in px. */
+const MENU_MARGIN = 8
 
 /**
  * The menu behind Text style. A press opens it and leaves focus in the
@@ -45,6 +49,36 @@ export function ToolMenu({
     if (open !== 'first' && open !== 'last') return
     const all = entries()
     ;(open === 'last' ? all.at(-1) : all[0])?.focus({ preventScroll: true })
+  }, [open])
+
+  // Upward, the list ends at the toolbar and starts no higher than the
+  // visible part's top (a short screen, large text, the keyboard up): what
+  // does not fit scrolls inside the list.
+  useLayoutEffect(() => {
+    const node = list.current
+    if (!open || !node) return
+    const viewport = window.visualViewport
+    const fit = () => {
+      const reading = readViewport()
+      const top = reading ? visibleBand(reading).top : 0
+      const room = node.getBoundingClientRect().bottom - top - MENU_MARGIN
+      node.style.maxHeight = `${Math.max(Math.floor(room), 0)}px`
+    }
+    fit()
+    // The toolbar moves on the same events, after a render: measure on the
+    // next frame.
+    let frame = 0
+    const later = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(fit)
+    }
+    viewport?.addEventListener('resize', later)
+    viewport?.addEventListener('scroll', later)
+    return () => {
+      cancelAnimationFrame(frame)
+      viewport?.removeEventListener('resize', later)
+      viewport?.removeEventListener('scroll', later)
+    }
   }, [open])
 
   useEffect(() => {

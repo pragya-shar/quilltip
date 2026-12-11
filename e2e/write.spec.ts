@@ -5168,6 +5168,48 @@ test.describe('the editor with the on-screen keyboard up', () => {
     ).toBe(true)
   })
 
+  test('with the keyboard up and large text, the Text style menu starts inside the visible part and scrolls to every item', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    await typeInBody(page, 'Some words.')
+    // Items as tall as large text makes them: the list is taller than the
+    // room above the toolbar.
+    await page.addStyleTag({
+      content: '.qt-write__toolbar .qt-menu__item { min-height: 120px; }',
+    })
+    await keyboard(page, 336)
+    const trigger = page.getByRole('button', { name: 'Text style' })
+    await trigger.tap()
+    const menu = page.getByRole('menu', { name: 'Text style' })
+    await expect(menu).toBeVisible()
+    const [list, button] = await Promise.all([span(menu), span(trigger)])
+    expect(list.top).toBeGreaterThanOrEqual(0)
+    expect(list.bottom).toBeLessThanOrEqual(button.top)
+    expect(
+      await menu.evaluate((node) => node.scrollHeight > node.clientHeight)
+    ).toBe(true)
+    // Each item can be brought inside the visible part, above the toolbar.
+    for (const name of ['Paragraph', 'Numbered list', 'Heading']) {
+      const item = menu.getByRole('menuitem', { name, exact: true })
+      await item.evaluate((node) => node.scrollIntoView({ block: 'nearest' }))
+      const box = await span(item)
+      expect(box.top).toBeGreaterThanOrEqual(0)
+      expect(box.bottom).toBeLessThanOrEqual(button.top)
+    }
+    // The text keeps focus, and a style still applies from the list.
+    expect(
+      await page.evaluate(() =>
+        document.activeElement?.classList.contains('ProseMirror')
+      )
+    ).toBe(true)
+    await menu.getByRole('menuitem', { name: 'Heading', exact: true }).tap()
+    await expect(menu).toHaveCount(0)
+    await expect(body(page).locator('h2')).toHaveText('Some words.')
+  })
+
   test('Text style from the keyboard opens on its first item, and Escape gives focus back to it', async ({
     page,
   }) => {

@@ -625,6 +625,13 @@
     inset-inline-start: 0;
     inset-inline-end: auto;
     transform-origin: bottom left;
+    /* ToolMenu caps its height at the room above the toolbar; the rest
+     * scrolls inside it. */
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .qt-write__toolbar .qt-menu__item {
+    flex-shrink: 0;
   }
   [dir='rtl'] .qt-write__toolbar .qt-menu__list {
     transform-origin: bottom right;
