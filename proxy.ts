@@ -415,6 +415,7 @@ export const config = {
      * - /_next/static/... and /_next/image... (static files and the image
      *   optimizer; handles cannot start with "_").
      * - /favicon.ico exactly (the dot is escaped, so no other path matches).
+     * The public /p/<code>/card image also receives security headers.
      * Matching is case-sensitive, as routing is: /API/x is a writer page.
      * scripts/perf/proxy-matcher.test.ts compiles this list as Next.js does.
      */
