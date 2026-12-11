@@ -1,9 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import {
-  shareAddress,
-  shareDeadline,
-  SHARE_ATTEMPT_MS,
-} from '../../system/shareAttempt'
+import { shareAddress, shareDeadline } from '../../system/shareAttempt'
 import { copyText } from '../../system/clipboard'
 
 vi.mock('../../system/clipboard', () => ({ copyText: vi.fn() }))
@@ -12,6 +8,7 @@ const url = 'https://example.com/p/k7m2p9qa'
 const text = '“On the water.” Yasmin Patel on Quilltip'
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
 })
@@ -98,20 +95,74 @@ test('a cancellation or an ended attempt skips the copy fallback', async () => {
 
 test('an attempt expires once and ignores results after it ends', () => {
   vi.useFakeTimers()
-  try {
-    const expired = vi.fn()
-    const attempt = shareDeadline(expired)
-    vi.advanceTimersByTime(SHARE_ATTEMPT_MS - 1)
-    expect(attempt.current()).toBe(true)
-    vi.advanceTimersByTime(1)
-    expect(attempt.current()).toBe(false)
-    expect(expired).toHaveBeenCalledOnce()
-    const ended = shareDeadline(expired)
-    ended.end()
-    vi.advanceTimersByTime(SHARE_ATTEMPT_MS)
-    expect(ended.current()).toBe(false)
-    expect(expired).toHaveBeenCalledOnce()
-  } finally {
-    vi.useRealTimers()
-  }
+  const expired = vi.fn()
+  const attempt = shareDeadline(expired)
+  vi.advanceTimersByTime(7999)
+  expect(attempt.current()).toBe(true)
+  expect(expired).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(1)
+  expect(expired).toHaveBeenCalledOnce()
+  expect(attempt.current()).toBe(false)
+  const ended = shareDeadline(expired)
+  ended.end()
+  vi.advanceTimersByTime(8000)
+  expect(ended.current()).toBe(false)
+  expect(expired).toHaveBeenCalledOnce()
+})
+
+test('checks the deadline even before the timer callback runs', () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(0)
+  const expired = vi.fn()
+  const attempt = shareDeadline(expired)
+  vi.setSystemTime(7999)
+  expect(attempt.current()).toBe(true)
+  vi.setSystemTime(8000)
+  expect(expired).not.toHaveBeenCalled()
+  expect(attempt.current()).toBe(false)
+  expect(expired).toHaveBeenCalledOnce()
+})
+
+test.each([
+  { error: undefined, result: 'shared' },
+  { error: 'AbortError', result: 'cancelled' },
+  { error: 'NotAllowedError', result: 'refused' },
+])('accepts $result after a long native share', async ({ error, result }) => {
+  vi.useFakeTimers()
+  const expired = vi.fn()
+  const attempt = shareDeadline(expired)
+  vi.advanceTimersByTime(7999)
+  const native = Promise.withResolvers<void>()
+  vi.stubGlobal('navigator', { share: () => native.promise })
+  const sharing = shareAddress(url, { deadline: attempt })
+  vi.advanceTimersByTime(60000)
+  if (error) native.reject(new DOMException('', error))
+  else native.resolve()
+  await expect(sharing).resolves.toBe(result)
+  expect(attempt.current()).toBe(true)
+  expect(expired).not.toHaveBeenCalled()
+  attempt.end()
+})
+
+test('a refused native share leaves only the unused time for clipboard', async () => {
+  vi.useFakeTimers()
+  const expired = vi.fn()
+  const attempt = shareDeadline(expired)
+  const native = Promise.withResolvers<void>()
+  const copy = Promise.withResolvers<boolean>()
+  vi.stubGlobal('navigator', { share: () => native.promise })
+  vi.mocked(copyText).mockReturnValueOnce(copy.promise)
+  vi.advanceTimersByTime(2500)
+  const sharing = shareAddress(url, { deadline: attempt, copyOnRefusal: true })
+  vi.advanceTimersByTime(60000)
+  native.reject(new DOMException('', 'NotAllowedError'))
+  await Promise.resolve()
+  expect(copyText).toHaveBeenCalledOnce()
+  vi.advanceTimersByTime(5499)
+  expect(attempt.current()).toBe(true)
+  vi.advanceTimersByTime(1)
+  expect(expired).toHaveBeenCalledOnce()
+  expect(attempt.current()).toBe(false)
+  copy.resolve(false)
+  await sharing
 })

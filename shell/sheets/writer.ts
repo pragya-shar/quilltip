@@ -6,6 +6,7 @@ export const sheets: SheetDeclarations = {
   'writer-share': {
     title: ({ name }: WriterShareProps) => name,
     hideTitle: true,
+    footer: true,
     load: () => import('@/components/writer/sheets/ShareWriter'),
   },
 }

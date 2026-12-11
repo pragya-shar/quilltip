@@ -115,6 +115,7 @@ export function Sheet({
               id={titleId}
               tabIndex={-1}
               data-modal-title=""
+              dir="auto"
             >
               {title}
             </h2>

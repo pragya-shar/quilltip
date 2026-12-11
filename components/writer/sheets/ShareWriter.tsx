@@ -2,6 +2,7 @@
 
 import './shareWriter.css'
 import { useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Button } from '@/system/components/Button'
 import { QrCode } from '@/system/components/QrCode'
 import { shareAddress, shareDeadline } from '@/system/shareAttempt'
@@ -16,6 +17,7 @@ export default function ShareWriter({
   props: { name, href },
   close,
   open = true,
+  footer,
 }: SheetBodyProps<WriterShareProps>) {
   const { host, pathname, origin } = new URL(href, window.location.origin)
   const url = `${origin}${pathname}`
@@ -31,15 +33,18 @@ export default function ShareWriter({
     const dialog = action.current?.closest('dialog[open]')
     if (open && dialog?.querySelector('[data-modal-title]') === focused)
       action.current?.focus({ preventScroll: true })
+  }, [open, footer])
 
-    return () => {
+  useLayoutEffect(
+    () => () => {
       pending.current?.end()
       pending.current = null
-    }
-  }, [open])
+    },
+    [open]
+  )
 
   const share = async () => {
-    if (pending.current?.current()) return
+    if (!open || pending.current?.current()) return
     setSharing(true)
     const attempt = shareDeadline(() => {
       pending.current = null
@@ -49,6 +54,7 @@ export default function ShareWriter({
     pending.current = attempt
     const result = await shareAddress(url, {
       title: name,
+      deadline: attempt,
       copyOnRefusal: true,
       canUseSelection: attempt.current,
     })
@@ -76,18 +82,22 @@ export default function ShareWriter({
         {host}
         {pathname}
       </p>
-      <Button
-        ref={(button) => {
-          action.current = button
-        }}
-        data-autofocus=""
-        variant="primary"
-        block
-        loading={sharing}
-        onClick={() => void share()}
-      >
-        {nativeShare ? 'Share link' : 'Copy link'}
-      </Button>
+      {footer &&
+        createPortal(
+          <Button
+            ref={(button) => {
+              action.current = button
+            }}
+            data-autofocus=""
+            variant="primary"
+            block
+            loading={sharing}
+            onClick={() => void share()}
+          >
+            {nativeShare ? 'Share link' : 'Copy link'}
+          </Button>,
+          footer
+        )}
     </div>
   )
 }

@@ -23,8 +23,10 @@ export function ReceiptShare({
   article,
   line,
   peek,
+  open = true,
 }: Pick<ReceiptProps, 'article' | 'line'> & {
   peek?: { signal: AbortSignal; onShareState: (state: ShareState) => void }
+  open?: boolean
 }) {
   const { make } = useLineAddress(
     line
@@ -46,7 +48,7 @@ export function ReceiptShare({
       pending.current?.end()
       pending.current = null
     },
-    []
+    [open]
   )
 
   const isCurrent = (attempt: Attempt) =>
@@ -71,6 +73,7 @@ export function ReceiptShare({
     let copyRefused = false
     const result = await shareAddress(url, {
       text: line ? shareLineText(line.text, article.writer.name) : undefined,
+      deadline: attempt,
       canUseSelection: () => inTime(attempt),
       onRefused: (method) => {
         copyRefused = method === 'copy'
@@ -89,7 +92,7 @@ export function ReceiptShare({
 
   const onShare = () => {
     if (pending.current && inTime(pending.current)) return
-    if (peek?.signal.aborted) return
+    if (!open || peek?.signal.aborted) return
     setAgain(false)
     const attempt: Attempt = shareDeadline(() => expire(attempt))
     pending.current = attempt

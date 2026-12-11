@@ -19,6 +19,10 @@
     padding-block: min(var(--qt-space-2), 8px) min(var(--qt-space-4), 12px);
   }
 
+  .qt-modal:has(.qt-writer-share) .qt-modal__actions {
+    padding-block: min(var(--qt-space-2), 8px) min(var(--qt-space-5), 16px);
+  }
+
   .qt-writer-share {
     display: grid;
     justify-items: center;
@@ -28,12 +32,15 @@
     text-align: center;
   }
 
-  .qt-writer-share .qt-qr-code {
+  .qt-writer-share .qt-qr-card {
     inline-size: min(
       100%,
-      max(
-        176px,
-        calc(100dvh - 16rem - var(--qt-safe-top) - var(--qt-safe-bottom))
+      calc(
+        2 * var(--qt-qr-card-pad) +
+          max(
+            176px,
+            100dvh - 16rem - var(--qt-safe-top) - var(--qt-safe-bottom)
+          )
       )
     );
   }
