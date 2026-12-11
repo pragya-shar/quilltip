@@ -1791,6 +1791,9 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
       signIns: 0,
       passkeys: 1,
     })
+    // The saved passkey may have made the account: a later try signs in
+    // with it, never with a new one.
+    expect(r.flow.retrySignsIn()).toBe(true)
   })
 
   it('a prepare that fails says offline only when the network did not answer', async () => {
