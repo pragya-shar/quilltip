@@ -34,7 +34,9 @@ import {
   SIGN_OUT_SERVER_LIMIT_MS,
   eraseAgainOnLeave,
   eraseUnderRefreshLock,
+  guardLateErase,
   noteSignedOutThisDevice,
+  storedSessionToken,
 } from './thisDevice'
 import {
   SIGN_OUT_BEFORE,
@@ -143,9 +145,12 @@ async function signOutOnce(
     // Convex Auth erases the stored sign-in only after the server answers.
     // The SDK handles server refusals internally. A rejected call can also
     // mean its local erase failed, so verify the device fallback in that case.
+    // The session this sign-out ends: a later erase removes only it.
+    const started = storedSessionToken(storage)
     let timer: ReturnType<typeof setTimeout> | undefined
+    const call = signOut()
     const answered = await Promise.race([
-      signOut().then(
+      call.then(
         () => true,
         () => false
       ),
@@ -155,12 +160,16 @@ async function signOutOnce(
     ])
     clearTimeout(timer)
     if (!answered) {
-      if (!(await eraseUnderRefreshLock(storage))) return 'unverified'
-      eraseAgainOnLeave(storage)
+      guardLateErase(storage, started, call)
+      if (
+        !(await eraseUnderRefreshLock(storage, undefined, undefined, started))
+      )
+        return 'unverified'
+      eraseAgainOnLeave(storage, undefined, started)
     } else {
       // The library erased outside the refresh lock: a refresh in another
       // tab that answers after it could write a token back.
-      await eraseUnderRefreshLock(storage)
+      await eraseUnderRefreshLock(storage, undefined, undefined, started)
     }
     await settleSignedOut(storage, run, { unfinished })
     return answered ? 'confirmed' : 'this-device'

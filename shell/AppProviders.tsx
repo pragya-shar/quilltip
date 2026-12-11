@@ -1,7 +1,7 @@
 'use client'
 
 import { ConvexAuthProvider } from '@convex-dev/auth/react'
-import { ConvexReactClient } from 'convex/react'
+import { GatedConvexClient } from '@/lib/auth/gatedClient'
 import type { ReactNode } from 'react'
 import { AuthSessionProvider } from '@/components/providers/AuthSessionProvider'
 import { BalanceSourceContext } from './balance'
@@ -11,7 +11,7 @@ import { SignOutWatch } from './SignOutWatch'
 
 // The same deployment and the same Convex Auth storage key as the legacy
 // pages, so a session survives the full page load between the two.
-const convex = new ConvexReactClient(process.env.NEXT_PUBLIC_CONVEX_URL!)
+const convex = new GatedConvexClient(process.env.NEXT_PUBLIC_CONVEX_URL!)
 
 /**
  * The application's providers: Convex with auth, the one auth state, the

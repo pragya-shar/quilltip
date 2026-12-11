@@ -33,6 +33,8 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
  */
 export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
   const [step, setStep] = useState<Step>('request')
+  // The code was asked for over a session held here, which ended first.
+  const [signedOutHere, setSignedOutHere] = useState(false)
   const [errors, setErrors] = useState<Errors>({})
   const [formError, setFormError] = useState<string | null>(null)
   const [sentTo, setSentTo] = useState('')
@@ -90,7 +92,8 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
     if (found.email) return focusFirst(found)
     const result = await requestCode(value)
     if (result === null) return
-    if (result === 'sent') {
+    if (result === 'sent' || result === 'sent-signed-out') {
+      setSignedOutHere(result === 'sent-signed-out')
       setSentTo(value.trim())
       setPrefill((p) => ({ ...p, email: value.trim() }))
       setStep('sent')
@@ -149,6 +152,7 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
         <p className="qt-signin__switch">
           If {sentTo} has an account, we sent it a code. It works once and
           expires in {RESET_CODE_TTL_MINUTES} minutes.
+          {signedOutHere ? ' You are signed out here.' : null}
         </p>
         <Button
           variant="primary"

@@ -1970,6 +1970,37 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     })
   })
 
+  it('signed out in another tab, then "Sign in and tip" whose sign-in fails: no tip, the same screen offers the sign-in again', async () => {
+    let who: string | null = 'acct'
+    const grantGift = vi.fn(
+      async (): Promise<GiftResult> => ({ ok: 'pending' })
+    )
+    const signInWithPasskey = vi.fn(async () => {
+      throw new Error('The session held here did not end')
+    })
+    const r = rig({ grantGift, signInWithPasskey }, { sessionUser: () => who })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    who = null
+    await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS + 100)
+    const asked = grantGift.mock.calls.length
+    r.flow.retry()
+    for (let i = 0; i < 6; i++) await flush()
+    expect({
+      view: r.flow.get(),
+      signIns: signInWithPasskey.mock.calls.length,
+      grants: grantGift.mock.calls.length - asked,
+      tip: firstTip.get().phase,
+    }).toEqual({
+      view: { name: 'refused', reason: 'sign-in-again', why: 'signed-out' },
+      signIns: 1,
+      grants: 0,
+      tip: expect.not.stringMatching(/^(ready|sending|sent)$/),
+    })
+  })
+
   it('the passkey step named no one: "Sign in and tip" takes the user from the run\'s own passkey sign-in, once', async () => {
     const signInWithPasskey = vi.fn(async () => ({ account: 'acct' }))
     const r = rig({

@@ -3,7 +3,7 @@
 import { createContext, useContext } from 'react'
 import dynamic from 'next/dynamic'
 import { ConvexAuthProvider } from '@convex-dev/auth/react'
-import { ConvexReactClient } from 'convex/react'
+import { GatedConvexClient } from '@/lib/auth/gatedClient'
 import { ErrorBoundary } from '@/components/error/ErrorBoundary'
 import { WalletErrorFallback } from '@/components/error/WalletErrorFallback'
 import { ThemeProvider } from '@/components/theme/ThemeProvider'
@@ -21,7 +21,7 @@ const Toaster = dynamic(
   () => import('@/components/ui/sonner').then((mod) => mod.Toaster),
   { ssr: false }
 )
-const convex = new ConvexReactClient(process.env.NEXT_PUBLIC_CONVEX_URL!)
+const convex = new GatedConvexClient(process.env.NEXT_PUBLIC_CONVEX_URL!)
 
 /**
  * What a client component needs to write an inline script into the server

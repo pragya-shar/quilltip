@@ -28,8 +28,10 @@ type OwnQuery = FunctionReference<'query', 'public', Record<string, never>>
  * see: the client goes on answering for the earlier account, and so does
  * this hook. The sign-in path keeps that from lasting. A sign-in over a held
  * session signs it out first, so the client passes through signed out
- * (lib/auth/signOutFirst.ts), and a token that moves to another account
- * with no sign-out between reloads the page (lib/auth/accountMove.ts).
+ * (lib/auth/signOutFirst.ts). A token that moves to another account with
+ * no sign-out between is never handed to the connection: the client drops
+ * its session and reports signed out, and this hook with it
+ * (lib/auth/gatedClient.ts).
  */
 export function useSessionQuery<Query extends OwnQuery>(
   query: Query

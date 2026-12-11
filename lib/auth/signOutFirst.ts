@@ -8,17 +8,24 @@
  */
 
 /**
- * The session held here did not end, so no sign-in was made. A TypeError,
- * so every sign-in screen shows its connection copy ("We could not reach
- * Quilltip, so you are not signed in…"): the usual cause is the server's
- * answer to the sign-out not arriving.
+ * No sign-in was made, because the session held here did not end cleanly.
+ * `stillSignedIn` says what is true afterwards: the earlier session is
+ * still held here, or this browser is now signed out. Each screen says
+ * which (lib/auth/authErrors.ts). A TypeError, so a screen with no copy of
+ * its own shows its connection copy.
  */
 export class SignOutUnfinished extends TypeError {
-  constructor() {
+  constructor(readonly stillSignedIn: boolean) {
     super('The session held here did not end, so no sign-in was made.')
     this.name = 'SignOutUnfinished'
   }
 }
+
+/** A sign-in that failed after its sign-out first had ended the earlier
+ * session: the failure is the sign-in's own, and this browser is now
+ * signed out. */
+export const signedOutFirst = (error: unknown): boolean =>
+  (error as { signedOutFirst?: boolean } | null)?.signedOutFirst === true
 
 export type SignOutFirst = {
   /** Whether a session token is held now (in memory or in storage). */
@@ -42,14 +49,19 @@ export function signInAfterSignOut<A extends unknown[], R>(
   signIn: (...args: A) => Promise<R>
 ): (...args: A) => Promise<R> {
   return async (...args) => {
-    if (first.held()) {
-      if (
-        !(await first.signOut()) ||
-        !(await first.clientSignedOut()) ||
-        first.held()
-      )
-        throw new SignOutUnfinished()
+    if (!first.held()) return signIn(...args)
+    if (
+      !(await first.signOut()) ||
+      !(await first.clientSignedOut()) ||
+      first.held()
+    )
+      throw new SignOutUnfinished(first.held())
+    try {
+      return await signIn(...args)
+    } catch (error) {
+      if (typeof error === 'object' && error !== null)
+        Object.assign(error, { signedOutFirst: true })
+      throw error
     }
-    return signIn(...args)
   }
 }

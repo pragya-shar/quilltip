@@ -30,9 +30,21 @@ function localStore(): Storage | null {
  * to the sign-in under way. The sign-in starts only after the page's Convex
  * client has dropped the earlier session.
  */
-export function useSignInAfterSignOut(): ReturnType<
-  typeof useAuthActions
->['signIn'] {
+export type SignInAfterSignOut = ReturnType<typeof useAuthActions>['signIn'] & {
+  /** Whether a session is held here now, so a sign-in would end it first. */
+  held: () => boolean
+}
+
+/**
+ * `keepFirstTip`: the sign-in belongs to a first tip under way on this page
+ * (components/newcomer/live/LiveBridge.tsx). The earlier account's other
+ * state is cleared as on any sign-out, but the first tip's own record and
+ * page flow stay, so the attempt that asked for this sign-in can go on or
+ * fail with its own copy.
+ */
+export function useSignInAfterSignOut({
+  keepFirstTip = false,
+}: { keepFirstTip?: boolean } = {}): SignInAfterSignOut {
   const { signIn, signOut } = useAuthActions()
   const token = useAuthToken()
   const { isLoading, isAuthenticated } = useConvexAuth()
@@ -51,47 +63,54 @@ export function useSignInAfterSignOut(): ReturnType<
     for (const seen of waiting.current) seen()
   }, [signedOut, asked])
 
-  return useMemo(
-    () =>
-      signInAfterSignOut(
-        {
-          held: () => {
-            const storage = localStore()
-            return (
-              tokenNow.current !== null ||
-              (storage !== null && hasAuthToken(storage))
+  return useMemo(() => {
+    const first = {
+      held: () => {
+        const storage = localStore()
+        return (
+          tokenNow.current !== null ||
+          (storage !== null && hasAuthToken(storage))
+        )
+      },
+      signOut: async () => {
+        const { markSignedIn, signOutHere } =
+          await import('@/shell/signOut/session')
+        const storage = localStore()
+        // The cleanups run for a browser marked signed in.
+        if (storage && hasAuthToken(storage)) markSignedIn(storage)
+        const userId = tokenPair()?.split('|')[0] ?? null
+        const run = keepFirstTip
+          ? await import('@/shell/signOut').then(
+              ({ SIGN_OUT_CLEANUPS, SIGN_OUT_PACKAGES, runSignOutCleanups }) =>
+                (after: Parameters<typeof runSignOutCleanups>[1]) =>
+                  runSignOutCleanups(
+                    SIGN_OUT_CLEANUPS.filter(
+                      (cleanup) => !SIGN_OUT_PACKAGES.newcomer.includes(cleanup)
+                    ),
+                    after
+                  )
             )
-          },
-          signOut: async () => {
-            const { markSignedIn, signOutHere } =
-              await import('@/shell/signOut/session')
-            const storage = localStore()
-            // The cleanups run for a browser marked signed in.
-            if (storage && hasAuthToken(storage)) markSignedIn(storage)
-            const userId = tokenPair()?.split('|')[0] ?? null
-            const outcome = await signOutHere(signOut, storage, { userId })
-            return outcome === 'confirmed'
-          },
-          clientSignedOut: () =>
-            new Promise<boolean>((resolve) => {
-              const done = (dropped: boolean) => {
-                clearTimeout(limit)
-                waiting.current.delete(seen)
-                resolve(dropped)
-              }
-              const seen = () => done(true)
-              const limit = setTimeout(
-                () => done(false),
-                CLIENT_SIGN_OUT_LIMIT_MS
-              )
-              waiting.current.add(seen)
-              // A render after the sign-out's own: its effect looks again,
-              // also when the state was signed out already.
-              setAsked((n) => n + 1)
-            }),
-        },
-        signIn
-      ),
-    [signIn, signOut]
-  )
+          : undefined
+        const outcome = await signOutHere(signOut, storage, { userId }, run)
+        return outcome === 'confirmed'
+      },
+      clientSignedOut: () =>
+        new Promise<boolean>((resolve) => {
+          const done = (dropped: boolean) => {
+            clearTimeout(limit)
+            waiting.current.delete(seen)
+            resolve(dropped)
+          }
+          const seen = () => done(true)
+          const limit = setTimeout(() => done(false), CLIENT_SIGN_OUT_LIMIT_MS)
+          waiting.current.add(seen)
+          // A render after the sign-out's own: its effect looks again,
+          // also when the state was signed out already.
+          setAsked((n) => n + 1)
+        }),
+    }
+    return Object.assign(signInAfterSignOut(first, signIn), {
+      held: first.held,
+    })
+  }, [signIn, signOut, keepFirstTip])
 }

@@ -51,8 +51,51 @@ function storedSessionKeys(storage: MarkerStorage): string[] {
 }
 
 /** A device-only sign-out succeeds once both stored credentials are gone. */
-export function eraseStoredSession(storage: MarkerStorage | null): boolean {
+/** The session token stored here, or null. */
+export function storedSessionToken(
+  storage: MarkerStorage | null
+): string | null {
+  try {
+    const key = storage
+      ? storedSessionKeys(storage).find((k) => k.startsWith('__convexAuthJWT'))
+      : undefined
+    return key ? storage!.getItem(key) : null
+  } catch {
+    return null
+  }
+}
+
+/** The session a token names (its subject, `<user>|<session>`; a refresh
+ * keeps it), or null when there is none or it cannot be read: an unreadable
+ * token is erased as before. */
+function sessionOf(token: string | null): string | null {
+  try {
+    const payload = token!.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/')
+    return (JSON.parse(atob(payload)) as { sub: string }).sub ?? null
+  } catch {
+    return null
+  }
+}
+
+/** Whether the stored sign-in is a session other than `expected` (a
+ * refresh of the same session is not another). */
+const anotherSession = (storage: MarkerStorage, expected: string | null) => {
+  const now = sessionOf(storedSessionToken(storage))
+  return now !== null && now !== sessionOf(expected)
+}
+
+/**
+ * Erases the stored sign-in. With `expected` (the session a sign-out was
+ * started for), a session stored since, by a later sign-in here or in
+ * another tab, is left alone: only that sign-out's session, or none, is
+ * erased. True when none of that session is stored afterwards.
+ */
+export function eraseStoredSession(
+  storage: MarkerStorage | null,
+  expected?: string | null
+): boolean {
   if (!storage) return false
+  if (expected !== undefined && anotherSession(storage, expected)) return true
   try {
     for (const key of storedSessionKeys(storage)) storage.removeItem(key)
     return storedSessionKeys(storage).length === 0
@@ -89,21 +132,22 @@ function browserLocks(): LockManager | null {
 export async function eraseUnderRefreshLock(
   storage: MarkerStorage | null,
   waitMs = REFRESH_LOCK_WAIT_MS,
-  locks: LockManager | null = browserLocks()
+  locks: LockManager | null = browserLocks(),
+  expected?: string | null
 ): Promise<boolean> {
   if (!storage) return false
-  if (!locks) return eraseStoredSession(storage)
+  if (!locks) return eraseStoredSession(storage, expected)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), waitMs)
   try {
     return await locks.request(
       REFRESH_LOCK,
       { signal: controller.signal },
-      () => eraseStoredSession(storage)
+      () => eraseStoredSession(storage, expected)
     )
   } catch {
     // Not granted in time, or the lock could not be asked for.
-    return eraseStoredSession(storage)
+    return eraseStoredSession(storage, expected)
   } finally {
     clearTimeout(timer)
   }
@@ -117,11 +161,49 @@ export async function eraseUnderRefreshLock(
  */
 export function eraseAgainOnLeave(
   storage: MarkerStorage | null,
-  target: EventTarget | null = typeof window === 'undefined' ? null : window
+  target: EventTarget | null = typeof window === 'undefined' ? null : window,
+  expected?: string | null
 ) {
   if (!storage || !target) return
-  target.addEventListener('pagehide', () => eraseStoredSession(storage), {
-    once: true,
+  target.addEventListener(
+    'pagehide',
+    () => eraseStoredSession(storage, expected),
+    { once: true }
+  )
+}
+
+/**
+ * Convex Auth's sign-out erases the stored sign-in when the server answers,
+ * whatever is stored by then. While a sign-out that ran past its limit is
+ * still waiting for that answer, its erase removes only `expected` (the
+ * session it was started for): a session stored since, by a later sign-in
+ * here or in another tab, stays. The library reads and writes `storage`
+ * through the Storage methods, and its cross-tab sync compares the storage
+ * object itself, so the guard sits on `removeItem` for this one object and
+ * only until `settled` ends.
+ */
+export function guardLateErase(
+  storage: MarkerStorage | null,
+  expected: string | null,
+  settled: Promise<unknown>
+) {
+  const proto = storage
+    ? (Object.getPrototypeOf(storage) as Storage | null)
+    : null
+  if (!storage || !proto || typeof proto.removeItem !== 'function') return
+  const original = proto.removeItem
+  const guarded = function (this: Storage, key: string) {
+    if (
+      this === storage &&
+      STORED_SESSION_PREFIXES.some((prefix) => key.startsWith(prefix))
+    ) {
+      if (anotherSession(storage, expected)) return
+    }
+    return original.call(this, key)
+  }
+  proto.removeItem = guarded
+  void settled.finally(() => {
+    if (proto.removeItem === guarded) proto.removeItem = original
   })
 }
 

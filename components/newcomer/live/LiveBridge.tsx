@@ -26,8 +26,9 @@ export const bridgeToken = (): string | null =>
  */
 export default function LiveBridge() {
   const convex = useConvex()
-  // A session still held here ends first (lib/auth/signOutFirst.ts).
-  const signIn = useSignInAfterSignOut()
+  // A session still held here ends first (lib/auth/signOutFirst.ts); the
+  // first tip that asked for this sign-in keeps its own record and flow.
+  const signIn = useSignInAfterSignOut({ keepFirstTip: true })
   const token = useAuthToken()
   useEffect(() => {
     // Signed out: null at once.

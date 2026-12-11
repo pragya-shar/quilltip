@@ -5,20 +5,19 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from 'react'
 import { usePathname } from 'next/navigation'
 import { useAuthToken } from '@convex-dev/auth/react'
-import { useConvexAuth } from 'convex/react'
+import { useConvex, useConvexAuth } from 'convex/react'
 import {
   TOKEN_CONFIRMATION_TIMEOUT_MS,
   isTokenUnconfirmed,
   nextAnsweredToken,
   type ConvexAuthSnapshot,
 } from '@/lib/auth/sessionConfirmation'
-import { movedAccount, reloadOnce, tokenAccount } from '@/lib/auth/accountMove'
+import type { GatedConvexClient } from '@/lib/auth/gatedClient'
 
 type AuthSessionContextValue = {
   /**
@@ -84,24 +83,26 @@ function useAwaitingConfirmation(): boolean {
 }
 
 /**
- * Reloads the page, once, when the session token names another account
- * with no sign-out between, in this tab or from another
- * (lib/auth/accountMove.ts): the Convex client would otherwise go on acting
- * as the earlier account. A refresh keeps the account and does nothing; a
- * sign-out on the way (the token gone) keeps today's handling.
+ * Tells the Convex client what the stored session token is now
+ * (lib/auth/gatedClient.ts): none (a sign-out, so the next account starts
+ * afresh), or a token it checks against the account its connection holds.
+ * The check loads only once a session exists.
  */
-function useReloadOnAccountMove() {
+function useAccountGate() {
   const token = useAuthToken()
-  const last = useRef<string | null>(null)
+  const client = useConvex() as Partial<GatedConvexClient> | undefined
   useEffect(() => {
-    const before = last.current
-    const after = (last.current = tokenAccount(token))
-    if (movedAccount(before, after)) reloadOnce(`${before}>${after}`)
-  }, [token])
+    if (!client?.recheck) return
+    if (token === null) client.forget!()
+    else
+      void import('@/lib/auth/accountMove').then((gate) =>
+        gate.observe(token, client as GatedConvexClient)
+      )
+  }, [token, client])
 }
 
 export function AuthSessionProvider({ children }: { children: ReactNode }) {
-  useReloadOnAccountMove()
+  useAccountGate()
   const pathname = usePathname()
   const [failure, setFailure] = useState<{
     path: string

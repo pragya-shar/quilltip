@@ -1,12 +1,17 @@
 /**
- * A session token that names another account, with no sign-out between,
- * is one Convex Auth keeps from the page's Convex client: the client goes
- * on acting as the earlier account until its next token fetch. The page
- * reloads then, once, and starts with the new account
- * (components/providers/AuthSessionProvider.tsx). Only the account part
- * of the token's subject (`<userId>|<sessionId>`) counts: a refresh, or a
- * new session of the same account, acts as that account already.
+ * The account check the Convex client applies to each token it hands its
+ * connection (lib/auth/gatedClient.ts), loaded with the first session. A
+ * token that names another account, with no sign-out between, is never
+ * handed over: the connection holds no session, and the page asks to load
+ * again, once, to start with the new account. If the reader stays (the
+ * editor's "Leave page?"), the page stays signed out here and asks again
+ * when it is next focused or shown. Only the account part of the token's
+ * subject (`<userId>|<sessionId>`) counts: a refresh, or a new session of
+ * the same account, passes.
  */
+import type { GatedConvexClient } from './gatedClient'
+
+type Gate = Pick<GatedConvexClient, 'handed' | 'moved' | 'recheck'>
 
 /** The account a session token names, or null (none, or unreadable). */
 export function tokenAccount(token: string | null): string | null {
@@ -57,4 +62,45 @@ export function reloadOnce(
   reloading = true
   reload()
   return true
+}
+
+let askingAgain = false
+
+/** Asks for the reload for `move`, and again on the next focus or show
+ * while the page is still moved (a reload the reader refused). */
+function askReload(move: string, gate: Gate) {
+  reloadOnce(move)
+  if (askingAgain || typeof window === 'undefined') return
+  askingAgain = true
+  const again = () => {
+    if (gate.moved && document.visibilityState === 'visible')
+      window.location.reload()
+  }
+  window.addEventListener('focus', again)
+  document.addEventListener('visibilitychange', again)
+}
+
+/** The token to hand the connection: `token`, or null when it names
+ * another account than the one the connection took last. */
+export function admit(token: string, gate: Gate): string | null {
+  if (gate.moved) return null
+  const before = tokenAccount(gate.handed)
+  const after = tokenAccount(token)
+  if (movedAccount(before, after)) {
+    gate.moved = true
+    askReload(`${before}>${after}`, gate)
+    return null
+  }
+  gate.handed = token
+  return token
+}
+
+/** The page saw the stored token change: a move to another account makes
+ * the connection fetch again through `admit`, which holds it back. */
+export function observe(token: string, gate: Gate) {
+  if (
+    !gate.moved &&
+    movedAccount(tokenAccount(gate.handed), tokenAccount(token))
+  )
+    gate.recheck()
 }

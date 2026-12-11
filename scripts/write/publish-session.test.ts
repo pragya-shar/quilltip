@@ -14,8 +14,9 @@
  *   answers.
  * - A token that names another account while the client stays signed in
  *   and still answers for the earlier one: the hook cannot see it, and
- *   shows what the client serves. The app's provider reloads the page in
- *   that same commit (components/providers/AuthSessionProvider.tsx).
+ *   shows what the client serves. The client's account check then drops
+ *   the connection's session (lib/auth/gatedClient.ts), so the sheet goes
+ *   signed out, never showing the new account's answers.
  * - A routine token refresh for the same account: the sheet never shows
  *   loading or signed out. With Convex Auth and the Convex client, a
  *   refresh does not pass through loading (measured on a local backend).
@@ -47,8 +48,17 @@ const h = vi.hoisted(() => ({
   reads: [] as string[],
   /** The session token Convex Auth holds. */
   token: null as string | null,
-  /** The reloads the app's provider asked for, by move. */
-  reloads: [] as string[],
+  /** The app's Convex client, as the account check sees it. */
+  client: {
+    handed: null as string | null,
+    moved: false,
+    rechecks: 0,
+    recheck() {
+      h.client.rechecks++
+    },
+    forget() {},
+    query: async () => null,
+  },
   /** Whether the app's auth provider wraps the sheet. */
   provider: false,
 }))
@@ -56,7 +66,7 @@ const h = vi.hoisted(() => ({
 vi.mock('convex/react', async () => {
   const { getFunctionName } = await import('convex/server')
   return {
-    useConvex: () => ({ query: async () => null }),
+    useConvex: () => h.client,
     useConvexAuth: () => h.auth,
     useQuery_experimental: () => ({ status: 'pending' }),
     // As the real hook: a skipped query is not read and has no value.
@@ -72,13 +82,6 @@ vi.mock('convex/react', async () => {
 vi.mock('@convex-dev/auth/react', async (original) => ({
   ...(await original<typeof import('@convex-dev/auth/react')>()),
   useAuthToken: () => h.token,
-}))
-vi.mock('@/lib/auth/accountMove', async (original) => ({
-  ...(await original<typeof import('@/lib/auth/accountMove')>()),
-  reloadOnce: (move: string) => {
-    h.reloads.push(move)
-    return true
-  },
 }))
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: () => {} }),
@@ -172,7 +175,7 @@ const token = (sub: string) =>
 beforeEach(() => {
   root = createRoot(document.createElement('div'))
   h.token = null
-  h.reloads = []
+  Object.assign(h.client, { handed: null, moved: false, rechecks: 0 })
   h.provider = false
 })
 afterEach(async () => {
@@ -300,7 +303,7 @@ describe('the Publish sheet and the session', () => {
     expect(passkey).toBe('none')
   })
 
-  it('a token that names another account while the client still answers for the earlier one: the page reloads in that commit', async () => {
+  it('a token that names another account while the client still answers for the earlier one: the page shows that account until the connection drops it, never the new one', async () => {
     h.provider = true
     const kimsLink = { state: 'verified', address: 'GKIM' }
     const kims = {
@@ -310,20 +313,25 @@ describe('the Publish sheet and the session', () => {
     }
     h.token = token('u1|s1')
     await draw(SIGNED_IN, kims)
+    h.client.handed = h.token
     expect(sheet!.user).toEqual(kim)
-    expect(h.reloads).toEqual([])
-    // Another tab stores Noor's token over Kim's. The client stays signed
-    // in and still answers as Kim, so the hook shows Kim's answers: the
-    // account the server acts for on a press, not Noor's. The provider asks
-    // for the reload in the same commit, before any press can be handled.
+    // Another tab stores Noor's token over Kim's. The client still answers
+    // as Kim, so the hook shows Kim's answers: the account the server acts
+    // for on a press. The provider makes the connection fetch again through
+    // the account check, which hands it no token.
     h.token = token('u5|s2')
     await draw(SIGNED_IN, kims)
-    expect(h.reloads).toEqual(['u1>u5'])
+    await act(() => new Promise((done) => setTimeout(done, 0)))
+    expect(h.client.rechecks).toBe(1)
     expect(sheet!.user).toEqual(kim)
     expect(link).toEqual(kimsLink)
     expect(passkey).toBe('wallet')
-    // No second reload for the same move.
-    await draw(SIGNED_IN, kims)
-    expect(h.reloads).toEqual(['u1>u5'])
+    // The connection holds no session: the sheet is signed out, with none
+    // of either account's answers.
+    expect(await draw(SIGNED_OUT, kims)).toEqual([])
+    expect(sheet!.signedOut).toBe(true)
+    expect(sheet!.user).toBeNull()
+    expect(link).toBeNull()
+    expect(passkey).toBe('none')
   })
 })
