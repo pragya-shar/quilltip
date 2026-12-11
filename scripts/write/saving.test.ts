@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { notSavedText } from '@/components/write/editor/EditorNotices'
 import type { JSONContent } from '@tiptap/core'
 import {
   DEVICE_SLOW_MS,
@@ -1342,6 +1343,51 @@ describe('another tab’s version in the slot, and a kept copy the account has',
     a.change({ doc: doc('A one two') })
     await tick(DEVICE_SLOW_MS)
     expect(wordsOf(readEmergency(s.storage)!)).toBe('A one two')
+  })
+
+  it('two tabs of one draft, the place cleared by the first before the second writes again: the second names no holder', async () => {
+    const s = await setup()
+    const a = await newDraft(s)
+    a.change({ title: 'Two tabs', doc: doc('base') })
+    await tick(2_000)
+    const b = await DraftSession.open(s.options(), {
+      kind: 'local',
+      localId: a.localId,
+    })
+    await tick(0)
+    s.store.write = () => new Promise(() => {})
+    a.change({ doc: doc('A one') })
+    await tick(DEVICE_SLOW_MS)
+    b.change({ doc: doc('B one') })
+    await tick(DEVICE_SLOW_MS)
+    expect(b.status).toEqual({
+      kind: 'not-saved',
+      oneSlot: true,
+      sameDraft: true,
+    })
+    // Tab A clears the place before tab B writes again: B's words are
+    // still not saved, and the place no longer shows who held it.
+    s.storage.removeItem(EMERGENCY_KEY)
+    const status = b.status
+    expect(status).toEqual({ kind: 'not-saved', oneSlot: true })
+    expect(b.needsLeaveGuard).toBe(true)
+    expect(
+      notSavedText(status.kind === 'not-saved' ? status.sameDraft : undefined)
+    ).toBe(
+      'These words are not saved on this device. Keep this page open until it says Saved, or copy your words before you leave.'
+    )
+    // Its next words take the empty place.
+    b.change({ doc: doc('B one two') })
+    await tick(DEVICE_SLOW_MS)
+    expect(wordsOf(readEmergency(s.storage)!)).toBe('B one two')
+  })
+
+  it('the not-saved notice names this draft from another tab only when the read showed it, and never says the storage is full', () => {
+    expect(notSavedText(true)).toContain('holds this draft from another tab')
+    for (const said of [notSavedText(true), notSavedText(false)]) {
+      expect(said).not.toMatch(/full|another draft holds/)
+      expect(said).toMatch(/^These words are not saved on this device/)
+    }
   })
 })
 

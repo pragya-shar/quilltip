@@ -13,6 +13,19 @@ import { PublishedNotice } from './PublishedNotice'
 import { SignedOutNotice } from './SignedOutNotice'
 
 /** What the writer needs to know about this draft, next to it. */
+/**
+ * The not-saved notice. It names a cause only when the read of the one
+ * place this browser keeps for unsaved words showed this draft from another
+ * tab; an empty, unreadable or other holder is not named.
+ */
+export function notSavedText(sameDraft?: boolean): string {
+  return `${
+    sameDraft
+      ? 'These words are not saved on this device: the one place this browser keeps for unsaved words holds this draft from another tab.'
+      : 'These words are not saved on this device.'
+  } Keep this page open until it says Saved, or copy your words before you leave.`
+}
+
 export function EditorNotices({
   notice,
   status,
@@ -107,11 +120,7 @@ export function EditorNotices({
       ) : null}
       {status.kind === 'not-saved' && status.oneSlot ? (
         <Notice tone="failure" live title="This draft is not saved yet">
-          {status.sameDraft
-            ? 'This browser could not store these words, and the one place it keeps for unsaved words holds this draft from another tab.'
-            : 'This browser can keep only one unsaved draft while its storage is full, and another draft holds that place.'}{' '}
-          Keep this page open until it says Saved, or copy your words before you
-          leave.
+          {notSavedText(status.sameDraft)}
         </Notice>
       ) : null}
       {rowTrouble ? (
