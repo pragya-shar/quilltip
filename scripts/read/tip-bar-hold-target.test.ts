@@ -305,7 +305,7 @@ describe('an end that followed a wait stays until the reader acts', () => {
     expect(peek()).not.toBeNull()
   })
 
-  it('it goes when the reader chooses another line', () => {
+  it('it goes when the reader chooses another line', async () => {
     render({
       live: lineState({
         phase: 'failed',
@@ -317,6 +317,9 @@ describe('an end that followed a wait stays until the reader acts', () => {
     render({ chosen: null })
     act(() => vi.advanceTimersByTime(2000))
     render({ live: lineState({ phase: 'idle' }) })
+    await act(async () => {
+      await preloadSheet(RECEIPT_SHEET)
+    })
     expect(peek()).not.toBeNull()
     render({
       chosen: { ...LINE, startOffset: 40, endOffset: 50 } as ChosenLine,

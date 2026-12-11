@@ -171,10 +171,6 @@ const PRESS_GUARD_MS = 400
 /** How long the receipt peek stays above the bar. */
 const PEEK_MS = 6000
 
-/** A line's place in the text: the same line, whatever object carries it. */
-const lineKey = (line: ReceiptProps['line']) =>
-  line ? `${line.startOffset}:${line.endOffset}` : null
-
 /**
  * How long "Sent $1" stays before the bar returns to idle (the design's
  * `--qt-dur-sent`). Read it from the system's token when the system has
@@ -617,6 +613,7 @@ export function TipBar({
       article,
       line,
       session,
+      selected: passage,
       expiresAt:
         waited.current || sendingFirstTip.current
           ? Infinity
@@ -643,18 +640,10 @@ export function TipBar({
     const reset = setTimeout(() => latestTip.current.reset(), SENT_HOLD_MS)
     return () => clearTimeout(reset)
   }, [sentRequest])
-  // A different account or a newly chosen line ends this receipt peek.
-  const peekLine = useRef(lineKey(passage))
+  // A receipt for an earlier session cannot stay on this page.
   useEffect(() => {
-    const key = lineKey(passage)
-    const changed = key && key !== peekLine.current
-    peekLine.current = key
-    if (
-      peek &&
-      (session !== peek.session || (changed && key !== lineKey(peek.line)))
-    )
-      setPeek(null)
-  }, [passage, peek, session])
+    if (peek && session !== peek.session) setPeek(null)
+  }, [peek, session])
   // The chosen line's row (Keep, the balance): while a peek shows, the
   // dock's first row is the peek's, whatever the tip's phase, so it holds
   // its full time and, once gone, never comes back.
@@ -1582,7 +1571,7 @@ export function TipBar({
           {balanceCaption}
           {peek ? (
             <div className="qt-read__peek" data-row="peek">
-              <TipReceipt.Part tip={peek} setPeek={setPeek} />
+              <TipReceipt.Part tip={peek} passage={passage} setPeek={setPeek} />
               <button
                 type="button"
                 className="qt-read__chip"

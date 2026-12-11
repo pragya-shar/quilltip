@@ -6,22 +6,38 @@ import { firstName } from '@/system/money/tip'
 import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react'
 import type { paymentsStore } from '@/lib/payments/store'
 import type { ReceiptProps } from '../receipt'
+import type { ChosenLine } from '../LineEngine'
 import { ReceiptShare, type ShareState } from './ReceiptShare'
 
 export type ReceiptPeek = ReceiptProps & {
   session: ReturnType<typeof paymentsStore.get>['session']
   expiresAt: number
+  selected: ChosenLine | null
   held?: boolean
 }
 
+// Offsets identify the same chosen line even when the engine redraws it.
+const lineKey = (line: ReceiptProps['line']) =>
+  line ? `${line.startOffset}:${line.endOffset}` : null
+
 export function ReceiptPeekLead({
   tip,
+  passage,
   setPeek,
 }: {
   tip: ReceiptPeek
+  passage: ChosenLine | null
   setPeek: Dispatch<SetStateAction<ReceiptPeek | null>>
 }) {
   const first = useRef(tip)
+  const selection = useRef(lineKey(tip.selected))
+  useEffect(() => {
+    const currentLine = lineKey(passage)
+    const changed = currentLine && currentLine !== selection.current
+    selection.current = currentLine
+    if (changed && currentLine !== lineKey(tip.line))
+      setPeek((current) => (current === tip ? null : current))
+  }, [passage, setPeek, tip])
   useEffect(() => {
     if (tip.held) return
     const close = () => setPeek((current) => (current === tip ? null : current))
