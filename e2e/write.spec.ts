@@ -4712,7 +4712,9 @@ async function fakeKeyboard(page: Page) {
 }
 /** The fake visual viewport: `covers` px of the layout viewport's foot
  * hidden (a keyboard), `offsetTop` its top, `scale` a pinch (the visible
- * part narrower by the same factor). */
+ * part narrower by the same factor). A browser test cannot set the
+ * browser's page zoom (a scale above 1 with both widths equal); the units
+ * in scripts/write/viewport-fit.test.ts stand in for it. */
 const keyboard = (
   page: Page,
   covers: number | null,

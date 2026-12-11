@@ -120,7 +120,7 @@ function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
       const reading = readViewport()
       if (!reading) return
       // A pinch: neither the bars nor the page's scroll change. Back at
-      // scale, the fit waits for two equal readings in a row: the spring
+      // the layout viewport's width, the fit waits for two equal readings in a row: the spring
       // back leaves the height and offset behind for a frame or more, and
       // they are not a keyboard.
       if (pinched(reading)) {

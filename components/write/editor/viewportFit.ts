@@ -45,11 +45,10 @@ export function visibleBand(reading: ViewportReading): Band {
   return { top, bottom: top + reading.height }
 }
 
-/** Above this the page is zoomed: the bars stay where the page puts them. */
-const ZOOMED = 1.01
-
 /** A visible part narrower or wider than the layout viewport by more than
- * this, in CSS px, is a pinch (Safari's Page Zoom changes both together). */
+ * this, in CSS px, is a pinch. The browser's page zoom changes both
+ * widths together: it reports a scale above 1 (2 at 200 percent) with the
+ * two widths equal, and it is not a pinch. */
 const SAME_WIDTH_PX = 1
 
 export type PinchReading = {
@@ -62,19 +61,18 @@ export type PinchReading = {
 }
 
 /**
- * Whether the writer has pinched the page: scaled above ZOOMED, or a
- * visible part of another width than the layout viewport (the spring back
- * from a pinch reports a scale near 1 before its width). The editor then
- * changes neither its bars nor the page's scroll.
+ * Whether the writer has pinched the page: a visible part of another width
+ * than the layout viewport. Not the scale: page zoom scales the page too,
+ * and its widths stay equal. The editor then changes neither its bars nor
+ * the page's scroll.
  */
-export function pinched(reading: ViewportReading & PinchReading): boolean {
-  return (
-    reading.scale > ZOOMED ||
-    Math.abs(reading.width - reading.layoutWidth) > SAME_WIDTH_PX
-  )
+export function pinched(reading: PinchReading): boolean {
+  return Math.abs(reading.width - reading.layoutWidth) > SAME_WIDTH_PX
 }
-/** The visible part shorter than the layout viewport by less than this is
- * not a keyboard (rounding, the browser's own bars). */
+/** The visible part shorter than the layout viewport by less than this,
+ * in screen points (CSS px times the scale), is not a keyboard (rounding,
+ * the browser's own bars). In points, so a keyboard about 336 points tall
+ * still counts at 300 percent page zoom, where it covers only 112 CSS px. */
 export const KEYBOARD_MIN_PX = 120
 
 export type BarsFit = {
@@ -104,11 +102,17 @@ export type BarsPlace = {
  * the stuck top bar is, against the visible part's top; a bar above the
  * layout viewport is not stuck (the page scrolled it away) and stays.
  */
-export function fitBars(reading: ViewportReading, place: BarsPlace): BarsFit {
-  if (reading.scale > ZOOMED) return { shift: 0, lift: 0, keyboard: false }
+export function fitBars(
+  reading: ViewportReading & PinchReading,
+  place: BarsPlace
+): BarsFit {
+  if (pinched(reading)) return { shift: 0, lift: 0, keyboard: false }
   const band = visibleBand(reading)
+  // Every length here is in CSS px, page zoom or not; only the keyboard
+  // test compares a device's size, in points.
   const keyboard =
-    place.layoutBottom - reading.layoutTop - reading.height >= KEYBOARD_MIN_PX
+    (place.layoutBottom - reading.layoutTop - reading.height) * reading.scale >=
+    KEYBOARD_MIN_PX
   if (!keyboard)
     return {
       shift: Math.max(

@@ -71,11 +71,10 @@ describe('the clear band read from the page', () => {
 })
 
 describe('a pinch', () => {
-  const at = { layoutTop: 0, offsetTop: 0, height: 714, layoutWidth: 390 }
-  it('is a scale over the limit, or a visible part narrower than the layout viewport by more than 1 px', () => {
-    expect(pinched({ ...at, scale: 1.02, width: 390 })).toBe(true)
-    expect(pinched({ ...at, scale: 1, width: 388.5 })).toBe(true)
-    expect(pinched({ ...at, scale: 1, width: 389.5 })).toBe(false)
-    expect(pinched({ ...at, scale: 1.01, width: 390 })).toBe(false)
+  it('is a visible part narrower or wider than the layout viewport by more than 1 px, whatever the scale', () => {
+    expect(pinched({ width: 388.5, layoutWidth: 390 })).toBe(true)
+    expect(pinched({ width: 389.5, layoutWidth: 390 })).toBe(false)
+    // Page zoom: scaled, both widths together.
+    expect(pinched({ width: 195, layoutWidth: 195 })).toBe(false)
   })
 })
