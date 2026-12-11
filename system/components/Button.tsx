@@ -40,6 +40,8 @@ type AsButton = Common &
 type AsLink = Common & {
   /** Renders a link that looks like a button: navigation, not an action. */
   href: string
+  /** A full page load, never a navigation inside the app. */
+  reload?: boolean
   unavailable?: undefined
   onClick?: () => void
   disabled?: undefined
@@ -83,7 +85,13 @@ export function Button(props: ButtonProps) {
   }
   if (props.href !== undefined) {
     return (
-      <Link href={props.href} onClick={props.onClick} ref={ref} {...data}>
+      <Link
+        href={props.href}
+        reload={props.reload}
+        onClick={props.onClick}
+        ref={ref}
+        {...data}
+      >
         {inner}
       </Link>
     )

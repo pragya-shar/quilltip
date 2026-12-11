@@ -9,6 +9,8 @@ type AppLinkProps = Omit<ComponentProps<typeof Link>, 'href' | 'prefetch'> & {
   href: string
   /** false: never prefetch. Without it, the shell's rule decides. */
   prefetch?: false
+  /** true: a full page load always (a plain link). */
+  reload?: boolean
 }
 
 /**
@@ -25,18 +27,19 @@ type AppLinkProps = Omit<ComponentProps<typeof Link>, 'href' | 'prefetch'> & {
  * first and may prevent the default. Two cases keep next/link: `replace`,
  * so the history entry is replaced and not pushed, and an href the rule
  * cannot read (a relative path, a hash, another origin), which costs only
- * the second request.
+ * the second request. `reload` asks for the plain link anywhere.
  */
 export function AppLink({
   href,
   prefetch,
+  reload,
   onPointerEnter,
   onTouchStart,
   onFocus,
   children,
   ...rest
 }: AppLinkProps) {
-  if (!rest.replace && crossesRootLayout(href)) {
+  if (reload || (!rest.replace && crossesRootLayout(href))) {
     // The props only next/link reads stay off the plain link.
     const {
       as,

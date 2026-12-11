@@ -99,4 +99,12 @@ describe('sign-in completions', () => {
     expect(verify).toBeGreaterThan(-1)
     expect(reset.indexOf('signOut()', verify)).toBeGreaterThan(verify)
   })
+
+  it('a reset ends on the sign-in page by a full load', () => {
+    const page = read('components/signin/ResetPassword.tsx')
+    const done = page.slice(page.indexOf("if (step === 'done')"))
+    const button = done.slice(0, done.indexOf('</Button>'))
+    expect(button).toMatch(/href=\{signInHref\(/)
+    expect(button).toMatch(/\n\s*reload\n/)
+  })
 })
