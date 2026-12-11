@@ -406,6 +406,7 @@ const writerNameSamples: Record<string, string> = {
     'Alexandria Montgomery Fitzwilliam de la Cruz Montgomery Hall',
   'fixture-writer-hindi': 'अनुपमा श्रीवास्तव',
   'fixture-writer-arabic': 'ليلى أحمد منصور',
+  'fixture-writer-with-long-handle': 'Fixture Writer',
 }
 
 function writerNameSample(handle: unknown) {

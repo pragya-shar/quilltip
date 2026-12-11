@@ -55,7 +55,7 @@ export function QrCode({
     )
 
   const { plain, marked } = code.matrix
-  const { modules } = markReady && marked ? marked : plain
+  const { modules, mark: clearedWindow } = markReady && marked ? marked : plain
   const window = marked?.mark
   const span = modules.size + QR_QUIET_ZONE * 2
   const start = window ? window.start + QR_QUIET_ZONE : 0
@@ -68,21 +68,11 @@ export function QrCode({
         aria-label={label}
       >
         <rect className="qt-qr-code__paper" width={span} height={span} />
-        <path d={qrPath(modules)} shapeRendering="crispEdges" />
-        {window && markReady && (
-          <rect
-            className="qt-qr-code__paper"
-            x={start}
-            y={start}
-            width={window.side}
-            height={window.side}
-            shapeRendering="crispEdges"
-          />
-        )}
+        <path d={qrPath(modules, clearedWindow)} shapeRendering="crispEdges" />
         {window && (
           // eslint-disable-next-line no-restricted-syntax
           <image
-            href="/images/quilltip-logo.png"
+            href="/images/quilltip-mark.png"
             opacity={markReady ? 1 : 0}
             onLoad={() => setMarkReady(true)}
             onError={() => setMarkReady(false)}
