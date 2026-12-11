@@ -429,7 +429,9 @@ test.describe('the centre of the QR', () => {
       'none'
     )
     const bounds = (await symbol.boundingBox())!
-    expect(bounds.width).toBe(317)
+    const modulePitch = (bounds.width * 2) / 45
+    expect(bounds.width).toBeGreaterThan(250)
+    expect(Number.isInteger(modulePitch)).toBe(false)
     const left = Math.floor(bounds.x)
     const top = Math.floor(bounds.y)
     const clip = {
@@ -498,7 +500,10 @@ test.describe('the centre of the QR', () => {
       .removeAlpha()
       .raw()
       .toBuffer()
-    const paperOffset = (8 * info.width + 8) * info.channels
+    // The crop can start just outside the SVG. One module in still lands
+    // well inside the four-module quiet zone at either scrollbar width.
+    const inset = Math.floor(modulePitch)
+    const paperOffset = (inset * info.width + inset) * info.channels
     const paper = data.subarray(paperOffset, paperOffset + info.channels)
     const directions = [0xff0000, 0x00ff00, 0x0000ff, 0xff00ff]
     const paperPixels = [0, 0, 0, 0]
@@ -513,7 +518,10 @@ test.describe('the centre of the QR', () => {
       if (!pixel.equals(wanted.subarray(offset, offset + info.channels)))
         differences[edge]!++
     }
-    expect(Math.min(...paperPixels)).toBeGreaterThan(1000)
+    // A module contributes its interior even if either edge gets rounded.
+    const interior = Math.floor(modulePitch - 2)
+    const shortEdge = mark.side - 2 * mark.margin
+    expect(Math.min(...paperPixels)).toBeGreaterThan(shortEdge * interior ** 2)
     expect(differences).toEqual([0, 0, 0, 0])
   })
 })
