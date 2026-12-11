@@ -239,6 +239,12 @@ async function endOnce(
   if (!erased) return false
   eraseAgainOnLeave(storage, undefined, startedWith)
   if (!answered) noteSignedOutThisDevice()
+  // The page is retired before its load is asked for (the account check,
+  // loaded already on a page that took a session).
+  await import('./session').then(
+    (m) => m.signedOut(),
+    () => {}
+  )
   window.location.replace('/signin')
   return true
 }

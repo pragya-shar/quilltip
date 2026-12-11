@@ -50,12 +50,17 @@ export async function checkSignOut(
   return { userId, sentences }
 }
 
-/** Signs out through the shell's one sign-out, the cleanups after. */
+/** Signs out through the shell's one sign-out, the cleanups after. The
+ * gallery's sign-out (`demo`) signs nobody out, and leaves the page as it
+ * is. */
 export function leaveHere(
   signOut: () => Promise<void>,
-  userId: string | null
+  userId: string | null,
+  demo = false
 ): Promise<SignOutOutcome> {
-  return signOutEverywhere(signOut, userId)
+  return demo
+    ? signOutEverywhere(signOut, userId, undefined, undefined, () => {})
+    : signOutEverywhere(signOut, userId)
 }
 
 /**

@@ -594,10 +594,119 @@ describe('a page shown again', () => {
   it('a stored session that cannot be read counts as another account', async () => {
     const { gate, swaps } = await client()
     await signedIn(gate, 'x|s1')
-    vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
+    const read = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
       throw new Error('denied')
     })
     document.dispatchEvent(new Event('visibilitychange'))
     expect(swaps).toHaveLength(1)
+    // Put back here: the storage spy outlives the file's restore.
+    read.mockRestore()
+  })
+})
+
+describe('a sign-out that ended', () => {
+  /** The server never answers; the stored session is erased here. */
+  const endedHere = async () => {
+    localStorage.removeItem(KEY)
+    throw new Error('no answer')
+  }
+  const signOut = () => import('@/shell/signOut/session')
+
+  it('on this device only, its load refused: the page is retired first, and nothing leaves as the account after', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const socket = sockets[0]!
+    const before = socket.frames.length
+    const { signOutEverywhere } = await signOut()
+    expect(
+      await signOutEverywhere(endedHere, 'x', localStorage, async () => {})
+    ).toBe('this-device')
+    expect(swaps).toHaveLength(1)
+    expect(swaps[0]!.retired).toBe(true)
+    expect(closed(gate)).toBe(true)
+    // The load is the sign-out's own, asked for next: none here.
+    expect(reloads).not.toHaveBeenCalled()
+    // The network comes back: nothing more leaves as the account.
+    window.dispatchEvent(new Event('online'))
+    await settle()
+    await settle()
+    expect(socket.frames.slice(before)).toEqual([])
+    expect(sockets).toHaveLength(1)
+    // The client the provider holds now takes no token, whatever it is
+    // handed, and sends as nobody.
+    swaps[0]!.setAuth(async () => token('x|s1'))
+    void swaps[0]!
+      .mutation(makeFunctionReference<'mutation'>('articles:createDraft'), {})
+      .catch(() => {})
+    await settle()
+    await settle()
+    const later = sockets.slice(1).flatMap((s) => s.frames)
+    expect(later).toContain('Mutation')
+    expect(later).not.toContain('Authenticate')
+  })
+
+  it('confirmed by the server: retired as well', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const { signOutEverywhere } = await signOut()
+    expect(
+      await signOutEverywhere(
+        async () => localStorage.removeItem(KEY),
+        'x',
+        localStorage,
+        async () => {}
+      )
+    ).toBe('confirmed')
+    expect(swaps).toHaveLength(1)
+    expect(closed(gate)).toBe(true)
+    expect(reloads).not.toHaveBeenCalled()
+  })
+
+  it('unverified (the erase could not be confirmed): nothing is retired', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const stuck = {
+      length: 1,
+      key: () => KEY,
+      getItem: (k: string) => (k === KEY ? token('x|s1') : null),
+      setItem: () => {},
+      removeItem: () => {
+        throw new Error('Read-only storage')
+      },
+    }
+    const { signOutEverywhere } = await signOut()
+    expect(
+      await signOutEverywhere(
+        () => Promise.reject(new Error('no answer')),
+        'x',
+        stuck,
+        async () => {}
+      )
+    ).toBe('unverified')
+    expect(swaps).toEqual([])
+    expect(closed(gate)).toBe(false)
+  })
+
+  it('the gallery’s, which signs nobody out: nothing is retired', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const { leaveHere } = await import('@/shell/signOut/signOutFlow')
+    await leaveHere(async () => {}, null, true)
+    expect(swaps).toEqual([])
+    expect(closed(gate)).toBe(false)
+  })
+
+  it('the one that needs none of the sign-out’s code: retired before it moves', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const moves: number[] = []
+    vi.spyOn(window.location, 'replace').mockImplementation(() =>
+      moves.push(swaps.length)
+    )
+    const { endOnThisDevice } = await import('@/shell/signOut/thisDevice')
+    expect(await endOnThisDevice(endedHere, 50)).toBe(true)
+    expect(moves).toEqual([1])
+    expect(closed(gate)).toBe(true)
+    expect(reloads).not.toHaveBeenCalled()
   })
 })

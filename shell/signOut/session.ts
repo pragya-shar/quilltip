@@ -22,6 +22,7 @@
  * 5. One sign-out at a time: a second press while one runs gets the same
  *    outcome.
  */
+import { signedOut } from '@/lib/auth/accountMove'
 import { clearIntent } from '@/lib/auth/intent'
 import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
 import { signInSession } from '@/lib/auth/session'
@@ -59,7 +60,7 @@ export { SIGN_OUT_SERVER_LIMIT_MS, eraseStoredSession } from './thisDevice'
 // The account check of every page's Convex client loads with this module,
 // which every page already loads on its own when needed, so the check adds
 // no loader of its own to a page (components/providers/AuthSessionProvider.tsx).
-export { checked, enter } from '@/lib/auth/accountMove'
+export { checked, enter, signedOut } from '@/lib/auth/accountMove'
 
 /**
  * How a sign-out ended: 'confirmed' when Convex Auth's `signOut` resolved
@@ -191,14 +192,17 @@ async function signOutOnce(
  * waits for the next person (the sign-in session and the kept intent are
  * cleared), a legacy page that never showed the shell is marked signed in
  * so the cleanups run, and a sign-out that ended on this device only is
- * noted for the sign-in page. The caller moves next: a full page load for
- * anything but 'confirmed' on a shell page.
+ * noted for the sign-in page. A sign-out that ended ('confirmed' or
+ * 'this-device') retires the page (`end`: lib/auth/accountMove.ts
+ * `signedOut`), and the caller then asks for a full page load; an
+ * 'unverified' one leaves the page as it was.
  */
 export async function signOutEverywhere(
   signOut: () => Promise<void>,
   userId: string | null,
   storage: MarkerStorage | null = browserStorage(),
-  run: (after: SignOutAfter) => Promise<unknown> = cleanUp
+  run: (after: SignOutAfter) => Promise<unknown> = cleanUp,
+  end: () => void = signedOut
 ): Promise<SignOutOutcome> {
   signInSession.settle()
   clearIntent()
@@ -206,5 +210,6 @@ export async function signOutEverywhere(
   if (storage && hasAuthToken(storage)) markSignedIn(storage)
   const outcome = await signOutHere(signOut, storage, { userId }, run)
   if (outcome === 'this-device') noteSignedOutThisDevice()
+  if (outcome !== 'unverified') end()
   return outcome
 }

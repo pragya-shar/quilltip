@@ -1046,3 +1046,57 @@ test('a copy an earlier version left under an account draft, with words written 
   expect(titles.filter((t) => t === title)).toEqual([title])
   expect(titles).not.toContain(left)
 })
+
+test('a sign-out that ends on this device only, its load refused: the page reads signed out, and back on the network nothing is sent as the account', async ({
+  page,
+}) => {
+  test.setTimeout(90_000)
+  const X = await newAccount()
+  const wire = await watchWire(page)
+  await page.goto('/signin?returnTo=%2Fyou')
+  await signInWithForm(page, X)
+  await page.waitForURL((url) => url.pathname === '/you')
+  const x = named(await storedAccount(page), 'X')
+  await expect.poll(() => as(wire.account()), { timeout: 15_000 }).toBe(as(x))
+  const signOut = page.getByRole('button', { name: 'Sign out', exact: true })
+  await expect(signOut).toBeVisible({ timeout: 15_000 })
+  // The reader answers Stay when the sign-out asks for its load.
+  await page.evaluate(() =>
+    window.addEventListener('beforeunload', (event) => {
+      event.preventDefault()
+      event.returnValue = ''
+    })
+  )
+  page.on('dialog', (dialog) => void dialog.dismiss())
+
+  // Off the network the server never answers: past its limit the sign-out
+  // ends on this device, and the load it asks for is refused.
+  await wire.offline(true)
+  await signOut.click()
+  await expect.poll(() => storedAccount(page), { timeout: 15_000 }).toBeNull()
+  await page.waitForTimeout(2_000)
+  expect(new URL(page.url()).pathname).toBe('/you')
+  const from = wire.log.length
+
+  // Back on the network: a new connection, as nobody; nothing as X.
+  await wire.offline(false)
+  await expect
+    .poll(() => wire.log.slice(from).includes('socket'), { timeout: 30_000 })
+    .toBe(true)
+  await page.waitForTimeout(3_000)
+  const sent = wire.log.slice(from)
+  expect(
+    sent.filter(
+      (s) =>
+        s.startsWith('action') ||
+        s.startsWith('mutation') ||
+        (s.startsWith('authenticate') && s !== 'authenticate none')
+    ),
+    told(sent)
+  ).toEqual([])
+  expect(wire.account() ?? null).toBeNull()
+  await expect(page.getByText('Sign in to see your account.')).toBeVisible({
+    timeout: 15_000,
+  })
+  expect(await storedAccount(page)).toBeNull()
+})

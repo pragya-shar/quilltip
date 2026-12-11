@@ -67,7 +67,7 @@ export function SignOutControl({
     if (!loaded) return
     setLeaving(true)
     try {
-      const outcome = await loaded.leaveHere(signOut, who.current)
+      const outcome = await loaded.leaveHere(signOut, who.current, !!demo)
       if (outcome === 'unverified') {
         setUnverified(true)
         return

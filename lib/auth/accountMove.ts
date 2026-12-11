@@ -87,9 +87,10 @@ const onSignInPage = () => window.location.pathname.startsWith('/signin')
 
 /**
  * Retires the page (see above) and answers once the earlier client is
- * closed. `move` names the accounts, for the once-only reload.
+ * closed. `move` names the accounts, for the once-only reload; `load`
+ * false asks for none (the caller loads the page itself).
  */
-function retire(gate: Gate, move: string): Promise<null> {
+function retire(gate: Gate, move: string, load = true): Promise<null> {
   let closed!: (none: null) => void
   gate.retiring = new Promise<null>((done) => (closed = done))
   gate.retired = true
@@ -110,7 +111,7 @@ function retire(gate: Gate, move: string): Promise<null> {
   flushSync(() => gate.swap?.(fresh))
   void gate.close()
   closed(null)
-  if (typeof window !== 'undefined' && !onSignInPage()) reloadOnce(move)
+  if (load && typeof window !== 'undefined' && !onSignInPage()) reloadOnce(move)
   return gate.retiring
 }
 
@@ -154,6 +155,19 @@ export function reconcile(gate: Gate): boolean {
 }
 
 const watched = new WeakSet<Gate>()
+/** The client of this page that took a session, once one did. */
+let page: Gate | undefined
+
+/**
+ * A sign-out that ended (shell/signOut/session.ts, and its fallback in
+ * shell/signOut/thisDevice.ts): the page is retired before the sign-out
+ * asks for its full load, which is the one load. A load the person
+ * refuses leaves a page that reads signed out and sends nothing as the
+ * account: its connection, and the account's auth on it, are gone.
+ */
+export function signedOut(): void {
+  if (page && !page.retired) void retire(page, 'signed-out', false)
+}
 
 /**
  * From the first session on, the page reconciles when another tab writes
@@ -164,6 +178,7 @@ const watched = new WeakSet<Gate>()
 function watch(gate: Gate) {
   if (watched.has(gate) || typeof window === 'undefined') return
   watched.add(gate)
+  page = gate
   // Through the client's own listener, the page's first (components/
   // providers/AuthSessionProvider.tsx): before the auth library's, or the
   // app's, can act on the change and send.
