@@ -197,11 +197,25 @@ describe('what the client learns from the page', () => {
       })
     )
 
-  it('another tab stores another account: the connection drops it at once', async () => {
-    const { c, stored, answers } = await holdingX()
+  it('another tab stores another account: the connection ends its session, then drops the token, at once', async () => {
+    const { ConvexReactClient } = await import('convex/react')
+    const order: string[] = []
+    const clear = vi
+      .spyOn(ConvexReactClient.prototype, 'clearAuth')
+      .mockImplementation(() => void order.push('clear'))
+    const { c, stored, answers, fetches } = await holdingX()
+    const gated = Object.getPrototypeOf(c) as typeof c
+    fetches.mockImplementation((...config) => {
+      order.push('fetch')
+      gated.setAuth.apply(c, config)
+    })
     stored.token = token('y|s2')
     stores(token('y|s2'))
     await vi.waitFor(() => expect(answers).toContain(false))
+    // The clear goes before the fetch, which pauses the connection: a clear
+    // made while it is paused never reaches the server.
+    expect(order).toEqual(['clear', 'fetch'])
+    clear.mockRestore()
     expect(c.moved).toBe(true)
     expect(c.handed).toBe(token('x|s1'))
     expect(reloads).toHaveBeenCalledTimes(1)
