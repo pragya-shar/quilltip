@@ -85,6 +85,9 @@ const result = await Bun.build({
             ? undefined
             : { path: path.join(here, 'liveArrivalLoader.ts') }
         )
+        build.onResolve({ filter: /\/receiptLoader$/ }, () => ({
+          path: path.join(here, 'receiptLoader.ts'),
+        }))
       },
     },
   ],

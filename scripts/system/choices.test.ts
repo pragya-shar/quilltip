@@ -104,6 +104,14 @@ describe('copyText', () => {
     expect(document.querySelector('textarea')).toBeNull()
   })
 
+  it('skips selection when the copy attempt has ended', async () => {
+    setClipboard('refuses')
+    setSelectionCopy(true)
+    expect(await copyText(ADDRESS, () => false)).toBe(false)
+    expect(writeText).toHaveBeenCalledWith(ADDRESS)
+    expect(execCommand).not.toHaveBeenCalled()
+  })
+
   it('copies by selection outside a secure context', async () => {
     Object.defineProperty(window, 'isSecureContext', { value: false })
     setSelectionCopy(true)

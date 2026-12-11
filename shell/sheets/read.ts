@@ -1,5 +1,6 @@
 import type { SheetDeclarations } from './types'
 import type { NoKeyTipProps } from '@/components/read/noKeyTip'
+import { loadReceipt } from '@/components/read/receiptLoader'
 
 /** The read package's lazily loaded sheets. Owned by that package. */
 export const sheets: SheetDeclarations = {
@@ -8,7 +9,7 @@ export const sheets: SheetDeclarations = {
   'read-receipt': {
     title: 'Receipt',
     afterSend: true,
-    load: () => import('@/components/read/sheets/Receipt'),
+    load: loadReceipt,
   },
   // Choices for a reader whose browser cannot tip from the balance.
   // (components/read/noKeyTip.ts names the id and its props; the title is
