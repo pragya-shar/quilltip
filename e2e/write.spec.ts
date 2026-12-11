@@ -4827,6 +4827,14 @@ test.describe('the editor with the on-screen keyboard up', () => {
     const atLoad = (await close.boundingBox())!.y
     expect(atLoad).toBeGreaterThanOrEqual(47)
     await typeInBody(page, forty.join('\n'))
+    // The caret's line follows the last key in a later frame: the scroll
+    // below is the writer's, after it.
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done))
+        )
+    )
     // Down the page the bar sticks where it was loaded: its controls, which
     // sit its own inset below its top, stay where they were.
     await page.evaluate(() => window.scrollTo(0, 400))
