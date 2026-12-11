@@ -89,19 +89,19 @@ describe('the sheet stack', () => {
 describe('sheet warm-up', () => {
   it('retries a rejected warm-up only when the caller asks', async () => {
     const id = 'read-receipt'
-    const module = { default: () => null }
+    const body = { default: () => null }
     const load = vi
       .spyOn(SHEET_DECLARATIONS[id]!, 'load')
       .mockRejectedValueOnce(new Error('Unavailable'))
       .mockRejectedValueOnce(new Error('Unavailable'))
-      .mockResolvedValue(module)
+      .mockResolvedValue(body)
     try {
       const first = preloadSheet(id)
       await expect(first).rejects.toThrow('Unavailable')
       expect(preloadSheet(id)).toBe(first)
       await expect(preloadSheet(id, true)).rejects.toThrow('Unavailable')
       await expect(preloadSheet(id, true)).rejects.toThrow('Unavailable')
-      await expect(preloadSheet(id, true)).resolves.toBe(module)
+      await expect(preloadSheet(id, true)).resolves.toBe(body)
       expect(load).toHaveBeenCalledTimes(3)
     } finally {
       forgetSheet(id)

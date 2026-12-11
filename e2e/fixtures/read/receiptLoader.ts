@@ -21,7 +21,7 @@ export const loadReceipt: typeof normalLoad = async () => {
   receiptChunk.attempts++
   if (blocked) throw new Error('The receipt did not load (fixture)')
   if (mode === 'slow') await wait
-  const module = await import('../../../components/read/sheets/Receipt')
+  const receipt = await import('../../../components/read/sheets/Receipt')
   receiptChunk.ready = true
-  return module
+  return receipt
 }
