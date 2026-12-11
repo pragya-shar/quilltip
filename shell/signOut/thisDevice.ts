@@ -14,6 +14,7 @@ import { forgetAllRememberedWallets } from '@/lib/wallet/remembered-wallet'
 import { hasAuthToken } from '../prePaint'
 import { markSignedIn, type MarkerStorage } from './state'
 import { noteSignedOutThisDevice } from './note'
+import { SIGN_OUT_SERVER_LIMIT_MS } from './serverLimit'
 
 export {
   NOTE_FRESH_MS,
@@ -22,8 +23,7 @@ export {
   takeSignedOutThisDevice,
 } from './note'
 
-/** How long a sign-out waits for the server before it ends on this device. */
-export const SIGN_OUT_SERVER_LIMIT_MS = 4_000
+export { SIGN_OUT_SERVER_LIMIT_MS } from './serverLimit'
 
 /**
  * The Web Lock Convex Auth holds while it refreshes the session

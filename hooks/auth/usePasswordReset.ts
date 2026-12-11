@@ -2,7 +2,7 @@
 
 import { useCallback, useRef, useState } from 'react'
 import { useAuthActions } from '@convex-dev/auth/react'
-import { SIGN_OUT_SERVER_LIMIT_MS } from '@/shell/signOut/thisDevice'
+import { SIGN_OUT_SERVER_LIMIT_MS } from '@/shell/signOut/serverLimit'
 import { isMoved, useSignIn } from './useSignIn'
 import {
   forgetResetEmail,

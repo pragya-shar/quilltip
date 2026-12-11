@@ -27,6 +27,8 @@ const ALLOWED: Record<string, string> = {
     'a sign-in on a sign-in page whose page load holds an account, or is retired: a full load of its target instead',
   'shell/signOut/SignOutControl.tsx: location.assign(':
     "sign-out: the account's end is the page's end; no copy of the session may stay in memory",
+  'components/signin/ResetPassword.tsx: <a href=':
+    "after a reset, the sign-in page by a full load: the reset's session leaves no client behind",
   'components/write/editor/SignedOutNotice.tsx: location.reload(':
     'a page retired by an account change whose own load the reader refused: the load, offered as a button',
   'components/read/ReaderIsland.tsx: location.reload(':
