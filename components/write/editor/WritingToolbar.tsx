@@ -56,6 +56,7 @@ const LIMIT_WORDS: Record<LimitName, string> = {
   list: 'of the paragraphs or items one list can have',
   title: 'of the length a title can be',
   shape: 'of what an article can hold',
+  handle: 'of the length a link can be',
   depth: 'of the nesting an article can have',
   text: 'of the length one paragraph can be',
   images: 'of the pictures an article can have',

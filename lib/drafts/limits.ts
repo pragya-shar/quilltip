@@ -43,6 +43,7 @@ export type LimitName =
   | 'title'
   /** Something the account cannot store as it is (a value or a key). */
   | 'shape'
+  | 'handle'
 
 export type DocumentMeasure = {
   bytes: number
@@ -193,6 +194,8 @@ export function limitReason(name: LimitName): string {
       return `One list or the body holds more than ${ACCOUNT_LIST_ENTRIES.toLocaleString('en-GB')} paragraphs or items, too many to save to your account. Split it into two articles.`
     case 'title':
       return `The title is longer than ${ACCOUNT_TITLE_CHARS} characters, too long to save to your account. Shorten it.`
+    case 'handle':
+      return 'Choose a new handle on You to save this draft to your account.'
     case 'shape':
       return 'Part of this draft cannot be saved to your account as it is. Remove the part you pasted last, or start it again.'
     case 'depth':

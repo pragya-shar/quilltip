@@ -1,3 +1,4 @@
+import { articleProfileCopies } from './lib/profileCopies'
 import { ConvexError, v } from 'convex/values'
 import {
   internalMutation,
@@ -16,6 +17,7 @@ import {
   handleKey,
   isGeneratedHandle,
   isReservedHandle,
+  isStorableHandle,
   normalizeHandle,
 } from '../lib/profile/handleRules'
 import { cleanProfileText, profileNameError } from '../lib/profile/profileRules'
@@ -329,9 +331,13 @@ export const syncAuthorHandle = internalMutation({
       .paginate({ numItems: HANDLE_SYNC_BATCH, cursor })
     for (const article of page.page) {
       if (article.authorUsername === user.username) continue
-      const next = { ...article, authorUsername: user.username }
-      await ctx.db.patch(article._id, { authorUsername: user.username })
-      await syncReadingRoomArticle(ctx, article._id, next)
+      const copies = articleProfileCopies(
+        user.username,
+        article.authorName,
+        article.authorAvatar
+      )
+      await ctx.db.patch(article._id, copies)
+      await syncReadingRoomArticle(ctx, article._id, { ...article, ...copies })
     }
     if (!page.isDone) {
       await ctx.scheduler.runAfter(0, internal.handles.syncAuthorHandle, {
@@ -353,14 +359,20 @@ export const backfillUsernameLower = internalMutation({
   returns: v.object({
     total: v.number(),
     toUpdate: v.number(),
+    skipped: v.number(),
     collisions: v.array(v.array(v.string())),
   }),
   handler: async (ctx, { dryRun }) => {
     const users = await ctx.db.query('users').collect()
     const byKey = new Map<string, string[]>()
     let toUpdate = 0
+    let skipped = 0
     for (const user of users) {
       const key = handleKey(user.username)
+      if (!isStorableHandle(key)) {
+        skipped += 1
+        continue
+      }
       byKey.set(key, [...(byKey.get(key) ?? []), user.username])
       if (user.usernameLower === key) continue
       toUpdate += 1
@@ -369,6 +381,7 @@ export const backfillUsernameLower = internalMutation({
     return {
       total: users.length,
       toUpdate,
+      skipped,
       collisions: [...byKey.values()].filter((names) => names.length > 1),
     }
   },

@@ -1,4 +1,9 @@
 import { syncReadingRoomEngagement } from './lib/readingRoomIndex'
+import {
+  copyLinkHandle,
+  presentationAvatar,
+  presentationName,
+} from './lib/profileCopies'
 import { v } from 'convex/values'
 import { query, mutation } from './_generated/server'
 import { getAuthUserId } from '@convex-dev/auth/server'
@@ -286,10 +291,10 @@ export const createHighlight = mutation({
       articleId: args.articleId,
       articleTitle: article.title,
       articleSlug: article.slug,
-      articleAuthor: article.authorUsername,
+      articleAuthor: copyLinkHandle(article.authorUsername),
       userId,
-      userName: user.name,
-      userAvatar: user.avatar,
+      userName: presentationName(user.name),
+      userAvatar: presentationAvatar(user.avatar),
       text: args.text,
       startOffset: args.startOffset,
       endOffset: args.endOffset,

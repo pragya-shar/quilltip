@@ -5,7 +5,7 @@ import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
 import { Scrypt } from 'lucia'
 import { beforeAll, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
-import { api } from '../../convex/_generated/api'
+import { api, internal } from '../../convex/_generated/api'
 import {
   SIGN_UP_PER_EMAIL_LIMIT,
   SIGN_UP_PER_EMAIL_WINDOW_MS,
@@ -54,6 +54,41 @@ async function refusal(promise: Promise<unknown>) {
   expect(error).toBeInstanceOf(ConvexError)
   return (error as ConvexError<string>).data
 }
+
+test('signup stores the cleaned 50-character name and rejects overflow before looking up an account', async () => {
+  const t = newTest()
+  const address = (prefix: string) =>
+    `${prefix}${String.fromCharCode(64)}example.test`
+  const signedUp = (email: string, name: string) =>
+    signIn(t, {
+      email,
+      name,
+      password: 'abcdefgh',
+      flow: 'signUp',
+    })
+  const name = 'n'.repeat(50)
+  const known = address('known-fixture')
+  expect((await signedUp(known, ` ${name}\u202e `)).tokens).toBeTruthy()
+  const state = () =>
+    t.run(async (ctx) => ({
+      names: (await ctx.db.query('users').collect()).map((row) => row.name),
+      holds: (await ctx.db.query('rateLimits').collect()).length,
+    }))
+  const before = await state()
+  expect(before.names).toEqual([name])
+
+  for (const email of [known, address('new-fixture')]) {
+    expect(await refusal(signedUp(email, name + 'n'))).toBe(
+      'SIGN_UP_NAME_TOO_LONG'
+    )
+  }
+  const longEmail = address('e'.repeat(242))
+  expect(longEmail).toHaveLength(255)
+  expect(await refusal(signedUp(longEmail, name))).toBe(
+    'SIGN_UP_EMAIL_TOO_LONG'
+  )
+  expect(await state()).toEqual(before)
+})
 
 test('7 characters are refused, and no account is made', async () => {
   const t = newTest()
@@ -120,6 +155,98 @@ test('an account made under the old rule signs in unchanged', async () => {
     (e: unknown) => e
   )
   expect(wrong).toBeInstanceOf(Error)
+})
+
+test('a stored oversized email and name survive sign-in, failure counters and renewal', async () => {
+  const t = newTest()
+  const old = 'stored-fixture@example.test'
+  const oversized = 'x'.repeat(244) + '@example.test'
+  const ordinary = 'ordinary-fixture@example.test'
+  const password = 'the right passphrase'
+  await signUp(t, old, password)
+  await signUp(t, ordinary, password)
+  await t.run(async (ctx) => {
+    const account = (await ctx.db.query('authAccounts').first())!
+    await ctx.db.patch(account._id, {
+      providerAccountId: oversized,
+      emailKey: undefined,
+    })
+    await ctx.db.patch(account.userId, {
+      email: oversized,
+      name: 'x'.repeat(51),
+    })
+  })
+  for (const email of [
+    oversized,
+    ordinary,
+    'unknown@example.test',
+    'y'.repeat(244) + '@example.test',
+  ]) {
+    expect(
+      await refusal(
+        signIn(t, { email, password: 'wrong secret', flow: 'signIn' })
+      )
+    ).toBe('INVALID_CREDENTIALS')
+  }
+  await t.run(async (ctx) => {
+    const accounts = await ctx.db.query('authAccounts').collect()
+    const limits = await ctx.db.query('authRateLimits').collect()
+    expect(limits.map((row) => row.identifier).sort()).toEqual(
+      accounts.map((account) => account._id).sort()
+    )
+    expect(new Set(limits.map((row) => row.attemptsLeft))).toEqual(new Set([9]))
+  })
+  const result = await signIn(t, { email: oversized, password, flow: 'signIn' })
+  expect(result.tokens).toBeTruthy()
+  const refreshed = await t.action(api.auth.signIn, {
+    refreshToken: result.tokens!.refreshToken,
+  })
+  expect(refreshed.tokens).toBeTruthy()
+  await t.run(async (ctx) => {
+    const user = (await ctx.db.query('users').first())!
+    expect(user).toMatchObject({ email: oversized, name: 'x'.repeat(51) })
+    expect(await ctx.db.query('authRateLimits').collect()).toHaveLength(1)
+  })
+})
+
+test('privileged credential creation checks every stored profile field', async () => {
+  const t = newTest()
+  const email = 'fixture@example.test'
+  const create = (profile: Record<string, string>, id = email) =>
+    t.mutation(internal.auth.store, {
+      args: {
+        type: 'createAccountFromCredentials',
+        provider: 'password',
+        account: { id },
+        profile: {
+          username: 'fixture_writer',
+          email,
+          createdAt: 1,
+          updatedAt: 1,
+          ...profile,
+        },
+      },
+    })
+  const tooLong = 'x'.repeat(244) + '@example.test'
+  for (const [fields, code] of [
+    [{ name: '😀'.repeat(26) }, 'SIGN_UP_NAME_TOO_LONG'],
+    [{ bio: 'x'.repeat(501) }, 'PROFILE_BIO_TOO_LONG'],
+    [{ avatar: 'x'.repeat(513) }, 'PROFILE_AVATAR_TOO_LONG'],
+    [{ username: 'x'.repeat(31) }, 'PROFILE_HANDLE_INVALID'],
+    [{ usernameLower: 'İ'.repeat(30).toLowerCase() }, 'PROFILE_HANDLE_INVALID'],
+    [{ email: tooLong }, 'SIGN_UP_EMAIL_TOO_LONG'],
+  ] as const) {
+    expect(await refusal(create(fields))).toBe(code)
+  }
+  expect(await refusal(create({}, tooLong))).toBe('SIGN_UP_EMAIL_TOO_LONG')
+  await t.run(async (ctx) => {
+    expect(await ctx.db.query('users').collect()).toEqual([])
+    expect(await ctx.db.query('authAccounts').collect()).toEqual([])
+  })
+  await create({ name: '😀'.repeat(25) + '\u202e' })
+  await t.run(async (ctx) => {
+    expect((await ctx.db.query('users').first())?.name).toBe('😀'.repeat(25))
+  })
 })
 
 test('the forms say the same rule the server holds', () => {

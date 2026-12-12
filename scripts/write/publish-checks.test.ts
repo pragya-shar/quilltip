@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { ConvexError } from 'convex/values'
-import { refusalCode } from '../../hooks/write/accountPort'
+import { accountRefusal, refusalCode } from '../../hooks/write/accountPort'
 import type { JSONContent } from '@tiptap/core'
+import { DraftRefusedError } from '../../lib/drafts/accountErrors'
+import { limitReason } from '../../lib/drafts/limits'
 import {
   publishCheck,
   publishRefusalWords,
@@ -30,6 +32,17 @@ const ready: PublishInput = {
 }
 const reasons = (input: Partial<PublishInput>) =>
   publishCheck({ ...ready, ...input }).refusals.map((r) => r.reason)
+
+it('keeps a draft on the device when the writer needs a new handle', () => {
+  const refusal = accountRefusal(
+    new ConvexError({ code: 'legacy-handle-too-long' })
+  )
+  expect(refusal).toBeInstanceOf(DraftRefusedError)
+  expect(refusal).toMatchObject({ limit: 'handle' })
+  expect(limitReason('handle')).toBe(
+    'Choose a new handle on You to save this draft to your account.'
+  )
+})
 
 describe('the checks before Publish mirror the account’s', () => {
   it('lets a ready article publish', () => {
@@ -304,6 +317,9 @@ describe('the account’s publish refusals, in words', () => {
     expect(
       publishRefusalWords({ code: 'image-host', message: 'Upload this image.' })
     ).toBe('Upload this image. Nothing was published.')
+    expect(publishRefusalWords({ code: 'legacy-handle-too-long' })).toBe(
+      'Choose a new handle on You, then publish. Nothing was published.'
+    )
     expect(publishRefusalWords({ code: 'something-else' })).toBeNull()
     // Publishing never asks for a receiving address any more.
     expect(publishRefusalWords({ code: 'wallet-not-verified' })).toBeNull()

@@ -196,6 +196,8 @@ export function publishRefusalWords(
       return `Add a title of at least ${refusal.minLength ?? MIN_PUBLISHABLE_TITLE_LENGTH} characters. Nothing was published.`
     case 'body-empty':
       return 'Write something first. Nothing was published.'
+    case 'legacy-handle-too-long':
+      return 'Choose a new handle on You, then publish. Nothing was published.'
     case 'username-required':
       return 'Choose your link, then publish. Nothing was published.'
     default:

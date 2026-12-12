@@ -15,7 +15,16 @@ import type { Doc, Id } from './_generated/dataModel'
 import { markWaitlistJoined } from './waitlist'
 import { PASSKEY_PROVIDER, authorizePasskey } from './passkeys'
 import { classifyNewAccount } from './lib/internalAccounts'
-import { deliveryEmail, emailKey, signUpAddress } from './lib/email'
+import { deliveryEmail, emailKey } from './lib/email'
+import {
+  guardAuthStore,
+  SIGN_UP_NAME_TOO_LONG,
+  validatedSignUpEmail,
+} from './lib/authUserWrites'
+import {
+  cleanProfileText,
+  PROFILE_NAME_MAX_LENGTH,
+} from '../lib/profile/profileRules'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { passwordMeetsRule as meetsSharedRule } from '../lib/validations/password-rules'
 import {
@@ -32,8 +41,11 @@ export const PASSWORD_RESET_INVALID_CODE = 'PASSWORD_RESET_INVALID_CODE'
 // codes (lib/auth/authErrors.ts), never error text.
 export const EMAIL_IN_USE = 'EMAIL_IN_USE'
 export const SIGN_UP_RATE_LIMITED = 'SIGN_UP_RATE_LIMITED'
-/** Sign-up was given something that cannot be one address (`signUpAddress`). */
-export const INVALID_EMAIL = 'INVALID_EMAIL'
+export {
+  SIGN_UP_NAME_TOO_LONG,
+  SIGN_UP_EMAIL_TOO_LONG,
+  INVALID_EMAIL,
+} from './lib/authUserWrites'
 export const INVALID_CREDENTIALS = 'INVALID_CREDENTIALS'
 export const TOO_MANY_ATTEMPTS = 'TOO_MANY_ATTEMPTS'
 
@@ -175,10 +187,9 @@ export const passwordAccountId = internalQuery({
 })
 
 /**
- * Where reset mail for a stored account id goes: its user's email, the
- * address as entered, with spaces at either end dropped (an account stored
- * before ids were trimmed can hold them). Null when no account has exactly
- * this id. Never the address someone typed to ask for the reset.
+ * Use the password account's stored address for reset delivery, with its
+ * ends trimmed. The account id is independent of any profile-only edit.
+ * Return null if the account or its user no longer exists.
  */
 export const resetDeliveryAddress = internalQuery({
   args: { accountId: v.string() },
@@ -192,8 +203,8 @@ export const resetDeliveryAddress = internalQuery({
       .unique()
     if (!account) return null
     const user = await ctx.db.get(account.userId)
-    const to = typeof user?.email === 'string' ? deliveryEmail(user.email) : ''
-    return to.length > 0 ? to : null
+    if (!user) return null
+    return deliveryEmail(account.providerAccountId) || null
   },
 })
 
@@ -280,7 +291,8 @@ export const beginSignUp = internalMutation({
  * the user callback before it inserts the account, so the key is written
  * here, in the transaction after creation; until then the hold refuses
  * sign-ups under any spelling, and `findPasswordAccount` finds the account
- * among those not yet keyed.
+ * among those not yet keyed. Use the full stored identifier for the key
+ * so a legacy account keeps its exact lookup and ambiguity behavior.
  */
 export const endSignUp = internalMutation({
   args: { email: v.string() },
@@ -363,7 +375,13 @@ const createOnlyCrypto: CredentialsOptions['crypto'] = {
 }
 const baseAuthorize = passwordOptions.authorize
 
-export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
+const {
+  auth,
+  signIn,
+  signOut,
+  store: authStore,
+  isAuthenticated,
+} = convexAuth({
   providers: [
     {
       ...password,
@@ -407,16 +425,23 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
           if (params.flow === 'signUp') {
             // An account is made only for one plain address. Refused before
             // any lookup or count, so the answer says nothing about accounts.
-            if (signUpAddress(params.email) === null) {
-              throw new ConvexError(INVALID_EMAIL)
-            }
+            const email = validatedSignUpEmail(params.email)
             // The rule first: a password that breaks it gets the same answer
             // for every email and does not spend the count.
             const secret = params.password
             if (!passwordMeetsRule(secret)) {
               throw new ConvexError('INVALID_PASSWORD')
             }
-            const email = typeof params.email === 'string' ? params.email : ''
+            const name =
+              typeof params.name === 'string'
+                ? cleanProfileText(params.name)
+                : params.name
+            if (
+              typeof name === 'string' &&
+              name.length > PROFILE_NAME_MAX_LENGTH
+            ) {
+              throw new ConvexError(SIGN_UP_NAME_TOO_LONG)
+            }
             const state = await ctx.runMutation(internal.auth.beginSignUp, {
               email,
             })
@@ -434,7 +459,7 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
             }
             try {
               return await baseAuthorize(
-                { ...params, password: signUpSecret(secret) },
+                { ...params, name, password: signUpSecret(secret) },
                 ctx
               )
             } catch (error) {
@@ -506,6 +531,8 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
     },
   },
 })
+export { auth, signIn, signOut, isAuthenticated }
+export const store = guardAuthStore(authStore)
 
 /**
  * Runs after Convex Auth writes an account. Only a new account is handled:
@@ -596,7 +623,8 @@ async function keyedOthers(
  * - 'already-keyed', 'not-password', 'missing': nothing written.
  * Running it again answers 'already-keyed'. Sign-in, sign-up and reset are
  * correct before, during and after the step; the step makes their reads
- * fewer.
+ * fewer. A legacy key uses the full stored identifier so two accounts
+ * that share a prefix still resolve independently.
  */
 export const applyEmailKey = internalMutation({
   args: { accountId: v.id('authAccounts') },

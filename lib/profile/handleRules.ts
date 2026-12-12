@@ -110,3 +110,8 @@ export function handleFormatError(handle: string): string | null {
   if (isGeneratedHandle(key)) return 'Choose a handle of your own.'
   return null
 }
+
+/** A stored handle can also be one Quilltip generated at account creation. */
+export function isStorableHandle(handle: string): boolean {
+  return isGeneratedHandle(handle) || handleFormatError(handle) === null
+}
