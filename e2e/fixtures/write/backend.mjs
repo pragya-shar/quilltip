@@ -287,7 +287,9 @@ const queries = {
     if (!a) return null
     const isAuthor = a.authorId === user
     if (!a.published && !isAuthor) return null
-    const { writerNotes, arweaveStatus, mintProgress, nftRecord, ...rest } = a
+    const { writerNotes, arweaveStatus, ...rest } = a
+    delete rest.mintProgress
+    delete rest.nftRecord
     const author = s.users.get(a.authorId)
     return {
       ...rest,
