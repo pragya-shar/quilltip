@@ -186,7 +186,7 @@ describe('read-only path: a dry run that goes on with its resume value', () => {
     const label = resumeLabel(RESUME)
     expect(label).toMatch(/^<resume, \d+ bytes, sha256 [0-9a-f]{16}>$/)
     expect(decision.request!.detail).toBe(
-      `read chain/tabReconcile:run ${JSON.stringify({ reader: READER, resume: label })}`
+      `read chain/tabReconcile:run ${JSON.stringify({ reader: '<address>', resume: label })}`
     )
     expect(decision.request!.detail).not.toContain(RESUME.snapshot.digest)
     expect(decision.request!.convexArgs[2]).toBe(

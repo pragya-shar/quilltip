@@ -32,7 +32,6 @@
  * only the deploy key, and receives arguments this module builds. The
  * checkout's `node_modules` never runs with the key.
  */
-import { createHash } from 'crypto'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -48,12 +47,14 @@ import {
 import {
   isAccountAddress,
   isReconcileResume,
+  logSafeArgs,
   pageOptions,
   type ArgCheck,
 } from './live-window'
 import { assertScriptTestnetOnly } from './network-guard'
 
 export { LIVE_BACKEND_APPROVAL_ENV }
+export { resumeLabel } from './live-window'
 
 type EnvLike = Record<string, string | undefined>
 
@@ -217,7 +218,7 @@ export function parseLiveReadRequest(
     const check = Object.hasOwn(entry.args, name) ? entry.args[name] : undefined
     if (!check) {
       return refuse(
-        `Argument ${/^[A-Za-z][A-Za-z0-9]{0,40}$/.test(name) ? `"${name}"` : '<name>'} is not allowed for ${fn} (allowed: ${allowed.length ? allowed.join(', ') : 'none'}).`
+        `Argument <name> is not allowed for ${fn} (allowed: ${allowed.length ? allowed.join(', ') : 'none'}).`
       )
     }
     const reason = check(given[name])
@@ -233,26 +234,14 @@ export function parseLiveReadRequest(
     if (Object.hasOwn(given, name)) canonical[name] = given[name]
   }
   const argsJson = JSON.stringify(canonical)
-  // The warning and the run log name a resume value by its size and hash:
-  // it can be hundreds of kilobytes. Convex gets it whole.
-  const shown = Object.hasOwn(canonical, 'resume')
-    ? JSON.stringify({ ...canonical, resume: resumeLabel(canonical.resume) })
-    : argsJson
   return {
     request: {
       fn,
       argsJson,
       convexArgs: ['run', fn, argsJson],
-      detail: `read ${fn} ${shown}`,
+      detail: `read ${fn} ${logSafeArgs(entry.args, canonical)}`,
     },
   }
-}
-
-/** A resume value as the log shows it: its JSON size and SHA-256 prefix. */
-export function resumeLabel(resume: unknown): string {
-  const json = JSON.stringify(resume)
-  const hash = createHash('sha256').update(json).digest('hex').slice(0, 16)
-  return `<resume, ${Buffer.byteLength(json)} bytes, sha256 ${hash}>`
 }
 
 /**

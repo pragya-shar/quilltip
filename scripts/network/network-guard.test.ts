@@ -4,6 +4,7 @@ import os from 'os'
 import path from 'path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { StrKey } from '@stellar/stellar-sdk'
 
 import {
   LOCAL_PASSPHRASE,
@@ -69,6 +70,7 @@ import {
 // 5 s default (2026-11-28).
 vi.setConfig({ testTimeout: 30_000 })
 
+const VALID_CONTRACT = StrKey.encodeContract(Buffer.alloc(32, 7))
 const LIVE = 'upbeat-mockingbird-579'
 const ALLOWED = 'efficient-tern-39'
 const OTHER = 'quiet-test-123'
@@ -1390,8 +1392,8 @@ describe('window approval: the allowed operations', () => {
       ['env', 'set', 'STELLAR_RPC_URL', 'https://soroban-testnet.stellar.org'],
     ],
     [
-      ['env-set', 'CORE_CONTRACT_ID', `C${'A'.repeat(55)}`],
-      ['env', 'set', 'CORE_CONTRACT_ID', `C${'A'.repeat(55)}`],
+      ['env-set', 'CORE_CONTRACT_ID', VALID_CONTRACT],
+      ['env', 'set', 'CORE_CONTRACT_ID', VALID_CONTRACT],
     ],
     [
       ['env-set', 'CHAIN_EPOCH', 'testnet-2026-12-15'],
@@ -2134,7 +2136,7 @@ describe('window approval: restore archive binding', () => {
     )
     expect(decision.request).toMatchObject({
       sha256: RESTORE_DIGEST,
-      detail: `import ${EXISTING_RESTORE} sha256:${RESTORE_DIGEST}`,
+      detail: `import ${path.basename(EXISTING_RESTORE)} sha256:${RESTORE_DIGEST}`,
     })
   })
 
@@ -2564,7 +2566,7 @@ describe('window CLI', () => {
       expect(JSON.stringify(result.logged)).not.toContain('SSECRETVALUE')
     }
     expect(cli(['run', 'env-set', 'TAB_SETTLER_SECRET', 'x']).logged).toEqual([
-      expect.objectContaining({ operation: 'env-set TAB_SETTLER_SECRET' }),
+      expect.objectContaining({ operation: 'env-set <variable>' }),
     ])
   })
 
