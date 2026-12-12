@@ -1293,7 +1293,7 @@ function tabRefusal(error: unknown): number | null {
  * settlement is off.
  */
 export const grantFirst = action({
-  args: { devicePublicKey: v.string(), extractable: v.boolean() },
+  args: { devicePublicKey: v.string(), extractable: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<GrantResult> => {
     const userId = await requireUser(ctx)
     requireProtectedKey(args.extractable)
@@ -1340,7 +1340,7 @@ export const grantDaily = action({
 export const grantKey = action({
   args: {
     devicePublicKey: v.string(),
-    extractable: v.boolean(),
+    extractable: v.optional(v.boolean()),
     renewal: v.optional(
       v.object({
         replaces: v.number(),

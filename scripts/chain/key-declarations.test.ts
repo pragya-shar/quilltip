@@ -27,7 +27,7 @@ const key = {
   spendLimit: XLM.toString(),
 }
 
-it('wallet, sponsor and practice require a boolean protection declaration', async () => {
+it('wallet, sponsor and practice refuse a missing or non-boolean protection declaration', async () => {
   const t = convexTest(schema, modules)
   const s = await seed(t, { open: false })
   const reader = as(t, s.readerId)
@@ -55,8 +55,6 @@ it('wallet, sponsor and practice require a boolean protection declaration', asyn
           key: invalid,
           keyId: null,
         } as never),
-      () => reader.action(api.practice.grantFirst, flags as never),
-      () => reader.action(api.practice.grantKey, flags as never),
       () =>
         t.mutation(internal.sponsorStore.reserve, {
           ...sponsorArgs(s.readerId),
@@ -66,13 +64,20 @@ it('wallet, sponsor and practice require a boolean protection declaration', asyn
     for (const call of results) {
       await expect(call()).rejects.toThrow(/validator|missing required field/i)
     }
-    // Daily grants can omit both fields to raise an existing key. A supplied
-    // key still requires an explicit false declaration in the handler.
-    const daily = reader.action(api.practice.grantDaily, flags as never)
-    if ('extractable' in bad) {
-      await expect(daily).rejects.toThrow(/validator/i)
-    } else {
-      expect(await errorCode(daily)).toBe('TAB_KEY_UNPROTECTED')
+    // Practice grants accept a missing flag, so an older client gets the
+    // coded refusal. A daily grant can omit both fields to raise an existing
+    // key; a supplied key still needs an explicit false declaration.
+    for (const fn of [
+      api.practice.grantFirst,
+      api.practice.grantKey,
+      api.practice.grantDaily,
+    ]) {
+      const grant = reader.action(fn, flags as never)
+      if ('extractable' in bad) {
+        await expect(grant).rejects.toThrow(/validator/i)
+      } else {
+        expect(await errorCode(grant)).toBe('TAB_KEY_UNPROTECTED')
+      }
     }
   }
 })

@@ -328,6 +328,7 @@ import { readChainEnv } from '../../convex/lib/chain/env'
 import { renewalMessage } from '../../lib/balance/renewal'
 import { GRANT_FEE_CAP } from '../../convex/practice'
 import { GRANT_FEE_COMMIT } from '../../convex/lib/practiceConfig'
+import { KEY_UNPROTECTED_MESSAGE } from '../../convex/lib/chain/keyProtection'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const PASSPHRASE = 'Test SDF Network ; September 2015'
@@ -487,6 +488,108 @@ it('refuses an extractable or undeclared practice key before attempting a reserv
     ).code
   ).toBe('TAB_KEY_UNPROTECTED')
   expect(afterReserve.attempts).toBe(before)
+})
+
+/** The reader's open Tab with an unspent practice gift. */
+async function withGift(s: Awaited<ReturnType<typeof setup>>) {
+  const chain = readChainEnv()
+  await s.t.run(async (ctx) => {
+    const user = (await ctx.db.query('users').first())!
+    await ctx.db.insert('tabAccounts', {
+      network: chain.network,
+      chainEpoch: chain.chainEpoch,
+      userId: user._id,
+      readerAddress: READER,
+      tabContractId: TAB,
+      settledSinceBalance: [],
+      confirmedBalance: '50000000',
+      gift: '50000000',
+      outstanding: '0',
+      acceptedToday: '0',
+      acceptedDay: '2026-11-27',
+      status: 'OPEN',
+      pendingKeys: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    })
+  })
+}
+
+describe('a first or renewed key with no protection flag', () => {
+  /** What a refused grant must not leave: rows, a given amount or a job. */
+  const traces = (t: T) =>
+    t.run(async (ctx) => ({
+      grants: (await ctx.db.query('practiceGrants').collect()).length,
+      given: (await ctx.db.query('practiceDays').collect()).map(
+        (d) => d.givenStroops
+      ),
+      jobs: (await ctx.db.system.query('_scheduled_functions').collect())
+        .length,
+    }))
+  const flags = [
+    ['no flag', {}],
+    ['extractable true', { extractable: true }],
+  ] as const
+
+  it.each(flags)(
+    'a first grant with %s gets the coded refusal and leaves nothing; with false it is granted',
+    async (_, flag) => {
+      const { t, as } = await setup()
+      const before = await traces(t)
+      const reserves = afterReserve.attempts
+      const sent = node.sent.length
+      const refused = await outcome(
+        as.action(api.practice.grantFirst, {
+          devicePublicKey: DEVICE,
+          ...flag,
+        })
+      )
+      expect(refused).toMatchObject({
+        code: 'TAB_KEY_UNPROTECTED',
+        message: KEY_UNPROTECTED_MESSAGE,
+      })
+      expect(await traces(t)).toEqual(before)
+      expect(afterReserve.attempts).toBe(reserves)
+      expect(node.sent).toHaveLength(sent)
+      expect((await first(as)).code).toBe('ALLOWED')
+      expect(await grants(t)).toHaveLength(1)
+    }
+  )
+
+  it.each(flags)(
+    'a key for a new phone with %s gets the coded refusal and leaves nothing; with false it is granted',
+    async (_, flag) => {
+      const s = await setup()
+      expect((await first(s.as)).code).toBe('ALLOWED')
+      await withGift(s)
+      const before = await traces(s.t)
+      const reserves = afterReserve.attempts
+      const sent = node.sent.length
+      const refused = await outcome(
+        s.as.action(api.practice.grantKey, {
+          devicePublicKey: 'cd'.repeat(32),
+          ...flag,
+        })
+      )
+      expect(refused).toMatchObject({
+        code: 'TAB_KEY_UNPROTECTED',
+        message: KEY_UNPROTECTED_MESSAGE,
+      })
+      expect(await traces(s.t)).toEqual(before)
+      expect(afterReserve.attempts).toBe(reserves)
+      expect(node.sent).toHaveLength(sent)
+      const key = await outcome(
+        s.as.action(api.practice.grantKey, {
+          extractable: false,
+          devicePublicKey: 'cd'.repeat(32),
+        })
+      )
+      expect(key.code).toBe('ALLOWED')
+      expect((await grants(s.t)).filter((g) => g.kind === 'key')).toHaveLength(
+        1
+      )
+    }
+  )
 })
 
 describe('a grant before the passkey account is deployed', () => {
@@ -2570,30 +2673,6 @@ describe('the switch and the limits come before the network', () => {
 })
 
 describe('a new granted key for the unspent gift', () => {
-  async function withGift(s: Awaited<ReturnType<typeof setup>>) {
-    const chain = readChainEnv()
-    await s.t.run(async (ctx) => {
-      const user = (await ctx.db.query('users').first())!
-      await ctx.db.insert('tabAccounts', {
-        network: chain.network,
-        chainEpoch: chain.chainEpoch,
-        userId: user._id,
-        readerAddress: READER,
-        tabContractId: TAB,
-        settledSinceBalance: [],
-        confirmedBalance: '50000000',
-        gift: '50000000',
-        outstanding: '0',
-        acceptedToday: '0',
-        acceptedDay: '2026-11-27',
-        status: 'OPEN',
-        pendingKeys: [],
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      })
-    })
-  }
-
   it('a key for a new phone records the session that consented, and is refused at the send once it is gone', async () => {
     const s = await setup()
     await first(s.as)
