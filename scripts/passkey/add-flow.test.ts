@@ -1037,10 +1037,14 @@ describe('a listener, or a failure, on the way', () => {
     )
     const flow = await toCreate()
     flow.create()
+    const shown: string[] = []
+    flow.subscribe(() => shown.push(flow.state().step))
     local.map.set(TOKEN_KEY, token('u1', 's2'))
     sheet.resolve(null)
     await settle()
     expect(flow.state()).toMatchObject({ notice: { code: 'SESSION_CHANGED' } })
+    // The create step, with its "try again" words, never shows.
+    expect(shown).not.toContain('create')
     expect(count('route')).toBe(1)
     expectNoPassword(flow)
   })
