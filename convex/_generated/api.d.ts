@@ -164,6 +164,7 @@ import type * as sponsor from "../sponsor.js";
 import type * as sponsorStore from "../sponsorStore.js";
 import type * as tabActivity from "../tabActivity.js";
 import type * as tabSettlement from "../tabSettlement.js";
+import type * as tabWithdraw from "../tabWithdraw.js";
 import type * as tabSettler from "../tabSettler.js";
 import type * as tabs from "../tabs.js";
 import type * as testAccounts from "../testAccounts.js";
@@ -347,6 +348,7 @@ declare const fullApi: ApiFromModules<{
   sponsorStore: typeof sponsorStore;
   tabActivity: typeof tabActivity;
   tabSettlement: typeof tabSettlement;
+  tabWithdraw: typeof tabWithdraw;
   tabSettler: typeof tabSettler;
   tabs: typeof tabs;
   testAccounts: typeof testAccounts;

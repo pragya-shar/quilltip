@@ -26,6 +26,7 @@ import {
 } from './lib/chain/settler'
 import { nextRun, settleAfterAcceptMs } from './lib/chain/settleSchedule'
 import { localKeySubmitter } from './lib/chain/settlementSubmitter'
+import { withdrawalWorker } from './lib/chain/withdrawalWorker'
 
 type EnvLike = Record<string, string | undefined>
 
@@ -61,7 +62,10 @@ export function settlerKeypair(env: EnvLike = process.env): Keypair {
   return Keypair.fromSecret(secret)
 }
 
-export function convexSettlementLedger(ctx: ActionCtx): SettlementLedger {
+export function convexSettlementLedger(
+  ctx: ActionCtx,
+  source?: string
+): SettlementLedger {
   const t = internal.tabSettlement
   return {
     acquireLease: (holder) =>
@@ -84,6 +88,7 @@ export function convexSettlementLedger(ctx: ActionCtx): SettlementLedger {
     begin: (args) =>
       ctx.runMutation(t.begin, {
         ...args,
+        ...(source ? { source } : {}),
         voucherIds: args.voucherIds as Id<'tabVouchers'>[],
       }),
     recordPrepared: async (settlementId, p) => {
@@ -156,11 +161,33 @@ export const settleDue = internalAction({
       server,
       rpcClient,
     })
+    const holder = `settler-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    const source = keypair.publicKey()
+    const withdrawal = withdrawalWorker({
+      keypair,
+      passphrase: chain.passphrase,
+      server,
+      rpcClient,
+      submitter,
+      work: () => ctx.runQuery(internal.tabWithdraw.work, { source }),
+      advance: (jobId, change) =>
+        ctx
+          .runMutation(internal.tabWithdraw.advance, {
+            jobId,
+            source,
+            holder,
+            change,
+          })
+          .catch(() => {
+            throw new Error('Withdrawal ledger update failed')
+          }),
+    })
     const result = await runSettlementCycle({
-      holder: `settler-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      holder,
+      withdrawal,
       passphrase: chain.passphrase,
       tabContractId: chain.tabContractId,
-      ledger: convexSettlementLedger(ctx),
+      ledger: convexSettlementLedger(ctx, source),
       latestLedger: async () => {
         const health = await rpcClient.getHealth()
         return {

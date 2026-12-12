@@ -914,15 +914,31 @@ const claimed: ChainEventHandler = async (ctx, event) => {
   const amount = int(data(event).amount, 'amount')
   const token = readChainEnv().tokenContractId
   if (!token) return 'pending'
-  const user = await uniqueVerifiedUser(ctx, recipient, passphrase())
+  // A relink after dispatch changes neither the destination nor the writer
+  // credited for this exact transaction.
+  const withdrawal = await ctx.db
+    .query('tabWithdrawals')
+    .withIndex('by_contract_tx', (q) =>
+      q
+        .eq('chainEpoch', event.doc.chainEpoch)
+        .eq('tabContractId', event.doc.contractId)
+        .eq('txHash', event.doc.txHash)
+    )
+    .unique()
+  const userId =
+    withdrawal?.dispatched &&
+    withdrawal.address === recipient &&
+    withdrawal.token === token
+      ? withdrawal.userId
+      : (await uniqueVerifiedUser(ctx, recipient, passphrase()))?._id
   // The treasury, or an address no single user verified.
-  if (!user) return 'orphan'
+  if (!userId) return 'orphan'
   // Once per event: a re-dispatch, replay or rebuilt event row finds the
   // record and adds nothing.
   const recorded = await recordClaim(ctx, {
     doc: event.doc,
     recipient,
-    userId: user._id,
+    userId,
     token,
     amount,
     source: 'applied',
@@ -930,14 +946,14 @@ const claimed: ChainEventHandler = async (ctx, event) => {
   })
   if (!recorded) return 'done'
   await adjustBaseUnitEarnings(ctx, {
-    userId: user._id,
+    userId,
     token,
     collected: amount,
     now: event.now,
   })
   // The collected cents follow the collected base units, so collected and
   // ready stay exact at any history length.
-  await syncCollectedCents(ctx, user._id, token, event.now)
+  await syncCollectedCents(ctx, userId, token, event.now)
   return 'done'
 }
 
