@@ -35,6 +35,8 @@ import { checkConvexDev } from '../convex-dev'
 import { runLiveWindowCli } from '../live-window'
 import { LIVE_PRIVATE_OUTPUT_ENV } from '../lib/live-private-output'
 import type { CapturedCommand } from '../lib/live-operator-output'
+import type { LiveWindowDeps } from '../live-window'
+import { identityMembers, writeRestoreFixture } from './live-restore-fixtures'
 import {
   LIVE_WINDOW_FUNCTIONS,
   LIVE_WINDOW_LOG_ENV,
@@ -2365,6 +2367,9 @@ describe('window CLI', () => {
       logFails?: boolean
       spawn?: (args: string[]) => void
       stage?: (file: string) => { path: string; cleanup: () => void }
+      scanRestore?: LiveWindowDeps['scanRestore']
+      now?: () => Date
+      onSpawnBoundary?: () => void
       onBuild?: () => void
       buildFails?: boolean
       lock?: 'free' | 'busy' | 'takeover'
@@ -2398,7 +2403,9 @@ describe('window CLI', () => {
         close: () => {
           built.push('close')
         },
-        spawn: (args) => {
+        spawn: (args, _signal, beforeSpawn) => {
+          options.onSpawnBoundary?.()
+          beforeSpawn?.()
           spawned.push(args)
           options.spawn?.(args)
           return (
@@ -2423,6 +2430,8 @@ describe('window CLI', () => {
         },
         sha256: sha256File,
         stage: options.stage ?? stageRestoreCopy,
+        scanRestore: options.scanRestore,
+        now: options.now,
         lock: testLock(locked, options.lock),
       }
     )
@@ -2783,15 +2792,21 @@ describe('window CLI', () => {
 
   describe('restore archives (synthetic files, stub Convex CLI)', () => {
     const dirs: string[] = []
-    function archives() {
+    function archives(
+      layout: Parameters<typeof writeRestoreFixture>[1] = {
+        members: identityMembers,
+      }
+    ) {
       const dir = fs.realpathSync(
         fs.mkdtempSync(path.join(os.tmpdir(), 'live-window-restore-'))
       )
       dirs.push(dir)
       const stage0 = path.join(dir, 'stage0.zip')
       const rebuilt = path.join(dir, 'restore.zip')
-      fs.writeFileSync(stage0, 'PK synthetic stage 0 snapshot\n')
-      fs.writeFileSync(rebuilt, 'PK synthetic rebuilt restore file\n')
+      writeRestoreFixture(stage0, {
+        members: [...identityMembers, ['earlier/documents.jsonl', '{}\n']],
+      })
+      writeRestoreFixture(rebuilt, layout)
       return { dir, stage0, rebuilt, digest: sha256File(rebuilt) }
     }
     afterEach(() => {
@@ -2828,6 +2843,7 @@ describe('window CLI', () => {
           sha256: digest,
         }),
         expect.objectContaining({ event: 'built', operation, sha256: digest }),
+        expect.objectContaining({ event: 'restore-scan', restoreFields: [] }),
         expect.objectContaining({
           event: 'finished',
           operation,
@@ -2870,6 +2886,198 @@ describe('window CLI', () => {
       expect(result.logged.at(-1)).toMatchObject({
         event: 'finished',
         codes: ['LIVE_WINDOW_RESTORE'],
+      })
+    })
+
+    it.each([
+      ['equal', 'users.name=1,highlights.userName=1', 0],
+      ['one more found', 'users.name=0,highlights.userName=1', 1],
+      ['one fewer found', 'users.name=2,highlights.userName=1', 1],
+      [
+        'same total but different fields',
+        'users.name=2,highlights.userName=0',
+        1,
+      ],
+      ['omitted counts', '', 1],
+    ] as const)(
+      'requires exact restore field counts: %s',
+      async (_label, approval, code) => {
+        const name = 'ArchiveFixture'.padEnd(51, 'x')
+        const { rebuilt, digest } = archives({
+          members: [
+            [
+              'users/documents.jsonl',
+              JSON.stringify({
+                _id: 'fixtureuser',
+                _creationTime: 1,
+                createdAt: 1,
+                updatedAt: 1,
+                username: 'ArchiveWriter',
+                usernameLower: 'archivewriter',
+                name,
+              }) + '\n',
+            ],
+            identityMembers[1],
+            [
+              'highlights/documents.jsonl',
+              JSON.stringify({
+                articleAuthor: 'ArchiveWriter',
+                userName: name,
+              }) + '\n',
+            ],
+          ],
+        })
+        const suffix = approval ? `@legacy:${approval}` : ''
+        const result = await cli(['run', 'import', rebuilt], {
+          env: {
+            [LIVE_WINDOW_RESTORE_ENV]: `${LIVE}@sha256:${digest}${suffix}`,
+          },
+        })
+        expect(result.code).toBe(code)
+        expect(result.spawned).toHaveLength(code === 0 ? 1 : 0)
+        const scan = result.logged.find(({ event }) => event === 'restore-scan')
+        expect(scan?.restoreFields).toEqual([
+          {
+            field: 'users.name',
+            found: 1,
+            approved: Number(/users.name=(\d+)/.exec(approval)?.[1] ?? 0),
+          },
+          {
+            field: 'highlights.userName',
+            found: 1,
+            approved: Number(
+              /highlights.userName=(\d+)/.exec(approval)?.[1] ?? 0
+            ),
+          },
+        ])
+        expect(result.out.includes(name)).toBe(false)
+        expect(JSON.stringify(result.logged).includes(name)).toBe(false)
+      }
+    )
+
+    it.each([
+      ['matching pair with both fields approved', true, true, 0],
+      ['matching pair without approval for the key', true, false, 1],
+      ['mismatched pair even with both fields approved', false, true, 1],
+    ] as const)(
+      'restores an oversized password identity and lookup key: %s',
+      async (_label, match, both, code) => {
+        const identifier = 'W'.repeat(248) + '@example.test'
+        const key = (
+          match ? identifier : 'x' + identifier.slice(1)
+        ).toLowerCase()
+        const { rebuilt, digest } = archives({
+          members: [
+            identityMembers[0],
+            [
+              'authAccounts/documents.jsonl',
+              JSON.stringify({
+                _id: 'fixtureaccount',
+                _creationTime: 1,
+                userId: 'fixtureuser',
+                provider: 'password',
+                providerAccountId: identifier,
+                emailKey: key,
+              }) + '\n',
+            ],
+          ],
+        })
+        const counts =
+          'authAccounts.providerAccountId=1' +
+          (both ? ',authAccounts.emailKey=1' : '')
+        const result = await cli(['run', 'import', rebuilt], {
+          env: {
+            [LIVE_WINDOW_RESTORE_ENV]: `${LIVE}@sha256:${digest}@legacy:${counts}`,
+          },
+        })
+        expect(result.code).toBe(code)
+        expect(result.spawned).toHaveLength(code === 0 ? 1 : 0)
+        for (const value of [identifier, key]) {
+          expect(result.out.includes(value)).toBe(false)
+          expect(JSON.stringify(result.logged).includes(value)).toBe(false)
+        }
+      }
+    )
+
+    it('refuses unknown restore fields before building', async () => {
+      const { rebuilt, digest } = archives()
+      const result = await cli(['run', 'import', rebuilt], {
+        env: {
+          [LIVE_WINDOW_RESTORE_ENV]: `${LIVE}@sha256:${digest}@legacy:users.avatarUntrimmed=1`,
+        },
+      })
+      expect(result.code).toBe(1)
+      expect(result.built).toEqual([])
+      expect(result.spawned).toEqual([])
+      expect(result.out.includes('users.avatarUntrimmed')).toBe(false)
+    })
+
+    it('refuses malformed documents from an unaudited table before any CLI spawn', async () => {
+      const { rebuilt, digest } = archives({
+        members: [
+          ...identityMembers,
+          ['unrelated/documents.jsonl', '{not-json}\n'],
+        ],
+      })
+      const result = await cli(['run', 'import', rebuilt], {
+        env: { [LIVE_WINDOW_RESTORE_ENV]: `${LIVE}@sha256:${digest}` },
+      })
+      expect(result.code).toBe(1)
+      expect(result.spawned).toEqual([])
+      expect(result.logged.at(-1)).toMatchObject({
+        event: 'refused',
+        codes: ['LIVE_WINDOW_RESTORE'],
+      })
+      expect(result.out.includes('not-json')).toBe(false)
+    })
+
+    it('refuses when scanning spends the remainder of the live window', async () => {
+      const { rebuilt, digest } = archives()
+      const facts = { now: WINDOW_FACTS.now }
+      const parsed = parseLiveWindowApproval(
+        WINDOW_ENV[LIVE_WINDOW_APPROVAL_ENV]
+      )
+      if (!('approval' in parsed)) throw new Error('Invalid test approval')
+      let staged = ''
+      const result = await cli(['run', 'import', rebuilt], {
+        env: { [LIVE_WINDOW_RESTORE_ENV]: `${LIVE}@sha256:${digest}` },
+        facts,
+        scanRestore: async (file) => {
+          staged = file
+          facts.now = parsed.approval.end
+          return {}
+        },
+      })
+      expect(staged).toBeTruthy()
+      expect(fs.existsSync(staged)).toBe(false)
+      expect(result.code).toBe(1)
+      expect(result.spawned).toEqual([])
+      expect(result.locked.at(-1)).toBe('release')
+      expect(result.logged.at(-1)).toMatchObject({
+        event: 'refused',
+        codes: ['LIVE_WINDOW_EXPIRED'],
+      })
+    })
+
+    it('checks the final clock after the approval reread', async () => {
+      const { rebuilt, digest } = archives()
+      const parsed = parseLiveWindowApproval(
+        WINDOW_ENV[LIVE_WINDOW_APPROVAL_ENV]
+      )
+      if (!('approval' in parsed)) throw new Error('Invalid test approval')
+      let now = WINDOW_FACTS.now
+      const result = await cli(['run', 'import', rebuilt], {
+        env: { [LIVE_WINDOW_RESTORE_ENV]: `${LIVE}@sha256:${digest}` },
+        now: () => now,
+        onSpawnBoundary: () => {
+          now = parsed.approval.end
+        },
+      })
+      expect(result.code).toBe(1)
+      expect(result.spawned).toEqual([])
+      expect(result.logged.at(-1)).toMatchObject({
+        event: 'refused',
+        codes: ['LIVE_WINDOW_EXPIRED'],
       })
     })
 

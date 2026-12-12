@@ -790,13 +790,34 @@ development deploy key for that deployment. Mainnet is refused as always.
    `export` prints the SHA-256 of the file it wrote and logs it.
 
    **Restore binding.** A section 6.2 import also needs
-   `QUILLTIP_LIVE_WINDOW_RESTORE=<deployment>@sha256:<64 hex digits>` for the
-   reviewed restore file. The restore file is rebuilt from the stage 0
-   snapshot and the second export, so its digest differs from both: take it
-   from the reviewed file (`shasum -a 256 <restore-file>.zip`), not from an
-   export line in the log. The tool refuses another file, another deployment
-   or a malformed value. It copies the file to a private directory, checks the
-   copy's digest again, imports the copy, and logs the digest.
+   `QUILLTIP_LIVE_WINDOW_RESTORE=<deployment>@sha256:<64 hex digits>[@legacy:<table.field=count,...>]`
+   for the reviewed restore file. Take its digest from the rebuilt archive
+   with `shasum -a 256 <restore-file>.zip`. The digest belongs to the restore
+   assembled from the stage 0 snapshot and second export.
+
+   Read the count-only `userFieldLimits:countUserFieldsOverLimit` and
+   `userFieldLimits:countUserCopiesOverLimit` audits for the source rows.
+   Review which rows went into the rebuilt archive before recording its
+   exception counts. Each approved count must equal the archive count for
+   that field. Omit a field to approve zero. Include both
+   `authAccounts.providerAccountId` and `authAccounts.emailKey` when both
+   are over the limit. The stored key must be the fold of that account's
+   identifier. Shape rules apply to every row regardless of its counts.
+
+   The wrapper copies the archive to a private directory and checks the
+   copy's digest before scanning its document streams. Include both
+   `users/documents.jsonl` and `authAccounts/documents.jsonl`, with a
+   zero-byte member for an intentionally empty table. The scanner accepts
+   a single-disk ZIP or ZIP64 archive up to 2 GiB with at most 16,384 members
+   and 8 MiB of central directory metadata. Expanded member declarations
+   are limited to 4 GiB. Document scanning is limited to 512 MiB, 2 million
+   rows, 8 MiB per line and ten minutes. The scanner uses system Python 3.9
+   or later.
+
+   The wrapper reports audited field names and counts, then rereads the
+   live approval and checks the clock immediately before import. An expired
+   window, malformed stream or count mismatch refuses the import. The
+   logs also record the approved digest and the import result.
 
 4. Clear it at the end of the window, and check that the tool now refuses:
 

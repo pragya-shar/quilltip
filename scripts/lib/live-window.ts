@@ -50,6 +50,12 @@ import {
 } from './live-operator-output'
 import type { PrivateArtifact } from './live-private-output'
 import { convexInputs, stellarInputs } from './network-guard'
+import {
+  approvedRestoreCounts,
+  assertRestoreArchiveSize,
+  type RestoreCounts,
+  type RestoreFieldCount,
+} from './live-restore-fields'
 
 export { LIVE_WINDOW_APPROVAL_ENV }
 
@@ -66,8 +72,10 @@ export const LIVE_WINDOW_DEFAULT_LOG = path.join('.quilltip', 'live-window.log')
  * its digest is recorded after review, not taken from either export.
  */
 export const LIVE_WINDOW_RESTORE_ENV = 'QUILLTIP_LIVE_WINDOW_RESTORE'
-export const LIVE_WINDOW_RESTORE_FORMAT = '<deployment>@sha256:<64 hex digits>'
-const RESTORE_PATTERN = /^([a-z0-9]+(?:-[a-z0-9]+)*)@sha256:([0-9a-f]{64})$/
+export const LIVE_WINDOW_RESTORE_FORMAT =
+  '<deployment>@sha256:<64 hex digits>[@legacy:<table.field=count,...>]'
+const RESTORE_PATTERN =
+  /^([a-z0-9]+(?:-[a-z0-9]+)*)@sha256:([0-9a-f]{64})(?:@legacy:([^\r\n]+))?$/
 
 /**
  * Internal helper. Wrapper diagnostics are reviewed at the executables and evaluator entry points.
@@ -86,6 +94,12 @@ export function sha256File(file: string): string {
     fs.closeSync(fd)
   }
   return hash.digest('hex')
+}
+
+/** Internal helper. Wrapper diagnostics are reviewed at the executable and evaluator boundaries. */
+export function restoreArchiveDigest(file: string): string {
+  assertRestoreArchiveSize(file)
+  return sha256File(file)
 }
 
 /**
@@ -827,6 +841,8 @@ export type LiveWindowRequest = {
   file?: string
   /** import: the approved SHA-256 the archive matched. */
   sha256?: string
+  /** import: the approved per-field counts, with omitted counts treated as zero. */
+  restoreCounts?: RestoreCounts
 }
 
 function isInside(root: string, target: string): boolean {
@@ -1357,6 +1373,30 @@ const OTHER_CLI_TARGETS = [
  */
 const CODE_LOADING_ENV = ['NODE_OPTIONS', 'NODE_PATH', 'BUN_OPTIONS'] as const
 
+export function approvalTimeRefusals(
+  approval: LiveWindowApproval,
+  now: Date
+): NetworkGuardRefusal[] {
+  const refusals: NetworkGuardRefusal[] = []
+  if (now.getTime() < approval.start.getTime()) {
+    refusals.push(
+      refusal(
+        'LIVE_WINDOW_NOT_STARTED',
+        `The window starts at ${approval.start.toISOString()}.`
+      )
+    )
+  }
+  if (now.getTime() >= approval.end.getTime()) {
+    refusals.push(
+      refusal(
+        'LIVE_WINDOW_EXPIRED',
+        `The window ended at ${approval.end.toISOString()}.`
+      )
+    )
+  }
+  return refusals
+}
+
 function approvalRefusals(
   approval: LiveWindowApproval,
   facts: LiveWindowFacts
@@ -1373,23 +1413,7 @@ function approvalRefusals(
       )
     )
   }
-  const now = facts.now.getTime()
-  if (now < approval.start.getTime()) {
-    refusals.push(
-      refusal(
-        'LIVE_WINDOW_NOT_STARTED',
-        `The window starts at ${approval.start.toISOString()}.`
-      )
-    )
-  }
-  if (now >= approval.end.getTime()) {
-    refusals.push(
-      refusal(
-        'LIVE_WINDOW_EXPIRED',
-        `The window ended at ${approval.end.toISOString()}.`
-      )
-    )
-  }
+  refusals.push(...approvalTimeRefusals(approval, facts.now))
   if (facts.head !== approval.commit) {
     refusals.push(
       refusal(
@@ -1494,7 +1518,11 @@ function restoreRefusals(
   approval: LiveWindowApproval,
   env: EnvLike,
   digestOf: (file: string) => string
-): { refusals: NetworkGuardRefusal[]; sha256?: string } {
+): {
+  refusals: NetworkGuardRefusal[]
+  sha256?: string
+  counts?: RestoreCounts
+} {
   const value = env[LIVE_WINDOW_RESTORE_ENV]
   const refuse = (
     message: string,
@@ -1514,7 +1542,19 @@ function restoreRefusals(
       maskedField('credential-reference', value)
     )
   }
-  const [, deployment, expected] = match as unknown as [string, string, string]
+  const [, deployment, expected, declared] = match as unknown as [
+    string,
+    string,
+    string,
+    string?,
+  ]
+  const counts = approvedRestoreCounts(declared)
+  if (!counts) {
+    return refuse(
+      'The restore approval has invalid field counts.',
+      maskedField('credential-reference', declared ?? '')
+    )
+  }
   if (deployment !== approval.deployment) {
     return refuse(
       `${LIVE_WINDOW_RESTORE_ENV} does not name the approved deployment.`,
@@ -1536,7 +1576,7 @@ function restoreRefusals(
       maskedField('diagnostic', actual)
     )
   }
-  return { refusals: [], sha256: actual }
+  return { refusals: [], sha256: actual, counts }
 }
 
 export function evaluateLiveWindow(
@@ -1630,13 +1670,14 @@ function evaluateWindow(
       request.file,
       approval,
       env,
-      files.sha256 ?? sha256File
+      files.sha256 ?? restoreArchiveDigest
     )
     refusals.push(...restore.refusals)
     if (restore.sha256) {
       request = {
         ...request,
         sha256: restore.sha256,
+        restoreCounts: restore.counts,
         detail: `${request.detail} sha256:${restore.sha256}`,
       }
     }
@@ -1709,6 +1750,7 @@ export type LiveWindowLogEntry = {
     | 'allowed'
     | 'refused'
     | 'built'
+    | 'restore-scan'
     | 'finished'
     | 'dashboard'
     | 'takeover'
@@ -1723,6 +1765,7 @@ export type LiveWindowLogEntry = {
   exitCode?: number | null
   withheldLines?: ConvexSummary['withheldLines']
   counts?: ConvexSummary['counts']
+  restoreFields?: RestoreFieldCount[]
   errorClass?: ConvexSummary['errorClass']
   confirmationKind?: ConvexSummary['confirmationKind']
   artifact?: PrivateArtifact
@@ -1762,6 +1805,7 @@ export function formatLiveWindowLogLine(
     exitCode: entry.exitCode ?? null,
     ...(entry.withheldLines ? { withheldLines: entry.withheldLines } : {}),
     ...(entry.counts ? { counts: entry.counts } : {}),
+    ...(entry.restoreFields ? { restoreFields: entry.restoreFields } : {}),
     ...(entry.errorClass ? { errorClass: entry.errorClass } : {}),
     ...(entry.confirmationKind
       ? { confirmationKind: entry.confirmationKind }
