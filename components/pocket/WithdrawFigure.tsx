@@ -16,6 +16,7 @@ export function WithdrawFigure({
   if (money || !token)
     return (
       <MoneyFigure
+        className="qt-pocket__withdraw-figure"
         value={money}
         size={size}
         label={label}
@@ -23,7 +24,7 @@ export function WithdrawFigure({
       />
     )
   return (
-    <div>
+    <div className="qt-pocket__withdraw-figure">
       <p className="qt-pocket__token-figure">{token}</p>
       {label ? <span className="qt-money__label">{label}</span> : null}
     </div>

@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import type { PocketSource } from '../../../lib/pocket/source'
+import { createWithdrawalStore } from '../../../lib/pocket/withdrawalStore'
+import { useWithdrawal } from '../../../lib/pocket/useWithdrawal'
 import type {
   WithdrawalJob,
   WithdrawalStatus,
@@ -11,10 +13,12 @@ const jobId = 'fixture-withdrawal' as WithdrawalJob
 
 export function withdrawalFixture(
   params: URLSearchParams,
-  amountBaseUnits: string
+  amountBaseUnits: string,
+  formatToken: PocketSource['format']['token']
 ): PocketSource['useWithdraw'] {
   const passkey = params.has('passkey') && params.get('passkey') !== 'loading'
   const mode = params.get('withdraw') ?? (passkey ? 'passkey' : 'off')
+  const store = createWithdrawalStore()
   const listeners = new Set<() => void>()
   const subscribe = (listener: () => void) => {
     listeners.add(listener)
@@ -34,28 +38,29 @@ export function withdrawalFixture(
   })
   const off = state('off', { address: null, amountBaseUnits: null })
   const ready = state('ready', { canRequest: true })
-  const failed = state('failed', {
-    jobId,
-    canRequest: true,
-    reason: 'transfer_failed',
-  })
+  const failed = state('not_sent', { jobId, canRequest: true })
   const initial: Record<string, WithdrawalStatus> = {
     off,
     'off-no-wallet': off,
-    allowance: state('not_eligible', { reason: 'allowance_unavailable' }),
-    passkey: state('not_eligible', {
-      address: passkeyAddress,
-      reason: 'classic_wallet_required',
-    }),
+    allowance: state('not_eligible'),
+    passkey: state('not_eligible', { address: passkeyAddress }),
+    'wallet-loading': state('not_eligible', { address: null }),
     'nothing-ready': state('nothing_ready', { amountBaseUnits: '0' }),
     ready,
     refill: ready,
+    lost: ready,
+    reopen: ready,
+    mismatch: ready,
+    long: {
+      ...ready,
+      amountBaseUnits: '12345678901234567890123456789012345678',
+    },
     'request-fails': ready,
     sending: state('sending', { jobId }),
     checking: state('checking', { jobId }),
     received: state('received', { jobId }),
     'claimed-elsewhere': state('claimed_elsewhere', { jobId }),
-    held: state('held', { jobId, reason: 'wallet_changed' }),
+    unconfirmed: state('unconfirmed', { jobId }),
     failed,
     'failed-no-retry': { ...failed, canRequest: false },
   }
@@ -73,33 +78,55 @@ export function withdrawalFixture(
     listeners.forEach((listener) => listener())
   }
 
-  return function useFixtureWithdrawal({ enabled = true, jobId: selected }) {
-    const snapshot = () => (selected ? jobs.get(selected) : latest)
-    const status = useSyncExternalStore(subscribe, snapshot, snapshot)
-    if (!enabled) return null
-    return {
-      status,
-      classicWallet:
-        status?.state === 'off' && !passkey && mode !== 'off-no-wallet',
-      async request(expectedAddress) {
-        requests += 1
-        document.documentElement.dataset.withdrawRequests = String(requests)
-        if (expectedAddress !== address) throw new Error('Wallet changed')
-        const id = `fixture-withdrawal-${requests}` as WithdrawalJob
-        const sending = state('sending', { jobId: id })
-        publish(sending)
-        window.setTimeout(() => publish(state('checking', { jobId: id })), 650)
-        window.setTimeout(
-          () =>
-            publish(
-              mode === 'request-fails'
-                ? { ...failed, jobId: id }
-                : state('received', { jobId: id })
-            ),
-          1500
-        )
-        return sending
-      },
-    }
+  function useStatus(selected: WithdrawalJob | null | undefined) {
+    const snapshot = () =>
+      selected === null ? latest : selected ? jobs.get(selected) : undefined
+    return useSyncExternalStore(subscribe, snapshot, snapshot)
+  }
+
+  async function request(expectedAddress: string) {
+    requests += 1
+    document.documentElement.dataset.withdrawRequests = String(requests)
+    if (expectedAddress !== address) throw new Error('Wallet changed')
+    const id = `fixture-withdrawal-${requests}` as WithdrawalJob
+    const sending = state('sending', { jobId: id })
+    const delay = mode === 'reopen' ? 10_000 : mode === 'lost' ? 2500 : 0
+    window.setTimeout(
+      () => publish(state('checking', { jobId: id })),
+      delay + 650
+    )
+    window.setTimeout(
+      () =>
+        publish(
+          mode === 'request-fails'
+            ? { ...failed, jobId: id }
+            : state('received', {
+                jobId: id,
+                ...(mode === 'mismatch' ? { amountBaseUnits: '10000000' } : {}),
+              })
+        ),
+      delay + 1500
+    )
+    if (mode === 'lost') throw new Error('No reply')
+    publish(sending)
+    return sending
+  }
+
+  return function useFixtureWithdrawal(earnings) {
+    return useWithdrawal(store, {
+      useStatus,
+      request,
+      refresh: async () => (mode === 'lost' ? undefined : latest),
+      walletAddress:
+        mode === 'wallet-loading'
+          ? undefined
+          : mode === 'off-no-wallet' || passkey
+            ? null
+            : mode === 'passkey'
+              ? passkeyAddress
+              : address,
+      earnings,
+      formatToken,
+    })
   }
 }

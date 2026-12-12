@@ -48,28 +48,31 @@ describe('the withdrawal view', () => {
       null,
     ],
     [
-      'held',
-      'Withdrawing is not available right now. Your earnings stay here.',
+      'unconfirmed',
+      'This withdrawal could not be confirmed. Your balance shows what is still here.',
       null,
     ],
-    ['failed', 'Not sent. Your earnings are still here.', null],
+    ['not_sent', 'Not sent. Your earnings are still here.', null],
   ] as const)('maps %s to its message and action', (name, message, action) => {
     expect(withdrawalView(status(name))).toEqual({ message, action })
   })
 
-  it('shows the passkey wording for a contract account', () => {
+  it('keeps diagnostics out of the state message and its actions', () => {
     expect(
       withdrawalView(
-        status('not_eligible', {
-          address: 'C' + address.slice(1),
-          reason: 'classic_wallet_required',
+        status('unconfirmed', {
+          reason: 'credit_unverified',
+          canRequest: true,
         })
       )
     ).toEqual({
       message:
-        'Withdrawing to a passkey account comes later. Your earnings stay yours here.',
+        'This withdrawal could not be confirmed. Your balance shows what is still here.',
       action: null,
     })
+    expect(
+      withdrawalView(status('unconfirmed', { reason: 'new_backend_detail' }))
+    ).toEqual(withdrawalView(status('unconfirmed')))
   })
 
   it('keeps checking without another action when confirmation takes longer', () => {
@@ -78,25 +81,25 @@ describe('the withdrawal view', () => {
       action: null,
     }
     expect(withdrawalView(status('checking'), true)).toEqual(view)
-    expect(
-      withdrawalView(status('held', { reason: 'fee_unverified' }))
-    ).toEqual(view)
+    expect(withdrawalView({ state: 'reply_unknown', jobId: null })).toEqual(
+      view
+    )
   })
 
   it('offers Withdraw or Try again only with permission and an address', () => {
     expect(withdrawalView(status('ready', { canRequest: true })).action).toBe(
       'Withdraw'
     )
-    expect(withdrawalView(status('failed', { canRequest: true })).action).toBe(
-      'Try again'
-    )
-    expect(withdrawalView(status('failed')).action).toBeNull()
     expect(
-      withdrawalView(status('failed', { canRequest: true, address: null }))
+      withdrawalView(status('not_sent', { canRequest: true })).action
+    ).toBe('Try again')
+    expect(withdrawalView(status('not_sent')).action).toBeNull()
+    expect(
+      withdrawalView(status('not_sent', { canRequest: true, address: null }))
         .action
     ).toBeNull()
     expect(
-      withdrawalView(status('held', { canRequest: true })).action
+      withdrawalView(status('unconfirmed', { canRequest: true })).action
     ).toBeNull()
   })
 })
