@@ -590,6 +590,148 @@ describe('creating on a retired page', () => {
   })
 })
 
+describe('adding a passkey (the add kind)', () => {
+  const finish = vi.fn(async (_answer: unknown) => ({ withAccount: true }))
+  beforeEach(() => {
+    finish.mockReset()
+    finish.mockResolvedValue({ withAccount: true })
+  })
+  const adding = (extra: { retired?: () => boolean; mayRenew?: () => boolean } = {}) =>
+    createCeremony('add', { begin, finish, now: () => now, ...extra })
+
+  it('finishes through its own finish, with the answer and its end, and never signs in', async () => {
+    const c = adding()
+    // A sign-in passed by mistake is never called.
+    Object.assign(c, { signIn })
+    await c.prepare()
+    expect(await c.run()).toEqual({ ok: true, credentialId: 'x' })
+    expect(startRegistration).toHaveBeenCalledTimes(1)
+    expect(startAuthentication).not.toHaveBeenCalled()
+    expect(finish).toHaveBeenCalledTimes(1)
+    expect(finish).toHaveBeenCalledWith({
+      challengeId: 'c1',
+      response: JSON.stringify({ id: 'x', rawId: 'x' }),
+      credentialId: 'x',
+      answerExpiresAt: now + 5 * 60_000,
+    })
+    expect(signIn).not.toHaveBeenCalled()
+    c.dispose()
+  })
+
+  it('a refused finish is named by its code, and no challenge is fetched after a sent answer', async () => {
+    const c = adding()
+    await c.prepare()
+    finish.mockRejectedValueOnce(
+      Object.assign(new Error('x'), { data: { code: 'PASSKEY_NOT_VERIFIED' } })
+    )
+    expect(await c.run()).toEqual({
+      ok: false,
+      failure: { kind: 'refused', code: 'PASSKEY_NOT_VERIFIED' },
+      credentialId: 'x',
+    })
+    await Promise.resolve()
+    expect(begin).toHaveBeenCalledTimes(1)
+    expect(signIn).not.toHaveBeenCalled()
+    c.dispose()
+  })
+
+  it('a lost finish answer is not kept or sent again by the ceremony: the controller owns it', async () => {
+    const c = adding()
+    await c.prepare()
+    finish.mockRejectedValueOnce(
+      Object.assign(new TypeError('Failed to fetch'), { name: 'TypeError' })
+    )
+    const result = await c.run()
+    expect(result).toMatchObject({ ok: false, credentialId: 'x' })
+    expect(c.lostCredential()).toBeNull()
+    expect(c.hasFresh()).toBe(false)
+    expect(finish).toHaveBeenCalledTimes(1)
+    c.dispose()
+  })
+
+  it('renews nothing while the controller holds renewals back', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let may = false
+      const c = adding({ mayRenew: () => may })
+      await c.prepare()
+      now += 5 * 60_000 - RENEW_BEFORE_MS
+      await vi.advanceTimersByTimeAsync(5 * 60_000 - RENEW_BEFORE_MS)
+      expect(begin).toHaveBeenCalledTimes(1)
+      c.dispose()
+      may = true
+      const d = adding({ mayRenew: () => may })
+      await d.prepare()
+      expect(begin).toHaveBeenCalledTimes(2)
+      now += 5 * 60_000 - RENEW_BEFORE_MS
+      await vi.advanceTimersByTimeAsync(5 * 60_000 - RENEW_BEFORE_MS)
+      expect(begin).toHaveBeenCalledTimes(3)
+      d.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a closed sheet fetches the next challenge only when allowed', async () => {
+    let may = false
+    const c = adding({ mayRenew: () => may })
+    await c.prepare()
+    startRegistration.mockRejectedValueOnce(
+      Object.assign(new Error('closed'), { name: 'NotAllowedError' })
+    )
+    expect(await c.run()).toEqual({ ok: false, failure: { kind: 'cancelled' } })
+    expect(begin).toHaveBeenCalledTimes(1)
+    may = true
+    startRegistration.mockRejectedValueOnce(
+      Object.assign(new Error('closed'), { name: 'NotAllowedError' })
+    )
+    await c.prepare()
+    expect(await c.run()).toEqual({ ok: false, failure: { kind: 'cancelled' } })
+    await Promise.resolve()
+    expect(begin).toHaveBeenCalledTimes(3)
+    expect(finish).not.toHaveBeenCalled()
+    c.dispose()
+  })
+})
+
+describe('a retired page, for both creating kinds', () => {
+  const finish = vi.fn(async () => ({}))
+  const make = (kind: 'register' | 'add', retired: () => boolean) =>
+    kind === 'add'
+      ? createCeremony('add', { begin, finish, now: () => now, retired })
+      : createCeremony('register', { begin, signIn, now: () => now, retired })
+
+  for (const kind of ['register', 'add'] as const) {
+    it(`${kind}: no challenge is asked for`, async () => {
+      const c = make(kind, () => true)
+      await expect(c.prepare()).rejects.toMatchObject({
+        data: { code: 'PAGE_RETIRED' },
+      })
+      expect(begin).not.toHaveBeenCalled()
+      c.dispose()
+    })
+
+    it(`${kind}: with a challenge held from before, no system sheet opens and nothing is sent`, async () => {
+      let retired = false
+      const c = make(kind, () => retired)
+      await c.prepare()
+      expect(c.hasFresh()).toBe(true)
+      retired = true
+      // The held challenge no longer reads fresh: a screen asks again.
+      expect(c.hasFresh()).toBe(false)
+      expect(await c.run()).toEqual({
+        ok: false,
+        failure: { kind: 'refused', code: 'PAGE_RETIRED' },
+      })
+      expect(startRegistration).not.toHaveBeenCalled()
+      expect(signIn).not.toHaveBeenCalled()
+      expect(finish).not.toHaveBeenCalled()
+      expect(begin).toHaveBeenCalledTimes(1)
+      c.dispose()
+    })
+  }
+})
+
 describe('the passkey flow without React (lib/passkey/flow.ts)', () => {
   it('creating: fetches the challenge through the site route and marks the session signed in only on success', async () => {
     const { createPasskeyFlow } = await import('../../lib/passkey/flow')
