@@ -131,6 +131,14 @@
     min-height: 3.5rem;
     border-block-end: 1px solid var(--qt-line);
   }
+  .qt-write-desk__row--published .qt-row {
+    flex: 1;
+    min-width: 0;
+    border-block-end: 0;
+  }
+  .qt-write-desk__row--published .qt-row__subtitle {
+    white-space: normal;
+  }
   .qt-write-desk__row-link {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -828,6 +836,9 @@
   .qt-write-publish__row-text {
     font-size: var(--qt-text-ui-s);
     color: var(--qt-ink-2);
+  }
+  .qt-write-details__title {
+    overflow-wrap: anywhere;
   }
   /* Each reason on its own line, at the title's edge: the notice's glyph
    * leaves no room for markers to hang. */

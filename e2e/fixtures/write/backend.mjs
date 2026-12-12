@@ -287,8 +287,15 @@ const queries = {
     if (!a) return null
     const isAuthor = a.authorId === user
     if (!a.published && !isAuthor) return null
-    const { writerNotes, ...rest } = a
-    return isAuthor ? { ...rest, writerNotes } : rest
+    const { writerNotes, arweaveStatus, ...rest } = a
+    return {
+      ...rest,
+      ...(isAuthor ? { writerNotes } : {}),
+      ...(arweaveStatus === 'verified' ||
+      (isAuthor && !(arweaveStatus === 'pending' && !s.permanentStorage))
+        ? { arweaveStatus }
+        : {}),
+    }
   },
   'permanentStorage:isEnabled': (s) => s.permanentStorage,
   // Whether passkeys can be made here (`/__passkey?registration=1`):
@@ -490,7 +497,11 @@ const mutations = {
     if (removeCover === true || !extras.cover) delete a.coverImage
     else a.coverImage = extras.cover
     // A permanent copy only when asked for and this deployment stores one.
-    if (permanentCopy === true && s.permanentStorage)
+    if (
+      permanentCopy === true &&
+      s.permanentStorage &&
+      (!a.arweaveStatus || a.arweaveStatus === 'failed')
+    )
       a.arweaveStatus = 'pending'
     return {
       id: a._id,

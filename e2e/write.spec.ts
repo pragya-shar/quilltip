@@ -27,6 +27,7 @@ type Article = {
   content: Node
   published: boolean
   authorId: string
+  arweaveStatus?: string
 }
 
 /** The words of a stored document, one line per block. */
@@ -2707,7 +2708,7 @@ test.describe('publishing', () => {
     expect(articles.every((a) => !a.published)).toBe(true)
   })
 
-  test('publishing sends the revision the words were saved at, and never makes a permanent copy, even where this deployment stores them', async ({
+  test('publishing sends the saved revision and leaves the permanent copy off by default', async ({
     context,
     page,
   }) => {
@@ -2719,6 +2720,9 @@ test.describe('publishing', () => {
     }
     await page.getByRole('button', { name: 'Publish' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(
+      sheet.getByRole('switch', { name: 'Keep a permanent copy' })
+    ).toHaveAttribute('aria-checked', 'false')
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     const { articles, calls } = await account()
@@ -2728,6 +2732,92 @@ test.describe('publishing', () => {
       permanentCopy: false,
     })
     expect(articles[0]).toMatchObject({ published: true })
+    expect(articles[0]).not.toHaveProperty('arweaveStatus')
+  })
+
+  test('permanent copy is a choice for eligible editions and updates in Article details', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await control('/__permanent?on=1')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    const choice = sheet.getByRole('switch', { name: 'Keep a permanent copy' })
+    await expect(choice).toHaveAccessibleDescription(
+      'The copy is public, and nobody can remove it.'
+    )
+    await choice.focus()
+    await choice.press('Space')
+    await expect(choice).toHaveAttribute('aria-checked', 'true')
+    // A press can select the option, but only Publish commits it.
+    expect(
+      (await account()).calls.some((call) => call.name === 'write:publish')
+    ).toBe(false)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(
+      sheet.getByText('Your permanent copy is being stored.')
+    ).toBeVisible()
+    const { articles, calls } = await account()
+    expect(
+      calls.find((call) => call.name === 'write:publish')?.args
+    ).toMatchObject({
+      permanentCopy: true,
+    })
+    const article = articles[0]!
+    expect(article.arweaveStatus).toBe('pending')
+
+    await page.goto('/write')
+    await page.getByRole('button', { name: 'Details for The shelf' }).click()
+    const details = page.getByRole('dialog', { name: 'Article details' })
+    const status = details
+      .getByRole('status')
+      .filter({ hasText: 'permanent copy' })
+    await expect(status).toHaveText('Your permanent copy is being stored.')
+    await control(`/__permanent-status?id=${article._id}&status=uploaded`)
+    await expect(status).toHaveText('Your permanent copy is being stored.')
+    await control(`/__permanent-status?id=${article._id}&status=verified`)
+    await expect(status).toHaveText('Your permanent copy is stored.')
+    await expect(
+      details.getByRole('link', { name: 'Read more' })
+    ).toHaveAttribute('href', /\/kim\//)
+    await details.getByRole('button', { name: 'Close' }).click()
+    await expect(
+      page.getByRole('button', { name: 'Details for The shelf' })
+    ).toBeFocused()
+    await control(`/__permanent-status?id=${article._id}&status=failed`)
+    await page
+      .getByRole('button', { name: 'Details for The shelf' })
+      .press('Enter')
+    await expect(status).toHaveText('We couldn’t confirm your permanent copy.')
+  })
+
+  test('a disabled or unreadable storage gate never offers a permanent copy', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    const choice = sheet.getByRole('switch', { name: 'Keep a permanent copy' })
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible()
+    await expect(choice).toHaveCount(0)
+    await control('/__permanent?on=1')
+    await expect(choice).toBeVisible()
+    await choice.press('Space')
+    await expect(choice).toHaveAttribute('aria-checked', 'true')
+    await control('/__fail?name=permanentStorage:isEnabled&on=1')
+    await expect(choice).toHaveCount(0)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    const { articles, calls } = await account()
+    expect(
+      calls.find((call) => call.name === 'write:publish')?.args
+    ).toMatchObject({
+      permanentCopy: false,
+    })
     expect(articles[0]).not.toHaveProperty('arweaveStatus')
   })
 
@@ -3926,6 +4016,34 @@ test.describe('a newcomer publishes with one press', () => {
     const me = (await users()).find((u) => u._id === 'u5')!
     expect(me.name).toBe('Noor Haddad')
     expect(me.username).toBe('noor_haddad')
+  })
+
+  test('first publish offers the permanent copy after sign-up and waits for a choice', async ({
+    page,
+  }) => {
+    await control('/__permanent?on=1')
+    const sheet = await signedOutSheet(page)
+    const choice = sheet.getByRole('switch', { name: 'Keep a permanent copy' })
+    await expect(choice).toHaveCount(0)
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await page.getByRole('button', { name: 'Create an account' }).click()
+    await expect(choice).toHaveAttribute('aria-checked', 'false', {
+      timeout: 15_000,
+    })
+    await expect(sheet.getByLabel('Name')).toHaveValue('Noor Haddad')
+    await expect(sheet.getByLabel('Your link')).toHaveValue('noor_haddad')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await choice.press('Space')
+    await expect(choice).toHaveAttribute('aria-checked', 'true')
+    expect(await publishes()).toBe(0)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    expect((await account()).articles[0]).toMatchObject({
+      published: true,
+      arweaveStatus: 'pending',
+    })
   })
 
   test('where passkeys can be made: the passkey leads, and Use email instead is the same email sign-up', async ({
