@@ -14,7 +14,7 @@ import { Buffer } from 'buffer'
 import type { WithdrawalChange } from '../../schema/tabWithdrawals'
 import { decodeContractEventXdr } from './events'
 import { toStoredValue } from './indexerStore'
-import type { RpcClient } from './rpc'
+import type { GetTransactionResult, RpcClient } from './rpc'
 import type { SettlementSubmitter } from './settler'
 import { BALANCE_ALERT_STROOPS } from './settler'
 import {
@@ -44,6 +44,7 @@ type WorkerDeps = {
     open: Withdrawal | null
     queued: Withdrawal | null
     checking: Withdrawal[]
+    feeChecks: Withdrawal[]
   }>
   advance(
     jobId: Withdrawal['_id'],
@@ -178,7 +179,7 @@ export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
 
   async function reconcile(job: Withdrawal, latest: Latest) {
     let current: Credit | null = null
-    if (job.observation?.kind === 'failed') {
+    if (job.observation?.kind === 'failed' && job.chargedFee !== undefined) {
       const observed = await credit(job, latest)
       if (
         observed &&
@@ -208,50 +209,79 @@ export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
       .catch(() => undefined)
   }
 
+  function provesNoCharge(job: Withdrawal, proof: GetTransactionResult) {
+    return (
+      proof.status === 'NOT_FOUND' &&
+      job.maxTime !== undefined &&
+      job.firstPossibleLedger !== undefined &&
+      proof.latestLedgerCloseTime > job.maxTime &&
+      proof.latestLedger >= job.firstPossibleLedger &&
+      proof.oldestLedger > 0 &&
+      proof.oldestLedger <= job.firstPossibleLedger
+    )
+  }
+
+  async function lookup(job: Withdrawal) {
+    if (!job.txHash) return null
+    const proof = await rpcClient.getTransaction(job.txHash).catch(() => null)
+    return proof?.txHash === job.txHash ? proof : null
+  }
+
+  async function observe(
+    job: Withdrawal,
+    proof: GetTransactionResult,
+    latest: Latest
+  ) {
+    if (proof.status === 'NOT_FOUND' || proof.ledger === null) return false
+    const amount =
+      proof.status === 'SUCCESS'
+        ? claimed(proof.contractEventsXdr, job)
+        : undefined
+    const fee = actualFee(proof.resultXdr)
+    const updated = await advance(job._id, {
+      kind: 'observe',
+      observation: {
+        kind: proof.status === 'FAILED' ? 'failed' : amount ? 'paid' : 'zero',
+        ledger: proof.ledger,
+        ...(amount ? { amount } : {}),
+      },
+      ...(fee === undefined ? {} : { chargedFee: fee }),
+    })
+    if (!updated) return false
+    await reconcile(updated, latest)
+    return true
+  }
+
+  async function recheckFee(job: Withdrawal, latest: Latest) {
+    const proof = await lookup(job)
+    if (proof && (await observe(job, proof, latest))) return
+    await advance(job._id, {
+      kind: 'recheck_fee',
+      feeKnownZero: proof !== null && provesNoCharge(job, proof),
+      windowClosed:
+        proof?.status === 'NOT_FOUND' &&
+        job.maxTime !== undefined &&
+        proof.oldestLedgerCloseTime > job.maxTime,
+    })
+  }
+
   async function recoverOpen(
     job: Withdrawal,
     latest: Latest
   ): Promise<boolean> {
-    if (
-      !job.txHash ||
-      job.maxTime === undefined ||
-      job.firstPossibleLedger === undefined
-    ) {
-      return true
+    if (job.maxTime === undefined) return true
+    const proof = await lookup(job)
+    if (!proof) return true
+    if (proof.status !== 'NOT_FOUND') {
+      return !(await observe(job, proof, latest))
     }
-    const proof = await rpcClient.getTransaction(job.txHash).catch(() => null)
-    if (!proof || proof.txHash !== job.txHash) return true
-    if (proof.status !== 'NOT_FOUND' && proof.ledger !== null) {
-      const amount =
-        proof.status === 'SUCCESS'
-          ? claimed(proof.contractEventsXdr, job)
-          : undefined
-      const fee = actualFee(proof.resultXdr)
-      const updated = await advance(job._id, {
-        kind: 'observe',
-        observation: {
-          kind: proof.status === 'FAILED' ? 'failed' : amount ? 'paid' : 'zero',
-          ledger: proof.ledger,
-          ...(amount ? { amount } : {}),
-        },
-        ...(fee === undefined ? {} : { chargedFee: fee }),
-      })
-      if (!updated) return true
-      await reconcile(updated, latest)
-      return false
-    }
-    if (proof.status !== 'NOT_FOUND') return true
     if (
       latest.closeTime > job.maxTime ||
       proof.latestLedgerCloseTime > job.maxTime
     ) {
       const updated = await advance(job._id, {
         kind: 'expire',
-        feeKnownZero:
-          proof.latestLedgerCloseTime > job.maxTime &&
-          proof.latestLedger >= job.firstPossibleLedger &&
-          proof.oldestLedger > 0 &&
-          proof.oldestLedger <= job.firstPossibleLedger,
+        feeKnownZero: provesNoCharge(job, proof),
       })
       return !updated || updated.sequenceOpen === true
     }
@@ -287,8 +317,9 @@ export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
 
   return {
     async recover(latest) {
-      const { open, queued, checking } = await work()
+      const { open, queued, checking, feeChecks } = await work()
       for (const job of checking) await reconcile(job, latest)
+      for (const job of feeChecks) await recheckFee(job, latest)
       if (queued && !withdrawalEnabled()) {
         await advance(queued._id, { kind: 'hold', reason: 'withdrawal_off' })
       }

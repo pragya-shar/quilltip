@@ -44,6 +44,11 @@ export const withdrawalChange = v.union(
     feeKnownZero: v.boolean(),
   }),
   v.object({
+    kind: v.literal('recheck_fee'),
+    feeKnownZero: v.boolean(),
+    windowClosed: v.boolean(),
+  }),
+  v.object({
     kind: v.literal('reconcile'),
     credit: v.optional(v.string()),
   })
@@ -71,6 +76,7 @@ export const withdrawalTables = {
     maxTime: v.optional(v.number()),
     maximumFee: v.optional(v.string()),
     chargedFee: v.optional(v.string()),
+    feeCheckAt: v.optional(v.number()),
     dispatched: v.optional(v.boolean()),
     observation: v.optional(observation),
     amount: v.optional(v.string()),
@@ -80,6 +86,7 @@ export const withdrawalTables = {
     .index('by_user_active', ['userId', 'active'])
     .index('by_user', ['userId'])
     .index('by_state_updated', ['state', 'updatedAt'])
+    .index('by_fee_check', ['source', 'feeCheckAt'])
     .index('by_source_open', ['network', 'source', 'sequenceOpen'])
     .index('by_contract_tx', ['chainEpoch', 'tabContractId', 'txHash']),
 
