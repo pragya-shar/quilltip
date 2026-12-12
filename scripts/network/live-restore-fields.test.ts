@@ -1,7 +1,7 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { emailKey } from '../../convex/lib/email'
 import {
   approvedRestoreCounts,
@@ -21,6 +21,7 @@ function fixture(layout: Parameters<typeof writeRestoreFixture>[1]) {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks()
   for (const dir of dirs.splice(0))
     fs.rmSync(dir, { recursive: true, force: true })
 })
@@ -172,7 +173,7 @@ describe('restore archive coverage and shape', () => {
     ['wrong optional type', { bio: 10 }],
     ['wrong unrelated user type', { articleCount: '0' }],
     ['unknown user field', { unexpected: true }],
-    ['bad handle syntax', { username: 'Bad!Link' }],
+    ['bad handle syntax', { username: 'Bad!Link', usernameLower: 'bad!link' }],
     ['mismatched lowercase key', { usernameLower: 'Different' }],
     ['unclean name', { name: ' Padded ' }],
     ['padded photo', { avatar: ' field ' }],
@@ -254,7 +255,15 @@ describe('restore archive coverage and shape', () => {
   it('refuses a sparse archive over the byte limit before hashing', () => {
     const file = fixture({ members: identityMembers })
     fs.truncateSync(file, 2 * 1024 ** 3 + 1)
+    const open = fs.openSync
+    const spy = vi
+      .spyOn(fs, 'openSync')
+      .mockImplementation((name, flags, mode) => {
+        if (name === file) throw new Error('Hashing should not open this file.')
+        return open(name, flags, mode)
+      })
     expect(() => restoreArchiveDigest(file)).toThrow('LIVE_WINDOW_RESTORE')
+    expect(spy.mock.calls.some(([name]) => name === file)).toBe(false)
   })
 
   it.each([
@@ -285,9 +294,23 @@ describe('restore archive coverage and shape', () => {
   })
 
   it('refuses too many short document rows', { timeout: 30_000 }, async () => {
-    const file = fixture({ members: identityMembers, largeRowCount: true })
+    const file = fixture({ members: identityMembers, rowCount: 2_000_001 })
     await expect(inspectRestoreFields(file)).rejects.toMatchObject({
       refusals: [{ code: 'LIVE_WINDOW_RESTORE' }],
     })
+  })
+
+  it('ends a scan at its wall-clock bound', async () => {
+    const file = fixture({ members: identityMembers, rowCount: 20_000 })
+    const schedule = globalThis.setTimeout
+    const timer = vi
+      .spyOn(globalThis, 'setTimeout')
+      .mockImplementation((callback, delay, ...args) =>
+        schedule(callback, delay === 10 * 60 * 1000 ? 1 : delay, ...args)
+      )
+    await expect(inspectRestoreFields(file)).rejects.toMatchObject({
+      refusals: [{ code: 'LIVE_WINDOW_RESTORE' }],
+    })
+    expect(timer).toHaveBeenCalledWith(expect.any(Function), 10 * 60 * 1000)
   })
 })

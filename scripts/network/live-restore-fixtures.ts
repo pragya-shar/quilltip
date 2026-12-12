@@ -15,7 +15,7 @@ type ArchiveLayout = {
   largeCentralDirectory?: boolean
   largeDocumentDeclaration?: boolean
   largeExpandedDeclaration?: boolean
-  largeRowCount?: boolean
+  rowCount?: number
   invalidUtf8?: boolean
 }
 
@@ -38,7 +38,7 @@ with zipfile.ZipFile(file, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         link = zipfile.ZipInfo("linked/documents.jsonl")
         link.create_system = 3
         link.external_attr = (stat.S_IFLNK | 0o777) << 16
-        archive.writestr(link, "target")
+        archive.writestr(link, "{}\\n")
     if layout.get("largeMemberCount"):
         for i in range(16384):
             archive.writestr(f"other/{i}", "")
@@ -52,8 +52,8 @@ with zipfile.ZipFile(file, "w", compression=zipfile.ZIP_DEFLATED) as archive:
     if layout.get("largeExpandedDeclaration"):
         archive.writestr("_storage/fixture-a", "")
         archive.writestr("_storage/fixture-b", "")
-    if layout.get("largeRowCount"):
-        archive.writestr("many/documents.jsonl", "{}\\n" * 2000001)
+    if layout.get("rowCount"):
+        archive.writestr("many/documents.jsonl", "{}\\n" * layout["rowCount"])
 
 if layout.get("zip64") or layout.get("largeDocumentDeclaration") or layout.get("largeExpandedDeclaration"):
     data = bytearray(file.read_bytes())

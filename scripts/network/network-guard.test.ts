@@ -3081,6 +3081,25 @@ describe('window CLI', () => {
       })
     })
 
+    it('rechecks checkout state after the scan', async () => {
+      const { rebuilt, digest } = archives()
+      const facts = { dirty: false }
+      const result = await cli(['run', 'import', rebuilt], {
+        env: { [LIVE_WINDOW_RESTORE_ENV]: `${LIVE}@sha256:${digest}` },
+        facts,
+        scanRestore: async () => {
+          facts.dirty = true
+          return {}
+        },
+      })
+      expect(result.code).toBe(1)
+      expect(result.spawned).toEqual([])
+      expect(result.logged.at(-1)).toMatchObject({
+        event: 'refused',
+        codes: ['LIVE_WINDOW_DIRTY'],
+      })
+    })
+
     it('logs the digest of a finished export', async () => {
       const { dir } = archives()
       const target = path.join(dir, 'after-incident.zip')
