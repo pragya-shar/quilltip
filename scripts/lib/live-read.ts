@@ -52,6 +52,7 @@ import {
   type ArgCheck,
 } from './live-window'
 import { assertScriptTestnetOnly } from './network-guard'
+import { maskedField, operatorRefusal as refusal } from './live-operator-output'
 
 export { LIVE_BACKEND_APPROVAL_ENV }
 export { resumeLabel } from './live-window'
@@ -164,13 +165,6 @@ export type LiveReadRequest = {
   convexArgs: string[]
   /** Log-safe description: function and arguments, no credential. */
   detail: string
-}
-
-function refusal(
-  code: NetworkGuardRefusal['code'],
-  message: string
-): NetworkGuardRefusal {
-  return { code, message }
 }
 
 /**
@@ -362,7 +356,8 @@ function checkoutRefusals(facts: LiveReadFacts): NetworkGuardRefusal[] {
         'LIVE_READ_CHECKOUT',
         facts.dirty === null
           ? 'The checkout state cannot be read.'
-          : `The checkout has changes or untracked files${facts.dirtyPaths?.length ? ` (${facts.dirtyPaths.join(', ')})` : ''}. Use a clean checkout.`
+          : 'The checkout has changes or untracked files. Use a clean checkout.',
+        ...(facts.dirtyPaths ?? []).map((file) => maskedField('file', file))
       )
     )
   }
@@ -370,7 +365,8 @@ function checkoutRefusals(facts: LiveReadFacts): NetworkGuardRefusal[] {
     refusals.push(
       refusal(
         'LIVE_READ_CHECKOUT',
-        `Run the command from the checkout that holds the tool (${facts.checkoutRoot}).`
+        'Run the command from the checkout that holds the tool.',
+        maskedField('path', facts.checkoutRoot)
       )
     )
   }
@@ -404,7 +400,7 @@ function targetRefusals(env: EnvLike, approval: string): NetworkGuardRefusal[] {
     refusals.push(
       refusal(
         'LIVE_READ_CREDENTIAL',
-        `CONVEX_DEPLOY_KEY is not set. Use a development deploy key for ${approval || 'the live deployment'}.`
+        'CONVEX_DEPLOY_KEY is not set. Use a development deploy key for the approved deployment.'
       )
     )
   } else if (key.includes('|')) {
@@ -413,11 +409,11 @@ function targetRefusals(env: EnvLike, approval: string): NetworkGuardRefusal[] {
     // approval is refused on its own.
     const validApproval = LIVE_CONVEX_DEPLOYMENTS.includes(approval)
     if (ref.type !== 'dev' || (validApproval && ref.name !== approval)) {
-      // Print the type and name only, never the key.
       refusals.push(
         refusal(
           'LIVE_READ_CREDENTIAL',
-          `CONVEX_DEPLOY_KEY is a "${ref.type ?? 'unknown'}" key for "${ref.name}". A read-only run needs a development deploy key for ${approval || 'the live deployment'}.`
+          'CONVEX_DEPLOY_KEY must be a development deploy key for the approved deployment.',
+          maskedField('credential-reference', key.slice(0, key.indexOf('|')))
         )
       )
     }
@@ -460,7 +456,8 @@ export function evaluateLiveRead(
         'LIVE_READ_INVALID',
         approval
           ? `${LIVE_BACKEND_APPROVAL_ENV} must be exactly a live deployment name (${LIVE_CONVEX_DEPLOYMENTS.join(', ')}).`
-          : `${LIVE_BACKEND_APPROVAL_ENV} is not set. This tool runs read-only operations on the live deployment only, with the owner's approval.`
+          : `${LIVE_BACKEND_APPROVAL_ENV} is not set. This tool runs read-only operations on the approved deployment.`,
+        ...(approval ? [maskedField('deployment', approval)] : [])
       )
     )
   }
@@ -468,7 +465,8 @@ export function evaluateLiveRead(
     refusals.push(
       refusal(
         'LIVE_READ_IN_FILE',
-        `${LIVE_BACKEND_APPROVAL_ENV} or a deploy key for the live deployment is assigned in ${facts.envFileHits.join(', ')}. Remove it from the file, and give both on the command line for the run only.`
+        `${LIVE_BACKEND_APPROVAL_ENV} or a live deploy key is assigned in a file. Set both for the run only.`,
+        ...facts.envFileHits.map((file) => maskedField('file', file))
       )
     )
   }
@@ -485,7 +483,7 @@ export function evaluateLiveRead(
     refusals.push(
       refusal(
         'LIVE_READ_OTHER_TARGET',
-        `The only Convex target must be the approved live deployment${approval ? ` ${approval}` : ''}.`
+        'The only Convex target must be the approved live deployment.'
       )
     )
   }

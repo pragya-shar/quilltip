@@ -39,6 +39,13 @@ import {
 import { TESTNET_PASSPHRASE } from '../../convex/lib/stellarNetwork'
 import { SYSTEM_BIN_DIRS, systemBinary } from './live-window-build'
 import {
+  maskedField,
+  operatorRefusal as refusal,
+  type ConvexSummary,
+  type RefusalDetails,
+} from './live-operator-output'
+import type { PrivateArtifact } from './live-private-output'
+import {
   assertScriptConvexDeployAllowed,
   convexInputs,
   stellarInputs,
@@ -115,13 +122,6 @@ export type LiveWindowApproval = {
   hours: number
 }
 
-function refusal(
-  code: NetworkGuardRefusal['code'],
-  message: string
-): NetworkGuardRefusal {
-  return { code, message }
-}
-
 /**
  * Parse the approval value. The value is matched exactly: no trimming, no
  * upper case, no short commit, a real UTC date and 1 to LIVE_WINDOW_MAX_HOURS
@@ -132,7 +132,8 @@ export function parseLiveWindowApproval(
 ): { approval: LiveWindowApproval } | { refusal: NetworkGuardRefusal } {
   const malformed = refusal(
     'LIVE_WINDOW_INVALID',
-    `${LIVE_WINDOW_APPROVAL_ENV} is not in the format ${LIVE_WINDOW_FORMAT} (at most ${LIVE_WINDOW_MAX_HOURS} hours).`
+    `${LIVE_WINDOW_APPROVAL_ENV} is not in the format ${LIVE_WINDOW_FORMAT} (at most ${LIVE_WINDOW_MAX_HOURS} hours).`,
+    ...(value ? [maskedField('credential-reference', value)] : [])
   )
   const match = value ? APPROVAL_PATTERN.exec(value) : null
   if (!match) return { refusal: malformed }
@@ -852,7 +853,15 @@ export function parseLiveWindowRequest(
 ): { request: LiveWindowRequest } | { refusals: NetworkGuardRefusal[] } {
   const [name, ...rest] = args
   const refuse = (message: string) => ({
-    refusals: [refusal('LIVE_WINDOW_OPERATION', message)],
+    refusals: [
+      refusal(
+        'LIVE_WINDOW_OPERATION',
+        message,
+        ...((name === 'export' || name === 'import') && rest[0] !== undefined
+          ? [maskedField('path', rest[0])]
+          : [])
+      ),
+    ],
   })
   if (!name || !(LIVE_WINDOW_OPERATIONS as readonly string[]).includes(name)) {
     return refuse(
@@ -1343,7 +1352,8 @@ function approvalRefusals(
     refusals.push(
       refusal(
         'LIVE_WINDOW_INVALID',
-        `The approval names "${approval.deployment}", which is not a live deployment.`
+        'The approval does not name a live deployment.',
+        maskedField('deployment', approval.deployment)
       )
     )
   }
@@ -1378,7 +1388,8 @@ function approvalRefusals(
         'LIVE_WINDOW_DIRTY',
         facts.dirty === null
           ? 'The checkout state cannot be read.'
-          : `The checkout has changes or untracked files${facts.dirtyPaths?.length ? ` (${facts.dirtyPaths.join(', ')})` : ''}. Use a clean checkout of the release commit.`
+          : 'The checkout has changes or untracked files. Use a clean checkout of the release commit.',
+        ...(facts.dirtyPaths ?? []).map((file) => maskedField('file', file))
       )
     )
   }
@@ -1386,7 +1397,8 @@ function approvalRefusals(
     refusals.push(
       refusal(
         'LIVE_WINDOW_DIRTY',
-        `Run the command from the release checkout (${facts.checkoutRoot}).`
+        'Run the command from the release checkout.',
+        maskedField('path', facts.checkoutRoot)
       )
     )
   }
@@ -1429,11 +1441,11 @@ function credentialRefusals(
   } else if (key.includes('|')) {
     const ref = parseConvexDeploymentRef(key)
     if (ref.type !== 'dev' || ref.name !== approval.deployment) {
-      // Print the type and name only, never the key.
       refusals.push(
         refusal(
           'LIVE_WINDOW_CREDENTIAL',
-          `CONVEX_DEPLOY_KEY is a "${ref.type ?? 'unknown'}" key for "${ref.name}". The window needs a development deploy key for ${approval.deployment}.`
+          'CONVEX_DEPLOY_KEY must be a development deploy key for the approved deployment.',
+          maskedField('credential-reference', key.slice(0, key.indexOf('|')))
         )
       )
     }
@@ -1465,8 +1477,11 @@ function restoreRefusals(
   digestOf: (file: string) => string
 ): { refusals: NetworkGuardRefusal[]; sha256?: string } {
   const value = env[LIVE_WINDOW_RESTORE_ENV]
-  const refuse = (message: string) => ({
-    refusals: [refusal('LIVE_WINDOW_RESTORE', message)],
+  const refuse = (
+    message: string,
+    ...fields: ReturnType<typeof maskedField>[]
+  ) => ({
+    refusals: [refusal('LIVE_WINDOW_RESTORE', message, ...fields)],
   })
   if (!value) {
     return refuse(
@@ -1476,20 +1491,25 @@ function restoreRefusals(
   const match = RESTORE_PATTERN.exec(value)
   if (!match) {
     return refuse(
-      `${LIVE_WINDOW_RESTORE_ENV} is not in the format ${LIVE_WINDOW_RESTORE_FORMAT}.`
+      `${LIVE_WINDOW_RESTORE_ENV} is not in the format ${LIVE_WINDOW_RESTORE_FORMAT}.`,
+      maskedField('credential-reference', value)
     )
   }
   const [, deployment, expected] = match as unknown as [string, string, string]
   if (deployment !== approval.deployment) {
     return refuse(
-      `${LIVE_WINDOW_RESTORE_ENV} names "${deployment}", not the window deployment ${approval.deployment}.`
+      `${LIVE_WINDOW_RESTORE_ENV} does not name the approved deployment.`,
+      maskedField('deployment', deployment)
     )
   }
   let actual: string
   try {
     actual = digestOf(file)
   } catch {
-    return refuse('The restore archive cannot be read.')
+    return refuse(
+      'The restore archive cannot be read.',
+      maskedField('path', file)
+    )
   }
   if (actual !== expected) {
     return refuse(
@@ -1523,7 +1543,8 @@ export function evaluateLiveWindow(
     refusals.push(
       refusal(
         'LIVE_WINDOW_IN_FILE',
-        `${LIVE_WINDOW_APPROVAL_ENV} is assigned in ${facts.envFileHits.join(', ')}. Set it in the shell only and remove it from the file.`
+        `${LIVE_WINDOW_APPROVAL_ENV} is assigned in a file. Set it in the shell only.`,
+        ...facts.envFileHits.map((file) => maskedField('file', file))
       )
     )
   }
@@ -1531,7 +1552,8 @@ export function evaluateLiveWindow(
     refusals.push(
       refusal(
         'LIVE_WINDOW_IN_FILE',
-        `A committed file holds an approval value: ${facts.committedHits.join(', ')}.`
+        'A committed file holds an approval value.',
+        ...facts.committedHits.map((file) => maskedField('file', file))
       )
     )
   }
@@ -1646,7 +1668,13 @@ export type LiveWindowLogEntry = {
   commit?: string
   windowEnd?: string
   codes?: string[]
+  refusals?: RefusalDetails[]
   exitCode?: number | null
+  withheldLines?: ConvexSummary['withheldLines']
+  counts?: ConvexSummary['counts']
+  errorClass?: ConvexSummary['errorClass']
+  confirmationKind?: ConvexSummary['confirmationKind']
+  artifact?: PrivateArtifact
   /** SHA-256 of the archive an export wrote or an import read. */
   sha256?: string
   /** The git tree the run's build was exported from and checked against. */
@@ -1673,7 +1701,15 @@ export function formatLiveWindowLogLine(
     commit: entry.commit ?? null,
     windowEnd: entry.windowEnd ?? null,
     codes: entry.codes ?? [],
+    ...(entry.refusals ? { refusals: entry.refusals } : {}),
     exitCode: entry.exitCode ?? null,
+    ...(entry.withheldLines ? { withheldLines: entry.withheldLines } : {}),
+    ...(entry.counts ? { counts: entry.counts } : {}),
+    ...(entry.errorClass ? { errorClass: entry.errorClass } : {}),
+    ...(entry.confirmationKind
+      ? { confirmationKind: entry.confirmationKind }
+      : {}),
+    ...(entry.artifact ? { artifact: entry.artifact } : {}),
     sha256: entry.sha256 ?? null,
     tree: entry.tree ?? null,
     replaced: entry.replaced ?? null,
@@ -1697,7 +1733,8 @@ export function appendLiveWindowLog(
     throw new NetworkGuardError('live window log', [
       refusal(
         'LIVE_WINDOW_LOG',
-        `${LIVE_WINDOW_LOG_ENV} points inside the repository. Use a path outside it.`
+        `${LIVE_WINDOW_LOG_ENV} points inside the repository. Use a path outside it.`,
+        maskedField('path', file)
       ),
     ])
   }
@@ -1708,7 +1745,11 @@ export function appendLiveWindowLog(
     })
   } catch {
     throw new NetworkGuardError('live window log', [
-      refusal('LIVE_WINDOW_LOG', `Cannot write the window log at ${file}.`),
+      refusal(
+        'LIVE_WINDOW_LOG',
+        'Cannot write the window log.',
+        maskedField('path', file)
+      ),
     ])
   }
   return file

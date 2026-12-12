@@ -18,7 +18,6 @@
  * checks again, and runs `convex run <function> <json>` there, with the
  * arguments rebuilt from the checked values. It never pushes code.
  */
-import { spawnSync } from 'child_process'
 import path from 'path'
 import { fileURLToPath } from 'url'
 
@@ -36,18 +35,29 @@ import {
 } from './lib/live-read'
 import {
   appendLiveWindowLog,
-  liveWindowLogPath,
   readLiveWindowFacts,
   type LiveWindowLogEntry,
 } from './lib/live-window'
 import {
   TAKE_OVER_LOCK_FLAG,
   acquireLiveLock,
-  describeHolder,
   type LiveLock,
 } from './lib/live-lock'
 import { prepareWindowBuild, type WindowBuild } from './lib/live-window-build'
 import { NetworkGuardError } from './lib/network-guard'
+import {
+  captureConvex,
+  operatorRefusal,
+  reportConvex,
+  reportOperatorRefusal,
+  summarizeConvex,
+  type CapturedCommand,
+} from './lib/live-operator-output'
+import {
+  LIVE_PRIVATE_OUTPUT_ENV,
+  privateFunctionDestination,
+  runWithPrivateResult,
+} from './lib/live-private-output'
 
 type EnvLike = Record<string, string | undefined>
 
@@ -56,7 +66,7 @@ export type LiveReadDeps = {
   /** Build the CLI from `commit`. Throws NetworkGuardError when it cannot. */
   build: (commit: string) => { tree: string }
   /** Run the Convex CLI in the build. */
-  spawn: (convexArgs: string[]) => { status: number | null }
+  spawn: (convexArgs: string[]) => CapturedCommand
   /** Remove the build. */
   close: () => void
   /** Append one log line; throws NetworkGuardError when it cannot. */
@@ -101,21 +111,14 @@ function defaultDeps(env: EnvLike): LiveReadDeps {
         bunVersion: process.versions.bun,
         term: env.TERM,
         root,
+        log: () => {},
       })
       return { tree: build.tree }
     },
     spawn: (convexArgs) => {
-      if (!build) {
-        console.error('No build. Nothing was run.')
-        return { status: 1 }
-      }
-      const command = build.command(convexArgs)
-      const result = spawnSync(command.file, command.args, {
-        cwd: command.cwd,
-        env: command.env as NodeJS.ProcessEnv,
-        stdio: 'inherit',
-      })
-      return { status: result.status }
+      if (!build)
+        return { status: null, stdout: '', stderr: '', captureFailed: true }
+      return captureConvex(build.command(convexArgs), false)
     },
     close: () => {
       build?.cleanup()
@@ -135,7 +138,8 @@ function defaultDeps(env: EnvLike): LiveReadDeps {
 
 const USAGE = `Usage:
   bun scripts/live-read.ts check [<function> [json]]
-  bun scripts/live-read.ts run [--take-over-lock] <function> [json]`
+  bun scripts/live-read.ts run [--take-over-lock] <function> [json]
+  Set ${LIVE_PRIVATE_OUTPUT_ENV} to a new private output file for continuations and account audits.`
 
 function decisionFields(decision: LiveReadDecision) {
   return {
@@ -162,7 +166,7 @@ function log(deps: LiveReadDeps, entry: LiveWindowLogEntry, now: Date) {
     return true
   } catch (error) {
     if (!(error instanceof NetworkGuardError)) throw error
-    console.error(error.message)
+    reportOperatorRefusal(error)
     return false
   }
 }
@@ -172,19 +176,31 @@ function decide(
   args: string[] | null,
   env: EnvLike,
   deps: LiveReadDeps
-): { decision: LiveReadDecision; facts: LiveReadFacts } | null {
+): {
+  decision: LiveReadDecision
+  facts: LiveReadFacts
+  destination: ReturnType<typeof privateFunctionDestination>
+} | null {
   const facts = deps.facts()
   try {
-    return { decision: evaluateLiveRead(args, env, facts), facts }
+    const decision = evaluateLiveRead(args, env, facts)
+    const destination = decision.request
+      ? privateFunctionDestination(
+          decision.request.fn,
+          env[LIVE_PRIVATE_OUTPUT_ENV],
+          facts.checkoutRoot
+        )
+      : null
+    return { decision, facts, destination }
   } catch (error) {
     if (!(error instanceof NetworkGuardError)) throw error
-    console.error(error.message)
+    const refusal = reportOperatorRefusal(error)
     log(
       deps,
       {
         event: 'refused',
         operation: describeLiveReadArgs(args),
-        codes: error.codes,
+        ...refusal,
       },
       facts.now
     )
@@ -213,7 +229,6 @@ export function runLiveReadCli(
         decision.request
           ? `Operation allowed: ${decision.request.detail}`
           : allowedSummary(),
-        `Log: ${liveWindowLogPath(env)}`,
         'Dry mode: nothing was sent to any network.',
       ].join('\n')
     )
@@ -241,10 +256,10 @@ export function runLiveReadCli(
     })
   } catch (error) {
     if (!(error instanceof NetworkGuardError)) throw error
-    console.error(`${error.message}\nNothing was run.`)
+    const refusal = reportOperatorRefusal(error)
     log(
       deps,
-      { event: 'refused', ...decisionFields(decision), codes: error.codes },
+      { event: 'refused', ...decisionFields(decision), ...refusal },
       deps.facts().now
     )
     return 1
@@ -252,8 +267,8 @@ export function runLiveReadCli(
 
   try {
     if (lock.replaced) {
-      const replaced = describeHolder(lock.replaced)
-      console.warn(`Took over the run lock from ${replaced}.`)
+      const replaced = '<lock-holder>'
+      console.warn('Took over the previous run lock.')
       if (
         !log(
           deps,
@@ -275,13 +290,14 @@ export function runLiveReadCli(
       tree = deps.build(decision.commit).tree
     } catch (error) {
       if (!(error instanceof NetworkGuardError)) throw error
-      console.error(`${error.message}\nNothing was run.`)
+      const refusal = reportOperatorRefusal(error)
+      console.error('Nothing was run.')
       log(
         deps,
         {
           event: 'finished',
           ...decisionFields(decision),
-          codes: error.codes,
+          ...refusal,
           exitCode: 1,
         },
         deps.facts().now
@@ -306,26 +322,63 @@ export function runLiveReadCli(
       again.decision.commit !== decision.commit ||
       again.decision.request?.argsJson !== request.argsJson
     ) {
-      console.error('HEAD changed during the build. Nothing was run.')
+      const refusal = reportOperatorRefusal(
+        new NetworkGuardError('read-only recheck', [
+          operatorRefusal(
+            'LIVE_READ_CHECKOUT',
+            'The checked release changed during the build.'
+          ),
+        ])
+      )
       log(
         deps,
         {
           event: 'finished',
           ...decisionFields(decision),
-          codes: ['LIVE_READ_CHECKOUT'],
+          ...refusal,
           exitCode: 1,
         },
         deps.facts().now
       )
       return 1
     }
-    const run = deps.spawn(request.convexArgs)
+    let run: ReturnType<typeof runWithPrivateResult>
+    try {
+      run = runWithPrivateResult(again.destination, () =>
+        deps.spawn(request.convexArgs)
+      )
+    } catch (error) {
+      if (!(error instanceof NetworkGuardError)) throw error
+      const refusal = reportOperatorRefusal(error)
+      log(
+        deps,
+        { event: 'refused', ...decisionFields(decision), ...refusal },
+        deps.facts().now
+      )
+      return 1
+    }
+    const summary = summarizeConvex(run.command, request.fn)
+    reportConvex(
+      `read ${request.fn}`,
+      decision.deployment,
+      summary,
+      run.artifact
+    )
+    const refusal = run.outputError && reportOperatorRefusal(run.outputError)
     log(
       deps,
-      { event: 'finished', ...decisionFields(decision), exitCode: run.status },
+      {
+        event: 'finished',
+        ...decisionFields(decision),
+        ...summary,
+        ...(run.artifact ? { artifact: run.artifact } : {}),
+        ...refusal,
+      },
       deps.facts().now
     )
-    return run.status ?? 1
+    return run.outputError || run.command.captureFailed
+      ? 1
+      : (run.command.status ?? 1)
   } finally {
     deps.close()
     lock.release()
@@ -334,5 +387,10 @@ export function runLiveReadCli(
 
 const scriptPath = process.argv[1] ? path.resolve(process.argv[1]) : ''
 if (scriptPath === fileURLToPath(import.meta.url)) {
-  process.exitCode = runLiveReadCli(process.argv.slice(2))
+  try {
+    process.exitCode = runLiveReadCli(process.argv.slice(2))
+  } catch {
+    console.error('Read-only operation failed unexpectedly.')
+    process.exitCode = 1
+  }
 }

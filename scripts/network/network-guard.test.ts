@@ -33,6 +33,8 @@ import {
 import { runNetworkGuardCli } from '../check-network-guard'
 import { checkConvexDev } from '../convex-dev'
 import { runLiveWindowCli } from '../live-window'
+import { LIVE_PRIVATE_OUTPUT_ENV } from '../lib/live-private-output'
+import type { CapturedCommand } from '../lib/live-operator-output'
 import {
   LIVE_WINDOW_FUNCTIONS,
   LIVE_WINDOW_LOG_ENV,
@@ -2359,6 +2361,7 @@ describe('window CLI', () => {
       env?: Record<string, string | undefined>
       facts?: Partial<LiveWindowFacts>
       dryRunOutput?: string
+      capture?: (args: string[]) => CapturedCommand
       logFails?: boolean
       spawn?: (args: string[]) => void
       stage?: (file: string) => { path: string; cleanup: () => void }
@@ -2393,16 +2396,20 @@ describe('window CLI', () => {
         close: () => {
           built.push('close')
         },
-        spawn: (args, capture) => {
+        spawn: (args) => {
           spawned.push(args)
           options.spawn?.(args)
-          return {
-            status: 0,
-            output: capture
-              ? (options.dryRunOutput ??
-                `Deploying code to deployment:\nhttps://${LIVE}.convex.cloud\n`)
-              : '',
-          }
+          return (
+            options.capture?.(args) ?? {
+              status: 0,
+              stdout:
+                args[0] === 'deploy' && args[1] === '--dry-run'
+                  ? (options.dryRunOutput ??
+                    `Deploying code to deployment:\nhttps://${LIVE}.convex.cloud\n`)
+                  : '',
+              stderr: '',
+            }
+          )
         },
         log: (entry) => {
           if (options.logFails) {
@@ -2440,7 +2447,7 @@ describe('window CLI', () => {
     expect(result.built).toEqual([])
     expect(result.spawned).toEqual([])
     expect(result.out).toContain('LIVE_LOCK_BUSY')
-    expect(result.out).toContain('pid 4242 on host-a')
+    expect(result.out).not.toContain('host-a')
     expect(result.logged.map((e) => [e.event, e.codes ?? []])).toEqual([
       ['refused', ['LIVE_LOCK_BUSY']],
     ])
@@ -2456,7 +2463,7 @@ describe('window CLI', () => {
       `lock ${LIVE} env-set CHAIN_V2_ENABLED take-over`
     )
     const takeover = result.logged.find((e) => e.event === 'takeover')
-    expect(takeover?.replaced).toContain('live-read')
+    expect(takeover?.replaced).toBe('<lock-holder>')
     expect(result.spawned).toEqual([['env', 'set', 'CHAIN_V2_ENABLED', 'true']])
     // The flag is only read right after `run`.
     expect(cli(['run', 'deploy', '--take-over-lock']).code).toBe(1)
@@ -2539,6 +2546,137 @@ describe('window CLI', () => {
       expect(result.spawned).toEqual([['deploy', '--dry-run']])
     }
   })
+
+  it('checks the approved dry-run target in the captured stream without replaying it', () => {
+    const extra = 'private dry-run path'
+    const result = cli(['run', 'deploy'], {
+      capture: (args) => ({
+        status: 0,
+        stdout: extra + '\n',
+        stderr: args.includes('--dry-run')
+          ? `https://${LIVE}.convex.cloud\n`
+          : '',
+      }),
+    })
+    expect(result.code).toBe(0)
+    expect(result.spawned).toEqual([['deploy', '--dry-run'], ['deploy']])
+    expect(result.out + JSON.stringify(result.logged)).not.toContain(extra)
+    const summary = {
+      operation: 'deploy-dry-run',
+      deployment: LIVE,
+      exitCode: 0,
+      withheldLines: { stdout: 1, stderr: 1 },
+    }
+    expect(result.logged).toContainEqual(
+      expect.objectContaining({ event: 'finished', ...summary })
+    )
+    expect(result.out).toContain(JSON.stringify(summary))
+  })
+
+  it('masks malformed credential references and approvals before logging them', () => {
+    const unknownDeployment = 'private-deployment-name'
+    const credential = 'private-key-kind:private-key-ref'
+    const file = '/private/fixture-checkout/dirty-file.txt'
+    const result = cli(['run', 'deploy'], {
+      facts: { dirty: true, dirtyPaths: [file] },
+      env: {
+        [LIVE_WINDOW_APPROVAL_ENV]: WINDOW_ENV[
+          LIVE_WINDOW_APPROVAL_ENV
+        ]?.replace(LIVE, unknownDeployment),
+        CONVEX_DEPLOY_KEY: credential + '|fixture-key',
+      },
+    })
+    expect(result.code).toBe(1)
+    expect(result.spawned).toEqual([])
+    const log = result.logged[0]
+    expect(log?.deployment).toBeUndefined()
+    expect(result.out).toContain(
+      JSON.stringify({ codes: log?.codes, refusals: log?.refusals })
+    )
+    for (const [kind, value] of [
+      ['deployment', unknownDeployment],
+      ['credential-reference', credential],
+      ['file', file],
+    ]) {
+      expect(result.out).toContain(
+        JSON.stringify({ class: kind, length: value!.length })
+      )
+      expect(JSON.stringify(log)).not.toContain(value)
+      expect(result.out).not.toContain(value)
+    }
+  })
+
+  it('reports a reviewed error class and withheld stream counts for a failed child', () => {
+    const result = cli(['run', 'env-set', 'CHAIN_V2_ENABLED', 'true'], {
+      capture: () => ({
+        status: 7,
+        stdout: 'private result\n',
+        stderr: 'private child error\n',
+      }),
+    })
+    expect(result.code).toBe(7)
+    expect(result.spawned).toEqual([['env', 'set', 'CHAIN_V2_ENABLED', 'true']])
+    expect(result.out + JSON.stringify(result.logged)).not.toMatch(
+      /private result|private child error/
+    )
+    expect(result.logged.at(-1)).toMatchObject({
+      exitCode: 7,
+      errorClass: 'child-exit',
+      withheldLines: { stdout: 1, stderr: 1 },
+    })
+  })
+
+  it.each([
+    [
+      'index-deletion',
+      'This code push will \u001b[1mdelete\u001b[22m the following index',
+      '--skip-large-indexes-check',
+    ],
+    [
+      'index-backfill',
+      'This push will create the following indexes on large tables',
+      '--skip-large-indexes-check',
+    ],
+    [
+      'staged-schema',
+      'This push discards staged schema validation for the following tables',
+      '--allow-unstaging-schema',
+    ],
+  ])(
+    'refuses a deploy requiring %s confirmation without printing child text',
+    (confirmationKind, warning, flag) => {
+      const table = 'private_fixture_table'
+      const result = cli(['run', 'deploy'], {
+        capture: (args) =>
+          args.includes('--dry-run')
+            ? {
+                status: 0,
+                stdout: `https://${LIVE}.convex.cloud\n`,
+                stderr: '',
+              }
+            : {
+                status: 1,
+                stdout: '',
+                stderr: `${warning}\n${table}\nTo confirm the push:\n• run the deploy command in an interactive terminal\n• or run the deploy command with the ${flag} flag\n`,
+              },
+      })
+      expect(result.code).toBe(1)
+      expect(result.spawned).toEqual([['deploy', '--dry-run'], ['deploy']])
+      const summary = {
+        operation: 'deploy',
+        deployment: LIVE,
+        exitCode: 1,
+        withheldLines: { stdout: 0, stderr: 5 },
+        errorClass: 'CONFIRMATION_REQUIRED',
+        confirmationKind,
+      }
+      expect(result.out).toContain(JSON.stringify(summary))
+      expect(result.logged.at(-1)).toMatchObject(summary)
+      const visible = result.out + JSON.stringify(result.logged)
+      for (const raw of [table, warning, flag])
+        expect(visible).not.toContain(raw)
+    }
+  )
 
   it('runs nothing when refused, and logs the refusal', () => {
     const result = cli(['run', 'deploy'], { facts: { dirty: true } })
@@ -2679,16 +2817,70 @@ describe('window CLI', () => {
       const { dir } = archives()
       const target = path.join(dir, 'after-incident.zip')
       const result = cli(['run', 'export', target], {
-        spawn: (args) => fs.writeFileSync(args[3] as string, 'PK export\n'),
+        spawn: (args) =>
+          fs.writeFileSync(args[3] as string, 'PK export\n', {
+            flag: 'wx',
+            mode: 0o600,
+          }),
+        capture: () => ({
+          status: 0,
+          stdout: target + '\n',
+          stderr: 'private child description\n',
+        }),
       })
       expect(result.code).toBe(0)
+      expect(result.spawned).toEqual([
+        ['export', '--include-file-storage', '--path', target],
+      ])
+      expect(fs.statSync(target).mode & 0o777).toBe(0o600)
+      expect(fs.readFileSync(target, 'utf8')).toBe('PK export\n')
       expect(result.logged.at(-1)).toMatchObject({
         event: 'finished',
         operation: 'export <archive .zip length=18>',
         sha256: sha256File(target),
+        artifact: {
+          extension: '.zip',
+          basenameLength: 18,
+          bytes: 10,
+          sha256: sha256File(target),
+        },
+        withheldLines: { stdout: 1, stderr: 1 },
       })
       expect(result.out).toContain('export <archive .zip length=18>')
       expect(result.out).not.toContain('after-incident.zip')
+      expect(result.out + JSON.stringify(result.logged)).not.toContain(
+        'private child description'
+      )
+      expect(result.out + JSON.stringify(result.logged)).not.toContain(target)
+    })
+
+    it('requires a destination for reconciliation and keeps its result private', () => {
+      const { dir } = archives()
+      const output = path.join(dir, 'result.json')
+      const reader = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 14))
+      const args = JSON.stringify({ reader, note: 'fixture note' })
+      const argv = ['run', 'convex-run', 'chain/tabReconcile:runApply', args]
+      const refused = cli(argv)
+      expect(refused.code).toBe(1)
+      expect(refused.built).toEqual([])
+      expect(refused.spawned).toEqual([])
+      const stdout = JSON.stringify({
+        status: 'continuing',
+        marksRead: 5,
+        resume: { reader },
+      })
+      const result = cli(argv, {
+        env: { [LIVE_PRIVATE_OUTPUT_ENV]: output },
+        capture: () => ({ status: 0, stdout, stderr: reader + '\n' }),
+      })
+      expect(result.code).toBe(0)
+      expect(result.spawned).toEqual([
+        ['run', 'chain/tabReconcile:runApply', args],
+      ])
+      expect(result.logged.at(-1)).toMatchObject({ counts: { marksRead: 5 } })
+      expect(result.out + JSON.stringify(result.logged)).not.toContain(reader)
+      expect(fs.readFileSync(output, 'utf8')).toBe(stdout)
+      expect(fs.statSync(output).mode & 0o777).toBe(0o600)
     })
   })
 
@@ -3082,7 +3274,7 @@ describe('window approval: review gaps', () => {
         close: () => {},
         spawn: (args) => {
           spawned.push(args)
-          return { status: 0, output: '' }
+          return { status: 0, stdout: '', stderr: '' }
         },
         log: () => {},
         sha256: sha256File,
@@ -3112,7 +3304,11 @@ describe('window approval: review gaps', () => {
       close: () => {},
       spawn: (args) => {
         spawned.push(args)
-        return { status: 0, output: `https://${LIVE}.convex.cloud\n` }
+        return {
+          status: 0,
+          stdout: `https://${LIVE}.convex.cloud\n`,
+          stderr: '',
+        }
       },
       log: () => {},
       sha256: sha256File,

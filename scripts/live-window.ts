@@ -25,14 +25,13 @@
  * `pause` and `resume` are dashboard steps; the tool records them and runs
  * nothing.
  */
-import { spawnSync } from 'child_process'
 import path from 'path'
 import { fileURLToPath } from 'url'
+import { LIVE_CONVEX_DEPLOYMENTS } from '../convex/lib/networkGuard'
 
 import {
   TAKE_OVER_LOCK_FLAG,
   acquireLiveLock,
-  describeHolder,
   type LiveLock,
 } from './lib/live-lock'
 import { prepareWindowBuild, type WindowBuild } from './lib/live-window-build'
@@ -47,7 +46,6 @@ import {
   convexUrlsInOutput,
   describeLiveWindowArgs,
   evaluateLiveWindow,
-  liveWindowLogPath,
   liveWindowWarning,
   minutesLeft,
   parseLiveWindowApproval,
@@ -59,10 +57,25 @@ import {
   type LiveWindowLogEntry,
 } from './lib/live-window'
 import { NetworkGuardError } from './lib/network-guard'
+import {
+  captureConvex,
+  maskedField,
+  operatorRefusal,
+  reportConvex,
+  reportOperatorRefusal,
+  summarizeConvex,
+  type CapturedCommand,
+} from './lib/live-operator-output'
+import {
+  LIVE_PRIVATE_OUTPUT_ENV,
+  privateArchiveInfo,
+  privateDestination,
+  privateFunctionDestination,
+  runWithPrivateResult,
+  type PrivateArtifact,
+} from './lib/live-private-output'
 
 type EnvLike = Record<string, string | undefined>
-
-export type SpawnResult = { status: number | null; output: string }
 
 export type LiveWindowDeps = {
   facts: () => LiveWindowFacts
@@ -71,8 +84,8 @@ export type LiveWindowDeps = {
    * Throws NetworkGuardError when it cannot. Returns the checked tree id.
    */
   build: (decision: LiveWindowDecision) => { tree: string }
-  /** Run the Convex CLI in the build. `capture` returns its output too. */
-  spawn: (convexArgs: string[], capture: boolean) => SpawnResult
+  /** Run the Convex CLI in the build, capturing both streams. */
+  spawn: (convexArgs: string[]) => CapturedCommand
   /** Remove the build. */
   close: () => void
   /** Append one log line; throws NetworkGuardError when it cannot. */
@@ -104,24 +117,17 @@ function defaultDeps(env: EnvLike): LiveWindowDeps {
         bun: process.execPath,
         bunVersion: process.versions.bun,
         term: env.TERM,
+        log: () => {},
       })
       return { tree: build.tree }
     },
-    spawn: (convexArgs, capture) => {
-      if (!build) {
-        console.error('No window build. Nothing was run.')
-        return { status: 1, output: '' }
-      }
-      const command = build.command(convexArgs)
-      const result = spawnSync(command.file, command.args, {
-        cwd: command.cwd,
-        env: command.env as NodeJS.ProcessEnv,
-        stdio: capture ? ['inherit', 'pipe', 'pipe'] : 'inherit',
-        encoding: 'utf8',
-      })
-      const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
-      if (capture) process.stdout.write(output)
-      return { status: result.status, output }
+    spawn: (convexArgs) => {
+      if (!build)
+        return { status: null, stdout: '', stderr: '', captureFailed: true }
+      return captureConvex(
+        build.command(convexArgs),
+        convexArgs[0] === 'export'
+      )
     },
     close: () => {
       build?.cleanup()
@@ -145,11 +151,16 @@ const USAGE = `Usage:
   bun scripts/live-window.ts check [<operation> <args>...]
   bun scripts/live-window.ts run [--take-over-lock] <operation> <args>...
 
-${LIVE_WINDOW_APPROVAL_ENV} format: ${LIVE_WINDOW_FORMAT}`
+${LIVE_WINDOW_APPROVAL_ENV} format: ${LIVE_WINDOW_FORMAT}
+Set ${LIVE_PRIVATE_OUTPUT_ENV} to a new private output file for continuations and reconciliation results.`
 
 function approvalFields(env: EnvLike): Partial<LiveWindowLogEntry> {
   const parsed = parseLiveWindowApproval(env[LIVE_WINDOW_APPROVAL_ENV])
-  if ('refusal' in parsed) return {}
+  if (
+    'refusal' in parsed ||
+    !LIVE_CONVEX_DEPLOYMENTS.includes(parsed.approval.deployment)
+  )
+    return {}
   return {
     deployment: parsed.approval.deployment,
     commit: parsed.approval.commit,
@@ -182,28 +193,43 @@ function decide(
   args: string[] | null,
   env: EnvLike,
   deps: LiveWindowDeps
-): { decision: LiveWindowDecision; facts: LiveWindowFacts } | null {
+): {
+  decision: LiveWindowDecision
+  facts: LiveWindowFacts
+  destination: ReturnType<typeof privateFunctionDestination>
+} | null {
   const facts = deps.facts()
   try {
-    return {
-      decision: evaluateLiveWindow(args, env, facts, { sha256: deps.sha256 }),
-      facts,
-    }
+    const decision = evaluateLiveWindow(args, env, facts, {
+      sha256: deps.sha256,
+    })
+    const request = decision.request
+    const destination =
+      request?.operation === 'export' && args?.[1] !== undefined
+        ? privateDestination(args[1], facts.checkoutRoot)
+        : request?.operation === 'convex-run'
+          ? privateFunctionDestination(
+              request.convexArgs![1]!,
+              env[LIVE_PRIVATE_OUTPUT_ENV],
+              facts.checkoutRoot
+            )
+          : null
+    return { decision, facts, destination }
   } catch (error) {
     if (!(error instanceof NetworkGuardError)) throw error
-    console.error(error.message)
+    const refusal = reportOperatorRefusal(error)
     try {
       deps.log(
         {
           event: 'refused',
           operation: describeLiveWindowArgs(args),
           ...approvalFields(env),
-          codes: error.codes,
+          ...refusal,
         },
         facts.now
       )
     } catch (logError) {
-      if (logError instanceof NetworkGuardError) console.error(logError.message)
+      if (logError instanceof NetworkGuardError) reportOperatorRefusal(logError)
       else throw logError
     }
     return null
@@ -220,7 +246,7 @@ function log(
     return true
   } catch (error) {
     if (!(error instanceof NetworkGuardError)) throw error
-    console.error(error.message)
+    reportOperatorRefusal(error)
     return false
   }
 }
@@ -250,7 +276,6 @@ export function runLiveWindowCli(
         decision.request
           ? `Operation allowed: ${decision.request.detail}`
           : allowedSummary(),
-        `Log: ${liveWindowLogPath(env)}`,
         'Dry mode: nothing was sent to any network.',
       ].join('\n')
     )
@@ -319,17 +344,17 @@ function takeLock(
     })
   } catch (error) {
     if (!(error instanceof NetworkGuardError)) throw error
-    console.error(`${error.message}\nNothing was run.`)
+    const refusal = reportOperatorRefusal(error)
     log(
       deps,
-      { event: 'refused', ...decisionFields(decision), codes: error.codes },
+      { event: 'refused', ...decisionFields(decision), ...refusal },
       deps.facts().now
     )
     return null
   }
   if (lock.replaced) {
-    const replaced = describeHolder(lock.replaced)
-    console.warn(`Took over the run lock from ${replaced}.`)
+    const replaced = '<lock-holder>'
+    console.warn('Took over the previous run lock.')
     if (
       !log(
         deps,
@@ -361,13 +386,14 @@ function runInBuild(
     tree = deps.build(decision).tree
   } catch (error) {
     if (!(error instanceof NetworkGuardError)) throw error
-    console.error(`${error.message}\nNothing was run.`)
+    const refusal = reportOperatorRefusal(error)
+    console.error('Nothing was run.')
     log(
       deps,
       {
         event: 'finished',
         ...decisionFields(decision),
-        codes: error.codes,
+        ...refusal,
         exitCode: 1,
       },
       deps.facts().now
@@ -383,32 +409,55 @@ function runInBuild(
   ) {
     return 1
   }
-  if (!decide(args, env, deps)) return 1
+  const checked = decide(args, env, deps)
+  if (!checked) return 1
 
   if (request.operation === 'deploy') {
-    const dryRun = deps.spawn(['deploy', '--dry-run'], true)
-    const targets = convexUrlsInOutput(dryRun.output)
+    const dryRun = deps.spawn(['deploy', '--dry-run'])
+    const targets = convexUrlsInOutput(`${dryRun.stdout}${dryRun.stderr}`)
     const deployment = decision.approval.deployment
+    const summary = summarizeConvex(dryRun, undefined, true)
+    reportConvex('deploy-dry-run', deployment, summary)
     if (
       dryRun.status !== 0 ||
+      dryRun.captureFailed ||
       targets.length !== 1 ||
       targets[0] !== deployment
     ) {
-      console.error(
-        `The dry run did not name ${deployment} as its only target (found: ${targets.join(', ') || 'none'}, exit ${dryRun.status}). Nothing was pushed.`
+      const refusal = reportOperatorRefusal(
+        new NetworkGuardError('deploy dry run', [
+          operatorRefusal(
+            'LIVE_WINDOW_OTHER_TARGET',
+            'The dry run did not verify the approved target.',
+            ...targets
+              .filter((target) => target !== deployment)
+              .map((target) => maskedField('deployment', target))
+          ),
+        ])
       )
       log(
         deps,
         {
           event: 'finished',
           ...decisionFields(decision),
-          codes: ['DRY_RUN_TARGET'],
-          exitCode: 1,
+          operation: 'deploy-dry-run',
+          ...summary,
+          ...refusal,
         },
         deps.facts().now
       )
       return 1
     }
+    log(
+      deps,
+      {
+        event: 'finished',
+        ...decisionFields(decision),
+        operation: 'deploy-dry-run',
+        ...summary,
+      },
+      checked.facts.now
+    )
     // Check the window again: the dry run takes time.
     const again = decide(args, env, deps)
     if (!again) return 1
@@ -418,27 +467,81 @@ function runInBuild(
     return runImport(decision, deps)
   }
 
-  const run = deps.spawn(request.convexArgs, false)
-  let exported: string | undefined
-  if (request.operation === 'export' && run.status === 0 && request.file) {
-    try {
-      exported = deps.sha256(request.file)
-      console.log(`Export SHA-256: ${exported}`)
-    } catch {
-      console.error('The export finished, but its file cannot be read.')
+  const convexArgs = request.convexArgs
+  let run: ReturnType<typeof runWithPrivateResult>
+  try {
+    if (request.operation === 'export' && checked.destination) {
+      const command = deps.spawn(convexArgs)
+      run = { command }
+      if (command.status === 0 && !command.captureFailed) {
+        try {
+          run.artifact = privateArchiveInfo(checked.destination)
+        } catch (error) {
+          if (!(error instanceof NetworkGuardError)) throw error
+          run.outputError = error
+        }
+      }
+    } else {
+      run = runWithPrivateResult(checked.destination, () =>
+        deps.spawn(convexArgs)
+      )
     }
+  } catch (error) {
+    if (!(error instanceof NetworkGuardError)) throw error
+    const refusal = reportOperatorRefusal(error)
+    log(
+      deps,
+      { event: 'refused', ...decisionFields(decision), ...refusal },
+      deps.facts().now
+    )
+    return 1
   }
+  return finishCommand(
+    decision,
+    deps,
+    run.command,
+    run.artifact,
+    run.outputError
+  )
+}
+
+function finishCommand(
+  decision: LiveWindowDecision,
+  deps: LiveWindowDeps,
+  command: CapturedCommand,
+  artifact?: PrivateArtifact,
+  outputError?: NetworkGuardError
+): number {
+  const request = decision.request!
+  const fn =
+    request.operation === 'convex-run' ? request.convexArgs?.[1] : undefined
+  const summary = summarizeConvex(
+    command,
+    fn,
+    request.operation === 'deploy' || request.operation === 'deploy-dry-run'
+  )
+  reportConvex(
+    fn ? `convex-run ${fn}` : request.operation,
+    decision.approval.deployment,
+    summary,
+    artifact
+  )
+  const refusal = outputError && reportOperatorRefusal(outputError)
   log(
     deps,
     {
       event: 'finished',
       ...decisionFields(decision),
-      exitCode: run.status,
-      ...(exported ? { sha256: exported } : {}),
+      ...summary,
+      ...(artifact ? { artifact } : {}),
+      ...(artifact && request.operation === 'export'
+        ? { sha256: artifact.sha256 }
+        : {}),
+      ...refusal,
     },
     deps.facts().now
   )
-  return run.status ?? 1
+  return outputError || command.captureFailed ? 1 : (command.status ?? 1)
 }
 
 /**
@@ -454,37 +557,47 @@ function runImport(decision: LiveWindowDecision, deps: LiveWindowDeps): number {
   try {
     staged = deps.stage(request.file)
   } catch {
-    console.error('The restore archive cannot be copied. Nothing was imported.')
+    const refusal = reportOperatorRefusal(
+      new NetworkGuardError('restore archive', [
+        operatorRefusal(
+          'LIVE_WINDOW_RESTORE',
+          'The restore archive cannot be copied.',
+          maskedField('path', request.file)
+        ),
+      ])
+    )
+    log(
+      deps,
+      { event: 'refused', ...decisionFields(decision), ...refusal },
+      deps.facts().now
+    )
     return 1
   }
   try {
     const copied = deps.sha256(staged.path)
     if (copied !== expected) {
-      console.error(
-        `The restore archive changed after the check (SHA-256 ${copied}). Nothing was imported.`
+      const refusal = reportOperatorRefusal(
+        new NetworkGuardError('restore archive', [
+          operatorRefusal(
+            'LIVE_WINDOW_RESTORE',
+            'The restore archive changed after the check.'
+          ),
+        ])
       )
       log(
         deps,
         {
           event: 'finished',
           ...decisionFields(decision),
-          codes: ['LIVE_WINDOW_RESTORE'],
+          ...refusal,
           exitCode: 1,
         },
         deps.facts().now
       )
       return 1
     }
-    const run = deps.spawn(
-      ['import', '--replace-all', '-y', staged.path],
-      false
-    )
-    log(
-      deps,
-      { event: 'finished', ...decisionFields(decision), exitCode: run.status },
-      deps.facts().now
-    )
-    return run.status ?? 1
+    const run = deps.spawn(['import', '--replace-all', '-y', staged.path])
+    return finishCommand(decision, deps, run)
   } finally {
     staged.cleanup()
   }
@@ -492,5 +605,10 @@ function runImport(decision: LiveWindowDecision, deps: LiveWindowDeps): number {
 
 const scriptPath = process.argv[1] ? path.resolve(process.argv[1]) : ''
 if (scriptPath === fileURLToPath(import.meta.url)) {
-  process.exitCode = runLiveWindowCli(process.argv.slice(2))
+  try {
+    process.exitCode = runLiveWindowCli(process.argv.slice(2))
+  } catch {
+    console.error('Window operation failed unexpectedly.')
+    process.exitCode = 1
+  }
 }

@@ -31,9 +31,15 @@ import {
   LIVE_WINDOW_FUNCTION_SHAPES,
   isReconcileResume,
   isStellarAccountAddress,
+  sha256File,
 } from '../lib/live-window'
 import { assertScriptTestnetOnly } from '../lib/network-guard'
 import { runLiveReadCli } from '../live-read'
+import { LIVE_PRIVATE_OUTPUT_ENV } from '../lib/live-private-output'
+import {
+  formatOperatorRefusal,
+  type CapturedCommand,
+} from '../lib/live-operator-output'
 
 const LIVE = 'upbeat-mockingbird-579'
 const INTEGRATION = 'efficient-tern-39'
@@ -764,7 +770,19 @@ describe('read-only path: no approval behaves as before', () => {
 })
 
 describe('read-only CLI', () => {
-  afterEach(() => vi.restoreAllMocks())
+  const dirs: string[] = []
+  function privateFile() {
+    const dir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'quilltip-read-output-'))
+    )
+    dirs.push(dir)
+    return path.join(dir, 'private-result.json')
+  }
+  afterEach(() => {
+    vi.restoreAllMocks()
+    for (const dir of dirs.splice(0))
+      fs.rmSync(dir, { recursive: true, force: true })
+  })
 
   function cli(
     argv: string[],
@@ -774,6 +792,7 @@ describe('read-only CLI', () => {
       buildFails?: boolean
       logFails?: boolean
       lock?: 'free' | 'busy' | 'takeover'
+      capture?: CapturedCommand
     } = {}
   ) {
     const spawned: string[][] = []
@@ -806,7 +825,7 @@ describe('read-only CLI', () => {
         },
         spawn: (args) => {
           spawned.push(args)
-          return { status: 0 }
+          return options.capture ?? { status: 0, stdout: '', stderr: '' }
         },
         log: (entry) => {
           if (options.logFails) {
@@ -870,14 +889,24 @@ describe('read-only CLI', () => {
         commit: HEAD,
       },
     ])
-    const one = cli(['check', ...tabRun(`{"reader":"${READER}"}`)])
+    const one = cli(['check', ...tabRun(`{"reader":"${READER}"}`)], {
+      env: { [LIVE_PRIVATE_OUTPUT_ENV]: privateFile() },
+    })
     expect(one.code).toBe(0)
     expect(one.spawned).toEqual([])
     expect(one.built).toEqual([])
   })
 
   it('run builds from HEAD once and runs exactly the checked command', () => {
-    const result = cli(['run', ...tabRun(`{ "reader": "${READER}" }`)])
+    const file = privateFile()
+    const stdout =
+      JSON.stringify({ status: 'continuing', resume: RESUME, pairsRead: 3 }) +
+      '\n'
+    const stderr = 'private subprocess path: ' + file + '\n' + READER_2 + '\n'
+    const result = cli(['run', ...tabRun(`{ "reader": "${READER}" }`)], {
+      env: { [LIVE_PRIVATE_OUTPUT_ENV]: file },
+      capture: { status: 0, stdout, stderr },
+    })
     expect(result.code).toBe(0)
     expect(result.built).toEqual([`build ${HEAD}`, 'close'])
     expect(result.spawned).toEqual([
@@ -889,8 +918,89 @@ describe('read-only CLI', () => {
       'finished',
     ])
     expect(result.out).toContain('READ-ONLY OPERATION')
+    const artifact = {
+      extension: '.json',
+      basenameLength: path.basename(file).length,
+      bytes: Buffer.byteLength(stdout),
+      sha256: sha256File(file),
+    }
+    expect(result.logged.at(-1)).toMatchObject({
+      exitCode: 0,
+      counts: { pairsRead: 3 },
+      withheldLines: { stdout: 1, stderr: 2 },
+      artifact,
+    })
+    expect(result.out).toContain(
+      JSON.stringify({
+        operation: 'read chain/tabReconcile:run',
+        deployment: LIVE,
+        exitCode: 0,
+        withheldLines: { stdout: 1, stderr: 2 },
+        counts: { pairsRead: 3 },
+        artifact,
+      })
+    )
+    expect(fs.readFileSync(file, 'utf8')).toBe(stdout)
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+    for (const value of [file, READER, READER_2, RESUME.snapshot.digest]) {
+      expect(result.out).not.toContain(value)
+      expect(JSON.stringify(result.logged)).not.toContain(value)
+    }
     expect(JSON.stringify(result.logged)).not.toContain('key-material')
     expect(result.out).not.toContain('key-material')
+  })
+
+  it('requires a private destination for account audits and continuations before making a call', () => {
+    for (const args of [
+      ['auth:planEmailKeys', '{"paginationOpts":{"numItems":5,"cursor":null}}'],
+      tabRun(`{"reader":"${READER}"}`),
+    ]) {
+      const result = cli(['run', ...args])
+      expect(result.code).toBe(1)
+      expect(result.built).toEqual([])
+      expect(result.spawned).toEqual([])
+    }
+  })
+
+  it('preserves the account audit result privately and forwards the canonical JSON', () => {
+    const file = privateFile()
+    const json = '{"paginationOpts":{"numItems":5,"cursor":null}}'
+    const stdout = JSON.stringify({
+      rows: [
+        { accountId: 'private-account-id', storedId: 'private-lookup-value' },
+      ],
+      continueCursor: 'private-next-page',
+    })
+    const result = cli(['run', 'auth:planEmailKeys', json], {
+      env: { [LIVE_PRIVATE_OUTPUT_ENV]: file },
+      capture: { status: 0, stdout, stderr: '' },
+    })
+    expect(result.code).toBe(0)
+    expect(result.spawned).toEqual([['run', 'auth:planEmailKeys', json]])
+    expect(fs.readFileSync(file, 'utf8')).toBe(stdout)
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+    expect(result.logged.at(-1)).toMatchObject({ counts: { rows: 1 } })
+    expect(result.out + JSON.stringify(result.logged)).not.toMatch(
+      /private-account-id|private-lookup-value|private-next-page/
+    )
+  })
+
+  it('reports only the reviewed failure class for a failed private read', () => {
+    const file = privateFile()
+    const result = cli(['run', ...tabRun(`{"reader":"${READER}"}`)], {
+      env: { [LIVE_PRIVATE_OUTPUT_ENV]: file },
+      capture: { status: 8, stdout: READER, stderr: 'private child failure\n' },
+    })
+    expect(result.code).toBe(8)
+    expect(result.logged.at(-1)).toMatchObject({
+      exitCode: 8,
+      errorClass: 'child-exit',
+      withheldLines: { stdout: 1, stderr: 1 },
+    })
+    expect(result.out + JSON.stringify(result.logged)).not.toContain(
+      'private child failure'
+    )
+    expect(fs.existsSync(file)).toBe(false)
   })
 
   it('runs nothing when refused, and logs no argument value', () => {
@@ -948,7 +1058,9 @@ describe('read-only CLI', () => {
   })
 
   it('takes the run lock before the build and releases it after', () => {
-    const result = cli(['run', ...tabRun(`{"reader":"${READER}"}`)])
+    const result = cli(['run', ...tabRun(`{"reader":"${READER}"}`)], {
+      env: { [LIVE_PRIVATE_OUTPUT_ENV]: privateFile() },
+    })
     expect(result.code).toBe(0)
     expect(result.locked).toEqual([
       `lock ${LIVE} read chain/tabReconcile:run`,
@@ -966,7 +1078,7 @@ describe('read-only CLI', () => {
     expect(result.built).toEqual([])
     expect(result.spawned).toEqual([])
     expect(result.out).toContain('LIVE_LOCK_BUSY')
-    expect(result.out).toContain('pid 4242 on host-a')
+    expect(result.out).not.toContain('host-a')
     expect(result.logged.map((e) => [e.event, e.codes])).toEqual([
       ['refused', ['LIVE_LOCK_BUSY']],
     ])
@@ -982,8 +1094,7 @@ describe('read-only CLI', () => {
       `lock ${LIVE} read chain/config:getChainConfig take-over`
     )
     const takeover = result.logged.find((e) => e.event === 'takeover')
-    expect(takeover?.replaced).toContain('live-window')
-    expect(takeover?.replaced).toContain('pid 4242')
+    expect(takeover?.replaced).toBe('<lock-holder>')
     expect(result.spawned).toHaveLength(1)
   })
 
@@ -1068,7 +1179,7 @@ describe('read-only path: helpers', () => {
         real('.env.spaced'),
         real('.env.upper'),
       ])
-      // The refusal names the file, never the key.
+      // Refusal output gives a file's length without its name or key.
       const message = (() => {
         try {
           evaluateLiveRead(null, READ_ENV, {
@@ -1077,10 +1188,14 @@ describe('read-only path: helpers', () => {
           })
           return ''
         } catch (error) {
-          return (error as Error).message
+          if (!(error instanceof NetworkGuardError)) throw error
+          return JSON.stringify(formatOperatorRefusal(error))
         }
       })()
-      expect(message).toContain(real('.env.local'))
+      expect(message).toContain(
+        JSON.stringify({ class: 'file', length: real('.env.local').length })
+      )
+      expect(message).not.toContain(real('.env.local'))
       expect(message).not.toContain('key-material-that-must-not-leak')
       expect(message).not.toContain('abc')
     } finally {

@@ -482,7 +482,8 @@ function defaultInstall(
   return spawnSync(bun, [...INSTALL_ARGS], {
     cwd: dir,
     env: env as NodeJS.ProcessEnv,
-    stdio: ['ignore', 'inherit', 'inherit'],
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 64 * 1024 * 1024,
   }).status
 }
 

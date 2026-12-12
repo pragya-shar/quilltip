@@ -727,6 +727,26 @@ development deploy key for that deployment. Mainnet is refused as always.
    `~/.quilltip/live-window.log` (`QUILLTIP_LIVE_WINDOW_LOG` to change it; it
    must be outside the repository). The log holds no key or secret.
 
+   For export, give the archive path as the positional argument. For function
+   results with continuations or reconciliation data, set `QUILLTIP_LIVE_OUTPUT`
+   to a new file. The same variable can retain detailed results for other function
+   calls, such as configuration reads and backfill progress. Use an absolute path
+   outside all Git checkouts, with no symlinks and a directory you own with mode
+   `0700`. The destination will be created with mode `0600`. The terminal and
+   window log show the reviewed summary and file metadata. Read the private file
+   for the underlying result.
+
+   The Convex child runs with stdin closed. Deploys that require confirmation
+   for large-index deletion, large-index backfill, or discarding staged schema
+   validation exit before the push starts. The summary shows
+   `CONFIRMATION_REQUIRED` and the kind of confirmation. The wrapper has no
+   confirmation override.
+
+   Child commands have a four-hour limit and report `CHILD_TIMEOUT` if it
+   expires. That result describes the local process. If a deploy timed out,
+   check the deployment state before considering a retry because the server
+   can have accepted work before the child exited.
+
    | Runbook command                                      | Window operation                                                                                |
    | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
    | `convex deploy --dry-run`                            | `deploy-dry-run`                                                                                |
@@ -1869,13 +1889,14 @@ the variables are gone.
 | Live deployment snapshot             | Weekly, and before the v1 backend removal PR is deployed                                       | Convex dashboard snapshot export                                                                                                                                                                                              |
 | Testnet reset check                  | After every announced testnet reset                                                            | [Chain runbook, testnet reset](chain-runbook.md#testnet-reset)                                                                                                                                                                |
 | v1 backend removal PR                | After the release site is live and the stage 5 drain is complete                               | Section 8                                                                                                                                                                                                                     |
-| Writers' lifetime totals             | After a restore or an `earningsTotalsBackfill:reset`, and when `progress.failed` lists a row   | `npx bun@1.4.4 scripts/live-read.ts run earningsTotalsBackfill:progress`; `retryFailed` for a failed row is a window operation (stage 5A)                                                                                     |
+| Writers' lifetime totals             | After a restore or an `earningsTotalsBackfill:reset`, and when `progress.failed` lists a row   | `QUILLTIP_LIVE_OUTPUT=/absolute/private/progress.json npx bun@1.4.4 scripts/live-read.ts run earningsTotalsBackfill:progress`; `retryFailed` for a failed row is a window operation (stage 5A)                                |
 
 **Tab reconciliation on the live deployment.** Run the daily dry run with the
 read-only tool
 ([chain runbook, read-only operations](chain-runbook.md#read-only-operations-on-the-live-deployment)):
 
 ```bash
+QUILLTIP_LIVE_OUTPUT=/absolute/private/reconcile-0001.json \
 npx bun@1.4.4 scripts/live-read.ts run chain/tabReconcile:run '{"reader":"G…"}'
 ```
 
@@ -1885,7 +1906,7 @@ command line of the run (never exported or in a file). It accepts only
 `reader` and, for a read that answered `continuing`, the `resume` value of
 that answer, so it cannot apply. An apply is a window operation: a new
 window approval (section 5.0.3), then
-`bun scripts/live-window.ts run convex-run chain/tabReconcile:runApply '{"reader":"G…","note":"<ticket or reason>"}'`.
+`QUILLTIP_LIVE_OUTPUT=/absolute/private/reconcile-apply.json bun scripts/live-window.ts run convex-run chain/tabReconcile:runApply '{"reader":"G…","note":"<ticket or reason>"}'`.
 It goes on by itself through the scheduler until the read is done, so a
 `continuing` answer is expected: do not run the step again. Keep the window
 open until the result shows. That is the answer itself when it is not
