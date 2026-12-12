@@ -658,6 +658,25 @@ describe('the outcome of a finish', () => {
     expectNoPassword(flow)
   })
 
+  it('the challenge runs short while the password is typed again: not added, nothing resent', async () => {
+    server.add = () => refused('PASSWORD_NOT_ACCEPTED')
+    const flow = await toCreate()
+    flow.create()
+    await settle()
+    expect(flow.state()).toMatchObject({ step: 'password', again: true })
+    now += 5 * 60_000 - RESEND_MARGIN_MS
+    field.value = PW2
+    flow.confirm(field)
+    await settle()
+    expect(flow.state()).toEqual({
+      step: 'not-added',
+      notice: { at: 'finish', code: 'CHALLENGE_EXPIRED' },
+    })
+    expect(count('passkeys:addPasskey')).toBe(1)
+    expect(noteOf('u1')).toBeUndefined()
+    expectNoPassword(flow)
+  })
+
   it('a refusal past the challenge use: not added, and the words say the device may keep one', async () => {
     server.add = () => refused('PASSKEY_NOT_VERIFIED')
     const flow = await toCreate()
