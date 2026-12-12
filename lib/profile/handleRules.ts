@@ -99,15 +99,20 @@ export function handleFormatError(handle: string): string | null {
   if (handle.length < HANDLE_MIN_LENGTH || handle.length > HANDLE_MAX_LENGTH) {
     return `Use ${HANDLE_MIN_LENGTH} to ${HANDLE_MAX_LENGTH} characters.`
   }
+  const shape = handleShapeError(handle)
+  if (shape) return shape
+  // Keep Quilltip's generated handles available only for account creation.
+  if (isGeneratedHandle(handleKey(handle)))
+    return 'Choose a handle of your own.'
+  return null
+}
+
+/** Checks the syntax and reservation of a link independently of its length. */
+export function handleShapeError(handle: string): string | null {
   if (!HANDLE_PATTERN.test(handle)) {
     return 'Use letters, numbers and underscores only, starting with a letter or number.'
   }
   if (isReservedHandle(handle)) return 'That handle is reserved.'
-  const key = handleKey(handle)
-  // The shape Quilltip gives a new account until its person chooses one:
-  // a chosen handle never takes it, so a made-up handle is always the
-  // person's own unchosen one.
-  if (isGeneratedHandle(key)) return 'Choose a handle of your own.'
   return null
 }
 
