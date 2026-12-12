@@ -1,10 +1,15 @@
-import { spawnSync } from 'child_process'
+import { spawn, spawnSync } from 'child_process'
+import { createHash } from 'crypto'
+import { setTimeout as delay } from 'timers/promises'
+import { fileURLToPath } from 'url'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
   captureConvex,
+  captureOperatorChild,
+  checkOperatorNetwork,
   formatOperatorRefusal,
   operatorBoundary,
   summarizeConvex,
@@ -12,6 +17,7 @@ import {
 import { NetworkGuardError } from '../../convex/lib/networkGuard'
 import {
   privateDestination,
+  reportPrivateGitCheck,
   runWithPrivateArchive,
   runWithPrivateResult,
 } from '../lib/live-private-output'
@@ -21,7 +27,11 @@ const checkout = '/fixture/checkout'
 
 vi.mock('child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('child_process')>()
-  return { ...actual, spawnSync: vi.fn(actual.spawnSync) }
+  return {
+    ...actual,
+    spawn: vi.fn(actual.spawn),
+    spawnSync: vi.fn(actual.spawnSync),
+  }
 })
 
 beforeEach(() => {
@@ -35,37 +45,36 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-it('closes stdin and sets a wall-clock limit for a captured deploy', () => {
-  // Run an inert command with deploy argv to test the spawn boundary without a CLI.
-  captureConvex(
-    { file: '/usr/bin/true', args: ['deploy'], cwd: dir, env: {} },
-    false
-  )
-  expect(spawnSync).toHaveBeenCalledWith(
-    '/usr/bin/true',
-    ['deploy'],
-    expect.objectContaining({
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 4 * 60 * 60 * 1000,
-      killSignal: 'SIGKILL',
-    })
-  )
+it('closes stdin and sets a wall-clock limit for a captured deploy', async () => {
+  const timer = vi.spyOn(globalThis, 'setTimeout')
+  try {
+    await captureConvex(
+      { file: '/usr/bin/true', args: ['deploy'], cwd: dir, env: {} },
+      false
+    )
+    expect(spawn).toHaveBeenCalledWith(
+      '/usr/bin/true',
+      ['deploy'],
+      expect.objectContaining({ stdio: ['ignore', 'pipe', 'pipe'] })
+    )
+    expect(timer).toHaveBeenCalledWith(expect.any(Function), 4 * 60 * 60 * 1000)
+  } finally {
+    timer.mockRestore()
+  }
 })
 
-it('reports a child timeout without exposing its partial output', () => {
-  const stderr = 'private partial output'
-  vi.mocked(spawnSync).mockReturnValueOnce({
-    pid: 42,
-    output: [null, '', stderr],
-    status: null,
-    stdout: '',
-    stderr,
-    signal: 'SIGKILL',
-    error: Object.assign(new Error('fixture timeout'), { code: 'ETIMEDOUT' }),
-  })
-  const result = captureConvex(
-    { file: '/usr/bin/true', args: ['deploy'], cwd: dir, env: {} },
-    false
+it('reports a child timeout without exposing its partial output', async () => {
+  const result = await captureOperatorChild(
+    {
+      file: process.execPath,
+      args: [
+        '-e',
+        'process.stderr.write("private partial output"); setInterval(() => {}, 1000)',
+      ],
+      cwd: dir,
+      env: {},
+    },
+    { timeoutMs: 750 }
   )
   expect(summarizeConvex(result, undefined, true)).toEqual({
     exitCode: null,
@@ -74,13 +83,13 @@ it('reports a child timeout without exposing its partial output', () => {
   })
 })
 
-it('captures both child streams and projects only known result counts', () => {
+it('captures both child streams and projects only known result counts', async () => {
   const stdout = JSON.stringify({
     rows: [{ email: 'fixture@example.invalid' }],
     privateCount: 12,
   })
   const stderr = 'private directory and continuation\n'
-  const result = captureConvex(
+  const result = await captureConvex(
     {
       file: process.execPath,
       args: [
@@ -125,27 +134,27 @@ it('requires an owner-only directory outside any checkout and refuses symlinks',
   ).toThrow()
 })
 
-it('reserves a new private result before the child and will not overwrite a collision', () => {
+it('reserves a new private result before the child and will not overwrite a collision', async () => {
   const file = path.join(dir, 'result.json')
   const destination = privateDestination(file, checkout)
   fs.writeFileSync(file, 'previous result')
   let called = false
-  expect(() =>
+  await expect(
     runWithPrivateResult(destination, () => {
       called = true
       return { status: 0, stdout: 'new result', stderr: '' }
     })
-  ).toThrow()
+  ).rejects.toThrow()
   expect(called).toBe(false)
   expect(fs.readFileSync(file, 'utf8')).toBe('previous result')
 })
 
-it('gives an exclusive archive-writing child an owner-only creation mask', () => {
+it('gives an exclusive archive-writing child an owner-only creation mask', async () => {
   const file = path.join(dir, 'archive.zip')
   const destination = privateDestination(file, checkout)
   const original = process.umask(0)
   try {
-    const result = runWithPrivateArchive(destination, (staged) =>
+    const result = await runWithPrivateArchive(destination, (staged) =>
       captureConvex(
         {
           file: process.execPath,
@@ -194,10 +203,10 @@ it('refuses a bare Git directory among the destination ancestors', () => {
 
 it.each([7, null])(
   'removes a partial archive when the child exits %s',
-  (status) => {
+  async (status) => {
     const file = path.join(dir, 'snapshot.zip')
     const destination = privateDestination(file, checkout)
-    const result = runWithPrivateArchive(destination, (staged) => {
+    const result = await runWithPrivateArchive(destination, (staged) => {
       expect(staged).not.toBe(file)
       expect(fs.existsSync(file)).toBe(false)
       fs.writeFileSync(staged, 'partial')
@@ -208,12 +217,12 @@ it.each([7, null])(
   }
 )
 
-it('checks the original destination identity and cleans up after a parent swap', () => {
+it('checks the original destination identity and cleans up after a parent swap', async () => {
   const parent = path.join(dir, 'parent')
   const moved = path.join(dir, 'moved')
   fs.mkdirSync(parent, { mode: 0o700 })
   const file = path.join(parent, 'snapshot.zip')
-  const result = runWithPrivateArchive(
+  const result = await runWithPrivateArchive(
     privateDestination(file, checkout),
     (staged) => {
       fs.writeFileSync(staged, 'fixture bytes')
@@ -227,12 +236,12 @@ it('checks the original destination identity and cleans up after a parent swap',
   expect(fs.readdirSync(moved)).toEqual([])
 })
 
-it('leaves an existing final directory or file untouched', () => {
+it('leaves an existing final directory or file untouched', async () => {
   const file = path.join(dir, 'snapshot.zip')
   fs.mkdirSync(file, { mode: 0o700 })
   expect(() => privateDestination(file, checkout)).toThrow()
   fs.rmdirSync(file)
-  const result = runWithPrivateArchive(
+  const result = await runWithPrivateArchive(
     privateDestination(file, checkout),
     (staged) => {
       fs.writeFileSync(staged, 'fixture archive')
@@ -245,10 +254,10 @@ it('leaves an existing final directory or file untouched', () => {
   expect(fs.readdirSync(dir)).toEqual(['snapshot.zip'])
 })
 
-it('publishes only one regular child file and applies the final private mode', () => {
+it('publishes only one regular child file and applies the final private mode', async () => {
   const file = path.join(dir, 'snapshot.zip')
   const destination = privateDestination(file, checkout)
-  const extra = runWithPrivateArchive(destination, (staged) => {
+  const extra = await runWithPrivateArchive(destination, (staged) => {
     expect(fs.statSync(path.dirname(staged)).mode & 0o777).toBe(0o700)
     fs.writeFileSync(staged, 'fixture archive', { mode: 0o644 })
     fs.writeFileSync(path.join(path.dirname(staged), 'unexpected'), 'extra')
@@ -256,7 +265,7 @@ it('publishes only one regular child file and applies the final private mode', (
   })
   expect(extra.outputError?.codes).toEqual(['LIVE_WINDOW_OPERATION'])
   expect(fs.readdirSync(dir)).toEqual([])
-  const result = runWithPrivateArchive(destination, (staged) => {
+  const result = await runWithPrivateArchive(destination, (staged) => {
     fs.writeFileSync(staged, 'fixture archive')
     fs.chmodSync(staged, 0o644)
     return { status: 0, stdout: '', stderr: '' }
@@ -303,3 +312,308 @@ it('drops filesystem text, causes and attached paths at the exception boundary',
     })
   }
 })
+
+it('detects a Git ancestor whose objects directory uses a symbolic link', () => {
+  const repo = path.join(dir, 'bare')
+  expect(
+    spawnSync('/usr/bin/git', ['init', '--bare', '--quiet', repo], {
+      env: { PATH: '/usr/bin:/bin', NODE_ENV: 'test' },
+      stdio: 'ignore',
+    }).status
+  ).toBe(0)
+  const objects = path.join(repo, 'objects')
+  fs.renameSync(objects, path.join(dir, 'objects'))
+  fs.symlinkSync(path.join(dir, 'objects'), objects)
+  const parent = path.join(repo, 'private')
+  fs.mkdirSync(parent, { mode: 0o700 })
+  vi.stubEnv('GIT_DIR', path.join(dir, 'absent'))
+  vi.stubEnv('GIT_WORK_TREE', dir)
+  try {
+    expect(() =>
+      privateDestination(path.join(parent, 'new.json'), checkout)
+    ).toThrow()
+    expect(spawnSync).toHaveBeenCalledWith(
+      expect.any(String),
+      ['rev-parse', '--is-inside-work-tree', '--is-bare-repository'],
+      expect.objectContaining({
+        cwd: parent,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 2000,
+      })
+    )
+    const gitCall = vi
+      .mocked(spawnSync)
+      .mock.calls.find((args) => args[1]?.[0] === 'rev-parse')
+    expect(gitCall?.[2]).not.toHaveProperty('env.GIT_DIR')
+    expect(gitCall?.[2]).not.toHaveProperty('env.GIT_WORK_TREE')
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
+it('reports the heuristic-only check when Git is unavailable', () => {
+  vi.mocked(spawnSync).mockReturnValueOnce({
+    pid: 0,
+    output: [],
+    status: null,
+    stdout: '',
+    stderr: '',
+    signal: null,
+    error: Object.assign(new Error('fixture'), { code: 'ENOENT' }),
+  })
+  const sink = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    reportPrivateGitCheck(
+      privateDestination(path.join(dir, 'new.json'), checkout)
+    )
+    expect(sink).toHaveBeenCalledWith('{"destinationCheck":"GIT_UNAVAILABLE"}')
+  } finally {
+    sink.mockRestore()
+  }
+})
+
+it('refuses to reuse a parent with leftover owned staging and reports only its count', () => {
+  const name = '.quilltip-output-' + 'a'.repeat(32)
+  fs.mkdirSync(path.join(dir, name), { mode: 0o700 })
+  fs.mkdirSync(path.join(dir, '.quilltip-output-other'), { mode: 0o700 })
+  fs.symlinkSync(
+    path.join(dir, name),
+    path.join(dir, '.quilltip-output-' + 'b'.repeat(32))
+  )
+  expect(() =>
+    privateDestination(path.join(dir, 'new.json'), checkout)
+  ).toThrow()
+  try {
+    privateDestination(path.join(dir, 'new.json'), checkout)
+  } catch (error) {
+    const refusal = formatOperatorRefusal(error as NetworkGuardError)
+    expect(refusal).toEqual({
+      codes: ['LIVE_WINDOW_OPERATION'],
+      refusals: [
+        {
+          code: 'LIVE_WINDOW_OPERATION',
+          fields: [{ class: 'staging-directory', count: 1 }],
+        },
+      ],
+    })
+    expect(JSON.stringify(refusal)).not.toContain(name)
+  }
+  expect(fs.readdirSync(dir)).toHaveLength(3)
+})
+
+it('reports the on-disk digest before exposing the final name', async () => {
+  const file = path.join(dir, 'snapshot.zip')
+  const bytes = 'fixture archive'
+  const reportReady = vi.fn(() => expect(fs.existsSync(file)).toBe(false))
+  const result = await runWithPrivateArchive(
+    privateDestination(file, checkout),
+    (staged) => {
+      fs.writeFileSync(staged, bytes)
+      return { status: 0, stdout: '', stderr: '' }
+    },
+    { reportReady }
+  )
+  expect(reportReady).toHaveBeenCalledOnce()
+  expect(reportReady).toHaveBeenCalledWith(
+    expect.objectContaining({
+      bytes: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    })
+  )
+  expect(result.artifact?.bytes).toBe(bytes.length)
+  expect(fs.readdirSync(dir)).toEqual(['snapshot.zip'])
+})
+
+it('rolls back the published inode if an interruption arrives during the link', async () => {
+  const file = path.join(dir, 'snapshot.zip')
+  const destination = privateDestination(file, checkout)
+  const controller = new AbortController()
+  const gitAndHelper = vi.mocked(spawnSync).getMockImplementation()!
+  vi.mocked(spawnSync).mockImplementation((...args) => {
+    const result = gitAndHelper(...args)
+    if (args[1]?.[3] === 'publish')
+      controller.abort(new Error('fixture interruption'))
+    return result
+  })
+  try {
+    await expect(
+      runWithPrivateArchive(
+        destination,
+        (staged) => {
+          fs.writeFileSync(staged, 'fixture archive')
+          return { status: 0, stdout: '', stderr: '' }
+        },
+        { signal: controller.signal }
+      )
+    ).rejects.toThrow()
+    expect(fs.readdirSync(dir)).toEqual([])
+  } finally {
+    vi.mocked(spawnSync).mockImplementation(gitAndHelper)
+  }
+})
+
+it('provides lengths for otherwise unreviewed network configuration values', () => {
+  const values = [
+    'unknown-net',
+    'unknown-passphrase',
+    'extra-allowlisted',
+    'extra-denylisted',
+  ]
+  try {
+    checkOperatorNetwork({
+      operation: 'fixture',
+      stellarNetworks: [values[0]],
+      networkPassphrases: [values[1]],
+      extraAllowedDeployments: values[2],
+      extraProductionDeployments: values[3],
+    })
+    expect.unreachable()
+  } catch (error) {
+    const covered = formatOperatorRefusal(error as NetworkGuardError)
+    expect(covered.refusals?.[0]?.fields).toEqual(
+      values.map((value) => ({
+        class: 'setting',
+        length: value.length,
+      }))
+    )
+    for (const value of values)
+      expect(String(error) + JSON.stringify(covered)).not.toContain(value)
+  }
+})
+
+it('evaluates the shared guard once for accepted input', () => {
+  let modeReads = 0
+  expect(
+    checkOperatorNetwork({
+      operation: 'fixture',
+      requireOptIn: false,
+      checkConvex: false,
+      get checkStellar() {
+        ++modeReads
+        return false
+      },
+    }).network
+  ).toBe('TESTNET')
+  expect(modeReads).toBe(2)
+})
+
+const interruptFixture = `
+import fs from 'node:fs'
+import { runLiveReadCli } from ${JSON.stringify(fileURLToPath(new URL('../live-read.ts', import.meta.url)))}
+import { runLiveWindowCli } from ${JSON.stringify(fileURLToPath(new URL('../live-window.ts', import.meta.url)))}
+import { captureConvex, runOperatorExecutable } from ${JSON.stringify(fileURLToPath(new URL('../lib/live-operator-output.ts', import.meta.url)))}
+import { LIVE_CONVEX_DEPLOYMENTS } from ${JSON.stringify(fileURLToPath(new URL('../../convex/lib/networkGuard.ts', import.meta.url)))}
+const [kind, destination, ready] = process.argv.slice(1)
+const live = LIVE_CONVEX_DEPLOYMENTS[0]
+const commit = 'a'.repeat(40)
+const checkout = '/fixture/checkout'
+const env = {
+  QUILLTIP_NETWORK_GUARD_OPT_IN: 'testnet',
+  NEXT_PUBLIC_STELLAR_NETWORK: 'TESTNET',
+  CONVEX_DEPLOY_KEY: 'dev:' + live + '|fixture-only',
+  ...(kind === 'window'
+    ? { QUILLTIP_LIVE_WINDOW_APPROVAL: live + '@' + commit + '@2026-12-15T02:00Z+3h' }
+    : { QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL: live, QUILLTIP_LIVE_OUTPUT: destination }),
+}
+const childSource = [
+  "const fs = require('node:fs');",
+  "const [ready, staged] = process.argv.slice(1);",
+  "if (staged) fs.writeFileSync(staged, 'private partial file');",
+  "process.stderr.write('private child diagnostic');",
+  "fs.writeFileSync(ready, String(process.pid));",
+  "setTimeout(() => {}, 12000);",
+].join(' ')
+const deps = {
+  facts: () => ({
+    now: new Date('2026-12-15T03:00:00Z'), head: commit, dirty: false,
+    checkoutRoot: checkout, cwdRoot: checkout, envFileHits: [], committedHits: [],
+  }),
+  build: () => ({ tree: 'b'.repeat(40) }),
+  close: () => {},
+  log: () => {},
+  lock: () => ({ replaced: null, release: () => {} }),
+  spawn: (argv, signal) => captureConvex({
+    file: process.execPath,
+    args: ['-e', childSource, ready, ...(kind === 'window' ? [argv.at(-1)] : [])],
+    cwd: process.cwd(), env: {},
+  }, kind === 'window', signal),
+}
+process.exitCode = await runOperatorExecutable((signal) =>
+  kind === 'window'
+    ? runLiveWindowCli(['run', 'export', destination], env, deps, signal)
+    : runLiveReadCli(
+        ['run', 'auth:planEmailKeys', '{"paginationOpts":{"numItems":1,"cursor":null}}'],
+        env, deps, signal
+      )
+)
+`
+
+it.each([
+  ['window', 'SIGTERM', 143],
+  ['read', 'SIGINT', 130],
+] as const)(
+  'stops the %s wrapper and clears staging on %s',
+  async (kind, signal, exitCode) => {
+    const file = path.join(dir, 'result.zip')
+    const ready = path.join(dir, 'ready')
+    const wrapper = spawn('bun', ['-e', interruptFixture, kind, file, ready], {
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin', NODE_ENV: 'test' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let terminal = ''
+    wrapper.stdout.on('data', (data) => {
+      terminal += data
+    })
+    wrapper.stderr.on('data', (data) => {
+      terminal += data
+    })
+    const closed = new Promise<number | null>((resolve, reject) => {
+      wrapper.once('error', reject)
+      wrapper.once('close', resolve)
+    })
+    let childPid: number | undefined
+    try {
+      for (
+        let n = 0;
+        n < 150 && !fs.existsSync(ready) && wrapper.exitCode === null;
+        n++
+      )
+        await delay(20)
+      expect(fs.existsSync(ready)).toBe(true)
+      childPid = Number(fs.readFileSync(ready, 'utf8'))
+      expect(childPid).toBeGreaterThan(0)
+      expect(
+        fs.readdirSync(dir).some((name) => name.startsWith('.quilltip-output-'))
+      ).toBe(true)
+      expect(wrapper.kill(signal)).toBe(true)
+      const stopped = await Promise.race([
+        closed,
+        delay(2500, 'still running', { ref: false }),
+      ])
+      expect(stopped).toBe(exitCode)
+      expect(() => process.kill(childPid!, 0)).toThrow(
+        expect.objectContaining({ code: 'ESRCH' })
+      )
+      expect(fs.readdirSync(dir)).toEqual(['ready'])
+      expect(terminal).toContain(
+        JSON.stringify({ errorClass: 'OPERATOR_INTERRUPTED', signal })
+      )
+      expect(terminal).not.toMatch(
+        /private child diagnostic|private partial file|private-output-ready/
+      )
+    } finally {
+      if (wrapper.exitCode === null && wrapper.signalCode === null)
+        wrapper.kill('SIGKILL')
+      if (childPid) {
+        try {
+          process.kill(childPid, 'SIGKILL')
+        } catch {
+          /* Already stopped. */
+        }
+      }
+      await closed
+    }
+  },
+  8000
+)

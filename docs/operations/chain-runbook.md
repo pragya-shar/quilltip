@@ -226,9 +226,11 @@ reviewed counts when available, and how many child-output lines were withheld.
 Give `QUILLTIP_LIVE_OUTPUT` an unused absolute file path for a reconciliation
 result, email audit, or continuation. You can also set it to retain the full
 result of other function calls. Use a directory you own with mode `0700`
-outside all Git checkouts, without symlinks in the path. The file is created with
-mode `0600`. The terminal and log record only the file's extension, basename
-length, size in bytes, and SHA-256.
+outside all Git checkouts and bare repositories, without symlinks in the path.
+The file is created with mode `0600`. The terminal and log record only the
+file's extension, basename length, size in bytes, and SHA-256. The
+[live window runbook](payments-v2-cutover.md#503-live-window-approval) describes
+interruption, cleanup, and the owner-only directory checks for both tools.
 
 The deploy key can run any function. The tool limits what it sends, not what
 the key allows. Use a development deploy key that the owner keeps for these

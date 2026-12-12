@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import signal
 import stat
 import sys
 
@@ -77,7 +78,7 @@ def clean_up(name):
     os.rmdir(name, dir_fd=parent)
 
 
-def publish(path, stage, target):
+def inspect(path, stage):
     check_parent(path)
     check_work(stage)
     if os.listdir(work) != [entry]:
@@ -101,24 +102,38 @@ def publish(path, stage, target):
             raise PermissionError
         check_parent(path)
         check_work(stage)
-        os.link(entry, target, src_dir_fd=work, dst_dir_fd=parent, follow_symlinks=False)
-        try:
-            check_parent(path)
-            new = os.stat(target, dir_fd=parent, follow_symlinks=False)
-            if identity(new) != identity(original):
-                raise PermissionError
-            os.unlink(entry, dir_fd=work)
-            os.rmdir(stage, dir_fd=parent)
-        except OSError:
-            new = os.stat(target, dir_fd=parent, follow_symlinks=False)
-            if identity(new) == identity(original):
-                os.unlink(target, dir_fd=parent)
-            raise
-    print(json.dumps({"bytes": size, "sha256": digest.hexdigest()}))
+    print(json.dumps({
+        "bytes": size,
+        "sha256": digest.hexdigest(),
+        "identity": f"{original.st_dev}:{original.st_ino}",
+    }))
+
+
+def publish(path, stage, target, expected):
+    check_parent(path)
+    check_work(stage)
+    observed = os.stat(entry, dir_fd=work, follow_symlinks=False)
+    if f"{observed.st_dev}:{observed.st_ino}" != expected:
+        raise PermissionError
+    os.link(entry, target, src_dir_fd=work, dst_dir_fd=parent, follow_symlinks=False)
+
+
+def rollback(target, expected):
+    try:
+        observed = os.stat(target, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if f"{observed.st_dev}:{observed.st_ino}" == expected:
+        os.unlink(target, dir_fd=parent)
 
 
 def main():
-    action, path, stage, target = sys.argv[1:]
+    action, path, stage, target, *extra = sys.argv[1:]
+    # The wrapper owns interruption and rollback. Finish the short filesystem
+    # steps even when the terminal sends the signal to the foreground group.
+    if action != "inspect":
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     if action == "create":
         check_parent(path)
         require_absent(target)
@@ -133,12 +148,19 @@ def main():
         fd = os.open(entry, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=work)
         with os.fdopen(fd, "wb") as target_file:
             target_file.write(sys.stdin.buffer.read())
+    elif action == "inspect":
+        inspect(path, stage)
     elif action == "publish":
-        publish(path, stage, target)
+        publish(path, stage, target, extra[0])
+    elif action == "rollback":
+        rollback(target, extra[0])
     elif action == "cleanup":
         clean_up(stage)
     elif action == "remove-empty":
-        os.rmdir(stage, dir_fd=parent)
+        try:
+            os.rmdir(stage, dir_fd=parent)
+        except FileNotFoundError:
+            pass
     else:
         raise ValueError
 

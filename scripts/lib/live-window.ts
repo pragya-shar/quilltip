@@ -69,7 +69,10 @@ export const LIVE_WINDOW_RESTORE_ENV = 'QUILLTIP_LIVE_WINDOW_RESTORE'
 export const LIVE_WINDOW_RESTORE_FORMAT = '<deployment>@sha256:<64 hex digits>'
 const RESTORE_PATTERN = /^([a-z0-9]+(?:-[a-z0-9]+)*)@sha256:([0-9a-f]{64})$/
 
-/** SHA-256 of a file, read in chunks. */
+/**
+ * Internal helper. Wrapper diagnostics are reviewed at the executables and evaluator entry points.
+ * SHA-256 of a file, read in chunks.
+ */
 export function sha256File(file: string): string {
   const hash = createHash('sha256')
   const fd = fs.openSync(file, 'r')
@@ -86,6 +89,7 @@ export function sha256File(file: string): string {
 }
 
 /**
+ * Internal helper. Wrapper diagnostics are reviewed at the executables and evaluator entry points.
  * Copy a restore archive into a new private directory, so the file that is
  * hashed is the file that is imported. `cleanup` removes the copy.
  */
@@ -817,7 +821,7 @@ export type LiveWindowRequest = {
   operation: LiveWindowOperation
   /** Convex CLI arguments, or null for a dashboard step (pause, resume). */
   convexArgs: string[] | null
-  /** Log detail with only allowlisted values and archive basenames. */
+  /** Log detail with only allowlisted values and archive extension and basename length. */
   detail: string
   /** export and import: the archive path. */
   file?: string
@@ -844,11 +848,15 @@ export function parseLiveWindowRequest(
   fileExists: (file: string) => boolean = fs.existsSync
 ): { request: LiveWindowRequest } | { refusals: NetworkGuardRefusal[] } {
   const [name, ...rest] = args
-  const refuse = (message: string) => ({
+  const refuse = (
+    message: string,
+    ...fields: ReturnType<typeof maskedField>[]
+  ) => ({
     refusals: [
       refusal(
         'LIVE_WINDOW_OPERATION',
         message,
+        ...fields,
         ...((name === 'export' || name === 'import') && rest[0] !== undefined
           ? [maskedField('path', rest[0])]
           : [])
@@ -934,7 +942,12 @@ export function parseLiveWindowRequest(
         )
       }
       const problem = check(value)
-      if (problem) return refuse(`${variable} ${problem}.`)
+      if (problem) {
+        return refuse(
+          `${variable} ${problem}.`,
+          maskedField(check.logForm === 'url' ? 'url' : 'setting', value)
+        )
+      }
       return {
         request: {
           operation,
@@ -978,7 +991,10 @@ export function parseLiveWindowRequest(
         try {
           parsed = JSON.parse(json)
         } catch {
-          return refuse('convex-run args are not valid JSON.')
+          return refuse(
+            'convex-run args are not valid JSON.',
+            maskedField('json', json)
+          )
         }
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
           return refuse('convex-run args must be a JSON object.')
@@ -1699,6 +1715,7 @@ export type LiveWindowLogEntry = {
   operation: string
   deployment?: string
   deploymentVerification?: DeploymentVerification
+  destinationCheck?: 'GIT_UNAVAILABLE'
   commit?: string
   windowEnd?: string
   codes?: string[]
@@ -1734,6 +1751,9 @@ export function formatLiveWindowLogLine(
     deployment: entry.deployment ?? null,
     ...(entry.deploymentVerification
       ? { deploymentVerification: entry.deploymentVerification }
+      : {}),
+    ...(entry.destinationCheck
+      ? { destinationCheck: entry.destinationCheck }
       : {}),
     commit: entry.commit ?? null,
     windowEnd: entry.windowEnd ?? null,

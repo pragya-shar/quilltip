@@ -60,12 +60,13 @@ import { NetworkGuardError } from './lib/network-guard'
 import {
   captureConvex,
   maskedField,
-  operatorBoundary,
+  checkOperatorInterrupt,
+  operatorAsyncBoundary,
   operatorError,
   operatorRefusal,
   reportConvex,
   reportOperatorRefusal,
-  reportUnexpectedOperatorFailure,
+  runOperatorExecutable,
   summarizeConvex,
   type CapturedCommand,
   type DeploymentVerification,
@@ -77,10 +78,13 @@ import {
   runWithPrivateArchive,
   runWithPrivateResult,
   samePrivateDestination,
+  reportPrivateArtifact,
+  reportPrivateGitCheck,
   type PrivateArtifact,
 } from './lib/live-private-output'
 
 type EnvLike = Record<string, string | undefined>
+type BuiltTree = { tree: string }
 
 export type LiveWindowDeps = {
   facts: () => LiveWindowFacts
@@ -88,9 +92,12 @@ export type LiveWindowDeps = {
    * Build the run's code from the approved commit (export, check, install).
    * Throws NetworkGuardError when it cannot. Returns the checked tree id.
    */
-  build: (decision: LiveWindowDecision) => { tree: string }
+  build: (decision: LiveWindowDecision) => BuiltTree | Promise<BuiltTree>
   /** Run the Convex CLI in the build, capturing both streams. */
-  spawn: (convexArgs: string[]) => CapturedCommand
+  spawn: (
+    convexArgs: string[],
+    signal?: AbortSignal
+  ) => CapturedCommand | Promise<CapturedCommand>
   /** Remove the build. */
   close: () => void
   /** Append one log line; throws NetworkGuardError when it cannot. */
@@ -110,12 +117,13 @@ export type LiveWindowDeps = {
   }) => LiveLock
 }
 
-function defaultDeps(env: EnvLike): LiveWindowDeps {
+function defaultDeps(env: EnvLike, signal?: AbortSignal): LiveWindowDeps {
   let build: WindowBuild | null = null
   return {
     facts: () => readLiveWindowFacts(env),
-    build: (decision) => {
-      build = prepareWindowBuild({
+    build: async (decision) => {
+      build = await prepareWindowBuild({
+        signal,
         commit: decision.approval.commit,
         repoRoot: readLiveWindowFacts(env).checkoutRoot,
         deployKey: env.CONVEX_DEPLOY_KEY?.trim() ?? '',
@@ -126,12 +134,13 @@ function defaultDeps(env: EnvLike): LiveWindowDeps {
       })
       return { tree: build.tree }
     },
-    spawn: (convexArgs) => {
+    spawn: (convexArgs, signal) => {
       if (!build)
         return { status: null, stdout: '', stderr: '', captureFailed: true }
       return captureConvex(
         build.command(convexArgs),
-        convexArgs[0] === 'export'
+        convexArgs[0] === 'export',
+        signal
       )
     },
     close: () => {
@@ -157,7 +166,7 @@ const USAGE = `Usage:
   bun scripts/live-window.ts run [--take-over-lock] <operation> <args>...
 
 ${LIVE_WINDOW_APPROVAL_ENV} format: ${LIVE_WINDOW_FORMAT}
-Set ${LIVE_PRIVATE_OUTPUT_ENV} to a new private output file for continuations and reconciliation results.`
+Set ${LIVE_PRIVATE_OUTPUT_ENV} to a new private output file for continuations, reconciliation results, and indexer backfill.`
 
 function approvalFields(env: EnvLike): Partial<LiveWindowLogEntry> {
   const parsed = parseLiveWindowApproval(env[LIVE_WINDOW_APPROVAL_ENV])
@@ -207,6 +216,9 @@ function decide(
   try {
     const decision = evaluateLiveWindow(args, env, facts, {
       sha256: deps.sha256,
+      // The private destination check gives leftover staging precedence over
+      // an existing export name. Imports keep their existing file check.
+      ...(args?.[0] === 'export' ? { exists: () => false } : {}),
     })
     const request = decision.request
     const destination =
@@ -259,18 +271,20 @@ function log(
 export function runLiveWindowCli(
   argv: string[],
   env: EnvLike = process.env,
-  deps?: LiveWindowDeps
-): number {
-  return operatorBoundary('LIVE_WINDOW_OPERATION', () =>
-    executeWindow(argv, env, deps ?? defaultDeps(env))
+  deps?: LiveWindowDeps,
+  signal?: AbortSignal
+): Promise<number> {
+  return operatorAsyncBoundary('LIVE_WINDOW_OPERATION', () =>
+    executeWindow(argv, env, deps ?? defaultDeps(env, signal), signal)
   )
 }
 
-function executeWindow(
+async function executeWindow(
   argv: string[],
   env: EnvLike,
-  deps: LiveWindowDeps
-): number {
+  deps: LiveWindowDeps,
+  signal?: AbortSignal
+): Promise<number> {
   const [command, ...rest] = argv
   // `run --take-over-lock …`: take over a lock held from another host.
   const takeOver = command === 'run' && rest[0] === TAKE_OVER_LOCK_FLAG
@@ -278,9 +292,14 @@ function executeWindow(
   if (command === 'check') {
     const result = decide(args.length > 0 ? args : null, env, deps)
     if (!result) return 1
+    const destinationFields = reportPrivateGitCheck(result.destination)
     const { decision, facts } = result
     if (
-      !log(deps, { event: 'check', ...decisionFields(decision) }, facts.now)
+      !log(
+        deps,
+        { event: 'check', ...decisionFields(decision), ...destinationFields },
+        facts.now
+      )
     ) {
       return 1
     }
@@ -304,13 +323,18 @@ function executeWindow(
 
   const result = decide(args, env, deps)
   if (!result) return 1
+  const destinationFields = reportPrivateGitCheck(result.destination)
   const { decision, facts } = result
   const request = decision.request
   if (!request) return 1
 
   if (!request.convexArgs) {
     if (
-      !log(deps, { event: 'allowed', ...decisionFields(decision) }, facts.now)
+      !log(
+        deps,
+        { event: 'allowed', ...decisionFields(decision), ...destinationFields },
+        facts.now
+      )
     ) {
       return 1
     }
@@ -331,12 +355,23 @@ function executeWindow(
   if (!lock) return 1
   try {
     if (
-      !log(deps, { event: 'allowed', ...decisionFields(decision) }, facts.now)
+      !log(
+        deps,
+        { event: 'allowed', ...decisionFields(decision), ...destinationFields },
+        facts.now
+      )
     ) {
       return 1
     }
     console.warn(liveWindowWarning(decision, facts.now))
-    return runInBuild(args, env, decision, deps, result.destination)
+    return await runInBuild(
+      args,
+      env,
+      decision,
+      deps,
+      result.destination,
+      signal
+    )
   } finally {
     try {
       deps.close()
@@ -391,18 +426,20 @@ function takeLock(
  * Build the run's code from the approved commit, check the window again (the
  * build takes time), and run the operation there.
  */
-function runInBuild(
+async function runInBuild(
   args: string[],
   env: EnvLike,
   decision: LiveWindowDecision,
   deps: LiveWindowDeps,
-  originalDestination: ReturnType<typeof privateFunctionDestination>
-): number {
+  originalDestination: ReturnType<typeof privateFunctionDestination>,
+  signal?: AbortSignal
+): Promise<number> {
   const request = decision.request
   if (!request?.convexArgs) return 1
   let tree: string
   try {
-    tree = deps.build(decision).tree
+    tree = (await deps.build(decision)).tree
+    await checkOperatorInterrupt(signal)
   } catch (error) {
     if (!(error instanceof NetworkGuardError)) throw error
     const refusal = reportOperatorRefusal(error)
@@ -432,7 +469,8 @@ function runInBuild(
   if (!checked) return 1
 
   if (request.operation === 'deploy') {
-    const dryRun = deps.spawn(['deploy', '--dry-run'])
+    const dryRun = await deps.spawn(['deploy', '--dry-run'], signal)
+    await checkOperatorInterrupt(signal)
     const targets = convexUrlsInOutput(`${dryRun.stdout}${dryRun.stderr}`)
     const deployment = decision.approval.deployment
     const summary = summarizeConvex(dryRun, undefined, true)
@@ -494,22 +532,28 @@ function runInBuild(
   }
 
   if (request.operation === 'import') {
-    return runImport(decision, deps)
+    return runImport(decision, deps, signal)
   }
 
   const convexArgs = request.convexArgs
-  let run: ReturnType<typeof runWithPrivateResult>
+  let run: Awaited<ReturnType<typeof runWithPrivateResult>>
   try {
     const destination = samePrivateDestination(
       originalDestination,
       checked.destination
     )
     if (request.operation === 'export' && destination) {
-      run = runWithPrivateArchive(destination, (staged) =>
-        deps.spawn([...convexArgs.slice(0, -1), staged])
+      run = await runWithPrivateArchive(
+        destination,
+        (staged) => deps.spawn([...convexArgs.slice(0, -1), staged], signal),
+        { signal, reportReady: reportPrivateArtifact }
       )
     } else {
-      run = runWithPrivateResult(destination, () => deps.spawn(convexArgs))
+      run = await runWithPrivateResult(
+        destination,
+        () => deps.spawn(convexArgs, signal),
+        { signal, reportReady: reportPrivateArtifact }
+      )
     }
   } catch (error) {
     if (!(error instanceof NetworkGuardError)) throw error
@@ -593,7 +637,11 @@ function finishCommand(
  * the copy still has the approved SHA-256. The original can change after the
  * check; the copy cannot.
  */
-function runImport(decision: LiveWindowDecision, deps: LiveWindowDeps): number {
+async function runImport(
+  decision: LiveWindowDecision,
+  deps: LiveWindowDeps,
+  signal?: AbortSignal
+): Promise<number> {
   const request = decision.request
   const expected = request?.sha256
   if (!request?.file || !expected) return 1
@@ -640,21 +688,22 @@ function runImport(decision: LiveWindowDecision, deps: LiveWindowDeps): number {
       )
       return 1
     }
-    const run = deps.spawn(['import', '--replace-all', '-y', staged.path])
+    await checkOperatorInterrupt(signal)
+    const run = await deps.spawn(
+      ['import', '--replace-all', '-y', staged.path],
+      signal
+    )
     return finishCommand(decision, deps, run)
   } finally {
     staged.cleanup()
   }
 }
 
-function main() {
-  try {
-    const scriptPath = process.argv[1] ? path.resolve(process.argv[1]) : ''
-    if (scriptPath !== fileURLToPath(import.meta.url)) return
-    process.exitCode = runLiveWindowCli(process.argv.slice(2))
-  } catch {
-    reportUnexpectedOperatorFailure()
-    process.exitCode = 1
-  }
+const scriptPath = process.argv[1] ? path.resolve(process.argv[1]) : ''
+if (scriptPath === fileURLToPath(import.meta.url)) {
+  void runOperatorExecutable((signal) =>
+    runLiveWindowCli(process.argv.slice(2), process.env, undefined, signal)
+  ).then((code) => {
+    process.exitCode = code
+  })
 }
-main()

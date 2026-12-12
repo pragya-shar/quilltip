@@ -1,9 +1,9 @@
-import { spawnSync } from 'child_process'
+import { spawn } from 'child_process'
+import { setImmediate } from 'timers/promises'
 import { stripVTControlCharacters } from 'util'
 import {
   NetworkGuardError,
   assertTestnetOnly,
-  collectNetworkGuardRefusals,
   type NetworkGuardInput,
   type NetworkGuardRefusal,
 } from '../../convex/lib/networkGuard'
@@ -18,7 +18,10 @@ type PrivateClass =
   | 'url'
   | 'setting'
   | 'diagnostic'
-export type RefusalField = { class: PrivateClass; length: number }
+  | 'json'
+export type RefusalField =
+  | { class: PrivateClass; length: number }
+  | { class: 'staging-directory'; count: number }
 export type RefusalDetails = {
   code: RefusalCode
   fields: RefusalField[]
@@ -136,17 +139,32 @@ export function checkOperatorNetwork(
       maskedTarget('CONVEX_DEPLOYMENT_TOKEN', input.convexDeploymentToken),
     input.liveBackendApproval &&
       maskedField('deployment', input.liveBackendApproval),
-    input.optIn && maskedField('setting', input.optIn),
+    ...[
+      ...(input.stellarNetworks ?? []),
+      input.networkPassphrase,
+      ...(input.networkPassphrases ?? []),
+      input.extraAllowedDeployments,
+      input.extraProductionDeployments,
+      input.optIn,
+    ].map((value) =>
+      typeof value === 'string' ? maskedField('setting', value) : undefined
+    ),
   ]
   const fields = targets.filter(
     (item): item is RefusalField => !!item && typeof item !== 'string'
   )
-  const refusals = collectNetworkGuardRefusals(input).map(({ code }) =>
-    operatorRefusal(code, 'The network configuration was refused.', ...fields)
-  )
-  if (refusals.length || extras.length)
+  let result
+  try {
+    result = assertTestnetOnly(input)
+  } catch (error) {
+    if (!(error instanceof NetworkGuardError)) throw error
+    const refusals = error.refusals.map(({ code }) =>
+      operatorRefusal(code, 'The network configuration was refused.', ...fields)
+    )
     throw operatorError([...refusals, ...extras])
-  return assertTestnetOnly(input)
+  }
+  if (extras.length) throw operatorError(extras)
+  return result
 }
 
 export function formatOperatorRefusal(error: NetworkGuardError) {
@@ -179,47 +197,156 @@ export type CapturedCommand = {
 // Give large exports and validation work the maximum live-window duration.
 const CHILD_TIMEOUT_MS = 4 * 60 * 60 * 1000
 
-/** Convex's export creates the supplied file exclusively with this inherited mask. */
-export function captureConvex(
-  command: {
-    file: string
-    args: string[]
-    cwd: string
-    env: Record<string, string>
-  },
-  privateArchive: boolean
-): CapturedCommand {
-  return operatorBoundary('LIVE_WINDOW_OPERATION', () =>
-    spawnCaptured(command, privateArchive)
-  )
+class OperatorInterrupted extends Error {
+  constructor(readonly signal: 'SIGINT' | 'SIGTERM') {
+    super('The live command was interrupted.')
+  }
 }
 
-function spawnCaptured(
-  command: Parameters<typeof captureConvex>[0],
-  privateArchive: boolean
-): CapturedCommand {
-  const originalMask = privateArchive ? process.umask(0o077) : null
+export async function operatorAsyncBoundary<T>(
+  code: RefusalCode,
+  run: () => Promise<T>
+): Promise<T> {
   try {
-    const result = spawnSync(command.file, command.args, {
-      cwd: command.cwd,
-      env: command.env as NodeJS.ProcessEnv,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-      timeout: CHILD_TIMEOUT_MS,
-      killSignal: 'SIGKILL',
-    })
-    const error = result.error as NodeJS.ErrnoException | undefined
-    return {
-      status: result.status,
-      stdout: result.stdout ?? '',
-      stderr: result.stderr ?? '',
-      captureFailed: Boolean(error),
-      ...(error?.code === 'ETIMEDOUT' ? { timedOut: true } : {}),
-    }
-  } finally {
-    if (originalMask !== null) process.umask(originalMask)
+    return await run()
+  } catch (error) {
+    if (error instanceof OperatorInterrupted) throw error
+    throw operatorFailure(code, error)
   }
+}
+
+/** Give the wrapper a chance to handle a signal after a local synchronous step. */
+export async function checkOperatorInterrupt(signal?: AbortSignal) {
+  if (!signal) return
+  await setImmediate()
+  signal.throwIfAborted()
+}
+
+export async function runOperatorExecutable(
+  run: (signal: AbortSignal) => Promise<number>
+): Promise<number> {
+  const controller = new AbortController()
+  const interrupt = (signal: 'SIGINT' | 'SIGTERM') => {
+    controller.abort(new OperatorInterrupted(signal))
+  }
+  const onInt = () => interrupt('SIGINT')
+  const onTerm = () => interrupt('SIGTERM')
+  process.on('SIGINT', onInt)
+  process.on('SIGTERM', onTerm)
+  try {
+    const code = await run(controller.signal)
+    controller.signal.throwIfAborted()
+    return code
+  } catch {
+    const interruption = controller.signal.reason
+    if (interruption instanceof OperatorInterrupted) {
+      console.error(
+        JSON.stringify({
+          errorClass: 'OPERATOR_INTERRUPTED',
+          signal: interruption.signal,
+        })
+      )
+      return interruption.signal === 'SIGINT' ? 130 : 143
+    }
+    reportUnexpectedOperatorFailure()
+    return 1
+  } finally {
+    process.off('SIGINT', onInt)
+    process.off('SIGTERM', onTerm)
+  }
+}
+
+type OperatorCommand = {
+  file: string
+  args: string[]
+  cwd: string
+  env: Record<string, string>
+}
+
+/** Convex's export creates the supplied file exclusively with this inherited mask. */
+export function captureConvex(
+  command: OperatorCommand,
+  privateArchive: boolean,
+  signal?: AbortSignal
+): Promise<CapturedCommand> {
+  return operatorAsyncBoundary('LIVE_WINDOW_OPERATION', () => {
+    const originalMask = privateArchive ? process.umask(0o077) : null
+    try {
+      return captureOperatorChild(command, { signal })
+    } finally {
+      if (originalMask !== null) process.umask(originalMask)
+    }
+  })
+}
+
+/** Internal child runner. The executables and evaluator entry points review diagnostics. */
+export function captureOperatorChild(
+  command: OperatorCommand,
+  options: {
+    signal?: AbortSignal
+    timeoutMs?: number | null
+    descriptors?: number[]
+    maxBuffer?: number
+  } = {}
+): Promise<CapturedCommand> {
+  const {
+    signal,
+    timeoutMs = CHILD_TIMEOUT_MS,
+    descriptors = [],
+    maxBuffer = 64 * 1024 * 1024,
+  } = options
+  signal?.throwIfAborted()
+  const child = spawn(command.file, command.args, {
+    cwd: command.cwd,
+    env: command.env as NodeJS.ProcessEnv,
+    stdio: ['ignore', 'pipe', 'pipe', ...descriptors],
+  })
+  return new Promise<CapturedCommand>((resolve) => {
+    let timedOut = false
+    let captureFailed = false
+    const stop = () => {
+      child.kill('SIGKILL')
+    }
+    const fail = () => {
+      if (captureFailed) return
+      captureFailed = true
+      stop()
+    }
+    const timeout =
+      timeoutMs === null
+        ? undefined
+        : setTimeout(() => {
+            timedOut = true
+            fail()
+          }, timeoutMs)
+    signal?.addEventListener('abort', stop, { once: true })
+    const streams = [child.stdout, child.stderr].map((stream) => {
+      const chunks: Buffer[] = []
+      let bytes = 0
+      stream?.on('data', (chunk: Buffer) => {
+        bytes += chunk.length
+        if (bytes <= maxBuffer) chunks.push(chunk)
+        else fail()
+      })
+      stream?.on('error', fail)
+      return chunks
+    })
+    child.once('error', fail)
+    child.once('close', (status) => {
+      clearTimeout(timeout)
+      signal?.removeEventListener('abort', stop)
+      resolve({
+        status,
+        stdout: Buffer.concat(streams[0]!).toString('utf8'),
+        stderr: Buffer.concat(streams[1]!).toString('utf8'),
+        captureFailed,
+        ...(timedOut ? { timedOut } : {}),
+      })
+    })
+  }).then((result) => {
+    signal?.throwIfAborted()
+    return result
+  })
 }
 
 // Numbers only from named fields of known function results. A value with

@@ -32,7 +32,10 @@ import path from 'path'
 
 import type { NetworkGuardError } from '../../convex/lib/networkGuard'
 import {
+  captureOperatorChild,
+  checkOperatorInterrupt,
   maskedField,
+  operatorAsyncBoundary,
   operatorBoundary,
   operatorError,
   operatorFailure,
@@ -244,6 +247,7 @@ export type ExportResult = {
 }
 
 /**
+ * Internal helper. Wrapper diagnostics are reviewed at the executables and evaluator entry points.
  * Writes the approved commit's tree into `dest` (which must be empty), from
  * objects whose ids are checked against their bytes. Only regular files and
  * folders: a symbolic link, a submodule or an unknown mode is refused, as is
@@ -472,12 +476,13 @@ export type BuildOptions = {
   root?: string
   read?: ObjectReader
   node?: string | null
+  signal?: AbortSignal
   /** Runs the install; returns its exit status. */
   install?: (
     bun: string,
     dir: string,
     env: Record<string, string>
-  ) => number | null
+  ) => number | null | Promise<number | null>
   log?: (line: string) => void
 }
 
@@ -488,30 +493,19 @@ export const INSTALL_ARGS: readonly string[] = [
   '--ignore-scripts',
 ]
 
-function defaultInstall(
-  bun: string,
-  dir: string,
-  env: Record<string, string>
-): number | null {
-  return spawnSync(bun, [...INSTALL_ARGS], {
-    cwd: dir,
-    env: env as NodeJS.ProcessEnv,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    maxBuffer: 64 * 1024 * 1024,
-  }).status
-}
-
 /**
  * Exports the approved commit into a new private folder, checks it, installs
  * its dependencies and returns how to run the Convex CLI there. Throws
  * NetworkGuardError (`LIVE_WINDOW_BUILD`) when any step fails; nothing is
  * left behind then.
  */
-export function prepareWindowBuild(options: BuildOptions): WindowBuild {
-  return operatorBoundary('LIVE_WINDOW_BUILD', () => buildWindow(options))
+export function prepareWindowBuild(
+  options: BuildOptions
+): Promise<WindowBuild> {
+  return operatorAsyncBoundary('LIVE_WINDOW_BUILD', () => buildWindow(options))
 }
 
-function buildWindow(options: BuildOptions): WindowBuild {
+async function buildWindow(options: BuildOptions): Promise<WindowBuild> {
   const log = options.log ?? ((line: string) => console.log(line))
   if (!options.bunVersion) {
     throw buildError('Run the window tool with Bun.')
@@ -580,12 +574,22 @@ function buildWindow(options: BuildOptions): WindowBuild {
     }
 
     log('Installing dependencies from the lockfile (frozen, no scripts)…')
-    const install = options.install ?? defaultInstall
-    const status = install(
-      bunPath,
-      dir,
-      installEnv(bunPath, { home, tmp, cache })
-    )
+    const install = options.install
+    const envForInstall = installEnv(bunPath, { home, tmp, cache })
+    await checkOperatorInterrupt(options.signal)
+    const status = install
+      ? await install(bunPath, dir, envForInstall)
+      : (
+          await captureOperatorChild(
+            {
+              file: bunPath,
+              args: [...INSTALL_ARGS],
+              cwd: dir,
+              env: envForInstall,
+            },
+            { signal: options.signal, timeoutMs: null }
+          )
+        ).status
     if (status !== 0) {
       throw buildError(`bun install --frozen-lockfile failed (exit ${status}).`)
     }
@@ -622,6 +626,7 @@ function buildWindow(options: BuildOptions): WindowBuild {
     }
   } catch (error) {
     cleanup()
+    options.signal?.throwIfAborted()
     throw operatorFailure('LIVE_WINDOW_BUILD', error)
   }
 }

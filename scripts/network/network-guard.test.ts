@@ -2355,7 +2355,7 @@ function testLock(
 describe('window CLI', () => {
   afterEach(() => vi.restoreAllMocks())
 
-  function cli(
+  async function cli(
     argv: string[],
     options: {
       env?: Record<string, string | undefined>
@@ -2380,7 +2380,7 @@ describe('window CLI', () => {
         out.push(args.map(String).join(' '))
       })
     }
-    const code = runLiveWindowCli(
+    const code = await runLiveWindowCli(
       argv,
       { ...WINDOW_ENV, ...options.env },
       {
@@ -2429,22 +2429,22 @@ describe('window CLI', () => {
     return { code, spawned, logged, built, locked, out: out.join('\n') }
   }
 
-  it('takes the run lock before the build and releases it after, also on failure', () => {
-    const ok = cli(['run', 'env-set', 'CHAIN_V2_ENABLED', 'true'])
+  it('takes the run lock before the build and releases it after, also on failure', async () => {
+    const ok = await cli(['run', 'env-set', 'CHAIN_V2_ENABLED', 'true'])
     expect(ok.code).toBe(0)
     expect(ok.locked).toEqual([
       `lock ${LIVE} env-set CHAIN_V2_ENABLED <boolean length=4>`,
       'release',
     ])
-    const failed = cli(['run', 'deploy'], { buildFails: true })
+    const failed = await cli(['run', 'deploy'], { buildFails: true })
     expect(failed.locked).toEqual([`lock ${LIVE} deploy`, 'release'])
     // Dashboard steps and dry checks send nothing and take no lock.
-    expect(cli(['run', 'pause']).locked).toEqual([])
-    expect(cli(['check', 'deploy']).locked).toEqual([])
+    expect((await cli(['run', 'pause'])).locked).toEqual([])
+    expect((await cli(['check', 'deploy'])).locked).toEqual([])
   })
 
-  it('runs nothing while another live run holds the lock', () => {
-    const result = cli(['run', 'deploy'], { lock: 'busy' })
+  it('runs nothing while another live run holds the lock', async () => {
+    const result = await cli(['run', 'deploy'], { lock: 'busy' })
     expect(result.code).toBe(1)
     expect(result.built).toEqual([])
     expect(result.spawned).toEqual([])
@@ -2455,8 +2455,8 @@ describe('window CLI', () => {
     ])
   })
 
-  it('logs a takeover, and passes --take-over-lock on', () => {
-    const result = cli(
+  it('logs a takeover, and passes --take-over-lock on', async () => {
+    const result = await cli(
       ['run', '--take-over-lock', 'env-set', 'CHAIN_V2_ENABLED', 'true'],
       { lock: 'takeover' }
     )
@@ -2468,11 +2468,11 @@ describe('window CLI', () => {
     expect(takeover?.replaced).toBe('<lock-holder>')
     expect(result.spawned).toEqual([['env', 'set', 'CHAIN_V2_ENABLED', 'true']])
     // The flag is only read right after `run`.
-    expect(cli(['run', 'deploy', '--take-over-lock']).code).toBe(1)
+    expect((await cli(['run', 'deploy', '--take-over-lock'])).code).toBe(1)
   })
 
-  it('builds once per run from the approved commit, and runs nothing when the build fails', () => {
-    const failed = cli(['run', 'deploy'], { buildFails: true })
+  it('builds once per run from the approved commit, and runs nothing when the build fails', async () => {
+    const failed = await cli(['run', 'deploy'], { buildFails: true })
     expect(failed.code).toBe(1)
     expect(failed.spawned).toEqual([])
     expect(failed.built).toEqual(['build', 'close'])
@@ -2483,12 +2483,50 @@ describe('window CLI', () => {
     expect(failed.out).toContain('Nothing was run.')
     // No build in dry mode or for a dashboard step.
     for (const argv of [['check'], ['check', 'deploy'], ['run', 'pause']]) {
-      expect(cli(argv).built).toEqual([])
+      expect((await cli(argv)).built).toEqual([])
     }
   })
 
-  it('check is a dry mode: no Convex call, one log line', () => {
-    const result = cli(['check'])
+  it('reports an invalid passphrase setting by class and length', async () => {
+    const value = 'private rejected passphrase'
+    const result = await cli(['run', 'env-set', 'NETWORK_PASSPHRASE', value])
+    expect(result.code).toBe(1)
+    expect(result.spawned).toEqual([])
+    expect(result.logged.at(-1)?.refusals).toEqual([
+      {
+        code: 'LIVE_WINDOW_OPERATION',
+        fields: [{ class: 'setting', length: value.length }],
+      },
+    ])
+    expect(result.out + JSON.stringify(result.logged)).not.toContain(value)
+  })
+
+  it('reports the length of malformed request JSON without its text', async () => {
+    const json = '{ "private-field"'
+    const result = await cli([
+      'run',
+      'convex-run',
+      'chain/config:refreshChainConfig',
+      json,
+    ])
+    expect(result.code).toBe(1)
+    expect(result.spawned).toEqual([])
+    expect(result.logged.at(-1)?.refusals).toEqual([
+      {
+        code: 'LIVE_WINDOW_OPERATION',
+        fields: [{ class: 'json', length: json.length }],
+      },
+    ])
+    expect(result.out).toContain(
+      JSON.stringify({ class: 'json', length: json.length })
+    )
+    expect(result.out + JSON.stringify(result.logged)).not.toContain(
+      'private-field'
+    )
+  })
+
+  it('check is a dry mode: no Convex call, one log line', async () => {
+    const result = await cli(['check'])
     expect(result.code).toBe(0)
     expect(result.spawned).toEqual([])
     expect(result.out).toContain('Dry mode')
@@ -2504,13 +2542,17 @@ describe('window CLI', () => {
     ])
   })
 
-  it('check evaluates one operation', () => {
-    expect(cli(['check', 'env-set', 'CHAIN_V2_ENABLED', 'true']).code).toBe(0)
-    expect(cli(['check', 'env-set', 'TAB_SETTLER_SECRET', 'x']).code).toBe(1)
+  it('check evaluates one operation', async () => {
+    expect(
+      (await cli(['check', 'env-set', 'CHAIN_V2_ENABLED', 'true'])).code
+    ).toBe(0)
+    expect(
+      (await cli(['check', 'env-set', 'TAB_SETTLER_SECRET', 'x'])).code
+    ).toBe(1)
   })
 
-  it('run prints the warning, logs, and runs the built command', () => {
-    const result = cli(['run', 'env-set', 'CHAIN_V2_ENABLED', 'true'])
+  it('run prints the warning, logs, and runs the built command', async () => {
+    const result = await cli(['run', 'env-set', 'CHAIN_V2_ENABLED', 'true'])
     expect(result.code).toBe(0)
     expect(result.spawned).toEqual([['env', 'set', 'CHAIN_V2_ENABLED', 'true']])
     for (const text of [
@@ -2533,8 +2575,8 @@ describe('window CLI', () => {
     expect(result.out).not.toContain('key-material')
   })
 
-  it('deploy pushes only after a dry run that names the approved deployment', () => {
-    expect(cli(['run', 'deploy']).spawned).toEqual([
+  it('deploy pushes only after a dry run that names the approved deployment', async () => {
+    expect((await cli(['run', 'deploy'])).spawned).toEqual([
       ['deploy', '--dry-run'],
       ['deploy'],
     ])
@@ -2543,7 +2585,7 @@ describe('window CLI', () => {
       `https://${LIVE}.convex.cloud https://${ALLOWED}.convex.cloud`,
       'no url',
     ]) {
-      const result = cli(['run', 'deploy'], { dryRunOutput: output })
+      const result = await cli(['run', 'deploy'], { dryRunOutput: output })
       expect(result.code).toBe(1)
       expect(result.spawned).toEqual([['deploy', '--dry-run']])
       expect(result.logged.at(-1)).toMatchObject({
@@ -2552,10 +2594,10 @@ describe('window CLI', () => {
     }
   })
 
-  it('uses the same env-set value class and length in terminal and log while forwarding the value', () => {
+  it('uses the same env-set value class and length in terminal and log while forwarding the value', async () => {
     const value = 'testnet-private-epoch'
     const label = `env-set CHAIN_EPOCH <epoch length=${value.length}>`
-    const result = cli(['run', 'env-set', 'CHAIN_EPOCH', value])
+    const result = await cli(['run', 'env-set', 'CHAIN_EPOCH', value])
     expect(result.code).toBe(0)
     expect(result.spawned).toEqual([['env', 'set', 'CHAIN_EPOCH', value]])
     expect(result.out).toContain(label)
@@ -2563,9 +2605,9 @@ describe('window CLI', () => {
     expect(result.out + JSON.stringify(result.logged)).not.toContain(value)
   })
 
-  it('checks the approved dry-run target in the captured stream without replaying it', () => {
+  it('checks the approved dry-run target in the captured stream without replaying it', async () => {
     const extra = 'private dry-run path'
-    const result = cli(['run', 'deploy'], {
+    const result = await cli(['run', 'deploy'], {
       capture: (args) => ({
         status: 0,
         stdout: extra + '\n',
@@ -2590,11 +2632,11 @@ describe('window CLI', () => {
     expect(result.out).toContain(JSON.stringify(summary))
   })
 
-  it('masks malformed credential references and approvals before logging them', () => {
+  it('masks malformed credential references and approvals before logging them', async () => {
     const unknownDeployment = 'private-deployment-name'
     const credential = 'private-key-kind:private-key-ref'
     const file = '/private/fixture-checkout/dirty-file.txt'
-    const result = cli(['run', 'deploy'], {
+    const result = await cli(['run', 'deploy'], {
       facts: { dirty: true, dirtyPaths: [file] },
       env: {
         [LIVE_WINDOW_APPROVAL_ENV]: WINDOW_ENV[
@@ -2623,8 +2665,8 @@ describe('window CLI', () => {
     }
   })
 
-  it('reports a reviewed error class and withheld stream counts for a failed child', () => {
-    const result = cli(['run', 'env-set', 'CHAIN_V2_ENABLED', 'true'], {
+  it('reports a reviewed error class and withheld stream counts for a failed child', async () => {
+    const result = await cli(['run', 'env-set', 'CHAIN_V2_ENABLED', 'true'], {
       capture: () => ({
         status: 7,
         stdout: 'private result\n',
@@ -2661,9 +2703,9 @@ describe('window CLI', () => {
     ],
   ])(
     'refuses a deploy requiring %s confirmation without printing child text',
-    (confirmationKind, warning, flag) => {
+    async (confirmationKind, warning, flag) => {
       const table = 'private_fixture_table'
-      const result = cli(['run', 'deploy'], {
+      const result = await cli(['run', 'deploy'], {
         capture: (args) =>
           args.includes('--dry-run')
             ? {
@@ -2696,8 +2738,8 @@ describe('window CLI', () => {
     }
   )
 
-  it('runs nothing when refused, and logs the refusal', () => {
-    const result = cli(['run', 'deploy'], { facts: { dirty: true } })
+  it('runs nothing when refused, and logs the refusal', async () => {
+    const result = await cli(['run', 'deploy'], { facts: { dirty: true } })
     expect(result.code).toBe(1)
     expect(result.spawned).toEqual([])
     expect(result.logged).toEqual([
@@ -2708,7 +2750,7 @@ describe('window CLI', () => {
     ])
   })
 
-  it('never logs or prints a refused value', () => {
+  it('never logs or prints a refused value', async () => {
     for (const argv of [
       ['run', 'env-set', 'TAB_SETTLER_SECRET', 'SSECRETVALUE'],
       ['run', 'env-set', 'CHAIN_V2_ENABLED', 'SSECRETVALUE'],
@@ -2716,24 +2758,24 @@ describe('window CLI', () => {
       ['run', 'SSECRETVALUE'],
       ['run', 'import', '/backups/SSECRETVALUE.zip'],
     ]) {
-      const result = cli(argv)
+      const result = await cli(argv)
       expect(result.code).toBe(1)
       expect(result.out).not.toContain('SSECRETVALUE')
       expect(JSON.stringify(result.logged)).not.toContain('SSECRETVALUE')
     }
-    expect(cli(['run', 'env-set', 'TAB_SETTLER_SECRET', 'x']).logged).toEqual([
-      expect.objectContaining({ operation: 'env-set <variable>' }),
-    ])
+    expect(
+      (await cli(['run', 'env-set', 'TAB_SETTLER_SECRET', 'x'])).logged
+    ).toEqual([expect.objectContaining({ operation: 'env-set <variable>' })])
   })
 
-  it('runs nothing when the log cannot be written', () => {
-    const result = cli(['run', 'deploy'], { logFails: true })
+  it('runs nothing when the log cannot be written', async () => {
+    const result = await cli(['run', 'deploy'], { logFails: true })
     expect(result.code).toBe(1)
     expect(result.spawned).toEqual([])
   })
 
-  it('records pause and resume without running a command', () => {
-    const result = cli(['run', 'pause'])
+  it('records pause and resume without running a command', async () => {
+    const result = await cli(['run', 'pause'])
     expect(result.code).toBe(0)
     expect(result.spawned).toEqual([])
     expect(result.logged.map((e) => e.event)).toEqual(['allowed', 'dashboard'])
@@ -2758,10 +2800,10 @@ describe('window CLI', () => {
       }
     })
 
-    it('imports a private copy of the approved archive and logs its digest', () => {
+    it('imports a private copy of the approved archive and logs its digest', async () => {
       const { rebuilt, digest } = archives()
       const seen: Array<{ file: string; digest: string }> = []
-      const result = cli(['run', 'import', rebuilt], {
+      const result = await cli(['run', 'import', rebuilt], {
         env: { [LIVE_WINDOW_RESTORE_ENV]: `${LIVE}@sha256:${digest}` },
         spawn: (args) => {
           const file = args[3] as string
@@ -2797,9 +2839,9 @@ describe('window CLI', () => {
       expect(result.out).not.toContain('restore.zip')
     })
 
-    it('refuses the stage 0 export in place of the reviewed restore file', () => {
+    it('refuses the stage 0 export in place of the reviewed restore file', async () => {
       const { stage0, digest } = archives()
-      const result = cli(['run', 'import', stage0], {
+      const result = await cli(['run', 'import', stage0], {
         env: { [LIVE_WINDOW_RESTORE_ENV]: `${LIVE}@sha256:${digest}` },
       })
       expect(result.code).toBe(1)
@@ -2813,9 +2855,9 @@ describe('window CLI', () => {
       ])
     })
 
-    it('imports nothing when the archive changes after the check', () => {
+    it('imports nothing when the archive changes after the check', async () => {
       const { dir, rebuilt, digest } = archives()
-      const result = cli(['run', 'import', rebuilt], {
+      const result = await cli(['run', 'import', rebuilt], {
         env: { [LIVE_WINDOW_RESTORE_ENV]: `${LIVE}@sha256:${digest}` },
         stage: () => {
           const copy = path.join(dir, 'swapped.zip')
@@ -2831,10 +2873,10 @@ describe('window CLI', () => {
       })
     })
 
-    it('logs the digest of a finished export', () => {
+    it('logs the digest of a finished export', async () => {
       const { dir } = archives()
       const target = path.join(dir, 'after-incident.zip')
-      const result = cli(['run', 'export', target], {
+      const result = await cli(['run', 'export', target], {
         spawn: (args) =>
           fs.writeFileSync(args[3] as string, 'PK export\n', {
             flag: 'wx',
@@ -2876,13 +2918,30 @@ describe('window CLI', () => {
       expect(result.out + JSON.stringify(result.logged)).not.toContain(target)
     })
 
-    it('rejects an export destination whose parent changed during the build', () => {
+    it('reports leftover staging even when a prior export already reached its final name', async () => {
+      const { dir } = archives()
+      const target = path.join(dir, 'snapshot.zip')
+      const stage = path.join(dir, '.quilltip-output-' + '0'.repeat(32))
+      fs.mkdirSync(stage, { mode: 0o700 })
+      fs.writeFileSync(target, 'existing archive')
+      const result = await cli(['run', 'export', target])
+      expect(result.code).toBe(1)
+      expect(result.built).toEqual([])
+      expect(result.spawned).toEqual([])
+      expect(result.logged.at(-1)?.refusals?.[0]?.fields).toEqual([
+        { class: 'staging-directory', count: 1 },
+      ])
+      expect(fs.readFileSync(target, 'utf8')).toBe('existing archive')
+      expect(result.out + JSON.stringify(result.logged)).not.toContain(stage)
+    })
+
+    it('rejects an export destination whose parent changed during the build', async () => {
       const { dir } = archives()
       const parent = path.join(dir, 'requested-parent')
       const moved = path.join(dir, 'previous-parent')
       fs.mkdirSync(parent, { mode: 0o700 })
       const target = path.join(parent, 'snapshot.zip')
-      const result = cli(['run', 'export', target], {
+      const result = await cli(['run', 'export', target], {
         onBuild: () => {
           fs.renameSync(parent, moved)
           fs.mkdirSync(parent, { mode: 0o700 })
@@ -2894,13 +2953,13 @@ describe('window CLI', () => {
       expect(fs.readdirSync(moved)).toEqual([])
     })
 
-    it('requires a destination for reconciliation and keeps its result private', () => {
+    it('requires a destination for reconciliation and keeps its result private', async () => {
       const { dir } = archives()
       const output = path.join(dir, 'result.json')
       const reader = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 14))
       const args = JSON.stringify({ reader, note: 'fixture note' })
       const argv = ['run', 'convex-run', 'chain/tabReconcile:runApply', args]
-      const refused = cli(argv)
+      const refused = await cli(argv)
       expect(refused.code).toBe(1)
       expect(refused.built).toEqual([])
       expect(refused.spawned).toEqual([])
@@ -2909,7 +2968,7 @@ describe('window CLI', () => {
         marksRead: 5,
         resume: { reader },
       })
-      const result = cli(argv, {
+      const result = await cli(argv, {
         env: { [LIVE_PRIVATE_OUTPUT_ENV]: output },
         capture: () => ({ status: 0, stdout, stderr: reader + '\n' }),
       })
@@ -2923,19 +2982,19 @@ describe('window CLI', () => {
       expect(fs.statSync(output).mode & 0o777).toBe(0o600)
     })
 
-    it('requires a private destination for indexer backfill and keeps the fenced reader list there', () => {
+    it('requires a private destination for indexer backfill and keeps the fenced reader list there', async () => {
       const { dir } = archives()
       const output = path.join(dir, 'indexer-result.json')
       const args = '{"events":[{"id":"0001"}]}'
       const fn = 'chain/indexer:ingestBackfill'
       const argv = ['run', 'convex-run', fn, args]
-      const blocked = cli(argv)
+      const blocked = await cli(argv)
       expect(blocked.code).toBe(1)
       expect(blocked.built).toEqual([])
       expect(blocked.spawned).toEqual([])
       const reader = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 21))
       const stdout = JSON.stringify({ stored: 1, fenced: [reader] }) + '\n'
-      const result = cli(argv, {
+      const result = await cli(argv, {
         env: { [LIVE_PRIVATE_OUTPUT_ENV]: output },
         capture: () => ({ status: 0, stdout, stderr: reader }),
       })
@@ -2950,9 +3009,11 @@ describe('window CLI', () => {
     })
   })
 
-  it('shows usage for an unknown command', () => {
-    expect(cli(['deploy']).code).toBe(2)
-    expect(cli(['run']).code).toBe(2)
+  it('shows usage for an unknown command', async () => {
+    const result = await cli(['deploy'])
+    expect(result.code).toBe(2)
+    expect(result.out).toContain('indexer backfill')
+    expect((await cli(['run'])).code).toBe(2)
   })
 })
 
@@ -3321,13 +3382,13 @@ describe('window approval: review gaps', () => {
     }
   })
 
-  it('checks the window again after the build, before any Convex command', () => {
+  it('checks the window again after the build, before any Convex command', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const spawned: string[][] = []
     let calls = 0
-    const code = runLiveWindowCli(
+    const code = await runLiveWindowCli(
       ['run', 'env-set', 'CHAIN_V2_ENABLED', 'true'],
       WINDOW_ENV,
       {
@@ -3353,13 +3414,13 @@ describe('window approval: review gaps', () => {
     expect(spawned).toEqual([])
   })
 
-  it('checks the window again after the deploy dry run', () => {
+  it('checks the window again after the deploy dry run', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const spawned: string[][] = []
     let calls = 0
-    const code = runLiveWindowCli(['run', 'deploy'], WINDOW_ENV, {
+    const code = await runLiveWindowCli(['run', 'deploy'], WINDOW_ENV, {
       // Open for the first evaluation and after the build, ended after the
       // dry run.
       facts: () => ({

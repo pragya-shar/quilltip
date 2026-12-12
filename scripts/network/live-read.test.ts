@@ -784,7 +784,7 @@ describe('read-only CLI', () => {
       fs.rmSync(dir, { recursive: true, force: true })
   })
 
-  function cli(
+  async function cli(
     argv: string[],
     options: {
       env?: Record<string, string | undefined>
@@ -806,7 +806,7 @@ describe('read-only CLI', () => {
         out.push(args.map(String).join(' '))
       })
     }
-    const code = runLiveReadCli(
+    const code = await runLiveReadCli(
       argv,
       { ...READ_ENV, ...options.env },
       {
@@ -874,8 +874,27 @@ describe('read-only CLI', () => {
     return { code, spawned, built, locked, logged, out: out.join('\n') }
   }
 
-  it('check is a dry mode: no build, no Convex call, one log line', () => {
-    const result = cli(['check'])
+  it('reports the length of malformed request JSON without its text', async () => {
+    const json = '{ "private-field"'
+    const result = await cli(['run', 'chain/config:getChainConfig', json])
+    expect(result.code).toBe(1)
+    expect(result.spawned).toEqual([])
+    expect(result.logged.at(-1)?.refusals).toEqual([
+      {
+        code: 'LIVE_READ_OPERATION',
+        fields: [{ class: 'json', length: json.length }],
+      },
+    ])
+    expect(result.out).toContain(
+      JSON.stringify({ class: 'json', length: json.length })
+    )
+    expect(result.out + JSON.stringify(result.logged)).not.toContain(
+      'private-field'
+    )
+  })
+
+  it('check is a dry mode: no build, no Convex call, one log line', async () => {
+    const result = await cli(['check'])
     expect(result.code).toBe(0)
     expect(result.spawned).toEqual([])
     expect(result.built).toEqual([])
@@ -889,7 +908,7 @@ describe('read-only CLI', () => {
         commit: HEAD,
       },
     ])
-    const one = cli(['check', ...tabRun(`{"reader":"${READER}"}`)], {
+    const one = await cli(['check', ...tabRun(`{"reader":"${READER}"}`)], {
       env: { [LIVE_PRIVATE_OUTPUT_ENV]: privateFile() },
     })
     expect(one.code).toBe(0)
@@ -897,13 +916,13 @@ describe('read-only CLI', () => {
     expect(one.built).toEqual([])
   })
 
-  it('run builds from HEAD once and runs exactly the checked command', () => {
+  it('run builds from HEAD once and runs exactly the checked command', async () => {
     const file = privateFile()
     const stdout =
       JSON.stringify({ status: 'continuing', resume: RESUME, pairsRead: 3 }) +
       '\n'
     const stderr = 'private subprocess path: ' + file + '\n' + READER_2 + '\n'
-    const result = cli(['run', ...tabRun(`{ "reader": "${READER}" }`)], {
+    const result = await cli(['run', ...tabRun(`{ "reader": "${READER}" }`)], {
       env: { [LIVE_PRIVATE_OUTPUT_ENV]: file },
       capture: { status: 0, stdout, stderr },
     })
@@ -951,19 +970,19 @@ describe('read-only CLI', () => {
     expect(result.out).not.toContain('key-material')
   })
 
-  it('requires a private destination for account audits and continuations before making a call', () => {
+  it('requires a private destination for account audits and continuations before making a call', async () => {
     for (const args of [
       ['auth:planEmailKeys', '{"paginationOpts":{"numItems":5,"cursor":null}}'],
       tabRun(`{"reader":"${READER}"}`),
     ]) {
-      const result = cli(['run', ...args])
+      const result = await cli(['run', ...args])
       expect(result.code).toBe(1)
       expect(result.built).toEqual([])
       expect(result.spawned).toEqual([])
     }
   })
 
-  it('preserves the account audit result privately and forwards the canonical JSON', () => {
+  it('preserves the account audit result privately and forwards the canonical JSON', async () => {
     const file = privateFile()
     const json = '{"paginationOpts":{"numItems":5,"cursor":null}}'
     const stdout = JSON.stringify({
@@ -972,7 +991,7 @@ describe('read-only CLI', () => {
       ],
       continueCursor: 'private-next-page',
     })
-    const result = cli(['run', 'auth:planEmailKeys', json], {
+    const result = await cli(['run', 'auth:planEmailKeys', json], {
       env: { [LIVE_PRIVATE_OUTPUT_ENV]: file },
       capture: { status: 0, stdout, stderr: '' },
     })
@@ -986,9 +1005,9 @@ describe('read-only CLI', () => {
     )
   })
 
-  it('reports only the reviewed failure class for a failed private read', () => {
+  it('reports only the reviewed failure class for a failed private read', async () => {
     const file = privateFile()
-    const result = cli(['run', ...tabRun(`{"reader":"${READER}"}`)], {
+    const result = await cli(['run', ...tabRun(`{"reader":"${READER}"}`)], {
       env: { [LIVE_PRIVATE_OUTPUT_ENV]: file },
       capture: { status: 8, stdout: READER, stderr: 'private child failure\n' },
     })
@@ -1004,8 +1023,8 @@ describe('read-only CLI', () => {
     expect(fs.existsSync(file)).toBe(false)
   })
 
-  it('runs nothing when refused, and logs no argument value', () => {
-    const result = cli([
+  it('runs nothing when refused, and logs no argument value', async () => {
+    const result = await cli([
       'run',
       ...tabRun(`{"reader":"${READER}","apply":true,"note":"n"}`),
     ])
@@ -1019,11 +1038,11 @@ describe('read-only CLI', () => {
         codes: ['LIVE_READ_OPERATION'],
       },
     ])
-    const unknown = cli(['run', 'chain/tabReconcile:reconcile', '{}'])
+    const unknown = await cli(['run', 'chain/tabReconcile:reconcile', '{}'])
     expect(unknown.logged[0]?.operation).toBe('read <function>')
   })
 
-  it('projects unvalidated targets and bare references in thrown errors and run records', () => {
+  it('projects unvalidated targets and bare references in thrown errors and run records', async () => {
     const host = 'private fixture target'
     const key = 'private fixture key'
     const env = { ...READ_ENV, CONVEX_URL: host, CONVEX_DEPLOY_KEY: key }
@@ -1047,14 +1066,14 @@ describe('read-only CLI', () => {
         ])
       )
     }
-    const result = cli(['check'], { env })
+    const result = await cli(['check'], { env })
     expect(result.code).toBe(1)
     expect(result.out + JSON.stringify(result.logged)).not.toContain(host)
     expect(result.out + JSON.stringify(result.logged)).not.toContain(key)
   })
 
-  it('runs nothing when the build fails', () => {
-    const result = cli(['run', 'chain/config:getChainConfig'], {
+  it('runs nothing when the build fails', async () => {
+    const result = await cli(['run', 'chain/config:getChainConfig'], {
       buildFails: true,
     })
     expect(result.code).toBe(1)
@@ -1063,22 +1082,22 @@ describe('read-only CLI', () => {
     expect(result.out).toContain('Nothing was run.')
   })
 
-  it('runs nothing when HEAD or the checkout changes during the build', () => {
-    const moved = cli(['run', 'chain/config:getChainConfig'], {
+  it('runs nothing when HEAD or the checkout changes during the build', async () => {
+    const moved = await cli(['run', 'chain/config:getChainConfig'], {
       facts: (call) => (call >= 1 ? { head: 'b'.repeat(40) } : {}),
     })
     expect(moved.code).toBe(1)
     expect(moved.spawned).toEqual([])
     expect(moved.built).toEqual([`build ${HEAD}`, 'close'])
-    const dirty = cli(['run', 'chain/config:getChainConfig'], {
+    const dirty = await cli(['run', 'chain/config:getChainConfig'], {
       facts: (call) => (call >= 1 ? { dirty: true } : {}),
     })
     expect(dirty.code).toBe(1)
     expect(dirty.spawned).toEqual([])
   })
 
-  it('runs nothing when the log cannot be written', () => {
-    const result = cli(['run', 'chain/config:getChainConfig'], {
+  it('runs nothing when the log cannot be written', async () => {
+    const result = await cli(['run', 'chain/config:getChainConfig'], {
       logFails: true,
     })
     expect(result.code).toBe(1)
@@ -1088,8 +1107,8 @@ describe('read-only CLI', () => {
     expect(result.locked.at(-1)).toBe('release')
   })
 
-  it('takes the run lock before the build and releases it after', () => {
-    const result = cli(['run', ...tabRun(`{"reader":"${READER}"}`)], {
+  it('takes the run lock before the build and releases it after', async () => {
+    const result = await cli(['run', ...tabRun(`{"reader":"${READER}"}`)], {
       env: { [LIVE_PRIVATE_OUTPUT_ENV]: privateFile() },
     })
     expect(result.code).toBe(0)
@@ -1101,8 +1120,8 @@ describe('read-only CLI', () => {
     expect(result.locked.join(' ')).not.toContain(READER)
   })
 
-  it('runs nothing while another live run holds the lock', () => {
-    const result = cli(['run', 'chain/config:getChainConfig'], {
+  it('runs nothing while another live run holds the lock', async () => {
+    const result = await cli(['run', 'chain/config:getChainConfig'], {
       lock: 'busy',
     })
     expect(result.code).toBe(1)
@@ -1115,8 +1134,8 @@ describe('read-only CLI', () => {
     ])
   })
 
-  it('logs a takeover, and passes --take-over-lock on', () => {
-    const result = cli(
+  it('logs a takeover, and passes --take-over-lock on', async () => {
+    const result = await cli(
       ['run', '--take-over-lock', 'chain/config:getChainConfig'],
       { lock: 'takeover' }
     )
@@ -1129,10 +1148,10 @@ describe('read-only CLI', () => {
     expect(result.spawned).toHaveLength(1)
   })
 
-  it('prints usage for anything else', () => {
-    expect(cli([]).code).toBe(2)
-    expect(cli(['run']).code).toBe(2)
-    expect(cli(['exec', 'chain/config:getChainConfig']).code).toBe(2)
+  it('prints usage for anything else', async () => {
+    expect((await cli([])).code).toBe(2)
+    expect((await cli(['run'])).code).toBe(2)
+    expect((await cli(['exec', 'chain/config:getChainConfig'])).code).toBe(2)
   })
 })
 

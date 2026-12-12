@@ -731,13 +731,29 @@ development deploy key for that deployment. Mainnet is refused as always.
    results with continuations or reconciliation data, set `QUILLTIP_LIVE_OUTPUT`
    to a new file. The same variable can retain detailed results for other function
    calls, such as configuration reads and backfill progress. Use an absolute path
-   outside all Git checkouts, with no symlinks and a directory you own with mode
-   `0700`. Both tools use system Python 3 for descriptor-relative filesystem
-   operations. They stage each artifact in a private directory, then link the
-   finished file into place with mode `0600` without replacing an existing name.
-   The terminal and log show file metadata and whether the deployment was
-   locally approved or verified by a dry run. An environment setting shows
-   its name, value class and length.
+   outside all Git checkouts and bare repositories, with no symlinks and a
+   directory you own with mode `0700`. The tools check for Git ancestors and
+   ask system Git to classify the directory. `GIT_UNAVAILABLE` means the
+   ancestor check ran on its own.
+
+   Both tools use system Python 3 for descriptor-relative filesystem operations.
+   The terminal reports the digest of the staged file before the helper links
+   it into place with mode `0600`. The link refuses to replace an existing
+   name. The run log records the resulting file metadata and whether the
+   deployment was locally approved or verified by a dry run. An environment
+   setting shows its name, value class and length.
+
+   SIGINT and SIGTERM stop the active child and report `OPERATOR_INTERRUPTED`.
+   An interrupted run removes its staging and leaves no final artifact. If an
+   earlier run died before cleanup, the tool reports the number of leftover
+   staging directories in the destination parent. Confirm the previous run has
+   ended and remove those directories before retrying.
+
+   These rules prevent accidental disclosure through terminal output, logs,
+   errors, and shared or checkout destinations. They also protect against
+   mistaking a partial result for a completed file. Processes running as the
+   operator already have access to owner-only files and credentials. The
+   wrappers trust those processes to leave the operator's private files alone.
 
    The Convex child runs with stdin closed. Deploys that require confirmation
    for large-index deletion, large-index backfill, or discarding staged schema

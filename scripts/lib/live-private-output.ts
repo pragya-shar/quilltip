@@ -5,8 +5,10 @@ import path from 'path'
 import { fileURLToPath } from 'url'
 import type { NetworkGuardError } from '../../convex/lib/networkGuard'
 import {
+  captureOperatorChild,
+  checkOperatorInterrupt,
   maskedField,
-  operatorBoundary,
+  operatorAsyncBoundary,
   operatorError,
   operatorRefusal,
   type CapturedCommand,
@@ -39,6 +41,7 @@ type Destination = {
   file: string
   checkoutRoot: string
   parent: fs.Stats
+  gitCheck: 'checked' | 'GIT_UNAVAILABLE'
 }
 
 function outputError(file: string | undefined) {
@@ -84,7 +87,7 @@ function isGitDirectory(dir: string) {
   )
 }
 
-function parentOf(file: string, checkoutRoot: string): fs.Stats {
+function parentOf(file: string, checkoutRoot: string) {
   if (!path.isAbsolute(file) || path.resolve(file) !== file) {
     throw outputError(file)
   }
@@ -105,20 +108,91 @@ function parentOf(file: string, checkoutRoot: string): fs.Stats {
     }
     if (path.dirname(from) === from) break
   }
-  return parent
+  return { parent, gitCheck: checkGitDirectory(dir, file) }
+}
+
+function checkGitDirectory(dir: string, file: string): Destination['gitCheck'] {
+  const git = systemBinary('git')
+  if (!git) return 'GIT_UNAVAILABLE'
+  const result = spawnSync(
+    git,
+    ['rev-parse', '--is-inside-work-tree', '--is-bare-repository'],
+    {
+      cwd: dir,
+      // A fresh environment also removes GIT_DIR, GIT_WORK_TREE and discovery overrides.
+      env: {
+        LC_ALL: 'C',
+        NODE_ENV: 'production',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_DISCOVERY_ACROSS_FILESYSTEM: '1',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      timeout: 2000,
+      killSignal: 'SIGKILL',
+      maxBuffer: 16 * 1024,
+    }
+  )
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT')
+    return 'GIT_UNAVAILABLE'
+  if (
+    result.status === 0 &&
+    !result.error &&
+    result.stdout.trim() === 'false\nfalse'
+  )
+    return 'checked'
+  if (
+    result.status === 128 &&
+    !result.error &&
+    result.stderr.includes('not a git repository')
+  )
+    return 'checked'
+  throw outputError(file)
+}
+
+export function reportPrivateGitCheck(destination: Destination | null) {
+  if (destination?.gitCheck !== 'GIT_UNAVAILABLE') return {}
+  const fields = { destinationCheck: 'GIT_UNAVAILABLE' } as const
+  console.warn(JSON.stringify(fields))
+  return fields
+}
+
+const STAGE_PREFIX = '.quilltip-output-'
+const STAGE_PATTERN = /^\.quilltip-output-[a-f0-9]{32}$/
+
+function leftoverCount(dir: string) {
+  const uid = process.getuid?.()
+  return fs.readdirSync(dir).filter((name) => {
+    if (!STAGE_PATTERN.test(name)) return false
+    const entry = tryStat(path.join(dir, name))
+    return entry?.isDirectory() && entry.uid === uid
+  }).length
 }
 
 export function privateDestination(
   file: string,
   checkoutRoot: string
 ): Destination {
+  let checked
+  let count
   try {
-    const parent = parentOf(file, checkoutRoot)
-    if (tryStat(file)) throw outputError(file)
-    return { file, checkoutRoot, parent }
+    checked = parentOf(file, checkoutRoot)
+    count = leftoverCount(path.dirname(file))
+    if (!count && tryStat(file)) throw outputError(file)
   } catch {
     throw outputError(file)
   }
+  if (count) {
+    throw operatorError([
+      operatorRefusal(
+        'LIVE_WINDOW_OPERATION',
+        'Remove the leftover private staging directories before running again.',
+        { class: 'staging-directory', count }
+      ),
+    ])
+  }
+  return { file, checkoutRoot, ...checked }
 }
 
 export function privateFunctionDestination(
@@ -136,7 +210,7 @@ export function privateFunctionDestination(
 function verifyParent(destination: Destination, fd?: number) {
   const { file, checkoutRoot, parent } = destination
   if (
-    !identityMatches(parentOf(file, checkoutRoot), parent) ||
+    !identityMatches(parentOf(file, checkoutRoot).parent, parent) ||
     (fd !== undefined && !identityMatches(fs.fstatSync(fd), parent))
   ) {
     throw outputError(file)
@@ -158,22 +232,25 @@ export function samePrivateDestination(
 
 const REVIEWED_EXTENSIONS = new Set(['.zip', '.json', '.jsonl', '.txt'])
 
-function artifactOf(file: string, result: string): PrivateArtifact {
-  const { bytes, sha256 } = JSON.parse(result) as {
+function artifactOf(file: string, result: string) {
+  const { bytes, sha256, identity } = JSON.parse(result) as {
     bytes?: unknown
     sha256?: unknown
+    identity?: unknown
   }
   if (
     typeof bytes !== 'number' ||
     !Number.isSafeInteger(bytes) ||
     bytes < 0 ||
     typeof sha256 !== 'string' ||
-    !/^[a-f0-9]{64}$/.test(sha256)
+    !/^[a-f0-9]{64}$/.test(sha256) ||
+    typeof identity !== 'string' ||
+    !/^\d+:\d+$/.test(identity)
   )
     throw outputError(file)
   const basename = path.basename(file)
   const extension = path.extname(basename)
-  return {
+  const artifact = {
     extension: REVIEWED_EXTENSIONS.has(extension)
       ? extension
       : extension
@@ -182,7 +259,8 @@ function artifactOf(file: string, result: string): PrivateArtifact {
     basenameLength: basename.length,
     bytes,
     sha256,
-  }
+  } satisfies PrivateArtifact
+  return { artifact, identity }
 }
 
 type PrivateResult = {
@@ -198,65 +276,117 @@ const helperEnv: Record<string, string> = { LC_ALL: 'C' }
 const DIRECTORY_FLAGS =
   fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW
 
-function runPrivate(
+type PrivateRun = {
+  signal?: AbortSignal
+  reportReady?: (artifact: PrivateArtifact) => void | Promise<void>
+}
+
+export function reportPrivateArtifact(artifact: PrivateArtifact) {
+  return new Promise<void>((resolve, reject) => {
+    process.stdout.write(
+      JSON.stringify({ phase: 'private-output-ready', artifact }) + '\n',
+      (error) => (error ? reject(error) : resolve())
+    )
+  })
+}
+
+async function runPrivate(
   destination: Destination,
-  run: (stagedFile: string) => CapturedCommand,
-  source: 'archive' | 'stdout'
-): PrivateResult {
+  run: (stagedFile: string) => CapturedCommand | Promise<CapturedCommand>,
+  source: 'archive' | 'stdout',
+  { signal, reportReady }: PrivateRun
+): Promise<PrivateResult> {
   const { file } = destination
   const python = systemBinary('python3')
   if (!python) throw outputError(file)
   const parent = path.dirname(file)
-  const stage = `.quilltip-output-${randomBytes(16).toString('hex')}`
+  const stage = STAGE_PREFIX + randomBytes(16).toString('hex')
   const directory = path.join(parent, stage)
   const parentFd = fs.openSync(parent, DIRECTORY_FLAGS)
   let workFd: number | undefined
   let created = false
-  let published = false
-  const local = (action: string, input?: string) => {
-    const result = spawnSync(
-      python,
-      ['-I', '-S', helper, action, parent, stage, path.basename(file)],
-      {
-        cwd: '/',
-        env: helperEnv as NodeJS.ProcessEnv,
-        input,
-        stdio: [
-          input === undefined ? 'ignore' : 'pipe',
-          'pipe',
-          'pipe',
-          parentFd,
-          ...(workFd === undefined ? [] : [workFd]),
-        ],
-        encoding: 'utf8',
-        maxBuffer: 16 * 1024,
-      }
-    )
+  const commandFor = (action: string, identity?: string) => ({
+    file: python,
+    args: [
+      '-I',
+      '-S',
+      helper,
+      action,
+      parent,
+      stage,
+      path.basename(file),
+      ...(identity ? [identity] : []),
+    ],
+    cwd: '/',
+    env: helperEnv,
+  })
+  const descriptors = () => [
+    parentFd,
+    ...(workFd === undefined ? [] : [workFd]),
+  ]
+  const local = (
+    action: string,
+    options: { input?: string; identity?: string } = {}
+  ) => {
+    const { input, identity } = options
+    const { file: executable, args, cwd, env } = commandFor(action, identity)
+    const result = spawnSync(executable, args, {
+      cwd,
+      env: env as NodeJS.ProcessEnv,
+      input,
+      stdio: [
+        input === undefined ? 'ignore' : 'pipe',
+        'pipe',
+        'pipe',
+        ...descriptors(),
+      ],
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024,
+    })
     if (result.status !== 0 || result.error) throw outputError(file)
-    return result.stdout
   }
   try {
     verifyParent(destination, parentFd)
-    local('create')
     created = true
+    local('create')
     workFd = fs.openSync(directory, DIRECTORY_FLAGS)
     local('check')
-    const command = run(path.join(directory, 'result.zip'))
+    await checkOperatorInterrupt(signal)
+    const command = await run(path.join(directory, 'result.zip'))
+    await checkOperatorInterrupt(signal)
     if (command.status !== 0 || command.captureFailed) return { command }
+    let candidate: ReturnType<typeof artifactOf> | undefined
+    let publishing = false
     try {
       verifyParent(destination, parentFd)
-      if (source === 'stdout') local('write', command.stdout)
-      const result = local('publish')
-      published = true
-      const artifact = artifactOf(file, result)
-      return { command, artifact }
+      if (source === 'stdout') local('write', { input: command.stdout })
+      const inspected = await captureOperatorChild(commandFor('inspect'), {
+        signal,
+        descriptors: descriptors(),
+        maxBuffer: 16 * 1024,
+      })
+      if (inspected.status !== 0 || inspected.captureFailed)
+        throw outputError(file)
+      candidate = artifactOf(file, inspected.stdout)
+      await reportReady?.(candidate.artifact)
+      await checkOperatorInterrupt(signal)
+      // The exclusive link is the publication step. The digest is already reported.
+      publishing = true
+      local('publish', { identity: candidate.identity })
+      await checkOperatorInterrupt(signal)
+      local('cleanup')
+      created = false
+      await checkOperatorInterrupt(signal)
+      return { command, artifact: candidate.artifact }
     } catch {
+      if (publishing && candidate)
+        local('rollback', { identity: candidate.identity })
+      signal?.throwIfAborted()
       return { command, outputError: outputError(file) }
     }
   } finally {
     try {
-      if (created && !published)
-        local(workFd === undefined ? 'remove-empty' : 'cleanup')
+      if (created) local(workFd === undefined ? 'remove-empty' : 'cleanup')
     } finally {
       try {
         if (workFd !== undefined) fs.closeSync(workFd)
@@ -269,21 +399,23 @@ function runPrivate(
 
 export function runWithPrivateArchive(
   destination: Destination,
-  run: (file: string) => CapturedCommand
+  run: (file: string) => CapturedCommand | Promise<CapturedCommand>,
+  options: PrivateRun = {}
 ) {
-  return operatorBoundary('LIVE_WINDOW_OPERATION', () =>
-    runPrivate(destination, run, 'archive')
+  return operatorAsyncBoundary('LIVE_WINDOW_OPERATION', () =>
+    runPrivate(destination, run, 'archive', options)
   )
 }
 
 /** Keep only a successful function's captured stdout, under a new name. */
 export function runWithPrivateResult(
   destination: Destination | null,
-  run: () => CapturedCommand
-) {
-  return operatorBoundary('LIVE_WINDOW_OPERATION', () =>
+  run: () => CapturedCommand | Promise<CapturedCommand>,
+  options: PrivateRun = {}
+): Promise<PrivateResult> {
+  return operatorAsyncBoundary('LIVE_WINDOW_OPERATION', async () =>
     destination
-      ? runPrivate(destination, run, 'stdout')
-      : ({ command: run() } as PrivateResult)
+      ? runPrivate(destination, run, 'stdout', options)
+      : { command: await run() }
   )
 }

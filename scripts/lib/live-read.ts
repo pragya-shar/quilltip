@@ -186,8 +186,11 @@ export type LiveReadRequest = {
 export function parseLiveReadRequest(
   args: readonly string[]
 ): { request: LiveReadRequest } | { refusals: NetworkGuardRefusal[] } {
-  const refuse = (message: string) => ({
-    refusals: [refusal('LIVE_READ_OPERATION', message)],
+  const refuse = (
+    message: string,
+    ...fields: ReturnType<typeof maskedField>[]
+  ) => ({
+    refusals: [refusal('LIVE_READ_OPERATION', message, ...fields)],
   })
   if (args.length < 1 || args.length > 2) {
     return refuse('Give a function name and optional JSON args.')
@@ -206,7 +209,7 @@ export function parseLiveReadRequest(
     try {
       parsed = JSON.parse(json)
     } catch {
-      return refuse('The args are not valid JSON.')
+      return refuse('The args are not valid JSON.', maskedField('json', json))
     }
   }
   if (
