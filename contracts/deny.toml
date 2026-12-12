@@ -21,6 +21,10 @@ ignore = [
     { id = "RUSTSEC-2024-0436", reason = "paste 1.0.15 (unmaintained proc-macro) through ark-ff and wasmi_core in soroban-env-host; host-only" },
     # Evidence in .cargo/audit.toml. Remove when soroban-sdk and the ed25519-dalek dev-dependencies move to curve25519-dalek 5.1 or later, or when a fixed 4.x release exists.
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 and 5.0.0 AVX-512 backend; not in the wasm32v1-none contract build; not compiled in the stable workspace; in the nightly Tab fuzz crate it is selected at runtime on x86_64 with avx512ifma, so its run line sets curve25519_dalek_backend=serial; no compatible fixed release" },
+    # Host-only exceptions. See .cargo/audit.toml for evidence and removal criteria.
+    { id = "RUSTSEC-2026-0649", reason = "serde_json 1.0.154 RawValue from untrusted JSON; host-only, not in the wasm32v1-none build; tests read only the committed test vectors; fixed release is less than 14 days old" },
+    { id = "RUSTSEC-2026-0650", reason = "serde_json 1.0.154 stack overflow on untrusted JSON; host-only, not in the wasm32v1-none build; tests read only the committed test vectors; fixed release is less than 14 days old" },
+    { id = "RUSTSEC-2026-0659", reason = "serde_json 1.0.154 bool map keys from JSON text; host-only, not in the wasm32v1-none build; no map with bool keys, JSON is parsed only into Value; fixed release is less than 14 days old" },
 ]
 
 [licenses]
