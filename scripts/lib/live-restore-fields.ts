@@ -20,6 +20,7 @@ import {
   COPY_FIELDS,
   COPY_FIELD_LIMITS,
   USER_FIELD_LIMITS,
+  countsAsStoredCopy,
 } from '../../lib/profile/storedFieldLimits'
 import {
   checkOperatorInterrupt,
@@ -220,7 +221,7 @@ function checkUser(row: Document, counts: RestoreCounts) {
   }
 }
 
-function checkAccount(row: Document, counts: RestoreCounts) {
+function checkAccount(row: Document) {
   identityMetadata(row)
   if (Object.keys(row).some((field) => !accountKeys.has(field))) invalid()
   requiredString(row.userId)
@@ -229,33 +230,20 @@ function checkAccount(row: Document, counts: RestoreCounts) {
   requiredString(accountId)
   optionalTypes(row, ['secret', 'phoneVerified'], 'string')
   if (Object.hasOwn(row, 'emailVerified')) {
-    const verified = string(row.emailVerified)
-    checkEmail(verified)
-    countOver(
-      counts,
-      'authAccounts.emailVerified',
-      verified,
-      COPY_FIELD_LIMITS.email
-    )
+    checkEmail(string(row.emailVerified))
   }
   if (row.provider === 'password') {
     checkEmail(accountId)
-    countOver(
-      counts,
-      'authAccounts.providerAccountId',
-      accountId,
-      COPY_FIELD_LIMITS.email
-    )
   }
   if (Object.hasOwn(row, 'emailKey')) {
     const key = string(row.emailKey)
     if (row.provider !== 'password' || key !== emailKey(accountId)) invalid()
-    countOver(counts, 'authAccounts.emailKey', key, COPY_FIELD_LIMITS.email)
   }
 }
 
 function checkCopies(table: string, row: Document, counts: RestoreCounts) {
   for (const [field, kind] of Object.entries(copyFields[table] ?? {})) {
+    if (!countsAsStoredCopy(table, field, row.provider)) continue
     if (!Object.hasOwn(row, field) && kind !== 'handle') continue
     const value = string(row[field])
     if (kind === 'handle') checkHandle(value)
@@ -316,8 +304,10 @@ export async function inspectRestoreFields(
         }
         const [table, row] = record as [string, Document]
         if (table === 'users') checkUser(row, counts)
-        else if (table === 'authAccounts') checkAccount(row, counts)
-        else checkCopies(table, row, counts)
+        else {
+          if (table === 'authAccounts') checkAccount(row)
+          checkCopies(table, row, counts)
+        }
       }
       if ((await finished) !== 0 || !complete) invalid()
       return counts

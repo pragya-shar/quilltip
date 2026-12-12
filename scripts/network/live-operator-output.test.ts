@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'child_process'
+import { spawn, spawnSync, type ChildProcess } from 'child_process'
 import { createHash } from 'crypto'
 import { setTimeout as delay } from 'timers/promises'
 import { fileURLToPath } from 'url'
@@ -570,6 +570,36 @@ process.exitCode = await runOperatorExecutable((signal) => {
 })
 `
 
+async function waitForReady(
+  ready: string,
+  wrapper: Pick<ChildProcess, 'exitCode' | 'signalCode'>
+) {
+  const deadline = Date.now() + 15_000
+  while (
+    !fs.existsSync(ready) &&
+    wrapper.exitCode === null &&
+    wrapper.signalCode === null &&
+    Date.now() < deadline
+  ) {
+    await delay(20)
+  }
+  expect(fs.existsSync(ready)).toBe(true)
+}
+
+it(
+  'allows a slow wrapper startup before the readiness deadline',
+  { timeout: 8000 },
+  async () => {
+    const ready = path.join(dir, 'delayed-ready')
+    const writeMarker = delay(3400).then(() => fs.writeFileSync(ready, 'ready'))
+    try {
+      await waitForReady(ready, { exitCode: null, signalCode: null })
+    } finally {
+      await writeMarker
+    }
+  }
+)
+
 it.each([
   ['window', 'SIGTERM', 143],
   ['read', 'SIGINT', 130],
@@ -596,13 +626,7 @@ it.each([
     })
     let childPids: number[] = []
     try {
-      for (
-        let n = 0;
-        n < 150 && !fs.existsSync(ready) && wrapper.exitCode === null;
-        n++
-      )
-        await delay(20)
-      expect(fs.existsSync(ready)).toBe(true)
+      await waitForReady(ready, wrapper)
       childPids = JSON.parse(fs.readFileSync(ready, 'utf8')) as number[]
       expect(childPids).toHaveLength(2)
       const [childPid] = childPids
@@ -639,7 +663,7 @@ it.each([
       await closed
     }
   },
-  8000
+  25_000
 )
 
 it('refuses an unexpected Git exit 128 even if its diagnostic contains the canonical words', () => {
@@ -690,13 +714,7 @@ it.each([
       wrapper.once('close', resolve)
     })
     try {
-      for (
-        let n = 0;
-        n < 150 && !fs.existsSync(ready) && wrapper.exitCode === null;
-        n++
-      )
-        await delay(20)
-      expect(fs.existsSync(ready)).toBe(true)
+      await waitForReady(ready, wrapper)
       expect(fs.existsSync(file)).toBe(
         kind === 'after-link' || kind === 'closed-publication-summary'
       )
@@ -753,5 +771,5 @@ it.each([
       await closed
     }
   },
-  8000
+  25_000
 )

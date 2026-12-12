@@ -87,6 +87,8 @@ Two internal actions take no arguments and return counts.
   and handle copies in articles, the Reading Room index, highlights, handle
   history, tips, passage tips and their legacy intent tables. It also counts
   long password-account identifiers, verified email copies, and lookup keys.
+  The verified email count includes every provider. Passkey credential IDs
+  have their own format and stay outside the email counts.
 
 Both actions stop if a page requires or recommends splitting. Search tokens
 and generated passkey challenge handles are outside the copy count.

@@ -39,10 +39,11 @@ every balance tip before it is signed.
 
 ## Convex
 
-`bunx convex deploy` targets production by default for a locally configured
-project; a deploy key can instead select production or preview. Inspect
-`bunx convex deploy --help` and the target before running it. It can typecheck,
-regenerate bindings, and push functions, schema, and indexes.
+The Convex CLI selects the project's production deployment by default.
+For the live Convex deployment, follow the
+[guarded backend push procedure](operations/payments-v2-cutover.md#502-backend-push-procedure).
+The live window wrapper checks the approved deployment and the release
+commit before pushing functions, schema and indexes.
 
 The reading-room writer/title index backfills automatically after the Convex
 functions are deployed. The internal `readingRoomIndex:backfill` job checkpoints

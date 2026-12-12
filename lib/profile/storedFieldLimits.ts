@@ -55,3 +55,16 @@ export const COPY_FIELDS = {
     emailKey: 'email',
   },
 } as const
+
+/** A verified address is an email for any provider. Credential IDs are not. */
+export function countsAsStoredCopy(
+  table: string,
+  field: string,
+  provider: unknown
+) {
+  return (
+    table !== 'authAccounts' ||
+    field === 'emailVerified' ||
+    provider === 'password'
+  )
+}

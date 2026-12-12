@@ -6,6 +6,7 @@ import {
   COPY_FIELDS,
   COPY_FIELD_LIMITS as COPY_LIMITS,
   USER_FIELD_LIMITS as USER_LIMITS,
+  countsAsStoredCopy,
 } from '../lib/profile/storedFieldLimits'
 
 // At most 8 MiB of documents per query, half the read budget.
@@ -132,13 +133,10 @@ export const userCopyLimitPage = internalQuery({
     ][]
     const over = Object.fromEntries(fields.map(([field]) => [field, 0]))
     for (const row of page.page) {
-      if (
-        table === 'authAccounts' &&
-        (!('provider' in row) || row.provider !== 'password')
-      )
-        continue
+      const stored = row as Record<string, unknown>
       for (const [field, kind] of fields) {
-        const value = (row as Record<string, unknown>)[field]
+        if (!countsAsStoredCopy(table, field, stored.provider)) continue
+        const value = stored[field]
         if (typeof value === 'string' && value.length > COPY_LIMITS[kind])
           over[field]!++
       }

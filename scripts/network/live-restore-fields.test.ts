@@ -92,6 +92,17 @@ describe('restore archive coverage and shape', () => {
     }
   )
 
+  it('accepts a canonical identity directory and its generated schema member', async () => {
+    const file = fixture({
+      members: [
+        ...identityMembers,
+        ['users/', ''],
+        ['users/generated_schema.jsonl', '{}\n'],
+      ],
+    })
+    expect(await inspectRestoreFields(file)).toEqual({})
+  })
+
   it.each(['users', 'authAccounts'])(
     'refuses an omitted %s document stream',
     async (table) => {

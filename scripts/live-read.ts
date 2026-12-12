@@ -201,13 +201,14 @@ async function decide(
   try {
     const decision = evaluateLiveRead(args, env, facts)
     await checkOperatorInterrupt(signal)
-    const destination = decision.request
-      ? privateFunctionDestination(
-          decision.request.fn,
-          env[LIVE_PRIVATE_OUTPUT_ENV],
-          facts.checkoutRoot
-        )
-      : null
+    const destination =
+      decision.request && !LIVE_READ_FUNCTIONS[decision.request.fn]?.countOnly
+        ? privateFunctionDestination(
+            decision.request.fn,
+            env[LIVE_PRIVATE_OUTPUT_ENV],
+            facts.checkoutRoot
+          )
+        : null
     await checkOperatorInterrupt(signal)
     return { decision, facts, destination }
   } catch (error) {

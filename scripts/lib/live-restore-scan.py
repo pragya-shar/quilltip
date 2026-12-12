@@ -21,6 +21,8 @@ END64 = struct.Struct("<4sQ2H2L4Q")
 LOCATOR64 = struct.Struct("<4sLQL")
 CENTRAL = struct.Struct("<4s6H3L5H2L")
 TABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+IDENTITY_TABLES = {"users", "authAccounts"}
+IDENTITY_NAMES = {table.casefold() for table in IDENTITY_TABLES}
 
 
 def check_directory(source):
@@ -93,6 +95,19 @@ def document_entries(archive, expected_members):
             or info.flag_bits & 1 or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
         ):
             raise ValueError
+        # Inside an identity namespace allow only its directory, canonical
+        # document stream, and generated schema. This also excludes case
+        # aliases, nested aliases, and flat identity-table files.
+        identity_member = any(part.casefold() in IDENTITY_NAMES for part in parts)
+        identity_member = identity_member or parts[0].split(".", 1)[0].casefold() in IDENTITY_NAMES
+        if identity_member and not (
+            parts[0] in IDENTITY_TABLES and (
+                (len(parts) == 1 and info.is_dir()) or
+                (len(parts) == 2 and not info.is_dir() and
+                 parts[1] in {"documents.jsonl", "generated_schema.jsonl"})
+            )
+        ):
+            raise ValueError
         names.add(key)
         expanded_bytes += info.file_size
         if parts[-1] != "documents.jsonl":
@@ -103,7 +118,7 @@ def document_entries(archive, expected_members):
         entries[parts[0]] = info
     if expanded_bytes > MAX_EXPANDED_BYTES or document_bytes > MAX_DOCUMENT_BYTES:
         raise ValueError
-    if not {"users", "authAccounts"}.issubset(entries):
+    if not IDENTITY_TABLES.issubset(entries):
         raise ValueError
     return entries
 

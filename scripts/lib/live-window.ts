@@ -1088,16 +1088,20 @@ export type LiveWindowFacts = {
   cwdRoot: string | null
   /** `.env*` files (by name) that assign the approval variable. */
   envFileHits: string[]
+  /** Bun was launched with an explicit dotenv source. */
+  explicitEnvFile?: boolean
   /** Tracked files that contain the approval value or assign one. */
   committedHits: string[]
 }
 
 const ASSIGNMENT = new RegExp(
-  `^\\s*(export\\s+)?${LIVE_WINDOW_APPROVAL_ENV}\\s*[=:]`,
+  `^\\s*(export\\s+)?(${LIVE_WINDOW_APPROVAL_ENV}|${LIVE_WINDOW_RESTORE_ENV})\\s*[=:]`,
   'm'
 )
 /** A committed assignment with a real-looking value (not a placeholder). */
-const COMMITTED_ASSIGNMENT = `${LIVE_WINDOW_APPROVAL_ENV}=["']?[a-z0-9-]+@[0-9a-f]{40}`
+const COMMITTED_ASSIGNMENT =
+  `(${LIVE_WINDOW_APPROVAL_ENV}[[:space:]]*=[[:space:]]*["']?[a-z0-9-]+@[0-9a-f]{40}|` +
+  `${LIVE_WINDOW_RESTORE_ENV}[[:space:]]*=[[:space:]]*["']?[a-z0-9-]+@sha256:[0-9a-f]{64})`
 
 /**
  * The environment for git: none of the caller's variables (no GIT_* that
@@ -1290,7 +1294,7 @@ function realpath(dir: string): string {
   }
 }
 
-/** `.env*` files in `dirs` that assign the approval variable. */
+/** `.env*` files in `dirs` that assign either approval variable. */
 export function envFilesAssigningApproval(dirs: readonly string[]): string[] {
   const hits: string[] = []
   for (const dir of new Set(dirs.map(realpath))) {
@@ -1300,7 +1304,9 @@ export function envFilesAssigningApproval(dirs: readonly string[]): string[] {
     } catch {
       continue
     }
-    for (const name of names.filter((n) => n.startsWith('.env')).sort()) {
+    for (const name of names
+      .filter((n) => n.toLowerCase().startsWith('.env'))
+      .sort()) {
       const file = path.join(dir, name)
       try {
         if (!fs.statSync(file).isFile()) continue
@@ -1328,13 +1334,15 @@ export function readLiveWindowFacts(
   const head = git(checkoutRoot, ['rev-parse', 'HEAD'])?.trim() || null
   const changes = checkoutChanges(checkoutRoot)
   const cwdTop = git(cwd, ['rev-parse', '--show-toplevel'])?.trim()
-  const value = env[LIVE_WINDOW_APPROVAL_ENV]
   const committedHits = new Set<string>()
   const grep = (args: string[]) =>
     (git(checkoutRoot, ['grep', '-l', '-I', ...args]) ?? '')
       .split('\n')
       .filter(Boolean)
-  if (value) grep(['-F', '-e', value]).forEach((f) => committedHits.add(f))
+  for (const name of [LIVE_WINDOW_APPROVAL_ENV, LIVE_WINDOW_RESTORE_ENV]) {
+    const value = env[name]
+    if (value) grep(['-F', '-e', value]).forEach((f) => committedHits.add(f))
+  }
   grep(['-E', '-e', COMMITTED_ASSIGNMENT]).forEach((f) => committedHits.add(f))
   return {
     now: options.now ?? new Date(),
@@ -1346,6 +1354,9 @@ export function readLiveWindowFacts(
     checkoutRoot,
     cwdRoot: cwdTop ? realpath(cwdTop) : null,
     envFileHits: envFilesAssigningApproval([checkoutRoot, cwd]),
+    explicitEnvFile: process.execArgv.some(
+      (arg) => arg === '--env-file' || arg.startsWith('--env-file=')
+    ),
     committedHits: [...committedHits].sort(),
   }
 }
@@ -1632,8 +1643,19 @@ function evaluateWindow(
     refusals.push(
       refusal(
         'LIVE_WINDOW_IN_FILE',
-        `${LIVE_WINDOW_APPROVAL_ENV} is assigned in a file. Set it in the shell only.`,
+        'A live window or restore approval is assigned in a dotenv file. Set approvals in the shell only.',
         ...facts.envFileHits.map((file) => maskedField('file', file))
+      )
+    )
+  }
+  if (
+    facts.explicitEnvFile &&
+    (args?.[0] === 'import' || env[LIVE_WINDOW_RESTORE_ENV])
+  ) {
+    refusals.push(
+      refusal(
+        'LIVE_WINDOW_IN_FILE',
+        'Restore approval requires a shell without an explicit dotenv file.'
       )
     )
   }

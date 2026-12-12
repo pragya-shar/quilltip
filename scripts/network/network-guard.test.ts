@@ -3012,6 +3012,42 @@ describe('window CLI', () => {
       expect(result.out.includes('users.avatarUntrimmed')).toBe(false)
     })
 
+    it.each([
+      'users/part-002.jsonl',
+      'users/documents.jsonl',
+      'Users/documents.jsonl',
+      'namespace/users/part-002.jsonl',
+      'AUTHACCOUNTS/other.jsonl',
+      'users.jsonl',
+    ])(
+      'refuses an alternate identity member %s beside canonical empty streams',
+      async (member) => {
+        const { rebuilt, digest } = archives({
+          members: [
+            ...identityMembers,
+            [
+              member,
+              JSON.stringify({
+                _id: 'fixture-user',
+                _creationTime: 1,
+                createdAt: 1,
+                updatedAt: 1,
+                username: 'FixtureReader',
+                usernameLower: 'fixturereader',
+              }) + '\n',
+            ],
+          ],
+        })
+        const result = await cli(['run', 'import', rebuilt], {
+          env: { [LIVE_WINDOW_RESTORE_ENV]: `${LIVE}@sha256:${digest}` },
+        })
+        expect(result.code).toBe(1)
+        expect(result.spawned).toEqual([])
+        expect(result.logged.at(-1)?.codes).toEqual(['LIVE_WINDOW_RESTORE'])
+        expect(result.out.includes(member)).toBe(false)
+      }
+    )
+
     it('refuses malformed documents from an unaudited table before any CLI spawn', async () => {
       const { rebuilt, digest } = archives({
         members: [

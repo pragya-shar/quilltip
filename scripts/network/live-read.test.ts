@@ -402,7 +402,14 @@ describe('read-only path: every runbook command', () => {
       'earningsTotalsBackfill:progress',
       'auth:planEmailKeys',
       'articleImageHosts:countImageHosts',
+      'userFieldLimits:countUserFieldsOverLimit',
+      'userFieldLimits:countUserCopiesOverLimit',
     ])
+    for (const name of LIVE_READ_FUNCTION_NAMES.filter((fn) =>
+      fn.startsWith('userFieldLimits:')
+    )) {
+      expect(Object.hasOwn(LIVE_WINDOW_FUNCTION_SHAPES, name)).toBe(false)
+    }
   })
 
   it.each([
@@ -969,6 +976,67 @@ describe('read-only CLI', () => {
     expect(JSON.stringify(result.logged)).not.toContain('key-material')
     expect(result.out).not.toContain('key-material')
   })
+
+  it.each([
+    [
+      'countUserFieldsOverLimit',
+      {
+        counts: {
+          name: 4,
+          email: 'private-value',
+          bio: -1,
+          'private-field': 3,
+        },
+      },
+      { 'users.name': 4 },
+    ],
+    [
+      'countUserCopiesOverLimit',
+      {
+        tables: {
+          authAccounts: {
+            over: {
+              providerAccountId: 2,
+              emailVerified: 3,
+              emailKey: 'private-value',
+              'private-field': 3,
+            },
+          },
+          articles: { over: { authorName: 0, authorAvatar: 0.5 } },
+          'private-table': { over: { authorName: 9 } },
+        },
+      },
+      {
+        'authAccounts.providerAccountId': 2,
+        'authAccounts.emailVerified': 3,
+        'articles.authorName': 0,
+      },
+    ],
+  ] as const)(
+    'projects only reviewed names and counts for %s',
+    async (action, response, counts) => {
+      const fn = 'userFieldLimits:' + action
+      const destination = privateFile()
+      const result = await cli(['run', fn], {
+        env: { [LIVE_PRIVATE_OUTPUT_ENV]: destination },
+        capture: {
+          status: 0,
+          stdout: JSON.stringify(response),
+          stderr: 'private-diagnostic',
+        },
+      })
+      expect(result.code).toBe(0)
+      expect(result.spawned).toEqual([['run', fn, '{}']])
+      expect(result.logged.at(-1)?.counts).toEqual(counts)
+      for (const [field, count] of Object.entries(counts)) {
+        expect(result.out).toContain(JSON.stringify(field) + ':' + count)
+      }
+      expect(result.out + JSON.stringify(result.logged)).not.toContain(
+        'private-'
+      )
+      expect(fs.existsSync(destination)).toBe(false)
+    }
+  )
 
   it('requires a private destination for account audits and continuations before making a call', async () => {
     for (const args of [
