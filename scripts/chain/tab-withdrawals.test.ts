@@ -420,6 +420,10 @@ function fakeRpc(t: T) {
     duringSend: (fn: typeof onSend) => {
       onSend = fn
     },
+    closeNextLedger: () => {
+      ledger++
+      closeTime += 5
+    },
     closeEnvelope: (opts: { covered: boolean }) => {
       ledger += 20
       closeTime += 100
@@ -876,6 +880,7 @@ describe('server withdrawals', () => {
     })
     await f.request()
     await f.run()
+    rpc.closeNextLedger()
     vi.stubEnv('TAB_WITHDRAW_ENABLED', 'false')
     await f.run()
     expect(rpc.sends).toHaveLength(1)
