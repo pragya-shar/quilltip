@@ -4,6 +4,10 @@ type PreviewEnv = Record<string, string | undefined>
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1'])
 const CONVEX_HOST = /^([a-z0-9-]+)(?:\.[a-z0-9-]+)*\.convex\.(?:cloud|site)$/
+const DEPLOYMENT_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+const PREVIEW_BACKEND =
+  /^https:\/\/([a-z0-9-]+)\.convex\.(?:cloud|site)\.?(?::443)?(?:[/?#]|$)/i
+const DENYLIST_ENV = 'QUILLTIP_PRODUCTION_CONVEX_DEPLOYMENTS'
 
 /** The public deployment name, or a coarse label for any other URL. */
 export function backendDeployment(url: string | undefined): string {
@@ -23,11 +27,28 @@ export function backendDeployment(url: string | undefined): string {
 
 /** Refuse hosted previews that could write to a released backend. */
 export function assertPreviewBackend(env: PreviewEnv): void {
-  if (env.VERCEL_ENV?.trim() !== 'preview') return
-  const deployment = backendDeployment(env.NEXT_PUBLIC_CONVEX_URL)
-  const live = productionDeploymentDenylist(
-    env.QUILLTIP_PRODUCTION_CONVEX_DEPLOYMENTS
-  )
+  if (env.VERCEL_ENV?.trim().toLowerCase() !== 'preview') return
+  const extra = env[DENYLIST_ENV]
+  if (
+    extra !== undefined &&
+    !extra
+      .split(',')
+      .every((name) => DEPLOYMENT_NAME.test(name.trim().toLowerCase()))
+  ) {
+    throw new Error(
+      `${DENYLIST_ENV} must contain a comma-separated list of bare Convex deployment names. Omit the variable if there are no extra names.`
+    )
+  }
+  const deployment = PREVIEW_BACKEND.exec(
+    env.NEXT_PUBLIC_CONVEX_URL?.trim() ?? ''
+  )?.[1]?.toLowerCase()
+  if (!deployment || !DEPLOYMENT_NAME.test(deployment)) {
+    throw new Error(
+      'This preview build requires NEXT_PUBLIC_CONVEX_URL to be a non-production deployment’s own HTTPS Convex URL ' +
+        '(https://<name>.convex.cloud or https://<name>.convex.site, without credentials or a custom port).'
+    )
+  }
+  const live = productionDeploymentDenylist(extra)
   if (!live.has(deployment)) return
   const branch = env.VERCEL_GIT_COMMIT_REF?.trim()
   throw new Error(

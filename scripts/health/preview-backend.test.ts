@@ -29,8 +29,8 @@ test.each([
   expect(backendDeployment(url)).toBe(expected)
 })
 
-test('configuration refuses a hosted preview on a released backend', async () => {
-  vi.stubEnv('VERCEL_ENV', 'preview')
+test('configuration refuses a hosted preview on a released backend with an upper-case flag', async () => {
+  vi.stubEnv('VERCEL_ENV', ' PREVIEW ')
   vi.stubEnv('VERCEL_GIT_COMMIT_REF', 'fix/fixture')
   vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', `${LIVE}.`)
   await expect(import('../../next.config')).rejects.toThrow(
@@ -40,6 +40,7 @@ test('configuration refuses a hosted preview on a released backend', async () =>
 
 test.each([
   ['preview', V3],
+  [' PREVIEW ', V3.replace('.cloud', '.site')],
   ['production', LIVE],
   ['development', LIVE],
   [undefined, LIVE],
@@ -51,6 +52,53 @@ test.each([
     await expect(import('../../next.config')).resolves.toMatchObject({
       default: { agentRules: false },
     })
+  }
+)
+
+test('configuration refuses a preview backend alias', async () => {
+  vi.stubEnv('VERCEL_ENV', 'preview')
+  vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://backend.example.test')
+  await expect(import('../../next.config')).rejects.toThrow(
+    /requires NEXT_PUBLIC_CONVEX_URL/
+  )
+})
+
+test.each([
+  LIVE,
+  ' HTTPS://Upbeat-Mockingbird-579.Convex.Site./ ',
+  'https://upbeat-mockingbird-579.region.convex.site',
+  'https://upbeat-mockingbird-579.u_s.convex.cloud',
+  'https://upbeat-mockingbird-579.convex.cloud.example.test',
+  V3.replace('https:', 'http:'),
+  V3.replace('https://', 'https://reader:fixture@'),
+  V3.replace('https://', 'https://@'),
+  V3 + ':8080',
+  undefined,
+])('refuses a live or unclassifiable preview URL %s', (url) => {
+  expect(() =>
+    assertPreviewBackend({ VERCEL_ENV: 'preview', NEXT_PUBLIC_CONVEX_URL: url })
+  ).toThrow(/live Convex backend|requires NEXT_PUBLIC_CONVEX_URL/)
+})
+
+test.each([
+  'https://sample-otter-123.convex.cloud',
+  'prod:sample-otter-123',
+  'sample-otter-123,',
+  'sample-otter-123,,sample-rabbit-456',
+  '',
+])(
+  'refuses a malformed extra denylist entry %s without printing it',
+  (extra) => {
+    const build = () =>
+      assertPreviewBackend({
+        VERCEL_ENV: 'preview',
+        NEXT_PUBLIC_CONVEX_URL: V3,
+        QUILLTIP_PRODUCTION_CONVEX_DEPLOYMENTS: extra,
+      })
+    expect(build).toThrow(
+      'QUILLTIP_PRODUCTION_CONVEX_DEPLOYMENTS must contain a comma-separated list of bare Convex deployment names. Omit the variable if there are no extra names.'
+    )
+    if (extra) expect(build).not.toThrow(extra)
   }
 )
 
@@ -72,6 +120,7 @@ test('the health route reports the configured deployment even when the backend i
   const { GET } = await import('../../app/api/health/route')
   const response = await GET()
   expect(response.status).toBe(503)
+  expect(response.headers.get('cache-control')).toBe('no-store')
   expect(await response.json()).toMatchObject({
     environment: 'preview',
     backend: 'unreachable',

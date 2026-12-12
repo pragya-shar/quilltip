@@ -24,12 +24,18 @@ non-production backend and the matching testnet contract settings. For
 `overhaul/v3`, use the branch's v3 testnet backend and contract set in the
 [deployment record](contracts/v3-testnet-deployment.md).
 
-With Vercel system environment variables exposed, `next.config.ts` refuses
-`VERCEL_ENV=preview` builds pointed at a released Convex deployment. The
-guard uses the shared production denylist and any additional names in
-`QUILLTIP_PRODUCTION_CONVEX_DEPLOYMENTS`. Use the deployment's own
-`https://<name>.convex.cloud` URL so the guard can identify the deployment.
-Custom aliases do not identify the backend for this check.
+With Vercel system environment variables exposed, `next.config.ts` reads
+`VERCEL_ENV` after trimming and ignoring case. The check runs for `preview`.
+Production and development builds and builds without `VERCEL_ENV` skip it.
+Preview builds require the deployment's own HTTPS host, `<name>.convex.cloud`
+or `<name>.convex.site`, without credentials or a custom port. The data
+client normally uses the `.convex.cloud` URL. Custom aliases are refused
+because the check cannot identify their deployment.
+
+The shared production denylist blocks released names. To add entries, set
+`QUILLTIP_PRODUCTION_CONVEX_DEPLOYMENTS` to a comma-separated list of bare
+deployment names. URLs, prefixed references and empty items make the build
+fail. Omit the variable when there are no extra names.
 
 Update the Preview settings before enabling the build guard. Verify a new
 preview with `GET /api/health`. Its `environment` should be `preview` and its
