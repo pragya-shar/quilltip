@@ -51,4 +51,14 @@ ignore = [
   # ed25519-dalek dev-dependencies (contracts/Cargo.toml, tab/fuzz) move to
   # curve25519-dalek 5.1 or later, or when a fixed 4.x release exists.
   "RUSTSEC-2026-0620",
+  # serde_json 1.0.154 is host-only. The normal wasm32v1-none dependency
+  # graph has no serde_json entry. Our uses in shared/tests/test_vectors.rs
+  # and tab/src/test/vectors.rs deserialize committed test vectors into
+  # Value. They use neither RawValue nor maps with bool keys.
+  # Remove these exceptions when both lockfiles move to serde_json 1.0.157
+  # or later. 1.0.157 was published on 2026-12-07 and is under the 14-day
+  # minimum age through 2026-12-20.
+  "RUSTSEC-2026-0649",
+  "RUSTSEC-2026-0650",
+  "RUSTSEC-2026-0659",
 ]
