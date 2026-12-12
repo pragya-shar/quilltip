@@ -125,7 +125,10 @@ it.each([
   expect(fs.existsSync(path.join(dir, 'binding-loaded'))).toBe(true)
   const fromShell = source === 'shell'
   expect(result.status).toBe(fromShell ? 0 : 1)
-  if (!fromShell) expect(result.stderr).toContain('LIVE_WINDOW_IN_FILE')
+  if (!fromShell) {
+    const facts = fs.readFileSync(path.join(dir, 'facts'), 'utf8')
+    expect(result.stderr, facts).toContain('LIVE_WINDOW_IN_FILE')
+  }
   expect((result.stdout + result.stderr).includes(value)).toBe(false)
   expect((result.stdout + result.stderr).includes(repo)).toBe(false)
   expect(fs.existsSync(path.join(dir, 'built'))).toBe(fromShell)

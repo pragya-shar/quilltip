@@ -478,7 +478,7 @@ import { runLiveReadCli } from ${JSON.stringify(fileURLToPath(new URL('../live-r
 import { runLiveWindowCli } from ${JSON.stringify(fileURLToPath(new URL('../live-window.ts', import.meta.url)))}
 import { captureConvex, runOperatorExecutable } from ${JSON.stringify(fileURLToPath(new URL('../lib/live-operator-output.ts', import.meta.url)))}
 import { LIVE_CONVEX_DEPLOYMENTS } from ${JSON.stringify(fileURLToPath(new URL('../../convex/lib/networkGuard.ts', import.meta.url)))}
-const [kind, destination, ready] = process.argv.slice(1)
+const [kind, destination, ready, inertRuntime] = process.argv.slice(1)
 const windowMode = kind !== 'read'
 const afterLink = kind === 'after-link' || kind === 'closed-publication-summary'
 const exportMode = afterLink || ['window', 'before-link', 'closed-digest'].includes(kind)
@@ -521,10 +521,10 @@ const childSource = [
   "const [ready, staged] = process.argv.slice(1);",
   "if (staged) fs.writeFileSync(staged, 'private partial file');",
   "process.stderr.write('private child diagnostic');",
-  "const descendant = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 12000)'], { stdio: 'inherit', env: {} });",
+  "const descendant = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'inherit', env: {} });",
   "fs.writeFileSync(ready + '.tmp', JSON.stringify([process.pid, descendant.pid]));",
   "fs.renameSync(ready + '.tmp', ready);",
-  "setTimeout(() => {}, 12000);",
+  "setTimeout(() => {}, 30000);",
 ].join(' ')
 const deps = {
   facts: () => {
@@ -542,7 +542,7 @@ const deps = {
   spawn: (argv, signal) => {
     if (kind === 'read' || kind === 'window') {
       return captureConvex({
-        file: process.execPath,
+        file: inertRuntime,
         args: ['-e', childSource, ready, ...(exportMode ? [argv.at(-1)] : [])],
         cwd: process.cwd(), env: {},
       }, exportMode, signal)
@@ -572,7 +572,8 @@ process.exitCode = await runOperatorExecutable((signal) => {
 
 async function waitForReady(
   ready: string,
-  wrapper: Pick<ChildProcess, 'exitCode' | 'signalCode'>
+  wrapper: Pick<ChildProcess, 'exitCode' | 'signalCode'>,
+  refusalCodes = () => ''
 ) {
   const deadline = Date.now() + 15_000
   while (
@@ -583,7 +584,10 @@ async function waitForReady(
   ) {
     await delay(20)
   }
-  expect(fs.existsSync(ready)).toBe(true)
+  expect(
+    fs.existsSync(ready),
+    `Wrapper readiness marker missing (exit ${wrapper.exitCode}, signal ${wrapper.signalCode}, ${refusalCodes()}).`
+  ).toBe(true)
 }
 
 it(
@@ -608,11 +612,15 @@ it.each([
   async (kind, signal, exitCode) => {
     const file = path.join(dir, 'result.zip')
     const ready = path.join(dir, 'ready')
-    const wrapper = spawn('bun', ['-e', interruptFixture, kind, file, ready], {
-      cwd: dir,
-      env: { PATH: process.env.PATH ?? '/usr/bin:/bin', NODE_ENV: 'test' },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
+    const wrapper = spawn(
+      'bun',
+      ['-e', interruptFixture, kind, file, ready, process.execPath],
+      {
+        cwd: dir,
+        env: { PATH: process.env.PATH ?? '/usr/bin:/bin', NODE_ENV: 'test' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }
+    )
     let terminal = ''
     wrapper.stdout.on('data', (data) => {
       terminal += data
@@ -626,7 +634,11 @@ it.each([
     })
     let childPids: number[] = []
     try {
-      await waitForReady(ready, wrapper)
+      await waitForReady(ready, wrapper, () =>
+        (terminal.match(/(?:LIVE_WINDOW|OPERATOR|CHILD)_[A-Z_]+/g) ?? []).join(
+          ', '
+        )
+      )
       childPids = JSON.parse(fs.readFileSync(ready, 'utf8')) as number[]
       expect(childPids).toHaveLength(2)
       const [childPid] = childPids

@@ -44,22 +44,36 @@ if (provenance) {
 }
 
 const deps: LiveWindowDeps = {
-  facts: () =>
-    provenance
-      ? readLiveWindowFacts(env, {
-          checkoutRoot: process.cwd(),
-          cwd: process.cwd(),
-          now,
+  facts: () => {
+    if (provenance) {
+      const facts = readLiveWindowFacts(env, {
+        checkoutRoot: process.cwd(),
+        cwd: process.cwd(),
+        now,
+      })
+      fs.writeFileSync(
+        path.join(dir, 'facts'),
+        JSON.stringify({
+          headMatches: facts.head === commit,
+          sameCheckout: facts.checkoutRoot === facts.cwdRoot,
+          dirty: facts.dirty,
+          dirtyPaths: facts.dirtyPaths?.length ?? 0,
+          envFileHits: facts.envFileHits.length,
+          committedHits: facts.committedHits.length,
         })
-      : {
-          now,
-          head: commit,
-          dirty: false,
-          checkoutRoot: '/fixture/checkout',
-          cwdRoot: '/fixture/checkout',
-          envFileHits: [],
-          committedHits: [],
-        },
+      )
+      return facts
+    }
+    return {
+      now,
+      head: commit,
+      dirty: false,
+      checkoutRoot: '/fixture/checkout',
+      cwdRoot: '/fixture/checkout',
+      envFileHits: [],
+      committedHits: [],
+    }
+  },
   now: () => now,
   build: () => {
     mark('built')
