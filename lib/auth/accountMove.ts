@@ -133,6 +133,11 @@ function storedToken(gate: Pick<Gate, 'url'>): string | undefined {
 export const storedAccount = (gate: Pick<Gate, 'url'>) =>
   tokenAccount(storedToken(gate))
 
+/** The account and session of that stored token, or null (none, or
+ * unreadable). */
+export const storedSubject = (gate: Pick<Gate, 'url'>) =>
+  tokenSubject(storedToken(gate))
+
 /**
  * The one decision for every observer (another tab's write, a sign-in here
  * that answered, the page shown again): a page holding an account is
