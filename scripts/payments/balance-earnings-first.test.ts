@@ -196,7 +196,9 @@ describe('a writer with earnings and an empty tip balance', () => {
     expect(t).toContain('On its way, 1 tip')
     expect(t).toContain(ON_ITS_WAY)
     expect(t).toContain('Arrived')
-    expect(t).toContain(STAYS)
+    expect(t).toContain(
+      'Withdrawing to a passkey account comes later. Your earnings stay yours here.'
+    )
   })
 
   it('says nothing about adding money until it is known whether the account is a passkey account', async () => {
