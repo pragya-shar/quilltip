@@ -175,11 +175,24 @@ test('a malformed log form hides the argument value', () => {
   )
 })
 
-test('an archive detail shows its base name and passes the full path to the CLI', () => {
-  const file = '/privatefixturemarker/snapshot.zip'
-  const result = windowRequest(['export', file])
-  expect('request' in result && result.request.detail).toBe(
-    'export snapshot.zip'
-  )
-  expect('request' in result && result.request.convexArgs?.at(-1)).toBe(file)
-})
+test.each(['export', 'import'])(
+  'the archive detail for %s exposes only the extension and basename length',
+  (operation) => {
+    const basename = MARKER + '.zip'
+    const file = '/privatefixturefolder/' + basename
+    const result = parseLiveWindowRequest(
+      [operation, file],
+      ROOT,
+      () => operation === 'import'
+    )
+    expect('request' in result && result.request.detail).toBe(
+      `${operation} <archive .zip length=${basename.length}>`
+    )
+    expect('request' in result && result.request.convexArgs).toEqual(
+      operation === 'export'
+        ? ['export', '--include-file-storage', '--path', file]
+        : ['import', '--replace-all', '-y', file]
+    )
+    expect('request' in result && result.request.file).toBe(file)
+  }
+)

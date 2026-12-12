@@ -2622,16 +2622,23 @@ describe('window CLI', () => {
       expect(seen[0]?.digest).toBe(digest)
       expect(seen[0]?.file).not.toBe(rebuilt)
       expect(fs.existsSync(seen[0]?.file as string)).toBe(false)
+      const operation = `import <archive .zip length=11> sha256:${digest}`
       expect(result.logged).toEqual([
-        expect.objectContaining({ event: 'allowed', sha256: digest }),
-        expect.objectContaining({ event: 'built', sha256: digest }),
+        expect.objectContaining({
+          event: 'allowed',
+          operation,
+          sha256: digest,
+        }),
+        expect.objectContaining({ event: 'built', operation, sha256: digest }),
         expect.objectContaining({
           event: 'finished',
+          operation,
           sha256: digest,
           exitCode: 0,
         }),
       ])
-      expect(result.out).toContain(`sha256:${digest}`)
+      expect(result.out).toContain(operation)
+      expect(result.out).not.toContain('restore.zip')
     })
 
     it('refuses the stage 0 export in place of the reviewed restore file', () => {
@@ -2677,8 +2684,11 @@ describe('window CLI', () => {
       expect(result.code).toBe(0)
       expect(result.logged.at(-1)).toMatchObject({
         event: 'finished',
+        operation: 'export <archive .zip length=18>',
         sha256: sha256File(target),
       })
+      expect(result.out).toContain('export <archive .zip length=18>')
+      expect(result.out).not.toContain('after-incident.zip')
     })
   })
 

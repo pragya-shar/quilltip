@@ -915,7 +915,7 @@ export function parseLiveWindowRequest(
         request: {
           operation,
           convexArgs,
-          detail: `${operation} ${path.basename(file)}`,
+          detail: `${operation} <archive .zip length=${path.basename(file).length}>`,
           file,
         },
       }
