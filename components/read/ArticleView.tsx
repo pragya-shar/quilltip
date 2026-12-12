@@ -108,8 +108,8 @@ export function ArticleView({
           {/* Said only once the keys work: the line engine shows it and
               points the body at it. Hidden with no script. */}
           <p id={READ_KEYS_ID} className="qt-visually-hidden" hidden>
-            Use the arrow keys to move between sentences, Enter to choose a
-            line, and Escape to let it go.
+            Select words, or use the arrow keys and Enter to choose a sentence.
+            Tab to the tip button. Escape clears the choice.
           </p>
           <div className="qt-read__body">
             <div

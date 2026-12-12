@@ -146,8 +146,6 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
               text: passage.text,
               startOffset: passage.startOffset,
               endOffset: passage.endOffset,
-              startContainerPath: passage.startContainerPath,
-              endContainerPath: passage.endContainerPath,
             }
           : undefined
       ) as TipTarget,

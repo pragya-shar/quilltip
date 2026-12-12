@@ -38,6 +38,7 @@ import { BalanceCaption } from './BalanceCaption'
 import { RECEIPT_SHEET } from './receipt'
 import { useReceiptPeek, warmReceipt } from './useReceiptPeek'
 import { tipStops } from './tipStops'
+import type { SelectionActivation } from '@/hooks/read/usePassageSelection'
 import type { ChosenLine } from './LineEngine'
 import type { BandHold } from './bandHold'
 import type { LiveTipValue } from './LiveTip'
@@ -83,6 +84,10 @@ type TipBarProps = {
   heldPhase?: TipPhase | null
   onRetryLive?: () => void
   passage: ChosenLine | null
+  selectionMatches?: (
+    line: ChosenLine | null,
+    activation: SelectionActivation
+  ) => boolean
   /** Whether the chosen line is kept, and a save is under way. */
   kept: boolean
   keepPending: boolean
@@ -263,6 +268,7 @@ export function TipBar({
   heldPhase = null,
   onRetryLive = () => {},
   passage,
+  selectionMatches,
   kept,
   keepPending,
   onKeepChange,
@@ -1419,6 +1425,16 @@ export function TipBar({
   // no note given, the note is the testnet line, so amounts never show
   // without it.
   const dockNote = note ?? (away ? TESTNET_SENTENCE : null)
+  const guardSelection = (
+    event: SelectionActivation & {
+      preventDefault(): void
+      stopPropagation(): void
+    }
+  ) => {
+    if (holdsTarget || selectionMatches?.(passage, event) !== false) return
+    event.preventDefault()
+    event.stopPropagation()
+  }
   const available = reading.available
   const balanceCaption = showsMoney ? (
     <BalanceCaption available={available} compact={lineRow} />
@@ -1558,6 +1574,8 @@ export function TipBar({
       >
         <div
           ref={controlBox}
+          onPointerDownCapture={guardSelection}
+          onClickCapture={guardSelection}
           className="qt-read__control"
           data-taken={taken || undefined}
           // One place whose button a state change replaces ("Add money to

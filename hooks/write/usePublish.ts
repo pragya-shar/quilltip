@@ -5,9 +5,9 @@
  * (`lib/drafts/publishChecks`); on the tap, the writer's name and link
  * saved when they had none, the draft saved to the account, then
  * `write.publish` with the account revision the writer's words were saved
- * at, so what is published is exactly the text on their screen. No
- * permanent copy is made. After it, the article opens with the arrival
- * (`?live=1` and a one-minute token in this tab only).
+ * at, so what is published is exactly the text on their screen. A permanent
+ * copy is requested only for an eligible draft by choice. The article
+ * opens with the arrival (`?live=1` and a one-minute token in this tab only).
  */
 import {
   useCallback,
@@ -21,9 +21,11 @@ import { ConvexError } from 'convex/values'
 import { refusalCode } from './accountPort'
 import { useRouter } from 'next/navigation'
 import { api } from '@/lib/convex/api'
+import { useQueryState } from '@/lib/convex/useQueryState'
 import type { Id } from '@/convex/_generated/dataModel'
 import { buildArticlePublicPath } from '@/lib/articles/public-url'
 import { publishCheck, publishRefusalWords } from '@/lib/drafts/publishChecks'
+import { permanentCopyOffer } from '@/lib/drafts/permanentCopy'
 import {
   JUST_PUBLISHED_KEY,
   JUST_PUBLISHED_LINE_KEY,
@@ -161,7 +163,17 @@ export function usePublish(props: PublishProps) {
   const row = useQuery(
     api.articles.getArticleById,
     serverId ? { id: serverId as Id<'articles'> } : 'skip'
-  ) as { coverImage?: string; tags?: string[] } | null | undefined
+  )
+  const storage = useQueryState(
+    api.permanentStorage.isEnabled,
+    user && serverId ? {} : 'skip'
+  )
+  const copyOffer = permanentCopyOffer(
+    storage.status === 'success' ? storage.data : undefined,
+    row,
+    user?._id
+  )
+  const [copyFor, setCopyFor] = useState<string | null>(null)
   // What the sheet shows of them; the press sends it, and the account
   // publishes them only if the draft still holds exactly this.
   const shown = shownExtras(row ?? {})
@@ -242,7 +254,7 @@ export function usePublish(props: PublishProps) {
               publishDraft({
                 id: id as Id<'articles'>,
                 baseUpdatedAt: at,
-                permanentCopy: false,
+                permanentCopy: id === copyOffer && id === copyFor,
                 shown: seenExtras,
                 ...(coverRemoved ? { removeCover: true } : {}),
                 ...(tagsRemoved ? { removeTags: true } : {}),
@@ -327,6 +339,8 @@ export function usePublish(props: PublishProps) {
     },
     [
       convex,
+      copyFor,
+      copyOffer,
       coverRemoved,
       line,
       onSheet,
@@ -397,6 +411,13 @@ export function usePublish(props: PublishProps) {
     publish,
     published,
     goToArticle,
+    permanentCopy: {
+      offered: serverId !== null && copyOffer === serverId,
+      chosen: copyOffer !== null && copyFor === copyOffer,
+      toggle: (checked: boolean) => setCopyFor(checked ? copyOffer : null),
+      checking: storage.status === 'pending',
+      status: row?.authorId === user?._id ? row?.arweaveStatus : undefined,
+    },
     /** The draft's cover image, unless removed here. */
     cover,
     /** Takes the cover off this article when it is published. */
