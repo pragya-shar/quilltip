@@ -62,6 +62,7 @@ import type * as lib_chain_env from "../lib/chain/env.js";
 import type * as lib_chain_events from "../lib/chain/events.js";
 import type * as lib_chain_fees from "../lib/chain/fees.js";
 import type * as lib_chain_ids from "../lib/chain/ids.js";
+import type * as lib_chain_keyProtection from "../lib/chain/keyProtection.js";
 import type * as lib_chain_indexerStore from "../lib/chain/indexerStore.js";
 import type * as lib_chain_lease from "../lib/chain/lease.js";
 import type * as lib_chain_nftEventHandlers from "../lib/chain/nftEventHandlers.js";
@@ -248,6 +249,7 @@ declare const fullApi: ApiFromModules<{
   "lib/chain/events": typeof lib_chain_events;
   "lib/chain/fees": typeof lib_chain_fees;
   "lib/chain/ids": typeof lib_chain_ids;
+  "lib/chain/keyProtection": typeof lib_chain_keyProtection;
   "lib/chain/indexerStore": typeof lib_chain_indexerStore;
   "lib/chain/lease": typeof lib_chain_lease;
   "lib/chain/nftEventHandlers": typeof lib_chain_nftEventHandlers;

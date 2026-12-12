@@ -326,7 +326,10 @@ describe('practice money limits', () => {
     const t = convexTest(schema, modules)
     expect(
       await code(
-        t.action(api.practice.grantFirst, { devicePublicKey: 'ab'.repeat(32) })
+        t.action(api.practice.grantFirst, {
+          extractable: false,
+          devicePublicKey: 'ab'.repeat(32),
+        })
       )
     ).toBe('NOT_SIGNED_IN')
     expect(await code(t.action(api.practice.grantDaily, {}))).toBe(

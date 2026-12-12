@@ -648,6 +648,7 @@ export default function FirstTipBody({
       // article bar's own press does not ask for it.)
       if (
         view.reason === 'device' ||
+        view.reason === 'key-unprotected' ||
         view.reason === 'elsewhere' ||
         view.reason === 'rate-limited' ||
         view.reason === 'price' ||

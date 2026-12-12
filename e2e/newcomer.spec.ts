@@ -1190,15 +1190,23 @@ test.describe('a reader on another phone', () => {
       'access-control-allow-headers': 'content-type, authorization',
       'access-control-allow-methods': 'POST',
     }
-    const asked: { path: string; bearer: string | null }[] = []
+    const asked: {
+      path: string
+      bearer: string | null
+      extractable?: boolean
+    }[] = []
     await page.route('https://newcomer-fixture.invalid/api/action', (route) => {
       const request = route.request()
       if (request.method() === 'OPTIONS')
         return route.fulfill({ status: 204, headers: cors })
-      const body = JSON.parse(request.postData() ?? '{}') as { path: string }
+      const body = request.postDataJSON() as {
+        path: string
+        args?: { extractable?: boolean }[]
+      }
       asked.push({
         path: body.path,
         bearer: request.headers()['authorization'] ?? null,
+        extractable: body.args?.[0]?.extractable,
       })
       return route.fulfill({
         status: 200,
@@ -1218,6 +1226,7 @@ test.describe('a reader on another phone', () => {
       {
         path: 'practice:grantKey',
         bearer: expect.stringMatching(/^Bearer fixture\./),
+        extractable: false,
       },
     ])
   })

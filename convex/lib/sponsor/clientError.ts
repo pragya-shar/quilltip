@@ -6,6 +6,7 @@
  * function a public caller can reach (`errorDetail` is for operators).
  */
 import { ConvexError } from 'convex/values'
+import { KEY_UNPROTECTED_MESSAGE } from '../chain/keyProtection'
 import { SponsorRefusal } from './policy'
 
 export type SponsorErrorData = { code: string; message: string }
@@ -19,6 +20,7 @@ const UNKNOWN = 'That did not go through.'
 
 /** Codes whose sentence the client sees; everything else is logged only. */
 const SENTENCE: Record<string, string> = {
+  TAB_KEY_UNPROTECTED: KEY_UNPROTECTED_MESSAGE,
   SPONSOR_DISABLED: PAUSED,
   CHAIN_V2_DISABLED: PAUSED,
   CHAIN_CONFIG_MISSING: PAUSED,

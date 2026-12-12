@@ -401,6 +401,7 @@ const keyRegistered: ChainEventHandler = async (ctx, event) => {
       spentOnChain: '0',
       acceptedTotal: '0',
       revoked: false,
+      // A key registered outside the declaration paths has unknown extractability.
       extractable: declared?.extractable ?? false,
       registeredEventId: event.doc.eventId,
       createdAt: event.now,

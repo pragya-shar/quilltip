@@ -2797,6 +2797,98 @@ describe('writer earnings summary with tab tips (#552)', () => {
   })
 })
 
+describe('quick-tip key declarations', () => {
+  const key = {
+    publicKey: SESSION_PUBLIC,
+    validUntil: VALID_UNTIL,
+    spendLimit: (BigInt(50) * XLM).toString(),
+  }
+
+  it('refuses an extractable first key before creating an account', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    const reader = as(t, s.readerId)
+    const open = (extractable: boolean) =>
+      reader.mutation(api.tabs.prepareOpen, {
+        amount: (BigInt(10) * XLM).toString(),
+        ...key,
+        extractable,
+      })
+
+    expect(await errorCode(open(true))).toBe('TAB_KEY_UNPROTECTED')
+    expect(await t.run((ctx) => ctx.db.query('tabAccounts').collect())).toEqual(
+      []
+    )
+
+    await open(false)
+    expect((await account(t)).pendingKeys).toEqual([
+      expect.objectContaining({
+        publicKey: SESSION_PUBLIC,
+        extractable: false,
+      }),
+    ])
+  })
+
+  it('refuses an extractable replacement without touching the account', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const reader = as(t, s.readerId)
+    const publicKey = 'ab'.repeat(32)
+    const register = (extractable: boolean) =>
+      reader.mutation(api.tabs.prepareRegisterKey, {
+        ...key,
+        publicKey,
+        extractable,
+      })
+    await reader.mutation(api.tabs.prepareRegisterKey, {
+      ...key,
+      publicKey: 'cd'.repeat(32),
+      extractable: false,
+    })
+    const before = await account(t)
+
+    expect(await errorCode(register(true))).toBe('TAB_KEY_UNPROTECTED')
+    expect(await account(t)).toEqual(before)
+
+    await register(false)
+    expect((await account(t)).pendingKeys).toEqual([
+      ...before.pendingKeys,
+      expect.objectContaining({ publicKey, extractable: false }),
+    ])
+  })
+
+  it('still indexes and uses an extractable key declared before the refusal', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    const reader = as(t, s.readerId)
+    await ingest(t, ev.deposited(READER, BigInt(10) * XLM, BigInt(10) * XLM))
+    const { _id } = await account(t)
+    await t.run((ctx) =>
+      ctx.db.patch(_id, {
+        pendingKeys: [
+          { publicKey: SESSION_PUBLIC, extractable: true, declaredAt: T0 },
+        ],
+      })
+    )
+    await ingest(t, ev.keyRegistered(READER, 0))
+    expect((await account(t)).pendingKeys).toEqual([])
+    expect((await reader.query(api.tabs.getMyTab, {}))?.keys).toEqual([
+      expect.objectContaining({ keyId: 0, extractable: true }),
+    ])
+
+    await tip(t, s, { cents: 10 })
+    expect((await account(t)).outstanding).toBe('1000000')
+    await expect(
+      reader.mutation(api.tabs.prepareDeposit, { amount: XLM.toString() })
+    ).resolves.toMatchObject({ tabContractId: TAB })
+    await reader.mutation(api.tabs.prepareRevokeKey, { keyId: 0 })
+    expect(await errorCode(prepare(t, s))).toBe('TAB_KEY_REVOKED')
+    await expect(
+      reader.mutation(api.tabs.prepareWithdrawStart, {})
+    ).resolves.toMatchObject({ tabContractId: TAB })
+  })
+})
+
 describe('event handlers', () => {
   it('mirrors deposits, keys and withdrawal events', async () => {
     const t = convexTest(schema, modules)
@@ -2806,7 +2898,7 @@ describe('event handlers', () => {
       publicKey: SESSION_PUBLIC,
       validUntil: VALID_UNTIL,
       spendLimit: (BigInt(50) * XLM).toString(),
-      extractable: true,
+      extractable: false,
     })
     // Prepared, nothing indexed: the account exists but is not on chain yet
     // (#547), so the screens do not show an open tab with zero balances.
@@ -2833,7 +2925,7 @@ describe('event handlers', () => {
           validUntilLedger: VALID_UNTIL,
           spendLimit: '500000000',
           revoked: false,
-          extractable: true,
+          extractable: false,
         },
       ],
     })

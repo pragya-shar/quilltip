@@ -7,6 +7,7 @@ import { firstTipTitle, goToFirstTipArticle } from '@/shell/firstTipWords'
  */
 import type { GiftRefusal } from './services'
 import { PAGE_RETIRED_WORDS } from '@/lib/passkey/pageRetired'
+import { TAB_KEY_PROTECTION } from '@/lib/copy/tab'
 
 /** Why the account is ready but the tip was not sent. */
 /** 'unanswered': the grant had no answer within its bound; the tip never
@@ -208,6 +209,7 @@ export const words = {
   signIn: 'Sign in',
   readyTitle: 'Your account is ready',
   refused: {
+    'key-unprotected': TAB_KEY_PROTECTION.refusedDetail,
     empty: 'Practice money has run out for now, so the tip was not sent.',
     'account-failed':
       'Stellar testnet could not open your account, so the tip was not sent. Your passkey is saved.',

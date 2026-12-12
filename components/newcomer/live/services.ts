@@ -113,6 +113,7 @@ const REFUSED: Record<string, GiftRefusal> = {
   PRACTICE_PRICE_UNAVAILABLE: 'price',
   PRACTICE_ACCOUNT_FAILED: 'account-failed',
   PRACTICE_NOT_PASSKEY: 'not-passkey',
+  TAB_KEY_UNPROTECTED: 'key-unprotected',
   // Final: its own sentence, Keep reading only.
   PRACTICE_ACCOUNT_IN_USE: 'account-in-use',
   // Only a renew-only request gets this: the quiet renewal says nothing
@@ -685,6 +686,7 @@ export function liveServices(): NewcomerServices {
 
     async grantGift({
       devicePublicKey,
+      extractable,
       sent: leaving,
       signal,
       reader: runReader,
@@ -749,7 +751,7 @@ export function liveServices(): NewcomerServices {
             convex.url,
             'action',
             api.practice.grantFirst,
-            { devicePublicKey },
+            { devicePublicKey, extractable },
             bearer
           )
           // Granted: the setup ends when the key is bound here.
@@ -964,6 +966,7 @@ export function liveServices(): NewcomerServices {
       try {
         const args = {
           devicePublicKey: next.publicKey,
+          extractable: next.extractable,
           ...(renewal ? { renewal } : {}),
           // A renewal only: a key the server can no longer renew is refused
           // (PRACTICE_NOT_RENEWABLE), never taken as a new phone's request.
