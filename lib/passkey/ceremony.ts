@@ -132,7 +132,7 @@ export type CeremonyDeps = {
   onStale?: () => void
   /**
    * Creating or adding: true once the page is retired (another account's
-   * session reached this browser, and the full load was refused). Read
+   * sign-in reached this browser, and the full load was refused). Checked
    * before a challenge is asked for and before the system sheet: such a page
    * makes no passkey (`PAGE_RETIRED`).
    */
@@ -559,7 +559,7 @@ export function createCeremony(
     },
     /**
      * Whether a usable challenge is held, so a tap starts WebAuthn at once.
-     * Never on a retired page: a screen that reads it then asks again, and
+     * Never on a retired page: a screen that asks it then fetches again, and
      * hears `PAGE_RETIRED`.
      */
     hasFresh: () =>

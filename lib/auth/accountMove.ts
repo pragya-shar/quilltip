@@ -133,7 +133,7 @@ function storedToken(gate: Pick<Gate, 'url'>): string | undefined {
 export const storedAccount = (gate: Pick<Gate, 'url'>) =>
   tokenAccount(storedToken(gate))
 
-/** The account and session of that stored token, or null (none, or
+/** The `<account>|<id>` subject of that stored token, or null (none, or
  * unreadable). */
 export const storedSubject = (gate: Pick<Gate, 'url'>) =>
   tokenSubject(storedToken(gate))
