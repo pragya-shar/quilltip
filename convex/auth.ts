@@ -15,7 +15,16 @@ import type { Doc, Id } from './_generated/dataModel'
 import { markWaitlistJoined } from './waitlist'
 import { PASSKEY_PROVIDER, authorizePasskey } from './passkeys'
 import { classifyNewAccount } from './lib/internalAccounts'
-import { deliveryEmail, emailKey, signUpAddress } from './lib/email'
+import {
+  EMAIL_MAX_LENGTH,
+  deliveryEmail,
+  emailKey,
+  signUpAddress,
+} from './lib/email'
+import {
+  cleanProfileText,
+  PROFILE_NAME_MAX_LENGTH,
+} from '../lib/profile/profileRules'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { passwordMeetsRule as meetsSharedRule } from '../lib/validations/password-rules'
 import {
@@ -32,6 +41,8 @@ export const PASSWORD_RESET_INVALID_CODE = 'PASSWORD_RESET_INVALID_CODE'
 // codes (lib/auth/authErrors.ts), never error text.
 export const EMAIL_IN_USE = 'EMAIL_IN_USE'
 export const SIGN_UP_RATE_LIMITED = 'SIGN_UP_RATE_LIMITED'
+export const SIGN_UP_NAME_TOO_LONG = 'SIGN_UP_NAME_TOO_LONG'
+export const SIGN_UP_EMAIL_TOO_LONG = 'SIGN_UP_EMAIL_TOO_LONG'
 /** Sign-up was given something that cannot be one address (`signUpAddress`). */
 export const INVALID_EMAIL = 'INVALID_EMAIL'
 export const INVALID_CREDENTIALS = 'INVALID_CREDENTIALS'
@@ -405,6 +416,12 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
             }
           }
           if (params.flow === 'signUp') {
+            if (
+              typeof params.email === 'string' &&
+              params.email.length > EMAIL_MAX_LENGTH
+            ) {
+              throw new ConvexError(SIGN_UP_EMAIL_TOO_LONG)
+            }
             // An account is made only for one plain address. Refused before
             // any lookup or count, so the answer says nothing about accounts.
             if (signUpAddress(params.email) === null) {
@@ -415,6 +432,16 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
             const secret = params.password
             if (!passwordMeetsRule(secret)) {
               throw new ConvexError('INVALID_PASSWORD')
+            }
+            const name =
+              typeof params.name === 'string'
+                ? cleanProfileText(params.name)
+                : params.name
+            if (
+              typeof name === 'string' &&
+              name.length > PROFILE_NAME_MAX_LENGTH
+            ) {
+              throw new ConvexError(SIGN_UP_NAME_TOO_LONG)
             }
             const email = typeof params.email === 'string' ? params.email : ''
             const state = await ctx.runMutation(internal.auth.beginSignUp, {
@@ -434,7 +461,7 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
             }
             try {
               return await baseAuthorize(
-                { ...params, password: signUpSecret(secret) },
+                { ...params, name, password: signUpSecret(secret) },
                 ctx
               )
             } catch (error) {

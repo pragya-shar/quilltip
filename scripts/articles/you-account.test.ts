@@ -7,6 +7,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
+import type { MutationCtx } from '../../convex/_generated/server'
+import { updateUserAvatar } from '../../convex/uploads'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 
@@ -151,6 +153,52 @@ test('a handle is ASCII letters, digits and underscores: look-alikes are refused
       me.mutation(api.handles.changeHandle, { handle })
     ).rejects.toThrow()
   }
+})
+
+test('an owned avatar checks the generated address before writing profile or upload metadata', async () => {
+  const { t, ids, me } = await setup()
+  const storageId = await t.run(async (ctx) => {
+    const id = await ctx.storage.store(new Blob([PNG], { type: 'image/png' }))
+    await ctx.db.insert('uploadOwners', {
+      storageId: id,
+      userId: ids.me,
+      fileType: 'image/png',
+      referencesTracked: true,
+    })
+    return id
+  })
+  const { _handler } = updateUserAvatar as unknown as {
+    _handler(
+      ctx: MutationCtx,
+      args: { storageId: Id<'_storage'>; fileName: string }
+    ): Promise<{ avatarUrl: string | null }>
+  }
+  const mockStorageUrl = (url: string) =>
+    me.run((ctx) =>
+      _handler(
+        {
+          ...ctx,
+          storage: { ...ctx.storage, getUrl: async () => url },
+        },
+        { storageId, fileName: 'avatar.png' }
+      )
+    )
+  const address =
+    `https://example.convex.cloud/api/storage/${storageId}`.padEnd(512, 'x')
+  await expect(mockStorageUrl(address + 'x')).rejects.toThrow(
+    'Profile photo address can be up to 512 characters.'
+  )
+  const before = await t.run(async (ctx) => ({
+    avatar: (await ctx.db.get(ids.me))?.avatar,
+    uploads: await ctx.db.query('fileUploads').collect(),
+  }))
+  expect(before).toEqual({
+    avatar: 'https://example.convex.cloud/api/storage/kept',
+    uploads: [],
+  })
+
+  expect(await mockStorageUrl(` ${address} `)).toEqual({ avatarUrl: address })
+  expect((await t.run((ctx) => ctx.db.get(ids.me)))?.avatar).toBe(address)
 })
 
 test('a chosen handle never has the shape of a made-up one', async () => {

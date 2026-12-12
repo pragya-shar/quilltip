@@ -1,3 +1,6 @@
+import { EMAIL_MAX_LENGTH } from '@/convex/lib/email'
+import { PROFILE_NAME_MAX_LENGTH } from '@/lib/profile/profileRules'
+
 /**
  * A failed sign-in or sign-up, said plainly: which field it is about (so
  * focus goes there) and one sentence. Raw server text is never shown, and
@@ -34,6 +37,8 @@ export const AUTH_MESSAGES = {
   weakPassword: 'Use at least 8 characters.',
   invalidEmail:
     'No account was made. Enter one email address, with no spaces, commas or angle brackets.',
+  emailTooLong: `Use an email address of up to ${EMAIL_MAX_LENGTH} characters.`,
+  nameTooLong: `Use a display name of up to ${PROFILE_NAME_MAX_LENGTH} characters.`,
   accountExists:
     'You already have an account with this email. Enter its password to sign in.',
   tooMany:
@@ -96,6 +101,10 @@ export function authFailure(
       return { field: 'password', message: AUTH_MESSAGES.weakPassword }
     if (code === 'INVALID_EMAIL')
       return { field: 'email', message: AUTH_MESSAGES.invalidEmail }
+    if (code === 'SIGN_UP_EMAIL_TOO_LONG')
+      return { field: 'email', message: AUTH_MESSAGES.emailTooLong }
+    if (code === 'SIGN_UP_NAME_TOO_LONG')
+      return { field: null, message: AUTH_MESSAGES.nameTooLong }
     return { field: null, message: AUTH_MESSAGES.genericCreate }
   }
   // Signing in: one code for an unknown email and a wrong password.

@@ -55,6 +55,41 @@ async function refusal(promise: Promise<unknown>) {
   return (error as ConvexError<string>).data
 }
 
+test('signup stores the cleaned 50-character name and rejects overflow before looking up an account', async () => {
+  const t = newTest()
+  const address = (prefix: string) =>
+    `${prefix}${String.fromCharCode(64)}example.test`
+  const signedUp = (email: string, name: string) =>
+    signIn(t, {
+      email,
+      name,
+      password: 'abcdefgh',
+      flow: 'signUp',
+    })
+  const name = 'n'.repeat(50)
+  const known = address('known-fixture')
+  expect((await signedUp(known, ` ${name}\u202e `)).tokens).toBeTruthy()
+  const state = () =>
+    t.run(async (ctx) => ({
+      names: (await ctx.db.query('users').collect()).map((row) => row.name),
+      holds: (await ctx.db.query('rateLimits').collect()).length,
+    }))
+  const before = await state()
+  expect(before.names).toEqual([name])
+
+  for (const email of [known, address('new-fixture')]) {
+    expect(await refusal(signedUp(email, name + 'n'))).toBe(
+      'SIGN_UP_NAME_TOO_LONG'
+    )
+  }
+  const longEmail = address('e'.repeat(242))
+  expect(longEmail).toHaveLength(255)
+  expect(await refusal(signedUp(longEmail, name))).toBe(
+    'SIGN_UP_EMAIL_TOO_LONG'
+  )
+  expect(await state()).toEqual(before)
+})
+
 test('7 characters are refused, and no account is made', async () => {
   const t = newTest()
   expect(await refusal(signUp(t, 'seven@example.test', 'abcdefg'))).toBe(

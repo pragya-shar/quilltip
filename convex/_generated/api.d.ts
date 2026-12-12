@@ -175,6 +175,7 @@ import type * as uploadHttp from "../uploadHttp.js";
 import type * as uploadIngress from "../uploadIngress.js";
 import type * as uploadTickets from "../uploadTickets.js";
 import type * as uploads from "../uploads.js";
+import type * as userFieldLimits from "../userFieldLimits.js";
 import type * as users from "../users.js";
 import type * as waitlist from "../waitlist.js";
 import type * as walletLink from "../walletLink.js";
@@ -358,6 +359,7 @@ declare const fullApi: ApiFromModules<{
   uploadIngress: typeof uploadIngress;
   uploadTickets: typeof uploadTickets;
   uploads: typeof uploads;
+  userFieldLimits: typeof userFieldLimits;
   users: typeof users;
   waitlist: typeof waitlist;
   walletLink: typeof walletLink;

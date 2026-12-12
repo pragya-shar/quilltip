@@ -24,6 +24,7 @@ export function cleanProfileText(value: string): string {
 /** Limits shared by the profile forms and the backend that enforces them. */
 export const PROFILE_NAME_MAX_LENGTH = 50
 export const PROFILE_BIO_MAX_LENGTH = 500
+export const PROFILE_AVATAR_MAX_LENGTH = 512
 
 /** Returns a message to show the writer, or null when the name is allowed. */
 export function profileNameError(name: string): string | null {

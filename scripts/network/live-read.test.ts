@@ -365,6 +365,8 @@ describe('read-only path: every runbook command', () => {
     // Cutover stage 1, step 4.
     [['articleImageHosts:countImageHosts'], '{}'],
     [['articleImageHosts:countImageHosts', '{}'], '{}'],
+    [['userFieldLimits:countUserFieldsOverLimit'], '{}'],
+    [['userFieldLimits:countUserCopiesOverLimit'], '{}'],
     // Email lookup keys: the dry run, page by page.
     [
       [
@@ -396,6 +398,8 @@ describe('read-only path: every runbook command', () => {
       'earningsTotalsBackfill:progress',
       'auth:planEmailKeys',
       'articleImageHosts:countImageHosts',
+      'userFieldLimits:countUserFieldsOverLimit',
+      'userFieldLimits:countUserCopiesOverLimit',
     ])
   })
 
@@ -447,6 +451,10 @@ describe('read-only path: near misses', () => {
     ['chain/config:getChainConfig', '{"apply":true}'],
     ['earningsTotalsBackfill:progress', '{"cursor":null}'],
     ['articleImageHosts:countImageHosts', '{"cursor":null}'],
+    ['userFieldLimits:countUserFieldsOverLimit', '{"cursor":null}'],
+    ['userFieldLimits:countUserCopiesOverLimit', '{"table":"articles"}'],
+    ['userFieldLimits:userFieldLimitPage', '{"cursor":null}'],
+    ['userFieldLimits:userCopyLimitPage', '{"table":"articles","cursor":null}'],
     // Missing or malformed arguments.
     ['chain/tabReconcile:run'],
     tabRun('{}'),

@@ -187,13 +187,15 @@ lag alert.
 functions on the live deployment, outside a maintenance window. It replaces
 the dashboard for the daily reconciliation dry run.
 
-| Function                            | Arguments                                                  | Used in                                                                 |
-| ----------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `chain/tabReconcile:run`            | `{"reader":"G…"}`, or with the `"resume"` of its answer    | [Stale settlement reserves](#stale-settlement-reserves), step 2         |
-| `chain/config:getChainConfig`       | none                                                       | Cutover stages 1 and 3                                                  |
-| `earningsTotalsBackfill:progress`   | none                                                       | Cutover stage 5A and section 9                                          |
-| `articleImageHosts:countImageHosts` | none                                                       | Cutover stage 1, step 4                                                 |
-| `auth:planEmailKeys`                | exactly `{"paginationOpts":{"numItems":1-200,"cursor":…}}` | [Email lookup key step](#email-lookup-key-step) (its output is private) |
+| Function                                   | Arguments                                                  | Used in                                                                       |
+| ------------------------------------------ | ---------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `chain/tabReconcile:run`                   | `{"reader":"G…"}`, or with the `"resume"` of its answer    | [Stale settlement reserves](#stale-settlement-reserves), step 2               |
+| `chain/config:getChainConfig`              | none                                                       | Cutover stages 1 and 3                                                        |
+| `earningsTotalsBackfill:progress`          | none                                                       | Cutover stage 5A and section 9                                                |
+| `articleImageHosts:countImageHosts`        | none                                                       | Cutover stage 1, step 4                                                       |
+| `userFieldLimits:countUserFieldsOverLimit` | none                                                       | [User field audit](../security/user-field-limits.md#auditing-stored-values)   |
+| `userFieldLimits:countUserCopiesOverLimit` | none                                                       | [Profile copy audit](../security/user-field-limits.md#auditing-stored-values) |
+| `auth:planEmailKeys`                       | exactly `{"paginationOpts":{"numItems":1-200,"cursor":…}}` | [Email lookup key step](#email-lookup-key-step) (its output is private)       |
 
 Every other function, argument or value is refused. The tool never sends
 `apply` or `note`: an apply is a [window operation](payments-v2-cutover.md#503-live-window-approval).
