@@ -56,6 +56,10 @@ The live registry gate now reports **0 critical, 6 high, 5 moderate and 1 low** 
 - Limits: 0.2.6 lacks the later upstream changes, among them a 0.2.15 fix for an unsound overlap that needs the unstable `negative_impls` feature. These matter only to code that compiles the crate, which none here does.
 - No audit code, thresholds or exceptions changed.
 
+## 2026-12-12 remediation
+
+Update `@convex-dev/auth` from 0.0.96 to **0.0.98**, the patched release for [GHSA-hmvv-g278-4x95](https://github.com/advisories/GHSA-hmvv-g278-4x95). Its dependencies and peer dependencies stay the same.
+
 ## Reproduce and enforce
 
 Use Bun 1.4.4, pinned in `packageManager` and CI. A local global upgrade is unnecessary: `npm exec --yes --package=bun@1.4.4 -- bun run security:audit` works with an older global Bun. Run `bun install --frozen-lockfile` first. Version-scoped overrides produce Bun lockfile version 3, which older Bun installers cannot read.
