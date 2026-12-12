@@ -29,7 +29,8 @@ export const withdrawalChange = v.union(
     outcome: v.union(
       v.literal('paid'),
       v.literal('empty'),
-      v.literal('failed')
+      v.literal('failed'),
+      v.literal('unconfirmed')
     ),
   }),
   v.object({ kind: v.literal('expire'), absenceProven: v.boolean() })

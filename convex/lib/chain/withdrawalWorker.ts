@@ -56,25 +56,29 @@ function funded(balance: bigint | null): boolean {
   )
 }
 
-function hasClaimedPayout(
+function successfulOutcome(
   proof: GetTransactionResult,
   job: Withdrawal
-): boolean {
-  return proof.contractEventsXdr.flat().some((encoded) => {
+): 'paid' | 'empty' | 'unconfirmed' {
+  if (proof.contractEventsIncomplete) return 'unconfirmed'
+  let paid = false
+  for (const encoded of proof.contractEventsXdr.flat()) {
     try {
       const event = decodeContractEventXdr(encoded)
       const amount = (event.data as { amount?: unknown } | null)?.amount
-      return (
+      if (
         event.contractId === job.tabContractId &&
         event.name === 'claimed' &&
         event.topics[1] === job.address &&
         typeof amount === 'bigint' &&
         amount > ZERO
       )
+        paid = true
     } catch {
-      return false
+      return 'unconfirmed'
     }
-  })
+  }
+  return paid ? 'paid' : 'empty'
 }
 
 export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
@@ -228,17 +232,15 @@ export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
     latest: Latest
   ): Promise<boolean> {
     if (!job.txHash || job.maxTime === undefined) return true
-    const found = await rpcClient.getTransaction(job.txHash).catch(() => null)
+    const found = await rpcClient
+      .getTransaction(job.txHash, { allowIncompleteEvents: true })
+      .catch(() => null)
     const proof = found?.txHash === job.txHash ? found : undefined
     if (proof && proof.status !== 'NOT_FOUND' && proof.ledger !== null) {
       const released = await advance(job._id, {
         kind: 'complete',
         outcome:
-          proof.status === 'FAILED'
-            ? 'failed'
-            : hasClaimedPayout(proof, job)
-              ? 'paid'
-              : 'empty',
+          proof.status === 'FAILED' ? 'failed' : successfulOutcome(proof, job),
       })
       return !released
     }
