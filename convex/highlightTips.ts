@@ -11,6 +11,8 @@ import {
   contractVersionOf,
   countByVersion,
   countsAsPaid,
+  decodedCents,
+  isSettledTabTip,
   ownTipFields,
   paidToExpectedAuthor,
   sumBaseUnitsByToken,
@@ -237,6 +239,99 @@ export const getArticleStats = internalQuery({
   },
 })
 
+const HOUR_MS = 60 * 60 * 1_000
+const HOURS_IN_DAY = 24
+// Keep room for the article, author and last row the pagination limit crosses.
+const PASSAGE_STATS_BYTES = 8 * 1024 * 1024
+
+function paidPassageMatches(tip: Doc<'highlightTips'>): boolean {
+  if (contractVersionOf(tip) === 'v1' || isSettledTabTip(tip)) return true
+  const paidKey = tip.onChainHighlightKey
+  if (paidKey === undefined) return tip.status === 'CONFIRMED'
+  return paidKey !== null && paidKey === tip.chainHighlightKey
+}
+
+/** Ranked tips paid to the caller on one of their published articles. */
+export const getOwnArticlePassageStats = query({
+  args: {
+    articleId: v.id('articles'),
+    window: v.union(v.literal('all'), v.literal('7d'), v.literal('30d')),
+    asOfHour: v.number(),
+  },
+  returns: v.union(
+    v.null(),
+    v.object({
+      complete: v.boolean(),
+      totalTips: v.number(),
+      uniqueTippers: v.number(),
+      totalAmountCents: v.number(),
+      topHighlights: v.array(
+        v.object({
+          highlightId: v.string(),
+          text: v.string(),
+          startOffset: v.number(),
+          endOffset: v.number(),
+          tipCount: v.number(),
+          totalAmountCents: v.number(),
+        })
+      ),
+    })
+  ),
+  handler: async (ctx, { articleId, window, asOfHour }) => {
+    const caller = await getAuthUserId(ctx)
+    if (!caller) return null
+    const article = await ctx.db.get(articleId)
+    if (!article?.published || article.authorId !== caller) return null
+    const author = await ctx.db.get(caller)
+    if (!author) return null
+    const address = verifiedStellarAddress(author)
+    if (!Number.isSafeInteger(asOfHour) || asOfHour < 0) return null
+    const batch = await ctx.db
+      .query('highlightTips')
+      .withIndex('by_article', (q) => q.eq('articleId', articleId))
+      .order('desc')
+      .paginate({
+        cursor: null,
+        numItems: AGGREGATE_LIMIT + 1,
+        maximumRowsRead: AGGREGATE_LIMIT + 1,
+        maximumBytesRead: PASSAGE_STATS_BYTES,
+      })
+    // The client hour refreshes the subscription. The date range is derived
+    // from the server clock so a caller cannot move the window.
+    const since =
+      window === 'all'
+        ? 0
+        : (Math.floor(Date.now() / HOUR_MS) -
+            (window === '7d' ? 7 : 30) * HOURS_IN_DAY) *
+          HOUR_MS
+    const tips = batch.page
+      .slice(0, AGGREGATE_LIMIT)
+      .filter(
+        (tip) =>
+          tip.authorId === caller &&
+          tip.createdAt >= since &&
+          paidToExpectedAuthor(tip, address) &&
+          paidPassageMatches(tip)
+      )
+    const topHighlights = groupByHighlight(tips, decodedCents)
+      .sort((a, b) => b.totalAmountCents - a.totalAmountCents)
+      .slice(0, 10)
+      .map(({ grossBaseUnits: _, ...passage }) => passage)
+    return {
+      complete:
+        batch.isDone &&
+        batch.page.length <= AGGREGATE_LIMIT &&
+        batch.pageStatus !== 'SplitRequired',
+      totalTips: tips.length,
+      uniqueTippers: new Set(tips.map((tip) => tip.tipperId)).size,
+      totalAmountCents: roundCents(
+        tips.reduce((sum, tip) => sum + decodedCents(tip), 0)
+      ),
+      topHighlights,
+    }
+  },
+})
+
 type HighlightGroup = {
   highlightId: string
   text: string
@@ -247,7 +342,10 @@ type HighlightGroup = {
   grossBaseUnits: Record<string, string>
 }
 
-function groupByHighlight(tips: Doc<'highlightTips'>[]): HighlightGroup[] {
+function groupByHighlight(
+  tips: Doc<'highlightTips'>[],
+  cents: (tip: Doc<'highlightTips'>) => number = (tip) => tip.amountCents
+): HighlightGroup[] {
   const groups = new Map<
     string,
     { group: HighlightGroup; rows: Doc<'highlightTips'>[] }
@@ -270,7 +368,7 @@ function groupByHighlight(tips: Doc<'highlightTips'>[]): HighlightGroup[] {
       groups.set(tip.highlightId, entry)
     }
     entry.group.totalAmountCents = roundCents(
-      entry.group.totalAmountCents + tip.amountCents
+      entry.group.totalAmountCents + cents(tip)
     )
     entry.group.tipCount += 1
     entry.rows.push(tip)
