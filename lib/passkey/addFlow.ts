@@ -8,32 +8,34 @@
  * password) → `create` (from the tap: the system sheet, then the finish)
  * → `saved`. A refusal names a code (`AddCode`, lib/passkey/addWords.ts).
  *
- * Bound to one account and one session. `start` takes the session of a
- * signed-in page whose gate is not retired (components/providers/
- * AuthSessionProvider.tsx, lib/auth/accountMove.ts) and pins its subject
- * (`<account>|<session>`). Before each request, after each answer and when
- * the page is shown again, the page is reconciled and the subject checked:
- * the gate's last checked token and this browser's stored one must both
- * name it. A refreshed token of that session passes; any other session,
- * account, sign-out or retire ends the flow and sends nothing more. Every
- * request carries that checked token as its bearer, one HTTP request each:
- * the challenge through the site's route (`/api/passkey/add`), the password
- * check, the finish, its one resend and the check read. None goes through
- * the page's shared connection, which could send a queued request after the
- * page took another session.
+ * Bound to one account and one sign-in. `start` takes the sign-in of a
+ * page whose gate is not retired (components/providers/
+ * AuthSessionProvider.tsx, lib/auth/accountMove.ts) and pins its token's
+ * subject (`<account>|<id>`). Before each request, after each answer, after
+ * anything that told listeners, and when the page is shown again, the page
+ * is reconciled and the subject checked: the gate's last checked token and
+ * this browser's stored one must both name it. A refreshed token of that
+ * sign-in passes; another sign-in of the account, another account, a
+ * sign-out or a retire ends the flow and sends nothing more. Every request
+ * carries that checked token as its bearer, one HTTP request each: the
+ * challenge through the site's route (`/api/passkey/add`), the password
+ * check, the finish, its one resend and the account check. None goes
+ * through the page's shared connection, which could send a queued request
+ * after the page took another sign-in.
  *
  * What this does not promise: a request the server already received can
- * still act for the account and session that sent it, after the page moved
- * on. Other tabs are not coordinated. With storage blocked, the pending note
- * is kept for this page only.
+ * still act for the sign-in that sent it, after the page moved on. Other
+ * tabs are not coordinated. With storage blocked, the pending marker is kept
+ * for this page only.
  *
  * An unknown outcome stays unknown. Before the finish is sent, a pending
- * note for this account is written to this tab's session storage. Only a
- * success, a read that finds a passkey on the account, or a refusal that
- * proves this answer cannot attach removes it. While it stands, the flow
- * offers "Check again" (a read of the account, then at most one resend of
- * the same answer) and never a new passkey; no timer turns it into "no". A
- * note of another account is never read or removed.
+ * marker for this account is written to this tab's storage (only a marker:
+ * no answer, id or time). Only a success, an account check that finds a
+ * passkey, or a refusal that proves this answer cannot attach removes it.
+ * While it stands, the flow offers "Check again" (the account check, then at
+ * most one resend of the same answer) and never a new passkey; no timer
+ * turns it into "no". Another account's marker is never looked at or
+ * removed.
  *
  * The password is kept in one ref here, from a confirmed check until the
  * attempt is over, and cleared with the field it came from on every exit.
@@ -56,6 +58,7 @@ import {
 import { PAGE_RETIRED } from './pageRetired'
 import {
   ADD_CANCELLED,
+  ADD_DEVICE_UNSURE,
   ADD_OFFLINE,
   ADD_UNSUPPORTED,
   NOT_CONFIRMED,
@@ -87,14 +90,14 @@ export type AddState =
   | { step: 'checking' }
   /** This attempt added the passkey. */
   | { step: 'saved' }
-  /** The account has a passkey (a read, or the server said so). */
+  /** The account has a passkey (the account check, or the server said so). */
   | { step: 'has-passkey' }
   /** The device made a passkey and the server refused it. */
   | { step: 'not-added'; notice: Notice }
   /** Over, with nothing added: `start` may begin again. */
   | { step: 'ended'; notice: Notice }
 
-/** The input the password is read from, cleared on every exit. */
+/** The input the password comes from, cleared on every exit. */
 export type PasswordField = { value: string }
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
@@ -112,7 +115,7 @@ export type AddFlowDeps = {
   authenticated: () => boolean
   /** For "shown again". */
   doc?: VisibilityTarget | null
-  /** This tab's session storage. */
+  /** This tab's storage (`sessionStorage`). */
   storage?: () => StorageLike | null
   fetch?: typeof globalThis.fetch
   now?: () => number
@@ -139,13 +142,20 @@ export type AddFlow = {
 export const ADD_NOTE_KEY = 'quilltip:passkey:add-pending'
 const noteKey = (account: string) => `${ADD_NOTE_KEY}:${account}`
 
-/** The password check, the finish and the read are failures after this. */
+/** The password check, the finish and the account check fail after this. */
 export const CONFIRM_TIMEOUT_MS = 20_000
 export const FINISH_TIMEOUT_MS = 30_000
 export const READ_TIMEOUT_MS = 15_000
 
 /** One creation at a time in this tab, whichever screen asks. */
 let creating: object | null = null
+
+/**
+ * Accounts with a pending attempt whose note storage refused: kept for
+ * every screen of this page, so "Not now" and a new screen still offer
+ * "Check again" only.
+ */
+const pendingHere = new Set<string>()
 
 /** A server refusal's code: `data` itself (the password check), or
  * `data.code` (passkey steps); null when no answer came. */
@@ -282,8 +292,8 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
     })
   }
 
-  /** The page's session now, if it is signed in, not retired, and the
-   * gate's checked token and the stored one name the same session. */
+  /** The page's sign-in now, if it is signed in, not retired, and the
+   * gate's checked token and the stored one name the same one. */
   function subjectNow(): string | null {
     if (gate.retired || reconcile(gate) || gate.retired) return null
     if (!deps.authenticated()) return null
@@ -292,36 +302,57 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
     return storedSubject(gate) === handed ? handed : null
   }
 
-  /** Null while the pinned session holds; otherwise why not. */
+  /** Null while the pinned sign-in holds; otherwise why not. */
   function broken(): AddCode | null {
     const subject = subjectNow()
     if (gate.retired) return PAGE_RETIRED
     return subject !== null && subject === pinned ? null : SESSION_CHANGED
   }
 
-  /** The checked token of the pinned session (a refresh of it passes). */
-  const bearer = () => gate.handed!
+  /**
+   * Checked after anything that told listeners, before a request: this is
+   * still the live flow and the pinned sign-in holds. Returns the checked
+   * token to send with (a refresh of it passes), or null: nothing is sent,
+   * and a moved page ends the flow.
+   */
+  function bound(me: object): string | null {
+    if (!alive(me)) return null
+    const moved = broken()
+    if (moved) {
+      stop(moved)
+      return null
+    }
+    return gate.handed ?? null
+  }
 
+  /** A pending marker only: no answer, id or time is kept. */
   function note(): boolean {
+    if (account === null) return false
+    if (pendingHere.has(account)) return true
     try {
-      return account !== null && storage()?.getItem(noteKey(account)) != null
+      return storage()?.getItem(noteKey(account)) != null
     } catch {
       return false
     }
   }
-  function writeNote(a: AddAnswer) {
+  function writeNote() {
+    let kept = false
     try {
-      storage()?.setItem(
-        noteKey(account!),
-        JSON.stringify({ id: a.credentialId ?? null, until: a.answerExpiresAt })
-      )
+      const store = storage()
+      if (store) {
+        store.setItem(noteKey(account!), '1')
+        kept = true
+      }
     } catch {
-      // Blocked: the attempt is kept for this page only.
+      kept = false
     }
+    if (!kept) pendingHere.add(account!)
   }
   function clearNote() {
+    if (!account) return
+    pendingHere.delete(account)
     try {
-      if (account) storage()?.removeItem(noteKey(account))
+      storage()?.removeItem(noteKey(account))
     } catch {
       // Nothing more to do.
     }
@@ -361,17 +392,19 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
 
   /** Sends the held answer (the finish, or its one resend). */
   async function send(me: object, resend: boolean): Promise<Verdict | null> {
-    const a = attempt!
+    const token = bound(me)
+    if (!token || !attempt) return null
+    const a = attempt
     // Written before anything is sent: a reload, or a lost answer, then
     // offers "Check again" and never a new passkey.
-    writeNote(a)
+    writeNote()
     const afterLost = a.lost
     if (resend) a.resent = true
     a.sending = true
     let code: string | null
     try {
       await within(
-        client(bearer()).action(api.passkeys.addPasskey, {
+        client(token).action(api.passkeys.addPasskey, {
           challengeId: a.challengeId,
           response: a.response,
           password: password.current!,
@@ -387,7 +420,7 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
     const moved = broken()
     if (moved) {
       // The page moved on while this was answered: the note stays for a
-      // later read; nothing more is sent.
+      // later check; nothing more is sent.
       a.lost = true
       stop(moved)
       return null
@@ -477,12 +510,12 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
         state.step !== 'unresolved' &&
         state.step !== 'checking',
       begin: async () => {
-        const moved = broken()
-        if (moved) throw refusal(moved)
+        const token = bound(me)
+        if (!token) throw refusal(gate.retired ? PAGE_RETIRED : SESSION_CHANGED)
         const res = await (deps.fetch ?? globalThis.fetch)('/api/passkey/add', {
           method: 'POST',
           credentials: 'same-origin',
-          headers: { Authorization: `Bearer ${bearer()}` },
+          headers: { Authorization: `Bearer ${token}` },
         })
         const body = (await res.json().catch(() => null)) as
           | { ok: true; begun: Prepared }
@@ -581,8 +614,12 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
       }
       busy = true
       set({ step: 'confirming', again })
+      // A listener may have ended the flow, or the page moved: then the
+      // password is not sent.
+      const token = bound(me)
+      if (!token) return false
       within(
-        client(bearer()).action(api.confirm.confirmPassword, {
+        client(token).action(api.confirm.confirmPassword, {
           password: typed,
         }),
         CONFIRM_TIMEOUT_MS
@@ -665,12 +702,20 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
         busy = false
         // The finish was sent: its own answer set the step.
         if (attempt || result.ok) return
+        const moved = broken()
+        if (moved) return stop(moved)
         const failure = result.failure
         if (failure.kind === 'refused' && failure.code === PAGE_RETIRED)
           return stop(PAGE_RETIRED)
         if (failure.kind === 'unsupported') return stop(ADD_UNSUPPORTED)
-        // The sheet closed with nothing made or sent.
-        toCreate(me, { at: 'begin', code: ADD_CANCELLED })
+        // Closed or refused before the device made anything: nothing was
+        // made. Any other error can come after the device saved a passkey,
+        // so it says the device may keep one. Nothing was sent either way.
+        toCreate(me, {
+          at: 'begin',
+          code:
+            failure.kind === 'cancelled' ? ADD_CANCELLED : ADD_DEVICE_UNSURE,
+        })
       })
       return true
     },
@@ -685,8 +730,10 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
       }
       busy = true
       set({ step: 'checking' })
+      const token = bound(me)
+      if (!token) return false
       within(
-        client(bearer()).query(api.passkeys.myPasskey, {}),
+        client(token).query(api.passkeys.myPasskey, {}),
         READ_TIMEOUT_MS
       ).then(
         async (mine) => {
@@ -709,6 +756,8 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
         () => {
           if (!alive(me)) return
           busy = false
+          const after = broken()
+          if (after) return stop(after)
           set({ step: 'unresolved' })
         }
       )

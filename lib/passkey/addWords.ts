@@ -23,7 +23,7 @@ export const ADD_WORDS = {
   adding: 'Adding your passkey…',
   /** A success for this attempt. Not "Tips are on": that comes later. */
   saved: 'Passkey saved.',
-  /** A read that found a passkey on the account, or the server said so. */
+  /** The account check found a passkey, or the server said so. */
   hasPasskey: 'This account has a passkey.',
   /** The answer was lost: the outcome is not known. */
   unresolved:
@@ -41,6 +41,7 @@ const notAdded = (why: string) => `${why} ${KEPT}`
 
 export const SESSION_CHANGED = 'SESSION_CHANGED'
 export const ADD_CANCELLED = 'ADD_CANCELLED'
+export const ADD_DEVICE_UNSURE = 'ADD_DEVICE_UNSURE'
 export const ADD_UNSUPPORTED = 'ADD_UNSUPPORTED'
 export const ADD_OFFLINE = 'ADD_OFFLINE'
 export const NOT_CONFIRMED = 'NOT_CONFIRMED'
@@ -132,6 +133,10 @@ const PAGE = {
   [PAGE_RETIRED]: PAGE_RETIRED_WORDS,
   [SESSION_CHANGED]: 'Your sign-in changed. Start again.',
   [ADD_CANCELLED]: 'No passkey was made. You can try again.',
+  /** The sheet failed in a way that can come after the device saved a
+   * passkey; nothing was sent. */
+  [ADD_DEVICE_UNSURE]:
+    'Your device or password manager may have saved a passkey. Nothing was sent to your account, so you can try again.',
   [ADD_UNSUPPORTED]: 'This browser cannot save a passkey.',
   [ADD_OFFLINE]:
     'We could not reach Quilltip. Check your connection and try again.',
@@ -162,7 +167,7 @@ const lineIn = (table: Record<string, string>, code: string) =>
 
 /**
  * The line for a code, by where it was answered. A page code (retired,
- * changed sign-in, a closed sheet) reads the same everywhere.
+ * changed sign-in, a closed sheet) says the same everywhere.
  */
 export function addLine(
   at: 'begin' | 'confirm' | 'finish' | 'again',
