@@ -33,7 +33,6 @@ import {
 
 const ZERO = BigInt(0)
 const READY_SCAN_LIMIT = 500
-const CHECKING_RUN_LIMIT = 8
 
 type State =
   | 'off'
@@ -44,8 +43,8 @@ type State =
   | 'checking'
   | 'received'
   | 'claimed_elsewhere'
-  | 'held'
-  | 'failed'
+  | 'not_sent'
+  | 'unconfirmed'
 
 type View = {
   state: State
@@ -89,7 +88,9 @@ async function jobView(
         : 'sending'
       : job.state === 'queued'
         ? 'sending'
-        : job.state
+        : job.state === 'awaiting_index'
+          ? 'checking'
+          : job.state
   return view(state, {
     address: job.address,
     jobId: job._id,
@@ -107,8 +108,6 @@ function aggregate(row: WithdrawalAllowance | null) {
   return {
     allowanceGranted: row?.granted ?? 0,
     unitsUsed: row?.used ?? 0,
-    chargedStroops: row?.chargedStroops ?? '0',
-    outstandingMaximumStroops: row?.outstandingMaximumStroops ?? '0',
     envelopeCeilingStroops: CLAIM_ENVELOPE_CEILING.toString(),
   }
 }
@@ -133,8 +132,6 @@ export const setAllowance = internalMutation({
       (await ctx.db.insert('tabWithdrawalAllowance', {
         granted: 0,
         used: 0,
-        chargedStroops: '0',
-        outstandingMaximumStroops: '0',
       }))
     await ctx.db.patch(id, { granted, userId: userId ?? undefined })
     return aggregate(await ctx.db.get(id))
@@ -239,8 +236,7 @@ export const status = query({
         : view('not_eligible', { address: me.address, reason })
     }
     // The estimate takes 501 matches to detect overflow above 500 vouchers.
-    // The token filter can scan further. Overflow reads as held when there
-    // is no withdrawal outcome to display.
+    // The token filter can scan further. Overflow makes the estimate unavailable.
     const [credit, limits] = await Promise.all([
       addressCredit(ctx, { ...me, address: me.address! }),
       readAllowance(ctx),
@@ -281,7 +277,7 @@ export const status = query({
       })
     }
     if (credit === null) {
-      return view('held', {
+      return view('not_eligible', {
         address: me.address,
         reason: 'indexed_credit_unavailable',
       })
@@ -320,7 +316,7 @@ export const request = mutation({
     const reason = await eligibility(ctx, me)
     if (reason) return view('not_eligible', { reason, address: me.address })
     if (!withdrawalOpenFor(await readAllowance(ctx), me.userId)) {
-      return view('not_eligible', {
+      return view('not_sent', {
         reason: 'allowance_unavailable',
         address: me.address,
       })
@@ -352,37 +348,28 @@ export const work = internalQuery({
   ): Promise<{
     open: Withdrawal | null
     queued: Withdrawal | null
-    checking: Withdrawal[]
-    feeChecks: Withdrawal[]
   }> => {
     const chain = readChainEnv()
-    const [open, queued, checking, feeChecks] = await Promise.all([
+    const [open, queued] = await Promise.all([
       openWithdrawal(ctx, chain.network, source),
       ctx.db
         .query('tabWithdrawals')
         .withIndex('by_state_updated', (q) => q.eq('state', 'queued'))
         .first(),
-      ctx.db
-        .query('tabWithdrawals')
-        .withIndex('by_state_updated', (q) => q.eq('state', 'checking'))
-        .take(CHECKING_RUN_LIMIT),
-      ctx.db
-        .query('tabWithdrawals')
-        .withIndex('by_fee_check', (q) =>
-          q.eq('source', source).gt('feeCheckAt', 0)
-        )
-        .take(CHECKING_RUN_LIMIT),
     ])
-    return { open, queued, checking, feeChecks }
+    return { open, queued }
   },
 })
 
-async function hold(ctx: MutationCtx, job: Withdrawal, reason: string) {
+async function finish(
+  ctx: MutationCtx,
+  job: Withdrawal,
+  result: Pick<Withdrawal, 'state' | 'reason'> & { amount?: string }
+) {
   await ctx.db.patch(job._id, {
-    state: 'held',
+    ...result,
     active: false,
     sequenceOpen: false,
-    reason,
     updatedAt: Date.now(),
   })
 }
@@ -404,25 +391,6 @@ async function stopReason(ctx: QueryCtx, job: Withdrawal, chain: ChainEnv) {
     !withdrawalOpenFor(await readAllowance(ctx), job.userId)
     ? 'allowance_unavailable'
     : null
-}
-
-async function closeFeeReserve(
-  ctx: MutationCtx,
-  job: Withdrawal,
-  chargedFee?: string
-) {
-  if (!job.maximumFee || job.chargedFee !== undefined) return
-  const row = await readAllowance(ctx)
-  if (!row) throw new Error('Withdrawal allowance is missing')
-  await ctx.db.patch(row._id, {
-    chargedStroops: (
-      BigInt(row.chargedStroops) + BigInt(chargedFee ?? '0')
-    ).toString(),
-    outstandingMaximumStroops: (
-      BigInt(row.outstandingMaximumStroops) - BigInt(job.maximumFee)
-    ).toString(),
-  })
-  if (chargedFee !== undefined) await ctx.db.patch(job._id, { chargedFee })
 }
 
 async function ownClaim(ctx: QueryCtx, job: Withdrawal) {
@@ -457,67 +425,10 @@ async function outsideClaim(ctx: QueryCtx, job: Withdrawal, through: number) {
         .lte('ledger', through)
     )
     .filter((q) =>
-      q.and(
-        q.eq(q.field('token'), job.token),
-        q.neq(q.field('txHash'), job.txHash),
-        q.neq(q.field('amount'), '0')
-      )
+      q.and(q.eq(q.field('token'), job.token), q.neq(q.field('amount'), '0'))
     )
     .order('desc')
     .first()
-}
-
-async function reconcile(
-  ctx: MutationCtx,
-  job: Withdrawal,
-  chain: ChainEnv,
-  credit?: string
-) {
-  const observation = job.observation
-  if (!observation || !matchesWithdrawalChain(job, chain)) {
-    await hold(ctx, job, 'chain_changed')
-    return
-  }
-  const own = observation.kind !== 'failed' ? await ownClaim(ctx, job) : null
-  const indexed = await indexedThrough(ctx, chain)
-  const converged = indexed >= observation.ledger
-  let state: Withdrawal['state'] = 'checking'
-  let amount: string | undefined
-  let reason: string | undefined
-  if (own) {
-    state = 'received'
-    amount = own.amount
-  } else if (observation.kind === 'failed' && job.chargedFee === undefined) {
-    state = 'held'
-    reason = 'transfer_fee_unverified'
-  } else if (
-    observation.kind === 'failed' &&
-    credit !== undefined &&
-    BigInt(credit) > ZERO &&
-    job.chargedFee !== undefined
-  ) {
-    state = 'failed'
-    amount = credit
-    reason = 'transfer_failed'
-  } else if (converged && observation.kind !== 'paid') {
-    const outside = await outsideClaim(ctx, job, observation.ledger)
-    if (outside) {
-      state = 'claimed_elsewhere'
-      amount = outside.amount
-    } else if (observation.kind === 'zero') {
-      state = 'nothing_ready'
-      amount = '0'
-    } else if (credit === '0') {
-      state = 'held'
-      reason = 'credit_unverified'
-    }
-  }
-  await ctx.db.patch(job._id, {
-    state,
-    active: job.active && state === 'checking',
-    ...(state === 'checking' ? {} : { amount, reason }),
-    updatedAt: Date.now(),
-  })
 }
 
 async function prepare(
@@ -544,28 +455,10 @@ async function prepare(
     )
     .first()
   if (duplicate) {
-    await hold(ctx, job, 'duplicate_envelope')
+    await finish(ctx, job, { state: 'not_sent', reason: 'duplicate_envelope' })
     return
   }
-  const maxFee = BigInt(input.maximumFee)
-  const row = await readAllowance(ctx)
-  if (!row || maxFee <= ZERO || maxFee > CLAIM_ENVELOPE_CEILING) {
-    await hold(ctx, job, 'fee_ceiling')
-    return
-  }
-  await ctx.db.patch(row._id, {
-    outstandingMaximumStroops: (
-      BigInt(row.outstandingMaximumStroops) + maxFee
-    ).toString(),
-  })
-  const {
-    envelopeXdr,
-    txHash,
-    firstPossibleLedger,
-    maxTime,
-    maximumFee,
-    amount,
-  } = input
+  const { envelopeXdr, txHash, firstPossibleLedger, maxTime, amount } = input
   await ctx.db.patch(job._id, {
     state: 'prepared',
     sequenceOpen: true,
@@ -574,7 +467,6 @@ async function prepare(
     txHash,
     firstPossibleLedger,
     maxTime,
-    maximumFee,
     amount,
     updatedAt: Date.now(),
   })
@@ -597,9 +489,7 @@ export const advance = internalMutation({
       .unique()
     if (lease?.holder !== holder || lease.expiresAt <= Date.now()) return null
     const job = await ctx.db.get(jobId)
-    if (!job || (job.source && job.source !== source)) return null
-    const feeCheck = job.feeCheckAt !== undefined
-    if (!job.active && !(feeCheck && change.kind === 'recheck_fee')) return null
+    if (!job?.active || (job.source && job.source !== source)) return null
     const chain = readChainEnv()
     switch (change.kind) {
       case 'validate':
@@ -607,12 +497,8 @@ export const advance = internalMutation({
       case 'authorize': {
         const reason = await stopReason(ctx, job, chain)
         if (reason) {
-          if (
-            !job.dispatched &&
-            (reason !== 'withdrawal_off' || job.state === 'queued')
-          ) {
-            await closeFeeReserve(ctx, job, '0')
-            await hold(ctx, job, reason)
+          if (!job.dispatched) {
+            await finish(ctx, job, { state: 'not_sent', reason })
           }
           return null
         }
@@ -648,67 +534,41 @@ export const advance = internalMutation({
         }
         break
       }
-      case 'hold':
-        if (job.state === 'queued') await hold(ctx, job, change.reason)
+      case 'stop':
+        if (job.dispatched) return null
+        await finish(ctx, job, { state: 'not_sent', reason: change.reason })
         break
-      case 'observe':
-        if (job.state === 'queued' && change.observation.kind !== 'zero')
-          return null
-        if (job.state !== 'queued' && job.state !== 'prepared') return null
-        if (change.chargedFee !== undefined)
-          await closeFeeReserve(ctx, job, change.chargedFee)
-        await ctx.db.patch(job._id, {
-          state: 'checking',
-          sequenceOpen: false,
-          observation: change.observation,
-          feeCheckAt:
-            job.dispatched && change.chargedFee === undefined
-              ? Date.now()
-              : undefined,
-          ...(change.observation.amount === undefined
-            ? {}
-            : { amount: change.observation.amount }),
-          updatedAt: Date.now(),
-        })
+      case 'empty': {
+        if (job.state !== 'queued') return null
+        const outside = await outsideClaim(ctx, job, change.ledger)
+        await finish(
+          ctx,
+          job,
+          outside
+            ? { state: 'claimed_elsewhere', amount: outside.amount }
+            : { state: 'nothing_ready', amount: '0' }
+        )
         break
-      case 'expire': {
+      }
+      case 'complete':
+        if (job.state !== 'prepared' || !job.dispatched) return null
+        await finish(
+          ctx,
+          job,
+          change.success
+            ? { state: 'awaiting_index' }
+            : { state: 'not_sent', reason: 'transaction_failed' }
+        )
+        break
+      case 'expire':
         if (job.state !== 'prepared') return null
-        const feeKnownZero =
-          !job.dispatched ||
-          (change.feeKnownZero && !(await ownClaim(ctx, job)))
-        if (feeKnownZero) {
-          await closeFeeReserve(ctx, job, '0')
-          await hold(ctx, job, 'envelope_expired')
-        } else {
-          await hold(ctx, job, 'fee_unverified')
-          await ctx.db.patch(job._id, { feeCheckAt: Date.now() })
-        }
-        break
-      }
-      case 'recheck_fee': {
-        if (!feeCheck) return null
-        const own = await ownClaim(ctx, job)
-        const absence = change.feeKnownZero && !own && !job.observation
-        const chargedFee = change.chargedFee ?? (absence ? '0' : undefined)
-        const feeCheckComplete = chargedFee !== undefined || change.windowClosed
-        if (feeCheckComplete) await closeFeeReserve(ctx, job, chargedFee)
-        await ctx.db.patch(job._id, {
-          feeCheckAt: feeCheckComplete ? undefined : Date.now(),
-          ...(own && job.state !== 'received'
-            ? {
-                state: 'received',
-                active: false,
-                amount: own.amount,
-                reason: undefined,
-                updatedAt: Date.now(),
-              }
-            : {}),
-        })
-        break
-      }
-      case 'reconcile':
-        if (job.state === 'checking')
-          await reconcile(ctx, job, chain, change.credit)
+        await finish(
+          ctx,
+          job,
+          !job.dispatched || change.absenceProven
+            ? { state: 'not_sent', reason: 'envelope_expired' }
+            : { state: 'unconfirmed', reason: 'transaction_unconfirmed' }
+        )
         break
     }
     return ctx.db.get(job._id)
