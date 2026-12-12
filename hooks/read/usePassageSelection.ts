@@ -24,16 +24,28 @@ function samePassage(a: Passage | null, b: Passage | null) {
     a !== null &&
     b !== null &&
     a.startOffset === b.startOffset &&
-    a.endOffset === b.endOffset
+    a.endOffset === b.endOffset &&
+    a.text === b.text
   )
 }
 
+let selectWords:
+  | typeof import('./selectedPassage').selectedPassage
+  | null
+  | undefined
+
+/** The browser's live selection, if it touches the article. */
+export function nativeRange(root: HTMLElement): Range | null {
+  const selection = window.getSelection()
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0)
+    return null
+  const range = selection.getRangeAt(0)
+  return range.intersectsNode(root) ? range : null
+}
+
 /**
- * Choosing a line in the server-rendered body. A tap on a line, or a
- * native selection once the finger or mouse lets go, chooses whole
- * sentences, for free. A drag is selection only: nothing here can pay. A
- * tap on the chosen line again, or `clear()`, unchooses it. Links, buttons
- * and captions keep their own taps. No swipe handler, no long press.
+ * A tap chooses a sentence. A settled native selection chooses words or
+ * leaves the whole article as the target. Only the dock can send a tip.
  *
  * By keyboard, the body is one stop: the arrow keys (and Home, End) move a
  * sentence cursor through the lines in reading order, Enter or Space
@@ -66,43 +78,54 @@ export function usePassageSelection(
   }, [])
 
   const clear = useCallback(() => {
-    const selection = window.getSelection()
     const root = body()
-    if (
-      selection &&
-      !selection.isCollapsed &&
-      root?.contains(selection.anchorNode)
-    )
-      selection.removeAllRanges()
+    if (root && nativeRange(root)) window.getSelection()?.removeAllRanges()
     choose(null)
   }, [body, choose])
+
+  // A tap while a selection is still settling must never use a stale
+  // target. Check against the target the dock actually rendered.
+  const selectionMatches = useCallback(
+    (shown: Passage | null) => {
+      const root = body()
+      if (!root) return true
+      const range = nativeRange(root)
+      if (!range) return true
+      if (selectWords === undefined) return false
+      const selected = selectWords?.(root, range) ?? null
+      return selected === null ? shown === null : samePassage(selected, shown)
+    },
+    [body]
+  )
 
   useEffect(() => {
     const root = body()
     if (!root || !enabled) return
     let press: { x: number; y: number; id: number } | null = null
     let pointerDown = false
+    let active = true
     let settle: ReturnType<typeof setTimeout> | undefined
 
-    const fromSelection = () => {
-      const selection = window.getSelection()
-      if (!selection || selection.isCollapsed || selection.rangeCount === 0)
-        return
-      const range = selection.getRangeAt(0)
+    const fromSelection = async () => {
+      if (!nativeRange(root)) return
+      if (selectWords === undefined) {
+        try {
+          selectWords = (await import('./selectedPassage')).selectedPassage
+        } catch {
+          selectWords ??= null
+        }
+      }
+      if (!active || pointerDown) return
+      const range = nativeRange(root)
+      if (!range) return
+      const next = selectWords?.(root, range) ?? null
       if (
-        !root.contains(range.startContainer) &&
-        !root.contains(range.endContainer)
+        current.current?.via === 'selection' &&
+        samePassage(next, current.current)
       )
         return
-      const start = root.contains(range.startContainer)
-        ? { node: range.startContainer, offset: range.startOffset }
-        : { node: root, offset: 0 }
-      const end = root.contains(range.endContainer)
-        ? { node: range.endContainer, offset: range.endOffset }
-        : { node: root, offset: root.childNodes.length }
-      const next = choosePassage(root, start, end)
-      if (next && !samePassage(next, current.current))
-        choose({ ...next, via: 'selection' })
+      if (next || current.current)
+        choose(next ? { ...next, via: 'selection' } : null)
     }
 
     const onPointerDown = (event: PointerEvent) => {
@@ -147,7 +170,9 @@ export function usePassageSelection(
     document.addEventListener('pointercancel', onPointerUp)
     document.addEventListener('selectionchange', onSelectionChange)
     root.addEventListener('click', onClick)
+    onSelectionChange()
     return () => {
+      active = false
       clearTimeout(settle)
       root.removeEventListener('pointerdown', onPointerDown)
       document.removeEventListener('pointerup', onPointerUp)
@@ -187,7 +212,14 @@ export function usePassageSelection(
       return found === -1 ? 0 : found
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.target !== root || event.altKey || event.metaKey) return
+      if (
+        event.target !== root ||
+        event.altKey ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey
+      )
+        return
       const all = sentences()
       if (all.length === 0) return
       const chosen = current.current
@@ -221,7 +253,7 @@ export function usePassageSelection(
         case 'Escape':
           if (!chosen) return
           event.preventDefault()
-          choose(null)
+          clear()
           return
         default:
           return
@@ -240,7 +272,7 @@ export function usePassageSelection(
       root.removeEventListener('blur', onBlur)
       setCursor(null)
     }
-  }, [body, choose, enabled])
+  }, [body, choose, clear, enabled])
 
   /**
    * Saves the chosen line as the reader's own. With `clearAfter`, the line
@@ -261,5 +293,5 @@ export function usePassageSelection(
     [clear]
   )
 
-  return { passage, cursor, clear, keep, choose }
+  return { passage, cursor, clear, keep, choose, selectionMatches }
 }

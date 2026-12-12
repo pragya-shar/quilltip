@@ -540,12 +540,106 @@ test('a drag across a paragraph selects and never pays', async ({ page }) => {
   await page.mouse.down()
   await page.mouse.move(to.x, to.y, { steps: 12 })
   await page.mouse.up()
-  // The selection snaps to whole sentences and chooses them, for free.
+  // The dock can tip the selected words once the drag settles.
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
   expect(
     await page.evaluate(() => window.getSelection()?.toString())
   ).toContain('pesos')
   await page.waitForTimeout(500)
+  expect((await server(page)).requests).toBe(0)
+})
+
+async function selectText(
+  page: Page,
+  from: string,
+  to: string,
+  pressNow = false
+) {
+  await page.locator('#read-body').evaluate(
+    (body, { from, to, pressNow }) => {
+      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+      let start: Text | undefined
+      for (
+        let node = walker.nextNode() as Text | null;
+        node;
+        node = walker.nextNode() as Text | null
+      ) {
+        if (!start && node.data.includes(from)) start = node
+        if (!start || !node.data.includes(to)) continue
+        const selection = window.getSelection()!
+        selection.setBaseAndExtent(
+          node,
+          node.data.indexOf(to) + to.length,
+          start,
+          start.data.indexOf(from)
+        )
+        // An assistive-technology activation can arrive in the same task,
+        // before the dock has committed the new selection.
+        if (pressNow)
+          document
+            .querySelector<HTMLButtonElement>('.qt-read__dock .qt-tip__button')!
+            .click()
+        return
+      }
+      throw new Error(`Selection text missing: ${from}–${to}`)
+    },
+    { from, to, pressNow }
+  )
+}
+
+test('selected words tip the same passage on two deliberate presses', async ({
+  page,
+}) => {
+  await open(page)
+  await expect(page.locator('#read-body')).toHaveAttribute(
+    'aria-describedby',
+    'read-keys'
+  )
+  await pointAt(page, 'green cloth')
+  await headerAtRest(page)
+  const top = await page.evaluate(() => window.scrollY)
+  await selectText(page, 'reen', 'clo', true)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(
+    'reen clo'
+  )
+  expect(await page.evaluate(() => window.scrollY)).toBe(top)
+  expect((await server(page)).requests).toBe(0)
+  await press(page, tipButton(page))
+  await expect.poll(async () => (await server(page)).requests).toBe(1)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+
+  await selectText(page, 'een', 'cloth')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await press(page, tipButton(page))
+  await expect.poll(async () => (await server(page)).accepted.length).toBe(2)
+  const targets = (await server(page)).accepted.map((entry) => entry.target)
+  const start = LINES.opening.length + ' It was a '.length
+  expect(targets).toEqual(
+    Array(2).fill({
+      kind: 'passage',
+      articleId: ARTICLE._id,
+      passage: {
+        text: 'green cloth',
+        startOffset: start,
+        endOffset: start + 'green cloth'.length,
+      },
+    })
+  )
+})
+
+test('a cross-block selection releases the earlier line and keeps the native selection', async ({
+  page,
+}) => {
+  await open(page)
+  await tapLine(page, 'green cloth')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await selectText(page, 'cracked spine', 'Two pesos')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(chosenTick(page)).toHaveCount(0)
+  expect(
+    await page.evaluate(() => window.getSelection()?.toString())
+  ).toContain('Two pesos')
   expect((await server(page)).requests).toBe(0)
 })
 

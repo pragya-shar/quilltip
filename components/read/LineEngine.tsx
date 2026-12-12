@@ -34,6 +34,7 @@ import {
 import { READING_LINE } from '@/hooks/read/readingPosition'
 import type { TippedLine } from '@/hooks/read/tippedLines'
 import {
+  nativeRange,
   usePassageSelection,
   type ChosenPassage,
 } from '@/hooks/read/usePassageSelection'
@@ -41,7 +42,11 @@ import { useReadingPosition } from '@/hooks/read/useReadingPosition'
 import { useResumedIntent } from '@/hooks/read/useResumedIntent'
 import { takeLiveArrival } from './liveArrival'
 import { holdBandIn, loadMotion, type BandHold } from './bandHold'
-import { paintPassages, type PaintedSpan } from './paintPassages'
+import {
+  paintNativePassage,
+  paintPassages,
+  type PaintedSpan,
+} from './paintPassages'
 import { READ_BODY_ID, READ_KEYS_ID, READ_MARGIN_ID } from './readIds'
 import type { IslandArticle } from './readModel'
 import { intentWaitsFor, type IntentPassage } from './signInIntent'
@@ -64,6 +69,7 @@ export type ChosenLine = ChosenPassage & { anchor: string | null }
 /** What the island asks of the engine. */
 export type LineEngineApi = {
   clear(): void
+  selectionMatches(line: ChosenLine | null): boolean
   keepInView(span: PaintedSpan): void
   /**
    * Holds the band under a drawn line while a tip is on its way
@@ -256,6 +262,8 @@ export function LineEngine({
   const [tick, setTick] = useState<Tick | null>(null)
   const [margin, setMargin] = useState<HTMLElement | null>(null)
   const [selecting, setSelecting] = useState(false)
+  const unpaint = useRef<(() => void) | null>(null)
+  useEffect(() => () => unpaint.current?.(), [])
 
   const returning = useRef<{
     passage: ChosenPassage
@@ -264,13 +272,17 @@ export function LineEngine({
   const onChoose = useCallback((chosen: ChosenPassage) => {
     // A returning line is placed once its mark has been drawn.
     if (chosen.via === 'intent') return
+    // Native handles and the system callout stay where the reader placed
+    // them. The dock can change as the reader adjusts the selection.
+    if (chosen.via === 'selection') {
+      stopFollowing?.()
+      return
+    }
     // A tap leaves the page where it is; a line under the bar comes up.
     keepInViewSoon(chosen)
   }, [])
-  const { passage, cursor, clear, choose } = usePassageSelection(body, {
-    onChoose,
-    enabled: !locked,
-  })
+  const { passage, cursor, clear, choose, selectionMatches } =
+    usePassageSelection(body, { onChoose, enabled: !locked })
   // A line let go is no longer kept above the bar.
   useEffect(() => {
     if (!passage) stopFollowing?.()
@@ -285,13 +297,14 @@ export function LineEngine({
     api,
     () => ({
       clear,
+      selectionMatches,
       keepInView: keepInViewSoon,
       holdBand: (span, options) => {
         const root = body()
         return root ? holdBandIn(root, span, options) : null
       },
     }),
-    [clear]
+    [clear, selectionMatches]
   )
 
   // The island holds the chosen line for the tip bar, with its anchor.
@@ -424,14 +437,19 @@ export function LineEngine({
   useEffect(() => {
     const root = body()
     if (!root) return
-    const cleanup = paintPassages(root, {
-      chosen: passage,
-      kept: keptNow,
-      tipped,
-      cursor,
-    })
+    const native = nativeRange(root)
+    const releaseSelection = native ? paintNativePassage(root, passage) : null
+    if (!native) {
+      unpaint.current?.()
+      unpaint.current = paintPassages(root, {
+        chosen: passage,
+        kept: keptNow,
+        tipped,
+        cursor,
+      })
+    }
     const saved = returning.current
-    if (saved && saved.passage === passage) {
+    if (!native && saved && saved.passage === passage) {
       // The engine's own mark is drawn: the server's goes, unseen.
       adoptSharedLine(root)
       const mark = root.querySelector('mark.qt-mark[data-state="chosen"]')
@@ -462,7 +480,7 @@ export function LineEngine({
     resize.observe(root)
     return () => {
       resize.disconnect()
-      cleanup()
+      releaseSelection?.()
     }
   }, [passage, keptNow, tipped, cursor, selecting])
 
@@ -470,15 +488,8 @@ export function LineEngine({
   // once it collapses, the marks are drawn again in the text.
   useEffect(() => {
     const onChange = () => {
-      const selection = window.getSelection()
       const root = body()
-      setSelecting(
-        Boolean(
-          selection &&
-          !selection.isCollapsed &&
-          root?.contains(selection.anchorNode)
-        )
-      )
+      setSelecting(Boolean(root && nativeRange(root)))
     }
     document.addEventListener('selectionchange', onChange)
     return () => document.removeEventListener('selectionchange', onChange)
@@ -673,7 +684,7 @@ export function LineEngine({
           )
         : null}
       <p className="qt-visually-hidden" aria-live="polite">
-        {cursor ? cursor.text : ''}
+        {passage?.via === 'selection' ? passage.text : (cursor?.text ?? '')}
       </p>
     </>
   )
