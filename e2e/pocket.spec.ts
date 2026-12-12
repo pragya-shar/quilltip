@@ -439,7 +439,7 @@ test.describe('every money scenario', () => {
               hasText: want.earnings.onWayLabel,
             })
           ).toHaveCount(1)
-        await expect(digits(root, 'Paid to your wallet')).toHaveText('$0.00')
+        await expect(root.getByText('Paid to your wallet')).toHaveCount(0)
       }
       if (want.rows !== undefined)
         await expect(root.locator('.qt-pocket__rows > li')).toHaveCount(
@@ -571,7 +571,7 @@ test.describe('every money scenario', () => {
     await page.goto('/pocket?scenario=ready&role=writer&writer-converted')
     const root = page.locator('.qt-pocket:visible')
     await expect(digits(root, 'Arrived')).toHaveText('≈$0.68')
-    await expect(digits(root, 'Paid to your wallet')).toHaveText('≈$0.00')
+    await expect(root.getByText('Paid to your wallet')).toHaveCount(0)
     await expect(root).toContainText(
       'Held in Lumens. Figures move with the price; each tip below shows its dollars at the time.'
     )
@@ -997,7 +997,8 @@ test.describe('receipts and money sheets', () => {
     await page.goto(
       '/pocket?scenario=ready&role=writer&withdraw=failed-no-retry'
     )
-    await press(page.getByRole('button', { name: 'View withdrawal' }))
+    await press(page.getByRole('button', { name: 'Withdraw $0.6825' }))
+    await press(sheet.getByRole('button', { name: 'Withdraw', exact: true }))
     await expect(
       sheet.getByRole('status', { name: 'Withdrawal update' })
     ).toHaveText('Not sent. Your earnings are still here.')
@@ -1007,35 +1008,31 @@ test.describe('receipts and money sheets', () => {
     await expect(sheet.locator('button[data-variant="primary"]')).toHaveCount(0)
   })
 
-  for (const [mode, message, legacy, wallet] of [
+  for (const [mode, message, legacy] of [
     [
       'off',
       'Withdrawing is not available right now. Your earnings stay here.',
-      true,
       true,
     ],
     [
       'off-no-wallet',
       'Moving earnings out of Quilltip comes later. Until then, they stay yours here.',
       false,
-      false,
     ],
-    [
-      'wallet-loading',
-      'Moving earnings out of Quilltip comes later. Until then, they stay yours here.',
-      false,
-      false,
-    ],
+    ['wallet-loading', 'Loading withdrawal…', false],
     [
       'allowance',
       'Withdrawing is not available right now. Your earnings stay here.',
-      false,
       true,
+    ],
+    [
+      'ineligible',
+      'Withdrawing is not available right now. Your earnings stay here.',
+      false,
     ],
     [
       'passkey&passkey',
       'Withdrawing to a passkey account comes later. Your earnings stay yours here.',
-      false,
       false,
     ],
   ] as const) {
@@ -1058,9 +1055,7 @@ test.describe('receipts and money sheets', () => {
       await expect(
         earnings.getByRole('button', { name: /withdraw/i })
       ).toHaveCount(0)
-      await expect(earnings.getByText('Paid to your wallet')).toHaveCount(
-        wallet ? 1 : 0
-      )
+      await expect(earnings.getByText('Paid to your wallet')).toHaveCount(0)
     })
   }
 
@@ -1078,8 +1073,9 @@ test.describe('receipts and money sheets', () => {
       page,
     }) => {
       await page.goto(`/pocket?scenario=ready&role=writer&withdraw=${mode}`)
-      await press(page.getByRole('button', { name: 'View withdrawal' }))
+      await press(page.getByRole('button', { name: 'Withdraw $0.6825' }))
       const sheet = page.getByRole('dialog', { name: 'Withdraw' })
+      await press(sheet.getByRole('button', { name: 'Withdraw', exact: true }))
       await expect(
         sheet.getByRole('status', { name: 'Withdrawal update' })
       ).toHaveText(message)
@@ -1092,7 +1088,7 @@ test.describe('receipts and money sheets', () => {
 
   for (const [mode, message] of [
     ['reopen', 'Sending…'],
-    ['lost', 'Still checking. Your earnings are safe either way.'],
+    ['slow-reply', 'Still checking. Your earnings are safe either way.'],
   ] as const) {
     test(`a ${mode} request can be followed after closing the sheet`, async ({
       page,
@@ -1102,6 +1098,7 @@ test.describe('receipts and money sheets', () => {
       await press(page.getByRole('button', { name: 'Withdraw $0.6825' }))
       const sheet = page.getByRole('dialog', { name: 'Withdraw' })
       await press(sheet.getByRole('button', { name: 'Withdraw', exact: true }))
+      if (mode === 'slow-reply') await page.clock.runFor(10_000)
       await expect(
         sheet.getByRole('status', { name: 'Withdrawal update' })
       ).toHaveText(message)
@@ -1116,7 +1113,7 @@ test.describe('receipts and money sheets', () => {
         0
       )
       await expect(sheet.getByText(/Tips have no cash value/)).toHaveCount(0)
-      await page.clock.fastForward(13_000)
+      await page.clock.fastForward(mode === 'slow-reply' ? 32_000 : 13_000)
       await expect(
         sheet.getByText('Received. $0.6825 is in your wallet.', { exact: true })
       ).toBeVisible()

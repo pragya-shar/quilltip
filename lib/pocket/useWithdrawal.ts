@@ -15,7 +15,6 @@ export function useWithdrawal(
   {
     useStatus,
     request,
-    refresh,
     walletAddress,
     earnings,
     formatToken,
@@ -25,7 +24,6 @@ export function useWithdrawal(
       jobId: WithdrawalJob | null | undefined
     ): WithdrawalStatus | undefined
     request(address: string): Promise<WithdrawalStatus | null>
-    refresh(): Promise<WithdrawalStatus | undefined>
     walletAddress: string | null | undefined
     earnings: EarningsView
     formatToken(units: string): string
@@ -38,21 +36,22 @@ export function useWithdrawal(
   )
   const latest = useStatus(null)
   const pinned = useStatus(
-    intent?.kind === 'pinned' ? (intent.reply.jobId ?? undefined) : undefined
+    intent?.kind === 'pinned' ? (intent.status.jobId ?? undefined) : undefined
   )
   const phase = intent?.kind
   useEffect(() => {
-    store.observe(latest)
+    store.followActive(latest)
   }, [store, latest, phase])
   const read = { latest, pinned }
   const status = withdrawalCurrent(intent, read)
   return {
     status,
     entry: withdrawalEntry(intent, read),
+    latest,
     walletAddress,
     receipt: withdrawalReceipt(status, intent, formatToken),
     open: () => store.open(read),
-    start: () => store.start(read, earnings, request, refresh),
+    start: () => store.start(read, earnings, request),
   }
 }
 

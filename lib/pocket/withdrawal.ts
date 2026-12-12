@@ -52,7 +52,7 @@ export function withdrawalView(
       }
     case 'sending':
       return { message: 'Sending…', action: null }
-    case 'reply_unknown':
+    case 'still_checking':
       return { message: stillChecking, action: null }
     case 'checking':
       return {

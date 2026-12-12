@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react'
 import { TestnetNote } from '@/system/components/TestnetNote'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { usePocketSource } from '@/lib/pocket/source'
+import { usePocketWithdrawal } from '@/lib/pocket/withdrawalSource'
 import {
   LONG_CHECK_MS,
   shortenWithdrawalAddress,
@@ -17,7 +18,7 @@ import { WithdrawFigure } from '../WithdrawFigure'
 export default function WithdrawBody({ close }: SheetBodyProps<unknown>) {
   const source = usePocketSource()
   const earnings = source.useEarnings()
-  const withdrawal = source.useWithdraw(earnings)
+  const withdrawal = usePocketWithdrawal(source, earnings)
   const status = withdrawal?.status
   const checkingJob = status?.state === 'checking' ? status.jobId : null
   const [longCheck, setLongCheck] = useState<typeof checkingJob>(null)
@@ -54,7 +55,7 @@ export default function WithdrawBody({ close }: SheetBodyProps<unknown>) {
         busy={
           status?.state === 'sending' ||
           status?.state === 'checking' ||
-          status?.state === 'reply_unknown'
+          status?.state === 'still_checking'
         }
         failed={status?.state === 'not_sent'}
         onAction={

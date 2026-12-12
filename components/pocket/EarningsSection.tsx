@@ -12,6 +12,7 @@ import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
 import { usePocketSource } from '@/lib/pocket/source'
 import type { EarningsView } from '@/lib/pocket/types'
+import { usePocketWithdrawal } from '@/lib/pocket/withdrawalSource'
 import {
   passkeyWithdrawalLater,
   withdrawalLater,
@@ -35,9 +36,8 @@ const positive = (money: { cents: number } | null | undefined) =>
  * what was paid to your wallet. Each is the sum of the shares its rows
  * show, net of the 2.5%, said once. Slow, held and incomplete tips are told
  * by their own rows. The first figure is called "Ready to withdraw" when
- * the backend says it is ready. A passkey account gets
- * no "Paid to your wallet" figure while nothing was paid to one. The
- * screen's one testnet line sits right under the share, so the 97.5% is
+ * the backend says it is ready. The paid figure appears after a collection.
+ * The screen's one testnet line sits right under the share, so the 97.5% is
  * never said without it (Pocket leaves its foot without one).
  */
 export function EarningsSection({
@@ -51,16 +51,24 @@ export function EarningsSection({
   lead?: boolean
 }) {
   const source = usePocketSource()
-  const withdraw = source.useWithdraw(earnings)
+  const withdraw = usePocketWithdrawal(source, earnings)
+  const usePasskeyAccount = source.usePasskeyAccount ?? walletAccount
+  const profile = usePasskeyAccount()
+  const wallet = withdraw?.walletAddress
+  const walletLoading =
+    Boolean(withdraw) &&
+    (wallet === undefined || (wallet === null && profile === null))
+  const passkey = profile === true || wallet?.startsWith('C') === true
+  const classicWallet = !passkey && wallet?.startsWith('G') === true
   const withdrawal = withdraw?.entry
-  const readyToWithdraw = withdrawal?.state === 'ready'
+  const readyToWithdraw = withdrawal?.state === 'ready' && !walletLoading
   const canViewWithdrawal =
     withdrawal?.state !== 'off' &&
     withdrawal?.state !== 'not_eligible' &&
     !readyToWithdraw &&
     (Boolean(withdrawal?.jobId) ||
       withdrawal?.state === 'sending' ||
-      withdrawal?.state === 'reply_unknown')
+      withdrawal?.state === 'still_checking')
   const withdrawMoney = readyToWithdraw
     ? withdrawalMoney(earnings, withdrawal.amountBaseUnits)
     : null
@@ -70,19 +78,16 @@ export function EarningsSection({
       : null
   const withdrawAmount = withdrawMoney?.display ?? withdrawToken
   const canWithdraw = readyToWithdraw && withdrawal.canRequest && withdrawAmount
-  const usePasskeyAccount = source.usePasskeyAccount ?? walletAccount
-  const wallet = withdraw?.walletAddress
-  const passkey =
-    usePasskeyAccount() === true || wallet?.startsWith('C') === true
-  const classicWallet = !passkey && wallet?.startsWith('G') === true
-  const guidance = passkey
-    ? passkeyWithdrawalLater
-    : !classicWallet
-      ? withdrawalLater
-      : withdrawal?.state === 'off' || withdrawal?.state === 'not_eligible'
-        ? withdrawalUnavailable
-        : withdrawalView(withdrawal).message
-  const legacy = classicWallet && withdrawal?.state === 'off'
+  const guidance = walletLoading
+    ? withdrawalView(undefined).message
+    : passkey
+      ? passkeyWithdrawalLater
+      : !classicWallet
+        ? withdrawalLater
+        : withdrawal?.state === 'off' || withdrawal?.state === 'not_eligible'
+          ? withdrawalUnavailable
+          : withdrawalView(withdrawal).message
+  const legacy = classicWallet && withdraw?.latest?.state === 'off'
   const status =
     earnings.status === 'ready'
       ? 'ready'
@@ -135,7 +140,6 @@ export function EarningsSection({
             No earnings yet. Tips on your writing show up here, and you keep
             97.5% of each.
           </p>
-          <TestnetNote />
         </div>
         {withdrawalHelp}
       </section>
@@ -185,7 +189,7 @@ export function EarningsSection({
           }
           unavailableText="Not available"
         />
-        {!classicWallet && !positive(earnings.collected) ? null : (
+        {positive(earnings.collected) ? (
           <MoneyFigure
             value={ready ? earnings.collected : null}
             status={status}
@@ -193,7 +197,7 @@ export function EarningsSection({
             label="Paid to your wallet"
             unavailableText="Not available"
           />
-        )}
+        ) : null}
       </div>
       {ready ? (
         <p className="qt-pocket__plain">
