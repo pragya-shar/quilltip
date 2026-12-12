@@ -29,7 +29,7 @@ export const withdrawalChange = v.union(
     maximumFee: v.string(),
     amount: v.string(),
   }),
-  v.object({ kind: v.literal('authorize') }),
+  v.object({ kind: v.literal('authorize'), ledgerCloseTime: v.number() }),
   v.object({
     kind: v.literal('hold'),
     reason: v.string(),
@@ -45,6 +45,7 @@ export const withdrawalChange = v.union(
   }),
   v.object({
     kind: v.literal('recheck_fee'),
+    chargedFee: v.optional(v.string()),
     feeKnownZero: v.boolean(),
     windowClosed: v.boolean(),
   }),
