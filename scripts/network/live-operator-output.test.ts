@@ -105,10 +105,11 @@ it('requires an owner-only directory outside any checkout and refuses symlinks',
   expect(() => privateDestination(file, checkout)).not.toThrow()
   const child = path.join(dir, 'child')
   fs.mkdirSync(child, { mode: 0o700 })
+  fs.mkdirSync(path.join(child, 'owned'), { mode: 0o700 })
   const link = path.join(dir, 'child-link')
   fs.symlinkSync(child, link)
   expect(() =>
-    privateDestination(path.join(link, 'result.json'), checkout)
+    privateDestination(path.join(link, 'owned', 'result.json'), checkout)
   ).toThrow()
   fs.symlinkSync(path.join(dir, 'absent.json'), file)
   expect(() => privateDestination(file, checkout)).toThrow()
