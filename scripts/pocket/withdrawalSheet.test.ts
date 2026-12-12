@@ -1,6 +1,7 @@
-import { createElement } from 'react'
+import { createElement, type ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
+import { EarningsSection } from '../../components/pocket/EarningsSection'
 import Withdraw from '../../components/pocket/sheets/Withdraw'
 import { PocketSourceContext, unwiredSource } from '../../lib/pocket/source'
 import { fakePayments } from '../../lib/payments/fake'
@@ -24,8 +25,11 @@ const status = (state: WithdrawalStatus['state']): WithdrawalStatus => ({
   canRequest: state === 'ready',
 })
 
-function sheet(state?: WithdrawalStatus['state']) {
-  const current = state ? status(state) : undefined
+function renderWithdrawal(
+  child: ReactElement,
+  current?: WithdrawalStatus,
+  latest = current
+) {
   return renderToStaticMarkup(
     createElement(
       PocketSourceContext.Provider,
@@ -36,10 +40,10 @@ function sheet(state?: WithdrawalStatus['state']) {
           useWithdraw: () => ({
             status: current,
             entry: current,
-            latest: current,
+            latest,
             walletAddress,
             receipt:
-              state === 'received'
+              current?.state === 'received'
                 ? { display: '$0.6825', spoken: undefined }
                 : null,
             open: vi.fn(),
@@ -47,8 +51,15 @@ function sheet(state?: WithdrawalStatus['state']) {
           }),
         },
       },
-      createElement(Withdraw, { close: vi.fn(), props: {} })
+      child
     )
+  )
+}
+
+function sheet(state?: WithdrawalStatus['state']) {
+  return renderWithdrawal(
+    createElement(Withdraw, { close: vi.fn(), props: {} }),
+    state ? status(state) : undefined
   )
 }
 
@@ -74,4 +85,17 @@ it('states receipt only after the job is received', () => {
   }
   expect(sheet()).toContain('Loading withdrawal…')
   expect(sheet('checking')).toContain('Checking…')
+})
+
+it('keeps live off guidance inline while allowing an in-progress withdrawal to reopen', () => {
+  const balance = createElement(EarningsSection, { earnings, headingLevel: 2 })
+  const off = { ...status('off'), jobId: null }
+  const closed = renderWithdrawal(balance, status('received'), off)
+  expect(closed).toContain(
+    'Withdrawing is not available right now. Your earnings stay here.'
+  )
+  expect(closed).not.toContain('View withdrawal')
+  expect(renderWithdrawal(balance, status('checking'), off)).toContain(
+    'View withdrawal'
+  )
 })

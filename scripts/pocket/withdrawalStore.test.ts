@@ -7,6 +7,7 @@ import {
   withdrawalEntry,
   withdrawalReceipt,
   type WithdrawalRead,
+  type WithdrawalStore,
 } from '../../lib/pocket/withdrawalStore'
 import type {
   WithdrawalJob,
@@ -37,6 +38,11 @@ const read = (latest = ready, pinned?: WithdrawalStatus): WithdrawalRead => ({
   latest,
   pinned,
 })
+const start = (
+  store: WithdrawalStore,
+  read: WithdrawalRead,
+  send: (address: string) => Promise<WithdrawalStatus | null>
+) => store.start(store.getSnapshot(), read, earnings, send)
 
 it('keeps one send across reopen and past ten seconds, then follows only its reply', async () => {
   vi.useFakeTimers()
@@ -52,8 +58,10 @@ it('keeps one send across reopen and past ten seconds, then follows only its rep
           })
       )
       .mockResolvedValue(sending)
-    const submitted = store.start(read(), earnings, send)
-    await store.start(read(), earnings, send)
+    const rendered = store.getSnapshot()
+    const tap = () => store.start(rendered, read(), earnings, send)
+    const submitted = tap()
+    await tap()
     expect(withdrawalCurrent(store.getSnapshot(), read())?.state).toBe(
       'sending'
     )
@@ -66,7 +74,7 @@ it('keeps one send across reopen and past ten seconds, then follows only its rep
     store.followActive({ ...sending, jobId: second, address: 'other-wallet' })
     store.followActive(received)
     store.open(read(off))
-    await store.start(read(), earnings, send)
+    await start(store, read(), send)
     expect(withdrawalCurrent(store.getSnapshot(), read())?.state).toBe(
       'still_checking'
     )
@@ -94,11 +102,11 @@ it('keeps one send across reopen and past ten seconds, then follows only its rep
 it('shows a no-job reply in the sheet and uses the live status on entry', async () => {
   const store = createWithdrawalStore()
   const send = vi.fn().mockResolvedValueOnce(off).mockResolvedValueOnce(sending)
-  await store.start(read(), earnings, send)
+  await start(store, read(), send)
   expect(withdrawalCurrent(store.getSnapshot(), read())?.state).toBe('off')
   expect(withdrawalEntry(store.getSnapshot(), read())).toBe(ready)
   store.open(read())
-  await store.start(read(), earnings, send)
+  await start(store, read(), send)
   expect(send).toHaveBeenCalledTimes(2)
 })
 
@@ -108,35 +116,91 @@ it('reports a rejected mutation as not sent and retries only a confirmed wallet'
     .fn()
     .mockRejectedValueOnce(new Error('Mutation rejected'))
     .mockResolvedValue(sending)
-  await store.start(read(), earnings, send)
+  await start(store, read(), send)
   expect(withdrawalCurrent(store.getSnapshot(), read())).toMatchObject({
     state: 'not_sent',
     canRequest: true,
     jobId: null,
   })
-  await store.start(read({ ...ready, address: 'new-wallet' }), earnings, send)
-  await store.start(read(off), earnings, send)
+  await start(store, read({ ...ready, address: 'new-wallet' }), send)
+  await start(store, read(off), send)
   expect(send).toHaveBeenCalledTimes(1)
-  await store.start(read(), earnings, send)
+  await start(store, read(), send)
   expect(send).toHaveBeenCalledTimes(2)
 })
 
-it('follows an active job on read or open and keeps unrelated pinned data out of live status', () => {
+it('shows the active job on entry ahead of an older pin', () => {
   const store = createWithdrawalStore()
-  store.followActive(ready)
-  store.open(read(ready, received))
-  expect(store.getSnapshot()).toBeNull()
-  expect(withdrawalCurrent(store.getSnapshot(), read(ready, received))).toBe(
-    ready
-  )
-  store.followActive({ ...sending, state: 'checking' })
-  expect(withdrawalCurrent(store.getSnapshot(), read())?.jobId).toBe(first)
-  const opened = createWithdrawalStore()
-  opened.open(read(sending))
-  expect(withdrawalEntry(opened.getSnapshot(), read())?.jobId).toBe(first)
+  store.followActive(sending)
+  const active = { ...sending, jobId: second }
+  const reads = read(active, received)
+  expect(withdrawalCurrent(store.getSnapshot(), reads)).toBe(received)
+  expect(withdrawalEntry(store.getSnapshot(), reads)).toBe(active)
+  store.open(reads)
+  expect(withdrawalCurrent(store.getSnapshot(), reads)).toMatchObject({
+    state: 'sending',
+    jobId: second,
+  })
 })
 
-it('requires pinned permission to retry and keeps a receipt through switch-off', async () => {
+it.each([
+  ['released Checking', { ...sending, state: 'checking' }, ready],
+  [
+    'Not sent after a wallet relink',
+    { ...sending, state: 'not_sent' },
+    { ...ready, address: 'new-wallet' },
+  ],
+] as const)('shows live Ready on entry after %s', (_name, old, live) => {
+  const store = createWithdrawalStore()
+  store.followActive(sending)
+  const reads = read(live, old)
+  expect(withdrawalCurrent(store.getSnapshot(), reads)).toBe(old)
+  expect(withdrawalEntry(store.getSnapshot(), reads)).toBe(live)
+  store.open(reads)
+  expect(store.getSnapshot().kind).toBe('idle')
+  expect(withdrawalCurrent(store.getSnapshot(), reads)).toBe(live)
+})
+
+it('keeps the pinned outcome on entry when there is no active job or Ready', () => {
+  const store = createWithdrawalStore()
+  store.followActive(sending)
+  const reads = read(off, received)
+  const pin = store.getSnapshot()
+  expect(withdrawalEntry(pin, reads)).toBe(received)
+  store.open(reads)
+  expect(store.getSnapshot()).toBe(pin)
+  expect(withdrawalCurrent(store.getSnapshot(), reads)).toBe(received)
+})
+
+it('uses the live status when there is no active job, Ready, or pin', () => {
+  const store = createWithdrawalStore()
+  expect(withdrawalEntry(store.getSnapshot(), read(off, received))).toBe(off)
+  store.open(read(off, received))
+  expect(store.getSnapshot().kind).toBe('idle')
+  expect(withdrawalCurrent(store.getSnapshot(), read(off))).toBe(off)
+})
+
+it('rejects the original Withdraw callback after a rejection or another open', async () => {
+  const store = createWithdrawalStore()
+  const send = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('Rejected'))
+    .mockResolvedValue(sending)
+  const rendered = store.getSnapshot()
+  const withdraw = () => store.start(rendered, read(), earnings, send)
+  await withdraw()
+  await withdraw()
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(withdrawalCurrent(store.getSnapshot(), read())?.state).toBe('not_sent')
+
+  store.open(read())
+  await withdraw()
+  expect(send).toHaveBeenCalledTimes(1)
+  await start(store, read(), send)
+  expect(send).toHaveBeenCalledTimes(2)
+})
+
+it('requires pinned permission to retry and suppresses it on switch-off', async () => {
   const store = createWithdrawalStore()
   const failed: WithdrawalStatus = {
     ...sending,
@@ -147,21 +211,17 @@ it('requires pinned permission to retry and keeps a receipt through switch-off',
     .fn()
     .mockResolvedValueOnce(failed)
     .mockResolvedValueOnce(sending)
-  await store.start(read(), earnings, send)
-  await store.start(read(), earnings, send)
-  await store.start(read(off, failed), earnings, send)
+  await start(store, read(), send)
+  await start(store, read(), send)
+  await start(store, read(off, failed), send)
   expect(send).toHaveBeenCalledTimes(1)
-  await store.start(read(ready, failed), earnings, send)
+  await start(store, read(ready, failed), send)
   expect(send).toHaveBeenCalledTimes(2)
-  expect(withdrawalEntry(store.getSnapshot(), read(off, received))).toBe(off)
-  expect(withdrawalCurrent(store.getSnapshot(), read(off, received))).toBe(
-    received
-  )
 })
 
 it('keeps the quote for equal base units and otherwise shows exact XLM', async () => {
   const store = createWithdrawalStore()
-  await store.start(read(), earnings, async () => sending)
+  await start(store, read(), async () => sending)
   expect(
     withdrawalReceipt(received, store.getSnapshot(), formatTokenAmount)?.display
   ).toBe(earnings.available?.display)

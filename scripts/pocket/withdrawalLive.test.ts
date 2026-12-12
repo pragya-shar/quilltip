@@ -94,6 +94,19 @@ it.each(['moved', 'retired', 'unbound'])(
   }
 )
 
+it('only the newly rendered callback can retry after a rejection', async () => {
+  mutate.mockRejectedValueOnce(new Error('Mutation rejected'))
+  const withdraw = readPocket().start
+  await withdraw()
+  await withdraw()
+  expect(mutate).toHaveBeenCalledTimes(1)
+
+  const retry = readPocket()
+  expect(retry.status).toMatchObject({ state: 'not_sent', canRequest: true })
+  await retry.start()
+  expect(mutate).toHaveBeenCalledTimes(2)
+})
+
 it('reads the pinned job from the live source after the sheet remounts', async () => {
   await readPocket().start()
   liveEarnings.mockReturnValue({ ...earnings, available: money(300) })

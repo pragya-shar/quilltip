@@ -36,9 +36,9 @@ export function useWithdrawal(
   )
   const latest = useStatus(null)
   const pinned = useStatus(
-    intent?.kind === 'pinned' ? (intent.status.jobId ?? undefined) : undefined
+    intent.kind === 'pinned' ? (intent.status.jobId ?? undefined) : undefined
   )
-  const phase = intent?.kind
+  const phase = intent.kind
   useEffect(() => {
     store.followActive(latest)
   }, [store, latest, phase])
@@ -51,7 +51,7 @@ export function useWithdrawal(
     walletAddress,
     receipt: withdrawalReceipt(status, intent, formatToken),
     open: () => store.open(read),
-    start: () => store.start(read, earnings, request),
+    start: () => store.start(intent, read, earnings, request),
   }
 }
 
