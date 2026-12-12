@@ -18,6 +18,7 @@ import { readChainEnv } from './lib/chain/env'
 import { DAY_LEDGERS, tabAccountForReader } from './lib/chain/tabLedger'
 import { readTabReadiness } from './lib/chain/tabReadiness'
 import { settlementExpectation } from './lib/moneyViews'
+import { receiptArticlePublication } from './lib/publishedArticle'
 import { verifiedStellarAddress } from './lib/walletVerification'
 
 /** The settler alerts while unsettled value is this close to its window end. */
@@ -225,16 +226,24 @@ export const getMyTabTips = query({
         settledTxHash,
       })
     }
+    const settleWindowEndsSoon = windowEndsSoon(
+      vouchers,
+      await latestLedger(ctx, caller.chain)
+    )
+    const published = receiptArticlePublication(ctx)
+    for (const [index, receipt] of latest.entries()) {
+      const tip = tips[index]!
+      if (tip.authorUsername && !(await published(receipt.articleId))) {
+        tip.authorUsername = null
+      }
+    }
     return {
       settlementEnabled: settlementEnabled(),
       // How long settlement normally takes here: the screens call a tip
       // delayed only past it (`lib/payments/settlement-delay`).
       settlementExpectedWithinMs: settlementExpectation().expectedWithinMs,
       oldestUnsettledAt: oldestUnsettled(vouchers),
-      settleWindowEndsSoon: windowEndsSoon(
-        vouchers,
-        await latestLedger(ctx, caller.chain)
-      ),
+      settleWindowEndsSoon,
       tips,
     }
   },

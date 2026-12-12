@@ -4,9 +4,19 @@ import { expect, test, vi } from 'vitest'
 import { api, internal } from '../../convex/_generated/api'
 import type { QueryCtx } from '../../convex/_generated/server'
 import schema from '../../convex/schema'
-import { unpublishedRowPage } from '../../convex/unpublishedRows'
+import {
+  countUnpublishedArticleRows,
+  unpublishedRowPage,
+} from '../../convex/unpublishedRows'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
+
+test('the audit query and action are internal', () => {
+  for (const fn of [unpublishedRowPage, countUnpublishedArticleRows]) {
+    expect(fn).toHaveProperty('isInternal', true)
+    expect(fn).not.toHaveProperty('isPublic', true)
+  }
+})
 const history = { articleTitle: 'Original title', articleSlug: 'original-slug' }
 const current = {
   title: 'Current title',
