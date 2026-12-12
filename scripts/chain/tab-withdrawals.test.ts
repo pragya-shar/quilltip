@@ -1019,9 +1019,9 @@ describe('server withdrawals', () => {
     const rpc = fakeRpc(f.t)
     await indexClaim(f.t, OUTSIDE, AMOUNT, LEDGER)
     rpc.setCredit(BigInt(0))
-    await f.request()
+    const tap = await f.request()
     await f.run()
-    expect(await f.status()).toMatchObject({
+    expect(await f.status(tap.jobId)).toMatchObject({
       state: 'nothing_ready',
       amountBaseUnits: '0',
     })
