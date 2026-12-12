@@ -3,6 +3,7 @@
 import { createContext, useContext } from 'react'
 import { liveSource } from './liveSource'
 import type { ActivityView, BalanceView, EarningsView } from './types'
+import type { Withdrawal, WithdrawalJob } from './withdrawal'
 
 /**
  * Where the balance reads money from: the money layer by default
@@ -13,7 +14,7 @@ import type { ActivityView, BalanceView, EarningsView } from './types'
  */
 
 /**
- * A money act started from a sheet: Add money, Withdraw. The sheet renders
+ * A money act started from a sheet. The sheet renders
  * its phases and moves focus to its status and result; the money layer owns
  * what happens. Null while the act does not exist in the backend: the sheet
  * then says what will be possible and offers no action.
@@ -52,7 +53,11 @@ export type PocketSource = {
   /** Adding testnet money from a wallet; null until the money layer can. */
   useAddMoney(): MoneyAct | null
   /** Collecting a writer's earnings to their wallet. */
-  useWithdraw(): MoneyAct | null
+  useWithdraw(options: {
+    enabled?: boolean
+    jobId?: WithdrawalJob
+    legacy?: boolean
+  }): Withdrawal | null
   /** Whether this account is a passkey account, which no wallet can fund:
    * null until known. Absent: a wallet account. */
   usePasskeyAccount?(): boolean | null

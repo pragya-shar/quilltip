@@ -797,27 +797,44 @@ test.describe('receipts and money sheets', () => {
       .toBe('needs-funds')
   })
 
-  test('a money act moves focus to its status, then its result', async ({
+  test('withdrawal moves focus from Withdraw to status and then to Done', async ({
     page,
   }) => {
-    await page.goto('/?scenario=ready&role=writer&act=withdraw')
+    await page.goto('/?scenario=ready&role=writer&withdraw=ready')
     await openFromBar(page)
     const open = pocket(page).getByRole('button', { name: 'Withdraw $0.6825' })
     await open.focus()
     await press(open)
     const sheet = page.getByRole('dialog', { name: 'Withdraw' })
-    await press(sheet.getByRole('button', { name: 'Withdraw $0.6825' }))
-    await expect
-      .poll(async () => (await focused(page)).text)
-      .toBe('Withdrawing $0.6825')
-    await expect
-      .poll(async () => (await focused(page)).text)
-      .toBe('$0.6825 sent to your wallet')
-    await press(sheet.getByRole('button', { name: 'Done' }))
+    const withdraw = sheet.getByRole('button', {
+      name: 'Withdraw',
+      exact: true,
+    })
+    await expect(withdraw).toBeFocused()
+    await press(withdraw)
+    const status = sheet.getByRole('status')
+    await expect(status).toHaveCount(1)
+    await expect(status).toHaveAttribute('aria-live', 'polite')
+    await expect(status).toHaveText('Sending…')
+    await expect(
+      sheet.locator('[aria-label="Withdrawal status"]')
+    ).toBeFocused()
+    await expect(sheet.locator('button[data-variant="primary"]')).toHaveCount(0)
+    await expect(status).toHaveText('Checking…')
+    await expect(
+      sheet.locator('[aria-label="Withdrawal status"]')
+    ).toBeFocused()
+    await expect(sheet.locator('button[data-variant="primary"]')).toHaveCount(0)
+    await expect(
+      sheet.getByText('Received. $0.6825 is in your wallet.', { exact: true })
+    ).toBeVisible()
+    const done = sheet.getByRole('button', { name: 'Done' })
+    await expect(done).toBeFocused()
+    await press(done)
     await expect(sheet).toBeHidden()
-    await expect
-      .poll(async () => (await focused(page)).text)
-      .toBe('Withdraw $0.6825')
+    await expect(
+      pocket(page).getByRole('button', { name: 'View withdrawal' })
+    ).toBeFocused()
   })
 
   test('a tip waiting for balance states no amount or time; its receipt offers to add money', async ({
@@ -864,7 +881,7 @@ test.describe('receipts and money sheets', () => {
   test('a double press that closes a sheet never presses the page under it; a press 500 ms later works', async ({
     page,
   }) => {
-    await page.goto('/pocket?scenario=ready&role=both&act=withdraw')
+    await page.goto('/pocket?scenario=ready&role=both&withdraw=ready')
     // Presses that reach the page outside any sheet (the shell's guard
     // swallows held presses before they get here).
     await page.evaluate(() => {
@@ -927,7 +944,7 @@ test.describe('receipts and money sheets', () => {
     // then the result and Done below it): a double press on it starts it
     // once, and the second press never reaches Done.
     const act = (await sheet
-      .getByRole('button', { name: 'Withdraw $0.6825' })
+      .getByRole('button', { name: 'Withdraw', exact: true })
       .boundingBox())!
     const actAt = () => {
       const x = act.x + act.width / 2
@@ -939,7 +956,13 @@ test.describe('receipts and money sheets', () => {
     const done = sheet.getByRole('button', { name: 'Done' })
     await expect(done).toBeVisible()
     await expect(sheet).toBeVisible()
-    await expect(sheet.getByText('$0.6825 sent to your wallet')).toHaveCount(1)
+    await expect(
+      sheet.getByText('Received. $0.6825 is in your wallet.', { exact: true })
+    ).toHaveCount(1)
+    await expect(page.locator('html')).toHaveAttribute(
+      'data-withdraw-requests',
+      '1'
+    )
     const beforeDone = await under()
     await twice(done, sheet)
     expect(await under()).toBe(beforeDone)
@@ -950,47 +973,162 @@ test.describe('receipts and money sheets', () => {
     await expect(receipt).toBeVisible()
   })
 
-  test('a failed money act says so and can be tried again', async ({
+  test('a failed withdrawal offers another request only when allowed', async ({
     page,
   }) => {
-    await page.goto('/pocket?scenario=ready&role=writer&act=withdraw-fail')
+    await page.goto('/pocket?scenario=ready&role=writer&withdraw=request-fails')
     await press(page.getByRole('button', { name: 'Withdraw $0.6825' }))
     const sheet = page.getByRole('dialog', { name: 'Withdraw' })
-    await press(sheet.getByRole('button', { name: 'Withdraw $0.6825' }))
-    await expect
-      .poll(async () => (await focused(page)).text)
-      .toBe('That did not go through. Nothing was added.')
-    await press(sheet.getByRole('button', { name: 'Try again' }))
-    await expect(
-      sheet.getByRole('button', { name: 'Withdraw $0.6825' })
-    ).toBeVisible()
-  })
-
-  test('the Withdraw sheet opened with no way to withdraw says what has arrived', async ({
-    page,
-  }) => {
-    await page.goto('/pocket?scenario=ready&role=writer&open=withdraw')
-    const sheet = page.getByRole('dialog', { name: 'Withdraw' })
-    await expect(sheet).toContainText(
-      'Arrived. Tips on their way are not included.'
+    await press(sheet.getByRole('button', { name: 'Withdraw', exact: true }))
+    await expect(sheet.getByRole('status')).toHaveText(
+      'Not sent. Your earnings are still here.'
     )
-    await expect(sheet).not.toContainText('Ready to withdraw')
-    await expect(sheet).toContainText('You cannot withdraw from here yet.')
+    const retry = sheet.getByRole('button', { name: 'Try again' })
+    await expect(retry).toBeFocused()
+    await press(retry)
+    await expect(sheet.getByRole('status')).toHaveText('Sending…')
+    await expect(page.locator('html')).toHaveAttribute(
+      'data-withdraw-requests',
+      '2'
+    )
+
+    await page.goto(
+      '/pocket?scenario=ready&role=writer&withdraw=failed-no-retry'
+    )
+    await press(page.getByRole('button', { name: 'View withdrawal' }))
+    await expect(sheet.getByRole('status')).toHaveText(
+      'Not sent. Your earnings are still here.'
+    )
+    await expect(sheet.getByRole('button', { name: 'Try again' })).toHaveCount(
+      0
+    )
+    await expect(sheet.locator('button[data-variant="primary"]')).toHaveCount(0)
   })
 
-  test('Withdraw appears with its act and moves the exact figure', async ({
+  for (const [mode, message, legacy] of [
+    [
+      'off',
+      'Withdrawing is not available right now. Your earnings stay here.',
+      true,
+    ],
+    [
+      'off-no-wallet',
+      'Withdrawing is not available right now. Your earnings stay here.',
+      false,
+    ],
+    [
+      'allowance',
+      'Withdrawing is not available right now. Your earnings stay here.',
+      false,
+    ],
+    [
+      'passkey',
+      'Withdrawing to a passkey account comes later. Your earnings stay yours here.',
+      false,
+    ],
+    [
+      'claimed-elsewhere',
+      'These earnings were already collected to your wallet.',
+      false,
+    ],
+  ] as const) {
+    test(`the ${mode} withdrawal state explains what is available`, async ({
+      page,
+    }) => {
+      await page.goto(
+        `/pocket?scenario=ready&role=writer&open=withdraw&withdraw=${mode}`
+      )
+      const sheet = page.getByRole('dialog', { name: 'Withdraw' })
+      await expect(sheet.getByRole('status')).toHaveText(message)
+      await expect(sheet.getByRole('status')).toHaveCount(1)
+      await expect(sheet.locator('button[data-variant="primary"]')).toHaveCount(
+        0
+      )
+      const link = sheet.getByRole('link', {
+        name: 'collect them on the current earnings page',
+      })
+      if (legacy) await expect(link).toHaveAttribute('href', '/dashboard/stats')
+      else await expect(link).toHaveCount(0)
+      await page.keyboard.press('Escape')
+      await expect(sheet).toBeHidden()
+      const earnings = page.getByRole('region', { name: 'Your earnings' })
+      await expect(digits(earnings, 'Arrived')).toHaveText('$0.6825')
+      await expect(
+        earnings.getByRole('button', { name: /^Withdraw / })
+      ).toHaveCount(0)
+      await expect(
+        earnings.getByText(
+          'Moving earnings out of Quilltip comes later. Until then, they stay yours here.'
+        )
+      ).toBeVisible()
+      if (mode === 'passkey')
+        await expect(earnings.getByText('Paid to your wallet')).toHaveCount(0)
+    })
+  }
+
+  test('a long check keeps the same status and offers no second send', async ({
     page,
   }) => {
-    await page.goto('/pocket?scenario=ready&role=writer&act=withdraw')
-    await press(page.getByRole('button', { name: 'Withdraw $0.6825' }))
+    await page.clock.install()
+    await page.goto('/pocket?scenario=ready&role=writer&withdraw=checking')
+    await press(page.getByRole('button', { name: 'View withdrawal' }))
     const sheet = page.getByRole('dialog', { name: 'Withdraw' })
-    await expect(sheet).toContainText('Ready to withdraw.')
+    await expect(sheet.getByRole('status')).toHaveText('Checking…')
+    await page.clock.fastForward(61_000)
+    await expect(sheet.getByRole('status')).toHaveText(
+      'Still checking. Your earnings are safe either way.'
+    )
+    await expect(sheet.getByRole('status')).toHaveCount(1)
+    await expect(sheet.locator('button[data-variant="primary"]')).toHaveCount(0)
+    await expect(
+      sheet.locator('[aria-label="Withdrawal status"]')
+    ).toBeFocused()
+  })
+
+  test('the 360 pixel confirmation follows its own withdrawal after new earnings arrive', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 800 })
+    await page.goto('/pocket?scenario=ready&role=writer&withdraw=refill')
+    const earnings = page.getByRole('region', { name: 'Your earnings' })
+    await expect(digits(earnings, 'Ready to withdraw')).toHaveText('$0.6825')
+    await press(earnings.getByRole('button', { name: 'Withdraw $0.6825' }))
+    const sheet = page.getByRole('dialog', { name: 'Withdraw' })
     await expect(sheet.locator('.qt-money__digits')).toHaveText('$0.6825')
-    await expect(sheet).toContainText('Tips on their way are not included.')
-    await press(sheet.getByRole('button', { name: 'Withdraw $0.6825' }))
-    await expect
-      .poll(async () => (await focused(page)).text)
-      .toBe('$0.6825 sent to your wallet')
+    await expect(
+      sheet.getByText(
+        'To your wallet GABC…WXYZ on Stellar testnet. Quilltip pays the network fee.'
+      )
+    ).toBeVisible()
+    await expect(
+      sheet.getByText('Withdraws everything that has arrived.')
+    ).toBeVisible()
+    await expect(
+      sheet.getByText(
+        'Quilltip runs on Stellar testnet. Tips have no cash value.'
+      )
+    ).toHaveCount(1)
+    const withdraw = sheet.getByRole('button', {
+      name: 'Withdraw',
+      exact: true,
+    })
+    await expect(sheet.locator('button[data-variant="primary"]')).toHaveCount(1)
+    await withdraw.evaluate((button: HTMLButtonElement) => {
+      button.click()
+      button.click()
+    })
+    await expect(
+      sheet.getByText('Received. $0.6825 is in your wallet.', { exact: true })
+    ).toBeVisible()
+    await expect(page.locator('html')).toHaveAttribute(
+      'data-withdraw-requests',
+      '1'
+    )
+    await press(sheet.getByRole('button', { name: 'Done' }))
+    await expect(sheet).toBeHidden()
+    await expect(
+      earnings.getByRole('button', { name: 'Withdraw 1 XLM' })
+    ).toBeVisible()
   })
 })
 

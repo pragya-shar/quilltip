@@ -11,6 +11,8 @@ import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
 import { usePocketSource } from '@/lib/pocket/source'
 import type { EarningsView } from '@/lib/pocket/types'
+import { withdrawalMoney } from '@/lib/pocket/withdrawal'
+import { WithdrawFigure } from './WithdrawFigure'
 import { tipsCount } from './copy'
 import { WITHDRAW_SHEET } from './sheetIds'
 
@@ -25,9 +27,8 @@ const positive = (money: { cents: number } | null | undefined) =>
  * once withdrawing exists), what is on its way (accepted, not arrived) and
  * what was paid to your wallet. Each is the sum of the shares its rows
  * show, net of the 2.5%, said once. Slow, held and incomplete tips are told
- * by their own rows. Withdraw appears only once the money layer can
- * withdraw; until then the first figure is called "Arrived", and one line
- * says the earnings stay here. A passkey account has no wallet, so it gets
+ * by their own rows. The first figure is called "Ready to withdraw" when
+ * the backend says it is ready. A passkey account gets
  * no "Paid to your wallet" figure while nothing was paid to one. The
  * screen's one testnet line sits right under the share, so the 97.5% is
  * never said without it (Pocket leaves its foot without one).
@@ -43,9 +44,25 @@ export function EarningsSection({
   lead?: boolean
 }) {
   const source = usePocketSource()
-  const withdraw = source.useWithdraw()
+  const withdraw = source.useWithdraw({ enabled: earnings.status === 'ready' })
+  const withdrawal = withdraw?.status
+  const readyToWithdraw = withdrawal?.state === 'ready'
+  const canViewWithdrawal = !readyToWithdraw && Boolean(withdrawal?.jobId)
+  const withdrawMoney = readyToWithdraw
+    ? withdrawalMoney(earnings, withdrawal.amountBaseUnits)
+    : null
+  const withdrawToken =
+    readyToWithdraw && withdrawal.amountBaseUnits
+      ? source.format.token(withdrawal.amountBaseUnits)
+      : null
+  const withdrawAmount = withdrawMoney?.display ?? withdrawToken
+  const canWithdraw = readyToWithdraw && withdrawal.canRequest && withdrawAmount
   const usePasskeyAccount = source.usePasskeyAccount ?? walletAccount
-  const passkey = usePasskeyAccount()
+  const passkeyAccount = usePasskeyAccount()
+  const passkey =
+    passkeyAccount === true ||
+    (withdrawal?.state === 'not_eligible' &&
+      withdrawal.address?.startsWith('C'))
   const status =
     earnings.status === 'ready'
       ? 'ready'
@@ -62,6 +79,8 @@ export function EarningsSection({
   )
   if (
     ready &&
+    !readyToWithdraw &&
+    !canViewWithdrawal &&
     !positive(earnings.available) &&
     !positive(earnings.pending) &&
     !positive(earnings.onHold) &&
@@ -99,13 +118,22 @@ export function EarningsSection({
           Your earnings cannot be shown right now. Nothing you earned is lost.
         </Notice>
       ) : null}
-      <MoneyFigure
-        value={available}
-        status={status}
-        size="xl"
-        label={withdraw ? 'Ready to withdraw' : 'Arrived'}
-        unavailableText="Not available right now"
-      />
+      {readyToWithdraw ? (
+        <WithdrawFigure
+          money={withdrawMoney}
+          token={withdrawToken}
+          size="xl"
+          label="Ready to withdraw"
+        />
+      ) : (
+        <MoneyFigure
+          value={available}
+          status={status}
+          size="xl"
+          label="Arrived"
+          unavailableText="Not available right now"
+        />
+      )}
       <div className="qt-pocket__pair">
         <MoneyFigure
           value={ready ? earnings.pending : null}
@@ -138,22 +166,23 @@ export function EarningsSection({
             : 'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.'}
         </p>
       ) : null}
-      {withdraw && available && positive(available) ? (
-        <Button
-          variant="primary"
-          size="l"
-          icon={WithdrawIcon}
-          block
-          {...warmSheet(WITHDRAW_SHEET)}
-          onClick={() => sheetStack.open(WITHDRAW_SHEET)}
-        >
-          {`Withdraw ${available.display}`}
-        </Button>
-      ) : ready && !withdraw ? (
+      {ready && !readyToWithdraw ? (
         <p className="qt-pocket__plain">
           Moving earnings out of Quilltip comes later. Until then, they stay
           yours here.
         </p>
+      ) : null}
+      {canWithdraw || canViewWithdrawal ? (
+        <Button
+          variant={canWithdraw ? 'primary' : 'secondary'}
+          size="l"
+          icon={canWithdraw ? WithdrawIcon : undefined}
+          block
+          {...warmSheet(WITHDRAW_SHEET)}
+          onClick={() => sheetStack.open(WITHDRAW_SHEET)}
+        >
+          {canWithdraw ? `Withdraw ${withdrawAmount}` : 'View withdrawal'}
+        </Button>
       ) : null}
       {[available, earnings.pending, earnings.collected].some(
         (figure) => ready && figure?.converted === true
