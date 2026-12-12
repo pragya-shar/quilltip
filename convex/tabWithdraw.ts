@@ -235,47 +235,22 @@ export const status = query({
         ? jobView(ctx, selected)
         : view('not_eligible', { address: me.address, reason })
     }
+    const hasAllowance = withdrawalOpenFor(await readAllowance(ctx), me.userId)
+    if (!hasAllowance) {
+      return selected
+        ? jobView(ctx, selected)
+        : view('off', { address: me.address, reason: 'allowance_unavailable' })
+    }
     // The estimate takes 501 matches to detect overflow above 500 vouchers.
     // The token filter can scan further. Overflow makes the estimate unavailable.
-    const [credit, limits] = await Promise.all([
-      addressCredit(ctx, { ...me, address: me.address! }),
-      readAllowance(ctx),
-    ])
-    const hasAllowance = withdrawalOpenFor(limits, me.userId)
-    const canRequest =
-      !active && credit !== null && credit > ZERO && hasAllowance
+    const credit = await addressCredit(ctx, { ...me, address: me.address! })
+    const canRequest = !active && credit !== null && credit > ZERO
     if (selected)
       return jobView(
         ctx,
         selected,
         canRequest && selected.address === me.address
       )
-    const last = await ctx.db
-      .query('tabWithdrawals')
-      .withIndex('by_user', (q) => q.eq('userId', me.userId))
-      .order('desc')
-      .first()
-    if (last && matchesWithdrawalChain(last, me.chain)) {
-      const lastView = await jobView(
-        ctx,
-        last,
-        canRequest && last.address === me.address
-      )
-      const oldOutcome =
-        lastView.state === 'received' || lastView.state === 'claimed_elsewhere'
-      if (
-        lastView.state !== 'nothing_ready' &&
-        !(canRequest && (oldOutcome || last.address !== me.address))
-      ) {
-        return lastView
-      }
-    }
-    if (!hasAllowance) {
-      return view('not_eligible', {
-        address: me.address,
-        reason: 'allowance_unavailable',
-      })
-    }
     if (credit === null) {
       return view('not_eligible', {
         address: me.address,
@@ -316,7 +291,7 @@ export const request = mutation({
     const reason = await eligibility(ctx, me)
     if (reason) return view('not_eligible', { reason, address: me.address })
     if (!withdrawalOpenFor(await readAllowance(ctx), me.userId)) {
-      return view('not_sent', {
+      return view('off', {
         reason: 'allowance_unavailable',
         address: me.address,
       })
@@ -335,7 +310,9 @@ export const request = mutation({
       state: 'queued',
       updatedAt: now,
     })
-    await ctx.scheduler.runAfter(0, internal.tabSettler.settleDue, {})
+    await ctx.scheduler.runAfter(0, internal.tabSettler.settleDue, {
+      withdrawalWake: true,
+    })
     return view('sending', { jobId, address: me.address })
   },
 })
@@ -555,9 +532,11 @@ export const advance = internalMutation({
         await finish(
           ctx,
           job,
-          change.success
-            ? { state: 'awaiting_index' }
-            : { state: 'not_sent', reason: 'transaction_failed' }
+          change.outcome === 'failed'
+            ? { state: 'not_sent', reason: 'transaction_failed' }
+            : change.outcome === 'paid'
+              ? { state: 'awaiting_index' }
+              : { state: 'claimed_elsewhere', amount: undefined }
         )
         break
       case 'expire':
