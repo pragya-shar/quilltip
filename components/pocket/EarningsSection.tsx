@@ -61,6 +61,7 @@ export function EarningsSection({
   const passkey = profile === true || wallet?.startsWith('C') === true
   const classicWallet = !passkey && wallet?.startsWith('G') === true
   const withdrawal = withdraw?.entry
+  const updating = withdraw?.updating
   const liveUnavailable =
     withdraw?.latest?.state === 'off' ||
     withdraw?.latest?.state === 'not_eligible'
@@ -68,12 +69,14 @@ export function EarningsSection({
     withdrawal?.state === 'sending' ||
     withdrawal?.state === 'checking' ||
     withdrawal?.state === 'still_checking'
-  const readyToWithdraw = withdrawal?.state === 'ready' && !walletLoading
+  const readyToWithdraw =
+    withdrawal?.state === 'ready' && !walletLoading && !updating
   const canViewWithdrawal =
-    withdrawal?.state !== 'off' &&
-    withdrawal?.state !== 'not_eligible' &&
-    !readyToWithdraw &&
-    (inProgress || (!liveUnavailable && Boolean(withdrawal?.jobId)))
+    updating ||
+    (withdrawal?.state !== 'off' &&
+      withdrawal?.state !== 'not_eligible' &&
+      !readyToWithdraw &&
+      (inProgress || (!liveUnavailable && Boolean(withdrawal?.jobId))))
   const withdrawMoney = readyToWithdraw
     ? withdrawalMoney(earnings, withdrawal.amountBaseUnits)
     : null
@@ -150,7 +153,7 @@ export function EarningsSection({
         {withdrawalHelp}
       </section>
     )
-  const available = ready ? earnings.available : null
+  const available = ready && !updating ? earnings.available : null
   return (
     <section
       className="qt-pocket__earn"
@@ -164,7 +167,14 @@ export function EarningsSection({
           Your earnings cannot be shown right now. Nothing you earned is lost.
         </Notice>
       ) : null}
-      {readyToWithdraw ? (
+      {updating ? (
+        <MoneyFigure
+          value={null}
+          status="unavailable"
+          size="xl"
+          unavailableText="Updating…"
+        />
+      ) : readyToWithdraw ? (
         <WithdrawFigure
           money={withdrawMoney}
           token={withdrawToken}

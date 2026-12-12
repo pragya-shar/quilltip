@@ -1,12 +1,14 @@
 'use client'
 
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import type { EarningsView } from './types'
 import type { WithdrawalJob, WithdrawalStatus } from './withdrawal'
 import {
+  availableEarnings,
   withdrawalCurrent,
   withdrawalEntry,
   withdrawalReceipt,
+  withdrawalUpdating,
   type WithdrawalStore,
 } from './withdrawalStore'
 
@@ -41,19 +43,24 @@ export function useWithdrawal(
     intent.kind === 'pinned' ? (intent.status.jobId ?? undefined) : undefined
   )
   const phase = intent.kind
+  const available = availableEarnings(earnings)
+  const read = useMemo(
+    () => ({ latest, pinned, walletAddress, available }),
+    [latest, pinned, walletAddress, available]
+  )
   useEffect(() => {
-    store.followActive(latest)
-  }, [store, latest, phase])
+    store.followActive(read)
+  }, [store, read, phase])
   useEffect(() => {
-    store.witness(intent, pinned)
-  }, [store, intent, pinned])
-  const read = { latest, pinned }
+    store.witness(intent, read)
+  }, [store, intent, read])
   const status = withdrawalCurrent(intent, read)
   return {
     status,
     entry: withdrawalEntry(intent, read),
     latest,
     walletAddress,
+    updating: withdrawalUpdating(intent, status, available),
     receipt: withdrawalReceipt(status, intent, formatToken),
     open: () => store.open(read),
     start: (isCurrentOpening: () => boolean) =>

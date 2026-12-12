@@ -49,14 +49,14 @@ describe('the withdrawal view', () => {
     [
       'claimed_elsewhere',
       'These earnings were already collected to your wallet.',
-      null,
+      'Done',
     ],
     [
       'unconfirmed',
       'This withdrawal could not be confirmed. Your balance shows what is still here.',
-      null,
+      'Done',
     ],
-    ['not_sent', 'Not sent. Your earnings are still here.', null],
+    ['not_sent', 'Not sent. Your earnings are still here.', 'Done'],
   ] as const)('maps %s to its message and action', (name, message, action) => {
     expect(withdrawalView(status(name))).toEqual({ message, action })
   })
@@ -72,7 +72,7 @@ describe('the withdrawal view', () => {
     ).toEqual({
       message:
         'This withdrawal could not be confirmed. Your balance shows what is still here.',
-      action: null,
+      action: 'Done',
     })
     expect(
       withdrawalView(status('unconfirmed', { reason: 'new_backend_detail' }))
@@ -97,14 +97,14 @@ describe('the withdrawal view', () => {
     expect(
       withdrawalView(status('not_sent', { canRequest: true })).action
     ).toBe('Try again')
-    expect(withdrawalView(status('not_sent')).action).toBeNull()
+    expect(withdrawalView(status('not_sent')).action).toBe('Done')
     expect(
       withdrawalView(status('not_sent', { canRequest: true, address: null }))
         .action
-    ).toBeNull()
+    ).toBe('Done')
     expect(
       withdrawalView(status('unconfirmed', { canRequest: true })).action
-    ).toBeNull()
+    ).toBe('Done')
   })
 })
 

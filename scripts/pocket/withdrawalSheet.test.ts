@@ -42,6 +42,7 @@ function renderWithdrawal(
             entry: current,
             latest,
             walletAddress,
+            updating: false,
             receipt:
               current?.state === 'received'
                 ? { display: '$0.6825', spoken: undefined }

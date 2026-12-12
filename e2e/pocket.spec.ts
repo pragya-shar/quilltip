@@ -1005,7 +1005,7 @@ test.describe('receipts and money sheets', () => {
     await expect(sheet.getByRole('button', { name: 'Try again' })).toHaveCount(
       0
     )
-    await expect(sheet.locator('button[data-variant="primary"]')).toHaveCount(0)
+    await expect(sheet.getByRole('button', { name: 'Done' })).toBeVisible()
   })
 
   test('a received withdrawal keeps its receipt when the job read drops out', async ({
@@ -1025,6 +1025,85 @@ test.describe('receipts and money sheets', () => {
     await page.clock.runFor(4000)
     await expect(receipt).toBeVisible()
     await expect(sheet.getByRole('button', { name: 'Done' })).toBeVisible()
+  })
+
+  for (const [mode, amountChanges] of [
+    ['received', true],
+    ['claimed-elsewhere', true],
+    ['claimed-earnings-stay', false],
+  ] as const) {
+    test(`earnings wait for an updated figure after ${mode}`, async ({
+      page,
+    }) => {
+      await page.clock.install()
+      await page.goto(`/pocket?scenario=ready&role=writer&withdraw=${mode}`)
+      const earnings = page.getByRole('region', { name: 'Your earnings' })
+      await press(earnings.getByRole('button', { name: 'Withdraw $0.6825' }))
+      const sheet = page.getByRole('dialog', { name: 'Withdraw' })
+      await press(sheet.getByRole('button', { name: 'Withdraw', exact: true }))
+      await page.clock.runFor(1600)
+      await expect(sheet.getByRole('button', { name: 'Done' })).toBeVisible()
+      await press(sheet.getByRole('button', { name: 'Done' }))
+      await expect(sheet).toBeHidden()
+      const updating = earnings.getByText('Updating…', { exact: true })
+      await expect(updating).toBeVisible()
+      await expect(
+        earnings.locator('[data-size="xl"] .qt-money__digits')
+      ).toHaveCount(0)
+      await expect(
+        earnings.getByRole('button', { name: /^Withdraw / })
+      ).toHaveCount(0)
+      await earnings
+        .getByRole('button', { name: 'View withdrawal' })
+        .press('Enter')
+      await expect(sheet.getByRole('button', { name: 'Done' })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(sheet).toBeHidden()
+      await page.clock.runFor(5000)
+      if (amountChanges) {
+        await expect(updating).toHaveCount(0)
+        await expect(digits(earnings, 'Paid to your wallet')).toHaveText(
+          '$0.6825'
+        )
+      } else {
+        await expect(updating).toBeVisible()
+        await expect(
+          earnings.getByRole('button', { name: /^Withdraw / })
+        ).toHaveCount(0)
+      }
+      await expect(page.locator('html')).toHaveAttribute(
+        'data-withdraw-requests',
+        '1'
+      )
+    })
+  }
+
+  test('the sheet drops an earlier wallet receipt after a relink during a read gap', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await page.goto(
+      '/pocket?scenario=ready&role=writer&withdraw=wallet-changes'
+    )
+    await press(page.getByRole('button', { name: 'Withdraw $0.6825' }))
+    const sheet = page.getByRole('dialog', { name: 'Withdraw' })
+    const icons = await page.request.get('/icons.svg')
+    expect(icons.ok()).toBe(true)
+    const sprite = await icons.text()
+    expect(sprite).toContain('id="qt-i-close"')
+    expect(sprite).toContain('id="qt-i-pending"')
+    await press(sheet.getByRole('button', { name: 'Withdraw', exact: true }))
+    const receipt = sheet.getByText('Received. $0.6825 is in your wallet.', {
+      exact: true,
+    })
+    await expect(receipt).toBeVisible()
+    await page.clock.runFor(2700)
+    await expect(receipt).toBeVisible()
+    await page.clock.runFor(2500)
+    await expect(receipt).toHaveCount(0)
+    await expect(
+      sheet.getByText('Nothing is ready to withdraw yet.')
+    ).toBeVisible()
   })
 
   for (const [mode, message, legacy] of [
@@ -1146,9 +1225,7 @@ test.describe('receipts and money sheets', () => {
       'This withdrawal could not be confirmed. Your balance shows what is still here.',
     ],
   ] as const) {
-    test(`the ${mode} job has a status and no send action`, async ({
-      page,
-    }) => {
+    test(`the ${mode} job has a status and a Done action`, async ({ page }) => {
       await page.goto(`/pocket?scenario=ready&role=writer&withdraw=${mode}`)
       await press(page.getByRole('button', { name: 'Withdraw $0.6825' }))
       const sheet = page.getByRole('dialog', { name: 'Withdraw' })
@@ -1156,9 +1233,10 @@ test.describe('receipts and money sheets', () => {
       await expect(
         sheet.getByRole('status', { name: 'Withdrawal update' })
       ).toHaveText(message)
-      await expect(sheet.locator('button[data-variant="primary"]')).toHaveCount(
-        0
-      )
+      await expect(sheet.getByRole('button', { name: 'Done' })).toBeVisible()
+      await expect(
+        sheet.getByRole('button', { name: /^(Withdraw|Try again)$/ })
+      ).toHaveCount(0)
       await expect(sheet.getByText(/Tips have no cash value/)).toHaveCount(0)
     })
   }
