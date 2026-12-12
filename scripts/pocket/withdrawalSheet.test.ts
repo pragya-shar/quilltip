@@ -87,15 +87,21 @@ it('states receipt only after the job is received', () => {
   expect(sheet('checking')).toContain('Checking…')
 })
 
-it('keeps live off guidance inline while allowing an in-progress withdrawal to reopen', () => {
-  const balance = createElement(EarningsSection, { earnings, headingLevel: 2 })
-  const off = { ...status('off'), jobId: null }
-  const closed = renderWithdrawal(balance, status('received'), off)
-  expect(closed).toContain(
-    'Withdrawing is not available right now. Your earnings stay here.'
-  )
-  expect(closed).not.toContain('View withdrawal')
-  expect(renderWithdrawal(balance, status('checking'), off)).toContain(
-    'View withdrawal'
-  )
-})
+it.each(['off', 'not_eligible'] as const)(
+  'keeps live %s guidance inline while allowing an in-progress withdrawal to reopen',
+  (state) => {
+    const balance = createElement(EarningsSection, {
+      earnings,
+      headingLevel: 2,
+    })
+    const unavailable = { ...status(state), jobId: null }
+    const closed = renderWithdrawal(balance, status('received'), unavailable)
+    expect(closed).toContain(
+      'Withdrawing is not available right now. Your earnings stay here.'
+    )
+    expect(closed).not.toContain('View withdrawal')
+    expect(
+      renderWithdrawal(balance, status('checking'), unavailable)
+    ).toContain('View withdrawal')
+  }
+)

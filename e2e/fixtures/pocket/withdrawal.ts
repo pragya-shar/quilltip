@@ -84,9 +84,16 @@ export function withdrawalFixture(
     listeners.forEach((listener) => listener())
   }
 
+  function readStatus(selected: WithdrawalJob | null | undefined) {
+    return selected === null
+      ? latest
+      : selected
+        ? jobs.get(selected)
+        : undefined
+  }
+
   function useStatus(selected: WithdrawalJob | null | undefined) {
-    const snapshot = () =>
-      selected === null ? latest : selected ? jobs.get(selected) : undefined
+    const snapshot = () => readStatus(selected)
     return useSyncExternalStore(subscribe, snapshot, snapshot)
   }
 
@@ -126,6 +133,12 @@ export function withdrawalFixture(
       () => publish(terminal, mode === 'released-checking'),
       delay + 1500
     )
+    if (mode === 'received' && params.has('read-gap')) {
+      window.setTimeout(() => {
+        jobs.delete(id)
+        listeners.forEach((listener) => listener())
+      }, delay + 4000)
+    }
     if (mode === 'slow-reply')
       await new Promise((resolve) => window.setTimeout(resolve, delay))
     return sending
@@ -134,6 +147,7 @@ export function withdrawalFixture(
   return function useFixtureWithdrawal(earnings) {
     return useWithdrawal(store, {
       useStatus,
+      readStatus,
       request,
       walletAddress:
         mode === 'wallet-loading'

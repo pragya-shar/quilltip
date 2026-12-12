@@ -1,5 +1,9 @@
 import type { EarningsView, Money } from './types'
-import { withdrawalMoney, type WithdrawalStatus } from './withdrawal'
+import {
+  withdrawalMoney,
+  type WithdrawalJob,
+  type WithdrawalStatus,
+} from './withdrawal'
 
 export const SEND_CHECK_MS = 10_000
 
@@ -21,6 +25,24 @@ export type WithdrawalPageStatus =
   | { state: 'sending' | 'still_checking'; jobId: null }
   | undefined
 
+function isTerminal(status: WithdrawalStatus) {
+  return (
+    status.state === 'received' ||
+    status.state === 'claimed_elsewhere' ||
+    status.state === 'not_sent' ||
+    status.state === 'unconfirmed' ||
+    status.state === 'nothing_ready'
+  )
+}
+
+function canRetry(status: WithdrawalStatus, latest: WithdrawalRead['latest']) {
+  return (
+    latest?.state === 'ready' &&
+    latest.canRequest &&
+    latest.address === status.address
+  )
+}
+
 export function withdrawalCurrent(
   intent: Intent,
   { latest, pinned }: WithdrawalRead
@@ -32,18 +54,19 @@ export function withdrawalCurrent(
     return {
       ...intent.status,
       canRequest:
-        intent.status.state === 'not_sent' &&
-        latest?.state === 'ready' &&
-        latest.canRequest &&
-        latest.address === intent.status.address,
+        intent.status.state === 'not_sent' && canRetry(intent.status, latest),
     }
   }
   const status =
-    pinned && (pinned.jobId === intent.status.jobId || pinned.jobId === null)
+    pinned &&
+    (pinned.jobId === null ||
+      (pinned.jobId === intent.status.jobId &&
+        (!isTerminal(intent.status) || isTerminal(pinned))))
       ? pinned
       : { ...intent.status, canRequest: false }
   return status.state === 'not_sent' &&
-    (latest?.state === 'off' || latest?.state === 'not_eligible')
+    status.canRequest &&
+    !canRetry(status, latest)
     ? { ...status, canRequest: false }
     : status
 }
@@ -88,6 +111,24 @@ export function createWithdrawalStore() {
       return () => listeners.delete(listener)
     },
     followActive,
+    witness(renderedIntent: Intent, scoped: WithdrawalRead['pinned']) {
+      if (
+        renderedIntent !== intent ||
+        intent.kind !== 'pinned' ||
+        !scoped ||
+        scoped.jobId !== intent.status.jobId ||
+        !isTerminal(scoped)
+      )
+        return
+      const { status } = intent
+      if (
+        status.state === scoped.state &&
+        status.amountBaseUnits === scoped.amountBaseUnits &&
+        status.address === scoped.address
+      )
+        return
+      publish({ ...intent, status: { ...scoped, canRequest: false } })
+    },
     open(read: WithdrawalRead) {
       const entry = withdrawalEntry(intent, read)
       if (
@@ -100,16 +141,30 @@ export function createWithdrawalStore() {
     },
     async start(
       renderedIntent: Intent,
-      read: WithdrawalRead,
+      shown: WithdrawalPageStatus,
+      isCurrentOpening: () => boolean,
+      readStatus: (jobId: WithdrawalJob | null) => WithdrawalStatus | undefined,
       earnings: EarningsView,
       send: (address: string) => Promise<WithdrawalStatus | null>
     ) {
-      if (renderedIntent !== intent) return
-      const status = withdrawalCurrent(intent, read)
       if (
-        (status?.state !== 'ready' && status?.state !== 'not_sent') ||
+        renderedIntent !== intent ||
+        !isCurrentOpening() ||
+        (shown?.state !== 'ready' && shown?.state !== 'not_sent') ||
+        !shown.canRequest
+      )
+        return
+      const latest = readStatus(null)
+      const jobId = intent.kind === 'pinned' ? intent.status.jobId : null
+      const status = withdrawalCurrent(intent, {
+        latest,
+        pinned: jobId ? readStatus(jobId) : undefined,
+      })
+      if (
+        status?.state !== shown.state ||
         !status.canRequest ||
-        !status.address
+        !status.address ||
+        status.address !== shown.address
       )
         return
 
