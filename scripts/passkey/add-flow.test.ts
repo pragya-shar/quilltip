@@ -959,6 +959,28 @@ describe('a listener, or a failure, on the way', () => {
     expectNoPassword(flow)
   })
 
+  it('a sign-in change seen by a listener as the finish starts: the answer is not sent', async () => {
+    const flow = await toCreate()
+    endAt(flow, 'adding', () => local.map.set(TOKEN_KEY, token('u1', 's2')))
+    expect(flow.create()).toBe(true)
+    await settle()
+    expect(count('passkeys:addPasskey')).toBe(0)
+    expect(noteOf('u1')).toBeUndefined()
+    expect(flow.state()).toMatchObject({ notice: { code: 'SESSION_CHANGED' } })
+    expectNoPassword(flow)
+  })
+
+  it('a sign-in change seen by a listener as the resend starts: it is not sent', async () => {
+    const flow = await toUnresolved()
+    endAt(flow, 'adding', () => local.map.set(TOKEN_KEY, token('u1', 's2')))
+    flow.checkAgain()
+    await settle()
+    expect(count('passkeys:addPasskey')).toBe(1)
+    expect(noteOf('u1')).toBeDefined()
+    expect(flow.state()).toMatchObject({ notice: { code: 'SESSION_CHANGED' } })
+    expectNoPassword(flow)
+  })
+
   it('a listener that ends the flow as the account check starts: nothing is checked', async () => {
     const flow = await toUnresolved()
     endAt(flow, 'checking', () => flow.notNow())
