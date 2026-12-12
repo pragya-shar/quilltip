@@ -4,6 +4,7 @@ import '../pocket.css'
 import { useEffect, useState } from 'react'
 import { TestnetNote } from '@/system/components/TestnetNote'
 import type { SheetBodyProps } from '@/shell/sheets/types'
+import { sheetStack } from '@/shell/sheetStack'
 import { usePocketSource } from '@/lib/pocket/source'
 import { usePocketWithdrawal } from '@/lib/pocket/withdrawalSource'
 import {
@@ -15,7 +16,10 @@ import {
 import { MoneyActPanel } from '../MoneyActPanel'
 import { WithdrawFigure } from '../WithdrawFigure'
 
-export default function WithdrawBody({ close }: SheetBodyProps<unknown>) {
+export default function WithdrawBody({
+  close,
+  openingKey,
+}: SheetBodyProps<unknown>) {
   const source = usePocketSource()
   const earnings = source.useEarnings()
   const withdrawal = usePocketWithdrawal(source, earnings)
@@ -41,6 +45,8 @@ export default function WithdrawBody({ close }: SheetBodyProps<unknown>) {
     ? `Received. ${receipt.display} is in your wallet.`
     : view.message
   const amount = ready ? status.amountBaseUnits : null
+  const isCurrentOpening = () =>
+    sheetStack.get().some((entry) => entry.key === openingKey && entry.open)
 
   return (
     <div className="qt-pocket__sheet">
@@ -59,7 +65,9 @@ export default function WithdrawBody({ close }: SheetBodyProps<unknown>) {
         }
         failed={status?.state === 'not_sent'}
         onAction={
-          view.action === 'Done' ? close : () => void withdrawal?.start()
+          view.action === 'Done'
+            ? close
+            : () => void withdrawal?.start(isCurrentOpening)
         }
       >
         {ready ? (

@@ -39,6 +39,17 @@ function useLiveWithdrawal(earnings: EarningsView) {
 
   const withdrawal = useWithdrawal(withdrawalStoreFor(client), {
     useStatus,
+    readStatus(jobId) {
+      if (!enabled || client.retired) return undefined
+      try {
+        // Read the subscription cache at dispatch, even before React rerenders.
+        return client
+          .watchQuery(api.tabWithdraw.status, jobId ? { jobId } : {})
+          .localQueryResult()
+      } catch {
+        return undefined
+      }
+    },
     request: async (address) => {
       const expectedUserId = withdrawalAccount(client, storedAccount(client))
       return expectedUserId ? mutate({ expectedUserId, address }) : null

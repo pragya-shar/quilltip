@@ -61,6 +61,7 @@ export function SheetLayer({
             return declaredSheet(entry.id) ? (
               <LazySheet
                 key={entry.key}
+                openingKey={entry.key}
                 id={entry.id}
                 open={entry.open}
                 onClose={close}

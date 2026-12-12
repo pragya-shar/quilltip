@@ -11,13 +11,15 @@ import type {
   WithdrawalStatus,
 } from '../../lib/pocket/withdrawal'
 
-const { client, stored, mutate, useQuery, liveEarnings } = vi.hoisted(() => ({
-  client: vi.fn(),
-  stored: vi.fn(),
-  mutate: vi.fn(),
-  useQuery: vi.fn(),
-  liveEarnings: vi.fn(),
-}))
+const { client, stored, mutate, useQuery, liveEarnings, readStatus } =
+  vi.hoisted(() => ({
+    client: vi.fn(),
+    stored: vi.fn(),
+    mutate: vi.fn(),
+    useQuery: vi.fn(),
+    liveEarnings: vi.fn(),
+    readStatus: vi.fn(),
+  }))
 
 vi.mock('convex/react', () => ({
   useConvex: client,
@@ -54,9 +56,17 @@ function readPocket() {
   return withdrawal!
 }
 
+const currentOpening = () => true
+
 beforeEach(() => {
   vi.resetAllMocks()
-  client.mockReturnValue({ bound: 'writer', retired: false })
+  client.mockReturnValue({
+    bound: 'writer',
+    retired: false,
+    watchQuery: (reference: unknown, args: { jobId?: WithdrawalJob }) => ({
+      localQueryResult: () => readStatus(reference, args),
+    }),
+  })
   stored.mockReturnValue('writer')
   liveEarnings.mockReturnValue(earnings)
   mutate.mockResolvedValue({
@@ -65,17 +75,18 @@ beforeEach(() => {
     state: 'sending',
     canRequest: false,
   })
-  useQuery.mockImplementation((reference, args) => {
+  readStatus.mockImplementation((reference, args) => {
     if (getFunctionName(reference) !== 'tabWithdraw:status' || args === 'skip')
       return undefined
     return args.jobId
       ? { ...ready, jobId, state: 'received', canRequest: false }
       : ready
   })
+  useQuery.mockImplementation((reference, args) => readStatus(reference, args))
 })
 
 it('passes the confirmed backend address and the page bound user to the mutation', async () => {
-  await readPocket().start()
+  await readPocket().start(currentOpening)
   expect(mutate).toHaveBeenCalledExactlyOnceWith({
     expectedUserId: 'writer',
     address,
@@ -89,26 +100,33 @@ it.each(['moved', 'retired', 'unbound'])(
     if (kind === 'moved') stored.mockReturnValue('someone-else')
     if (kind === 'retired') client().retired = true
     if (kind === 'unbound') client().bound = undefined
-    await start()
+    await start(currentOpening)
     expect(mutate).not.toHaveBeenCalled()
   }
 )
 
+it('checks the current live read before dispatch even if the sheet has not rerendered', async () => {
+  const { start } = readPocket()
+  readStatus.mockReturnValue({ ...ready, state: 'off', canRequest: false })
+  await start(currentOpening)
+  expect(mutate).not.toHaveBeenCalled()
+})
+
 it('only the newly rendered callback can retry after a rejection', async () => {
   mutate.mockRejectedValueOnce(new Error('Mutation rejected'))
   const withdraw = readPocket().start
-  await withdraw()
-  await withdraw()
+  await withdraw(currentOpening)
+  await withdraw(currentOpening)
   expect(mutate).toHaveBeenCalledTimes(1)
 
   const retry = readPocket()
   expect(retry.status).toMatchObject({ state: 'not_sent', canRequest: true })
-  await retry.start()
+  await retry.start(currentOpening)
   expect(mutate).toHaveBeenCalledTimes(2)
 })
 
 it('reads the pinned job from the live source after the sheet remounts', async () => {
-  await readPocket().start()
+  await readPocket().start(currentOpening)
   liveEarnings.mockReturnValue({ ...earnings, available: money(300) })
   const reopened = readPocket()
   const args = useQuery.mock.calls

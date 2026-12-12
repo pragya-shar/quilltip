@@ -1008,6 +1008,25 @@ test.describe('receipts and money sheets', () => {
     await expect(sheet.locator('button[data-variant="primary"]')).toHaveCount(0)
   })
 
+  test('a received withdrawal keeps its receipt when the job read drops out', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await page.goto(
+      '/pocket?scenario=ready&role=writer&withdraw=received&read-gap'
+    )
+    await press(page.getByRole('button', { name: 'Withdraw $0.6825' }))
+    const sheet = page.getByRole('dialog', { name: 'Withdraw' })
+    await press(sheet.getByRole('button', { name: 'Withdraw', exact: true }))
+    const receipt = sheet.getByText('Received. $0.6825 is in your wallet.', {
+      exact: true,
+    })
+    await expect(receipt).toBeVisible()
+    await page.clock.runFor(4000)
+    await expect(receipt).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Done' })).toBeVisible()
+  })
+
   for (const [mode, message, legacy] of [
     [
       'off',
