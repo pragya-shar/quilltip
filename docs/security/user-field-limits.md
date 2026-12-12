@@ -39,14 +39,15 @@ used as a name, is cut to 50 UTF-16 units. The final character is dropped
 if the limit falls inside a surrogate pair. A photo URL over 512 units is
 omitted. The profile is the only row that stores a bio.
 
-| Writer                                                                                                        | Treatment                                                                                                                                      |
-| ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `articles.createArticle`, `articles.saveDraft`, `write.saveDraft`                                             | New article rows take a bounded name and photo from the stored author. Draft updates bound the article's existing copies.                      |
-| `articles.updateArticle`, `articles.publishArticle`, `write.publish`, `handles.syncAuthorHandle`              | Content updates, publication and link rewrites bound the article's existing name and photo.                                                    |
-| `syncReadingRoomArticle`                                                                                      | Insert and update bound the stored article's name. Search tokens follow the existing indexing rules.                                           |
-| `highlights.createHighlight`                                                                                  | Bounds the reader name and photo copied from their stored profile.                                                                             |
-| `tipsV2.prepareDirectTip`, `tipsV2.prepareHighlightTip`, `tipsV2.prepareBatch` through `prepareTipSubmission` | Bounds the reader and author names and photos in both tip tables. A missing name falls back to the stored handle and uses the same name limit. |
-| `tabs.prepareTip` through `prepareTabTip`                                                                     | Uses the same rules for both balance tip snapshots.                                                                                            |
+| Writer                                                                                                        | Treatment                                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `articles.createArticle`, `articles.saveDraft`, `write.saveDraft`                                             | New article rows take a bounded name and photo from the stored author. Draft updates bound the article's existing copies.                        |
+| `articles.updateArticle`, `articles.publishArticle`, `write.publish`, `handles.syncAuthorHandle`              | Content updates, publication and link rewrites bound the article's existing name and photo.                                                      |
+| `syncReadingRoomArticle`                                                                                      | Insert and update bound the stored article's name. Search tokens follow the existing indexing rules.                                             |
+| `highlights.createHighlight`                                                                                  | Bounds the reader name and photo copied from their stored profile.                                                                               |
+| `highlights.updateHighlight`, `highlights.restoreHighlight`                                                   | Bound the row's stored name and photo on edits and restores. Selecting an already saved passage again uses the same restore when it was removed. |
+| `tipsV2.prepareDirectTip`, `tipsV2.prepareHighlightTip`, `tipsV2.prepareBatch` through `prepareTipSubmission` | Bounds the reader and author names and photos in both tip tables. A missing name falls back to the stored handle and uses the same name limit.   |
+| `tabs.prepareTip` through `prepareTabTip`                                                                     | Uses the same rules for both balance tip snapshots.                                                                                              |
 
 ## Link and lookup keys
 
@@ -64,6 +65,12 @@ retire the old handle and redirect its existing links.
 | `syncReadingRoomArticle` during publication, article edits, handle sync, discovery refresh, and index backfill | Copies the stored article link handle, with the same ceiling.                                                                                                                                                                                                                   |
 | `highlights.createHighlight`                                                                                   | Copies the stored article handle for its link, with the same ceiling.                                                                                                                                                                                                           |
 | `auth.endSignUp` and `auth.applyEmailKey`                                                                      | One lookup key per password account, from its full stored identifier under the existing ASCII folding rule. A cut key could collide with another account and change sign-in equality or ambiguity. Legacy keys have no copy ceiling. Signup validates the new identifier first. |
+
+A discovery refresh, index backfill or scheduled handle sync counts and
+skips an upsert when its link would exceed 254 units. It still cleans up
+unlistable rows. An index backfill advances its checkpoint and continues
+with the next page. Renaming to a valid handle lets handle sync repair
+skipped articles and their discovery rows.
 
 The lowercase-handle backfill continues to skip invalid new keys and
 reports the count. The copy audit counts stored exceptions by table and

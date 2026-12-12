@@ -23,8 +23,12 @@ export function presentationAvatar(value: string | undefined) {
 }
 
 /** A repeated link copy preserves the stored handle exactly within its ceiling. */
+export function isCopyableLinkHandle(storedHandle: string): boolean {
+  return storedHandle.length <= LEGACY_KEY_CEILING
+}
+
 export function copyLinkHandle(storedHandle: string) {
-  if (storedHandle.length > LEGACY_KEY_CEILING) {
+  if (!isCopyableLinkHandle(storedHandle)) {
     throw new ConvexError({
       code: 'legacy-handle-too-long',
       message: 'The writer needs to choose a new handle.',

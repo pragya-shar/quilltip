@@ -1,4 +1,4 @@
-import { articleProfileCopies } from './lib/profileCopies'
+import { articleProfileCopies, isCopyableLinkHandle } from './lib/profileCopies'
 import { ConvexError, v } from 'convex/values'
 import {
   internalMutation,
@@ -320,16 +320,29 @@ export const syncAuthorHandle = internalMutation({
     userId: v.id('users'),
     cursor: v.union(v.string(), v.null()),
   },
-  returns: v.null(),
+  returns: v.object({ skipped: v.number() }),
   handler: async (ctx, { userId, cursor }) => {
     // Re-read each batch, so a later rename always wins.
     const user = await ctx.db.get(userId)
-    if (!user) return null
+    if (!user) return { skipped: 0 }
     const page = await ctx.db
       .query('articles')
       .withIndex('by_author', (q) => q.eq('authorId', userId))
       .paginate({ numItems: HANDLE_SYNC_BATCH, cursor })
+    const canCopy = isCopyableLinkHandle(user.username)
+    let skipped = 0
     for (const article of page.page) {
+      if (!canCopy) {
+        const result = await syncReadingRoomArticle(
+          ctx,
+          article._id,
+          article,
+          'skip-upsert'
+        )
+        if (result === 'skipped' || article.authorUsername !== user.username)
+          skipped++
+        continue
+      }
       if (article.authorUsername === user.username) continue
       const copies = articleProfileCopies(
         user.username,
@@ -345,7 +358,8 @@ export const syncAuthorHandle = internalMutation({
         cursor: page.continueCursor,
       })
     }
-    return null
+    if (skipped > 0) console.info('handles.syncAuthorHandle', { skipped })
+    return { skipped }
   },
 })
 
