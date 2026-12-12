@@ -924,13 +924,17 @@ const claimed: ChainEventHandler = async (ctx, event) => {
         .eq('tabContractId', event.doc.contractId)
         .eq('txHash', event.doc.txHash)
     )
-    .unique()
+    .filter((q) =>
+      q.and(
+        q.eq(q.field('dispatched'), true),
+        q.eq(q.field('address'), recipient),
+        q.eq(q.field('token'), token)
+      )
+    )
+    .first()
   const userId =
-    withdrawal?.dispatched &&
-    withdrawal.address === recipient &&
-    withdrawal.token === token
-      ? withdrawal.userId
-      : (await uniqueVerifiedUser(ctx, recipient, passphrase()))?._id
+    withdrawal?.userId ??
+    (await uniqueVerifiedUser(ctx, recipient, passphrase()))?._id
   // The treasury, or an address no single user verified.
   if (!userId) return 'orphan'
   // Once per event: a re-dispatch, replay or rebuilt event row finds the

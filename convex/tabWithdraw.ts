@@ -105,7 +105,7 @@ export const allowance = internalQuery({
 })
 
 export const setAllowance = internalMutation({
-  args: { granted: v.number(), userId: v.optional(v.id('users')) },
+  args: { granted: v.number(), userId: v.union(v.id('users'), v.null()) },
   handler: async (ctx, { granted, userId }) => {
     const row = await readAllowance(ctx)
     if (!Number.isSafeInteger(granted) || granted < (row?.granted ?? 0)) {
@@ -122,7 +122,7 @@ export const setAllowance = internalMutation({
         chargedStroops: '0',
         outstandingMaximumStroops: '0',
       }))
-    await ctx.db.patch(id, { granted, userId })
+    await ctx.db.patch(id, { granted, userId: userId ?? undefined })
     return aggregate(await ctx.db.get(id))
   },
 })
@@ -224,6 +224,8 @@ export const status = query({
         ? jobView(selected)
         : view('not_eligible', { address: me.address, reason })
     }
+    // The credit estimate reads at most 500 vouchers. A writer above that
+    // bound reads as held when there is no withdrawal outcome to display.
     const [credit, limits] = await Promise.all([
       addressCredit(ctx, { ...me, address: me.address! }),
       readAllowance(ctx),
@@ -302,7 +304,7 @@ export const request = mutation({
     const now = Date.now()
     const jobId = await ctx.db.insert('tabWithdrawals', {
       userId: me.userId,
-      address: args.address,
+      address: me.address,
       verifiedAt: me.user.stellarAddressVerifiedAt!,
       network: me.chain.network,
       chainEpoch: me.chain.chainEpoch,
@@ -314,7 +316,7 @@ export const request = mutation({
       updatedAt: now,
     })
     await ctx.scheduler.runAfter(0, internal.tabSettler.settleDue, {})
-    return view('sending', { jobId, address: args.address })
+    return view('sending', { jobId, address: me.address })
   },
 })
 
@@ -501,6 +503,19 @@ async function prepare(
     (await openWithdrawal(ctx, chain.network, source)) ||
     (await openSettlements(ctx)).length
   ) {
+    return
+  }
+  const duplicate = await ctx.db
+    .query('tabWithdrawals')
+    .withIndex('by_contract_tx', (q) =>
+      q
+        .eq('chainEpoch', job.chainEpoch)
+        .eq('tabContractId', job.tabContractId)
+        .eq('txHash', input.txHash)
+    )
+    .first()
+  if (duplicate) {
+    await hold(ctx, job, 'duplicate_envelope')
     return
   }
   const maxFee = BigInt(input.maximumFee)
