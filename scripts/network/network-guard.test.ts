@@ -2136,7 +2136,7 @@ describe('window approval: restore archive binding', () => {
     )
     expect(decision.request).toMatchObject({
       sha256: RESTORE_DIGEST,
-      detail: `import ${path.basename(EXISTING_RESTORE)} sha256:${RESTORE_DIGEST}`,
+      detail: `import <archive .zip length=11> sha256:${RESTORE_DIGEST}`,
     })
   })
 
