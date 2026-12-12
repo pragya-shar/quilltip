@@ -140,6 +140,7 @@ export function EarningsSection({
             No earnings yet. Tips on your writing show up here, and you keep
             97.5% of each.
           </p>
+          <TestnetNote />
         </div>
         {withdrawalHelp}
       </section>
