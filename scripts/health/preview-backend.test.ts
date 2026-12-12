@@ -1,11 +1,25 @@
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import {
   assertPreviewBackend,
   backendDeployment,
 } from '../../lib/deploy/previewBackend'
+import vercelConfig from '../../vercel.json'
 
 const LIVE = 'https://upbeat-mockingbird-579.convex.cloud'
 const V3 = 'https://tacit-salmon-216.convex.cloud'
+
+beforeEach(() => {
+  for (const name of Object.keys(process.env)) {
+    if (
+      name === 'QUILLTIP_VERCEL_BUILD' ||
+      name === 'VERCEL' ||
+      name.startsWith('VERCEL_') ||
+      name.startsWith('NEXT_PUBLIC_VERCEL_')
+    ) {
+      vi.stubEnv(name, undefined)
+    }
+  }
+})
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -36,6 +50,67 @@ test('configuration refuses a hosted preview on a released backend with an upper
   await expect(import('../../next.config')).rejects.toThrow(
     /preview build of fix\/fixture would use the live Convex backend upbeat-mockingbird-579/
   )
+})
+
+test('the Vercel build command requires an environment even without platform metadata', async () => {
+  const marker = /\bQUILLTIP_VERCEL_BUILD=(\w+)/.exec(vercelConfig.buildCommand)
+  vi.stubEnv('QUILLTIP_VERCEL_BUILD', marker?.[1])
+  vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', LIVE)
+  await expect(import('../../next.config')).rejects.toThrow(
+    /^Vercel builds require a recognized VERCEL_ENV\./
+  )
+})
+
+test.each([
+  ['VERCEL', '1'],
+  ['VERCEL_URL', 'example.vercel.app'],
+  ['VERCEL_GIT_COMMIT_REF', 'fix/fixture'],
+  ['NEXT_PUBLIC_VERCEL_URL', 'example.vercel.app'],
+])(
+  'configuration refuses missing environment metadata with %s alone',
+  async (name, value) => {
+    vi.stubEnv(name, value)
+    vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', LIVE)
+    await expect(import('../../next.config')).rejects.toThrow(
+      /^Vercel builds require a recognized VERCEL_ENV\./
+    )
+  }
+)
+
+test.each(['unrecognized-fixture', '   '])(
+  'configuration refuses invalid hosted environment metadata with a fixed error',
+  async (environment) => {
+    vi.stubEnv('VERCEL_URL', 'example.vercel.app')
+    vi.stubEnv('VERCEL_ENV', environment)
+    vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', LIVE)
+    await expect(import('../../next.config')).rejects.toThrow(
+      /^Vercel builds require a recognized VERCEL_ENV\. Enable access to System Environment Variables in the Vercel project settings\.$/
+    )
+  }
+)
+
+test.each([
+  ['preview', V3],
+  [' PRODUCTION ', LIVE],
+  ['development', LIVE],
+])(
+  'configuration loads for hosted %s with its backend',
+  async (environment, url) => {
+    vi.stubEnv('VERCEL', '1')
+    vi.stubEnv('VERCEL_ENV', environment)
+    vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', url)
+    await expect(import('../../next.config')).resolves.toMatchObject({
+      default: { agentRules: false },
+    })
+  }
+)
+
+test('ordinary CI can load configuration without Vercel metadata', async () => {
+  vi.stubEnv('CI', 'true')
+  vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', LIVE)
+  await expect(import('../../next.config')).resolves.toMatchObject({
+    default: { agentRules: false },
+  })
 })
 
 test.each([

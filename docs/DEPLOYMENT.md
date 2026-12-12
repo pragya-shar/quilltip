@@ -24,9 +24,12 @@ non-production backend and the matching testnet contract settings. For
 `overhaul/v3`, use the branch's v3 testnet backend and contract set in the
 [deployment record](contracts/v3-testnet-deployment.md).
 
-With Vercel system environment variables exposed, `next.config.ts` reads
-`VERCEL_ENV` after trimming and ignoring case. The check runs for `preview`.
-Production and development builds and builds without `VERCEL_ENV` skip it.
+The Vercel build command sets a marker even when system variables are hidden,
+and `next.config.ts` requires a recognized `VERCEL_ENV` after trimming and
+ignoring case when the marker or Vercel deployment metadata is present.
+`preview` runs the backend guard, `production` and `development` skip it,
+and local or CI builds without a Vercel signal keep their existing behavior.
+
 Preview builds require the deployment's own HTTPS host, `<name>.convex.cloud`
 or `<name>.convex.site`, without credentials or a custom port. The data
 client normally uses the `.convex.cloud` URL. Custom aliases are refused

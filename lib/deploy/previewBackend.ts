@@ -8,6 +8,18 @@ const DEPLOYMENT_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 const PREVIEW_BACKEND =
   /^https:\/\/([a-z0-9-]+)\.convex\.(?:cloud|site)\.?(?::443)?(?:[/?#]|$)/i
 const DENYLIST_ENV = 'QUILLTIP_PRODUCTION_CONVEX_DEPLOYMENTS'
+const VERCEL_BUILD_SIGNALS = [
+  'VERCEL_TARGET_ENV',
+  'VERCEL_URL',
+  'VERCEL_BRANCH_URL',
+  'VERCEL_PROJECT_PRODUCTION_URL',
+  'VERCEL_DEPLOYMENT_ID',
+  'VERCEL_PROJECT_NAME',
+  'VERCEL_HASH_SALT',
+  'VERCEL_GIT_PROVIDER',
+  'VERCEL_GIT_COMMIT_REF',
+  'VERCEL_GIT_COMMIT_SHA',
+]
 
 /** The public deployment name, or a coarse label for any other URL. */
 export function backendDeployment(url: string | undefined): string {
@@ -27,7 +39,26 @@ export function backendDeployment(url: string | undefined): string {
 
 /** Refuse hosted previews that could write to a released backend. */
 export function assertPreviewBackend(env: PreviewEnv): void {
-  if (env.VERCEL_ENV?.trim().toLowerCase() !== 'preview') return
+  const environment = env.VERCEL_ENV?.trim().toLowerCase()
+  const vercelBuild =
+    // The Vercel build command sets this even when system variables are hidden.
+    env.QUILLTIP_VERCEL_BUILD === '1' ||
+    env.VERCEL?.trim() === '1' ||
+    VERCEL_BUILD_SIGNALS.some(
+      (name) => env[name]?.trim() || env[`NEXT_PUBLIC_${name}`]?.trim()
+    )
+  if (environment !== 'preview') {
+    if (
+      vercelBuild &&
+      environment !== 'production' &&
+      environment !== 'development'
+    ) {
+      throw new Error(
+        'Vercel builds require a recognized VERCEL_ENV. Enable access to System Environment Variables in the Vercel project settings.'
+      )
+    }
+    return
+  }
   const extra = env[DENYLIST_ENV]
   if (
     extra !== undefined &&
