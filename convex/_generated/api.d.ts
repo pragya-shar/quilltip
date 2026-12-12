@@ -52,6 +52,7 @@ import type * as lib_articleSearch from "../lib/articleSearch.js";
 import type * as lib_articleSlug from "../lib/articleSlug.js";
 import type * as lib_articleTitle from "../lib/articleTitle.js";
 import type * as lib_authorEarnings from "../lib/authorEarnings.js";
+import type * as lib_authUserWrites from "../lib/authUserWrites.js";
 import type * as lib_chain_articleEvents from "../lib/chain/articleEvents.js";
 import type * as lib_chain_articleStore from "../lib/chain/articleStore.js";
 import type * as lib_chain_balanceFigures from "../lib/chain/balanceFigures.js";
@@ -236,6 +237,7 @@ declare const fullApi: ApiFromModules<{
   "lib/articleSlug": typeof lib_articleSlug;
   "lib/articleTitle": typeof lib_articleTitle;
   "lib/authorEarnings": typeof lib_authorEarnings;
+  "lib/authUserWrites": typeof lib_authUserWrites;
   "lib/chain/articleEvents": typeof lib_chain_articleEvents;
   "lib/chain/articleStore": typeof lib_chain_articleStore;
   "lib/chain/balanceFigures": typeof lib_chain_balanceFigures;

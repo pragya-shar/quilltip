@@ -232,6 +232,38 @@ test('a name and a line keep no control or direction characters', async () => {
   ).rejects.toThrow()
 })
 
+test('a legacy profile value stays untouched when another field changes', async () => {
+  const { t, ids, me } = await setup()
+  const name = 'x'.repeat(51)
+  await t.run((ctx) => ctx.db.patch(ids.me, { name }))
+  await me.mutation(api.users.updateProfile, { name, bio: 'Edited bio' })
+  expect(await t.run((ctx) => ctx.db.get(ids.me))).toMatchObject({
+    name,
+    bio: 'Edited bio',
+  })
+})
+
+test('new article snapshots carry unchanged oversized legacy profile values', async () => {
+  const { t, ids, me } = await setup()
+  await t.run((ctx) =>
+    ctx.db.patch(ids.me, {
+      name: 'x'.repeat(51),
+      avatar: 'x'.repeat(513),
+    })
+  )
+  const id = await me.mutation(api.articles.saveDraft, {
+    title: 'Profile limit fixture',
+    content: { type: 'doc', content: [{ type: 'paragraph' }] },
+  })
+  await t.run(async (ctx) => {
+    const article = await ctx.db.get(id)
+    expect(article?.authorName).toBe('x'.repeat(51))
+    expect(article?.authorAvatar).toBe('x'.repeat(513))
+    expect(article?.authorUsername).toBe('ada_r')
+    expect((await ctx.db.get(ids.me))?.name).toHaveLength(51)
+  })
+})
+
 test('a deletion request is stored with its own page path', async () => {
   const { t, ids, me } = await setup()
   await me.mutation(api.feedback.submit, {

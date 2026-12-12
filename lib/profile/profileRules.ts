@@ -7,8 +7,6 @@
 const NOT_TEXT =
   /[\u0000-\u0009\u000b-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
 
-/** A name or line as it is stored: without characters that are not text,
- * trimmed. */
 /**
  * A line kept from the older editor may span lines; the one-line field shows
  * it joined with spaces, and nothing is stored until Save.
@@ -17,6 +15,7 @@ export function oneLine(value: string): string {
   return value.replace(/\s*[\r\n]+\s*/g, ' ').trim()
 }
 
+/** A name or line as it is stored, with non-text characters and padding removed. */
 export function cleanProfileText(value: string): string {
   return value.replace(NOT_TEXT, '').trim()
 }
@@ -28,9 +27,9 @@ export const PROFILE_AVATAR_MAX_LENGTH = 512
 
 /** Returns a message to show the writer, or null when the name is allowed. */
 export function profileNameError(name: string): string | null {
-  const trimmed = name.trim()
-  if (!trimmed) return 'Enter the name readers will see.'
-  if (trimmed.length > PROFILE_NAME_MAX_LENGTH) {
+  const cleaned = cleanProfileText(name)
+  if (!cleaned) return 'Enter the name readers will see.'
+  if (cleaned.length > PROFILE_NAME_MAX_LENGTH) {
     return `Display name can be up to ${PROFILE_NAME_MAX_LENGTH} characters.`
   }
   return null
@@ -38,7 +37,7 @@ export function profileNameError(name: string): string | null {
 
 /** Returns a message to show the writer, or null when the bio is allowed. */
 export function profileBioError(bio: string): string | null {
-  if (bio.trim().length > PROFILE_BIO_MAX_LENGTH) {
+  if (cleanProfileText(bio).length > PROFILE_BIO_MAX_LENGTH) {
     return `Bio can be up to ${PROFILE_BIO_MAX_LENGTH} characters.`
   }
   return null

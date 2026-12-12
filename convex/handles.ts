@@ -16,6 +16,7 @@ import {
   handleKey,
   isGeneratedHandle,
   isReservedHandle,
+  isStorableHandle,
   normalizeHandle,
 } from '../lib/profile/handleRules'
 import { cleanProfileText, profileNameError } from '../lib/profile/profileRules'
@@ -353,14 +354,20 @@ export const backfillUsernameLower = internalMutation({
   returns: v.object({
     total: v.number(),
     toUpdate: v.number(),
+    skipped: v.number(),
     collisions: v.array(v.array(v.string())),
   }),
   handler: async (ctx, { dryRun }) => {
     const users = await ctx.db.query('users').collect()
     const byKey = new Map<string, string[]>()
     let toUpdate = 0
+    let skipped = 0
     for (const user of users) {
       const key = handleKey(user.username)
+      if (!isStorableHandle(key)) {
+        skipped += 1
+        continue
+      }
       byKey.set(key, [...(byKey.get(key) ?? []), user.username])
       if (user.usernameLower === key) continue
       toUpdate += 1
@@ -369,6 +376,7 @@ export const backfillUsernameLower = internalMutation({
     return {
       total: users.length,
       toUpdate,
+      skipped,
       collisions: [...byKey.values()].filter((names) => names.length > 1),
     }
   },

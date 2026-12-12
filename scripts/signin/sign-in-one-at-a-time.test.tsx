@@ -165,6 +165,13 @@ describe('the create email limit', () => {
     expect(host.textContent).toContain(AUTH_MESSAGES.invalidEmail)
   })
 
+  it('uses the server plausibility rule for forbidden punctuation', async () => {
+    draw('create')
+    await fillAndSend('fixture,reader@example.test')
+    expect(auth.submits).toEqual([])
+    expect(host.textContent).toContain(AUTH_MESSAGES.invalidEmail)
+  })
+
   it('submits an existing account address above the limit in sign-in mode', async () => {
     draw('sign-in')
     await fillAndSend('a' + atLimit)

@@ -16,7 +16,7 @@ import { TextField } from '@/system/components/TextField'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { useHandleEditor } from '@/hooks/profile/useHandleEditor'
 import { usePublish, type PublishProps } from '@/hooks/write/usePublish'
-import { profileNameError } from '@/lib/profile/profileRules'
+import { cleanProfileText, profileNameError } from '@/lib/profile/profileRules'
 import {
   HANDLE_MAX_LENGTH,
   handleBaseFromName,
@@ -124,12 +124,12 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
     // minutes ago with no chosen link; only then does Publish follow with
     // no press. Any refusal leaves them filled in, for the writer's press.
     void publish
-      .keepFirstProfile({ name: name.trim(), handle: handle.handle })
+      .keepFirstProfile({ name: cleanProfileText(name), handle: handle.handle })
       .then((answer) => {
         if (!answer) return
         if (answer.kept)
           void publish.publish({
-            saved: { name: name.trim(), username: answer.username },
+            saved: { name: cleanProfileText(name), username: answer.username },
           })
         else if (answer.reason === 'taken') taken()
       })
@@ -213,16 +213,18 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
     if (blocked || !formReady) return
     // Signed out: sign up first; the name and link go with the press.
     if (publish.signIn) {
-      publish.signIn({ name: name.trim(), handle: handle.handle })
+      publish.signIn({ name: cleanProfileText(name), handle: handle.handle })
       return
     }
-    void publish.publish(form ? { name, saveHandle: handle.save } : null)
+    void publish.publish(
+      form ? { name: cleanProfileText(name), saveHandle: handle.save } : null
+    )
   }
   // From the tap itself: the system sheet opens with nothing awaited.
   const createWithPasskey = () => {
     setTried(true)
     if (blocked || !formReady) return
-    passkey.press({ name: name.trim(), handle: handle.handle })
+    passkey.press({ name: cleanProfileText(name), handle: handle.handle })
   }
 
   // The cover as the article page would draw it, or null.
@@ -252,7 +254,6 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
                 handle.setValue(handleBaseFromName(event.target.value) ?? '')
             }}
             error={tried ? nameError : null}
-            maxLength={50}
           />
           {/* The link's answer arrives while the writer may already reach
               for Publish: it takes the hint's place, in room kept for two

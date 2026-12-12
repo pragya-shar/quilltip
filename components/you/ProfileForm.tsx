@@ -9,13 +9,11 @@ import { useAvatarEditor } from '@/hooks/profile/useAvatarEditor'
 import { useHandleField } from '@/hooks/profile/useHandleField'
 import { useSaveProfile } from '@/hooks/profile/useSaveProfile'
 import {
-  HANDLE_MAX_LENGTH,
   handleBaseFromName,
   isGeneratedHandle,
 } from '@/lib/profile/handleRules'
 import {
-  PROFILE_BIO_MAX_LENGTH,
-  PROFILE_NAME_MAX_LENGTH,
+  cleanProfileText,
   oneLine,
   profileBioError,
   profileNameError,
@@ -54,8 +52,8 @@ export function ProfileForm({
   const fileInput = useRef<HTMLInputElement>(null)
   const fileId = useId()
 
-  const nameError = tried ? profileNameError(name) : null
-  const bioError = tried ? profileBioError(bio) : null
+  const nameIssue = name === saved.name ? null : profileNameError(name)
+  const bioIssue = bio === oneLine(saved.bio) ? null : profileBioError(bio)
   const handleBlocked =
     handle.check.kind === 'checking' ||
     handle.check.kind === 'taken' ||
@@ -64,8 +62,11 @@ export function ProfileForm({
   const submit = (event: FormEvent) => {
     event.preventDefault()
     setTried(true)
-    if (profileNameError(name) || profileBioError(bio) || handleBlocked) return
-    const next = { name: name.trim(), bio: bio.trim() }
+    if (nameIssue || bioIssue || handleBlocked) return
+    const next = {
+      name: name === saved.name ? saved.name : cleanProfileText(name),
+      bio: bio === oneLine(saved.bio) ? saved.bio : cleanProfileText(bio),
+    }
     // The change shows at once; the sheet closes while it saves.
     close()
     void save(saved, next, handle).then(({ failures }) => {
@@ -118,9 +119,8 @@ export function ProfileForm({
       <TextField
         label="Name"
         value={name}
-        maxLength={PROFILE_NAME_MAX_LENGTH}
         autoComplete="name"
-        error={nameError}
+        error={tried ? nameIssue : null}
         onChange={(event) => {
           setName(event.target.value)
           if (fresh && !handleEdited)
@@ -131,7 +131,6 @@ export function ProfileForm({
         label="Handle"
         prefix="@"
         value={handle.value}
-        maxLength={HANDLE_MAX_LENGTH}
         autoComplete="off"
         autoCapitalize="off"
         spellCheck={false}
@@ -155,8 +154,7 @@ export function ProfileForm({
       <TextField
         label="One line about you"
         value={bio}
-        maxLength={PROFILE_BIO_MAX_LENGTH}
-        error={bioError}
+        error={tried ? bioIssue : null}
         onChange={(event) => setBio(event.target.value)}
       />
       <Button

@@ -82,6 +82,18 @@ test('the copy audit reports numeric fields for every copy table and spans pages
         ...stamps,
       })
     }
+    await ctx.db.insert('authAccounts', {
+      userId: authorId,
+      provider: 'password',
+      providerAccountId: text(255),
+      emailVerified: text(255),
+      emailKey: text(255),
+    })
+    await ctx.db.insert('authAccounts', {
+      userId: authorId,
+      provider: 'passkey',
+      providerAccountId: text(255),
+    })
     await ctx.db.insert('usernameHistory', {
       userId: authorId,
       username: text(31),
@@ -96,7 +108,7 @@ test('the copy audit reports numeric fields for every copy table and spans pages
   expect(
     await t.action(internal.userFieldLimits.countUserCopiesOverLimit, {})
   ).toEqual({
-    limits: { avatar: 512, name: 50, handle: 30 },
+    limits: { avatar: 512, name: 50, handle: 30, email: 254 },
     tables: {
       articles: {
         rows: 9,
@@ -111,6 +123,10 @@ test('the copy audit reports numeric fields for every copy table and spans pages
         over: { userAvatar: 0, userName: 0, articleAuthor: 0 },
       },
       usernameHistory: { rows: 1, over: { username: 1, usernameLower: 1 } },
+      authAccounts: {
+        rows: 2,
+        over: { providerAccountId: 1, emailVerified: 1, emailKey: 1 },
+      },
       articleTipIntents: emptyTips,
       highlightTipIntents: emptyTips,
       tips: emptyTips,

@@ -2,13 +2,11 @@ import { v } from 'convex/values'
 import { internal } from './_generated/api'
 import type { Doc, TableNames } from './_generated/dataModel'
 import { internalAction, internalQuery } from './_generated/server'
-import { EMAIL_MAX_LENGTH } from './lib/email'
-import { HANDLE_MAX_LENGTH } from '../lib/profile/handleRules'
 import {
-  PROFILE_AVATAR_MAX_LENGTH,
-  PROFILE_BIO_MAX_LENGTH,
-  PROFILE_NAME_MAX_LENGTH,
-} from '../lib/profile/profileRules'
+  COPY_FIELDS,
+  COPY_FIELD_LIMITS as COPY_LIMITS,
+  USER_FIELD_LIMITS as USER_LIMITS,
+} from '../lib/profile/storedFieldLimits'
 
 // At most 8 MiB of documents per query, half the read budget.
 const PAGE_SIZE = 8
@@ -26,14 +24,6 @@ function completePage<T extends { pageStatus?: PageStatus }>(page: T): T {
   return page
 }
 
-const USER_LIMITS = {
-  avatar: PROFILE_AVATAR_MAX_LENGTH,
-  name: PROFILE_NAME_MAX_LENGTH,
-  bio: PROFILE_BIO_MAX_LENGTH,
-  username: HANDLE_MAX_LENGTH,
-  usernameLower: HANDLE_MAX_LENGTH,
-  email: EMAIL_MAX_LENGTH,
-}
 const userFields = {
   avatar: v.number(),
   name: v.number(),
@@ -110,38 +100,11 @@ export const countUserFieldsOverLimit = internalAction({
   },
 })
 
-const COPY_LIMITS = {
-  avatar: PROFILE_AVATAR_MAX_LENGTH,
-  name: PROFILE_NAME_MAX_LENGTH,
-  handle: HANDLE_MAX_LENGTH,
-}
-type Kind = keyof typeof COPY_LIMITS
-const tipCopies = {
-  tipperAvatar: 'avatar',
-  authorAvatar: 'avatar',
-  tipperName: 'name',
-  authorName: 'name',
-} as const
-
-// Stored profile copies, including the legacy tip intent tables.
-const COPY_FIELDS = {
-  articles: {
-    authorAvatar: 'avatar',
-    authorName: 'name',
-    authorUsername: 'handle',
-  },
-  readingRoomArticles: { authorName: 'name', authorUsername: 'handle' },
-  highlights: {
-    userAvatar: 'avatar',
-    userName: 'name',
-    articleAuthor: 'handle',
-  },
-  usernameHistory: { username: 'handle', usernameLower: 'handle' },
-  articleTipIntents: tipCopies,
-  highlightTipIntents: tipCopies,
-  tips: tipCopies,
-  highlightTips: tipCopies,
-} as const satisfies { [T in TableNames]?: Partial<Record<keyof Doc<T>, Kind>> }
+const copyFields: {
+  [T in keyof typeof COPY_FIELDS]: Partial<
+    Record<keyof Doc<T & TableNames>, keyof typeof COPY_LIMITS>
+  >
+} = COPY_FIELDS
 
 type CopyTable = keyof typeof COPY_FIELDS
 const copyTables = Object.keys(COPY_FIELDS) as CopyTable[]
@@ -163,9 +126,17 @@ export const userCopyLimitPage = internalQuery({
     const page = completePage(
       await ctx.db.query(table).paginate({ cursor, numItems: PAGE_SIZE })
     )
-    const fields = Object.entries(COPY_FIELDS[table])
+    const fields = Object.entries(copyFields[table]) as [
+      string,
+      keyof typeof COPY_LIMITS,
+    ][]
     const over = Object.fromEntries(fields.map(([field]) => [field, 0]))
     for (const row of page.page) {
+      if (
+        table === 'authAccounts' &&
+        (!('provider' in row) || row.provider !== 'password')
+      )
+        continue
       for (const [field, kind] of fields) {
         const value = (row as Record<string, unknown>)[field]
         if (typeof value === 'string' && value.length > COPY_LIMITS[kind])
@@ -187,6 +158,7 @@ export const countUserCopiesOverLimit = internalAction({
       avatar: v.number(),
       name: v.number(),
       handle: v.number(),
+      email: v.number(),
     }),
     tables: v.record(v.string(), copyCounts),
   }),

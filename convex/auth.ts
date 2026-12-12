@@ -15,12 +15,12 @@ import type { Doc, Id } from './_generated/dataModel'
 import { markWaitlistJoined } from './waitlist'
 import { PASSKEY_PROVIDER, authorizePasskey } from './passkeys'
 import { classifyNewAccount } from './lib/internalAccounts'
+import { deliveryEmail, emailKey } from './lib/email'
 import {
-  EMAIL_MAX_LENGTH,
-  deliveryEmail,
-  emailKey,
-  signUpAddress,
-} from './lib/email'
+  guardAuthStore,
+  SIGN_UP_NAME_TOO_LONG,
+  validatedSignUpEmail,
+} from './lib/authUserWrites'
 import {
   cleanProfileText,
   PROFILE_NAME_MAX_LENGTH,
@@ -41,10 +41,11 @@ export const PASSWORD_RESET_INVALID_CODE = 'PASSWORD_RESET_INVALID_CODE'
 // codes (lib/auth/authErrors.ts), never error text.
 export const EMAIL_IN_USE = 'EMAIL_IN_USE'
 export const SIGN_UP_RATE_LIMITED = 'SIGN_UP_RATE_LIMITED'
-export const SIGN_UP_NAME_TOO_LONG = 'SIGN_UP_NAME_TOO_LONG'
-export const SIGN_UP_EMAIL_TOO_LONG = 'SIGN_UP_EMAIL_TOO_LONG'
-/** Sign-up was given something that cannot be one address (`signUpAddress`). */
-export const INVALID_EMAIL = 'INVALID_EMAIL'
+export {
+  SIGN_UP_NAME_TOO_LONG,
+  SIGN_UP_EMAIL_TOO_LONG,
+  INVALID_EMAIL,
+} from './lib/authUserWrites'
 export const INVALID_CREDENTIALS = 'INVALID_CREDENTIALS'
 export const TOO_MANY_ATTEMPTS = 'TOO_MANY_ATTEMPTS'
 
@@ -186,10 +187,9 @@ export const passwordAccountId = internalQuery({
 })
 
 /**
- * Where reset mail for a stored account id goes: its user's email, the
- * address as entered, with spaces at either end dropped (an account stored
- * before ids were trimmed can hold them). Null when no account has exactly
- * this id. Never the address someone typed to ask for the reset.
+ * Use the password account's stored address for reset delivery, with its
+ * ends trimmed. The account id is independent of any profile-only edit.
+ * Return null if the account or its user no longer exists.
  */
 export const resetDeliveryAddress = internalQuery({
   args: { accountId: v.string() },
@@ -203,8 +203,8 @@ export const resetDeliveryAddress = internalQuery({
       .unique()
     if (!account) return null
     const user = await ctx.db.get(account.userId)
-    const to = typeof user?.email === 'string' ? deliveryEmail(user.email) : ''
-    return to.length > 0 ? to : null
+    if (!user) return null
+    return deliveryEmail(account.providerAccountId) || null
   },
 })
 
@@ -374,7 +374,13 @@ const createOnlyCrypto: CredentialsOptions['crypto'] = {
 }
 const baseAuthorize = passwordOptions.authorize
 
-export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
+const {
+  auth,
+  signIn,
+  signOut,
+  store: authStore,
+  isAuthenticated,
+} = convexAuth({
   providers: [
     {
       ...password,
@@ -416,17 +422,9 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
             }
           }
           if (params.flow === 'signUp') {
-            if (
-              typeof params.email === 'string' &&
-              params.email.length > EMAIL_MAX_LENGTH
-            ) {
-              throw new ConvexError(SIGN_UP_EMAIL_TOO_LONG)
-            }
             // An account is made only for one plain address. Refused before
             // any lookup or count, so the answer says nothing about accounts.
-            if (signUpAddress(params.email) === null) {
-              throw new ConvexError(INVALID_EMAIL)
-            }
+            const email = validatedSignUpEmail(params.email)
             // The rule first: a password that breaks it gets the same answer
             // for every email and does not spend the count.
             const secret = params.password
@@ -443,7 +441,6 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
             ) {
               throw new ConvexError(SIGN_UP_NAME_TOO_LONG)
             }
-            const email = typeof params.email === 'string' ? params.email : ''
             const state = await ctx.runMutation(internal.auth.beginSignUp, {
               email,
             })
@@ -533,6 +530,8 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
     },
   },
 })
+export { auth, signIn, signOut, isAuthenticated }
+export const store = guardAuthStore(authStore)
 
 /**
  * Runs after Convex Auth writes an account. Only a new account is handled:

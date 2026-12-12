@@ -115,6 +115,13 @@ test('a valid code sets the new password once', async () => {
   })
   expect(result.tokens).toBeTruthy()
 
+  const verifiedProfile = await t.run(async (ctx) => {
+    const account = (await ctx.db.query('authAccounts').first())!
+    return await ctx.db.get(account.userId)
+  })
+  expect(verifiedProfile?.email === EMAIL).toBe(true)
+  expect(verifiedProfile?.emailVerificationTime).toEqual(expect.any(Number))
+
   // New password works, old one does not.
   expect(
     (await signIn(t, { email: EMAIL, password: NEW_PASSWORD, flow: 'signIn' }))
@@ -138,6 +145,67 @@ test('a valid code sets the new password once', async () => {
     )
   ).toBe('PASSWORD_RESET_INVALID_CODE')
 })
+
+test.each([undefined, 123])(
+  'reset preserves different stored profile metadata with verification time %s',
+  async (emailVerificationTime) => {
+    const t = newTest()
+    await signUp(t)
+    const accountId = 'x'.repeat(244) + '@example.test'
+    const verified = 'previous-fixture@example.test'
+    const profileEmail = 'X' + accountId.slice(1)
+    await t.run(async (ctx) => {
+      const account = (await ctx.db.query('authAccounts').first())!
+      await ctx.db.patch(account._id, {
+        providerAccountId: accountId,
+        emailKey: undefined,
+        emailVerified: verified,
+      })
+      await ctx.db.patch(account.userId, {
+        email: profileEmail,
+        emailVerificationTime,
+        name: 'x'.repeat(51),
+      })
+    })
+    const profile = () =>
+      t.run(async (ctx) => {
+        const account = (await ctx.db.query('authAccounts').first())!
+        const user = (await ctx.db.get(account.userId))!
+        return [
+          user.email,
+          user.emailVerificationTime ?? null,
+          user.name,
+          account.providerAccountId,
+          account.emailVerified,
+        ]
+      })
+    const before = await profile()
+    await signIn(t, { email: accountId, flow: 'reset' })
+    expect(sent[0]?.to[0] === accountId).toBe(true)
+    expect(JSON.stringify(await profile()) === JSON.stringify(before)).toBe(
+      true
+    )
+    const reset = await signIn(t, {
+      email: accountId,
+      flow: 'reset-verification',
+      code: lastCode()!,
+      newPassword: NEW_PASSWORD,
+    })
+    expect(reset.tokens).toBeTruthy()
+    expect(JSON.stringify(await profile()) === JSON.stringify(before)).toBe(
+      true
+    )
+    expect(
+      (
+        await signIn(t, {
+          email: accountId,
+          password: NEW_PASSWORD,
+          flow: 'signIn',
+        })
+      ).tokens
+    ).toBeTruthy()
+  }
+)
 
 test('wrong codes and unknown emails get the same error', async () => {
   const t = newTest()
