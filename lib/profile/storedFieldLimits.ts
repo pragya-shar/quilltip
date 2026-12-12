@@ -6,6 +6,9 @@ import {
   PROFILE_NAME_MAX_LENGTH,
 } from './profileRules'
 
+/** Handles copied repeatedly into link-bearing rows keep this hard ceiling. */
+export const LEGACY_KEY_CEILING = EMAIL_MAX_LENGTH
+
 export const USER_FIELD_LIMITS = {
   avatar: PROFILE_AVATAR_MAX_LENGTH,
   name: PROFILE_NAME_MAX_LENGTH,

@@ -4,6 +4,7 @@ import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { isArticleListingReady } from './articleListingReady'
 import { articleCategory } from '../../lib/articles/browseDiscovery'
 import { enrichWithUser } from './enrich'
+import { copyLinkHandle, presentationName } from './profileCopies'
 
 type ArticleRow = Doc<'readingRoomArticles'>
 
@@ -105,8 +106,8 @@ export async function syncReadingRoomArticle(
   const next = {
     articleId,
     authorId: article.authorId,
-    authorName: article.authorName,
-    authorUsername: article.authorUsername,
+    authorName: presentationName(article.authorName),
+    authorUsername: copyLinkHandle(article.authorUsername),
     title: article.title,
     ...indexText(
       [article.title, article.authorName, article.authorUsername].join(' ')

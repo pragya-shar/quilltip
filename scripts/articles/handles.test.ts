@@ -123,33 +123,35 @@ test('a changed handle validates the original before saving its bounded lowercas
   })
 })
 
-test('a legacy link is copied from its stored source and still redirects after a rename', async () => {
-  const { t, ids, writer } = await setup()
-  const handle = 'Legacy' + 'X'.repeat(26)
-  const key = handle.toLowerCase()
-  await t.run((ctx) =>
-    ctx.db.patch(ids.writer, { username: handle, usernameLower: key })
-  )
-  await t.mutation(internal.handles.syncAuthorHandle, {
-    userId: ids.writer,
-    cursor: null,
-  })
-  expect((await t.run((ctx) => ctx.db.get(ids.article)))?.authorUsername).toBe(
-    handle
-  )
-  await writer.mutation(api.handles.changeHandle, { handle: 'CurrentWriter' })
-  expect(
-    await t.run((ctx) => ctx.db.query('usernameHistory').collect())
-  ).toMatchObject([
-    { userId: ids.writer, username: handle, usernameLower: key },
-  ])
-  expect(
-    await t.query(api.publicRoutes.resolvePublicRoute, {
-      username: handle,
-      slug: 'words-to-keep',
-    })
-  ).toEqual({ kind: 'moved', username: 'CurrentWriter' })
-})
+test.each([30, 31, 255])(
+  'retiring a %i-unit stored handle preserves its exact redirect',
+  async (length) => {
+    const { t, ids, writer } = await setup()
+    const handle = 'Legacy' + 'X'.repeat(length - 6)
+    const key = handle.toLowerCase()
+    await t.run((ctx) =>
+      ctx.db.patch(ids.writer, { username: handle, usernameLower: key })
+    )
+    await expect(
+      writer.mutation(api.handles.changeHandle, { handle: 'X'.repeat(255) })
+    ).rejects.toThrow('Use 3 to 30 characters.')
+    expect(
+      await t.run((ctx) => ctx.db.query('usernameHistory').collect())
+    ).toEqual([])
+    await writer.mutation(api.handles.changeHandle, { handle: 'CurrentWriter' })
+    expect(
+      await t.run((ctx) => ctx.db.query('usernameHistory').collect())
+    ).toMatchObject([
+      { userId: ids.writer, username: handle, usernameLower: key },
+    ])
+    expect(
+      await t.query(api.publicRoutes.resolvePublicRoute, {
+        username: handle,
+        slug: 'words-to-keep',
+      })
+    ).toEqual({ kind: 'moved', username: 'CurrentWriter' })
+  }
+)
 
 test('a change updates the account, its articles and keeps the old handle', async () => {
   const { t, ids, writer, other } = await setup()

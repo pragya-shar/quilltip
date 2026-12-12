@@ -291,7 +291,8 @@ export const beginSignUp = internalMutation({
  * the user callback before it inserts the account, so the key is written
  * here, in the transaction after creation; until then the hold refuses
  * sign-ups under any spelling, and `findPasswordAccount` finds the account
- * among those not yet keyed.
+ * among those not yet keyed. Use the full stored identifier for the key
+ * so a legacy account keeps its exact lookup and ambiguity behavior.
  */
 export const endSignUp = internalMutation({
   args: { email: v.string() },
@@ -622,7 +623,8 @@ async function keyedOthers(
  * - 'already-keyed', 'not-password', 'missing': nothing written.
  * Running it again answers 'already-keyed'. Sign-in, sign-up and reset are
  * correct before, during and after the step; the step makes their reads
- * fewer.
+ * fewer. A legacy key uses the full stored identifier so two accounts
+ * that share a prefix still resolve independently.
  */
 export const applyEmailKey = internalMutation({
   args: { accountId: v.id('authAccounts') },

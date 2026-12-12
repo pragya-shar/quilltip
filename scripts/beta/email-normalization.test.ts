@@ -197,13 +197,26 @@ describe('the lookup key and the delivery address', () => {
     expect(row?.key).toHaveLength(EMAIL_MAX_LENGTH)
   })
 
-  test.each(['backfill', 'finish signup'] as const)(
-    '%s can derive the full key from an oversized legacy identity',
-    async (path) => {
+  test.each([
+    ['backfill', EMAIL_MAX_LENGTH],
+    ['backfill', EMAIL_MAX_LENGTH + 1],
+    ['finish signup', EMAIL_MAX_LENGTH],
+    ['finish signup', EMAIL_MAX_LENGTH + 1],
+  ] as const)(
+    '%s derives the full key from a stored %i-unit identity',
+    async (path, size) => {
       const t = newTest()
       const old = await storedBeforeKeys(t, 'LegacyAccount@example.test')
-      const legacy = 'Keep' + 'X'.repeat(254) + '@example.test'
+      const domain = '@example.test'
+      const legacy = 'Keep' + 'X'.repeat(size - 4 - domain.length) + domain
       const key = legacy.toLowerCase()
+      const missing = 'Nope' + legacy.slice(4)
+      await t.mutation(internal.auth.endSignUp, { email: missing })
+      const input = { accountId: old.accountId, emailKey: missing }
+      await expect(
+        t.mutation(internal.auth.applyEmailKey, input)
+      ).rejects.toThrow()
+      expect((await stored(t))[0]?.key).toBeNull()
       await t.run((ctx) =>
         ctx.db.patch(old.accountId, { providerAccountId: legacy })
       )
@@ -224,9 +237,10 @@ describe('the lookup key and the delivery address', () => {
         internal.userFieldLimits.countUserCopiesOverLimit,
         {}
       )
+      const count = Number(size > EMAIL_MAX_LENGTH)
       expect(audit.tables.authAccounts?.over).toMatchObject({
-        providerAccountId: 1,
-        emailKey: 1,
+        providerAccountId: count,
+        emailKey: count,
       })
     }
   )

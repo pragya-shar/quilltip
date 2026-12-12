@@ -243,7 +243,7 @@ test('a legacy profile value stays untouched when another field changes', async 
   })
 })
 
-test('new article snapshots carry unchanged oversized legacy profile values', async () => {
+test('new article snapshots bound legacy presentation and leave the source as stored', async () => {
   const { t, ids, me } = await setup()
   await t.run((ctx) =>
     ctx.db.patch(ids.me, {
@@ -257,8 +257,8 @@ test('new article snapshots carry unchanged oversized legacy profile values', as
   })
   await t.run(async (ctx) => {
     const article = await ctx.db.get(id)
-    expect(article?.authorName).toBe('x'.repeat(51))
-    expect(article?.authorAvatar).toBe('x'.repeat(513))
+    expect(article?.authorName).toBe('x'.repeat(50))
+    expect(article?.authorAvatar).toBeUndefined()
     expect(article?.authorUsername).toBe('ada_r')
     expect((await ctx.db.get(ids.me))?.name).toHaveLength(51)
   })

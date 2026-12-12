@@ -1,3 +1,4 @@
+import { articleProfileCopies } from './lib/profileCopies'
 import { ConvexError, v } from 'convex/values'
 import {
   internalMutation,
@@ -330,9 +331,13 @@ export const syncAuthorHandle = internalMutation({
       .paginate({ numItems: HANDLE_SYNC_BATCH, cursor })
     for (const article of page.page) {
       if (article.authorUsername === user.username) continue
-      const next = { ...article, authorUsername: user.username }
-      await ctx.db.patch(article._id, { authorUsername: user.username })
-      await syncReadingRoomArticle(ctx, article._id, next)
+      const copies = articleProfileCopies(
+        user.username,
+        article.authorName,
+        article.authorAvatar
+      )
+      await ctx.db.patch(article._id, copies)
+      await syncReadingRoomArticle(ctx, article._id, { ...article, ...copies })
     }
     if (!page.isDone) {
       await ctx.scheduler.runAfter(0, internal.handles.syncAuthorHandle, {

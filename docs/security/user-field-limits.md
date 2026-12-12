@@ -32,12 +32,42 @@ Only a resolved account creates and schedules a code, and only that path
 can run the SDK's wrong-code verification work. The configured password
 provider has no signup verification or OAuth linking.
 
-Article, discovery, saved-passage, tip and handle-history copies take their
-values from the stored source as it is. Handle and email lookup keys keep
-their existing case-folding rules and derive from the full stored source.
-Copying applies no second limit, so authors with legacy values can publish,
-receive tips and be found. A new or changed source is validated first.
-The lowercase-handle backfill skips invalid new keys and reports the count.
+## Presentation copies
+
+The source profile stays as it is when copied. A name, including a handle
+used as a name, is cut to 50 UTF-16 units. The final character is dropped
+if the limit falls inside a surrogate pair. A photo URL over 512 units is
+omitted. The profile is the only row that stores a bio.
+
+| Writer                                                                                                        | Treatment                                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `articles.createArticle`, `articles.saveDraft`, `write.saveDraft`                                             | New article rows take a bounded name and photo from the stored author. Draft updates bound the article's existing copies.                      |
+| `articles.updateArticle`, `articles.publishArticle`, `write.publish`, `handles.syncAuthorHandle`              | Content updates, publication and link rewrites bound the article's existing name and photo.                                                    |
+| `syncReadingRoomArticle`                                                                                      | Insert and update bound the stored article's name. Search tokens follow the existing indexing rules.                                           |
+| `highlights.createHighlight`                                                                                  | Bounds the reader name and photo copied from their stored profile.                                                                             |
+| `tipsV2.prepareDirectTip`, `tipsV2.prepareHighlightTip`, `tipsV2.prepareBatch` through `prepareTipSubmission` | Bounds the reader and author names and photos in both tip tables. A missing name falls back to the stored handle and uses the same name limit. |
+| `tabs.prepareTip` through `prepareTabTip`                                                                     | Uses the same rules for both balance tip snapshots.                                                                                            |
+
+## Link and lookup keys
+
+Key copies use stored values. Link copies that can be written repeatedly
+use the stored handle exactly up to 254 UTF-16 units. If it is longer,
+the write tells the writer to choose a new handle. A rename can still
+retire the old handle and redirect its existing links.
+
+| Writer                                                                                                         | Key and bound                                                                                                                                                                                                                                                                   |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `handles.changeHandle` and `handles.keepFirstProfile` through `applyHandle`                                    | The retired handle and its lowercase key use the full stored old handle. One history row per retired handle preserves redirects, even above 254 units. New chosen handles are checked before saving.                                                                            |
+| `articles.createArticle`, `articles.saveDraft`, `write.saveDraft`                                              | Article links copy the stored author handle. Existing draft edits use the stored article handle. The ceiling is 254 units.                                                                                                                                                      |
+| `articles.updateArticle`, `articles.publishArticle`, `write.publish`                                           | Content or publication rewrites keep the stored article handle, with the same ceiling.                                                                                                                                                                                          |
+| `handles.syncAuthorHandle`                                                                                     | Copies the current stored author handle to existing articles, with the same ceiling.                                                                                                                                                                                            |
+| `syncReadingRoomArticle` during publication, article edits, handle sync, discovery refresh, and index backfill | Copies the stored article link handle, with the same ceiling.                                                                                                                                                                                                                   |
+| `highlights.createHighlight`                                                                                   | Copies the stored article handle for its link, with the same ceiling.                                                                                                                                                                                                           |
+| `auth.endSignUp` and `auth.applyEmailKey`                                                                      | One lookup key per password account, from its full stored identifier under the existing ASCII folding rule. A cut key could collide with another account and change sign-in equality or ambiguity. Legacy keys have no copy ceiling. Signup validates the new identifier first. |
+
+The lowercase-handle backfill continues to skip invalid new keys and
+reports the count. The copy audit counts stored exceptions by table and
+field, including approved key copies above the source limit.
 
 ## Auditing stored values
 

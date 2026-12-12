@@ -80,6 +80,8 @@ export function accountRefusal(error: unknown): unknown {
       return new DraftRefusedError('size')
     case 'title-too-long':
       return new DraftRefusedError('title')
+    case 'legacy-handle-too-long':
+      return new DraftRefusedError('handle')
     case 'document-too-nested':
       return new DraftRefusedError('depth')
     case 'document-invalid':

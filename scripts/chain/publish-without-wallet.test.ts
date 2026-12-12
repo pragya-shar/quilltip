@@ -237,12 +237,12 @@ describe('an article published without a receiving address', () => {
     }))
     expect(article).toMatchObject({
       authorUsername: handle,
-      authorName: name,
-      authorAvatar: avatar,
+      authorName: name.slice(0, 50),
     })
+    expect(article?.authorAvatar).toBeUndefined()
     expect(discovery).toMatchObject({
       authorUsername: handle,
-      authorName: name,
+      authorName: name.slice(0, 50),
     })
     expect(
       await t.query(api.publicRoutes.resolvePublicRoute, {
@@ -254,12 +254,34 @@ describe('an article published without a receiving address', () => {
       (await t.query(api.search.find, { q: 'lighthouse' })).articles
     ).toEqual(expect.arrayContaining([expect.objectContaining({ title })]))
 
-    await prepare(t, s, { articleId: s.articleId })
-    expect(await t.run((ctx) => ctx.db.query('tips').first())).toMatchObject({
-      tipperName: readerName,
-      tipperAvatar: avatar,
-      authorName: name,
-      authorAvatar: avatar,
+    // A local registration fixture for the article that was just published.
+    await t.run(async (ctx) => {
+      const registered = (await ctx.db.get(s.chainArticleId))!
+      const { _id, _creationTime, ...fields } = registered
+      await ctx.db.insert('chainArticles', {
+        ...fields,
+        articleId: draft.id,
+        articleKey: 'ab'.repeat(32),
+        contentHash: published.contentHash,
+        contentVersion: published.contentVersion,
+      })
+    })
+    await prepare(t, s, { articleId: draft.id })
+    const tip = await t.run((ctx) => ctx.db.query('tips').first())
+    expect(tip).toMatchObject({
+      articleId: draft.id,
+      tipperName: readerName.slice(0, 50),
+      authorName: name.slice(0, 50),
+      amountCents: 10,
+      grossBaseUnits: '1000000',
+      expectedAuthorAddress: WRITER,
+    })
+    expect(tip?.authorAvatar).toBeUndefined()
+    expect(tip?.tipperAvatar).toBeUndefined()
+    expect(await t.run((ctx) => ctx.db.get(s.authorId))).toMatchObject({
+      username: handle,
+      name,
+      avatar,
     })
   })
 

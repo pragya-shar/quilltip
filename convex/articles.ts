@@ -1,4 +1,5 @@
 import { ConvexError, getConvexSize, v } from 'convex/values'
+import { articleProfileCopies } from './lib/profileCopies'
 import { verifiedTipFilter } from './lib/verifiedTips'
 import {
   paginationOptsValidator,
@@ -1012,9 +1013,7 @@ export const createArticle = mutation({
       published: args.published || false,
       publishedAt: args.published ? now : undefined,
       authorId: userId,
-      authorUsername: user.username,
-      authorName: user.name,
-      authorAvatar: user.avatar,
+      ...articleProfileCopies(user.username, user.name, user.avatar),
       tags: args.tags || [],
       searchContent: buildSearchContent(args.title, args.excerpt, {
         tags: args.tags,
@@ -1148,7 +1147,14 @@ export const updateArticle = mutation({
       }
     }
 
-    await ctx.db.patch(args.id, updates)
+    await ctx.db.patch(args.id, {
+      ...updates,
+      ...articleProfileCopies(
+        article.authorUsername,
+        article.authorName,
+        article.authorAvatar
+      ),
+    })
     await syncDeskRow(ctx, args.id)
     if (args.content !== undefined) await scheduleShareReconcile(ctx, args.id)
 
@@ -1276,6 +1282,11 @@ export const publishArticle = mutation({
       (!article.arweaveStatus || article.arweaveStatus === 'failed')
 
     await ctx.db.patch(args.id, {
+      ...articleProfileCopies(
+        article.authorUsername,
+        article.authorName,
+        article.authorAvatar
+      ),
       published: true,
       publishedAt: now,
       content,
@@ -1455,7 +1466,14 @@ export const saveDraft = mutation({
         }
       }
 
-      await ctx.db.patch(args.id, patch)
+      await ctx.db.patch(args.id, {
+        ...patch,
+        ...articleProfileCopies(
+          article.authorUsername,
+          article.authorName,
+          article.authorAvatar
+        ),
+      })
       await syncDeskRow(ctx, args.id)
 
       const after = await ctx.db.get(args.id)
@@ -1488,9 +1506,7 @@ export const saveDraft = mutation({
         writerNotes: args.writerNotes,
         published: false,
         authorId: userId,
-        authorUsername: user.username,
-        authorName: user.name,
-        authorAvatar: user.avatar,
+        ...articleProfileCopies(user.username, user.name, user.avatar),
         tags: args.tags || [],
         searchContent: buildSearchContent(args.title, args.excerpt, {
           tags: args.tags,

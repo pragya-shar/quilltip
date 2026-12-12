@@ -13,6 +13,7 @@ import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../../_generated/server'
 import { requireChainV2Enabled } from './env'
 import { confirmedTipPatch } from '../verifiedTips'
+import { tipPresentationCopies } from '../profileCopies'
 import { syncTipCounts } from '../counts/sync'
 import { isHexOfLength, newClientRefHex } from './ids'
 import type { ChainRecordStatus } from './schema'
@@ -248,9 +249,11 @@ export async function prepareTipSubmission(
   const related: Related[] = []
   for (const [index, item] of args.items.entries()) {
     const clientRef = clientRefs[index]!
+    const presentation = tipPresentationCopies(item.fields)
     if (item.table === 'tips') {
       const id = await ctx.db.insert('tips', {
         ...item.fields,
+        ...presentation,
         ...shared,
         clientRef,
         grossBaseUnits: item.grossBaseUnits,
@@ -261,6 +264,7 @@ export async function prepareTipSubmission(
     } else {
       const id = await ctx.db.insert('highlightTips', {
         ...item.fields,
+        ...presentation,
         ...shared,
         clientRef,
         grossBaseUnits: item.grossBaseUnits,
