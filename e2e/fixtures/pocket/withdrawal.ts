@@ -37,11 +37,13 @@ export function withdrawalFixture(
     ...extra,
   })
   const off = state('off', { address: null, amountBaseUnits: null })
+  const allowanceOff = { ...off, address, reason: 'allowance_unavailable' }
   const ready = state('ready', { canRequest: true })
   const initial: Record<string, WithdrawalStatus> = {
     off,
     'off-no-wallet': off,
-    allowance: { ...off, address, reason: 'allowance_unavailable' },
+    allowance: allowanceOff,
+    'allowance-closes': ready,
     ineligible: state('not_eligible'),
     passkey: state('not_eligible', { address: passkeyAddress }),
     'wallet-loading': state('not_eligible', { address: null }),
@@ -76,7 +78,7 @@ export function withdrawalFixture(
         mode === 'refill'
           ? { ...ready, amountBaseUnits: '10000000' }
           : state('nothing_ready', { amountBaseUnits: '0' })
-    } else latest = ready
+    } else latest = next.jobId ? ready : next
     listeners.forEach((listener) => listener())
   }
 
@@ -90,6 +92,10 @@ export function withdrawalFixture(
     requests += 1
     document.documentElement.dataset.withdrawRequests = String(requests)
     if (expectedAddress !== address) throw new Error('Wallet changed')
+    if (mode === 'allowance-closes') {
+      publish(allowanceOff)
+      return allowanceOff
+    }
     const id = `fixture-withdrawal-${requests}` as WithdrawalJob
     const sending = state('sending', { jobId: id })
     const delay =

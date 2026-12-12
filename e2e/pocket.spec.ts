@@ -1059,6 +1059,33 @@ test.describe('receipts and money sheets', () => {
     })
   }
 
+  test('an allowance that closes on tap shows the off reply without another send action', async ({
+    page,
+  }) => {
+    await page.goto(
+      '/pocket?scenario=ready&role=writer&withdraw=allowance-closes'
+    )
+    await press(page.getByRole('button', { name: 'Withdraw $0.6825' }))
+    const sheet = page.getByRole('dialog', { name: 'Withdraw' })
+    await press(sheet.getByRole('button', { name: 'Withdraw', exact: true }))
+    await expect(
+      sheet.getByRole('status', { name: 'Withdrawal update' })
+    ).toHaveText(
+      'Withdrawing is not available right now. Your earnings stay here.'
+    )
+    await expect(sheet.locator('button[data-variant="primary"]')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(sheet).toBeHidden()
+    const earnings = page.getByRole('region', { name: 'Your earnings' })
+    await expect(
+      earnings.getByRole('button', { name: /withdraw/i })
+    ).toHaveCount(0)
+    await expect(page.locator('html')).toHaveAttribute(
+      'data-withdraw-requests',
+      '1'
+    )
+  })
+
   for (const [mode, message] of [
     [
       'claimed-elsewhere',
