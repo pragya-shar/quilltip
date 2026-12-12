@@ -193,6 +193,7 @@ export const settleDue = internalAction({
         return {
           sequence: health.latestLedger,
           closeTime: health.latestLedgerCloseTime,
+          healthy: health.status === 'healthy',
         }
       },
       submitter,

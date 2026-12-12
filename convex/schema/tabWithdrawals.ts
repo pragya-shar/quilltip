@@ -1,22 +1,15 @@
 import { defineTable } from 'convex/server'
 import { v, type Infer } from 'convex/values'
 
-export const withdrawalState = v.union(
+const withdrawalState = v.union(
   v.literal('queued'),
   v.literal('prepared'),
-  v.literal('checking'),
-  v.literal('received'),
-  v.literal('claimed_elsewhere'),
-  v.literal('failed'),
+  v.literal('awaiting_index'),
+  v.literal('not_sent'),
+  v.literal('unconfirmed'),
   v.literal('nothing_ready'),
-  v.literal('held')
+  v.literal('claimed_elsewhere')
 )
-
-const observation = v.object({
-  kind: v.union(v.literal('paid'), v.literal('zero'), v.literal('failed')),
-  ledger: v.number(),
-  amount: v.optional(v.string()),
-})
 
 export const withdrawalChange = v.union(
   v.object({ kind: v.literal('validate') }),
@@ -26,33 +19,13 @@ export const withdrawalChange = v.union(
     txHash: v.string(),
     firstPossibleLedger: v.number(),
     maxTime: v.number(),
-    maximumFee: v.string(),
     amount: v.string(),
   }),
   v.object({ kind: v.literal('authorize'), ledgerCloseTime: v.number() }),
-  v.object({
-    kind: v.literal('hold'),
-    reason: v.string(),
-  }),
-  v.object({
-    kind: v.literal('observe'),
-    observation,
-    chargedFee: v.optional(v.string()),
-  }),
-  v.object({
-    kind: v.literal('expire'),
-    feeKnownZero: v.boolean(),
-  }),
-  v.object({
-    kind: v.literal('recheck_fee'),
-    chargedFee: v.optional(v.string()),
-    feeKnownZero: v.boolean(),
-    windowClosed: v.boolean(),
-  }),
-  v.object({
-    kind: v.literal('reconcile'),
-    credit: v.optional(v.string()),
-  })
+  v.object({ kind: v.literal('stop'), reason: v.string() }),
+  v.object({ kind: v.literal('empty'), ledger: v.number() }),
+  v.object({ kind: v.literal('complete'), success: v.boolean() }),
+  v.object({ kind: v.literal('expire'), absenceProven: v.boolean() })
 )
 
 export type WithdrawalChange = Infer<typeof withdrawalChange>
@@ -75,11 +48,7 @@ export const withdrawalTables = {
     txHash: v.optional(v.string()),
     firstPossibleLedger: v.optional(v.number()),
     maxTime: v.optional(v.number()),
-    maximumFee: v.optional(v.string()),
-    chargedFee: v.optional(v.string()),
-    feeCheckAt: v.optional(v.number()),
     dispatched: v.optional(v.boolean()),
-    observation: v.optional(observation),
     amount: v.optional(v.string()),
     reason: v.optional(v.string()),
     updatedAt: v.number(),
@@ -87,7 +56,6 @@ export const withdrawalTables = {
     .index('by_user_active', ['userId', 'active'])
     .index('by_user', ['userId'])
     .index('by_state_updated', ['state', 'updatedAt'])
-    .index('by_fee_check', ['source', 'feeCheckAt'])
     .index('by_source_open', ['network', 'source', 'sequenceOpen'])
     .index('by_contract_tx', ['chainEpoch', 'tabContractId', 'txHash']),
 
@@ -95,7 +63,5 @@ export const withdrawalTables = {
     granted: v.number(),
     used: v.number(),
     userId: v.optional(v.id('users')),
-    chargedStroops: v.string(),
-    outstandingMaximumStroops: v.string(),
   }),
 }
