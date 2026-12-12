@@ -16,6 +16,7 @@ import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
+import type { WithdrawalChange } from '../../convex/schema/tabWithdrawals'
 import type { MutationCtx } from '../../convex/_generated/server'
 import { bytesToHex, hexToBytes } from '../../convex/lib/chain/ids'
 import {
@@ -25,6 +26,7 @@ import {
 import { ingestEvents } from '../../convex/lib/chain/indexerStore'
 import {
   createBackendRpcClient,
+  type GetHealthResult,
   type GetTransactionResult,
 } from '../../convex/lib/chain/rpc'
 import schema from '../../convex/schema'
@@ -43,21 +45,9 @@ const AMOUNT = BigInt(975_000)
 const REFILL = AMOUNT + BigInt(2_000)
 
 type T = ReturnType<typeof convexTest<typeof schema.tables>>
-type FinishMode = 'paid' | 'failed' | 'zero'
+type FinishMode = 'paid' | 'failed'
 type Tx = { envelope: string; hash: string; sentAt: number; maxTime: number }
 const OUTSIDE = 'ab'.repeat(32)
-
-function resultXdr(status: 'SUCCESS' | 'FAILED') {
-  const result =
-    status === 'SUCCESS'
-      ? xdr.TransactionResultResult.txSuccess([])
-      : xdr.TransactionResultResult.txFailed([])
-  return new xdr.TransactionResult({
-    feeCharged: BigInt(7_500),
-    result,
-    ext: xdr.TransactionResultExt.v0(),
-  }).toXdr('base64')
-}
 
 function topic(value: string, type: 'symbol' | 'address') {
   return nativeToScVal(value, { type })
@@ -72,16 +62,6 @@ function claimEvent(amount: bigint, address = AUTHOR) {
   ])
   const topics = [topic('claimed', 'symbol'), topic(address, 'address')]
   return { data, topics }
-}
-
-function claimEventXdr(amount: bigint, address = AUTHOR) {
-  const { data, topics } = claimEvent(amount, address)
-  return new xdr.ContractEvent({
-    ext: xdr.ExtensionPoint.v0(),
-    contractId: new xdr.ContractId(StrKey.decodeContract(TAB)),
-    type: xdr.ContractEventType.contract,
-    body: xdr.ContractEventBody.v0(new xdr.ContractEventV0({ topics, data })),
-  }).toXdr('base64')
 }
 
 async function seedWriter(t: T, address = AUTHOR, name = 'writer') {
@@ -263,33 +243,6 @@ function submittedSettlement(t: T) {
   )
 }
 
-async function seedFeeChecks(t: T, userId: Id<'users'>, count: number) {
-  await t.run(async (ctx) => {
-    for (let index = 0; index < count; index++) {
-      await ctx.db.insert('tabWithdrawals', {
-        userId,
-        address: AUTHOR,
-        verifiedAt: NOW,
-        network: 'TESTNET',
-        chainEpoch: EPOCH,
-        tabContractId: TAB,
-        token: TOKEN,
-        indexedThroughAtRequest: LEDGER,
-        state: 'held',
-        active: false,
-        sequenceOpen: false,
-        dispatched: true,
-        source: SETTLER.publicKey(),
-        txHash: index.toString(16).padStart(64, '0'),
-        maxTime: NOW / 1000 + 60,
-        firstPossibleLedger: LEDGER + 1,
-        feeCheckAt: NOW - count + index,
-        updatedAt: NOW,
-      })
-    }
-  })
-}
-
 function fakeRpc(t: T) {
   let credit = AMOUNT
   let balance = BigInt(900_000_000)
@@ -298,6 +251,7 @@ function fakeRpc(t: T) {
   let oldestLedger = LEDGER - 100
   let treasury = OTHER_CONTRACT
   let resourceFee = BigInt(8_156)
+  let onHealth: ((health: GetHealthResult) => GetHealthResult) | undefined
   let onPrepare: (() => Promise<unknown>) | undefined
   let onLookup: (() => void) | undefined
   let onBalance: (() => void) | undefined
@@ -325,11 +279,14 @@ function fakeRpc(t: T) {
     resultXdr: null,
   })
   vi.mocked(createBackendRpcClient).mockReturnValue({
-    getHealth: async () => ({
-      ...window(),
-      status: 'healthy',
-      ledgerRetentionWindow: 100,
-    }),
+    getHealth: async () => {
+      const health = {
+        ...window(),
+        status: 'healthy',
+        ledgerRetentionWindow: 100,
+      }
+      return onHealth ? onHealth(health) : health
+    },
     getTransaction: async (hash) => {
       onLookup?.()
       return proofs.get(hash) ?? missing(hash)
@@ -456,6 +413,9 @@ function fakeRpc(t: T) {
     duringSend: (fn: typeof onSend) => {
       onSend = fn
     },
+    duringHealth: (fn: typeof onHealth) => {
+      onHealth = fn
+    },
     duringLookup: (fn: typeof onLookup) => {
       onLookup = fn
     },
@@ -477,37 +437,18 @@ function fakeRpc(t: T) {
       ledger += 20
       closeTime += 100
     },
-    catchUpTransactionRead: () => {
-      laggedWindow = undefined
-    },
-    closeTransactionReadWindow: () => {
-      laggedWindow = undefined
-      oldestLedger = ledger
-      closeTime += 1_000
-    },
-    finish: (
-      hash: string,
-      mode: FinishMode,
-      options: {
-        missingFee?: boolean
-        includedLedger?: number
-      } = {}
-    ) => {
+    finish: (hash: string, mode: FinishMode) => {
       ledger++
       closeTime += 5
       const status = mode === 'failed' ? 'FAILED' : 'SUCCESS'
       const amount = mode === 'paid' ? credit : BigInt(0)
-      const includedLedger = options.includedLedger ?? ledger
       proofs.set(hash, {
         ...missing(hash),
         status,
-        ledger: includedLedger,
-        contractEventsXdr:
-          amount > BigInt(0) ? [[claimEventXdr(amount)]] : [[]],
-        resultXdr: options.missingFee ? null : resultXdr(status),
+        ledger,
       })
       if (mode === 'paid') credit = BigInt(0)
-      return { amount, ledger: includedLedger }
+      return { amount, ledger }
     },
   }
 }
@@ -653,7 +594,7 @@ describe('server withdrawals', () => {
       await second.client.query(api.tabWithdraw.status, {
         jobId: queued.jobId!,
       })
-    ).toMatchObject({ state: 'held', reason: 'allowance_unavailable' })
+    ).toMatchObject({ state: 'not_sent', reason: 'allowance_unavailable' })
     expect((await f.allowance()).unitsUsed).toBe(1)
   })
 
@@ -672,7 +613,7 @@ describe('server withdrawals', () => {
     })
     await f.run()
     expect(await f.status()).toMatchObject({
-      state: 'held',
+      state: 'not_sent',
       reason: 'allowance_unavailable',
     })
     expect(rpc.sends.length).toBe(0)
@@ -745,7 +686,6 @@ describe('server withdrawals', () => {
         txHash: 'ba'.repeat(32),
         firstPossibleLedger: LEDGER + 1,
         maxTime: NOW / 1000 + 60,
-        maximumFee: '9156',
         amount: AMOUNT.toString(),
       },
     })
@@ -770,14 +710,11 @@ describe('server withdrawals', () => {
     )
     await f.run()
     expect(await f.status()).toMatchObject({
-      state: 'held',
+      state: 'not_sent',
       address: AUTHOR,
       reason: 'wallet_changed',
     })
-    expect(await f.allowance()).toMatchObject({
-      unitsUsed: 0,
-      outstandingMaximumStroops: '0',
-    })
+    expect((await f.allowance()).unitsUsed).toBe(0)
     expect(rpc.sends).toHaveLength(0)
   })
 
@@ -806,10 +743,7 @@ describe('server withdrawals', () => {
     await f.request()
     await f.run()
     expect((await f.status()).reason).toBe('fee_ceiling')
-    expect(await f.allowance()).toMatchObject({
-      unitsUsed: 0,
-      outstandingMaximumStroops: '0',
-    })
+    expect((await f.allowance()).unitsUsed).toBe(0)
     expect(rpc.sends).toHaveLength(0)
   })
 
@@ -840,14 +774,11 @@ describe('server withdrawals', () => {
       state: 'checking',
       amountBaseUnits: AMOUNT.toString(),
     })
-    expect(await f.allowance()).toMatchObject({
-      unitsUsed: 1,
-      outstandingMaximumStroops: '9156',
-    })
+    expect((await f.allowance()).unitsUsed).toBe(1)
     await f.run()
     expect(await f.status()).toMatchObject({
       state: 'checking',
-      amountBaseUnits: REFILL.toString(),
+      amountBaseUnits: AMOUNT.toString(),
     })
     expect(rpc.sends).toHaveLength(1)
     const { hash } = rpc.sends[0]!
@@ -868,10 +799,10 @@ describe('server withdrawals', () => {
       address: AUTHOR,
       amountBaseUnits: REFILL.toString(),
     })
-    expect(await f.allowance()).toMatchObject({
+    expect(await f.allowance()).toEqual({
+      allowanceGranted: 1,
       unitsUsed: 1,
-      chargedStroops: '7500',
-      outstandingMaximumStroops: '0',
+      envelopeCeilingStroops: '20000',
     })
   })
 
@@ -939,56 +870,20 @@ describe('server withdrawals', () => {
     expect((await f.allowance()).unitsUsed).toBe(1)
   })
 
-  it('reads a charged outcome while off and frees an expired envelope only after ledger proof', async () => {
-    const f = await fixture(2)
-    const rpc = fakeRpc(f.t)
-    const first = await f.request()
-    await f.run()
-    vi.stubEnv('TAB_WITHDRAW_ENABLED', 'false')
-    rpc.finish(rpc.sends[0]!.hash, 'failed')
-    await f.run()
-    expect(
-      await f.writer.client.query(api.tabWithdraw.status, {
-        jobId: first.jobId!,
-      })
-    ).toMatchObject({ state: 'failed', canRequest: false })
-    expect(await f.allowance()).toMatchObject({
-      unitsUsed: 1,
-      chargedStroops: '7500',
-      outstandingMaximumStroops: '0',
-    })
-    vi.stubEnv('TAB_WITHDRAW_ENABLED', 'true')
-    await f.request()
-    await f.run()
-    vi.stubEnv('TAB_WITHDRAW_ENABLED', 'false')
-    await f.run()
-    expect((await f.allowance()).outstandingMaximumStroops).toBe('9156')
-    rpc.closeEnvelope({ covered: true })
-    await f.run()
-    expect(rpc.sends).toHaveLength(2)
-    expect(await f.allowance()).toMatchObject({
-      unitsUsed: 2,
-      chargedStroops: '7500',
-      outstandingMaximumStroops: '0',
-    })
-  })
-
-  it('reconciles an outside claim first and accounts for the zero-payout fee', async () => {
+  it('classifies an indexed outside claim before authorizing a withdrawal', async () => {
     const f = await fixture()
     const rpc = fakeRpc(f.t)
     await f.request()
-    await f.run()
-    const { ledger } = rpc.finish(rpc.sends[0]!.hash, 'zero')
-    await indexClaim(f.t, OUTSIDE, AMOUNT, ledger)
+    rpc.closeNextLedger()
+    await indexClaim(f.t, OUTSIDE, AMOUNT, LEDGER + 1)
+    rpc.setCredit(BigInt(0))
     await f.run()
     expect(await f.status()).toMatchObject({
       state: 'claimed_elsewhere',
       amountBaseUnits: AMOUNT.toString(),
     })
-    expect(await f.allowance()).toMatchObject({
-      unitsUsed: 1,
-      chargedStroops: '7500',
-    })
+    expect(rpc.sends.length).toBe(0)
+    expect((await f.allowance()).unitsUsed).toBe(0)
   })
 
   it('excludes claims indexed before the request from a fresh zero outcome', async () => {
@@ -1019,7 +914,7 @@ describe('server withdrawals', () => {
         tabContractId: TAB,
         token: TOKEN,
         indexedThroughAtRequest: LEDGER,
-        state: 'held',
+        state: 'not_sent',
         active: false,
         updatedAt: NOW,
         dispatched: false,
@@ -1060,7 +955,7 @@ describe('server withdrawals', () => {
         tabContractId: TAB,
         token: TOKEN,
         indexedThroughAtRequest: LEDGER,
-        state: 'held',
+        state: 'not_sent',
         active: false,
         updatedAt: NOW,
         txHash,
@@ -1079,13 +974,12 @@ describe('server withdrawals', () => {
         txHash,
         firstPossibleLedger: LEDGER + 1,
         maxTime: NOW / 1000 + 60,
-        maximumFee: '9156',
         amount: AMOUNT.toString(),
       },
     })
     expect(result?.reason).toBe('duplicate_envelope')
     expect(result?.envelopeXdr).toBeUndefined()
-    expect((await f.allowance()).outstandingMaximumStroops).toBe('0')
+    expect((await f.allowance()).unitsUsed).toBe(0)
   })
 
   it('uses the ledger after simulation for signing and rejects expiry during the balance read', async () => {
@@ -1105,7 +999,7 @@ describe('server withdrawals', () => {
     await f.run()
     const prepared = await f.t.run((ctx) => ctx.db.get(tap.jobId!))
     expect(prepared).toMatchObject({
-      state: 'prepared',
+      state: 'not_sent',
       maxTime: NOW / 1000 + 80 + 60,
       firstPossibleLedger: LEDGER + 17,
     })
@@ -1114,13 +1008,10 @@ describe('server withdrawals', () => {
     expect((await f.allowance()).unitsUsed).toBe(0)
     await f.run()
     expect(await f.status()).toMatchObject({
-      state: 'held',
+      state: 'not_sent',
       reason: 'envelope_expired',
     })
-    expect(await f.allowance()).toMatchObject({
-      unitsUsed: 0,
-      outstandingMaximumStroops: '0',
-    })
+    expect((await f.allowance()).unitsUsed).toBe(0)
   })
 
   it('refuses to resend when the ledger advances past the signed bound during recovery', async () => {
@@ -1132,56 +1023,6 @@ describe('server withdrawals', () => {
     await f.run()
     expect(rpc.sends.length).toBe(1)
     expect((await f.allowance()).unitsUsed).toBe(1)
-  })
-
-  it('dispatches before fee reads and caps the read-only batch per run', async () => {
-    const f = await fixture()
-    const rpc = fakeRpc(f.t)
-    await seedFeeChecks(f.t, f.writer.userId, 9)
-    const checkpoints: number[] = []
-    rpc.duringLookup(() => {
-      checkpoints.push(rpc.sends.length)
-      rpc.closeNextLedger()
-      rpc.closeNextLedger()
-    })
-    await f.request()
-    await f.run()
-    expect(checkpoints).toEqual(Array(8).fill(1))
-    expect(rpc.sends[0]!.maxTime - rpc.sends[0]!.sentAt).toBe(60)
-    expect((await f.allowance()).unitsUsed).toBe(1)
-  })
-
-  it('releases a source at ledger expiry despite lookup errors and lets settlement resume', async () => {
-    const f = await fixture()
-    const rpc = fakeRpc(f.t)
-    await f.request()
-    await f.run()
-    rpc.duringLookup(() => {
-      throw new Error('Transaction read unavailable')
-    })
-    for (let i = 0; i < 2; i++) {
-      rpc.closeNextLedger()
-      expect((await f.run()).status).toBe('pending')
-    }
-    expect(rpc.sends.length).toBe(1)
-    rpc.closeEnvelope({ covered: true })
-    await f.run()
-    const work = await f.t.query(internal.tabWithdraw.work, {
-      source: SETTLER.publicKey(),
-    })
-    expect(work.open).toBeNull()
-    expect(work.feeChecks.length).toBe(1)
-    expect(await f.allowance()).toMatchObject({
-      unitsUsed: 1,
-      outstandingMaximumStroops: '9156',
-    })
-    await seedDueVoucher(f.t, f.writer.userId)
-    rpc.duringSend(async () => {
-      throw new Error('RPC acknowledgement lost')
-    })
-    expect((await f.run()).status).toBe('pending')
-    expect(rpc.settlementSends.length).toBe(1)
-    expect(rpc.sends.length).toBe(1)
   })
 
   it('does not treat a seeded claim record as a withdrawal receipt', async () => {
@@ -1213,238 +1054,219 @@ describe('server withdrawals', () => {
     expect(result.state).toBe('checking')
   })
 
-  it('keeps a late fee check through missing and partial reads without reopening the withdrawal', async () => {
-    const f = await fixture()
-    const rpc = fakeRpc(f.t)
-    const tap = await f.request()
-    const jobId = tap.jobId!
-    const job = () => f.t.run((ctx) => ctx.db.get(jobId))
-    await f.run()
-    const initial = (await job())!
-    const { hash } = rpc.sends[0]!
-    rpc.lagTransactionReadPastExpiry()
-    await f.run()
-    await f.run()
-    expect((await job())?.feeCheckAt).toBeDefined()
-    rpc.finish(hash, 'paid', { includedLedger: LEDGER + 1, missingFee: true })
-    await f.run()
-    expect((await job())?.feeCheckAt).toBeDefined()
-    expect((await job())?.state).toBe('held')
-    expect((await f.allowance()).outstandingMaximumStroops).toBe('9156')
-    await indexClaim(f.t, hash, AMOUNT, LEDGER + 1)
-    await f.run()
-    expect((await job())?.feeCheckAt).toBeDefined()
-    expect((await job())?.state).toBe('received')
-    rpc.finish(hash, 'paid', { includedLedger: LEDGER + 1 })
-    await f.run()
-    await f.run()
-    const final = (await job())!
-    expect(final).toMatchObject({
-      state: 'received',
-      sequenceOpen: false,
-      active: false,
-      dispatched: true,
-      maxTime: initial.maxTime,
-      chargedFee: '7500',
-    })
-    expect(
-      final.envelopeXdr === initial.envelopeXdr &&
-        final.txHash === initial.txHash
-    ).toBe(true)
-    expect(final.feeCheckAt).toBeUndefined()
-    expect(rpc.sends.length).toBe(1)
-    expect(await f.allowance()).toMatchObject({
-      unitsUsed: 1,
-      chargedStroops: '7500',
-      outstandingMaximumStroops: '0',
-    })
-  })
+  it.each(['awaiting_index', 'not_sent', 'unconfirmed'] as const)(
+    'releases a %s job and never processes it again',
+    async (state) => {
+      const f = await fixture()
+      const rpc = fakeRpc(f.t)
+      const request = await f.request()
+      const jobId = request.jobId!
+      await f.run()
+      const { hash } = rpc.sends[0]!
+      if (state === 'unconfirmed') rpc.lagTransactionReadPastExpiry()
+      else rpc.finish(hash, state === 'awaiting_index' ? 'paid' : 'failed')
+      await f.run()
 
-  it('retains the fee reserve when the indexed payout contradicts covered absence at expiry', async () => {
-    const f = await fixture(1)
-    const rpc = fakeRpc(f.t)
-    const tap = await f.request()
-    await f.run()
-    await indexClaim(f.t, rpc.sends[0]!.hash, AMOUNT, LEDGER + 1)
-    rpc.closeEnvelope({ covered: true })
-    await f.run()
-    const job = await f.t.run((ctx) => ctx.db.get(tap.jobId!))
-    expect(job).toMatchObject({
-      state: 'received',
-      active: false,
-      sequenceOpen: false,
-    })
-    expect(job?.feeCheckAt).toBeDefined()
-    expect(job?.chargedFee).toBeUndefined()
-    expect((await f.allowance()).outstandingMaximumStroops).toBe('9156')
-    expect(rpc.sends.length).toBe(1)
-  })
+      const released = await f.t.run((ctx) => ctx.db.get(jobId))
+      expect(released).toMatchObject({
+        state,
+        active: false,
+        sequenceOpen: false,
+      })
+      expect(
+        (
+          await f.t.query(internal.tabWithdraw.work, {
+            source: SETTLER.publicKey(),
+          })
+        ).open
+      ).toBeNull()
+      expect(
+        await f.writer.client.query(api.tabWithdraw.status, { jobId })
+      ).toMatchObject({
+        state: state === 'awaiting_index' ? 'checking' : state,
+      })
 
-  it('clears the reserve when a later lookup proves covered absence', async () => {
-    const f = await fixture(1)
-    const rpc = fakeRpc(f.t)
-    const tap = await f.request()
-    await f.run()
-    rpc.lagTransactionReadPastExpiry()
-    await f.run()
-    expect((await f.allowance()).outstandingMaximumStroops).toBe('9156')
-    rpc.catchUpTransactionRead()
-    await f.run()
-    const job = await f.t.run((ctx) => ctx.db.get(tap.jobId!))
-    expect(job).toMatchObject({
-      state: 'held',
-      active: false,
-      sequenceOpen: false,
-      chargedFee: '0',
-    })
-    expect(job?.feeCheckAt).toBeUndefined()
-    expect((await f.allowance()).outstandingMaximumStroops).toBe('0')
-    expect(rpc.sends.length).toBe(1)
-  })
-
-  it('reads a late successful transaction after the health clock releases the source', async () => {
-    const f = await fixture(1)
-    const rpc = fakeRpc(f.t)
-    const requested = await f.request()
-    await f.run()
-    const { hash } = rpc.sends[0]!
-    rpc.lagTransactionReadPastExpiry()
-    await f.run()
-    const jobId = requested.jobId!
-    const status = () =>
-      f.writer.client.query(api.tabWithdraw.status, { jobId })
-    expect(await status()).toMatchObject({
-      state: 'held',
-      reason: 'fee_unverified',
-    })
-    expect(
-      (
-        await f.t.query(internal.tabWithdraw.work, {
+      const holder = 'fixture-settler'
+      await f.t.mutation(internal.tabSettlement.acquireSettlerLease, { holder })
+      const changes: WithdrawalChange[] = [
+        { kind: 'validate' },
+        {
+          kind: 'prepare',
+          envelopeXdr: 'fixture',
+          txHash: OUTSIDE,
+          firstPossibleLedger: LEDGER + 1,
+          maxTime: NOW / 1000 + 60,
+          amount: AMOUNT.toString(),
+        },
+        { kind: 'authorize', ledgerCloseTime: NOW / 1000 },
+        { kind: 'stop', reason: 'request_expired' },
+        { kind: 'empty', ledger: LEDGER + 1 },
+        { kind: 'complete', success: true },
+        { kind: 'complete', success: false },
+        { kind: 'expire', absenceProven: true },
+      ]
+      for (const change of changes) {
+        const result = await f.t.mutation(internal.tabWithdraw.advance, {
+          jobId,
           source: SETTLER.publicKey(),
+          holder,
+          change,
         })
-      ).open
-    ).toBeNull()
-    vi.stubEnv('TAB_WITHDRAW_ENABLED', 'false')
-    rpc.finish(hash, 'paid', { includedLedger: LEDGER + 1 })
-    await f.run()
-    expect(await status()).toMatchObject({
-      state: 'held',
-      amountBaseUnits: AMOUNT.toString(),
-      reason: 'fee_unverified',
-    })
-    await indexClaim(f.t, hash, AMOUNT, LEDGER + 1)
-    await f.run()
-    expect(await status()).toMatchObject({
-      state: 'received',
-      amountBaseUnits: AMOUNT.toString(),
-    })
-    expect(await f.allowance()).toMatchObject({
-      unitsUsed: 1,
-      chargedStroops: '7500',
-      outstandingMaximumStroops: '0',
-    })
-    expect(rpc.sends.length).toBe(1)
-  })
+        expect(result === null).toBe(true)
+      }
+      await f.t.mutation(internal.tabSettlement.releaseSettlerLease, { holder })
+      let lookups = 0
+      rpc.duringLookup(() => {
+        lookups++
+      })
+      const simulations = rpc.available.length
+      for (let index = 0; index < 3; index++) {
+        rpc.closeNextLedger()
+        await f.run()
+      }
+      const after = await f.t.run((ctx) => ctx.db.get(jobId))
+      expect(JSON.stringify(after) === JSON.stringify(released)).toBe(true)
+      expect(lookups).toBe(0)
+      expect(rpc.available.length).toBe(simulations)
+      expect(rpc.account).toHaveBeenCalledTimes(1)
+      expect(rpc.sends.length).toBe(1)
+      expect((await f.allowance()).unitsUsed).toBe(1)
+    }
+  )
 
-  it('recognizes an indexed payout when the expired envelope is still missing from transaction lookup', async () => {
-    const f = await fixture(1)
-    const rpc = fakeRpc(f.t)
-    const requested = await f.request()
-    await f.run()
-    const { hash } = rpc.sends[0]!
-    rpc.lagTransactionReadPastExpiry()
-    await f.run()
-    const jobId = requested.jobId!
-    const status = () =>
-      f.writer.client.query(api.tabWithdraw.status, { jobId })
-    expect(await status()).toMatchObject({
-      state: 'held',
-      reason: 'fee_unverified',
-    })
-    vi.stubEnv('TAB_WITHDRAW_ENABLED', 'false')
-    await indexClaim(f.t, hash, AMOUNT, LEDGER + 1)
-    expect(await status()).toMatchObject({
-      state: 'received',
-      amountBaseUnits: AMOUNT.toString(),
-    })
-    await f.run()
-    const job = await f.t.run((ctx) => ctx.db.get(jobId))
-    expect(job?.state).toBe('received')
-    expect(job?.feeCheckAt).toBeDefined()
-    expect(await f.allowance()).toMatchObject({
-      unitsUsed: 1,
-      chargedStroops: '0',
-      outstandingMaximumStroops: '9156',
-    })
-    expect(rpc.sends.length).toBe(1)
-  })
-
-  it('ends read-only fee checks after the entire execution window has left RPC history', async () => {
-    const f = await fixture(1)
-    const rpc = fakeRpc(f.t)
-    const requested = await f.request()
-    await f.run()
-    rpc.lagTransactionReadPastExpiry()
-    await f.run()
-    rpc.closeTransactionReadWindow()
-    await f.run()
-    const job = await f.t.run((ctx) => ctx.db.get(requested.jobId!))
-    expect(job).toMatchObject({
-      state: 'held',
-      reason: 'fee_unverified',
-      sequenceOpen: false,
-    })
-    expect(job?.feeCheckAt).toBeUndefined()
-    expect(job?.chargedFee).toBeUndefined()
-    expect(await f.allowance()).toMatchObject({
-      chargedStroops: '0',
-      outstandingMaximumStroops: '0',
-    })
-    expect(rpc.sends.length).toBe(1)
-  })
-
-  it('holds a failed transfer with no result fee and frees the writer to request again', async () => {
+  it('accepts another tap immediately after a proven success without waiting for its index record', async () => {
     const f = await fixture()
     const rpc = fakeRpc(f.t)
     await indexedCredit(f.t, f.writer.userId, AUTHOR, AMOUNT)
     const first = await f.request()
     await f.run()
-    rpc.finish(rpc.sends[0]!.hash, 'failed', { missingFee: true })
+    rpc.finish(rpc.sends[0]!.hash, 'paid')
     await f.run()
-    expect(await f.status()).toMatchObject({
-      state: 'held',
-      reason: 'transfer_fee_unverified',
-      canRequest: true,
+    const result = await f.writer.client.query(api.tabWithdraw.status, {
+      jobId: first.jobId!,
     })
-    expect(await f.allowance()).toMatchObject({
-      unitsUsed: 1,
-      chargedStroops: '0',
-      outstandingMaximumStroops: '9156',
+    expect(result).toMatchObject({ state: 'checking', canRequest: true })
+    const next = await f.request()
+    expect(next.state).toBe('sending')
+    expect(next.jobId !== first.jobId).toBe(true)
+  })
+
+  it('releases at the first healthy reading past expiry during a transaction lookup outage', async () => {
+    const f = await fixture()
+    const rpc = fakeRpc(f.t)
+    const tap = await f.request()
+    await f.run()
+    rpc.duringLookup(() => {
+      throw new Error('Transaction read unavailable')
     })
-    const second = await f.request()
-    expect(second.state).toBe('sending')
-    expect(second.jobId !== first.jobId).toBe(true)
+    expect((await f.run()).status).toBe('pending')
+    rpc.closeEnvelope({ covered: true })
+    let healthReads = 0
+    rpc.duringHealth((health) => {
+      if (++healthReads > 1) throw new Error('Later ledger read unavailable')
+      return health
+    })
+    await f.run()
+    expect(healthReads).toBe(1)
+    const job = await f.t.run((ctx) => ctx.db.get(tap.jobId!))
+    expect(job).toMatchObject({
+      state: 'unconfirmed',
+      active: false,
+      sequenceOpen: false,
+    })
+    rpc.duringHealth(undefined)
+    await seedDueVoucher(f.t, f.writer.userId)
+    rpc.duringSend(async () => {
+      throw new Error('RPC acknowledgement lost')
+    })
+    expect((await f.run()).status).toBe('pending')
+    expect(rpc.settlementSends.length).toBe(1)
     expect(rpc.sends.length).toBe(1)
   })
 
-  it('records a failed transfer and confirms the writer credit remains', async () => {
+  it('reads an applied receipt for an unconfirmed withdrawal without modifying the job', async () => {
     const f = await fixture(1)
+    const rpc = fakeRpc(f.t)
+    const tap = await f.request()
+    await f.run()
+    rpc.lagTransactionReadPastExpiry()
+    await f.run()
+    const jobId = tap.jobId!
+    const status = () =>
+      f.writer.client.query(api.tabWithdraw.status, { jobId })
+    expect((await status()).state).toBe('unconfirmed')
+    const released = await f.t.run((ctx) => ctx.db.get(jobId))
+    await indexClaim(f.t, rpc.sends[0]!.hash, AMOUNT, LEDGER + 1)
+    expect(await status()).toMatchObject({
+      state: 'received',
+      amountBaseUnits: AMOUNT.toString(),
+    })
+    expect(
+      JSON.stringify(await f.t.run((ctx) => ctx.db.get(jobId))) ===
+        JSON.stringify(released)
+    ).toBe(true)
+  })
+
+  it('reports not sent when expiry and covering history prove absence', async () => {
+    const f = await fixture()
     const rpc = fakeRpc(f.t)
     await f.request()
     await f.run()
-    rpc.finish(rpc.sends[0]!.hash, 'failed')
+    rpc.closeEnvelope({ covered: true })
     await f.run()
     expect(await f.status()).toMatchObject({
-      state: 'failed',
-      amountBaseUnits: AMOUNT.toString(),
-      canRequest: false,
+      state: 'not_sent',
+      reason: 'envelope_expired',
     })
-    expect(await f.allowance()).toMatchObject({
-      unitsUsed: 1,
-      chargedStroops: '7500',
-      outstandingMaximumStroops: '0',
+    expect((await f.allowance()).unitsUsed).toBe(1)
+  })
+
+  it.each([false, true])(
+    'skips authorization inside the five-second margin, resend %s',
+    async (resend) => {
+      const f = await fixture()
+      const rpc = fakeRpc(f.t)
+      await f.request()
+      const enterMargin = () => {
+        for (let i = 0; i < 11; i++) rpc.closeNextLedger()
+      }
+      if (resend) {
+        await f.run()
+        enterMargin()
+      } else {
+        let balanceReads = 0
+        rpc.duringBalance(() => {
+          if (++balanceReads === 2) enterMargin()
+        })
+      }
+      await f.run()
+      expect(rpc.sends.length).toBe(resend ? 1 : 0)
+      expect((await f.allowance()).unitsUsed).toBe(resend ? 1 : 0)
+    }
+  )
+
+  it.each([
+    ['an unhealthy reply', { status: 'unhealthy' }],
+    ['a regressed ledger sequence', { latestLedger: LEDGER - 1 }],
+    [
+      'a regressed ledger close time',
+      { latestLedgerCloseTime: NOW / 1000 - 1 },
+    ],
+  ] as const)('does not sign using %s', async (_name, override) => {
+    const f = await fixture()
+    const rpc = fakeRpc(f.t)
+    let reads = 0
+    rpc.duringHealth((health) =>
+      ++reads === 2 ? { ...health, ...override } : health
+    )
+    await f.request()
+    await f.run()
+    expect(await f.status()).toMatchObject({
+      state: 'not_sent',
+      reason: 'ledger_clock_unavailable',
     })
-    expect(rpc.available).toEqual(['claimable', 'config', 'claim', 'claimable'])
+    expect((await f.allowance()).unitsUsed).toBe(0)
+    expect(rpc.sends.length).toBe(0)
   })
 
   it('holds the source slot for an open settlement and then for the signed withdrawal', async () => {
@@ -1466,18 +1288,14 @@ describe('server withdrawals', () => {
         source: SETTLER.publicKey(),
       })
     ).rejects.toThrow('A withdrawal holds the settlement source')
-    // Reconciliation frees the sequence without forgetting the unproved fee.
+    // Expiry frees the sequence even if history cannot prove absence.
     rpc.closeEnvelope({ covered: false })
     await f.run()
     expect(await f.status()).toMatchObject({
-      state: 'held',
-      reason: 'fee_unverified',
+      state: 'unconfirmed',
+      reason: 'transaction_unconfirmed',
     })
-    expect(await f.allowance()).toMatchObject({
-      unitsUsed: 1,
-      chargedStroops: '0',
-      outstandingMaximumStroops: '9156',
-    })
+    expect((await f.allowance()).unitsUsed).toBe(1)
     const slot = await f.t.query(internal.tabWithdraw.work, {
       source: SETTLER.publicKey(),
     })
