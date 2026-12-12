@@ -6,3 +6,4 @@ export const READ_MARGIN_ID = 'read-margin'
 
 /** The keyboard's instructions for the body: shown once its keys work. */
 export const READ_KEYS_ID = 'read-keys'
+export const READ_PASSAGE_TIPS_ID = 'read-passage-tips'
