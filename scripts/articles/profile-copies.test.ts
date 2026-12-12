@@ -4,6 +4,8 @@ import { convexTest } from 'convex-test'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
+import type { MutationCtx } from '../../convex/_generated/server'
+import { syncAuthorHandle } from '../../convex/handles'
 import schema from '../../convex/schema'
 
 afterEach(() => {
@@ -292,6 +294,158 @@ describe('the article handle sync', () => {
     expect((await f.t.run((ctx) => ctx.db.get(ids[25]!)))?.authorUsername).toBe(
       'CurrentWriter'
     )
+  })
+
+  test.each([
+    ['FormerWriter', 2],
+    ['CurrentWriter', 2],
+    ['FormerWriter', 26],
+  ] as const)(
+    'renaming to %s repairs missing and stale projections across %i articles',
+    async (handle, count) => {
+      vi.useFakeTimers()
+      const log = vi.spyOn(console, 'info').mockImplementation(() => {})
+      const f = await fixture(overCeiling)
+      const articles = await Promise.all(
+        Array.from({ length: count }, () => seedArticle(f, overCeiling, true))
+      )
+      const missing = articles[0]!
+      const stale = articles[1]!
+      const sync = () =>
+        f.t.mutation(internal.handles.syncAuthorHandle, {
+          userId: f.userId,
+          cursor: null,
+        })
+      const backfill = () =>
+        f.t.mutation(internal.readingRoomIndex.backfill, {})
+
+      await backfill()
+      await f.t.finishAllScheduledFunctions(vi.runAllTimers)
+      expect(await backfill()).toEqual({ complete: true, skipped: 0 })
+      expect(await roomRow(f, missing)).toBeNull()
+
+      await f.t.run((ctx) =>
+        ctx.db.patch(stale, { authorUsername: 'OlderWriter' })
+      )
+      await f.t.mutation(internal.articles.refreshArticleDiscovery, {
+        ids: [stale],
+      })
+      const before = await roomRow(f, stale)
+      expect(before?.authorUsername).toBe('OlderWriter')
+      await f.t.run(async (ctx) => {
+        for (const article of articles) {
+          await ctx.db.patch(article, { authorUsername: 'FormerWriter' })
+        }
+        for (const username of ['OlderWriter', 'FormerWriter']) {
+          await ctx.db.insert('usernameHistory', {
+            userId: f.userId,
+            username,
+            usernameLower: username.toLowerCase(),
+            retiredAt: 1,
+          })
+        }
+      })
+
+      const firstPage = Math.min(count, 25)
+      expect(await sync()).toEqual({ skipped: firstPage })
+      expect(log).toHaveBeenCalledWith('handles.syncAuthorHandle', {
+        skipped: firstPage,
+      })
+      await f.t.finishAllScheduledFunctions(vi.runAllTimers)
+      expect(await roomRow(f, missing)).toBeNull()
+      expect(await roomRow(f, stale)).toEqual(before)
+
+      expect(
+        await f.writer.mutation(api.handles.changeHandle, { handle })
+      ).toEqual({
+        username: handle,
+      })
+      await f.t.finishAllScheduledFunctions(vi.runAllTimers)
+      expect(await backfill()).toEqual({ complete: true, skipped: 0 })
+
+      const projections = await f.t.run((ctx) =>
+        ctx.db.query('readingRoomArticles').collect()
+      )
+      expect(projections).toHaveLength(count)
+      expect(projections.every((row) => row.authorUsername === handle)).toBe(
+        true
+      )
+      expect((await roomRow(f, stale))?._id).toBe(before?._id)
+      expect(await roomRow(f, articles[count - 1]!)).toMatchObject({
+        authorUsername: handle,
+      })
+    }
+  )
+
+  test('reconciles the bounded current display name when the link already matches', async () => {
+    const f = await fixture(atLimit)
+    const id = await seedArticle(f, atLimit, true)
+    await f.t.mutation(internal.articles.refreshArticleDiscovery, { ids: [id] })
+    const before = await roomRow(f, id)
+    await f.t.run(async (ctx) => {
+      await ctx.db.patch(f.userId, {
+        name: overLimit.name,
+        avatar: overLimit.avatar,
+      })
+      await ctx.db.patch(id, {
+        authorName: 'n'.repeat(49),
+        authorAvatar: undefined,
+      })
+    })
+
+    expect(
+      await f.t.mutation(internal.handles.syncAuthorHandle, {
+        userId: f.userId,
+        cursor: null,
+      })
+    ).toEqual({ skipped: 0 })
+
+    expect(await roomRow(f, id)).toMatchObject({
+      _id: before?._id,
+      authorUsername: atLimit.handle,
+      authorName: 'n'.repeat(49),
+    })
+    expect(
+      (await f.t.run((ctx) => ctx.db.get(id)))?.authorAvatar
+    ).toBeUndefined()
+  })
+
+  test('leaves matching article and discovery rows without a write', async () => {
+    const f = await fixture(atLimit)
+    const id = await seedArticle(f, atLimit, true)
+    await f.t.mutation(internal.articles.refreshArticleDiscovery, { ids: [id] })
+    const { _handler } = syncAuthorHandle as unknown as {
+      _handler(
+        ctx: MutationCtx,
+        args: { userId: Id<'users'>; cursor: string | null }
+      ): Promise<{ skipped: number }>
+    }
+    await f.t.run(async (ctx) => {
+      const patch = vi.spyOn(ctx.db, 'patch')
+      const insert = vi.spyOn(ctx.db, 'insert')
+      const remove = vi.spyOn(ctx.db, 'delete')
+      expect(await _handler(ctx, { userId: f.userId, cursor: null })).toEqual({
+        skipped: 0,
+      })
+      expect(patch).not.toHaveBeenCalled()
+      expect(insert).not.toHaveBeenCalled()
+      expect(remove).not.toHaveBeenCalled()
+    })
+  })
+
+  test('removes an unlistable discovery row even when the article link matches', async () => {
+    const f = await fixture(atLimit)
+    const id = await seedArticle(f, atLimit, true)
+    await f.t.mutation(internal.articles.refreshArticleDiscovery, { ids: [id] })
+    expect(await roomRow(f, id)).toBeTruthy()
+    await f.t.run((ctx) => ctx.db.patch(id, { published: false }))
+
+    await f.t.mutation(internal.handles.syncAuthorHandle, {
+      userId: f.userId,
+      cursor: null,
+    })
+
+    expect(await roomRow(f, id)).toBeNull()
   })
 })
 

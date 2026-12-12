@@ -1,4 +1,5 @@
 import { articleProfileCopies, isCopyableLinkHandle } from './lib/profileCopies'
+import { isArticleListingReady } from './lib/articleListingReady'
 import { ConvexError, v } from 'convex/values'
 import {
   internalMutation,
@@ -314,7 +315,7 @@ async function applyHandle(
 
 const HANDLE_SYNC_BATCH = 25
 
-/** Copies the writer's current handle onto their articles, one batch a run. */
+/** Reconciles a writer's article and discovery copies, one batch per run. */
 export const syncAuthorHandle = internalMutation({
   args: {
     userId: v.id('users'),
@@ -329,10 +330,12 @@ export const syncAuthorHandle = internalMutation({
       .query('articles')
       .withIndex('by_author', (q) => q.eq('authorId', userId))
       .paginate({ numItems: HANDLE_SYNC_BATCH, cursor })
-    const canCopy = isCopyableLinkHandle(user.username)
+    const copies = isCopyableLinkHandle(user.username)
+      ? articleProfileCopies(user.username, user.name, user.avatar)
+      : null
     let skipped = 0
     for (const article of page.page) {
-      if (!canCopy) {
+      if (!copies) {
         const result = await syncReadingRoomArticle(
           ctx,
           article._id,
@@ -343,14 +346,31 @@ export const syncAuthorHandle = internalMutation({
           skipped++
         continue
       }
-      if (article.authorUsername === user.username) continue
-      const copies = articleProfileCopies(
-        user.username,
-        article.authorName,
-        article.authorAvatar
-      )
-      await ctx.db.patch(article._id, copies)
-      await syncReadingRoomArticle(ctx, article._id, { ...article, ...copies })
+      if (
+        article.authorUsername !== copies.authorUsername ||
+        article.authorName !== copies.authorName ||
+        article.authorAvatar !== copies.authorAvatar
+      ) {
+        await ctx.db.patch(article._id, copies)
+      }
+      const next = { ...article, ...copies }
+      if (!next.published || !isArticleListingReady(next)) {
+        await syncReadingRoomArticle(ctx, article._id, null)
+        continue
+      }
+
+      const discovery = await ctx.db
+        .query('readingRoomArticles')
+        .withIndex('by_article', (q) => q.eq('articleId', article._id))
+        .unique()
+      if (
+        !discovery ||
+        discovery.authorId !== article.authorId ||
+        discovery.authorUsername !== copies.authorUsername ||
+        discovery.authorName !== copies.authorName
+      ) {
+        await syncReadingRoomArticle(ctx, article._id, next)
+      }
     }
     if (!page.isDone) {
       await ctx.scheduler.runAfter(0, internal.handles.syncAuthorHandle, {
