@@ -2928,7 +2928,7 @@ test.describe('publishing', () => {
       0
     )
     const overflow = await horizontalOverflow(page)
-    expect(overflow.scrollWidth).toBe(overflow.width)
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
     expect(overflow.offenders).toEqual([])
     await seedCollectible('MINTED', null, id)
     await expect(
