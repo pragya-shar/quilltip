@@ -16,6 +16,28 @@ connected deployment; inspect the resulting deployment and real app flow.
 network, and Convex reachability. It returns 200 when the backend answers and 503
 otherwise. Use it to confirm which commit a deployment serves.
 
+### Previews
+
+Set `NEXT_PUBLIC_CONVEX_URL` separately for Production and Preview. The public
+backend URL is fixed when Next.js builds the app. A preview must use a
+non-production backend and the matching testnet contract settings. For
+`overhaul/v3`, use the branch's v3 testnet backend and contract set in the
+[deployment record](contracts/v3-testnet-deployment.md).
+
+With Vercel system environment variables exposed, `next.config.ts` refuses
+`VERCEL_ENV=preview` builds pointed at a released Convex deployment. The
+guard uses the shared production denylist and any additional names in
+`QUILLTIP_PRODUCTION_CONVEX_DEPLOYMENTS`. Use the deployment's own
+`https://<name>.convex.cloud` URL so the guard can identify the deployment.
+Custom aliases do not identify the backend for this check.
+
+Update the Preview settings before enabling the build guard. Verify a new
+preview with `GET /api/health`. Its `environment` should be `preview` and its
+`backendDeployment` should name the intended test backend. The field reports
+the configured name even when the backend is unreachable, and labels other
+targets `local`, `other`, or `unset`. Older previews retain their build-time
+URLs. Protect or remove older previews built with the released backend.
+
 `PERF_RUN_TOKEN` is test-only: never set it on a deployment. The read check
 `perf:prefetch-reads` sets it for its own local app, and the server then sends
 it on its public Convex reads (`lib/seo/publicQuery.ts`; see
