@@ -287,9 +287,17 @@ const queries = {
     if (!a) return null
     const isAuthor = a.authorId === user
     if (!a.published && !isAuthor) return null
-    const { writerNotes, arweaveStatus, mintProgress, ...rest } = a
+    const { writerNotes, arweaveStatus, mintProgress, nftRecord, ...rest } = a
+    const author = s.users.get(a.authorId)
     return {
       ...rest,
+      author: author
+        ? {
+            id: author._id,
+            name: author.name,
+            stellarAddress: author.verified ? WRITER.publicKey() : null,
+          }
+        : null,
       ...(isAuthor ? { writerNotes } : {}),
       ...(arweaveStatus === 'verified' ||
       (isAuthor && !(arweaveStatus === 'pending' && !s.permanentStorage))
@@ -303,6 +311,8 @@ const queries = {
       ? article.mintProgress
       : { state: 'NOT_REGISTERED', ownerAddress: null }
   },
+  'nfts:getNFTByArticle': (s, _user, { articleId }) =>
+    s.articles.get(articleArg(articleId))?.nftRecord ?? null,
   'permanentStorage:isEnabled': (s) => s.permanentStorage,
   // Whether passkeys can be made here (`/__passkey?registration=1`):
   // closed by default, as on a deployment.

@@ -12,6 +12,7 @@ import {
   horizontalOverflow,
 } from './helpers/systemAudit'
 import { passkeysOffered } from './helpers/webAuthn'
+import { WRITER } from './fixtures/write/fake-stellar'
 
 // Write on the fixture account (e2e/fixtures/write). The rule above every
 // other: a writer's words are never lost. Each fault journey ends with the
@@ -2821,50 +2822,54 @@ test.describe('publishing', () => {
     expect(articles[0]).not.toHaveProperty('arweaveStatus')
   })
 
-  test('Article details shows only the recorded collectible holder on Stellar testnet', async ({
+  const collectibleId = 'minted-shelf'
+  const unknownHolder =
+    'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4'
+  const namedHolder = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF'
+
+  async function seedCollectible(
+    state: 'MINTED' | 'NOT_MINTED',
+    ownerAddress: string | null,
+    id?: string,
+    profile?: { stellarAddress: string; name: string }
+  ) {
+    const response = await fetch(
+      `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          _id: id,
+          title: 'The shelf',
+          authorId: 'u1',
+          authorUsername: 'kim',
+          slug: 'the-shelf',
+          published: true,
+          publishedAt: Date.now(),
+          content: { type: 'doc', content: [] },
+          mintProgress: { state, ownerAddress, nftId: collectibleId },
+          nftRecord: profile
+            ? { isMinted: true, _id: collectibleId, ownerInfo: profile }
+            : null,
+        }),
+      }
+    )
+    expect(response.ok).toBe(true)
+    return ((await response.json()) as { id: string }).id
+  }
+
+  test('a recorded collectible holder with your verified address says Held by you', async ({
     context,
     page,
   }) => {
     await signIn(context, 'u1')
     await page.setViewportSize({ width: 375, height: 812 })
-    const first = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4'
-    const next = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF'
-    const article = {
-      title: 'The shelf',
-      authorId: 'u1',
-      authorUsername: 'kim',
-      slug: 'the-shelf',
-      published: true,
-      publishedAt: Date.now(),
-      content: { type: 'doc', content: [] },
-    }
-    async function seed(
-      mintProgress: { state: string; ownerAddress: string | null },
-      id?: string
-    ) {
-      const response = await fetch(
-        `${BASE}/__seed?run=${encodeURIComponent(run)}`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ ...article, _id: id, mintProgress }),
-        }
-      )
-      expect(response.ok).toBe(true)
-      return ((await response.json()) as { id: string }).id
-    }
-    const id = await seed({ state: 'NOT_MINTED', ownerAddress: first })
+    const ownAddress = WRITER.publicKey()
+    const id = await seedCollectible('NOT_MINTED', ownAddress)
     const reads: unknown[] = []
-    let replies = 0
     page.on('request', (request) => {
       if (!request.url().endsWith('/api/call')) return
       const call = request.postDataJSON() as { name: string; args: unknown }
       if (call.name === 'nftsV2:getMintProgress') reads.push(call.args)
-    })
-    page.on('response', (response) => {
-      const request = response.request()
-      if (!request.url().endsWith('/api/call')) return
-      const call = request.postDataJSON() as { name: string }
-      if (call.name === 'nftsV2:getMintProgress' && response.ok()) replies++
     })
     await page.goto('/write')
     const detailsButton = page.getByRole('button', {
@@ -2874,29 +2879,61 @@ test.describe('publishing', () => {
     expect(reads).toEqual([])
     await detailsButton.click()
     const details = page.getByRole('dialog', { name: 'Article details' })
-    await expect.poll(() => reads[0]).toEqual({ articleId: id })
-    await expect.poll(() => replies).toBeGreaterThanOrEqual(2)
-    await expect(details.getByText('Collectible', { exact: true })).toHaveCount(
+    await expect(
+      details.getByText('No collectible yet.', { exact: true })
+    ).toBeVisible()
+    expect(reads[0]).toEqual({ articleId: id })
+    await seedCollectible('MINTED', ownAddress, id)
+    const holder = details.getByText('Held by you', { exact: true })
+    await expect(holder).toBeVisible()
+    await expect(holder).toHaveAttribute('title', ownAddress)
+    await expect(holder).toHaveCSS('user-select', 'text')
+    await expect(
+      details.getByText('on Stellar testnet', { exact: true })
+    ).toBeVisible()
+    await expect(details.getByText(ownAddress, { exact: true })).toHaveCount(0)
+    await expect(
+      details.getByRole('button', { name: /mint|transfer|copy/i })
+    ).toHaveCount(0)
+  })
+
+  test('another recorded collectible holder uses the verified profile or exact address ends', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await page.setViewportSize({ width: 320, height: 812 })
+    const id = await seedCollectible('MINTED', namedHolder, undefined, {
+      stellarAddress: namedHolder,
+      name: 'Ama Mensah',
+    })
+    await page.goto('/write')
+    await page.getByRole('button', { name: 'Details for The shelf' }).click()
+    const details = page.getByRole('dialog', { name: 'Article details' })
+    const named = details.getByText('Held by Ama Mensah', { exact: true })
+    await expect(named).toHaveAttribute('title', namedHolder)
+    // The former holder's profile must never name the new address.
+    await seedCollectible('MINTED', unknownHolder, id, {
+      stellarAddress: namedHolder,
+      name: 'Ama Mensah',
+    })
+    const shortened = details.getByText('Held by CAAA…BSC4', { exact: true })
+    await expect(shortened).toBeVisible()
+    await expect(shortened).toHaveAttribute('title', unknownHolder)
+    await expect(details.getByText('Held by you', { exact: true })).toHaveCount(
       0
     )
-    await seed({ state: 'MINTED', ownerAddress: first }, id)
-    await expect(details.getByText(first, { exact: true })).toBeVisible()
-    await expect(
-      details.getByText('Last recorded holder on Stellar testnet')
-    ).toBeVisible()
-    await expect(
-      details.getByRole('button', { name: /mint|transfer/i })
-    ).toHaveCount(0)
-    await seed({ state: 'MINTED', ownerAddress: next }, id)
-    await expect(details.getByText(next, { exact: true })).toBeVisible()
-    await expect(details.getByText(first, { exact: true })).toHaveCount(0)
+    await expect(named).toHaveCount(0)
+    await expect(details.getByText(unknownHolder, { exact: true })).toHaveCount(
+      0
+    )
     const overflow = await horizontalOverflow(page)
     expect(overflow.scrollWidth).toBe(overflow.width)
     expect(overflow.offenders).toEqual([])
-    await seed({ state: 'MINTED', ownerAddress: null }, id)
-    await expect(details.getByText('Collectible', { exact: true })).toHaveCount(
-      0
-    )
+    await seedCollectible('MINTED', null, id)
+    await expect(
+      details.getByText('Holder not recorded yet.', { exact: true })
+    ).toBeVisible()
   })
 
   test('published from another tab meanwhile: said so, with the way to the article', async ({

@@ -31,6 +31,37 @@ export default function ArticleDetails({
       ? collectible.data.ownerAddress
       : null
 
+  const isYourHolderAddress = Boolean(
+    holder && holder === row?.author?.stellarAddress
+  )
+  const record = useQueryState(
+    api.nfts.getNFTByArticle,
+    holder && !isYourHolderAddress ? { articleId: props.id } : 'skip'
+  )
+  const matchingRecord =
+    collectible.status === 'success' &&
+    record.status === 'success' &&
+    record.data?.isMinted &&
+    record.data._id === collectible.data.nftId &&
+    record.data.ownerInfo?.stellarAddress === holder
+      ? record.data.ownerInfo
+      : null
+  const holderName = matchingRecord?.name?.trim()
+  const holderText =
+    holder &&
+    (isYourHolderAddress
+      ? 'Held by you'
+      : 'Held by ' +
+        (holderName || `${holder.slice(0, 4)}…${holder.slice(-4)}`))
+  const noHolder =
+    collectible.status === 'success' &&
+    (collectible.data.state === 'NOT_MINTED' ||
+    collectible.data.state === 'NOT_REGISTERED'
+      ? 'No collectible yet.'
+      : collectible.data.state === 'MINTED' && !holder
+        ? 'Holder not recorded yet.'
+        : null)
+
   if (user === undefined || (user && article.status === 'pending')) {
     return (
       <div
@@ -60,14 +91,24 @@ export default function ArticleDetails({
             'No permanent copy status is available.'}
         </p>
       </div>
-      {holder ? (
+      {holderText || noHolder ? (
         <div className="qt-write-publish__row">
           <span className="qt-write-publish__row-title">Collectible</span>
           <div className="qt-write-publish__note" role="status">
-            <p>Last recorded holder on Stellar testnet</p>
-            <bdi className="qt-write-details__address" dir="ltr">
-              {holder}
-            </bdi>
+            {holder && holderText ? (
+              <>
+                <p
+                  className="qt-write-details__holder"
+                  title={holder}
+                  dir="auto"
+                >
+                  {holderText}
+                </p>
+                <p>on Stellar testnet</p>
+              </>
+            ) : (
+              noHolder
+            )}
           </div>
         </div>
       ) : null}
