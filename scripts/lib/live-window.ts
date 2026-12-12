@@ -31,7 +31,6 @@ import {
   LIVE_CONVEX_DEPLOYMENTS,
   LIVE_WINDOW_APPROVAL_ENV,
   NetworkGuardError,
-  assertTestnetOnly,
   parseConvexDeploymentRef,
   type NetworkGuardRefusal,
   type NetworkGuardResult,
@@ -39,17 +38,18 @@ import {
 import { TESTNET_PASSPHRASE } from '../../convex/lib/stellarNetwork'
 import { SYSTEM_BIN_DIRS, systemBinary } from './live-window-build'
 import {
+  checkOperatorNetwork,
   maskedField,
+  maskedTarget,
+  operatorBoundary,
+  operatorError,
   operatorRefusal as refusal,
   type ConvexSummary,
+  type DeploymentVerification,
   type RefusalDetails,
 } from './live-operator-output'
 import type { PrivateArtifact } from './live-private-output'
-import {
-  assertScriptConvexDeployAllowed,
-  convexInputs,
-  stellarInputs,
-} from './network-guard'
+import { convexInputs, stellarInputs } from './network-guard'
 
 export { LIVE_WINDOW_APPROVAL_ENV }
 
@@ -660,7 +660,7 @@ function httpsTestnetUrl(value: string): string | null {
   }
   if (url.protocol !== 'https:') return 'must be an https URL'
   try {
-    assertTestnetOnly({
+    checkOperatorNetwork({
       operation: 'live window env value',
       requireOptIn: false,
       checkConvex: false,
@@ -680,7 +680,15 @@ function matches(pattern: RegExp, description: string) {
   return (value: string) => (pattern.test(value) ? null : description)
 }
 
-type EnvLogForm = 'value' | 'number' | 'contract' | 'epoch' | 'name'
+type EnvLogForm =
+  | 'boolean'
+  | 'number'
+  | 'contract'
+  | 'epoch'
+  | 'passphrase'
+  | 'url'
+  | 'identifiers'
+  | 'domains'
 type EnvCheck = ((value: string) => string | null) & {
   readonly logForm: EnvLogForm
 }
@@ -694,7 +702,7 @@ function setting(
 }
 
 const switchSetting = () =>
-  setting(matches(BOOLEAN, 'must be true or false'), 'value')
+  setting(matches(BOOLEAN, 'must be true or false'), 'boolean')
 const contractSetting = () =>
   setting(
     (value) =>
@@ -709,9 +717,9 @@ export const LIVE_WINDOW_ENV_SET: Readonly<Record<string, EnvCheck>> = {
   NETWORK_PASSPHRASE: setting(
     (v) =>
       v === TESTNET_PASSPHRASE ? null : `must be "${TESTNET_PASSPHRASE}"`,
-    'value'
+    'passphrase'
   ),
-  STELLAR_RPC_URL: setting(httpsTestnetUrl, 'name'),
+  STELLAR_RPC_URL: setting(httpsTestnetUrl, 'url'),
   CHAIN_V2_ENABLED: switchSetting(),
   CHAIN_V1_PREPARES_ENABLED: switchSetting(),
   SETTLEMENT_ENABLED: switchSetting(),
@@ -737,7 +745,7 @@ export const LIVE_WINDOW_ENV_SET: Readonly<Record<string, EnvCheck>> = {
       /^[a-z0-9]{1,64}(,[a-z0-9]{1,64}){0,49}$/,
       'must be comma-separated Convex user IDs'
     ),
-    'name'
+    'identifiers'
   ),
   EARNINGS_TOTALS_REBUILD_ENABLED: switchSetting(),
   INTERNAL_ACCOUNT_EMAIL_DOMAINS: setting(
@@ -745,28 +753,12 @@ export const LIVE_WINDOW_ENV_SET: Readonly<Record<string, EnvCheck>> = {
       /^[a-z0-9.-]{1,253}(,[a-z0-9.-]{1,253}){0,49}$/,
       'must be comma-separated lower-case domains'
     ),
-    'name'
+    'domains'
   ),
 }
 
 function envSetDetail(variable: string, value: string, form: EnvLogForm) {
-  const nameOnly = `env-set ${variable}`
-  const withValue = `${nameOnly}=${value}`
-  switch (form) {
-    case 'value':
-      return withValue
-    case 'number':
-      return POSITIVE_INTEGER.test(value) ? withValue : nameOnly
-    case 'contract':
-      return isStellarContractAddress(value) ? withValue : nameOnly
-    case 'epoch':
-      return EPOCH.test(value) ? withValue : nameOnly
-    case 'name':
-      return nameOnly
-    default:
-      void (form satisfies never)
-      return nameOnly
-  }
+  return `env-set ${variable} <${form} length=${value.length}>`
 }
 
 /** Variables the window may remove (runbook stage 3 rollback). */
@@ -1028,6 +1020,14 @@ export function describeLiveWindowArgs(args: readonly string[] | null): string {
   const [name, target] = args
   if (!(LIVE_WINDOW_OPERATIONS as readonly string[]).includes(name ?? '')) {
     return '<unknown operation>'
+  }
+  if (
+    name === 'env-set' &&
+    target &&
+    Object.hasOwn(LIVE_WINDOW_ENV_SET, target) &&
+    args[2] !== undefined
+  ) {
+    return envSetDetail(target, args[2], LIVE_WINDOW_ENV_SET[target]!.logForm)
   }
   if (name === 'env-set' || name === 'env-remove') {
     return `${name} ${listedVariableName(name, target)}`
@@ -1378,7 +1378,8 @@ function approvalRefusals(
     refusals.push(
       refusal(
         'LIVE_WINDOW_COMMIT',
-        `The checkout is at ${facts.head ?? 'an unknown commit'}, not the approved release commit ${approval.commit}.`
+        'The checkout is not at the approved release commit.',
+        ...(facts.head ? [maskedField('diagnostic', facts.head)] : [])
       )
     )
   }
@@ -1411,11 +1412,13 @@ function credentialRefusals(
 ): NetworkGuardRefusal[] {
   const refusals: NetworkGuardRefusal[] = []
   for (const name of OTHER_CLI_TARGETS) {
-    if (env[name]?.trim()) {
+    const value = env[name]?.trim()
+    if (value) {
       refusals.push(
         refusal(
           'LIVE_WINDOW_OTHER_TARGET',
-          `${name} is set. A window run selects the deployment with CONVEX_DEPLOY_KEY only; unset ${name}.`
+          `${name} is set. A window run selects the deployment with CONVEX_DEPLOY_KEY only; unset ${name}.`,
+          maskedTarget(name, value)
         )
       )
     }
@@ -1435,7 +1438,7 @@ function credentialRefusals(
     refusals.push(
       refusal(
         'LIVE_WINDOW_CREDENTIAL',
-        `CONVEX_DEPLOY_KEY is not set. Use a development deploy key for ${approval.deployment}.`
+        'CONVEX_DEPLOY_KEY is not set. Use a development deploy key for the approved deployment.'
       )
     )
   } else if (key.includes('|')) {
@@ -1513,7 +1516,8 @@ function restoreRefusals(
   }
   if (actual !== expected) {
     return refuse(
-      `The restore archive has SHA-256 ${actual}, not the approved ${expected}. Check that this is the reviewed file.`
+      'The restore archive digest does not match the approved digest.',
+      maskedField('diagnostic', actual)
     )
   }
   return { refusals: [], sha256: actual }
@@ -1525,12 +1529,41 @@ export function evaluateLiveWindow(
   facts: LiveWindowFacts,
   files: LiveWindowFiles = {}
 ): LiveWindowDecision {
+  return operatorBoundary('LIVE_WINDOW_OPERATION', () =>
+    evaluateWindow(args, env, facts, files)
+  )
+}
+
+function evaluateWindow(
+  args: readonly string[] | null,
+  env: EnvLike,
+  facts: LiveWindowFacts,
+  files: LiveWindowFiles
+): LiveWindowDecision {
   const operation = `live window: ${describeLiveWindowArgs(args)}`
   const value = env[LIVE_WINDOW_APPROVAL_ENV]
   if (!value) {
     // No approval: the deploy guard refuses a live target exactly as before.
-    assertScriptConvexDeployAllowed(operation, env)
-    throw new NetworkGuardError(operation, [
+    const inputs = convexInputs(env)
+    if (
+      ![
+        inputs.convexDeployment,
+        inputs.convexDeployKey,
+        inputs.convexDeploymentToken,
+        env.CONVEX_SELF_HOSTED_URL,
+      ].some((candidate) => candidate?.trim())
+    ) {
+      throw operatorError([
+        refusal('UNKNOWN_CONVEX', 'No Convex CLI target is set.'),
+      ])
+    }
+    checkOperatorNetwork({
+      operation,
+      kind: 'deploy',
+      checkStellar: false,
+      ...inputs,
+    })
+    throw operatorError([
       refusal(
         'LIVE_WINDOW_INVALID',
         `${LIVE_WINDOW_APPROVAL_ENV} is not set. This tool runs only in an approved maintenance window.`
@@ -1560,7 +1593,7 @@ export function evaluateLiveWindow(
 
   const parsed = parseLiveWindowApproval(value)
   if ('refusal' in parsed) {
-    throw new NetworkGuardError(operation, [...refusals, parsed.refusal])
+    throw operatorError([...refusals, parsed.refusal])
   }
   const { approval } = parsed
   refusals.push(...approvalRefusals(approval, facts))
@@ -1597,7 +1630,7 @@ export function evaluateLiveWindow(
   // checks on, so mainnet values in the shell are refused here too.
   let guard: NetworkGuardResult | null = null
   try {
-    guard = assertTestnetOnly({
+    guard = checkOperatorNetwork({
       operation,
       kind: 'deploy',
       ...convexInputs(env),
@@ -1616,12 +1649,12 @@ export function evaluateLiveWindow(
     refusals.push(
       refusal(
         'LIVE_WINDOW_OTHER_TARGET',
-        `The only Convex target must be ${approval.deployment}.`
+        'The only Convex target must be the approved deployment.'
       )
     )
   }
   if (refusals.length > 0 || !guard) {
-    throw new NetworkGuardError(operation, refusals)
+    throw operatorError(refusals)
   }
   return { approval, request, guard }
 }
@@ -1665,6 +1698,7 @@ export type LiveWindowLogEntry = {
     | 'takeover'
   operation: string
   deployment?: string
+  deploymentVerification?: DeploymentVerification
   commit?: string
   windowEnd?: string
   codes?: string[]
@@ -1698,6 +1732,9 @@ export function formatLiveWindowLogLine(
     event: entry.event,
     operation: entry.operation,
     deployment: entry.deployment ?? null,
+    ...(entry.deploymentVerification
+      ? { deploymentVerification: entry.deploymentVerification }
+      : {}),
     commit: entry.commit ?? null,
     windowEnd: entry.windowEnd ?? null,
     codes: entry.codes ?? [],
@@ -1730,7 +1767,7 @@ export function appendLiveWindowLog(
   const resolvedRoot = realpath(checkoutRoot)
   const resolvedDir = realpath(path.dirname(file))
   if (isInside(resolvedRoot, path.join(resolvedDir, path.basename(file)))) {
-    throw new NetworkGuardError('live window log', [
+    throw operatorError([
       refusal(
         'LIVE_WINDOW_LOG',
         `${LIVE_WINDOW_LOG_ENV} points inside the repository. Use a path outside it.`,
@@ -1744,7 +1781,7 @@ export function appendLiveWindowLog(
       mode: 0o600,
     })
   } catch {
-    throw new NetworkGuardError('live window log', [
+    throw operatorError([
       refusal(
         'LIVE_WINDOW_LOG',
         'Cannot write the window log.',

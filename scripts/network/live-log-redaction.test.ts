@@ -19,24 +19,22 @@ function windowRequest(args: string[]) {
 }
 
 test.each([
-  ['OPS_USER_IDS', 'privatefixturemarker', 'env-set OPS_USER_IDS'],
-  [
-    'INTERNAL_ACCOUNT_EMAIL_DOMAINS',
-    'privatefixturemarker.test',
-    'env-set INTERNAL_ACCOUNT_EMAIL_DOMAINS',
-  ],
+  ['OPS_USER_IDS', 'privatefixturemarker', 'identifiers'],
+  ['INTERNAL_ACCOUNT_EMAIL_DOMAINS', 'privatefixturemarker.test', 'domains'],
   [
     'STELLAR_RPC_URL',
     'https://soroban-testnet.stellar.org/privatefixturemarker',
-    'env-set STELLAR_RPC_URL',
+    'url',
   ],
-  ['SETTLEMENT_ENABLED', 'false', 'env-set SETTLEMENT_ENABLED=false'],
-  ['INDEXER_START_LEDGER', '8200', 'env-set INDEXER_START_LEDGER=8200'],
-  ['CHAIN_EPOCH', 'testnet-fixture', 'env-set CHAIN_EPOCH=testnet-fixture'],
-  ['CORE_CONTRACT_ID', CONTRACT, 'env-set CORE_CONTRACT_ID=' + CONTRACT],
-])('shows only the approved log form for %s', (name, value, expected) => {
+  ['SETTLEMENT_ENABLED', 'false', 'boolean'],
+  ['INDEXER_START_LEDGER', '8200', 'number'],
+  ['CHAIN_EPOCH', 'testnet-fixture', 'epoch'],
+  ['CORE_CONTRACT_ID', CONTRACT, 'contract'],
+])('shows only the approved log form for %s', (name, value, kind) => {
   const result = windowRequest(['env-set', name, value])
+  const expected = `env-set ${name} <${kind} length=${value.length}>`
   expect('request' in result && result.request.detail).toBe(expected)
+  expect(describeLiveWindowArgs(['env-set', name, value])).toBe(expected)
   expect('request' in result && result.request.convexArgs).toEqual([
     'env',
     'set',

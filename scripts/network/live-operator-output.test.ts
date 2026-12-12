@@ -3,10 +3,16 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { captureConvex, summarizeConvex } from '../lib/live-operator-output'
 import {
-  privateArchiveInfo,
+  captureConvex,
+  formatOperatorRefusal,
+  operatorBoundary,
+  summarizeConvex,
+} from '../lib/live-operator-output'
+import { NetworkGuardError } from '../../convex/lib/networkGuard'
+import {
   privateDestination,
+  runWithPrivateArchive,
   runWithPrivateResult,
 } from '../lib/live-private-output'
 
@@ -139,23 +145,25 @@ it('gives an exclusive archive-writing child an owner-only creation mask', () =>
   const destination = privateDestination(file, checkout)
   const original = process.umask(0)
   try {
-    const result = captureConvex(
-      {
-        file: process.execPath,
-        args: [
-          '-e',
-          "require('node:fs').writeFileSync(process.argv[1], 'fixture archive', { flag: 'wx', mode: 0o644 })",
-          file,
-        ],
-        cwd: dir,
-        env: {},
-      },
-      true
+    const result = runWithPrivateArchive(destination, (staged) =>
+      captureConvex(
+        {
+          file: process.execPath,
+          args: [
+            '-e',
+            "require('node:fs').writeFileSync(process.argv[1], 'fixture archive', { flag: 'wx', mode: 0o644 })",
+            staged,
+          ],
+          cwd: dir,
+          env: {},
+        },
+        true
+      )
     )
-    expect(result.status).toBe(0)
+    expect(result.command.status).toBe(0)
     expect(process.umask()).toBe(0)
     expect(fs.statSync(file).mode & 0o777).toBe(0o600)
-    expect(privateArchiveInfo(destination)).toMatchObject({
+    expect(result.artifact).toMatchObject({
       extension: '.zip',
       basenameLength: 11,
       bytes: 15,
@@ -163,5 +171,135 @@ it('gives an exclusive archive-writing child an owner-only creation mask', () =>
     expect(fs.readFileSync(file, 'utf8')).toBe('fixture archive')
   } finally {
     process.umask(original)
+  }
+})
+
+it('refuses a bare Git directory among the destination ancestors', () => {
+  const bare = path.join(dir, 'archive.git')
+  const result = spawnSync(
+    '/usr/bin/git',
+    ['init', '--bare', '--quiet', bare],
+    {
+      env: { PATH: '/usr/bin:/bin', NODE_ENV: 'test' },
+      stdio: 'ignore',
+    }
+  )
+  expect(result.status).toBe(0)
+  const child = path.join(bare, 'private')
+  fs.mkdirSync(child, { mode: 0o700 })
+  expect(() =>
+    privateDestination(path.join(child, 'result.json'), checkout)
+  ).toThrow()
+})
+
+it.each([7, null])(
+  'removes a partial archive when the child exits %s',
+  (status) => {
+    const file = path.join(dir, 'snapshot.zip')
+    const destination = privateDestination(file, checkout)
+    const result = runWithPrivateArchive(destination, (staged) => {
+      expect(staged).not.toBe(file)
+      expect(fs.existsSync(file)).toBe(false)
+      fs.writeFileSync(staged, 'partial')
+      return { status, stdout: '', stderr: '', timedOut: status === null }
+    })
+    expect(result.command.status).toBe(status)
+    expect(fs.readdirSync(dir)).toEqual([])
+  }
+)
+
+it('checks the original destination identity and cleans up after a parent swap', () => {
+  const parent = path.join(dir, 'parent')
+  const moved = path.join(dir, 'moved')
+  fs.mkdirSync(parent, { mode: 0o700 })
+  const file = path.join(parent, 'snapshot.zip')
+  const result = runWithPrivateArchive(
+    privateDestination(file, checkout),
+    (staged) => {
+      fs.writeFileSync(staged, 'fixture bytes')
+      fs.renameSync(parent, moved)
+      fs.mkdirSync(parent, { mode: 0o700 })
+      return { status: 0, stdout: '', stderr: '' }
+    }
+  )
+  expect(result.outputError?.codes).toEqual(['LIVE_WINDOW_OPERATION'])
+  expect(fs.readdirSync(parent)).toEqual([])
+  expect(fs.readdirSync(moved)).toEqual([])
+})
+
+it('leaves an existing final directory or file untouched', () => {
+  const file = path.join(dir, 'snapshot.zip')
+  fs.mkdirSync(file, { mode: 0o700 })
+  expect(() => privateDestination(file, checkout)).toThrow()
+  fs.rmdirSync(file)
+  const result = runWithPrivateArchive(
+    privateDestination(file, checkout),
+    (staged) => {
+      fs.writeFileSync(staged, 'fixture archive')
+      fs.writeFileSync(file, 'prior artifact')
+      return { status: 0, stdout: '', stderr: '' }
+    }
+  )
+  expect(result.outputError?.codes).toEqual(['LIVE_WINDOW_OPERATION'])
+  expect(fs.readFileSync(file, 'utf8')).toBe('prior artifact')
+  expect(fs.readdirSync(dir)).toEqual(['snapshot.zip'])
+})
+
+it('publishes only one regular child file and applies the final private mode', () => {
+  const file = path.join(dir, 'snapshot.zip')
+  const destination = privateDestination(file, checkout)
+  const extra = runWithPrivateArchive(destination, (staged) => {
+    expect(fs.statSync(path.dirname(staged)).mode & 0o777).toBe(0o700)
+    fs.writeFileSync(staged, 'fixture archive', { mode: 0o644 })
+    fs.writeFileSync(path.join(path.dirname(staged), 'unexpected'), 'extra')
+    return { status: 0, stdout: '', stderr: '' }
+  })
+  expect(extra.outputError?.codes).toEqual(['LIVE_WINDOW_OPERATION'])
+  expect(fs.readdirSync(dir)).toEqual([])
+  const result = runWithPrivateArchive(destination, (staged) => {
+    fs.writeFileSync(staged, 'fixture archive')
+    fs.chmodSync(staged, 0o644)
+    return { status: 0, stdout: '', stderr: '' }
+  })
+  expect(result.artifact?.bytes).toBe(15)
+  expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+})
+
+it('drops filesystem text, causes and attached paths at the exception boundary', () => {
+  const hiddenPath = path.join(dir, 'private-storage')
+  const hiddenMessage = 'permission failed at ' + hiddenPath
+  const error = Object.assign(
+    new Error(hiddenMessage, {
+      cause: new Error('private nested diagnostic'),
+    }),
+    { path: hiddenPath, detail: 'private attached detail' }
+  )
+  try {
+    operatorBoundary('LIVE_WINDOW_BUILD', () => {
+      throw error
+    })
+    expect.unreachable()
+  } catch (caught) {
+    expect(caught).toBeInstanceOf(NetworkGuardError)
+    const reviewed = caught as NetworkGuardError
+    expect(reviewed.message).toContain('LIVE_WINDOW_BUILD')
+    expect(reviewed.message).not.toContain(hiddenMessage)
+    expect(reviewed.cause).toBeUndefined()
+    expect(reviewed.stack).toBeUndefined()
+    expect(JSON.stringify(reviewed)).not.toMatch(
+      /private-storage|private nested|private attached/
+    )
+    expect(formatOperatorRefusal(reviewed)).toEqual({
+      codes: ['LIVE_WINDOW_BUILD'],
+      refusals: [
+        {
+          code: 'LIVE_WINDOW_BUILD',
+          fields: [
+            { class: 'diagnostic', length: hiddenMessage.length },
+            { class: 'path', length: hiddenPath.length },
+          ],
+        },
+      ],
+    })
   }
 })

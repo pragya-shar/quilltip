@@ -2365,6 +2365,7 @@ describe('window CLI', () => {
       logFails?: boolean
       spawn?: (args: string[]) => void
       stage?: (file: string) => { path: string; cleanup: () => void }
+      onBuild?: () => void
       buildFails?: boolean
       lock?: 'free' | 'busy' | 'takeover'
     } = {}
@@ -2386,6 +2387,7 @@ describe('window CLI', () => {
         facts: () => ({ ...WINDOW_FACTS, ...options.facts }),
         build: () => {
           built.push('build')
+          options.onBuild?.()
           if (options.buildFails) {
             throw new NetworkGuardError('live window build', [
               { code: 'LIVE_WINDOW_BUILD', message: 'cannot build' },
@@ -2431,7 +2433,7 @@ describe('window CLI', () => {
     const ok = cli(['run', 'env-set', 'CHAIN_V2_ENABLED', 'true'])
     expect(ok.code).toBe(0)
     expect(ok.locked).toEqual([
-      `lock ${LIVE} env-set CHAIN_V2_ENABLED`,
+      `lock ${LIVE} env-set CHAIN_V2_ENABLED <boolean length=4>`,
       'release',
     ])
     const failed = cli(['run', 'deploy'], { buildFails: true })
@@ -2460,7 +2462,7 @@ describe('window CLI', () => {
     )
     expect(result.code).toBe(0)
     expect(result.locked[0]).toBe(
-      `lock ${LIVE} env-set CHAIN_V2_ENABLED take-over`
+      `lock ${LIVE} env-set CHAIN_V2_ENABLED <boolean length=4> take-over`
     )
     const takeover = result.logged.find((e) => e.event === 'takeover')
     expect(takeover?.replaced).toBe('<lock-holder>')
@@ -2514,7 +2516,7 @@ describe('window CLI', () => {
     for (const text of [
       LIVE,
       RELEASE,
-      'env-set CHAIN_V2_ENABLED=true',
+      'env-set CHAIN_V2_ENABLED <boolean length=4>',
       '2026-12-15T05:00:00.000Z',
     ]) {
       expect(result.out).toContain(text)
@@ -2544,7 +2546,21 @@ describe('window CLI', () => {
       const result = cli(['run', 'deploy'], { dryRunOutput: output })
       expect(result.code).toBe(1)
       expect(result.spawned).toEqual([['deploy', '--dry-run']])
+      expect(result.logged.at(-1)).toMatchObject({
+        deploymentVerification: 'locally-approved',
+      })
     }
+  })
+
+  it('uses the same env-set value class and length in terminal and log while forwarding the value', () => {
+    const value = 'testnet-private-epoch'
+    const label = `env-set CHAIN_EPOCH <epoch length=${value.length}>`
+    const result = cli(['run', 'env-set', 'CHAIN_EPOCH', value])
+    expect(result.code).toBe(0)
+    expect(result.spawned).toEqual([['env', 'set', 'CHAIN_EPOCH', value]])
+    expect(result.out).toContain(label)
+    expect(result.logged.at(-1)).toMatchObject({ operation: label })
+    expect(result.out + JSON.stringify(result.logged)).not.toContain(value)
   })
 
   it('checks the approved dry-run target in the captured stream without replaying it', () => {
@@ -2564,6 +2580,7 @@ describe('window CLI', () => {
     const summary = {
       operation: 'deploy-dry-run',
       deployment: LIVE,
+      deploymentVerification: 'dry-run-verified',
       exitCode: 0,
       withheldLines: { stdout: 1, stderr: 1 },
     }
@@ -2665,6 +2682,7 @@ describe('window CLI', () => {
       const summary = {
         operation: 'deploy',
         deployment: LIVE,
+        deploymentVerification: 'dry-run-verified',
         exitCode: 1,
         withheldLines: { stdout: 0, stderr: 5 },
         errorClass: 'CONFIRMATION_REQUIRED',
@@ -2830,8 +2848,12 @@ describe('window CLI', () => {
       })
       expect(result.code).toBe(0)
       expect(result.spawned).toEqual([
-        ['export', '--include-file-storage', '--path', target],
+        ['export', '--include-file-storage', '--path', expect.any(String)],
       ])
+      const staged = result.spawned[0]![3]!
+      expect(staged).not.toBe(target)
+      expect(path.dirname(path.dirname(staged))).toBe(dir)
+      expect(fs.existsSync(path.dirname(staged))).toBe(false)
       expect(fs.statSync(target).mode & 0o777).toBe(0o600)
       expect(fs.readFileSync(target, 'utf8')).toBe('PK export\n')
       expect(result.logged.at(-1)).toMatchObject({
@@ -2852,6 +2874,24 @@ describe('window CLI', () => {
         'private child description'
       )
       expect(result.out + JSON.stringify(result.logged)).not.toContain(target)
+    })
+
+    it('rejects an export destination whose parent changed during the build', () => {
+      const { dir } = archives()
+      const parent = path.join(dir, 'requested-parent')
+      const moved = path.join(dir, 'previous-parent')
+      fs.mkdirSync(parent, { mode: 0o700 })
+      const target = path.join(parent, 'snapshot.zip')
+      const result = cli(['run', 'export', target], {
+        onBuild: () => {
+          fs.renameSync(parent, moved)
+          fs.mkdirSync(parent, { mode: 0o700 })
+        },
+      })
+      expect(result.code).toBe(1)
+      expect(result.spawned).toEqual([])
+      expect(fs.readdirSync(parent)).toEqual([])
+      expect(fs.readdirSync(moved)).toEqual([])
     })
 
     it('requires a destination for reconciliation and keeps its result private', () => {
@@ -2878,6 +2918,32 @@ describe('window CLI', () => {
         ['run', 'chain/tabReconcile:runApply', args],
       ])
       expect(result.logged.at(-1)).toMatchObject({ counts: { marksRead: 5 } })
+      expect(result.out + JSON.stringify(result.logged)).not.toContain(reader)
+      expect(fs.readFileSync(output, 'utf8')).toBe(stdout)
+      expect(fs.statSync(output).mode & 0o777).toBe(0o600)
+    })
+
+    it('requires a private destination for indexer backfill and keeps the fenced reader list there', () => {
+      const { dir } = archives()
+      const output = path.join(dir, 'indexer-result.json')
+      const args = '{"events":[{"id":"0001"}]}'
+      const fn = 'chain/indexer:ingestBackfill'
+      const argv = ['run', 'convex-run', fn, args]
+      const blocked = cli(argv)
+      expect(blocked.code).toBe(1)
+      expect(blocked.built).toEqual([])
+      expect(blocked.spawned).toEqual([])
+      const reader = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 21))
+      const stdout = JSON.stringify({ stored: 1, fenced: [reader] }) + '\n'
+      const result = cli(argv, {
+        env: { [LIVE_PRIVATE_OUTPUT_ENV]: output },
+        capture: () => ({ status: 0, stdout, stderr: reader }),
+      })
+      expect(result.code).toBe(0)
+      expect(result.spawned).toEqual([['run', fn, args]])
+      expect(result.logged.at(-1)).toMatchObject({
+        counts: { stored: 1, fenced: 1 },
+      })
       expect(result.out + JSON.stringify(result.logged)).not.toContain(reader)
       expect(fs.readFileSync(output, 'utf8')).toBe(stdout)
       expect(fs.statSync(output).mode & 0o777).toBe(0o600)

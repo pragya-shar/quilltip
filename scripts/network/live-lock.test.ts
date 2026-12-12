@@ -79,15 +79,15 @@ function endedPid(): number {
 }
 
 describe('live run lock', () => {
-  it('refuses a second run while the first holds it, and names the holder', () => {
+  it('refuses a second run while the first holds it, without disclosing the holder', () => {
     const first = acquireLiveLock(read('live-window'), lockEnv({ pid: 111 }))
     const env = lockEnv({ pid: 222 })
     expect(codes(() => acquireLiveLock(read('live-read'), env))).toEqual([
       'LIVE_LOCK_BUSY',
     ])
     const text = message(() => acquireLiveLock(read('live-read'), env))
-    expect(text).toContain('live-window deploy, pid 111 on host-a (user op)')
-    expect(text).toContain('2026-12-20T09:00:00.000Z')
+    expect(text).toContain('Another live run holds the lock')
+    expect(text).not.toMatch(/host-a|pid 111|2026-12-20T09:00:00/)
     first.release()
     const second = acquireLiveLock(read('live-read'), env)
     expect(second.replaced).toBeNull()
@@ -156,7 +156,8 @@ describe('live run lock', () => {
     const here = lockEnv({ host: 'host-a', isAlive: () => false })
     const text = message(() => acquireLiveLock(read('live-read'), here))
     expect(text).toContain('LIVE_LOCK_BUSY')
-    expect(text).toContain('on host-b')
+    expect(text).toContain('on another host')
+    expect(text).not.toContain('host-b')
     expect(text).toContain('--take-over-lock')
     const taken = acquireLiveLock(read('live-read', true), here)
     expect(taken.replaced?.host).toBe('host-b')
@@ -299,7 +300,7 @@ describe('live run lock', () => {
     ).toEqual([])
   })
 
-  it('a leftover takeover file is named for removal in every case', () => {
+  it('a leftover takeover refusal gives only a reviewed recovery instruction', () => {
     acquireLiveLock(read('live-window'), lockEnv({ pid: 5 }))
     const takeover = `${lockFile()}.takeover`
     fs.writeFileSync(takeover, 'not json')
@@ -309,7 +310,8 @@ describe('live run lock', () => {
         lockEnv({ pid: 7, isAlive: () => false })
       )
     )
-    expect(text).toContain(`remove ${takeover} by hand`)
+    expect(text).toContain('before removing the takeover lock')
+    expect(text).not.toContain(takeover)
   })
 
   it('one takeover at a time; a stopped one is left for a person', () => {
@@ -342,7 +344,8 @@ describe('live run lock', () => {
       )
     )
     expect(stopped).toContain('stopped part-way')
-    expect(stopped).toContain(`remove ${takeover} by hand`)
+    expect(stopped).toContain('before removing it')
+    expect(stopped).not.toContain(takeover)
     expect(JSON.parse(fs.readFileSync(lockFile(), 'utf8')).pid).toBe(5)
   })
 
@@ -354,7 +357,8 @@ describe('live run lock', () => {
       acquireLiveLock(read('live-read'), env([4321]))
     )
     expect(running).toContain('LIVE_LOCK_BUSY')
-    expect(running).toContain('pid 4321')
+    expect(running).toContain('Convex CLI from a live run is still running')
+    expect(running).not.toContain('4321')
     expect(
       message(() => acquireLiveLock(read('live-read'), env(null)))
     ).toContain('cannot be read')
@@ -370,14 +374,16 @@ describe('live run lock', () => {
       )
     )
     expect(text).toContain('LIVE_LOCK_BUSY')
-    expect(text).toContain('may be this machine under another name')
+    expect(text).toContain('A process matching the lock runs on this host')
+    expect(text).not.toContain('old-name')
   })
 
-  it('tells the operator how to check a pid that may be reused', () => {
+  it('does not disclose the PID or path of an active lock', () => {
     acquireLiveLock(read('live-window'), lockEnv({ pid: 5 }))
     const text = message(() => acquireLiveLock(read('live-read'), lockEnv()))
-    expect(text).toContain('ps -p 5 -o command')
-    expect(text).toContain(`remove ${lockFile()} by hand`)
+    expect(text).toContain('Wait for it to end')
+    expect(text).not.toContain('pid 5')
+    expect(text).not.toContain(lockFile())
   })
 
   it('finds a running Convex CLI by its build folder', () => {

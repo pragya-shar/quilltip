@@ -1,13 +1,23 @@
 import { spawnSync } from 'child_process'
 import { stripVTControlCharacters } from 'util'
-import type {
+import {
   NetworkGuardError,
-  NetworkGuardRefusal,
+  assertTestnetOnly,
+  collectNetworkGuardRefusals,
+  type NetworkGuardInput,
+  type NetworkGuardRefusal,
 } from '../../convex/lib/networkGuard'
 import type { PrivateArtifact } from './live-private-output'
 
 type RefusalCode = NetworkGuardRefusal['code']
-type PrivateClass = 'credential-reference' | 'deployment' | 'file' | 'path'
+type PrivateClass =
+  | 'credential-reference'
+  | 'deployment'
+  | 'file'
+  | 'path'
+  | 'url'
+  | 'setting'
+  | 'diagnostic'
 export type RefusalField = { class: PrivateClass; length: number }
 export type RefusalDetails = {
   code: RefusalCode
@@ -27,23 +37,135 @@ export function operatorRefusal(
   ...fields: RefusalField[]
 ): NetworkGuardRefusal {
   const refusal = { code, message }
-  if (fields.length) refusalFields.set(refusal, fields)
+  refusalFields.set(refusal, fields)
   return refusal
+}
+
+const WRAPPER_CODES = new Set<RefusalCode>([
+  'LIVE_WINDOW_BUILD',
+  'LIVE_WINDOW_LOG',
+  'LIVE_WINDOW_OPERATION',
+  'LIVE_WINDOW_RESTORE',
+  'LIVE_READ_OPERATION',
+  'LIVE_READ_CHECKOUT',
+  'LIVE_LOCK_BUSY',
+  'LIVE_LOCK_UNREADABLE',
+])
+
+export function operatorError(
+  refusals: NetworkGuardRefusal[]
+): NetworkGuardError {
+  const error = new NetworkGuardError(
+    'live command',
+    refusals.map((refusal) => {
+      const fields = refusalFields.get(refusal)
+      if (fields)
+        return operatorRefusal(refusal.code, refusal.message, ...fields)
+      const code = WRAPPER_CODES.has(refusal.code)
+        ? refusal.code
+        : 'LIVE_WINDOW_OPERATION'
+      return operatorRefusal(
+        code,
+        'The operation was refused.',
+        maskedField('diagnostic', refusal.message)
+      )
+    })
+  )
+  error.stack = undefined
+  return error
+}
+
+export function operatorBoundary<T>(code: RefusalCode, run: () => T): T {
+  try {
+    return run()
+  } catch (error) {
+    throw operatorFailure(code, error)
+  }
+}
+
+export function operatorFailure(
+  code: RefusalCode,
+  error: unknown
+): NetworkGuardError {
+  if (error instanceof NetworkGuardError) return operatorError(error.refusals)
+  const fields: RefusalField[] = []
+  if (typeof error === 'string') fields.push(maskedField('diagnostic', error))
+  if (error instanceof Error) {
+    fields.push(maskedField('diagnostic', error.message))
+    const { path, dest } = error as NodeJS.ErrnoException & { dest?: string }
+    for (const file of [path, dest]) {
+      if (typeof file === 'string') fields.push(maskedField('path', file))
+    }
+  }
+  return operatorError([
+    operatorRefusal(code, 'The operation failed.', ...fields),
+  ])
+}
+
+export function maskedTarget(variable: string, value: string): RefusalField {
+  if (
+    variable === 'CONVEX_DEPLOY_KEY' ||
+    variable === 'CONVEX_DEPLOYMENT_TOKEN'
+  ) {
+    return maskedField('credential-reference', value.split('|', 1)[0]!)
+  }
+  if (variable === 'CONVEX_DEPLOYMENT') return maskedField('deployment', value)
+  if (variable.endsWith('_URL') || variable === 'CONVEX_PROVISION_HOST') {
+    return maskedField('url', value)
+  }
+  return maskedField('setting', value)
+}
+
+/** Project the shared diagnostics before constructing an operator error. */
+export function checkOperatorNetwork(
+  input: NetworkGuardInput,
+  extras: NetworkGuardRefusal[] = []
+) {
+  const targets: (string | RefusalField | null | undefined)[] = [
+    ...(input.convexUrls ?? []).map(
+      (value) => value && maskedField('url', value)
+    ),
+    ...(input.stellarUrls ?? []).map(
+      (value) => value && maskedField('url', value)
+    ),
+    input.convexDeployment &&
+      maskedTarget('CONVEX_DEPLOYMENT', input.convexDeployment),
+    input.convexDeployKey &&
+      maskedTarget('CONVEX_DEPLOY_KEY', input.convexDeployKey),
+    input.convexDeploymentToken &&
+      maskedTarget('CONVEX_DEPLOYMENT_TOKEN', input.convexDeploymentToken),
+    input.liveBackendApproval &&
+      maskedField('deployment', input.liveBackendApproval),
+    input.optIn && maskedField('setting', input.optIn),
+  ]
+  const fields = targets.filter(
+    (item): item is RefusalField => !!item && typeof item !== 'string'
+  )
+  const refusals = collectNetworkGuardRefusals(input).map(({ code }) =>
+    operatorRefusal(code, 'The network configuration was refused.', ...fields)
+  )
+  if (refusals.length || extras.length)
+    throw operatorError([...refusals, ...extras])
+  return assertTestnetOnly(input)
 }
 
 export function formatOperatorRefusal(error: NetworkGuardError) {
   const refusals: RefusalDetails[] = []
   for (const refusal of error.refusals) {
     const fields = refusalFields.get(refusal)
-    if (fields) refusals.push({ code: refusal.code, fields })
+    if (fields?.length) refusals.push({ code: refusal.code, fields })
   }
   return { codes: error.codes, ...(refusals.length ? { refusals } : {}) }
 }
 
 export function reportOperatorRefusal(error: NetworkGuardError) {
-  const fields = formatOperatorRefusal(error)
+  const fields = formatOperatorRefusal(operatorError(error.refusals))
   console.error(`Refused: ${JSON.stringify(fields)}`)
   return fields
+}
+
+export function reportUnexpectedOperatorFailure() {
+  console.error('The live command failed unexpectedly. [LIVE_TOOL_UNEXPECTED]')
 }
 
 export type CapturedCommand = {
@@ -65,6 +187,15 @@ export function captureConvex(
     cwd: string
     env: Record<string, string>
   },
+  privateArchive: boolean
+): CapturedCommand {
+  return operatorBoundary('LIVE_WINDOW_OPERATION', () =>
+    spawnCaptured(command, privateArchive)
+  )
+}
+
+function spawnCaptured(
+  command: Parameters<typeof captureConvex>[0],
   privateArchive: boolean
 ): CapturedCommand {
   const originalMask = privateArchive ? process.umask(0o077) : null
@@ -186,6 +317,8 @@ export type ConvexSummary = {
   confirmationKind?: 'index-deletion' | 'index-backfill' | 'staged-schema'
 }
 
+export type DeploymentVerification = 'locally-approved' | 'dry-run-verified'
+
 function deployConfirmation(stderr: string): ConvexSummary['confirmationKind'] {
   const output = stripVTControlCharacters(stderr)
   // The two index checks share one non-interactive error. Their preceding
@@ -251,12 +384,14 @@ export function reportConvex(
   operation: string,
   deployment: string,
   summary: ConvexSummary,
-  artifact?: PrivateArtifact
+  artifact?: PrivateArtifact,
+  deploymentVerification: DeploymentVerification = 'locally-approved'
 ) {
   console.log(
     JSON.stringify({
       operation,
       deployment,
+      deploymentVerification,
       ...summary,
       ...(artifact ? { artifact } : {}),
     })

@@ -934,6 +934,7 @@ describe('read-only CLI', () => {
       JSON.stringify({
         operation: 'read chain/tabReconcile:run',
         deployment: LIVE,
+        deploymentVerification: 'locally-approved',
         exitCode: 0,
         withheldLines: { stdout: 1, stderr: 2 },
         counts: { pairsRead: 3 },
@@ -1020,6 +1021,36 @@ describe('read-only CLI', () => {
     ])
     const unknown = cli(['run', 'chain/tabReconcile:reconcile', '{}'])
     expect(unknown.logged[0]?.operation).toBe('read <function>')
+  })
+
+  it('projects unvalidated targets and bare references in thrown errors and run records', () => {
+    const host = 'private fixture target'
+    const key = 'private fixture key'
+    const env = { ...READ_ENV, CONVEX_URL: host, CONVEX_DEPLOY_KEY: key }
+    try {
+      evaluateLiveRead(null, env, READ_FACTS)
+      expect.unreachable()
+    } catch (caught) {
+      expect(caught).toBeInstanceOf(NetworkGuardError)
+      const error = caught as NetworkGuardError
+      expect(error.cause).toBeUndefined()
+      expect(error.message + JSON.stringify(error)).not.toContain(host)
+      expect(error.message + JSON.stringify(error)).not.toContain(key)
+      expect(formatOperatorRefusal(error).refusals).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            fields: expect.arrayContaining([
+              { class: 'url', length: host.length },
+              { class: 'credential-reference', length: key.length },
+            ]),
+          }),
+        ])
+      )
+    }
+    const result = cli(['check'], { env })
+    expect(result.code).toBe(1)
+    expect(result.out + JSON.stringify(result.logged)).not.toContain(host)
+    expect(result.out + JSON.stringify(result.logged)).not.toContain(key)
   })
 
   it('runs nothing when the build fails', () => {

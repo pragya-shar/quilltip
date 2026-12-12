@@ -51,8 +51,19 @@ import {
   pageOptions,
   type ArgCheck,
 } from './live-window'
-import { assertScriptTestnetOnly } from './network-guard'
-import { maskedField, operatorRefusal as refusal } from './live-operator-output'
+import {
+  convexInputs,
+  liveWindowApprovalRefusal,
+  stellarInputs,
+} from './network-guard'
+import {
+  checkOperatorNetwork,
+  maskedField,
+  maskedTarget,
+  operatorBoundary,
+  operatorError,
+  operatorRefusal as refusal,
+} from './live-operator-output'
 
 export { LIVE_BACKEND_APPROVAL_ENV }
 export { resumeLabel } from './live-window'
@@ -376,11 +387,13 @@ function checkoutRefusals(facts: LiveReadFacts): NetworkGuardRefusal[] {
 function targetRefusals(env: EnvLike, approval: string): NetworkGuardRefusal[] {
   const refusals: NetworkGuardRefusal[] = []
   for (const name of LIVE_READ_OTHER_TARGETS) {
-    if (env[name]?.trim()) {
+    const value = env[name]?.trim()
+    if (value) {
       refusals.push(
         refusal(
           'LIVE_READ_OTHER_TARGET',
-          `${name} is set. A read-only run selects the deployment with CONVEX_DEPLOY_KEY only; unset ${name}.`
+          `${name} is set. A read-only run selects the deployment with CONVEX_DEPLOY_KEY only; unset ${name}.`,
+          maskedTarget(name, value)
         )
       )
     }
@@ -432,6 +445,16 @@ export function evaluateLiveRead(
   env: EnvLike,
   facts: LiveReadFacts
 ): LiveReadDecision {
+  return operatorBoundary('LIVE_READ_OPERATION', () =>
+    evaluateRead(args, env, facts)
+  )
+}
+
+function evaluateRead(
+  args: readonly string[] | null,
+  env: EnvLike,
+  facts: LiveReadFacts
+): LiveReadDecision {
   const operation = `live ${describeLiveReadArgs(args)}`
   const refusals: NetworkGuardRefusal[] = []
   const approval = env[LIVE_BACKEND_APPROVAL_ENV] ?? ''
@@ -442,7 +465,16 @@ export function evaluateLiveRead(
   // every other operational tool does.
   let guard: NetworkGuardResult | null = null
   try {
-    guard = assertScriptTestnetOnly(operation, env)
+    const window = liveWindowApprovalRefusal(env)
+    guard = checkOperatorNetwork(
+      {
+        operation,
+        kind: 'operational',
+        ...convexInputs(env),
+        ...stellarInputs(env),
+      },
+      window ? [refusal(window.code, window.message)] : []
+    )
   } catch (error) {
     if (!(error instanceof NetworkGuardError)) throw error
     refusals.push(...error.refusals)
@@ -496,7 +528,7 @@ export function evaluateLiveRead(
   }
 
   if (refusals.length > 0 || !guard || !facts.head) {
-    throw new NetworkGuardError(operation, refusals)
+    throw operatorError(refusals)
   }
   return { deployment: approval, commit: facts.head, request, guard }
 }

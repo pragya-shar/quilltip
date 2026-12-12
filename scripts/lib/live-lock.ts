@@ -8,7 +8,7 @@
  * random nonce that only the holder knows. The holder is written to a private
  * draft and linked into place, so the lock is never seen without its holder.
  *
- * A second run finds the file and is refused with the holder's details,
+ * A second run finds the file and is refused,
  * unless the lock is stale:
  * - on this host, the holder's process is gone (`process.kill(pid, 0)`
  *   answers that no such process exists), and no Convex CLI started by a
@@ -33,11 +33,15 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 
-import {
-  NetworkGuardError,
-  type NetworkGuardRefusal,
-} from '../../convex/lib/networkGuard'
+import type { NetworkGuardRefusal } from '../../convex/lib/networkGuard'
 import { systemBinary } from './live-window-build'
+import {
+  maskedField,
+  operatorBoundary,
+  operatorError,
+  operatorRefusal,
+  type RefusalField,
+} from './live-operator-output'
 
 export type LiveTool = 'live-window' | 'live-read'
 
@@ -149,13 +153,12 @@ export function defaultLockEnv(): LockEnv {
   }
 }
 
-function refuse(code: NetworkGuardRefusal['code'], message: string): never {
-  throw new NetworkGuardError('live run lock', [{ code, message }])
-}
-
-/** "live-read read chain/config:getChainConfig, pid 123 on host-a since …". */
-export function describeHolder(holder: LockHolder): string {
-  return `${holder.tool} ${holder.operation}, pid ${holder.pid} on ${holder.host} (user ${holder.user}) since ${holder.startedAt}`
+function refuse(
+  code: NetworkGuardRefusal['code'],
+  message: string,
+  ...fields: RefusalField[]
+): never {
+  throw operatorError([operatorRefusal(code, message, ...fields)])
 }
 
 function readHolder(file: string): LockHolder | null {
@@ -195,7 +198,8 @@ function ensureDir(dir: string) {
   ) {
     refuse(
       'LIVE_LOCK_UNREADABLE',
-      `${dir} must be a folder you own, not a link.`
+      'The lock directory must be a folder you own, not a link.',
+      maskedField('path', dir)
     )
   }
   fs.chmodSync(dir, 0o700)
@@ -203,7 +207,7 @@ function ensureDir(dir: string) {
 
 /**
  * Takes the lock for `deployment`, or throws NetworkGuardError
- * (`LIVE_LOCK_BUSY`, `LIVE_LOCK_UNREADABLE`) with the holder's details.
+ * (`LIVE_LOCK_BUSY`, `LIVE_LOCK_UNREADABLE`) with reviewed diagnostics.
  */
 export function acquireLiveLock(
   request: {
@@ -212,10 +216,23 @@ export function acquireLiveLock(
     deployment: string
     takeOver: boolean
   },
-  env: LockEnv = defaultLockEnv()
+  env?: LockEnv
+): LiveLock {
+  return operatorBoundary('LIVE_LOCK_UNREADABLE', () =>
+    takeRunLock(request, env ?? defaultLockEnv())
+  )
+}
+
+function takeRunLock(
+  request: Parameters<typeof acquireLiveLock>[0],
+  env: LockEnv
 ): LiveLock {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(request.deployment)) {
-    refuse('LIVE_LOCK_UNREADABLE', 'The deployment name is not valid.')
+    refuse(
+      'LIVE_LOCK_UNREADABLE',
+      'The deployment name is not valid.',
+      maskedField('deployment', request.deployment)
+    )
   }
   ensureDir(env.dir)
   const file = path.join(env.dir, `live-${request.deployment}.lock`)
@@ -242,11 +259,12 @@ export function acquireLiveLock(
     return {
       holder,
       replaced,
-      release: () => {
-        if (readHolder(file)?.nonce === holder.nonce) {
-          fs.rmSync(file, { force: true })
-        }
-      },
+      release: () =>
+        operatorBoundary('LIVE_LOCK_UNREADABLE', () => {
+          if (readHolder(file)?.nonce === holder.nonce) {
+            fs.rmSync(file, { force: true })
+          }
+        }),
     }
   } finally {
     fs.rmSync(draft, { force: true })
@@ -267,7 +285,8 @@ function take(
   if (!current) {
     refuse(
       'LIVE_LOCK_UNREADABLE',
-      `The lock ${file} cannot be read. If no live run is going on, remove it by hand.`
+      'The lock cannot be read. If no live run is going on, remove it by hand.',
+      maskedField('path', file)
     )
   }
   judgeStale(current, file, request, env)
@@ -279,8 +298,9 @@ function take(
     refuse(
       'LIVE_LOCK_BUSY',
       other && other.host === env.host && !env.isAlive(other.pid)
-        ? `A takeover of ${request.deployment} by pid ${other.pid} stopped part-way. Check that no live run is going on, then remove ${takeover} by hand.`
-        : `Another run is taking over the lock for ${request.deployment}${other ? ` (${describeHolder(other)})` : ''}. Run again. If this repeats and no live run is going, remove ${takeover} by hand.`
+        ? 'A takeover stopped part-way. Check that no live run is going on before removing it.'
+        : 'Another run is taking over the lock. If this repeats, check that no live run is going on before removing the takeover lock.',
+      maskedField('path', takeover)
     )
   }
   try {
@@ -289,14 +309,16 @@ function take(
     if (readHolder(file)?.nonce !== current.nonce) {
       refuse(
         'LIVE_LOCK_BUSY',
-        `The lock for ${request.deployment} changed while it was checked. Run again.`
+        'The lock changed while it was checked. Run again.',
+        maskedField('path', file)
       )
     }
     fs.rmSync(file, { force: true })
     if (!linkIfFree(draft, file)) {
       refuse(
         'LIVE_LOCK_BUSY',
-        `Another run took the lock for ${request.deployment} first. Run again.`
+        'Another run took the lock first. Run again.',
+        maskedField('path', file)
       )
     }
     return current
@@ -318,32 +340,37 @@ function judgeStale(
   if (sameHost && env.isAlive(current.pid)) {
     refuse(
       'LIVE_LOCK_BUSY',
-      `Another live run holds ${request.deployment}: ${describeHolder(current)}. Wait for it to end. If pid ${current.pid} is not a live-window or live-read run (\`ps -p ${current.pid} -o command\`), remove ${file} by hand.`
+      'Another live run holds the lock. Wait for it to end.',
+      maskedField('path', file)
     )
   }
   if (!sameHost && !request.takeOver) {
     refuse(
       'LIVE_LOCK_BUSY',
-      `A live run on another host holds ${request.deployment}: ${describeHolder(current)}. This host cannot see that process. If you are sure it has ended, run again with ${TAKE_OVER_LOCK_FLAG}.`
+      `A live run on another host holds the lock. If it has ended, run again with ${TAKE_OVER_LOCK_FLAG}.`,
+      maskedField('path', file)
     )
   }
   if (!sameHost && env.isAlive(current.pid)) {
     refuse(
       'LIVE_LOCK_BUSY',
-      `The lock names host ${current.host}, but a process with id ${current.pid} runs on this host: it may be this machine under another name. Check \`ps -p ${current.pid} -o command\`; remove ${file} by hand if it is not a live run.`
+      'A process matching the lock runs on this host. Check before removing the lock.',
+      maskedField('path', file)
     )
   }
   const children = env.liveChildren()
   if (children === null) {
     refuse(
       'LIVE_LOCK_BUSY',
-      `The lock for ${request.deployment} looks stale (${describeHolder(current)}), but the running processes cannot be read, so it is not taken over.`
+      'The lock looks stale, but the running processes cannot be read.',
+      maskedField('path', file)
     )
   }
   if (children.length > 0) {
     refuse(
       'LIVE_LOCK_BUSY',
-      `The lock for ${request.deployment} looks stale (${describeHolder(current)}), but a Convex CLI from a live run is still running here: pid ${children.join(', ')}. Wait for it to end.`
+      'The lock looks stale, but a Convex CLI from a live run is still running here. Wait for it to end.',
+      maskedField('path', file)
     )
   }
 }

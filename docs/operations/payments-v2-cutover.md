@@ -732,9 +732,12 @@ development deploy key for that deployment. Mainnet is refused as always.
    to a new file. The same variable can retain detailed results for other function
    calls, such as configuration reads and backfill progress. Use an absolute path
    outside all Git checkouts, with no symlinks and a directory you own with mode
-   `0700`. The destination will be created with mode `0600`. The terminal and
-   window log show the reviewed summary and file metadata. Read the private file
-   for the underlying result.
+   `0700`. Both tools use system Python 3 for descriptor-relative filesystem
+   operations. They stage each artifact in a private directory, then link the
+   finished file into place with mode `0600` without replacing an existing name.
+   The terminal and log show file metadata and whether the deployment was
+   locally approved or verified by a dry run. An environment setting shows
+   its name, value class and length.
 
    The Convex child runs with stdin closed. Deploys that require confirmation
    for large-index deletion, large-index backfill, or discarding staged schema
@@ -743,9 +746,8 @@ development deploy key for that deployment. Mainnet is refused as always.
    confirmation override.
 
    Child commands have a four-hour limit and report `CHILD_TIMEOUT` if it
-   expires. That result describes the local process. If a deploy timed out,
-   check the deployment state before considering a retry because the server
-   can have accepted work before the child exited.
+   expires. The server can have accepted work from any mutating command before
+   the local process exited. Check the deployment state before retrying.
 
    | Runbook command                                      | Window operation                                                                                |
    | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -1661,7 +1663,8 @@ behind retention"). Keep the file outside the repository. Send it in pages
 of 100 events (`.[100:200]` for the second page, and so on):
 
 ```bash
-bun scripts/live-window.ts run convex-run chain/indexer:ingestBackfill "$(jq -c '{events: .[0:100]}' <events>.json)"
+QUILLTIP_LIVE_OUTPUT=/absolute/private/backfill-0001.json \
+  bun scripts/live-window.ts run convex-run chain/indexer:ingestBackfill "$(jq -c '{events: .[0:100]}' <events>.json)"
 ```
 
 Stored events are skipped, so a page sent twice changes nothing. If the
@@ -1907,9 +1910,10 @@ command line of the run (never exported or in a file). It accepts only
 that answer, so it cannot apply. An apply is a window operation: a new
 window approval (section 5.0.3), then
 `QUILLTIP_LIVE_OUTPUT=/absolute/private/reconcile-apply.json bun scripts/live-window.ts run convex-run chain/tabReconcile:runApply '{"reader":"G…","note":"<ticket or reason>"}'`.
-It goes on by itself through the scheduler until the read is done, so a
-`continuing` answer is expected: do not run the step again. Keep the window
-open until the result shows. That is the answer itself when it is not
+The private file contains stdout from the first call. The apply goes on by
+itself through the scheduler until the read is done, so a `continuing` answer
+is expected: do not run the step again. Keep the window open until the
+result shows. That is the answer itself when it is not
 `continuing`, else the `tabReconcile.run result` line in the function logs.
 Before closing the window, check the scheduled functions and cancel a
 pending `runApply` you do not mean to leave running. The chain is bounded by

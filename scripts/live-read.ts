@@ -47,9 +47,12 @@ import { prepareWindowBuild, type WindowBuild } from './lib/live-window-build'
 import { NetworkGuardError } from './lib/network-guard'
 import {
   captureConvex,
+  operatorBoundary,
+  operatorError,
   operatorRefusal,
   reportConvex,
   reportOperatorRefusal,
+  reportUnexpectedOperatorFailure,
   summarizeConvex,
   type CapturedCommand,
 } from './lib/live-operator-output'
@@ -57,6 +60,7 @@ import {
   LIVE_PRIVATE_OUTPUT_ENV,
   privateFunctionDestination,
   runWithPrivateResult,
+  samePrivateDestination,
 } from './lib/live-private-output'
 
 type EnvLike = Record<string, string | undefined>
@@ -211,8 +215,14 @@ function decide(
 export function runLiveReadCli(
   argv: string[],
   env: EnvLike = process.env,
-  deps: LiveReadDeps = defaultDeps(env)
+  deps?: LiveReadDeps
 ): number {
+  return operatorBoundary('LIVE_READ_OPERATION', () =>
+    executeRead(argv, env, deps ?? defaultDeps(env))
+  )
+}
+
+function executeRead(argv: string[], env: EnvLike, deps: LiveReadDeps): number {
   const [command, ...rest] = argv
   // `run --take-over-lock …`: take over a lock held from another host.
   const takeOver = command === 'run' && rest[0] === TAKE_OVER_LOCK_FLAG
@@ -323,7 +333,7 @@ export function runLiveReadCli(
       again.decision.request?.argsJson !== request.argsJson
     ) {
       const refusal = reportOperatorRefusal(
-        new NetworkGuardError('read-only recheck', [
+        operatorError([
           operatorRefusal(
             'LIVE_READ_CHECKOUT',
             'The checked release changed during the build.'
@@ -344,8 +354,9 @@ export function runLiveReadCli(
     }
     let run: ReturnType<typeof runWithPrivateResult>
     try {
-      run = runWithPrivateResult(again.destination, () =>
-        deps.spawn(request.convexArgs)
+      run = runWithPrivateResult(
+        samePrivateDestination(result.destination, again.destination),
+        () => deps.spawn(request.convexArgs)
       )
     } catch (error) {
       if (!(error instanceof NetworkGuardError)) throw error
@@ -371,6 +382,7 @@ export function runLiveReadCli(
         event: 'finished',
         ...decisionFields(decision),
         ...summary,
+        deploymentVerification: 'locally-approved',
         ...(run.artifact ? { artifact: run.artifact } : {}),
         ...refusal,
       },
@@ -380,17 +392,22 @@ export function runLiveReadCli(
       ? 1
       : (run.command.status ?? 1)
   } finally {
-    deps.close()
-    lock.release()
+    try {
+      deps.close()
+    } finally {
+      lock.release()
+    }
   }
 }
 
-const scriptPath = process.argv[1] ? path.resolve(process.argv[1]) : ''
-if (scriptPath === fileURLToPath(import.meta.url)) {
+function main() {
   try {
+    const scriptPath = process.argv[1] ? path.resolve(process.argv[1]) : ''
+    if (scriptPath !== fileURLToPath(import.meta.url)) return
     process.exitCode = runLiveReadCli(process.argv.slice(2))
   } catch {
-    console.error('Read-only operation failed unexpectedly.')
+    reportUnexpectedOperatorFailure()
     process.exitCode = 1
   }
 }
+main()

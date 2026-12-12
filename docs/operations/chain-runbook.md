@@ -464,6 +464,9 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    - A `continuing` answer is expected for a large reader. Do not run the
      step again: a second chain for the same reader is safe but reads
      everything again.
+   - The private result file holds stdout from the first call. Later
+     scheduled results and errors can include a reader address and stay
+     in the hosted Convex function logs.
    - Keep the window open until the result shows: the answer itself when it
      is not `continuing`, else the `tabReconcile.run result` line in the
      function logs.
