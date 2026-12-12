@@ -5,6 +5,7 @@ import { getFunctionName } from 'convex/server'
 import { fakePayments } from '../../lib/payments/fake'
 import { money } from '../../lib/payments/money'
 import { liveSource } from '../../lib/pocket/liveSource'
+import { usePocketWithdrawal } from '../../lib/pocket/withdrawalSource'
 import type {
   WithdrawalJob,
   WithdrawalStatus,
@@ -44,9 +45,9 @@ const ready: WithdrawalStatus = {
 }
 
 function readPocket() {
-  let withdrawal: ReturnType<typeof liveSource.useWithdraw> = null
+  let withdrawal: ReturnType<typeof usePocketWithdrawal> = null
   function Read() {
-    withdrawal = liveSource.useWithdraw(liveEarnings())
+    withdrawal = usePocketWithdrawal(liveSource, liveEarnings())
     return null
   }
   renderToString(createElement(Read))

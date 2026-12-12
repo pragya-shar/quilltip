@@ -26,6 +26,10 @@ function status(
 }
 
 describe('the withdrawal view', () => {
+  it('says Loading on the first read and Checking only after a status answers', () => {
+    expect(withdrawalView(undefined).message).toBe('Loading withdrawal…')
+    expect(withdrawalView(status('checking')).message).toBe('Checking…')
+  })
   it.each([
     [
       'off',
@@ -81,7 +85,7 @@ describe('the withdrawal view', () => {
       action: null,
     }
     expect(withdrawalView(status('checking'), true)).toEqual(view)
-    expect(withdrawalView({ state: 'reply_unknown', jobId: null })).toEqual(
+    expect(withdrawalView({ state: 'still_checking', jobId: null })).toEqual(
       view
     )
   })

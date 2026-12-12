@@ -38,17 +38,17 @@ export function withdrawalFixture(
   })
   const off = state('off', { address: null, amountBaseUnits: null })
   const ready = state('ready', { canRequest: true })
-  const failed = state('not_sent', { jobId, canRequest: true })
   const initial: Record<string, WithdrawalStatus> = {
     off,
     'off-no-wallet': off,
-    allowance: state('not_eligible'),
+    allowance: { ...off, address, reason: 'allowance_unavailable' },
+    ineligible: state('not_eligible'),
     passkey: state('not_eligible', { address: passkeyAddress }),
     'wallet-loading': state('not_eligible', { address: null }),
     'nothing-ready': state('nothing_ready', { amountBaseUnits: '0' }),
     ready,
     refill: ready,
-    lost: ready,
+    'slow-reply': ready,
     reopen: ready,
     mismatch: ready,
     long: {
@@ -58,11 +58,10 @@ export function withdrawalFixture(
     'request-fails': ready,
     sending: state('sending', { jobId }),
     checking: state('checking', { jobId }),
-    received: state('received', { jobId }),
-    'claimed-elsewhere': state('claimed_elsewhere', { jobId }),
-    unconfirmed: state('unconfirmed', { jobId }),
-    failed,
-    'failed-no-retry': { ...failed, canRequest: false },
+    received: ready,
+    'claimed-elsewhere': ready,
+    unconfirmed: ready,
+    'failed-no-retry': ready,
   }
   let latest = initial[mode] ?? off
   const jobs = new Map<WithdrawalJob, WithdrawalStatus>()
@@ -71,10 +70,13 @@ export function withdrawalFixture(
 
   function publish(next: WithdrawalStatus) {
     if (next.jobId) jobs.set(next.jobId, next)
-    latest =
-      mode === 'refill' && next.state === 'received'
-        ? { ...ready, amountBaseUnits: '10000000' }
-        : next
+    if (next.state === 'sending' || next.state === 'checking') latest = next
+    else if (next.state === 'received' || next.state === 'claimed_elsewhere') {
+      latest =
+        mode === 'refill'
+          ? { ...ready, amountBaseUnits: '10000000' }
+          : state('nothing_ready', { amountBaseUnits: '0' })
+    } else latest = ready
     listeners.forEach((listener) => listener())
   }
 
@@ -90,25 +92,27 @@ export function withdrawalFixture(
     if (expectedAddress !== address) throw new Error('Wallet changed')
     const id = `fixture-withdrawal-${requests}` as WithdrawalJob
     const sending = state('sending', { jobId: id })
-    const delay = mode === 'reopen' ? 10_000 : mode === 'lost' ? 2500 : 0
-    window.setTimeout(
-      () => publish(state('checking', { jobId: id })),
-      delay + 650
-    )
-    window.setTimeout(
-      () =>
-        publish(
-          mode === 'request-fails'
-            ? { ...failed, jobId: id }
+    const delay =
+      mode === 'slow-reply' ? 30_000 : mode === 'reopen' ? 11_000 : 0
+    const terminal =
+      mode === 'request-fails' || mode === 'failed-no-retry'
+        ? state('not_sent', { jobId: id, canRequest: mode === 'request-fails' })
+        : mode === 'claimed-elsewhere'
+          ? state('claimed_elsewhere', { jobId: id })
+          : mode === 'unconfirmed'
+            ? state('unconfirmed', { jobId: id })
             : state('received', {
                 jobId: id,
                 ...(mode === 'mismatch' ? { amountBaseUnits: '10000000' } : {}),
               })
-        ),
-      delay + 1500
-    )
-    if (mode === 'lost') throw new Error('No reply')
     publish(sending)
+    window.setTimeout(
+      () => publish(state('checking', { jobId: id })),
+      delay + 650
+    )
+    window.setTimeout(() => publish(terminal), delay + 1500)
+    if (mode === 'slow-reply')
+      await new Promise((resolve) => window.setTimeout(resolve, delay))
     return sending
   }
 
@@ -116,7 +120,6 @@ export function withdrawalFixture(
     return useWithdrawal(store, {
       useStatus,
       request,
-      refresh: async () => (mode === 'lost' ? undefined : latest),
       walletAddress:
         mode === 'wallet-loading'
           ? undefined
