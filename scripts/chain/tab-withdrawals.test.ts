@@ -27,8 +27,8 @@ import { ingestEvents } from '../../convex/lib/chain/indexerStore'
 import { withdrawalWorker } from '../../convex/lib/chain/withdrawalWorker'
 import {
   createBackendRpcClient,
+  parseGetTransaction,
   type GetHealthResult,
-  type GetTransactionResult,
 } from '../../convex/lib/chain/rpc'
 import schema from '../../convex/schema'
 import { rpcEventId } from './coreEvents'
@@ -54,19 +54,24 @@ function topic(value: string, type: 'symbol' | 'address') {
   return nativeToScVal(value, { type })
 }
 
-function claimEvent(amount: bigint, address = AUTHOR) {
+function claimEvent(amount: bigint, address = AUTHOR, name = 'claimed') {
   const data = xdr.ScVal.scvMap([
     new xdr.ScMapEntry({
       key: topic('amount', 'symbol'),
       val: nativeToScVal(amount, { type: 'i128' }),
     }),
   ])
-  const topics = [topic('claimed', 'symbol'), topic(address, 'address')]
+  const topics = [topic(name, 'symbol'), topic(address, 'address')]
   return { data, topics }
 }
 
-function claimEventXdr(amount: bigint, address = AUTHOR, contract = TAB) {
-  const { data, topics } = claimEvent(amount, address)
+function claimEventXdr(
+  amount: bigint,
+  address = AUTHOR,
+  contract = TAB,
+  name = 'claimed'
+) {
+  const { data, topics } = claimEvent(amount, address, name)
   return new xdr.ContractEvent({
     ext: xdr.ExtensionPoint.v0(),
     contractId: new xdr.ContractId(StrKey.decodeContract(contract)),
@@ -273,7 +278,7 @@ function fakeRpc(t: T) {
   const available: string[] = []
   const sends: Tx[] = []
   const settlementSends: Tx[] = []
-  const proofs = new Map<string, GetTransactionResult>()
+  const proofs = new Map<string, Record<string, unknown>>()
   const window = () => ({
     latestLedger: ledger,
     latestLedgerCloseTime: closeTime,
@@ -281,7 +286,7 @@ function fakeRpc(t: T) {
     oldestLedgerCloseTime: closeTime - 500,
   })
   let laggedWindow: ReturnType<typeof window> | undefined
-  const missing = (txHash: string): GetTransactionResult => ({
+  const missing = (txHash: string) => ({
     ...(laggedWindow ?? window()),
     status: 'NOT_FOUND',
     txHash,
@@ -289,7 +294,7 @@ function fakeRpc(t: T) {
     createdAt: null,
     applicationOrder: null,
     feeBump: false,
-    contractEventsXdr: [],
+    events: { contractEventsXdr: [] },
     resultXdr: null,
   })
   vi.mocked(createBackendRpcClient).mockReturnValue({
@@ -301,9 +306,13 @@ function fakeRpc(t: T) {
       }
       return onHealth ? onHealth(health) : health
     },
-    getTransaction: async (hash) => {
+    getTransaction: async (hash, options) => {
       onLookup?.()
-      return proofs.get(hash) ?? missing(hash)
+      return parseGetTransaction(
+        hash,
+        proofs.get(hash) ?? missing(hash),
+        options
+      )
     },
   } as ReturnType<typeof createBackendRpcClient>)
 
@@ -451,6 +460,9 @@ function fakeRpc(t: T) {
       ledger += 20
       closeTime += 100
     },
+    overrideProof: (hash: string, fields: Record<string, unknown>) => {
+      proofs.set(hash, { ...proofs.get(hash), ...fields })
+    },
     finish: (hash: string, mode: FinishMode, events?: string[][]) => {
       ledger++
       closeTime += 5
@@ -460,8 +472,11 @@ function fakeRpc(t: T) {
         ...missing(hash),
         status,
         ledger,
-        contractEventsXdr:
-          events ?? (mode === 'paid' ? [[claimEventXdr(amount)]] : []),
+        createdAt: closeTime,
+        events: {
+          contractEventsXdr:
+            events ?? (mode === 'paid' ? [[claimEventXdr(amount)]] : []),
+        },
       })
       if (mode === 'paid') credit = BigInt(0)
       return { amount, ledger }
@@ -985,6 +1000,7 @@ describe('server withdrawals', () => {
     ['zero amount', claimEventXdr(BigInt(0))],
     ['another recipient', claimEventXdr(AMOUNT, OTHER_AUTHOR)],
     ['another contract', claimEventXdr(AMOUNT, AUTHOR, OTHER_CONTRACT)],
+    ['another event name', claimEventXdr(AMOUNT, AUTHOR, TAB, 'settled')],
   ])(
     'finishes as claimed elsewhere when a success event names %s',
     async (_name, event) => {
@@ -997,6 +1013,124 @@ describe('server withdrawals', () => {
       expect((await f.status(tap.jobId)).state).toBe('claimed_elsewhere')
     }
   )
+
+  it('finds a matching payout after unrelated events in earlier operation groups', async () => {
+    const f = await fixture()
+    const rpc = fakeRpc(f.t)
+    const tap = await f.request()
+    await f.run()
+    rpc.finish(rpc.sends[0]!.hash, 'paid', [
+      [claimEventXdr(AMOUNT, AUTHOR, TAB, 'settled')],
+      [],
+      [claimEventXdr(AMOUNT)],
+    ])
+    await f.run()
+    expect((await f.status(tap.jobId)).state).toBe('checking')
+    const released = await f.t.run((ctx) => ctx.db.get(tap.jobId!))
+    expect(released).toMatchObject({
+      state: 'awaiting_index',
+      active: false,
+      sequenceOpen: false,
+    })
+  })
+
+  it.each([
+    ['the events field is absent', undefined],
+    ['the event list is absent', {}],
+    ['the event object is malformed', null],
+    ['the group list is malformed', { contractEventsXdr: {} }],
+    ['a group is malformed', { contractEventsXdr: [null] }],
+    ['an entry is not a string', { contractEventsXdr: [[17]] }],
+    ['an entry is corrupt XDR', { contractEventsXdr: [['AA==']] }],
+    [
+      'a corrupt entry follows a payout',
+      { contractEventsXdr: [[claimEventXdr(AMOUNT)], ['AA==']] },
+    ],
+  ])(
+    'releases a successful transaction as unconfirmed when %s',
+    async (_name, events) => {
+      const f = await fixture()
+      const rpc = fakeRpc(f.t)
+      const tap = await f.request()
+      const jobId = tap.jobId!
+      await f.run()
+      const { hash } = rpc.sends[0]!
+      const { ledger, amount } = rpc.finish(hash, 'paid')
+      rpc.overrideProof(hash, { events })
+      await f.run()
+      expect(await f.status(jobId)).toMatchObject({
+        state: 'unconfirmed',
+        reason: 'transaction_events_unavailable',
+      })
+      expect(await f.t.run((ctx) => ctx.db.get(jobId))).toMatchObject({
+        active: false,
+        sequenceOpen: false,
+      })
+      expect(rpc.sends.length).toBe(1)
+      await indexClaim(f.t, hash, amount, ledger)
+      expect(await f.status(jobId)).toMatchObject({
+        state: 'received',
+        amountBaseUnits: amount.toString(),
+      })
+    }
+  )
+
+  it('still rejects malformed event data on a strict transaction read', () => {
+    expect(() =>
+      parseGetTransaction(OUTSIDE, {
+        status: 'SUCCESS',
+        latestLedger: LEDGER,
+        ledger: LEDGER,
+        createdAt: NOW / 1000,
+        events: { contractEventsXdr: [null] },
+      })
+    ).toThrow('not a string list')
+  })
+
+  it('keeps a proven failure when its event list is malformed', async () => {
+    const f = await fixture()
+    const rpc = fakeRpc(f.t)
+    const tap = await f.request()
+    const jobId = tap.jobId!
+    await f.run()
+    const { hash } = rpc.sends[0]!
+    rpc.finish(hash, 'failed')
+    rpc.overrideProof(hash, { events: { contractEventsXdr: [null] } })
+    await f.run()
+    expect(await f.status(jobId)).toMatchObject({
+      state: 'not_sent',
+      reason: 'transaction_failed',
+    })
+    expect(await f.t.run((ctx) => ctx.db.get(jobId))).toMatchObject({
+      active: false,
+      sequenceOpen: false,
+    })
+  })
+
+  it('does not release the source on a verdict for a different transaction', async () => {
+    const f = await fixture()
+    const rpc = fakeRpc(f.t)
+    const tap = await f.request()
+    const jobId = tap.jobId!
+    await f.run()
+    const { hash } = rpc.sends[0]!
+    rpc.finish(hash, 'paid')
+    rpc.overrideProof(hash, { txHash: OUTSIDE })
+    await f.run()
+    expect(await f.t.run((ctx) => ctx.db.get(jobId))).toMatchObject({
+      state: 'prepared',
+      active: true,
+      sequenceOpen: true,
+    })
+    expect(rpc.sends.length).toBe(1)
+    rpc.overrideProof(hash, { txHash: hash })
+    await f.run()
+    expect(await f.t.run((ctx) => ctx.db.get(jobId))).toMatchObject({
+      state: 'awaiting_index',
+      active: false,
+      sequenceOpen: false,
+    })
+  })
 
   it('classifies an indexed outside claim before authorizing a withdrawal', async () => {
     const f = await fixture()
