@@ -950,6 +950,22 @@ describe('the password', () => {
     expect(paths()).toEqual(['route', 'confirm:confirmPassword', 'route'])
   })
 
+  it('a passkey added elsewhere before the challenge: said so, and nothing opens', async () => {
+    let n = 0
+    server.route = () =>
+      ++n === 1
+        ? { ok: false, code: 'SIGN_IN_AGAIN' }
+        : { ok: false, code: 'PASSKEY_EXISTS' }
+    const flow = makeFlow()
+    flow.start()
+    await settle()
+    flow.confirm(field)
+    await settle()
+    expect(flow.state()).toEqual({ step: 'has-passkey' })
+    expect(startRegistration).not.toHaveBeenCalled()
+    expectNoPassword(flow)
+  })
+
   const endings: [string, (flow: AddFlow) => Promise<void>][] = [
     [
       'saved',

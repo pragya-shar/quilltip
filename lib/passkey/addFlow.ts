@@ -448,7 +448,9 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
         if (!alive(me)) return
         const moved = broken()
         if (moved) return stop(moved)
-        stop(allowedCode(serverCode(error)))
+        const code = serverCode(error)
+        if (code === 'PASSKEY_EXISTS') return over({ step: 'has-passkey' })
+        stop(allowedCode(code))
       }
     )
   }
