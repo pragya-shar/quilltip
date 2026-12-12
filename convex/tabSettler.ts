@@ -145,6 +145,7 @@ export const settleDue = internalAction({
   args: {
     requested: v.optional(v.boolean()),
     followUp: v.optional(v.number()),
+    withdrawalWake: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const config = settlerConfig()
@@ -202,7 +203,10 @@ export const settleDue = internalAction({
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       due: runDueRule(requested),
       // The fallback run, while settlement is not held.
-      returnParked: !requested && settleAfterAcceptMs() !== null,
+      returnParked:
+        !requested &&
+        args.withdrawalWake !== true &&
+        settleAfterAcceptMs() !== null,
     })
     // The run has ended and released its lease. A full batch that left
     // pairs due starts the next run at once; a requested run that met

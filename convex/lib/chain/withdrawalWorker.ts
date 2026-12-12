@@ -11,6 +11,7 @@ import {
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import type { WithdrawalChange } from '../../schema/tabWithdrawals'
+import { decodeContractEventXdr } from './events'
 import type { GetTransactionResult, RpcClient } from './rpc'
 import type { SettlementSubmitter } from './settler'
 import { BALANCE_ALERT_STROOPS } from './settler'
@@ -53,6 +54,27 @@ function funded(balance: bigint | null): boolean {
     balance !== null &&
     balance >= BALANCE_ALERT_STROOPS + CLAIM_ENVELOPE_CEILING
   )
+}
+
+function hasClaimedPayout(
+  proof: GetTransactionResult,
+  job: Withdrawal
+): boolean {
+  return proof.contractEventsXdr.flat().some((encoded) => {
+    try {
+      const event = decodeContractEventXdr(encoded)
+      const amount = (event.data as { amount?: unknown } | null)?.amount
+      return (
+        event.contractId === job.tabContractId &&
+        event.name === 'claimed' &&
+        event.topics[1] === job.address &&
+        typeof amount === 'bigint' &&
+        amount > ZERO
+      )
+    } catch {
+      return false
+    }
+  })
 }
 
 export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
@@ -211,7 +233,12 @@ export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
     if (proof && proof.status !== 'NOT_FOUND' && proof.ledger !== null) {
       const released = await advance(job._id, {
         kind: 'complete',
-        success: proof.status === 'SUCCESS',
+        outcome:
+          proof.status === 'FAILED'
+            ? 'failed'
+            : hasClaimedPayout(proof, job)
+              ? 'paid'
+              : 'empty',
       })
       return !released
     }

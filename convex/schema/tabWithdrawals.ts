@@ -24,7 +24,14 @@ export const withdrawalChange = v.union(
   v.object({ kind: v.literal('authorize'), ledgerCloseTime: v.number() }),
   v.object({ kind: v.literal('stop'), reason: v.string() }),
   v.object({ kind: v.literal('empty'), ledger: v.number() }),
-  v.object({ kind: v.literal('complete'), success: v.boolean() }),
+  v.object({
+    kind: v.literal('complete'),
+    outcome: v.union(
+      v.literal('paid'),
+      v.literal('empty'),
+      v.literal('failed')
+    ),
+  }),
   v.object({ kind: v.literal('expire'), absenceProven: v.boolean() })
 )
 
@@ -54,7 +61,6 @@ export const withdrawalTables = {
     updatedAt: v.number(),
   })
     .index('by_user_active', ['userId', 'active'])
-    .index('by_user', ['userId'])
     .index('by_state_updated', ['state', 'updatedAt'])
     .index('by_source_open', ['network', 'source', 'sequenceOpen'])
     .index('by_contract_tx', ['chainEpoch', 'tabContractId', 'txHash']),
