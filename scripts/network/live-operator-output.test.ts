@@ -55,7 +55,10 @@ it('closes stdin and sets a wall-clock limit for a captured deploy', async () =>
     expect(spawn).toHaveBeenCalledWith(
       '/usr/bin/true',
       ['deploy'],
-      expect.objectContaining({ stdio: ['ignore', 'pipe', 'pipe'] })
+      expect.objectContaining({
+        detached: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
     )
     expect(timer).toHaveBeenCalledWith(expect.any(Function), 4 * 60 * 60 * 1000)
   } finally {
@@ -520,7 +523,9 @@ const childSource = [
   "const [ready, staged] = process.argv.slice(1);",
   "if (staged) fs.writeFileSync(staged, 'private partial file');",
   "process.stderr.write('private child diagnostic');",
-  "fs.writeFileSync(ready, String(process.pid));",
+  "const descendant = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 12000)'], { stdio: 'inherit', env: {} });",
+  "fs.writeFileSync(ready + '.tmp', JSON.stringify([process.pid, descendant.pid]));",
+  "fs.renameSync(ready + '.tmp', ready);",
   "setTimeout(() => {}, 12000);",
 ].join(' ')
 const deps = {
@@ -572,7 +577,7 @@ it.each([
       wrapper.once('error', reject)
       wrapper.once('close', resolve)
     })
-    let childPid: number | undefined
+    let childPids: number[] = []
     try {
       for (
         let n = 0;
@@ -581,7 +586,9 @@ it.each([
       )
         await delay(20)
       expect(fs.existsSync(ready)).toBe(true)
-      childPid = Number(fs.readFileSync(ready, 'utf8'))
+      childPids = JSON.parse(fs.readFileSync(ready, 'utf8')) as number[]
+      expect(childPids).toHaveLength(2)
+      const [childPid] = childPids
       expect(childPid).toBeGreaterThan(0)
       expect(
         fs.readdirSync(dir).some((name) => name.startsWith('.quilltip-output-'))
@@ -605,9 +612,9 @@ it.each([
     } finally {
       if (wrapper.exitCode === null && wrapper.signalCode === null)
         wrapper.kill('SIGKILL')
-      if (childPid) {
+      for (const pid of childPids) {
         try {
-          process.kill(childPid, 'SIGKILL')
+          process.kill(pid, 'SIGKILL')
         } catch {
           /* Already stopped. */
         }

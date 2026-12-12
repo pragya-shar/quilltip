@@ -299,13 +299,21 @@ export function captureOperatorChild(
   const child = spawn(command.file, command.args, {
     cwd: command.cwd,
     env: command.env as NodeJS.ProcessEnv,
+    detached: true,
     stdio: ['ignore', 'pipe', 'pipe', ...descriptors],
   })
   return new Promise<CapturedCommand>((resolve) => {
     let timedOut = false
     let captureFailed = false
     const stop = () => {
-      child.kill('SIGKILL')
+      if (child.pid === undefined) return
+      // The child starts in its own process group. Its descendants can
+      // otherwise keep the output pipes open after the child exits.
+      try {
+        process.kill(-child.pid, 'SIGKILL')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+      }
     }
     const fail = () => {
       if (captureFailed) return
