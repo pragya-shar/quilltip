@@ -718,7 +718,7 @@ describe('a retired page, for both creating kinds', () => {
       await c.prepare()
       expect(c.hasFresh()).toBe(true)
       retired = true
-      // The held challenge no longer reads fresh: a screen asks again.
+      // The held challenge is no longer fresh: a screen asks again.
       expect(c.hasFresh()).toBe(false)
       expect(await c.run()).toEqual({
         ok: false,

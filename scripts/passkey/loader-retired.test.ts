@@ -1,6 +1,6 @@
 /**
- * A loader that read ready before the page was retired (lib/passkey/
- * loader.ts with the real ceremony): it reads `retired` once its renewal
+ * A loader that showed ready before the page was retired (lib/passkey/
+ * loader.ts with the real ceremony): it shows `retired` once its renewal
  * is refused or the page is shown again, with no tap, and asks for no
  * challenge.
  */
@@ -76,7 +76,7 @@ function loaderWith(retired: () => boolean) {
 const tick = () => new Promise((r) => setTimeout(r, 0))
 
 describe('a ready loader on a page that is then retired', () => {
-  it('reads retired when its renewal is refused, with no tap', async () => {
+  it('shows retired when its renewal is refused, with no tap', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     let retired = false
     const { loader, stop } = loaderWith(() => retired)
@@ -93,7 +93,7 @@ describe('a ready loader on a page that is then retired', () => {
     stop()
   })
 
-  it('reads retired when the page is shown again, with no tap', async () => {
+  it('shows retired when the page is shown again, with no tap', async () => {
     let retired = false
     const { loader, doc, stop } = loaderWith(() => retired)
     await tick()

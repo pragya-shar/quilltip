@@ -1,10 +1,10 @@
 /**
  * Adding a first passkey (lib/passkey/addFlow.ts), with no UI: every
- * request carries the checked token of the session that started, each step
+ * request carries the checked token of the sign-in that started, each step
  * stops when the page moved on, an unknown outcome stays unknown, at most
  * one resend, the pending note, and the password kept nowhere after an
  * ending. The real HTTP client talks to a fake server; the real account
- * check (lib/auth/accountMove.ts) reads a fake storage.
+ * check (lib/auth/accountMove.ts) uses a fake storage.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -52,8 +52,8 @@ const b64 = (o: unknown) =>
     .replace(/\//g, '_')
     .replace(/=+$/, '')
 let serial = 0
-const token = (user: string, session: string) =>
-  `${b64({ alg: 'RS256' })}.${b64({ sub: `${user}|${session}`, n: ++serial })}.sig`
+const token = (user: string, id: string) =>
+  `${b64({ alg: 'RS256' })}.${b64({ sub: `${user}|${id}`, n: ++serial })}.sig`
 
 function memory() {
   const map = new Map<string, string>()
@@ -247,6 +247,14 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+/** The page signed in as another account from the start. */
+function asAccount(user: string) {
+  tok = token(user, 's1')
+  gate.bound = user
+  gate.handed = tok
+  local.map.set(TOKEN_KEY, tok)
+}
+
 /** Start, confirm, and stop at "Create passkey" with a challenge held. */
 async function toCreate(flow = makeFlow()) {
   flow.start()
@@ -294,7 +302,7 @@ function expectNoPassword(flow: AddFlow) {
 const noteOf = (account: string) => tab.map.get(`${ADD_NOTE_KEY}:${account}`)
 
 describe('the bearer', () => {
-  it('every request carries the checked token of the session that started, over HTTP', async () => {
+  it('every request carries the checked token of the sign-in that started, over HTTP', async () => {
     const flow = await toCreate()
     expect(flow.create()).toBe(true)
     await settle()
@@ -341,7 +349,7 @@ describe('the bearer', () => {
     expectNoPassword(flow)
   })
 
-  it('a refresh of the same session passes, and its newer token is the bearer', async () => {
+  it('a refresh of the same sign-in passes, and its newer token is the bearer', async () => {
     const flow = makeFlow()
     flow.start()
     await settle()
@@ -360,7 +368,7 @@ describe('the bearer', () => {
     ])
   })
 
-  it('a token of another session of the same account is never the bearer', async () => {
+  it('a token of another sign-in of the same account is never the bearer', async () => {
     const flow = makeFlow()
     flow.start()
     await settle()
@@ -375,7 +383,7 @@ describe('the bearer', () => {
     })
   })
 
-  it('a session change seen in storage before its event sends nothing', async () => {
+  it('a sign-in change seen in storage before its event sends nothing', async () => {
     const flow = makeFlow()
     flow.start()
     await settle()
@@ -386,7 +394,7 @@ describe('the bearer', () => {
     expect(flow.state()).toMatchObject({ notice: { code: 'SESSION_CHANGED' } })
   })
 
-  it('a session change while a request waits: nothing is sent after its answer', async () => {
+  it('a sign-in change while a request waits: nothing is sent after its answer', async () => {
     const held = deferred<Answer>()
     server.confirm = () => held.promise
     const flow = makeFlow()
@@ -403,7 +411,7 @@ describe('the bearer', () => {
     expectNoPassword(flow)
   })
 
-  it('a session change while the system sheet is open: its answer is not sent', async () => {
+  it('a sign-in change while the system sheet is open: its answer is not sent', async () => {
     const sheet = deferred<unknown>()
     startRegistration.mockImplementationOnce(() => sheet.promise)
     const flow = await toCreate()
@@ -439,12 +447,12 @@ describe('each binding failure stops each step', () => {
     'another account': () => {
       local.map.set(TOKEN_KEY, token('u2', 's9'))
     },
-    'another session': () => {
+    'another sign-in': () => {
       local.map.set(TOKEN_KEY, token('u1', 's2'))
     },
   }
   const codeFor = (name: string) =>
-    name === 'another session' ? 'SESSION_CHANGED' : 'PAGE_RETIRED'
+    name === 'another sign-in' ? 'SESSION_CHANGED' : 'PAGE_RETIRED'
 
   for (const [name, fail] of Object.entries(failures)) {
     it(`${name}: start sends nothing`, async () => {
@@ -501,7 +509,7 @@ describe('each binding failure stops each step', () => {
       expectNoPassword(flow)
     })
 
-    it(`${name}: no check is read`, async () => {
+    it(`${name}: the account is not checked`, async () => {
       const flow = await toUnresolved()
       fail()
       expect(flow.checkAgain()).toBe(false)
@@ -531,7 +539,7 @@ describe('each binding failure stops each step', () => {
 })
 
 describe('the outcome of a finish', () => {
-  // Rows of the read's outcome table: [code, after a lost answer, verdict].
+  // The outcome table: [code, after a lost answer, verdict].
   const rows: [string | null, boolean, string][] = [
     ['OK', false, 'saved'],
     ['OK', true, 'saved'],
@@ -702,7 +710,7 @@ describe('the outcome of a finish', () => {
     expect(count('route')).toBe(1)
   })
 
-  it('check again: a null read, then the one resend, which adds it', async () => {
+  it('check again: no passkey on the account, then the one resend, which adds it', async () => {
     const flow = await toUnresolved()
     server.add = () => ok
     expect(flow.checkAgain()).toBe(true)
@@ -717,7 +725,7 @@ describe('the outcome of a finish', () => {
     expectNoPassword(flow)
   })
 
-  it('check again: a read that finds a passkey settles it with no resend', async () => {
+  it('check again: a passkey on the account settles it with no resend', async () => {
     const flow = await toUnresolved()
     server.read = () => ({ value: { backedUp: false, account: null } })
     flow.checkAgain()
@@ -780,7 +788,7 @@ describe('the outcome of a finish', () => {
     }
   })
 
-  it('with too little of the challenge left, check again only reads', async () => {
+  it('with too little of the challenge left, check again only checks the account', async () => {
     const flow = await toUnresolved()
     now += 5 * 60_000 - RESEND_MARGIN_MS
     flow.checkAgain()
@@ -824,7 +832,7 @@ describe('the outcome of a finish', () => {
 })
 
 describe('the pending note', () => {
-  it('is written before the finish is sent, with no password or token', async () => {
+  it('is written before the finish is sent, as a marker only', async () => {
     let seen: string | undefined
     server.add = () => {
       seen = noteOf('u1')
@@ -833,13 +841,8 @@ describe('the pending note', () => {
     const flow = await toCreate()
     flow.create()
     await settle()
-    expect(seen).toBeDefined()
-    expect(JSON.parse(seen!)).toEqual({
-      id: CRED,
-      until: now + 5 * 60_000,
-    })
-    expect(seen).not.toContain(PW)
-    expect(seen).not.toContain(tok)
+    // A pending marker only: no answer, credential id, time or token.
+    expect(seen).toBe('1')
   })
 
   it('survives a reload: the new page offers only check again', async () => {
@@ -855,7 +858,7 @@ describe('the pending note', () => {
     expect(startRegistration).toHaveBeenCalledTimes(1)
     flow.checkAgain()
     await settle()
-    // No answer is kept across a reload: a read only.
+    // No answer is kept across a reload: the account check only.
     expect(paths()).toEqual(['passkeys:myPasskey'])
     expect(flow.state()).toEqual({ step: 'unresolved' })
     server.read = () => ({ value: { backedUp: true, account: null } })
@@ -865,7 +868,7 @@ describe('the pending note', () => {
     expect(noteOf('u1')).toBeUndefined()
   })
 
-  it("another account's note is left unread and in place", async () => {
+  it("another account's note is not looked at and stays", async () => {
     const other = `${ADD_NOTE_KEY}:u9`
     tab.map.set(other, '{"id":"x","until":1}')
     const flow = await toCreate()
@@ -889,9 +892,186 @@ describe('the pending note', () => {
         throw new Error('blocked')
       },
     }
+    // Its own account: the page-wide marker outlives this test's flows.
+    asAccount('u5')
     const flow = await toUnresolved(makeFlow({ storage: () => blocked }))
     expect(flow.create()).toBe(false)
+    // "Not now", then a new screen on the same page: check again only.
+    flow.notNow()
+    const next = makeFlow({ storage: () => blocked })
+    next.start()
+    await settle()
+    expect(next.state()).toEqual({ step: 'unresolved' })
+    expect(next.create()).toBe(false)
     expect(startRegistration).toHaveBeenCalledTimes(1)
+    expect(count('route')).toBe(1)
+    // A passkey found on the account clears the page-wide marker.
+    server.read = () => ({ value: { backedUp: false, account: null } })
+    next.checkAgain()
+    await settle()
+    expect(next.state()).toEqual({ step: 'has-passkey' })
+    field = { value: PW }
+    const after = makeFlow({ storage: () => blocked })
+    after.start()
+    await settle()
+    expect(after.state()).toEqual({ step: 'password', again: false })
+  })
+})
+
+describe('a listener, or a failure, on the way', () => {
+  const endAt = (flow: AddFlow, step: string, act: () => void) =>
+    flow.subscribe(() => {
+      if (flow.state().step === step) act()
+    })
+
+  it('a listener that ends the flow as the check starts: the password is not sent', async () => {
+    const flow = makeFlow()
+    flow.start()
+    await settle()
+    endAt(flow, 'confirming', () => flow.notNow())
+    expect(flow.confirm(field)).toBe(false)
+    await settle()
+    expect(count('confirm:confirmPassword')).toBe(0)
+    expect(flow.state()).toEqual({ step: 'idle' })
+    expectNoPassword(flow)
+  })
+
+  it('a sign-in change seen by a listener as the check starts: nothing is sent', async () => {
+    const flow = makeFlow()
+    flow.start()
+    await settle()
+    endAt(flow, 'confirming', () => local.map.set(TOKEN_KEY, token('u1', 's2')))
+    expect(flow.confirm(field)).toBe(false)
+    await settle()
+    expect(count('confirm:confirmPassword')).toBe(0)
+    expect(flow.state()).toMatchObject({ notice: { code: 'SESSION_CHANGED' } })
+    expectNoPassword(flow)
+  })
+
+  it('a listener that ends the flow as the finish starts: no answer and no marker are sent or kept', async () => {
+    const flow = await toCreate()
+    endAt(flow, 'adding', () => flow.notNow())
+    expect(flow.create()).toBe(true)
+    await settle()
+    expect(count('passkeys:addPasskey')).toBe(0)
+    expect(noteOf('u1')).toBeUndefined()
+    expect(flow.state()).toEqual({ step: 'idle' })
+    expectNoPassword(flow)
+  })
+
+  it('a listener that ends the flow as the account check starts: nothing is checked', async () => {
+    const flow = await toUnresolved()
+    endAt(flow, 'checking', () => flow.notNow())
+    expect(flow.checkAgain()).toBe(false)
+    await settle()
+    expect(count('passkeys:myPasskey')).toBe(0)
+    expect(noteOf('u1')).toBeDefined()
+  })
+
+  it('a listener that ends the flow as the resend starts: it is not sent', async () => {
+    const flow = await toUnresolved()
+    endAt(flow, 'adding', () => flow.notNow())
+    flow.checkAgain()
+    await settle()
+    expect(count('passkeys:myPasskey')).toBe(1)
+    expect(count('passkeys:addPasskey')).toBe(1)
+    expect(noteOf('u1')).toBeDefined()
+    expectNoPassword(flow)
+  })
+
+  it('a sheet error that can come after the device saved a passkey: uncertain words, nothing sent', async () => {
+    startRegistration.mockRejectedValueOnce(new TypeError('bad response'))
+    const flow = await toCreate()
+    expect(flow.create()).toBe(true)
+    await settle()
+    expect(flow.state()).toEqual({
+      step: 'create',
+      ready: true,
+      notice: { at: 'begin', code: 'ADD_DEVICE_UNSURE' },
+    })
+    const line = addLine('begin', 'ADD_DEVICE_UNSURE')
+    expect(line).not.toMatch(/No passkey was made/)
+    expect(line).toMatch(/may have saved a passkey/)
+    expect(count('passkeys:addPasskey')).toBe(0)
+  })
+
+  it('a sheet the browser does not support ends the flow', async () => {
+    startRegistration.mockRejectedValueOnce(
+      Object.assign(new Error('no'), { name: 'NotSupportedError' })
+    )
+    const flow = await toCreate()
+    flow.create()
+    await settle()
+    expect(flow.state()).toMatchObject({ notice: { code: 'ADD_UNSUPPORTED' } })
+    expectNoPassword(flow)
+  })
+
+  it('a sheet error after the sign-in changed ends the flow', async () => {
+    const sheet = deferred<unknown>()
+    startRegistration.mockImplementationOnce(() =>
+      sheet.promise.then(() => {
+        throw Object.assign(new Error('closed'), { name: 'NotAllowedError' })
+      })
+    )
+    const flow = await toCreate()
+    flow.create()
+    local.map.set(TOKEN_KEY, token('u1', 's2'))
+    sheet.resolve(null)
+    await settle()
+    expect(flow.state()).toMatchObject({ notice: { code: 'SESSION_CHANGED' } })
+    expect(count('route')).toBe(1)
+    expectNoPassword(flow)
+  })
+
+  it('a failed account check after the sign-in changed ends the flow', async () => {
+    const flow = await toUnresolved()
+    server.read = () => {
+      local.map.set(TOKEN_KEY, token('u1', 's2'))
+      return LOST
+    }
+    flow.checkAgain()
+    await settle()
+    expect(flow.state()).toMatchObject({ notice: { code: 'SESSION_CHANGED' } })
+    expect(count('passkeys:addPasskey')).toBe(1)
+    expectNoPassword(flow)
+  })
+
+  it('a failed account check with the sign-in in place stays unresolved', async () => {
+    const flow = await toUnresolved()
+    server.read = () => LOST
+    flow.checkAgain()
+    await settle()
+    expect(flow.state()).toEqual({ step: 'unresolved' })
+  })
+
+  it('the account check holds even if the page check misses another account', async () => {
+    const other = token('u2', 's1')
+    gate.handed = other
+    local.map.set(TOKEN_KEY, other)
+    const flow = makeFlow({ reconcile: () => false })
+    flow.start()
+    await settle()
+    expect(calls).toEqual([])
+    expect(flow.state()).toMatchObject({ notice: { code: 'NOT_SIGNED_IN' } })
+  })
+
+  it('a password check whose answer has no fresh flag never goes on', async () => {
+    for (const value of [{}, null]) {
+      server.confirm = () => ({ value })
+      field = { value: PW }
+      const flow = makeFlow()
+      flow.start()
+      await settle()
+      flow.confirm(field)
+      await settle()
+      expect(flow.state()).toMatchObject({
+        step: 'password',
+        notice: { code: 'NOT_CONFIRMED' },
+      })
+      expect(flow.create()).toBe(false)
+      flow.dispose()
+    }
+    expect(startRegistration).not.toHaveBeenCalled()
   })
 })
 
@@ -955,7 +1135,7 @@ describe('the password', () => {
     expectNoPassword(flow)
   })
 
-  it('a session that is not fresh at the start goes to the password, then asks for a challenge', async () => {
+  it('a sign-in that is not fresh at the start goes to the password, then asks for a challenge', async () => {
     let n = 0
     server.route = () =>
       ++n === 1 ? { ok: false, code: 'SIGN_IN_AGAIN' } : fresh()
@@ -1036,7 +1216,7 @@ describe('the password', () => {
       },
     ],
     [
-      'a changed session',
+      'a changed sign-in',
       async (flow) => {
         local.map.set(TOKEN_KEY, token('u1', 's2'))
         flow.create()
@@ -1192,7 +1372,7 @@ describe('codes and words', () => {
     })
   })
 
-  it('a closed add switch reads neutral words and opens nothing', async () => {
+  it('a closed add switch shows neutral words and opens nothing', async () => {
     server.route = () => ({ ok: false, code: 'PASSKEY_UNAVAILABLE' })
     const flow = makeFlow()
     flow.start()
