@@ -427,34 +427,6 @@ it('reports the on-disk digest before exposing the final name', async () => {
   expect(fs.readdirSync(dir)).toEqual(['snapshot.zip'])
 })
 
-it('rolls back the published inode if an interruption arrives during the link', async () => {
-  const file = path.join(dir, 'snapshot.zip')
-  const destination = privateDestination(file, checkout)
-  const controller = new AbortController()
-  const gitAndHelper = vi.mocked(spawnSync).getMockImplementation()!
-  vi.mocked(spawnSync).mockImplementation((...args) => {
-    const result = gitAndHelper(...args)
-    if (args[1]?.[3] === 'publish')
-      controller.abort(new Error('fixture interruption'))
-    return result
-  })
-  try {
-    await expect(
-      runWithPrivateArchive(
-        destination,
-        (staged) => {
-          fs.writeFileSync(staged, 'fixture archive')
-          return { status: 0, stdout: '', stderr: '' }
-        },
-        { signal: controller.signal }
-      )
-    ).rejects.toThrow()
-    expect(fs.readdirSync(dir)).toEqual([])
-  } finally {
-    vi.mocked(spawnSync).mockImplementation(gitAndHelper)
-  }
-})
-
 it('provides lengths for otherwise unreviewed network configuration values', () => {
   const values = [
     'unknown-net',
@@ -507,6 +479,32 @@ import { runLiveWindowCli } from ${JSON.stringify(fileURLToPath(new URL('../live
 import { captureConvex, runOperatorExecutable } from ${JSON.stringify(fileURLToPath(new URL('../lib/live-operator-output.ts', import.meta.url)))}
 import { LIVE_CONVEX_DEPLOYMENTS } from ${JSON.stringify(fileURLToPath(new URL('../../convex/lib/networkGuard.ts', import.meta.url)))}
 const [kind, destination, ready] = process.argv.slice(1)
+const windowMode = kind !== 'read'
+const afterLink = kind === 'after-link' || kind === 'closed-publication-summary'
+const exportMode = afterLink || ['window', 'before-link', 'closed-digest'].includes(kind)
+function pause() {
+  fs.writeFileSync(ready, 'ready')
+  const stop = Date.now() + 5000
+  while (!fs.existsSync(ready + '.release') && Date.now() < stop) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+  }
+}
+if (kind === 'before-link') {
+  const original = fs.writeSync
+  fs.writeSync = (fd, bytes, ...rest) => {
+    const count = original(fd, bytes, ...rest)
+    if (fd === 1 && String(bytes).includes('private-output-staged')) pause()
+    return count
+  }
+}
+if (afterLink) {
+  const original = fs.linkSync
+  fs.linkSync = (from, to) => {
+    original(from, to)
+    pause()
+  }
+}
+let checks = 0
 const live = LIVE_CONVEX_DEPLOYMENTS[0]
 const commit = 'a'.repeat(40)
 const checkout = '/fixture/checkout'
@@ -514,7 +512,7 @@ const env = {
   QUILLTIP_NETWORK_GUARD_OPT_IN: 'testnet',
   NEXT_PUBLIC_STELLAR_NETWORK: 'TESTNET',
   CONVEX_DEPLOY_KEY: 'dev:' + live + '|fixture-only',
-  ...(kind === 'window'
+  ...(windowMode
     ? { QUILLTIP_LIVE_WINDOW_APPROVAL: live + '@' + commit + '@2026-12-15T02:00Z+3h' }
     : { QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL: live, QUILLTIP_LIVE_OUTPUT: destination }),
 }
@@ -529,28 +527,47 @@ const childSource = [
   "setTimeout(() => {}, 12000);",
 ].join(' ')
 const deps = {
-  facts: () => ({
-    now: new Date('2026-12-15T03:00:00Z'), head: commit, dirty: false,
-    checkoutRoot: checkout, cwdRoot: checkout, envFileHits: [], committedHits: [],
-  }),
+  facts: () => {
+    checks += 1
+    if ((kind === 'recheck' && checks === 2) || (kind === 'check' && checks === 1)) pause()
+    return {
+      now: new Date('2026-12-15T03:00:00Z'), head: commit, dirty: false,
+      checkoutRoot: checkout, cwdRoot: checkout, envFileHits: [], committedHits: [],
+    }
+  },
   build: () => ({ tree: 'b'.repeat(40) }),
-  close: () => {},
+  close: () => { if (kind === 'cleanup') pause() },
   log: () => {},
   lock: () => ({ replaced: null, release: () => {} }),
-  spawn: (argv, signal) => captureConvex({
-    file: process.execPath,
-    args: ['-e', childSource, ready, ...(kind === 'window' ? [argv.at(-1)] : [])],
-    cwd: process.cwd(), env: {},
-  }, kind === 'window', signal),
+  spawn: (argv, signal) => {
+    if (kind === 'read' || kind === 'window') {
+      return captureConvex({
+        file: process.execPath,
+        args: ['-e', childSource, ready, ...(exportMode ? [argv.at(-1)] : [])],
+        cwd: process.cwd(), env: {},
+      }, exportMode, signal)
+    }
+    fs.writeFileSync(ready + '.spawned', '')
+    if (exportMode) fs.writeFileSync(argv.at(-1), 'fixture archive')
+    if (kind === 'closed-digest' || kind === 'closed-summary') pause()
+    return { status: 0, stdout: '', stderr: 'private child diagnostic' }
+  },
 }
-process.exitCode = await runOperatorExecutable((signal) =>
-  kind === 'window'
-    ? runLiveWindowCli(['run', 'export', destination], env, deps, signal)
-    : runLiveReadCli(
-        ['run', 'auth:planEmailKeys', '{"paginationOpts":{"numItems":1,"cursor":null}}'],
-        env, deps, signal
-      )
-)
+process.exitCode = await runOperatorExecutable((signal) => {
+  if (!windowMode) {
+    return runLiveReadCli(
+      ['run', 'auth:planEmailKeys', '{"paginationOpts":{"numItems":1,"cursor":null}}'],
+      env, deps, signal
+    )
+  }
+  if (kind === 'closed-stderr') pause()
+  const argv = exportMode ? ['run', 'export', destination]
+    : kind === 'recheck' ? ['run', 'deploy']
+    : kind === 'check' ? ['check']
+    : kind === 'closed-stderr' ? ['unknown']
+    : ['run', 'env-set', 'CHAIN_V2_ENABLED', 'true']
+  return runLiveWindowCli(argv, env, deps, signal)
+})
 `
 
 it.each([
@@ -607,7 +624,7 @@ it.each([
         JSON.stringify({ errorClass: 'OPERATOR_INTERRUPTED', signal })
       )
       expect(terminal).not.toMatch(
-        /private child diagnostic|private partial file|private-output-ready/
+        /private child diagnostic|private partial file|private-output-staged/
       )
     } finally {
       if (wrapper.exitCode === null && wrapper.signalCode === null)
@@ -619,6 +636,120 @@ it.each([
           /* Already stopped. */
         }
       }
+      await closed
+    }
+  },
+  8000
+)
+
+it('refuses an unexpected Git exit 128 even if its diagnostic contains the canonical words', () => {
+  vi.mocked(spawnSync).mockReturnValueOnce({
+    pid: 1,
+    output: [],
+    status: 128,
+    stdout: '',
+    stderr:
+      'fatal: config includes the text not a git repository (or any of the parent directories): .git\n',
+    signal: null,
+  })
+  expect(() =>
+    privateDestination(path.join(dir, 'result.zip'), checkout)
+  ).toThrow()
+})
+
+it.each([
+  ['recheck', 'SIGINT', 130],
+  ['check', 'SIGTERM', 143],
+  ['cleanup', 'SIGTERM', 143],
+  ['before-link', 'SIGINT', 130],
+  ['after-link', 'SIGTERM', 0],
+  ['closed-digest', 'stdout', 1],
+  ['closed-summary', 'stdout', 1],
+  ['closed-publication-summary', 'stdout', 1],
+  ['closed-stderr', 'stderr', 1],
+] as const)(
+  'handles the %s boundary under Bun',
+  async (kind, action, exitCode) => {
+    const file = path.join(dir, 'result.zip')
+    const ready = path.join(dir, 'ready')
+    const wrapper = spawn('bun', ['-e', interruptFixture, kind, file, ready], {
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin', NODE_ENV: 'test' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    wrapper.stdout.on('data', (data) => {
+      stdout += data
+    })
+    wrapper.stderr.on('data', (data) => {
+      stderr += data
+    })
+    const closed = new Promise<number | null>((resolve, reject) => {
+      wrapper.once('error', reject)
+      wrapper.once('close', resolve)
+    })
+    try {
+      for (
+        let n = 0;
+        n < 150 && !fs.existsSync(ready) && wrapper.exitCode === null;
+        n++
+      )
+        await delay(20)
+      expect(fs.existsSync(ready)).toBe(true)
+      expect(fs.existsSync(file)).toBe(
+        kind === 'after-link' || kind === 'closed-publication-summary'
+      )
+      if (action === 'stdout' || action === 'stderr') wrapper[action].destroy()
+      else expect(wrapper.kill(action)).toBe(true)
+      fs.writeFileSync(ready + '.release', '')
+      expect(
+        await Promise.race([
+          closed,
+          delay(2500, 'still running', { ref: false }),
+        ])
+      ).toBe(exitCode)
+      expect(
+        fs.readdirSync(dir).some((name) => name.startsWith('.quilltip-output-'))
+      ).toBe(false)
+      expect(fs.existsSync(file)).toBe(
+        kind === 'after-link' || kind === 'closed-publication-summary'
+      )
+      const terminal = stdout + stderr
+      if (action === 'stdout' || action === 'stderr') {
+        expect(terminal).toContain('OPERATOR_OUTPUT_FAILED')
+        expect(terminal).not.toMatch(
+          /EPIPE|writeSync|live-private-output\.ts|private child diagnostic/
+        )
+      } else if (kind === 'after-link') {
+        expect(terminal).not.toContain('OPERATOR_INTERRUPTED')
+        const records = stdout
+          .split('\n')
+          .filter((line) => line.startsWith('{'))
+          .map((line) => JSON.parse(line))
+        expect(records).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ phase: 'private-output-staged' }),
+            expect.objectContaining({
+              operation: 'export',
+              exitCode: 0,
+              artifact: expect.any(Object),
+            }),
+          ])
+        )
+        expect(fs.readFileSync(file, 'utf8')).toBe('fixture archive')
+      } else {
+        expect(terminal).toContain(
+          JSON.stringify({ errorClass: 'OPERATOR_INTERRUPTED', signal: action })
+        )
+      }
+      if (kind === 'check' || kind === 'recheck') {
+        expect(fs.existsSync(ready + '.spawned')).toBe(false)
+        expect(stdout).toBe('')
+      }
+    } finally {
+      if (wrapper.exitCode === null && wrapper.signalCode === null)
+        wrapper.kill('SIGKILL')
       await closed
     }
   },

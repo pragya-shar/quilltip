@@ -109,27 +109,17 @@ def inspect(path, stage):
     }))
 
 
-def publish(path, stage, target, expected):
+def verify_publication(path, stage, expected):
     check_parent(path)
     check_work(stage)
     observed = os.stat(entry, dir_fd=work, follow_symlinks=False)
     if f"{observed.st_dev}:{observed.st_ino}" != expected:
         raise PermissionError
-    os.link(entry, target, src_dir_fd=work, dst_dir_fd=parent, follow_symlinks=False)
-
-
-def rollback(target, expected):
-    try:
-        observed = os.stat(target, dir_fd=parent, follow_symlinks=False)
-    except FileNotFoundError:
-        return
-    if f"{observed.st_dev}:{observed.st_ino}" == expected:
-        os.unlink(target, dir_fd=parent)
 
 
 def main():
     action, path, stage, target, *extra = sys.argv[1:]
-    # The wrapper owns interruption and rollback. Finish the short filesystem
+    # The wrapper owns interruption and publication. Finish the short filesystem
     # steps even when the terminal sends the signal to the foreground group.
     if action != "inspect":
         signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -150,10 +140,8 @@ def main():
             target_file.write(sys.stdin.buffer.read())
     elif action == "inspect":
         inspect(path, stage)
-    elif action == "publish":
-        publish(path, stage, target, extra[0])
-    elif action == "rollback":
-        rollback(target, extra[0])
+    elif action == "verify-publication":
+        verify_publication(path, stage, extra[0])
     elif action == "cleanup":
         clean_up(stage)
     elif action == "remove-empty":

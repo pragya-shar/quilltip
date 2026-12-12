@@ -7,10 +7,13 @@ import type { NetworkGuardError } from '../../convex/lib/networkGuard'
 import {
   captureOperatorChild,
   checkOperatorInterrupt,
+  markOperatorOutputCommitted,
   maskedField,
   operatorAsyncBoundary,
   operatorError,
   operatorRefusal,
+  operatorTerminal,
+  OperatorOutputFailure,
   type CapturedCommand,
 } from './live-operator-output'
 import { systemBinary } from './live-window-build'
@@ -145,7 +148,9 @@ function checkGitDirectory(dir: string, file: string): Destination['gitCheck'] {
   if (
     result.status === 128 &&
     !result.error &&
-    result.stderr.includes('not a git repository')
+    result.stdout === '' &&
+    result.stderr ===
+      'fatal: not a git repository (or any of the parent directories): .git\n'
   )
     return 'checked'
   throw outputError(file)
@@ -154,7 +159,7 @@ function checkGitDirectory(dir: string, file: string): Destination['gitCheck'] {
 export function reportPrivateGitCheck(destination: Destination | null) {
   if (destination?.gitCheck !== 'GIT_UNAVAILABLE') return {}
   const fields = { destinationCheck: 'GIT_UNAVAILABLE' } as const
-  console.warn(JSON.stringify(fields))
+  operatorTerminal.warn(JSON.stringify(fields))
   return fields
 }
 
@@ -282,12 +287,9 @@ type PrivateRun = {
 }
 
 export function reportPrivateArtifact(artifact: PrivateArtifact) {
-  return new Promise<void>((resolve, reject) => {
-    process.stdout.write(
-      JSON.stringify({ phase: 'private-output-ready', artifact }) + '\n',
-      (error) => (error ? reject(error) : resolve())
-    )
-  })
+  operatorTerminal.log(
+    JSON.stringify({ phase: 'private-output-staged', artifact })
+  )
 }
 
 async function runPrivate(
@@ -330,59 +332,74 @@ async function runPrivate(
   ) => {
     const { input, identity } = options
     const { file: executable, args, cwd, env } = commandFor(action, identity)
-    const result = spawnSync(executable, args, {
-      cwd,
-      env: env as NodeJS.ProcessEnv,
-      input,
-      stdio: [
-        input === undefined ? 'ignore' : 'pipe',
-        'pipe',
-        'pipe',
-        ...descriptors(),
-      ],
-      encoding: 'utf8',
-      maxBuffer: 16 * 1024,
-    })
+    const spawnLocal = () =>
+      spawnSync(executable, args, {
+        cwd,
+        env: env as NodeJS.ProcessEnv,
+        input,
+        stdio: [
+          input === undefined ? 'ignore' : 'pipe',
+          'pipe',
+          'pipe',
+          ...descriptors(),
+        ],
+        encoding: 'utf8',
+        maxBuffer: 16 * 1024,
+      })
+    let result = spawnLocal()
+    if (
+      (action === 'cleanup' || action === 'remove-empty') &&
+      (result.signal === 'SIGINT' || result.signal === 'SIGTERM')
+    )
+      result = spawnLocal()
     if (result.status !== 0 || result.error) throw outputError(file)
   }
   try {
+    await checkOperatorInterrupt(signal)
     verifyParent(destination, parentFd)
+    await checkOperatorInterrupt(signal)
     created = true
     local('create')
     workFd = fs.openSync(directory, DIRECTORY_FLAGS)
+    await checkOperatorInterrupt(signal)
     local('check')
     await checkOperatorInterrupt(signal)
     const command = await run(path.join(directory, 'result.zip'))
     await checkOperatorInterrupt(signal)
     if (command.status !== 0 || command.captureFailed) return { command }
-    let candidate: ReturnType<typeof artifactOf> | undefined
-    let publishing = false
+    let artifact: PrivateArtifact | undefined
     try {
       verifyParent(destination, parentFd)
-      if (source === 'stdout') local('write', { input: command.stdout })
+      await checkOperatorInterrupt(signal)
+      if (source === 'stdout') {
+        local('write', { input: command.stdout })
+        await checkOperatorInterrupt(signal)
+      }
       const inspected = await captureOperatorChild(commandFor('inspect'), {
         signal,
         descriptors: descriptors(),
         maxBuffer: 16 * 1024,
       })
+      await checkOperatorInterrupt(signal)
       if (inspected.status !== 0 || inspected.captureFailed)
         throw outputError(file)
-      candidate = artifactOf(file, inspected.stdout)
+      const candidate = artifactOf(file, inspected.stdout)
+      local('verify-publication', { identity: candidate.identity })
+      await checkOperatorInterrupt(signal)
       await reportReady?.(candidate.artifact)
       await checkOperatorInterrupt(signal)
-      // The exclusive link is the publication step. The digest is already reported.
-      publishing = true
-      local('publish', { identity: candidate.identity })
-      await checkOperatorInterrupt(signal)
-      local('cleanup')
+      // Link in this process so the last signal checkpoint sits at the commit point.
+      fs.linkSync(path.join(directory, 'result.zip'), file)
+      markOperatorOutputCommitted(signal)
+      artifact = candidate.artifact
       created = false
+      local('cleanup')
       await checkOperatorInterrupt(signal)
-      return { command, artifact: candidate.artifact }
-    } catch {
-      if (publishing && candidate)
-        local('rollback', { identity: candidate.identity })
-      signal?.throwIfAborted()
-      return { command, outputError: outputError(file) }
+      return { command, artifact }
+    } catch (error) {
+      if (error instanceof OperatorOutputFailure) throw error
+      await checkOperatorInterrupt(signal)
+      return { command, artifact, outputError: outputError(file) }
     }
   } finally {
     try {
@@ -413,9 +430,11 @@ export function runWithPrivateResult(
   run: () => CapturedCommand | Promise<CapturedCommand>,
   options: PrivateRun = {}
 ): Promise<PrivateResult> {
-  return operatorAsyncBoundary('LIVE_WINDOW_OPERATION', async () =>
-    destination
-      ? runPrivate(destination, run, 'stdout', options)
-      : { command: await run() }
-  )
+  return operatorAsyncBoundary('LIVE_WINDOW_OPERATION', async () => {
+    if (destination) return runPrivate(destination, run, 'stdout', options)
+    await checkOperatorInterrupt(options.signal)
+    const command = await run()
+    await checkOperatorInterrupt(options.signal)
+    return { command }
+  })
 }

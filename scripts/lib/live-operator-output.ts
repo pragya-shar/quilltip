@@ -1,5 +1,7 @@
+import { AsyncLocalStorage } from 'async_hooks'
 import { spawn } from 'child_process'
-import { setImmediate } from 'timers/promises'
+import fs from 'fs'
+import { setTimeout as nextTurn } from 'timers/promises'
 import { stripVTControlCharacters } from 'util'
 import {
   NetworkGuardError,
@@ -176,14 +178,46 @@ export function formatOperatorRefusal(error: NetworkGuardError) {
   return { codes: error.codes, ...(refusals.length ? { refusals } : {}) }
 }
 
+const executableTerminal = new AsyncLocalStorage<true>()
+
+export class OperatorOutputFailure extends Error {
+  constructor(readonly fd: 1 | 2) {
+    super('The live command could not write its terminal output.')
+  }
+}
+
+function writeLine(fd: 1 | 2, line: string) {
+  const bytes = Buffer.from(line + '\n')
+  try {
+    if (fs.writeSync(fd, bytes) !== bytes.length)
+      throw new OperatorOutputFailure(fd)
+  } catch {
+    throw new OperatorOutputFailure(fd)
+  }
+}
+
+function terminalLine(method: 'log' | 'warn' | 'error', line: string) {
+  // A descriptor write keeps an EPIPE out of Bun's unhandled stream errors.
+  if (executableTerminal.getStore()) writeLine(method === 'log' ? 1 : 2, line)
+  else console[method](line)
+}
+
+export const operatorTerminal = {
+  log: (line: string) => terminalLine('log', line),
+  warn: (line: string) => terminalLine('warn', line),
+  error: (line: string) => terminalLine('error', line),
+}
+
 export function reportOperatorRefusal(error: NetworkGuardError) {
   const fields = formatOperatorRefusal(operatorError(error.refusals))
-  console.error(`Refused: ${JSON.stringify(fields)}`)
+  operatorTerminal.error(`Refused: ${JSON.stringify(fields)}`)
   return fields
 }
 
 export function reportUnexpectedOperatorFailure() {
-  console.error('The live command failed unexpectedly. [LIVE_TOOL_UNEXPECTED]')
+  operatorTerminal.error(
+    'The live command failed unexpectedly. [LIVE_TOOL_UNEXPECTED]'
+  )
 }
 
 export type CapturedCommand = {
@@ -210,45 +244,82 @@ export async function operatorAsyncBoundary<T>(
   try {
     return await run()
   } catch (error) {
-    if (error instanceof OperatorInterrupted) throw error
+    if (
+      error instanceof OperatorInterrupted ||
+      error instanceof OperatorOutputFailure
+    )
+      throw error
     throw operatorFailure(code, error)
   }
 }
 
-/** Give the wrapper a chance to handle a signal after a local synchronous step. */
-export async function checkOperatorInterrupt(signal?: AbortSignal) {
-  if (!signal) return
-  await setImmediate()
-  signal.throwIfAborted()
+const committedOutputs = new WeakSet<AbortSignal>()
+
+export function markOperatorOutputCommitted(signal?: AbortSignal) {
+  if (signal) committedOutputs.add(signal)
 }
 
-export async function runOperatorExecutable(
+/** Dispatch signals queued during synchronous work before the next step. */
+export async function checkOperatorInterrupt(signal?: AbortSignal) {
+  if (!signal) return
+  await nextTurn(0)
+  if (!committedOutputs.has(signal)) signal.throwIfAborted()
+}
+
+function reportOutputFailure(error: OperatorOutputFailure) {
+  try {
+    writeLine(
+      error.fd === 1 ? 2 : 1,
+      JSON.stringify({ errorClass: 'OPERATOR_OUTPUT_FAILED' })
+    )
+  } catch {
+    // Both descriptors are unavailable. The exit status still reports failure.
+  }
+}
+
+export function runOperatorExecutable(
+  run: (signal: AbortSignal) => Promise<number>
+): Promise<number> {
+  return executableTerminal.run(true, () => executeOperator(run))
+}
+
+async function executeOperator(
   run: (signal: AbortSignal) => Promise<number>
 ): Promise<number> {
   const controller = new AbortController()
-  const interrupt = (signal: 'SIGINT' | 'SIGTERM') => {
-    controller.abort(new OperatorInterrupted(signal))
+  const { signal } = controller
+  const interrupt = (kind: 'SIGINT' | 'SIGTERM') => {
+    controller.abort(new OperatorInterrupted(kind))
   }
   const onInt = () => interrupt('SIGINT')
   const onTerm = () => interrupt('SIGTERM')
   process.on('SIGINT', onInt)
   process.on('SIGTERM', onTerm)
   try {
-    const code = await run(controller.signal)
-    controller.signal.throwIfAborted()
+    const code = await run(signal)
+    await checkOperatorInterrupt(signal)
     return code
-  } catch {
-    const interruption = controller.signal.reason
-    if (interruption instanceof OperatorInterrupted) {
-      console.error(
-        JSON.stringify({
-          errorClass: 'OPERATOR_INTERRUPTED',
-          signal: interruption.signal,
-        })
-      )
-      return interruption.signal === 'SIGINT' ? 130 : 143
+  } catch (error) {
+    await nextTurn(0)
+    const interruption = signal.reason
+    try {
+      if (
+        !committedOutputs.has(signal) &&
+        interruption instanceof OperatorInterrupted
+      ) {
+        operatorTerminal.error(
+          JSON.stringify({
+            errorClass: 'OPERATOR_INTERRUPTED',
+            signal: interruption.signal,
+          })
+        )
+        return interruption.signal === 'SIGINT' ? 130 : 143
+      }
+      if (error instanceof OperatorOutputFailure) reportOutputFailure(error)
+      else reportUnexpectedOperatorFailure()
+    } catch (failure) {
+      if (failure instanceof OperatorOutputFailure) reportOutputFailure(failure)
     }
-    reportUnexpectedOperatorFailure()
     return 1
   } finally {
     process.off('SIGINT', onInt)
@@ -269,7 +340,8 @@ export function captureConvex(
   privateArchive: boolean,
   signal?: AbortSignal
 ): Promise<CapturedCommand> {
-  return operatorAsyncBoundary('LIVE_WINDOW_OPERATION', () => {
+  return operatorAsyncBoundary('LIVE_WINDOW_OPERATION', async () => {
+    await checkOperatorInterrupt(signal)
     const originalMask = privateArchive ? process.umask(0o077) : null
     try {
       return captureOperatorChild(command, { signal })
@@ -522,7 +594,7 @@ export function reportConvex(
   artifact?: PrivateArtifact,
   deploymentVerification: DeploymentVerification = 'locally-approved'
 ) {
-  console.log(
+  operatorTerminal.log(
     JSON.stringify({
       operation,
       deployment,

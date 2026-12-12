@@ -64,6 +64,7 @@ import {
   operatorAsyncBoundary,
   operatorError,
   operatorRefusal,
+  operatorTerminal,
   reportConvex,
   reportOperatorRefusal,
   runOperatorExecutable,
@@ -203,16 +204,19 @@ function allowedSummary(): string {
 }
 
 /** Evaluate; on refusal print and log it. Returns null when refused. */
-function decide(
+async function decide(
   args: string[] | null,
   env: EnvLike,
-  deps: LiveWindowDeps
-): {
+  deps: LiveWindowDeps,
+  signal?: AbortSignal
+): Promise<{
   decision: LiveWindowDecision
   facts: LiveWindowFacts
   destination: ReturnType<typeof privateFunctionDestination>
-} | null {
+} | null> {
+  await checkOperatorInterrupt(signal)
   const facts = deps.facts()
+  await checkOperatorInterrupt(signal)
   try {
     const decision = evaluateLiveWindow(args, env, facts, {
       sha256: deps.sha256,
@@ -220,6 +224,7 @@ function decide(
       // an existing export name. Imports keep their existing file check.
       ...(args?.[0] === 'export' ? { exists: () => false } : {}),
     })
+    await checkOperatorInterrupt(signal)
     const request = decision.request
     const destination =
       request?.operation === 'export' && args?.[1] !== undefined
@@ -231,8 +236,10 @@ function decide(
               facts.checkoutRoot
             )
           : null
+    await checkOperatorInterrupt(signal)
     return { decision, facts, destination }
   } catch (error) {
+    await checkOperatorInterrupt(signal)
     if (!(error instanceof NetworkGuardError)) throw error
     const refusal = reportOperatorRefusal(error)
     try {
@@ -290,7 +297,12 @@ async function executeWindow(
   const takeOver = command === 'run' && rest[0] === TAKE_OVER_LOCK_FLAG
   const args = takeOver ? rest.slice(1) : rest
   if (command === 'check') {
-    const result = decide(args.length > 0 ? args : null, env, deps)
+    const result = await decide(
+      args.length > 0 ? args : null,
+      env,
+      deps,
+      signal
+    )
     if (!result) return 1
     const destinationFields = reportPrivateGitCheck(result.destination)
     const { decision, facts } = result
@@ -303,7 +315,7 @@ async function executeWindow(
     ) {
       return 1
     }
-    console.log(
+    operatorTerminal.log(
       [
         `Window approval is valid for ${decision.approval.deployment} at ${decision.approval.commit}.`,
         `Window: ${decision.approval.start.toISOString()} to ${decision.approval.end.toISOString()} (${minutesLeft(decision.approval, facts.now)} min left).`,
@@ -317,11 +329,11 @@ async function executeWindow(
   }
 
   if (command !== 'run' || args.length === 0) {
-    console.error(USAGE)
+    operatorTerminal.error(USAGE)
     return 2
   }
 
-  const result = decide(args, env, deps)
+  const result = await decide(args, env, deps, signal)
   if (!result) return 1
   const destinationFields = reportPrivateGitCheck(result.destination)
   const { decision, facts } = result
@@ -338,8 +350,8 @@ async function executeWindow(
     ) {
       return 1
     }
-    console.warn(liveWindowWarning(decision, facts.now))
-    console.log(
+    operatorTerminal.warn(liveWindowWarning(decision, facts.now))
+    operatorTerminal.log(
       `${request.operation} is a Convex dashboard step (Settings). Do it there now; this tool sends nothing.`
     )
     log(
@@ -354,6 +366,7 @@ async function executeWindow(
   const lock = takeLock(deps, decision, args, takeOver)
   if (!lock) return 1
   try {
+    await checkOperatorInterrupt(signal)
     if (
       !log(
         deps,
@@ -363,7 +376,7 @@ async function executeWindow(
     ) {
       return 1
     }
-    console.warn(liveWindowWarning(decision, facts.now))
+    operatorTerminal.warn(liveWindowWarning(decision, facts.now))
     return await runInBuild(
       args,
       env,
@@ -407,7 +420,7 @@ function takeLock(
   }
   if (lock.replaced) {
     const replaced = '<lock-holder>'
-    console.warn('Took over the previous run lock.')
+    operatorTerminal.warn('Took over the previous run lock.')
     if (
       !log(
         deps,
@@ -438,12 +451,13 @@ async function runInBuild(
   if (!request?.convexArgs) return 1
   let tree: string
   try {
+    await checkOperatorInterrupt(signal)
     tree = (await deps.build(decision)).tree
     await checkOperatorInterrupt(signal)
   } catch (error) {
     if (!(error instanceof NetworkGuardError)) throw error
     const refusal = reportOperatorRefusal(error)
-    console.error('Nothing was run.')
+    operatorTerminal.error('Nothing was run.')
     log(
       deps,
       {
@@ -465,7 +479,7 @@ async function runInBuild(
   ) {
     return 1
   }
-  const checked = decide(args, env, deps)
+  const checked = await decide(args, env, deps, signal)
   if (!checked) return 1
 
   if (request.operation === 'deploy') {
@@ -527,7 +541,7 @@ async function runInBuild(
       checked.facts.now
     )
     // Check the window again: the dry run takes time.
-    const again = decide(args, env, deps)
+    const again = await decide(args, env, deps, signal)
     if (!again) return 1
   }
 
@@ -666,7 +680,9 @@ async function runImport(
     return 1
   }
   try {
+    await checkOperatorInterrupt(signal)
     const copied = deps.sha256(staged.path)
+    await checkOperatorInterrupt(signal)
     if (copied !== expected) {
       const refusal = reportOperatorRefusal(
         operatorError([

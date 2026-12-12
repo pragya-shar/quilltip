@@ -38,8 +38,8 @@ import {
   operatorAsyncBoundary,
   operatorBoundary,
   operatorError,
-  operatorFailure,
   operatorRefusal,
+  operatorTerminal,
   type RefusalField,
 } from './live-operator-output'
 
@@ -506,7 +506,8 @@ export function prepareWindowBuild(
 }
 
 async function buildWindow(options: BuildOptions): Promise<WindowBuild> {
-  const log = options.log ?? ((line: string) => console.log(line))
+  const log = options.log ?? operatorTerminal.log
+  await checkOperatorInterrupt(options.signal)
   if (!options.bunVersion) {
     throw buildError('Run the window tool with Bun.')
   }
@@ -557,8 +558,10 @@ async function buildWindow(options: BuildOptions): Promise<WindowBuild> {
     for (const d of [dir, home, tmp]) fs.mkdirSync(d, { mode: 0o700 })
 
     log(`Exporting ${options.commit} into a private folder…`)
+    await checkOperatorInterrupt(options.signal)
     const read = options.read ?? gitObjectReader(repoRoot, { home })
     const exported = exportCommit(read, options.commit, dir)
+    await checkOperatorInterrupt(options.signal)
     log(
       `Exported ${exported.files} files (tree ${exported.tree}), checked against their object ids.`
     )
@@ -590,6 +593,7 @@ async function buildWindow(options: BuildOptions): Promise<WindowBuild> {
             { signal: options.signal, timeoutMs: null }
           )
         ).status
+    await checkOperatorInterrupt(options.signal)
     if (status !== 0) {
       throw buildError(`bun install --frozen-lockfile failed (exit ${status}).`)
     }
@@ -603,7 +607,9 @@ async function buildWindow(options: BuildOptions): Promise<WindowBuild> {
     }
 
     const env = cliEnv(node, options.deployKey, { home, tmp }, options.term)
+    await checkOperatorInterrupt(options.signal)
     const major = nodeMajor(node, env)
+    await checkOperatorInterrupt(options.signal)
     if (major === null || major < MIN_NODE_MAJOR) {
       throw buildError(
         `The configured runtime must be Node ${MIN_NODE_MAJOR} or later.`,
@@ -626,7 +632,7 @@ async function buildWindow(options: BuildOptions): Promise<WindowBuild> {
     }
   } catch (error) {
     cleanup()
-    options.signal?.throwIfAborted()
-    throw operatorFailure('LIVE_WINDOW_BUILD', error)
+    await checkOperatorInterrupt(options.signal)
+    throw error
   }
 }

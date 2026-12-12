@@ -51,6 +51,7 @@ import {
   operatorAsyncBoundary,
   operatorError,
   operatorRefusal,
+  operatorTerminal,
   reportConvex,
   reportOperatorRefusal,
   runOperatorExecutable,
@@ -184,18 +185,22 @@ function log(deps: LiveReadDeps, entry: LiveWindowLogEntry, now: Date) {
 }
 
 /** Evaluate; on refusal print and log it. Returns null when refused. */
-function decide(
+async function decide(
   args: string[] | null,
   env: EnvLike,
-  deps: LiveReadDeps
-): {
+  deps: LiveReadDeps,
+  signal?: AbortSignal
+): Promise<{
   decision: LiveReadDecision
   facts: LiveReadFacts
   destination: ReturnType<typeof privateFunctionDestination>
-} | null {
+} | null> {
+  await checkOperatorInterrupt(signal)
   const facts = deps.facts()
+  await checkOperatorInterrupt(signal)
   try {
     const decision = evaluateLiveRead(args, env, facts)
+    await checkOperatorInterrupt(signal)
     const destination = decision.request
       ? privateFunctionDestination(
           decision.request.fn,
@@ -203,8 +208,10 @@ function decide(
           facts.checkoutRoot
         )
       : null
+    await checkOperatorInterrupt(signal)
     return { decision, facts, destination }
   } catch (error) {
+    await checkOperatorInterrupt(signal)
     if (!(error instanceof NetworkGuardError)) throw error
     const refusal = reportOperatorRefusal(error)
     log(
@@ -242,7 +249,12 @@ async function executeRead(
   const takeOver = command === 'run' && rest[0] === TAKE_OVER_LOCK_FLAG
   const args = takeOver ? rest.slice(1) : rest
   if (command === 'check') {
-    const result = decide(args.length > 0 ? args : null, env, deps)
+    const result = await decide(
+      args.length > 0 ? args : null,
+      env,
+      deps,
+      signal
+    )
     if (!result) return 1
     const destinationFields = reportPrivateGitCheck(result.destination)
     const { decision, facts } = result
@@ -254,7 +266,7 @@ async function executeRead(
       )
     )
       return 1
-    console.log(
+    operatorTerminal.log(
       [
         `Read-only approval is valid for ${decision.deployment}; runs are built from ${decision.commit}.`,
         decision.request
@@ -267,11 +279,11 @@ async function executeRead(
   }
 
   if (command !== 'run' || args.length === 0) {
-    console.error(USAGE)
+    operatorTerminal.error(USAGE)
     return 2
   }
 
-  const result = decide(args, env, deps)
+  const result = await decide(args, env, deps, signal)
   if (!result?.decision.request) return 1
   const destinationFields = reportPrivateGitCheck(result.destination)
   const { decision, facts } = result
@@ -298,9 +310,10 @@ async function executeRead(
   }
 
   try {
+    await checkOperatorInterrupt(signal)
     if (lock.replaced) {
       const replaced = '<lock-holder>'
-      console.warn('Took over the previous run lock.')
+      operatorTerminal.warn('Took over the previous run lock.')
       if (
         !log(
           deps,
@@ -320,15 +333,16 @@ async function executeRead(
     ) {
       return 1
     }
-    console.warn(liveReadWarning(decision))
+    operatorTerminal.warn(liveReadWarning(decision))
     let tree: string
     try {
+      await checkOperatorInterrupt(signal)
       tree = (await deps.build(decision.commit)).tree
       await checkOperatorInterrupt(signal)
     } catch (error) {
       if (!(error instanceof NetworkGuardError)) throw error
       const refusal = reportOperatorRefusal(error)
-      console.error('Nothing was run.')
+      operatorTerminal.error('Nothing was run.')
       log(
         deps,
         {
@@ -353,7 +367,7 @@ async function executeRead(
     // Check again after the build: the shell, the checkout or HEAD may have
     // changed meanwhile. The run uses the build of the first decision's
     // commit, so HEAD must still be that commit.
-    const again = decide(args, env, deps)
+    const again = await decide(args, env, deps, signal)
     if (!again) return 1
     if (
       again.decision.commit !== decision.commit ||

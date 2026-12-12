@@ -733,21 +733,32 @@ development deploy key for that deployment. Mainnet is refused as always.
    calls, such as configuration reads and backfill progress. Use an absolute path
    outside all Git checkouts and bare repositories, with no symlinks and a
    directory you own with mode `0700`. The tools check for Git ancestors and
-   ask system Git to classify the directory. `GIT_UNAVAILABLE` means the
-   ancestor check ran on its own.
+   ask system Git to classify the directory. Git's canonical no-repository
+   response passes this check. Other probe errors refuse the operation.
+   `GIT_UNAVAILABLE` means the ancestor check ran on its own.
 
-   Both tools use system Python 3 for descriptor-relative filesystem operations.
-   The terminal reports the digest of the staged file before the helper links
-   it into place with mode `0600`. The link refuses to replace an existing
-   name. The run log records the resulting file metadata and whether the
-   deployment was locally approved or verified by a dry run. An environment
-   setting shows its name, value class and length.
+   Both tools use system Python 3 to validate the staged file and directory
+   identities. The terminal's `private-output-staged` digest record describes
+   the staged bytes. The exclusive hard link publishes the final file with
+   mode `0600`. The finished operation summary with an `artifact` field is
+   the publication receipt. The run log records the resulting file metadata
+   and deployment verification. An environment setting shows its name,
+   value class and length.
 
-   SIGINT and SIGTERM stop the active child and report `OPERATOR_INTERRUPTED`.
-   An interrupted run removes its staging and leaves no final artifact. If an
-   earlier run died before cleanup, the tool reports the number of leftover
-   staging directories in the destination parent. Confirm the previous run has
-   ended and remove those directories before retrying.
+   SIGINT and SIGTERM before the link stop the active child, remove staging,
+   and report `OPERATOR_INTERRUPTED`. The link commits publication. A
+   signal after it succeeds is deferred through cleanup and the run reports
+   ordinary success. A terminal write failure reports
+   `OPERATOR_OUTPUT_FAILED` on the remaining open stream. If it happens
+   before publication, cleanup removes staging and the final name stays
+   absent.
+
+   A killed run or failed cleanup can leave staging in the destination
+   parent. The check counts directories you own named
+   `.quilltip-output-` followed by exactly 32 lowercase hexadecimal digits.
+   Confirm the prior run has stopped and identify its directory by checking
+   its name, owner and creation time in that parent before removing it.
+   Retry only after the reported staging count is clear.
 
    These rules prevent accidental disclosure through terminal output, logs,
    errors, and shared or checkout destinations. They also protect against
