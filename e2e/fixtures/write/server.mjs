@@ -246,6 +246,17 @@ Bun.serve({
       s.permanentStorage = url.searchParams.get('on') === '1'
       return json({ ok: true })
     }
+    if (url.pathname === '/__permanent-status') {
+      const article = s.articles.get(url.searchParams.get('id'))
+      const status = url.searchParams.get('status')
+      if (
+        !article ||
+        !['pending', 'uploaded', 'verified', 'failed'].includes(status)
+      )
+        return json({ ok: false }, 400)
+      article.arweaveStatus = status
+      return json({ ok: true })
+    }
     if (url.pathname === '/__state')
       return json({
         articles: [...s.articles.values()],

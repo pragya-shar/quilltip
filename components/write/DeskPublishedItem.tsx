@@ -1,6 +1,11 @@
+'use client'
+
+import { Button } from '@/system/components/Button'
 import { ListRow } from '@/system/components/ListRow'
 import type { PublishedRow } from '@/hooks/write/useDrafts'
 import { deskTipsWords } from '@/lib/drafts/deskTips'
+import { sheetStack } from '@/shell/sheetStack'
+import { warmSheet } from '@/shell/sheets/preload'
 
 function publishedOn(at: number): string {
   return new Date(at).toLocaleDateString('en-GB', {
@@ -15,10 +20,20 @@ function publishedOn(at: number): string {
 export function DeskPublishedItem({ row }: { row: PublishedRow }) {
   const tips = deskTipsWords(row.tips)
   return (
-    <ListRow
-      title={row.title}
-      subtitle={`Published ${publishedOn(row.at)}${tips ? ` · ${tips}` : ''}`}
-      href={row.href ?? undefined}
-    />
+    <div className="qt-write-desk__row qt-write-desk__row--published">
+      <ListRow
+        title={row.title}
+        subtitle={`Published ${publishedOn(row.at)}${tips ? ` · ${tips}` : ''}`}
+        href={row.href ?? undefined}
+      />
+      <Button
+        variant="quiet"
+        aria-label={`Details for ${row.title}`}
+        {...warmSheet('write-article-details')}
+        onClick={() => sheetStack.open('write-article-details', { id: row.id })}
+      >
+        Details
+      </Button>
+    </div>
   )
 }
