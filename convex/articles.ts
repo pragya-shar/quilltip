@@ -1598,7 +1598,7 @@ export const unpublishArticlesWithPlaceholderTitles = internalMutation({
 // Repair derived discovery data without rewriting the article or uploading it.
 export const refreshArticleDiscovery = internalMutation({
   args: { ids: v.array(v.id('articles')) },
-  returns: v.object({ updated: v.number() }),
+  returns: v.object({ updated: v.number(), skipped: v.number() }),
   handler: async (ctx, args) => {
     if (
       args.ids.length === 0 ||
@@ -1608,13 +1608,19 @@ export const refreshArticleDiscovery = internalMutation({
       throw new Error('Choose 1 to 50 unique articles')
     }
     const articles = await Promise.all(args.ids.map((id) => ctx.db.get(id)))
+    let skipped = 0
     for (const article of articles) {
-      if (!article?.published || !isArticleListingReady(article)) {
-        throw new Error('Only public, readable articles can be indexed')
+      if (!article) throw new Error('Only existing articles can be refreshed')
+      if (!article.published || !isArticleListingReady(article)) {
+        await removeTagLinksForArticle(ctx, article._id)
+        await syncReadingRoomArticle(
+          ctx,
+          article._id,
+          article,
+          'skip-oversized'
+        )
+        continue
       }
-    }
-    for (const article of articles) {
-      if (!article) continue
       await ctx.db.patch(article._id, {
         searchContent: buildSearchContent(article.title, article.excerpt, {
           tags: article.tags,
@@ -1622,9 +1628,17 @@ export const refreshArticleDiscovery = internalMutation({
         }),
       })
       await replaceTagLinksForArticle(ctx, article)
-      await syncReadingRoomArticle(ctx, article._id, article)
+      const result = await syncReadingRoomArticle(
+        ctx,
+        article._id,
+        article,
+        'skip-oversized'
+      )
+      if (result === 'skipped') skipped++
     }
-    return { updated: articles.length }
+    if (skipped > 0)
+      console.info('articles.refreshArticleDiscovery', { skipped })
+    return { updated: articles.length, skipped }
   },
 })
 

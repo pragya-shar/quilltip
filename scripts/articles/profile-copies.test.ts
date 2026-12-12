@@ -1,10 +1,15 @@
 /// <reference types="vite/client" />
 import { Keypair, Networks } from '@stellar/stellar-sdk'
 import { convexTest } from 'convex-test'
-import { describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import schema from '../../convex/schema'
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const title = 'A lighthouse notebook'
@@ -239,22 +244,65 @@ describe('the article handle sync', () => {
     }
   )
 
-  test('rejects a stored handle over the ceiling and takes no request handle', async () => {
+  test('skips the over-ceiling link and schedules its next page; a rename repairs discovery', async () => {
+    vi.useFakeTimers()
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {})
     const f = await fixture(overCeiling)
-    const id = await seedArticle(f, { ...overCeiling, handle: 'FormerWriter' })
+    const ids = await Promise.all(
+      Array.from({ length: 26 }, () =>
+        seedArticle(f, { ...overCeiling, handle: 'FormerWriter' }, true)
+      )
+    )
     const args = { userId: f.userId, cursor: null }
-    await expect(
-      f.t.mutation(internal.handles.syncAuthorHandle, args)
-    ).rejects.toMatchObject(tooLong)
     const extra = { ...args, username: atLimit.handle }
     await expect(
       f.t.mutation(internal.handles.syncAuthorHandle, extra)
     ).rejects.toThrow()
-    expect((await f.t.run((ctx) => ctx.db.get(id)))?.authorUsername).toBe(
-      'FormerWriter'
+    const existing = await f.t.mutation(
+      internal.articles.refreshArticleDiscovery,
+      {
+        ids: [ids[0]!],
+      }
+    )
+    expect(existing.skipped).toBe(0)
+    const before = await roomRow(f, ids[0]!)
+    expect(await f.t.mutation(internal.handles.syncAuthorHandle, args)).toEqual(
+      { skipped: 25 }
+    )
+    expect(log).toHaveBeenCalledWith('handles.syncAuthorHandle', {
+      skipped: 25,
+    })
+    expect(await roomRow(f, ids[0]!)).toEqual(before)
+    expect(await roomRow(f, ids[1]!)).toBeNull()
+    await f.t.finishAllScheduledFunctions(vi.runAllTimers)
+    expect(log).toHaveBeenCalledWith('handles.syncAuthorHandle', { skipped: 1 })
+
+    await f.writer.mutation(api.handles.changeHandle, {
+      handle: 'CurrentWriter',
+    })
+    await f.t.finishAllScheduledFunctions(vi.runAllTimers)
+    const rows = await f.t.run((ctx) =>
+      ctx.db.query('readingRoomArticles').collect()
+    )
+    expect(rows).toHaveLength(ids.length)
+    expect(rows.every((row) => row.authorUsername === 'CurrentWriter')).toBe(
+      true
+    )
+    expect((await roomRow(f, ids[0]!))?._id).toBe(before?._id)
+    expect((await f.t.run((ctx) => ctx.db.get(ids[25]!)))?.authorUsername).toBe(
+      'CurrentWriter'
     )
   })
 })
+
+function roomRow(f: Fixture, articleId: Id<'articles'>) {
+  return f.t.run((ctx) =>
+    ctx.db
+      .query('readingRoomArticles')
+      .withIndex('by_article', (q) => q.eq('articleId', articleId))
+      .unique()
+  )
+}
 
 describe('the reading room projection', () => {
   test.each(cases)(
@@ -297,20 +345,122 @@ describe('the reading room projection', () => {
     }
   )
 
-  test('rejects a stored link over the ceiling and does not accept request links', async () => {
+  test('refresh writes a mixed batch and counts the link it leaves untouched', async () => {
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {})
     const f = await fixture(overCeiling)
-    const id = await seedArticle(f, overCeiling, true)
-    await expect(
-      f.t.mutation(internal.articles.refreshArticleDiscovery, { ids: [id] })
-    ).rejects.toMatchObject(tooLong)
-    const extra = { ids: [id], authorUsername: atLimit.handle }
+    const valid = await seedArticle(f, atLimit, true)
+    const legacy = await seedArticle(f, atLimit, true)
+    const refresh = (ids: Id<'articles'>[]) =>
+      f.t.mutation(internal.articles.refreshArticleDiscovery, { ids })
+    await refresh([legacy])
+    const preserved = await roomRow(f, legacy)
+    await f.t.run(async (ctx) => {
+      await ctx.db.patch(valid, { tags: ['notebook'] })
+      await ctx.db.patch(legacy, {
+        authorUsername: overCeiling.handle,
+        title: 'Lighthouse revisited',
+        tags: ['lantern'],
+      })
+    })
+    expect(await refresh([valid, legacy])).toEqual({ updated: 2, skipped: 1 })
+    expect(await roomRow(f, valid)).toMatchObject({
+      authorUsername: atLimit.handle,
+    })
+    expect(await roomRow(f, legacy)).toEqual(preserved)
+    const { legacyArticle, tags } = await f.t.run(async (ctx) => ({
+      legacyArticle: await ctx.db.get(legacy),
+      tags: (await ctx.db.query('articleTagLinks').collect())
+        .map(({ tag }) => tag)
+        .sort(),
+    }))
+    expect(legacyArticle?.searchContent).toContain('revisited')
+    expect(tags).toEqual(['lantern', 'notebook'])
+    expect(log.mock.calls).toEqual([
+      ['articles.refreshArticleDiscovery', { skipped: 1 }],
+    ])
+    const extra = { ids: [legacy], authorUsername: atLimit.handle }
     await expect(
       f.t.mutation(internal.articles.refreshArticleDiscovery, extra)
     ).rejects.toThrow()
-    expect(
-      await f.t.run((ctx) => ctx.db.query('readingRoomArticles').collect())
-    ).toEqual([])
   })
+
+  test('backfill checkpoints a mixed page, schedules the remainder, and becomes a no-op', async () => {
+    vi.useFakeTimers()
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const f = await fixture(atLimit)
+    const valid = await seedArticle(f, atLimit, true)
+    const legacy = await seedArticle(f, overCeiling, true)
+    const rest = await Promise.all(
+      Array.from({ length: 7 }, () => seedArticle(f, atLimit, true))
+    )
+    const state = () =>
+      f.t.run((ctx) => ctx.db.query('readingRoomIndexState').unique())
+    const scheduled = () =>
+      f.t.run((ctx) => ctx.db.system.query('_scheduled_functions').collect())
+    const backfill = () => f.t.mutation(internal.readingRoomIndex.backfill, {})
+
+    expect(await backfill()).toEqual({ complete: false, skipped: 1 })
+    expect((await state())?.cursor).toEqual(expect.any(String))
+    const firstRow = await roomRow(f, valid)
+    expect(firstRow).toBeTruthy()
+    expect(await roomRow(f, legacy)).toBeNull()
+    expect(await roomRow(f, rest[6]!)).toBeNull()
+    expect(await scheduled()).toHaveLength(1)
+    expect(log.mock.calls).toEqual([
+      ['readingRoomIndex.backfill', { skipped: 1 }],
+    ])
+
+    expect(await backfill()).toEqual({ complete: true, skipped: 0 })
+    expect(await state()).toMatchObject({ complete: true, cursor: null })
+    expect(await roomRow(f, rest[6]!)).toBeTruthy()
+    expect(await roomRow(f, valid)).toEqual(firstRow)
+    // The queued continuation and the periodic cron use this same entry point.
+    await f.t.finishAllScheduledFunctions(vi.runAllTimers)
+    expect(await backfill()).toEqual({ complete: true, skipped: 0 })
+    expect(await scheduled()).toHaveLength(1)
+    expect(log).toHaveBeenCalledTimes(1)
+  })
+
+  test.each(['refresh', 'backfill', 'scheduled handle sync'] as const)(
+    '%s removes an unlistable row with an over-ceiling handle',
+    async (writer) => {
+      const f = await fixture(overCeiling)
+      const id = await seedArticle(f, atLimit, true)
+      const refresh = () =>
+        f.t.mutation(internal.articles.refreshArticleDiscovery, { ids: [id] })
+      await refresh()
+      expect(await roomRow(f, id)).toBeTruthy()
+      await f.t.run((ctx) =>
+        ctx.db.patch(id, {
+          authorUsername: overCeiling.handle,
+          ...(writer === 'backfill'
+            ? { title: 'Untitled' }
+            : { published: false }),
+        })
+      )
+      if (writer === 'backfill') {
+        expect(
+          await f.t.mutation(internal.readingRoomIndex.backfill, {})
+        ).toEqual({
+          complete: true,
+          skipped: 0,
+        })
+      } else if (writer === 'scheduled handle sync') {
+        expect(
+          await f.t.mutation(internal.handles.syncAuthorHandle, {
+            userId: f.userId,
+            cursor: null,
+          })
+        ).toEqual({ skipped: 0 })
+      } else {
+        expect(await refresh()).toEqual({ updated: 1, skipped: 0 })
+      }
+      expect(await roomRow(f, id)).toBeNull()
+      expect(
+        await f.t.run((ctx) => ctx.db.query('readingRoomWriters').collect())
+      ).toEqual([])
+    }
+  )
 })
 
 describe('highlight snapshots', () => {
