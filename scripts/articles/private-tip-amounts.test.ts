@@ -8,6 +8,7 @@ import { api } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import * as highlightTips from '../../convex/highlightTips'
 import * as tips from '../../convex/tips'
+import { TESTNET_PASSPHRASE } from '../../convex/lib/stellarNetwork'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 
@@ -111,6 +112,249 @@ test.each([
   }
   expect(visibility.isPublic).toBeUndefined()
   expect(visibility.isInternal).toBe(true)
+})
+
+const DAY_MS = 86_400_000
+
+async function passageTips() {
+  const { t, article, author } = await tippedArticle()
+  const ids = await t.run(async (ctx) => {
+    const now = Date.now()
+    const user = (username: string) =>
+      ctx.db.insert('users', {
+        username,
+        createdAt: now,
+        updatedAt: now,
+      })
+    const stranger = await user('stranger')
+    const tipper = await user('tipper')
+    const otherWriter = await user('other-writer')
+    const otherArticle = await ctx.db.insert('articles', {
+      title: 'Other words',
+      slug: 'other-words',
+      content: {},
+      authorId: otherWriter,
+      authorUsername: 'other-writer',
+      published: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+    const row = {
+      articleId: article,
+      tipperId: tipper,
+      authorId: author,
+      articleTitle: 'Words to keep',
+      articleSlug: 'words-to-keep',
+      highlightId: 'ledger',
+      highlightText: 'the ledger',
+      startOffset: 4,
+      endOffset: 14,
+      amountUsd: 0.25,
+      amountCents: 25,
+      stellarNetwork: 'TESTNET',
+      status: 'CONFIRMED',
+      verifiedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    }
+    await ctx.db.insert('highlightTips', row)
+    await ctx.db.insert('highlightTips', {
+      ...row,
+      amountUsd: 0.75,
+      amountCents: 75,
+    })
+    await ctx.db.insert('highlightTips', {
+      ...row,
+      tipperId: stranger,
+      highlightId: 'green',
+      highlightText: 'green cloth',
+      startOffset: 25,
+      endOffset: 36,
+      amountUsd: 2,
+      amountCents: 200,
+      createdAt: now - 12 * DAY_MS,
+    })
+    await ctx.db.insert('highlightTips', {
+      ...row,
+      amountUsd: 0.5,
+      amountCents: 50,
+      createdAt: now - 40 * DAY_MS,
+    })
+    // A paid row belongs to the writer it paid, even if the article now
+    // has another owner. A mismatch that paid a different address stays out.
+    await ctx.db.insert('highlightTips', { ...row, authorId: otherWriter })
+    await ctx.db.insert('highlightTips', {
+      ...row,
+      contractVersion: 'v2',
+      status: 'MISMATCH',
+      onChainAuthorAddress: 'other-address',
+    })
+    await ctx.db.insert('highlightTips', { ...row, articleId: otherArticle })
+    return { stranger, tipper, otherWriter, row }
+  })
+  return { t, article, author, ...ids }
+}
+
+const ownerPassages = api.highlightTips.getOwnArticlePassageStats
+
+test('article passage amounts are refused for a stranger, tipper and another writer', async () => {
+  const { t, article, stranger, tipper, otherWriter } = await passageTips()
+  const args = { articleId: article, window: 'all', asOfHour: 0 } as const
+  expect(await t.query(ownerPassages, args)).toBeNull()
+  for (const viewer of [stranger, tipper, otherWriter]) {
+    const client = t.withIdentity({ subject: `${viewer}|session` })
+    expect(await client.query(ownerPassages, args)).toBeNull()
+  }
+})
+
+test('the owner sees repeat tips grouped and ranked by paid amount in each time window', async () => {
+  const { t, article, author } = await passageTips()
+  const client = t.withIdentity({ subject: `${author}|session` })
+  const asOfHour = Math.floor(Date.now() / (DAY_MS / 24))
+  const all = await client.query(ownerPassages, {
+    articleId: article,
+    window: 'all',
+    asOfHour: 0,
+  })
+  expect(all).toMatchObject({
+    complete: true,
+    totalTips: 4,
+    uniqueTippers: 2,
+    totalAmountCents: 350,
+    topHighlights: [
+      {
+        highlightId: 'green',
+        text: 'green cloth',
+        startOffset: 25,
+        endOffset: 36,
+        tipCount: 1,
+        totalAmountCents: 200,
+      },
+      {
+        highlightId: 'ledger',
+        text: 'the ledger',
+        startOffset: 4,
+        endOffset: 14,
+        tipCount: 3,
+        totalAmountCents: 150,
+      },
+    ],
+  })
+  expect(
+    await client.query(ownerPassages, {
+      articleId: article,
+      window: '30d',
+      asOfHour,
+    })
+  ).toMatchObject({ totalTips: 3, totalAmountCents: 300 })
+  expect(
+    await client.query(ownerPassages, {
+      articleId: article,
+      window: '7d',
+      asOfHour,
+    })
+  ).toMatchObject({ totalTips: 2, totalAmountCents: 100 })
+})
+
+test('the passage window uses the server hour even when the client clock is wrong', async () => {
+  const { t, article, author } = await passageTips()
+  const client = t.withIdentity({ subject: `${author}|session` })
+  const args = { articleId: article, window: '7d' } as const
+  const trueHour = Math.floor(Date.now() / (DAY_MS / 24))
+  const expected = await client.query(ownerPassages, {
+    ...args,
+    asOfHour: trueHour,
+  })
+  expect(expected).toMatchObject({ totalTips: 2, totalAmountCents: 100 })
+  for (const asOfHour of [0, trueHour + 50 * 365 * 24]) {
+    expect(await client.query(ownerPassages, { ...args, asOfHour })).toEqual(
+      expected
+    )
+  }
+  for (const asOfHour of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+    expect(await client.query(ownerPassages, { ...args, asOfHour })).toBeNull()
+  }
+})
+
+test('credited wallet tips use decoded cents only for the passage they paid', async () => {
+  const { t, article, author, row } = await passageTips()
+  const key = 'ab'.repeat(32)
+  const address = 'writer-address'
+  await t.run(async (ctx) => {
+    await ctx.db.patch(author, {
+      stellarAddress: address,
+      stellarAddressVerifiedAt: row.createdAt,
+      stellarAddressVerifiedNetwork: TESTNET_PASSPHRASE,
+    })
+    const mismatch = {
+      ...row,
+      contractVersion: 'v2' as const,
+      status: 'MISMATCH',
+      onChainAuthorAddress: address,
+      reviewResolution: 'credit_decoded' as const,
+      amountCents: 100,
+      amountUsd: 1,
+      grossBaseUnits: '10000000',
+      onChainGrossBaseUnits: '20000000',
+      chainHighlightKey: key,
+    }
+    for (const onChainHighlightKey of [key, 'bc'.repeat(32), null, undefined]) {
+      await ctx.db.insert('highlightTips', { ...mismatch, onChainHighlightKey })
+    }
+  })
+  const client = t.withIdentity({ subject: `${author}|session` })
+  expect(
+    await client.query(ownerPassages, {
+      articleId: article,
+      window: 'all',
+      asOfHour: 0,
+    })
+  ).toMatchObject({
+    totalTips: 5,
+    totalAmountCents: 550,
+    topHighlights: [
+      { highlightId: 'ledger', tipCount: 4, totalAmountCents: 350 },
+      { highlightId: 'green', tipCount: 1, totalAmountCents: 200 },
+    ],
+  })
+})
+
+test('the owner gets no passage stats after unpublishing or deleting', async () => {
+  const { t, article, author } = await passageTips()
+  const client = t.withIdentity({ subject: `${author}|session` })
+  const args = { articleId: article, window: 'all', asOfHour: 0 } as const
+  await t.run(async (ctx) => ctx.db.patch(article, { published: false }))
+  expect(await client.query(ownerPassages, args)).toBeNull()
+  await t.run(async (ctx) => ctx.db.delete(article))
+  expect(await client.query(ownerPassages, args)).toBeNull()
+})
+
+test('passage totals and ranking stop at the newest 2000 rows', async () => {
+  const { t, article, author, row } = await passageTips()
+  await t.run(async (ctx) => {
+    await ctx.db.insert('highlightTips', {
+      ...row,
+      highlightId: 'older-passage',
+      amountUsd: 4,
+      amountCents: 400,
+    })
+    for (let i = 0; i < 2_000; i++) await ctx.db.insert('highlightTips', row)
+  })
+  const client = t.withIdentity({ subject: `${author}|session` })
+  expect(
+    await client.query(ownerPassages, {
+      articleId: article,
+      window: 'all',
+      asOfHour: 0,
+    })
+  ).toMatchObject({
+    complete: false,
+    totalTips: 2_000,
+    totalAmountCents: 50_000,
+    topHighlights: [
+      { highlightId: 'ledger', tipCount: 2_000, totalAmountCents: 50_000 },
+    ],
+  })
 })
 
 test('a user’s stats signed out and as someone else carry counts and no amount; the user sees their own total', async () => {

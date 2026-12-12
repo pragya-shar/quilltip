@@ -4676,3 +4676,68 @@ test('a tip pressed before the scripts for another amount is not sent and the ba
   })
   expect((await server(page)).accepted).toHaveLength(0)
 })
+
+test('only the writer sees amount-ranked passages and can change time ranges', async ({
+  page,
+}) => {
+  await open(page)
+  const section = page.getByRole('region', { name: 'Passage tips' })
+  await expect(page.locator('#read-body')).toHaveAttribute(
+    'aria-describedby',
+    'read-keys'
+  )
+  await expect(section).toHaveCount(0)
+  await open(page, '&pay=signed-out&acct=writer')
+  await expect(page.locator('#read-body')).toHaveAttribute(
+    'aria-describedby',
+    'read-keys'
+  )
+  await expect(section).toHaveCount(0)
+
+  await open(page, '&acct=writer')
+  await expect(section).toBeVisible()
+  const list = section.getByRole('list', { name: 'Top tipped passages' })
+  const rows = list.getByRole('listitem')
+  await expect(rows).toHaveCount(2)
+  await expect(rows.nth(0)).toContainText('green cloth')
+  await expect(rows.nth(0)).toContainText('2 tips')
+  await expect(rows.nth(0)).toContainText('2 dollars 50')
+  await expect(rows.nth(1)).toContainText('1 tip')
+  const widths = await list
+    .locator('.qt-passage-heat__track span')
+    .evaluateAll((bars) => bars.map((bar) => (bar as HTMLElement).style.width))
+  expect(widths).toEqual(['100%', '30%'])
+
+  const month = section.getByRole('button', { name: '30 days' })
+  await month.focus()
+  await page.keyboard.press('Enter')
+  await expect(month).toBeFocused()
+  await expect(month).toHaveAttribute('aria-pressed', 'true')
+  await expect(rows).toHaveCount(1)
+
+  await section.getByRole('button', { name: '7 days' }).click()
+  await expect(section).toContainText('No passage tips in this period.')
+  await expect(list).toHaveCount(0)
+})
+
+test('incomplete passage stats use lower bounds for counts and amounts', async ({
+  page,
+}) => {
+  await open(page, '&acct=writer&heat=partial')
+  const section = page.getByRole('region', { name: 'Passage tips' })
+  await expect(section).toContainText('At least 2,000')
+  await expect(section).toContainText('At least 1,681')
+  await expect(section).toContainText('At least $1,383.25')
+  await expect(section).toContainText('At least 1,124 tips')
+})
+
+test('a passage time range refreshes as the hour changes', async ({ page }) => {
+  const now = new Date('2026-01-17T12:59:30Z')
+  await page.clock.install({ time: now })
+  await open(page, '&acct=writer&heat=rolling')
+  const section = page.getByRole('region', { name: 'Passage tips' })
+  await section.getByRole('button', { name: '7 days' }).click()
+  await expect(section.getByRole('listitem')).toHaveCount(1)
+  await page.clock.fastForward(60_000)
+  await expect(section).toContainText('No passage tips in this period.')
+})
