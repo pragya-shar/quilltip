@@ -287,7 +287,7 @@ const queries = {
     if (!a) return null
     const isAuthor = a.authorId === user
     if (!a.published && !isAuthor) return null
-    const { writerNotes, arweaveStatus, ...rest } = a
+    const { writerNotes, arweaveStatus, mintProgress, ...rest } = a
     return {
       ...rest,
       ...(isAuthor ? { writerNotes } : {}),
@@ -296,6 +296,12 @@ const queries = {
         ? { arweaveStatus }
         : {}),
     }
+  },
+  'nftsV2:getMintProgress': (s, _user, { articleId }) => {
+    const article = s.articles.get(articleArg(articleId))
+    return article?.published && article.mintProgress
+      ? article.mintProgress
+      : { state: 'NOT_REGISTERED', ownerAddress: null }
   },
   'permanentStorage:isEnabled': (s) => s.permanentStorage,
   // Whether passkeys can be made here (`/__passkey?registration=1`):

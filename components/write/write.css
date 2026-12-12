@@ -837,7 +837,8 @@
     font-size: var(--qt-text-ui-s);
     color: var(--qt-ink-2);
   }
-  .qt-write-details__title {
+  .qt-write-details__title,
+  .qt-write-details__address {
     overflow-wrap: anywhere;
   }
   /* Each reason on its own line, at the title's edge: the notice's glyph

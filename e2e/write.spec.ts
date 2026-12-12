@@ -2821,6 +2821,84 @@ test.describe('publishing', () => {
     expect(articles[0]).not.toHaveProperty('arweaveStatus')
   })
 
+  test('Article details shows only the recorded collectible holder on Stellar testnet', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await page.setViewportSize({ width: 375, height: 812 })
+    const first = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4'
+    const next = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF'
+    const article = {
+      title: 'The shelf',
+      authorId: 'u1',
+      authorUsername: 'kim',
+      slug: 'the-shelf',
+      published: true,
+      publishedAt: Date.now(),
+      content: { type: 'doc', content: [] },
+    }
+    async function seed(
+      mintProgress: { state: string; ownerAddress: string | null },
+      id?: string
+    ) {
+      const response = await fetch(
+        `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ ...article, _id: id, mintProgress }),
+        }
+      )
+      expect(response.ok).toBe(true)
+      return ((await response.json()) as { id: string }).id
+    }
+    const id = await seed({ state: 'NOT_MINTED', ownerAddress: first })
+    const reads: unknown[] = []
+    let replies = 0
+    page.on('request', (request) => {
+      if (!request.url().endsWith('/api/call')) return
+      const call = request.postDataJSON() as { name: string; args: unknown }
+      if (call.name === 'nftsV2:getMintProgress') reads.push(call.args)
+    })
+    page.on('response', (response) => {
+      const request = response.request()
+      if (!request.url().endsWith('/api/call')) return
+      const call = request.postDataJSON() as { name: string }
+      if (call.name === 'nftsV2:getMintProgress' && response.ok()) replies++
+    })
+    await page.goto('/write')
+    const detailsButton = page.getByRole('button', {
+      name: 'Details for The shelf',
+    })
+    await expect(detailsButton).toBeVisible()
+    expect(reads).toEqual([])
+    await detailsButton.click()
+    const details = page.getByRole('dialog', { name: 'Article details' })
+    await expect.poll(() => reads[0]).toEqual({ articleId: id })
+    await expect.poll(() => replies).toBeGreaterThanOrEqual(2)
+    await expect(details.getByText('Collectible', { exact: true })).toHaveCount(
+      0
+    )
+    await seed({ state: 'MINTED', ownerAddress: first }, id)
+    await expect(details.getByText(first, { exact: true })).toBeVisible()
+    await expect(
+      details.getByText('Last recorded holder on Stellar testnet')
+    ).toBeVisible()
+    await expect(
+      details.getByRole('button', { name: /mint|transfer/i })
+    ).toHaveCount(0)
+    await seed({ state: 'MINTED', ownerAddress: next }, id)
+    await expect(details.getByText(next, { exact: true })).toBeVisible()
+    await expect(details.getByText(first, { exact: true })).toHaveCount(0)
+    const overflow = await horizontalOverflow(page)
+    expect(overflow.scrollWidth).toBe(overflow.width)
+    expect(overflow.offenders).toEqual([])
+    await seed({ state: 'MINTED', ownerAddress: null }, id)
+    await expect(details.getByText('Collectible', { exact: true })).toHaveCount(
+      0
+    )
+  })
+
   test('published from another tab meanwhile: said so, with the way to the article', async ({
     context,
     page,
