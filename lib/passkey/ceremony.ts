@@ -1,5 +1,6 @@
 /**
- * A passkey ceremony in the browser: create an account, or sign in.
+ * A passkey ceremony in the browser: create an account, sign in, or add a
+ * passkey to the signed-in account (`add`).
  *
  * Safari may refuse WebAuthn when anything was awaited between the tap and
  * the call, so the server's challenge is fetched ahead (`prepare`, when the
@@ -18,6 +19,13 @@
  * later run of this ceremony returns the same, never making a second passkey.
  * The screen then signs in with that one passkey
  * (`beginSignIn({ credentialId })`), which finds the account if it was made.
+ *
+ * Adding: the device's answer goes to the caller's own `finish`, never to
+ * Convex Auth's `signIn`, and nothing here marks the page signed in. After
+ * the answer is sent no challenge is fetched by this ceremony: what comes
+ * next (a resend of the same answer, a check, a new attempt) is the add
+ * controller's (lib/passkey/addFlow.ts). Renewals run only while the
+ * controller allows them (`mayRenew`).
  */
 import {
   browserSupportsWebAuthn,
@@ -40,7 +48,7 @@ import {
   type LostStore,
 } from './lostPasskey'
 
-export type PasskeyKind = 'register' | 'signIn'
+export type PasskeyKind = 'register' | 'signIn' | 'add'
 
 export type Prepared = {
   challengeId: string
@@ -91,6 +99,18 @@ export type PasskeyResult =
       retryAt?: number
     }
 
+/**
+ * Adding: the device's answer, for the add's own `finish`. `answerExpiresAt`
+ * is when its challenge ends by this page's clock (when it arrived plus its
+ * life).
+ */
+export type AddAnswer = {
+  challengeId: string
+  response: string
+  credentialId?: string
+  answerExpiresAt: number
+}
+
 export type CeremonyDeps = {
   begin: (origin: string) => Promise<Prepared>
   /** Convex Auth's `signIn` from `useAuthActions`. */
@@ -111,12 +131,26 @@ export type CeremonyDeps = {
    */
   onStale?: () => void
   /**
-   * Creating: true once the page is retired (another account's session
-   * reached this browser, and the full load was refused). Read before a
-   * challenge is asked for and before the system sheet: such a page makes
-   * no passkey (`PAGE_RETIRED`).
+   * Creating or adding: true once the page is retired (another account's
+   * session reached this browser, and the full load was refused). Read
+   * before a challenge is asked for and before the system sheet: such a page
+   * makes no passkey (`PAGE_RETIRED`).
    */
   retired?: () => boolean
+  /**
+   * Whether a challenge may be fetched now without a tap (a renewal, or the
+   * fetch after a closed sheet). False holds them back; true by default.
+   */
+  mayRenew?: () => boolean
+}
+
+/**
+ * Adding: the ceremony's deps with the add's own `finish` in place of
+ * `signIn`. `finish` sends the answer; it resolves when the passkey was
+ * added and rejects with the refusal (`data.code`) otherwise.
+ */
+export type AddCeremonyDeps = Omit<CeremonyDeps, 'signIn' | 'lost'> & {
+  finish: (answer: AddAnswer) => Promise<unknown>
 }
 
 /** Renew a held challenge this long before it ends. */
@@ -222,7 +256,18 @@ function pageHidden(): boolean {
   )
 }
 
-export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
+export function createCeremony(
+  kind: 'add',
+  deps: AddCeremonyDeps
+): Ceremony
+export function createCeremony(
+  kind: Exclude<PasskeyKind, 'add'>,
+  deps: CeremonyDeps
+): Ceremony
+export function createCeremony(
+  kind: PasskeyKind,
+  deps: CeremonyDeps | AddCeremonyDeps
+): Ceremony {
   const now = deps.now ?? Date.now
   let held: Prepared | null = null
   let fetching: Promise<Prepared> | null = null
@@ -234,13 +279,16 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
    * answer while it may still be sent once more (null once sent again).
    */
   let lost: (KeptPasskey & { answer: Answer | null }) | null = null
-  const kept = kind === 'register' ? (deps.lost?.read() ?? null) : null
+  const kept =
+    kind === 'register' && 'lost' in deps
+      ? (deps.lost?.read() ?? null)
+      : null
   if (kept) lost = { ...kept, answer: null }
 
   /** Sets the lost passkey, here and in the store. */
   function keepLost(next: typeof lost) {
     lost = next
-    if (kind !== 'register') return
+    if (kind !== 'register' || !('lost' in deps)) return
     if (next) {
       deps.lost?.write({
         credentialId: next.credentialId,
@@ -254,8 +302,14 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
   // that ends later must not start renewals no screen is waiting for.
   let disposed = false
 
-  /** Creating on a retired page: no challenge, no system sheet. */
-  const retiredHere = () => kind === 'register' && deps.retired?.() === true
+  /** Creating or adding on a retired page: no challenge, no system sheet. */
+  const retiredHere = () => kind !== 'signIn' && deps.retired?.() === true
+
+  /** A challenge fetched with no tap, when the caller allows it. */
+  function fetchAhead() {
+    if (disposed || deps.mayRenew?.() === false) return
+    void prepare().catch(() => deps.onStale?.())
+  }
 
   /** When each held challenge ends by this page's clock. */
   const endsHere = new WeakMap<Prepared, number>()
@@ -278,7 +332,7 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
     // use up their network's challenges.
     timer = setTimeout(() => {
       if (pageHidden()) return
-      void prepare().catch(() => deps.onStale?.())
+      fetchAhead()
     }, wait)
   }
 
@@ -312,13 +366,30 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
   }
 
   function start(p: Prepared) {
-    return kind === 'register'
-      ? startRegistration({
-          optionsJSON: p.options as PublicKeyCredentialCreationOptionsJSON,
-        })
-      : startAuthentication({
+    return kind === 'signIn'
+      ? startAuthentication({
           optionsJSON: p.options as PublicKeyCredentialRequestOptionsJSON,
         })
+      : startRegistration({
+          optionsJSON: p.options as PublicKeyCredentialCreationOptionsJSON,
+        })
+  }
+
+  /** Adding: the answer to the add's own finish, never to `signIn`. */
+  function deliver(a: Answer): Promise<unknown> {
+    if ('finish' in deps) {
+      return deps.finish({
+        challengeId: a.p.challengeId,
+        response: a.response,
+        credentialId: a.credentialId,
+        answerExpiresAt: endsHere.get(a.p) ?? now() + CHALLENGE_LIFE_MS,
+      })
+    }
+    return deps.signIn('passkey', {
+      flow: kind,
+      challengeId: a.p.challengeId,
+      response: a.response,
+    })
   }
 
   const lostResult = (credentialId: string): PasskeyResult => ({
@@ -336,12 +407,7 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
    */
   function send(a: Answer, again: boolean): Promise<PasskeyResult> {
     running = true
-    return deps
-      .signIn('passkey', {
-        flow: kind,
-        challengeId: a.p.challengeId,
-        response: a.response,
-      })
+    return deliver(a)
       .then(
         (): PasskeyResult => {
           if (kind === 'register') keepLost(null)
@@ -386,7 +452,8 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
       )
       .finally(() => {
         running = false
-        if (!disposed && !lost) void prepare().catch(() => deps.onStale?.())
+        // Adding: the controller decides what comes after a sent answer.
+        if (!lost && kind !== 'add') fetchAhead()
       })
   }
 
@@ -423,7 +490,7 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
       return Promise.resolve({ ok: false, failure: { kind: 'unsupported' } })
     }
     if (!usable(held)) {
-      if (!disposed) void prepare().catch(() => deps.onStale?.())
+      fetchAhead()
       return null
     }
     const ready = held
@@ -442,7 +509,7 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
         ),
       (error: unknown): PasskeyResult => {
         running = false
-        if (!disposed) void prepare().catch(() => deps.onStale?.())
+        fetchAhead()
         return { ok: false, failure: failureOf(error) }
       }
     )
@@ -492,11 +559,28 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
       if (!none) return false
       keepLost(null)
       lostPrepared = null
-      if (!disposed) void prepare().catch(() => deps.onStale?.())
+      fetchAhead()
       return true
     },
-    /** Whether a usable challenge is held, so a tap starts WebAuthn at once. */
+    /**
+     * Whether a usable challenge is held, so a tap starts WebAuthn at once.
+     * Never on a retired page: a screen that reads it then asks again, and
+     * hears `PAGE_RETIRED`.
+     */
     hasFresh: () =>
-      !disposed && (usable(held) || (kind === 'register' && lost !== null)),
+      !disposed &&
+      !retiredHere() &&
+      (usable(held) || (kind === 'register' && lost !== null)),
   }
+}
+
+export type Ceremony = {
+  prepare(): Promise<Prepared>
+  run(): Promise<PasskeyResult> | null
+  dispose(): void
+  isRunning(): boolean
+  lostCredential(): string | null
+  lostPasskey(): KeptPasskey | null
+  forgetLost(answer: PasskeyResult | LostOutcome): boolean
+  hasFresh(): boolean
 }
