@@ -14,9 +14,8 @@ vi.mock('@simplewebauthn/browser', () => ({
   browserSupportsWebAuthn: () => true,
 }))
 
-const { createCeremony, RENEW_BEFORE_MS } = await import(
-  '../../lib/passkey/ceremony'
-)
+const { createCeremony, RENEW_BEFORE_MS } =
+  await import('../../lib/passkey/ceremony')
 const { startPasskeyLoader } = await import('../../lib/passkey/loader')
 
 let now = 1_000_000

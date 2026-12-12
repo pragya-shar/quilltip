@@ -256,10 +256,7 @@ function pageHidden(): boolean {
   )
 }
 
-export function createCeremony(
-  kind: 'add',
-  deps: AddCeremonyDeps
-): Ceremony
+export function createCeremony(kind: 'add', deps: AddCeremonyDeps): Ceremony
 export function createCeremony(
   kind: Exclude<PasskeyKind, 'add'>,
   deps: CeremonyDeps
@@ -280,9 +277,7 @@ export function createCeremony(
    */
   let lost: (KeptPasskey & { answer: Answer | null }) | null = null
   const kept =
-    kind === 'register' && 'lost' in deps
-      ? (deps.lost?.read() ?? null)
-      : null
+    kind === 'register' && 'lost' in deps ? (deps.lost?.read() ?? null) : null
   if (kept) lost = { ...kept, answer: null }
 
   /** Sets the lost passkey, here and in the store. */

@@ -596,8 +596,9 @@ describe('adding a passkey (the add kind)', () => {
     finish.mockReset()
     finish.mockResolvedValue({ withAccount: true })
   })
-  const adding = (extra: { retired?: () => boolean; mayRenew?: () => boolean } = {}) =>
-    createCeremony('add', { begin, finish, now: () => now, ...extra })
+  const adding = (
+    extra: { retired?: () => boolean; mayRenew?: () => boolean } = {}
+  ) => createCeremony('add', { begin, finish, now: () => now, ...extra })
 
   it('finishes through its own finish, with the answer and its end, and never signs in', async () => {
     const c = adding()
