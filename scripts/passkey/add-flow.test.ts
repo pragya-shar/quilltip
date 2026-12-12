@@ -1283,6 +1283,21 @@ describe('a listener, or a failure, on the way', () => {
     expectNoPassword(flow)
   })
 
+  it('a flow ended just before the marker lands: the answer is not sent, and the marker goes', async () => {
+    const flow = await toCreate()
+    tab.setItem.mockImplementationOnce((k: string, v: string) => {
+      flow.notNow()
+      tab.map.set(k, String(v))
+    })
+    expect(flow.create()).toBe(true)
+    forbid = true
+    await settle()
+    expect(forbidden).toEqual([])
+    expect(noteOf('u1')).toBeUndefined()
+    expect(page.has('u1')).toBe(false)
+    expect(flow.state()).toEqual({ step: 'idle' })
+  })
+
   it('a sign-in change while the marker is written: the answer is not sent', async () => {
     const flow = await toCreate()
     tab.setItem.mockImplementationOnce((k: string, v: string) => {

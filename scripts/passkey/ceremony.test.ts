@@ -669,6 +669,10 @@ describe('adding a passkey (the add kind)', () => {
         wrapped('AbortError', 'ERROR_CEREMONY_ABORTED'),
         { kind: 'refused', code: 'PASSKEY_FAILED' },
       ],
+      [
+        wrapped('NotAllowedError', 'ERROR_ANY_OTHER'),
+        { kind: 'refused', code: 'PASSKEY_FAILED' },
+      ],
       [raw('NotAllowedError'), { kind: 'refused', code: 'PASSKEY_FAILED' }],
       [raw('AbortError'), { kind: 'refused', code: 'PASSKEY_FAILED' }],
       [raw('NotSupportedError'), { kind: 'refused', code: 'PASSKEY_FAILED' }],
