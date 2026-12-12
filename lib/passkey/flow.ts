@@ -95,7 +95,7 @@ export type PasskeyFlow = {
 }
 
 export function createPasskeyFlow(
-  kind: PasskeyKind,
+  kind: Exclude<PasskeyKind, 'add'>,
   deps: {
     convex: PasskeyConvex
     /** Convex Auth's `signIn` from `useAuthActions`. */
