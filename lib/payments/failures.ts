@@ -263,8 +263,8 @@ export type TabRefusal =
   /** A plain refusal: the server accepted nothing; the start form stays. */
   | { kind: 'refused'; copy: CopyBlock }
   /**
-   * This browser cannot make or keep a protected quick-tip key, so the key
-   * step made none (#764). Set by the tab operation, not by a Convex code.
+   * The device could not keep a protected quick-tip key, or the server
+   * refused a new key declared extractable.
    */
   | { kind: 'key-unprotected' }
 
@@ -301,6 +301,7 @@ const TAB_REFUSALS: Record<string, TabRefusal> = {
   TAB_CLOSED: { kind: 'notice', notice: { kind: 'tab-none' } },
   TAB_CLOSING: { kind: 'notice', notice: { kind: 'tab-closing' } },
   TAB_READER_UNVERIFIED: { kind: 'gate', gate: { kind: 'unverified' } },
+  TAB_KEY_UNPROTECTED: { kind: 'key-unprotected' },
   TAB_ARTICLE_HAS_SPLITS: { kind: 'tips-unavailable', reason: 'splits' },
   TAB_ARTICLE_NOT_REGISTERED: {
     kind: 'tips-unavailable',

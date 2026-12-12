@@ -226,8 +226,9 @@ function checkKeyParams(
 }
 
 /**
- * Records a key the client will register, so `extractable` is known. A key
- * this account already registered is refused: one key, one approval.
+ * Records a new key only when the client declares it non-extractable.
+ * The flag is a client declaration. Earlier keys remain usable through
+ * their existing lifecycle, and already registered keys cannot be reused.
  */
 async function declareKey(
   ctx: MutationCtx,
@@ -235,6 +236,12 @@ async function declareKey(
   key: { publicKey: string; extractable: boolean },
   now: number
 ): Promise<void> {
+  if (key.extractable) {
+    tabError(
+      'TAB_KEY_UNPROTECTED',
+      'Quick tips need a protected key. Tip with your wallet instead.'
+    )
+  }
   if (c.account) {
     const publicKey = key.publicKey.toLowerCase()
     const registered = await ctx.db
