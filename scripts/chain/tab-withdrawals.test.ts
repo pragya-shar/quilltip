@@ -707,7 +707,7 @@ describe('server withdrawals', () => {
     await f.t.run((ctx) => ctx.db.patch(settlement, { status: 'SUBMITTED' }))
     const result = await f.t.mutation(internal.tabWithdraw.advance, {
       ...args,
-      change: { kind: 'authorize' },
+      change: { kind: 'authorize', ledgerCloseTime: NOW / 1000 },
     })
     expect(result === null).toBe(true)
     expect((await f.allowance()).unitsUsed).toBe(0)

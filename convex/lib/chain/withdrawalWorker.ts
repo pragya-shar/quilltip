@@ -8,7 +8,6 @@ import {
   scValToNative,
   xdr,
   type Keypair,
-  type Transaction,
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import type { WithdrawalChange } from '../../schema/tabWithdrawals'
@@ -32,13 +31,14 @@ type Observation = NonNullable<Withdrawal['observation']>
 export type WithdrawalRun = {
   recover(latest: Latest): Promise<boolean>
   dispatch(latest: Latest, balance: bigint | null): Promise<boolean>
+  reconcileReleased(latest: Latest): Promise<void>
 }
 
 type WorkerDeps = {
   keypair: Keypair
   passphrase: string
   server: Pick<rpc.Server, 'getAccount' | 'simulateTransaction'>
-  rpcClient: Pick<RpcClient, 'getTransaction'>
+  rpcClient: Pick<RpcClient, 'getHealth' | 'getTransaction'>
   submitter: Pick<SettlementSubmitter, 'balance' | 'send'>
   work(): Promise<{
     open: Withdrawal | null
@@ -97,6 +97,21 @@ function claimed(events: string[][], job: Withdrawal): string | undefined {
 export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
   const { keypair, passphrase, server, rpcClient, submitter, work, advance } =
     deps
+
+  async function freshLedger(previous: Latest): Promise<Latest | null> {
+    const health = await rpcClient.getHealth().catch(() => null)
+    if (
+      health?.status !== 'healthy' ||
+      health.latestLedger < previous.sequence ||
+      health.latestLedgerCloseTime <= 0 ||
+      health.latestLedgerCloseTime < previous.closeTime
+    )
+      return null
+    return {
+      sequence: health.latestLedger,
+      closeTime: health.latestLedgerCloseTime,
+    }
+  }
 
   function build(
     account: Account,
@@ -194,10 +209,15 @@ export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
     })
   }
 
-  async function send(job: Withdrawal) {
+  async function send(job: Withdrawal, latest: Latest) {
     if (!job.envelopeXdr || !job.txHash || !withdrawalEnabled()) return
     if (!funded(await submitter.balance().catch(() => null))) return
-    const authorized = await advance(job._id, { kind: 'authorize' })
+    const current = await freshLedger(latest)
+    if (!current) return
+    const authorized = await advance(job._id, {
+      kind: 'authorize',
+      ledgerCloseTime: current.closeTime,
+    })
     if (!authorized?.dispatched || !withdrawalEnabled()) return
     // A timeout and every ambiguous response leave this envelope in the slot.
     await submitter
@@ -271,45 +291,40 @@ export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
   ): Promise<boolean> {
     if (job.maxTime === undefined) return true
     const proof = await lookup(job)
-    if (!proof) return true
-    if (proof.status !== 'NOT_FOUND') {
+    if (proof && proof.status !== 'NOT_FOUND') {
       return !(await observe(job, proof, latest))
     }
+    const current = await freshLedger(latest)
     if (
-      latest.closeTime > job.maxTime ||
-      proof.latestLedgerCloseTime > job.maxTime
+      (current?.closeTime ?? 0) > job.maxTime ||
+      (proof?.latestLedgerCloseTime ?? 0) > job.maxTime
     ) {
       const updated = await advance(job._id, {
         kind: 'expire',
-        feeKnownZero: provesNoCharge(job, proof),
+        feeKnownZero: proof !== null && provesNoCharge(job, proof),
       })
       return !updated || updated.sequenceOpen === true
     }
-    if (withdrawalEnabled() && (await tabConfigMatches(job, latest))) {
-      await send(job)
+    if (
+      proof &&
+      current &&
+      withdrawalEnabled() &&
+      (await tabConfigMatches(job, current))
+    ) {
+      await send(job, current)
     }
     return true
   }
 
-  async function prepare(
-    job: Withdrawal,
-    latest: Latest
-  ): Promise<Transaction | string> {
+  async function prepare(job: Withdrawal) {
     try {
       const account = await server.getAccount(keypair.publicKey())
-      const tx = build(
-        account,
-        job,
-        'claim',
-        CLAIM_INCLUSION_FEE,
-        latest.closeTime + CLAIM_ENVELOPE_SECONDS
-      )
-      const sim = await server.simulateTransaction(tx)
-      if (!rpc.Api.isSimulationSuccess(sim)) return 'simulation_unavailable'
-      if (rpc.Api.isSimulationRestore(sim)) return 'restore_required'
-      const prepared = rpc.assembleTransaction(tx, sim).build()
-      if (BigInt(prepared.fee) > CLAIM_ENVELOPE_CEILING) return 'fee_ceiling'
-      return prepared
+      const draft = build(account, job, 'claim', CLAIM_INCLUSION_FEE, 0)
+      const simulation = await server.simulateTransaction(draft)
+      if (!rpc.Api.isSimulationSuccess(simulation))
+        return 'simulation_unavailable'
+      if (rpc.Api.isSimulationRestore(simulation)) return 'restore_required'
+      return { draft, simulation }
     } catch {
       return 'simulation_unavailable'
     }
@@ -317,13 +332,17 @@ export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
 
   return {
     async recover(latest) {
-      const { open, queued, checking, feeChecks } = await work()
-      for (const job of checking) await reconcile(job, latest)
-      for (const job of feeChecks) await recheckFee(job, latest)
+      const { open } = await work()
+      return open ? recoverOpen(open, latest) : false
+    },
+
+    async reconcileReleased(latest) {
+      const { queued, checking, feeChecks } = await work()
       if (queued && !withdrawalEnabled()) {
         await advance(queued._id, { kind: 'hold', reason: 'withdrawal_off' })
       }
-      return open ? recoverOpen(open, latest) : false
+      for (const job of checking) await reconcile(job, latest)
+      for (const job of feeChecks) await recheckFee(job, latest)
     },
 
     async dispatch(latest, balance) {
@@ -363,24 +382,43 @@ export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
         await advance(job._id, { kind: 'hold', reason: 'tab_config_changed' })
         return false
       }
-      const prepared = await prepare(job, latest)
-      if (typeof prepared === 'string') {
-        await advance(job._id, { kind: 'hold', reason: prepared })
+      const draft = await prepare(job)
+      if (typeof draft === 'string') {
+        await advance(job._id, { kind: 'hold', reason: draft })
         return false
       }
       if (!(await advance(job._id, { kind: 'validate' }))) return false
+      const signing = await freshLedger(latest)
+      if (!signing) {
+        await advance(job._id, {
+          kind: 'hold',
+          reason: 'ledger_clock_unavailable',
+        })
+        return false
+      }
+      const maxTime = signing.closeTime + CLAIM_ENVELOPE_SECONDS
+      const bounded = TransactionBuilder.cloneFrom(draft.draft, {
+        timebounds: { minTime: 0, maxTime },
+      }).build()
+      const prepared = rpc
+        .assembleTransaction(bounded, draft.simulation)
+        .build()
+      if (BigInt(prepared.fee) > CLAIM_ENVELOPE_CEILING) {
+        await advance(job._id, { kind: 'hold', reason: 'fee_ceiling' })
+        return false
+      }
       prepared.sign(keypair)
       const saved = await advance(job._id, {
         kind: 'prepare',
         envelopeXdr: prepared.toXDR(),
         txHash: Buffer.from(prepared.hash()).toString('hex'),
-        firstPossibleLedger: latest.sequence + 1,
-        maxTime: Number(prepared.timeBounds?.maxTime),
+        firstPossibleLedger: signing.sequence + 1,
+        maxTime,
         maximumFee: prepared.fee,
         amount: available.amount,
       })
       if (!saved?.sequenceOpen) return false
-      await send(saved)
+      await send(saved, signing)
       return true
     },
   }

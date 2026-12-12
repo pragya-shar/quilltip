@@ -749,8 +749,10 @@ async function settleOnce(deps: SettlerDeps): Promise<CycleResult> {
   if (!(await deps.ledger.acquireLease(deps.holder))) {
     return { ...result, status: 'busy' }
   }
+  let lastLedger: Awaited<ReturnType<SettlerDeps['latestLedger']>> | undefined
   try {
     const latest = await deps.latestLedger()
+    lastLedger = latest
     const now = deps.now()
 
     // 1. Resolve the open settlement first (single flight per account).
@@ -915,6 +917,12 @@ async function settleOnce(deps: SettlerDeps): Promise<CycleResult> {
     deps.log('TAB_SETTLER_RUN_FAILED', { message: errorText(error) })
     throw error
   } finally {
-    await deps.ledger.releaseLease(deps.holder)
+    try {
+      if (lastLedger) await deps.withdrawal?.reconcileReleased(lastLedger)
+    } catch {
+      deps.log('TAB_WITHDRAWAL_RECONCILIATION_FAILED', {})
+    } finally {
+      await deps.ledger.releaseLease(deps.holder)
+    }
   }
 }

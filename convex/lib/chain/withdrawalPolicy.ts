@@ -6,6 +6,8 @@ import type { ChainEnv } from './env'
 export const CLAIM_ENVELOPE_CEILING = BigInt(20_000)
 export const CLAIM_INCLUSION_FEE = '1000'
 export const CLAIM_ENVELOPE_SECONDS = 60
+/** Leave a ledger's worth of time for authorization and submission. */
+export const CLAIM_SEND_MARGIN_SECONDS = 5
 export const CLAIM_QUEUE_MS = 5 * 60_000
 
 export function withdrawalEnabled(env = process.env): boolean {

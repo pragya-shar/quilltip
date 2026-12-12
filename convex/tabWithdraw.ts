@@ -17,6 +17,7 @@ import { uniqueVerifiedUser } from './lib/chain/tabLedger'
 import {
   CLAIM_ENVELOPE_CEILING,
   CLAIM_QUEUE_MS,
+  CLAIM_SEND_MARGIN_SECONDS,
   matchesWithdrawalChain,
   openWithdrawal,
   withdrawalEnabled,
@@ -237,8 +238,9 @@ export const status = query({
         ? jobView(ctx, selected)
         : view('not_eligible', { address: me.address, reason })
     }
-    // The credit estimate reads at most 500 vouchers. A writer above that
-    // bound reads as held when there is no withdrawal outcome to display.
+    // The estimate takes 501 matches to detect overflow above 500 vouchers.
+    // The token filter can scan further. Overflow reads as held when there
+    // is no withdrawal outcome to display.
     const [credit, limits] = await Promise.all([
       addressCredit(ctx, { ...me, address: me.address! }),
       readAllowance(ctx),
@@ -636,6 +638,13 @@ export const advance = internalMutation({
           break
         }
         if (job.state !== 'prepared' || !job.sequenceOpen) return null
+        if (
+          job.maxTime === undefined ||
+          !Number.isSafeInteger(change.ledgerCloseTime) ||
+          change.ledgerCloseTime <= 0 ||
+          job.maxTime - change.ledgerCloseTime <= CLAIM_SEND_MARGIN_SECONDS
+        )
+          return null
         if ((await openSettlements(ctx)).length) return null
         if (!job.dispatched) {
           const row = (await readAllowance(ctx))!
