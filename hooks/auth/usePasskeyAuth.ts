@@ -53,7 +53,7 @@ const idle = (): LoaderState => 'idle'
  * without React is `createPasskeyFlow` (`lib/passkey/flow.ts`).
  */
 export function usePasskeyAuth(
-  kind: PasskeyKind,
+  kind: Exclude<PasskeyKind, 'add'>,
   { enabled = true }: { enabled?: boolean } = {}
 ) {
   const convex = useConvex()
