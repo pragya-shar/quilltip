@@ -28,6 +28,7 @@ const sources = import.meta.glob('../../convex/**/*.ts', {
 const EPOCH = 'testnet-private-amounts'
 const NFT = StrKey.encodeContract(new Uint8Array(32).fill(41))
 const WRITER_ADDRESS = seedAddress(61)
+const TIPPER_ADDRESS = seedAddress(62)
 const T0 = Date.UTC(2026, 11, 2, 12, 0, 0)
 
 beforeEach(() => {
@@ -126,7 +127,7 @@ async function seed(t: T) {
     const stranger = await user('stranger')
     // A writer with a published article of their own, on someone else's.
     const otherWriter = await user('otherwriter', {
-      stellarAddress: seedAddress(62),
+      stellarAddress: TIPPER_ADDRESS,
       stellarAddressVerifiedAt: T0,
     })
     const article = (
@@ -655,6 +656,109 @@ describe('no public read gives a tip amount to someone else (#1021)', () => {
       `x: "${CHAIN_REMAINING}"`,
       'y: 15.6',
     ])
+  })
+
+  test('reader passage stats expose only public counts and passage details', async () => {
+    const t = convexTest(schema, modules)
+    const ids = await seed(t)
+    const passage = (highlightId: string, tipCount: number) => ({
+      highlightId,
+      text: `Passage ${highlightId}`,
+      startOffset: 0,
+      endOffset: 18,
+      tipCount,
+      totalAmountCents: null,
+      grossBaseUnits: null,
+    })
+    const all = {
+      totalTips: 4,
+      uniqueTippers: 1,
+      byVersion: { v1: 4, v2: 0 },
+      complete: true,
+      totalAmountCents: null,
+      totalAmountUsd: null,
+      grossBaseUnits: null,
+      topHighlights: [passage('PA', 2), passage('PC', 1), passage('PB', 1)],
+    }
+    const readers: Caller[] = [t, as(t, ids.stranger), as(t, ids.tipper)]
+    for (const reader of readers) {
+      expect(
+        await reader.query(api.highlightTips.getArticleStats, {
+          articleId: ids.open,
+        })
+      ).toStrictEqual(all)
+      expect(
+        await reader.query(api.highlightTips.getArticleStats, {
+          articleId: ids.open,
+          sinceMs: T0 - 200,
+        })
+      ).toStrictEqual({
+        ...all,
+        totalTips: 1,
+        byVersion: { v1: 1, v2: 0 },
+        topHighlights: [passage('PC', 1)],
+      })
+    }
+  })
+
+  test('reader mint progress exposes only the public fields before and after minting', async () => {
+    const t = convexTest(schema, modules)
+    const ids = await seed(t)
+    const nftId = await t.run(async (ctx) => {
+      const nft = await ctx.db
+        .query('articleNFTs')
+        .withIndex('by_article', (q) => q.eq('articleId', ids.minted))
+        .unique()
+      if (!nft) throw new Error('Missing seeded collectible')
+      await ctx.db.patch(nft._id, {
+        contractVersion: 'v2',
+        chainEpoch: EPOCH,
+        contractAddress: NFT,
+        ownerAddress: TIPPER_ADDRESS,
+      })
+      return nft._id
+    })
+    const open = {
+      state: 'NOT_MINTED',
+      network: 'TESTNET',
+      articleId: ids.open,
+      nftContractId: NFT,
+      thresholdToken: TOKEN,
+      threshold: THRESHOLD,
+      total: null,
+      remaining: null,
+      reached: false,
+      paused: false,
+      tokenId: null,
+      nftId: null,
+      ownerAddress: null,
+      configRefreshedAt: T0 - 60_000,
+      chainArticleUpdatedAt: T0,
+    }
+    const readers: Caller[] = [t, as(t, ids.stranger), as(t, ids.tipper)]
+    for (const reader of readers) {
+      expect(
+        await reader.query(api.nftsV2.getMintProgress, {
+          articleId: ids.open,
+        })
+      ).toStrictEqual(open)
+      expect(
+        await reader.query(api.nftsV2.getMintProgress, {
+          articleId: ids.minted,
+        })
+      ).toStrictEqual({
+        ...open,
+        state: 'MINTED',
+        articleId: ids.minted,
+        thresholdToken: null,
+        threshold: null,
+        reached: null,
+        tokenId: 3,
+        nftId,
+        ownerAddress: TIPPER_ADDRESS,
+        chainArticleUpdatedAt: null,
+      })
+    }
   })
 
   test('readers get the top passages by count, ties newest first; the writer by amount', async () => {
