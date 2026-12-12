@@ -203,11 +203,12 @@ function useEarningsState(view: EarningsView): EarningsView {
   return view
 }
 
+const withdrawals = withdrawalFixture(params, views.earnings, tokenAmount)
 const source: PocketSource = {
   useWired: () => !params.has('unwired'),
   format: { money: exactCents, token: tokenAmount },
   useBalance: () => views.balance,
-  useEarnings: () => useEarningsState(views.earnings),
+  useEarnings: () => useEarningsState(withdrawals.useEarnings()),
   useActivity: (side) => {
     const server = useSyncExternalStore(subscribeServer, readServer)
     const base = side === 'reader' ? views.reader : views.writer
@@ -227,11 +228,7 @@ const source: PocketSource = {
     )
     return actKind === 'add' || actKind === 'add-fail' ? act : null
   },
-  useWithdraw: withdrawalFixture(
-    params,
-    views.earnings.exact?.available ?? '0',
-    tokenAmount
-  ),
+  useWithdraw: withdrawals.useWithdraw,
   usePasskeyAccount: () =>
     params.get('passkey') === 'loading' ? null : params.has('passkey'),
 }

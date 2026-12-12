@@ -6,6 +6,7 @@ import {
   withdrawalCurrent,
   withdrawalEntry,
   withdrawalReceipt,
+  withdrawalUpdating,
   type WithdrawalRead,
   type WithdrawalStore,
 } from '../../lib/pocket/withdrawalStore'
@@ -44,6 +45,8 @@ const failed: WithdrawalStatus = {
 const read = (latest = ready, pinned?: WithdrawalStatus): WithdrawalRead => ({
   latest,
   pinned,
+  walletAddress: address,
+  available: earnings.exact!.available,
 })
 function action(
   store: WithdrawalStore,
@@ -96,8 +99,10 @@ it('keeps one send across reopen and past ten seconds, then follows only its rep
       'sending'
     )
     await vi.advanceTimersByTimeAsync(1)
-    store.followActive({ ...sending, jobId: second, address: 'other-wallet' })
-    store.followActive(received)
+    store.followActive(
+      read({ ...sending, jobId: second, address: 'other-wallet' })
+    )
+    store.followActive(read(received))
     store.open(read(off))
     await start(store, read(), send)
     expect(withdrawalCurrent(store.getSnapshot(), read())?.state).toBe(
@@ -161,7 +166,7 @@ it('reports a rejected mutation as not sent and retries only a confirmed wallet'
 
 it('shows the active job on entry ahead of an older pin', () => {
   const store = createWithdrawalStore()
-  store.followActive(sending)
+  store.followActive(read(sending))
   const active = { ...sending, jobId: second }
   const reads = read(active, received)
   expect(withdrawalCurrent(store.getSnapshot(), reads)).toBe(received)
@@ -181,7 +186,7 @@ it.each([
   ],
 ] as const)('shows live Ready on entry after %s', (_name, old, live) => {
   const store = createWithdrawalStore()
-  store.followActive(sending)
+  store.followActive(read(sending))
   const reads = read(live, old)
   expect(withdrawalCurrent(store.getSnapshot(), reads)).toBe(old)
   expect(withdrawalEntry(store.getSnapshot(), reads)).toBe(live)
@@ -194,7 +199,7 @@ it.each([off, ineligible])(
   'keeps the pinned outcome on entry when the live state is $state',
   (latest) => {
     const store = createWithdrawalStore()
-    store.followActive(sending)
+    store.followActive(read(sending))
     const reads = read(latest, received)
     const pin = store.getSnapshot()
     expect(withdrawalEntry(pin, reads)).toBe(received)
@@ -247,13 +252,16 @@ it('requires pinned permission to retry and suppresses it on switch-off', async 
 
 it('keeps the last terminal observation and its amount through a scoped read gap', () => {
   const store = createWithdrawalStore()
-  store.followActive(sending)
-  store.witness(store.getSnapshot(), {
-    ...received,
-    amountBaseUnits: '10000000',
-  })
+  store.followActive(read(sending))
+  store.witness(
+    store.getSnapshot(),
+    read(nothingReady, {
+      ...received,
+      amountBaseUnits: '10000000',
+    })
+  )
   const last = { ...received, amountBaseUnits: '20000000' }
-  store.witness(store.getSnapshot(), last)
+  store.witness(store.getSnapshot(), read(nothingReady, last))
   const intent = store.getSnapshot()
   const status = withdrawalCurrent(intent, read(nothingReady))
   expect(status).toEqual(last)
@@ -266,16 +274,19 @@ it('keeps the last terminal observation and its amount through a scoped read gap
 it('ignores a terminal observation from a different job or a previous intent', () => {
   const store = createWithdrawalStore()
   const prior = store.getSnapshot()
-  store.followActive(sending)
-  store.witness(prior, received)
-  store.witness(store.getSnapshot(), { ...received, jobId: second })
+  store.followActive(read(sending))
+  store.witness(prior, read(nothingReady, received))
+  store.witness(
+    store.getSnapshot(),
+    read(nothingReady, { ...received, jobId: second })
+  )
   expect(withdrawalCurrent(store.getSnapshot(), read())?.state).toBe('sending')
 })
 
 it('keeps Not sent through a scoped read gap and waits for current retry permission', async () => {
   const store = createWithdrawalStore()
-  store.followActive(sending)
-  store.witness(store.getSnapshot(), failed)
+  store.followActive(read(sending))
+  store.witness(store.getSnapshot(), read(ready, failed))
   const send = vi.fn().mockResolvedValue(sending)
   expect(withdrawalCurrent(store.getSnapshot(), read())).toMatchObject({
     state: 'not_sent',
@@ -305,7 +316,7 @@ it('does not dispatch a saved Ready action after live Off or a wallet change', a
 
 it('does not dispatch a saved Try again after permission is withdrawn', async () => {
   const store = createWithdrawalStore()
-  store.followActive(sending)
+  store.followActive(read(sending))
   let current = read(ready, failed)
   const send = vi.fn().mockResolvedValue(sending)
   const retry = action(store, () => current, send)
@@ -319,7 +330,7 @@ it('does not dispatch a saved Try again after permission is withdrawn', async ()
 
 it('does not dispatch a callback from a closed sheet even when the same pin reopens', async () => {
   const store = createWithdrawalStore()
-  store.followActive(sending)
+  store.followActive(read(sending))
   let current = read(ready, failed)
   const send = vi.fn().mockResolvedValue(sending)
   let opening: number | null = 1
@@ -336,6 +347,51 @@ it('does not dispatch a callback from a closed sheet even when the same pin reop
   await action(store, retryReads, send, () => opening === 2)()
   expect(send).toHaveBeenCalledExactlyOnceWith(address)
 })
+
+it('drops a saved terminal result when the linked wallet changes through a read gap', () => {
+  const store = createWithdrawalStore()
+  store.followActive(read(sending))
+  store.witness(store.getSnapshot(), read(nothingReady, received))
+  const relinked = {
+    ...read({ ...ready, address: 'new-wallet' }),
+    walletAddress: 'new-wallet',
+  }
+  expect(withdrawalCurrent(store.getSnapshot(), relinked)).toBe(relinked.latest)
+  expect(
+    withdrawalCurrent(store.getSnapshot(), { ...relinked, pinned: received })
+  ).toBe(relinked.latest)
+  store.witness(store.getSnapshot(), relinked)
+  const oldLiveJob = { ...relinked, latest: received }
+  store.followActive(oldLiveJob)
+  expect(withdrawalEntry(store.getSnapshot(), oldLiveJob)).toBeUndefined()
+  expect(withdrawalEntry(store.getSnapshot(), read(nothingReady))).toBe(
+    nothingReady
+  )
+})
+
+it.each(['received', 'claimed_elsewhere'] as const)(
+  'keeps the %s outcome available until the available earnings change',
+  async (state) => {
+    const store = createWithdrawalStore()
+    const terminal = { ...received, state }
+    await start(store, read(), async () => sending)
+    const unchanged = read(ready, terminal)
+    store.witness(store.getSnapshot(), unchanged)
+    const gap = read()
+    expect(withdrawalEntry(store.getSnapshot(), gap)).toMatchObject({ state })
+    expect(withdrawalUpdating(store.getSnapshot(), terminal, undefined)).toBe(
+      true
+    )
+    store.open(gap)
+    expect(withdrawalEntry(store.getSnapshot(), gap)).toMatchObject({ state })
+
+    const changed = { ...gap, available: '0' }
+    expect(withdrawalEntry(store.getSnapshot(), changed)).toBe(ready)
+    store.witness(store.getSnapshot(), changed)
+    expect(withdrawalEntry(store.getSnapshot(), gap)).toBe(ready)
+    expect(withdrawalCurrent(store.getSnapshot(), gap)?.state).toBe(state)
+  }
+)
 
 it('keeps the quote for equal base units and otherwise shows exact XLM', async () => {
   const store = createWithdrawalStore()

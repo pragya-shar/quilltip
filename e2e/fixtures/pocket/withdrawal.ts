@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { PocketSource } from '../../../lib/pocket/source'
+import type { EarningsView } from '../../../lib/pocket/types'
 import { createWithdrawalStore } from '../../../lib/pocket/withdrawalStore'
 import { useWithdrawal } from '../../../lib/pocket/useWithdrawal'
 import type {
@@ -13,11 +14,12 @@ const jobId = 'fixture-withdrawal' as WithdrawalJob
 
 export function withdrawalFixture(
   params: URLSearchParams,
-  amountBaseUnits: string,
+  initialEarnings: EarningsView,
   formatToken: PocketSource['format']['token']
-): PocketSource['useWithdraw'] {
+): Pick<PocketSource, 'useEarnings' | 'useWithdraw'> {
   const passkey = params.has('passkey') && params.get('passkey') !== 'loading'
   const mode = params.get('withdraw') ?? (passkey ? 'passkey' : 'off')
+  const amountBaseUnits = initialEarnings.exact?.available ?? '0'
   const store = createWithdrawalStore()
   const listeners = new Set<() => void>()
   const subscribe = (listener: () => void) => {
@@ -63,25 +65,51 @@ export function withdrawalFixture(
     checking: state('checking', { jobId }),
     received: ready,
     'claimed-elsewhere': ready,
+    'claimed-earnings-stay': ready,
+    'wallet-changes': ready,
     unconfirmed: ready,
     'failed-no-retry': ready,
   }
   let latest = initial[mode] ?? off
+  let earnings = initialEarnings
+  let walletAddress =
+    mode === 'wallet-loading'
+      ? undefined
+      : mode === 'off-no-wallet' || passkey
+        ? null
+        : mode === 'passkey'
+          ? passkeyAddress
+          : address
   const jobs = new Map<WithdrawalJob, WithdrawalStatus>()
   if (latest.jobId) jobs.set(latest.jobId, latest)
   let requests = 0
+  const notify = () => listeners.forEach((listener) => listener())
+
+  function publishEarnings(available: string) {
+    earnings = {
+      ...initialEarnings,
+      available: null,
+      collected: initialEarnings.available,
+      exact: { token: 'XLM', available, collected: amountBaseUnits },
+    }
+    notify()
+  }
 
   function publish(next: WithdrawalStatus, released = false) {
     if (next.jobId) jobs.set(next.jobId, next)
     if (next.state === 'sending' || (next.state === 'checking' && !released))
       latest = next
     else if (next.state === 'received' || next.state === 'claimed_elsewhere') {
-      latest =
-        mode === 'refill'
-          ? { ...ready, amountBaseUnits: '10000000' }
-          : state('nothing_ready', { amountBaseUnits: '0' })
+      if (mode === 'refill') {
+        latest = { ...ready, amountBaseUnits: '10000000' }
+        publishEarnings('10000000')
+      } else if (next.state === 'received') {
+        latest = state('nothing_ready', { amountBaseUnits: '0' })
+      } else {
+        latest = ready
+      }
     } else latest = next.jobId ? ready : next
-    listeners.forEach((listener) => listener())
+    notify()
   }
 
   function readStatus(selected: WithdrawalJob | null | undefined) {
@@ -114,7 +142,7 @@ export function withdrawalFixture(
         ? state('not_sent', { jobId: id, canRequest: mode === 'request-fails' })
         : mode === 'released-checking'
           ? state('checking', { jobId: id })
-          : mode === 'claimed-elsewhere'
+          : mode === 'claimed-elsewhere' || mode === 'claimed-earnings-stay'
             ? state('claimed_elsewhere', { jobId: id })
             : mode === 'unconfirmed'
               ? state('unconfirmed', { jobId: id })
@@ -133,32 +161,52 @@ export function withdrawalFixture(
       () => publish(terminal, mode === 'released-checking'),
       delay + 1500
     )
-    if (mode === 'received' && params.has('read-gap')) {
+    if (mode === 'received' || mode === 'claimed-elsewhere') {
+      window.setTimeout(() => {
+        latest = state('nothing_ready', { amountBaseUnits: '0' })
+        publishEarnings('0')
+      }, delay + 5000)
+    }
+    if (
+      (mode === 'received' && params.has('read-gap')) ||
+      mode === 'wallet-changes'
+    ) {
       window.setTimeout(() => {
         jobs.delete(id)
-        listeners.forEach((listener) => listener())
+        notify()
       }, delay + 4000)
+    }
+    if (mode === 'wallet-changes') {
+      window.setTimeout(() => {
+        walletAddress = 'GDEF' + 'X'.repeat(48) + 'QRST'
+        latest = state('nothing_ready', {
+          address: walletAddress,
+          amountBaseUnits: '0',
+        })
+        publishEarnings('0')
+      }, delay + 6000)
     }
     if (mode === 'slow-reply')
       await new Promise((resolve) => window.setTimeout(resolve, delay))
     return sending
   }
 
-  return function useFixtureWithdrawal(earnings) {
-    return useWithdrawal(store, {
-      useStatus,
-      readStatus,
-      request,
-      walletAddress:
-        mode === 'wallet-loading'
-          ? undefined
-          : mode === 'off-no-wallet' || passkey
-            ? null
-            : mode === 'passkey'
-              ? passkeyAddress
-              : address,
-      earnings,
-      formatToken,
-    })
+  return {
+    useEarnings() {
+      const snapshot = () => earnings
+      return useSyncExternalStore(subscribe, snapshot, snapshot)
+    },
+    useWithdraw(earnings) {
+      const snapshot = () => walletAddress
+      const wallet = useSyncExternalStore(subscribe, snapshot, snapshot)
+      return useWithdrawal(store, {
+        useStatus,
+        readStatus,
+        request,
+        walletAddress: wallet,
+        earnings,
+        formatToken,
+      })
+    },
   }
 }

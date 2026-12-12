@@ -64,12 +64,12 @@ export function withdrawalView(
     case 'not_sent':
       return {
         message: 'Not sent. Your earnings are still here.',
-        action: status.canRequest && status.address ? 'Try again' : null,
+        action: status.canRequest && status.address ? 'Try again' : 'Done',
       }
     case 'claimed_elsewhere':
       return {
         message: 'These earnings were already collected to your wallet.',
-        action: null,
+        action: 'Done',
       }
     case 'nothing_ready':
       return { message: 'Nothing is ready to withdraw yet.', action: null }
@@ -77,7 +77,7 @@ export function withdrawalView(
       return {
         message:
           'This withdrawal could not be confirmed. Your balance shows what is still here.',
-        action: null,
+        action: 'Done',
       }
     case 'not_eligible':
     case 'off':
