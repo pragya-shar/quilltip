@@ -3,7 +3,7 @@
 import { createContext, useContext } from 'react'
 import { liveSource } from './liveSource'
 import type { ActivityView, BalanceView, EarningsView } from './types'
-import type { Withdrawal, WithdrawalJob } from './withdrawal'
+import type { Withdrawal } from './useWithdrawal'
 
 /**
  * Where the balance reads money from: the money layer by default
@@ -53,11 +53,7 @@ export type PocketSource = {
   /** Adding testnet money from a wallet; null until the money layer can. */
   useAddMoney(): MoneyAct | null
   /** Collecting a writer's earnings to their wallet. */
-  useWithdraw(options: {
-    enabled?: boolean
-    jobId?: WithdrawalJob
-    legacy?: boolean
-  }): Withdrawal | null
+  useWithdraw(earnings: EarningsView): Withdrawal | null
   /** Whether this account is a passkey account, which no wallet can fund:
    * null until known. Absent: a wallet account. */
   usePasskeyAccount?(): boolean | null

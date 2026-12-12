@@ -6,12 +6,19 @@ import { Icon } from '@/system/components/Icon'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { Notice } from '@/system/components/Notice'
 import { TestnetNote } from '@/system/components/TestnetNote'
+import { TextLink } from '@/system/components/TextLink'
 import { PendingIcon, WithdrawIcon } from '@/system/icons'
 import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
 import { usePocketSource } from '@/lib/pocket/source'
 import type { EarningsView } from '@/lib/pocket/types'
-import { withdrawalMoney } from '@/lib/pocket/withdrawal'
+import {
+  passkeyWithdrawalLater,
+  withdrawalLater,
+  withdrawalMoney,
+  withdrawalUnavailable,
+  withdrawalView,
+} from '@/lib/pocket/withdrawal'
 import { WithdrawFigure } from './WithdrawFigure'
 import { tipsCount } from './copy'
 import { WITHDRAW_SHEET } from './sheetIds'
@@ -44,10 +51,16 @@ export function EarningsSection({
   lead?: boolean
 }) {
   const source = usePocketSource()
-  const withdraw = source.useWithdraw({ enabled: earnings.status === 'ready' })
-  const withdrawal = withdraw?.status
+  const withdraw = source.useWithdraw(earnings)
+  const withdrawal = withdraw?.entry
   const readyToWithdraw = withdrawal?.state === 'ready'
-  const canViewWithdrawal = !readyToWithdraw && Boolean(withdrawal?.jobId)
+  const canViewWithdrawal =
+    withdrawal?.state !== 'off' &&
+    withdrawal?.state !== 'not_eligible' &&
+    !readyToWithdraw &&
+    (Boolean(withdrawal?.jobId) ||
+      withdrawal?.state === 'sending' ||
+      withdrawal?.state === 'reply_unknown')
   const withdrawMoney = readyToWithdraw
     ? withdrawalMoney(earnings, withdrawal.amountBaseUnits)
     : null
@@ -58,11 +71,18 @@ export function EarningsSection({
   const withdrawAmount = withdrawMoney?.display ?? withdrawToken
   const canWithdraw = readyToWithdraw && withdrawal.canRequest && withdrawAmount
   const usePasskeyAccount = source.usePasskeyAccount ?? walletAccount
-  const passkeyAccount = usePasskeyAccount()
+  const wallet = withdraw?.walletAddress
   const passkey =
-    passkeyAccount === true ||
-    (withdrawal?.state === 'not_eligible' &&
-      withdrawal.address?.startsWith('C'))
+    usePasskeyAccount() === true || wallet?.startsWith('C') === true
+  const classicWallet = !passkey && wallet?.startsWith('G') === true
+  const guidance = passkey
+    ? passkeyWithdrawalLater
+    : !classicWallet
+      ? withdrawalLater
+      : withdrawal?.state === 'off' || withdrawal?.state === 'not_eligible'
+        ? withdrawalUnavailable
+        : withdrawalView(withdrawal).message
+  const legacy = classicWallet && withdrawal?.state === 'off'
   const status =
     earnings.status === 'ready'
       ? 'ready'
@@ -72,6 +92,21 @@ export function EarningsSection({
   const ready = status === 'ready'
   const counts = ready ? earnings.counts : null
   const pendingCount = counts?.pending ?? 0
+  const withdrawalHelp =
+    ready && !readyToWithdraw && !canViewWithdrawal ? (
+      <>
+        <p className="qt-pocket__plain">{guidance}</p>
+        {legacy ? (
+          <TextLink
+            href="/dashboard/stats"
+            variant="standalone"
+            prefetch={false}
+          >
+            You can collect them on the current earnings page.
+          </TextLink>
+        ) : null}
+      </>
+    ) : null
   const heading = (
     <Heading level={headingLevel} variant="section" id="pocket-earnings">
       Your earnings
@@ -102,6 +137,7 @@ export function EarningsSection({
           </p>
           <TestnetNote />
         </div>
+        {withdrawalHelp}
       </section>
     )
   const available = ready ? earnings.available : null
@@ -149,7 +185,7 @@ export function EarningsSection({
           }
           unavailableText="Not available"
         />
-        {passkey === true && !positive(earnings.collected) ? null : (
+        {!classicWallet && !positive(earnings.collected) ? null : (
           <MoneyFigure
             value={ready ? earnings.collected : null}
             status={status}
@@ -166,20 +202,19 @@ export function EarningsSection({
             : 'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.'}
         </p>
       ) : null}
-      {ready && !readyToWithdraw ? (
-        <p className="qt-pocket__plain">
-          Moving earnings out of Quilltip comes later. Until then, they stay
-          yours here.
-        </p>
-      ) : null}
+      {withdrawalHelp}
       {canWithdraw || canViewWithdrawal ? (
         <Button
           variant={canWithdraw ? 'primary' : 'secondary'}
           size="l"
+          className="qt-pocket__withdraw"
           icon={canWithdraw ? WithdrawIcon : undefined}
           block
           {...warmSheet(WITHDRAW_SHEET)}
-          onClick={() => sheetStack.open(WITHDRAW_SHEET)}
+          onClick={() => {
+            withdraw?.open()
+            sheetStack.open(WITHDRAW_SHEET)
+          }}
         >
           {canWithdraw ? `Withdraw ${withdrawAmount}` : 'View withdrawal'}
         </Button>

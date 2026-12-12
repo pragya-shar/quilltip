@@ -2,15 +2,10 @@ import type { FunctionReturnType } from 'convex/server'
 import type { api } from '@/lib/convex/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import type { EarningsView } from './types'
+import type { WithdrawalPageStatus } from './withdrawalStore'
 
 export type WithdrawalStatus = FunctionReturnType<typeof api.tabWithdraw.status>
 export type WithdrawalJob = Id<'tabWithdrawals'>
-
-export type Withdrawal = {
-  status: WithdrawalStatus | undefined
-  classicWallet: boolean
-  request(address: string): Promise<WithdrawalStatus | null>
-}
 
 export const LONG_CHECK_MS = 60_000
 
@@ -37,10 +32,14 @@ export function withdrawalMoney(earnings: EarningsView, amount: string | null) {
 
 export const withdrawalUnavailable =
   'Withdrawing is not available right now. Your earnings stay here.'
+export const withdrawalLater =
+  'Moving earnings out of Quilltip comes later. Until then, they stay yours here.'
+export const passkeyWithdrawalLater =
+  'Withdrawing to a passkey account comes later. Your earnings stay yours here.'
 const stillChecking = 'Still checking. Your earnings are safe either way.'
 
 export function withdrawalView(
-  status: WithdrawalStatus | undefined,
+  status: WithdrawalPageStatus,
   longCheck = false
 ): { message: string; action: 'Withdraw' | 'Try again' | 'Done' | null } {
   switch (status?.state) {
@@ -53,6 +52,8 @@ export function withdrawalView(
       }
     case 'sending':
       return { message: 'Sending…', action: null }
+    case 'reply_unknown':
+      return { message: stillChecking, action: null }
     case 'checking':
       return {
         message: longCheck ? stillChecking : 'Checking…',
@@ -60,7 +61,7 @@ export function withdrawalView(
       }
     case 'received':
       return { message: 'Received.', action: 'Done' }
-    case 'failed':
+    case 'not_sent':
       return {
         message: 'Not sent. Your earnings are still here.',
         action: status.canRequest && status.address ? 'Try again' : null,
@@ -72,22 +73,13 @@ export function withdrawalView(
       }
     case 'nothing_ready':
       return { message: 'Nothing is ready to withdraw yet.', action: null }
-    case 'not_eligible':
-      return {
-        message: status.address?.startsWith('C')
-          ? 'Withdrawing to a passkey account comes later. Your earnings stay yours here.'
-          : withdrawalUnavailable,
-        action: null,
-      }
-    case 'held':
+    case 'unconfirmed':
       return {
         message:
-          status.reason === 'fee_unverified' ||
-          status.reason === 'credit_unverified'
-            ? stillChecking
-            : withdrawalUnavailable,
+          'This withdrawal could not be confirmed. Your balance shows what is still here.',
         action: null,
       }
+    case 'not_eligible':
     case 'off':
       return { message: withdrawalUnavailable, action: null }
   }

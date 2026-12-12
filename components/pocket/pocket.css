@@ -255,6 +255,19 @@
   .qt-pocket__act[data-phase='failed'] .qt-pocket__act-message {
     color: var(--qt-danger);
   }
+  .qt-pocket__withdraw .qt-button__label,
+  .qt-pocket__withdraw-figure .qt-money__figure {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    overflow: visible;
+    text-overflow: clip;
+  }
+  .qt-pocket__act-message span {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
   .qt-pocket__quote {
     margin: 0;
     padding-inline-start: var(--qt-space-3);

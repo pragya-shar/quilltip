@@ -43,6 +43,7 @@ export function MoneyActPanel({
       >
         <p
           role="status"
+          aria-label="Withdrawal update"
           aria-live="polite"
           aria-atomic="true"
           className={children ? 'qt-visually-hidden' : 'qt-pocket__act-message'}

@@ -229,7 +229,8 @@ const source: PocketSource = {
   },
   useWithdraw: withdrawalFixture(
     params,
-    views.earnings.exact?.available ?? '0'
+    views.earnings.exact?.available ?? '0',
+    tokenAmount
   ),
   usePasskeyAccount: () =>
     params.get('passkey') === 'loading' ? null : params.has('passkey'),
