@@ -1062,6 +1062,10 @@ test.describe('receipts and money sheets', () => {
       await page.clock.runFor(5000)
       if (amountChanges) {
         await expect(updating).toHaveCount(0)
+        await expect(digits(earnings, 'Arrived')).toHaveText('$0.00')
+        await expect(
+          earnings.getByText('Not available right now', { exact: true })
+        ).toHaveCount(0)
         await expect(digits(earnings, 'Paid to your wallet')).toHaveText(
           '$0.6825'
         )

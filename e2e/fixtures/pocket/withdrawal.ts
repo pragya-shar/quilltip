@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { money } from '../../../lib/payments/money'
 import type { PocketSource } from '../../../lib/pocket/source'
 import type { EarningsView } from '../../../lib/pocket/types'
 import { createWithdrawalStore } from '../../../lib/pocket/withdrawalStore'
@@ -88,7 +89,7 @@ export function withdrawalFixture(
   function publishEarnings(available: string) {
     earnings = {
       ...initialEarnings,
-      available: null,
+      available: available === '0' ? money(0) : null,
       collected: initialEarnings.available,
       exact: { token: 'XLM', available, collected: amountBaseUnits },
     }
