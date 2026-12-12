@@ -647,7 +647,7 @@ describe('adding a passkey (the add kind)', () => {
     c.dispose()
   })
 
-  it('a sheet error says nothing was made only when the create step itself said not allowed', async () => {
+  it('a sheet error counts as cancelled only when the create step itself said not allowed', async () => {
     const c = adding()
     const wrapped = (name: string, code: string) =>
       new WebAuthnError({

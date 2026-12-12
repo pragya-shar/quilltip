@@ -1086,7 +1086,7 @@ describe('a listener, or a failure, on the way', () => {
       notice: { at: 'begin', code: 'ADD_DEVICE_UNSURE' },
     })
     const line = addLine('begin', 'ADD_DEVICE_UNSURE')
-    expect(line).not.toMatch(/No passkey was made/)
+    expect(line).not.toMatch(/No passkey was added/)
     expect(line).toMatch(/may have saved a passkey/)
     expect(count('passkeys:addPasskey')).toBe(0)
   })
@@ -1611,6 +1611,10 @@ describe('one creation at a time', () => {
       ready: true,
       notice: { at: 'begin', code: 'ADD_CANCELLED' },
     })
+    // It claims only what the page knows: nothing reached the account.
+    expect(addLine('begin', 'ADD_CANCELLED')).toBe(
+      'No passkey was added to your account. You can try again.'
+    )
     expect(count('passkeys:addPasskey')).toBe(0)
     expect(count('route')).toBe(2)
     expect(noteOf('u1')).toBeUndefined()

@@ -402,8 +402,11 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
     // offers "Check again" and never a new passkey.
     writeNote(of)
     // Writing it may tell a listener that ends the flow, or the page may
-    // have moved: then nothing is sent, and the marker goes unless an
-    // earlier send of this answer has no known outcome.
+    // have moved: then nothing is sent. The device may keep the unused
+    // passkey it just made. The marker is cleared on purpose (unless an
+    // earlier send of this answer has no known outcome): this answer never
+    // reached the account, so "Check again" would wait for nothing. It is
+    // the same as a flow that ends while the system sheet is open.
     const checked = bound(me)
     if (!checked) {
       if (!a.lost) clearNote(of)
@@ -722,10 +725,11 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
         if (failure.kind === 'refused' && failure.code === PAGE_RETIRED)
           return stop(PAGE_RETIRED)
         if (failure.kind === 'unsupported') return stop(ADD_UNSUPPORTED)
-        // Only the create step's own "not allowed" says nothing was made
-        // (`addFailureOf`). Any other error may come after the device saved
-        // a passkey, so it says the device may keep one. Nothing was sent
-        // either way.
+        // Nothing was sent either way. The create step's own "not allowed"
+        // (`addFailureOf`; a person who tapped Cancel) gets the calm line
+        // that nothing was added to the account. Any other error may come
+        // after the device saved a passkey, so it says the device may keep
+        // one.
         toCreate(me, {
           at: 'begin',
           code:

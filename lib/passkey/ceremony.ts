@@ -231,12 +231,12 @@ export function failureOf(error: unknown): PasskeyFailure {
 }
 
 /**
- * Adding: "nothing was made" only when the device's create step itself
- * said not allowed (the helper wraps the create step's errors), and a
- * create step without support stops. Every other error may follow a
- * passkey the device saved: the helper lets errors after the device
- * answered through unwrapped, an abort can come from another request, and
- * the other create errors do not say.
+ * Adding: "cancelled" (the calm words) only when the device's create
+ * step itself said not allowed (the helper wraps the create step's
+ * errors), and a create step without support stops. Every other error
+ * may follow a passkey the device saved: the helper lets errors after the
+ * device answered through unwrapped, an abort can come from another
+ * request, and the other create errors do not say.
  */
 export function addFailureOf(error: unknown): PasskeyFailure {
   if (error instanceof WebAuthnError) {

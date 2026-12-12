@@ -132,7 +132,7 @@ const AGAIN = {
 const PAGE = {
   [PAGE_RETIRED]: PAGE_RETIRED_WORDS,
   [SESSION_CHANGED]: 'Your sign-in changed. Start again.',
-  [ADD_CANCELLED]: 'No passkey was made. You can try again.',
+  [ADD_CANCELLED]: 'No passkey was added to your account. You can try again.',
   /** The sheet failed in a way that can come after the device saved a
    * passkey; nothing was sent. */
   [ADD_DEVICE_UNSURE]:
