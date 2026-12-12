@@ -1,5 +1,6 @@
 import type { NextConfig } from 'next'
 import bundleAnalyzer from '@next/bundle-analyzer'
+import { assertPreviewBackend } from './lib/deploy/previewBackend'
 import { imageRemotePatterns } from './lib/security/imageSources'
 import { legacyRouteTree } from './lib/routing/legacyRouteTree'
 import {
@@ -13,6 +14,8 @@ import {
   checkFirstTipToken,
   checkTokenSetting,
 } from './lib/payments/tokenSetting'
+
+assertPreviewBackend(process.env)
 
 // WalletConnect is on with a Reown project ID and off without one
 // (lib/stellar/v2/walletconnect-gate.ts). A malformed ID stops the build,
@@ -41,6 +44,7 @@ const withBundleAnalyzer = bundleAnalyzer({
 })
 
 const nextConfig: NextConfig = {
+  agentRules: false,
   // Two root layouts: the application shell, app/(app), and the pages it
   // replaces, app/(legacy). A URL that matches neither renders
   // app/global-not-found.tsx.
