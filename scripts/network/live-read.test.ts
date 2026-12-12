@@ -365,6 +365,8 @@ describe('read-only path: every runbook command', () => {
     // Cutover stage 1, step 4.
     [['articleImageHosts:countImageHosts'], '{}'],
     [['articleImageHosts:countImageHosts', '{}'], '{}'],
+    [['unpublishedRows:countUnpublishedArticleRows'], '{}'],
+    [['unpublishedRows:countUnpublishedArticleRows', ' {} '], '{}'],
     // Email lookup keys: the dry run, page by page.
     [
       [
@@ -396,6 +398,7 @@ describe('read-only path: every runbook command', () => {
       'earningsTotalsBackfill:progress',
       'auth:planEmailKeys',
       'articleImageHosts:countImageHosts',
+      'unpublishedRows:countUnpublishedArticleRows',
     ])
   })
 
@@ -447,6 +450,10 @@ describe('read-only path: near misses', () => {
     ['chain/config:getChainConfig', '{"apply":true}'],
     ['earningsTotalsBackfill:progress', '{"cursor":null}'],
     ['articleImageHosts:countImageHosts', '{"cursor":null}'],
+    ['unpublishedRows:countUnpublishedArticleRows', '{"table":"tips"}'],
+    ['unpublishedRows:countUnpublishedArticleRows', '{"cursor":null}'],
+    ['unpublishedRows:countUnpublishedArticleRows', '{"apply":true}'],
+    ['unpublishedRows:unpublishedRowPage', '{"table":"tips","cursor":null}'],
     // Missing or malformed arguments.
     ['chain/tabReconcile:run'],
     tabRun('{}'),

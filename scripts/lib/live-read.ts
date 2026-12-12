@@ -137,6 +137,14 @@ export const LIVE_READ_FUNCTIONS: Readonly<Record<string, ReadOnlyFunction>> = {
     readOnly:
       'The action only pages through two internal queries and counts; it calls no mutation, action or scheduler.',
   },
+  'unpublishedRows:countUnpublishedArticleRows': {
+    type: 'internalAction',
+    args: {},
+    required: [],
+    calls: ['internal.unpublishedRows.unpublishedRowPage'],
+    readOnly:
+      'The action pages through one internal query and returns counts only.',
+  },
 }
 
 export const LIVE_READ_FUNCTION_NAMES: readonly string[] =
