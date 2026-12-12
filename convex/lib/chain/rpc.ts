@@ -52,8 +52,13 @@ export type GetTransactionResult = LedgerWindow & {
   feeBump: boolean
   /** Base64 `ContractEvent` XDR, one list per operation. */
   contractEventsXdr: string[][]
+  /** In a tolerant read, the list was missing or malformed. */
+  contractEventsIncomplete?: true
   resultXdr: string | null
 }
+
+/** Keep the transaction verdict when event data cannot be read. */
+export type TransactionReadOptions = { allowIncompleteEvents: true }
 
 export type RawRpcEvent = {
   type: string
@@ -114,7 +119,10 @@ export type SimulateTransactionResult = {
 }
 
 export type RpcClient = {
-  getTransaction(hash: string): Promise<GetTransactionResult>
+  getTransaction(
+    hash: string,
+    options?: TransactionReadOptions
+  ): Promise<GetTransactionResult>
   getEvents(params: GetEventsParams): Promise<GetEventsResult>
   getLatestLedger(): Promise<GetLatestLedgerResult>
   getHealth(): Promise<GetHealthResult>
@@ -169,28 +177,32 @@ function stringList(value: unknown, field: string): string[] {
   return value as string[]
 }
 
+function transactionEvents(value: unknown): string[][] | undefined {
+  if (value === undefined) return
+  const groups = record(value).contractEventsXdr
+  if (groups === undefined) return
+  if (!Array.isArray(groups)) {
+    throw new RpcError('permanent', 'contractEventsXdr is not a list')
+  }
+  return groups.map((op, i) => stringList(op, `contractEventsXdr[${i}]`))
+}
+
 export function parseGetTransaction(
   hash: string,
-  value: unknown
+  value: unknown,
+  options?: TransactionReadOptions
 ): GetTransactionResult {
   const r = record(value)
   const status = r.status
   if (status !== 'SUCCESS' && status !== 'FAILED' && status !== 'NOT_FOUND') {
     throw new RpcError('permanent', `Unknown transaction status ${status}`)
   }
-  const events =
-    r.events === undefined ? {} : (record(r.events) as Record<string, unknown>)
-  const contractEventsXdr =
-    events.contractEventsXdr === undefined
-      ? []
-      : (() => {
-          if (!Array.isArray(events.contractEventsXdr)) {
-            throw new RpcError('permanent', 'contractEventsXdr is not a list')
-          }
-          return events.contractEventsXdr.map((op, i) =>
-            stringList(op, `contractEventsXdr[${i}]`)
-          )
-        })()
+  let contractEventsXdr: string[][] | undefined
+  try {
+    contractEventsXdr = transactionEvents(r.events)
+  } catch (error) {
+    if (!options?.allowIncompleteEvents) throw error
+  }
   const found = status !== 'NOT_FOUND'
   return {
     ...ledgerWindow(r),
@@ -202,7 +214,10 @@ export function parseGetTransaction(
       ? optionalInt(r.applicationOrder, 'applicationOrder')
       : null,
     feeBump: r.feeBump === true,
-    contractEventsXdr,
+    contractEventsXdr: contractEventsXdr ?? [],
+    ...(options?.allowIncompleteEvents && contractEventsXdr === undefined
+      ? { contractEventsIncomplete: true }
+      : {}),
     resultXdr: typeof r.resultXdr === 'string' ? r.resultXdr : null,
   }
 }
@@ -283,14 +298,15 @@ export function createRpcClient(options: {
   }
 
   return {
-    async getTransaction(hash) {
+    async getTransaction(hash, options) {
       const normalized = hash.toLowerCase()
       if (!TRANSACTION_HASH.test(normalized)) {
         throw new RpcError('permanent', 'Invalid transaction hash')
       }
       return parseGetTransaction(
         normalized,
-        await call('getTransaction', { hash: normalized })
+        await call('getTransaction', { hash: normalized }),
+        options
       )
     },
     async getEvents(params) {

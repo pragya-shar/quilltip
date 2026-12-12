@@ -536,7 +536,12 @@ export const advance = internalMutation({
             ? { state: 'not_sent', reason: 'transaction_failed' }
             : change.outcome === 'paid'
               ? { state: 'awaiting_index' }
-              : { state: 'claimed_elsewhere', amount: undefined }
+              : change.outcome === 'empty'
+                ? { state: 'claimed_elsewhere', amount: undefined }
+                : {
+                    state: 'unconfirmed',
+                    reason: 'transaction_events_unavailable',
+                  }
         )
         break
       case 'expire':
