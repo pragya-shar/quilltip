@@ -9,6 +9,7 @@
  */
 import { recordShareSource } from './lib/counts/shareSource'
 import { getAuthUserId } from '@convex-dev/auth/server'
+import { requireProtectedKey } from './lib/chain/keyProtection'
 import { ConvexError, v } from 'convex/values'
 import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
@@ -236,12 +237,7 @@ async function declareKey(
   key: { publicKey: string; extractable: boolean },
   now: number
 ): Promise<void> {
-  if (key.extractable) {
-    tabError(
-      'TAB_KEY_UNPROTECTED',
-      'Quick tips need a protected key. Tip with your wallet instead.'
-    )
-  }
+  requireProtectedKey(key.extractable)
   if (c.account) {
     const publicKey = key.publicKey.toLowerCase()
     const registered = await ctx.db

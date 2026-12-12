@@ -521,13 +521,13 @@ describe('the server’s refusals in the reader’s words', () => {
     })
   })
 
-  it('explains when quick-tip setup is refused for this browser', () => {
+  it('explains when quick-tip setup refuses the key', () => {
     const error = Object.assign(new Error('setup refused'), {
       data: { code: 'TAB_KEY_UNPROTECTED' },
     })
     expect(asStep(error).failure).toEqual({
       kind: 'refused',
-      message: 'This browser cannot use quick tips. An updated browser can.',
+      message: 'Quick tips need a protected key. This key wasn’t accepted.',
     })
   })
 

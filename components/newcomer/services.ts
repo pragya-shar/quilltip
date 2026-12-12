@@ -228,6 +228,7 @@ export interface NewcomerServices extends PracticeKeyServices {
   /** The practice money, with this key registered for it. */
   grantGift(input: {
     devicePublicKey: string
+    extractable: boolean
     /** Aborted when the run that asked ends: nothing is sent after it. */
     signal?: AbortSignal
     /** The reader the run is for: nothing is sent while another is

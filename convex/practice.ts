@@ -45,6 +45,7 @@
  * `PRACTICE_REFUSALS` lists the codes for the sheet.
  */
 import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
+import { requireProtectedKey } from './lib/chain/keyProtection'
 import {
   Address,
   BASE_FEE,
@@ -1292,9 +1293,10 @@ function tabRefusal(error: unknown): number | null {
  * settlement is off.
  */
 export const grantFirst = action({
-  args: { devicePublicKey: v.string() },
+  args: { devicePublicKey: v.string(), extractable: v.boolean() },
   handler: async (ctx, args): Promise<GrantResult> => {
     const userId = await requireUser(ctx)
+    requireProtectedKey(args.extractable)
     return grant(ctx, userId, {
       kind: 'session',
       devicePublicKey: args.devicePublicKey,
@@ -1308,9 +1310,10 @@ export const grantFirst = action({
  * with none, the device key the browser presents becomes a new granted key.
  */
 export const grantDaily = action({
-  args: { devicePublicKey: v.optional(v.string()) },
+  args: { devicePublicKey: v.optional(v.string()), extractable: v.boolean() },
   handler: async (ctx, args): Promise<GrantResult> => {
     const userId = await requireUser(ctx)
+    requireProtectedKey(args.extractable)
     return grant(ctx, userId, {
       kind: 'gift',
       ...(args.devicePublicKey
@@ -1333,6 +1336,7 @@ export const grantDaily = action({
 export const grantKey = action({
   args: {
     devicePublicKey: v.string(),
+    extractable: v.boolean(),
     renewal: v.optional(
       v.object({
         replaces: v.number(),
@@ -1350,6 +1354,7 @@ export const grantKey = action({
   },
   handler: async (ctx, args): Promise<GrantResult> => {
     const userId = await requireUser(ctx)
+    requireProtectedKey(args.extractable)
     return grant(ctx, userId, {
       kind: 'key',
       devicePublicKey: args.devicePublicKey,

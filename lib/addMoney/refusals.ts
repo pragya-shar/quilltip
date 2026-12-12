@@ -1,4 +1,4 @@
-import { QUICK_TIPS_NOT_HERE } from './words'
+import { QUICK_TIPS_KEY_REFUSED } from './words'
 
 /**
  * The server's refusals of a balance request, in the reader's words. The
@@ -15,7 +15,7 @@ const REFUSAL_WORDS: Record<string, string> = {
   TAB_READER_UNVERIFIED: 'Link your wallet to your Quilltip account first.',
   TAB_KEY_UNKNOWN:
     'Quilltip does not list this approval yet. Try again in a minute.',
-  TAB_KEY_UNPROTECTED: QUICK_TIPS_NOT_HERE,
+  TAB_KEY_UNPROTECTED: QUICK_TIPS_KEY_REFUSED,
   TAB_KEY_ALREADY_REGISTERED:
     'This device’s approval is already on Stellar testnet. Quick tips turn on by themselves when Quilltip lists it.',
   INVALID_PREPARE: 'Quilltip could not prepare this.',

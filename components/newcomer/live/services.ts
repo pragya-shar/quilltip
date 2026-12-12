@@ -685,6 +685,7 @@ export function liveServices(): NewcomerServices {
 
     async grantGift({
       devicePublicKey,
+      extractable,
       sent: leaving,
       signal,
       reader: runReader,
@@ -749,7 +750,7 @@ export function liveServices(): NewcomerServices {
             convex.url,
             'action',
             api.practice.grantFirst,
-            { devicePublicKey },
+            { devicePublicKey, extractable },
             bearer
           )
           // Granted: the setup ends when the key is bound here.
@@ -964,6 +965,7 @@ export function liveServices(): NewcomerServices {
       try {
         const args = {
           devicePublicKey: next.publicKey,
+          extractable: next.extractable,
           ...(renewal ? { renewal } : {}),
           // A renewal only: a key the server can no longer renew is refused
           // (PRACTICE_NOT_RENEWABLE), never taken as a new phone's request.

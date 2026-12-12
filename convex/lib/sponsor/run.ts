@@ -15,6 +15,7 @@ import {
   type Transaction,
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
+import { requireProtectedKey } from '../chain/keyProtection'
 import {
   checkDeployPayload,
   checkRecordedAuthFor,
@@ -26,6 +27,8 @@ import {
   SIGNATURE_EXPIRY_LEDGERS,
   sponsoredCallArgs,
   type SponsorConfig,
+  type BalanceCallSpec,
+  type CoreCallSpec,
   type SponsoredCallSpec,
 } from './policy'
 
@@ -301,15 +304,38 @@ export type PreparedEntries = {
   maxTime: number
 }
 
+export type SponsoredPrepareSpec =
+  | CoreCallSpec
+  | (Omit<BalanceCallSpec, 'key'> & {
+      key:
+        | (NonNullable<BalanceCallSpec['key']> & { extractable: boolean })
+        | null
+    })
+
+/** Keep the declaration out of stored requests and the prepared response. */
+export function storedSponsoredKey(
+  key: {
+    publicKey: string
+    validUntil: number
+    spendLimit: string
+    extractable: boolean
+  } | null
+) {
+  if (!key) return null
+  const { publicKey, validUntil, spendLimit } = key
+  return { publicKey, validUntil, spendLimit }
+}
+
 /**
  * Simulates a sponsored call (a balance call or an article's registration)
  * in recording mode and checks the auth it asks for.
  */
 export async function runPrepare(
   d: SponsorDeps,
-  spec: SponsoredCallSpec,
+  spec: SponsoredPrepareSpec,
   now: number
 ): Promise<PreparedEntries> {
+  if ('key' in spec && spec.key) requireProtectedKey(spec.key.extractable)
   const built = sponsoredCallArgs(spec)
   await checkFloor(d)
   await checkReaderAccount(d, spec.reader)

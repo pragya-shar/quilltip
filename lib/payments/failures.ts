@@ -266,7 +266,7 @@ export type TabRefusal =
    * The device could not keep a protected quick-tip key, or the server
    * refused a new key declared extractable.
    */
-  | { kind: 'key-unprotected' }
+  | { kind: 'key-unprotected'; source?: 'server' }
 
 export type TabNotice =
   | { kind: 'insufficient-balance'; source: 'tab' }
@@ -301,7 +301,7 @@ const TAB_REFUSALS: Record<string, TabRefusal> = {
   TAB_CLOSED: { kind: 'notice', notice: { kind: 'tab-none' } },
   TAB_CLOSING: { kind: 'notice', notice: { kind: 'tab-closing' } },
   TAB_READER_UNVERIFIED: { kind: 'gate', gate: { kind: 'unverified' } },
-  TAB_KEY_UNPROTECTED: { kind: 'key-unprotected' },
+  TAB_KEY_UNPROTECTED: { kind: 'key-unprotected', source: 'server' },
   TAB_ARTICLE_HAS_SPLITS: { kind: 'tips-unavailable', reason: 'splits' },
   TAB_ARTICLE_NOT_REGISTERED: {
     kind: 'tips-unavailable',
