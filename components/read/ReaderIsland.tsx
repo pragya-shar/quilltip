@@ -317,8 +317,8 @@ export function ReaderIsland({
           heldPhase={heldPhase}
           onRetryLive={loadLive}
           passage={barLine}
-          selectionMatches={(line) =>
-            engine.current?.selectionMatches(line) ?? true
+          selectionMatches={(line, press) =>
+            engine.current?.selectionMatches(line, press) ?? true
           }
           kept={Boolean(keptHere)}
           keepPending={keepPending}

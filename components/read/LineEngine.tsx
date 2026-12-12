@@ -37,6 +37,7 @@ import {
   nativeRange,
   usePassageSelection,
   type ChosenPassage,
+  type SelectionActivation,
 } from '@/hooks/read/usePassageSelection'
 import { useReadingPosition } from '@/hooks/read/useReadingPosition'
 import { useResumedIntent } from '@/hooks/read/useResumedIntent'
@@ -69,7 +70,10 @@ export type ChosenLine = ChosenPassage & { anchor: string | null }
 /** What the island asks of the engine. */
 export type LineEngineApi = {
   clear(): void
-  selectionMatches(line: ChosenLine | null): boolean
+  selectionMatches(
+    line: ChosenLine | null,
+    activation: SelectionActivation
+  ): boolean
   keepInView(span: PaintedSpan): void
   /**
    * Holds the band under a drawn line while a tip is on its way

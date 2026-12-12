@@ -15,6 +15,19 @@ export type ChosenPassage = Passage & {
   via: 'tap' | 'selection' | 'keyboard' | 'intent'
 }
 
+export type SelectionActivation = {
+  nativeEvent: MouseEvent
+  currentTarget: HTMLElement
+}
+
+type CapturedPassage = {
+  passage: Passage
+  pointerId: number
+  control: HTMLElement
+  released: boolean
+  invalid: boolean
+}
+
 const SELECTION_SETTLE_MS = 180
 /** A press that travels further than this is a scroll or a drag. */
 const TAP_SLOP_PX = 10
@@ -66,6 +79,7 @@ export function usePassageSelection(
   const [passage, setPassage] = useState<ChosenPassage | null>(null)
   const [cursor, setCursor] = useState<Passage | null>(null)
   const current = useRef<ChosenPassage | null>(null)
+  const dockPress = useRef<CapturedPassage | null>(null)
   const onChooseRef = useRef(onChoose)
   useEffect(() => {
     onChooseRef.current = onChoose
@@ -78,6 +92,7 @@ export function usePassageSelection(
   }, [])
 
   const clear = useCallback(() => {
+    if (dockPress.current) dockPress.current.invalid = true
     const root = body()
     if (root && nativeRange(root)) window.getSelection()?.removeAllRanges()
     choose(null)
@@ -86,14 +101,51 @@ export function usePassageSelection(
   // A tap while a selection is still settling must never use a stale
   // target. Check against the target the dock actually rendered.
   const selectionMatches = useCallback(
-    (shown: Passage | null) => {
+    (shown: ChosenPassage | null, activation: SelectionActivation) => {
+      const { nativeEvent, currentTarget } = activation
+      const pointerDown =
+        nativeEvent.type === 'pointerdown' &&
+        nativeEvent instanceof PointerEvent &&
+        nativeEvent.isPrimary &&
+        nativeEvent.button === 0
+          ? nativeEvent
+          : null
+      const pointerClick =
+        nativeEvent.type === 'click' && nativeEvent.detail > 0
+      const captured = dockPress.current
+      if (pointerDown || pointerClick) dockPress.current = null
+      else if (captured && !captured.released) return false
       const root = body()
       if (!root) return true
       const range = nativeRange(root)
-      if (!range) return true
+      const selected = range && selectWords?.(root, range)
+      if (pointerClick && captured) {
+        return (
+          captured.released &&
+          !captured.invalid &&
+          currentTarget === captured.control &&
+          samePassage(shown, captured.passage) &&
+          (!range || samePassage(selected ?? null, captured.passage))
+        )
+      }
+      if (!range) {
+        const chosen = current.current
+        return (
+          chosen?.via !== 'selection' &&
+          (shown === chosen || samePassage(shown, chosen))
+        )
+      }
       if (selectWords === undefined) return false
-      const selected = selectWords?.(root, range) ?? null
-      return selected === null ? shown === null : samePassage(selected, shown)
+      const matches = selected ? samePassage(selected, shown) : shown === null
+      if (matches && pointerDown && shown?.via === 'selection')
+        dockPress.current = {
+          passage: shown,
+          pointerId: pointerDown.pointerId,
+          control: currentTarget,
+          released: false,
+          invalid: false,
+        }
+      return matches
     },
     [body]
   )
@@ -107,7 +159,16 @@ export function usePassageSelection(
     let settle: ReturnType<typeof setTimeout> | undefined
 
     const fromSelection = async () => {
-      if (!nativeRange(root)) return
+      // A pending handle edit must not release a live dock activation.
+      const captured = dockPress.current
+      if (captured && !captured.released) return
+      // If release produces no click, settle the display. Keep the rejected
+      // activation until the next pointerdown so a late click cannot retarget.
+      if (captured) captured.invalid = true
+      if (!nativeRange(root)) {
+        if (current.current?.via === 'selection') choose(null)
+        return
+      }
       if (selectWords === undefined) {
         try {
           selectWords = (await import('./selectedPassage')).selectedPassage
@@ -115,7 +176,8 @@ export function usePassageSelection(
           selectWords ??= null
         }
       }
-      if (!active || pointerDown) return
+      if (!active || pointerDown || dockPress.current?.released === false)
+        return
       const range = nativeRange(root)
       if (!range) return
       const next = selectWords?.(root, range) ?? null
@@ -129,15 +191,44 @@ export function usePassageSelection(
     }
 
     const onPointerDown = (event: PointerEvent) => {
+      if (dockPress.current) dockPress.current.invalid = true
       pointerDown = true
       press = { x: event.clientX, y: event.clientY, id: event.pointerId }
     }
-    const onPointerUp = () => {
+    const onPointerUp = (event: PointerEvent) => {
+      const captured = dockPress.current
+      if (captured && captured.pointerId === event.pointerId) {
+        captured.released = true
+        captured.invalid ||=
+          event.type === 'pointercancel' ||
+          !(
+            event.target instanceof Node &&
+            captured.control.contains(event.target)
+          )
+      }
       pointerDown = false
       clearTimeout(settle)
       settle = setTimeout(fromSelection, SELECTION_SETTLE_MS)
     }
     const onSelectionChange = () => {
+      const range = nativeRange(root)
+      const chosen = current.current
+      const selected = chosen && range && selectWords?.(root, range)
+      const captured = dockPress.current
+      if (captured && (!captured.released || !captured.invalid)) {
+        // A collapse is expected. A different range cancels this activation.
+        if (range && !samePassage(selected ?? null, captured.passage))
+          captured.invalid = true
+        return
+      }
+      if (
+        chosen &&
+        (range
+          ? selectWords !== undefined && !selected
+          : chosen.via === 'selection')
+      ) {
+        choose(null)
+      }
       // While a finger or the mouse is down the selection is still moving;
       // touch handles move it with no pointer events, so settle on a pause.
       if (pointerDown) return
