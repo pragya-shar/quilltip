@@ -144,22 +144,11 @@ export const getUserSentTips = query({
       .take(LIST_LIMIT)
 
     return await Promise.all(
-      tips.map(async (tip) => {
-        const article = await ctx.db.get(tip.articleId)
-        return {
-          ...tip,
-          contractVersion: contractVersionOf(tip),
-          sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
-          article: article
-            ? {
-                id: article._id,
-                title: article.title,
-                slug: article.slug,
-                authorUsername: article.authorUsername,
-              }
-            : null,
-        }
-      })
+      tips.map(async (tip) => ({
+        ...tip,
+        contractVersion: contractVersionOf(tip),
+        sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
+      }))
     )
   },
 })
@@ -211,22 +200,15 @@ export const getUserReceivedTips = query({
 
     return await Promise.all(
       tips.map(async (tip) => {
-        const [tipper, article] = await Promise.all([
+        const [tipper, sourceArticle] = await Promise.all([
           enrichWithUser(ctx, tip.tipperId),
-          ctx.db.get(tip.articleId),
+          getTipArticleSummary(ctx, tip.articleId),
         ])
         return {
           ...tip,
           contractVersion: contractVersionOf(tip),
-          sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
+          sourceArticle,
           tipper,
-          article: article
-            ? {
-                id: article._id,
-                title: article.title,
-                slug: article.slug,
-              }
-            : null,
         }
       })
     )

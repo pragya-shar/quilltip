@@ -14,6 +14,7 @@ import type { Doc } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
 import { roundCents, tabShareCents } from './lib/authorEarnings'
 import { unpaidCents } from './lib/chain/balanceFigures'
+import { receiptArticlePublication } from './lib/publishedArticle'
 import {
   paidPartOf,
   receiptNet,
@@ -136,6 +137,24 @@ async function entryOf(
   }
 }
 
+async function activityPage(
+  ctx: QueryCtx,
+  receipts: Doc<'tabReceipts'>[],
+  role: ActivityEntry['role']
+) {
+  const page = []
+  for (const receipt of receipts) page.push(await entryOf(ctx, receipt, role))
+
+  const published = receiptArticlePublication(ctx)
+  for (const [index, receipt] of receipts.entries()) {
+    const article = page[index]!.article
+    if (article.authorUsername && !(await published(receipt.articleId))) {
+      article.authorUsername = null
+    }
+  }
+  return page
+}
+
 export const mine = query({
   args: {
     role: v.union(v.literal('reader'), v.literal('writer')),
@@ -164,10 +183,7 @@ export const mine = query({
         )
         .order('desc')
         .paginate(opts)
-      const page = []
-      for (const receipt of result.page)
-        page.push(await entryOf(ctx, receipt, 'reader'))
-      return { ...result, page }
+      return { ...result, page: await activityPage(ctx, result.page, 'reader') }
     }
     const epoch = me.chain.chainEpoch
     const result = await ctx.db
@@ -176,10 +192,7 @@ export const mine = query({
       .order('desc')
       .filter((q) => q.eq(q.field('chainEpoch'), epoch))
       .paginate(opts)
-    const page = []
-    for (const receipt of result.page)
-      page.push(await entryOf(ctx, receipt, 'writer'))
-    return { ...result, page }
+    return { ...result, page: await activityPage(ctx, result.page, 'writer') }
   },
 })
 

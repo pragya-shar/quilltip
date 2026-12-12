@@ -8,6 +8,7 @@ import type { Doc, Id } from './_generated/dataModel'
 import type { QueryCtx } from './_generated/server'
 import { userForAddress } from './lib/chain/nftStore'
 import { withShownCover } from './lib/articleImages'
+import { getPublishedArticle } from './lib/publishedArticle'
 
 /**
  * The article cover for an NFT card, only from an allowed image source, as
@@ -112,11 +113,11 @@ export const getNFTsByOwner = query({
 
     const nfts = await rowsOwnedBy(ctx, targetOwnerId)
 
-    // Enrich with article data
+    // The collectible remains visible when its article is no longer public.
     const enrichedNfts = await Promise.all(
       nfts.map(async (nft) => {
         const [article, minter] = await Promise.all([
-          ctx.db.get(nft.articleId),
+          getPublishedArticle(ctx, nft.articleId),
           enrichWithUser(ctx, nft.mintedBy),
         ])
 
@@ -161,7 +162,7 @@ export const getNFTsByOwnerPaginated = query({
     const nfts = await Promise.all(
       slice.map(async (nft) => {
         const [article, minter] = await Promise.all([
-          ctx.db.get(nft.articleId),
+          getPublishedArticle(ctx, nft.articleId),
           enrichWithUser(ctx, nft.mintedBy),
         ])
 
@@ -318,7 +319,7 @@ export const getUserMintedNFTs = query({
     const enrichedNfts = await Promise.all(
       nfts.map(async (nft) => {
         const [article, currentOwnerInfo] = await Promise.all([
-          ctx.db.get(nft.articleId),
+          getPublishedArticle(ctx, nft.articleId),
           ownerUserId(ctx, nft).then((id) => enrichWithUser(ctx, id)),
         ])
 
@@ -364,7 +365,7 @@ export const getUserMintedNFTsPaginated = query({
     const nfts = await Promise.all(
       slice.map(async (nft) => {
         const [article, currentOwnerInfo] = await Promise.all([
-          ctx.db.get(nft.articleId),
+          getPublishedArticle(ctx, nft.articleId),
           ownerUserId(ctx, nft).then((id) => enrichWithUser(ctx, id)),
         ])
 
