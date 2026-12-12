@@ -17,6 +17,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import type { MutationCtx } from '../../convex/_generated/server'
+import { bytesToHex, hexToBytes } from '../../convex/lib/chain/ids'
+import {
+  networkIdOf,
+  voucherPayloadBytes,
+} from '../../convex/lib/chain/voucher'
 import { ingestEvents } from '../../convex/lib/chain/indexerStore'
 import {
   createBackendRpcClient,
@@ -117,7 +122,12 @@ async function fixture(granted = 2, address = AUTHOR) {
       updatedAt: NOW,
     })
   })
-  if (granted) await t.mutation(internal.tabWithdraw.setAllowance, { granted })
+  if (granted) {
+    await t.mutation(internal.tabWithdraw.setAllowance, {
+      granted,
+      userId: null,
+    })
+  }
   return {
     t,
     writer,
@@ -138,7 +148,7 @@ async function indexedCredit(
   address: string,
   amount: bigint
 ) {
-  await t.run(async (ctx) => {
+  return t.run(async (ctx) => {
     const tabAccountId = await ctx.db.insert('tabAccounts', {
       network: 'TESTNET',
       chainEpoch: EPOCH,
@@ -155,7 +165,7 @@ async function indexedCredit(
       createdAt: NOW,
       updatedAt: NOW,
     })
-    await ctx.db.insert('tabVouchers', {
+    return ctx.db.insert('tabVouchers', {
       network: 'TESTNET',
       chainEpoch: EPOCH,
       tabAccountId,
@@ -183,18 +193,89 @@ async function indexedCredit(
   })
 }
 
+async function seedDueVoucher(t: T, userId: Id<'users'>) {
+  const id = await indexedCredit(t, userId, AUTHOR, AMOUNT)
+  const signer = Keypair.fromRawEd25519Seed(new Uint8Array(32).fill(84))
+  const publicKey = bytesToHex(signer.rawPublicKey())
+  const receiptsRoot = 'ab'.repeat(32)
+  const signature = bytesToHex(
+    signer.sign(
+      voucherPayloadBytes({
+        tab: TAB,
+        networkId: networkIdOf(Networks.TESTNET),
+        reader: OTHER_AUTHOR,
+        writer: AUTHOR,
+        keyId: 0,
+        publicKey: hexToBytes(publicKey),
+        cumulative: AMOUNT,
+        receiptsRoot: hexToBytes(receiptsRoot),
+      })
+    )
+  )
+  await t.run(async (ctx) => {
+    const voucher = (await ctx.db.get(id))!
+    const settleBy = LEDGER + 10_000
+    await ctx.db.insert('tabSessionKeys', {
+      network: 'TESTNET',
+      chainEpoch: EPOCH,
+      tabAccountId: voucher.tabAccountId,
+      keyId: 0,
+      publicKey,
+      validUntilLedger: settleBy,
+      spendLimit: AMOUNT.toString(),
+      spentOnChain: '0',
+      acceptedTotal: AMOUNT.toString(),
+      revoked: false,
+      extractable: false,
+      createdAt: NOW,
+      updatedAt: NOW,
+    })
+    await ctx.db.patch(id, {
+      paidOnChain: '0',
+      earnedNet: '0',
+      pendingNet: AMOUNT.toString(),
+      unsettled: true,
+      settleQueue: 'ready',
+      settleBy,
+      receiptsRoot,
+      signature,
+      oldestUnsettledAt: NOW - 60_000,
+    })
+  })
+}
+
+function submittedSettlement(t: T) {
+  return t.run((ctx) =>
+    ctx.db.insert('tabSettlements', {
+      network: 'TESTNET',
+      chainEpoch: EPOCH,
+      tabContractId: TAB,
+      status: 'SUBMITTED',
+      reference: OUTSIDE,
+      txHash: OUTSIDE,
+      maxTime: NOW / 1000 + 60,
+      voucherIds: [],
+      gross: '0',
+      fee: '0',
+      createdAt: NOW,
+      updatedAt: NOW,
+    })
+  )
+}
+
 function fakeRpc(t: T) {
   let credit = AMOUNT
   let balance = BigInt(900_000_000)
   let ledger = LEDGER
   let closeTime = NOW / 1000
   let oldestLedger = LEDGER - 100
-  let treasury = OTHER_AUTHOR
+  let treasury = OTHER_CONTRACT
   let resourceFee = BigInt(8_156)
   let onPrepare: (() => Promise<unknown>) | undefined
   let onSend: ((tx: Tx) => Promise<unknown>) | undefined
   const available: string[] = []
   const sends: Tx[] = []
+  const settlementSends: Tx[] = []
   const proofs = new Map<string, GetTransactionResult>()
   const window = () => ({
     latestLedger: ledger,
@@ -202,8 +283,9 @@ function fakeRpc(t: T) {
     oldestLedger,
     oldestLedgerCloseTime: closeTime - 500,
   })
+  let laggedWindow: ReturnType<typeof window> | undefined
   const missing = (txHash: string): GetTransactionResult => ({
-    ...window(),
+    ...(laggedWindow ?? window()),
     status: 'NOT_FOUND',
     txHash,
     ledger: null,
@@ -243,7 +325,7 @@ function fakeRpc(t: T) {
       const invoke = op.func.invokeContract
       const name = String(invoke.functionName)
       available.push(name)
-      if (name !== 'config') {
+      if (name !== 'config' && name !== 'settle') {
         const recipient = String(scValToNative(invoke.args[0]!))
         if (name === 'claim') await onPrepare?.()
         else if (name !== 'claimable')
@@ -281,21 +363,30 @@ function fakeRpc(t: T) {
         envelope: tx.toXDR(),
         hash: Buffer.from(tx.hash()).toString('hex'),
       }
-      const durable = await t.run(async (ctx) =>
-        ctx.db
-          .query('tabWithdrawals')
-          .withIndex('by_contract_tx', (q) =>
-            q
-              .eq('chainEpoch', EPOCH)
-              .eq('tabContractId', TAB)
-              .eq('txHash', sent.hash)
-          )
-          .unique()
-      )
-      if (!durable?.dispatched || durable.envelopeXdr !== sent.envelope) {
-        throw new Error('Envelope was not durable before send')
+      const op = 'operations' in tx ? tx.operations[0] : undefined
+      const settlement =
+        op?.type === 'invokeHostFunction' &&
+        op.func.type === 'hostFunctionTypeInvokeContract' &&
+        String(op.func.invokeContract.functionName) === 'settle'
+      if (settlement) {
+        settlementSends.push(sent)
+      } else {
+        const durable = await t.run(async (ctx) =>
+          ctx.db
+            .query('tabWithdrawals')
+            .withIndex('by_contract_tx', (q) =>
+              q
+                .eq('chainEpoch', EPOCH)
+                .eq('tabContractId', TAB)
+                .eq('txHash', sent.hash)
+            )
+            .unique()
+        )
+        if (!durable?.dispatched || durable.envelopeXdr !== sent.envelope) {
+          throw new Error('Envelope was not durable before send')
+        }
+        sends.push(sent)
       }
-      sends.push(sent)
       await onSend?.(sent)
       return {
         status: 'PENDING',
@@ -307,6 +398,7 @@ function fakeRpc(t: T) {
   )
   return {
     sends,
+    settlementSends,
     available,
     simulate,
     account,
@@ -333,21 +425,39 @@ function fakeRpc(t: T) {
       closeTime += 100
       if (!opts.covered) oldestLedger = ledger - 1
     },
-    finish: (hash: string, mode: FinishMode) => {
+    lagTransactionReadPastExpiry: () => {
+      laggedWindow = window()
+      ledger += 20
+      closeTime += 100
+    },
+    closeTransactionReadWindow: () => {
+      laggedWindow = undefined
+      oldestLedger = ledger
+      closeTime += 1_000
+    },
+    finish: (
+      hash: string,
+      mode: FinishMode,
+      options: {
+        missingFee?: boolean
+        includedLedger?: number
+      } = {}
+    ) => {
       ledger++
       closeTime += 5
       const status = mode === 'failed' ? 'FAILED' : 'SUCCESS'
       const amount = mode === 'paid' ? credit : BigInt(0)
+      const includedLedger = options.includedLedger ?? ledger
       proofs.set(hash, {
         ...missing(hash),
         status,
-        ledger,
+        ledger: includedLedger,
         contractEventsXdr:
           amount > BigInt(0) ? [[claimEventXdr(amount)]] : [[]],
-        resultXdr: resultXdr(status),
+        resultXdr: options.missingFee ? null : resultXdr(status),
       })
       if (mode === 'paid') credit = BigInt(0)
-      return { amount, ledger }
+      return { amount, ledger: includedLedger }
     },
   }
 }
@@ -459,6 +569,146 @@ describe('server withdrawals', () => {
     ).toHaveLength(0)
   })
 
+  it('rejects a mismatched destination for the signed-in writer before creating a job', async () => {
+    const f = await fixture()
+    const refused = await f.writer.client.mutation(api.tabWithdraw.request, {
+      expectedUserId: f.writer.userId,
+      address: OTHER_AUTHOR,
+    })
+    expect(refused).toMatchObject({
+      state: 'not_eligible',
+      reason: 'wallet_changed',
+      jobId: null,
+    })
+    expect(
+      (await f.t.run((ctx) => ctx.db.query('tabWithdrawals').collect())).length
+    ).toBe(0)
+  })
+
+  it('spends one unpinned allowance unit across two already queued writers', async () => {
+    const f = await fixture(1)
+    const rpc = fakeRpc(f.t)
+    const second = await seedWriter(f.t, OTHER_AUTHOR, 'another')
+    await f.request()
+    const queued = await second.client.mutation(api.tabWithdraw.request, {
+      expectedUserId: second.userId,
+      address: OTHER_AUTHOR,
+    })
+    expect(queued.state).toBe('sending')
+    await f.run()
+    rpc.finish(rpc.sends[0]!.hash, 'failed')
+    await f.run()
+    expect(rpc.sends.length).toBe(1)
+    expect(
+      await second.client.query(api.tabWithdraw.status, {
+        jobId: queued.jobId!,
+      })
+    ).toMatchObject({ state: 'held', reason: 'allowance_unavailable' })
+    expect((await f.allowance()).unitsUsed).toBe(1)
+  })
+
+  it('honors a moved allowance pin when dispatching a queued request', async () => {
+    const f = await fixture(1)
+    const rpc = fakeRpc(f.t)
+    const second = await seedWriter(f.t, OTHER_AUTHOR, 'another')
+    await f.t.mutation(internal.tabWithdraw.setAllowance, {
+      granted: 1,
+      userId: f.writer.userId,
+    })
+    await f.request()
+    await f.t.mutation(internal.tabWithdraw.setAllowance, {
+      granted: 1,
+      userId: second.userId,
+    })
+    await f.run()
+    expect(await f.status()).toMatchObject({
+      state: 'held',
+      reason: 'allowance_unavailable',
+    })
+    expect(rpc.sends.length).toBe(0)
+    expect((await f.allowance()).unitsUsed).toBe(0)
+  })
+
+  it('requires an explicit allowance pin or an explicit null', async () => {
+    const f = await fixture(1)
+    const other = await seedWriter(f.t, OTHER_AUTHOR, 'another')
+    await f.t.mutation(internal.tabWithdraw.setAllowance, {
+      granted: 1,
+      userId: f.writer.userId,
+    })
+    await expect(
+      f.t.mutation(internal.tabWithdraw.setAllowance, { granted: 1 } as never)
+    ).rejects.toThrow()
+    const request = () =>
+      other.client.mutation(api.tabWithdraw.request, {
+        expectedUserId: other.userId,
+        address: OTHER_AUTHOR,
+      })
+    expect((await request()).reason).toBe('allowance_unavailable')
+    await f.t.mutation(internal.tabWithdraw.setAllowance, {
+      granted: 1,
+      userId: null,
+    })
+    expect((await request()).state).toBe('sending')
+  })
+
+  it('sends a due settlement before preparing a queued withdrawal', async () => {
+    const f = await fixture()
+    const rpc = fakeRpc(f.t)
+    await seedDueVoucher(f.t, f.writer.userId)
+    const queued = await f.request()
+    rpc.duringSend(async () => {
+      throw new Error('RPC acknowledgement lost')
+    })
+    expect((await f.run()).status).toBe('pending')
+    expect(rpc.settlementSends.length).toBe(1)
+    expect(rpc.sends.length).toBe(0)
+    expect(rpc.available).toEqual(['settle', 'settle'])
+    const job = await f.t.run((ctx) => ctx.db.get(queued.jobId!))
+    expect(job?.state).toBe('queued')
+    expect(job?.envelopeXdr).toBeUndefined()
+    expect((await f.allowance()).unitsUsed).toBe(0)
+  })
+
+  it('refuses to validate or authorize a withdrawal while a settlement is submitted', async () => {
+    const f = await fixture()
+    const queued = await f.request()
+    const holder = 'fixture-settler'
+    const source = SETTLER.publicKey()
+    expect(
+      await f.t.mutation(internal.tabSettlement.acquireSettlerLease, { holder })
+    ).toBe(true)
+    const args = { jobId: queued.jobId!, source, holder }
+    const settlement = await submittedSettlement(f.t)
+    expect(
+      await f.t.mutation(internal.tabWithdraw.advance, {
+        ...args,
+        change: { kind: 'validate' },
+      })
+    ).toBeNull()
+    await f.t.run((ctx) => ctx.db.patch(settlement, { status: 'FAILED' }))
+    const saved = await f.t.mutation(internal.tabWithdraw.advance, {
+      ...args,
+      change: {
+        kind: 'prepare',
+        envelopeXdr: 'fixture',
+        txHash: 'ba'.repeat(32),
+        firstPossibleLedger: LEDGER + 1,
+        maxTime: NOW / 1000 + 60,
+        maximumFee: '9156',
+        amount: AMOUNT.toString(),
+      },
+    })
+    expect(saved?.state).toBe('prepared')
+    await f.t.run((ctx) => ctx.db.patch(settlement, { status: 'SUBMITTED' }))
+    const result = await f.t.mutation(internal.tabWithdraw.advance, {
+      ...args,
+      change: { kind: 'authorize' },
+    })
+    expect(result === null).toBe(true)
+    expect((await f.allowance()).unitsUsed).toBe(0)
+  })
+
   it('checks the wallet version again after RPC simulation and before signing', async () => {
     const f = await fixture()
     const rpc = fakeRpc(f.t)
@@ -545,7 +795,10 @@ describe('server withdrawals', () => {
       outstandingMaximumStroops: '9156',
     })
     await f.run()
-    expect((await f.status()).state).toBe('checking')
+    expect(await f.status()).toMatchObject({
+      state: 'checking',
+      amountBaseUnits: REFILL.toString(),
+    })
     expect(rpc.sends).toHaveLength(1)
     const { hash } = rpc.sends[0]!
     await indexClaim(f.t, OUTSIDE, AMOUNT, LEDGER + 2, OTHER_AUTHOR)
@@ -687,6 +940,224 @@ describe('server withdrawals', () => {
     })
   })
 
+  it('excludes claims indexed before the request from a fresh zero outcome', async () => {
+    const f = await fixture()
+    const rpc = fakeRpc(f.t)
+    await indexClaim(f.t, OUTSIDE, AMOUNT, LEDGER)
+    rpc.setCredit(BigInt(0))
+    await f.request()
+    await f.run()
+    expect(await f.status()).toMatchObject({
+      state: 'nothing_ready',
+      amountBaseUnits: '0',
+    })
+    expect(rpc.sends.length).toBe(0)
+  })
+
+  it('indexes one dispatched withdrawal when a historical unsigned job has the same transaction hash', async () => {
+    const f = await fixture()
+    const rpc = fakeRpc(f.t)
+    const other = await seedWriter(f.t, OTHER_AUTHOR, 'another')
+    const legacy = await f.t.run((ctx) =>
+      ctx.db.insert('tabWithdrawals', {
+        userId: other.userId,
+        address: AUTHOR,
+        verifiedAt: NOW,
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        tabContractId: TAB,
+        token: TOKEN,
+        indexedThroughAtRequest: LEDGER,
+        state: 'held',
+        active: false,
+        updatedAt: NOW,
+        dispatched: false,
+      })
+    )
+    const queued = await f.request()
+    await f.run()
+    const { hash } = rpc.sends[0]!
+    await f.t.run((ctx) => ctx.db.patch(legacy, { txHash: hash }))
+    await f.t.run((ctx) =>
+      ctx.db.patch(f.writer.userId, {
+        stellarAddress: OTHER_CONTRACT,
+        stellarAddressVerifiedAt: NOW + 1,
+      })
+    )
+    const result = await indexClaim(f.t, hash, AMOUNT, LEDGER + 1)
+    expect(result.byResult).toEqual({ done: 1 })
+    expect(
+      await f.writer.client.query(api.tabWithdraw.status, {
+        jobId: queued.jobId!,
+      })
+    ).toMatchObject({ state: 'received', amountBaseUnits: AMOUNT.toString() })
+    expect(
+      (await f.t.run((ctx) => ctx.db.query('tabClaims').first()))?.userId
+    ).toBe(f.writer.userId)
+  })
+
+  it('refuses to persist a second envelope with a previously recorded transaction hash', async () => {
+    const f = await fixture()
+    const txHash = 'cd'.repeat(32)
+    await f.t.run((ctx) =>
+      ctx.db.insert('tabWithdrawals', {
+        userId: f.writer.userId,
+        address: AUTHOR,
+        verifiedAt: NOW,
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        tabContractId: TAB,
+        token: TOKEN,
+        indexedThroughAtRequest: LEDGER,
+        state: 'held',
+        active: false,
+        updatedAt: NOW,
+        txHash,
+      })
+    )
+    const requested = await f.request()
+    const holder = 'fixture-settler'
+    await f.t.mutation(internal.tabSettlement.acquireSettlerLease, { holder })
+    const result = await f.t.mutation(internal.tabWithdraw.advance, {
+      jobId: requested.jobId!,
+      source: SETTLER.publicKey(),
+      holder,
+      change: {
+        kind: 'prepare',
+        envelopeXdr: 'fixture',
+        txHash,
+        firstPossibleLedger: LEDGER + 1,
+        maxTime: NOW / 1000 + 60,
+        maximumFee: '9156',
+        amount: AMOUNT.toString(),
+      },
+    })
+    expect(result?.reason).toBe('duplicate_envelope')
+    expect(result?.envelopeXdr).toBeUndefined()
+    expect((await f.allowance()).outstandingMaximumStroops).toBe('0')
+  })
+
+  it('reads a late successful transaction after the health clock releases the source', async () => {
+    const f = await fixture(1)
+    const rpc = fakeRpc(f.t)
+    const requested = await f.request()
+    await f.run()
+    const { hash } = rpc.sends[0]!
+    rpc.lagTransactionReadPastExpiry()
+    await f.run()
+    const jobId = requested.jobId!
+    const status = () =>
+      f.writer.client.query(api.tabWithdraw.status, { jobId })
+    expect(await status()).toMatchObject({
+      state: 'held',
+      reason: 'fee_unverified',
+    })
+    expect(
+      (
+        await f.t.query(internal.tabWithdraw.work, {
+          source: SETTLER.publicKey(),
+        })
+      ).open
+    ).toBeNull()
+    vi.stubEnv('TAB_WITHDRAW_ENABLED', 'false')
+    rpc.finish(hash, 'paid', { includedLedger: LEDGER + 1 })
+    await f.run()
+    expect(await status()).toMatchObject({
+      state: 'checking',
+      amountBaseUnits: AMOUNT.toString(),
+      reason: 'fee_unverified',
+    })
+    await indexClaim(f.t, hash, AMOUNT, LEDGER + 1)
+    await f.run()
+    expect(await status()).toMatchObject({
+      state: 'received',
+      amountBaseUnits: AMOUNT.toString(),
+    })
+    expect(await f.allowance()).toMatchObject({
+      unitsUsed: 1,
+      chargedStroops: '7500',
+      outstandingMaximumStroops: '0',
+    })
+    expect(rpc.sends.length).toBe(1)
+  })
+
+  it('recognizes an indexed payout when the expired envelope is still missing from transaction lookup', async () => {
+    const f = await fixture(1)
+    const rpc = fakeRpc(f.t)
+    const requested = await f.request()
+    await f.run()
+    const { hash } = rpc.sends[0]!
+    rpc.lagTransactionReadPastExpiry()
+    await f.run()
+    const jobId = requested.jobId!
+    const status = () =>
+      f.writer.client.query(api.tabWithdraw.status, { jobId })
+    expect(await status()).toMatchObject({
+      state: 'held',
+      reason: 'fee_unverified',
+    })
+    vi.stubEnv('TAB_WITHDRAW_ENABLED', 'false')
+    await indexClaim(f.t, hash, AMOUNT, LEDGER + 1)
+    expect(await status()).toMatchObject({
+      state: 'received',
+      amountBaseUnits: AMOUNT.toString(),
+    })
+    await f.run()
+    const job = await f.t.run((ctx) => ctx.db.get(jobId))
+    expect(job?.state).toBe('received')
+    expect(job?.feeCheckAt).toBeUndefined()
+    expect(await f.allowance()).toMatchObject({
+      unitsUsed: 1,
+      chargedStroops: '0',
+      outstandingMaximumStroops: '9156',
+    })
+    expect(rpc.sends.length).toBe(1)
+  })
+
+  it('ends read-only fee checks after the entire execution window has left RPC history', async () => {
+    const f = await fixture(1)
+    const rpc = fakeRpc(f.t)
+    const requested = await f.request()
+    await f.run()
+    rpc.lagTransactionReadPastExpiry()
+    await f.run()
+    rpc.closeTransactionReadWindow()
+    await f.run()
+    const job = await f.t.run((ctx) => ctx.db.get(requested.jobId!))
+    expect(job).toMatchObject({
+      state: 'held',
+      reason: 'fee_unverified',
+      sequenceOpen: false,
+    })
+    expect(job?.feeCheckAt).toBeUndefined()
+    expect((await f.allowance()).outstandingMaximumStroops).toBe('9156')
+    expect(rpc.sends.length).toBe(1)
+  })
+
+  it('holds a failed transfer with no result fee and frees the writer to request again', async () => {
+    const f = await fixture()
+    const rpc = fakeRpc(f.t)
+    await indexedCredit(f.t, f.writer.userId, AUTHOR, AMOUNT)
+    const first = await f.request()
+    await f.run()
+    rpc.finish(rpc.sends[0]!.hash, 'failed', { missingFee: true })
+    await f.run()
+    expect(await f.status()).toMatchObject({
+      state: 'held',
+      reason: 'transfer_fee_unverified',
+      canRequest: true,
+    })
+    expect(await f.allowance()).toMatchObject({
+      unitsUsed: 1,
+      chargedStroops: '0',
+      outstandingMaximumStroops: '9156',
+    })
+    const second = await f.request()
+    expect(second.state).toBe('sending')
+    expect(second.jobId !== first.jobId).toBe(true)
+    expect(rpc.sends.length).toBe(1)
+  })
+
   it('records a failed transfer and confirms the writer credit remains', async () => {
     const f = await fixture(1)
     const rpc = fakeRpc(f.t)
@@ -710,23 +1181,7 @@ describe('server withdrawals', () => {
   it('holds the source slot for an open settlement and then for the signed withdrawal', async () => {
     const f = await fixture()
     const rpc = fakeRpc(f.t)
-    // The settlement submitter and claim worker see the same fake transaction lookup.
-    const open = await f.t.run((ctx) =>
-      ctx.db.insert('tabSettlements', {
-        network: 'TESTNET',
-        chainEpoch: EPOCH,
-        tabContractId: TAB,
-        status: 'SUBMITTED',
-        reference: OUTSIDE,
-        txHash: OUTSIDE,
-        maxTime: NOW / 1000 + 60,
-        voucherIds: [],
-        gross: '0',
-        fee: '0',
-        createdAt: NOW,
-        updatedAt: NOW,
-      })
-    )
+    const open = await submittedSettlement(f.t)
     await f.request()
     expect((await f.run()).status).toBe('pending')
     expect(rpc.account).not.toHaveBeenCalled()
