@@ -230,6 +230,26 @@ export function failureOf(error: unknown): PasskeyFailure {
   return { kind: 'refused', code: 'PASSKEY_FAILED' }
 }
 
+/**
+ * Adding: "nothing was made" only when the device's create step itself
+ * said not allowed (the helper wraps the create step's errors), and a
+ * create step without support stops. Every other error may follow a
+ * passkey the device saved: the helper lets errors after the device
+ * answered through unwrapped, an abort can come from another request, and
+ * the other create errors do not say.
+ */
+export function addFailureOf(error: unknown): PasskeyFailure {
+  if (error instanceof WebAuthnError) {
+    if (
+      error.name === 'NotAllowedError' &&
+      error.code === 'ERROR_PASSTHROUGH_SEE_CAUSE_PROPERTY'
+    )
+      return { kind: 'cancelled' }
+    if (error.name === 'NotSupportedError') return { kind: 'unsupported' }
+  }
+  return { kind: 'refused', code: 'PASSKEY_FAILED' }
+}
+
 function withId<R extends PasskeyResult>(
   result: R,
   sent: { credentialId?: string } | null
@@ -505,7 +525,10 @@ export function createCeremony(
       (error: unknown): PasskeyResult => {
         running = false
         fetchAhead()
-        return { ok: false, failure: failureOf(error) }
+        return {
+          ok: false,
+          failure: kind === 'add' ? addFailureOf(error) : failureOf(error),
+        }
       }
     )
   }

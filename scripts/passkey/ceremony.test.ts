@@ -7,10 +7,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const startRegistration = vi.fn()
 const startAuthentication = vi.fn()
+// The helper's wrapper for errors of the device's create step, as shipped.
+const { WebAuthnError } = vi.hoisted(() => ({
+  WebAuthnError: class WebAuthnError extends Error {
+    code: string
+    constructor(o: { message: string; code: string; cause: Error }) {
+      super(o.message, { cause: o.cause })
+      this.name = o.cause.name
+      this.code = o.code
+    }
+  },
+}))
 vi.mock('@simplewebauthn/browser', () => ({
   startRegistration: (o: unknown) => startRegistration(o),
   startAuthentication: (o: unknown) => startAuthentication(o),
-  WebAuthnError: class WebAuthnError extends Error {},
+  WebAuthnError,
   browserSupportsWebAuthn: () => librarySupports(),
 }))
 let librarySupports = () => true
@@ -636,6 +647,41 @@ describe('adding a passkey (the add kind)', () => {
     c.dispose()
   })
 
+  it('a sheet error says nothing was made only when the create step itself said not allowed', async () => {
+    const c = adding()
+    const wrapped = (name: string, code: string) =>
+      new WebAuthnError({
+        message: name,
+        code,
+        cause: Object.assign(new Error(name), { name }),
+      })
+    const raw = (name: string) => Object.assign(new Error(name), { name })
+    const cases: [Error, unknown][] = [
+      [
+        wrapped('NotAllowedError', 'ERROR_PASSTHROUGH_SEE_CAUSE_PROPERTY'),
+        { kind: 'cancelled' },
+      ],
+      [
+        wrapped('NotSupportedError', 'ERROR_MALFORMED_PUBKEYCREDPARAMS'),
+        { kind: 'unsupported' },
+      ],
+      [
+        wrapped('AbortError', 'ERROR_CEREMONY_ABORTED'),
+        { kind: 'refused', code: 'PASSKEY_FAILED' },
+      ],
+      [raw('NotAllowedError'), { kind: 'refused', code: 'PASSKEY_FAILED' }],
+      [raw('AbortError'), { kind: 'refused', code: 'PASSKEY_FAILED' }],
+      [raw('NotSupportedError'), { kind: 'refused', code: 'PASSKEY_FAILED' }],
+    ]
+    for (const [error, failure] of cases) {
+      await c.prepare()
+      startRegistration.mockRejectedValueOnce(error)
+      expect(await c.run()).toEqual({ ok: false, failure })
+    }
+    expect(finish).not.toHaveBeenCalled()
+    c.dispose()
+  })
+
   it('a lost finish answer is not kept or sent again by the ceremony: the controller owns it', async () => {
     const c = adding()
     await c.prepare()
@@ -677,15 +723,17 @@ describe('adding a passkey (the add kind)', () => {
     let may = false
     const c = adding({ mayRenew: () => may })
     await c.prepare()
-    startRegistration.mockRejectedValueOnce(
-      Object.assign(new Error('closed'), { name: 'NotAllowedError' })
-    )
+    const closed = () =>
+      new WebAuthnError({
+        message: 'closed',
+        code: 'ERROR_PASSTHROUGH_SEE_CAUSE_PROPERTY',
+        cause: Object.assign(new Error('closed'), { name: 'NotAllowedError' }),
+      })
+    startRegistration.mockRejectedValueOnce(closed())
     expect(await c.run()).toEqual({ ok: false, failure: { kind: 'cancelled' } })
     expect(begin).toHaveBeenCalledTimes(1)
     may = true
-    startRegistration.mockRejectedValueOnce(
-      Object.assign(new Error('closed'), { name: 'NotAllowedError' })
-    )
+    startRegistration.mockRejectedValueOnce(closed())
     await c.prepare()
     expect(await c.run()).toEqual({ ok: false, failure: { kind: 'cancelled' } })
     await Promise.resolve()
