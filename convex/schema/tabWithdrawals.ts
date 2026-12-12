@@ -45,6 +45,7 @@ export const withdrawalChange = v.union(
   }),
   v.object({
     kind: v.literal('recheck_fee'),
+    chargedFee: v.optional(v.string()),
     feeKnownZero: v.boolean(),
     windowClosed: v.boolean(),
   }),

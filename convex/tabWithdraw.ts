@@ -406,23 +406,23 @@ async function stopReason(ctx: QueryCtx, job: Withdrawal, chain: ChainEnv) {
     : null
 }
 
-async function recordFee(
+async function closeFeeReserve(
   ctx: MutationCtx,
   job: Withdrawal,
-  chargedFee: string
+  chargedFee?: string
 ) {
   if (!job.maximumFee || job.chargedFee !== undefined) return
   const row = await readAllowance(ctx)
   if (!row) throw new Error('Withdrawal allowance is missing')
   await ctx.db.patch(row._id, {
     chargedStroops: (
-      BigInt(row.chargedStroops) + BigInt(chargedFee)
+      BigInt(row.chargedStroops) + BigInt(chargedFee ?? '0')
     ).toString(),
     outstandingMaximumStroops: (
       BigInt(row.outstandingMaximumStroops) - BigInt(job.maximumFee)
     ).toString(),
   })
-  await ctx.db.patch(job._id, { chargedFee })
+  if (chargedFee !== undefined) await ctx.db.patch(job._id, { chargedFee })
 }
 
 async function ownClaim(ctx: QueryCtx, job: Withdrawal) {
@@ -599,15 +599,7 @@ export const advance = internalMutation({
     const job = await ctx.db.get(jobId)
     if (!job || (job.source && job.source !== source)) return null
     const feeCheck = job.feeCheckAt !== undefined
-    if (
-      !job.active &&
-      !(
-        feeCheck &&
-        (change.kind === 'observe' || change.kind === 'recheck_fee')
-      ) &&
-      !(job.state === 'checking' && change.kind === 'reconcile')
-    )
-      return null
+    if (!job.active && !(feeCheck && change.kind === 'recheck_fee')) return null
     const chain = readChainEnv()
     switch (change.kind) {
       case 'validate':
@@ -619,7 +611,7 @@ export const advance = internalMutation({
             !job.dispatched &&
             (reason !== 'withdrawal_off' || job.state === 'queued')
           ) {
-            await recordFee(ctx, job, '0')
+            await closeFeeReserve(ctx, job, '0')
             await hold(ctx, job, reason)
           }
           return null
@@ -662,15 +654,17 @@ export const advance = internalMutation({
       case 'observe':
         if (job.state === 'queued' && change.observation.kind !== 'zero')
           return null
-        if (job.state !== 'queued' && job.state !== 'prepared' && !feeCheck)
-          return null
+        if (job.state !== 'queued' && job.state !== 'prepared') return null
         if (change.chargedFee !== undefined)
-          await recordFee(ctx, job, change.chargedFee)
+          await closeFeeReserve(ctx, job, change.chargedFee)
         await ctx.db.patch(job._id, {
           state: 'checking',
           sequenceOpen: false,
           observation: change.observation,
-          feeCheckAt: undefined,
+          feeCheckAt:
+            job.dispatched && change.chargedFee === undefined
+              ? Date.now()
+              : undefined,
           ...(change.observation.amount === undefined
             ? {}
             : { amount: change.observation.amount }),
@@ -683,7 +677,7 @@ export const advance = internalMutation({
           !job.dispatched ||
           (change.feeKnownZero && !(await ownClaim(ctx, job)))
         if (feeKnownZero) {
-          await recordFee(ctx, job, '0')
+          await closeFeeReserve(ctx, job, '0')
           await hold(ctx, job, 'envelope_expired')
         } else {
           await hold(ctx, job, 'fee_unverified')
@@ -694,23 +688,22 @@ export const advance = internalMutation({
       case 'recheck_fee': {
         if (!feeCheck) return null
         const own = await ownClaim(ctx, job)
-        if (own) {
-          await ctx.db.patch(job._id, {
-            state: 'received',
-            amount: own.amount,
-            reason: undefined,
-            feeCheckAt: undefined,
-            updatedAt: Date.now(),
-          })
-        } else if (change.feeKnownZero) {
-          await recordFee(ctx, job, '0')
-          await hold(ctx, job, 'envelope_expired')
-          await ctx.db.patch(job._id, { feeCheckAt: undefined })
-        } else {
-          await ctx.db.patch(job._id, {
-            feeCheckAt: change.windowClosed ? undefined : Date.now(),
-          })
-        }
+        const absence = change.feeKnownZero && !own && !job.observation
+        const chargedFee = change.chargedFee ?? (absence ? '0' : undefined)
+        const feeCheckComplete = chargedFee !== undefined || change.windowClosed
+        if (feeCheckComplete) await closeFeeReserve(ctx, job, chargedFee)
+        await ctx.db.patch(job._id, {
+          feeCheckAt: feeCheckComplete ? undefined : Date.now(),
+          ...(own && job.state !== 'received'
+            ? {
+                state: 'received',
+                active: false,
+                amount: own.amount,
+                reason: undefined,
+                updatedAt: Date.now(),
+              }
+            : {}),
+        })
         break
       }
       case 'reconcile':

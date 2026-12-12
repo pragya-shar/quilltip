@@ -8,6 +8,7 @@ import {
   scValToNative,
   xdr,
   type Keypair,
+  type Transaction,
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import type { WithdrawalChange } from '../../schema/tabWithdrawals'
@@ -272,11 +273,15 @@ export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
     return true
   }
 
-  async function recheckFee(job: Withdrawal, latest: Latest) {
+  async function recheckFee(job: Withdrawal) {
     const proof = await lookup(job)
-    if (proof && (await observe(job, proof, latest))) return
+    const fee =
+      proof && proof.status !== 'NOT_FOUND'
+        ? actualFee(proof.resultXdr)
+        : undefined
     await advance(job._id, {
       kind: 'recheck_fee',
+      ...(fee === undefined ? {} : { chargedFee: fee }),
       feeKnownZero: proof !== null && provesNoCharge(job, proof),
       windowClosed:
         proof?.status === 'NOT_FOUND' &&
@@ -291,7 +296,7 @@ export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
   ): Promise<boolean> {
     if (job.maxTime === undefined) return true
     const proof = await lookup(job)
-    if (proof && proof.status !== 'NOT_FOUND') {
+    if (proof && proof.status !== 'NOT_FOUND' && proof.ledger !== null) {
       return !(await observe(job, proof, latest))
     }
     const current = await freshLedger(latest)
@@ -306,7 +311,7 @@ export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
       return !updated || updated.sequenceOpen === true
     }
     if (
-      proof &&
+      proof?.status === 'NOT_FOUND' &&
       current &&
       withdrawalEnabled() &&
       (await tabConfigMatches(job, current))
@@ -342,7 +347,7 @@ export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
         await advance(queued._id, { kind: 'hold', reason: 'withdrawal_off' })
       }
       for (const job of checking) await reconcile(job, latest)
-      for (const job of feeChecks) await recheckFee(job, latest)
+      for (const job of feeChecks) await recheckFee(job)
     },
 
     async dispatch(latest, balance) {
@@ -397,12 +402,19 @@ export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
         return false
       }
       const maxTime = signing.closeTime + CLAIM_ENVELOPE_SECONDS
-      const bounded = TransactionBuilder.cloneFrom(draft.draft, {
-        timebounds: { minTime: 0, maxTime },
-      }).build()
-      const prepared = rpc
-        .assembleTransaction(bounded, draft.simulation)
-        .build()
+      let prepared: Transaction
+      try {
+        const bounded = TransactionBuilder.cloneFrom(draft.draft, {
+          timebounds: { minTime: 0, maxTime },
+        }).build()
+        prepared = rpc.assembleTransaction(bounded, draft.simulation).build()
+      } catch {
+        await advance(job._id, {
+          kind: 'hold',
+          reason: 'simulation_unavailable',
+        })
+        return false
+      }
       if (BigInt(prepared.fee) > CLAIM_ENVELOPE_CEILING) {
         await advance(job._id, { kind: 'hold', reason: 'fee_ceiling' })
         return false
