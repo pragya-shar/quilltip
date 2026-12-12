@@ -15,6 +15,10 @@ editing uses the same name limit. A profile photo still requires a verified
 image upload owned by the caller. The storage URL is trimmed and checked
 before creating a reference or updating the profile.
 
+The limits apply at every write a person can reach through the app or its
+public API. The count-only audits find over-limit operator writes and legacy
+rows, and existing accounts above a limit can still sign in.
+
 ## Auditing stored values
 
 The [read-only operator tool](../operations/chain-runbook.md#read-only-operations-on-the-live-deployment)

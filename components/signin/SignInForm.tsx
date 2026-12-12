@@ -3,6 +3,7 @@
 import './signin.css'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api } from '@/lib/convex/api'
+import { EMAIL_MAX_LENGTH } from '@/convex/lib/email'
 import { useQueryState } from '@/lib/convex/useQueryState'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
@@ -43,8 +44,13 @@ const PASSWORD_RULES: Record<string, string> = {
 
 function check(mode: AuthMode, email: string, password: string): FieldErrors {
   const errors: FieldErrors = {}
-  if (!email.trim()) errors.email = 'Enter your email.'
-  else if (!EMAIL.test(email.trim()))
+  const address = email.trim()
+  if (!address) errors.email = 'Enter your email.'
+  else if (mode === 'create' && address.length > EMAIL_MAX_LENGTH)
+    errors.email = AUTH_MESSAGES.emailTooLong
+  else if (mode === 'create' && address.toLowerCase().length > EMAIL_MAX_LENGTH)
+    errors.email = AUTH_MESSAGES.invalidEmail
+  else if (!EMAIL.test(address))
     errors.email = 'Enter an email like name@example.com.'
   if (!password) errors.password = 'Enter your password.'
   else if (mode === 'create')

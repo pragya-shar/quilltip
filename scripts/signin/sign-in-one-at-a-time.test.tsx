@@ -8,6 +8,8 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { EMAIL_MAX_LENGTH } from '@/convex/lib/email'
+import { AUTH_MESSAGES } from '@/lib/auth/authErrors'
 
 const auth = vi.hoisted(() => ({
   submits: [] as string[],
@@ -118,12 +120,12 @@ const button = (name: string) =>
   ) as HTMLButtonElement | undefined
 const submitButton = () =>
   host.querySelector('button[type="submit"]') as HTMLButtonElement
-async function fillAndSend() {
+async function fillAndSend(address?: string) {
   const email = host.querySelector('input[name="email"]') as HTMLInputElement
   const password = host.querySelector(
     'input[name="password"]'
   ) as HTMLInputElement
-  email.value = 'reader@example.com'
+  email.value = address ?? 'reader@example.com'
   password.value = 'Correct1horse'
   await act(async () => {
     host
@@ -135,6 +137,41 @@ const click = (el: HTMLElement | undefined) =>
   act(async () => {
     el!.click()
   })
+
+describe('the create email limit', () => {
+  const domain = '@example.test'
+  const atLimit = 'a'.repeat(EMAIL_MAX_LENGTH - domain.length) + domain
+
+  it('accepts the exact limit after trimming', async () => {
+    draw('create')
+    await fillAndSend(` ${atLimit} `)
+    expect(auth.submits).toEqual(['create'])
+  })
+
+  it('shows the server’s length message before submitting an over-limit address', async () => {
+    draw('create')
+    await fillAndSend('a' + atLimit)
+    expect(auth.submits).toEqual([])
+    expect(host.textContent).toContain(AUTH_MESSAGES.emailTooLong)
+    expect(document.activeElement).toBe(
+      host.querySelector('input[name="email"]')
+    )
+  })
+
+  it('matches the server’s plausibility limit if lowercasing expands the address', async () => {
+    draw('create')
+    await fillAndSend('İ' + atLimit.slice(1))
+    expect(auth.submits).toEqual([])
+    expect(host.textContent).toContain(AUTH_MESSAGES.invalidEmail)
+  })
+
+  it('submits an existing account address above the limit in sign-in mode', async () => {
+    draw('sign-in')
+    await fillAndSend('a' + atLimit)
+    expect(auth.submits).toEqual(['sign-in'])
+    expect(host.textContent).not.toContain(AUTH_MESSAGES.emailTooLong)
+  })
+})
 
 describe('one sign-in at a time', () => {
   it('while an email sign-in waits, the passkey and the mode switch do nothing', async () => {
