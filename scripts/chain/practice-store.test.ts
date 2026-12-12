@@ -332,9 +332,9 @@ describe('practice money limits', () => {
         })
       )
     ).toBe('NOT_SIGNED_IN')
-    expect(
-      await code(t.action(api.practice.grantDaily, { extractable: false }))
-    ).toBe('NOT_SIGNED_IN')
+    expect(await code(t.action(api.practice.grantDaily, {}))).toBe(
+      'NOT_SIGNED_IN'
+    )
   })
 
   // You's money sentence rests on this (components/you/YouView.tsx,

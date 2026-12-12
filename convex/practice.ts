@@ -1310,10 +1310,14 @@ export const grantFirst = action({
  * with none, the device key the browser presents becomes a new granted key.
  */
 export const grantDaily = action({
-  args: { devicePublicKey: v.optional(v.string()), extractable: v.boolean() },
+  args: {
+    devicePublicKey: v.optional(v.string()),
+    extractable: v.optional(v.boolean()),
+  },
   handler: async (ctx, args): Promise<GrantResult> => {
     const userId = await requireUser(ctx)
-    requireProtectedKey(args.extractable)
+    if (args.devicePublicKey !== undefined)
+      requireProtectedKey(args.extractable)
     return grant(ctx, userId, {
       kind: 'gift',
       ...(args.devicePublicKey

@@ -466,7 +466,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('refuses an extractable practice key before attempting a reservation', async () => {
+it('refuses an extractable or undeclared practice key before attempting a reservation', async () => {
   const { as } = await setup()
   const args = { devicePublicKey: DEVICE, extractable: true }
   const before = afterReserve.attempts
@@ -479,6 +479,13 @@ it('refuses an extractable practice key before attempting a reservation', async 
       'TAB_KEY_UNPROTECTED'
     )
   }
+  expect(
+    (
+      await outcome(
+        as.action(api.practice.grantDaily, { devicePublicKey: DEVICE })
+      )
+    ).code
+  ).toBe('TAB_KEY_UNPROTECTED')
   expect(afterReserve.attempts).toBe(before)
 })
 
@@ -1829,9 +1836,7 @@ describe("the Tab's grant refusals as the server's own", () => {
     const s = await setup()
     await liveKey(s)
     node.tabRefuses = { code: 56, raiseOnly: true }
-    const g = await outcome(
-      s.as.action(api.practice.grantDaily, { extractable: false })
-    )
+    const g = await outcome(s.as.action(api.practice.grantDaily, {}))
     expect(g.code).toBe('PRACTICE_KEY_NEEDED')
     const again = await outcome(
       s.as.action(api.practice.grantDaily, {
@@ -2926,9 +2931,7 @@ describe('a daily grant whose tokens are already there', () => {
       await ctx.db.patch(grant._id, { day: '2000-01-01' })
     })
     const sent = node.sent.length
-    const g = await outcome(
-      s.as.action(api.practice.grantDaily, { extractable: false })
-    )
+    const g = await outcome(s.as.action(api.practice.grantDaily, {}))
     expect(g.code).toBe('ALLOWED')
     expect(g.value).toMatchObject({ txHash: '', amount: '0', keyId: 0 })
     expect(node.sent).toHaveLength(sent)

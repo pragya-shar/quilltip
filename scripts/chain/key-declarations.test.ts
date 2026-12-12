@@ -56,7 +56,6 @@ it('wallet, sponsor and practice require a boolean protection declaration', asyn
           keyId: null,
         } as never),
       () => reader.action(api.practice.grantFirst, flags as never),
-      () => reader.action(api.practice.grantDaily, flags as never),
       () => reader.action(api.practice.grantKey, flags as never),
       () =>
         t.mutation(internal.sponsorStore.reserve, {
@@ -66,6 +65,14 @@ it('wallet, sponsor and practice require a boolean protection declaration', asyn
     ]
     for (const call of results) {
       await expect(call()).rejects.toThrow(/validator|missing required field/i)
+    }
+    // Daily grants can omit both fields to raise an existing key. A supplied
+    // key still requires an explicit false declaration in the handler.
+    const daily = reader.action(api.practice.grantDaily, flags as never)
+    if ('extractable' in bad) {
+      await expect(daily).rejects.toThrow(/validator/i)
+    } else {
+      expect(await errorCode(daily)).toBe('TAB_KEY_UNPROTECTED')
     }
   }
 })
