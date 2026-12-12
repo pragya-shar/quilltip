@@ -1273,6 +1273,6 @@ describe('codes and words', () => {
     expect(ADD_WORDS.saved).toBe('Passkey saved.')
     expect(ADD_WORDS.saved).not.toMatch(/tips/i)
     for (const line of Object.values(ADD_WORDS))
-      expect(line).not.toMatch(/QuillTip/)
+      expect(line).not.toMatch(/Quill[T]ip/)
   })
 })
