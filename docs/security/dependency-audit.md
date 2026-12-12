@@ -35,6 +35,10 @@ The live registry gate now reports **0 critical, 6 high, 5 moderate and 1 low** 
 
 [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) (high) affects `ws` from 7.0.0 below 7.5.14 and from 8.0.0 below 8.23.0: a peer can exhaust memory through unbounded automatic pong responses. The version-scoped overrides move `ws@^7` from 7.5.13 to **7.5.14** and `ws@^8` from 8.21.0 to **8.23.0**, the first fixed release of each major line. Convex 1.48.0 declares `ws` 8.21.0 exactly; it now resolves to the root 8.23.0, and no second 8.x copy remains. The lockfile diff changes only the `ws` entries. No audit code, thresholds or exceptions changed.
 
+## 2026-12-12 remediation
+
+Update `@convex-dev/auth` from 0.0.96 to **0.0.98**, the patched release for [GHSA-hmvv-g278-4x95](https://github.com/advisories/GHSA-hmvv-g278-4x95). Its dependencies and peer dependencies stay the same.
+
 ## Reproduce and enforce
 
 Use Bun 1.4.4, pinned in `packageManager` and CI. A local global upgrade is unnecessary: `npm exec --yes --package=bun@1.4.4 -- bun run security:audit` works with an older global Bun. Run `bun install --frozen-lockfile` first. Version-scoped overrides produce Bun lockfile version 3, which older Bun installers cannot read.
