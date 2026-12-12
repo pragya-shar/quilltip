@@ -1,11 +1,7 @@
 import { usePaginatedQuery, useQueries, useQuery } from 'convex/react'
 import type { FunctionArgs, FunctionReference } from 'convex/server'
-import { useEffect, useMemo, useState } from 'react'
-import {
-  normalizeBrowsePage,
-  paginateReadingRoomMatches,
-  rankReadingRoomWriters,
-} from '@/convex/lib/articleBrowseSort'
+import { useEffect, useMemo } from 'react'
+import { rankReadingRoomWriters } from '@/convex/lib/articleBrowseSort'
 import {
   READING_ROOM_HYDRATION_SIZE,
   READING_ROOM_SCAN_SIZE,
@@ -13,33 +9,13 @@ import {
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/types/convex'
 
-import type {
-  BrowseSort,
-  BrowseView,
-  ReadingRoomCategory,
-} from '@/lib/articles/browseDiscovery'
-
-export type ListArticlesArgs = {
-  page?: number
-  limit?: number
-  tag?: string
-  author?: string
-  search?: string
-  view?: BrowseView
-  category?: ReadingRoomCategory
-  bookmarkIds?: string[]
-  searchByWriterOrTitle?: boolean
-  sort?: BrowseSort
-}
-
-export function useListArticles(args: ListArticlesArgs | 'skip') {
-  return useQuery(api.articles.listArticles, args === 'skip' ? 'skip' : args)
-}
-
 function useReadingRoomSearchSupport(enabled: boolean) {
   // An empty bookmark request works with both deployed API versions and reads
   // no articles. Wait for it before selecting the search protocol.
-  const capability = useListArticles(enabled ? { bookmarkIds: [] } : 'skip')
+  const capability = useQuery(
+    api.articles.listArticles,
+    enabled ? { bookmarkIds: [] } : 'skip'
+  )
   return capability && 'supportsSearchScan' in capability
 }
 
@@ -60,7 +36,6 @@ function useCompleteReadingRoomScan(filters: ScanFilters | 'skip') {
   return status === 'Exhausted' ? results : undefined
 }
 
-const readingRoomArticlePageQuery = api.articles.loadReadingRoomSearchPage
 const readingRoomWriterOptionsQuery = api.articles.loadReadingRoomWriterOptions
 
 function useReadingRoomBatches<Row>(
@@ -92,80 +67,6 @@ function useReadingRoomBatches<Row>(
     rows.push(...batch)
   }
   return rows
-}
-
-export function useReadingRoomArticles(args: ListArticlesArgs | 'skip') {
-  const filters =
-    args !== 'skip' && args.search?.trim()
-      ? {
-          search: args.search,
-          author: args.author,
-          tag: args.tag,
-          category: args.category,
-          bookmarkIds: args.bookmarkIds,
-        }
-      : null
-  const supportsScan = useReadingRoomSearchSupport(!!filters)
-  const result = useQuery(
-    api.articles.listArticles,
-    args === 'skip' || (filters && supportsScan === undefined)
-      ? 'skip'
-      : supportsScan
-        ? { ...args, allowSearchScan: true }
-        : args
-  )
-  const key = filters && JSON.stringify(filters)
-  const [scanKey, setScanKey] = useState<string | null>(null)
-  const requiresScan = !!(
-    result &&
-    'scanRequired' in result &&
-    result.scanRequired
-  )
-  // Keep the scan subscriptions while a new page or sort loads for the same filters.
-  const nextScanKey =
-    !supportsScan || (result && !requiresScan)
-      ? null
-      : requiresScan
-        ? key
-        : scanKey
-  if (scanKey !== nextScanKey) setScanKey(nextScanKey)
-  const scan =
-    supportsScan && filters && (requiresScan || (!result && scanKey === key))
-  const results = useCompleteReadingRoomScan(scan ? filters : 'skip')
-
-  const browse = args === 'skip' ? {} : args
-  const { page, limit } = normalizeBrowsePage(browse)
-  const { author, bookmarkIds, view, sort } = browse
-  const ranked = useMemo(
-    () =>
-      results
-        ? paginateReadingRoomMatches(results, {
-            page,
-            limit,
-            author,
-            bookmarkIds,
-            view,
-            sort,
-          })
-        : undefined,
-    [results, page, limit, author, bookmarkIds, view, sort]
-  )
-
-  const ids = useMemo(
-    () => ranked?.slice.map(({ articleId }) => articleId),
-    [ranked]
-  )
-  const articles = useReadingRoomBatches(readingRoomArticlePageQuery, ids)
-  if (!scan) return result
-  if (!ranked || !articles) return undefined
-  return {
-    articles,
-    total: ranked.total,
-    totalPages: ranked.totalPages,
-    browseMeta: ranked.browseMeta,
-    page,
-    limit,
-  }
 }
 
 export function useReadingRoomWriterOptions(enabled: boolean) {

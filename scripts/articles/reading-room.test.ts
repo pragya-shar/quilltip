@@ -103,6 +103,59 @@ async function browseReadingRoom(
   return { articles, total, totalPages, browseMeta, page, limit }
 }
 
+test.each([
+  ['most_tipped', { sort: 'most_tipped' }],
+  ['featured', { view: 'featured' }],
+  ['trending', { view: 'trending' }],
+])('the article listing refuses the retired %s mode', async (_mode, args) => {
+  const t = convexTest(schema, modules)
+  await expect(
+    t.query(api.articles.listArticles, args as never)
+  ).rejects.toThrow(/validator/i)
+})
+
+test('newest lists published articles by date even if an older one has more tips', async () => {
+  const t = convexTest(schema, modules)
+  const ids = await t.run(async (ctx) => {
+    const authorId = await ctx.db.insert('users', {
+      username: 'date-writer',
+      name: 'Date Writer',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const insert = (slug: string, publishedAt: number, tipCount: number) =>
+      ctx.db.insert('articles', {
+        authorId,
+        authorName: 'Date Writer',
+        authorUsername: 'date-writer',
+        slug,
+        title: `Date story ${publishedAt}`,
+        content,
+        published: true,
+        publishedAt,
+        tipCount,
+        createdAt: 1,
+        updatedAt: 1,
+      })
+    return {
+      newest: await insert('current', 2, 0),
+      older: await insert('previous', 1, 200),
+    }
+  })
+  await t.mutation(internal.readingRoomIndex.backfill, {})
+  for (const args of [
+    {},
+    { view: 'latest', sort: 'newest' } as const,
+    { search: 'date', searchByWriterOrTitle: true, sort: 'newest' } as const,
+  ]) {
+    const { articles } = await browseReadingRoom(t, args)
+    expect(articles.map((article) => article._id)).toEqual([
+      ids.newest,
+      ids.older,
+    ])
+  }
+})
+
 test('browse applies categories, writer/title search and bookmark IDs before sorting and pagination', async () => {
   const t = convexTest(schema, modules)
   const ids = await t.run(async (ctx) => {
@@ -312,6 +365,13 @@ test('body openings stay compact and browse links preserve active filters across
     page: 2,
   })
   expect(href).toBe('/articles?bookmarked=1&search=marin&sort=title&page=2')
+  expect(
+    buildArticlesBrowseHref({
+      sourceParams: new URLSearchParams(
+        'view=featured&sort=most_tipped&search=marin'
+      ),
+    })
+  ).toBe('/articles?search=marin')
 })
 
 test('compact previews load when Intl.Segmenter is unavailable', async () => {
