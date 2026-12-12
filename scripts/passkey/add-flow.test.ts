@@ -9,12 +9,32 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const startRegistration = vi.fn()
+// The helper's wrapper for errors of the device's create step, as shipped.
+const { WebAuthnError } = vi.hoisted(() => ({
+  WebAuthnError: class WebAuthnError extends Error {
+    code: string
+    constructor(o: { message: string; code: string; cause: Error }) {
+      super(o.message, { cause: o.cause })
+      this.name = o.cause.name
+      this.code = o.code
+    }
+  },
+}))
 vi.mock('@simplewebauthn/browser', () => ({
   startRegistration: (o: unknown) => startRegistration(o),
   startAuthentication: vi.fn(),
-  WebAuthnError: class WebAuthnError extends Error {},
+  WebAuthnError,
   browserSupportsWebAuthn: () => true,
 }))
+/** An error the device's create step itself raised, as the helper wraps it. */
+const fromCreate = (name: string, code: string) =>
+  new WebAuthnError({
+    message: name,
+    code,
+    cause: Object.assign(new Error(name), { name }),
+  })
+/** An error with this name that the helper lets through unwrapped. */
+const raw = (name: string) => Object.assign(new Error(name), { name })
 
 // Every way into a sign-in, spied: an add calls none of them.
 const markSignedIn = vi.fn()
@@ -102,6 +122,11 @@ let server: {
   read: Handler
 }
 let flows: AddFlow[]
+/** Set: any request fails the test (it is listed in `forbidden`). */
+let forbid: boolean
+let forbidden: string[]
+/** This page's pending markers (one set per test, as one page). */
+let page: Set<string>
 const consoleSpies: ReturnType<typeof vi.spyOn>[] = []
 
 const fresh = () => ({
@@ -121,6 +146,10 @@ const json = (body: unknown, status = 200) =>
 
 const fetchFake = vi.fn(async (input: unknown, init?: RequestInit) => {
   const url = String(input)
+  if (forbid) {
+    forbidden.push(url)
+    throw new Error('no request may go out here')
+  }
   const headers = (init?.headers ?? {}) as Record<string, string>
   const auth = headers.Authorization ?? headers.authorization ?? ''
   const body = typeof init?.body === 'string' ? init.body : ''
@@ -175,6 +204,7 @@ function makeFlow(over: Partial<Parameters<typeof createAddFlow>[0]> = {}) {
     storage: () => tab,
     fetch: fetchFake as never,
     now: () => now,
+    pending: page,
     ...over,
   })
   flows.push(flow)
@@ -190,6 +220,9 @@ beforeEach(() => {
   now = 1_000_000
   serial = 0
   flows = []
+  forbid = false
+  forbidden = []
+  page = new Set()
   local = memory()
   tab = memory()
   gate = new FakeGate(URL_)
@@ -784,6 +817,7 @@ describe('the outcome of a finish', () => {
       expect(noteOf('u1')).toBeDefined()
       flow.dispose()
       tab.map.clear()
+      page.clear()
       server.add = () => ok
     }
   })
@@ -918,6 +952,46 @@ describe('the pending note', () => {
   })
 })
 
+describe('the page copy of each marker', () => {
+  it('a marker kept in storage that later refuses still blocks a second passkey', async () => {
+    const flow = await toCreate()
+    server.add = () => LOST
+    flow.create()
+    await settle()
+    expect(flow.state()).toEqual({ step: 'unresolved' })
+    expect(noteOf('u1')).toBe('1')
+    flow.notNow()
+    tab.getItem.mockImplementation(() => {
+      throw new Error('blocked')
+    })
+    field = { value: PW }
+    const next = makeFlow()
+    next.start()
+    await settle()
+    expect(next.state()).toEqual({ step: 'unresolved' })
+    expect(next.create()).toBe(false)
+    expect(startRegistration).toHaveBeenCalledTimes(1)
+  })
+
+  it('a marker found in storage is kept on the page too', async () => {
+    tab.map.set(`${ADD_NOTE_KEY}:u1`, '1')
+    const flow = makeFlow()
+    flow.start()
+    await settle()
+    expect(flow.state()).toEqual({ step: 'unresolved' })
+    expect(page.has('u1')).toBe(true)
+    flow.notNow()
+    tab.getItem.mockImplementation(() => {
+      throw new Error('blocked')
+    })
+    const next = makeFlow()
+    next.start()
+    await settle()
+    expect(next.state()).toEqual({ step: 'unresolved' })
+    expect(calls).toEqual([])
+  })
+})
+
 describe('a listener, or a failure, on the way', () => {
   const endAt = (flow: AddFlow, step: string, act: () => void) =>
     flow.subscribe(() => {
@@ -1019,7 +1093,10 @@ describe('a listener, or a failure, on the way', () => {
 
   it('a sheet the browser does not support ends the flow', async () => {
     startRegistration.mockRejectedValueOnce(
-      Object.assign(new Error('no'), { name: 'NotSupportedError' })
+      fromCreate(
+        'NotSupportedError',
+        'ERROR_AUTHENTICATOR_NO_SUPPORTED_PUBKEYCREDPARAMS_ALG'
+      )
     )
     const flow = await toCreate()
     flow.create()
@@ -1099,6 +1176,140 @@ describe('a listener, or a failure, on the way', () => {
     expect(count('route')).toBe(2)
     expect(count('passkeys:addPasskey')).toBe(0)
     expectNoPassword(flow)
+  })
+
+  it('each kind of device error gets its words', async () => {
+    const UNSURE = 'ADD_DEVICE_UNSURE'
+    const cases: [string, Error, string][] = [
+      [
+        'not allowed at the create step',
+        fromCreate('NotAllowedError', 'ERROR_PASSTHROUGH_SEE_CAUSE_PROPERTY'),
+        'ADD_CANCELLED',
+      ],
+      ['not allowed, unwrapped', raw('NotAllowedError'), UNSURE],
+      [
+        'aborted at the create step',
+        fromCreate('AbortError', 'ERROR_CEREMONY_ABORTED'),
+        UNSURE,
+      ],
+      ['aborted, unwrapped', raw('AbortError'), UNSURE],
+      ['not supported, unwrapped', raw('NotSupportedError'), UNSURE],
+      [
+        'a constraint',
+        fromCreate(
+          'ConstraintError',
+          'ERROR_AUTHENTICATOR_MISSING_USER_VERIFICATION_SUPPORT'
+        ),
+        UNSURE,
+      ],
+      ['a constraint, unwrapped', raw('ConstraintError'), UNSURE],
+      [
+        'already on the device',
+        fromCreate(
+          'InvalidStateError',
+          'ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED'
+        ),
+        UNSURE,
+      ],
+      [
+        'a security error',
+        fromCreate('SecurityError', 'ERROR_INVALID_RP_ID'),
+        UNSURE,
+      ],
+      ['a security error, unwrapped', raw('SecurityError'), UNSURE],
+      [
+        'a type error',
+        fromCreate('TypeError', 'ERROR_INVALID_USER_ID_LENGTH'),
+        UNSURE,
+      ],
+      ['a type error, unwrapped', new TypeError('bad'), UNSURE],
+      [
+        'an unknown error',
+        fromCreate('UnknownError', 'ERROR_AUTHENTICATOR_GENERAL_ERROR'),
+        UNSURE,
+      ],
+      ['an unknown error, unwrapped', raw('UnknownError'), UNSURE],
+      ['a bad character', raw('InvalidCharacterError'), UNSURE],
+      ['no answer', new Error('Registration was not completed'), UNSURE],
+    ]
+    for (const [, error, code] of cases) {
+      startRegistration.mockRejectedValueOnce(error)
+      field = { value: PW }
+      const flow = await toCreate()
+      expect(flow.create()).toBe(true)
+      await settle()
+      expect(flow.state()).toMatchObject({ step: 'create', notice: { code } })
+      flow.dispose()
+    }
+    expect(count('passkeys:addPasskey')).toBe(0)
+  })
+
+  it('a listener that starts again while the flow is disposed sends nothing', async () => {
+    const flow = await toCreate()
+    flow.subscribe(() => {
+      if (flow.state().step === 'idle') flow.start()
+    })
+    forbid = true
+    flow.dispose()
+    await settle()
+    expect(forbidden).toEqual([])
+    expect(flow.state()).toEqual({ step: 'idle' })
+    expectNoPassword(flow)
+  })
+
+  it('a listener that ends the flow as it starts: nothing is fetched', async () => {
+    const flow = makeFlow()
+    endAt(flow, 'starting', () => flow.notNow())
+    forbid = true
+    expect(() => flow.start()).not.toThrow()
+    await settle()
+    expect(forbidden).toEqual([])
+    expect(flow.state()).toEqual({ step: 'idle' })
+  })
+
+  it('a flow ended while the marker is written: the answer is not sent, and the marker goes', async () => {
+    const flow = await toCreate()
+    tab.setItem.mockImplementationOnce((k: string, v: string) => {
+      tab.map.set(k, String(v))
+      flow.notNow()
+    })
+    expect(flow.create()).toBe(true)
+    forbid = true
+    await settle()
+    expect(forbidden).toEqual([])
+    expect(noteOf('u1')).toBeUndefined()
+    expect(page.has('u1')).toBe(false)
+    expect(flow.state()).toEqual({ step: 'idle' })
+    expectNoPassword(flow)
+  })
+
+  it('a sign-in change while the marker is written: the answer is not sent', async () => {
+    const flow = await toCreate()
+    tab.setItem.mockImplementationOnce((k: string, v: string) => {
+      tab.map.set(k, String(v))
+      local.map.set(TOKEN_KEY, token('u1', 's2'))
+    })
+    expect(flow.create()).toBe(true)
+    forbid = true
+    await settle()
+    expect(forbidden).toEqual([])
+    expect(noteOf('u1')).toBeUndefined()
+    expect(flow.state()).toMatchObject({ notice: { code: 'SESSION_CHANGED' } })
+    expectNoPassword(flow)
+  })
+
+  it('a resend ended while the marker is written: not sent, and the marker stays', async () => {
+    const flow = await toUnresolved()
+    tab.setItem.mockImplementationOnce((k: string, v: string) => {
+      tab.map.set(k, String(v))
+      flow.notNow()
+    })
+    server.read = () => ({ value: null })
+    flow.checkAgain()
+    await settle()
+    expect(count('passkeys:addPasskey')).toBe(1)
+    expect(noteOf('u1')).toBeDefined()
+    expect(page.has('u1')).toBe(true)
   })
 
   it('a failed account check after the sign-in changed ends the flow', async () => {
@@ -1375,7 +1586,7 @@ describe('one creation at a time', () => {
 
   it('a closed sheet sends nothing and gets a new challenge', async () => {
     startRegistration.mockRejectedValueOnce(
-      Object.assign(new Error('closed'), { name: 'NotAllowedError' })
+      fromCreate('NotAllowedError', 'ERROR_PASSTHROUGH_SEE_CAUSE_PROPERTY')
     )
     const flow = await toCreate()
     expect(flow.create()).toBe(true)

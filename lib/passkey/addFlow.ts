@@ -121,6 +121,8 @@ export type AddFlowDeps = {
   now?: () => number
   reconcile?: (gate: GatedConvexClient) => boolean
   storedSubject?: (gate: GatedConvexClient) => string | null
+  /** This page's pending markers, by account (one set for the page). */
+  pending?: Set<string>
 }
 
 export type AddFlow = {
@@ -151,11 +153,11 @@ export const READ_TIMEOUT_MS = 15_000
 let creating: object | null = null
 
 /**
- * Accounts with a pending attempt whose note storage refused: kept for
- * every screen of this page, so "Not now" and a new screen still offer
- * "Check again" only.
+ * Accounts with a pending attempt, for every screen of this page: a copy
+ * of each marker, so "Not now", a new screen, or storage that refuses
+ * later still offer "Check again" only.
  */
-const pendingHere = new Set<string>()
+const pendingOnPage = new Set<string>()
 
 /** A server refusal's code: `data` itself (the password check), or
  * `data.code` (passkey steps); null when no answer came. */
@@ -258,6 +260,7 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
   const reconcile = deps.reconcile ?? reconcileGate
   const storedSubject = deps.storedSubject ?? storedSubjectOf
   const storage = deps.storage ?? tabStorage
+  const pendingHere = deps.pending ?? pendingOnPage
   const listeners = new Set<() => void>()
   let state: AddState = { step: 'idle' }
   /** The current flow; ended flows' answers change nothing. */
@@ -329,30 +332,29 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
   function note(): boolean {
     if (account === null) return false
     if (pendingHere.has(account)) return true
+    let found = false
     try {
-      return storage()?.getItem(noteKey(account)) != null
+      found = storage()?.getItem(noteKey(account)) != null
     } catch {
       return false
     }
+    // Kept on the page too: storage that refuses later still finds it.
+    if (found) pendingHere.add(account)
+    return found
   }
-  function writeNote() {
-    let kept = false
+  function writeNote(of: string) {
+    pendingHere.add(of)
     try {
-      const store = storage()
-      if (store) {
-        store.setItem(noteKey(account!), '1')
-        kept = true
-      }
+      storage()?.setItem(noteKey(of), '1')
     } catch {
-      kept = false
+      // The page's copy stands for it.
     }
-    if (!kept) pendingHere.add(account!)
   }
-  function clearNote() {
-    if (!account) return
-    pendingHere.delete(account)
+  function clearNote(of: string | null = account) {
+    if (!of) return
+    pendingHere.delete(of)
     try {
-      storage()?.removeItem(noteKey(account))
+      storage()?.removeItem(noteKey(of))
     } catch {
       // Nothing more to do.
     }
@@ -395,16 +397,25 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
     const token = bound(me)
     if (!token || !attempt) return null
     const a = attempt
+    const of = account!
     // Written before anything is sent: a reload, or a lost answer, then
     // offers "Check again" and never a new passkey.
-    writeNote()
+    writeNote(of)
+    // Writing it may tell a listener that ends the flow, or the page may
+    // have moved: then nothing is sent, and the marker goes unless an
+    // earlier send of this answer has no known outcome.
+    const checked = bound(me)
+    if (!checked) {
+      if (!a.lost) clearNote(of)
+      return null
+    }
     const afterLost = a.lost
     if (resend) a.resent = true
     a.sending = true
     let code: string | null
     try {
       await within(
-        client(token).action(api.passkeys.addPasskey, {
+        client(checked).action(api.passkeys.addPasskey, {
           challengeId: a.challengeId,
           response: a.response,
           password: password.current!,
@@ -575,10 +586,13 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
         set({ step: 'unresolved' })
         return
       }
-      ceremony = makeCeremony(me)
+      const c = makeCeremony(me)
+      ceremony = c
       busy = true
       set({ step: 'starting' })
-      ceremony.prepare().then(
+      // A listener may have ended the flow: then nothing is fetched.
+      if (!alive(me)) return
+      c.prepare().then(
         () => {
           if (!alive(me)) return
           busy = false
@@ -708,9 +722,10 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
         if (failure.kind === 'refused' && failure.code === PAGE_RETIRED)
           return stop(PAGE_RETIRED)
         if (failure.kind === 'unsupported') return stop(ADD_UNSUPPORTED)
-        // Closed or refused before the device made anything: nothing was
-        // made. Any other error can come after the device saved a passkey,
-        // so it says the device may keep one. Nothing was sent either way.
+        // Only the create step's own "not allowed" says nothing was made
+        // (`addFailureOf`). Any other error may come after the device saved
+        // a passkey, so it says the device may keep one. Nothing was sent
+        // either way.
         toCreate(me, {
           at: 'begin',
           code:
@@ -772,8 +787,9 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
     dispose() {
       if (disposed) return
       deps.doc?.removeEventListener('visibilitychange', onShown)
-      over({ step: 'idle' })
+      // Set first: a listener told of the ending cannot start again.
       disposed = true
+      over({ step: 'idle' })
       listeners.clear()
     },
   }
