@@ -27,6 +27,7 @@ import {
   requestSettlement,
 } from './lib/chain/settleSchedule'
 import { sweepExpiredPairs, tabError } from './lib/chain/tabLedger'
+import { openWithdrawal } from './lib/chain/withdrawalPolicy'
 
 /**
  * Longer than a run (resolve, simulate, send and poll). A run that starts
@@ -168,9 +169,20 @@ export const begin = internalMutation({
     cumulatives: v.array(v.string()),
     submitter: v.string(),
     maxTime: v.number(),
+    source: v.optional(v.string()),
   },
-  handler: async (ctx, args) =>
-    beginSettlement(ctx, tabChain(), { ...args, now: Date.now() }),
+  handler: async (ctx, { source, ...args }) => {
+    const chain = tabChain()
+    const withdrawal = source
+      ? await openWithdrawal(ctx, chain.network, source)
+      : await ctx.db
+          .query('tabWithdrawals')
+          .withIndex('by_state_updated', (q) => q.eq('state', 'prepared'))
+          .filter((q) => q.eq(q.field('network'), chain.network))
+          .first()
+    if (withdrawal) throw new Error('A withdrawal holds the settlement source')
+    return beginSettlement(ctx, chain, { ...args, now: Date.now() })
+  },
 })
 
 export const recordPrepared = internalMutation({

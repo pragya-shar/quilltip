@@ -8,6 +8,8 @@ export type SheetBodyProps<P = unknown> = {
   close: () => void
   /** False during the exit animation, before the body unmounts. */
   open?: boolean
+  /** Identifies this opening while its body is mounted. */
+  openingKey?: number
   /** The sheet footer, for an action rendered by the body. */
   footer?: HTMLElement | null
 }
