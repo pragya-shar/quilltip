@@ -1020,6 +1020,7 @@ test.describe('receipts and money sheets', () => {
       false,
     ],
     ['wallet-loading', 'Loading withdrawal…', false],
+    ['nothing-ready', 'Nothing is ready to withdraw yet.', false],
     [
       'allowance',
       'Withdrawing is not available right now. Your earnings stay here.',
@@ -1058,6 +1059,36 @@ test.describe('receipts and money sheets', () => {
       await expect(earnings.getByText('Paid to your wallet')).toHaveCount(0)
     })
   }
+
+  test('a released withdrawal stays Checking until the sheet is reopened', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await page.goto(
+      '/pocket?scenario=ready&role=writer&withdraw=released-checking'
+    )
+    const entry = page.getByRole('button', { name: 'Withdraw $0.6825' })
+    await press(entry)
+    const sheet = page.getByRole('dialog', { name: 'Withdraw' })
+    const confirm = sheet.getByRole('button', { name: 'Withdraw', exact: true })
+    await press(confirm)
+    await page.clock.runFor(1_600)
+    await expect(
+      sheet.getByRole('status', { name: 'Withdrawal update' })
+    ).toHaveText('Checking…')
+    await expect(confirm).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(sheet).toBeHidden()
+    await entry.press('Enter')
+    await expect(confirm).toBeVisible()
+    await expect(
+      sheet.getByText('Withdraws everything that has arrived.')
+    ).toBeVisible()
+    await expect(page.locator('html')).toHaveAttribute(
+      'data-withdraw-requests',
+      '1'
+    )
+  })
 
   test('an allowance that closes on tap shows the off reply without another send action', async ({
     page,

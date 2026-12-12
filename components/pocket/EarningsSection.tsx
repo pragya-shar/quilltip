@@ -61,14 +61,19 @@ export function EarningsSection({
   const passkey = profile === true || wallet?.startsWith('C') === true
   const classicWallet = !passkey && wallet?.startsWith('G') === true
   const withdrawal = withdraw?.entry
+  const liveUnavailable =
+    withdraw?.latest?.state === 'off' ||
+    withdraw?.latest?.state === 'not_eligible'
+  const inProgress =
+    withdrawal?.state === 'sending' ||
+    withdrawal?.state === 'checking' ||
+    withdrawal?.state === 'still_checking'
   const readyToWithdraw = withdrawal?.state === 'ready' && !walletLoading
   const canViewWithdrawal =
     withdrawal?.state !== 'off' &&
     withdrawal?.state !== 'not_eligible' &&
     !readyToWithdraw &&
-    (Boolean(withdrawal?.jobId) ||
-      withdrawal?.state === 'sending' ||
-      withdrawal?.state === 'still_checking')
+    (inProgress || (!liveUnavailable && Boolean(withdrawal?.jobId)))
   const withdrawMoney = readyToWithdraw
     ? withdrawalMoney(earnings, withdrawal.amountBaseUnits)
     : null
@@ -84,7 +89,7 @@ export function EarningsSection({
       ? passkeyWithdrawalLater
       : !classicWallet
         ? withdrawalLater
-        : withdrawal?.state === 'off' || withdrawal?.state === 'not_eligible'
+        : liveUnavailable
           ? withdrawalUnavailable
           : withdrawalView(withdrawal).message
   const legacy = classicWallet && withdraw?.latest?.state === 'off'

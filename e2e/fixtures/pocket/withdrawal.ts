@@ -52,6 +52,7 @@ export function withdrawalFixture(
     refill: ready,
     'slow-reply': ready,
     reopen: ready,
+    'released-checking': ready,
     mismatch: ready,
     long: {
       ...ready,
@@ -70,9 +71,10 @@ export function withdrawalFixture(
   if (latest.jobId) jobs.set(latest.jobId, latest)
   let requests = 0
 
-  function publish(next: WithdrawalStatus) {
+  function publish(next: WithdrawalStatus, released = false) {
     if (next.jobId) jobs.set(next.jobId, next)
-    if (next.state === 'sending' || next.state === 'checking') latest = next
+    if (next.state === 'sending' || (next.state === 'checking' && !released))
+      latest = next
     else if (next.state === 'received' || next.state === 'claimed_elsewhere') {
       latest =
         mode === 'refill'
@@ -103,20 +105,27 @@ export function withdrawalFixture(
     const terminal =
       mode === 'request-fails' || mode === 'failed-no-retry'
         ? state('not_sent', { jobId: id, canRequest: mode === 'request-fails' })
-        : mode === 'claimed-elsewhere'
-          ? state('claimed_elsewhere', { jobId: id })
-          : mode === 'unconfirmed'
-            ? state('unconfirmed', { jobId: id })
-            : state('received', {
-                jobId: id,
-                ...(mode === 'mismatch' ? { amountBaseUnits: '10000000' } : {}),
-              })
+        : mode === 'released-checking'
+          ? state('checking', { jobId: id })
+          : mode === 'claimed-elsewhere'
+            ? state('claimed_elsewhere', { jobId: id })
+            : mode === 'unconfirmed'
+              ? state('unconfirmed', { jobId: id })
+              : state('received', {
+                  jobId: id,
+                  ...(mode === 'mismatch'
+                    ? { amountBaseUnits: '10000000' }
+                    : {}),
+                })
     publish(sending)
     window.setTimeout(
       () => publish(state('checking', { jobId: id })),
       delay + 650
     )
-    window.setTimeout(() => publish(terminal), delay + 1500)
+    window.setTimeout(
+      () => publish(terminal, mode === 'released-checking'),
+      delay + 1500
+    )
     if (mode === 'slow-reply')
       await new Promise((resolve) => window.setTimeout(resolve, delay))
     return sending

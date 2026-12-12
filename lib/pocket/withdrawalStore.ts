@@ -5,6 +5,7 @@ export const SEND_CHECK_MS = 10_000
 
 type Quote = { baseUnits: string; money: Money }
 type Intent =
+  | { kind: 'idle' }
   | { kind: 'sending' }
   | { kind: 'still_checking' }
   | { kind: 'reply'; status: WithdrawalStatus }
@@ -20,15 +21,11 @@ export type WithdrawalPageStatus =
   | { state: 'sending' | 'still_checking'; jobId: null }
   | undefined
 
-function isActive(status: WithdrawalPageStatus) {
-  return status?.state === 'sending' || status?.state === 'checking'
-}
-
 export function withdrawalCurrent(
-  intent: Intent | null,
+  intent: Intent,
   { latest, pinned }: WithdrawalRead
 ): WithdrawalPageStatus {
-  if (!intent) return latest
+  if (intent.kind === 'idle') return latest
   if (intent.kind === 'sending' || intent.kind === 'still_checking')
     return { state: intent.kind, jobId: null }
   if (intent.kind === 'reply') {
@@ -51,24 +48,21 @@ export function withdrawalCurrent(
     : status
 }
 
-export function withdrawalEntry(intent: Intent | null, read: WithdrawalRead) {
-  const current = withdrawalCurrent(intent, read)
-  if (isActive(current) || current?.state === 'still_checking') return current
+export function withdrawalEntry(intent: Intent, read: WithdrawalRead) {
+  if (intent.kind === 'sending' || intent.kind === 'still_checking')
+    return withdrawalCurrent(intent, read)
   const { latest } = read
-  if (!latest || latest.state === 'off' || latest.state === 'not_eligible')
-    return latest
-  if (intent?.kind !== 'pinned' || latest.jobId) return latest
-  if (current?.state === 'not_sent' || latest.state !== 'ready') return current
-  return latest
+  if (latest?.jobId || latest?.state === 'ready') return latest
+  return intent.kind === 'pinned' ? withdrawalCurrent(intent, read) : latest
 }
 
 export function withdrawalReceipt(
   status: WithdrawalPageStatus,
-  intent: Intent | null,
+  intent: Intent,
   formatToken: (units: string) => string
 ) {
   if (status?.state !== 'received' || !status.amountBaseUnits) return null
-  const quote = intent?.kind === 'pinned' ? intent.quote : null
+  const quote = intent.kind === 'pinned' ? intent.quote : null
   return quote?.baseUnits === status.amountBaseUnits
     ? { display: quote.money.display, spoken: quote.money.spoken }
     : { display: formatToken(status.amountBaseUnits), spoken: undefined }
@@ -76,15 +70,15 @@ export function withdrawalReceipt(
 
 /** One request per page client until its mutation answers. */
 export function createWithdrawalStore() {
-  let intent: Intent | null = null
+  let intent: Intent = { kind: 'idle' }
   const listeners = new Set<() => void>()
-  function publish(next: Intent | null) {
+  function publish(next: Intent) {
     intent = next
     listeners.forEach((listener) => listener())
   }
   function followActive(latest: WithdrawalStatus | undefined) {
     // The unscoped backend read includes an ID only for the active job.
-    if (!intent && latest?.jobId)
+    if (intent.kind === 'idle' && latest?.jobId)
       publish({ kind: 'pinned', status: latest, quote: null })
   }
   return {
@@ -97,20 +91,20 @@ export function createWithdrawalStore() {
     open(read: WithdrawalRead) {
       const entry = withdrawalEntry(intent, read)
       if (
-        intent?.kind === 'reply' ||
-        entry?.state === 'ready' ||
-        (intent?.kind === 'pinned' &&
-          entry?.jobId &&
-          entry.jobId !== intent.status.jobId)
+        entry?.jobId &&
+        (intent.kind !== 'pinned' || entry.jobId !== intent.status.jobId)
       )
-        publish(null)
-      followActive(read.latest)
+        publish({ kind: 'pinned', status: entry, quote: null })
+      else if (entry?.state === 'ready' || intent.kind === 'reply')
+        publish({ kind: 'idle' })
     },
     async start(
+      renderedIntent: Intent,
       read: WithdrawalRead,
       earnings: EarningsView,
       send: (address: string) => Promise<WithdrawalStatus | null>
     ) {
+      if (renderedIntent !== intent) return
       const status = withdrawalCurrent(intent, read)
       if (
         (status?.state !== 'ready' && status?.state !== 'not_sent') ||
@@ -135,7 +129,7 @@ export function createWithdrawalStore() {
               : null
           publish({ kind: 'pinned', status: reply, quote })
         } else {
-          publish(reply ? { kind: 'reply', status: reply } : null)
+          publish(reply ? { kind: 'reply', status: reply } : { kind: 'idle' })
         }
       } catch {
         publish({
