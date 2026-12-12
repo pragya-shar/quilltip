@@ -199,7 +199,12 @@ function tabStorage(): StorageLike | null {
  * - `not-added`: this answer can no longer be added.
  * - `unknown`: it may still have been, or be, added.
  */
-export type Verdict = 'saved' | 'has-passkey' | 'again' | 'not-added' | 'unknown'
+export type Verdict =
+  | 'saved'
+  | 'has-passkey'
+  | 'again'
+  | 'not-added'
+  | 'unknown'
 
 /** Refused only after the challenge was used: verification and attach. */
 const AFTER_USE = new Set([
@@ -322,10 +327,11 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
     }
   }
 
+  /** The password and the field it came from (kept until the flow ends,
+   * so a value typed after a refusal is cleared too). */
   function wipe() {
     password.current = null
     if (field) field.value = ''
-    field = null
   }
 
   /** Every exit: the password, the held answer and the challenge go. */
@@ -339,6 +345,7 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
     again = false
     attempt = null
     wipe()
+    field = null
     ceremony?.dispose()
     ceremony = null
     set(next)
@@ -659,8 +666,7 @@ export function createAddFlow(deps: AddFlowDeps): AddFlow {
         const failure = result.failure
         if (failure.kind === 'refused' && failure.code === PAGE_RETIRED)
           return stop(PAGE_RETIRED)
-        if (failure.kind === 'unsupported')
-          return stop(ADD_UNSUPPORTED)
+        if (failure.kind === 'unsupported') return stop(ADD_UNSUPPORTED)
         // The sheet closed with nothing made or sent.
         toCreate(me, { at: 'begin', code: ADD_CANCELLED })
       })
