@@ -1049,6 +1049,58 @@ describe('a listener, or a failure, on the way', () => {
     expectNoPassword(flow)
   })
 
+  it('a sheet error on a page retired while the sheet was open ends the flow', async () => {
+    const sheet = deferred<unknown>()
+    startRegistration.mockImplementationOnce(() =>
+      sheet.promise.then(() => {
+        throw Object.assign(new Error('closed'), { name: 'NotAllowedError' })
+      })
+    )
+    const flow = await toCreate()
+    flow.create()
+    const shown: string[] = []
+    flow.subscribe(() => shown.push(flow.state().step))
+    gate.retired = true
+    sheet.resolve(null)
+    await settle()
+    expect(flow.state()).toMatchObject({ notice: { code: 'PAGE_RETIRED' } })
+    expect(shown).not.toContain('create')
+    expect(count('route')).toBe(1)
+    expectNoPassword(flow)
+  })
+
+  it('a sheet error after a sign-in change, while a renewal is on its way, ends the flow', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const flow = makeFlow()
+    flow.start()
+    await vi.advanceTimersByTimeAsync(0)
+    flow.confirm(field)
+    await vi.advanceTimersByTimeAsync(0)
+    // The held challenge is due for renewal but still good for a tap; the
+    // renewal has no answer yet.
+    server.route = () => new Promise(() => {})
+    now += 4 * 60_000 + 1_000
+    await vi.advanceTimersByTimeAsync(4 * 60_000 + 1_000)
+    expect(count('route')).toBe(2)
+    const sheet = deferred<unknown>()
+    startRegistration.mockImplementationOnce(() =>
+      sheet.promise.then(() => {
+        throw Object.assign(new Error('closed'), { name: 'NotAllowedError' })
+      })
+    )
+    expect(flow.create()).toBe(true)
+    const shown: string[] = []
+    flow.subscribe(() => shown.push(flow.state().step))
+    local.map.set(TOKEN_KEY, token('u1', 's2'))
+    sheet.resolve(null)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(flow.state()).toMatchObject({ notice: { code: 'SESSION_CHANGED' } })
+    expect(shown).not.toContain('create')
+    expect(count('route')).toBe(2)
+    expect(count('passkeys:addPasskey')).toBe(0)
+    expectNoPassword(flow)
+  })
+
   it('a failed account check after the sign-in changed ends the flow', async () => {
     const flow = await toUnresolved()
     server.read = () => {
