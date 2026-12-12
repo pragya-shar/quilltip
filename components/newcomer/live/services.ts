@@ -113,6 +113,7 @@ const REFUSED: Record<string, GiftRefusal> = {
   PRACTICE_PRICE_UNAVAILABLE: 'price',
   PRACTICE_ACCOUNT_FAILED: 'account-failed',
   PRACTICE_NOT_PASSKEY: 'not-passkey',
+  TAB_KEY_UNPROTECTED: 'key-unprotected',
   // Final: its own sentence, Keep reading only.
   PRACTICE_ACCOUNT_IN_USE: 'account-in-use',
   // Only a renew-only request gets this: the quiet renewal says nothing

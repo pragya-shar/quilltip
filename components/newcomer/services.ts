@@ -74,6 +74,7 @@ export type GiftRefusal =
   | 'empty'
   /** The account's deploy failed with no retry left. */
   | 'account-failed'
+  | 'key-unprotected'
   /** Practice money does not go to this account (after a proven conflict
    * moved it, for an account the sheet made). Final. */
   | 'not-passkey'

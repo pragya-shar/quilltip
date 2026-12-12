@@ -416,6 +416,26 @@ describe('the grant, when its answer is late', () => {
     )
   })
 
+  it.each(['first gift', 'existing gift key'] as const)(
+    'preserves the protected-key refusal for the %s',
+    async (step) => {
+      const m = await load()
+      const c = convexWith({
+        grantFirst: async () => {
+          throw refusal('TAB_KEY_UNPROTECTED')
+        },
+      })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      const live = m.liveServices()
+      const result =
+        step === 'first gift'
+          ? await live.grantGift({ extractable: false, devicePublicKey: KEY })
+          : await live.registerGiftKey()
+      expect(result).toEqual({ ok: false, reason: 'key-unprotected' })
+      expect(c.convex.action).toHaveBeenCalledTimes(1)
+    }
+  )
+
   it('not signed in while an earlier request may land is not known, never a refusal', async () => {
     const m = await load()
     const c = convexWith({
