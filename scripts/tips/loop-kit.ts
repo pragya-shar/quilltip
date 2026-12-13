@@ -38,10 +38,16 @@ export async function errorCode(promise: Promise<unknown>): Promise<string> {
 /** A distinct reader address per index (below 26 readers). */
 const address = (n: number) => 'G' + String.fromCharCode(65 + n).repeat(55)
 
-export async function loopWorld(readerCount = 4) {
-  // The backend's own limits per function (16 MiB read, 32,000 documents) are
-  // on: the fixture runtime counts every read and refuses past them.
-  const t = convexTest({ schema, modules, transactionLimits: true })
+/**
+ * The backend's own limits per function (16 MiB read, 32,000 documents) are
+ * on: the fixture runtime counts every read and refuses past them. A test
+ * may set a tighter one.
+ */
+export async function loopWorld(
+  readerCount = 4,
+  transactionLimits: true | { bytesRead: number } = true
+) {
+  const t = convexTest({ schema, modules, transactionLimits })
   const ids = await t.run(async (ctx) => {
     const user = (username: string, name?: string) =>
       ctx.db.insert('users', {

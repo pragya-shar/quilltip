@@ -61,6 +61,14 @@ export function deskFieldsOf(article: Doc<'articles'>): DeskFields {
   }
 }
 
+/** Whether a desk row holds what its article gives it now. */
+export function deskRowMatches(
+  row: Doc<'deskRows'>,
+  article: Doc<'articles'>
+): boolean {
+  return same(row, deskFieldsOf(article))
+}
+
 function same(row: Doc<'deskRows'>, fields: DeskFields): boolean {
   return (Object.keys(fields) as (keyof DeskFields)[]).every(
     (key) => row[key] === fields[key]

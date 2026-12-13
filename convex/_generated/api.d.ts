@@ -162,6 +162,7 @@ import type * as practiceStore from "../practiceStore.js";
 import type * as publicRoutes from "../publicRoutes.js";
 import type * as publishing from "../publishing.js";
 import type * as readingRoomIndex from "../readingRoomIndex.js";
+import type * as rowGaps from "../rowGaps.js";
 import type * as schema_confirmations from "../schema/confirmations.js";
 import type * as schema_counts from "../schema/counts.js";
 import type * as schema_loop from "../schema/loop.js";
@@ -364,6 +365,7 @@ declare const fullApi: ApiFromModules<{
   publicRoutes: typeof publicRoutes;
   publishing: typeof publishing;
   readingRoomIndex: typeof readingRoomIndex;
+  rowGaps: typeof rowGaps;
   "schema/confirmations": typeof schema_confirmations;
   "schema/counts": typeof schema_counts;
   "schema/loop": typeof schema_loop;
