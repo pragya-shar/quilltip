@@ -174,7 +174,7 @@ export class Harness {
         '--source-account',
         issuer.secret(),
       ],
-      { env: localEnv() }
+      { env: this.cliEnv() }
     )
     if (
       r.status !== 0 &&
