@@ -914,9 +914,12 @@ describe('a read or request that names no token', () => {
     }
     const rows = await t.run((ctx) => ctx.db.query('tabAccounts').collect())
     expect(rows).toHaveLength(21)
-    expect(
-      rows.filter((r) => r.chainEpoch === EPOCH).map((r) => r._id)
-    ).toEqual([current])
+    expect(rows.filter((r) => r.chainEpoch === EPOCH)).toMatchObject([
+      { _id: current, confirmedBalance: (BigInt(3) * XLM).toString() },
+    ])
+    for (const row of rows)
+      if (row.chainEpoch !== EPOCH)
+        expect(row.confirmedBalance).toBe(XLM.toString())
   })
 
   it('a deposit receipt answers for an XLM deposit, never for a USDC one', async () => {
