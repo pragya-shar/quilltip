@@ -803,6 +803,98 @@ test.describe('the receipt on a short screen', () => {
           ).toBe(0)
         })
 
+  /** The actions that do not show whole: past an edge, or with something
+   * over them. */
+  const notWhole = (sheet: Locator) =>
+    sheet.locator('.qt-receipt__foot').evaluate((foot) =>
+      [...foot.querySelectorAll('a, button')]
+        .filter((el) => {
+          const { left, right, top, bottom } = el.getBoundingClientRect()
+          const [x, y] = [(left + right) / 2, (top + bottom) / 2]
+          return ![
+            [x, top + 2],
+            [x, bottom - 2],
+            [left + 3, y],
+            [right - 3, y],
+          ].every(([x, y]) => el.contains(document.elementFromPoint(x!, y!)))
+        })
+        .map((el) => el.textContent)
+    )
+
+  for (const size of [
+    { width: 320, height: 621 },
+    { width: 320, height: 655 },
+    // Either side of the height where the two buttons stack.
+    { width: 320, height: 730 },
+    { width: 320, height: 731 },
+    { width: 375, height: 647 },
+  ])
+    test(`at ${size.width} by ${size.height} no action is cut, and the testnet line can be scrolled to`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(size)
+      for (const line of [false, true])
+        for (const query of ['&writer=longest&supporter=1', '&supporter=12']) {
+          const sheet = await shortReceipt(page, query, line)
+          const label = `${line ? 'line' : 'article'} tip ${query}`
+          await expect(sheet.getByText(/supporter/)).toBeVisible()
+          await expect(
+            sheet.locator('.qt-receipt__foot').locator('a, button')
+          ).toHaveCount(4)
+          expect(await notWhole(sheet), label).toEqual([])
+          // The receipt scrolls behind the actions, to its last line.
+          await sheet.locator('.qt-modal__body').evaluate((body) => {
+            body.scrollTop = body.scrollHeight
+          })
+          const note = (await sheet
+            .getByText(/Quilltip runs on Stellar testnet/)
+            .boundingBox())!
+          const foot = (await sheet.locator('.qt-receipt__next').boundingBox())!
+          expect(note.y + note.height, label).toBeLessThanOrEqual(foot.y + 0.5)
+          expect(await notWhole(sheet), label).toEqual([])
+        }
+    })
+
+  test('the pinned actions are read and reached after the receipt', async ({
+    page,
+    browserName,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 621 })
+    const sheet = await shortReceipt(page, '&writer=longest&supporter=1', true)
+    // Read in this order.
+    const read = await sheet.locator('.qt-receipt').ariaSnapshot()
+    const at = [
+      'first supporter',
+      'Status',
+      'Quilltip runs on Stellar testnet',
+      'Follow Wolfgangalexandrovic',
+      'More from Wolfgangalexandrovic',
+      'Share this line',
+      'Keep reading',
+    ].map((words) => read.indexOf(words))
+    expect(Math.min(...at)).toBeGreaterThan(0)
+    expect(at).toEqual([...at].sort((a, b) => a - b))
+    // Reached in this order, and each one shows whole when it has focus.
+    await sheet.getByRole('heading', { name: 'Receipt' }).focus()
+    const names: string[] = []
+    for (let i = 0; i < 4; i += 1) {
+      await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
+      names.push(
+        await page.evaluate(() => {
+          const el = document.activeElement as HTMLElement
+          return el.getAttribute('aria-label') ?? el.innerText.trim()
+        })
+      )
+      expect(await notWhole(sheet)).toEqual([])
+    }
+    expect(names).toEqual([
+      'Follow Wolfgangalexandrovic',
+      'More from Wolfgangalexandrovic',
+      'Share this line',
+      'Keep reading',
+    ])
+  })
+
   test('leaves out where it came from and that it is final, for everyone', async ({
     page,
   }) => {

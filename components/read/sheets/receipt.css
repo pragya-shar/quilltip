@@ -35,8 +35,27 @@
     margin: 0;
     font-weight: var(--qt-weight-ui-strong);
   }
+  /* The next steps and the two buttons: pinned together at the bottom, so
+   * none is ever cut and a longer receipt scrolls behind them. Not where they
+   * would leave it no room: a phone on its side, a page zoomed in, or large
+   * text, which the width in rem tells. */
   .qt-receipt__foot {
     display: contents;
+    gap: var(--qt-space-3);
+  }
+  @media (min-height: 480px) {
+    .qt-receipt {
+      container: receipt / inline-size;
+    }
+    @container receipt (min-width: 16rem) {
+      .qt-receipt__foot {
+        position: sticky;
+        inset-block-end: 0;
+        z-index: 1;
+        display: grid;
+        background: var(--qt-surface);
+      }
+    }
   }
   .qt-receipt__next {
     /* Holds Follow's hidden words: outside the row they would sit past the
@@ -104,11 +123,10 @@
     .qt-receipt .qt-receipt__row {
       padding-block: var(--qt-space-2);
     }
-    /* Its 44 px rows carry their own space, so Follow stays above the two
-     * buttons under the longest name. */
-    .qt-receipt__next {
-      margin-block-start: calc(-1 * var(--qt-space-2));
+    .qt-receipt__foot {
+      gap: 0;
     }
+    /* On its own only where the whole foot is not pinned. */
     .qt-receipt__actions {
       position: sticky;
       inset-block-end: 0;
@@ -147,30 +165,6 @@
   @media (max-height: 620px) and (max-width: 340px) {
     .qt-receipt {
       gap: var(--qt-space-1);
-    }
-  }
-  /* Follow and the writer link stay with the two buttons, whole, however
-   * long the tipped line is. Not where they would leave the receipt no room:
-   * a phone on its side, a page zoomed in, or large text, which the width in
-   * rem tells. */
-  @media (min-height: 480px) and (max-height: 620px) {
-    .qt-receipt {
-      container: receipt / inline-size;
-    }
-    @container receipt (min-width: 16rem) {
-      .qt-receipt__foot {
-        position: sticky;
-        inset-block-end: 0;
-        z-index: 1;
-        display: grid;
-        background: var(--qt-surface);
-      }
-      .qt-receipt__next {
-        margin-block-start: 0;
-      }
-      .qt-receipt__actions {
-        position: static;
-      }
     }
   }
 }
