@@ -24,7 +24,8 @@
  *   QUILLTIP_WASM_DIR=<dir> STELLAR_RPC_URL=http://localhost:8000/rpc \
  *     bunx vitest run --config scripts/integration/settlement.config.mts
  */
-import { mkdirSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
 import { join } from 'path'
 
 import { Asset, Keypair, StrKey, rpc } from '@stellar/stellar-sdk'
@@ -37,6 +38,7 @@ import { internal } from '../../convex/_generated/api'
 import type { Doc } from '../../convex/_generated/dataModel'
 import type { ActionCtx, MutationCtx } from '../../convex/_generated/server'
 import { bytesToHex, hexToBytes } from '../../convex/lib/chain/ids'
+import { decodeRpcEvent } from '../../convex/lib/chain/events'
 import { createRpcClient, type RpcFetch } from '../../convex/lib/chain/rpc'
 import {
   parseSettlementEvents,
@@ -151,6 +153,30 @@ async function expectContractError(
     message = e instanceof Error ? e.message : String(e)
   }
   expect(message).toContain(`Error(Contract, #${code})`)
+}
+
+/**
+ * After a paid claim on the issued-asset contract: nothing is left to claim,
+ * and a second claim, submitted anyway, returns 0 and moves no token.
+ */
+async function expectClaimSpent(recipient: string) {
+  const claimable = async () =>
+    (await usdcTabOf(admin).claimable({ owner: recipient })).result
+  const balances = async () => [
+    await h.tokenBalance(usdc.token, recipient, admin),
+    await h.tokenBalance(usdc.token, usdcTab, admin),
+  ]
+  expect(await claimable()).toBe(BigInt(0))
+  const before = await balances()
+  const again = await (
+    await usdcTabOf(admin).claim({ recipient })
+  ).signAndSend({ force: true })
+  expect(again.getTransactionResponse?.status).toBe(
+    rpc.Api.GetTransactionStatus.SUCCESS
+  )
+  expect(again.result).toBe(BigInt(0))
+  expect(await balances()).toEqual(before)
+  expect(await claimable()).toBe(BigInt(0))
 }
 
 // ---------------------------------------------------------------------------
@@ -620,6 +646,7 @@ let foreignCandidate: SettleCandidate
 /** One voucher, then eight in one batch: the same shape on either contract. */
 async function settleOneThenEight(
   w: World,
+  tabOf: (kp: Keypair) => TabClient,
   reader: Reader,
   paid: Map<string, bigint>
 ) {
@@ -634,6 +661,13 @@ async function settleOneThenEight(
     rejected: 0,
   })
   await measureLastSettlement(w, `${w.name}.settle_1`)
+  // The first settlement credits exactly, before any later one can make up for it.
+  expect(
+    (await tabOf(admin).claimable({ owner: gWriter.publicKey() })).result
+  ).toBe(net(FIRST))
+  expect(
+    (await tabOf(admin).claimable({ owner: treasury.publicKey() })).result
+  ).toBe(fee(FIRST))
 
   paid.set(
     gWriter.publicKey(),
@@ -699,6 +733,9 @@ describe('a balance contract that holds an issued asset', () => {
     expect(cu.token).toBe(usdc.token)
     expect(cu.max_balance).toBe(BigInt(200) * UNIT)
     expect(cu.min_deposit).toBe(UNIT)
+    for (const tabOf of [xlmTabOf, usdcTabOf]) {
+      expect((await tabOf(admin).get_admin()).result).toBe(admin.publicKey())
+    }
     for (const role of ['settler', 'pauser', 'upgrader']) {
       const holder = role === 'settler' ? settler : admin
       for (const tabOf of [xlmTabOf, usdcTabOf]) {
@@ -722,7 +759,7 @@ describe('a balance contract that holds an issued asset', () => {
       'xlm.open_session_first'
     )
     await ingest(xlm)
-    await settleOneThenEight(xlm, xR1, xPaid)
+    await settleOneThenEight(xlm, xlmTabOf, xR1, xPaid)
     await expectExactSplit(xlmTabOf, xPaid)
     // The cumulative rule: the writer's fee is the fee of the total, one
     // base unit more than the two settlements' fees floored apart.
@@ -780,7 +817,7 @@ describe('a balance contract that holds an issued asset', () => {
       confirmedBalance: (BigInt(5) * UNIT).toString(),
     })
 
-    await settleOneThenEight(usdc, uR1, uPaid)
+    await settleOneThenEight(usdc, usdcTabOf, uR1, uPaid)
     await expectExactSplit(usdcTabOf, uPaid)
     const g = uPaid.get(gWriter.publicKey())!
     expect(fee(g)).toBe(fee(FIRST) + fee(SECOND) + BigInt(1))
@@ -841,9 +878,7 @@ describe('a balance contract that holds an issued asset', () => {
     expect(await h.tokenBalance(usdc.token, gWriter.publicKey(), admin)).toBe(
       owed
     )
-    expect(
-      (await usdcTabOf(admin).claimable({ owner: gWriter.publicKey() })).result
-    ).toBe(BigInt(0))
+    await expectClaimSpent(gWriter.publicKey())
 
     const cOwed = net(uPaid.get(cWriter)!)
     const cPaid = await send(
@@ -852,6 +887,7 @@ describe('a balance contract that holds an issued asset', () => {
     )
     expect(cPaid).toBe(cOwed)
     expect(await h.tokenBalance(usdc.token, cWriter, admin)).toBe(cOwed)
+    await expectClaimSpent(cWriter)
   })
 
   it('USDC: the treasury credit grows without a trustline; its claim fails until one exists', async () => {
@@ -876,6 +912,7 @@ describe('a balance contract that holds an issued asset', () => {
     expect(await h.tokenBalance(usdc.token, treasury.publicKey(), admin)).toBe(
       fees
     )
+    await expectClaimSpent(treasury.publicKey())
   })
 
   it('USDC paused: deposit, open_session and register_key are refused; settle, claim and withdraw_start work', async () => {
@@ -1036,20 +1073,44 @@ describe('a balance contract that holds an issued asset', () => {
     ).toBe(BigInt(0))
 
     // The same voucher again: nothing moves.
+    const watermark = async () =>
+      (
+        await usdcTabOf(admin).paid({
+          reader: r4.publicKey(),
+          key_id: uR4.keyId,
+          writer: w3,
+        })
+      ).result
+    expect(await watermark()).toBe(BigInt(6_000_000))
+    const treasuryBeforeReplay = await claimable(treasury.publicKey())
     const replay = await settleDirect([first])
     expect(replay).toEqual([
       expect.objectContaining({ kind: 'skipped', reason: SKIP_STALE }),
     ])
     expect(await claimable(w3)).toBe(after[0])
+    expect(await claimable(treasury.publicKey())).toBe(treasuryBeforeReplay)
+    expect(await watermark()).toBe(BigInt(6_000_000))
   })
 
   it("today's indexer ignores the USDC contract: after a deposit there, the reader's XLM row is unchanged", async () => {
-    await send(
-      'usdc.deposit',
-      usdcTabOf(r1).deposit({ reader: r1.publicKey(), amount: UNIT })
-    )
+    const deposit = await (
+      await usdcTabOf(r1).deposit({ reader: r1.publicKey(), amount: UNIT })
+    ).signAndSend()
+    const depositTx = deposit.getTransactionResponse!
+    measure('usdc.deposit', depositTx)
     const usdcEvents = await chainEvents(xlm.firstLedger, [usdcTab])
-    expect(usdcEvents.some((e) => e.contractId === usdcTab)).toBe(true)
+    // The positive control is this deposit's own event, not an earlier one.
+    const own = usdcEvents
+      .filter((e) => e.txHash === depositTx.txHash)
+      .map((e) => decodeRpcEvent(e))
+    expect(own).toEqual([
+      expect.objectContaining({
+        contractId: usdcTab,
+        name: 'deposited',
+        topics: ['deposited', r1.publicKey()],
+        data: expect.objectContaining({ amount: UNIT }),
+      }),
+    ])
     const result = await ingest(xlm, [xlmTab, usdcTab])
     expect(result.byResult.error ?? 0).toBe(0)
     expect(result.skipped).toBe(usdcEvents.length)
@@ -1144,8 +1205,7 @@ describe('a balance contract that holds an issued asset', () => {
   })
 
   it('writes the measurements (local network, not testnet)', () => {
-    const labels = measured.map((m) => m.label)
-    for (const label of [
+    const required = [
       'xlm.open_session_first',
       'usdc.open_session_first',
       'xlm.settle_1',
@@ -1154,7 +1214,9 @@ describe('a balance contract that holds an issued asset', () => {
       'usdc.settle_8',
       'usdc.claim_g_trustline',
       'usdc.claim_c_first',
-    ]) {
+    ]
+    const labels = measured.map((m) => m.label)
+    for (const label of required) {
       expect(labels).toContain(label)
     }
     const doc = {
@@ -1170,16 +1232,29 @@ describe('a balance contract that holds an issued asset', () => {
         }))
       )
     )
-    if (outDir) {
-      mkdirSync(outDir, { recursive: true })
-      writeFileSync(
-        join(outDir, 'token-tab-measurements.json'),
-        JSON.stringify(
-          doc,
-          (_k, x) => (typeof x === 'bigint' ? x.toString() : x),
-          2
-        )
+    // The runner names the folder the summary reads; a direct run writes to
+    // a temporary one, so the file is checked either way.
+    const dir = outDir || mkdtempSync(join(tmpdir(), 'token-tab-out-'))
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, 'token-tab-measurements.json')
+    writeFileSync(
+      file,
+      JSON.stringify(
+        doc,
+        (_k, x) => (typeof x === 'bigint' ? x.toString() : x),
+        2
       )
+    )
+    const written = JSON.parse(readFileSync(file, 'utf8')) as {
+      network: string
+      measured: { label: string; feeCharged: string; instructions: number }[]
+    }
+    expect(written.network).toBe('local network, not testnet')
+    expect(written.measured.map((m) => m.label)).toEqual(labels)
+    for (const label of required) {
+      const row = written.measured.find((m) => m.label === label)!
+      expect(BigInt(row.feeCharged), label).toBeGreaterThan(BigInt(0))
+      expect(row.instructions, label).toBeGreaterThan(0)
     }
     vi.unstubAllEnvs()
   })
