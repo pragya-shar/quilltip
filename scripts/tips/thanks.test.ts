@@ -271,6 +271,20 @@ describe('pending: the writer’s notice', () => {
   })
 })
 
+describe('thanks read the epoch alone', () => {
+  test('a bad contract setting does not stop say or pending', async () => {
+    vi.stubEnv('TAB_CONTRACT_ID', 'not-a-contract')
+    const w = await loopWorld(1)
+    const a = await tip(w, { reader: 0 })
+    const b = await tip(w, { reader: 0 })
+    expect(await say(w, w.writer, a.receiptId)).toHaveProperty('thankedAt')
+    expect((await as(w.t, w.writer).query(api.thanks.pending, {}))?.count).toBe(
+      1
+    )
+    expect(await say(w, w.writer, b.receiptId)).toHaveProperty('thankedAt')
+  })
+})
+
 describe('a thanks shows only while the tip counts', () => {
   test('a thanked tip that stops counting reads not thanked, and thanked again when it counts again', async () => {
     const w = await loopWorld(1)

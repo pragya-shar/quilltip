@@ -10,12 +10,14 @@
  * Both sides stay anonymous: the writer still sees "A reader", and no read
  * here returns a reader's id, handle, name or a tip amount. Nothing here
  * moves money or writes a count table; `say` writes one `tipThanks` row.
+ * They read only `CHAIN_EPOCH` of the chain settings (`currentChainEpoch`),
+ * so a bad contract setting elsewhere does not stop them.
  */
 import { ConvexError, v } from 'convex/values'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import type { Doc, Id } from './_generated/dataModel'
 import { mutation, query, type QueryCtx } from './_generated/server'
-import { readChainEnv } from './lib/chain/env'
+import { currentChainEpoch } from './lib/chain/env'
 import {
   publishedArticleHref,
   receiptCounted,
@@ -54,7 +56,7 @@ export const say = mutation({
     // Another person's receipt reads as one that does not exist.
     if (!receipt || receipt.authorId !== userId)
       refuse('THANKS_NOT_ALLOWED', 'Only the writer of this tip can thank it.')
-    if (receipt.chainEpoch !== readChainEnv().chainEpoch)
+    if (receipt.chainEpoch !== currentChainEpoch())
       refuse('THANKS_NOT_CURRENT', 'This tip is from an earlier test period.')
     if (!(await receiptCounted(ctx, receipt)))
       refuse('THANKS_NOT_COUNTED', 'This tip did not go through.')
@@ -156,7 +158,7 @@ export const pending = query({
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) return null
-    const epoch = readChainEnv().chainEpoch
+    const epoch = currentChainEpoch()
     const receipts = await ctx.db
       .query('tabReceipts')
       .withIndex('by_author_accepted', (q) => q.eq('authorId', userId))
