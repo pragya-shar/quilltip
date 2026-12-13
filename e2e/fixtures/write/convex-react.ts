@@ -237,6 +237,10 @@ export function usePaginatedQuery<Row>(
   } as const
 }
 
+/** The balance's thanks for tips read this way: none is answered here. */
+const NO_ANSWERS: Record<string, undefined> = {}
+export const useQueries = () => NO_ANSWERS
+
 export function useMutation(ref: FunctionReference<'mutation'>) {
   const name = getFunctionName(ref)
   return async (args: unknown) => {

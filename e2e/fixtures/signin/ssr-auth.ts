@@ -16,5 +16,6 @@ export const usePaginatedQuery = () => ({
   isLoading: false,
   loadMore() {},
 })
+export const useQueries = () => ({})
 export const useMutation = () => async () => undefined
 export const useAction = () => async () => undefined

@@ -10,6 +10,8 @@ import type {
  * - `auth`: signed-out (default), signed-in, loading (never answers);
  * - `tips`: ready (default: four tips), empty, unavailable;
  * - `you`: named (default), unnamed, or picture (a picture, no name);
+ * - `thanks`: none (default), said (the first tip's writer thanked the
+ *   reader), unnamed (thanked, with no writer's name in the answer);
  * - `kept`: ready (default), more (a second page after "Show more"),
  *   empty, unavailable, throw (the account's query throws while rendering,
  *   until the page sets `window.__shelfKeptFails = false`);
@@ -20,6 +22,7 @@ export type ShelfState = {
   auth: 'signed-out' | 'signed-in' | 'loading'
   tips: 'ready' | 'empty' | 'unavailable'
   you: 'named' | 'unnamed' | 'picture'
+  thanks: 'none' | 'said' | 'unnamed'
   kept: 'ready' | 'more' | 'empty' | 'unavailable' | 'throw'
   long: boolean
   delay: number
@@ -35,6 +38,7 @@ export function shelfState(search: string): ShelfState {
     auth: pick('auth', ['signed-in', 'loading'], 'signed-out'),
     tips: pick('tips', ['empty', 'unavailable'], 'ready'),
     you: pick('you', ['unnamed', 'picture'], 'named'),
+    thanks: pick('thanks', ['said', 'unnamed'], 'none'),
     kept: pick('kept', ['more', 'empty', 'unavailable', 'throw'], 'ready'),
     long: q.get('long') === '1',
     delay: Number(q.get('delay') ?? 300) || 0,
@@ -61,6 +65,12 @@ export function fixtureTips(state: ShelfState): ShelfTip[] {
       status: 'sent',
       at: NOW - 60 * 60 * 1000,
       note: null,
+      thankedBy:
+        state.thanks === 'none'
+          ? null
+          : state.thanks === 'said'
+            ? 'Tomás'
+            : 'The writer',
     },
     {
       id: 'tipfixture0002',
@@ -72,6 +82,7 @@ export function fixtureTips(state: ShelfState): ShelfTip[] {
       at: NOW - 3 * 24 * 60 * 60 * 1000,
       // The money layer's sentence for an expired tip with nothing paid.
       note: 'Did not complete. $1.00 is back in your balance.',
+      thankedBy: null,
     },
     {
       id: 'tipfixture0003',
@@ -85,6 +96,7 @@ export function fixtureTips(state: ShelfState): ShelfTip[] {
       status: 'on-chain',
       at: NOW - 5 * 24 * 60 * 60 * 1000,
       note: null,
+      thankedBy: null,
     },
     {
       id: 'tipfixture0004',
@@ -95,6 +107,7 @@ export function fixtureTips(state: ShelfState): ShelfTip[] {
       status: 'on-chain',
       at: NOW - 8 * 24 * 60 * 60 * 1000,
       note: null,
+      thankedBy: null,
     },
   ]
 }

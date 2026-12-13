@@ -160,6 +160,10 @@ export function useQuery_experimental({
   }
 }
 
+/** The balance's thanks for tips read this way: none is answered here. */
+const NO_ANSWERS: Record<string, undefined> = {}
+export const useQueries = () => NO_ANSWERS
+
 export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
   if (args === 'skip') return undefined
   switch (getFunctionName(ref)) {
@@ -267,6 +271,36 @@ export const useConvexAuth = () =>
     () => LOADING
   )
 
-// No live Convex client in the read suite: the balance's live source reads
-// this to tell whether one is wired (lib/pocket/liveSource.ts).
-export const useConvex = () => null
+/**
+ * The reader's supporter number, as the server answers it (or does not):
+ * `?supporter=<n>` that number, `none` no number, `error` a refusal, `throw`
+ * a client that throws at once, `slow` no answer until the spec calls
+ * `supporter.answer(n)`. `supporter.calls` is what was asked.
+ */
+const supporterMode = params.get('supporter')
+const supporter = {
+  calls: [] as Array<{ name: string; args: unknown }>,
+  answer: (_number: number) => {},
+}
+Object.assign(window, { supporter })
+const client = {
+  query: (ref: FunctionReference<'query'>, args: unknown) => {
+    supporter.calls.push({ name: getFunctionName(ref), args })
+    if (supporterMode === 'throw')
+      throw new Error('[fixture] the client is closed')
+    if (supporterMode === 'error')
+      return Promise.reject(new Error('[fixture] supporters.mine refused'))
+    if (supporterMode === 'slow')
+      return new Promise((resolve) => {
+        supporter.answer = (number) => resolve({ number })
+      })
+    return Promise.resolve(
+      supporterMode === 'none' ? null : { number: Number(supporterMode) }
+    )
+  },
+}
+
+// No live Convex client in the read suite, unless a spec asks for supporter
+// numbers: the balance's live source reads this to tell whether one is
+// wired (lib/pocket/liveSource.ts).
+export const useConvex = () => (supporterMode ? client : null)

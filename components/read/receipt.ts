@@ -6,6 +6,8 @@ import type { IslandArticle } from './readModel'
 export const RECEIPT_SHEET = 'read-receipt'
 
 export type ReceiptProps = {
+  /** The tip's request id: the receipt asks for its supporter number by it. */
+  requestId: string
   amount: Money
   article: Pick<IslandArticle, 'id' | 'href' | 'title'> & {
     writer: Pick<

@@ -606,7 +606,7 @@ export function TipBar({
       : (pressed.current?.passage ?? null)
     onSent({ requestId: state.requestId, amount: state.amount, passage: line })
     showPeek(
-      { amount: state.amount, article, line },
+      { requestId: state.requestId, amount: state.amount, article, line },
       waited.current || sendingFirstTip.current
     )
     waited.current = false

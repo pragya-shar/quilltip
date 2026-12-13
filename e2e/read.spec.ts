@@ -742,6 +742,98 @@ for (const [writer, name] of [
   })
 }
 
+type SupporterFixture = {
+  calls: Array<{ name: string; args: { requestId: string } }>
+  answer: (number: number) => void
+}
+const supporterCalls = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { supporter: SupporterFixture }).supporter.calls
+  )
+
+for (const [number, words] of [
+  ['12', 'You’re supporter 12 of this article.'],
+  ['1', 'You’re the first supporter of this article.'],
+  ['1204', 'You’re supporter 1,204 of this article.'],
+] as const) {
+  test(`the receipt says the reader's supporter number (${number})`, async ({
+    page,
+  }) => {
+    await open(page, `&supporter=${number}`)
+    await press(page, tipButton(page))
+    const receipt = page.getByRole('button', { name: 'Receipt' })
+    await expect(receipt).toBeVisible()
+    // Not in the peek, and not asked for before the receipt opens.
+    await expect(page.getByText(/supporter/)).toHaveCount(0)
+    expect(await supporterCalls(page)).toEqual([])
+    await press(page, receipt)
+    const sheet = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(sheet.getByText(words, { exact: true })).toBeVisible()
+    // Asked once, for this tip.
+    const { accepted } = await server(page)
+    expect(await supporterCalls(page)).toEqual([
+      {
+        name: 'supporters:mine',
+        args: { requestId: accepted[0]!.requestId },
+      },
+    ])
+  })
+}
+
+for (const mode of ['none', 'error', 'throw', 'slow']) {
+  test(`with no supporter number the receipt says nothing (${mode})`, async ({
+    page,
+  }) => {
+    await open(page, `&supporter=${mode}`)
+    await press(page, tipButton(page))
+    await press(page, page.getByRole('button', { name: 'Receipt' }))
+    const sheet = page.getByRole('dialog', { name: 'Receipt' })
+    const keep = sheet.getByRole('button', { name: 'Keep reading' })
+    await expect(keep).toBeVisible()
+    await expect.poll(async () => (await supporterCalls(page)).length).toBe(1)
+    await expect(sheet).toContainText('to Tomás Reyes for')
+    await expect(sheet.getByText(/supporter/)).toHaveCount(0)
+    // The page behind it is the article still, not an error.
+    await press(page, keep)
+    await expect(sheet).toBeHidden()
+    await expect(
+      page.getByRole('heading', { level: 1, name: TITLE })
+    ).toBeVisible()
+    await expect(tipButton(page)).toBeVisible()
+  })
+}
+
+for (const line of [false, true]) {
+  test(`a late supporter number moves nothing on the receipt (${line ? 'line' : 'article'} tip)`, async ({
+    page,
+  }) => {
+    await open(page, '&supporter=slow')
+    if (line) await tapLine(page, 'person next to')
+    await press(page, tipButton(page))
+    await press(page, page.getByRole('button', { name: 'Receipt' }))
+    const sheet = page.getByRole('dialog', { name: 'Receipt' })
+    const more = sheet.getByRole('link', { name: 'More from Tomás' })
+    await sheetAtRest(more)
+    const places = () =>
+      sheet.evaluate((el) =>
+        [...el.querySelectorAll('a, button, dl')].map((each) => {
+          const { x, y, width, height } = each.getBoundingClientRect()
+          return [x, y, width, height].map(Math.round)
+        })
+      )
+    const before = await places()
+    await page.evaluate(() =>
+      (window as unknown as { supporter: SupporterFixture }).supporter.answer(
+        12
+      )
+    )
+    await expect(
+      sheet.getByText('You’re supporter 12 of this article.')
+    ).toBeVisible()
+    expect(await places()).toEqual(before)
+  })
+}
+
 test('a drag across a paragraph selects and never pays', async ({ page }) => {
   test.skip(touch(page), 'Mouse drags on the desktop projects')
   await open(page)

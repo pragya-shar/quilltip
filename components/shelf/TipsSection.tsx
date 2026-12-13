@@ -8,14 +8,11 @@ import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { PassageMark } from '@/system/components/PassageMark'
 import { Skeleton } from '@/system/components/Skeleton'
 import { sheetStack } from '@/shell/sheetStack'
-import type { ShelfTipsView } from './types'
+import { SHELF_TIPS, type ShelfTipsView } from './types'
 import { dayLabel } from './when'
 
 /** The balance sheet's receipt (declared by the Pocket; opened by id). */
 const RECEIPT_SHEET = 'pocket-receipt'
-
-/** How many of the newest tips the Shelf shows; the rest are in Balance. */
-export const SHELF_TIPS = 3
 
 /**
  * Your tips: the three lines and articles the reader tipped last, newest
@@ -80,6 +77,11 @@ export function TipsSection({
                     <span className="qt-visually-hidden">, </span>
                     {dayLabel(tip.at, now)}
                   </span>
+                  {tip.thankedBy ? (
+                    <span className="qt-shelf__note">
+                      <bdi>{tip.thankedBy}</bdi> thanked you
+                    </span>
+                  ) : null}
                   {tip.note ? (
                     <span className="qt-shelf__note">{tip.note}</span>
                   ) : null}

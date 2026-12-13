@@ -10,6 +10,11 @@
     color: var(--qt-ink-2);
     overflow-wrap: anywhere;
   }
+  .qt-receipt__supporter {
+    min-height: calc(1em * var(--qt-lh-ui));
+    line-height: var(--qt-lh-ui);
+    font-weight: var(--qt-weight-ui-strong);
+  }
   .qt-receipt__line {
     margin-block: var(--qt-space-2);
   }
