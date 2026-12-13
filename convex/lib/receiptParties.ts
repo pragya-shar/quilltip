@@ -5,6 +5,29 @@
  */
 import type { Doc, Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
+import { tipRowByRequest } from './chain/tabLedger'
+
+/**
+ * The receipt of a tip's request id. A receipt written before receipts
+ * carried the id is found through its tip row, which names its receipt.
+ * Says nothing about who may read it: the caller checks that. At most three
+ * indexed reads and one document.
+ */
+export async function receiptOfRequest(
+  ctx: QueryCtx,
+  requestId: string
+): Promise<Doc<'tabReceipts'> | null> {
+  const receipt = await ctx.db
+    .query('tabReceipts')
+    .withIndex('by_request', (q) => q.eq('requestId', requestId))
+    .first()
+  if (receipt) return receipt
+  const tip = await tipRowByRequest(ctx, requestId)
+  const linked = tip?.tabReceiptId
+    ? ctx.db.normalizeId('tabReceipts', tip.tabReceiptId)
+    : null
+  return linked ? ctx.db.get(linked) : null
+}
 
 /** The user who owns the receipt's tab account: the reader who tipped. */
 export async function receiptReader(

@@ -16,7 +16,11 @@
 import { v } from 'convex/values'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { query } from './_generated/server'
-import { receiptCounted, receiptReader } from './lib/receiptParties'
+import {
+  receiptCounted,
+  receiptOfRequest,
+  receiptReader,
+} from './lib/receiptParties'
 
 /** At most this many tipper rows of one article are read; past it, null. */
 export const SUPPORTER_SCAN_LIMIT = 2_000
@@ -27,10 +31,7 @@ export const mine = query({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) return null
-    const receipt = await ctx.db
-      .query('tabReceipts')
-      .withIndex('by_request', (q) => q.eq('requestId', args.requestId))
-      .first()
+    const receipt = await receiptOfRequest(ctx, args.requestId)
     if (!receipt) return null
     // The caller owns the receipt's account and is the tip row's tipper.
     if ((await receiptReader(ctx, receipt)) !== userId) return null

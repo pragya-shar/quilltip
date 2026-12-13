@@ -140,6 +140,64 @@ describe('only the reader who owns the receipt gets a number', () => {
   })
 })
 
+describe('a receipt from before receipts carried the request id', () => {
+  /** The tip row keeps its request id; its receipt has none. */
+  const older = async (w: LoopWorld, spec: Parameters<typeof tip>[1]) => {
+    const made = await tip(w, spec)
+    await w.t.run((ctx) =>
+      ctx.db.patch(made.receiptId, { requestId: undefined })
+    )
+    return made
+  }
+
+  test('its reader gets the number, for an article tip and a line tip', async () => {
+    const w = await loopWorld(3)
+    await tip(w, { reader: 0 })
+    const b = await older(w, { reader: 1 })
+    const c = await older(w, { reader: 2, sentence: 1 })
+    expect(await numberOf(w, 1, b.requestId)).toEqual({ number: 2 })
+    expect(await numberOf(w, 2, c.requestId)).toEqual({ number: 3 })
+  })
+
+  test('another reader, the writer and a signed-out caller get null', async () => {
+    const w = await loopWorld(2)
+    const a = await older(w, { reader: 0 })
+    await tip(w, { reader: 1 })
+    expect(await numberOf(w, 1, a.requestId)).toBeNull()
+    const { requestId } = a
+    expect(
+      await as(w.t, w.writer).query(api.supporters.mine, { requestId })
+    ).toBeNull()
+    expect(await w.t.query(api.supporters.mine, { requestId })).toBeNull()
+  })
+
+  test('the caller owns the receipt’s account and is the tip row’s tipper', async () => {
+    const w = await loopWorld(2)
+    await tip(w, { reader: 0 })
+    await tip(w, { reader: 1 })
+    // On reader 0's account, with a tip row that names reader 1.
+    const mixed = await older(w, { reader: 0 })
+    await w.t.run((ctx) =>
+      ctx.db.patch(mixed.rowId, { tipperId: w.readers[1]! } as never)
+    )
+    expect(await numberOf(w, 0, mixed.requestId)).toBeNull()
+    expect(await numberOf(w, 1, mixed.requestId)).toBeNull()
+  })
+
+  test('a tip without a receipt, or with a deleted one, gets null', async () => {
+    const w = await loopWorld(1)
+    await tip(w, { reader: 0 })
+    const open = await older(w, { reader: 0 })
+    await w.t.run((ctx) =>
+      ctx.db.patch(open.rowId, { tabReceiptId: undefined } as never)
+    )
+    expect(await numberOf(w, 0, open.requestId)).toBeNull()
+    const gone = await older(w, { reader: 0 })
+    await w.t.run((ctx) => ctx.db.delete(gone.receiptId))
+    expect(await numberOf(w, 0, gone.requestId)).toBeNull()
+  })
+})
+
 describe('the read is bounded', () => {
   // The bound is written as a number, so moving it fails this test.
   test('answers at 2000 tipper rows and gives null past them', async () => {
