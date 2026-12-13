@@ -17,7 +17,9 @@ use crate::{
     core::CoreClient,
     errors::NftError,
     events::{ArticleNftMinted, NftMigrated, ThresholdSet},
-    storage::{self, NAME, PAUSER_ROLE, ROYALTY_BPS, SCHEMA_VERSION, SYMBOL, UPGRADER_ROLE},
+    storage::{
+        self, ATTESTER_ROLE, NAME, PAUSER_ROLE, ROYALTY_BPS, SCHEMA_VERSION, SYMBOL, UPGRADER_ROLE,
+    },
 };
 
 type ContractType = Compose<(Base, Royalties)>;
@@ -259,16 +261,28 @@ impl NonFungibleRoyalties for QuillTipArticleNft {
 }
 
 /// OpenZeppelin access control. No `manager` role is used. Only an upgrader
-/// can change the `upgrader` role (`quilltip_shared::roles`).
+/// can change the `upgrader` role (`quilltip_shared::roles`). Only the admin
+/// grants and revokes `attester`, whatever role admin is stored for it, and
+/// its role admin cannot be set.
 #[contractimpl(contracttrait)]
 impl AccessControl for QuillTipArticleNft {
     fn grant_role(e: &Env, account: Address, role: Symbol, caller: Address) {
-        roles::grant_role(e, &account, &role, &caller);
+        if is_attester_role(e, &role) {
+            require_admin(e, &caller);
+            access_control::grant_role_no_auth(e, &account, &role, &caller);
+        } else {
+            roles::grant_role(e, &account, &role, &caller);
+        }
         extend_instance(e);
     }
 
     fn revoke_role(e: &Env, account: Address, role: Symbol, caller: Address) {
-        roles::revoke_role(e, &account, &role, &caller);
+        if is_attester_role(e, &role) {
+            require_admin(e, &caller);
+            access_control::revoke_role_no_auth(e, &account, &role, &caller);
+        } else {
+            roles::revoke_role(e, &account, &role, &caller);
+        }
         extend_instance(e);
     }
 
@@ -278,6 +292,9 @@ impl AccessControl for QuillTipArticleNft {
     }
 
     fn set_role_admin(e: &Env, role: Symbol, admin_role: Symbol) {
+        if is_attester_role(e, &role) {
+            panic_with_error!(e, AccessControlError::Unauthorized);
+        }
         roles::set_role_admin(e, &role, &admin_role);
         extend_instance(e);
     }
@@ -286,6 +303,18 @@ impl AccessControl for QuillTipArticleNft {
     fn renounce_admin(e: &Env) {
         panic_with_error!(e, NftError::AdminRenounceDisabled);
     }
+}
+
+fn is_attester_role(e: &Env, role: &Symbol) -> bool {
+    *role == Symbol::new(e, ATTESTER_ROLE)
+}
+
+/// Requires `caller` to be the contract admin and to authorise the call.
+fn require_admin(e: &Env, caller: &Address) {
+    if access_control::get_admin(e).as_ref() != Some(caller) {
+        panic_with_error!(e, AccessControlError::Unauthorized);
+    }
+    caller.require_auth();
 }
 
 #[contractimpl(contracttrait)]

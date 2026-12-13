@@ -6,11 +6,11 @@
 //! royalty and the entry lifetimes.
 
 use quilltip_core::{QuillTipCore, QuillTipCoreClient};
-use quilltip_shared::{TTL_EXTEND_TO, TTL_THRESHOLD};
+use quilltip_shared::{DAY, TTL_EXTEND_TO, TTL_THRESHOLD};
 use soroban_sdk::{
     testutils::{
         storage::{Instance, Persistent},
-        Address as _, AuthorizedFunction, AuthorizedInvocation, EnvTestConfig, Events,
+        Address as _, AuthorizedFunction, AuthorizedInvocation, EnvTestConfig, Events, Ledger,
     },
     token::StellarAssetClient,
     vec, Address, BytesN, Env, Error, Event, IntoVal, String, Symbol,
@@ -573,6 +573,157 @@ fn only_the_admin_grants_and_revokes_attester() {
     assert_eq!(s.nft.token_of_article(&s.article), None);
 }
 
+#[test]
+fn the_administration_of_attester_cannot_be_delegated() {
+    let s = setup();
+    let role = attester_role(&s.e);
+    let pauser_role = Symbol::new(&s.e, crate::PAUSER_ROLE);
+    s.allow(
+        &s.admin,
+        "set_role_admin",
+        (role.clone(), pauser_role.clone()).into_val(&s.e),
+    );
+    assert_fails(
+        s.nft.try_set_role_admin(&role, &pauser_role),
+        AccessControlError::Unauthorized,
+    );
+    assert_eq!(s.nft.get_role_admin(&role), None);
+
+    // Other roles keep the OpenZeppelin rule: the admin sets their role admin.
+    let other = Symbol::new(&s.e, "reviewer");
+    s.allow(
+        &s.admin,
+        "set_role_admin",
+        (other.clone(), pauser_role.clone()).into_val(&s.e),
+    );
+    s.nft.set_role_admin(&other, &pauser_role);
+    assert_eq!(s.nft.get_role_admin(&other), Some(pauser_role));
+}
+
+#[test]
+fn a_role_admin_of_attester_set_under_the_deployed_code_is_inert_after_the_upgrade() {
+    let s = setup_in(
+        Env::new_with_config(EnvTestConfig {
+            capture_snapshot_at_drop: false,
+        }),
+        Some(V3_WASM),
+    );
+    let role = attester_role(&s.e);
+    let pauser_role = Symbol::new(&s.e, crate::PAUSER_ROLE);
+
+    // Under the deployed code the admin can hand `attester` to `pauser`, and
+    // the pauser then grants it.
+    s.allow(
+        &s.admin,
+        "set_role_admin",
+        (role.clone(), pauser_role.clone()).into_val(&s.e),
+    );
+    s.nft.set_role_admin(&role, &pauser_role);
+    let delegated = Address::generate(&s.e);
+    s.allow(
+        &s.pauser,
+        "grant_role",
+        (delegated.clone(), role.clone(), s.pauser.clone()).into_val(&s.e),
+    );
+    s.nft.grant_role(&delegated, &role, &s.pauser);
+    assert!(s.nft.has_role(&delegated, &role).is_some());
+
+    let hash = s.e.upload(QuillTipArticleNft);
+    s.allow(
+        &s.upgrader,
+        "upgrade",
+        (hash.clone(), s.upgrader.clone()).into_val(&s.e),
+    );
+    s.nft.upgrade(&hash, &s.upgrader);
+
+    // The stored role admin remains, and has no effect.
+    assert_eq!(s.nft.get_role_admin(&role), Some(pauser_role.clone()));
+    let next = Address::generate(&s.e);
+    s.allow(
+        &s.pauser,
+        "grant_role",
+        (next.clone(), role.clone(), s.pauser.clone()).into_val(&s.e),
+    );
+    assert_fails(
+        s.nft.try_grant_role(&next, &role, &s.pauser),
+        AccessControlError::Unauthorized,
+    );
+    s.allow(
+        &s.pauser,
+        "revoke_role",
+        (delegated.clone(), role.clone(), s.pauser.clone()).into_val(&s.e),
+    );
+    assert_fails(
+        s.nft.try_revoke_role(&delegated, &role, &s.pauser),
+        AccessControlError::Unauthorized,
+    );
+    assert!(s.nft.has_role(&next, &role).is_none());
+    assert!(s.nft.has_role(&delegated, &role).is_some());
+    // Nor can the admin set it again.
+    s.allow(
+        &s.admin,
+        "set_role_admin",
+        (role.clone(), pauser_role.clone()).into_val(&s.e),
+    );
+    assert_fails(
+        s.nft.try_set_role_admin(&role, &pauser_role),
+        AccessControlError::Unauthorized,
+    );
+
+    // The admin grants and revokes.
+    s.allow(
+        &s.admin,
+        "grant_role",
+        (next.clone(), role.clone(), s.admin.clone()).into_val(&s.e),
+    );
+    s.nft.grant_role(&next, &role, &s.admin);
+    assert!(s.nft.has_role(&next, &role).is_some());
+    s.allow(
+        &s.admin,
+        "revoke_role",
+        (delegated.clone(), role.clone(), s.admin.clone()).into_val(&s.e),
+    );
+    s.nft.revoke_role(&delegated, &role, &s.admin);
+    assert!(s.nft.has_role(&delegated, &role).is_none());
+}
+
+#[test]
+fn the_admin_must_sign_an_attester_grant_or_revoke() {
+    let s = setup();
+    let role = attester_role(&s.e);
+    let attester = s.grant_attester();
+    let next = Address::generate(&s.e);
+    s.no_auth();
+    assert_fails(s.nft.try_grant_role(&next, &role, &s.admin), auth_error());
+    assert_fails(
+        s.nft.try_revoke_role(&attester, &role, &s.admin),
+        auth_error(),
+    );
+    // Another address signs the admin's call.
+    s.allow(
+        &s.pauser,
+        "grant_role",
+        (next.clone(), role.clone(), s.admin.clone()).into_val(&s.e),
+    );
+    assert_fails(s.nft.try_grant_role(&next, &role, &s.admin), auth_error());
+    assert!(s.nft.has_role(&next, &role).is_none());
+    assert!(s.nft.has_role(&attester, &role).is_some());
+}
+
+#[test]
+fn an_attester_may_renounce_its_role() {
+    let s = setup();
+    let role = attester_role(&s.e);
+    let attester = s.grant_attester();
+    s.allow(
+        &attester,
+        "renounce_role",
+        (role.clone(), attester.clone()).into_val(&s.e),
+    );
+    s.nft.renounce_role(&role, &attester);
+    assert!(s.nft.has_role(&attester, &role).is_none());
+}
+
 // --------------------------------------------------------------- 9. upgrade
 
 /// Old state under the new code. The test registers the code deployed on
@@ -700,7 +851,23 @@ fn mint_eligible_events_carry_the_core_and_tab_totals() {
 fn mint_eligible_extends_every_entry_it_writes() {
     let s = setup();
     let attester = s.grant_attester();
-    let token_id = s.eligible(&attester, &s.article, THRESHOLD);
+    s.set_total(&s.article, THRESHOLD);
+    let instance_ttl = || {
+        s.e.as_contract(&s.nft.address, || s.e.storage().instance().get_ttl())
+    };
+    // Keep the stand-in Core live across the wait.
+    s.e.as_contract(&s.core.address, || {
+        s.e.storage().instance().extend_ttl(200 * DAY, 200 * DAY)
+    });
+    let start = s.e.ledger().sequence();
+    // A read renews the attester membership (90 days from the read).
+    s.e.ledger().set_sequence_number(start + 60 * DAY);
+    assert!(s.nft.has_role(&attester, &attester_role(&s.e)).is_some());
+    // 95 days after the grant the instance is below the renewal threshold.
+    s.e.ledger().set_sequence_number(start + 95 * DAY);
+    assert!(instance_ttl() < TTL_THRESHOLD);
+
+    let token_id = s.eligible(&attester, &s.article, 0);
     let persistent_ttl = |key: &dyn Fn() -> soroban_sdk::Val| -> u32 {
         s.e.as_contract(&s.nft.address, || {
             s.e.storage().persistent().get_ttl(&key())
@@ -716,9 +883,7 @@ fn mint_eligible_extends_every_entry_it_writes() {
     ] {
         assert_eq!(ttl, TTL_EXTEND_TO);
     }
-    let instance =
-        s.e.as_contract(&s.nft.address, || s.e.storage().instance().get_ttl());
-    assert!(instance >= TTL_THRESHOLD);
+    assert_eq!(instance_ttl(), TTL_EXTEND_TO);
 }
 
 #[test]

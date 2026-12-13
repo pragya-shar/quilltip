@@ -35,6 +35,10 @@
       ]
     ],
     [],
+    [],
+    [],
+    [],
+    [],
     [
       [
         "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARQG5",
@@ -54,7 +58,7 @@
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4"
                 },
                 {
-                  "i128": "500000000"
+                  "i128": "0"
                 }
               ]
             }
@@ -72,7 +76,7 @@
   ],
   "ledger": {
     "protocol_version": 28,
-    "sequence_number": 0,
+    "sequence_number": 1641600,
     "timestamp": 0,
     "network_id": "0000000000000000000000000000000000000000000000000000000000000000",
     "base_reserve": 0,
@@ -152,6 +156,24 @@
                       "val": {
                         "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM"
                       }
+                    },
+                    {
+                      "key": {
+                        "vec": [
+                          {
+                            "symbol": "Total"
+                          },
+                          {
+                            "bytes": "0101010101010101010101010101010101010101010101010101010101010101"
+                          },
+                          {
+                            "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4"
+                          }
+                        ]
+                      },
+                      "val": {
+                        "i128": "500000000"
+                      }
                     }
                   ]
                 }
@@ -160,7 +182,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 3456000
       },
       {
         "entry": {
@@ -187,7 +209,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 2073600
+        "live_until": 3715200
       },
       {
         "entry": {
@@ -311,7 +333,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 1555200
+        "live_until": 3196800
       },
       {
         "entry": {
@@ -338,7 +360,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 2073600
+        "live_until": 3715200
       },
       {
         "entry": {
@@ -365,7 +387,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 2073600
+        "live_until": 3715200
       },
       {
         "entry": {
@@ -605,7 +627,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 2073600
+        "live_until": 3715200
       },
       {
         "entry": {
@@ -649,7 +671,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 2073600
+        "live_until": 3715200
       },
       {
         "entry": {
@@ -782,7 +804,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 2073600
+        "live_until": 3715200
       },
       {
         "entry": {
@@ -805,7 +827,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 1645695
       },
       {
         "entry": {
@@ -825,7 +847,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 6311999
+        "live_until": 7953599
       },
       {
         "entry": {
@@ -839,7 +861,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 2073600
+        "live_until": 3715200
       },
       {
         "entry": {
@@ -853,7 +875,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 3456000
       },
       {
         "entry": {
@@ -881,7 +903,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 1645695
       }
     ]
   },
