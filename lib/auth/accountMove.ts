@@ -14,7 +14,9 @@
  * sign-in here answers, the page is shown again), the page is retired before
  * its connection sends anything more:
  * 1. its connection ends: nothing more is sent, and a token fetch under
- *    way answers none;
+ *    way answers none to it. From then on the page stores no session of
+ *    its account (lib/auth/retiredSessionWrites.ts): the auth library
+ *    stores a refresh's answer whatever the connection does;
  * 2. the provider takes a fresh client that never takes a token, so the page
  *    shows its signed-out state and its hooks keep working;
  * 3. the earlier client closes, with its queue and its connection: nothing
@@ -31,6 +33,7 @@ import type {
   AuthConfig,
   GatedConvexClient,
 } from '@/components/providers/AuthSessionProvider'
+import { refuseSessionWrites } from './retiredSessionWrites'
 import { tokenAccount, tokenSubject } from './tokenSubject'
 
 export { tokenAccount } from './tokenSubject'
@@ -94,6 +97,7 @@ function retire(gate: Gate, move: string, load = true): Promise<null> {
   let closed!: (none: null) => void
   gate.retiring = new Promise<null>((done) => (closed = done))
   gate.retired = true
+  refuseOwnSession(gate)
   // The connection ends now, before anything else of the page can act on
   // the change: an ended connection sends nothing, and its auth stops, so
   // no token fetch under way can resume it. The client itself closes once
@@ -115,9 +119,37 @@ function retire(gate: Gate, move: string, load = true): Promise<null> {
   return gate.retiring
 }
 
+let refusing = false
+
+/**
+ * From its retirement on, the page stores no session of its account, and
+ * none at all if it held none. Its own session, when stored still, is
+ * removed: only its own sign-out retires a page whose session is stored,
+ * and a refresh that outlived that sign-out's wait for the refresh lock
+ * may have stored it again. Any other session stored stays.
+ */
+function refuseOwnSession(gate: Gate) {
+  if (refusing || typeof Storage !== 'function') return
+  refusing = true
+  const own = tokenSubject(gate.handed)
+  refuseSessionWrites(Storage.prototype, gate.bound, own?.split('|')[1])
+  try {
+    if (own && storedSubject(gate) === own) {
+      window.localStorage.removeItem(tokenKey(gate))
+      window.localStorage.removeItem(refreshKey(gate))
+    }
+  } catch {
+    // No storage: nothing of this page's is stored.
+  }
+}
+
 /** The auth library's key for this client's session token. */
 const tokenKey = (gate: Pick<Gate, 'url'>) =>
   `__convexAuthJWT_${gate.url.replace(/[^a-zA-Z0-9]/g, '')}`
+
+/** The auth library's key for this client's refresh token. */
+const refreshKey = (gate: Pick<Gate, 'url'>) =>
+  `__convexAuthRefreshToken_${gate.url.replace(/[^a-zA-Z0-9]/g, '')}`
 
 /** The session token this browser stores for `gate`: '' when there is
  * none, undefined when storage cannot be read. */
