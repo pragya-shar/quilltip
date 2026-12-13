@@ -6,7 +6,6 @@
  */
 import { describe, expect, test } from 'vitest'
 import { api } from '../../convex/_generated/api'
-import { SUPPORTER_SCAN_LIMIT } from '../../convex/supporters'
 import {
   as,
   loopWorld,
@@ -65,11 +64,23 @@ describe('the supporter number', () => {
     expect(await numberOf(w, 0, a.requestId)).toBeNull()
     expect(await numberOf(w, 1, b.requestId)).toEqual({ number: 2 })
     expect(await numberOf(w, 2, c.requestId)).toEqual({ number: 3 })
-    // A new counted tip brings the same number back.
+    // A new counted tip brings the same number back, on that tip. The
+    // failed tip still has none: the answer is per receipt.
     const again = await tip(w, { reader: 0 })
     expect(await numberOf(w, 0, again.requestId)).toEqual({ number: 1 })
-    expect(await numberOf(w, 0, a.requestId)).toEqual({ number: 1 })
+    expect(await numberOf(w, 0, a.requestId)).toBeNull()
     expect(await numberOf(w, 2, c.requestId)).toEqual({ number: 3 })
+  })
+
+  test('a receipt that does not count has no number, while the reader’s counted one keeps it', async () => {
+    const w = await loopWorld(2)
+    const a = await tip(w, { reader: 0 })
+    const b = await tip(w, { reader: 0 })
+    const c = await tip(w, { reader: 1 })
+    await setStatus(w, b.receiptId, 'REJECTED')
+    expect(await numberOf(w, 0, b.requestId)).toBeNull()
+    expect(await numberOf(w, 0, a.requestId)).toEqual({ number: 1 })
+    expect(await numberOf(w, 1, c.requestId)).toEqual({ number: 2 })
   })
 
   test('a reader whose only tip later settles keeps the number', async () => {
@@ -130,11 +141,12 @@ describe('only the reader who owns the receipt gets a number', () => {
 })
 
 describe('the read is bounded', () => {
-  test(`answers at ${SUPPORTER_SCAN_LIMIT} tipper rows and gives null past them`, async () => {
+  // The bound is written as a number, so moving it fails this test.
+  test('answers at 2000 tipper rows and gives null past them', async () => {
     const w = await loopWorld(2)
     const articleId = w.articles[0]!
     await w.t.run(async (ctx) => {
-      for (let i = 0; i < SUPPORTER_SCAN_LIMIT - 1; i++)
+      for (let i = 0; i < 1999; i++)
         await ctx.db.insert('tipperMemberships', {
           scope: 'article',
           articleId,
@@ -144,9 +156,7 @@ describe('the read is bounded', () => {
         })
     })
     const a = await tip(w, { reader: 0 })
-    expect(await numberOf(w, 0, a.requestId)).toEqual({
-      number: SUPPORTER_SCAN_LIMIT,
-    })
+    expect(await numberOf(w, 0, a.requestId)).toEqual({ number: 2000 })
     const b = await tip(w, { reader: 1 })
     expect(await numberOf(w, 0, a.requestId)).toBeNull()
     expect(await numberOf(w, 1, b.requestId)).toBeNull()
