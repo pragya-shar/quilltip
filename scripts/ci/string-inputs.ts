@@ -122,6 +122,7 @@ export const STRING_INPUTS: readonly StringInput[] = [
     'scripts/integration/tab-settlement.test.ts',
     'scripts/integration/tab-ui-flow.test.ts',
     'scripts/integration/tips-v2.test.ts',
+    'scripts/integration/token-tab.test.ts',
   ].map((from) => ({
     from,
     constructs: 1,
@@ -154,7 +155,7 @@ export const STRING_INPUTS: readonly StringInput[] = [
   },
   {
     from: 'scripts/integration/summary.ts',
-    constructs: 1,
+    constructs: 3,
     why: 'reads the run output in RUNNER_TEMP, not a repository file',
   },
   {
