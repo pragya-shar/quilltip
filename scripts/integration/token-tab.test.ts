@@ -60,8 +60,11 @@ import { convexSettlementLedger } from '../../convex/tabSettler'
 import { Client as TabClient } from '../../lib/stellar/v2/bindings/tab'
 import { publicKeyOf, signEd25519 } from '../../lib/stellar/v2/tab/encoding'
 import { registryFor, type TokenEntry } from '../../lib/tokens/registry'
+import { readLiveTabCode } from '../contracts/deploy-token-tab'
+import type { DeployNetwork } from '../contracts/deploy-v2/network'
 import type { DeployState } from '../contracts/deploy-v2/state'
 import {
+  checkLiveTabCode,
   configCheck,
   constructorArgs,
   planTokenTab,
@@ -583,7 +586,8 @@ beforeAll(async () => {
     set: 'integration',
     network: 'LOCAL',
     passphrase: LOCAL_PASSPHRASE,
-    commit: 'local',
+    // The deploy tool takes only a full commit hash; here it only feeds the salt.
+    commit: '0'.repeat(40),
     keys: {
       admin: admin.publicKey(),
       pauser: admin.publicKey(),
@@ -598,8 +602,24 @@ beforeAll(async () => {
     uploads: { tab: { wasmHash, tx: null } },
     contracts: { tab: { id: xlmTab, salt: '', tx: null } },
   }
-  const plan = planTokenTab({ state, token: usdcEntry })
+  const plan = planTokenTab({
+    state,
+    token: usdcEntry,
+    wasmHash,
+    liveTab: xlmTab,
+  })
   expect(plan.first).toEqual({ contractId: xlmTab, tokenContract: nativeSac })
+  // As the deploy tool does before any deploy: the named code is what the live
+  // XLM balance contract runs, read from the network, and it lives long enough.
+  const network: DeployNetwork = {
+    network: 'LOCAL',
+    passphrase: LOCAL_PASSPHRASE,
+    rpcUrl: h.net.rpcUrl,
+    explorer: null,
+  }
+  expect(
+    checkLiveTabCode(plan, await readLiveTabCode(network, xlmTab))
+  ).toHaveLength(3)
   expect(
     tokenContractChecks(usdcEntry, {
       decimals: await h.invokeRaw(issued.sac, 'decimals', [], admin),
@@ -612,6 +632,11 @@ beforeAll(async () => {
     plan.salt,
     constructorArgs(plan)
   )
+  // The new contract's own instance runs that code, too.
+  expect(await readLiveTabCode(network, usdcTab)).toMatchObject({
+    ok: true,
+    wasmHash: plan.wasmHash,
+  })
   const config = (await usdcTabOf(admin).config()).result
   expect(
     configCheck(plan, {
