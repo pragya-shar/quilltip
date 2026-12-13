@@ -6,6 +6,17 @@
     display: grid;
     gap: var(--qt-space-3);
   }
+  .qt-receipt {
+    position: relative;
+  }
+  /* The last pixel the sheet scrolls to, inside its body's own padding. */
+  .qt-receipt__end {
+    position: absolute;
+    inset-block-end: calc(-1 * var(--qt-space-4));
+    inset-inline: 0;
+    block-size: 1px;
+    pointer-events: none;
+  }
   .qt-receipt__to {
     color: var(--qt-ink-2);
     overflow-wrap: anywhere;
@@ -54,6 +65,20 @@
         z-index: 1;
         display: grid;
         background: var(--qt-surface);
+        /* The body's padding under it, where the receipt would show again. */
+        box-shadow: 0 var(--qt-space-4) 0 var(--qt-surface);
+      }
+      /* The receipt goes on behind it: a line from edge to edge, unlike the
+       * lines between the facts, and the last fact fades into it. */
+      .qt-receipt__foot[data-more]::before {
+        content: '';
+        position: absolute;
+        inset-inline: calc(-1 * var(--qt-space-5));
+        inset-block-end: 100%;
+        block-size: var(--qt-space-10);
+        border-block-end: 1px solid var(--qt-line);
+        background: linear-gradient(to top, var(--qt-surface), transparent);
+        pointer-events: none;
       }
     }
   }
@@ -136,6 +161,7 @@
       gap: var(--qt-space-2);
       padding-block-start: var(--qt-space-2);
       background: var(--qt-surface);
+      box-shadow: 0 var(--qt-space-4) 0 var(--qt-surface);
     }
     .qt-receipt__actions .qt-button {
       flex: 1 1 8rem;

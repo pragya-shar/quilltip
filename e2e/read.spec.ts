@@ -855,6 +855,94 @@ test.describe('the receipt on a short screen', () => {
         }
     })
 
+  /** What the foot says of the receipt behind it, and where things are. */
+  const foot = (sheet: Locator) =>
+    sheet.locator('.qt-receipt__foot').evaluate((el) => {
+      const body = el.closest('.qt-modal__body')!
+      const line = getComputedStyle(el, '::before')
+      return {
+        hint: line.content !== 'none' && parseFloat(line.height) > 24,
+        sideways: body.scrollWidth - body.clientWidth,
+      }
+    })
+  const scrollTo = (sheet: Locator, end: boolean) =>
+    sheet.locator('.qt-modal__body').evaluate((body, end) => {
+      body.scrollTop = end ? body.scrollHeight : 0
+    }, end)
+
+  for (const line of [false, true])
+    test(`the foot shows that the receipt goes on, until its end (${line ? 'line' : 'article'} tip)`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 621 })
+      const sheet = await shortReceipt(
+        page,
+        '&writer=longest&supporter=1',
+        line
+      )
+      await expect(sheet.getByText(/first supporter/)).toBeVisible()
+      await expect.poll(() => foot(sheet)).toEqual({ hint: true, sideways: 0 })
+      // It takes no room: without it everything is where it was.
+      const places = () =>
+        sheet.evaluate((el) =>
+          [...el.querySelectorAll('a, button, p, dl > div')].map((each) => {
+            const { x, y, width, height } = each.getBoundingClientRect()
+            return [x, y, width, height]
+          })
+        )
+      const shown = await places()
+      const mark = (on: boolean) =>
+        sheet
+          .locator('.qt-receipt__foot')
+          .evaluate((el, on) => el.toggleAttribute('data-more', on), on)
+      await mark(false)
+      expect((await foot(sheet)).hint).toBe(false)
+      expect(await places()).toEqual(shown)
+      await mark(true)
+
+      await scrollTo(sheet, true)
+      await expect.poll(() => foot(sheet)).toEqual({ hint: false, sideways: 0 })
+      const note = (await sheet
+        .getByText(/Quilltip runs on Stellar testnet/)
+        .boundingBox())!
+      const next = (await sheet.locator('.qt-receipt__next').boundingBox())!
+      expect(note.y + note.height).toBeLessThanOrEqual(next.y + 0.5)
+      await scrollTo(sheet, false)
+      await expect.poll(async () => (await foot(sheet)).hint).toBe(true)
+    })
+
+  for (const size of [
+    { width: 375, height: 667 },
+    { width: 390, height: 844 },
+  ])
+    test(`a receipt that fits has no such hint at ${size.width} by ${size.height}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(size)
+      const sheet = await shortReceipt(page, '&writer=longest&supporter=1')
+      // Long enough for the observer to have answered.
+      await page.waitForTimeout(300)
+      expect(await foot(sheet)).toEqual({ hint: false, sideways: 0 })
+    })
+
+  test('a long tipped line does not show again under the buttons', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 621 })
+    const sheet = await shortReceipt(page, '&supporter=12', true)
+    const buttons = (await sheet.locator('.qt-receipt__actions').boundingBox())!
+    const top = Math.ceil(buttons.y + buttons.height)
+    const under = () =>
+      page.screenshot({
+        clip: { x: 0, y: top, width: 320, height: 621 - top },
+      })
+    const bare = await under()
+    await sheet.locator('.qt-receipt__line p').evaluate((el) => {
+      el.append(' A line as long as a paragraph can be.'.repeat(24))
+    })
+    expect((await under()).equals(bare)).toBe(true)
+  })
+
   test('the pinned actions are read and reached after the receipt', async ({
     page,
     browserName,

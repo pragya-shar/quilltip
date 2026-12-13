@@ -1,5 +1,6 @@
 'use client'
 
+import { useRef } from 'react'
 import './receipt.css'
 import { Button } from '@/system/components/Button'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
@@ -15,6 +16,7 @@ import { supporterWords } from '@/lib/payments/supporter'
 import type { ReceiptProps } from '../receipt'
 import { FollowWriter } from './FollowWriter'
 import { ReceiptShare } from './ReceiptShare'
+import { useMoreBelow } from './useMoreBelow'
 
 export { ReceiptShare } from './ReceiptShare'
 
@@ -34,6 +36,8 @@ export default function Receipt({
   const writerCents = writerShareCents(cents)
   const quilltipCents = roundCents(cents - writerCents)
   const supporter = useSupporterNumber(props.requestId)
+  const end = useRef<HTMLSpanElement>(null)
+  const more = useMoreBelow(end)
   const {
     id: writerId,
     name: writerName,
@@ -78,8 +82,9 @@ export default function Receipt({
         </div>
       </dl>
       <TestnetNote />
-      {/* Kept together so a short screen can hold both at the bottom. */}
-      <div className="qt-receipt__foot">
+      {/* Pinned together at the bottom; `data-more` while the receipt goes on
+          behind them, so its last line, the testnet one, is not missed. */}
+      <div className="qt-receipt__foot" data-more={more || undefined}>
         {/* Next steps after the tip: quiet actions, one row that wraps.
             Follow leads: a reader who just tipped is readiest for it. Leaving
             closes the receipt first, so nothing stays open over the next
@@ -104,6 +109,7 @@ export default function Receipt({
           </Button>
         </div>
       </div>
+      <span className="qt-receipt__end" ref={end} aria-hidden="true" />
     </div>
   )
 }
