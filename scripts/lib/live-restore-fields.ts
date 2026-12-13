@@ -258,11 +258,13 @@ const scanScript = fileURLToPath(
   new URL('./live-restore-scan.py', import.meta.url)
 )
 const scanTimeoutMs = 10 * 60 * 1000
+const maxDocumentRows = 2_000_000
 
 /** The helper sends records over a private descriptor with stdout and stderr closed. */
 export async function inspectRestoreFields(
   file: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  maxRows = maxDocumentRows
 ): Promise<RestoreCounts> {
   const tables = new Set(['users', ...Object.keys(COPY_FIELDS)])
   const python = systemBinary('python3')
@@ -270,11 +272,15 @@ export async function inspectRestoreFields(
   await checkOperatorInterrupt(signal)
 
   try {
-    const child = spawn(python, ['-I', '-S', scanScript, file, ...tables], {
-      cwd: '/',
-      env: { LC_ALL: 'C', NODE_ENV: 'production' },
-      stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
-    })
+    const child = spawn(
+      python,
+      ['-I', '-S', scanScript, file, String(maxRows), ...tables],
+      {
+        cwd: '/',
+        env: { LC_ALL: 'C', NODE_ENV: 'production' },
+        stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
+      }
+    )
     const finished = new Promise<number | null>((resolve) => {
       child.once('error', () => resolve(null))
       child.once('close', resolve)

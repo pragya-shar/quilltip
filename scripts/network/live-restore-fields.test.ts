@@ -1,3 +1,4 @@
+import { spawn } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -10,6 +11,11 @@ import {
 } from '../lib/live-restore-fields'
 import { restoreArchiveDigest } from '../lib/live-window'
 import { identityMembers, writeRestoreFixture } from './live-restore-fixtures'
+
+vi.mock('child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('child_process')>()
+  return { ...actual, spawn: vi.fn(actual.spawn) }
+})
 
 const dirs: string[] = []
 function fixture(layout: Parameters<typeof writeRestoreFixture>[1]) {
@@ -304,11 +310,22 @@ describe('restore archive coverage and shape', () => {
     })
   })
 
-  it('refuses too many short document rows', { timeout: 30_000 }, async () => {
-    const file = fixture({ members: identityMembers, rowCount: 2_000_001 })
-    await expect(inspectRestoreFields(file)).rejects.toMatchObject({
+  it('refuses one document row over the row bound', async () => {
+    const file = fixture({ members: identityMembers, rowCount: 3 })
+    await expect(inspectRestoreFields(file, undefined, 3)).resolves.toEqual({})
+    await expect(
+      inspectRestoreFields(file, undefined, 2)
+    ).rejects.toMatchObject({
       refusals: [{ code: 'LIVE_WINDOW_RESTORE' }],
     })
+  })
+
+  it('gives the scan a bound of two million document rows', async () => {
+    vi.mocked(spawn).mockClear()
+    await inspectRestoreFields(fixture({ members: identityMembers }))
+    expect(spawn).toHaveBeenCalledOnce()
+    // The same argument that the row bound above is read from.
+    expect(vi.mocked(spawn).mock.calls[0]![1][4]).toBe('2000000')
   })
 
   it('ends a scan at its wall-clock bound', async () => {
