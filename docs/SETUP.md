@@ -406,21 +406,31 @@ Its Convex variables:
   was already sent can still land for up to 60 seconds.
 - `NFT_MINTER_SECRET`: the Stellar secret of the account that holds the NFT
   contract's `attester` role. Read only after the switch, the testnet guard and
-  the contract IDs pass. It must not be the settler account: a run compares it
-  with the account of `TAB_SETTLER_SECRET` and with the Tab's settler list, and
-  refuses. Its balance is the cap on mint fees. Never committed.
+  the contract IDs pass. It must have no other signing role: a run compares it
+  with the Tab's settler and acceptor lists and with `TAB_SETTLER_SECRET`,
+  `TAB_ACCEPTOR_SECRET`, `SPONSOR_SECRET`, `SPONSOR_PUBLIC_KEY`,
+  `PRACTICE_TREASURY_SECRET` and `PRACTICE_TREASURY_PUBLIC_KEY`, and refuses. A
+  value there that is no key stops the run too. Its balance is the cap on mint
+  fees. Never committed.
+
+Change `CHAIN_EPOCH`, a contract ID or the minter key only with the switch off,
+and after every stored envelope is final or past its time bound (60 seconds). A
+new Tab contract needs a new `CHAIN_EPOCH`.
 
 Log codes: `NFT_MINTER_LOW` (under 1.5 XLM: nothing is signed, tried again
-every 10 minutes), `NFT_MINTER_IS_SETTLER`, `NFT_AUTO_MINT_TOKEN_MISMATCH` (the
+every 10 minutes), `NFT_MINTER_KEY_SHARED`, `NFT_AUTO_MINT_TOKEN_MISMATCH` (the
 Tab holds another token than the threshold counts; no article is checked),
 `NFT_AUTO_MINT_TRANSACTION_FAILED` with the hash (a ledger shows the mint as
 failed; the article is checked again after 10 minutes),
-`NFT_AUTO_MINT_CHECK_FAILED` (one article could not be summed; the others go on)
-and `NFT_AUTO_MINT_HELD` with a `reason`. `NFT_MINTER_IS_SETTLER` and
+`NFT_AUTO_MINT_CHECK_FAILED` (one article could not be summed; the others go on),
+`NFT_AUTO_MINT_EVENT_MISSING` (a mint is on chain and its event has not arrived
+after one hour; written once, and nothing is signed again; look at the indexer)
+and `NFT_AUTO_MINT_HELD` with a `reason`. `NFT_MINTER_KEY_SHARED` and
 `NFT_AUTO_MINT_TOKEN_MISMATCH` are written once when the problem begins, not on
 each run. The reasons `restore_required` and
 `fee_ceiling` are tried again every 10 minutes. `attester_missing`,
-`wrong_token`, `invalid_tab_total`, `attempts_exhausted`, `unconfirmed` and
+`wrong_token`, `invalid_tab_total`, `attempts_exhausted` (three authorized
+envelopes and no mint), `unconfirmed` and
 `sum_bound` stay until an operator looks; an indexed mint closes any of them.
 
 ## Checks and browser tests

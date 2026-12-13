@@ -119,25 +119,25 @@ the end of that window. The reader's reserved amount is released.
   ([section 7.4](07-security-and-recovery.md#74-failure-recovery)).
 - Amounts are decimal strings of base units.
 
-| Table                 | Key fields                                                                                                                                                                                                                                                                                                                                              | Indexes                                                                                               |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `chainConfig`         | `coreContractId`, `tabContractId`, `nftContractId`, `tokenContractId`, `minTip`, `feeBps`, `nftThreshold`, `paused` (per contract), `refreshedAt`                                                                                                                                                                                                       | `by_network`                                                                                          |
-| `chainArticles`       | `articleId`, `articleKey` (hex `article_id`, fixed at prepare; never recomputed from the current author), `authorAddress`, `pendingAuthor?`, `contentHash`, `arweaveId?`, `contentVersion`, `splits`, `totals` (per token, from `Tipped.total_after`), `status` (`PREPARED` \| `SUBMITTED` \| `REGISTERED` \| `FAILED`), `registeredLedger?`, `txHash?` | `by_article`, `by_article_key`, `by_author_address`                                                   |
-| `chainSubmissions`    | `kind`, `userId?`, `contractId`, `requestId`, `clientRefs`, `txHash?`, `maxTime`, `status`, `attempts`, `lastError?`, `related` (ids)                                                                                                                                                                                                                   | `by_request`, `by_tx`, `by_status_updated`                                                            |
-| `chainEvents`         | `eventId` (RPC id), `contractId`, `ledger`, `ledgerCloseTime`, `txHash`, `type`, `topics`, `data` (decoded JSON), `handled` (`pending` \| `done` \| `orphan` \| `error`)                                                                                                                                                                                | `by_event_id` (unique by use), `by_type_ledger`, `by_tx`, `by_handled`                                |
-| `chainCursor`         | `cursor`, `lastLedger`, `lastLedgerCloseTime`, `latestLedger`, `oldestLedger`, `lagLedgers`, `status` (`OK` \| `LAGGING` \| `BEHIND_RETENTION`), `updatedAt`                                                                                                                                                                                            | `by_network`                                                                                          |
-| `chainLeases`         | `name`, `holder`, `expiresAt`                                                                                                                                                                                                                                                                                                                           | `by_name`                                                                                             |
-| `tabAccounts`         | `userId`, `readerAddress`, `tabContractId`, `status` (`OPEN` \| `CLOSING` \| `CLOSED`), `confirmedBalance`, `outstanding`, `settledUnindexed?`, `settledUnindexedSince?`, `balanceLedger?`, `reconcileRequired?`, `acceptedToday`, `withdrawUnlockLedger?`                                                                                              | `by_user`, `by_reader`, `by_unindexed_since`, `by_reconcile_required`                                 |
-| `tabSessionKeys`      | `tabAccountId`, `keyId`, `publicKey`, `validUntilLedger`, `spendLimit`, `spentOnChain`, `revoked`, `extractable`                                                                                                                                                                                                                                        | `by_account_key`                                                                                      |
-| `tabReceipts`         | `tabAccountId`, `keyId`, `writerAddress`, `authorId`, `articleId`, `highlightId?`, `seq`, `amount`, `cumulativeAfter`, `clientRef`, `contentHash`, `leafHash`, `tipRowId`, `status`, `settlementId?`                                                                                                                                                    | `by_pair_seq` (`tabAccountId`, `keyId`, `writerAddress`, `seq`), `by_status_created`, `by_client_ref` |
-| `tabVouchers`         | `tabAccountId`, `keyId`, `writerAddress`, `cumulative`, `receiptsRoot`, `leafHashes` (at most 256), `signature`, `acceptance`, `seq`, `paidOnChain`, `indexedPaid?`, `paidLedger?`, `oldestUnsettledAt?`                                                                                                                                                | `by_pair`, `by_writer`, `by_due` (`paidOnChain < cumulative`, `oldestUnsettledAt`)                    |
-| `tabSettlements`      | `submissionId`, `txHash?`, `voucherIds`, `gross`, `fee`, `ledger?`, `status`                                                                                                                                                                                                                                                                            | `by_status`                                                                                           |
-| `tabBalanceDebits`    | `tabAccountId`, `eventId`, `gross`: one row per applied `TabSettled` debit until an absolute balance covers it                                                                                                                                                                                                                                          | `by_account_event`                                                                                    |
-| `tabReserveReleases`  | `tabAccountId`, `source` (`balance_event` \| `reconcile`), `ledger`, `pairs`, balance, reserve and spendable before and after                                                                                                                                                                                                                           | `by_account`                                                                                          |
-| `tabClaims`           | `chainEpoch`, `eventId`, `txHash`, `ledger`, `recipient`, `userId`, `token`, `amount`, `source` (`applied` \| `seeded`): one row per applied `Claimed` event                                                                                                                                                                                            | `by_epoch_event`, `by_user_token`                                                                     |
-| `nftAutoMints`        | `articleKey`, `articleId`, `nftContractId`, `token`, `coreTotal`, `tabTotal`, `threshold`, `state`, `heldReason?`, `retryAt`, `source?`, `sequenceOpen`, `dispatched`, `envelopeXdr?`, `txHash?`, `maxTime?`, `firstPossibleLedger?`, `tabTotalSent?`, `attempts`, `checkDue`, `checkedAt`: one row per article and chain epoch                         | `by_article`, `by_article_id`, `by_state_retry`, `by_state_checked`, `by_check_due`, `by_source_open` |
-| `nftAutoMintRuns`     | `tab` and `core` (each `head` and `sweep`: the two read positions of a feed), `countFrom?`, `problem?` (the settings problem last logged): one row per chain epoch                                                                                                                                                                                      | `by_chain`                                                                                            |
-| `tabClaimCorrections` | `userId`, `token`, `before`, `after`, `claims`, `note?`                                                                                                                                                                                                                                                                                                 | `by_user`                                                                                             |
+| Table                 | Key fields                                                                                                                                                                                                                                                                                                                                                       | Indexes                                                                                               |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `chainConfig`         | `coreContractId`, `tabContractId`, `nftContractId`, `tokenContractId`, `minTip`, `feeBps`, `nftThreshold`, `paused` (per contract), `refreshedAt`                                                                                                                                                                                                                | `by_network`                                                                                          |
+| `chainArticles`       | `articleId`, `articleKey` (hex `article_id`, fixed at prepare; never recomputed from the current author), `authorAddress`, `pendingAuthor?`, `contentHash`, `arweaveId?`, `contentVersion`, `splits`, `totals` (per token, from `Tipped.total_after`), `status` (`PREPARED` \| `SUBMITTED` \| `REGISTERED` \| `FAILED`), `registeredLedger?`, `txHash?`          | `by_article`, `by_article_key`, `by_author_address`                                                   |
+| `chainSubmissions`    | `kind`, `userId?`, `contractId`, `requestId`, `clientRefs`, `txHash?`, `maxTime`, `status`, `attempts`, `lastError?`, `related` (ids)                                                                                                                                                                                                                            | `by_request`, `by_tx`, `by_status_updated`                                                            |
+| `chainEvents`         | `eventId` (RPC id), `contractId`, `ledger`, `ledgerCloseTime`, `txHash`, `type`, `topics`, `data` (decoded JSON), `handled` (`pending` \| `done` \| `orphan` \| `error`)                                                                                                                                                                                         | `by_event_id` (unique by use), `by_type_ledger`, `by_tx`, `by_handled`                                |
+| `chainCursor`         | `cursor`, `lastLedger`, `lastLedgerCloseTime`, `latestLedger`, `oldestLedger`, `lagLedgers`, `status` (`OK` \| `LAGGING` \| `BEHIND_RETENTION`), `updatedAt`                                                                                                                                                                                                     | `by_network`                                                                                          |
+| `chainLeases`         | `name`, `holder`, `expiresAt`                                                                                                                                                                                                                                                                                                                                    | `by_name`                                                                                             |
+| `tabAccounts`         | `userId`, `readerAddress`, `tabContractId`, `status` (`OPEN` \| `CLOSING` \| `CLOSED`), `confirmedBalance`, `outstanding`, `settledUnindexed?`, `settledUnindexedSince?`, `balanceLedger?`, `reconcileRequired?`, `acceptedToday`, `withdrawUnlockLedger?`                                                                                                       | `by_user`, `by_reader`, `by_unindexed_since`, `by_reconcile_required`                                 |
+| `tabSessionKeys`      | `tabAccountId`, `keyId`, `publicKey`, `validUntilLedger`, `spendLimit`, `spentOnChain`, `revoked`, `extractable`                                                                                                                                                                                                                                                 | `by_account_key`                                                                                      |
+| `tabReceipts`         | `tabAccountId`, `keyId`, `writerAddress`, `authorId`, `articleId`, `highlightId?`, `seq`, `amount`, `cumulativeAfter`, `clientRef`, `contentHash`, `leafHash`, `tipRowId`, `status`, `settlementId?`                                                                                                                                                             | `by_pair_seq` (`tabAccountId`, `keyId`, `writerAddress`, `seq`), `by_status_created`, `by_client_ref` |
+| `tabVouchers`         | `tabAccountId`, `keyId`, `writerAddress`, `cumulative`, `receiptsRoot`, `leafHashes` (at most 256), `signature`, `acceptance`, `seq`, `paidOnChain`, `indexedPaid?`, `paidLedger?`, `oldestUnsettledAt?`                                                                                                                                                         | `by_pair`, `by_writer`, `by_due` (`paidOnChain < cumulative`, `oldestUnsettledAt`)                    |
+| `tabSettlements`      | `submissionId`, `txHash?`, `voucherIds`, `gross`, `fee`, `ledger?`, `status`                                                                                                                                                                                                                                                                                     | `by_status`                                                                                           |
+| `tabBalanceDebits`    | `tabAccountId`, `eventId`, `gross`: one row per applied `TabSettled` debit until an absolute balance covers it                                                                                                                                                                                                                                                   | `by_account_event`                                                                                    |
+| `tabReserveReleases`  | `tabAccountId`, `source` (`balance_event` \| `reconcile`), `ledger`, `pairs`, balance, reserve and spendable before and after                                                                                                                                                                                                                                    | `by_account`                                                                                          |
+| `tabClaims`           | `chainEpoch`, `eventId`, `txHash`, `ledger`, `recipient`, `userId`, `token`, `amount`, `source` (`applied` \| `seeded`): one row per applied `Claimed` event                                                                                                                                                                                                     | `by_epoch_event`, `by_user_token`                                                                     |
+| `nftAutoMints`        | `articleKey`, `articleId`, `nftContractId`, `tabContractId`, `token`, `coreTotal`, `tabTotal`, `threshold`, `state`, `heldReason?`, `retryAt`, `failedUntil?`, `source?`, `sequenceOpen`, `dispatched`, `envelopeXdr?`, `txHash?`, `maxTime?`, `firstPossibleLedger?`, `tabTotalSent?`, `attempts`, `checkDue`, `checkedAt`: one row per article and chain epoch | `by_article`, `by_article_id`, `by_state_retry`, `by_state_checked`, `by_check_due`, `by_open`        |
+| `nftAutoMintRuns`     | `tab` (`head` and `sweep`: the two read positions of the settled receipts), `core` (the read position of the `tipped` events), `articles` (the place in the cycle of registered articles), `countFrom?`, `problem?` (the settings problem last logged): one row per chain epoch                                                                                  | `by_chain`                                                                                            |
+| `tabClaimCorrections` | `userId`, `token`, `before`, `after`, `claims`, `note?`                                                                                                                                                                                                                                                                                                          | `by_user`                                                                                             |
 
 **Changed tables:**
 
@@ -223,8 +223,11 @@ New modules:
   1. `NFT_AUTO_MINT_ENABLED`. Anything but the exact text `true` ends the run
      here, and no other setting is read.
   2. The testnet guard and the contract IDs.
-  3. `NFT_MINTER_SECRET`, and `TAB_SETTLER_SECRET` only to compare the two
-     addresses in memory.
+  3. `NFT_MINTER_SECRET`, and every other signing key of the deployment only to
+     compare the public keys in memory: `TAB_SETTLER_SECRET`,
+     `TAB_ACCEPTOR_SECRET`, `SPONSOR_SECRET`, `SPONSOR_PUBLIC_KEY`,
+     `PRACTICE_TREASURY_SECRET` and `PRACTICE_TREASURY_PUBLIC_KEY`. The run stops
+     when one of them has the minter's key, or a value that is no key.
 
 ### Automatic collectible
 
@@ -238,13 +241,19 @@ total that it reads itself.
    settles in full. The account decides the contract, so a receipt on another
    balance contract is never added. A run checks that the Tab's token is the
    threshold token; if not, it checks no article.
-2. **Finding articles.** Two read-only feeds: settled receipts by `updatedAt`,
-   and stored `tipped` events by ledger. Both start at the first row, and each
-   one is read twice, at most 200 rows a run each time. The first read takes
-   the newest rows. The second one stays 15 minutes behind the clock, so a row
-   that was committed behind the first read is still found. A run also checks
-   the 20 `counting` articles checked longest ago. No tip, settlement or
-   withdrawal path calls the worker.
+2. **Finding articles.** Three read-only feeds, at most 200 rows a page:
+   - Settled receipts by `updatedAt`, read twice from the first row on. The
+     first read takes the newest rows. The second one stays 15 minutes behind
+     the clock, so a row that was committed behind the first read is still found.
+   - Stored `tipped` events by ledger, so that a direct tip is found at once.
+   - The rows of `chainArticles` in a cycle, 200 a run. A registered article
+     whose Core total no check has counted yet is checked. That total is right in
+     any order of the events, so an article is found however late its tips were
+     stored. A whole cycle takes one minute for every 200 rows.
+
+   A run also checks the 20 `counting` articles checked longest ago. No tip,
+   settlement or withdrawal path calls the worker.
+
 3. **The sum** stops at the threshold, and at 2,000 receipts or 8 MiB. An
    article that is still short then is held (`sum_bound`). The attested total
    can be lower than what settled, never higher. Each article is checked in its
@@ -256,26 +265,41 @@ total that it reads itself.
 4. **The mint.**
    1. Simulate. The ledger sequence and its close time come from one
       `getLatestLedger` answer. Without a close time the run stops.
-   2. Read the switch, the lease, the settler list, the pause and the article
-      again, and sign at once.
-   3. Store the envelope with its hash and totals, and authorize the send.
-   4. Read the switch and the lease again, and send.
+   2. Read again: the switch, the lease, the other signing keys and the Tab's
+      cached roles, the contracts, the pause and the article. The job stores the
+      Tab contract its sum was read from. With another one configured, the
+      article goes back to the count. Then sign at once, but only with more than
+      5 seconds left until the envelope's time bound. When RPC is too far behind
+      for that, nothing is signed and the next run tries again.
+   3. Store the envelope with its hash and totals, and authorize the send. The
+      same 5 seconds must be left, by the ledger's clock and by this one.
+   4. Read all of step 2 again, and send.
 
    Nothing is written from the reply to the send: the next run looks the hash
-   up. Before its time bound the same envelope is sent again. One envelope is
-   open at a time.
+   up. Before its time bound the same envelope is sent again. One stored
+   envelope is open at a time, also across a change of the chain epoch, the
+   contracts or the minter key. Until it is final or past its time bound, no
+   other one is signed.
 
-5. **Another envelope** is signed in three cases, at most three envelopes for
-   one article, so its fees stay below three times the fee ceiling:
+5. **Another envelope** is signed in three cases. At most three envelopes are
+   authorized for one article, so its fees stay below three times the fee
+   ceiling. An envelope that was never authorized cannot be sent and does not
+   count, and neither does a signature that was not stored.
    - The last one is proved absent after its time bound.
    - The last one was never authorized, and its time bound has passed.
    - A ledger shows the last one as failed, which is final. The article then
-     waits 10 minutes and goes through the whole check again.
+     waits 10 minutes, whatever happens to it in between, and goes through the
+     whole check again.
 6. **The last stop.** Removing the switch stops a run up to the read before the
-   send. An envelope that was already sent can still land within its time
+   send: from then on no envelope is stored and none is sent. An envelope that
+   was already sent can still land within its time
    bound, 60 seconds after the ledger it was signed at.
 7. **The end.** The indexed `ArticleNftMinted` event closes the job, whoever
-   minted, with or without the switch.
+   minted, with or without the switch. A `confirmed` job whose event has not
+   arrived after one hour is logged once. Nothing is signed for it again.
+8. **Changing the set.** The chain epoch, the contracts and the minter key
+   change only with the switch off, and after every stored envelope is final or
+   past its time bound. A new Tab contract needs a new chain epoch.
 
 | State                             | Meaning                                                                           |
 | --------------------------------- | --------------------------------------------------------------------------------- |
