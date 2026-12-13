@@ -8,7 +8,7 @@ import type { Doc } from '../../_generated/dataModel'
 import type { NftAutoMintHeldReason } from '../../schema/nftAutoMints'
 import { readChainEnv, type ChainEnv } from './env'
 import { bytesToHex } from './ids'
-import { acceptorKeyOf } from './tabReadiness'
+import { acceptorKeyOf, settlerAddressOf } from './tabReadiness'
 
 type EnvLike = Record<string, string | undefined>
 
@@ -42,6 +42,15 @@ export function autoMintConfig(
     enabled: true,
     chain: { ...chain, coreContractId, tabContractId, nftContractId },
   }
+}
+
+/**
+ * Whether `NFT_MINTER_SECRET`, as it is now, is the secret of `address`. A key
+ * that a run still holds in memory is no setting.
+ */
+export function isMinter(address: string, env: EnvLike = process.env): boolean {
+  const minter = settlerAddressOf(env.NFT_MINTER_SECRET)
+  return minter.status === 'ok' && minter.value === address
 }
 
 /** Every setting that names a key this deployment signs with, but the minter. */
@@ -104,7 +113,7 @@ export const MINT_INCLUSION_FEE = '10000'
 export const MINT_ENVELOPE_SECONDS = 60
 /**
  * A ledger's worth of time for authorization and submission. With less time
- * left until its time bound, an envelope is neither signed nor authorized.
+ * left until its time bound, an envelope is neither signed, stored nor sent.
  */
 export const MINT_SEND_MARGIN_SECONDS = 5
 /**

@@ -58,7 +58,10 @@ type WorkerDeps = {
     change: NftAutoMintChange
   ): Promise<NftAutoMint | null>
   /** Whether the authorized envelope may still be sent, read again. */
-  maySend(jobId: NftAutoMint['_id']): Promise<boolean>
+  maySend(
+    jobId: NftAutoMint['_id'],
+    envelope: { txHash: string; ledgerCloseTime: number }
+  ): Promise<boolean>
 }
 
 export type MintWorker = {
@@ -143,23 +146,35 @@ export function mintWorker(deps: WorkerDeps): MintWorker {
       .build()
   }
 
-  /** Sends the stored envelope, after the store authorized it. */
+  /** The hash (hex) of an envelope, from its own bytes. */
+  function hashOf(envelope: { hash(): Uint8Array }): string {
+    return Buffer.from(envelope.hash()).toString('hex')
+  }
+
+  /**
+   * Sends the stored envelope, for the first time or again. The store answers
+   * twice, each time with the clock of RPC as it is then: it authorizes the
+   * envelope, and it says right before the send whether that still holds. It
+   * compares the hash of these bytes with the stored one.
+   */
   async function send(job: NftAutoMint): Promise<void> {
-    if (!job.envelopeXdr || !job.txHash) return
+    const { envelopeXdr } = job
+    if (!envelopeXdr) return
+    const txHash = hashOf(TransactionBuilder.fromXDR(envelopeXdr, passphrase))
     const ledger = await latestLedger()
     if (!ledger) return
     const authorized = await advance(job._id, {
       kind: 'authorize',
+      txHash,
       ledgerCloseTime: ledger.closeTime,
     })
     if (!authorized?.dispatched) return
-    if (!(await maySend(job._id))) return
+    const last = await latestLedger()
+    if (!last) return
+    const envelope = { txHash, ledgerCloseTime: last.closeTime }
+    if (!(await maySend(job._id, envelope))) return
     await submitter
-      .send({
-        reference: job.txHash,
-        txHash: job.txHash,
-        envelopeXdr: job.envelopeXdr,
-      })
+      .send({ reference: txHash, txHash, envelopeXdr })
       .catch(() => undefined)
   }
 
@@ -234,6 +249,10 @@ export function mintWorker(deps: WorkerDeps): MintWorker {
     const ledger = await latestLedger()
     if (!ledger) return 'stop'
     const maxTime = ledger.closeTime + MINT_ENVELOPE_SECONDS
+    // So little time that no envelope bound to this ledger could be sent.
+    const late = () => maxTime - Date.now() / 1000 <= MINT_SEND_MARGIN_SECONDS
+    // RPC is behind, for every job alike. A later run tries again.
+    if (late()) return 'stop'
     let envelope: Transaction
     try {
       envelope = rpc
@@ -250,20 +269,26 @@ export function mintWorker(deps: WorkerDeps): MintWorker {
     if (BigInt(envelope.fee) > MINT_ENVELOPE_CEILING) {
       return step({ kind: 'hold', reason: 'fee_ceiling' })
     }
-    // The calls above take time. The switch, the lease, the other signing keys,
-    // the contracts, the pause and the article are read again, and nothing waits
-    // between this answer and the signature.
-    if (!(await advance(job._id, { kind: 'validate' }))) return 'next'
-    // RPC is behind, or the steps since its answer took long: an envelope bound
-    // to that ledger could not be sent in time. A later run tries again.
-    if (maxTime - Date.now() / 1000 <= MINT_SEND_MARGIN_SECONDS) return 'stop'
+    // The calls above take time. The store reads every condition of the envelope
+    // again, and nothing waits between its answer and the signature.
+    const before = await latestLedger()
+    if (!before) return 'stop'
+    const mayGoOn = await advance(job._id, {
+      kind: 'validate',
+      envelope: { maxTime, ledgerCloseTime: before.closeTime },
+    })
+    if (!mayGoOn) return 'next'
+    if (late()) return 'stop'
     envelope.sign(keypair)
+    const after = await latestLedger()
+    if (!after) return 'stop'
     const saved = await advance(job._id, {
       kind: 'prepare',
       envelopeXdr: envelope.toXDR(),
-      txHash: Buffer.from(envelope.hash()).toString('hex'),
+      txHash: hashOf(envelope),
       firstPossibleLedger: ledger.sequence + 1,
       maxTime,
+      ledgerCloseTime: after.closeTime,
       tabTotalSent: job.tabTotal,
     })
     if (!saved) return 'next'

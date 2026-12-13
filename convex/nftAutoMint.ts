@@ -5,10 +5,10 @@
  *
  * Order of checks: `NFT_AUTO_MINT_ENABLED` is exactly `true`, then the testnet
  * guard and the contract IDs (`autoMintConfig`), and only then is
- * `NFT_MINTER_SECRET` read. The store compares the minter with every other
- * signing key of the deployment, when the run begins and before each signature
- * and send. With the switch absent the run returns before any other setting,
- * lease, read, write or RPC call.
+ * `NFT_MINTER_SECRET` read. The store reads all of them again before each
+ * signature, before it stores an envelope and before each send, and compares the
+ * minter with every other signing key. With the switch absent the run returns
+ * before any other setting, lease, read, write or RPC call.
  */
 import { Keypair, StrKey, rpc } from '@stellar/stellar-sdk'
 import { ConvexError } from 'convex/values'
@@ -110,8 +110,13 @@ export const run = internalAction({
               // The arguments hold a signed envelope: keep them out of logs.
               throw new Error('Automatic collectible update failed')
             }),
-        maySend: (jobId) =>
-          ctx.runMutation(store.maySend, { jobId, source, holder }),
+        maySend: (jobId, envelope) =>
+          ctx.runMutation(store.maySend, {
+            jobId,
+            source,
+            holder,
+            ...envelope,
+          }),
       })
 
       await worker.recover()

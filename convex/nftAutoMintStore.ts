@@ -37,6 +37,7 @@ import {
   SLOW_CHECKS,
   autoMintConfig,
   holdRetryAt,
+  isMinter,
   mayStep,
   mintAlert,
   publicKeyOf,
@@ -100,15 +101,17 @@ async function readThreshold(
 }
 
 /**
- * Whether the minter's key also settles tips or signs acceptances: by this
- * deployment's own settings, read now, or by the cached roles of the balance
- * contract. `unknown`: neither proves that the key is separate.
+ * Whether the minter's key has another signing role: by this deployment's own
+ * settings, read now, or by the cached roles of the balance contract.
+ * `unknown`: neither proves that the key is separate, or `source` is not the
+ * key of the minter setting any more.
  */
 async function minterRole(
   ctx: QueryCtx,
   chain: MintChain,
   source: string
 ): Promise<'separate' | 'shared' | 'unknown'> {
+  if (!isMinter(source)) return 'unknown'
   const conflict = signerConflict(source)
   if (conflict) return conflict.malformed ? 'unknown' : 'shared'
   const row = await cachedConfig(ctx, chain)
@@ -122,7 +125,7 @@ async function minterRole(
 
 /** The chain settings of a write, while the switch is on and the lease held. */
 async function leasedChain(
-  ctx: MutationCtx,
+  ctx: QueryCtx,
   holder: string,
   now: number
 ): Promise<MintChain | null> {
@@ -398,6 +401,7 @@ async function markDue(
     articleKey,
     articleId: onChain.articleId,
     nftContractId: chain.nftContractId,
+    coreContractId: chain.coreContractId,
     tabContractId: chain.tabContractId,
     token,
     coreTotal: onChain.totals[token] ?? '0',
@@ -414,7 +418,10 @@ async function markDue(
   })
 }
 
-/** One line for each confirmed mint whose event has not arrived in time. */
+/**
+ * One line for each confirmed mint whose event has not arrived in time, of this
+ * chain epoch or an earlier one.
+ */
 async function reportMissingEvents(
   ctx: MutationCtx,
   chain: MintChain,
@@ -422,10 +429,9 @@ async function reportMissingEvents(
 ): Promise<void> {
   const late = await ctx.db
     .query('nftAutoMints')
-    .withIndex('by_state_retry', (q) =>
+    .withIndex('by_network_state_retry', (q) =>
       q
         .eq('network', chain.network)
-        .eq('chainEpoch', chain.chainEpoch)
         .eq('state', 'confirmed')
         .gt('retryAt', 0)
         .lte('retryAt', now)
@@ -693,19 +699,20 @@ export const passOver = internalMutation({
 // ---------------------------------------------------------------------------
 
 /**
- * The job whose stored envelope may still land. At most one is open at a time,
+ * The jobs whose stored envelope may still land. At most one is open at a time,
  * of any epoch and minter, so a change of either leaves no two that can land.
+ * Two are read, so that a second one would be seen.
  */
-async function openEnvelope(
+function openEnvelopes(
   ctx: QueryCtx,
   network: MintChain['network']
-): Promise<NftAutoMint | null> {
+): Promise<NftAutoMint[]> {
   return ctx.db
     .query('nftAutoMints')
     .withIndex('by_open', (q) =>
       q.eq('network', network).eq('sequenceOpen', true)
     )
-    .first()
+    .take(2)
 }
 
 /** The open envelope to resolve first, and jobs that may take a step. */
@@ -717,7 +724,7 @@ export const work = internalQuery({
     const config = autoMintConfig()
     if (!config.enabled) return { open: null, ready: [] }
     const { chain } = config
-    const open = await openEnvelope(ctx, chain.network)
+    const [open = null] = await openEnvelopes(ctx, chain.network)
     if (open) return { open, ready: [] }
     const now = Date.now()
     const inState = (state: NftAutoMint['state'], from: number) =>
@@ -749,20 +756,65 @@ export const work = internalQuery({
   },
 })
 
-/**
- * Why a job may not take the next step of a mint under the settings as they
- * are now: `wait` keeps its state, `recount` sends it back to the count.
- */
-async function stepBlock(
-  ctx: QueryCtx,
-  chain: MintChain,
-  job: NftAutoMint,
+/** The envelope a step is about, and how far it has come. */
+type EnvelopeStep = {
+  jobId: Id<'nftAutoMints'>
+  holder: string
+  /** The address of the key that signed it, or that will. */
   source: string
+} & (
+  | { stage: 'none' }
+  | { stage: 'new'; maxTime: number; ledgerCloseTime: number }
+  | { stage: 'stored' | 'authorized'; txHash: string; ledgerCloseTime: number }
+)
+
+/**
+ * Why an envelope may not go on, or null when it may. This is the one answer to
+ * that question, and no caller adds a condition. It is asked before the
+ * simulation (`none`), before the signature and before the envelope is stored
+ * (`new`), before its send is authorized (`stored`), and right before each send
+ * (`authorized`). Everything is read again here: the settings, the lease, the
+ * cached contract views, the job and the article. `wait` keeps the job's state,
+ * `recount` sends a job without an envelope back to the count.
+ */
+async function envelopeBlock(
+  ctx: QueryCtx,
+  step: EnvelopeStep
 ): Promise<'wait' | 'recount' | null> {
+  const now = Date.now()
+  const chain = await leasedChain(ctx, step.holder, now)
+  const job = await ctx.db.get(step.jobId)
+  if (!chain || !job) return 'wait'
+
+  // The envelope is the only one that can land, and the one the job stores.
+  const open = await openEnvelopes(ctx, chain.network)
+  if (step.stage === 'none' || step.stage === 'new') {
+    if (open.length > 0 || !mayStep(job, now)) return 'wait'
+  } else if (
+    open.length !== 1 ||
+    open[0]!._id !== job._id ||
+    job.state !== 'prepared' ||
+    job.source !== step.source ||
+    job.txHash !== step.txHash ||
+    (step.stage === 'authorized' && !job.dispatched)
+  ) {
+    return 'wait'
+  }
+
+  if (step.stage !== 'none') {
+    const maxTime = step.stage === 'new' ? step.maxTime : job.maxTime
+    // By the later of the two clocks: RPC can be behind, and so can this one.
+    const clock = Math.max(step.ledgerCloseTime, now / 1000)
+    if (maxTime === undefined || maxTime - clock <= MINT_SEND_MARGIN_SECONDS) {
+      return 'wait'
+    }
+  }
+
   if (
     job.network !== chain.network ||
     job.chainEpoch !== chain.chainEpoch ||
-    job.nftContractId !== chain.nftContractId
+    job.nftContractId !== chain.nftContractId ||
+    job.coreContractId !== chain.coreContractId
   ) {
     return 'wait'
   }
@@ -770,13 +822,18 @@ async function stepBlock(
   if (
     typeof threshold === 'string' ||
     threshold.paused ||
-    (await minterRole(ctx, chain, source)) !== 'separate'
+    (await minterRole(ctx, chain, step.source)) !== 'separate'
   ) {
     return 'wait'
   }
   const article = await ctx.db.get(job.articleId)
   return job.tabContractId === chain.tabContractId &&
     job.token === threshold.token &&
+    reachesThreshold(
+      BigInt(job.coreTotal),
+      BigInt(job.tabTotal),
+      threshold.threshold
+    ) &&
     article?.published === true
     ? null
     : 'recount'
@@ -848,7 +905,8 @@ async function resolveEnvelope(
 
 /**
  * One step of a job, decided again here: the switch, the lease, the job's
- * state and whether the article's NFT is already indexed. Returns the job
+ * state and whether the article's NFT is already indexed. `envelopeBlock`
+ * decides every step of an envelope that can still be sent. Returns the job
  * after the step, or null when the step was refused.
  */
 export const advance = internalMutation({
@@ -880,18 +938,13 @@ export const advance = internalMutation({
         await resolveEnvelope(ctx, job, change, now)
         break
 
-      case 'authorize':
-        if (
-          job.state !== 'prepared' ||
-          job.source !== source ||
-          job.maxTime === undefined ||
-          // By the later of the two clocks: RPC can be behind.
-          job.maxTime - Math.max(change.ledgerCloseTime, now / 1000) <=
-            MINT_SEND_MARGIN_SECONDS ||
-          (await stepBlock(ctx, chain, job, source))
-        ) {
-          return null
-        }
+      case 'authorize': {
+        const { txHash, ledgerCloseTime } = change
+        const block = await envelopeBlock(ctx, {
+          ...{ jobId, holder, source, txHash, ledgerCloseTime },
+          stage: 'stored',
+        })
+        if (block) return null
         // An envelope counts once, when it may first be sent.
         await ctx.db.patch(jobId, {
           dispatched: true,
@@ -899,12 +952,21 @@ export const advance = internalMutation({
           updatedAt: now,
         })
         break
+      }
 
       case 'validate':
       case 'prepare': {
-        if (!mayStep(job, now)) return null
-        if (await openEnvelope(ctx, chain.network)) return null
-        const block = await stepBlock(ctx, chain, job, source)
+        const envelope = change.kind === 'prepare' ? change : change.envelope
+        const block = await envelopeBlock(ctx, {
+          ...{ jobId, holder, source },
+          ...(envelope
+            ? {
+                stage: 'new',
+                maxTime: envelope.maxTime,
+                ledgerCloseTime: envelope.ledgerCloseTime,
+              }
+            : { stage: 'none' }),
+        })
         if (block === 'recount') {
           await ctx.db.patch(jobId, {
             state: 'counting',
@@ -968,23 +1030,19 @@ export const advance = internalMutation({
 })
 
 /**
- * Whether the authorized envelope may be sent: the switch, the lease and every
- * condition of its authorization, read once more. The last stop before a send.
- * A mutation, so that the answer is never a cached one.
+ * Whether the authorized envelope may be sent, for the first time or again. The
+ * last stop before a send. A mutation, so that the answer is never a cached one.
  */
 export const maySend = internalMutation({
   args: {
     jobId: v.id('nftAutoMints'),
     source: v.string(),
     holder: v.string(),
+    txHash: v.string(),
+    ledgerCloseTime: v.number(),
   },
-  handler: async (ctx, { jobId, source, holder }): Promise<boolean> => {
-    const chain = await leasedChain(ctx, holder, Date.now())
-    if (!chain) return false
-    const job = await ctx.db.get(jobId)
-    if (job?.state !== 'prepared') return false
-    return (await stepBlock(ctx, chain, job, source)) === null
-  },
+  handler: async (ctx, args): Promise<boolean> =>
+    (await envelopeBlock(ctx, { ...args, stage: 'authorized' })) === null,
 })
 
 // ---------------------------------------------------------------------------

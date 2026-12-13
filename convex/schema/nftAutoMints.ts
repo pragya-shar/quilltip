@@ -48,7 +48,13 @@ export type NftAutoMintHeldReason = Infer<typeof nftAutoMintHeldReason>
 
 /** A step the worker asks of `nftAutoMintStore.advance`. */
 export const nftAutoMintChange = v.union(
-  v.object({ kind: v.literal('validate') }),
+  v.object({
+    kind: v.literal('validate'),
+    /** Absent before the simulation: there is no envelope yet. */
+    envelope: v.optional(
+      v.object({ maxTime: v.number(), ledgerCloseTime: v.number() })
+    ),
+  }),
   v.object({
     kind: v.literal('hold'),
     reason: nftAutoMintHeldReason,
@@ -66,9 +72,14 @@ export const nftAutoMintChange = v.union(
     txHash: v.string(),
     firstPossibleLedger: v.number(),
     maxTime: v.number(),
+    ledgerCloseTime: v.number(),
     tabTotalSent: v.string(),
   }),
-  v.object({ kind: v.literal('authorize'), ledgerCloseTime: v.number() }),
+  v.object({
+    kind: v.literal('authorize'),
+    txHash: v.string(),
+    ledgerCloseTime: v.number(),
+  }),
   v.object({
     kind: v.literal('complete'),
     txHash: v.string(),
@@ -105,6 +116,8 @@ export const nftAutoMintTables = {
     articleKey: v.string(),
     articleId: v.id('articles'),
     nftContractId: v.string(),
+    /** The Core contract whose total the job counts. */
+    coreContractId: v.string(),
     /** The balance contract whose receipts `tabTotal` counts. */
     tabContractId: v.string(),
     /** The threshold token of the last check. */
@@ -153,6 +166,8 @@ export const nftAutoMintTables = {
     .index('by_article', ['network', 'chainEpoch', 'articleKey'])
     .index('by_article_id', ['articleId'])
     .index('by_state_retry', ['network', 'chainEpoch', 'state', 'retryAt'])
+    /** Confirmed jobs of every epoch whose event has not arrived. */
+    .index('by_network_state_retry', ['network', 'state', 'retryAt'])
     .index('by_state_checked', ['network', 'chainEpoch', 'state', 'checkedAt'])
     .index('by_check_due', ['network', 'chainEpoch', 'checkDue', 'checkedAt'])
     /** The open envelope, of any epoch and minter. */
