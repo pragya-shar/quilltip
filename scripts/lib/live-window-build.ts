@@ -68,7 +68,12 @@ function buildError(
   ])
 }
 
-/** The first executable regular file `name` in `dirs`, resolved; or null. */
+/**
+ * The path `<dir>/<name>` of the first executable regular file `name` in
+ * `dirs`, through links; or null. Never a resolved path: on macOS `git` and
+ * `python3` are hard links of one file, and a real-path call can return the
+ * other name.
+ */
 export function systemBinary(
   name: string,
   dirs: readonly string[] = SYSTEM_BIN_DIRS
@@ -76,9 +81,8 @@ export function systemBinary(
   for (const dir of dirs) {
     const candidate = path.join(dir, name)
     try {
-      const real = fs.realpathSync(candidate)
-      const stat = fs.statSync(real)
-      if (stat.isFile() && (stat.mode & 0o111) !== 0) return real
+      const stat = fs.statSync(candidate)
+      if (stat.isFile() && (stat.mode & 0o111) !== 0) return candidate
     } catch {
       // Not there.
     }
@@ -606,7 +610,14 @@ async function buildWindow(options: BuildOptions): Promise<WindowBuild> {
       throw buildError('The Convex CLI is not in the installed dependencies.')
     }
 
-    const env = cliEnv(node, options.deployKey, { home, tmp }, options.term)
+    // The folder that holds Node itself goes on the PATH. The folder of a link
+    // to it (Homebrew's bin) would put every other tool there before /usr/bin.
+    const env = cliEnv(
+      fs.realpathSync(node),
+      options.deployKey,
+      { home, tmp },
+      options.term
+    )
     await checkOperatorInterrupt(options.signal)
     const major = nodeMajor(node, env)
     await checkOperatorInterrupt(options.signal)
