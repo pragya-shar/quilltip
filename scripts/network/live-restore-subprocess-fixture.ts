@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { LIVE_CONVEX_DEPLOYMENTS } from '../../convex/lib/networkGuard'
@@ -106,6 +107,11 @@ const deps: LiveWindowDeps = {
     return stage
   },
   scanRestore: async (snapshot, signal) => {
+    if (mode === 'signal') {
+      // With no writer, the scanner waits on this pipe until it is killed.
+      fs.rmSync(snapshot)
+      execFileSync('/usr/bin/mkfifo', [snapshot])
+    }
     mark('scanning')
     const result = await inspectRestoreFields(snapshot, signal)
     mark('scanned')

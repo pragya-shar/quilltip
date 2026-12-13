@@ -417,6 +417,37 @@ describe('git and node from system folders only', () => {
     expect(systemBinary('missing-tool', [shadow])).toBeNull()
   })
 
+  it('returns the name it looked up, not another name of the same file', () => {
+    const bin = tempDir()
+    const [a, b] = [path.join(bin, 'a'), path.join(bin, 'b')]
+    fs.writeFileSync(a, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    fs.linkSync(a, b)
+    // As macOS can answer for two hard links of one file.
+    const realpath = vi.spyOn(fs, 'realpathSync').mockReturnValue(b)
+    try {
+      expect(systemBinary('a', [bin])).toBe(a)
+    } finally {
+      realpath.mockRestore()
+    }
+  })
+
+  it('finds an executable through a link and returns the link', () => {
+    const bin = tempDir()
+    const target = path.join(tempDir(), 'tool-1.2')
+    fs.writeFileSync(target, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    fs.symlinkSync(target, path.join(bin, 'tool'))
+    expect(systemBinary('tool', [bin])).toBe(path.join(bin, 'tool'))
+  })
+
+  it('finds no dangling link, folder or file that cannot be run', () => {
+    const bin = tempDir()
+    fs.symlinkSync(path.join(bin, 'absent'), path.join(bin, 'dangling'))
+    fs.mkdirSync(path.join(bin, 'folder'))
+    fs.writeFileSync(path.join(bin, 'plain'), '', { mode: 0o644 })
+    for (const name of ['dangling', 'folder', 'plain'])
+      expect(systemBinary(name, [bin]), name).toBeNull()
+  })
+
   it('the checkout check never runs a git that PATH shadows', () => {
     const { root } = repository()
     const shadow = tempDir()
@@ -569,6 +600,17 @@ describe('window build', () => {
       delete process.env.ESBUILD_BINARY_PATH
       delete process.env.npm_config_registry
     }
+  })
+
+  it('puts the folder of Node itself on the PATH, not the folder of a link to it', async () => {
+    const node = fakeNode()
+    const link = path.join(tempDir(), 'node')
+    fs.symlinkSync(node, link)
+    const result = await build({ node: link }).run()
+    const command = result.command(['deploy'])
+    expect(command.file).toBe(link)
+    expect(command.env.PATH).toBe(`${path.dirname(node)}:/usr/bin:/bin`)
+    result.cleanup()
   })
 
   it('refuses another Bun version than the commit pins', async () => {

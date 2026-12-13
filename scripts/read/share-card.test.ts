@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import {
   cardCredit,
   cardSizeStep,
@@ -6,6 +6,21 @@ import {
   shareCardContent,
   wrapCardText,
 } from '../../components/read/shareCardModel'
+
+// Every width measured and every character checked reads the glyph table, so
+// its reads count the work a text costs, on any machine.
+const glyphs = vi.hoisted(() => ({ reads: 0 }))
+vi.mock('@/system/fonts/cards/advances.json', async (importOriginal) => {
+  const { default: advances } = await importOriginal<{ default: object }>()
+  return {
+    default: new Proxy(advances, {
+      get(table, character, receiver) {
+        glyphs.reads++
+        return Reflect.get(table, character, receiver)
+      },
+    }),
+  }
+})
 
 test.each([
   ['Stillness', 0],
@@ -148,7 +163,7 @@ test('keeps an individual covered emoji', () => {
 })
 
 test.each(['line', 'title', 'writer name'] as const)(
-  'fits a 20,000-character %s in under 50 ms',
+  'fits a 20,000-character %s without measuring it again and again',
   (field) => {
     const measure = 40
     const maxLines = 7
@@ -175,9 +190,12 @@ test.each(['line', 'title', 'writer name'] as const)(
       )
     }
     const expected = visible(bounded)
-    const start = performance.now()
+    glyphs.reads = 0
     const actual = visible(text)
-    expect(performance.now() - start).toBeLessThan(50)
+    // Checking that the card can draw a character takes two reads. Past that,
+    // only the characters that can fit are measured, never the whole text.
+    expect(glyphs.reads).toBeGreaterThanOrEqual(2 * text.length)
+    expect(glyphs.reads).toBeLessThan(3 * text.length)
     expect(actual).toEqual(expected)
     expect(actual.at(-1)).toMatch(/…$/u)
   }

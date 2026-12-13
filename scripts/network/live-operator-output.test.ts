@@ -1,5 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from 'child_process'
 import { createHash } from 'crypto'
+import { once } from 'events'
 import { setTimeout as delay } from 'timers/promises'
 import { fileURLToPath } from 'url'
 import fs from 'fs'
@@ -66,25 +67,50 @@ it('closes stdin and sets a wall-clock limit for a captured deploy', async () =>
   }
 })
 
-it('reports a child timeout without exposing its partial output', async () => {
-  const result = await captureOperatorChild(
-    {
-      file: process.execPath,
-      args: [
-        '-e',
-        'process.stderr.write("private partial output"); setInterval(() => {}, 1000)',
-      ],
-      cwd: dir,
-      env: {},
-    },
-    { timeoutMs: 750 }
-  )
-  expect(summarizeConvex(result, undefined, true)).toEqual({
-    exitCode: null,
-    withheldLines: { stdout: 0, stderr: 1 },
-    errorClass: 'CHILD_TIMEOUT',
-  })
-})
+// The test's own budget covers a slow child start; the limit is the 750 ms.
+it(
+  'reports a child timeout without exposing its partial output',
+  { timeout: 60_000 },
+  async () => {
+    // Only the limit runs on the fake clock. The child is real: its output is
+    // its readiness signal, and it then stays until it is killed.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const pending = captureOperatorChild(
+        {
+          file: process.execPath,
+          args: [
+            '-e',
+            'process.stderr.write("private partial output"); setInterval(() => {}, 1000)',
+          ],
+          cwd: dir,
+          env: {},
+        },
+        { timeoutMs: 750 }
+      )
+      const child = vi.mocked(spawn).mock.results.at(-1)!.value as ChildProcess
+      const kill = vi.spyOn(process, 'kill')
+      try {
+        await once(child.stderr!, 'data')
+        vi.advanceTimersByTime(749)
+        expect(kill).not.toHaveBeenCalled()
+        vi.advanceTimersByTime(1)
+        expect(kill).toHaveBeenCalledWith(-child.pid!, 'SIGKILL')
+      } finally {
+        kill.mockRestore()
+        if (child.exitCode === null && child.signalCode === null)
+          child.kill('SIGKILL')
+      }
+      expect(summarizeConvex(await pending, undefined, true)).toEqual({
+        exitCode: null,
+        withheldLines: { stdout: 0, stderr: 1 },
+        errorClass: 'CHILD_TIMEOUT',
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+)
 
 it('captures both child streams and projects only known result counts', async () => {
   const stdout = JSON.stringify({

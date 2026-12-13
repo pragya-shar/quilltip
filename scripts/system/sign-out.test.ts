@@ -142,8 +142,9 @@ describe('sign-out warnings', () => {
 describe('actions before sign-out', () => {
   it('runs every action at once with who is signing out, and drops one that fails or runs late', async () => {
     const started: string[] = []
-    const t0 = Date.now()
-    const unfinished = await runBeforeSignOut(
+    vi.useFakeTimers()
+    const ended = vi.fn()
+    const run = runBeforeSignOut(
       [
         {
           name: 'revoke',
@@ -167,10 +168,18 @@ describe('actions before sign-out', () => {
       { userId: 'user-1' },
       100
     )
+    void run.then(ended)
+    try {
+      await vi.advanceTimersByTimeAsync(99)
+      expect(ended).not.toHaveBeenCalled()
+      // Never past the limit, whatever an action does.
+      await vi.advanceTimersByTimeAsync(1)
+      expect(ended).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
     expect(started).toEqual(['revoke user-1', 'fails', 'late'])
-    expect(unfinished.sort()).toEqual(['fails', 'late'])
-    // Never past the limit, whatever an action does.
-    expect(Date.now() - t0).toBeLessThan(1000)
+    expect((await run).sort()).toEqual(['fails', 'late'])
   })
 
   it('has the pocket package’s stop of quick-tips keys registered', () => {

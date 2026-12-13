@@ -258,23 +258,33 @@ const scanScript = fileURLToPath(
   new URL('./live-restore-scan.py', import.meta.url)
 )
 const scanTimeoutMs = 10 * 60 * 1000
+const maxDocumentRows = 2_000_000
 
 /** The helper sends records over a private descriptor with stdout and stderr closed. */
 export async function inspectRestoreFields(
   file: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  maxRows = maxDocumentRows
 ): Promise<RestoreCounts> {
+  // A caller may lower the bound, never raise it.
+  if (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > maxDocumentRows) {
+    throw restoreScanError('The document row bound is invalid.')
+  }
   const tables = new Set(['users', ...Object.keys(COPY_FIELDS)])
   const python = systemBinary('python3')
   if (!python) throw restoreScanError('The snapshot reader is unavailable.')
   await checkOperatorInterrupt(signal)
 
   try {
-    const child = spawn(python, ['-I', '-S', scanScript, file, ...tables], {
-      cwd: '/',
-      env: { LC_ALL: 'C', NODE_ENV: 'production' },
-      stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
-    })
+    const child = spawn(
+      python,
+      ['-I', '-S', scanScript, file, String(maxRows), ...tables],
+      {
+        cwd: '/',
+        env: { LC_ALL: 'C', NODE_ENV: 'production' },
+        stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
+      }
+    )
     const finished = new Promise<number | null>((resolve) => {
       child.once('error', () => resolve(null))
       child.once('close', resolve)
