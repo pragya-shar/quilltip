@@ -176,21 +176,19 @@ const earningsOf = async (t: T, s: Seeded) => (await earnings(t, s.authorId))!
  * The cents of each token, read from the row; checks that the totals are
  * their sums, and that available cents are what the writer's screen says.
  */
-function split(row: Doc<'authorEarnings'>, also: { unowned?: number } = {}) {
+function split(row: Doc<'authorEarnings'>) {
   const collected = collectedCentsOf(row)
   const of = (token: string) => ({
     earned: tabSettledOf(row, token).cents,
     collected: tokenCents(collected, token),
   })
   const parts = { xlm: of(XLM_SAC), usdc: of(USDC_SAC) }
-  if (also.unowned === undefined) {
-    expect(roundCents(parts.xlm.earned + parts.usdc.earned)).toBe(
-      row.tabEarnedCents ?? 0
-    )
-    expect(roundCents(parts.xlm.collected + parts.usdc.collected)).toBe(
-      row.tabCollectedCents ?? 0
-    )
-  }
+  expect(roundCents(parts.xlm.earned + parts.usdc.earned)).toBe(
+    row.tabEarnedCents ?? 0
+  )
+  expect(roundCents(parts.xlm.collected + parts.usdc.collected)).toBe(
+    row.tabCollectedCents ?? 0
+  )
   return parts
 }
 
