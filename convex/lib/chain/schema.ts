@@ -458,10 +458,16 @@ export const tabTables = {
      */
     .index('by_status_updated', ['status', 'updatedAt'])
     /**
-     * One article's receipts in one status and chain epoch: the automatic
-     * collectible's sum (`convex/lib/chain/mintTotals.ts`). Read only.
+     * One article's receipts in one status and chain epoch, by last change:
+     * the automatic collectible's sum (`convex/lib/chain/mintTotals.ts`). Read
+     * only.
      */
-    .index('by_epoch_article_status', ['chainEpoch', 'articleKey', 'status']),
+    .index('by_epoch_article_status_updated', [
+      'chainEpoch',
+      'articleKey',
+      'status',
+      'updatedAt',
+    ]),
 
   tabVouchers: defineTable({
     network: chainNetworkValidator,

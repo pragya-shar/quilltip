@@ -11,6 +11,10 @@
  * added as if it were stroops. The caller checks that the balance contract
  * holds the threshold token.
  *
+ * `countFrom` can leave out the tips settled before a time. A settled receipt's
+ * `updatedAt` is when it settled, and it is in the index, so receipts before
+ * that time are not read and use none of the limits below.
+ *
  * The read stops once Core plus the sum reaches the threshold, and at
  * `SUM_ROW_LIMIT` rows or `SUM_BYTE_LIMIT` bytes. Settled receipts never leave
  * that state, so the attested figure can be lower than what settled, never
@@ -40,7 +44,9 @@ export type TabSum = {
 
 /**
  * Σ `amount` of the article's settled receipts on accounts of
- * `tabContractId`, read until the sum reaches `need`.
+ * `tabContractId`, oldest settlement first, read until the sum reaches `need`.
+ * `countFrom` (ms) counts only receipts settled at or after it; unset counts
+ * every settled receipt.
  */
 export async function settledTabTotal(
   ctx: QueryCtx,
@@ -50,6 +56,7 @@ export async function settledTabTotal(
     articleKey: string
     tabContractId: string
     need: bigint
+    countFrom?: number
   }
 ): Promise<TabSum> {
   const zero = BigInt(0)
@@ -60,11 +67,12 @@ export async function settledTabTotal(
   const contractOf = new Map<Id<'tabAccounts'>, string | null>()
   const settled = ctx.db
     .query('tabReceipts')
-    .withIndex('by_epoch_article_status', (q) =>
+    .withIndex('by_epoch_article_status_updated', (q) =>
       q
         .eq('chainEpoch', args.chainEpoch)
         .eq('articleKey', args.articleKey)
         .eq('status', 'SETTLED')
+        .gte('updatedAt', args.countFrom ?? 0)
     )
   for await (const row of settled) {
     rows++

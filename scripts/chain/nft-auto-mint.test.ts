@@ -39,6 +39,7 @@ import { bytesToHex, hexToBytes } from '../../convex/lib/chain/ids'
 import {
   CHECK_PAGE,
   FEED_PAGE,
+  FEED_START,
   FEED_SWEEP_DELAY_MS,
   MAX_MINT_ENVELOPES,
   MINTER_FLOOR,
@@ -342,6 +343,18 @@ async function world({ limits = false } = {}) {
           .first())!
         await ctx.db.patch(row._id, { totals: { [TOKEN]: total.toString() } })
       }),
+    /** Stores the time from which balance tips count, before any run. */
+    countFrom: (countFrom: number) =>
+      t.run((ctx) =>
+        ctx.db.insert('nftAutoMintRuns', {
+          network: 'TESTNET',
+          chainEpoch: EPOCH,
+          tab: { head: FEED_START, sweep: FEED_START },
+          core: { head: FEED_START, sweep: FEED_START },
+          countFrom,
+          updatedAt: NOW,
+        })
+      ),
     run: () => t.action(internal.nftAutoMint.run, {}),
     desk: (articleId: Id<'articles'>, userId = ids.authorId) =>
       t
@@ -892,6 +905,32 @@ describe('the sum', () => {
     await w.run()
     expect(c.sends.map((s) => s.call.args[3])).toEqual([THRESHOLD])
   })
+
+  it('counts from a stored time when one is set, on every run', async () => {
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    await w.countFrom(NOW - DAY)
+    await w.receipts(BigInt(5) * XLM, { updatedAt: NOW - DAY - 1 })
+    await w.receipts(BigInt(7) * XLM, { updatedAt: NOW - DAY })
+    for (let i = 0; i < 2; i++) {
+      await w.run()
+      expect((await w.job()).tabTotal).toBe((BigInt(7) * XLM).toString())
+      c.pass(MINUTE)
+    }
+  })
+
+  it('mints for a tip from the stored time on, behind 2,000 tips before it', async () => {
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    await w.countFrom(NOW)
+    await w.receipts(ONE, { updatedAt: NOW - DAY }, SUM_ROW_LIMIT)
+    await w.receipts(THRESHOLD, { updatedAt: NOW })
+    await w.run()
+    expect(c.sends.map((s) => s.call.args[3])).toEqual([THRESHOLD])
+    expect(await w.job()).toMatchObject({ state: 'prepared' })
+  }, 60_000)
 
   it('creates nothing while the balance contract holds another token than the threshold', async () => {
     const w = await world()

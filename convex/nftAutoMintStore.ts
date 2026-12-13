@@ -517,6 +517,7 @@ async function checkJob(
   chain: MintChain,
   job: NftAutoMint,
   { token, threshold }: Threshold,
+  countFrom: number | undefined,
   now: number
 ): Promise<void> {
   const nft = await indexedNft(ctx, job)
@@ -529,6 +530,7 @@ async function checkJob(
     articleKey: job.articleKey,
     tabContractId: chain.tabContractId,
     need: threshold - coreTotal,
+    countFrom,
   })
   const totals = {
     token,
@@ -591,7 +593,10 @@ export const check = internalMutation({
     const threshold = await readThreshold(ctx, chain)
     if (typeof threshold === 'string') return false
     const job = await ctx.db.get(jobId)
-    if (job?.checkDue) await checkJob(ctx, chain, job, threshold, now)
+    if (job?.checkDue) {
+      const countFrom = (await runRow(ctx, chain))?.countFrom
+      await checkJob(ctx, chain, job, threshold, countFrom, now)
+    }
     return true
   },
 })

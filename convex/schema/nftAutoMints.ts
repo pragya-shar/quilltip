@@ -160,6 +160,11 @@ export const nftAutoMintTables = {
     tab: feedMarks,
     /** Stored `tipped` events, by ledger. */
     core: feedMarks,
+    /**
+     * Count only balance tips settled at or after this time (ms). Unset counts
+     * every settled tip. Nothing in the code sets it.
+     */
+    countFrom: v.optional(v.number()),
     /** The problem last logged: one line when it changes, not on each run. */
     problem: v.optional(nftAutoMintProblem),
     updatedAt: v.number(),

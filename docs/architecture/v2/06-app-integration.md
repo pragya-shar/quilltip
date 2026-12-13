@@ -136,7 +136,7 @@ the end of that window. The reader's reserved amount is released.
 | `tabReserveReleases`  | `tabAccountId`, `source` (`balance_event` \| `reconcile`), `ledger`, `pairs`, balance, reserve and spendable before and after                                                                                                                                                                                                                           | `by_account`                                                                                          |
 | `tabClaims`           | `chainEpoch`, `eventId`, `txHash`, `ledger`, `recipient`, `userId`, `token`, `amount`, `source` (`applied` \| `seeded`): one row per applied `Claimed` event                                                                                                                                                                                            | `by_epoch_event`, `by_user_token`                                                                     |
 | `nftAutoMints`        | `articleKey`, `articleId`, `nftContractId`, `token`, `coreTotal`, `tabTotal`, `threshold`, `state`, `heldReason?`, `retryAt`, `source?`, `sequenceOpen`, `dispatched`, `envelopeXdr?`, `txHash?`, `maxTime?`, `firstPossibleLedger?`, `tabTotalSent?`, `attempts`, `checkDue`, `checkedAt`: one row per article and chain epoch                         | `by_article`, `by_article_id`, `by_state_retry`, `by_state_checked`, `by_check_due`, `by_source_open` |
-| `nftAutoMintRuns`     | `tab` and `core` (each `head` and `sweep`: the two read positions of a feed), `problem?` (the settings problem last logged): one row per chain epoch                                                                                                                                                                                                    | `by_chain`                                                                                            |
+| `nftAutoMintRuns`     | `tab` and `core` (each `head` and `sweep`: the two read positions of a feed), `countFrom?`, `problem?` (the settings problem last logged): one row per chain epoch                                                                                                                                                                                      | `by_chain`                                                                                            |
 | `tabClaimCorrections` | `userId`, `token`, `before`, `after`, `claims`, `note?`                                                                                                                                                                                                                                                                                                 | `by_user`                                                                                             |
 
 **Changed tables:**
@@ -249,7 +249,10 @@ total that it reads itself.
    article that is still short then is held (`sum_bound`). The attested total
    can be lower than what settled, never higher. Each article is checked in its
    own transaction, which does not read the article itself. A check that fails
-   does not stop the next one.
+   does not stop the next one. `nftAutoMintRuns.countFrom` is unset, so every
+   settled tip counts. A time stored there leaves out the balance tips settled
+   before it. They are outside the index range, so they use none of the limits.
+   The Core total is the contract's own and has no start time.
 4. **The mint.**
    1. Simulate. The ledger sequence and its close time come from one
       `getLatestLedger` answer. Without a close time the run stops.
