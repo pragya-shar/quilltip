@@ -3217,7 +3217,8 @@ describe('a condition that changes on the way to the send', () => {
       c.state.threshold = THRESHOLD + ONE
       await w.config({ nftThreshold: c.state.threshold.toString() })
     }
-    c.state.onSimulate = raise
+    // After the simulation, so that only the store can see it.
+    c.state.afterLedger = raise
     await w.run()
     expect(c.signatures()).toBe(0)
     expect(await w.job()).toMatchObject({ state: 'counting', attempts: 0 })
