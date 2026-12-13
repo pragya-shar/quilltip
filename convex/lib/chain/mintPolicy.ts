@@ -74,9 +74,11 @@ export const SLOW_CHECKS = 20
 /** Jobs one check call takes, at most. */
 export const CHECK_BATCH = 50
 /**
- * A check call starts no new job after this many documents read. One job can
- * read 2,000 receipts and as many accounts, and Convex allows 4,096 index
- * reads in one mutation.
+ * A check call starts no new job after this many documents read. Convex allows
+ * 4,096 `db.get` and `db.query` calls in one mutation. A job's receipts are one
+ * query and each of their accounts is one get, so the jobs before the last one
+ * make fewer than 1,000 gets, the last one at most 2,000, and the other
+ * queries are about five for each of `CHECK_BATCH` jobs.
  */
 export const CHECK_READ_BUDGET = 2_000
 /** A run starts no new check call after this long. */
