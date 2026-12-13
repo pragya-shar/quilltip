@@ -37,11 +37,13 @@ export { FIRST_OPEN_WAIT_MS }
  */
 export function LazySheet({
   id,
+  openingKey,
   open,
   onClose,
   props,
 }: {
   id: string
+  openingKey: number
   open: boolean
   onClose: () => void
   props: unknown
@@ -145,7 +147,13 @@ export function LazySheet({
               </div>
             }
           >
-            <Body props={props} close={onClose} open={open} footer={footer} />
+            <Body
+              props={props}
+              close={onClose}
+              open={open}
+              openingKey={openingKey}
+              footer={footer}
+            />
             <BodyCommitted
               onCommit={() => {
                 committed.current = true

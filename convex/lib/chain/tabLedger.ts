@@ -39,6 +39,11 @@ import { syncTipCountsForReceipt } from '../counts/sync'
 import { requireChainV2Enabled, type ChainEnv } from './env'
 import { BPS_DENOMINATOR, FEE_BPS } from './fees'
 import { highlightIdHex, isHexOfLength, newClientRefHex } from './ids'
+import {
+  canonicalPassage,
+  highlightSource,
+  type HighlightInput,
+} from './tipPrepare'
 import type { TabReceiptStatus } from './schema'
 import {
   MAX_RECEIPTS_PER_PAIR,
@@ -718,14 +723,6 @@ export async function checkTabTip(
 // ---------------------------------------------------------------------------
 // Prepare (5.6 step 1)
 
-export type HighlightInput = {
-  text: string
-  startOffset: number
-  endOffset: number
-  startContainerPath?: string
-  endContainerPath?: string
-}
-
 export type PreparedTabTip = {
   prepareId: Id<'tips'> | Id<'highlightTips'>
   tabContractId: string
@@ -1046,31 +1043,31 @@ export async function prepareTabTip(
   }
 
   let rowId: Id<'tips'> | Id<'highlightTips'>
-  if (args.highlight) {
-    const h = args.highlight
-    if (
-      !Number.isSafeInteger(h.startOffset) ||
-      !Number.isSafeInteger(h.endOffset) ||
-      h.startOffset < 0 ||
-      h.endOffset <= h.startOffset ||
-      h.text.length === 0 ||
-      h.text.length > 5000
-    ) {
-      tabError('INVALID_PREPARE', 'Invalid highlight.')
+  const highlight = args.highlight
+  if (highlight) {
+    let passage: ReturnType<typeof canonicalPassage>
+    try {
+      passage = canonicalPassage(check.article, highlight, undefined, 'reader')
+    } catch (error) {
+      if (
+        error instanceof ConvexError &&
+        error.data.code === 'HIGHLIGHT_INVALID'
+      )
+        tabError('INVALID_PREPARE', 'Invalid highlight.')
+      throw error
     }
     const highlightKey = await highlightIdHex(
-      `${check.article.slug}:${h.startOffset}:${h.endOffset}:${h.text.slice(0, 50)}`
+      highlightSource(
+        check.article.slug,
+        passage.startOffset,
+        passage.endOffset,
+        passage.highlightText
+      )
     )
     rowId = await ctx.db.insert('highlightTips', {
       ...common,
       highlightId: highlightKey.slice(0, 28),
-      highlightText: h.text,
-      startOffset: h.startOffset,
-      endOffset: h.endOffset,
-      ...(h.startContainerPath
-        ? { startContainerPath: h.startContainerPath }
-        : {}),
-      ...(h.endContainerPath ? { endContainerPath: h.endContainerPath } : {}),
+      ...passage,
       chainHighlightKey: highlightKey,
     })
   } else {

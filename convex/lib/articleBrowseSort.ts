@@ -1,22 +1,9 @@
+import type { BrowseSort } from '../../lib/articles/browseDiscovery'
 import type { ReadingRoomRank } from './readingRoomIndex'
 
-export type BrowseView = 'latest' | 'trending' | 'featured'
-export type BrowseSort = 'newest' | 'oldest' | 'most_tipped' | 'title'
-
-export type BrowseSortableArticle = {
+type BrowseSortableArticle = {
   title?: string
   publishedAt?: number
-  tipCount?: number
-  highlightCount?: number
-}
-
-export type BrowseSortMeta = {
-  featuredFallback?: boolean
-  trendingFallback?: boolean
-}
-
-export function engagementScore(article: BrowseSortableArticle): number {
-  return (article.tipCount ?? 0) * 3 + (article.highlightCount ?? 0)
 }
 
 function comparePublishedAtDesc(
@@ -33,7 +20,7 @@ function comparePublishedAtAsc(
   return (a.publishedAt ?? 0) - (b.publishedAt ?? 0)
 }
 
-function sortByLatest<T extends BrowseSortableArticle>(
+function sortArticles<T extends BrowseSortableArticle>(
   articles: T[],
   sort: BrowseSort
 ): T[] {
@@ -51,55 +38,8 @@ function sortByLatest<T extends BrowseSortableArticle>(
     copy.sort(comparePublishedAtAsc)
     return copy
   }
-  if (sort === 'most_tipped') {
-    copy.sort((a, b) => {
-      const tipDiff = (b.tipCount ?? 0) - (a.tipCount ?? 0)
-      if (tipDiff !== 0) return tipDiff
-      return comparePublishedAtDesc(a, b)
-    })
-    return copy
-  }
   copy.sort(comparePublishedAtDesc)
   return copy
-}
-
-export function sortArticlesForBrowse<T extends BrowseSortableArticle>(
-  articles: T[],
-  view: BrowseView,
-  sort: BrowseSort
-): { articles: T[]; meta: BrowseSortMeta } {
-  const meta: BrowseSortMeta = {}
-
-  if (view === 'latest') {
-    return { articles: sortByLatest(articles, sort), meta }
-  }
-
-  if (view === 'featured') {
-    const tipped = articles.filter((a) => (a.tipCount ?? 0) > 0)
-    if (tipped.length === 0) {
-      meta.featuredFallback = true
-      return { articles: sortByLatest(articles, 'newest'), meta }
-    }
-    const sorted = [...tipped].sort((a, b) => {
-      const tipDiff = (b.tipCount ?? 0) - (a.tipCount ?? 0)
-      if (tipDiff !== 0) return tipDiff
-      return comparePublishedAtDesc(a, b)
-    })
-    return { articles: sorted, meta }
-  }
-
-  const scored = [...articles].sort((a, b) => {
-    const scoreDiff = engagementScore(b) - engagementScore(a)
-    if (scoreDiff !== 0) return scoreDiff
-    return comparePublishedAtDesc(a, b)
-  })
-
-  if (scored.every((a) => engagementScore(a) === 0)) {
-    meta.trendingFallback = true
-    return { articles: sortByLatest(articles, 'newest'), meta }
-  }
-
-  return { articles: scored, meta }
 }
 
 export function normalizeBrowsePage({
@@ -117,19 +57,18 @@ export function normalizeBrowsePage({
 
 export function paginateBrowseArticles<T extends BrowseSortableArticle>(
   articles: T[],
-  view: BrowseView,
   sort: BrowseSort,
   offset: number,
   limit: number
 ) {
-  const { articles: sorted, meta } = sortArticlesForBrowse(articles, view, sort)
+  const sorted = sortArticles(articles, sort)
   const total = sorted.length
   const slice = sorted.slice(offset, offset + limit)
   return {
     slice,
     total,
     totalPages: total === 0 ? 0 : Math.ceil(total / limit),
-    browseMeta: meta,
+    browseMeta: {},
   }
 }
 
@@ -138,14 +77,12 @@ export function paginateReadingRoomMatches(
   {
     page = 1,
     limit = 10,
-    view = 'latest',
     sort = 'newest',
     author,
     bookmarkIds,
   }: {
     page?: number
     limit?: number
-    view?: BrowseView
     sort?: BrowseSort
     author?: string
     bookmarkIds?: string[]
@@ -176,7 +113,7 @@ export function paginateReadingRoomMatches(
       b.articleId.localeCompare(a.articleId)
     )
   })
-  return paginateBrowseArticles(ordered, view, sort, (page - 1) * limit, limit)
+  return paginateBrowseArticles(ordered, sort, (page - 1) * limit, limit)
 }
 
 export function rankReadingRoomWriters(rows: ReadingRoomRank[], limit: number) {

@@ -20,6 +20,7 @@
  *   signature with the shared encoder; simulation failures are bisected down
  *   to the failing voucher, which is marked `REJECTED` for review.
  */
+import type { WithdrawalRun } from './withdrawalWorker'
 import { StrKey, xdr, Address } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import { decodeContractEventXdr } from './events'
@@ -282,8 +283,13 @@ export type SettlerDeps = {
   passphrase: string
   tabContractId: string
   ledger: SettlementLedger
-  latestLedger(): Promise<{ sequence: number; closeTime: number }>
+  latestLedger(): Promise<{
+    sequence: number
+    closeTime: number
+    healthy?: boolean
+  }>
   submitter: SettlementSubmitter
+  withdrawal?: WithdrawalRun
   now(): number
   log(code: string, details: Record<string, unknown>): void
   /** Waits between lookups of a just-sent transaction. */
@@ -760,6 +766,11 @@ async function settleOnce(deps: SettlerDeps): Promise<CycleResult> {
       }
     }
 
+    // An unresolved withdrawal owns the same source sequence as settlement.
+    if (await deps.withdrawal?.recover(latest)) {
+      return { ...result, status: 'pending' }
+    }
+
     // 2. Pairs whose window ended can never settle.
     for (let i = 0; i < MAX_SWEEP_CALLS; i++) {
       const swept = await deps.ledger.sweepExpired(latest.sequence)
@@ -850,7 +861,10 @@ async function settleOnce(deps: SettlerDeps): Promise<CycleResult> {
       })
       result.rejected = rejections.length
     }
-    if (good.length === 0) return { ...result, status: 'nothing_due' }
+    if (good.length === 0) {
+      const pending = await deps.withdrawal?.dispatch(latest, balance)
+      return { ...result, status: pending ? 'pending' : 'nothing_due' }
+    }
 
     // 6. Record, sign, record the envelope, then send.
     const maxTime = Math.floor(now / 1000) + SETTLE_TX_WINDOW_SECONDS

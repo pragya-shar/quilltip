@@ -790,6 +790,7 @@ export function createFlow(deps: Deps) {
         const asked = services
           .grantGift({
             devicePublicKey: key.publicKey,
+            extractable: key.extractable,
             signal: ended.signal,
             reader: runReader,
             // Its request left: a reload, or a second tab, from now knows

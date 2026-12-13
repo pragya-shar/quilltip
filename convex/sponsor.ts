@@ -60,6 +60,7 @@ import { internal } from './_generated/api'
 import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { readChainEnv, requireChainV2Enabled } from './lib/chain/env'
+import { requireProtectedKey } from './lib/chain/keyProtection'
 import {
   ARTICLE_STORE_CODES,
   codeOf,
@@ -71,6 +72,7 @@ import type { PreparedBalanceCall } from '../lib/balance/signer'
 import {
   READINESS_TTL_MS,
   SponsorRefusal,
+  checkSpec,
   commitStroops,
   refuse,
   sponsorConfig,
@@ -87,6 +89,7 @@ import {
   runDeploy,
   runPrepare,
   runSubmit,
+  storedSponsoredKey,
   type SendHooks,
   type SponsorDeps,
 } from './lib/sponsor/run'
@@ -391,6 +394,7 @@ const keyArg = v.union(
     publicKey: v.string(),
     validUntil: v.number(),
     spendLimit: v.string(),
+    extractable: v.boolean(),
   })
 )
 const callArg = v.union(
@@ -501,11 +505,12 @@ export const prepare = action({
   },
   handler: async (ctx, args): Promise<PreparedBalanceCall> => {
     const userId = await requireUser(ctx)
+    if (args.key) requireProtectedKey(args.key.extractable)
     let requestId: string | null = null
     try {
       const s = settings()
       // The arguments before any limit slot or the secret.
-      specFor(s.cfg, s.cfg.tabContractId, args)
+      checkSpec(specFor(s.cfg, s.cfg.tabContractId, args))
       const now = Date.now()
       const reserved = await ctx.runMutation(internal.sponsorStore.reserve, {
         userId,
@@ -521,7 +526,17 @@ export const prepare = action({
       await requireReady(ctx, s)
       const d = deps(s)
       const spec = specFor(s.cfg, reserved.reader, args)
-      const p = await runPrepare(d, spec, now)
+      const p = await runPrepare(
+        d,
+        {
+          ...spec,
+          key:
+            args.key && spec.key
+              ? { ...spec.key, extractable: args.key.extractable }
+              : null,
+        },
+        now
+      )
       await ctx.runMutation(internal.sponsorStore.recordPrepared, {
         requestId,
         entries: p.entries,
@@ -535,7 +550,7 @@ export const prepare = action({
         call: spec.call,
         contractId: s.cfg.tabContractId,
         amount: spec.amount.toString(),
-        key: args.key,
+        key: storedSponsoredKey(args.key),
         clock: { sequence: p.latestLedger, closedAt: Math.floor(now / 1000) },
         fee: { stroops: p.feeStroops.toString(), paidBy: 'quilltip' },
         maxTime: p.maxTime,

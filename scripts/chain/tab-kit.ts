@@ -52,6 +52,8 @@ export const HIGHLIGHT = {
   startOffset: 120,
   endOffset: 163,
 }
+export const HIGHLIGHT_PREFIX = 'a'.repeat(HIGHLIGHT.startOffset)
+export const UNICODE_PASSAGE = ' café 漢字 🪶'
 export const LEDGER = 7_000_000
 export const VALID_UNTIL = LEDGER + 7 * DAY_LEDGERS
 export const T0 = Date.UTC(2026, 11, 2, 12, 0, 0)
@@ -350,7 +352,20 @@ export async function seed(t: T, options: { open?: boolean } = {}) {
       db.insert('articles', {
         slug,
         title: slug,
-        content: { type: 'doc', content: [] },
+        content: {
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: [
+                {
+                  type: 'text',
+                  text: HIGHLIGHT_PREFIX + HIGHLIGHT.text + UNICODE_PASSAGE,
+                },
+              ],
+            },
+          ],
+        },
         published: true,
         authorId,
         authorUsername: 'writer',
@@ -469,7 +484,10 @@ export async function prepare(
   o: {
     cents?: number
     articleId?: Id<'articles'>
-    highlight?: typeof HIGHLIGHT
+    highlight?: typeof HIGHLIGHT & {
+      startContainerPath?: string
+      endContainerPath?: string
+    }
     userId?: Id<'users'>
     keyId?: number
     requestId?: string

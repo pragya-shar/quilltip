@@ -29,6 +29,7 @@ const outcomes = {
   TAB_KEY_EXPIRED: 'refused',
   TAB_KEY_UNKNOWN: 'refused',
   TAB_KEY_REVOKED: 'refused',
+  TAB_KEY_UNPROTECTED: 'refused',
   TAB_KEY_ALREADY_REGISTERED: 'refused',
   TAB_PAIR_CLOSED: 'refused',
   TAB_NO_ACCOUNT: 'refused',

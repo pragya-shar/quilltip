@@ -21,6 +21,8 @@
  * budget, so concurrent requests cannot overshoot it.
  */
 import { ConvexError, v } from 'convex/values'
+import { requireProtectedKey } from './lib/chain/keyProtection'
+import { storedSponsoredKey } from './lib/sponsor/run'
 import { StrKey } from '@stellar/stellar-sdk'
 import {
   internalMutation,
@@ -168,6 +170,7 @@ const keyValidator = v.union(
     publicKey: v.string(),
     validUntil: v.number(),
     spendLimit: v.string(),
+    extractable: v.boolean(),
   })
 )
 const callValidator = v.union(
@@ -194,6 +197,12 @@ export const reserve = internalMutation({
     now: v.number(),
   },
   handler: async (ctx, args) => {
+    if (args.key) requireProtectedKey(args.key.extractable)
+    const registersKey =
+      args.call === 'open_session' || args.call === 'register_key'
+    if (registersKey !== (args.key !== null)) {
+      sponsorError('SPONSOR_INVALID', 'The device key does not fit this call.')
+    }
     const user = await ctx.db.get(args.userId)
     const reader = verifiedStellarAddress(user, args.passphrase)
     if (!reader || !StrKey.isValidContract(reader)) {
@@ -215,7 +224,7 @@ export const reserve = internalMutation({
       reader,
       call: args.call,
       amount: args.amount,
-      key: args.key,
+      key: storedSponsoredKey(args.key),
       keyId: args.keyId,
       status: 'reserved',
       entries: [],

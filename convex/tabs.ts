@@ -9,6 +9,7 @@
  */
 import { recordShareSource } from './lib/counts/shareSource'
 import { getAuthUserId } from '@convex-dev/auth/server'
+import { requireProtectedKey } from './lib/chain/keyProtection'
 import { ConvexError, v } from 'convex/values'
 import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
@@ -226,8 +227,9 @@ function checkKeyParams(
 }
 
 /**
- * Records a key the client will register, so `extractable` is known. A key
- * this account already registered is refused: one key, one approval.
+ * Records a new key only when the client declares it non-extractable.
+ * The flag is a client declaration. Earlier keys remain usable through
+ * their existing lifecycle, and already registered keys cannot be reused.
  */
 async function declareKey(
   ctx: MutationCtx,
@@ -235,6 +237,7 @@ async function declareKey(
   key: { publicKey: string; extractable: boolean },
   now: number
 ): Promise<void> {
+  requireProtectedKey(key.extractable)
   if (c.account) {
     const publicKey = key.publicKey.toLowerCase()
     const registered = await ctx.db

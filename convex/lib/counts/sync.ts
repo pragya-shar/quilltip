@@ -28,7 +28,7 @@
  */
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx } from '../../_generated/server'
-import { countsAsPaid, type TipRow } from '../tipReads'
+import { countsAsPaid, decodedCents, type TipRow } from '../tipReads'
 import {
   canonicalText,
   legacyPassageOf,
@@ -114,18 +114,6 @@ export type SyncResult = {
   changed: boolean
   live: boolean
   cents: number
-}
-
-function decodedCents(row: TipRow): number {
-  if (row.reviewResolution !== 'credit_decoded') return row.amountCents
-  const expected = row.grossBaseUnits ? BigInt(row.grossBaseUnits) : BigInt(0)
-  const decoded = row.onChainGrossBaseUnits
-    ? BigInt(row.onChainGrossBaseUnits)
-    : null
-  if (decoded === null || expected <= BigInt(0)) return row.amountCents
-  // The decoded amount at the row's own quote, rounded half up.
-  const scaled = BigInt(row.amountCents) * decoded * BigInt(2) + expected
-  return Number(scaled / (expected * BigInt(2)))
 }
 
 /** Whether a row counts now, for how many cents, and from which state. */

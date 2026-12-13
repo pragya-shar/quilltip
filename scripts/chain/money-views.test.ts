@@ -41,6 +41,7 @@ import {
 } from '../../convex/lib/chain/balanceRecount'
 import { RECENT_REQUESTS } from '../../convex/balance'
 import { OWN_TIPS_ON_ARTICLE_LIMIT } from '../../convex/activity'
+import { activityItemOf } from '../../lib/payments/views'
 import {
   SETTLER,
   ACCEPTOR_PUBLIC,
@@ -72,6 +73,59 @@ import {
 withTabEnv()
 
 const page = { numItems: 50, cursor: null }
+
+it('both receipt reads keep the history without linking an unpublished article', async () => {
+  const t = convexTest(schema, modules)
+  const s = await seed(t)
+  await t.run((ctx) => ctx.db.patch(s.authorId, { name: 'Writer name' }))
+  await tip(t, s, { cents: 25, highlight: HIGHLIGHT })
+
+  const reader = as(t, s.readerId)
+  const writer = as(t, s.authorId)
+  const activity = async () =>
+    Promise.all([
+      reader
+        .query(api.activity.mine, { role: 'reader', paginationOpts: page })
+        .then(({ page }) => page[0]!),
+      writer
+        .query(api.activity.mine, { role: 'writer', paginationOpts: page })
+        .then(({ page }) => page[0]!),
+    ])
+  const tab = async () =>
+    (await reader.query(api.tabActivity.getMyTabTips, {}))!.tips[0]!
+  const before = await activity()
+  const tabBefore = await tab()
+  expect(tabBefore.authorUsername).toBe('writer')
+  for (const row of before) {
+    expect(activityItemOf(row, Date.now()).article.href).toBe(
+      `/writer/${row.article.slug}`
+    )
+    expect(row.passage).toBeTruthy()
+  }
+
+  await t.run(async (ctx) => {
+    await ctx.db.patch(s.articleId, { published: false })
+    await ctx.db.patch(s.articleId, {
+      title: 'Unpublished title',
+      slug: 'unpublished-slug',
+      authorUsername: 'new-writer-handle',
+    })
+    await ctx.db.patch(s.authorId, { username: 'new-writer-handle' })
+  })
+  for (const [i, row] of (await activity()).entries()) {
+    const original = before[i]!
+    expect(row.article).toEqual({ ...original.article, authorUsername: null })
+    expect(JSON.stringify(row.article)).not.toContain('new-writer-handle')
+    expect(row).toMatchObject({
+      passage: original.passage,
+      amountCents: original.amountCents,
+    })
+    expect(activityItemOf(row, Date.now()).article.href).toBeNull()
+  }
+  const tabAfter = await tab()
+  expect(tabAfter).toEqual({ ...tabBefore, authorUsername: null })
+  expect(JSON.stringify(tabAfter)).not.toContain('new-writer-handle')
+})
 
 async function views(t: T, s: Seeded) {
   const reader = as(t, s.readerId)

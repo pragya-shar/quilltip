@@ -102,6 +102,8 @@ export const TAB_FUND_FORM = {
  * An in-page key made here before keeps working until it stops.
  */
 export const TAB_KEY_PROTECTION = {
+  refusedTitle: 'Quick-tip key refused',
+  refusedDetail: 'Quick tips need a protected key. This key wasn’t accepted.',
   offTitle: 'Quick tips are off in this browser',
   offDetail:
     'This browser can’t keep a quick-tip key safe, so quick tips are off here. You can still tip from your wallet.',

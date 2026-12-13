@@ -1,67 +1,95 @@
 'use client'
 
 import '../pocket.css'
-import { MoneyFigure } from '@/system/components/MoneyFigure'
+import { useEffect, useState } from 'react'
 import { TestnetNote } from '@/system/components/TestnetNote'
-import { TextLink } from '@/system/components/TextLink'
 import type { SheetBodyProps } from '@/shell/sheets/types'
-import { MoneyActPanel } from '../MoneyActPanel'
+import { sheetStack } from '@/shell/sheetStack'
 import { usePocketSource } from '@/lib/pocket/source'
+import { usePocketWithdrawal } from '@/lib/pocket/withdrawalSource'
+import {
+  LONG_CHECK_MS,
+  shortenWithdrawalAddress,
+  withdrawalMoney,
+  withdrawalView,
+} from '@/lib/pocket/withdrawal'
+import { MoneyActPanel } from '../MoneyActPanel'
+import { WithdrawFigure } from '../WithdrawFigure'
 
-/**
- * Withdraw a writer's earnings: exactly what is ready to withdraw, never
- * tips still on their way (declared in shell/sheets/pocket.ts). The balance
- * links here only once the money layer can withdraw; opened before that,
- * it calls the figure what has arrived and says what is and is not
- * possible today.
- */
-export default function WithdrawBody({ close }: SheetBodyProps<unknown>) {
+export default function WithdrawBody({
+  close,
+  openingKey,
+}: SheetBodyProps<unknown>) {
   const source = usePocketSource()
   const earnings = source.useEarnings()
-  const act = source.useWithdraw()
-  const ready = earnings.status === 'ready'
+  const withdrawal = usePocketWithdrawal(source, earnings)
+  const status = withdrawal?.status
+  const checkingJob = status?.state === 'checking' ? status.jobId : null
+  const [longCheck, setLongCheck] = useState<typeof checkingJob>(null)
+  useEffect(() => {
+    if (!checkingJob) return
+    const timer = window.setTimeout(
+      () => setLongCheck(checkingJob),
+      LONG_CHECK_MS
+    )
+    return () => window.clearTimeout(timer)
+  }, [checkingJob])
+
+  const view = withdrawalView(
+    status,
+    Boolean(checkingJob && longCheck === checkingJob)
+  )
+  const ready = status?.state === 'ready'
+  const receipt = withdrawal?.receipt
+  const message = receipt
+    ? `Received. ${receipt.display} is in your wallet.`
+    : view.message
+  const amount = ready ? status.amountBaseUnits : null
+  const isCurrentOpening = () =>
+    sheetStack.get().some((entry) => entry.key === openingKey && entry.open)
+
   return (
     <div className="qt-pocket__sheet">
-      <MoneyFigure
-        value={ready ? earnings.available : null}
-        status={
-          ready
-            ? 'ready'
-            : earnings.status === 'loading'
-              ? 'loading'
-              : 'unavailable'
-        }
-        size="l"
-        // "Ready to withdraw" only when withdrawing exists, as on the
-        // balance; until then it is what has arrived.
-        label={
-          act
-            ? 'Ready to withdraw. Tips on their way are not included.'
-            : 'Arrived. Tips on their way are not included.'
-        }
-        unavailableText="Not available right now"
-      />
       <MoneyActPanel
-        act={act}
-        onDone={close}
-        unbuilt={
+        action={view.action}
+        message={message}
+        announcement={
+          receipt?.spoken
+            ? `Received. ${receipt.spoken} is in your wallet.`
+            : undefined
+        }
+        busy={
+          status?.state === 'sending' ||
+          status?.state === 'checking' ||
+          status?.state === 'still_checking'
+        }
+        failed={status?.state === 'not_sent'}
+        onAction={
+          view.action === 'Done'
+            ? close
+            : () => void withdrawal?.start(isCurrentOpening)
+        }
+      >
+        {ready ? (
           <>
+            <WithdrawFigure
+              money={withdrawalMoney(earnings, amount)}
+              token={amount ? source.format.token(amount) : null}
+              size="l"
+            />
+            {status.address ? (
+              <p className="qt-pocket__plain">
+                To your wallet {shortenWithdrawalAddress(status.address)} on
+                Stellar testnet. Quilltip pays the network fee.
+              </p>
+            ) : null}
             <p className="qt-pocket__plain">
-              You cannot withdraw from here yet. Withdrawing to a Stellar
-              testnet wallet arrives in a later update; your earnings stay here,
-              ready.
-            </p>
-            <p className="qt-pocket__plain">
-              Until then,{' '}
-              <TextLink href="/dashboard/stats">
-                collect them on the current earnings page
-              </TextLink>
-              .
+              Withdraws everything that has arrived.
             </p>
           </>
-        }
-      />
-      <TestnetNote />
+        ) : null}
+      </MoneyActPanel>
+      {amount || receipt ? <TestnetNote /> : null}
     </div>
   )
 }

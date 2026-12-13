@@ -37,6 +37,7 @@ import { emulatedServices } from '../add-money/emulated'
 import { ArticleStandIn } from './ArticleStandIn'
 import { ElsewherePage } from './ElsewherePage'
 import { TodayStandIn } from './TodayStandIn'
+import { withdrawalFixture } from './withdrawal'
 
 // The balance inside the real application shell, on the money layer's own
 // fake scenarios (./scenarios), with no backend: what
@@ -44,10 +45,9 @@ import { TodayStandIn } from './TodayStandIn'
 //   ?scenario=  one of SCENARIOS (default ready)
 //   ?role=      both (default), reader, writer
 //   ?auth=      signed-in (default), signed-out, loading
-//   ?act=       add, add-fail, withdraw, withdraw-fail: a stand-in money
-//               act, to drive the sheets' phases and focus. Add money's
-//               own sheet runs on the emulated wallet and network
-//               (e2e/fixtures/add-money/emulated.ts).
+//   ?withdraw=  a withdrawal state or transition (./withdrawal)
+//   ?act=       add, add-fail: a stand-in money act. The Add money sheet
+//               uses the emulated wallet and network.
 //   ?paged      lists come in pages of two ("Show more")
 //   ?earnings=, ?earnings-later=  loading or unavailable, from the start
 //               or after a first answer
@@ -203,11 +203,12 @@ function useEarningsState(view: EarningsView): EarningsView {
   return view
 }
 
+const withdrawals = withdrawalFixture(params, views.earnings, tokenAmount)
 const source: PocketSource = {
   useWired: () => !params.has('unwired'),
   format: { money: exactCents, token: tokenAmount },
   useBalance: () => views.balance,
-  useEarnings: () => useEarningsState(views.earnings),
+  useEarnings: () => useEarningsState(withdrawals.useEarnings()),
   useActivity: (side) => {
     const server = useSyncExternalStore(subscribeServer, readServer)
     const base = side === 'reader' ? views.reader : views.writer
@@ -227,15 +228,7 @@ const source: PocketSource = {
     )
     return actKind === 'add' || actKind === 'add-fail' ? act : null
   },
-  useWithdraw: () => {
-    const act = useFakeAct(
-      'Withdraw $0.6825',
-      'Withdrawing $0.6825',
-      '$0.6825 sent to your wallet',
-      actKind === 'withdraw-fail'
-    )
-    return actKind === 'withdraw' || actKind === 'withdraw-fail' ? act : null
-  },
+  useWithdraw: withdrawals.useWithdraw,
   usePasskeyAccount: () =>
     params.get('passkey') === 'loading' ? null : params.has('passkey'),
 }

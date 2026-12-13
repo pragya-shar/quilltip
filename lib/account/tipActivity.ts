@@ -9,6 +9,8 @@ export type TipActivitySources = {
   sentPassages: FunctionReturnType<typeof api.highlightTips.getByTipper>
   receivedPassages: FunctionReturnType<typeof api.highlightTips.getByAuthor>
 }
+type SourceRow = TipActivitySources[keyof TipActivitySources][number]
+
 type ActivityBase = {
   key: string
   direction: 'sent' | 'received'
@@ -67,7 +69,8 @@ export function normalizeTipActivity(
     ['sent', input.sentArticles, input.sentPassages],
     ['received', input.receivedArticles, input.receivedPassages],
   ] as const) {
-    for (const tip of [...articles, ...passages]) {
+    const tips: SourceRow[] = [...articles, ...passages]
+    for (const tip of tips) {
       const source = tip.sourceArticle
       const base: ActivityBase = {
         key: `${'highlightText' in tip ? 'highlightTips' : 'tips'}:${tip._id}:${direction}`,

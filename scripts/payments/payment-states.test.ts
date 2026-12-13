@@ -807,6 +807,7 @@ describe('Convex tab refusals', () => {
       TAB_CLOSED: 'notice:tab-none',
       TAB_CLOSING: 'notice:tab-closing',
       TAB_READER_UNVERIFIED: 'gate:unverified',
+      TAB_KEY_UNPROTECTED: 'key-unprotected',
       TAB_ARTICLE_HAS_SPLITS: 'tips-unavailable:splits',
       TAB_ARTICLE_NOT_REGISTERED: 'tips-unavailable:unregistered',
       TAB_ARTICLE_UNKNOWN: 'tips-unavailable:unregistered',
@@ -826,6 +827,8 @@ describe('Convex tab refusals', () => {
           return `notice:${r.notice.kind}`
         case 'gate':
           return `gate:${r.gate.kind}`
+        case 'key-unprotected':
+          return r.kind
         case 'tips-unavailable':
           return `tips-unavailable:${r.reason}`
         case 'refused': {

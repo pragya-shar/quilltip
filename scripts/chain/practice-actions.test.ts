@@ -77,6 +77,7 @@ const beforeFail = vi.hoisted(() => ({
   run: null as null | ((ctx: { db: unknown }) => Promise<void>),
 }))
 const afterReserve = vi.hoisted(() => ({
+  attempts: 0,
   run: null as
     | null
     | ((ctx: {
@@ -114,6 +115,7 @@ vi.mock('../../convex/practiceStore', async (importOriginal) => {
     }),
     reserve: internalMutation({
       handler: async (ctx, args: never) => {
+        afterReserve.attempts++
         const r = await realReserve(ctx, args)
         await afterReserve.run?.(ctx as never)
         return r as never
@@ -326,6 +328,7 @@ import { readChainEnv } from '../../convex/lib/chain/env'
 import { renewalMessage } from '../../lib/balance/renewal'
 import { GRANT_FEE_CAP } from '../../convex/practice'
 import { GRANT_FEE_COMMIT } from '../../convex/lib/practiceConfig'
+import { KEY_UNPROTECTED_MESSAGE } from '../../convex/lib/chain/keyProtection'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const PASSPHRASE = 'Test SDF Network ; September 2015'
@@ -440,7 +443,12 @@ async function outcome(p: Promise<unknown>) {
 }
 
 const first = (as: ReturnType<T['withIdentity']>) =>
-  outcome(as.action(api.practice.grantFirst, { devicePublicKey: DEVICE }))
+  outcome(
+    as.action(api.practice.grantFirst, {
+      extractable: false,
+      devicePublicKey: DEVICE,
+    })
+  )
 const grants = (t: T) =>
   t.run(async (ctx) => ctx.db.query('practiceGrants').collect())
 const given = (t: T) =>
@@ -457,6 +465,131 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
+})
+
+it('refuses an extractable or undeclared practice key before attempting a reservation', async () => {
+  const { as } = await setup()
+  const args = { devicePublicKey: DEVICE, extractable: true }
+  const before = afterReserve.attempts
+  for (const fn of [
+    api.practice.grantFirst,
+    api.practice.grantDaily,
+    api.practice.grantKey,
+  ]) {
+    expect((await outcome(as.action(fn, args))).code).toBe(
+      'TAB_KEY_UNPROTECTED'
+    )
+  }
+  expect(
+    (
+      await outcome(
+        as.action(api.practice.grantDaily, { devicePublicKey: DEVICE })
+      )
+    ).code
+  ).toBe('TAB_KEY_UNPROTECTED')
+  expect(afterReserve.attempts).toBe(before)
+})
+
+/** The reader's open Tab with an unspent practice gift. */
+async function withGift(s: Awaited<ReturnType<typeof setup>>) {
+  const chain = readChainEnv()
+  await s.t.run(async (ctx) => {
+    const user = (await ctx.db.query('users').first())!
+    await ctx.db.insert('tabAccounts', {
+      network: chain.network,
+      chainEpoch: chain.chainEpoch,
+      userId: user._id,
+      readerAddress: READER,
+      tabContractId: TAB,
+      settledSinceBalance: [],
+      confirmedBalance: '50000000',
+      gift: '50000000',
+      outstanding: '0',
+      acceptedToday: '0',
+      acceptedDay: '2026-11-27',
+      status: 'OPEN',
+      pendingKeys: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    })
+  })
+}
+
+describe('a first or renewed key with no protection flag', () => {
+  /** What a refused grant must not leave: rows, a given amount or a job. */
+  const traces = (t: T) =>
+    t.run(async (ctx) => ({
+      grants: (await ctx.db.query('practiceGrants').collect()).length,
+      given: (await ctx.db.query('practiceDays').collect()).map(
+        (d) => d.givenStroops
+      ),
+      jobs: (await ctx.db.system.query('_scheduled_functions').collect())
+        .length,
+    }))
+  const flags = [
+    ['no flag', {}],
+    ['extractable true', { extractable: true }],
+  ] as const
+
+  it.each(flags)(
+    'a first grant with %s gets the coded refusal and leaves nothing; with false it is granted',
+    async (_, flag) => {
+      const { t, as } = await setup()
+      const before = await traces(t)
+      const reserves = afterReserve.attempts
+      const sent = node.sent.length
+      const refused = await outcome(
+        as.action(api.practice.grantFirst, {
+          devicePublicKey: DEVICE,
+          ...flag,
+        })
+      )
+      expect(refused).toMatchObject({
+        code: 'TAB_KEY_UNPROTECTED',
+        message: KEY_UNPROTECTED_MESSAGE,
+      })
+      expect(await traces(t)).toEqual(before)
+      expect(afterReserve.attempts).toBe(reserves)
+      expect(node.sent).toHaveLength(sent)
+      expect((await first(as)).code).toBe('ALLOWED')
+      expect(await grants(t)).toHaveLength(1)
+    }
+  )
+
+  it.each(flags)(
+    'a key for a new phone with %s gets the coded refusal and leaves nothing; with false it is granted',
+    async (_, flag) => {
+      const s = await setup()
+      expect((await first(s.as)).code).toBe('ALLOWED')
+      await withGift(s)
+      const before = await traces(s.t)
+      const reserves = afterReserve.attempts
+      const sent = node.sent.length
+      const refused = await outcome(
+        s.as.action(api.practice.grantKey, {
+          devicePublicKey: 'cd'.repeat(32),
+          ...flag,
+        })
+      )
+      expect(refused).toMatchObject({
+        code: 'TAB_KEY_UNPROTECTED',
+        message: KEY_UNPROTECTED_MESSAGE,
+      })
+      expect(await traces(s.t)).toEqual(before)
+      expect(afterReserve.attempts).toBe(reserves)
+      expect(node.sent).toHaveLength(sent)
+      const key = await outcome(
+        s.as.action(api.practice.grantKey, {
+          extractable: false,
+          devicePublicKey: 'cd'.repeat(32),
+        })
+      )
+      expect(key.code).toBe('ALLOWED')
+      expect((await grants(s.t)).filter((g) => g.kind === 'key')).toHaveLength(
+        1
+      )
+    }
+  )
 })
 
 describe('a grant before the passkey account is deployed', () => {
@@ -1546,7 +1679,10 @@ describe("the gift against the Tab's min_deposit", () => {
     expect(r).toMatchObject({ ready: true })
     expect(r?.warnings).toContain('gift_below_min_deposit')
     const key = await outcome(
-      s.as.action(api.practice.grantKey, { devicePublicKey: 'cd'.repeat(32) })
+      s.as.action(api.practice.grantKey, {
+        extractable: false,
+        devicePublicKey: 'cd'.repeat(32),
+      })
     )
     expect(key.code).toBe('ALLOWED')
   })
@@ -1736,7 +1872,10 @@ describe("the Tab's grant refusals as the server's own", () => {
     await liveKey(s)
     node.tabRefuses = { code: 56, raiseOnly: true }
     const g = await outcome(
-      s.as.action(api.practice.grantDaily, { devicePublicKey: 'ef'.repeat(32) })
+      s.as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: 'ef'.repeat(32),
+      })
     )
     expect(g.code).toBe('ALLOWED')
     const gifts = (await grants(s.t)).filter((r) => r.kind === 'gift')
@@ -1755,7 +1894,10 @@ describe("the Tab's grant refusals as the server's own", () => {
     // Every grant_gift is refused with 56: the raise, then the new key.
     node.tabRefuses = { code: 56 }
     const g = await outcome(
-      s.as.action(api.practice.grantDaily, { devicePublicKey: 'ef'.repeat(32) })
+      s.as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: 'ef'.repeat(32),
+      })
     )
     expect(g.code).toBe('PRACTICE_NOT_READY')
     const gifts = (await grants(s.t)).filter((r) => r.kind === 'gift')
@@ -1783,7 +1925,10 @@ describe("the Tab's grant refusals as the server's own", () => {
       })
     })
     const g = await outcome(
-      s.as.action(api.practice.grantDaily, { devicePublicKey: 'ef'.repeat(32) })
+      s.as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: 'ef'.repeat(32),
+      })
     )
     expect(g.code).toBe('ALLOWED')
     const sent = node.calls.filter((c) => c.name === 'grant_gift').at(-1)!
@@ -1797,7 +1942,10 @@ describe("the Tab's grant refusals as the server's own", () => {
     const g = await outcome(s.as.action(api.practice.grantDaily, {}))
     expect(g.code).toBe('PRACTICE_KEY_NEEDED')
     const again = await outcome(
-      s.as.action(api.practice.grantDaily, { devicePublicKey: 'ef'.repeat(32) })
+      s.as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: 'ef'.repeat(32),
+      })
     )
     expect(again.code).toBe('ALLOWED')
     const sent = node.calls.filter((c) => c.name === 'grant_gift').at(-1)!
@@ -2053,7 +2201,10 @@ describe('the same browser asking again', () => {
     const { as } = await setup()
     await first(as)
     const other = await outcome(
-      as.action(api.practice.grantFirst, { devicePublicKey: 'cd'.repeat(32) })
+      as.action(api.practice.grantFirst, {
+        extractable: false,
+        devicePublicKey: 'cd'.repeat(32),
+      })
     )
     expect(other.code).toBe('PRACTICE_ALREADY_STARTED')
     expect(node.sent).toHaveLength(1)
@@ -2150,7 +2301,10 @@ describe('the first grant needs an account that signs in with its passkey only',
     expect((await first(as)).code).toBe('ALLOWED')
     const other = 'ef'.repeat(32)
     const again = await outcome(
-      as.action(api.practice.grantFirst, { devicePublicKey: other })
+      as.action(api.practice.grantFirst, {
+        extractable: false,
+        devicePublicKey: other,
+      })
     )
     expect(again.code).toBe('PRACTICE_ALREADY_STARTED')
     expect(await grants(t)).toHaveLength(1)
@@ -2508,7 +2662,10 @@ describe('the switch and the limits come before the network', () => {
     await first(as)
     const reads = node.ledgerReads
     const again = await outcome(
-      as.action(api.practice.grantDaily, { devicePublicKey: 'cd'.repeat(32) })
+      as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: 'cd'.repeat(32),
+      })
     )
     expect(again.code).toBe('PRACTICE_TODAY_USED')
     expect(node.ledgerReads).toBe(reads)
@@ -2516,36 +2673,15 @@ describe('the switch and the limits come before the network', () => {
 })
 
 describe('a new granted key for the unspent gift', () => {
-  async function withGift(s: Awaited<ReturnType<typeof setup>>) {
-    const chain = readChainEnv()
-    await s.t.run(async (ctx) => {
-      const user = (await ctx.db.query('users').first())!
-      await ctx.db.insert('tabAccounts', {
-        network: chain.network,
-        chainEpoch: chain.chainEpoch,
-        userId: user._id,
-        readerAddress: READER,
-        tabContractId: TAB,
-        settledSinceBalance: [],
-        confirmedBalance: '50000000',
-        gift: '50000000',
-        outstanding: '0',
-        acceptedToday: '0',
-        acceptedDay: '2026-11-27',
-        status: 'OPEN',
-        pendingKeys: [],
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      })
-    })
-  }
-
   it('a key for a new phone records the session that consented, and is refused at the send once it is gone', async () => {
     const s = await setup()
     await first(s.as)
     await withGift(s)
     const ok = await outcome(
-      s.as.action(api.practice.grantKey, { devicePublicKey: 'cd'.repeat(32) })
+      s.as.action(api.practice.grantKey, {
+        extractable: false,
+        devicePublicKey: 'cd'.repeat(32),
+      })
     )
     expect(ok.code).toBe('ALLOWED')
     const keyRow = (await grants(s.t)).find((g) => g.kind === 'key')!
@@ -2554,7 +2690,10 @@ describe('a new granted key for the unspent gift', () => {
     afterReserve.run = (ctx) => ctx.db.delete(s.sessionId as never)
     try {
       const gone = await outcome(
-        s.as.action(api.practice.grantKey, { devicePublicKey: 'ce'.repeat(32) })
+        s.as.action(api.practice.grantKey, {
+          extractable: false,
+          devicePublicKey: 'ce'.repeat(32),
+        })
       )
       expect(gone.code).toBe('SIGN_IN_AGAIN')
     } finally {
@@ -2570,7 +2709,10 @@ describe('a new granted key for the unspent gift', () => {
     const sent = node.sent.length
     const bare = s.t.withIdentity({ subject: `${s.id}` })
     const key = await outcome(
-      bare.action(api.practice.grantKey, { devicePublicKey: 'cd'.repeat(32) })
+      bare.action(api.practice.grantKey, {
+        extractable: false,
+        devicePublicKey: 'cd'.repeat(32),
+      })
     )
     expect(key.code).toBe('SIGN_IN_AGAIN')
     expect(node.sent.length).toBe(sent)
@@ -2582,7 +2724,10 @@ describe('a new granted key for the unspent gift', () => {
     await withGift(s)
     const device = 'cd'.repeat(32)
     const g = await outcome(
-      s.as.action(api.practice.grantKey, { devicePublicKey: device })
+      s.as.action(api.practice.grantKey, {
+        extractable: false,
+        devicePublicKey: device,
+      })
     )
     expect(g.code).toBe('ALLOWED')
     const call = node.calls.find((c) => c.name === 'grant_gift')!
@@ -2599,7 +2744,10 @@ describe('a new granted key for the unspent gift', () => {
     // The same device key again: the same grant, nothing new sent.
     const sent = node.sent.length
     const again = await outcome(
-      s.as.action(api.practice.grantKey, { devicePublicKey: device })
+      s.as.action(api.practice.grantKey, {
+        extractable: false,
+        devicePublicKey: device,
+      })
     )
     expect(again.code).toBe('ALLOWED')
     expect((again.value as { txHash: string }).txHash).toBe(
@@ -2693,6 +2841,7 @@ describe('a new granted key for the unspent gift', () => {
       )
       const r = await outcome(
         s.as.action(api.practice.grantKey, {
+          extractable: false,
           devicePublicKey: device,
           renewal: { replaces: 0, nonce, signature },
           ...(renewOnly ? { renewOnly: true } : {}),
@@ -2718,14 +2867,20 @@ describe('a new granted key for the unspent gift', () => {
     expect(
       (
         await outcome(
-          t.action(api.practice.grantKey, { devicePublicKey: 'cd'.repeat(32) })
+          t.action(api.practice.grantKey, {
+            extractable: false,
+            devicePublicKey: 'cd'.repeat(32),
+          })
         )
       ).code
     ).toBe('NOT_SIGNED_IN')
     expect(
       (
         await outcome(
-          as.action(api.practice.grantKey, { devicePublicKey: 'zz' })
+          as.action(api.practice.grantKey, {
+            extractable: false,
+            devicePublicKey: 'zz',
+          })
         )
       ).code
     ).toBe('PRACTICE_INVALID')
@@ -2742,12 +2897,18 @@ describe('the same device key is replayed only for the same call', () => {
     })
     const sent = node.sent.length
     const daily = await outcome(
-      as.action(api.practice.grantDaily, { devicePublicKey: DEVICE })
+      as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: DEVICE,
+      })
     )
     expect(daily.code).toBe('PRACTICE_KEY_USED')
     expect(node.sent).toHaveLength(sent)
     const key = await outcome(
-      as.action(api.practice.grantKey, { devicePublicKey: DEVICE })
+      as.action(api.practice.grantKey, {
+        extractable: false,
+        devicePublicKey: DEVICE,
+      })
     )
     expect(key.code).toBe('PRACTICE_KEY_USED')
   })
@@ -2769,7 +2930,10 @@ describe('the same device key is replayed only for the same call', () => {
       } as never)
     })
     const other = await outcome(
-      as.action(api.practice.grantFirst, { devicePublicKey: 'ef'.repeat(32) })
+      as.action(api.practice.grantFirst, {
+        extractable: false,
+        devicePublicKey: 'ef'.repeat(32),
+      })
     )
     expect(other.code).toBe('PRACTICE_ALREADY_STARTED')
   })
@@ -3018,7 +3182,10 @@ describe("the balance session's practice fields", () => {
     for (const r of extra) await row(t, id, r)
     const { grantWaiting } = (await practiceOf(as))!
     const g = await outcome(
-      as.action(api.practice.grantDaily, { devicePublicKey: 'cd'.repeat(32) })
+      as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: 'cd'.repeat(32),
+      })
     )
     expect(grantWaiting).toBe(g.code === 'PRACTICE_INDEX_WAITING')
   })
@@ -3029,7 +3196,10 @@ describe("the balance session's practice fields", () => {
     await row(t, id, { kind: 'gift', status: 'sent', ageMs: 31 * 60_000 })
     expect((await practiceOf(as))!.grantWaiting).toBe(true)
     const g = await outcome(
-      as.action(api.practice.grantDaily, { devicePublicKey: 'cd'.repeat(32) })
+      as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: 'cd'.repeat(32),
+      })
     )
     expect(g.code).toBe('PRACTICE_NOT_READY')
   })
@@ -3039,7 +3209,10 @@ describe("the balance session's practice fields", () => {
     await row(t, id, { kind: 'session', status: 'sent' })
     const { grantWaiting } = (await practiceOf(as))!
     const g = await outcome(
-      as.action(api.practice.grantDaily, { devicePublicKey: 'cd'.repeat(32) })
+      as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: 'cd'.repeat(32),
+      })
     )
     expect(grantWaiting).toBe(true)
     expect(g.code).toBe('PRACTICE_INDEX_WAITING')
@@ -3072,7 +3245,12 @@ describe('a first grant closed as unknown: the reader tries again, and the Tab d
   const started = async (s: Awaited<ReturnType<typeof setup>>) =>
     (await s.as.query(api.balance.session, {}))!.practice.started
   const daily = (s: Awaited<ReturnType<typeof setup>>, device: string) =>
-    outcome(s.as.action(api.practice.grantDaily, { devicePublicKey: device }))
+    outcome(
+      s.as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: device,
+      })
+    )
 
   it('before a retry: not started, and the daily grant says so', async () => {
     const s = await setup()
@@ -3108,6 +3286,7 @@ describe('a first grant closed as unknown: the reader tries again, and the Tab d
       (
         await outcome(
           s.as.action(api.practice.grantFirst, {
+            extractable: false,
             devicePublicKey: 'cf'.repeat(32),
           })
         )
