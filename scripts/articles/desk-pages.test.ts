@@ -18,7 +18,8 @@ import {
   rowsRemain,
 } from '../../convex/write'
 import { firstLineOf } from '../../convex/lib/write/document'
-import { deskFieldsOf } from '../../convex/lib/write/deskRow'
+import { deskFieldsOf, syncDeskRow } from '../../convex/lib/write/deskRow'
+import type { MutationCtx } from '../../convex/_generated/server'
 import { CORE, seedAddress } from '../chain/fixtures'
 
 vi.mock('../../lib/arweave/client', () => ({
@@ -424,6 +425,44 @@ describe('the rows stay equal to their articles', () => {
     await w.writer.mutation(api.articles.deleteArticle, { id: b! })
     await expectRowsMatch(w)
     expect((await draftPages(w.writer)).items.map((d) => d._id)).toEqual([a])
+  })
+
+  test('a title over the limit is cut in the row only, never inside a character', async () => {
+    const w = await setup()
+    const row = (title: string) =>
+      w.t.run(async (ctx) => {
+        const id = await ctx.db.insert('articles', {
+          title,
+          slug: 'long',
+          content: doc('Words.'),
+          authorId: w.ids.writer,
+          authorUsername: 'ines',
+          published: true,
+          publishedAt: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        })
+        await syncDeskRow(ctx as unknown as MutationCtx, id)
+        const desk = await ctx.db
+          .query('deskRows')
+          .withIndex('by_article', (q) => q.eq('articleId', id))
+          .unique()
+        return { desk: desk!.title, article: (await ctx.db.get(id))!.title }
+      })
+    const long = 'T'.repeat(352 * 1024)
+    expect(await row(long)).toEqual({ desk: 'T'.repeat(200), article: long })
+    // At the limit a title is kept whole.
+    expect((await row('t'.repeat(200))).desk).toBe('t'.repeat(200))
+    // An emoji across the cut is left out whole; one before it stays.
+    expect((await row('a'.repeat(199) + '🚲🚲')).desk).toBe('a'.repeat(199))
+    expect((await row('a'.repeat(198) + '🚲🚲')).desk).toBe(
+      'a'.repeat(198) + '🚲'
+    )
+    // The desk lists the cut title.
+    const page = await w.writer.query(api.write.deskPublished, {
+      paginationOpts: { numItems: 5, cursor: null },
+    })
+    expect(page.page.map((p) => p.title.length)).toEqual([200, 199, 200, 200])
   })
 
   test('a published row carries no updatedAt; a draft row always does', async () => {

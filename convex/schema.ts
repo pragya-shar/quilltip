@@ -6,6 +6,7 @@ import { chainTables, tabTables, tipChainFields } from './lib/chain/schema'
 import { lifetimeTotalsFields } from './lib/lifetimeTotalsFields'
 import { confirmationTables } from './schema/confirmations'
 import { countsTables } from './schema/counts'
+import { loopTables } from './schema/loop'
 import { passagesTables } from './schema/passages'
 import { passkeyTables } from './schema/passkeys'
 import { practiceTables } from './schema/practice'
@@ -904,6 +905,7 @@ export default defineSchema({
   ...passkeyTables,
   ...confirmationTables,
   ...countsTables,
+  ...loopTables,
   ...sponsorTables,
   ...practiceTables,
   ...tokensTables,

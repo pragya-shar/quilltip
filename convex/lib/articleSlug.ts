@@ -1,12 +1,21 @@
 import type { Id } from '../_generated/dataModel'
 import type { MutationCtx } from '../_generated/server'
 
+/** Longest part of a slug taken from the title. */
+const TITLE_SLUG_MAX = 100
+
+/**
+ * Longest slug `generateUniqueArticleSlugForAuthor` returns: the title's
+ * part, `-` and a 13-digit time, `-` and a suffix of at most 8 characters.
+ */
+export const ARTICLE_SLUG_MAX_LENGTH = TITLE_SLUG_MAX + 1 + 13 + 1 + 8
+
 export function slugifyArticleTitle(title: string): string {
   return title
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .substring(0, 100)
+    .substring(0, TITLE_SLUG_MAX)
 }
 
 export function isPlaceholderArticleSlug(slug: string): boolean {

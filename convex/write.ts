@@ -52,6 +52,7 @@ import { syncDeskRow } from './lib/write/deskRow'
 import { tiptapJsonHasNonEmptyText } from './lib/tiptapContent'
 import { syncArticleUploadReferences } from './lib/uploadReferences'
 import {
+  TITLE_MAX_LENGTH,
   publishedDocument,
   serverReadingSources,
   isStorageAddress,
@@ -82,7 +83,6 @@ import { isArticleLocked } from '../lib/articles/publishedLock'
  */
 export const DESK_DEFAULT_LIMIT = 7
 export const DESK_MAX_LIMIT = 7
-export const TITLE_MAX_LENGTH = 200
 const CLIENT_ID_PATTERN = /^l-[0-9a-f-]{36}$/
 
 function clampLimit(limit: number | undefined): number {
