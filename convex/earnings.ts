@@ -7,7 +7,9 @@
  * - `available`: balance tips paid on chain and collectable now. Token
  *   amount: settled tab base units minus collected ones
  *   (`readyToCollectBaseUnits`). Cents: settled tab cents minus collected
- *   ones (`tabEarnedCents - tabCollectedCents`). The same tips in both units.
+ *   ones (`tabEarnedCents - tabCollectedCents`). Cents are sums over every
+ *   token; the token amount is of `TOKEN_CONTRACT_ID`. With one balance
+ *   contract, they are the same tips in both units.
  * - `collected`: already in the writer's wallet: collected tab tips plus
  *   tips paid straight to the wallet (`v2EarnedCents`).
  *
@@ -86,7 +88,7 @@ export const mine = query({
       )
       .order('asc')
       .first()
-    const settled = tab.cents
+    const settled = tab.totalCents
     const tabCollected = row?.tabCollectedCents ?? 0
     // Running sums of grid values: kept on the grid as shown.
     const pendingCents = roundCents(row?.tabPendingCents ?? 0)

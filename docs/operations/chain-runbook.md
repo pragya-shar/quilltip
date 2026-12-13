@@ -737,6 +737,14 @@ sets the amount to that sum and writes a `tabClaimCorrections` row for
 each change. The Tab contract keeps no total of past claims, only what is
 still claimable, so the records are the reference.
 
+Collected and settled cents are kept per token beside their totals, so a
+claim moves the cents of its own token only. `tabEarnedCentsByToken` and
+`tabCollectedCentsByToken` name the second and later tokens of a row. The
+first token has no key: its cents are the total less the named ones. A row of
+one token has neither field, and no data step is needed. A correction rebuilds
+the cents of the corrected token only; `balanceBackfill:start` recounts every
+token of a row. Run the lifetime totals' rebuild before it, if both are due.
+
 ## Tab activity not accepted here
 
 `/ops/chain` shows a count above 0 under "Tab activity not accepted here",

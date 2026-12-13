@@ -79,10 +79,107 @@ export function addUnits(
   return out
 }
 
+/**
+ * One cents total of `authorEarnings` and its split by token: earned
+ * (`tabEarnedCents`, units `tabSettledBaseUnits`) or collected
+ * (`tabCollectedCents`, units `tabMatchedBaseUnits`).
+ *
+ * The total is the sum of the parts. `byToken` names the parts of the second
+ * and later tokens only; the first token has no key, and its part is the
+ * total minus the named ones. So a row of one token has no `byToken`, and a
+ * row written before the split existed reads whole, with no data step.
+ * `ownTokenCents`, `tokenCents` and `creditTokenCents` are the only code
+ * that reads or writes a part.
+ */
+export type CentsByToken = {
+  total: number
+  byToken?: Record<string, number>
+  units?: BaseUnits
+}
+
+const hasUnits = (s: CentsByToken, token: string) =>
+  BigInt(s.units?.[token] ?? '0') > BigInt(0)
+
+/** True while another token of the row holds the part with no key. */
+const anotherHoldsTheRest = (s: CentsByToken, token: string) =>
+  Object.keys(s.units ?? {}).some(
+    (other) =>
+      other !== token && s.byToken?.[other] === undefined && hasUnits(s, other)
+  )
+
+/** The total minus every named part, on the cents grid, never below zero. */
+const restCents = (s: CentsByToken) =>
+  Math.max(
+    0,
+    roundCents(
+      s.total - Object.values(s.byToken ?? {}).reduce((sum, c) => sum + c, 0)
+    )
+  )
+
+/**
+ * The cents a credit to `token` builds on: its named part, or the rest when
+ * it has units and no key. Nothing for a token new to the row, also when the
+ * row holds cents that no token's units account for.
+ */
+export function ownTokenCents(s: CentsByToken, token: string): number {
+  return s.byToken?.[token] ?? (hasUnits(s, token) ? restCents(s) : 0)
+}
+
+/**
+ * The cents of `token` in the total. A token with neither key nor units has
+ * none while another token holds the rest; otherwise it reads the rest, as
+ * the row read before the split existed.
+ */
+export function tokenCents(s: CentsByToken, token: string): number {
+  return (
+    s.byToken?.[token] ??
+    (!hasUnits(s, token) && anotherHoldsTheRest(s, token) ? 0 : restCents(s))
+  )
+}
+
+/**
+ * Adds `cents` to the total and to the part of `token`. `s.units` are the
+ * units before the credit. The token stays without a key only when it holds
+ * the rest already (units and no key), or when it is the first one: the
+ * total is zero, no part is named and no other token has units. A new token
+ * never takes over cents the row already held.
+ */
+export function creditTokenCents(
+  s: CentsByToken,
+  token: string,
+  cents: number
+): { total: number; byToken?: Record<string, number> } {
+  const total = roundCents(s.total + cents)
+  const holdsTheRest = s.byToken?.[token] === undefined && hasUnits(s, token)
+  const isFirst = s.total === 0 && !s.byToken && !anotherHoldsTheRest(s, token)
+  if (holdsTheRest || isFirst) return { total, byToken: s.byToken }
+  return {
+    total,
+    byToken: {
+      ...s.byToken,
+      [token]: roundCents(ownTokenCents(s, token) + cents),
+    },
+  }
+}
+
+/** The settled tab cents of totals, by token. */
+const settledCentsOf = (t: LifetimeTotals): CentsByToken => ({
+  total: t.tabEarnedCents,
+  byToken: t.tabEarnedCentsByToken,
+  units: t.tabSettledBaseUnits,
+})
+
 export function addLifetimeTotals(
   a: LifetimeTotals,
   b: Partial<LifetimeTotals>
 ): LifetimeTotals {
+  // A tab change is of one token, the one its units name (`tabPaidTotals`,
+  // `tabPaidDelta`); any other change has no tab cents.
+  const [token] = Object.keys(b.tabSettledBaseUnits ?? {})
+  const settled: { total: number; byToken?: Record<string, number> } =
+    token === undefined
+      ? settledCentsOf(a)
+      : creditTokenCents(settledCentsOf(a), token, b.tabEarnedCents ?? 0)
   return {
     v1TipCount: a.v1TipCount + (b.v1TipCount ?? 0),
     v1EarnedCents: roundCents(a.v1EarnedCents + (b.v1EarnedCents ?? 0)),
@@ -91,7 +188,8 @@ export function addLifetimeTotals(
     ).toString(),
     v1UnpricedTipCount: a.v1UnpricedTipCount + (b.v1UnpricedTipCount ?? 0),
     tabTipCount: a.tabTipCount + (b.tabTipCount ?? 0),
-    tabEarnedCents: roundCents(a.tabEarnedCents + (b.tabEarnedCents ?? 0)),
+    tabEarnedCents: settled.total,
+    ...(settled.byToken ? { tabEarnedCentsByToken: settled.byToken } : {}),
     tabSettledBaseUnits: addUnits(a.tabSettledBaseUnits, b.tabSettledBaseUnits),
     walletEarnedBaseUnits: addUnits(
       a.walletEarnedBaseUnits,
@@ -111,6 +209,9 @@ export function readLifetimeTotals(
     v1UnpricedTipCount: row?.v1UnpricedTipCount ?? 0,
     tabTipCount: row?.tabTipCount ?? 0,
     tabEarnedCents: row?.tabEarnedCents ?? 0,
+    ...(row?.tabEarnedCentsByToken
+      ? { tabEarnedCentsByToken: row.tabEarnedCentsByToken }
+      : {}),
     tabSettledBaseUnits: row?.tabSettledBaseUnits ?? {},
     walletEarnedBaseUnits: row?.walletEarnedBaseUnits ?? {},
   }
@@ -119,18 +220,30 @@ export function readLifetimeTotals(
 /**
  * The tab tips settled on chain as the totals keep them, for the writer's
  * money views (`convex/earnings.ts`, `lib/chain/balanceFigures.ts`), which
- * read them and never write them.
+ * read them and never write them. `cents` and `baseUnits` are of `token`;
+ * `tipCount` and `totalCents` are of every token.
  */
 export function tabSettledOf(
   row: Doc<'authorEarnings'> | null | undefined,
   token: string | null
-): { tipCount: number; cents: number; baseUnits: bigint } {
+): {
+  tipCount: number
+  totalCents: number
+  cents: number
+  baseUnits: bigint
+} {
   const t = readLifetimeTotals(row)
   return {
     tipCount: t.tabTipCount,
-    cents: t.tabEarnedCents,
+    totalCents: t.tabEarnedCents,
+    cents: token ? tokenCents(settledCentsOf(t), token) : 0,
     baseUnits: token ? BigInt(t.tabSettledBaseUnits[token] ?? '0') : BigInt(0),
   }
+}
+
+/** Every token a row has settled tab tips in. */
+export function settledTokensOf(row: Doc<'authorEarnings'>): string[] {
+  return Object.keys(readLifetimeTotals(row).tabSettledBaseUnits)
 }
 
 /**
@@ -356,6 +469,8 @@ export function totalsFromHistory(
 ): LifetimeTotals {
   return {
     ...rows,
+    // Always named, so that writing the totals also clears an earlier split.
+    tabEarnedCentsByToken: rows.tabEarnedCentsByToken,
     walletEarnedBaseUnits: subtractUnits(earnedBaseUnits ?? {}, tabPairsNet),
   }
 }
@@ -369,12 +484,17 @@ export function clearedLifetimeTotals() {
     v1UnpricedTipCount: undefined,
     tabTipCount: undefined,
     tabEarnedCents: undefined,
+    tabEarnedCentsByToken: undefined,
     tabSettledBaseUnits: undefined,
     walletEarnedBaseUnits: undefined,
   }
 }
 
-/** The totals that differ between two sets, by field name. */
+/**
+ * The totals that differ between two sets, by field name. The split by token
+ * differs when the cents of a token do: which token has no key depends on
+ * the order of the credits and is no difference.
+ */
 export function changedLifetimeFields(
   a: LifetimeTotals,
   b: LifetimeTotals
@@ -387,9 +507,23 @@ export function changedLifetimeFields(
             .sort()
         )
       : String(value)
-  return (Object.keys(a) as (keyof LifetimeTotals)[]).filter(
-    (field) => key(a[field]) !== key(b[field])
+  const changed = (Object.keys(a) as (keyof LifetimeTotals)[]).filter(
+    (field) =>
+      field !== 'tabEarnedCentsByToken' && key(a[field]) !== key(b[field])
   )
+  if (a.tabEarnedCentsByToken || b.tabEarnedCentsByToken) {
+    const tokens = new Set([
+      ...Object.keys(a.tabSettledBaseUnits),
+      ...Object.keys(b.tabSettledBaseUnits),
+    ])
+    const differs = [...tokens].some(
+      (token) =>
+        tokenCents(settledCentsOf(a), token) !==
+        tokenCents(settledCentsOf(b), token)
+    )
+    if (differs) changed.push('tabEarnedCentsByToken')
+  }
+  return changed
 }
 
 /**

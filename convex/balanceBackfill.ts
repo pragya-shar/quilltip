@@ -20,7 +20,7 @@ import type { Id } from './_generated/dataModel'
 import { internalMutation, type MutationCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
 import {
-  rebuildCollected,
+  recountCollected,
   recountReader,
   recountWriter,
   resyncReaderPage,
@@ -135,7 +135,7 @@ export const writerPages = internalMutation({
       })
       return
     }
-    await rebuildCollected(ctx, args.userId, token(), now)
+    await recountCollected(ctx, args.userId, token(), now)
     await afterWriter(ctx, args.after)
   },
 })

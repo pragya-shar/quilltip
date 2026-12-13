@@ -27,6 +27,7 @@ import {
   tokenById,
   type ActiveToken,
   type TokenId,
+  type TokenNetwork,
 } from '../../../lib/tokens/registry'
 import { readChainEnv } from './env'
 
@@ -149,6 +150,24 @@ export function listedBalanceContract(
   }
   const token = tokenOfRow(tokens, { tabContractId: contractId })
   return token && { tokenContractId: token.sac }
+}
+
+/** The asset codes a tip's exact amount can be in. */
+export type TipTokenCode = 'XLM' | 'USDC'
+
+/**
+ * The asset code of a token contract a ledger row names, from the registry
+ * alone: no setting is read, so a malformed list changes no label. A token
+ * contract the registry does not know is the native asset of its network
+ * (`deploymentTokens` accepts no other), so it reads XLM.
+ */
+export function tokenCodeOf(
+  network: TokenNetwork | 'MAINNET',
+  tokenContractId: string | undefined
+): TipTokenCode {
+  const known = network === 'MAINNET' ? [] : registryFor(network)
+  const entry = known.find((t) => t.sac === tokenContractId)
+  return entry?.code === 'USDC' ? 'USDC' : 'XLM'
 }
 
 /**

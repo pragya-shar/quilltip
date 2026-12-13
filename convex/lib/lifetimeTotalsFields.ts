@@ -11,6 +11,7 @@ export const lifetimeTotalsValidator = v.object({
   v1UnpricedTipCount: v.number(),
   tabTipCount: v.number(),
   tabEarnedCents: v.number(),
+  tabEarnedCentsByToken: v.optional(v.record(v.string(), v.number())),
   tabSettledBaseUnits: v.record(v.string(), v.string()),
   walletEarnedBaseUnits: v.record(v.string(), v.string()),
 })
@@ -46,6 +47,12 @@ export const lifetimeTotalsFields = {
   v1UnpricedTipCount: v.optional(v.number()),
   tabTipCount: v.optional(v.number()),
   tabEarnedCents: v.optional(v.number()),
+  /**
+   * The part of `tabEarnedCents` of the row's second and later tokens, by
+   * token contract. The first token has no key: its part is the rest
+   * (`tokenCents` in `lifetimeEarnings.ts`). Unset on a row of one token.
+   */
+  tabEarnedCentsByToken: v.optional(v.record(v.string(), v.number())),
   tabSettledBaseUnits: v.optional(v.record(v.string(), v.string())),
   walletEarnedBaseUnits: v.optional(v.record(v.string(), v.string())),
   /** Set when the totals cover the row's whole history. */

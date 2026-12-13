@@ -21,6 +21,7 @@ import {
   tabAccountForReader,
   tabVoucher,
 } from './lib/chain/tabLedger'
+import { tokenCodeOf, type TipTokenCode } from './lib/chain/tokens'
 import {
   caller,
   moneyStateOf,
@@ -72,10 +73,13 @@ export type ActivityEntry = {
   at: number
   txHash: string | null
   /** The exact token amounts, for the detail view. */
-  baseUnits: { token: 'XLM'; gross: string; net: string }
+  baseUnits: { token: TipTokenCode; gross: string; net: string }
 }
 
-/** What of this receipt its pair has paid on chain, gross and net. */
+/**
+ * What of this receipt its pair has paid on chain, gross and net, and the
+ * token the pair is in.
+ */
 async function paidOf(ctx: QueryCtx, receipt: Doc<'tabReceipts'>) {
   const pair = await tabVoucher(
     ctx,
@@ -83,7 +87,10 @@ async function paidOf(ctx: QueryCtx, receipt: Doc<'tabReceipts'>) {
     receipt.keyId,
     receipt.writerAddress
   )
-  return paidPartOf(receipt, BigInt(pair?.paidOnChain ?? '0'))
+  return {
+    ...paidPartOf(receipt, BigInt(pair?.paidOnChain ?? '0')),
+    token: tokenCodeOf(receipt.network, pair?.tokenContractId),
+  }
 }
 
 async function entryOf(
@@ -133,7 +140,11 @@ async function entryOf(
     notPaidReason: reason,
     at: receipt.acceptedAt,
     txHash: await settledTxHash(ctx, receipt),
-    baseUnits: { token: 'XLM', gross: receipt.amount, net: net.toString() },
+    baseUnits: {
+      token: paid.token,
+      gross: receipt.amount,
+      net: net.toString(),
+    },
   }
 }
 
