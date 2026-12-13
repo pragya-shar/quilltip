@@ -168,6 +168,27 @@ export const STRING_INPUTS: readonly StringInput[] = [
     constructs: 3,
     why: 'reads the run output in RUNNER_TEMP, not a repository file',
   },
+  // The deploy tool, whose code read token-tab.test.ts uses.
+  {
+    from: 'scripts/contracts/deploy-token-tab.ts',
+    constructs: 2,
+    why: 'a set record in the key folder, and the repository path from git',
+  },
+  {
+    from: 'scripts/contracts/deploy-v2/keys.ts',
+    constructs: 5,
+    why: 'the key folder, outside the repository, and the repository path from git',
+  },
+  {
+    from: 'scripts/contracts/deploy-v2/network.ts',
+    constructs: 1,
+    why: 'runs the Stellar CLI, a binary the job installs',
+  },
+  {
+    from: 'scripts/contracts/deploy-v2/state.ts',
+    constructs: 2,
+    why: 'a set record in the key folder, outside the repository',
+  },
   {
     from: 'scripts/contracts/bindings.ts',
     constructs: 7,
