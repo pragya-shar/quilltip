@@ -524,6 +524,7 @@ describe('mint_eligible after an upgrade from the deployed NFT code', () => {
   const UNAUTHORIZED = 2000
   let legacyNftId: string
   let minter: Keypair
+  let legacyArticle: Uint8Array
   let articleTwo: Uint8Array
   let articleThree: Uint8Array
   const legacy = (kp: Keypair) => new NftClient(h.opts(legacyNftId, kp))
@@ -569,10 +570,21 @@ describe('mint_eligible after an upgrade from the deployed NFT code', () => {
       threshold: THRESHOLD.toString(),
       base_uri: 'http://localhost:3103/api/nft/',
     })
-    // The first article already holds THRESHOLD in Core tips: a legacy mint
-    // signed by its author.
+    // An article of this suite's own, at the threshold in Core tips: a
+    // legacy mint signed by its author.
+    legacyArticle = await registerArticle()
+    await sendOk(
+      core(tipper).tip({
+        tipper: tipper.publicKey(),
+        article_id: legacyArticle,
+        token,
+        amount: THRESHOLD,
+        highlight_id: null,
+        client_ref: crypto.getRandomValues(new Uint8Array(16)),
+      })
+    )
     const minted = await sendOk(
-      legacy(author).mint({ article_id: hexToBytes(articleKey) })
+      legacy(author).mint({ article_id: legacyArticle })
     )
     expect(minted.result).toBe(0)
     expect((await legacy(author).owner_of({ token_id: 0 })).result).toBe(
@@ -591,7 +603,7 @@ describe('mint_eligible after an upgrade from the deployed NFT code', () => {
     expect(
       (
         await legacy(author).token_of_article({
-          article_id: hexToBytes(articleKey),
+          article_id: legacyArticle,
         })
       ).result
     ).toBe(0)
