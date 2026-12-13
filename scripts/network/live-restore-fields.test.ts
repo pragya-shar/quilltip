@@ -320,6 +320,19 @@ describe('restore archive coverage and shape', () => {
     })
   })
 
+  it.each([
+    ['not an integer', 1.5],
+    ['below one', 0],
+    ['above the default', 2_000_001],
+  ])('refuses a row bound %s before the scan starts', async (_label, rows) => {
+    const file = fixture({ members: identityMembers })
+    vi.mocked(spawn).mockClear()
+    await expect(
+      inspectRestoreFields(file, undefined, rows)
+    ).rejects.toMatchObject({ refusals: [{ code: 'LIVE_WINDOW_RESTORE' }] })
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
   it('gives the scan a bound of two million document rows', async () => {
     vi.mocked(spawn).mockClear()
     await inspectRestoreFields(fixture({ members: identityMembers }))

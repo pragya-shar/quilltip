@@ -266,6 +266,10 @@ export async function inspectRestoreFields(
   signal?: AbortSignal,
   maxRows = maxDocumentRows
 ): Promise<RestoreCounts> {
+  // A caller may lower the bound, never raise it.
+  if (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > maxDocumentRows) {
+    throw restoreScanError('The document row bound is invalid.')
+  }
   const tables = new Set(['users', ...Object.keys(COPY_FIELDS)])
   const python = systemBinary('python3')
   if (!python) throw restoreScanError('The snapshot reader is unavailable.')

@@ -186,6 +186,7 @@ try:
     with open(sys.argv[1], "rb") as source, os.fdopen(3, "wb") as pipe:
         count = check_directory(source)
         with zipfile.ZipFile(source) as archive:
+            # A missing or bad row bound exits non-zero, which the caller refuses.
             scan(archive, document_entries(archive, count), set(sys.argv[3:]), int(sys.argv[2]), pipe)
 except (OSError, ValueError, RuntimeError, struct.error, zipfile.BadZipFile):
     sys.exit(1)
