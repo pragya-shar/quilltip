@@ -26,6 +26,7 @@ import {
 import type { DeployState } from './deploy-v2/state'
 import {
   main,
+  notDeployedError,
   parseArgs,
   readLiveTabCode,
   type TokenTabDeps,
@@ -384,17 +385,25 @@ describe('the command', () => {
   type Step = { step: string; configDir?: string; source?: string }
 
   /** The CLI's failure when the network holds no contract at the address. */
-  const notFound = (id: string) =>
-    new Error(
-      `stellar contract invoke failed:\n❌ error: Contract not found: ${id}`
-    )
+  const notFound = (id: string) => new Error(notDeployedError(id))
 
   /** Runs the command with every network and key step replaced by a recorder. */
   async function runWith(
     read: LiveTabCode,
     extra: string[] = [],
-    signer = KEYS.deployer,
-    deployedRead: Error = notFound(NEW_TAB)
+    {
+      signer = KEYS.deployer,
+      deployed: answer = () => {
+        throw notFound(NEW_TAB)
+      },
+      computedId = NEW_TAB,
+    }: {
+      signer?: string
+      /** What the network answers to a read of the new contract. */
+      deployed?: (fn: string) => unknown
+      /** What the address calculation answers. */
+      computedId?: string
+    } = {}
   ) {
     const keys = mkdtempSync(join(tmpdir(), 'token-tab-'))
     dirs.push(keys)
@@ -410,7 +419,7 @@ describe('the command', () => {
         steps.push({ step: `view ${fn}`, configDir: ctx.configDir, source })
         if (id === usdc.sac)
           return fn === 'decimals' ? 7 : `USDC:${usdc.issuer}`
-        throw deployedRead
+        return answer(fn)
       }) as TokenTabDeps['view'],
       cli: ((ctx: CliContext, args: string[]) => {
         const at = args.indexOf('--source')
@@ -419,7 +428,7 @@ describe('the command', () => {
           configDir: ctx.configDir,
           source: at === -1 ? undefined : args[at + 1],
         })
-        return { stdout: NEW_TAB, txHash: null }
+        return { stdout: computedId, txHash: null }
       }) as TokenTabDeps['cli'],
       submit: (async (ctx: CliContext, args: string[]) => {
         const at = args.indexOf('--source')
@@ -528,8 +537,23 @@ describe('the command', () => {
     expect(steps.at(-1)!.step).toBe('view schema_version')
   })
 
+  it('knows the exact error the CLI prints for a contract the network does not hold', () => {
+    expect(notDeployedError(NEW_TAB)).toBe(
+      `stellar contract invoke failed:\n❌ error: Contract not found: ${NEW_TAB}\n`
+    )
+  })
+
   it('refuses when the deployed read fails for any other reason, with or without --submit', async () => {
+    const exact = notDeployedError(NEW_TAB)
     for (const failure of [
+      // The phrase for this address, quoted inside another failure.
+      new Error(
+        `stellar contract invoke failed:\n❌ error: request timed out after receiving "Contract not found: ${NEW_TAB}"\n`
+      ),
+      new Error(`${exact}❌ error: request timed out\n`),
+      new Error(`❌ error: request timed out\n${exact}`),
+      new Error(exact.replace(NEW_TAB, `${NEW_TAB}A`)),
+      new Error(exact.trimEnd()),
       new Error('stellar contract invoke failed:\n❌ error: request timed out'),
       new Error(
         'stellar contract invoke failed:\n❌ error: 503 Service Unavailable'
@@ -538,14 +562,13 @@ describe('the command', () => {
       notFound(FIRST_TAB),
     ]) {
       for (const extra of [[], ['--submit']]) {
-        const { steps, outcome, usesKeys } = await runWith(
-          live(),
-          extra,
-          KEYS.deployer,
-          failure
-        )
+        const { steps, outcome, usesKeys } = await runWith(live(), extra, {
+          deployed: () => {
+            throw failure
+          },
+        })
         expect(outcome).toBe(
-          `Could not tell whether the balance contract ${NEW_TAB} is deployed: ${failure.message}. Nothing was deployed.`
+          `Could not tell whether the balance contract ${NEW_TAB} is deployed: ${failure.message.trim()}. Nothing was deployed.`
         )
         expect(steps.at(-1)!.step).toBe('view schema_version')
         expect(steps.filter(usesKeys)).toEqual([])
@@ -556,8 +579,46 @@ describe('the command', () => {
     }
   })
 
+  it('refuses a deployed read that answers no version number', async () => {
+    for (const version of [null, '1', true, 1.5]) {
+      for (const extra of [[], ['--submit']]) {
+        const { steps, outcome, usesKeys } = await runWith(live(), extra, {
+          deployed: () => version,
+        })
+        expect(outcome, String(version)).toBe(
+          `Could not tell whether the balance contract ${NEW_TAB} is deployed: schema_version did not answer with a number. Nothing was deployed.`
+        )
+        expect(steps.filter(usesKeys)).toEqual([])
+      }
+    }
+  })
+
+  it('refuses a computed address that is not a contract id, before the deployed read', async () => {
+    for (const computedId of [
+      '',
+      'null',
+      NEW_TAB.slice(0, -1),
+      `${NEW_TAB} ${FIRST_TAB}`,
+      `${NEW_TAB.slice(0, -1)}A`,
+      KEYS.admin,
+    ]) {
+      for (const extra of [[], ['--submit']]) {
+        const { steps, outcome, usesKeys } = await runWith(live(), extra, {
+          computedId,
+        })
+        expect(outcome, computedId).toBe(
+          'The address the balance contract will have could not be computed: the answer is not a contract id. Nothing was deployed.'
+        )
+        expect(steps.at(-1)!.step).toBe('cli contract id wasm')
+        expect(steps.filter(usesKeys)).toEqual([])
+      }
+    }
+  })
+
   it('with --submit, deploys nothing when the identity is not the recorded deployer', async () => {
-    const { steps, outcome } = await runWith(live(), ['--submit'], KEYS.admin)
+    const { steps, outcome } = await runWith(live(), ['--submit'], {
+      signer: KEYS.admin,
+    })
     expect(outcome).toBe(
       `The identity ${IDENTITY} is ${KEYS.admin}, not the recorded deployer ${KEYS.deployer}. Nothing was deployed.`
     )

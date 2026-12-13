@@ -265,9 +265,19 @@ const realDeps: TokenTabDeps = {
 }
 
 /**
- * Whether the balance contract is deployed. Only the network's own "Contract
- * not found" answer for this address means it is not; any other failed read
- * (an RPC fault, a timeout, an unreadable answer) refuses.
+ * The whole error of a `view` of a contract the network does not hold, byte
+ * for byte: the line `cli` adds, then everything stellar-cli 30.0.1 (the
+ * version `build-reproducible.sh` pins) writes to stderr.
+ */
+export function notDeployedError(contractId: string): string {
+  return `stellar contract invoke failed:\n❌ error: Contract not found: ${contractId}\n`
+}
+
+/**
+ * Whether the balance contract is deployed. Only that one error, for this
+ * address and with nothing before or after it, means it is not. Any other
+ * failure (an RPC fault, a timeout, an error that quotes the phrase) and any
+ * answer that is not a version number refuse.
  */
 export function isLive(
   ctx: CliContext,
@@ -275,16 +285,18 @@ export function isLive(
   source: string,
   deps: Pick<TokenTabDeps, 'view'>
 ): boolean {
+  let problem: string
   try {
-    deps.view(ctx, contractId, source, 'schema_version')
-    return true
+    const version = deps.view(ctx, contractId, source, 'schema_version')
+    if (Number.isSafeInteger(version)) return true
+    problem = 'schema_version did not answer with a number'
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    if (message.includes(`Contract not found: ${contractId}`)) return false
-    throw new Error(
-      `Could not tell whether the balance contract ${contractId} is deployed: ${message.trim()}. Nothing was deployed.`
-    )
+    problem = error instanceof Error ? error.message : String(error)
+    if (problem === notDeployedError(contractId)) return false
   }
+  throw new Error(
+    `Could not tell whether the balance contract ${contractId} is deployed: ${problem.trim()}. Nothing was deployed.`
+  )
 }
 
 /** Reads the deployed contract back against the plan. */
@@ -413,6 +425,11 @@ export async function main(
       '--source',
       source,
     ]).stdout
+    if (!StrKey.isValidContract(expectedId)) {
+      throw new Error(
+        'The address the balance contract will have could not be computed: the answer is not a contract id. Nothing was deployed.'
+      )
+    }
     log(`token ${token!.id}: contract ${token!.sac}`)
     log(`balance contract address: ${expectedId}`)
     log(`constructor: ${constructorArgs(plan).join(' ')}`)
