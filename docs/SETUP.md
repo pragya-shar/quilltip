@@ -413,12 +413,27 @@ Its Convex variables:
   value there that is no key stops the run too. Its balance is the cap on mint
   fees. Never committed.
 
-Change a setting of the worker only with the switch off, and after one full
-interval of the cron (one minute). This includes the NFT contract's threshold and
-its token. Before a change of `CHAIN_EPOCH`, a contract ID or the minter key, also
-wait until every stored envelope is final or past its time bound (60 seconds). A
-new Tab contract needs a new `CHAIN_EPOCH`. A run reads every setting again
-before it signs, stores or sends, and stops the envelope when one has changed.
+Change a setting of the worker in this order. This includes the NFT contract's
+threshold and its token.
+
+1. Turn the switch off: remove `NFT_AUTO_MINT_ENABLED`. From then on no new run
+   takes the lease.
+2. Wait until no run is going. In the Convex dashboard, open the table
+   `chainLeases` and find the row whose `name` is `minter`. No run is going when
+   there is no such row, or when its `expiresAt` is in the past. `expiresAt` is a
+   time in milliseconds, and a run that ends sets it to `0`. To compare,
+   `node -p 'Date.now()'` prints the time now in the same unit. The wait is at
+   most 5 minutes.
+3. Before a change of `CHAIN_EPOCH`, a contract ID or the minter key, also wait
+   until every stored envelope is final or past its time bound (60 seconds). A
+   new Tab contract needs a new `CHAIN_EPOCH`.
+4. Change the setting. Then turn the switch on again.
+
+One minute, the interval of the cron, is not enough for step 2: a run may start
+checks of articles for up to 2 minutes, and its lease lasts 5 minutes. A run also
+reads every setting again before it signs, stores or sends, and stops the envelope
+when one has changed. That is a second line of defence and does not replace these
+steps.
 
 Log codes: `NFT_MINTER_LOW` (under 1.5 XLM: nothing is signed, tried again
 every 10 minutes), `NFT_MINTER_KEY_SHARED`, `NFT_AUTO_MINT_TOKEN_MISMATCH` (the

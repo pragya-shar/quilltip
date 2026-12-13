@@ -312,11 +312,15 @@ total that it reads itself.
    event has not arrived after one hour is logged once. Nothing is signed for it
    again.
 8. **Changing a setting.** Every setting of the worker, the NFT contract's
-   threshold and its token included, changes only with the switch off and after
-   one full interval of the cron (one minute). The chain epoch, the contracts and
-   the minter key also wait until every stored envelope is final or past its time
-   bound. A new Tab contract needs a new chain epoch. The checks before a send
-   are the second line of defence for a change during a run.
+   threshold and its token included, changes only with the switch off and when no
+   run is going. The lease is the proof: the `minter` row in `chainLeases` is
+   absent, or its `expiresAt` is in the past. The interval of the cron (one
+   minute) proves nothing, because a run may start checks for up to 2 minutes and
+   its lease lasts 5 minutes. So the wait is at most 5 minutes. The chain epoch,
+   the contracts and the minter key also wait until every stored envelope is final
+   or past its time bound. A new Tab contract needs a new chain epoch. The checks
+   before a send are the second line of defence for a change during a run. The
+   steps for an operator: [setup](../../SETUP.md).
 
 | State                             | Meaning                                                                           |
 | --------------------------------- | --------------------------------------------------------------------------------- |
