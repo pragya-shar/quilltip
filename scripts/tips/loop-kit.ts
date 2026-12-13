@@ -39,7 +39,9 @@ export async function errorCode(promise: Promise<unknown>): Promise<string> {
 const address = (n: number) => 'G' + String.fromCharCode(65 + n).repeat(55)
 
 export async function loopWorld(readerCount = 4) {
-  const t = convexTest(schema, modules)
+  // The backend's own limits per function (16 MiB read, 32,000 documents) are
+  // on: the fixture runtime counts every read and refuses past them.
+  const t = convexTest({ schema, modules, transactionLimits: true })
   const ids = await t.run(async (ctx) => {
     const user = (username: string, name?: string) =>
       ctx.db.insert('users', {

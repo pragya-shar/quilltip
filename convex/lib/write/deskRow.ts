@@ -12,10 +12,14 @@
  * row holds no `updatedAt` (tip counters, the permanent copy and the NFT
  * writers move it without syncing), and no handle (the desk reads it from
  * the user row).
+ *
+ * A row stays small whatever its article holds: the title is cut at the
+ * editor's limit (an article written before that limit may hold a longer
+ * one) and the first line at its own. The article keeps its full title.
  */
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx } from '../../_generated/server'
-import { firstLineOf, wordsOf } from './document'
+import { TITLE_MAX_LENGTH, cutAt, firstLineOf, wordsOf } from './document'
 
 /**
  * The `updatedAt` a write that is not an edit (a tip counted, an NFT minted,
@@ -48,7 +52,7 @@ export function deskFieldsOf(article: Doc<'articles'>): DeskFields {
   return {
     authorId: article.authorId,
     published: article.published === true,
-    title: article.title,
+    title: cutAt(article.title, TITLE_MAX_LENGTH),
     firstLine: firstLineOf(article.content),
     words: wordsOf(article.content),
     updatedAt: article.published === true ? undefined : article.updatedAt,

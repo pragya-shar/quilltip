@@ -437,8 +437,10 @@ export const FOLLOWED_SCAN = 50
  * are ranked from their desk rows (`deskRows`, small rows), and only the
  * best candidates' articles are read, newest first. A query may read at
  * most 16 MiB and a document is at most 1 MiB, so the read is at most
- * 6 × 1 MiB = 6 MiB of articles, plus 50 follow rows, 50 desk rows and 6
- * user rows, which are small.
+ * 6 × 1 MiB of articles and 6 × 1 MiB of their writers' user rows, 12 MiB,
+ * plus 50 follow rows and 50 desk rows. Those are small: a desk row's title
+ * and first line are cut (`deskFieldsOf`) and its slug comes from the slug
+ * helper, so 100 rows stay under 1 MiB.
  */
 export const FOLLOWED_CANDIDATES = 6
 
@@ -451,9 +453,10 @@ export const FOLLOWED_CANDIDATES = 6
  * at most FOLLOWED_CANDIDATES whose article document is published, has a
  * slug and is ready for listing is the answer. The answer comes from the
  * article document; the desk row only ranks, so a stale row can hide an
- * article but never shows a draft or a wrong title. Null when signed out
- * or when there is none. Only the caller's own follows; the public
- * `opening` read and Today's order do not change.
+ * article but never shows a draft or a wrong title. Between two articles of
+ * one writer with an equal publication time, the desk index decides which is
+ * the newest. Null when signed out or when there is none. Only the caller's
+ * own follows; the public `opening` read and Today's order do not change.
  */
 export const followedNew = query({
   args: { exclude: v.optional(v.array(v.string())) },

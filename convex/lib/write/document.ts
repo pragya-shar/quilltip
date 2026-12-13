@@ -26,6 +26,8 @@ import {
 import { firstUnseen, readingProblem } from '../../../lib/tiptap/readingAtoms'
 
 export const MAX_DOCUMENT_JSON_BYTES = 800 * 1024
+/** Longest title a save takes, and longest title a desk row holds. */
+export const TITLE_MAX_LENGTH = 200
 /** Longest first line shown on the desk. */
 export const FIRST_LINE_MAX = 200
 
@@ -285,7 +287,7 @@ const LINE_UNSAFE =
  * high surrogate left alone at the end is dropped. A stored string must not
  * hold an unpaired surrogate (Convex refuses it).
  */
-function cutAt(text: string, max: number): string {
+export function cutAt(text: string, max: number): string {
   const cut = text.slice(0, max)
   return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut
 }

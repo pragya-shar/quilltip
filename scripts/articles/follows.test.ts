@@ -4,6 +4,8 @@
  * (`today.followedNew`): the follow is the reader's own, idempotent, never
  * of oneself and at most 200; the row shows only a published
  * article the reader has not opened; Today's public read does not change.
+ * The fixture runtime enforces the backend's read limit (`loopWorld`), so a
+ * read past 16 MiB refuses here as it would on a deployment.
  */
 import { describe, expect, test } from 'vitest'
 import { api } from '../../convex/_generated/api'
@@ -211,7 +213,12 @@ describe('followedNew', () => {
     w: LoopWorld,
     authorId: Id<'users'>,
     slug: string,
-    fields: { published: boolean; publishedAt?: number; title?: string }
+    fields: {
+      published: boolean
+      publishedAt?: number
+      title?: string
+      content?: unknown
+    }
   ) =>
     w.t.run(async (ctx) => {
       const id = await ctx.db.insert('articles', {
@@ -393,26 +400,15 @@ describe('followedNew', () => {
       const reader = w.readers[0]!
       const writers = await moreWriters(w, count)
       const content = largestDoc()
-      const articles = await w.t.run(async (ctx) => {
-        const ids: Id<'articles'>[] = []
-        for (const [i, authorId] of writers.entries()) {
-          const id = await ctx.db.insert('articles', {
-            title: `Large ${i}`,
-            slug: `large-${i}`,
-            content,
-            authorId,
-            authorUsername: `w${i}`,
+      const articles: Id<'articles'>[] = []
+      for (const [i, authorId] of writers.entries())
+        articles.push(
+          await article(w, authorId, `large-${i}`, {
             published: true,
             publishedAt: 100 + i,
-            contentVersion: 1,
-            createdAt: 1,
-            updatedAt: 1,
+            content,
           })
-          await syncDeskRow(ctx as unknown as MutationCtx, id)
-          ids.push(id)
-        }
-        return ids
-      })
+        )
       // Follow order runs against publication order: the newest article is
       // the oldest follow.
       await followAll(w, reader, writers)
@@ -421,6 +417,28 @@ describe('followedNew', () => {
       )
     }
   )
+
+  test('50 followed writers with 352 KiB titles give the newest article', async () => {
+    const w = await loopWorld(1)
+    const reader = w.readers[0]!
+    const writers = await moreWriters(w, 50)
+    // Articles from before the title limit: the 50 titles are 17 MiB.
+    const title = 'T'.repeat(352 * 1024)
+    const articles: Id<'articles'>[] = []
+    for (const [i, authorId] of writers.entries())
+      articles.push(
+        await article(w, authorId, `long-${i}`, {
+          published: true,
+          publishedAt: 100 + i,
+          title,
+        })
+      )
+    await followAll(w, reader, writers)
+    const answer = await followedNew(w, reader)
+    expect(answer?.articleId).toBe(articles[49])
+    // The answer is the article's own title, not the row's cut one.
+    expect(answer?.title).toBe(title)
+  })
 
   test('Today’s public read is the same with and without follows', async () => {
     const w = await loopWorld(1)

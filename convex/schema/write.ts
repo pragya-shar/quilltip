@@ -27,7 +27,7 @@ export const writeTables = {
     articleId: v.id('articles'),
     authorId: v.id('users'),
     published: v.boolean(),
-    /** As stored; '' for an untitled draft. */
+    /** The article's title, cut at `TITLE_MAX_LENGTH`; '' when untitled. */
     title: v.string(),
     /** The first non-empty paragraph, cut on a word (`firstLineOf`). */
     firstLine: v.string(),
