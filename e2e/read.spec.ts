@@ -1,7 +1,13 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { SKIP_SELECTOR } from '../hooks/read/passageOffsets'
 import { SHARE_CHANGED_NOTICE } from '../lib/share/landing'
-import { ARTICLE, ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
+import {
+  ARTICLE,
+  ARTICLE_PATH,
+  LINES,
+  TITLE,
+  WRITER,
+} from './fixtures/read/article'
 import {
   TIP_FINAL_REFUSAL_SHORT,
   TIP_FINAL_REFUSAL_WORDS,
@@ -525,6 +531,75 @@ test('the receipt sheet keeps focus inside and gives it back', async ({
     )
   ).toBe(true)
 })
+
+test('the receipt leads to more from the writer and closes on the way', async ({
+  page,
+}) => {
+  const sheet = await openTipReceipt(page, false)
+  await expect(sheet).toBeVisible()
+  const more = sheet.getByRole('link', { name: 'More from Tomás' })
+  await expect(more).toBeVisible()
+  await expect(more).toHaveAttribute('href', `/${WRITER}`)
+  // Measured once the sheet has stopped moving in (a desktop dialog scales).
+  await sheetAtRest(more)
+  const box = (await more.boundingBox())!
+  expect(box.height).toBeGreaterThanOrEqual(44)
+  expect(box.width).toBeGreaterThanOrEqual(44)
+  // The receipt's own lines are as before.
+  await expect(sheet).toContainText('To Tomás$0.975 (97.5%)')
+  await expect(sheet).toContainText('To Quilltip$0.025 (2.5%)')
+
+  await press(page, more)
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Tomás Reyes' })
+  ).toBeVisible()
+  expect(new URL(page.url()).pathname).toBe(`/${WRITER}`)
+  await expect(page.getByRole('dialog', { name: 'Receipt' })).toHaveCount(0)
+
+  // Back returns to the article, with the receipt closed.
+  await page.goBack()
+  await expect(
+    page.getByRole('heading', { level: 1, name: TITLE })
+  ).toBeVisible()
+  expect(new URL(page.url()).pathname).toBe(ARTICLE_PATH)
+  await expect(tipButton(page)).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Receipt' })).toBeHidden()
+})
+
+for (const [writer, name] of [
+  ['longest', 'More from Wolfgangalexandrovic'],
+  ['over', 'More from the writer'],
+  ['one', 'More from Q'],
+] as const) {
+  test(`the writer link fits a 320 wide receipt (${writer} name)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await open(page, `&writer=${writer}`)
+    await press(page, tipButton(page))
+    await press(page, page.getByRole('button', { name: 'Receipt' }))
+    const sheet = page.getByRole('dialog', { name: 'Receipt' })
+    const more = sheet.getByRole('link', { name })
+    await more.scrollIntoViewIfNeeded()
+    await expect(more).toBeVisible()
+    await sheetAtRest(more)
+    const width = page.viewportSize()!.width
+    const link = (await more.boundingBox())!
+    expect(link.x).toBeGreaterThanOrEqual(0)
+    expect(link.x + link.width).toBeLessThanOrEqual(width)
+    expect(link.height).toBeGreaterThanOrEqual(44)
+    // Share and Keep reading stay on the sheet, side by side or stacked.
+    for (const action of [
+      sheet.getByRole('button', { name: 'Share article' }),
+      sheet.getByRole('button', { name: 'Keep reading' }),
+    ]) {
+      await action.scrollIntoViewIfNeeded()
+      await expect(action).toBeInViewport()
+      const at = (await action.boundingBox())!
+      expect(at.x + at.width).toBeLessThanOrEqual(width)
+    }
+  })
+}
 
 test('a drag across a paragraph selects and never pays', async ({ page }) => {
   test.skip(touch(page), 'Mouse drags on the desktop projects')

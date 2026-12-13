@@ -18,7 +18,7 @@ beforeEach(() => {
   ).IS_REACT_ACT_ENVIRONMENT = true
 })
 
-function rows(cents: number, line: string | null) {
+function rows(cents: number, line: string | null, onLeave?: () => void) {
   const host = document.createElement('div')
   const root = createRoot(host)
   act(() =>
@@ -30,7 +30,11 @@ function rows(cents: number, line: string | null) {
             id: 'a1' as Id<'articles'>,
             href: '/tomas/the-ledger',
             title: 'The Ledger',
-            writer: { name: 'Tomás Reyes' },
+            writer: {
+              name: 'Tomás Reyes',
+              firstName: 'Tomás',
+              username: 'tomas',
+            },
           },
           line:
             line === null
@@ -42,7 +46,7 @@ function rows(cents: number, line: string | null) {
                   anchor: 's-0-0',
                 },
         },
-        close: () => {},
+        close: onLeave ?? (() => {}),
       })
     )
   )
@@ -53,8 +57,21 @@ function rows(cents: number, line: string | null) {
     ]
   )
   const text = host.textContent
+  const more = host.querySelector<HTMLAnchorElement>('.qt-receipt__next a')
+  const link = more && {
+    name: more.textContent,
+    href: more.getAttribute('href'),
+  }
+  if (more && onLeave) {
+    // The test stays on its page: the link's own navigation is prevented
+    // before React sees the click.
+    const stay = (event: Event) => event.preventDefault()
+    window.addEventListener('click', stay, { capture: true })
+    act(() => more.click())
+    window.removeEventListener('click', stay, { capture: true })
+  }
   act(() => root.unmount())
-  return { pairs, text }
+  return { pairs, text, link }
 }
 
 it('a $1.00 tip on a line: $0.975 to the writer, $0.025 to Quilltip', () => {
@@ -76,4 +93,11 @@ it('a $3.00 tip on the article splits the same way', () => {
     ['To Quilltip', '$0.075 (2.5%)'],
   ])
   expect(text).toContain('to Tomás Reyes for “The Ledger”')
+})
+
+it('offers more from the writer, a link to their page that closes the receipt', () => {
+  const close = vi.fn()
+  const { link } = rows(100, null, close)
+  expect(link).toEqual({ name: 'More from Tomás', href: '/tomas' })
+  expect(close).toHaveBeenCalledTimes(1)
 })
