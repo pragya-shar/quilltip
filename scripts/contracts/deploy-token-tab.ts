@@ -51,6 +51,7 @@ import { execFileSync } from 'child_process'
 import { Address, StrKey, xdr } from '@stellar/stellar-sdk'
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
@@ -92,6 +93,8 @@ import {
   rpc,
   submit,
   view,
+  RpcError,
+  TransactionError,
   type CliContext,
   type DeployNetwork,
 } from './deploy-v2/network'
@@ -283,12 +286,32 @@ function saveTokenTabs(path: string, state: TokenTabsState): void {
   renameSync(tmp, path)
 }
 
+/** A refused reply, in this tool's own fixed words. */
+class ReadError extends Error {}
+
+/**
+ * What is shown or recorded of a failure of the RPC client or the CLI: the
+ * operation and a fixed category. Their own text can quote the RPC URL
+ * setting in any form, so only errors whose text is fixed are passed on.
+ */
+function failureOf(operation: string, error: unknown, other = 'cli'): string {
+  if (
+    error instanceof ReadError ||
+    error instanceof RpcError ||
+    error instanceof TransactionError
+  )
+    return error.message
+  if (error instanceof NetworkGuardError)
+    return `getNetwork: ${error.codes.join(', ')}`
+  return `${operation}: ${error instanceof SyntaxError ? 'malformed' : other}`
+}
+
 type LedgerEntry = { xdr: string; liveUntilLedgerSeq?: unknown }
 
 /** A ledger number from an RPC reply, which can hold any JSON there. */
 function ledgerNumber(field: string, value: unknown): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
-    throw new Error(`${field} in the reply is not a ledger number`)
+    throw new ReadError(`${field} in the reply is not a ledger number`)
   return value
 }
 
@@ -328,10 +351,12 @@ function entryFor<T>(
       'base64'
     ) as unknown as Union<T>
   } catch {
-    throw new Error(`the ${what} in the reply does not decode`)
+    throw new ReadError(`the ${what} in the reply does not decode`)
   }
   if (keyOfEntry(data)?.toXDR('base64') !== key.toXDR('base64'))
-    throw new Error(`the reply holds another entry, not the ${what} asked for`)
+    throw new ReadError(
+      `the reply holds another entry, not the ${what} asked for`
+    )
   return data
 }
 
@@ -355,7 +380,7 @@ export async function readLiveTabCode(
     )
   try {
     if (!StrKey.isValidContract(contractId))
-      throw new Error('not a contract address')
+      throw new ReadError('not a contract address')
     await confirmNetwork(net, fetcher)
     const instanceKey = xdr.LedgerKey.contractData(
       new xdr.LedgerKeyContractData({
@@ -367,22 +392,22 @@ export async function readLiveTabCode(
     )
     const instance = await read(instanceKey)
     const entry = instance.entries?.[0]
-    if (!entry) throw new Error('no contract instance on the network')
+    if (!entry) throw new ReadError('no contract instance on the network')
     const { val } = entryFor<{
       val: Union<{ executable: Union<{ toXDR(): Uint8Array }> }>
     }>(instanceKey, entry, 'contract instance').value
     if (val.type !== 'scvContractInstance')
-      throw new Error('the entry is not a contract instance')
+      throw new ReadError('the entry is not a contract instance')
     const executable = val.value.executable
     if (executable.type !== 'contractExecutableWasm')
-      throw new Error('the instance runs no Wasm code')
+      throw new ReadError('the instance runs no Wasm code')
     const wasmHash = Buffer.from(executable.value.toXDR()).toString('hex')
     const codeKey = xdr.LedgerKey.contractCode(
       new xdr.LedgerKeyContractCode({ hash: Buffer.from(wasmHash, 'hex') })
     )
     const code = await read(codeKey)
     const codeEntry = code.entries?.[0]
-    if (!codeEntry) throw new Error('no live code entry on the network')
+    if (!codeEntry) throw new ReadError('no live code entry on the network')
     entryFor(codeKey, codeEntry, 'code entry')
     return {
       ok: true,
@@ -398,7 +423,7 @@ export async function readLiveTabCode(
     return {
       ok: false,
       contractId,
-      error: error instanceof Error ? error.message : String(error),
+      error: failureOf('getLedgerEntries', error, 'malformed'),
     }
   }
 }
@@ -451,15 +476,22 @@ export function isLive(
     if (Number.isSafeInteger(version)) return true
     problem = 'schema_version did not answer with a number'
   } catch (error) {
-    problem = error instanceof Error ? error.message : String(error)
-    if (problem === notDeployedError(contractId)) return false
+    if (
+      error instanceof Error &&
+      error.message === notDeployedError(contractId)
+    )
+      return false
+    problem = failureOf('schema_version', error)
   }
   throw new Error(
-    `Could not tell whether the balance contract ${contractId} is deployed: ${problem.trim()}. Nothing was deployed.`
+    `Could not tell whether the balance contract ${contractId} is deployed: ${problem}. Nothing was deployed.`
   )
 }
 
-/** Reads the deployed contract back against the plan. */
+/**
+ * Reads the deployed contract back against the plan. A read that fails is a
+ * failed check, so the result is always recorded.
+ */
 function readBack(
   ctx: CliContext,
   plan: TokenTabPlan,
@@ -467,8 +499,14 @@ function readBack(
   source: string,
   deps: TokenTabDeps
 ): CheckRecord[] {
-  const v = <T>(fn: string, args: string[] = []) =>
-    deps.view<T>(ctx, contractId, source, fn, args)
+  const v = (fn: string, args: string[] = []): unknown => {
+    try {
+      return deps.view(ctx, contractId, source, fn, args)
+    } catch (error) {
+      return `not read: ${failureOf(fn, error)}`
+    }
+  }
+  const existingRoles = v('get_existing_roles')
   const holder = {
     pauser: plan.roles.pauser,
     upgrader: plan.roles.upgrader,
@@ -483,7 +521,9 @@ function readBack(
     record(
       'get_existing_roles',
       [...roles].map((r) => ROLE_SYMBOLS[r]).sort(),
-      (v<string[]>('get_existing_roles') ?? []).slice().sort()
+      Array.isArray(existingRoles)
+        ? existingRoles.slice().sort()
+        : existingRoles
     ),
   ]
   for (const role of roles) {
@@ -562,12 +602,19 @@ export async function main(
   const readCtx: CliContext = { net, configDir: readDir, env }
   try {
     await run()
-  } catch (error) {
-    // Errors of the RPC client and the CLI can quote the RPC URL setting.
-    const message = error instanceof Error ? error.message : String(error)
-    throw new Error(message.replaceAll(net.rpcUrl, new URL(net.rpcUrl).host))
   } finally {
     rmSync(readDir, { recursive: true, force: true })
+  }
+
+  /** A keyless read before any deploy step: a failure refuses. */
+  function before<T>(operation: string, read: () => T): T {
+    try {
+      return read()
+    } catch (error) {
+      throw new Error(
+        `Could not read ${failureOf(operation, error)}. Nothing was deployed.`
+      )
+    }
   }
 
   async function run() {
@@ -588,8 +635,10 @@ export async function main(
 
     // The token contract must be the asset the registry says it is.
     const tokenChecks = tokenContractChecks(token!, {
-      decimals: view(readCtx, token!.sac, source, 'decimals'),
-      name: view(readCtx, token!.sac, source, 'name'),
+      decimals: before('decimals', () =>
+        view(readCtx, token!.sac, source, 'decimals')
+      ),
+      name: before('name', () => view(readCtx, token!.sac, source, 'name')),
     })
     if (tokenChecks.some((c) => !c.ok)) {
       throw new Error(
@@ -597,15 +646,17 @@ export async function main(
       )
     }
 
-    const expectedId = cli(readCtx, [
-      'contract',
-      'id',
-      'wasm',
-      '--salt',
-      plan.salt,
-      '--source',
-      source,
-    ]).stdout
+    const expectedId = before('contract id', () =>
+      cli(readCtx, [
+        'contract',
+        'id',
+        'wasm',
+        '--salt',
+        plan.salt,
+        '--source',
+        source,
+      ])
+    ).stdout
     if (!StrKey.isValidContract(expectedId)) {
       throw new Error(
         'The address the balance contract will have could not be computed: the answer is not a contract id. Nothing was deployed.'
@@ -629,7 +680,11 @@ export async function main(
         `Set ${options.set} already has a ${token!.id} balance contract in token-tabs.json at another address${StrKey.isValidContract(recorded.id) ? ` (${recorded.id})` : ''}, not ${expectedId}. Nothing was deployed.`
       )
     }
-    const live = isLive(readCtx, expectedId, source, deps)
+    // The code at the address, from its own instance: never assumed to be
+    // the code the plan names. A code read is proof the contract is there;
+    // without one, only the CLI's exact answer says it is not.
+    let own = await deps.readLiveTabCode(net, expectedId)
+    const live = own.ok || isLive(readCtx, expectedId, source, deps)
     // The recorded transaction is this address's own: checked above.
     let tx = recorded?.tx ?? null
     if (!live) {
@@ -660,45 +715,66 @@ export async function main(
         deployer,
         '--',
         ...constructorArgs(plan),
-      ])
+      ]).catch((error: unknown) => {
+        const failure = failureOf('contract deploy', error)
+        // The submitter checks the network first; only then is it sent.
+        if (error instanceof RpcError || error instanceof NetworkGuardError)
+          throw new Error(`${failure}. Nothing was deployed.`)
+        if (error instanceof TransactionError) throw new Error(failure)
+        throw new Error(
+          `${failure}. The deploy may have been sent: run again without --submit to see whether ${expectedId} exists.`
+        )
+      })
       if (result.stdout !== expectedId) {
-        throw new Error(`Deployed at ${result.stdout}, expected ${expectedId}.`)
+        throw new Error(
+          `Deployed at ${StrKey.isValidContract(result.stdout) ? result.stdout : 'an unreadable address'}, expected ${expectedId}.`
+        )
       }
       tx = result.tx
       log(`deployed in ledger ${result.tx.ledger}`)
+      own = await deps.readLiveTabCode(net, expectedId)
     } else {
       log('already deployed; reading it back.')
     }
 
-    // The code this contract runs, from its own instance: never assumed to
-    // be the code the plan names.
-    const own = await deps.readLiveTabCode(net, expectedId)
-    const checks = [
+    const codeChecks = [
       ...tokenChecks,
       record(
         'code hash',
         plan.wasmHash,
         own.ok ? own.wasmHash : `not read: ${own.error}`
       ),
+    ]
+    const wasmHash = own.ok ? own.wasmHash : null
+    const keep = (checks: CheckRecord[]): boolean => {
+      const ok = checks.every((c) => c.ok)
+      tabs.tokens[token!.id] = {
+        tokenId: token!.id,
+        tokenContract: token!.sac,
+        id: expectedId,
+        salt: plan.salt,
+        wasmHash,
+        commit: plan.commit,
+        tx,
+        verify: { at: new Date().toISOString(), checks, ok },
+      }
+      // A dry run writes nothing.
+      if (options.submit) {
+        // Makes the folder when only --state-file named the set. No mode of
+        // an existing folder or file changes here.
+        mkdirSync(setDir, { recursive: true, mode: 0o700 })
+        saveTokenTabs(tabsPath, tabs)
+      }
+      return ok
+    }
+    // Other code may not answer the reads below. Its failed check is recorded
+    // first, so an earlier passing record never outlives it.
+    if (codeChecks.some((c) => !c.ok)) keep(codeChecks)
+    const checks = [
+      ...codeChecks,
       ...readBack(readCtx, plan, expectedId, source, deps),
     ]
-    const ok = checks.every((c) => c.ok)
-    tabs.tokens[token!.id] = {
-      tokenId: token!.id,
-      tokenContract: token!.sac,
-      id: expectedId,
-      salt: plan.salt,
-      wasmHash: own.ok ? own.wasmHash : null,
-      commit: plan.commit,
-      tx,
-      verify: { at: new Date().toISOString(), checks, ok },
-    }
-    // A dry run writes nothing.
-    if (options.submit) {
-      // Creates the set's directory when only --state-file named the set.
-      deps.restrictKeyFiles(setDir)
-      saveTokenTabs(tabsPath, tabs)
-    }
+    const ok = keep(checks)
     if (!ok) {
       throw new Error(
         `The read-back does not match the plan:\n${failed(checks)}`

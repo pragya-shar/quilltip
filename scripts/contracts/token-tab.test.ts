@@ -6,6 +6,7 @@
  * command runs with its network reads replaced.
  */
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -41,7 +42,13 @@ import {
   readLiveTabCode,
   type TokenTabDeps,
 } from './deploy-token-tab'
-import type { CliContext, DeployNetwork, TxRecord } from './deploy-v2/network'
+import {
+  RpcError,
+  TransactionError,
+  type CliContext,
+  type DeployNetwork,
+  type TxRecord,
+} from './deploy-v2/network'
 import {
   MIN_CODE_LEDGERS_LEFT,
   TokenTabPlanError,
@@ -578,20 +585,28 @@ describe('the command', () => {
   /** The CLI's failure when the network holds no contract at the address. */
   const notFound = (id: string) => new Error(notDeployedError(id))
 
+  const absent = (): unknown => {
+    throw notFound(NEW_TAB)
+  }
+  const NO_INSTANCE: LiveTabCode = {
+    ok: false,
+    contractId: NEW_TAB,
+    error: 'no contract instance on the network',
+  }
+
   /** Runs the command with every network and key step replaced by a recorder. */
   async function runWith(
     read: LiveTabCode | typeof fetch,
     extra: string[] = [],
     {
       signer = KEYS.deployer,
-      deployed: answer = () => {
-        throw notFound(NEW_TAB)
-      },
+      deployed: answer = absent,
       computedId = NEW_TAB,
       state = deployed(),
       rpcUrl = env.NEXT_PUBLIC_SOROBAN_RPC_URL,
       settings = {},
-      ownCode = live({ contractId: NEW_TAB }),
+      tokenRead,
+      ownCode,
       submitted,
       tabs,
     }: {
@@ -599,16 +614,18 @@ describe('the command', () => {
       /** What the network answers to a read of the new contract. */
       deployed?: (fn: string, args: string[]) => unknown
       /** What the address calculation answers. */
-      computedId?: string
+      computedId?: string | (() => never)
+      /** A failing read of the token contract. */
+      tokenRead?: () => never
       /** The set's deployment record. */
       state?: DeployState
       rpcUrl?: string
       /** Further environment settings. */
       settings?: Record<string, string>
       /** What the read of the new contract's own code answers. */
-      ownCode?: LiveTabCode
+      ownCode?: LiveTabCode | typeof fetch
       /** The deploy's transaction; without it the run stops at the deploy. */
-      submitted?: TxRecord
+      submitted?: TxRecord | (() => never)
       /** The set's `token-tabs.json` before the run. */
       tabs?: TokenTabsState
     } = {}
@@ -619,8 +636,12 @@ describe('the command', () => {
     writeFileSync(stateFile, JSON.stringify(state))
     const setDir = join(keys, 'v3')
     const tabsPath = join(setDir, 'token-tabs.json')
+    const identity = join(setDir, 'identity')
     if (tabs) {
-      mkdirSync(setDir)
+      mkdirSync(identity, { recursive: true })
+      writeFileSync(join(identity, 'any.toml'), '', { mode: 0o644 })
+      chmodSync(identity, 0o755)
+      chmodSync(setDir, 0o755)
       writeFileSync(tabsPath, JSON.stringify(tabs))
     }
     /** Every file under the key directory, with its content. */
@@ -629,17 +650,30 @@ describe('the command', () => {
         .map((f) => join(f.parentPath, f.name))
         .sort()
         .map((f) => [f, statSync(f).isFile() ? readFileSync(f, 'utf8') : 'dir'])
+    const modes = () =>
+      [setDir, identity, join(identity, 'any.toml')].map((f) =>
+        existsSync(f) ? (statSync(f).mode & 0o777).toString(8) : null
+      )
     const before = files()
     let isDeployed = false
+    /** The record on disk at the first read of the new contract. */
+    let recordAtRead: TokenTabsState | undefined
     const steps: Step[] = []
     const deps: TokenTabDeps = {
       readLiveTabCode: async (net, contractId) => {
         steps.push({ step: `read ${contractId}` })
-        if (contractId === NEW_TAB) return ownCode
+        const planned = isDeployed || answer === asPlanned
+        const own =
+          (planned || answer !== absent) && ownCode
+            ? ownCode
+            : planned
+              ? live({ contractId: NEW_TAB })
+              : NO_INSTANCE
+        const reply = contractId === NEW_TAB ? own : read
         // A fetcher stands for the RPC server: the tool's own read runs.
-        return typeof read === 'function'
-          ? readLiveTabCode(net, contractId, read)
-          : read
+        return typeof reply === 'function'
+          ? readLiveTabCode(net, contractId, reply)
+          : reply
       },
       view: ((
         ctx: CliContext,
@@ -649,8 +683,12 @@ describe('the command', () => {
         args: string[] = []
       ) => {
         steps.push({ step: `view ${fn}`, configDir: ctx.configDir, source })
+        if (id === usdc.sac) tokenRead?.()
         if (id === usdc.sac)
           return fn === 'decimals' ? 7 : `USDC:${usdc.issuer}`
+        recordAtRead ??= existsSync(tabsPath)
+          ? (JSON.parse(readFileSync(tabsPath, 'utf8')) as TokenTabsState)
+          : undefined
         return isDeployed ? asPlanned(fn, args) : answer(fn, args)
       }) as TokenTabDeps['view'],
       cli: ((ctx: CliContext, args: string[]) => {
@@ -660,7 +698,10 @@ describe('the command', () => {
           configDir: ctx.configDir,
           source: at === -1 ? undefined : args[at + 1],
         })
-        return { stdout: computedId, txHash: null }
+        return {
+          stdout: typeof computedId === 'function' ? computedId() : computedId,
+          txHash: null,
+        }
       }) as TokenTabDeps['cli'],
       submit: (async (ctx: CliContext, args: string[]) => {
         const at = args.indexOf('--source')
@@ -670,6 +711,7 @@ describe('the command', () => {
           source: args[at + 1],
         })
         if (!submitted) throw new Error('stop after the deploy step')
+        if (typeof submitted === 'function') return submitted()
         isDeployed = true
         return { stdout: NEW_TAB, txHash: submitted.hash, tx: submitted }
       }) as TokenTabDeps['submit'],
@@ -729,6 +771,8 @@ describe('the command', () => {
       keys,
       lines,
       saved,
+      recordAtRead,
+      modes: modes(),
       wrote: JSON.stringify(before) !== JSON.stringify(files()),
     }
   }
@@ -758,9 +802,13 @@ describe('the command', () => {
 
   it('with --submit, checks the live code first and uses the identity only after every check', async () => {
     const { steps, outcome, usesKeys } = await runWith(live(), ['--submit'])
-    expect(outcome).toBe('stop after the deploy step')
+    expect(outcome).toBe(
+      `contract deploy: cli. The deploy may have been sent: run again without --submit to see whether ${NEW_TAB} exists.`
+    )
     expect(steps[0]!.step).toBe(`read ${FIRST_TAB}`)
-    expect(steps.filter((s) => s.step.startsWith('read'))).toHaveLength(1)
+    expect(
+      steps.map((s) => s.step).filter((s) => s.startsWith('read'))
+    ).toEqual([`read ${FIRST_TAB}`, `read ${NEW_TAB}`])
     const firstKeyUse = steps.findIndex(usesKeys)
     // The last check is the keyless read whether the contract exists.
     const lastCheck = steps
@@ -900,16 +948,91 @@ describe('the command', () => {
     }
   })
 
-  it('shows the RPC host in a later error, never the RPC URL setting', async () => {
-    const rpcUrl = `${env.NEXT_PUBLIC_SOROBAN_RPC_URL}/?key=MARKER`
-    const { outcome, lines } = await runWith(live(), [], {
-      rpcUrl,
-      deployed: () => {
-        throw new Error(`could not reach ${rpcUrl}`)
-      },
-    })
-    expect(outcome).toContain('could not reach soroban-testnet.stellar.org.')
-    expect([outcome, ...lines].join('\n')).not.toContain('MARKER')
+  const SECRET_URL = `${env.NEXT_PUBLIC_SOROBAN_RPC_URL}/?key=MARKER`
+  /** The setting as given and as a URL client can print it. */
+  const URL_FORMS: Array<[string, string]> = [
+    [SECRET_URL, SECRET_URL],
+    [
+      SECRET_URL.replace('https://soroban-testnet', 'HTTPS://SOROBAN-TESTNET'),
+      SECRET_URL.replace('.org/', '.org:443/'),
+    ],
+  ]
+
+  it('never shows or records the RPC URL when the code read-back fails', async () => {
+    for (const [rpcUrl, quoted] of URL_FORMS) {
+      const { outcome, lines, saved } = await runWith(live(), ['--submit'], {
+        rpcUrl,
+        deployed: asPlanned,
+        ownCode: (async () => {
+          throw new TypeError(`error sending request for url (${quoted})`)
+        }) as typeof fetch,
+      })
+      expect(outcome).toBe(
+        `The read-back does not match the plan:\n  code hash: expected "${LIVE}", read "not read: getNetwork: transport"`
+      )
+      expect(saved!.tokens.usdc!.verify.ok).toBe(false)
+      expect(JSON.stringify([outcome, lines, saved])).not.toMatch(/MARKER/)
+    }
+  })
+
+  it('never shows or records the RPC URL when a read of the CLI or a deploy fails', async () => {
+    for (const [rpcUrl, quoted] of URL_FORMS) {
+      const fail = () => {
+        throw new Error(`stellar failed:\n❌ error: transport (${quoted})\n`)
+      }
+      const first = await runWith(live(), ['--submit'], {
+        rpcUrl,
+        deployed: fail,
+      })
+      expect(first.outcome).toContain('is deployed: schema_version: cli.')
+      const later = await runWith(live(), ['--submit'], {
+        rpcUrl,
+        deployed: fail,
+        ownCode: live({ contractId: NEW_TAB }),
+      })
+      expect(later.outcome).toContain('read "not read: config: cli"')
+      const token = await runWith(live(), ['--submit'], {
+        rpcUrl,
+        tokenRead: fail,
+      })
+      expect(token.outcome).toBe(
+        'Could not read decimals: cli. Nothing was deployed.'
+      )
+      const id = await runWith(live(), ['--submit'], {
+        rpcUrl,
+        computedId: fail,
+      })
+      expect(id.outcome).toBe(
+        'Could not read contract id: cli. Nothing was deployed.'
+      )
+      const sent = await runWith(live(), ['--submit'], {
+        rpcUrl,
+        submitted: fail,
+      })
+      expect(sent.outcome).toContain('contract deploy: cli. The deploy may')
+      for (const { outcome, lines, saved } of [first, later, token, id, sent])
+        expect(JSON.stringify([outcome, lines, saved])).not.toMatch(/MARKER/)
+    }
+  })
+
+  it('says whether a failed deploy step was sent', async () => {
+    for (const [error, expected] of [
+      [
+        new RpcError('getNetwork', 'http 503'),
+        'getNetwork: http 503. Nothing was deployed.',
+      ],
+      [
+        new TransactionError('Transaction ab was submitted, outcome unread.'),
+        'Transaction ab was submitted, outcome unread.',
+      ],
+    ] as Array<[Error, string]>) {
+      const { outcome } = await runWith(live(), ['--submit'], {
+        submitted: () => {
+          throw error
+        },
+      })
+      expect(outcome).toBe(expected)
+    }
   })
 
   it('never prints or deploys a role that is not a public address', async () => {
@@ -1039,6 +1162,66 @@ describe('the command', () => {
     expect(other.saved).toEqual(recordedAt(FIRST_TAB))
   })
 
+  it('records a failed code check before any read of other code, over an earlier passing record', async () => {
+    for (const readable of [true, false]) {
+      const { steps, outcome, saved, recordAtRead } = await runWith(
+        live(),
+        ['--submit'],
+        {
+          tabs: recordedAt(NEW_TAB),
+          ownCode: live({ contractId: NEW_TAB, wasmHash: WASM }),
+          deployed: readable
+            ? asPlanned
+            : () => {
+                throw new Error('unknown function config')
+              },
+        }
+      )
+      expect(outcome).toContain(`code hash: expected "${LIVE}", read "${WASM}"`)
+      const failedCode = {
+        id: NEW_TAB,
+        wasmHash: WASM,
+        tx: TX,
+        verify: {
+          ok: false,
+          checks: expect.arrayContaining([
+            expect.objectContaining({ name: 'code hash', ok: false }),
+          ]),
+        },
+      }
+      expect(recordAtRead!.tokens.usdc).toMatchObject(failedCode)
+      expect(saved!.tokens.usdc).toMatchObject(failedCode)
+      // Every read of the interface is a check, the ones that threw too.
+      const checks = saved!.tokens.usdc!.verify.checks
+      expect(checks).toHaveLength(14)
+      expect(checks.filter((c) => c.ok)).toHaveLength(readable ? 13 : 2)
+      expect(
+        steps.some((s) => /^(submit|key address|restrict)/.test(s.step))
+      ).toBe(false)
+    }
+  })
+
+  it('changes no folder or file mode and uses no key for a contract already deployed', async () => {
+    for (const ownCode of [
+      live({ contractId: NEW_TAB }),
+      live({ contractId: NEW_TAB, wasmHash: WASM }),
+    ]) {
+      const { steps, modes, usesKeys, saved } = await runWith(
+        live(),
+        ['--submit'],
+        { tabs: recordedAt(NEW_TAB), deployed: asPlanned, ownCode }
+      )
+      expect(saved!.tokens.usdc!.verify.at).not.toBe('2026-01-01T00:00:00.000Z')
+      expect(modes).toEqual(['755', '755', '644'])
+      expect(steps.filter(usesKeys)).toEqual([])
+    }
+    // The folder is made when there is none, without the key step.
+    const fresh = await runWith(live(), ['--submit'], { deployed: asPlanned })
+    expect(fresh.outcome).toBe('done')
+    expect(fresh.modes).toEqual(['700', null, null])
+    expect(fresh.steps.filter(fresh.usesKeys)).toEqual([])
+  })
+
   it('reads "Contract not found" for the address as not deployed', async () => {
     const { steps, outcome } = await runWith(live())
     expect(outcome).toBe('done')
@@ -1076,7 +1259,7 @@ describe('the command', () => {
           },
         })
         expect(outcome).toBe(
-          `Could not tell whether the balance contract ${NEW_TAB} is deployed: ${failure.message.trim()}. Nothing was deployed.`
+          `Could not tell whether the balance contract ${NEW_TAB} is deployed: schema_version: ${failure instanceof SyntaxError ? 'malformed' : 'cli'}. Nothing was deployed.`
         )
         expect(steps.at(-1)!.step).toBe('view schema_version')
         expect(steps.filter(usesKeys)).toEqual([])
