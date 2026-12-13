@@ -164,6 +164,19 @@ async function main(argv: string[]) {
       ],
       { env }
     )
+    // The article NFT through nftsV2 and the client, and mint_eligible after
+    // an upgrade from the NFT code deployed on testnet (convex-test).
+    run(
+      'bun',
+      [
+        'x',
+        'vitest',
+        'run',
+        '--config',
+        'scripts/integration/nft-v2.config.mts',
+      ],
+      { env }
+    )
   } finally {
     if (argv.includes('--stop'))
       spawnSync('docker', ['rm', '-f', CONTAINER], { stdio: 'inherit' })
