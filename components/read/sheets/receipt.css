@@ -96,6 +96,11 @@
     .qt-receipt .qt-receipt__row {
       padding-block: var(--qt-space-2);
     }
+    /* Its 44 px rows carry their own space, so Follow stays above the two
+     * buttons under the longest name. */
+    .qt-receipt__next {
+      margin-block-start: calc(-1 * var(--qt-space-2));
+    }
     .qt-receipt__actions {
       position: sticky;
       inset-block-end: 0;

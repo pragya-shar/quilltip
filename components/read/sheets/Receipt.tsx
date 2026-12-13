@@ -71,7 +71,8 @@ export default function Receipt({
         </div>
       </dl>
       <TestnetNote />
-      {/* Next steps after the tip: quiet actions, one row that wraps. Leaving
+      {/* Next steps after the tip: quiet actions, one row that wraps.
+          Follow leads: a reader who just tipped is readiest for it. Leaving
           closes the receipt first, so nothing stays open over the next
           page and Back returns to the article without it. */}
       <div
@@ -80,10 +81,10 @@ export default function Receipt({
           if ((event.target as HTMLElement).closest('a')) close()
         }}
       >
+        {writerId ? <FollowWriter writerId={writerId} writer={writer} /> : null}
         <TextLink href={`/${username}`} variant="standalone">
           More from {writer}
         </TextLink>
-        {writerId ? <FollowWriter writerId={writerId} writer={writer} /> : null}
       </div>
       <div className="qt-receipt__actions">
         <ReceiptShare {...props} open={open} />

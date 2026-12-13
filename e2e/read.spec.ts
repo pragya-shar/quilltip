@@ -678,16 +678,26 @@ test.describe('Follow on the receipt', () => {
       const button = sheet.getByRole('button', {
         name: new RegExp(`^Follow(ing)? ${name}`),
       })
-      // On this short screen the actions stay at the bottom edge, over a row
-      // that wrapped: scrolled to the middle, as a finger scrolls it.
+      // On this short screen the two buttons stay at the bottom edge: Follow
+      // is above them without a scroll.
       await sheetAtRest(button)
-      await button.evaluate((el) => el.scrollIntoView({ block: 'center' }))
       await expect(button).toBeVisible()
       const box = (await button.boundingBox())!
+      const actions = (await sheet
+        .locator('.qt-receipt__actions')
+        .boundingBox())!
+      expect(box.y + box.height).toBeLessThanOrEqual(actions.y)
       expect(box.x).toBeGreaterThanOrEqual(0)
       expect(box.x + box.width).toBeLessThanOrEqual(320)
       expect(box.height).toBeGreaterThanOrEqual(44)
       expect(box.width).toBeGreaterThanOrEqual(44)
+      // Follow first; the link is after it, beside or on its own line.
+      const more = (await sheet
+        .getByRole('link', { name: /^More from / })
+        .boundingBox())!
+      if (more.y < box.y + box.height)
+        expect(more.x).toBeGreaterThanOrEqual(box.x + box.width)
+      else expect(more.x).toBe(box.x)
       await press(page, button)
       await expect(button).toHaveAccessibleName(
         `Following ${name}. Stop following`

@@ -11,7 +11,7 @@ import { showToast } from '@/system/toast'
 import { FOLLOW_ANSWER_MS, followRefusal } from './followWords'
 
 /**
- * "Follow Tomás", beside the receipt's link to the writer: a tap makes it
+ * "Follow Tomás", before the receipt's link to the writer: a tap makes it
  * "Following", a second stops. It shows at once and goes back, with a toast
  * that says so, when the server refuses or does not answer in time. Not
  * offered signed out, on the reader's own article, or while the server's
