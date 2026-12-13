@@ -29,6 +29,7 @@ import {
   transactionRecord,
   type DeployNetwork,
 } from './deploy-v2/network'
+import { RESULT_XDR, resultXdrOf } from './token-tab/fixtures'
 import { canonical, deploySalt } from './deploy-v2/steps'
 import type { DeployState } from './deploy-v2/state'
 import { main, parseArgs } from './deploy-v2-testnet'
@@ -411,11 +412,7 @@ describe('a failed JSON-RPC read', () => {
 describe('the receipt of a submitted transaction', () => {
   const net: DeployNetwork = resolveDeployNetwork(TESTNET_ENV)
   const HASH = 'ab'.repeat(32)
-  // A fee of 100, the success result code with no operations, no extension.
-  const resultXdr = Buffer.concat([
-    Buffer.from('0000000000000064', 'hex'),
-    Buffer.alloc(12),
-  ]).toString('base64')
+  const resultXdr = RESULT_XDR
   const good = () =>
     new Response(
       JSON.stringify({ result: { status: 'SUCCESS', ledger: 9, resultXdr } })
@@ -477,6 +474,63 @@ describe('the receipt of a submitted transaction', () => {
       )
   )
 
+  const reply = (result: object) => () =>
+    new Response(JSON.stringify({ result }))
+  const success = { status: 'SUCCESS', ledger: 9, resultXdr }
+  const failure = { status: 'FAILED', ledger: 9, resultXdr: resultXdrOf(-1) }
+  /** A status that the result contradicts, or a failure that is malformed. */
+  const doubtful = [
+    ...[-1, -2, -16, -17].map((code) => ({
+      ...success,
+      resultXdr: resultXdrOf(code),
+    })),
+    { ...failure, resultXdr },
+    { ...failure, ledger: {} },
+    { ...failure, ledger: 0 },
+    { ...failure, resultXdr: 'not-XDR' },
+    { ...failure, resultXdr: undefined },
+    { status: 'FAILED' },
+  ].map(reply)
+
+  it('is polled on until its status and its result agree', async () => {
+    for (const first of doubtful) {
+      const replies = [first, good]
+      vi.stubGlobal('fetch', async () => replies.shift()!())
+      expect(await settle(transactionRecord(net, HASH))).toMatchObject({
+        ledger: 9,
+      })
+      expect(replies).toEqual([])
+    }
+  })
+
+  it('is a failure when the status and the result both say so', async () => {
+    for (const code of [-1, -2, -17]) {
+      const failed = reply({ ...failure, resultXdr: resultXdrOf(code) })
+      const fetch = vi.fn(async () => failed())
+      vi.stubGlobal('fetch', fetch)
+      expect(String(await settle(transactionRecord(net, HASH)))).toBe(
+        `TransactionError: Transaction ${HASH} failed`
+      )
+      expect(fetch).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('gives the decoder a result only as text', async () => {
+    const decode = vi.spyOn(xdr.TransactionResult, 'fromXDR')
+    try {
+      for (const value of [null, 7, true, {}, [resultXdr], undefined]) {
+        const replies = [reply({ ...success, resultXdr: value }), good]
+        vi.stubGlobal('fetch', async () => replies.shift()!())
+        await settle(transactionRecord(net, HASH))
+      }
+      expect(decode.mock.calls.map(([input]) => input)).toEqual(
+        Array(6).fill(resultXdr)
+      )
+    } finally {
+      decode.mockRestore()
+    }
+  })
+
   it('is polled on after a receipt with a malformed field', async () => {
     for (const reply of malformed) {
       const replies = [reply, good]
@@ -494,7 +548,7 @@ describe('the receipt of a submitted transaction', () => {
   it('that never comes is reported as submitted with an unread outcome, and the hash', async () => {
     const notFound = () =>
       new Response(JSON.stringify({ result: { status: 'NOT_FOUND' } }))
-    for (const reply of [...refusals, ...malformed, notFound]) {
+    for (const reply of [...refusals, ...malformed, ...doubtful, notFound]) {
       const fetch = vi.fn(async () => reply())
       vi.stubGlobal('fetch', fetch)
       expect(String(await settle(transactionRecord(net, HASH)))).toBe(

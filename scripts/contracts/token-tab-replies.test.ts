@@ -17,6 +17,7 @@ import { registryFor, tokenById } from '../../lib/tokens/registry'
 import { main } from './deploy-token-tab'
 import {
   RESULT_XDR,
+  resultXdrOf,
   codeEntryXdr,
   instanceEntryXdr,
 } from './token-tab/fixtures'
@@ -130,6 +131,7 @@ function changesOf(reply: Reply): Change[] {
       set('stdout (next line)', { stdout: `${reply.stdout}\n${TEXT}` }),
       set('stderr', { stderr: TEXT }),
       set('stderr (after)', { stderr: `${reply.stderr}${TEXT}` }),
+      set('stderr (hash)', { stderr: `ℹ️ Signing transaction: ${TEXT}\n` }),
       set('failure stderr', { status: 1, stderr: `❌ error: ${TEXT}\n` }),
       set('failure stderr (after)', {
         status: 1,
@@ -150,11 +152,9 @@ function changesOf(reply: Reply): Change[] {
       set(`error body ${at}`, { body })
     ),
     // A receipt that says the transaction failed, with the marker in it.
-    set('failed receipt', {
-      body: {
-        result: { status: 'FAILED', ledger: TEXT, resultXdr: TEXT, e: TEXT },
-      },
-    }),
+    ...marked({
+      result: { status: 'FAILED', ledger: 9, resultXdr: resultXdrOf(-1) },
+    }).map(([at, body]) => set(`failed receipt ${at}`, { body })),
     set('raw text', { raw: TEXT }),
     set('http 503', { status: 503, raw: TEXT }),
     set('transport', { thrown: new TypeError(TEXT) }),
@@ -178,49 +178,51 @@ afterEach(() => {
 
 const acceptorHex = Buffer.from(key(7).rawPublicKey()).toString('hex')
 
+/** The two record files of a set, as the tools write them. */
+const RECORDS: { state: unknown; tabs: unknown } = {
+  state: {
+    version: 1,
+    set: 'v3',
+    network: 'TESTNET',
+    passphrase: ENV.NEXT_PUBLIC_NETWORK_PASSPHRASE,
+    commit: 'a'.repeat(40),
+    keys: KEYS,
+    nativeSac: xlm.sac,
+    contracts: { tab: { id: FIRST_TAB, salt: 'c'.repeat(64), tx: null } },
+  },
+  tabs: {
+    version: 1,
+    set: 'v3',
+    network: 'TESTNET',
+    tokens: {
+      usdc: {
+        tokenId: 'usdc',
+        tokenContract: usdc.sac,
+        id: NEW_TAB,
+        salt: 'f'.repeat(64),
+        wasmHash: CODE,
+        commit: 'a'.repeat(40),
+        tx: { hash: TX_HASH, ledger: 9, feeCharged: '100' },
+        verify: { at: '2026-01-01T00:00:00.000Z', checks: [], ok: true },
+      },
+    },
+  },
+}
+
 /** A run of the command against a network that answers as planned. */
 async function run(
   scenario: { submit: boolean; exists: boolean },
-  target?: Target
+  target?: Target,
+  records: { state?: unknown; tabs?: unknown; temporary?: string } = {}
 ) {
   const keysDir = mkdtempSync(join(tmpdir(), 'token-tab-replies-'))
   dirs.push(keysDir)
   const setDir = join(keysDir, 'v3')
   mkdirSync(setDir)
-  writeFileSync(
-    join(setDir, 'deploy-state.json'),
-    JSON.stringify({
-      version: 1,
-      set: 'v3',
-      network: 'TESTNET',
-      passphrase: ENV.NEXT_PUBLIC_NETWORK_PASSPHRASE,
-      commit: 'a'.repeat(40),
-      keys: KEYS,
-      nativeSac: xlm.sac,
-      contracts: { tab: { id: FIRST_TAB, salt: 'c'.repeat(64), tx: null } },
-    })
-  )
+  const { state, tabs } = { ...RECORDS, ...records }
+  writeFileSync(join(setDir, 'deploy-state.json'), JSON.stringify(state))
   if (scenario.exists)
-    writeFileSync(
-      join(setDir, 'token-tabs.json'),
-      JSON.stringify({
-        version: 1,
-        set: 'v3',
-        network: 'TESTNET',
-        tokens: {
-          usdc: {
-            tokenId: 'usdc',
-            tokenContract: usdc.sac,
-            id: NEW_TAB,
-            salt: 'f'.repeat(64),
-            wasmHash: CODE,
-            commit: 'a'.repeat(40),
-            tx: null,
-            verify: { at: '2026-01-01T00:00:00.000Z', checks: [], ok: true },
-          },
-        },
-      })
-    )
+    writeFileSync(join(setDir, 'token-tabs.json'), JSON.stringify(tabs))
 
   let exists = scenario.exists
   let delivered = 0
@@ -347,6 +349,7 @@ async function run(
   if (scenario.submit) argv.push('--submit')
   let outcome = 'done'
   let thrown = ''
+  if (records.temporary) vi.stubEnv('TMPDIR', records.temporary)
   try {
     await main(argv, ENV)
   } catch (error) {
@@ -355,6 +358,7 @@ async function run(
     thrown = inspect(error, { depth: 10, showHidden: true })
   } finally {
     for (const spy of spies) spy.mockRestore()
+    vi.unstubAllEnvs()
   }
   const files = (
     readdirSync(keysDir, { recursive: true, withFileTypes: true }) as Dirent[]
@@ -368,6 +372,42 @@ async function run(
     shown: { files, printed, outcome, thrown },
   }
 }
+
+describe('the hash on the signing line of the CLI', () => {
+  const deployWith = (hash: string) =>
+    run(
+      { submit: true, exists: false },
+      {
+        call: 'contract deploy',
+        change: {
+          at: 'stderr',
+          apply: (r) =>
+            ({ ...r, stderr: `ℹ️ Signing transaction: ${hash}\n` }) as Reply,
+        },
+      }
+    )
+  const polls = (r: Awaited<ReturnType<typeof run>>) =>
+    r.replies.filter((reply) => reply.call === 'getTransaction').length
+
+  it('is polled only when it is exactly 64 hex digits', async () => {
+    const good = await deployWith('2'.repeat(64))
+    expect(good.outcome).toBe('done')
+    expect(polls(good)).toBe(1)
+    for (const hash of [
+      '1'.repeat(65),
+      '1'.repeat(63),
+      'A'.repeat(64),
+      `${TX_HASH} ${TX_HASH}`,
+      '',
+    ]) {
+      const { outcome, ...rest } = await deployWith(hash)
+      expect(outcome, hash).toBe(
+        'stellar contract deploy: submission outcome uncertain: the CLI signed a transaction but gave no valid hash for it. Check the network before sending anything again.'
+      )
+      expect(polls({ outcome, ...rest }), hash).toBe(0)
+    }
+  })
+})
 
 const TAB_READS = [
   'tab config',
@@ -436,4 +476,41 @@ describe('a marker in an outside reply', () => {
     },
     120_000
   )
+})
+
+describe('a marker in a record file', () => {
+  it.each(['state', 'tabs'] as const)(
+    'never reaches the output or an error from the %s file',
+    async (file) => {
+      const leaks: string[] = []
+      const places = marked(RECORDS[file])
+      for (const [at, value] of places)
+        for (const submit of [false, true]) {
+          const { shown } = await run({ submit, exists: true }, undefined, {
+            [file]: value,
+          })
+          const { printed, outcome, thrown } = shown
+          if (
+            JSON.stringify([printed, outcome, thrown])
+              .toUpperCase()
+              .includes(MARKER)
+          )
+            leaks.push(`${at}${submit ? ' --submit' : ''}`)
+          rmSync(dirs.pop()!, { recursive: true, force: true })
+        }
+      expect(leaks).toEqual([])
+      expect(places.length).toBeGreaterThan(30)
+    },
+    60_000
+  )
+
+  it('never reaches an error from the temporary folder setting', async () => {
+    const { shown } = await run({ submit: true, exists: true }, undefined, {
+      temporary: join(tmpdir(), MARKER, 'none'),
+    })
+    expect(shown.outcome).toBe(
+      'Could not make a temporary folder (TMPDIR). Nothing was deployed.'
+    )
+    expect(JSON.stringify(shown)).not.toContain(MARKER)
+  })
 })

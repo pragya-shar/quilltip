@@ -64,8 +64,29 @@ export const closedLedger = integer(1, U32_MAX)
 export const amount: Shape = (value) =>
   typeof value === 'string' && /^-?[0-9]{1,39}$/.test(value) ? value : undefined
 
+/** A charged fee in stroops, as text. */
+export const stroops: Shape = (value) =>
+  typeof value === 'string' && /^[0-9]{1,19}$/.test(value) ? value : undefined
+
 export const wasmHash: Shape = (value) =>
   typeof value === 'string' && /^[0-9a-f]{64}$/.test(value) ? value : undefined
+
+/** A transaction hash: the same 64 hex digits as a code hash. */
+export const txHash = wasmHash
+
+/** A whole transaction record, with no other field; undefined: no fit. */
+export function txRecord(
+  value: unknown
+): { hash: string; ledger: number; feeCharged: string } | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const given = value as Record<string, unknown>
+  const hash = txHash(given.hash)
+  const ledger = closedLedger(given.ledger)
+  const feeCharged = stroops(given.feeCharged)
+  if (hash === undefined || ledger === undefined || feeCharged === undefined)
+    return undefined
+  return { hash: hash as string, ledger, feeCharged: feeCharged as string }
+}
 
 /** A public address with a valid checksum: an account or a contract. */
 export const publicAddress: Shape = (value) =>

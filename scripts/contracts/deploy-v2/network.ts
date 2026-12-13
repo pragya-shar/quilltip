@@ -15,7 +15,7 @@ import { xdr } from '@stellar/stellar-sdk'
 import { NetworkGuardError } from '../../lib/network-guard'
 import { buildStellarCliCommand, runStellarCli } from '../../lib/stellar-cli'
 import { resolveScriptStellarOnlyNetwork } from '../../lib/network-guard'
-import { closedLedger } from './replies'
+import { txHash, txRecord } from './replies'
 
 export const OPERATION = 'deploy-v2-testnet'
 
@@ -179,13 +179,24 @@ export class TransactionError extends Error {
 
 const RECEIPT_TRIES = 20
 
-/** The charged fee in a result, in stroops; undefined when it does not decode. */
-function feeOf(resultXdr: unknown): string | undefined {
+/** The results of a transaction that succeeded, alone or in a fee bump. */
+const SUCCESS_RESULTS = ['txSuccess', 'txFeeBumpInnerSuccess']
+
+/** What a result XDR says; undefined when it does not decode. */
+function resultOf(
+  resultXdr: unknown
+): { succeeded: boolean; feeCharged: string } | undefined {
   if (typeof resultXdr !== 'string') return undefined
   try {
-    const { feeCharged } = xdr.TransactionResult.fromXDR(resultXdr, 'base64')
-    const fee = String(feeCharged)
-    return /^[0-9]{1,19}$/.test(fee) ? fee : undefined
+    // SDK 17 decodes an XDR union to `{ type, value }`.
+    const { feeCharged, result } = xdr.TransactionResult.fromXDR(
+      resultXdr,
+      'base64'
+    ) as unknown as { feeCharged: unknown; result: { type: string } }
+    return {
+      succeeded: SUCCESS_RESULTS.includes(result.type),
+      feeCharged: String(feeCharged),
+    }
   } catch {
     return undefined
   }
@@ -193,9 +204,10 @@ function feeOf(resultXdr: unknown): string | undefined {
 
 /**
  * Status, ledger and charged fee of a submitted transaction. The transaction
- * is already sent, so a refused reply, or a receipt with a field that is not
- * what it must be, counts as "not yet", like a receipt the server does not
- * hold. At the bound the error gives the hash.
+ * is already sent, so a refused reply, a receipt with a field that is not what
+ * it must be, or a status that its own result contradicts counts as "not yet",
+ * like a receipt the server does not hold. At the bound the error gives the
+ * hash.
  */
 export async function transactionRecord(
   net: DeployNetwork,
@@ -210,14 +222,17 @@ export async function transactionRecord(
       if (error instanceof RpcError) return null
       throw error
     })
-    if (tx?.status === 'SUCCESS') {
-      const ledger = closedLedger(tx.ledger)
-      const feeCharged = feeOf(tx.resultXdr)
-      if (ledger !== undefined && feeCharged !== undefined)
-        return { hash, ledger, feeCharged }
+    const result = resultOf(tx?.resultXdr)
+    const record = txRecord({
+      hash,
+      ledger: tx?.ledger,
+      feeCharged: result?.feeCharged,
+    })
+    if (record && result) {
+      if (tx?.status === 'SUCCESS' && result.succeeded) return record
+      if (tx?.status === 'FAILED' && !result.succeeded)
+        throw new TransactionError(`Transaction ${hash} failed`)
     }
-    if (tx?.status === 'FAILED')
-      throw new TransactionError(`Transaction ${hash} failed`)
     await new Promise((resolve) => setTimeout(resolve, 1000))
   }
   throw new TransactionError(
@@ -230,7 +245,20 @@ export type CliResult = { stdout: string; txHash: string | null }
 /** Arguments the CLI needs to find identities in the set's key directory. */
 export type CliContext = { net: DeployNetwork; configDir: string; env: EnvLike }
 
-const SIGNING_LINE = /Signing transaction: ([0-9a-f]{64})/
+const SIGNING_LINE = /Signing transaction:(.*)/g
+
+/**
+ * The hash on the CLI's signing line; null when it signed nothing. The line's
+ * whole text must be the hash: a longer one is never cut to fit.
+ */
+function signedHash(command: string, stderr: string): string | null {
+  const hashes = [...stderr.matchAll(SIGNING_LINE)].map((m) => m[1]!.trim())
+  if (hashes.some((hash) => txHash(hash) === undefined))
+    throw new TransactionError(
+      `${command}: submission outcome uncertain: the CLI signed a transaction but gave no valid hash for it. Check the network before sending anything again.`
+    )
+  return hashes[0] ?? null
+}
 
 /** Builds the guarded command without running it (tests and dry runs). */
 export function cliCommand(ctx: CliContext, args: string[]) {
@@ -267,8 +295,13 @@ export function cli(ctx: CliContext, args: string[]): CliResult {
     const stderr = (result.stderr ?? '').split('\n').slice(-6).join('\n')
     throw new Error(`stellar ${args.slice(0, 2).join(' ')} failed:\n${stderr}`)
   }
-  const txHash = (result.stderr ?? '').match(SIGNING_LINE)?.[1] ?? null
-  return { stdout: (result.stdout ?? '').trim(), txHash }
+  return {
+    stdout: (result.stdout ?? '').trim(),
+    txHash: signedHash(
+      `stellar ${args.slice(0, 2).join(' ')}`,
+      result.stderr ?? ''
+    ),
+  }
 }
 
 /** Key subcommands that read the local key store and never use a network. */

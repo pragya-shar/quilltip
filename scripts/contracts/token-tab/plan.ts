@@ -110,7 +110,7 @@ export function planTokenTab(input: {
   }
   if (first !== liveTab) {
     throw new TokenTabPlanError(
-      `--live-tab is not the XLM balance contract in the record of set ${state.set}${StrKey.isValidContract(first) ? ` (${first})` : ''}. Nothing was deployed.`
+      `--live-tab is not the XLM balance contract in the record of set ${state.set} (contracts.tab.id). Nothing was deployed.`
     )
   }
   if (token.network !== state.network) {

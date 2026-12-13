@@ -199,11 +199,11 @@ describe('the plan', () => {
     const named = (id: string) =>
       deployed({ contracts: { tab: { id, salt: 'c'.repeat(64), tx: null } } })
     expect(() => planOf(named(NEW_TAB))).toThrow(
-      `--live-tab is not the XLM balance contract in the record of set v3 (${NEW_TAB}). Nothing was deployed.`
+      '--live-tab is not the XLM balance contract in the record of set v3 (contracts.tab.id). Nothing was deployed.'
     )
-    // A record value that is not a contract id is never printed.
+    // The record's value is never printed, a contract id or not.
     expect(() => planOf(named('not-an-id'))).toThrow(
-      '--live-tab is not the XLM balance contract in the record of set v3. Nothing was deployed.'
+      '--live-tab is not the XLM balance contract in the record of set v3 (contracts.tab.id). Nothing was deployed.'
     )
   })
 
@@ -581,6 +581,8 @@ describe('the command', () => {
       ownCode,
       submitted,
       tabs,
+      tabsText,
+      blocked = false,
     }: {
       signer?: string
       /** What the network answers to a read of the new contract. */
@@ -600,6 +602,10 @@ describe('the command', () => {
       submitted?: TxRecord | (() => never)
       /** The set's `token-tabs.json` before the run. */
       tabs?: TokenTabsState
+      /** The text of that file instead. */
+      tabsText?: string
+      /** A folder stands where the record's temporary file goes. */
+      blocked?: boolean
     } = {}
   ) {
     const keys = mkdtempSync(join(tmpdir(), 'token-tab-'))
@@ -614,8 +620,9 @@ describe('the command', () => {
       writeFileSync(join(identity, 'any.toml'), '', { mode: 0o644 })
       chmodSync(identity, 0o755)
       chmodSync(setDir, 0o755)
-      writeFileSync(tabsPath, JSON.stringify(tabs))
+      writeFileSync(tabsPath, tabsText ?? JSON.stringify(tabs))
     }
+    if (blocked) mkdirSync(`${tabsPath}.tmp`)
     /** Every file under the key directory, with its content. */
     const files = () =>
       (readdirSync(keys, { recursive: true, withFileTypes: true }) as Dirent[])
@@ -733,9 +740,10 @@ describe('the command', () => {
     const usesKeys = (s: Step) =>
       s.source === IDENTITY ||
       (s.configDir !== undefined && s.configDir.startsWith(keys))
-    const saved = existsSync(tabsPath)
-      ? (JSON.parse(readFileSync(tabsPath, 'utf8')) as TokenTabsState)
-      : null
+    const saved =
+      existsSync(tabsPath) && tabsText === undefined
+        ? (JSON.parse(readFileSync(tabsPath, 'utf8')) as TokenTabsState)
+        : null
     return {
       steps,
       outcome,
@@ -824,7 +832,7 @@ describe('the command', () => {
     }
   })
 
-  it('prints the XLM balance contract, the RPC host and the network before any read', async () => {
+  it('prints the XLM balance contract, the class of the RPC setting and the network before any read', async () => {
     const { lines } = await runWith({
       ok: false,
       contractId: FIRST_TAB,
@@ -832,7 +840,7 @@ describe('the command', () => {
     })
     expect(lines).toEqual([
       '[token-tab v3 TESTNET] network: TESTNET',
-      '[token-tab v3 TESTNET] RPC host: soroban-testnet.stellar.org',
+      '[token-tab v3 TESTNET] RPC setting: testnet',
       `[token-tab v3 TESTNET] live XLM balance contract: ${FIRST_TAB}`,
     ])
   })
@@ -859,8 +867,13 @@ describe('the command', () => {
       const dry = await runWith(live(), [], { rpcUrl })
       expect(dry.outcome).toBe('done')
       expect(dry.lines).toContain(
-        `[token-tab v3 TESTNET] RPC host: ${host} (loopback: not the public network, --submit refuses it)`
+        '[token-tab v3 TESTNET] RPC setting: loopback (not the public network, --submit refuses it)'
       )
+      // Neither the host nor the port of the setting is shown.
+      for (const { lines, outcome } of [sent, dry])
+        expect([...lines, outcome].join('\n')).not.toMatch(
+          /localhost|127\.0|::1|8000/
+        )
     }
   })
 
@@ -1109,7 +1122,7 @@ describe('the command', () => {
           { ...deployedRead, tabs: recordedAt(FIRST_TAB) }
         )
         expect(outcome).toBe(
-          `Set v3 already has a usdc balance contract in token-tabs.json at another address (${FIRST_TAB}), not ${NEW_TAB}. Nothing was deployed.`
+          `Set v3 already has a usdc balance contract in token-tabs.json at another address (tokens.usdc.id), not ${NEW_TAB}. Nothing was deployed.`
         )
         expect(steps.at(-1)!.step).toBe('cli contract id wasm')
         expect(steps.filter(usesKeys)).toEqual([])
@@ -1300,6 +1313,108 @@ describe('the command', () => {
     }
   })
 
+  it('stops before any read when the earlier pass cannot be marked unread', async () => {
+    const tabs = recordedAt(NEW_TAB)
+    const sent = await runWith(live(), ['--submit'], { tabs, blocked: true })
+    expect(sent.outcome).toBe(
+      `Could not write the record ${join(sent.keys, 'v3', 'token-tabs.json')}. The run stopped.`
+    )
+    expect(sent.steps).toEqual([])
+    expect(sent.lines).toEqual([])
+    // As true as it was before the run, which checked nothing.
+    expect(sent.saved).toEqual(tabs)
+  })
+
+  it('carries an earlier transaction over only when every field has its shape', async () => {
+    const carried = async (tx: unknown) => {
+      const tabs = recordedAt(NEW_TAB)
+      tabs.tokens.usdc!.tx = tx as TxRecord
+      const { saved } = await runWith(live(), ['--submit'], {
+        tabs,
+        deployed: asPlanned,
+      })
+      return saved!.tokens.usdc!
+    }
+    const unknown = (): never => {
+      throw new Error('request timed out')
+    }
+    for (const tx of [
+      { ...TX, ledger: 'MARKER' },
+      { ...TX, ledger: 0 },
+      { ...TX, hash: `${TX.hash}1` },
+      { ...TX, feeCharged: 'MARKER' },
+      { hash: TX.hash, ledger: TX.ledger },
+      'MARKER',
+      [],
+    ]) {
+      // In a new pass, and in a record that stays unread.
+      expect(await carried(tx)).toMatchObject({
+        tx: null,
+        verify: { ok: true },
+      })
+      const stopped = await runWith(live(), ['--submit'], {
+        tabs: {
+          ...recordedAt(NEW_TAB),
+          tokens: {
+            usdc: {
+              ...recordedAt(NEW_TAB).tokens.usdc!,
+              tx: tx as TxRecord,
+            },
+          },
+        },
+        tokenRead: unknown,
+      })
+      expect(stopped.saved!.tokens.usdc).toMatchObject({
+        tx: null,
+        verify: { ok: false },
+      })
+    }
+    // A field the record does not have is left out.
+    const extra = await carried({ ...TX, other: 'MARKER' })
+    expect(extra.tx).toEqual(TX)
+  })
+
+  it('names the file and the field of a record it refuses, never the value', async () => {
+    const tabs = recordedAt(NEW_TAB)
+    const file = (r: { keys: string }, name: string) => join(r.keys, name)
+    for (const field of ['set', 'network'] as const) {
+      const inTabs = await runWith(live(), [], {
+        tabs: { ...tabs, [field]: 'MARKER' },
+      })
+      expect(inTabs.outcome).toBe(
+        `${file(inTabs, 'v3/token-tabs.json')} is not the record of set v3 on TESTNET: its field "${field}" differs.`
+      )
+      const inState = await runWith(live(), [], {
+        state: deployed({ [field]: 'MARKER' }),
+      })
+      expect(inState.outcome).toBe(
+        `${file(inState, 'state.json')} is not the record of set v3 on TESTNET: its field "${field}" differs.`
+      )
+    }
+    const text = await runWith(live(), [], { tabs, tabsText: 'MARKER' })
+    expect(text.outcome).toBe(
+      `${file(text, 'v3/token-tabs.json')} is not valid JSON.`
+    )
+  })
+
+  it('keeps a number where a yes or no belongs as unexpected', async () => {
+    for (const paused of [0, 1]) {
+      const { saved } = await runWith(live(), ['--submit'], {
+        deployed: (fn, args) =>
+          fn === 'paused' ? paused : asPlanned(fn, args),
+        ownCode: live({ contractId: NEW_TAB }),
+      })
+      expect(
+        saved!.tokens.usdc!.verify.checks.find((c) => c.name === 'paused')
+      ).toEqual({
+        name: 'paused',
+        expected: 'false',
+        actual: '"unexpected"',
+        ok: false,
+      })
+    }
+  })
+
   it('changes no folder or file mode and uses no key for a contract already deployed', async () => {
     for (const ownCode of [
       live({ contractId: NEW_TAB }),
@@ -1410,12 +1525,12 @@ describe('the command', () => {
       signer: KEYS.admin,
     })
     expect(outcome).toBe(
-      `The identity ${IDENTITY} is ${KEYS.admin}, not the recorded deployer ${KEYS.deployer}. Nothing was deployed.`
+      `The identity ${IDENTITY} is ${KEYS.admin}, not the recorded deployer (keys.deployer). Nothing was deployed.`
     )
     expect(steps.some((s) => s.step.startsWith('submit'))).toBe(false)
     const unreadable = await runWith(live(), ['--submit'], { signer: 'MARKER' })
     expect(unreadable.outcome).toBe(
-      `The identity ${IDENTITY} is not a public address, not the recorded deployer ${KEYS.deployer}. Nothing was deployed.`
+      `The identity ${IDENTITY} is not a public address, not the recorded deployer (keys.deployer). Nothing was deployed.`
     )
   })
 })

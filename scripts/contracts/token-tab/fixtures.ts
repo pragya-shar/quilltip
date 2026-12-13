@@ -34,8 +34,12 @@ export const codeEntryXdr = (hash: string): string =>
     } as never)
   ).toXDR('base64')
 
-/** A fee of 100 stroops, the success code with no operations, no extension. */
-export const RESULT_XDR = Buffer.concat([
-  Buffer.from('0000000000000064', 'hex'),
-  Buffer.alloc(12),
-]).toString('base64')
+/** A fee of 100 stroops, this result code with no operations, no extension. */
+export function resultXdrOf(code: number): string {
+  // Only success (0) and failed (-1) are followed by a list of operations.
+  const bytes = Buffer.alloc(code === 0 || code === -1 ? 20 : 16)
+  bytes.writeUInt32BE(100, 4)
+  bytes.writeInt32BE(code, 8)
+  return bytes.toString('base64')
+}
+export const RESULT_XDR = resultXdrOf(0)

@@ -11,7 +11,8 @@
  *
  * - `--live-tab` names the set's live XLM balance contract and is required.
  *   It must be the one in the set's record, so a wrong record file stops the
- *   tool. The plan prints it with the RPC host and the network.
+ *   tool. The plan prints it with the network and the class of the RPC
+ *   setting (testnet or loopback), never its host.
  * - `--wasm-hash` names the code to deploy and is required. Before anything
  *   else touches the network or a key, a read-only check confirms it is the
  *   code the set's live XLM balance contract runs, and that the code lives
@@ -31,6 +32,7 @@
  *   only, and every submission first confirms the RPC server's passphrase.
  *   `--submit` also refuses a loopback RPC host. A dry run may read one, and
  *   its plan says so.
+ * - A refusal about a record names the file and the field, never the value.
  * - The constructor values come from the token's registry entry
  *   (`lib/tokens/registry.ts`) and the set's deployment record: the same
  *   roles, treasury and acceptor key as the set's first balance contract.
@@ -57,13 +59,12 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'fs'
 import { tmpdir } from 'os'
-import { join, resolve } from 'path'
+import { dirname, join, resolve } from 'path'
 
 import {
   LIVE_BACKEND_APPROVAL_ENV,
@@ -107,11 +108,12 @@ import {
   Unread,
   bool,
   publicAddress,
+  txRecord,
   u32,
   wasmHash as wasmHashShape,
   wordsOf,
 } from './deploy-v2/replies'
-import { loadState, type CheckRecord } from './deploy-v2/state'
+import { loadState, readRecord, type CheckRecord } from './deploy-v2/state'
 import {
   balanceContractsValue,
   checkLiveTabCode,
@@ -284,19 +286,30 @@ function loadTokenTabs(
   init: Pick<TokenTabsState, 'set' | 'network'>
 ): TokenTabsState {
   if (!existsSync(path)) return { version: 1, ...init, tokens: {} }
-  const state = JSON.parse(readFileSync(path, 'utf8')) as TokenTabsState
-  if (state.set !== init.set || state.network !== init.network) {
-    throw new Error(
-      `${path} belongs to set ${state.set} on ${state.network}, not ${init.set} on ${init.network}.`
-    )
+  const state = readRecord<TokenTabsState>(path, init)
+  // An earlier transaction is carried into the new record only when it has
+  // the shape a new one must have.
+  for (const earlier of Object.values(state.tokens ?? {})) {
+    if (!earlier || typeof earlier !== 'object')
+      throw new Error(`${path} holds a malformed record in its field "tokens".`)
+    earlier.tx = txRecord(earlier.tx) ?? null
   }
   return state
 }
 
+/**
+ * Makes the folder when only --state-file named the set. No mode of an
+ * existing folder or key file changes here. A failed write stops the run.
+ */
 function saveTokenTabs(path: string, state: TokenTabsState): void {
   const tmp = `${path}.tmp`
-  writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 })
-  renameSync(tmp, path)
+  try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 })
+    renameSync(tmp, path)
+  } catch {
+    throw new Error(`Could not write the record ${path}. The run stopped.`)
+  }
 }
 
 /** A refused reply, in this tool's own fixed words. */
@@ -595,12 +608,7 @@ export async function main(
     set: options.set,
     network: net.network,
   })
-  const save = () => {
-    // Makes the folder when only --state-file named the set. No mode of an
-    // existing folder or key file changes here.
-    mkdirSync(setDir, { recursive: true, mode: 0o700 })
-    saveTokenTabs(tabsPath, tabs)
-  }
+  const save = () => saveTokenTabs(tabsPath, tabs)
   // Before any check: an earlier pass counts again only when this run
   // confirms it. Until then the record says unread, whatever stops the run.
   const earlier = tabs.tokens[token.id]
@@ -647,7 +655,15 @@ export async function main(
       `The set's record holds no deployer address (keys.deployer). Nothing was deployed.`
     )
   }
-  const readDir = mkdtempSync(join(tmpdir(), 'token-tab-read-'))
+  let readDir: string
+  try {
+    readDir = mkdtempSync(join(tmpdir(), 'token-tab-read-'))
+  } catch {
+    // The system's own text quotes the TMPDIR setting.
+    throw new Error(
+      'Could not make a temporary folder (TMPDIR). Nothing was deployed.'
+    )
+  }
   const readCtx: CliContext = { net, configDir: readDir, env }
   try {
     await run()
@@ -669,7 +685,7 @@ export async function main(
   async function run() {
     log(`network: ${net.network}`)
     log(
-      `RPC host: ${new URL(net.rpcUrl).host}${loopback ? ' (loopback: not the public network, --submit refuses it)' : ''}`
+      `RPC setting: ${loopback ? 'loopback (not the public network, --submit refuses it)' : 'testnet'}`
     )
     log(`live XLM balance contract: ${plan.first.contractId}`)
 
@@ -721,7 +737,7 @@ export async function main(
     const recorded = tabs.tokens[token!.id]
     if (recorded && recorded.id !== expectedId) {
       throw new Error(
-        `Set ${options.set} already has a ${token!.id} balance contract in token-tabs.json at another address${StrKey.isValidContract(recorded.id) ? ` (${recorded.id})` : ''}, not ${expectedId}. Nothing was deployed.`
+        `Set ${options.set} already has a ${token!.id} balance contract in token-tabs.json at another address (tokens.${token!.id}.id), not ${expectedId}. Nothing was deployed.`
       )
     }
     // The code at the address, from its own instance: never assumed to be
@@ -747,7 +763,7 @@ export async function main(
       )
       if (signer !== source) {
         throw new Error(
-          `The identity ${deployer} is ${StrKey.isValidEd25519PublicKey(signer) ? signer : 'not a public address'}, not the recorded deployer ${source}. Nothing was deployed.`
+          `The identity ${deployer} is ${StrKey.isValidEd25519PublicKey(signer) ? signer : 'not a public address'}, not the recorded deployer (keys.deployer). Nothing was deployed.`
         )
       }
       const result = await submit(ctx, [
