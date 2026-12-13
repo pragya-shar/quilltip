@@ -889,6 +889,7 @@ const emptyResult = (): CycleResult => ({
   settled: 0,
 })
 
+/** Looks for the result of an open settlement of the cycle's own contract. */
 async function resolveOpen(
   deps: Pick<ContractCycle, 'ledger' | 'submitter' | 'tabContractId'>,
   open: OpenSettlement,
@@ -919,11 +920,9 @@ async function resolveOpen(
     return 'pending'
   }
   if (found.status === 'success') {
-    // By the contract the settlement names, which need not be the run's own.
-    const tabContractId = open.tabContractId ?? deps.tabContractId
     const outcomes = parseSettlementEvents(
       found.contractEventsXdr,
-      tabContractId
+      deps.tabContractId
     )
     await deps.ledger.finish(open.settlementId, {
       status: SETTLEMENT_CONFIRMED,
@@ -932,7 +931,7 @@ async function resolveOpen(
       outcomes,
     })
     // A transaction confirms even when every voucher in it was skipped.
-    if (tally && tabContractId === deps.tabContractId) {
+    if (tally) {
       tally.settled += outcomes.filter((o) => o.kind === 'settled').length
     }
     return 'confirmed'

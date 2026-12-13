@@ -977,7 +977,7 @@ differences at the end of this section.
 The work on `TAB_CONTRACT_ID` always comes first. No fault of the list or of
 another contract changes its rows, its log lines, its result or the time of
 its last good run. Only the end of a run moves: the other contracts use the
-run until 45 seconds after its start in the indexer and 40 seconds in the
+run until about 45 seconds after its start in the indexer and 40 seconds in the
 settler, and it holds its lease until then. A settler run asked for in that
 time is skipped, and asks again after the delay of
 `TAB_SETTLE_AFTER_ACCEPT_MS`, up to five times; the cron comes after that.
