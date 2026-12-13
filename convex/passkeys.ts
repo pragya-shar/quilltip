@@ -52,6 +52,7 @@ import {
   query,
   type ActionCtx,
   type MutationCtx,
+  type QueryCtx,
 } from './_generated/server'
 import type { Doc, Id } from './_generated/dataModel'
 import { consumeFixedWindow, peekFixedWindow } from './lib/fixedWindowLimit'
@@ -67,6 +68,7 @@ import {
 } from './lib/passkey/callerGate'
 import { WALLET_LINKED } from './passkeyAccountStore'
 import { readChainEnv } from './lib/chain/env'
+import { payoutWallet } from './lib/chain/payoutWallet'
 import { passkeyAccountOf } from './lib/passkey/accountOf'
 import { isStellarAddressVerified } from './lib/walletVerification'
 import {
@@ -533,13 +535,16 @@ export const beginAddPasskey = mutation({
     const userId = await getAuthUserId(ctx)
     const sessionId = await getAuthSessionId(ctx)
     if (!userId || !sessionId) fail('NOT_SIGNED_IN', 'Sign in first.')
+    const user = await ctx.db.get(userId)
+    if (!user) fail('NOT_SIGNED_IN', 'Sign in first.')
+    // Before anything is written or counted: no challenge for a writer whose
+    // linked wallet is not verified.
+    if (!(await walletAllowsAdd(ctx, userId, user))) refuseLinkedWallet()
     // Fresh: signed in, or confirmed with the password, in the last ten
     // minutes, on this session (lib/freshSession.ts).
     if (!(await hasFreshSession(ctx, userId))) {
       fail('SIGN_IN_AGAIN', 'Sign in again to add a passkey.')
     }
-    const user = await ctx.db.get(userId)
-    if (!user) fail('NOT_SIGNED_IN', 'Sign in first.')
     const existing = await ctx.db
       .query('passkeyCredentials')
       .withIndex('by_user', (q) => q.eq('userId', userId))
@@ -788,6 +793,31 @@ export function addsOpen(
 }
 
 /**
+ * The wallet rule for adding a passkey, read from the server's own record
+ * (lib/chain/payoutWallet.ts, the rule Withdraw uses). No linked wallet: the
+ * passkey gets a payment account. A verified wallet: the passkey signs in
+ * only. A linked wallet that is not verified, classic and held by this user
+ * alone on this network: refused, with one code for every cause, so no
+ * second payout path is made beside it.
+ *
+ * Checked before the challenge (`beginAddPasskey`), before the finish uses
+ * it (`addPasskey`, through `addProof`), and in the transaction that writes
+ * the credential (`attachPasskey`): the wallet can change between them.
+ */
+async function walletAllowsAdd(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  user: Doc<'users'> | null
+): Promise<boolean> {
+  const wallet = await payoutWallet(ctx, userId, user, readChainEnv())
+  return wallet.ok || wallet.cause === 'missing'
+}
+
+function refuseLinkedWallet(): never {
+  return fail('WALLET_NOT_VERIFIED', 'The linked wallet is not verified.')
+}
+
+/**
  * The sponsor's public key: the deployer of new passkey accounts, so part of
  * their address. Without it no account can be made here.
  */
@@ -965,6 +995,9 @@ export const attachPasskey = internalMutation({
     checkSalt(args.salt)
     const user = await ctx.db.get(args.userId)
     if (!user) fail('NOT_SIGNED_IN', 'Sign in first.')
+    // Again here, in the transaction that writes the credential and counts
+    // the account: the wallet may have changed since the finish began.
+    if (!(await walletAllowsAdd(ctx, args.userId, user))) refuseLinkedWallet()
     await refuseKnownCredential(ctx, args.verified.credentialId)
     const existing = await ctx.db
       .query('passkeyCredentials')
@@ -1180,6 +1213,9 @@ export const addPasskey = action({
         userId,
         sessionId,
       })
+      // Before the password and the challenge: a linked wallet that is not
+      // verified leaves the challenge unused.
+      if (!proof.walletAllows) refuseLinkedWallet()
       if (!proof.sessionFresh) {
         fail('SIGN_IN_AGAIN', 'Sign in again to add a passkey.')
       }
@@ -1221,6 +1257,11 @@ export const addProof = internalQuery({
   args: { userId: v.id('users'), sessionId: v.id('authSessions') },
   handler: async (ctx, args) => {
     const sessionFresh = await isSessionFresh(ctx, args.userId, args.sessionId)
+    const walletAllows = await walletAllowsAdd(
+      ctx,
+      args.userId,
+      await ctx.db.get(args.userId)
+    )
     const password = await ctx.db
       .query('authAccounts')
       .withIndex('userIdAndProvider', (q) =>
@@ -1229,6 +1270,7 @@ export const addProof = internalQuery({
       .first()
     return {
       sessionFresh,
+      walletAllows,
       passwordAccountId: password?.providerAccountId ?? null,
     }
   },

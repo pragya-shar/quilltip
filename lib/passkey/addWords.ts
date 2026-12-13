@@ -63,6 +63,8 @@ const BEGIN = {
     'No new passkey can be added from this network right now. Try again later.',
   RATE_LIMITED: 'Too many tries. Wait a few minutes, then try again.',
   PASSKEY_FAILED: 'That did not work. Try again in a moment.',
+  WALLET_NOT_VERIFIED:
+    'This account has a linked wallet that is not verified, so a passkey cannot be added.',
 } as const
 
 /** The password check (`confirmPassword`). */
@@ -114,6 +116,9 @@ const FINISH = {
   ),
   PASSKEY_NETWORK_FULL: notAdded(
     'No new passkey can be added from this network right now, so it was not added.'
+  ),
+  WALLET_NOT_VERIFIED: notAdded(
+    'This account has a linked wallet that is not verified, so no passkey was added.'
   ),
   PASSKEY_EXISTS: ADD_WORDS.hasPasskey,
   /** Not a refusal: the answer reached the server before. */
