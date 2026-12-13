@@ -707,20 +707,19 @@ export async function saveContractCursor(
   const { network, chainEpoch, tabContractId } = update
   const existing = await contractCursor(ctx, update)
   const position = advancedPosition(existing, update)
-  const firstRead = position.lastLedger === 0
   const row = {
     network,
     chainEpoch,
     tabContractId,
     ...position,
     // The first read starts at the oldest ledger RPC serves and takes a few
-    // runs; until it is through, the position covers no ledger and its lag
-    // is no fault.
-    ...(firstRead ? { statusReason: 'first_read' } : {}),
+    // runs. Until it is through, the position covers no ledger: its status
+    // reads `BEHIND_RETENTION`, which logs no alert here.
+    ...(position.lastLedger === 0 ? { statusReason: 'first_read' } : {}),
   }
   if (existing) await ctx.db.replace(existing._id, row)
   else await ctx.db.insert('tabContractCursors', row)
-  if (!firstRead) logPositionAlerts(position, { tabContractId })
+  logPositionAlerts(position, { tabContractId })
 }
 
 /**
