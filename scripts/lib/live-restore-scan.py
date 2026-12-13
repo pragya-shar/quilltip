@@ -15,7 +15,6 @@ MAX_MEMBERS = 16_384
 MAX_EXPANDED_BYTES = 4 * 1024**3
 MAX_DOCUMENT_BYTES = 512 * 1024**2
 MAX_LINE_BYTES = 8 * 1024**2
-MAX_ROWS = 2_000_000
 END = struct.Struct("<4s4H2LH")
 END64 = struct.Struct("<4sQ2H2L4Q")
 LOCATOR64 = struct.Struct("<4sLQL")
@@ -152,7 +151,7 @@ def bounded_int(value):
     return int(value)
 
 
-def scan(archive, entries, audited, pipe):
+def scan(archive, entries, audited, max_rows, pipe):
     total_bytes = total_rows = 0
     for table, entry in entries.items():
         with archive.open(entry) as documents:
@@ -162,7 +161,7 @@ def scan(archive, entries, audited, pipe):
                     break
                 total_bytes += len(raw)
                 total_rows += 1
-                if len(raw) > MAX_LINE_BYTES or total_bytes > MAX_DOCUMENT_BYTES or total_rows > MAX_ROWS:
+                if len(raw) > MAX_LINE_BYTES or total_bytes > MAX_DOCUMENT_BYTES or total_rows > max_rows:
                     raise ValueError
                 row = json.loads(
                     raw.decode("utf-8"),
@@ -187,6 +186,7 @@ try:
     with open(sys.argv[1], "rb") as source, os.fdopen(3, "wb") as pipe:
         count = check_directory(source)
         with zipfile.ZipFile(source) as archive:
-            scan(archive, document_entries(archive, count), set(sys.argv[2:]), pipe)
+            # A missing or bad row bound exits non-zero, which the caller refuses.
+            scan(archive, document_entries(archive, count), set(sys.argv[3:]), int(sys.argv[2]), pipe)
 except (OSError, ValueError, RuntimeError, struct.error, zipfile.BadZipFile):
     sys.exit(1)

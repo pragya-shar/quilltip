@@ -39,8 +39,8 @@ test('the delay control holds answers until it is set back to 0', async () => {
   const started = Date.now()
   expect((await query()).status).toBe(200)
   expect(Date.now() - started).toBeGreaterThanOrEqual(280)
+  // A hold far past this test's own limit: an answer means it was lifted.
+  await fetch(`${base}/__delay?ms=600000`, { method: 'POST' })
   await fetch(`${base}/__delay?ms=0`, { method: 'POST' })
-  const again = Date.now()
-  await query()
-  expect(Date.now() - again).toBeLessThan(250)
+  expect((await query()).status).toBe(200)
 })

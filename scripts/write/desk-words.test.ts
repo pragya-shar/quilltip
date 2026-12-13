@@ -50,9 +50,17 @@ describe('the line read on the server, within its time limit', () => {
     fetchQuery.mockResolvedValueOnce(terms)
     expect(await deskWorthLine(200)).toBe('Write something worth a dollar.')
     fetchQuery.mockReturnValueOnce(new Promise(() => {}))
-    const started = Date.now()
-    expect(await deskWorthLine(50)).toBe('Write something worth reading.')
-    expect(Date.now() - started).toBeLessThan(1_000)
+    vi.useFakeTimers()
+    try {
+      const line = vi.fn()
+      void deskWorthLine(50).then(line)
+      await vi.advanceTimersByTimeAsync(49)
+      expect(line).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(line).toHaveBeenCalledWith('Write something worth reading.')
+    } finally {
+      vi.useRealTimers()
+    }
     fetchQuery.mockRejectedValueOnce(new Error('down'))
     expect(await deskWorthLine(200)).toBe('Write something worth reading.')
     // No tips offered here: no amount.
