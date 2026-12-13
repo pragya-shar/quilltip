@@ -285,13 +285,19 @@ describe('a claim', () => {
       expect(waiting.tabAheadBaseUnits).toEqual({
         [SAC[name]]: netOf(XLM / BigInt(10)).toString(),
       })
+      // The other token is collected first, so its part is the one with no
+      // key when the waiting claim is matched.
+      await w.claim(other, await w.net(other))
       await w.settle(name)
       const matched = await w.row()
       expect(split(matched)).toMatchObject({
         [name]: { earned: 9.75, collected: 9.75 },
-        [other]: { earned: 29.25, collected: 0 },
+        [other]: { earned: 29.25, collected: 29.25 },
       })
-      expect(matched.tabAheadBaseUnits).toEqual({ [SAC[name]]: '0' })
+      expect(matched.tabAheadBaseUnits).toEqual({
+        [SAC[name]]: '0',
+        [SAC[other]]: '0',
+      })
     }
   )
 
@@ -486,6 +492,34 @@ describe('a recount', () => {
         xlm: { earned: 9.75, collected: 9.75 },
         usdc: { earned: 29.25, collected: 29.25 },
       })
+    }
+  )
+
+  it.each(Object.entries(recounts))(
+    '%s fills in every token of a row with no collected figures yet',
+    async (_name, recount) => {
+      const w = await mixed()
+      await w.claim('usdc', await w.net('usdc'))
+      await w.claim('xlm', await w.net('xlm'))
+      const live = split(await w.row())
+      await w.t.run(async (ctx) => {
+        const row = (await ctx.db
+          .query('authorEarnings')
+          .withIndex('by_user', (q) => q.eq('userId', w.s.authorId))
+          .first())!
+        await ctx.db.patch(row._id, {
+          tabCollectedCents: undefined,
+          tabCollectedCentsByToken: undefined,
+          tabMatchedBaseUnits: undefined,
+          tabAheadBaseUnits: undefined,
+          tabCollectedAppliedBaseUnits: undefined,
+        })
+      })
+      await recount(w)
+      await w.t.finishAllScheduledFunctions(vi.runAllTimers)
+      expect(split(await w.row())).toEqual(live)
+      expect(live.usdc.collected).toBe(29.25)
+      expect(live.xlm.collected).toBe(9.75)
     }
   )
 
