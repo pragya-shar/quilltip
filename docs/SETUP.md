@@ -394,6 +394,27 @@ Operator functions: `tabs:sweepUnpaid` runs the `UNPAID` sweep on its own, and
 `tabs:voidResetEpoch` marks a closed epoch's unsettled receipts `VOID_RESET`
 after a testnet reset.
 
+**Automatic collectible.** The `mint eligible collectibles` cron runs
+`nftAutoMint:run` every minute. It mints an article's NFT on testnet when the
+article's direct tips plus its settled tab tips reach the NFT contract's
+threshold ([section 6.3](architecture/v2/06-app-integration.md#automatic-collectible)).
+Its Convex variables:
+
+- `NFT_AUTO_MINT_ENABLED`: only `true` turns it on. Without it a run reads and
+  writes nothing, and a stored envelope is not sent.
+- `NFT_MINTER_SECRET`: the Stellar secret of the account that holds the NFT
+  contract's `attester` role. Read only after the testnet guard, the switch and
+  the contract IDs pass. It must not be the settler account. Its balance is the
+  cap on mint fees. Never committed.
+
+Log codes: `NFT_MINTER_LOW` (under 1.5 XLM: nothing is signed, tried again
+every 10 minutes), `NFT_MINTER_IS_SETTLER`, `NFT_AUTO_MINT_TOKEN_MISMATCH` (the
+Tab holds another token than the threshold counts; no article is checked) and
+`NFT_AUTO_MINT_HELD` with a `reason`. The reasons `restore_required` and
+`fee_ceiling` are tried again every 10 minutes. `attester_missing`,
+`wrong_token`, `invalid_tab_total`, `attempts_exhausted`, `unconfirmed` and
+`sum_bound` stay until an operator looks; an indexed mint closes any of them.
+
 ## Checks and browser tests
 
 Run `bun run check` for the local code/tooling gate; `package.json` lists individual

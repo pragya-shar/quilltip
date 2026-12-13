@@ -135,6 +135,8 @@ the end of that window. The reader's reserved amount is released.
 | `tabBalanceDebits`    | `tabAccountId`, `eventId`, `gross`: one row per applied `TabSettled` debit until an absolute balance covers it                                                                                                                                                                                                                                          | `by_account_event`                                                                                    |
 | `tabReserveReleases`  | `tabAccountId`, `source` (`balance_event` \| `reconcile`), `ledger`, `pairs`, balance, reserve and spendable before and after                                                                                                                                                                                                                           | `by_account`                                                                                          |
 | `tabClaims`           | `chainEpoch`, `eventId`, `txHash`, `ledger`, `recipient`, `userId`, `token`, `amount`, `source` (`applied` \| `seeded`): one row per applied `Claimed` event                                                                                                                                                                                            | `by_epoch_event`, `by_user_token`                                                                     |
+| `nftAutoMints`        | `articleKey`, `articleId`, `nftContractId`, `token`, `coreTotal`, `tabTotal`, `threshold`, `state`, `heldReason?`, `retryAt`, `source?`, `sequenceOpen`, `dispatched`, `envelopeXdr?`, `txHash?`, `maxTime?`, `firstPossibleLedger?`, `tabTotalSent?`, `attempts`, `checkDue`, `checkedAt`: one row per article and chain epoch                         | `by_article`, `by_article_id`, `by_state_retry`, `by_state_checked`, `by_check_due`, `by_source_open` |
+| `nftAutoMintFeeds`    | `feed` (`tab` \| `core`), `position`, `resume?`, `countFrom?`                                                                                                                                                                                                                                                                                           | `by_feed`                                                                                             |
 | `tabClaimCorrections` | `userId`, `token`, `before`, `after`, `claims`, `note?`                                                                                                                                                                                                                                                                                                 | `by_user`                                                                                             |
 
 **Changed tables:**
@@ -154,6 +156,9 @@ the end of that window. The reader's reserved amount is released.
      address is the source of truth.
    - `currentOwner` becomes optional. It is set only when `ownerAddress`
      resolves to a QuillTip user.
+   - `totalAtMintBaseUnits` is the event's `total_at_mint`, the Core total.
+     `tabTotalAtMintBaseUnits` is its `tab_total`, unset for an event without
+     the field.
 3. **`nftTransfers`.**
    - `toUserId` becomes optional. Add `toAddress` and `fromAddress`.
    - `transactionId` is required for v2 rows.
@@ -189,20 +194,22 @@ NFT row.
 
 New modules:
 
-| Module                                | Functions                                                                                                                                                                                                                                                    |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `convex/lib/chain/rpc.ts`             | Typed RPC client (`getTransaction`, `getEvents`, `getLatestLedger`, `getHealth`, `simulateTransaction` for views). XDR event decoding by contract spec. Endpoint selection goes through the network guard.                                                   |
-| `convex/lib/chain/ids.ts`             | Identifier and `canonicalArticleBytes` derivations ([section 1.4](01-architecture.md#14-identifiers)). They are checked against the shared test vectors.                                                                                                     |
-| `convex/lib/chain/voucher.ts`         | Payload bytes, receipt leaf, Merkle root, ed25519 verify and acceptance signing, using `@noble/curves` and `@noble/hashes` in the default Convex runtime                                                                                                     |
-| `convex/lib/chain/lease.ts`           | Single-flight leases on `chainLeases` for the indexer, settler and recheck crons                                                                                                                                                                             |
-| `convex/chain/config.ts`              | `getChainConfig` (public query: network, contract IDs, `minTip`, pause state); `refreshChainConfig` (internal action, hourly cron)                                                                                                                           |
-| `convex/chain/articles.ts`            | `prepareRegistration`, `prepareContentUpdate`, `prepareAuthorProposal`, `prepareAuthorAccept`, `getRegistration` (query)                                                                                                                                     |
-| `convex/chain/submissions.ts`         | `recordSubmitted`, `getSubmissionStatus` (query), internal `verifySubmission`, and the `recheckPending` cron with the expiry rule of [section 6.1](#61-transaction-lifecycle)                                                                                |
-| `convex/chain/indexer.ts`             | Internal `pollEvents` (cron, every minute, under a lease), `handleEvent` per type, `getIndexerStatus` (query, restricted to `OPS_USER_IDS`)                                                                                                                  |
-| `convex/tipsV2.ts`                    | `prepareDirectTip`, `prepareHighlightTip`, `prepareBatch`, `recordSubmitted`, `getTipStatus`                                                                                                                                                                 |
-| `convex/tabs.ts`                      | `getMyTab`, `prepareOpen`, `prepareDeposit`, `prepareRegisterKey`, `prepareRevokeKey`, `prepareWithdrawStart`, `prepareWithdraw`, `prepareTip`, `submitTip`, `getWriterPending`, `getLatestVouchersForWriter` (countersigned, for download and `settle_own`) |
-| `convex/tabSettler.ts` (`"use node"`) | Internal `settleDue` (scheduled 15 s after an acceptance, and a cron every minute, under a lease, only when `SETTLEMENT_ENABLED=true`), the settler balance alert, and `SettlementSubmitter` (`localKey`, `relayer`)                                         |
-| `convex/nftsV2.ts`                    | `getMintEligibility` (live from Core), `prepareMint`, `prepareTransfer`, and the metadata query for `/api/nft/[id]`                                                                                                                                          |
+| Module                                 | Functions                                                                                                                                                                                                                                                    |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `convex/lib/chain/rpc.ts`              | Typed RPC client (`getTransaction`, `getEvents`, `getLatestLedger`, `getHealth`, `simulateTransaction` for views). XDR event decoding by contract spec. Endpoint selection goes through the network guard.                                                   |
+| `convex/lib/chain/ids.ts`              | Identifier and `canonicalArticleBytes` derivations ([section 1.4](01-architecture.md#14-identifiers)). They are checked against the shared test vectors.                                                                                                     |
+| `convex/lib/chain/voucher.ts`          | Payload bytes, receipt leaf, Merkle root, ed25519 verify and acceptance signing, using `@noble/curves` and `@noble/hashes` in the default Convex runtime                                                                                                     |
+| `convex/lib/chain/lease.ts`            | Single-flight leases on `chainLeases` for the indexer, settler and recheck crons                                                                                                                                                                             |
+| `convex/chain/config.ts`               | `getChainConfig` (public query: network, contract IDs, `minTip`, pause state); `refreshChainConfig` (internal action, hourly cron)                                                                                                                           |
+| `convex/chain/articles.ts`             | `prepareRegistration`, `prepareContentUpdate`, `prepareAuthorProposal`, `prepareAuthorAccept`, `getRegistration` (query)                                                                                                                                     |
+| `convex/chain/submissions.ts`          | `recordSubmitted`, `getSubmissionStatus` (query), internal `verifySubmission`, and the `recheckPending` cron with the expiry rule of [section 6.1](#61-transaction-lifecycle)                                                                                |
+| `convex/chain/indexer.ts`              | Internal `pollEvents` (cron, every minute, under a lease), `handleEvent` per type, `getIndexerStatus` (query, restricted to `OPS_USER_IDS`)                                                                                                                  |
+| `convex/tipsV2.ts`                     | `prepareDirectTip`, `prepareHighlightTip`, `prepareBatch`, `recordSubmitted`, `getTipStatus`                                                                                                                                                                 |
+| `convex/tabs.ts`                       | `getMyTab`, `prepareOpen`, `prepareDeposit`, `prepareRegisterKey`, `prepareRevokeKey`, `prepareWithdrawStart`, `prepareWithdraw`, `prepareTip`, `submitTip`, `getWriterPending`, `getLatestVouchersForWriter` (countersigned, for download and `settle_own`) |
+| `convex/tabSettler.ts` (`"use node"`)  | Internal `settleDue` (scheduled 15 s after an acceptance, and a cron every minute, under a lease, only when `SETTLEMENT_ENABLED=true`), the settler balance alert, and `SettlementSubmitter` (`localKey`, `relayer`)                                         |
+| `convex/nftAutoMint.ts` (`"use node"`) | Internal `run` (cron, every minute, under the `minter` lease, only when `NFT_AUTO_MINT_ENABLED=true`): the [automatic collectible](#automatic-collectible)                                                                                                   |
+| `convex/nftAutoMintStore.ts`           | Its feeds, its sum, the steps of a mint, and `deskStatus` (query, for the article's author only)                                                                                                                                                             |
+| `convex/nftsV2.ts`                     | `getMintEligibility` (live from Core), `prepareMint`, `prepareTransfer`, and the metadata query for `/api/nft/[id]`                                                                                                                                          |
 
 **Guard rules for server code:**
 
@@ -212,6 +219,44 @@ New modules:
 - They do **not** call `assertNonProductionBackend`. That function refuses the
   live deployment by design (`kind: 'deploy'`), and settlement must run where
   tab tips are accepted.
+- The automatic collectible reads its settings in this order: the testnet
+  guard, `NFT_AUTO_MINT_ENABLED=true`, the contract IDs, and then
+  `NFT_MINTER_SECRET`.
+
+### Automatic collectible
+
+An article's NFT mints itself when its settled tips reach the threshold. The
+worker attests the article's settled tab tips in `Nft.mint_eligible`
+([section 4.2](04-nft-contract.md#42-entry-points)); the contract adds the Core
+total that it reads itself.
+
+1. **What counts.** Receipts in status `SETTLED`, of the current `chainEpoch`,
+   on accounts of `TAB_CONTRACT_ID`. A partly paid receipt counts when it
+   settles in full. The account decides the contract, so a receipt on another
+   balance contract is never added. A run checks that the Tab's token is the
+   threshold token; if not, it checks no article.
+2. **Finding articles.** Two read-only feeds, each at most 200 rows a run:
+   settled receipts by `updatedAt`, and stored `tipped` events by ledger. Both
+   start at the first row. Each run reads the last 15 minutes or 120 ledgers
+   again, and also checks the 20 `counting` articles checked longest ago. No
+   tip, settlement or withdrawal path calls the worker.
+3. **The sum** stops at the threshold, and after 2,000 receipts. An article
+   that is still short then is held (`sum_bound`). The attested total can be
+   lower than what settled, never higher.
+4. **The mint.** Simulate, sign, store the envelope with its hash and totals,
+   authorize, send. Nothing is written from the reply to the send: the next run
+   looks the hash up. Before its time bound the same envelope is sent again. A
+   new one is signed only after the last one failed or is proved absent, at
+   most three for one article. One envelope is open at a time.
+5. **The end.** The indexed `ArticleNftMinted` event closes the job, whoever
+   minted, with or without the switch.
+
+| State                             | Meaning                                                                           |
+| --------------------------------- | --------------------------------------------------------------------------------- |
+| `counting`                        | Below the threshold by the last check, or the article is unpublished              |
+| `queued`, `prepared`, `confirmed` | At the threshold; an envelope is stored; the mint is on chain and not yet indexed |
+| `created`                         | The NFT is indexed                                                                |
+| `held`                            | `heldReason` names why. Codes and what is tried again: [setup](../../SETUP.md)    |
 
 **Changed functions.** These have their own issue
 ([section 8.8](08-testing-and-deployment.md#88-issue-map)).
@@ -426,6 +471,8 @@ specification never need such an address, as step 4 of
 | `INDEXER_START_LEDGER`                                   | Convex         | Per deployment ([section 6.5](#65-event-indexer))                                                                                    |
 | `SETTLEMENT_ENABLED`                                     | Convex         | `true` on every deployment where `CHAIN_V2_ENABLED=true`                                                                             |
 | `TAB_SETTLER_SECRET`, `TAB_ACCEPTOR_SECRET`              | Convex         | Testnet keys. Read only after `assertBackendTestnet()`. Set on the live deployment by the owner at cutover. Never in `.env.example`. |
+| `NFT_AUTO_MINT_ENABLED`                                  | Convex         | `true` turns the automatic collectible on. Unset is off.                                                                             |
+| `NFT_MINTER_SECRET`                                      | Convex         | Testnet key of the NFT `attester`. Read only after the testnet guard, the switch and the contract IDs. Never in `.env.example`.      |
 | `TAB_DAILY_LIMIT`, `TAB_TIP_MAX`                         | Convex         | `200000000`, `50000000`                                                                                                              |
 | `OPS_USER_IDS`                                           | Convex         | Comma-separated Convex user IDs that may read the ops status                                                                         |
 
