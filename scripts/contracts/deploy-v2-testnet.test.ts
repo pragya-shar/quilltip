@@ -465,6 +465,8 @@ describe('the receipt of a submitted transaction', () => {
       resultXdr,
     })),
     { resultXdr: Buffer.alloc(20, 0xff).toString('base64') },
+    // The right bytes, but as a list and not as base64 text.
+    { resultXdr: [...Buffer.from(resultXdr, 'base64')] },
     ...[null, 7, 'success', undefined].map((status) => ({ status })),
   ].map(
     (over) => () =>
