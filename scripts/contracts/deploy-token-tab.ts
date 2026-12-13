@@ -6,11 +6,17 @@
  *   NEXT_PUBLIC_SOROBAN_RPC_URL=https://soroban-testnet.stellar.org \
  *   NEXT_PUBLIC_NETWORK_PASSPHRASE='Test SDF Network ; September 2015' \
  *   bun scripts/contracts/deploy-token-tab.ts --set v3 --token usdc \
- *     --keys-dir <directory outside the repo> [--submit]
+ *     --wasm-hash <code hash> --keys-dir <directory outside the repo> [--submit]
  *
- * - Without `--submit` it sends nothing: it checks the token contract,
- *   prints the address the contract will have and its constructor values,
- *   and stops. With `--submit` it deploys (one transaction, signed by the
+ * - `--wasm-hash` names the code to deploy and is required. Before anything
+ *   else touches the network or a key, a read-only check confirms it is the
+ *   code the set's live XLM balance contract runs, and that the code lives
+ *   more than 2,000,000 ledgers. A mismatch, a short lifetime or a failed
+ *   read stops the tool, with or without `--submit`. The set's recorded
+ *   upload is never used: the XLM balance contract may run newer code.
+ * - Without `--submit` it sends nothing: it prints the check, checks the
+ *   token contract, prints the address the contract will have and its
+ *   constructor values, and stops. With `--submit` it deploys (one transaction, signed by the
  *   set's deployer), reads the contract back, and records it.
  * - Same guard as the main deployment tool: testnet or a local network
  *   only, and every submission first confirms the RPC server's passphrase.
@@ -28,6 +34,8 @@
  * tipping contract's allowlist entry for the token.
  */
 import { execFileSync } from 'child_process'
+
+import { Address, StrKey, xdr } from '@stellar/stellar-sdk'
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'fs'
 import { join, resolve } from 'path'
 
@@ -43,20 +51,26 @@ import {
 import { assertKeysDirOutsideRepo, restrictKeyFiles } from './deploy-v2/keys'
 import {
   cli,
+  confirmNetwork,
   resolveDeployNetwork,
+  rpc,
   submit,
   view,
   type CliContext,
+  type DeployNetwork,
 } from './deploy-v2/network'
 import { loadState, type CheckRecord } from './deploy-v2/state'
 import {
   balanceContractsValue,
+  checkLiveTabCode,
   configCheck,
   constructorArgs,
+  isWasmHash,
   planTokenTab,
   record,
   summary,
   tokenContractChecks,
+  type LiveTabCode,
   type TokenTabPlan,
   type TokenTabsState,
 } from './token-tab/plan'
@@ -64,12 +78,13 @@ import {
 export type TokenTabOptions = {
   set: ContractSet
   token: string
+  wasmHash: string
   keysDir: string
   submit: boolean
   stateFile?: string
 }
 
-const USAGE = `Usage: bun scripts/contracts/deploy-token-tab.ts --set ${SETS.join('|')} --token <registry id> --keys-dir <dir> [--submit] [--state-file <path>]`
+const USAGE = `Usage: bun scripts/contracts/deploy-token-tab.ts --set ${SETS.join('|')} --token <registry id> --wasm-hash <code hash> --keys-dir <dir> [--submit] [--state-file <path>]`
 
 export function parseArgs(argv: string[]): TokenTabOptions {
   const values = new Map<string, string>()
@@ -94,15 +109,23 @@ export function parseArgs(argv: string[]): TokenTabOptions {
   const token = values.get('token')
   if (!token || !/^[a-z][a-z0-9-]{0,23}$/.test(token))
     throw new Error(`--token must be a registry id\n${USAGE}`)
+  const wasmHash = values.get('wasm-hash')
+  if (!wasmHash)
+    throw new Error(
+      `--wasm-hash is required: the hash of the code the live XLM balance contract runs\n${USAGE}`
+    )
+  if (!isWasmHash(wasmHash))
+    throw new Error(`--wasm-hash must be 64 lowercase hex digits\n${USAGE}`)
   const keysDir = values.get('keys-dir')
   if (!keysDir) throw new Error(`--keys-dir is required\n${USAGE}`)
   for (const name of values.keys()) {
-    if (!['set', 'token', 'keys-dir', 'state-file'].includes(name))
+    if (!['set', 'token', 'wasm-hash', 'keys-dir', 'state-file'].includes(name))
       throw new Error(`Unknown option --${name}\n${USAGE}`)
   }
   return {
     set: set as ContractSet,
     token,
+    wasmHash,
     keysDir,
     submit: send,
     stateFile: values.get('state-file'),
@@ -129,9 +152,98 @@ function saveTokenTabs(path: string, state: TokenTabsState): void {
   renameSync(tmp, path)
 }
 
-function isLive(ctx: CliContext, contractId: string, source: string): boolean {
+type LedgerEntry = { xdr: string; liveUntilLedgerSeq?: number }
+/** SDK 17 decodes an XDR union to `{ type, value }`. */
+type Union<T> = { type: string; value: T }
+
+/**
+ * Reads, with no key and no signature, the code hash the contract's
+ * instance runs and how long that code lives. Any failure is returned as a
+ * failed read, which the check refuses.
+ */
+export async function readLiveTabCode(
+  net: DeployNetwork,
+  contractId: string,
+  fetcher: typeof fetch = fetch
+): Promise<LiveTabCode> {
+  const read = (key: xdr.LedgerKey) =>
+    rpc<{ entries?: LedgerEntry[] | null; latestLedger: number }>(
+      net,
+      'getLedgerEntries',
+      { keys: [key.toXDR('base64')] },
+      fetcher
+    )
   try {
-    view(ctx, contractId, source, 'schema_version')
+    if (!StrKey.isValidContract(contractId))
+      throw new Error('not a contract address')
+    await confirmNetwork(net, fetcher)
+    const instance = await read(
+      xdr.LedgerKey.contractData(
+        new xdr.LedgerKeyContractData({
+          contract: new Address(contractId).toScAddress(),
+          key: xdr.ScVal.scvLedgerKeyContractInstance(),
+          // SDK 17: enum members are values, not factories.
+          durability: xdr.ContractDataDurability.persistent,
+        } as never)
+      )
+    )
+    const entry = instance.entries?.[0]
+    if (!entry) throw new Error('no contract instance on the network')
+    const data = xdr.LedgerEntryData.fromXDR(
+      entry.xdr,
+      'base64'
+    ) as unknown as Union<{
+      val: Union<{ executable: Union<{ toXDR(): Uint8Array }> }>
+    }>
+    const val = data.value?.val
+    if (data.type !== 'contractData' || val?.type !== 'scvContractInstance')
+      throw new Error('the entry is not a contract instance')
+    const executable = val.value.executable
+    if (executable.type !== 'contractExecutableWasm')
+      throw new Error('the instance runs no Wasm code')
+    const wasmHash = Buffer.from(executable.value.toXDR()).toString('hex')
+    const code = await read(
+      xdr.LedgerKey.contractCode(
+        new xdr.LedgerKeyContractCode({ hash: Buffer.from(wasmHash, 'hex') })
+      )
+    )
+    const codeEntry = code.entries?.[0]
+    if (!codeEntry || typeof codeEntry.liveUntilLedgerSeq !== 'number')
+      throw new Error('no live code entry on the network')
+    return {
+      ok: true,
+      contractId,
+      wasmHash,
+      codeLiveUntil: codeEntry.liveUntilLedgerSeq,
+      latestLedger: code.latestLedger,
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      contractId,
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
+/** What the tool reaches the network with; tests replace them. */
+export type TokenTabDeps = {
+  readLiveTabCode: typeof readLiveTabCode
+  view: typeof view
+  cli: typeof cli
+  submit: typeof submit
+}
+
+const realDeps: TokenTabDeps = { readLiveTabCode, view, cli, submit }
+
+function isLive(
+  ctx: CliContext,
+  contractId: string,
+  source: string,
+  deps: TokenTabDeps
+): boolean {
+  try {
+    deps.view(ctx, contractId, source, 'schema_version')
     return true
   } catch {
     return false
@@ -143,10 +255,11 @@ function readBack(
   ctx: CliContext,
   plan: TokenTabPlan,
   contractId: string,
-  source: string
+  source: string,
+  deps: TokenTabDeps
 ): CheckRecord[] {
   const v = <T>(fn: string, args: string[] = []) =>
-    view<T>(ctx, contractId, source, fn, args)
+    deps.view<T>(ctx, contractId, source, fn, args)
   const holder = {
     pauser: plan.roles.pauser,
     upgrader: plan.roles.upgrader,
@@ -190,8 +303,10 @@ function failed(checks: CheckRecord[]): string {
 
 export async function main(
   argv: string[],
-  env: Record<string, string | undefined> = process.env
+  env: Record<string, string | undefined> = process.env,
+  deps: TokenTabDeps = realDeps
 ): Promise<void> {
+  const { view, cli, submit } = deps
   const options = parseArgs(argv)
   // The guard runs before anything else, including any key read.
   const net = resolveDeployNetwork(env)
@@ -217,7 +332,16 @@ export async function main(
     )
   }
   const deployer = identityName(options.set, 'deployer')
-  const plan = planTokenTab({ state, token })
+  const plan = planTokenTab({ state, token, wasmHash: options.wasmHash })
+
+  // Before any key, token read or deploy step, with or without --submit:
+  // the named code is what the live XLM balance contract runs, and it lives.
+  for (const line of checkLiveTabCode(
+    plan,
+    await deps.readLiveTabCode(net, plan.first.contractId)
+  )) {
+    log(line)
+  }
 
   // The token contract must be the asset the registry says it is.
   const tokenChecks = tokenContractChecks(token, {
@@ -248,7 +372,7 @@ export async function main(
     set: options.set,
     network: net.network,
   })
-  const live = isLive(ctx, expectedId, deployer)
+  const live = isLive(ctx, expectedId, deployer, deps)
   let tx = tabs.tokens[token.id]?.tx ?? null
   if (!live) {
     if (!options.submit) {
@@ -276,7 +400,10 @@ export async function main(
     log('already deployed; reading it back.')
   }
 
-  const checks = [...tokenChecks, ...readBack(ctx, plan, expectedId, deployer)]
+  const checks = [
+    ...tokenChecks,
+    ...readBack(ctx, plan, expectedId, deployer, deps),
+  ]
   const ok = checks.every((c) => c.ok)
   tabs.tokens[token.id] = {
     tokenId: token.id,

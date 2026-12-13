@@ -1,10 +1,16 @@
 /**
  * The plan for a further token's balance contract: its address salt, its
- * constructor values, the read-back, the setting it prints, and the
- * command's arguments. Nothing here uses a network or a key store.
+ * constructor values, the check of the code against the live XLM balance
+ * contract, the read-back, the setting it prints, and the command's
+ * arguments and order. Nothing here uses a network or a key store: the
+ * command runs with its network reads replaced.
  */
-import { describe, expect, it } from 'vitest'
-import { Keypair } from '@stellar/stellar-sdk'
+import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
+
+import { afterEach, describe, expect, it } from 'vitest'
+import { Address, Keypair, xdr } from '@stellar/stellar-sdk'
 
 import {
   activeTokens,
@@ -18,15 +24,24 @@ import {
   TAB_MIN_DEPOSIT,
 } from './deploy-v2/config'
 import type { DeployState } from './deploy-v2/state'
-import { parseArgs } from './deploy-token-tab'
 import {
+  main,
+  parseArgs,
+  readLiveTabCode,
+  type TokenTabDeps,
+} from './deploy-token-tab'
+import type { DeployNetwork } from './deploy-v2/network'
+import {
+  MIN_CODE_LEDGERS_LEFT,
   TokenTabPlanError,
   balanceContractsValue,
+  checkLiveTabCode,
   configCheck,
   constructorArgs,
   planTokenTab,
   tokenContractChecks,
   tokenTabSalt,
+  type LiveTabCode,
   type TokenTabRecord,
 } from './token-tab/plan'
 
@@ -47,7 +62,12 @@ const KEYS = {
 const FIRST_TAB = 'CB2OJSZTDGEA2GPQ5TXXEWBVBDY4SS3XN4B46OTSNQHZNXFF4RBHTLFK'
 const NEW_TAB = 'CAJS4RVGLFL2ANWW7W6Q4RGOZQXSVXW5BQKJ7A3ISE4EOUM5HHO77CQL'
 const COMMIT = 'a'.repeat(40)
+/** The set's recorded upload: never what a new contract runs. */
 const WASM = 'b'.repeat(64)
+/** The code the live XLM balance contract runs. */
+const LIVE = 'e'.repeat(64)
+const planOf = (state = deployed()) =>
+  planTokenTab({ state, token: usdc, wasmHash: LIVE })
 
 function deployed(over: Partial<DeployState> = {}): DeployState {
   return {
@@ -66,10 +86,10 @@ function deployed(over: Partial<DeployState> = {}): DeployState {
 
 describe('the plan', () => {
   it('uses the set roles, treasury and acceptor, and the token limits', () => {
-    const plan = planTokenTab({ state: deployed(), token: usdc })
+    const plan = planOf()
     expect(plan).toMatchObject({
       set: 'v3',
-      wasmHash: WASM,
+      wasmHash: LIVE,
       commit: COMMIT,
       first: { contractId: FIRST_TAB, tokenContract: xlm.sac },
       roles: {
@@ -118,37 +138,325 @@ describe('the plan', () => {
     expect(tokenTabSalt('v3', 'eurc', COMMIT)).not.toBe(a)
     expect(tokenTabSalt('integration', 'usdc', COMMIT)).not.toBe(a)
     expect(tokenTabSalt('v3', 'usdc', 'd'.repeat(40))).not.toBe(a)
-    expect(planTokenTab({ state: deployed(), token: usdc }).salt).toBe(a)
+    expect(planOf().salt).toBe(a)
   })
 
   it('refuses the token the first balance contract already holds', () => {
-    expect(() => planTokenTab({ state: deployed(), token: xlm })).toThrow(
-      /first balance contract/
-    )
+    expect(() =>
+      planTokenTab({ state: deployed(), token: xlm, wasmHash: LIVE })
+    ).toThrow(/first balance contract/)
+  })
+
+  it('deploys the code the operator named, never the recorded upload', () => {
+    expect(planOf().wasmHash).toBe(LIVE)
+    // A set whose record holds no upload still plans: the record is not read.
+    expect(planOf(deployed({ uploads: undefined })).wasmHash).toBe(LIVE)
+    for (const wasmHash of [
+      undefined,
+      '',
+      WASM.toUpperCase(),
+      'e'.repeat(63),
+    ]) {
+      expect(
+        () =>
+          planTokenTab({
+            state: deployed(),
+            token: usdc,
+            wasmHash: wasmHash as string,
+          }),
+        String(wasmHash)
+      ).toThrow(/--wasm-hash/)
+    }
   })
 
   it('refuses a set that is not fully deployed, or another network', () => {
     for (const missing of [
       { keys: undefined },
-      { uploads: undefined },
       { contracts: undefined },
       { nativeSac: undefined },
       { commit: undefined },
       { keys: { ...KEYS, settler: '' } },
       { keys: { ...KEYS, acceptor: 'not a key' } },
     ] as Partial<DeployState>[]) {
-      expect(() =>
-        planTokenTab({ state: deployed(missing), token: usdc })
-      ).toThrow(TokenTabPlanError)
+      expect(() => planOf(deployed(missing))).toThrow(TokenTabPlanError)
     }
+    expect(() => planOf(deployed({ network: 'LOCAL' }))).toThrow(
+      /TESTNET token/
+    )
+  })
+})
+
+const LATEST = 1_000_000
+const live = (over: Partial<LiveTabCode & { ok: true }> = {}): LiveTabCode => ({
+  ok: true,
+  contractId: FIRST_TAB,
+  wasmHash: LIVE,
+  codeLiveUntil: LATEST + 3_000_000,
+  latestLedger: LATEST,
+  ...over,
+})
+
+describe('the check against the live XLM balance contract', () => {
+  it('passes and prints the code, the contract it compared with and the ledgers left', () => {
+    expect(checkLiveTabCode(planOf(), live())).toEqual([
+      `code to deploy: ${LIVE}`,
+      `compared with the XLM balance contract ${FIRST_TAB}: it runs the same code`,
+      `code lives 3000000 more ledgers (until ledger 4000000, latest 1000000)`,
+    ])
+  })
+
+  it('refuses other code, the recorded upload included', () => {
+    expect(() => checkLiveTabCode(planOf(), live({ wasmHash: WASM }))).toThrow(
+      `--wasm-hash ${LIVE} is not the code the XLM balance contract ${FIRST_TAB} runs (${WASM}). Nothing was deployed.`
+    )
+  })
+
+  it('refuses code that lives 2,000,000 ledgers or fewer', () => {
+    expect(MIN_CODE_LEDGERS_LEFT).toBe(2_000_000)
+    for (const left of [2_000_000, 1_999_999, 1_000_000, 200_001, 0, -5]) {
+      expect(
+        () =>
+          checkLiveTabCode(planOf(), live({ codeLiveUntil: LATEST + left })),
+        String(left)
+      ).toThrow(
+        `The code ${LIVE} lives ${left} more ledgers (until ledger ${LATEST + left}); more than 2000000 are needed. Extend it first. Nothing was deployed.`
+      )
+    }
+    expect(
+      checkLiveTabCode(planOf(), live({ codeLiveUntil: LATEST + 2_000_001 }))
+    ).toHaveLength(3)
+  })
+
+  it('refuses when the read failed, never passes it', () => {
     expect(() =>
-      planTokenTab({ state: deployed({ network: 'LOCAL' }), token: usdc })
-    ).toThrow(/TESTNET token/)
+      checkLiveTabCode(planOf(), {
+        ok: false,
+        contractId: FIRST_TAB,
+        error: 'getLedgerEntries failed: 503',
+      })
+    ).toThrow(
+      `Could not read the code of the XLM balance contract ${FIRST_TAB}: getLedgerEntries failed: 503. Nothing was deployed.`
+    )
+  })
+
+  it('refuses a read of another contract', () => {
+    expect(() =>
+      checkLiveTabCode(planOf(), live({ contractId: NEW_TAB }))
+    ).toThrow(
+      `The code was read from ${NEW_TAB}, not from the set's XLM balance contract ${FIRST_TAB}. Nothing was deployed.`
+    )
+  })
+})
+
+describe('the read of the live code', () => {
+  const TESTNET_NET: DeployNetwork = {
+    network: 'TESTNET',
+    passphrase: 'Test SDF Network ; September 2015',
+    rpcUrl: 'https://rpc.example.test',
+    explorer: null,
+  }
+  /** The contract instance entry a Tab deployment leaves, running `hash`. */
+  const instanceXdr = (hash: string) =>
+    xdr.LedgerEntryData.contractData(
+      new xdr.ContractDataEntry({
+        ext: xdr.ExtensionPoint.fromXDR(Buffer.alloc(4)),
+        contract: new Address(FIRST_TAB).toScAddress(),
+        key: xdr.ScVal.scvLedgerKeyContractInstance(),
+        durability: (
+          xdr.ContractDataDurability as unknown as {
+            persistent: xdr.ContractDataDurability
+          }
+        ).persistent,
+        val: xdr.ScVal.scvContractInstance(
+          new xdr.ScContractInstance({
+            executable: xdr.ContractExecutable.contractExecutableWasm(
+              Buffer.from(hash, 'hex')
+            ),
+            storage: null,
+          } as never)
+        ),
+      } as never)
+    ).toXDR('base64')
+
+  /** An RPC that answers from a script; records each method it was asked. */
+  function fakeRpc(answers: Record<string, unknown[]>) {
+    const asked: string[] = []
+    const fetcher = (async (_url: string, init: RequestInit) => {
+      const { method } = JSON.parse(String(init.body)) as { method: string }
+      asked.push(method)
+      const next = answers[method]?.shift()
+      if (next instanceof Error) throw next
+      return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: 1, ...(next as object) })
+      )
+    }) as typeof fetch
+    return { fetcher, asked }
+  }
+  const network = {
+    result: { passphrase: 'Test SDF Network ; September 2015' },
+  }
+
+  it('reads the code hash of the instance and the code entry lifetime', async () => {
+    const { fetcher, asked } = fakeRpc({
+      getNetwork: [network],
+      getLedgerEntries: [
+        {
+          result: {
+            latestLedger: LATEST,
+            entries: [{ xdr: instanceXdr(LIVE) }],
+          },
+        },
+        {
+          result: {
+            latestLedger: LATEST,
+            entries: [{ xdr: '', liveUntilLedgerSeq: LATEST + 3_000_000 }],
+          },
+        },
+      ],
+    })
+    expect(await readLiveTabCode(TESTNET_NET, FIRST_TAB, fetcher)).toEqual(
+      live()
+    )
+    expect(asked).toEqual([
+      'getNetwork',
+      'getLedgerEntries',
+      'getLedgerEntries',
+    ])
+  })
+
+  it('returns a failed read, never a hash, when anything is missing or fails', async () => {
+    const cases: Array<Record<string, unknown[]>> = [
+      { getNetwork: [new Error('offline')] },
+      {
+        getNetwork: [
+          {
+            result: {
+              passphrase: 'Public Global Stellar Network ; September 2015',
+            },
+          },
+        ],
+      },
+      {
+        getNetwork: [network],
+        getLedgerEntries: [{ result: { latestLedger: LATEST, entries: [] } }],
+      },
+      {
+        getNetwork: [network],
+        getLedgerEntries: [{ error: { message: 'busy' } }],
+      },
+      {
+        getNetwork: [network],
+        getLedgerEntries: [
+          {
+            result: {
+              latestLedger: LATEST,
+              entries: [{ xdr: instanceXdr(LIVE) }],
+            },
+          },
+          { result: { latestLedger: LATEST, entries: [] } },
+        ],
+      },
+    ]
+    for (const answers of cases) {
+      const { fetcher } = fakeRpc(answers)
+      const read = await readLiveTabCode(TESTNET_NET, FIRST_TAB, fetcher)
+      expect(read.ok, JSON.stringify(answers)).toBe(false)
+      expect(() => checkLiveTabCode(planOf(), read)).toThrow(
+        /^Could not read the code of the XLM balance contract/
+      )
+    }
+  })
+})
+
+describe('the command', () => {
+  const dirs: string[] = []
+  afterEach(() => {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
+  })
+  const env = {
+    QUILLTIP_NETWORK_GUARD_OPT_IN: 'testnet',
+    NEXT_PUBLIC_STELLAR_NETWORK: 'TESTNET',
+    NEXT_PUBLIC_SOROBAN_RPC_URL: 'https://soroban-testnet.stellar.org',
+    NEXT_PUBLIC_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015',
+  }
+
+  /** Runs the command with every network step replaced by a recorder. */
+  async function runWith(read: LiveTabCode, extra: string[] = []) {
+    const keys = mkdtempSync(join(tmpdir(), 'token-tab-'))
+    dirs.push(keys)
+    const stateFile = join(keys, 'state.json')
+    writeFileSync(stateFile, JSON.stringify(deployed()))
+    const calls: string[] = []
+    const deps: TokenTabDeps = {
+      readLiveTabCode: async (_net, contractId) => {
+        calls.push(`read ${contractId}`)
+        return read
+      },
+      view: ((_ctx: unknown, id: string, _src: string, fn: string) => {
+        calls.push(`view ${fn}`)
+        if (id === usdc.sac)
+          return fn === 'decimals' ? 7 : `USDC:${usdc.issuer}`
+        throw new Error('not deployed')
+      }) as TokenTabDeps['view'],
+      cli: ((_ctx: unknown, args: string[]) => {
+        calls.push(`cli ${args.slice(0, 3).join(' ')}`)
+        return { stdout: NEW_TAB, txHash: null }
+      }) as TokenTabDeps['cli'],
+      submit: (async (_ctx: unknown, args: string[]) => {
+        calls.push(`submit ${args.slice(0, 2).join(' ')}`)
+        throw new Error('stop after the deploy step')
+      }) as TokenTabDeps['submit'],
+    }
+    const argv = [
+      '--set',
+      'v3',
+      '--token',
+      'usdc',
+      '--wasm-hash',
+      LIVE,
+      '--keys-dir',
+      keys,
+      '--state-file',
+      stateFile,
+      ...extra,
+    ]
+    const outcome = await main(argv, env, deps).then(
+      () => 'done',
+      (e: unknown) => (e instanceof Error ? e.message : String(e))
+    )
+    return { calls, outcome }
+  }
+
+  it('with --submit, checks the live code before any other network step', async () => {
+    const { calls, outcome } = await runWith(live(), ['--submit'])
+    expect(outcome).toBe('stop after the deploy step')
+    expect(calls[0]).toBe(`read ${FIRST_TAB}`)
+    expect(calls.filter((c) => c.startsWith('read'))).toHaveLength(1)
+    expect(calls.at(-1)).toBe('submit contract deploy')
+  })
+
+  it('with --submit, deploys nothing when the check refuses', async () => {
+    for (const read of [
+      live({ wasmHash: WASM }),
+      live({ codeLiveUntil: LATEST + 200_000 }),
+      { ok: false, contractId: FIRST_TAB, error: 'timeout' } as LiveTabCode,
+    ]) {
+      const { calls, outcome } = await runWith(read, ['--submit'])
+      expect(outcome).toMatch(/Nothing was deployed\.$/)
+      expect(calls).toEqual([`read ${FIRST_TAB}`])
+    }
+  })
+
+  it('without --submit, checks and sends nothing', async () => {
+    const { calls, outcome } = await runWith(live())
+    expect(outcome).toBe('done')
+    expect(calls[0]).toBe(`read ${FIRST_TAB}`)
+    expect(calls.some((c) => c.startsWith('submit'))).toBe(false)
   })
 })
 
 describe('the read-back', () => {
-  const plan = planTokenTab({ state: deployed(), token: usdc })
+  const plan = planOf()
   const config = {
     acceptor_keys: [plan.acceptorKeyHex],
     max_balance: '2000000000',
@@ -267,32 +575,81 @@ describe('registry and deployment values', () => {
 })
 
 describe('arguments', () => {
+  const HASH = ['--wasm-hash', LIVE]
   it('sends nothing unless --submit is given', () => {
     expect(
-      parseArgs(['--set', 'v3', '--token', 'usdc', '--keys-dir', '/k'])
+      parseArgs(['--set', 'v3', '--token', 'usdc', ...HASH, '--keys-dir', '/k'])
     ).toEqual({
       set: 'v3',
       token: 'usdc',
+      wasmHash: LIVE,
       keysDir: '/k',
       submit: false,
       stateFile: undefined,
     })
     expect(
-      parseArgs(['--submit', '--set=v3', '--token=usdc', '--keys-dir=/k'])
-        .submit
+      parseArgs([
+        '--submit',
+        '--set=v3',
+        '--token=usdc',
+        `--wasm-hash=${LIVE}`,
+        '--keys-dir=/k',
+      ]).submit
     ).toBe(true)
+  })
+
+  it('refuses without --wasm-hash, and names the flag', () => {
+    for (const submit of [[], ['--submit']]) {
+      expect(() =>
+        parseArgs([
+          '--set',
+          'v3',
+          '--token',
+          'usdc',
+          '--keys-dir',
+          '/k',
+          ...submit,
+        ])
+      ).toThrow(
+        /^--wasm-hash is required: the hash of the code the live XLM balance contract runs\n/
+      )
+    }
+    for (const bad of [WASM.toUpperCase(), 'e'.repeat(63), `0x${LIVE}`]) {
+      expect(() =>
+        parseArgs([
+          '--set',
+          'v3',
+          '--token',
+          'usdc',
+          '--wasm-hash',
+          bad,
+          '--keys-dir',
+          '/k',
+        ])
+      ).toThrow(/^--wasm-hash must be 64 lowercase hex digits\n/)
+    }
   })
 
   it('refuses an unknown set, a malformed token id and stray arguments', () => {
     for (const argv of [
-      ['--token', 'usdc', '--keys-dir', '/k'],
-      ['--set', 'mainnet', '--token', 'usdc', '--keys-dir', '/k'],
-      ['--set', 'v3', '--keys-dir', '/k'],
-      ['--set', 'v3', '--token', 'USDC', '--keys-dir', '/k'],
-      ['--set', 'v3', '--token', 'usdc'],
-      ['--set', 'v3', '--token', 'usdc', '--keys-dir', '/k', 'extra'],
-      ['--set', 'v3', '--token', 'usdc', '--keys-dir', '/k', '--commit', 'x'],
-      ['--set', 'v3', '--token', '--submit', '--keys-dir', '/k'],
+      ['--token', 'usdc', ...HASH, '--keys-dir', '/k'],
+      ['--set', 'mainnet', '--token', 'usdc', ...HASH, '--keys-dir', '/k'],
+      ['--set', 'v3', ...HASH, '--keys-dir', '/k'],
+      ['--set', 'v3', '--token', 'USDC', ...HASH, '--keys-dir', '/k'],
+      ['--set', 'v3', '--token', 'usdc', ...HASH],
+      ['--set', 'v3', '--token', 'usdc', ...HASH, '--keys-dir', '/k', 'extra'],
+      [
+        '--set',
+        'v3',
+        '--token',
+        'usdc',
+        ...HASH,
+        '--keys-dir',
+        '/k',
+        '--commit',
+        'x',
+      ],
+      ['--set', 'v3', '--token', '--submit', ...HASH, '--keys-dir', '/k'],
     ]) {
       expect(() => parseArgs(argv), argv.join(' ')).toThrow(/Usage/)
     }
