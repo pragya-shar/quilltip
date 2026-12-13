@@ -612,6 +612,12 @@ export const tabTables = {
     envelopeXdr: v.optional(v.string()),
     /** Unix seconds; the transaction's upper time bound. */
     maxTime: v.optional(v.number()),
+    /**
+     * Unix seconds: the ledger close time with which a run of another
+     * balance contract proved that this open settlement's time had passed, so
+     * it keeps no other work from sending. Its result can still be unknown.
+     */
+    holdEndedAt: v.optional(v.number()),
     voucherIds: v.array(v.id('tabVouchers')),
     /** The cumulative amount submitted for each voucher, in order. */
     cumulatives: v.optional(v.array(v.string())),

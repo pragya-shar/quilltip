@@ -3,7 +3,8 @@
  * The scheduled settler run as it is deployed (`tabSettler.settleDue`), on a
  * deployment that lists a second balance contract: which contract it signs
  * for, the time its RPC calls may take, and a withdrawal, which sends from
- * the same Stellar account. Only the RPC is fake.
+ * the same Stellar account. Only the RPC is fake, and it takes a transaction
+ * with the account's next sequence only, as the network does.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -24,6 +25,9 @@ import {
 } from '../../convex/lib/chain/rpc'
 import {
   EXTRA_CALL_MS,
+  EXTRA_POLL_MS,
+  EXTRA_SETTLE_MS,
+  EXTRA_START_MS,
   EXTRA_TX_WINDOW_SECONDS,
   MAX_SETTLE_BATCH,
   SETTLE_TX_WINDOW_SECONDS,
@@ -65,6 +69,7 @@ const CREDIT = BigInt(975_000)
 type Sent = {
   /** Such as `usdc settle`. */
   call: string
+  sequence: number
   hash: string
   envelope: string
   /** Seconds from the send to the end of its time bounds. */
@@ -85,20 +90,36 @@ const callOf = (tx: Parameters<rpc.Server['simulateTransaction']>[0]) => {
 function fakeNetwork(t: T) {
   const net = {
     ledger: LEDGER,
+    /** The settler account's, as of the last transaction that landed. */
+    sequence: 42,
+    /** How far behind it the next account reads are. */
+    behind: 0,
     stuck: new Set<string>(),
     sends: [] as Sent[],
+    /** Each request in order, with its start; the account's and the
+     * contract's ones by the server they came from. */
+    requests: [] as Array<[name: string, at: number]>,
+    /** Runs at each request of the server of the USDC cycle. */
+    onUsdc: undefined as ((name: string) => void) | undefined,
     /** The time limit of the server that each `getAccount` came from. */
     limits: [] as Array<number | undefined>,
     health: 0,
     /** Runs before the n-th health answer, from 1, and before each lookup. */
     onHealth: undefined as ((n: number) => Promise<never> | void) | undefined,
-    onLookup: undefined as (() => Promise<never> | void) | undefined,
+    onLookup: undefined as
+      | ((txHash: string) => Promise<never> | void)
+      | undefined,
     later(seconds: number) {
       pass(seconds * 1000)
       net.ledger += Math.ceil(seconds / 5)
     },
   }
   const landed = new Map<string, { ledger: number; events: string[] }>()
+  const asked = (name: string, from?: rpc.Server) => {
+    const usdc = from?.httpClient.defaults.timeout === EXTRA_CALL_MS
+    net.requests.push([from && usdc ? `usdc ${name}` : name, Date.now() - T0])
+    if (usdc) net.onUsdc?.(name)
+  }
   const window = () => ({
     latestLedger: net.ledger,
     latestLedgerCloseTime: Math.floor(Date.now() / 1000),
@@ -137,11 +158,13 @@ function fakeNetwork(t: T) {
   vi.mocked(createBackendRpcClient).mockReturnValue({
     getHealth: async () => {
       net.health++
+      asked('getHealth')
       await net.onHealth?.(net.health)
       return { ...window(), status: 'healthy', ledgerRetentionWindow: 1_000 }
     },
     getTransaction: async (txHash: string) => {
-      await net.onLookup?.()
+      asked('getTransaction')
+      await net.onLookup?.(txHash)
       const found = landed.get(txHash)
       return {
         ...window(),
@@ -163,12 +186,17 @@ function fakeNetwork(t: T) {
     source: string
   ) {
     net.limits.push(this.httpClient.defaults.timeout)
-    return new Account(source, '42')
+    asked('getAccount', this)
+    return new Account(source, String(net.sequence - net.behind))
   })
   vi.spyOn(server, 'getAccountEntry').mockResolvedValue({
     balance: BigInt(900_000_000),
   } as unknown as Awaited<ReturnType<rpc.Server['getAccountEntry']>>)
-  vi.spyOn(server, 'simulateTransaction').mockImplementation(async (tx) => {
+  vi.spyOn(server, 'simulateTransaction').mockImplementation(async function (
+    this: rpc.Server,
+    tx
+  ) {
+    asked('simulateTransaction', this)
     const name = String(callOf(tx).functionName)
     const config = { token: XLM_SAC, treasury: OTHER_CONTRACT }
     const field: ['symbol', 'address'] = ['symbol', 'address']
@@ -188,28 +216,36 @@ function fakeNetwork(t: T) {
       },
     } as unknown as rpc.Api.SimulateTransactionSuccessResponse
   })
-  vi.spyOn(server, 'sendTransaction').mockImplementation(async (tx) => {
+  vi.spyOn(server, 'sendTransaction').mockImplementation(async function (
+    this: rpc.Server,
+    tx
+  ) {
+    asked('sendTransaction', this)
     const { contractAddress, functionName } = callOf(tx)
     const hash = Buffer.from(tx.hash()).toString('hex')
     const on = Address.fromScAddress(contractAddress).toString()
     const call = `${nameOf(on)} ${String(functionName)}`
+    const sequence = Number((tx as Transaction).sequence)
+    const answer = {
+      hash,
+      latestLedger: net.ledger,
+      latestLedgerCloseTime: Math.floor(Date.now() / 1000),
+    }
+    if (sequence !== net.sequence + 1) return { status: 'ERROR', ...answer }
     if (!net.stuck.has(call)) {
       const events = await eventsOf(call, hash)
       landed.set(hash, { ledger: net.ledger, events })
+      net.sequence = sequence
     }
     net.sends.push({
       call,
+      sequence,
       hash,
       envelope: tx.toXDR(),
       window:
         Number((tx as Transaction).timeBounds!.maxTime) - Date.now() / 1000,
     })
-    return {
-      status: 'PENDING',
-      hash,
-      latestLedger: net.ledger,
-      latestLedgerCloseTime: Math.floor(Date.now() / 1000),
-    }
+    return { status: 'PENDING', ...answer }
   })
   return Object.assign(net, {
     calls: () => net.sends.map((s) => s.call),
@@ -286,8 +322,8 @@ describe('a scheduled run', () => {
       extras: [{ tabContractId: USDC_TAB, status: 'confirmed', settled: 1 }],
     })
     expect(net.sends).toMatchObject([
-      { call: 'xlm settle', window: SETTLE_TX_WINDOW_SECONDS },
-      { call: 'usdc settle', window: EXTRA_TX_WINDOW_SECONDS },
+      { call: 'xlm settle', sequence: 43, window: SETTLE_TX_WINDOW_SECONDS },
+      { call: 'usdc settle', sequence: 44, window: EXTRA_TX_WINDOW_SECONDS },
     ])
     expect(net.sends.map((s) => settledContract(s.envelope))).toEqual([
       TAB,
@@ -331,6 +367,86 @@ describe('a scheduled run', () => {
       expect(health).toBe(2)
     }
   )
+
+  it('leaves USDC to the next run when the account read is behind the XLM send', async () => {
+    const t = await deployment()
+    const net = fakeNetwork(t)
+    const usdc = await addPair(t, USDC_TAB)
+    await addPair(t, TAB)
+    // The node that answers USDC has not seen the ledger of the XLM one.
+    net.onUsdc = () => {
+      net.behind = 1
+    }
+    const spy = errors()
+    expect(await settle(t)).toMatchObject({
+      status: 'confirmed',
+      extras: [{ tabContractId: USDC_TAB, status: 'waiting', submitted: 0 }],
+    })
+    expect(logged(spy)).toEqual([
+      {
+        code: 'TAB_SETTLER_ACCOUNT_BEHIND',
+        tabContractId: USDC_TAB,
+        sequence: '42',
+        included: '43',
+      },
+    ])
+    expect(net.calls()).toEqual(['xlm settle'])
+    expect(await settlementsOf(t)).toHaveLength(1)
+    expect((await voucherOf(t, usdc)).settleQueue).toBe('ready')
+    net.onUsdc = undefined
+    net.behind = 0
+    expect(await settle(t)).toMatchObject({
+      extras: [{ status: 'confirmed' }],
+    })
+    expect(net.sends.map((s) => s.sequence)).toEqual([43, 44])
+  })
+
+  it.each([LIST, ''])(
+    'settles when the balance of the account cannot be read, with %j as the list',
+    async (list) => {
+      vi.stubEnv('BALANCE_CONTRACTS', list)
+      const t = await deployment()
+      const net = fakeNetwork(t)
+      vi.mocked(rpc.Server.prototype.getAccountEntry).mockRejectedValue(
+        new Error('no balance')
+      )
+      const xlm = await addPair(t, TAB)
+      expect(await settle(t)).toMatchObject({ status: 'confirmed', settled: 1 })
+      expect(net.calls()).toEqual(['xlm settle'])
+      expect((await voucherOf(t, xlm)).settleQueue).toBe('done')
+    }
+  )
+
+  it('asked for while USDC takes its time is skipped, and its follow-up settles the XLM pair', async () => {
+    const t = await deployment()
+    const net = fakeNetwork(t)
+    await addPair(t, USDC_TAB)
+    let answer = () => {}
+    net.onHealth = (n) => {
+      if (n !== 2) return
+      return new Promise<never>((resolve) => {
+        answer = () => resolve(undefined as never)
+      })
+    }
+    const long = t.action(internal.tabSettler.settleDue, {})
+    while (net.health < 2)
+      await new Promise((resolve) => realTimeout(resolve, 0))
+    // A tip arrives, and its run finds the settler at work for USDC.
+    const xlm = await addPair(t, TAB, { ageMs: 0 })
+    expect(
+      await t.action(internal.tabSettler.settleDue, { requested: true })
+    ).toMatchObject({ status: 'busy' })
+    answer()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(await long).toMatchObject({
+      status: 'nothing_due',
+      extras: [{ status: 'confirmed' }],
+    })
+    expect(net.calls()).toEqual(['usdc settle'])
+    await t.finishAllScheduledFunctions(vi.runAllTimers)
+    expect(net.calls()).toEqual(['usdc settle', 'xlm settle'])
+    expect((await voucherOf(t, xlm)).settleQueue).toBe('done')
+  })
 
   it('asks for no run of its own for USDC pairs left due', async () => {
     const t = await deployment()
@@ -401,10 +517,89 @@ describe('an RPC call for USDC', () => {
     })
     expect(Date.now() - T0).toBeLessThan(35_000)
     net.onLookup = undefined
-    expect(await settle(t)).toMatchObject({ resumed: 1, extras: [{}] })
+    expect(await settle(t)).toMatchObject({
+      status: 'pending',
+      resumed: 0,
+      extras: [{ resumed: 1, settled: 1 }],
+    })
     expect((await voucherOf(t, usdc)).settleQueue).toBe('done')
     expect(net.calls()).toEqual(['usdc settle'])
   })
+})
+
+describe('each request of the USDC cycle', () => {
+  /**
+   * USDC starts in the last millisecond it may, and every request it makes
+   * to settle and to follow its transaction takes `ms`.
+   */
+  async function timed(ms: number) {
+    vi.setSystemTime(T0)
+    const t = await deployment()
+    const net = fakeNetwork(t)
+    const usdc = await addPair(t, USDC_TAB)
+    net.onHealth = (n) => pass(n === 1 ? EXTRA_START_MS - 1 : n === 2 ? 0 : ms)
+    net.onLookup = () => pass(ms)
+    net.onUsdc = () => pass(ms)
+    const spy = errors()
+    const result = await settle(t)
+    expect(logged(spy)).toEqual([])
+    return {
+      net,
+      extra: result.extras![0]!,
+      requests: net.requests.slice(2),
+      pair: await voucherOf(t, usdc),
+      settlement: (await settlementsOf(t))[0]!,
+    }
+  }
+  const starts = (ms: number, n: number) => EXTRA_START_MS - 1 + n * ms
+  const toSettle = [
+    'usdc getAccount',
+    'usdc simulateTransaction',
+    // Those of the envelope itself.
+    'usdc getAccount',
+    'usdc simulateTransaction',
+    'usdc sendTransaction',
+  ]
+
+  it('may start before 30 seconds of the run, and one that follows its transaction before 35', async () => {
+    const ms = 2_500
+    const { extra, requests, settlement, net, pair } = await timed(ms)
+    const followed = starts(ms, 5) + 2_000
+    expect(requests).toEqual([
+      ...toSettle.map((name, n) => [name, starts(ms, n)]),
+      ['getHealth', followed],
+    ])
+    expect(starts(ms, 4)).toBe(EXTRA_SETTLE_MS - 1)
+    // The ledger was read in time. The lookup after it was not asked for.
+    expect(followed).toBeLessThan(EXTRA_POLL_MS)
+    expect(followed + ms).toBeGreaterThan(EXTRA_POLL_MS)
+    expect(extra).toMatchObject({ status: 'pending', submitted: 1 })
+    expect(settlement).toMatchObject({ status: 'SUBMITTED' })
+    expect(net.calls()).toEqual(['usdc settle'])
+    expect(pair.settleQueue).toBe('inflight')
+  })
+
+  it.each([
+    ['the send', 2_501, 4, true],
+    ['the simulation that prepares the envelope', 3_334, 3, false],
+  ])(
+    'is refused from then on: without %s the pair is ready again',
+    async (_which, ms, n, signed) => {
+      const { extra, requests, settlement, net, pair } = await timed(ms)
+      expect(starts(ms, n)).toBeGreaterThanOrEqual(EXTRA_SETTLE_MS)
+      expect(requests).toEqual(
+        toSettle.slice(0, n).map((name, i) => [name, starts(ms, i)])
+      )
+      expect(extra).toMatchObject({ status: 'waiting', submitted: 0 })
+      expect(settlement).toMatchObject({
+        status: 'FAILED',
+        lastError: 'not_sent',
+      })
+      expect('reference' in settlement).toBe(signed)
+      expect(net.calls()).toEqual([])
+      expect(pair.settleQueue).toBe('ready')
+    }
+  )
 })
 
 // ---------------------------------------------------------------------------
@@ -462,25 +657,33 @@ describe('a withdrawal', () => {
       })
       const state = await aWithdrawal(t)
       const spy = errors()
+      const waiting = {
+        code: 'TAB_SETTLER_WAITING',
+        tabContractId: USDC_TAB,
+        settlementId: open!._id,
+        maxTime: open!.maxTime,
+      }
       if (!seconds) net.stuck.clear()
-      // This run sends the open transaction again: it is not a new one.
+      // The USDC cycle sends the open transaction again: it is not a new one.
       expect(await settle(t)).toMatchObject({
         status: 'pending',
         settlementId: open!._id,
-        extras: [{ status: 'waiting' }],
+        extras: [{ status: 'pending', resumed: 1 }],
       })
-      expect(logged(spy)).toEqual([
-        {
-          code: 'TAB_SETTLER_WAITING',
-          tabContractId: USDC_TAB,
-          settlementId: open!._id,
-          maxTime: open!.maxTime,
-        },
-      ])
+      expect(logged(spy)).toEqual([waiting])
       expect(net.calls()).toEqual(['usdc settle', 'usdc settle'])
       expect(net.sends[1]!.envelope).toBe(net.sends[0]!.envelope)
       expect(await state()).toBe('queued')
       net.later(seconds)
+      if (!seconds) {
+        // It landed. The XLM step waits this once more, and USDC finds it.
+        expect(await settle(t)).toMatchObject({
+          status: 'pending',
+          extras: [{ settled: 1 }],
+        })
+        expect(logged(spy)).toEqual([waiting, waiting])
+        expect(await state()).toBe('queued')
+      }
       expect(await settle(t)).toMatchObject({ status: 'pending' })
       expect(net.calls().slice(2)).toEqual(['xlm claim'])
       expect((await settlementsOf(t))[0]!.status).toBe(ended)
@@ -489,6 +692,33 @@ describe('a withdrawal', () => {
       expect(await state()).toBe('awaiting_index')
     }
   )
+
+  it('goes on past the time of a USDC transaction whose lookup fails', async () => {
+    const t = await deployment()
+    const net = fakeNetwork(t)
+    await addPair(t, USDC_TAB)
+    net.stuck.add('usdc settle')
+    await settle(t)
+    const state = await aWithdrawal(t)
+    const spy = errors()
+    const [{ hash }] = net.sends as [Sent]
+    net.onLookup = (txHash) => {
+      if (txHash === hash) throw new Error('no lookup')
+    }
+    net.later(100)
+    expect(await settle(t)).toMatchObject({
+      status: 'pending',
+      extras: [{ status: 'pending' }],
+    })
+    expect(net.calls()).toEqual(['usdc settle', 'xlm claim'])
+    expect(await state()).toBe('prepared')
+    const [open] = await settlementsOf(t)
+    expect(open).toMatchObject({
+      status: 'SUBMITTED',
+      holdEndedAt: Math.floor(Date.now() / 1000),
+    })
+    expect(logged(spy)).toEqual([])
+  })
 
   it('with its own transaction open goes before USDC until that one ends', async () => {
     const t = await deployment()

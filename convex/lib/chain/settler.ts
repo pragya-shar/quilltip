@@ -24,6 +24,10 @@
  *   cycle of its own, under the same lease and from the same account. A
  *   transaction is always for one contract, and a fault of one of these
  *   cycles is logged and changes nothing else.
+ * - **One envelope per account.** While an envelope of one contract may still
+ *   land, no other contract sends and no withdrawal does. That hold ends when
+ *   the ledger has passed the envelope's time, whatever a lookup answers
+ *   (`holdsAccount`). Each contract's cycle looks up only its own.
  */
 import type { WithdrawalRun } from './withdrawalWorker'
 import { StrKey, xdr, Address } from '@stellar/stellar-sdk'
@@ -32,6 +36,7 @@ import { decodeContractEventXdr } from './events'
 import { hexToBytes, isHexOfLength } from './ids'
 import { toStoredValue } from './indexerStore'
 import { DAY_LEDGERS, type AcceptedVoucher } from './tabLedger'
+import { withinMs } from './rpc'
 import { networkIdOf, verifyEd25519, voucherPayloadBytes } from './voucher'
 
 export const MAX_SETTLE_BATCH = 32
@@ -132,16 +137,17 @@ export const MAX_SWEEP_CALLS = 5
 export const MAX_SIMULATIONS = 80
 
 /**
- * Limits of the cycle of a listed contract beside `TAB_CONTRACT_ID`, counted
- * from the start of the run. Settlement and Withdraw share one Stellar
- * account, so these bound what that cycle can take from both: it settles
- * only if it starts in time, starts no simulation and no settlement after
- * the second limit, and looks nothing up after the third.
+ * Limits of the cycle of a contract beside `TAB_CONTRACT_ID`, counted from
+ * the start of the run. Settlement and Withdraw share one Stellar account, so
+ * these bound what that cycle can take from both: it settles only if it
+ * starts before the first limit; it begins no settlement, and no RPC request
+ * that builds, checks or sends one, at or after the second; and it reads no
+ * ledger and looks nothing up at or after the third (`extraRequest`).
  */
 export const EXTRA_START_MS = 20_000
 export const EXTRA_SETTLE_MS = 30_000
 export const EXTRA_POLL_MS = 35_000
-/** Time limit of each RPC call such a cycle makes. */
+/** Time limit of each RPC request such a cycle makes. */
 export const EXTRA_CALL_MS = 5_000
 /**
  * Its settlement's time window, in place of `SETTLE_TX_WINDOW_SECONDS`: one
@@ -200,6 +206,8 @@ export type PreparedSubmission = {
   reference: string
   txHash: string | null
   envelopeXdr: string | null
+  /** The source sequence it uses, where the submitter built it itself. */
+  sequence?: string
 }
 
 export type SendOutcome =
@@ -270,6 +278,8 @@ export type OpenSettlement = {
   envelopeXdr: string | null
   maxTime: number
   attempts: number
+  /** Set once its hold on other work has ended (`tabSettlements`). */
+  holdEndedAt?: number
 }
 
 export type SettlementFinish =
@@ -294,7 +304,14 @@ export type SettlementLedger = {
   acquireLease(holder: string): Promise<boolean>
   releaseLease(holder: string): Promise<void>
   openSettlements(): Promise<OpenSettlement[]>
-  sweepExpired(ledger: number): Promise<{ closed: number; more: boolean }>
+  /**
+   * `uncovered`, of a contract with its own position only: pairs past their
+   * window that stay open, because the position does not prove every ledger
+   * since their oldest receipt was read.
+   */
+  sweepExpired(
+    ledger: number
+  ): Promise<{ closed: number; more: boolean; uncovered?: number }>
   /** Puts parked pairs whose time has come back in the queue; how many. */
   returnParked(now: number): Promise<number>
   select(args: { ledger: number; now: number }): Promise<SelectionResult>
@@ -304,12 +321,16 @@ export type SettlementLedger = {
     cumulatives: string[]
     submitter: string
     maxTime: number
+    /** Of the run's ledger: what decides whether another contract holds it. */
+    closeTime: number
   }): Promise<string>
   recordPrepared(
     settlementId: string,
     prepared: PreparedSubmission
   ): Promise<void>
   noteAttempt(settlementId: string, error: string): Promise<void>
+  /** Records the ledger close time that ended a settlement's hold on others. */
+  endHold(settlementId: string, closeTime: number): Promise<void>
   finish(settlementId: string, result: SettlementFinish): Promise<void>
   /** The end of a run that did not fail, for settler freshness (#647). */
   recordRun(at: number): Promise<void>
@@ -343,12 +364,42 @@ export type SettlerDeps = {
    * is not valid.
    */
   extras?: ContractCycle[]
+  /**
+   * The cycle of a contract that is not listed, or no longer: the run uses it
+   * only to follow an open settlement of that contract to its end.
+   */
+  recover?(tabContractId: string): ContractCycle
+  /** What the cycles of one run share; the run starts it. */
+  run?: RunState
 }
+
+/** What the cycles of one run share (`newRun`). */
+export type RunState = {
+  /** The start of the run (ms): the limits of its later cycles count from it. */
+  startedAt: number
+  /** The highest source sequence of an envelope this run sent and saw included. */
+  included: bigint | null
+  /** The last ledger that the cycle of `TAB_CONTRACT_ID` read. */
+  latest: { sequence: number; closeTime: number } | null
+  /** A withdrawal's envelope holds the account. */
+  withdrawing: boolean
+  /** Contracts beside `TAB_CONTRACT_ID` with an open settlement. */
+  open: Set<string>
+}
+
+export const newRun = (startedAt = 0): RunState => ({
+  startedAt,
+  included: null,
+  latest: null,
+  withdrawing: false,
+  open: new Set(),
+})
 
 /**
  * What the cycle of one balance contract works with. A contract beside
  * `TAB_CONTRACT_ID` gets no more than this: no lease, no record of the run,
- * no balance alert and no withdrawal.
+ * no balance alert and no withdrawal. Each RPC request it makes goes through
+ * `extraRequest`.
  */
 export type ContractCycle = {
   tabContractId: string
@@ -361,7 +412,7 @@ type CycleDeps = ContractCycle &
   Pick<
     SettlerDeps,
     'passphrase' | 'now' | 'log' | 'sleep' | 'due' | 'returnParked'
-  >
+  > & { run: RunState }
 
 type CycleLimits = {
   windowSeconds: number
@@ -370,7 +421,7 @@ type CycleLimits = {
   /** Pairs of a failing batch that one run takes apart. */
   bisected: number
   /** Absent for `TAB_CONTRACT_ID`: its cycle has no time limit. */
-  time?: { startedAt: number; settleMs: number; pollMs: number }
+  time?: { settleMs: number; pollMs: number }
 }
 
 export type CycleResult = {
@@ -391,13 +442,14 @@ export type CycleResult = {
   remainingDue: number
   /** Pairs a settlement confirmed in this run paid (in full or in part). */
   settled: number
-  /** The cycles of the other listed contracts; absent when there is none. */
+  /** The cycles of the other contracts; absent when there is none. */
   extras?: ExtraResult[]
 }
 
 /**
- * `waiting`: the shared account was taken, or the run's time was up, so its
- * pairs wait for the next run. `error`: the cycle threw, and the log has why.
+ * `waiting`: the shared account was taken, the run's time was up, or the
+ * account read was behind, so its pairs wait for the next run. `error`: the
+ * cycle threw, and the log has why.
  */
 export type ExtraResult = Omit<CycleResult, 'status' | 'extras'> & {
   tabContractId: string
@@ -775,8 +827,57 @@ function errorText(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).slice(0, 500)
 }
 
-/** A cycle with a time limit met it: its pairs wait for the next run. */
-class OutOfTimeError extends Error {}
+/**
+ * A cycle beside `TAB_CONTRACT_ID` stops here: its time is up, or the account
+ * read is behind (`behind`). Nothing was sent; its pairs wait for the next
+ * run. A submitter passes it on as it is.
+ */
+export class CycleWait extends Error {
+  constructor(
+    message: string,
+    readonly behind?: { sequence: string; included: string }
+  ) {
+    super(message)
+  }
+}
+
+/**
+ * The one way an RPC request of a cycle beside `TAB_CONTRACT_ID` starts. It
+ * reads the clock just before the request, refuses it at or after `limitMs`
+ * of the run, and waits `EXTRA_CALL_MS` for its answer at most.
+ */
+export function extraRequest(run: RunState, now: () => number) {
+  return async <V>(
+    name: string,
+    limitMs: number,
+    request: () => Promise<V>
+  ): Promise<V> => {
+    if (now() - run.startedAt >= limitMs) {
+      throw new CycleWait(`No time left for ${name}`)
+    }
+    return withinMs(request(), EXTRA_CALL_MS, name)
+  }
+}
+
+/** The ledger is past the envelope's time: it can never be included. */
+const pastItsTime = (
+  open: Pick<OpenSettlement, 'maxTime'>,
+  latest: { closeTime: number }
+) => latest.closeTime > open.maxTime + SETTLE_EXPIRY_MARGIN_SECONDS
+
+/**
+ * Whether an open settlement keeps other contracts and withdrawals from
+ * sending: its envelope was recorded, so it may have been sent, and the
+ * ledger is not past its time. Decided from the row and a ledger's close
+ * time alone, so no failing lookup can hold the account for longer.
+ */
+export const holdsAccount = (
+  open: Pick<OpenSettlement, 'reference' | 'maxTime' | 'holdEndedAt'>,
+  latest: { closeTime: number }
+): boolean =>
+  open.reference !== null &&
+  open.holdEndedAt === undefined &&
+  !pastItsTime(open, latest)
 
 const emptyResult = (): CycleResult => ({
   status: 'idle',
@@ -812,7 +913,9 @@ async function resolveOpen(
   try {
     found = await deps.submitter.lookup(prepared)
   } catch (error) {
-    await deps.ledger.noteAttempt(open.settlementId, errorText(error))
+    if (!(error instanceof CycleWait)) {
+      await deps.ledger.noteAttempt(open.settlementId, errorText(error))
+    }
     return 'pending'
   }
   if (found.status === 'success') {
@@ -843,8 +946,7 @@ async function resolveOpen(
     return 'failed'
   }
   if (found.status === 'not_found') {
-    if (latest.closeTime > open.maxTime + SETTLE_EXPIRY_MARGIN_SECONDS) {
-      // The time bound has passed on chain: it can never be included.
+    if (pastItsTime(open, latest)) {
       await deps.ledger.finish(open.settlementId, {
         status: 'EXPIRED',
         reason: 'not_included',
@@ -854,11 +956,14 @@ async function resolveOpen(
     }
     if (!resend) return 'pending'
     // Recorded but maybe never sent (a crash or a send error): send again.
-    const sent = await deps.submitter.send(prepared).catch((error) => ({
-      status: 'transient' as const,
-      message: errorText(error),
-    }))
-    if (sent.status !== 'sent') {
+    const sent = await deps.submitter
+      .send(prepared)
+      .catch((error) =>
+        error instanceof CycleWait
+          ? null
+          : { status: 'transient' as const, message: errorText(error) }
+      )
+    if (sent && sent.status !== 'sent') {
       await deps.ledger.noteAttempt(open.settlementId, sent.message)
     }
   }
@@ -875,66 +980,96 @@ async function recordOk(deps: SettlerDeps, result: CycleResult): Promise<void> {
  * then one of each contract in `extras`. The result, the record of the run
  * (`recordRun`) and an error are those of the first cycle alone. A run that
  * finds the lease held does nothing and records nothing.
+ *
+ * An open settlement of a contract that is not listed gets a cycle too, which
+ * only looks for its result (`recover`).
  */
 export async function runSettlementCycle(
   deps: SettlerDeps
 ): Promise<CycleResult> {
-  const startedAt = deps.now()
-  const contracts = deps.extras ?? []
+  const run = Object.assign(deps.run ?? newRun(), newRun(deps.now()))
+  const listed = deps.extras ?? []
   const extras: ExtraResult[] = []
   if (!(await deps.ledger.acquireLease(deps.holder))) {
     return { ...emptyResult(), status: 'busy' }
   }
-  let result: CycleResult | undefined
+  /** Known once the first cycle has read the open settlements. */
+  const left = () =>
+    deps.recover
+      ? [...run.open].filter(
+          (id) => !listed.some((c) => c.tabContractId === id)
+        )
+      : []
+  let result: CycleResult
   try {
-    result = await settleOnce(deps)
-    if (contracts.length) await recordOk(deps, result)
+    result = await settleOnce(deps, run)
+    if (listed.length || left().length) await recordOk(deps, result)
   } finally {
     // After the first cycle, whatever became of it. Nothing here throws.
-    const taken = result?.status === 'pending'
-    for (const contract of contracts) {
-      extras.push(await settleExtra(deps, contract, { startedAt, taken }))
+    for (const contract of listed) {
+      extras.push(await settleExtra(deps, contract, run))
+    }
+    for (const tabContractId of left()) {
+      const contract = deps.recover!(tabContractId)
+      extras.push(await settleExtra(deps, contract, run, false))
     }
     await deps.ledger.releaseLease(deps.holder)
   }
-  if (contracts.length) return { ...result, extras }
+  if (listed.length || left().length) return { ...result, extras }
   await recordOk(deps, result)
   return result
 }
 
 /** The cycle of `TAB_CONTRACT_ID`, with the account's other work. */
-async function settleOnce(deps: SettlerDeps): Promise<CycleResult> {
+async function settleOnce(
+  deps: SettlerDeps,
+  run: RunState
+): Promise<CycleResult> {
   const result = emptyResult()
   try {
     const latest = await deps.latestLedger()
+    run.latest = latest
     const now = deps.now()
 
     // 1. Resolve the open settlement first (single flight per account).
+    const others: OpenSettlement[] = []
     for (const open of await deps.ledger.openSettlements()) {
+      if (open.tabContractId && open.tabContractId !== deps.tabContractId) {
+        others.push(open)
+        run.open.add(open.tabContractId)
+        continue
+      }
       result.resumed++
       const state = await resolveOpen(deps, open, latest, true, result)
       if (state === 'pending') {
-        if (
-          deps.extras &&
-          open.tabContractId &&
-          open.tabContractId !== deps.tabContractId
-        ) {
-          deps.log('TAB_SETTLER_WAITING', {
-            tabContractId: open.tabContractId,
-            settlementId: open.settlementId,
-            maxTime: open.maxTime,
-          })
-        }
         return { ...result, status: 'pending', settlementId: open.settlementId }
+      }
+    }
+    // One of another contract only holds the account. Its result is for the
+    // cycle of its own contract: no request is made for it here.
+    for (const open of others) {
+      if (holdsAccount(open, latest)) {
+        deps.log('TAB_SETTLER_WAITING', {
+          tabContractId: open.tabContractId,
+          settlementId: open.settlementId,
+          maxTime: open.maxTime,
+        })
+        return { ...result, status: 'pending', settlementId: open.settlementId }
+      }
+      // Withdraw decides from the row alone, so the row gets the proof.
+      if (open.reference && open.holdEndedAt === undefined) {
+        await deps.ledger.endHold(open.settlementId, latest.closeTime)
       }
     }
 
     // An unresolved withdrawal owns the same source sequence as settlement.
     if (await deps.withdrawal?.recover(latest)) {
+      run.withdrawing = true
       return { ...result, status: 'pending' }
     }
 
-    await tidyQueue(deps, latest, now, result)
+    const cycle: CycleDeps = { ...deps, run }
+    await tidyQueue(cycle, latest, now, result)
 
     // 3. Alerts.
     const balance = await deps.submitter.balance().catch(() => null)
@@ -944,13 +1079,15 @@ async function settleOnce(deps: SettlerDeps): Promise<CycleResult> {
         balance: balance.toString(),
       })
     }
-    const settled = await settleDuePairs(deps, latest, now, result, {
+    const settled = await settleDuePairs(cycle, latest, now, result, {
       ...OWN_LIMITS,
       ...(deps.pollAttempts !== undefined ? { polls: deps.pollAttempts } : {}),
     })
     if (settled.status !== 'nothing_due') return settled
     const pending = await deps.withdrawal?.dispatch(latest, balance)
-    return pending ? { ...settled, status: 'pending' } : settled
+    if (!pending) return settled
+    run.withdrawing = true
+    return { ...settled, status: 'pending' }
   } catch (error) {
     deps.log('TAB_SETTLER_RUN_FAILED', { message: errorText(error) })
     throw error
@@ -958,20 +1095,24 @@ async function settleOnce(deps: SettlerDeps): Promise<CycleResult> {
 }
 
 /**
- * The cycle of a contract beside `TAB_CONTRACT_ID`. It never throws. While
- * the account is taken (`run.taken`, or any settlement still open) or the
- * run is already long, it only reads its queue, so its lag alerts go on.
- * Its due rule is the run's without the amount, which is in the base units
- * of `TAB_CONTRACT_ID`'s token.
+ * The cycle of a contract beside `TAB_CONTRACT_ID`. It never throws. It looks
+ * for the result of its own open settlement first, and sends nothing new
+ * while that one has none. While the account is taken, or the run is already
+ * long, it only reads its queue, so its lag alerts go on. Its due rule is the
+ * run's without the amount, which is in the base units of
+ * `TAB_CONTRACT_ID`'s token. For a contract that is not listed it ends after
+ * the first step.
  */
 async function settleExtra(
   deps: SettlerDeps,
   contract: ContractCycle,
-  run: { startedAt: number; taken: boolean }
+  run: RunState,
+  listed = true
 ): Promise<ExtraResult> {
   const { tabContractId } = contract
   const cycle: CycleDeps = {
     ...contract,
+    run,
     passphrase: deps.passphrase,
     now: deps.now,
     sleep: deps.sleep,
@@ -981,15 +1122,29 @@ async function settleExtra(
   }
   const result = emptyResult()
   try {
-    const latest = await cycle.latestLedger()
+    const latest = await cycle.latestLedger().catch((error) => {
+      // Too late for a request: the run's own reading still dates the queue.
+      if (error instanceof CycleWait && run.latest) return run.latest
+      throw error
+    })
+    let taken = run.withdrawing
+    let status: ExtraResult['status'] = 'waiting'
+    for (const open of await cycle.ledger.openSettlements()) {
+      if (open.tabContractId !== tabContractId) {
+        taken ||= holdsAccount(open, latest)
+        continue
+      }
+      result.resumed++
+      status = await resolveOpen(cycle, open, latest, true, result)
+      if (status !== 'pending') continue
+      taken = true
+      result.settlementId = open.settlementId
+    }
+    if (!listed) return { ...result, tabContractId, status }
     const now = cycle.now()
-    if (
-      run.taken ||
-      now - run.startedAt >= EXTRA_START_MS ||
-      (await cycle.ledger.openSettlements()).length
-    ) {
+    if (taken || now - run.startedAt >= EXTRA_START_MS) {
       await readQueue(cycle, latest, now)
-      return { ...result, tabContractId, status: 'waiting' }
+      return { ...result, tabContractId, status }
     }
     await tidyQueue(cycle, latest, now, result)
     const settled = await settleDuePairs(cycle, latest, now, result, {
@@ -997,15 +1152,12 @@ async function settleExtra(
       polls: EXTRA_POLLS,
       simulations: EXTRA_SIMULATIONS,
       bisected: EXTRA_BISECTED,
-      time: {
-        startedAt: run.startedAt,
-        settleMs: EXTRA_SETTLE_MS,
-        pollMs: EXTRA_POLL_MS,
-      },
+      time: { settleMs: EXTRA_SETTLE_MS, pollMs: EXTRA_POLL_MS },
     })
     return { ...settled, tabContractId }
   } catch (error) {
-    if (error instanceof OutOfTimeError) {
+    if (error instanceof CycleWait) {
+      if (error.behind) cycle.log('TAB_SETTLER_ACCOUNT_BEHIND', error.behind)
       return { ...result, tabContractId, status: 'waiting' }
     }
     cycle.log('TAB_SETTLER_RUN_FAILED', { message: errorText(error) })
@@ -1020,11 +1172,14 @@ async function tidyQueue(
   result: CycleResult
 ): Promise<void> {
   // 2. Pairs whose window ended can never settle.
+  let uncovered = 0
   for (let i = 0; i < MAX_SWEEP_CALLS; i++) {
     const swept = await deps.ledger.sweepExpired(latest.sequence)
     result.swept += swept.closed
+    uncovered = swept.uncovered ?? 0
     if (!swept.more) break
   }
+  if (uncovered) deps.log('TAB_SETTLER_PAIRS_UNCOVERED', { count: uncovered })
 
   // A parked pair gets a slow, bounded way back: the fallback run only.
   if (deps.returnParked) await deps.ledger.returnParked(now)
@@ -1061,17 +1216,13 @@ async function readQueue(
  */
 async function settleDuePairs(
   deps: CycleDeps,
-  latest: { sequence: number },
+  latest: { sequence: number; closeTime: number },
   now: number,
   result: CycleResult,
   limits: CycleLimits
 ): Promise<CycleResult> {
   const { time } = limits
-  const inTime = () => {
-    if (time && deps.now() - time.startedAt >= time.settleMs) {
-      throw new OutOfTimeError()
-    }
-  }
+  const { run } = deps
   const selection = await readQueue(deps, latest, now)
 
   // 4. Due pairs, pre-checked with the shared encoder.
@@ -1103,10 +1254,7 @@ async function settleDuePairs(
   try {
     simulated = await settleableSet(
       checked,
-      async (items) => {
-        inTime()
-        return deps.submitter.simulate(items.map(toSettleVoucher))
-      },
+      (items) => deps.submitter.simulate(items.map(toSettleVoucher)),
       limits
     )
   } catch (error) {
@@ -1137,22 +1285,35 @@ async function settleDuePairs(
   if (good.length === 0) return { ...result, status: 'nothing_due' }
 
   // 6. Record, sign, record the envelope, then send.
-  inTime()
+  if (time && deps.now() - run.startedAt >= time.settleMs) {
+    throw new CycleWait('No time left for a settlement')
+  }
   const maxTime = Math.floor(now / 1000) + limits.windowSeconds
   const settlementId = await deps.ledger.begin({
     voucherIds: good.map((c) => c.voucherId),
     cumulatives: good.map((c) => c.voucher.cumulative),
     submitter: deps.submitter.kind,
     maxTime,
+    closeTime: latest.closeTime,
   })
   result.settlementId = settlementId
+  let prepared: PreparedSubmission
+  let sent: SendOutcome
+  try {
+    prepared = await deps.submitter.prepare(good.map(toSettleVoucher), maxTime)
+    await deps.ledger.recordPrepared(settlementId, prepared)
+    sent = await deps.submitter.send(prepared)
+  } catch (error) {
+    // The send never started, so the pairs go back to the queue at once.
+    if (error instanceof CycleWait) {
+      await deps.ledger.finish(settlementId, {
+        status: 'FAILED',
+        reason: 'not_sent',
+      })
+    }
+    throw error
+  }
   result.submitted = good.length
-  const prepared = await deps.submitter.prepare(
-    good.map(toSettleVoucher),
-    maxTime
-  )
-  await deps.ledger.recordPrepared(settlementId, prepared)
-  const sent = await deps.submitter.send(prepared)
   if (sent.status === 'rejected') {
     await deps.ledger.finish(settlementId, {
       status: 'FAILED',
@@ -1168,8 +1329,13 @@ async function settleDuePairs(
   // 7. Poll briefly; a later run resumes from the record otherwise.
   for (let i = 0; i < limits.polls; i++) {
     const wait = i === 0 ? 2_000 : 5_000
-    if (time && deps.now() + wait - time.startedAt > time.pollMs) break
+    if (time && deps.now() + wait - run.startedAt >= time.pollMs) break
     await deps.sleep(wait)
+    const latest = await deps.latestLedger().catch((error) => {
+      if (error instanceof CycleWait) return null
+      throw error
+    })
+    if (!latest) break
     const state = await resolveOpen(
       deps,
       {
@@ -1181,11 +1347,16 @@ async function settleDuePairs(
         maxTime,
         attempts: 0,
       },
-      await deps.latestLedger(),
+      latest,
       false,
       result
     )
-    if (state !== 'pending') return { ...result, status: state }
+    if (state === 'pending') continue
+    // Included, paid or failed: the account's next sequence is above this one.
+    if (state !== 'expired' && prepared.sequence) {
+      run.included = BigInt(prepared.sequence)
+    }
+    return { ...result, status: state }
   }
   return { ...result, status: 'pending' }
 }

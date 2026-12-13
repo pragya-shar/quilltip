@@ -14,12 +14,17 @@ import type { Doc, Id } from '../../convex/_generated/dataModel'
 import type { ActionCtx, MutationCtx } from '../../convex/_generated/server'
 import { bytesToHex, hexToBytes } from '../../convex/lib/chain/ids'
 import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
-import type {
-  LookupOutcome,
-  SettleVoucher,
-  SettlementSubmitter,
-  SettlerDeps,
-  SimulationOutcome,
+import {
+  EXTRA_POLL_MS,
+  EXTRA_SETTLE_MS,
+  extraRequest,
+  newRun,
+  type ContractCycle,
+  type LookupOutcome,
+  type SettleVoucher,
+  type SettlementSubmitter,
+  type SettlerDeps,
+  type SimulationOutcome,
 } from '../../convex/lib/chain/settler'
 import { SETTLE_GRACE_LEDGERS } from '../../convex/lib/chain/tabLedger'
 import {
@@ -429,7 +434,28 @@ export function runDeps(
   over: Partial<SettlerDeps> = {}
 ): SettlerDeps & { logs: Array<Record<string, unknown>> } {
   const logs: Array<Record<string, unknown>> = []
+  const state = newRun()
+  const ask = extraRequest(state, () => Date.now())
+  const cycleOf = (contract: string): ContractCycle => {
+    const { simulate, prepare, send, lookup, ...rest } =
+      account.submitter(contract)
+    return {
+      tabContractId: contract,
+      ledger: ledgerFor(t, contract),
+      latestLedger: () =>
+        ask('health', EXTRA_POLL_MS, () => account.latest(contract)),
+      submitter: {
+        ...rest,
+        simulate: (v) => ask('simulate', EXTRA_SETTLE_MS, () => simulate(v)),
+        prepare: (v, maxTime) =>
+          ask('prepare', EXTRA_SETTLE_MS, () => prepare(v, maxTime)),
+        send: (p) => ask('send', EXTRA_SETTLE_MS, () => send(p)),
+        lookup: (p) => ask('lookup', EXTRA_POLL_MS, () => lookup(p)),
+      },
+    }
+  }
   return {
+    run: state,
     holder: `holder-${Math.random()}`,
     passphrase: PASSPHRASE,
     tabContractId: TAB,
@@ -439,14 +465,8 @@ export function runDeps(
     now: () => Date.now(),
     log: (code, details) => logs.push({ code, ...details }),
     sleep: async (ms) => pass(ms),
-    extras: [
-      {
-        tabContractId: USDC_TAB,
-        ledger: ledgerFor(t, USDC_TAB),
-        latestLedger: () => account.latest(USDC_TAB),
-        submitter: account.submitter(USDC_TAB),
-      },
-    ],
+    extras: [cycleOf(USDC_TAB)],
+    recover: cycleOf,
     logs,
     ...over,
   }

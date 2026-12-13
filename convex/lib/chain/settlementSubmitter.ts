@@ -18,10 +18,15 @@ import {
 import { Buffer } from 'buffer'
 import type { RpcClient } from './rpc'
 import {
+  CycleWait,
+  EXTRA_POLL_MS,
+  EXTRA_SETTLE_MS,
+  extraRequest,
   settleArgs,
   settledContract,
   type LookupOutcome,
   type PreparedSubmission,
+  type RunState,
   type SendOutcome,
   type SettleVoucher,
   type SettlementSubmitter,
@@ -35,14 +40,86 @@ function message(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).slice(0, 500)
 }
 
+type SettleServer = Pick<
+  rpc.Server,
+  | 'getAccount'
+  | 'getAccountEntry'
+  | 'simulateTransaction'
+  | 'prepareTransaction'
+  | 'sendTransaction'
+>
+type SettleClient = Pick<RpcClient, 'getHealth' | 'getTransaction'>
+
+/**
+ * `server` and `rpcClient` for a cycle beside `TAB_CONTRACT_ID`: each method
+ * here is one RPC request, and each goes through `extraRequest`.
+ *
+ * An envelope that this run sent and saw included has used its sequence, so
+ * an account read below it comes from a node that has not caught up. Such a
+ * node would also refuse the next sequence, so the cycle signs nothing and
+ * leaves its pairs to the next run.
+ */
+export function extraRpc(args: {
+  server: SettleServer
+  rpcClient: SettleClient
+  run: RunState
+  now: () => number
+}): { server: SettleServer; rpcClient: SettleClient } {
+  const { server, rpcClient, run } = args
+  const request = extraRequest(run, args.now)
+  return {
+    server: {
+      getAccount: async (address) => {
+        const account = await request('getAccount', EXTRA_SETTLE_MS, () =>
+          server.getAccount(address)
+        )
+        const { included } = run
+        const sequence = account.sequenceNumber()
+        if (included !== null && BigInt(sequence) < included) {
+          throw new CycleWait('The account read is behind', {
+            sequence,
+            included: included.toString(),
+          })
+        }
+        return account
+      },
+      getAccountEntry: (address) =>
+        request('getAccountEntry', EXTRA_SETTLE_MS, () =>
+          server.getAccountEntry(address)
+        ),
+      simulateTransaction: (tx) =>
+        request('simulateTransaction', EXTRA_SETTLE_MS, () =>
+          server.simulateTransaction(tx)
+        ),
+      // The SDK makes one request here: a second simulation.
+      prepareTransaction: (tx) =>
+        request('prepareTransaction', EXTRA_SETTLE_MS, () =>
+          server.prepareTransaction(tx)
+        ),
+      sendTransaction: (tx) =>
+        request('sendTransaction', EXTRA_SETTLE_MS, () =>
+          server.sendTransaction(tx)
+        ),
+    },
+    rpcClient: {
+      getHealth: () =>
+        request('getHealth', EXTRA_POLL_MS, () => rpcClient.getHealth()),
+      getTransaction: (hash, options) =>
+        request('getTransaction', EXTRA_POLL_MS, () =>
+          rpcClient.getTransaction(hash, options)
+        ),
+    },
+  }
+}
+
 export function localKeySubmitter(args: {
   /** Raw ed25519 seed or a `Keypair` of the settler account. */
   keypair: Keypair
   passphrase: string
   tabContractId: string
-  server: rpc.Server
+  server: SettleServer
   /** Used for `getTransaction`, which returns the contract events. */
-  rpcClient: RpcClient
+  rpcClient: Pick<RpcClient, 'getTransaction'>
 }): SettlementSubmitter {
   const { keypair, passphrase, tabContractId, server, rpcClient } = args
   const settler = keypair.publicKey()
@@ -68,12 +145,14 @@ export function localKeySubmitter(args: {
       try {
         tx = await build(vouchers, Math.floor(Date.now() / 1000) + 300)
       } catch (error) {
+        if (error instanceof CycleWait) throw error
         return { ok: false, kind: 'transient', message: message(error) }
       }
       let sim
       try {
         sim = await server.simulateTransaction(tx)
       } catch (error) {
+        if (error instanceof CycleWait) throw error
         return { ok: false, kind: 'transient', message: message(error) }
       }
       if (rpc.Api.isSimulationError(sim)) {
@@ -93,7 +172,12 @@ export function localKeySubmitter(args: {
       }
       prepared.sign(keypair)
       const txHash = Buffer.from(prepared.hash()).toString('hex')
-      return { reference: txHash, txHash, envelopeXdr: prepared.toXDR() }
+      return {
+        reference: txHash,
+        txHash,
+        envelopeXdr: prepared.toXDR(),
+        sequence: prepared.sequence,
+      }
     },
 
     async send(prepared): Promise<SendOutcome> {
@@ -115,6 +199,7 @@ export function localKeySubmitter(args: {
             `ERROR ${r.errorResult ? r.errorResult.toXDR('base64') : ''}`.trim(),
         }
       } catch (error) {
+        if (error instanceof CycleWait) throw error
         return { status: 'transient', message: message(error) }
       }
     },

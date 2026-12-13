@@ -19,21 +19,27 @@ import {
   PARK_RETRY_MS,
   PARK_RETURNS_PER_RUN,
   SETTLEMENT_CONFIRMED,
+  SETTLE_EXPIRY_MARGIN_SECONDS,
+  holdsAccount,
   settledContract,
 } from './settler'
+import { contractCursor } from './indexerStore'
 import { SKIP_REASONS } from './tabEventHandlers'
 import {
   applyPairPayment,
   applyPairSettlement,
   closeUnpaidPair,
+  contractOfSettlement,
   pairOutstanding,
   refreshSettleQueue,
   rejectPair,
   settlementVoucher,
+  sweepExpiredPairs,
   tabAccountForReader,
   tabKey,
   tabVoucher,
 } from './tabLedger'
+import { extraBalanceContracts } from './tokens'
 
 /** Rows read from each selection source per run. */
 export const SELECTION_SCAN = 300
@@ -152,7 +158,7 @@ export async function selectSettlementCandidates(
   }
 }
 
-export async function openSettlements(
+export async function everyOpenSettlement(
   ctx: QueryCtx
 ): Promise<OpenSettlement[]> {
   const out: OpenSettlement[] = []
@@ -171,17 +177,92 @@ export async function openSettlements(
         envelopeXdr: row.envelopeXdr ?? null,
         maxTime: row.maxTime ?? 0,
         attempts: row.attempts ?? 0,
+        ...(row.holdEndedAt === undefined
+          ? {}
+          : { holdEndedAt: row.holdEndedAt }),
       })
     }
   }
   return out
 }
 
+/** No ledger is this early: for work that knows no ledger close time. */
+const NO_LEDGER = { closeTime: 0 }
+
+/**
+ * The open settlements that keep a withdrawal from sending: those of
+ * `TAB_CONTRACT_ID`, and one of another contract until its hold has ended.
+ * A withdrawal reads no ledger here, so the end is what a run recorded.
+ */
+export async function openSettlements(
+  ctx: QueryCtx
+): Promise<OpenSettlement[]> {
+  const { tabContractId } = readChainEnv()
+  return (await everyOpenSettlement(ctx)).filter(
+    (open) =>
+      !open.tabContractId ||
+      open.tabContractId === tabContractId ||
+      holdsAccount(open, NO_LEDGER)
+  )
+}
+
+/**
+ * Records that an open settlement no longer holds other work, with the
+ * ledger close time that proves it. It stays on the row when the result is
+ * found later.
+ */
+export async function endSettlementHold(
+  ctx: MutationCtx,
+  settlementId: Id<'tabSettlements'>,
+  closeTime: number,
+  now: number
+): Promise<void> {
+  const row = await ctx.db.get(settlementId)
+  if (
+    !row ||
+    (row.status !== 'PREPARED' && row.status !== 'SUBMITTED') ||
+    row.holdEndedAt !== undefined ||
+    closeTime <= (row.maxTime ?? 0) + SETTLE_EXPIRY_MARGIN_SECONDS
+  ) {
+    return
+  }
+  await ctx.db.patch(settlementId, { holdEndedAt: closeTime, updatedAt: now })
+}
+
+/** Rows one `clearSettlementHolds` call reads. */
+const HOLD_CLEAR_PAGE = 500
+
+/** One page of `tabSettlements`: counts the rows with `holdEndedAt`, and
+ * removes it with `apply`. */
+export async function clearSettlementHolds(
+  ctx: MutationCtx,
+  args: { apply: boolean; cursor: string | null }
+) {
+  const page = await ctx.db
+    .query('tabSettlements')
+    .paginate({ numItems: HOLD_CLEAR_PAGE, cursor: args.cursor })
+  const rows = page.page.filter((row) => row.holdEndedAt !== undefined)
+  if (args.apply) {
+    for (const row of rows) {
+      await ctx.db.patch(row._id, { holdEndedAt: undefined })
+    }
+  }
+  return {
+    apply: args.apply,
+    read: page.page.length,
+    withField: rows.length,
+    isDone: page.isDone,
+    continueCursor: page.continueCursor,
+  }
+}
+
 /**
  * Creates the settlement record and takes its pairs out of the ready queue.
  * Refuses a pair that changed state or joined another settlement since
  * selection, so two runs can never submit one pair, and a pair of another
- * balance contract, which `chain.tabContractId` can never pay.
+ * balance contract, which `chain.tabContractId` can never pay. Refuses too
+ * while the contract has a settlement open, or one of another contract holds
+ * the account.
  */
 export async function beginSettlement(
   ctx: MutationCtx,
@@ -191,14 +272,24 @@ export async function beginSettlement(
     cumulatives: string[]
     submitter: string
     maxTime: number
+    /** The run's ledger. Without it, every open settlement holds. */
+    closeTime?: number
     now: number
   }
 ): Promise<Id<'tabSettlements'>> {
   if (args.voucherIds.length !== args.cumulatives.length) {
     throw new Error('One cumulative amount per voucher is required')
   }
-  const open = await openSettlements(ctx)
-  if (open.length) throw new Error('A settlement is already open')
+  const latest = { closeTime: args.closeTime ?? 0 }
+  for (const open of await everyOpenSettlement(ctx)) {
+    if (
+      !open.tabContractId ||
+      open.tabContractId === chain.tabContractId ||
+      holdsAccount(open, latest)
+    ) {
+      throw new Error('A settlement is already open')
+    }
+  }
   for (const id of args.voucherIds) {
     const v = await ctx.db.get(id)
     if (
@@ -371,9 +462,9 @@ export async function returnParkedPairs(
 export const PARKED_SCAN = 200
 
 /**
- * The pairs parked now, oldest first: how many (of at most `PARKED_SCAN`
- * read), when the oldest was parked, and how many have used every return.
- * Of every contract, or of `tabContractId` alone.
+ * The pairs parked now: how many (of at most `PARKED_SCAN` read), when the
+ * oldest was parked, and how many have used every return. Of every contract,
+ * or of `tabContractId` alone.
  */
 export async function parkedPairs(
   ctx: QueryCtx,
@@ -385,17 +476,27 @@ export async function parkedPairs(
   exhausted: number
   more: boolean
 }> {
-  const rows = await ctx.db
-    .query('tabVouchers')
-    .withIndex('by_parked_since', (q) => q.gt('parked.since', 0))
-    .take(PARKED_SCAN)
-  const parked = rows.filter(
-    (v) =>
-      v.settleQueue === 'blocked' &&
-      v.state === 'ACTIVE' &&
-      v.chainEpoch === chain.chainEpoch &&
-      (tabContractId === undefined || v.tabContractId === tabContractId)
-  )
+  const pairs = ctx.db.query('tabVouchers')
+  // A named contract's own blocked pairs: no other contract's take a place.
+  const rows = await (
+    tabContractId === undefined
+      ? pairs.withIndex('by_parked_since', (q) => q.gt('parked.since', 0))
+      : pairs.withIndex('by_contract_age', (q) =>
+          q
+            .eq('tabContractId', tabContractId)
+            .eq('chainEpoch', chain.chainEpoch)
+            .eq('settleQueue', 'blocked')
+        )
+  ).take(PARKED_SCAN)
+  const parked = rows
+    .filter(
+      (v) =>
+        v.settleQueue === 'blocked' &&
+        v.state === 'ACTIVE' &&
+        v.chainEpoch === chain.chainEpoch &&
+        v.parked !== undefined
+    )
+    .sort((a, b) => a.parked!.since - b.parked!.since)
   return {
     count: parked.length,
     oldestSince: parked[0]?.parked!.since ?? null,
@@ -403,6 +504,144 @@ export async function parkedPairs(
       .length,
     more: rows.length === PARKED_SCAN,
   }
+}
+
+// ---------------------------------------------------------------------------
+// Pairs past their window
+
+/** Rows one count of `uncoveredPairs` looks at in each queue. */
+export const UNCOVERED_SCAN = 200
+
+type Coverage = {
+  /** The position proves this ledger and those before it, from `since` on. */
+  through: number
+  /** When the position was first stored (ms): a payment of a receipt accepted
+   * from then on is in a ledger that the read covers. */
+  since: number
+}
+
+/**
+ * What the position of a contract beside `TAB_CONTRACT_ID` proves, or null:
+ * the first read is not through, or the read stopped behind retention.
+ */
+async function coverageOf(
+  ctx: QueryCtx,
+  chain: Chain
+): Promise<Coverage | null> {
+  const position = await contractCursor(ctx, chain)
+  if (
+    !position ||
+    position.lastLedger === 0 ||
+    position.status === 'BEHIND_RETENTION'
+  ) {
+    return null
+  }
+  return { through: position.lastLedger, since: position._creationTime }
+}
+
+/**
+ * The pairs of a contract beside `TAB_CONTRACT_ID` whose window ended and
+ * that no sweep closes: the contract's position does not prove that every
+ * payment since their oldest unsettled receipt was read. They wait for an
+ * operator (runbook, "A second balance contract"). A pair that only waits for
+ * the position to pass its window is not counted.
+ */
+async function uncoveredPairs(
+  ctx: QueryCtx,
+  chain: Chain,
+  ledger: number,
+  coverage: Coverage | null
+): Promise<number> {
+  const ended = coverage ? Math.min(ledger, coverage.through) : ledger
+  let count = 0
+  for (const queue of ['ready', 'blocked'] as const) {
+    const rows = await ctx.db
+      .query('tabVouchers')
+      .withIndex('by_contract_settle_by', (q) =>
+        q
+          .eq('tabContractId', chain.tabContractId)
+          .eq('chainEpoch', chain.chainEpoch)
+          .eq('settleQueue', queue)
+          .lt('settleBy', ended)
+      )
+      .filter((q) =>
+        coverage ? q.lt(q.field('oldestUnsettledAt'), coverage.since) : true
+      )
+      .take(UNCOVERED_SCAN)
+    count += rows.length
+  }
+  return count
+}
+
+/** `uncoveredPairs` for operators, up to the ledger the indexer last saw. */
+export async function readUncoveredPairs(
+  ctx: QueryCtx,
+  chain: Chain
+): Promise<number> {
+  const position = await contractCursor(ctx, chain)
+  return uncoveredPairs(
+    ctx,
+    chain,
+    position?.latestLedger ?? 0,
+    await coverageOf(ctx, chain)
+  )
+}
+
+/**
+ * Closes pairs whose settle window ended before `ledger`, as `UNPAID`. The
+ * settler's sweep and the operator's are this one.
+ *
+ * With one contract followed, one sweep closes the pairs of every contract
+ * and epoch. With more, a sweep closes the pairs of one contract, `extra` or
+ * `TAB_CONTRACT_ID`: each contract is indexed to its own position, and
+ * one position says nothing of another contract's last ledgers. That stays so
+ * after a contract leaves the list, which is why the stored positions count
+ * too.
+ *
+ * For `extra`, `ledger` is only an upper bound. Its own position decides, and only for pairs whose payments it covers; the
+ * others are counted in `uncovered`.
+ */
+export async function sweepEndedPairs(
+  ctx: MutationCtx,
+  args: {
+    /** A contract beside `TAB_CONTRACT_ID` (`namedExtraContract`). */
+    extra: string | null
+    ledger: number
+    limit: number
+    now: number
+  }
+): Promise<{ closed: number; more: boolean; uncovered?: number }> {
+  const { extra, ledger, limit, now } = args
+  const chain = readChainEnv()
+  const { chainEpoch } = chain
+  if (extra) {
+    const own = { ...chain, tabContractId: extra }
+    const coverage = await coverageOf(ctx, own)
+    const swept = coverage
+      ? await sweepExpiredPairs(ctx, {
+          ledger: Math.min(ledger, coverage.through),
+          limit,
+          now,
+          of: {
+            tabContractId: extra,
+            chainEpoch,
+            acceptedFrom: coverage.since,
+          },
+        })
+      : { closed: 0, more: false }
+    const uncovered = await uncoveredPairs(ctx, own, ledger, coverage)
+    return { ...swept, uncovered }
+  }
+  const several =
+    extraBalanceContracts().contracts.length > 0 ||
+    (await ctx.db.query('tabContractCursors').first()) !== null
+  const { tabContractId } = chain
+  return sweepExpiredPairs(ctx, {
+    ledger,
+    limit,
+    now,
+    ...(several && tabContractId ? { of: { tabContractId, chainEpoch } } : {}),
+  })
 }
 
 async function release(
@@ -416,24 +655,6 @@ async function release(
     await ctx.db.patch(id, { settlementId: undefined, updatedAt: now })
     await refreshSettleQueue(ctx, id, now)
   }
-}
-
-/**
- * The balance contract of a settlement. A row recorded before it named its
- * contract takes it from its own vouchers, which always name theirs: the
- * setting may name another contract since. The setting counts only when none
- * of them exists any more.
- */
-async function contractOfSettlement(
-  ctx: QueryCtx,
-  settlement: Doc<'tabSettlements'>
-): Promise<string | null> {
-  if (settlement.tabContractId) return settlement.tabContractId
-  for (const id of settlement.voucherIds) {
-    const voucher = await ctx.db.get(id)
-    if (voucher) return voucher.tabContractId
-  }
-  return readChainEnv().tabContractId
 }
 
 /**

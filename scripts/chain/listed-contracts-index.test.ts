@@ -40,11 +40,13 @@ import {
   LIST,
   UNLISTED,
   USDC_TAB,
+  addPair,
   errors,
   logged,
   nameOf,
   pass,
   run,
+  voucherOf,
   withTwoContracts,
 } from './two-contract-kit'
 
@@ -442,6 +444,80 @@ describe('a run with a second contract listed', () => {
     errors()
     await poll(t)
     expect((await state(t)).usdc).toMatchObject([{ firstLedger: chain.latest }])
+  })
+
+  it('keeps a pair open whose payment is in a ledger before the first one it read', async () => {
+    const t = await seeded()
+    const chain = fakeChain()
+    const amount = XLM
+    const pair = await addPair(t, USDC_TAB, {
+      amount,
+      ageMs: 20 * 86_400_000,
+      settleBy: LEDGER - 10,
+    })
+    // A later pair: every ledger since its receipt is read.
+    const later = await addPair(t, USDC_TAB, { settleBy: LEDGER - 10 })
+    // Paid on the contract, in a ledger RPC no longer serves.
+    const paid = on(
+      USDC_TAB,
+      ev.tabSettled(
+        {
+          reader: pair.reader,
+          writer: pair.writer,
+          cumulative: amount,
+          paidAfter: amount,
+          gross: amount,
+        },
+        { ledger: chain.oldest - 100 }
+      )
+    )
+    chain.events = [paid]
+    await poll(t)
+    expect((await state(t)).usdc).toMatchObject([
+      { status: 'OK', lastLedger: LEDGER + 100 },
+    ])
+    await run(t, async ({ db }) => {
+      const row = (await db.query('tabContractCursors').first())!
+      await db.patch(later.voucherId, {
+        oldestUnsettledAt: Math.ceil(row._creationTime),
+      })
+    })
+    const sweep = () =>
+      t.mutation(internal.tabSettlement.sweepExpired, {
+        ledger: chain.latest,
+        tabContractId: USDC_TAB,
+      })
+    expect(await sweep()).toEqual({ closed: 1, more: false, uncovered: 1 })
+    expect((await voucherOf(t, pair)).state).toBe('ACTIVE')
+    expect((await voucherOf(t, later)).state).toBe('UNPAID')
+    // The backfill of those ledgers brings the payment.
+    errors()
+    await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
+      events: [paid],
+    })
+    expect(await voucherOf(t, pair)).toMatchObject({
+      paidOnChain: amount.toString(),
+      settleQueue: 'done',
+    })
+    expect(await sweep()).toEqual({ closed: 0, more: false, uncovered: 0 })
+  })
+
+  it('protects the pairs of a contract that leaves the list before its first page', async () => {
+    const t = await seeded()
+    const chain = fakeChain()
+    const usdc = await addPair(t, USDC_TAB, { settleBy: LEDGER - 10 })
+    // The run is too late for a page.
+    chain.healthMs = FOLLOW_START_MS
+    await poll(t)
+    expect(chain.pages).toHaveLength(1)
+    vi.stubEnv('BALANCE_CONTRACTS', '')
+    expect(
+      await t.mutation(internal.tabSettlement.sweepExpired, {
+        ledger: LEDGER + 100,
+      })
+    ).toEqual({ closed: 0, more: false })
+    expect((await voucherOf(t, usdc)).state).toBe('ACTIVE')
   })
 
   it.each([
