@@ -11,6 +11,7 @@ import type { SheetBodyProps } from '@/shell/sheets/types'
 import { roundCents, writerShareCents } from '@/convex/lib/authorEarnings'
 import { formatMoney } from '@/lib/payments/money'
 import type { ReceiptProps } from '../receipt'
+import { FollowWriter } from './FollowWriter'
 import { ReceiptShare } from './ReceiptShare'
 
 export { ReceiptShare } from './ReceiptShare'
@@ -30,7 +31,12 @@ export default function Receipt({
   const cents = props.amount.cents
   const writerCents = writerShareCents(cents)
   const quilltipCents = roundCents(cents - writerCents)
-  const { name: writerName, firstName: writer, username } = props.article.writer
+  const {
+    id: writerId,
+    name: writerName,
+    firstName: writer,
+    username,
+  } = props.article.writer
   return (
     <div className="qt-receipt">
       <MoneyFigure size="l" value={props.amount} />
@@ -65,7 +71,7 @@ export default function Receipt({
         </div>
       </dl>
       <TestnetNote />
-      {/* Next steps after the tip: quiet links, one row that wraps. Leaving
+      {/* Next steps after the tip: quiet actions, one row that wraps. Leaving
           closes the receipt first, so nothing stays open over the next
           page and Back returns to the article without it. */}
       <div
@@ -77,6 +83,7 @@ export default function Receipt({
         <TextLink href={`/${username}`} variant="standalone">
           More from {writer}
         </TextLink>
+        {writerId ? <FollowWriter writerId={writerId} writer={writer} /> : null}
       </div>
       <div className="qt-receipt__actions">
         <ReceiptShare {...props} open={open} />

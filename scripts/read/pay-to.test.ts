@@ -20,6 +20,17 @@ describe('the payout address the page is rendered with', () => {
     expect(islandArticle(article).writer.payTo).toBe('GPAYTO')
   })
 
+  it('carries the account id the public read gave, and null without one', () => {
+    const article = toReadArticle(
+      { ...READ, author: { ...READ.author, id: 'w1' } },
+      Date.UTC(2026, 10, 28)
+    )
+    expect(islandArticle(article).writer.id).toBe('w1')
+    expect(
+      islandArticle(toReadArticle(READ, Date.UTC(2026, 10, 28))).writer.id
+    ).toBeNull()
+  })
+
   it('is null for a writer with no verified address, never made up', () => {
     const article = toReadArticle(
       { ...READ, author: { ...READ.author, stellarAddress: null } },

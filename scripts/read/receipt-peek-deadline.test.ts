@@ -16,7 +16,12 @@ it('a cancelled share resumes the original receipt deadline', async () => {
       id: 'article' as ReceiptProps['article']['id'],
       href: '/tomas/ledger',
       title: 'The Ledger',
-      writer: { name: 'Tomás Reyes', firstName: 'Tomás', username: 'tomas' },
+      writer: {
+        id: null,
+        name: 'Tomás Reyes',
+        firstName: 'Tomás',
+        username: 'tomas',
+      },
     },
     line: { text: 'A line.', startOffset: 10, endOffset: 17, anchor: null },
   }

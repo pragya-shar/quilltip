@@ -19,6 +19,9 @@ export type ReadArticle = {
   /** `/{username}/{slug}`: the canonical article URL. */
   href: string
   writer: {
+    /** The writer's account id, as the public article read gives it: what
+     * Follow names them by. Null when the read gave none. */
+    id: Id<'users'> | null
     name: string
     /** The first word of the name, for "Tip Tomás". */
     firstName: string
@@ -56,7 +59,7 @@ export type IslandArticle = Pick<
 > & {
   writer: Pick<
     ReadArticle['writer'],
-    'name' | 'firstName' | 'username' | 'payTo'
+    'id' | 'name' | 'firstName' | 'username' | 'payTo'
   >
 }
 
@@ -70,6 +73,7 @@ export function islandArticle(article: ReadArticle): IslandArticle {
     tippable,
     version,
     writer: {
+      id: writer.id,
       name: writer.name,
       firstName: writer.firstName,
       username: writer.username,
@@ -95,6 +99,7 @@ type PublishedArticle = {
   updatedAt?: number
   contentVersion?: number
   author: {
+    id?: string | null
     name?: string | null
     username: string
     avatar?: string | null
@@ -140,6 +145,7 @@ export function toReadArticle(
     title: article.title,
     href: `/${username}/${article.slug}`,
     writer: {
+      id: (article.author.id as Id<'users'> | null | undefined) ?? null,
       name,
       firstName: firstName(name) || name,
       username,

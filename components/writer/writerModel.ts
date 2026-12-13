@@ -135,6 +135,7 @@ export function dockArticle(
     tippable: writer.payTo !== null,
     version: article.version,
     writer: {
+      id: writer.userId,
       name: writer.name,
       firstName: writer.firstName,
       username: writer.username,
