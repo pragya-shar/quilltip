@@ -119,6 +119,19 @@ export function paidToExpectedAuthor(
   )
 }
 
+/** Credited cents at the tip’s quote, using approved decoded gross when applicable. */
+export function decodedCents(row: TipRow): number {
+  if (row.reviewResolution !== 'credit_decoded') return row.amountCents
+  const expected = row.grossBaseUnits ? BigInt(row.grossBaseUnits) : BigInt(0)
+  const decoded = row.onChainGrossBaseUnits
+    ? BigInt(row.onChainGrossBaseUnits)
+    : null
+  if (decoded === null || expected <= BigInt(0)) return row.amountCents
+  // The decoded amount at the row's own quote, rounded half up.
+  const scaled = BigInt(row.amountCents) * decoded * BigInt(2) + expected
+  return Number(scaled / (expected * BigInt(2)))
+}
+
 export function clampPageSize(numItems: number): number {
   if (!Number.isFinite(numItems) || numItems < 1) return 1
   return Math.min(Math.floor(numItems), MAX_PAGE_SIZE)

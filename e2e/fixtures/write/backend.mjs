@@ -287,9 +287,34 @@ const queries = {
     if (!a) return null
     const isAuthor = a.authorId === user
     if (!a.published && !isAuthor) return null
-    const { writerNotes, ...rest } = a
-    return isAuthor ? { ...rest, writerNotes } : rest
+    const { writerNotes, arweaveStatus, ...rest } = a
+    delete rest.mintProgress
+    delete rest.nftRecord
+    const author = s.users.get(a.authorId)
+    return {
+      ...rest,
+      author: author
+        ? {
+            id: author._id,
+            name: author.name,
+            stellarAddress: author.verified ? WRITER.publicKey() : null,
+          }
+        : null,
+      ...(isAuthor ? { writerNotes } : {}),
+      ...(arweaveStatus === 'verified' ||
+      (isAuthor && !(arweaveStatus === 'pending' && !s.permanentStorage))
+        ? { arweaveStatus }
+        : {}),
+    }
   },
+  'nftsV2:getMintProgress': (s, _user, { articleId }) => {
+    const article = s.articles.get(articleArg(articleId))
+    return article?.published && article.mintProgress
+      ? article.mintProgress
+      : { state: 'NOT_REGISTERED', ownerAddress: null }
+  },
+  'nfts:getNFTByArticle': (s, _user, { articleId }) =>
+    s.articles.get(articleArg(articleId))?.nftRecord ?? null,
   'permanentStorage:isEnabled': (s) => s.permanentStorage,
   // Whether passkeys can be made here (`/__passkey?registration=1`):
   // closed by default, as on a deployment.
@@ -490,7 +515,11 @@ const mutations = {
     if (removeCover === true || !extras.cover) delete a.coverImage
     else a.coverImage = extras.cover
     // A permanent copy only when asked for and this deployment stores one.
-    if (permanentCopy === true && s.permanentStorage)
+    if (
+      permanentCopy === true &&
+      s.permanentStorage &&
+      (!a.arweaveStatus || a.arweaveStatus === 'failed')
+    )
       a.arweaveStatus = 'pending'
     return {
       id: a._id,

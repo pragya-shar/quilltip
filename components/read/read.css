@@ -228,6 +228,12 @@
     box-decoration-break: clone;
     -webkit-box-decoration-break: clone;
   }
+  .qt-read__prose[data-native-selection] .qt-read__cursor {
+    outline: none;
+  }
+  .qt-read__prose[data-native-selection] .qt-mark[data-state='chosen'] {
+    text-decoration-line: none;
+  }
   /* A paragraph a link points at (#s-p-0): a marker-ink tick beside it. */
   .qt-read__prose p:target {
     box-shadow:
@@ -242,15 +248,6 @@
     color: inherit;
     text-decoration: underline;
     text-decoration-color: var(--qt-ink);
-    text-decoration-thickness: 2px;
-    text-underline-offset: 0.22em;
-  }
-  /* Kept by you: a 2px marker-ink underline. */
-  ::highlight(qt-read-kept) {
-    background: none;
-    color: inherit;
-    text-decoration: underline;
-    text-decoration-color: var(--qt-marker-ink);
     text-decoration-thickness: 2px;
     text-underline-offset: 0.22em;
   }
@@ -658,8 +655,7 @@
     .qt-read__tick {
       background: CanvasText;
     }
-    ::highlight(qt-read-chosen),
-    ::highlight(qt-read-kept) {
+    ::highlight(qt-read-chosen) {
       text-decoration-color: CanvasText;
     }
   }

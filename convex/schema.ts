@@ -10,6 +10,7 @@ import { passagesTables } from './schema/passages'
 import { passkeyTables } from './schema/passkeys'
 import { practiceTables } from './schema/practice'
 import { sponsorTables } from './schema/sponsor'
+import { withdrawalTables } from './schema/tabWithdrawals'
 import { tokensTables } from './schema/tokens'
 import { writeTables } from './schema/write'
 
@@ -18,6 +19,7 @@ const tipXlmPresetValidator = v.union(v.literal(1), v.literal(2), v.literal(5))
 
 export default defineSchema({
   ...authTables,
+  ...withdrawalTables,
   // Convex Auth's accounts, with the lookup key of a password account
   // (`emailKey` in convex/lib/email.ts). The stored id stays the address as
   // entered; the key is written with the account, or by the data step

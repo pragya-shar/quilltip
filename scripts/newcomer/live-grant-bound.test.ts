@@ -169,14 +169,16 @@ describe('the grant, when the page binds its key first', () => {
     })
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
     const live = m.liveServices()
-    const first = live.grantGift({ devicePublicKey: KEY })
+    const first = live.grantGift({ extractable: false, devicePublicKey: KEY })
     await new Promise((r) => setTimeout(r, 0))
     c.ready()
     expect(await first).toEqual({ ok: 'pending' })
     // The grant landed: the page's signer sees the key listed and binds
     // it, which ends this page's setup for it.
     keys.scopeKeysBound('CTAB', 'CREADER', new Set([KEY]))
-    expect(await live.grantGift({ devicePublicKey: KEY })).toEqual({ ok: true })
+    expect(
+      await live.grantGift({ extractable: false, devicePublicKey: KEY })
+    ).toEqual({ ok: true })
     expect(c.convex.action).toHaveBeenCalledTimes(2)
   })
 
@@ -186,7 +188,9 @@ describe('the grant, when the page binds its key first', () => {
       throw waiting()
     })
     before.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
-    const first = before.liveServices().grantGift({ devicePublicKey: KEY })
+    const first = before
+      .liveServices()
+      .grantGift({ extractable: false, devicePublicKey: KEY })
     await new Promise((r) => setTimeout(r, 0))
     c.ready()
     expect(await first).toEqual({ ok: 'pending' })
@@ -198,7 +202,9 @@ describe('the grant, when the page binds its key first', () => {
     const again = convexWith(async () => ({ txHash: 't' }))
     after.joinLiveServices({ convex: again.convex as never, signIn: vi.fn() })
     expect(
-      await after.liveServices().grantGift({ devicePublicKey: KEY })
+      await after
+        .liveServices()
+        .grantGift({ extractable: false, devicePublicKey: KEY })
     ).toEqual({ ok: true })
     expect(again.convex.action).toHaveBeenCalledTimes(1)
   })
@@ -211,7 +217,9 @@ describe('the grant, when the page binds its key first', () => {
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
     const live = m.liveServices()
     // The grant was sent with KEY and never answered.
-    await live.grantGift({ devicePublicKey: KEY }).catch(() => {})
+    await live
+      .grantGift({ extractable: false, devicePublicKey: KEY })
+      .catch(() => {})
     const here = await live.deviceKey()
     // The page is opened again: its storage keeps the sent key's note.
     const storage = pages.current!.storage
@@ -239,7 +247,7 @@ describe('the grant, when the page binds its key first', () => {
     const c = convexWith(() => answer())
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
     const live = m.liveServices()
-    const first = live.grantGift({ devicePublicKey: KEY })
+    const first = live.grantGift({ extractable: false, devicePublicKey: KEY })
     await new Promise((r) => setTimeout(r, 0))
     drop(new Error('Connection lost while action was in flight'))
     expect(await first.catch(() => 'no answer')).not.toEqual({ ok: true })
@@ -272,7 +280,10 @@ describe('the grant, when the page binds its key first', () => {
       expect({
         beforeBound: beforeBound.publicKey,
         afterBound: afterBound.publicKey,
-        answer: await live.grantGift({ devicePublicKey: afterBound.publicKey }),
+        answer: await live.grantGift({
+          extractable: false,
+          devicePublicKey: afterBound.publicKey,
+        }),
       }).toEqual({ beforeBound: KEY, afterBound: KEY, answer: { ok: true } })
       // After a reload, the same key again.
       const storage = pages.current!.storage
@@ -284,7 +295,10 @@ describe('the grant, when the page binds its key first', () => {
       // Without the key here, the same answer is the other phone's.
       held.keys = []
       expect(
-        await live.grantGift({ devicePublicKey: 'cd'.repeat(32) })
+        await live.grantGift({
+          extractable: false,
+          devicePublicKey: 'cd'.repeat(32),
+        })
       ).toEqual({ ok: false, reason: 'elsewhere' })
     } finally {
       held.keys = []
@@ -303,6 +317,7 @@ describe("the grant's send", () => {
     })
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
     const answer = await m.liveServices().grantGift({
+      extractable: false,
       devicePublicKey: KEY,
       sent: () => void order.push('sent'),
     })
@@ -340,7 +355,9 @@ describe("each guard of the run's reader", () => {
         signIn: vi.fn(),
         token: () => tokens.shift() ?? readerToken('reader-1', 's3'),
       })
-      await m.liveServices().grantGift({ devicePublicKey: KEY })
+      await m
+        .liveServices()
+        .grantGift({ extractable: false, devicePublicKey: KEY })
       const [, init] = (
         fetchImpl.mock.calls as unknown as [string, RequestInit][]
       )[0]!
@@ -361,9 +378,12 @@ describe("each guard of the run's reader", () => {
       token: () => readerToken('reader-2'),
     })
     const sent = vi.fn()
-    const answer = await m
-      .liveServices()
-      .grantGift({ devicePublicKey: KEY, sent, reader: 'reader-1' })
+    const answer = await m.liveServices().grantGift({
+      extractable: false,
+      devicePublicKey: KEY,
+      sent,
+      reader: 'reader-1',
+    })
     expect({
       answer,
       requests: c.convex.action.mock.calls.length,
@@ -382,9 +402,9 @@ describe("each guard of the run's reader", () => {
     })
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
     const live = m.liveServices()
-    const first = live.grantGift({ devicePublicKey: KEY })
+    const first = live.grantGift({ extractable: false, devicePublicKey: KEY })
     await vi.waitFor(() => expect(c.convex.action).toHaveBeenCalledTimes(1))
-    const second = live.grantGift({ devicePublicKey: KEY })
+    const second = live.grantGift({ extractable: false, devicePublicKey: KEY })
     await vi.waitFor(() => expect(c.convex.action).toHaveBeenCalledTimes(2))
     answerFirst()
     const { sentKeyRequests } = await import('@/lib/addMoney/keyRequests')
@@ -403,7 +423,9 @@ describe("each guard of the run's reader", () => {
       throw waitingAnswer()
     })
     first.joinLiveServices({ convex: c1.convex as never, signIn: vi.fn() })
-    const sentOnce = first.liveServices().grantGift({ devicePublicKey: KEY })
+    const sentOnce = first
+      .liveServices()
+      .grantGift({ extractable: false, devicePublicKey: KEY })
     await new Promise((r) => setTimeout(r, 0))
     c1.ready()
     await sentOnce
@@ -414,9 +436,11 @@ describe("each guard of the run's reader", () => {
     const { live: after } = await load()
     const c2 = convexWith(async () => ({ txHash: 't' }))
     after.joinLiveServices({ convex: c2.convex as never, signIn: vi.fn() })
-    const answer = await after
-      .liveServices()
-      .grantGift({ devicePublicKey: KEY, reader: 'reader-2' })
+    const answer = await after.liveServices().grantGift({
+      extractable: false,
+      devicePublicKey: KEY,
+      reader: 'reader-2',
+    })
     expect({ answer, requests: c2.convex.action.mock.calls.length }).toEqual({
       answer: { ok: 'pending' },
       requests: 0,
@@ -436,9 +460,11 @@ describe("each guard of the run's reader", () => {
       writes.push(k)
       setItem(k, v)
     }
-    const answer = await m
-      .liveServices()
-      .grantGift({ devicePublicKey: KEY, reader: 'reader-2' })
+    const answer = await m.liveServices().grantGift({
+      extractable: false,
+      devicePublicKey: KEY,
+      reader: 'reader-2',
+    })
     // Not even opened and given back: no setup record was written.
     const opened = writes.filter((k) => k.startsWith(SETUP_RECORD_PREFIX))
     expect({
@@ -473,7 +499,9 @@ describe("each guard of the run's reader", () => {
       throw waitingAnswer()
     })
     first.joinLiveServices({ convex: c1.convex as never, signIn: vi.fn() })
-    const sentOnce = first.liveServices().grantGift({ devicePublicKey: KEY })
+    const sentOnce = first
+      .liveServices()
+      .grantGift({ extractable: false, devicePublicKey: KEY })
     await new Promise((r) => setTimeout(r, 0))
     c1.ready()
     await sentOnce
@@ -517,7 +545,9 @@ describe('a late ask sends nothing', () => {
     const sent = vi.fn()
     // The other tab holds the lock: the ask's setup waits to open.
     const thawFirst = freeze(other, lock)
-    const asked = m.liveServices().grantGift({ devicePublicKey: KEY, sent })
+    const asked = m
+      .liveServices()
+      .grantGift({ extractable: false, devicePublicKey: KEY, sent })
     await new Promise((r) => setTimeout(r, 0))
     c.ready()
     await new Promise((r) => setTimeout(r, 50))
@@ -545,9 +575,12 @@ describe('a late ask sends nothing', () => {
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
     const sent = vi.fn()
     const run = new AbortController()
-    const asked = m
-      .liveServices()
-      .grantGift({ devicePublicKey: KEY, sent, signal: run.signal })
+    const asked = m.liveServices().grantGift({
+      extractable: false,
+      devicePublicKey: KEY,
+      sent,
+      signal: run.signal,
+    })
     await new Promise((r) => setTimeout(r, 0))
     c.ready()
     // Held at the reader's key lock (frozen in the other tab).
@@ -570,9 +603,12 @@ describe('a late ask sends nothing', () => {
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
     const sent = vi.fn()
     const run = new AbortController()
-    const answer = await m
-      .liveServices()
-      .grantGift({ devicePublicKey: KEY, sent, signal: run.signal })
+    const answer = await m.liveServices().grantGift({
+      extractable: false,
+      devicePublicKey: KEY,
+      sent,
+      signal: run.signal,
+    })
     expect({
       answer,
       requests: c.convex.action.mock.calls.length,
@@ -634,7 +670,9 @@ describe('the grant, signed in with the session token', () => {
         signIn: vi.fn(),
         token: () => readerToken('reader-1'),
       })
-      const answer = await m.liveServices().grantGift({ devicePublicKey: KEY })
+      const answer = await m
+        .liveServices()
+        .grantGift({ extractable: false, devicePublicKey: KEY })
       const [url, init] = (
         fetchImpl.mock.calls as unknown as [string, RequestInit][]
       )[0]!
@@ -661,7 +699,7 @@ describe('the grant, signed in with the session token', () => {
         body: {
           path: getFunctionName(api.practice.grantFirst),
           format: 'convex_encoded_json',
-          args: [{ devicePublicKey: KEY }],
+          args: [{ devicePublicKey: KEY, extractable: false }],
         },
       })
     } finally {
@@ -692,7 +730,9 @@ describe('the grant, signed in with the session token', () => {
         signIn: vi.fn(),
         token: () => readerToken('reader-1'),
       })
-      const first = m.liveServices().grantGift({ devicePublicKey: KEY })
+      const first = m
+        .liveServices()
+        .grantGift({ extractable: false, devicePublicKey: KEY })
       await new Promise((r) => setTimeout(r, 0))
       c.ready()
       expect(await first).toEqual({ ok: 'pending' })
@@ -715,7 +755,7 @@ describe('the grant, signed in with the session token', () => {
       const sent = vi.fn()
       const answer = await m
         .liveServices()
-        .grantGift({ devicePublicKey: KEY, sent })
+        .grantGift({ extractable: false, devicePublicKey: KEY, sent })
       expect({
         answer,
         posted: fetchImpl.mock.calls.length,

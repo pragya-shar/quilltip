@@ -16,6 +16,37 @@ connected deployment; inspect the resulting deployment and real app flow.
 network, and Convex reachability. It returns 200 when the backend answers and 503
 otherwise. Use it to confirm which commit a deployment serves.
 
+### Previews
+
+Set `NEXT_PUBLIC_CONVEX_URL` separately for Production and Preview. The public
+backend URL is fixed when Next.js builds the app. A preview must use a
+non-production backend and the matching testnet contract settings. For
+`overhaul/v3`, use the branch's v3 testnet backend and contract set in the
+[deployment record](contracts/v3-testnet-deployment.md).
+
+The Vercel build command sets a marker even when system variables are hidden,
+and `next.config.ts` requires a recognized `VERCEL_ENV` after trimming and
+ignoring case when the marker or Vercel deployment metadata is present.
+`preview` runs the backend guard, `production` and `development` skip it,
+and local or CI builds without a Vercel signal keep their existing behavior.
+
+Preview builds require the deployment's own HTTPS host, `<name>.convex.cloud`
+or `<name>.convex.site`, without credentials or a custom port. The data
+client normally uses the `.convex.cloud` URL. Custom aliases are refused
+because the check cannot identify their deployment.
+
+The shared production denylist blocks released names. To add entries, set
+`QUILLTIP_PRODUCTION_CONVEX_DEPLOYMENTS` to a comma-separated list of bare
+deployment names. URLs, prefixed references and empty items make the build
+fail. Omit the variable when there are no extra names.
+
+Update the Preview settings before enabling the build guard. Verify a new
+preview with `GET /api/health`. Its `environment` should be `preview` and its
+`backendDeployment` should name the intended test backend. The field reports
+the configured name even when the backend is unreachable, and labels other
+targets `local`, `other`, or `unset`. Older previews retain their build-time
+URLs. Protect or remove older previews built with the released backend.
+
 `PERF_RUN_TOKEN` is test-only: never set it on a deployment. The read check
 `perf:prefetch-reads` sets it for its own local app, and the server then sends
 it on its public Convex reads (`lib/seo/publicQuery.ts`; see

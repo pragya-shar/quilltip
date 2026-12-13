@@ -21,7 +21,6 @@ import {
   SponsorRefusal,
   balanceCallArgs,
   contractFn,
-  type BalanceCallSpec,
   type SponsorConfig,
 } from '../../convex/lib/sponsor/policy'
 import {
@@ -31,6 +30,7 @@ import {
   runPrepare,
   runSubmit,
   type SponsorDeps,
+  type SponsoredPrepareSpec,
   type SponsorServer,
 } from '../../convex/lib/sponsor/run'
 import deploy from './fixtures/sponsor-deploy.json'
@@ -55,7 +55,7 @@ const cfg = (over: Partial<SponsorConfig> = {}): SponsorConfig => ({
   ...over,
 })
 
-const spec: BalanceCallSpec = {
+const spec = {
   call: 'deposit',
   tabContractId: TAB,
   tokenContractId: TOKEN,
@@ -63,7 +63,7 @@ const spec: BalanceCallSpec = {
   amount: BigInt(78_554_595),
   key: null,
   keyId: null,
-}
+} satisfies SponsoredPrepareSpec
 
 const addr = (a: string) => new Address(a).toScVal()
 const i128 = (n: bigint) => nativeToScVal(n, { type: 'i128' })
@@ -232,6 +232,31 @@ const signedOf = (entries: string[]) =>
   })
 
 describe('runPrepare', () => {
+  it('refuses an extractable key before making any network call', async () => {
+    const { d } = fake()
+    const read = vi.spyOn(d.server, 'getAccountEntry')
+    const simulate = vi.spyOn(d.server, 'simulateTransaction')
+    await expect(
+      runPrepare(
+        d,
+        {
+          ...spec,
+          call: 'register_key',
+          amount: BigInt(0),
+          key: {
+            publicKey: 'ab'.repeat(32),
+            validUntil: 2000,
+            spendLimit: BigInt(10000),
+            extractable: true,
+          },
+        },
+        Date.now()
+      )
+    ).rejects.toMatchObject({ data: { code: 'TAB_KEY_UNPROTECTED' } })
+    expect(read).not.toHaveBeenCalled()
+    expect(simulate).not.toHaveBeenCalled()
+  })
+
   it('returns the entries to sign for a correct simulation', async () => {
     const { d } = fake()
     const p = await runPrepare(d, spec, Date.now())

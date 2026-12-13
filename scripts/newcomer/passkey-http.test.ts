@@ -60,7 +60,7 @@ describe('a passkey call over plain HTTP', () => {
         'https://quiet-fox-123.convex.cloud',
         'action',
         api.practice.grantKey,
-        { devicePublicKey: 'k' },
+        { extractable: false, devicePublicKey: 'k' },
         't',
         fetchImpl as never,
         { timeoutMs: 1_000 }

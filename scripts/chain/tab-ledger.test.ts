@@ -31,7 +31,11 @@ import {
   voucherPayloadBytes,
   acceptancePayloadBytes,
 } from '../../convex/lib/chain/voucher'
-import { hexToBytes, bytesToHex } from '../../convex/lib/chain/ids'
+import {
+  hexToBytes,
+  bytesToHex,
+  highlightIdHex,
+} from '../../convex/lib/chain/ids'
 import { recordOutsideEvent } from '../../convex/lib/chain/tabOutside'
 import { formatUsd, formatXlmFromStroops } from '../../lib/copy/network-status'
 import { applyV2TipEarnings } from '../../convex/lib/v2Earnings'
@@ -61,6 +65,7 @@ import {
   CLIENT_SCOPE,
   EPOCH,
   HIGHLIGHT,
+  UNICODE_PASSAGE,
   LEDGER,
   OTHER_WRITER,
   PASSPHRASE,
@@ -108,6 +113,126 @@ import { expectRedispatchChangesNothing } from './redispatch'
 withTabEnv()
 
 // ---------------------------------------------------------------------------
+
+describe('preparing passage tips', () => {
+  it('rejects ranges outside the article and malformed coordinate hints', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const malformed = [
+      { ...HIGHLIGHT, endOffset: 5_000 },
+      { ...HIGHLIGHT, startOffset: -1 },
+      { ...HIGHLIGHT, startOffset: 120.5 },
+      {
+        ...HIGHLIGHT,
+        startContainerPath: 'text.2',
+        endContainerPath: 'text.3',
+      },
+    ]
+    for (const highlight of malformed) {
+      expect(await errorCode(prepare(t, s, { highlight }))).toBe(
+        'INVALID_PREPARE'
+      )
+    }
+    expect(
+      await t.run((ctx) => ctx.db.query('highlightTips').collect())
+    ).toEqual([])
+  })
+
+  it.each([
+    {
+      text: 'Café and tea.',
+      endOffset: 14,
+      content: [{ type: 'text', text: 'Café and tea.' }],
+      storedEnd: 'text.15',
+    },
+    {
+      text: 'One two.',
+      editorText: 'Onetwo.',
+      endOffset: 7,
+      content: [
+        { type: 'text', text: 'One' },
+        { type: 'hardBreak' },
+        { type: 'text', text: 'two.' },
+      ],
+      storedEnd: 'text.9',
+    },
+  ])(
+    'preserves the reader key for $text',
+    async ({ text, editorText, endOffset, content, storedEnd }) => {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      await t.run((ctx) =>
+        ctx.db.patch(s.articleId, {
+          content: { type: 'doc', content: [{ type: 'paragraph', content }] },
+        })
+      )
+      const highlight = {
+        text,
+        startOffset: 0,
+        endOffset,
+        startContainerPath: 'text.0',
+        endContainerPath: `text.${endOffset}`,
+      }
+      const prepared = await prepare(t, s, { highlight })
+      expect(prepared.receipt.highlightId).toBe(
+        await highlightIdHex(`on-writing-well:0:${endOffset}:${text}`)
+      )
+      const row = await t.run((ctx) => ctx.db.get(prepared.prepareId))
+      expect(row).toMatchObject({
+        highlightText: text,
+        startOffset: 0,
+        endOffset,
+        startContainerPath: 'text.1',
+        endContainerPath: storedEnd,
+      })
+      if (editorText) {
+        const alternate = await prepare(t, s, {
+          highlight: { ...highlight, text: editorText },
+        })
+        expect(alternate.receipt.highlightId).toBe(prepared.receipt.highlightId)
+        expect(
+          await t.run((ctx) => ctx.db.get(alternate.prepareId))
+        ).toMatchObject({
+          highlightText: text,
+        })
+      }
+      const changed = { ...highlight, text: text.replace(/\s/u, '  ') }
+      expect(await errorCode(prepare(t, s, { highlight: changed }))).toBe(
+        'INVALID_PREPARE'
+      )
+    }
+  )
+
+  it('uses one canonical key for the same Unicode passage with or without position hints', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const startOffset = HIGHLIGHT.endOffset + 1
+    const text = UNICODE_PASSAGE.slice(1)
+    const endOffset = startOffset + text.length
+    const highlight = { text, startOffset, endOffset }
+    const hints = {
+      startContainerPath: `text.${startOffset + 1}`,
+      endContainerPath: `text.${endOffset + 1}`,
+    }
+    const implicit = await prepare(t, s, { highlight })
+    const explicit = await prepare(t, s, {
+      highlight: { ...highlight, ...hints },
+    })
+    expect(implicit.receipt.highlightId).toMatch(/^[a-f0-9]{64}$/)
+    expect(explicit.receipt.highlightId).toBe(implicit.receipt.highlightId)
+    const rows = await t.run((ctx) => ctx.db.query('highlightTips').collect())
+    expect(rows).toHaveLength(2)
+    for (const row of rows) {
+      expect(row).toMatchObject({
+        highlightText: text,
+        startOffset,
+        endOffset,
+        ...hints,
+        chainHighlightKey: implicit.receipt.highlightId,
+      })
+    }
+  })
+})
 
 describe('acceptance against the shared vectors', () => {
   it('accepts three tips and reproduces the Rust voucher, root and acceptance', async () => {
@@ -2672,6 +2797,98 @@ describe('writer earnings summary with tab tips (#552)', () => {
   })
 })
 
+describe('quick-tip key declarations', () => {
+  const key = {
+    publicKey: SESSION_PUBLIC,
+    validUntil: VALID_UNTIL,
+    spendLimit: (BigInt(50) * XLM).toString(),
+  }
+
+  it('refuses an extractable first key before creating an account', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    const reader = as(t, s.readerId)
+    const open = (extractable: boolean) =>
+      reader.mutation(api.tabs.prepareOpen, {
+        amount: (BigInt(10) * XLM).toString(),
+        ...key,
+        extractable,
+      })
+
+    expect(await errorCode(open(true))).toBe('TAB_KEY_UNPROTECTED')
+    expect(await t.run((ctx) => ctx.db.query('tabAccounts').collect())).toEqual(
+      []
+    )
+
+    await open(false)
+    expect((await account(t)).pendingKeys).toEqual([
+      expect.objectContaining({
+        publicKey: SESSION_PUBLIC,
+        extractable: false,
+      }),
+    ])
+  })
+
+  it('refuses an extractable replacement without touching the account', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const reader = as(t, s.readerId)
+    const publicKey = 'ab'.repeat(32)
+    const register = (extractable: boolean) =>
+      reader.mutation(api.tabs.prepareRegisterKey, {
+        ...key,
+        publicKey,
+        extractable,
+      })
+    await reader.mutation(api.tabs.prepareRegisterKey, {
+      ...key,
+      publicKey: 'cd'.repeat(32),
+      extractable: false,
+    })
+    const before = await account(t)
+
+    expect(await errorCode(register(true))).toBe('TAB_KEY_UNPROTECTED')
+    expect(await account(t)).toEqual(before)
+
+    await register(false)
+    expect((await account(t)).pendingKeys).toEqual([
+      ...before.pendingKeys,
+      expect.objectContaining({ publicKey, extractable: false }),
+    ])
+  })
+
+  it('still indexes and uses an extractable key declared before the refusal', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    const reader = as(t, s.readerId)
+    await ingest(t, ev.deposited(READER, BigInt(10) * XLM, BigInt(10) * XLM))
+    const { _id } = await account(t)
+    await t.run((ctx) =>
+      ctx.db.patch(_id, {
+        pendingKeys: [
+          { publicKey: SESSION_PUBLIC, extractable: true, declaredAt: T0 },
+        ],
+      })
+    )
+    await ingest(t, ev.keyRegistered(READER, 0))
+    expect((await account(t)).pendingKeys).toEqual([])
+    expect((await reader.query(api.tabs.getMyTab, {}))?.keys).toEqual([
+      expect.objectContaining({ keyId: 0, extractable: true }),
+    ])
+
+    await tip(t, s, { cents: 10 })
+    expect((await account(t)).outstanding).toBe('1000000')
+    await expect(
+      reader.mutation(api.tabs.prepareDeposit, { amount: XLM.toString() })
+    ).resolves.toMatchObject({ tabContractId: TAB })
+    await reader.mutation(api.tabs.prepareRevokeKey, { keyId: 0 })
+    expect(await errorCode(prepare(t, s))).toBe('TAB_KEY_REVOKED')
+    await expect(
+      reader.mutation(api.tabs.prepareWithdrawStart, {})
+    ).resolves.toMatchObject({ tabContractId: TAB })
+  })
+})
+
 describe('event handlers', () => {
   it('mirrors deposits, keys and withdrawal events', async () => {
     const t = convexTest(schema, modules)
@@ -2681,7 +2898,7 @@ describe('event handlers', () => {
       publicKey: SESSION_PUBLIC,
       validUntil: VALID_UNTIL,
       spendLimit: (BigInt(50) * XLM).toString(),
-      extractable: true,
+      extractable: false,
     })
     // Prepared, nothing indexed: the account exists but is not on chain yet
     // (#547), so the screens do not show an open tab with zero balances.
@@ -2708,7 +2925,7 @@ describe('event handlers', () => {
           validUntilLedger: VALID_UNTIL,
           spendLimit: '500000000',
           revoked: false,
-          extractable: true,
+          extractable: false,
         },
       ],
     })

@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from 'vitest'
+import { generateHighlightIdServer } from '@/convex/lib/highlightHash'
+import { resolveCanonicalHighlightPassage } from '@/convex/lib/tiptapContent'
 import {
   blockText,
   choosePassage,
@@ -8,6 +10,7 @@ import {
   textBetween,
   textNodes,
 } from '@/hooks/read/passageOffsets'
+import { selectedPassage } from '@/hooks/read/selectedPassage'
 
 // The body as renderArticleHtml writes it: no whitespace between blocks,
 // marks split text nodes, a captioned image between paragraphs.
@@ -120,6 +123,103 @@ describe('the sentence at a line', () => {
     // happy-dom gives every box zero size: the first line block's first
     // sentence is at or below any line at 0.
     expect(sentenceAtLine(root, 0)?.text).toBe('She kept a ledger.')
+  })
+})
+
+describe('choosing selected words', () => {
+  const select = (
+    from: { node: Node; offset: number },
+    to: { node: Node; offset: number }
+  ) => {
+    const range = document.createRange()
+    range.setStart(from.node, from.offset)
+    range.setEnd(to.node, to.offset)
+    return selectedPassage(root, range)
+  }
+
+  it('expands partial words across formatting and preserves their canonical offsets', () => {
+    const start = full().indexOf('green')
+    const first = select(point('green', 2), point('cloth', 2))
+    expect(first).toMatchObject({
+      text: 'green cloth',
+      startOffset: start,
+      endOffset: start + 'green cloth'.length,
+    })
+    expect(select(point('green', 1), point('cloth', 4))).toEqual(first)
+  })
+
+  it('resolves the same prepared text and highlight id from two selections', async () => {
+    root.innerHTML = '<p>Before <em>green</em> cloth. After.</p>'
+    const article = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: ['Before ', 'green', ' cloth. After.'].map((text) => ({
+            type: 'text',
+            text,
+          })),
+        },
+      ],
+    }
+    async function preparedId(
+      passage: NonNullable<ReturnType<typeof selectedPassage>>
+    ) {
+      const { highlightText, startOffset, endOffset } =
+        resolveCanonicalHighlightPassage(article, {
+          highlightText: passage.text,
+          startOffset: passage.startOffset,
+          endOffset: passage.endOffset,
+        })
+      return generateHighlightIdServer(
+        'the-ledger',
+        highlightText,
+        startOffset,
+        endOffset
+      )
+    }
+    const first = select(point('green', 2), point('cloth', 2))!
+    const second = select(point('green', 1), point('cloth', 4))!
+    const expected = await generateHighlightIdServer(
+      'the-ledger',
+      'green cloth',
+      7,
+      18
+    )
+    await expect(preparedId(first)).resolves.toBe(expected)
+    await expect(preparedId(second)).resolves.toBe(expected)
+  })
+
+  it('keeps an exclusive end and trims selected outer whitespace', () => {
+    expect(select(point('green', 5), point('cloth', 5))?.text).toBe('cloth')
+    expect(select(point('It was', 0), point('green', 0))?.text).toBe('It was')
+  })
+
+  it('keeps accented words and words split across inline nodes together', () => {
+    root.innerHTML = '<p>Try <em>cafe</em>́ and l’<b>été</b>.</p>'
+    expect(select(point('cafe', 1), point('cafe', 3))?.text).toBe('café')
+    expect(select(point('été', 1), point('été', 2))?.text).toBe('l’été')
+  })
+
+  it('falls back for cross-block, heading, caption and hard-break ranges', () => {
+    expect(select(point('boy', 1), point('bus', 1))).toBeNull()
+    expect(select(point('The start', 1), point('The start', 4))).toBeNull()
+    const caption = root.querySelector('figcaption')!.firstChild!
+    expect(
+      select({ node: caption, offset: 1 }, { node: caption, offset: 5 })
+    ).toBeNull()
+
+    root.innerHTML = '<p>One part<br>second part.</p>'
+    expect(select(point('part', 1), point('second', 3))).toBeNull()
+    expect(select(point('second', 1), point('second', 4))?.text).toBe('second')
+  })
+
+  it('applies the character bound again after expanding the words', () => {
+    root.innerHTML = `<p>${'a'.repeat(5_000)}.</p>`
+    expect(select(point('aaa', 1), point('aaa', 2))?.text).toHaveLength(5_000)
+    root.innerHTML = `<p>${'a'.repeat(5_001)}.</p>`
+    expect(select(point('aaa', 1), point('aaa', 2))).toBeNull()
+    expect(select(point('aaa', 0), point('aaa', 5_001))).toBeNull()
   })
 })
 

@@ -8,6 +8,7 @@ import { v } from 'convex/values'
 import { query, mutation } from './_generated/server'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { generateHighlightIdServer } from './lib/highlightHash'
+import { getPublishedArticle } from './lib/publishedArticle'
 import type { MutationCtx, QueryCtx } from './_generated/server'
 import type { Doc, Id } from './_generated/dataModel'
 import { enrichWithUser } from './lib/enrich'
@@ -200,10 +201,10 @@ export const getUserHighlights = query({
             .order('desc')
             .collect()
 
-    // Enrich with article data
+    // The saved passage keeps its snapshot even when the current article is private.
     const enrichedHighlights = await Promise.all(
       highlights.map(async (highlight) => {
-        const article = await ctx.db.get(highlight.articleId)
+        const article = await getPublishedArticle(ctx, highlight.articleId)
         return {
           ...highlight,
           article: article

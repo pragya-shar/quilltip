@@ -49,6 +49,7 @@ export function TipsStep({
   onGo,
   line = null,
   card = null,
+  permanentCopy = null,
 }: {
   articleId: string
   title: string
@@ -59,6 +60,7 @@ export function TipsStep({
   line?: string | null
   /** The line card, just published. */
   card?: ReactNode
+  permanentCopy?: string | null
 }) {
   const convex = useConvex()
   const id = articleId as Id<'articles'>
@@ -179,6 +181,11 @@ export function TipsStep({
         <Icon icon={DoneIcon} size={20} />
         Published
       </p>
+      {permanentCopy ? (
+        <p className="qt-write-publish__note" role="status">
+          {permanentCopy}
+        </p>
+      ) : null}
       {url ? (
         <>
           <p className="qt-write-publish__address">{shownAddress(url)}</p>

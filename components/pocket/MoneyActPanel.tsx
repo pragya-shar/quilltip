@@ -2,68 +2,71 @@
 
 import { useEffect, useRef, type ReactNode } from 'react'
 import { Button } from '@/system/components/Button'
-import { Icon } from '@/system/components/Icon'
 import { Spinner } from '@/system/components/Spinner'
-import { DoneIcon, FailIcon } from '@/system/icons'
 import { focusDestination } from '@/system/inputModality'
-import type { MoneyAct } from '@/lib/pocket/source'
 
-/**
- * The working part of a money sheet. With no act (the backend does not have
- * it yet), `unbuilt` says what will be possible and there is no button.
- * With one: its labelled button; once started, its status; then its result
- * or the reason it failed. Focus follows (system/README.md, rule 5): to the
- * status when it starts, to the result when it ends, read once by focus.
- */
+/** The action and the status it gives way to share one focus stop. */
 export function MoneyActPanel({
-  act,
-  unbuilt,
-  onDone,
+  action,
+  message,
+  announcement,
+  busy,
+  failed,
+  onAction,
+  children,
 }: {
-  act: MoneyAct | null
-  unbuilt: ReactNode
-  onDone: () => void
+  action: string | null
+  message: string
+  announcement?: string
+  busy: boolean
+  failed: boolean
+  onAction: () => void
+  children?: ReactNode
 }) {
-  const message = useRef<HTMLParagraphElement>(null)
-  const phase = act?.state.phase ?? 'none'
+  const replacement = useRef<HTMLDivElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
   useEffect(() => {
-    if (phase === 'working' || phase === 'done' || phase === 'failed')
-      focusDestination(message.current)
-  }, [phase])
-  if (!act) return <div className="qt-pocket__unbuilt">{unbuilt}</div>
-  const state = act.state
+    const target = button.current ?? replacement.current
+    if (document.activeElement?.closest('dialog button, dialog a')) return
+    focusDestination(target)
+  }, [action])
+
   return (
-    <div className="qt-pocket__act" data-phase={state.phase}>
-      {state.phase === 'idle' ? (
-        <Button variant="primary" size="l" block onClick={act.start}>
-          {act.label}
-        </Button>
-      ) : (
-        <p className="qt-pocket__act-message" ref={message} tabIndex={-1}>
-          {state.phase === 'working' ? (
-            <Spinner />
-          ) : (
-            <Icon
-              icon={state.phase === 'done' ? DoneIcon : FailIcon}
-              size={20}
-            />
-          )}
-          <span>
-            {state.phase === 'working'
-              ? state.status
-              : state.phase === 'done'
-                ? state.result
-                : state.reason}
-          </span>
+    <div className="qt-pocket__act" data-phase={failed ? 'failed' : undefined}>
+      {children}
+      <div
+        ref={replacement}
+        role={action ? undefined : 'group'}
+        tabIndex={action ? undefined : -1}
+        aria-label={action ? undefined : 'Withdrawal status'}
+        data-autofocus={action ? undefined : ''}
+      >
+        <p
+          role="status"
+          aria-label="Withdrawal update"
+          aria-live="polite"
+          aria-atomic="true"
+          className={children ? 'qt-visually-hidden' : 'qt-pocket__act-message'}
+        >
+          {busy ? <Spinner /> : null}
+          <span aria-hidden={announcement ? true : undefined}>{message}</span>
+          {announcement ? (
+            <span className="qt-visually-hidden">{announcement}</span>
+          ) : null}
         </p>
-      )}
-      {state.phase === 'done' ? (
-        <Button variant="secondary" block onClick={onDone}>
-          Done
-        </Button>
-      ) : state.phase === 'failed' ? (
-        <Button variant="secondary" block onClick={act.reset}>
-          Try again
+      </div>
+      {action ? (
+        <Button
+          ref={(node) => {
+            button.current = node
+          }}
+          data-autofocus=""
+          variant="primary"
+          size="l"
+          block
+          onClick={onAction}
+        >
+          {action}
         </Button>
       ) : null}
     </div>

@@ -187,15 +187,23 @@ lag alert.
 functions on the live deployment, outside a maintenance window. It replaces
 the dashboard for the daily reconciliation dry run.
 
-| Function                                   | Arguments                                                  | Used in                                                                 |
-| ------------------------------------------ | ---------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `chain/tabReconcile:run`                   | `{"reader":"G…"}`, or with the `"resume"` of its answer    | [Stale settlement reserves](#stale-settlement-reserves), step 2         |
-| `chain/config:getChainConfig`              | none                                                       | Cutover stages 1 and 3                                                  |
-| `earningsTotalsBackfill:progress`          | none                                                       | Cutover stage 5A and section 9                                          |
-| `articleImageHosts:countImageHosts`        | none                                                       | Cutover stage 1, step 4                                                 |
-| `auth:planEmailKeys`                       | exactly `{"paginationOpts":{"numItems":1-200,"cursor":…}}` | [Email lookup key step](#email-lookup-key-step) (its output is private) |
-| `userFieldLimits:countUserFieldsOverLimit` | none                                                       | Restore source-field counts before pausing                              |
-| `userFieldLimits:countUserCopiesOverLimit` | none                                                       | Restore copied-field counts before pausing                              |
+| Function                                      | Arguments                                                  | Used in                                                                 |
+| --------------------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `chain/tabReconcile:run`                      | `{"reader":"G…"}`, or with the `"resume"` of its answer    | [Stale settlement reserves](#stale-settlement-reserves), step 2         |
+| `chain/config:getChainConfig`                 | none                                                       | Cutover stages 1 and 3                                                  |
+| `earningsTotalsBackfill:progress`             | none                                                       | Cutover stage 5A and section 9                                          |
+| `articleImageHosts:countImageHosts`           | none                                                       | Cutover stage 1, step 4                                                 |
+| `unpublishedRows:countUnpublishedArticleRows` | none                                                       | Before and after a release                                              |
+| `auth:planEmailKeys`                          | exactly `{"paginationOpts":{"numItems":1-200,"cursor":…}}` | [Email lookup key step](#email-lookup-key-step) (its output is private) |
+| `userFieldLimits:countUserFieldsOverLimit`    | none                                                       | Restore source-field counts before pausing                              |
+| `userFieldLimits:countUserCopiesOverLimit`    | none                                                       | Restore copied-field counts before pausing                              |
+
+`unpublishedRows:countUnpublishedArticleRows` reports `rows` and `notPublished`
+for all highlights, public highlights that have not been removed, all
+collectibles, v1 collectibles with a recorded owner, and all article tips.
+`notPublished` includes rows whose article is missing. The audit returns only
+counts and stops if a page could not be read in full. A nonzero count shows
+how many rows refer to unavailable articles.
 
 Run the field audits before pausing, once the source backend has both
 actions and the revised copy-audit handler that counts verified email on

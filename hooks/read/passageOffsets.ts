@@ -31,7 +31,7 @@ export type Passage = {
   endContainerPath: string
 }
 
-function skipped(node: Node, root: Element): boolean {
+export function isSkippedText(node: Node, root: Element): boolean {
   const element =
     node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement
   const skip = element?.closest(SKIP_SELECTOR)
@@ -264,7 +264,7 @@ export function lineBlockOf(root: Element, node: Node): HTMLElement | null {
   // The nearest block holding text: a paragraph inside a list item is the
   // block; a heading or code block, wherever it sits, is no line.
   const block = element?.closest<HTMLElement>(TEXT_BLOCK_SELECTOR)
-  if (!block || !root.contains(block) || skipped(block, root)) return null
+  if (!block || !root.contains(block) || isSkippedText(block, root)) return null
   if (!block.matches(LINE_BLOCK_SELECTOR)) return null
   return block
 }
@@ -311,7 +311,7 @@ export function blockText(
       if (tag === 'BR' || tag === 'IMG') pendingGap = true
       continue
     }
-    if (skipped(node, root) || !(node as Text).length) continue
+    if (isSkippedText(node, root) || !(node as Text).length) continue
     if (!own(node)) continue
     if (pendingGap && text) gaps.push(text.length)
     pendingGap = false

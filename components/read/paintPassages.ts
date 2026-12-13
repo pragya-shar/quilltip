@@ -15,7 +15,6 @@ export type PaintedLines = {
 }
 
 const CHOSEN = 'qt-read-chosen'
-const KEPT = 'qt-read-kept'
 
 type HighlightRegistry = Map<string, unknown>
 type HighlightConstructor = new (...ranges: Range[]) => unknown
@@ -32,6 +31,23 @@ function registry(): {
   return css?.highlights && Highlight
     ? { highlights: css.highlights, Highlight }
     : null
+}
+
+/** Leave every text node in place while the browser owns a selection. */
+export function paintNativePassage(
+  body: HTMLElement,
+  line: PaintedSpan | null
+) {
+  body.dataset.nativeSelection = ''
+  const api = registry()
+  if (api && line) {
+    const range = rangeAt(body, line.startOffset, line.endOffset)
+    api.highlights.set(CHOSEN, new api.Highlight(range))
+  }
+  return () => {
+    api?.highlights.delete(CHOSEN)
+    delete body.dataset.nativeSelection
+  }
 }
 
 /**
@@ -113,39 +129,24 @@ function markTipped(nodes: readonly Text[]): HTMLElement[] {
 
 /**
  * Draws the chosen, kept and tipped lines and the keyboard cursor over the
- * server text, as the system's marks (`mark.qt-mark[data-state]`). While a
- * native selection is live, changing the text would disturb it, so the
- * chosen and kept lines then use custom highlights where the engine has
- * them, and nothing otherwise until the selection settles. Tipped lines are
- * drawn after acceptance, when the selection has been cleared. Returns the
- * cleanup.
+ * server text, as the system's marks (`mark.qt-mark[data-state]`). The line
+ * engine holds these nodes in place until a live selection has collapsed.
  */
 export function paintPassages(
   body: HTMLElement,
   lines: PaintedLines
 ): () => void {
-  const toRange = (span: PaintedSpan) =>
-    rangeAt(body, span.startOffset, span.endOffset)
-  const selection = window.getSelection()
-  const selecting =
-    selection !== null &&
-    !selection.isCollapsed &&
-    body.contains(selection.anchorNode)
-  // What is drawn as marks now: tipped lines always; while a selection is
-  // live, nothing else (the chosen and kept lines are highlights then).
   const marked: { span: PaintedSpan; make: 'tipped' | (() => HTMLElement) }[] =
     lines.tipped.map((span) => ({ span, make: 'tipped' as const }))
-  if (!selecting) {
-    for (const span of lines.kept)
-      marked.push({ span, make: passageMark('kept') })
-    if (lines.chosen)
-      marked.push({ span: lines.chosen, make: passageMark('chosen') })
-    if (lines.cursor)
-      marked.push({
-        span: lines.cursor,
-        make: () => element('mark', 'qt-read__cursor'),
-      })
-  }
+  for (const span of lines.kept)
+    marked.push({ span, make: passageMark('kept') })
+  if (lines.chosen)
+    marked.push({ span: lines.chosen, make: passageMark('chosen') })
+  if (lines.cursor)
+    marked.push({
+      span: lines.cursor,
+      make: () => element('mark', 'qt-read__cursor'),
+    })
   // One split at every edge, one read of the text, then the marks: the
   // paint costs one walk of the body, whatever the number of lines.
   splitTextAt(
@@ -164,18 +165,5 @@ export function paintPassages(
         : wrapNodes(nodes[i]!, make))
     )
   })
-  const api = registry()
-  if (selecting) {
-    if (api) {
-      api.highlights.set(KEPT, new api.Highlight(...lines.kept.map(toRange)))
-      if (lines.chosen)
-        api.highlights.set(CHOSEN, new api.Highlight(toRange(lines.chosen)))
-    }
-    return () => {
-      api?.highlights.delete(CHOSEN)
-      api?.highlights.delete(KEPT)
-      unwrap(added.reverse())
-    }
-  }
   return () => unwrap(added.reverse())
 }

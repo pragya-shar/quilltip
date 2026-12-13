@@ -233,12 +233,14 @@ describe('the grant, when its answer is late', () => {
     })
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
     const live = m.liveServices()
-    const first = live.grantGift({ devicePublicKey: KEY })
+    const first = live.grantGift({ extractable: false, devicePublicKey: KEY })
     // The account's stage reaches the page later than the deploy.
     await new Promise((r) => setTimeout(r, 0))
     c.setStage('ready')
     expect(await first).toEqual({ ok: 'pending' })
-    expect(await live.grantGift({ devicePublicKey: KEY })).toEqual({ ok: true })
+    expect(
+      await live.grantGift({ extractable: false, devicePublicKey: KEY })
+    ).toEqual({ ok: true })
     expect({
       keys: c.convex.action.mock.calls.map(
         (call) =>
@@ -273,16 +275,18 @@ describe('the grant, when its answer is late', () => {
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
     const live = m.liveServices()
     // Thrown as no answer: the flow counts it as pending and asks again.
-    await expect(live.grantGift({ devicePublicKey: KEY })).rejects.toThrow(
-      'fetch failed'
-    )
+    await expect(
+      live.grantGift({ extractable: false, devicePublicKey: KEY })
+    ).rejects.toThrow('fetch failed')
     // The grant may still land: its setup is kept, its note stays.
     expect({
       left: reservation.left,
       notSent: reservation.notSent,
       ended: reservation.ended,
     }).toEqual({ left: 0, notSent: 0, ended: 0 })
-    expect(await live.grantGift({ devicePublicKey: KEY })).toEqual({ ok: true })
+    expect(
+      await live.grantGift({ extractable: false, devicePublicKey: KEY })
+    ).toEqual({ ok: true })
     expect(reservation.opened).toBe(1)
   })
 
@@ -306,7 +310,9 @@ describe('the grant, when its answer is late', () => {
         },
       })
       m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
-      seen[code] = await m.liveServices().grantGift({ devicePublicKey: KEY })
+      seen[code] = await m
+        .liveServices()
+        .grantGift({ extractable: false, devicePublicKey: KEY })
     }
     expect(seen).toEqual({
       PRACTICE_EMPTY: { ok: false, reason: 'empty' },
@@ -345,7 +351,9 @@ describe('the grant, when its answer is late', () => {
       })
       m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
       seen[code] = {
-        answer: await m.liveServices().grantGift({ devicePublicKey: KEY }),
+        answer: await m
+          .liveServices()
+          .grantGift({ extractable: false, devicePublicKey: KEY }),
         asked: c.convex.action.mock.calls.length,
       }
     }
@@ -372,7 +380,9 @@ describe('the grant, when its answer is late', () => {
     c.setStage('ready')
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
     vi.useFakeTimers()
-    const answer = m.liveServices().grantGift({ devicePublicKey: KEY })
+    const answer = m
+      .liveServices()
+      .grantGift({ extractable: false, devicePublicKey: KEY })
     // No timer is waited on: no stage change can come.
     await vi.advanceTimersByTimeAsync(0)
     expect(await answer).toEqual({ ok: 'pending' })
@@ -406,6 +416,26 @@ describe('the grant, when its answer is late', () => {
     )
   })
 
+  it.each(['first gift', 'existing gift key'] as const)(
+    'preserves the protected-key refusal for the %s',
+    async (step) => {
+      const m = await load()
+      const c = convexWith({
+        grantFirst: async () => {
+          throw refusal('TAB_KEY_UNPROTECTED')
+        },
+      })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      const live = m.liveServices()
+      const result =
+        step === 'first gift'
+          ? await live.grantGift({ extractable: false, devicePublicKey: KEY })
+          : await live.registerGiftKey()
+      expect(result).toEqual({ ok: false, reason: 'key-unprotected' })
+      expect(c.convex.action).toHaveBeenCalledTimes(1)
+    }
+  )
+
   it('not signed in while an earlier request may land is not known, never a refusal', async () => {
     const m = await load()
     const c = convexWith({
@@ -416,7 +446,7 @@ describe('the grant, when its answer is late', () => {
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
     const live = m.liveServices()
     await expect(
-      live.grantGift({ devicePublicKey: KEY })
+      live.grantGift({ extractable: false, devicePublicKey: KEY })
     ).rejects.toMatchObject({ data: { code: 'NOT_SIGNED_IN' } })
     // A key request sent with the reader's own token that the server does
     // not take: the token is read afresh at the next try, within the ask.
@@ -432,7 +462,9 @@ describe('the grant, when its answer is late', () => {
       },
     })
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
-    const answer = m.liveServices().grantGift({ devicePublicKey: KEY })
+    const answer = m
+      .liveServices()
+      .grantGift({ extractable: false, devicePublicKey: KEY })
     await new Promise((r) => setTimeout(r, 0))
     c.setStage('ready')
     expect(await answer).toEqual({ ok: 'pending' })
@@ -444,7 +476,11 @@ describe('the grant, when its answer is late', () => {
     reservation.refuseNext = 'in-progress'
     const c = convexWith({ grantFirst: async () => ({ txHash: 't' }) })
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
-    expect(await m.liveServices().grantGift({ devicePublicKey: KEY })).toEqual({
+    expect(
+      await m
+        .liveServices()
+        .grantGift({ extractable: false, devicePublicKey: KEY })
+    ).toEqual({
       ok: 'pending',
     })
     expect(c.convex.action).not.toHaveBeenCalled()
@@ -455,7 +491,11 @@ describe('the grant, when its answer is late', () => {
     reservation.sendAnswer = 'sent-elsewhere'
     const c = convexWith({ grantFirst: async () => ({ txHash: 't' }) })
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
-    expect(await m.liveServices().grantGift({ devicePublicKey: KEY })).toEqual({
+    expect(
+      await m
+        .liveServices()
+        .grantGift({ extractable: false, devicePublicKey: KEY })
+    ).toEqual({
       ok: 'pending',
     })
     expect({
@@ -476,11 +516,15 @@ describe('the grant, when its answer is late', () => {
     })
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
     const live = m.liveServices()
-    await expect(live.grantGift({ devicePublicKey: KEY })).rejects.toThrow()
+    await expect(
+      live.grantGift({ extractable: false, devicePublicKey: KEY })
+    ).rejects.toThrow()
     // Its deadline passed (or its lock was lost).
     reservation.controller.abort()
     reservation.controller = new AbortController()
-    expect(await live.grantGift({ devicePublicKey: KEY })).toEqual({ ok: true })
+    expect(
+      await live.grantGift({ extractable: false, devicePublicKey: KEY })
+    ).toEqual({ ok: true })
     expect(reservation.opened).toBe(2)
   })
 
@@ -490,7 +534,7 @@ describe('the grant, when its answer is late', () => {
     const c = convexWith({ grantFirst: async () => ({ txHash: 't' }) })
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
     await expect(
-      m.liveServices().grantGift({ devicePublicKey: KEY })
+      m.liveServices().grantGift({ extractable: false, devicePublicKey: KEY })
     ).rejects.toMatchObject({ kind: 'failed' })
     expect(c.convex.action).not.toHaveBeenCalled()
   })
@@ -1083,7 +1127,11 @@ describe('the signed-in account, on every load', () => {
         posted.mockClear()
         await m
           .liveServices()
-          .grantGift({ devicePublicKey: KEY, reader: 'user-a' })
+          .grantGift({
+            extractable: false,
+            devicePublicKey: KEY,
+            reader: 'user-a',
+          })
           .catch(() => null)
         return posted.mock.calls.map(
           (call) =>

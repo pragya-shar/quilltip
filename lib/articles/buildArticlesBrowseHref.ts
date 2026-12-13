@@ -1,9 +1,8 @@
 import {
   DEFAULT_BROWSE_SORT,
-  DEFAULT_BROWSE_VIEW,
+  BROWSE_SORTS,
   type BrowseSort,
   type ReadingRoomCategory,
-  type BrowseView,
 } from './browseDiscovery'
 
 export const ARTICLES_BROWSE_QUERY_KEYS = [
@@ -13,7 +12,6 @@ export const ARTICLES_BROWSE_QUERY_KEYS = [
   'page',
   'search',
   'author',
-  'view',
   'sort',
 ] as const
 
@@ -25,7 +23,12 @@ export function pickArticlesBrowseParams(
   const picked = new URLSearchParams()
   for (const key of ARTICLES_BROWSE_QUERY_KEYS) {
     const value = searchParams.get(key)
-    if (value) picked.set(key, value)
+    if (
+      value &&
+      (key !== 'sort' || BROWSE_SORTS.some((sort) => sort === value))
+    ) {
+      picked.set(key, value)
+    }
   }
   return picked
 }
@@ -37,7 +40,6 @@ export function buildArticlesBrowseHref(options: {
   page?: number
   search?: string
   author?: string
-  view?: BrowseView | ''
   sort?: BrowseSort | ''
   sourceParams?: URLSearchParams | null
 }): string {
@@ -71,14 +73,6 @@ export function buildArticlesBrowseHref(options: {
     const trimmed = options.author.trim()
     if (trimmed) params.set('author', trimmed)
     else params.delete('author')
-  }
-
-  if (options.view !== undefined) {
-    if (options.view && options.view !== DEFAULT_BROWSE_VIEW) {
-      params.set('view', options.view)
-    } else {
-      params.delete('view')
-    }
   }
 
   if (options.sort !== undefined) {

@@ -521,6 +521,16 @@ describe('the server’s refusals in the reader’s words', () => {
     })
   })
 
+  it('explains when quick-tip setup refuses the key', () => {
+    const error = Object.assign(new Error('setup refused'), {
+      data: { code: 'TAB_KEY_UNPROTECTED' },
+    })
+    expect(asStep(error).failure).toEqual({
+      kind: 'refused',
+      message: 'Quick tips need a protected key. This key wasn’t accepted.',
+    })
+  })
+
   it('uses none of the words readers never see', () => {
     for (const code of [...ADD_MONEY_REFUSAL_CODES, 'SOMETHING_NEW'])
       expect(refusalWords(code)).not.toMatch(/\b(tab|ledger|contract)\b/i)

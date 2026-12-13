@@ -540,13 +540,186 @@ test('a drag across a paragraph selects and never pays', async ({ page }) => {
   await page.mouse.down()
   await page.mouse.move(to.x, to.y, { steps: 12 })
   await page.mouse.up()
-  // The selection snaps to whole sentences and chooses them, for free.
+  // The dock can tip the selected words once the drag settles.
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
   expect(
     await page.evaluate(() => window.getSelection()?.toString())
   ).toContain('pesos')
   await page.waitForTimeout(500)
   expect((await server(page)).requests).toBe(0)
+})
+
+async function selectText(
+  page: Page,
+  from: string,
+  to: string,
+  action?: 'press' | 'dismiss-and-press'
+) {
+  await page.locator('#read-body').evaluate(
+    (body, { from, to, action }) => {
+      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+      let start: Text | undefined
+      for (
+        let node = walker.nextNode() as Text | null;
+        node;
+        node = walker.nextNode() as Text | null
+      ) {
+        if (!start && node.data.includes(from)) start = node
+        if (!start || !node.data.includes(to)) continue
+        const selection = window.getSelection()!
+        selection.setBaseAndExtent(
+          node,
+          node.data.indexOf(to) + to.length,
+          start,
+          start.data.indexOf(from)
+        )
+        // An assistive-technology activation can arrive in the same task,
+        // before the dock has committed the new selection.
+        if (action === 'dismiss-and-press') selection.removeAllRanges()
+        if (action)
+          document
+            .querySelector<HTMLButtonElement>('.qt-read__dock .qt-tip__button')!
+            .click()
+        return
+      }
+      throw new Error(`Selection text missing: ${from}–${to}`)
+    },
+    { from, to, action }
+  )
+}
+
+test('selected words tip the same passage on two deliberate presses', async ({
+  page,
+}) => {
+  await open(page)
+  await expect(page.locator('#read-body')).toHaveAttribute(
+    'aria-describedby',
+    'read-keys'
+  )
+  await pointAt(page, 'green cloth')
+  await headerAtRest(page)
+  const top = await page.evaluate(() => window.scrollY)
+  await selectText(page, 'reen', 'clo', 'press')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(
+    'reen clo'
+  )
+  expect(await page.evaluate(() => window.scrollY)).toBe(top)
+  expect((await server(page)).requests).toBe(0)
+  await press(page, tipButton(page))
+  await expect.poll(async () => (await server(page)).requests).toBe(1)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+
+  await selectText(page, 'een', 'cloth')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await press(page, tipButton(page))
+  await expect.poll(async () => (await server(page)).accepted.length).toBe(2)
+  const targets = (await server(page)).accepted.map((entry) => entry.target)
+  const start = LINES.opening.length + ' It was a '.length
+  expect(targets).toEqual(
+    Array(2).fill({
+      kind: 'passage',
+      articleId: ARTICLE._id,
+      passage: {
+        text: 'green cloth',
+        startOffset: start,
+        endOffset: start + 'green cloth'.length,
+      },
+    })
+  )
+})
+
+test('a cross-block selection releases the earlier line and keeps the native selection', async ({
+  page,
+}) => {
+  await open(page)
+  await tapLine(page, 'green cloth')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await selectText(page, 'cracked spine', 'Two pesos')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(chosenTick(page)).toHaveCount(0)
+  expect(
+    await page.evaluate(() => window.getSelection()?.toString())
+  ).toContain('Two pesos')
+  expect((await server(page)).requests).toBe(0)
+})
+
+test('dismissing a cross-block range before it settles leaves the article as the tip target', async ({
+  page,
+}) => {
+  await open(page)
+  await selectText(page, 'reen', 'clo')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+
+  await selectText(page, 'cracked spine', 'Two pesos', 'dismiss-and-press')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  expect((await server(page)).requests).toBe(0)
+  await press(page, tipButton(page))
+  await expect.poll(async () => (await server(page)).accepted.length).toBe(1)
+  expect((await server(page)).accepted[0]?.target).toEqual({
+    kind: 'article',
+    articleId: ARTICLE._id,
+  })
+})
+
+test('a matching selected words tip survives a held dock press while its range disappears', async ({
+  page,
+}) => {
+  await open(page)
+  await selectText(page, 'reen', 'clo')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  const button = (await tipButton(page).boundingBox())!
+  await page.mouse.move(
+    button.x + button.width / 2,
+    button.y + button.height / 2
+  )
+
+  // Changing the handles within the same words queues a selection settle.
+  await selectText(page, 'een', 'cloth')
+  await page.evaluate(() => {
+    window.addEventListener(
+      'pointerdown',
+      () => getSelection()!.removeAllRanges(),
+      { once: true }
+    )
+  })
+  await page.mouse.down()
+  await page.waitForTimeout(250)
+  await page.mouse.up()
+  await expect.poll(async () => (await server(page)).accepted.length).toBe(1)
+  expect((await server(page)).accepted[0]?.target.passage?.text).toBe(
+    'green cloth'
+  )
+})
+
+test('a dock press is discarded if the selected words change before it ends', async ({
+  page,
+}) => {
+  await open(page)
+  await selectText(page, 'reen', 'clo')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  const button = (await tipButton(page).boundingBox())!
+  await page.mouse.move(
+    button.x + button.width / 2,
+    button.y + button.height / 2
+  )
+  await page.mouse.down()
+  await selectText(page, 'cracked', 'spine')
+  await page.waitForTimeout(250)
+  await page.mouse.up()
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  expect((await server(page)).requests).toBe(0)
+  await selectText(page, 'cracked', 'spine')
+  await expect(
+    page
+      .locator('[aria-live="polite"]')
+      .getByText('cracked spine', { exact: true })
+  ).toHaveCount(1)
+  await press(page, tipButton(page))
+  await expect.poll(async () => (await server(page)).accepted.length).toBe(1)
+  expect((await server(page)).accepted[0]?.target.passage?.text).toBe(
+    'cracked spine'
+  )
 })
 
 test('a finger drag across the text scrolls and never pays', async ({
@@ -4502,4 +4675,69 @@ test('a tip pressed before the scripts for another amount is not sent and the ba
     timeout: 8000,
   })
   expect((await server(page)).accepted).toHaveLength(0)
+})
+
+test('only the writer sees amount-ranked passages and can change time ranges', async ({
+  page,
+}) => {
+  await open(page)
+  const section = page.getByRole('region', { name: 'Passage tips' })
+  await expect(page.locator('#read-body')).toHaveAttribute(
+    'aria-describedby',
+    'read-keys'
+  )
+  await expect(section).toHaveCount(0)
+  await open(page, '&pay=signed-out&acct=writer')
+  await expect(page.locator('#read-body')).toHaveAttribute(
+    'aria-describedby',
+    'read-keys'
+  )
+  await expect(section).toHaveCount(0)
+
+  await open(page, '&acct=writer')
+  await expect(section).toBeVisible()
+  const list = section.getByRole('list', { name: 'Top tipped passages' })
+  const rows = list.getByRole('listitem')
+  await expect(rows).toHaveCount(2)
+  await expect(rows.nth(0)).toContainText('green cloth')
+  await expect(rows.nth(0)).toContainText('2 tips')
+  await expect(rows.nth(0)).toContainText('2 dollars 50')
+  await expect(rows.nth(1)).toContainText('1 tip')
+  const widths = await list
+    .locator('.qt-passage-heat__track span')
+    .evaluateAll((bars) => bars.map((bar) => (bar as HTMLElement).style.width))
+  expect(widths).toEqual(['100%', '30%'])
+
+  const month = section.getByRole('button', { name: '30 days' })
+  await month.focus()
+  await page.keyboard.press('Enter')
+  await expect(month).toBeFocused()
+  await expect(month).toHaveAttribute('aria-pressed', 'true')
+  await expect(rows).toHaveCount(1)
+
+  await section.getByRole('button', { name: '7 days' }).click()
+  await expect(section).toContainText('No passage tips in this period.')
+  await expect(list).toHaveCount(0)
+})
+
+test('incomplete passage stats use lower bounds for counts and amounts', async ({
+  page,
+}) => {
+  await open(page, '&acct=writer&heat=partial')
+  const section = page.getByRole('region', { name: 'Passage tips' })
+  await expect(section).toContainText('At least 2,000')
+  await expect(section).toContainText('At least 1,681')
+  await expect(section).toContainText('At least $1,383.25')
+  await expect(section).toContainText('At least 1,124 tips')
+})
+
+test('a passage time range refreshes as the hour changes', async ({ page }) => {
+  const now = new Date('2026-01-17T12:59:30Z')
+  await page.clock.install({ time: now })
+  await open(page, '&acct=writer&heat=rolling')
+  const section = page.getByRole('region', { name: 'Passage tips' })
+  await section.getByRole('button', { name: '7 days' }).click()
+  await expect(section.getByRole('listitem')).toHaveCount(1)
+  await page.clock.fastForward(60_000)
+  await expect(section).toContainText('No passage tips in this period.')
 })

@@ -20,8 +20,17 @@ vi.mock('@/hooks/read/payments', () => ({
 }))
 vi.mock('@/lib/payments/target', () => ({ targetKey: () => 'k' }))
 // The account kind is read from the profile: no backend here.
-vi.mock('@/hooks/profile/usePasskeyAccount', () => ({
-  usePasskeyAccount: () => state.passkey,
+vi.mock('@/hooks/profile/useProfile', () => ({
+  useProfile: () => {
+    if (state.passkey === null) return { status: 'loading' }
+    const saved = { username: 'reader', name: 'Reader', bio: '', avatar: null }
+    return {
+      status: 'ready',
+      saved,
+      profile: saved,
+      passkeyAccount: state.passkey,
+    }
+  },
 }))
 vi.mock('@/lib/stellar/v2/tab/session-key', () => ({
   supportsWebCryptoEd25519: () => state.engine(),

@@ -552,6 +552,12 @@ export const tabTables = {
     .index('by_parked_retry', ['parked.retryAt'])
     .index('by_parked_since', ['parked.since'])
     .index('by_writer', ['writerAddress'])
+    .index('by_writer_chain', [
+      'writerAddress',
+      'chainEpoch',
+      'tabContractId',
+      'authorId',
+    ])
     .index('by_due', ['unsettled', 'oldestUnsettledAt'])
     .index('by_queue_settle_by', ['settleQueue', 'settleBy'])
     .index('by_queue_age', ['settleQueue', 'oldestUnsettledAt'])
@@ -613,7 +619,9 @@ export const tabTables = {
     createdAt: v.number(),
   })
     .index('by_epoch_event', ['chainEpoch', 'eventId'])
-    .index('by_user_token', ['userId', 'token']),
+    .index('by_user_token', ['userId', 'token'])
+    .index('by_epoch_tx', ['chainEpoch', 'txHash'])
+    .index('by_epoch_recipient_ledger', ['chainEpoch', 'recipient', 'ledger']),
 
   /** Corrections of `collectedBaseUnits` from the `tabClaims` records. */
   tabClaimCorrections: defineTable({

@@ -4,9 +4,7 @@
  * account refusing is the exception. Mirrors `write.publish`: a real
  * title, a body with words, a writer with a name and a link; and a rule of
  * this screen: the reader must be able to show the document exactly as it
- * is. Tips never hold publishing back: they are turned on after it. Publishing
- * here never makes a permanent copy (`write.publish` with `permanentCopy`
- * false).
+ * is. Tips never hold publishing back: they are turned on after it.
  */
 import type { JSONContent } from '@tiptap/core'
 import {
