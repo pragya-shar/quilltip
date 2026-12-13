@@ -379,7 +379,13 @@ beforeAll(async () => {
   expect(wasmDir, 'QUILLTIP_WASM_DIR').not.toBe('')
   expect(out, 'QUILLTIP_INTEGRATION_OUT').not.toBe('')
   await h.assertLocalNetwork()
-  expect(await archivalSettings(net)).toMatchObject({ minPersistentTtl: 120 })
+  // Quickstart answers as healthy before it has applied its limits.
+  await expect
+    .poll(async () => (await archivalSettings(net)).minPersistentTtl, {
+      timeout: 120_000,
+      interval: 1_000,
+    })
+    .toBe(120)
   ;[deployer, admin, upgrader, pauser, author, tipper] = (await h.accounts(
     6
   )) as [Keypair, Keypair, Keypair, Keypair, Keypair, Keypair]
