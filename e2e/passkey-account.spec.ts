@@ -573,7 +573,7 @@ test.describe('a writer publishes with a passkey, with real sign-up', () => {
     await primary.click()
     await expect(
       sheet.getByText(
-        'No passkey was made. Nothing was published. Your draft is still here.'
+        'No account was made. Nothing was published. Your draft is still here.'
       )
     ).toBeVisible()
     await expect(sheet.getByLabel('Name')).toHaveValue('Ines Duarte')

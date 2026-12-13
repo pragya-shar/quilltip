@@ -845,6 +845,19 @@ describe('the outcome of a finish', () => {
     expect(flow.state()).toEqual({ step: 'unresolved' })
   })
 
+  for (const name of ['AbortError', 'NotAllowedError']) {
+    it(`a finish that fails with ${name} after the send is unknown, never cancelled`, async () => {
+      const flow = await toCreate()
+      server.add = () => {
+        throw Object.assign(new Error(name), { name })
+      }
+      expect(flow.create()).toBe(true)
+      await settle()
+      expect(flow.state()).toEqual({ step: 'unresolved' })
+      expect(count('passkeys:addPasskey')).toBe(1)
+    })
+  }
+
   it('no timer turns unknown into no, and nothing is fetched by itself', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const flow = makeFlow()
