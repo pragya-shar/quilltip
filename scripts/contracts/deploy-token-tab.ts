@@ -264,17 +264,26 @@ const realDeps: TokenTabDeps = {
   restrictKeyFiles,
 }
 
-function isLive(
+/**
+ * Whether the balance contract is deployed. Only the network's own "Contract
+ * not found" answer for this address means it is not; any other failed read
+ * (an RPC fault, a timeout, an unreadable answer) refuses.
+ */
+export function isLive(
   ctx: CliContext,
   contractId: string,
   source: string,
-  deps: TokenTabDeps
+  deps: Pick<TokenTabDeps, 'view'>
 ): boolean {
   try {
     deps.view(ctx, contractId, source, 'schema_version')
     return true
-  } catch {
-    return false
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (message.includes(`Contract not found: ${contractId}`)) return false
+    throw new Error(
+      `Could not tell whether the balance contract ${contractId} is deployed: ${message.trim()}. Nothing was deployed.`
+    )
   }
 }
 

@@ -383,11 +383,18 @@ describe('the command', () => {
 
   type Step = { step: string; configDir?: string; source?: string }
 
+  /** The CLI's failure when the network holds no contract at the address. */
+  const notFound = (id: string) =>
+    new Error(
+      `stellar contract invoke failed:\n❌ error: Contract not found: ${id}`
+    )
+
   /** Runs the command with every network and key step replaced by a recorder. */
   async function runWith(
     read: LiveTabCode,
     extra: string[] = [],
-    signer = KEYS.deployer
+    signer = KEYS.deployer,
+    deployedRead: Error = notFound(NEW_TAB)
   ) {
     const keys = mkdtempSync(join(tmpdir(), 'token-tab-'))
     dirs.push(keys)
@@ -403,7 +410,7 @@ describe('the command', () => {
         steps.push({ step: `view ${fn}`, configDir: ctx.configDir, source })
         if (id === usdc.sac)
           return fn === 'decimals' ? 7 : `USDC:${usdc.issuer}`
-        throw new Error('not deployed')
+        throw deployedRead
       }) as TokenTabDeps['view'],
       cli: ((ctx: CliContext, args: string[]) => {
         const at = args.indexOf('--source')
@@ -512,6 +519,40 @@ describe('the command', () => {
       const { steps, outcome } = await runWith(read, ['--submit'])
       expect(outcome).toMatch(/Nothing was deployed\.$/)
       expect(steps).toEqual([{ step: `read ${FIRST_TAB}` }])
+    }
+  })
+
+  it('reads "Contract not found" for the address as not deployed', async () => {
+    const { steps, outcome } = await runWith(live())
+    expect(outcome).toBe('done')
+    expect(steps.at(-1)!.step).toBe('view schema_version')
+  })
+
+  it('refuses when the deployed read fails for any other reason, with or without --submit', async () => {
+    for (const failure of [
+      new Error('stellar contract invoke failed:\n❌ error: request timed out'),
+      new Error(
+        'stellar contract invoke failed:\n❌ error: 503 Service Unavailable'
+      ),
+      new SyntaxError('Unexpected token < in JSON at position 0'),
+      notFound(FIRST_TAB),
+    ]) {
+      for (const extra of [[], ['--submit']]) {
+        const { steps, outcome, usesKeys } = await runWith(
+          live(),
+          extra,
+          KEYS.deployer,
+          failure
+        )
+        expect(outcome).toBe(
+          `Could not tell whether the balance contract ${NEW_TAB} is deployed: ${failure.message}. Nothing was deployed.`
+        )
+        expect(steps.at(-1)!.step).toBe('view schema_version')
+        expect(steps.filter(usesKeys)).toEqual([])
+        expect(
+          steps.some((s) => /^(submit|key address|restrict)/.test(s.step))
+        ).toBe(false)
+      }
     }
   })
 
