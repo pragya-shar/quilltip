@@ -305,7 +305,7 @@ async function run(
       // A key holds its type, then the contract's address or the code's hash.
       const asked = Buffer.from(params.keys![0]!, 'base64')
       const at = [FIRST_TAB, NEW_TAB].findIndex((id) =>
-        asked.includes(StrKey.decodeContract(id))
+        asked.includes(Buffer.from(StrKey.decodeContract(id)))
       )
       call = `${method} ${['live tab', 'tab'][at] ?? 'code'}`
       const entry = at === -1 ? codeEntryXdr(CODE) : instances[at]!
