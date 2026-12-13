@@ -58,8 +58,18 @@ import {
 import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 
-import { isLocalUrl } from '../../convex/lib/networkGuard'
+import {
+  LIVE_BACKEND_APPROVAL_ENV,
+  LIVE_WINDOW_APPROVAL_ENV,
+  NETWORK_GUARD_OPT_IN_ENV,
+  isLocalUrl,
+} from '../../convex/lib/networkGuard'
 import { activeTokens, registryFor, tokenById } from '../../lib/tokens/registry'
+import {
+  NetworkGuardError,
+  SCRIPT_PASSPHRASE_VARIABLES,
+  SCRIPT_RPC_URL_VARIABLES,
+} from '../lib/network-guard'
 import {
   CONTRACT_ROLES,
   ROLE_SYMBOLS,
@@ -171,6 +181,77 @@ export function parseArgs(argv: string[]): TokenTabOptions {
     keysDir,
     submit: send,
     stateFile: values.get('state-file'),
+  }
+}
+
+type EnvLike = Record<string, string | undefined>
+
+const NETWORK_SETTINGS = ['NEXT_PUBLIC_STELLAR_NETWORK', 'STELLAR_NETWORK']
+const URL_SETTINGS = [
+  ...SCRIPT_RPC_URL_VARIABLES,
+  'NEXT_PUBLIC_HORIZON_URL',
+  'HORIZON_URL',
+]
+/** The settings each refusal of the network guard is about. */
+const SETTINGS_OF: Record<string, readonly string[]> = {
+  MISSING_OPT_IN: [NETWORK_GUARD_OPT_IN_ENV],
+  OPT_IN_MISMATCH: [NETWORK_GUARD_OPT_IN_ENV],
+  MISSING_NETWORK: NETWORK_SETTINGS,
+  CONFLICTING_NETWORK: NETWORK_SETTINGS,
+  NOT_TESTNET: NETWORK_SETTINGS,
+  CONFLICTING_PASSPHRASE: SCRIPT_PASSPHRASE_VARIABLES,
+  MAINNET_PASSPHRASE: SCRIPT_PASSPHRASE_VARIABLES,
+  UNKNOWN_PASSPHRASE: SCRIPT_PASSPHRASE_VARIABLES,
+  INVALID_URL: URL_SETTINGS,
+  MAINNET_URL: URL_SETTINGS,
+  LOCAL_REMOTE_URL: URL_SETTINGS,
+  UNTRUSTED_URL: URL_SETTINGS,
+  CONFLICTING_URL: URL_SETTINGS,
+  CONVEX_KEY_FOR_STELLAR_ONLY: ['CONVEX_DEPLOY_KEY', 'CONVEX_DEPLOYMENT_TOKEN'],
+  APPROVAL_NOT_FOR_DEPLOY: [LIVE_BACKEND_APPROVAL_ENV],
+  LIVE_WINDOW_NOT_FOR_TOOL: [LIVE_WINDOW_APPROVAL_ENV],
+}
+
+function guardCodes(error: unknown): string[] {
+  // The guard's only other refusal: two RPC URL settings that differ.
+  return error instanceof NetworkGuardError ? error.codes : ['CONFLICTING_URL']
+}
+
+/** The settings at fault for one refusal: by name, never by value. */
+function settingsAtFault(code: string, env: EnvLike): string[] {
+  const names = SETTINGS_OF[code] ?? []
+  const set = names.filter((name) => env[name]?.trim())
+  if (set.length === 0) return names.slice(0, 1)
+  // Of several, those the guard refuses with the others unset.
+  const alone = set.filter((name) => {
+    const others = set.filter((other) => other !== name)
+    try {
+      resolveDeployNetwork({
+        ...env,
+        ...Object.fromEntries(others.map((other) => [other, undefined])),
+      })
+      return false
+    } catch (error) {
+      return guardCodes(error).includes(code)
+    }
+  })
+  return alone.length > 0 ? alone : set
+}
+
+/**
+ * The guarded network. The guard's own message can quote a setting, so a
+ * refusal is reported by the code and the setting's name only.
+ */
+function guardedNetwork(env: EnvLike): DeployNetwork {
+  try {
+    return resolveDeployNetwork(env)
+  } catch (error) {
+    const faults = [...new Set(guardCodes(error))].map(
+      (code) => `  ${code}: ${settingsAtFault(code, env).join(', ')}`
+    )
+    throw new Error(
+      `The network guard refused these settings (values are not shown). Nothing was deployed.\n${faults.join('\n')}`
+    )
   }
 }
 
@@ -429,7 +510,7 @@ export async function main(
   const { view, cli, submit } = deps
   const options = parseArgs(argv)
   // The guard runs before anything else, including any key read.
-  const net = resolveDeployNetwork(env)
+  const net = guardedNetwork(env)
   const loopback = isLocalUrl(net.rpcUrl)
   if (options.submit && loopback) {
     throw new Error(
@@ -473,6 +554,10 @@ export async function main(
   const readCtx: CliContext = { net, configDir: readDir, env }
   try {
     await run()
+  } catch (error) {
+    // Errors of the RPC client and the CLI can quote the RPC URL setting.
+    const message = error instanceof Error ? error.message : String(error)
+    throw new Error(message.replaceAll(net.rpcUrl, new URL(net.rpcUrl).host))
   } finally {
     rmSync(readDir, { recursive: true, force: true })
   }
@@ -543,7 +628,7 @@ export async function main(
       const signer = deps.keyAddress(ctx, deployer)
       if (signer !== source) {
         throw new Error(
-          `The identity ${deployer} is ${signer}, not the recorded deployer ${source}. Nothing was deployed.`
+          `The identity ${deployer} is ${StrKey.isValidEd25519PublicKey(signer) ? signer : 'not a public address'}, not the recorded deployer ${source}. Nothing was deployed.`
         )
       }
       const result = await submit(ctx, [

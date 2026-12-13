@@ -188,6 +188,35 @@ describe('the plan', () => {
     )
   })
 
+  it('refuses a role or treasury value that is not a public address, and never prints it', () => {
+    for (const name of [
+      'admin',
+      'pauser',
+      'upgrader',
+      'settler',
+      'treasury',
+      'acceptor',
+    ]) {
+      for (const value of [
+        'MARKER',
+        `${KEYS.admin} MARKER`,
+        NEW_TAB,
+        '',
+        undefined,
+      ]) {
+        let message = ''
+        try {
+          planOf(deployed({ keys: { ...KEYS, [name]: value as string } }))
+        } catch (error) {
+          message = (error as Error).message
+        }
+        expect(message, `${name} ${value}`).toBe(
+          `The record of set v3 holds no public address for ${name}. Nothing was deployed.`
+        )
+      }
+    }
+  })
+
   it('refuses a set that is not fully deployed, or another network', () => {
     for (const missing of [
       { keys: undefined },
@@ -526,6 +555,7 @@ describe('the command', () => {
       computedId = NEW_TAB,
       state = deployed(),
       rpcUrl = env.NEXT_PUBLIC_SOROBAN_RPC_URL,
+      settings = {},
     }: {
       signer?: string
       /** What the network answers to a read of the new contract. */
@@ -535,6 +565,8 @@ describe('the command', () => {
       /** The set's deployment record. */
       state?: DeployState
       rpcUrl?: string
+      /** Further environment settings. */
+      settings?: Record<string, string>
     } = {}
   ) {
     const keys = mkdtempSync(join(tmpdir(), 'token-tab-'))
@@ -607,7 +639,7 @@ describe('the command', () => {
     })
     const outcome = await main(
       argv,
-      { ...env, NEXT_PUBLIC_SOROBAN_RPC_URL: rpcUrl },
+      { ...env, NEXT_PUBLIC_SOROBAN_RPC_URL: rpcUrl, ...settings },
       deps
     )
       .then(
@@ -733,6 +765,85 @@ describe('the command', () => {
     }
   })
 
+  it('names a setting the network guard refuses, never its value', async () => {
+    const good = env.NEXT_PUBLIC_SOROBAN_RPC_URL
+    const cases: Array<[Record<string, string>, string[]]> = [
+      [{ STELLAR_RPC_URL: 'MARKER' }, ['INVALID_URL: STELLAR_RPC_URL']],
+      [
+        { HORIZON_URL: 'https://MARKER.example.test' },
+        ['UNTRUSTED_URL: HORIZON_URL'],
+      ],
+      [
+        { NEXT_PUBLIC_STELLAR_RPC_URL: `${good}/MARKER` },
+        [
+          'CONFLICTING_URL: NEXT_PUBLIC_STELLAR_RPC_URL, NEXT_PUBLIC_SOROBAN_RPC_URL',
+        ],
+      ],
+      [
+        { NEXT_PUBLIC_STELLAR_NETWORK: 'MARKER' },
+        ['NOT_TESTNET: NEXT_PUBLIC_STELLAR_NETWORK'],
+      ],
+      [
+        { STELLAR_NETWORK: 'MARKER' },
+        [
+          'CONFLICTING_NETWORK: NEXT_PUBLIC_STELLAR_NETWORK, STELLAR_NETWORK',
+          'NOT_TESTNET: STELLAR_NETWORK',
+        ],
+      ],
+      [
+        { NETWORK_PASSPHRASE: 'MARKER' },
+        [
+          'CONFLICTING_PASSPHRASE: NETWORK_PASSPHRASE, NEXT_PUBLIC_NETWORK_PASSPHRASE',
+          'UNKNOWN_PASSPHRASE: NETWORK_PASSPHRASE',
+        ],
+      ],
+      [
+        { QUILLTIP_NETWORK_GUARD_OPT_IN: 'MARKER' },
+        ['OPT_IN_MISMATCH: QUILLTIP_NETWORK_GUARD_OPT_IN'],
+      ],
+      [
+        { CONVEX_DEPLOY_KEY: 'MARKER' },
+        ['CONVEX_KEY_FOR_STELLAR_ONLY: CONVEX_DEPLOY_KEY'],
+      ],
+    ]
+    for (const [settings, faults] of cases) {
+      const { steps, outcome, lines } = await runWith(live(), ['--submit'], {
+        settings,
+      })
+      expect(outcome).toBe(
+        [
+          'The network guard refused these settings (values are not shown). Nothing was deployed.',
+          ...faults.map((fault) => `  ${fault}`),
+        ].join('\n')
+      )
+      expect(steps).toEqual([])
+      expect(lines).toEqual([])
+    }
+  })
+
+  it('shows the RPC host in a later error, never the RPC URL setting', async () => {
+    const rpcUrl = `${env.NEXT_PUBLIC_SOROBAN_RPC_URL}/?key=MARKER`
+    const { outcome, lines } = await runWith(live(), [], {
+      rpcUrl,
+      deployed: () => {
+        throw new Error(`could not reach ${rpcUrl}`)
+      },
+    })
+    expect(outcome).toContain('could not reach soroban-testnet.stellar.org.')
+    expect([outcome, ...lines].join('\n')).not.toContain('MARKER')
+  })
+
+  it('never prints or deploys a role that is not a public address', async () => {
+    const { steps, outcome, lines } = await runWith(live(), ['--submit'], {
+      state: deployed({ keys: { ...KEYS, treasury: 'MARKER' } }),
+    })
+    expect(outcome).toBe(
+      'The record of set v3 holds no public address for treasury. Nothing was deployed.'
+    )
+    expect(steps).toEqual([])
+    expect(lines).toEqual([])
+  })
+
   it('reads "Contract not found" for the address as not deployed', async () => {
     const { steps, outcome } = await runWith(live())
     expect(outcome).toBe('done')
@@ -825,6 +936,10 @@ describe('the command', () => {
       `The identity ${IDENTITY} is ${KEYS.admin}, not the recorded deployer ${KEYS.deployer}. Nothing was deployed.`
     )
     expect(steps.some((s) => s.step.startsWith('submit'))).toBe(false)
+    const unreadable = await runWith(live(), ['--submit'], { signer: 'MARKER' })
+    expect(unreadable.outcome).toBe(
+      `The identity ${IDENTITY} is not a public address, not the recorded deployer ${KEYS.deployer}. Nothing was deployed.`
+    )
   })
 })
 

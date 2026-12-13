@@ -115,13 +115,15 @@ export function planTokenTab(input: {
   }
   const need = (name: string) => {
     const value = keys[name]
-    if (!value) throw new TokenTabPlanError(`Key ${name} is missing.`)
+    // Checked before it is printed or deployed, and never printed if wrong.
+    if (!value || !StrKey.isValidEd25519PublicKey(value)) {
+      throw new TokenTabPlanError(
+        `The record of set ${state.set} holds no public address for ${name}. Nothing was deployed.`
+      )
+    }
     return value
   }
   const acceptor = need('acceptor')
-  if (!StrKey.isValidEd25519PublicKey(acceptor)) {
-    throw new TokenTabPlanError('The acceptor key is not a public key.')
-  }
   return {
     set: state.set,
     token,
