@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { LIVE_CONVEX_DEPLOYMENTS } from '../../convex/lib/networkGuard'
 import { LIVE_WINDOW_RESTORE_ENV, sha256File } from '../lib/live-window'
 import { identityMembers, writeRestoreFixture } from './live-restore-fixtures'
@@ -13,6 +13,10 @@ const script = fileURLToPath(
   new URL('./live-restore-subprocess-fixture.ts', import.meta.url)
 )
 const dirs: string[] = []
+// These children end by themselves, or by the signal under test. The budgets
+// only stop a hang: a busy machine can take many seconds to start a child.
+const childBudgetMs = 60_000
+vi.setConfig({ testTimeout: 90_000 })
 const fixtureEnv: NodeJS.ProcessEnv = {
   PATH: process.env.PATH ?? '/usr/bin:/bin',
   NODE_ENV: 'test',
@@ -120,7 +124,7 @@ it.each([
     cwd: repo,
     env,
     encoding: 'utf8',
-    timeout: 15_000,
+    timeout: childBudgetMs,
   })
   expect(fs.existsSync(path.join(dir, 'binding-loaded'))).toBe(true)
   const fromShell = source === 'shell'
@@ -135,12 +139,14 @@ it.each([
   expect(fs.existsSync(path.join(dir, 'spawned'))).toBe(fromShell)
 })
 
-function processChild(pid: number) {
+/** The wrapper's scanner, once that child runs the scan script. */
+function scannerOf(pid: number) {
   try {
-    const pids = execFileSync('/usr/bin/pgrep', ['-P', String(pid)], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    })
+    const pids = execFileSync(
+      '/usr/bin/pgrep',
+      ['-P', String(pid), '-f', 'live-restore-scan'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+    )
       .trim()
       .split('\n')
       .map(Number)
@@ -161,69 +167,65 @@ function assertStageRemoved(dir: string) {
 it.each([
   ['SIGINT', 130],
   ['SIGTERM', 143],
-] as const)(
-  'reaps the active Python scan on %s',
-  { timeout: 25_000 },
-  async (signal, exit) => {
-    const { dir } = fixture({ members: identityMembers, rowCount: 700_000 })
-    const wrapper = spawn('bun', [script, 'signal', dir], {
-      cwd: dir,
-      env: fixtureEnv,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    let terminal = ''
-    wrapper.stdout.on('data', (chunk) => {
-      terminal += chunk
-    })
-    wrapper.stderr.on('data', (chunk) => {
-      terminal += chunk
-    })
-    const closed = new Promise<number | null>((resolve, reject) => {
-      wrapper.once('error', reject)
-      wrapper.once('close', resolve)
-    })
-    let scanner: number | undefined
-    try {
-      const deadline = Date.now() + 15_000
-      while (wrapper.exitCode === null && Date.now() < deadline) {
-        if (fs.existsSync(path.join(dir, 'scanning')) && wrapper.pid) {
-          scanner = processChild(wrapper.pid)
-          if (scanner) break
-        }
-        await delay(10)
+] as const)('reaps the active Python scan on %s', async (signal, exit) => {
+  const { dir } = fixture({ members: identityMembers })
+  const wrapper = spawn('bun', [script, 'signal', dir], {
+    cwd: dir,
+    env: fixtureEnv,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let terminal = ''
+  wrapper.stdout.on('data', (chunk) => {
+    terminal += chunk
+  })
+  wrapper.stderr.on('data', (chunk) => {
+    terminal += chunk
+  })
+  const closed = new Promise<number | null>((resolve, reject) => {
+    wrapper.once('error', reject)
+    wrapper.once('close', resolve)
+  })
+  let scanner: number | undefined
+  try {
+    const deadline = Date.now() + childBudgetMs
+    while (wrapper.exitCode === null && Date.now() < deadline) {
+      if (fs.existsSync(path.join(dir, 'scanning')) && wrapper.pid) {
+        scanner = scannerOf(wrapper.pid)
+        if (scanner) break
       }
-      expect(scanner).toBeGreaterThan(0)
-      if (!scanner) throw new Error('The scanner did not start.')
-      process.kill(scanner, 'SIGSTOP')
-      expect(fs.existsSync(path.join(dir, 'scanned'))).toBe(false)
-      expect(wrapper.kill(signal)).toBe(true)
-      expect(
-        await Promise.race([
-          closed,
-          delay(4000, 'still running', { ref: false }),
-        ])
-      ).toBe(exit)
-      expect(() => process.kill(scanner!, 0)).toThrow(
-        expect.objectContaining({ code: 'ESRCH' })
-      )
-      const stage = assertStageRemoved(dir)
-      expect(terminal).toContain('OPERATOR_INTERRUPTED')
-      expect(terminal.includes(stage)).toBe(false)
-      expect(terminal).not.toMatch(/Traceback| at .+\.ts:/)
-    } finally {
-      if (scanner) {
-        try {
-          process.kill(scanner, 'SIGKILL')
-        } catch {
-          /* Already reaped. */
-        }
-      }
-      if (wrapper.exitCode === null && wrapper.signalCode === null)
-        wrapper.kill('SIGKILL')
-      await closed
+      await delay(10)
     }
+    expect(scanner).toBeGreaterThan(0)
+    if (!scanner) throw new Error('The scanner did not start.')
+    process.kill(scanner, 'SIGSTOP')
+    expect(fs.existsSync(path.join(dir, 'scanned'))).toBe(false)
+    expect(wrapper.kill(signal)).toBe(true)
+    expect(
+      await Promise.race([
+        closed,
+        delay(20_000, 'still running', { ref: false }),
+      ])
+    ).toBe(exit)
+    expect(() => process.kill(scanner!, 0)).toThrow(
+      expect.objectContaining({ code: 'ESRCH' })
+    )
+    const stage = assertStageRemoved(dir)
+    expect(terminal).toContain('OPERATOR_INTERRUPTED')
+    expect(terminal.includes(stage)).toBe(false)
+    expect(terminal).not.toMatch(/Traceback| at .+\.ts:/)
+  } finally {
+    if (scanner) {
+      try {
+        process.kill(scanner, 'SIGKILL')
+      } catch {
+        /* Already reaped. */
+      }
+    }
+    if (wrapper.exitCode === null && wrapper.signalCode === null)
+      wrapper.kill('SIGKILL')
+    await closed
   }
-)
+})
 
 it('refuses closed stdout at the restore summary without running import', () => {
   const { dir } = fixture({ members: identityMembers })
@@ -231,7 +233,7 @@ it('refuses closed stdout at the restore summary without running import', () => 
     cwd: dir,
     env: fixtureEnv,
     encoding: 'utf8',
-    timeout: 15_000,
+    timeout: childBudgetMs,
   })
   expect(result.status).toBe(1)
   expect(result.stderr).toContain('OPERATOR_OUTPUT_FAILED')
