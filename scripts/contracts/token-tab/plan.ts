@@ -73,15 +73,18 @@ export function isWasmHash(value: string): boolean {
 /**
  * Builds the plan from the set's deployment record and the code hash the
  * operator named. Refuses when the hash is missing or malformed, when the
- * set is not fully deployed, or when the token is the one the set's first
+ * set is not fully deployed, when the record's first balance contract is not
+ * the one the operator named (`--live-tab`), or when the token is the one the set's first
  * balance contract already holds.
  */
 export function planTokenTab(input: {
   state: DeployState
   token: TokenEntry
   wasmHash: string
+  /** The set's live XLM balance contract, as the operator named it. */
+  liveTab: string
 }): TokenTabPlan {
-  const { state, token, wasmHash } = input
+  const { state, token, wasmHash, liveTab } = input
   if (typeof wasmHash !== 'string' || !isWasmHash(wasmHash)) {
     throw new TokenTabPlanError(
       'The code to deploy must be named with --wasm-hash: the 64-digit hash of the code the live XLM balance contract runs.'
@@ -93,6 +96,11 @@ export function planTokenTab(input: {
   if (!keys || !state.nativeSac || !first || !commit) {
     throw new TokenTabPlanError(
       `Set ${state.set} is not fully deployed: run the main deployment first.`
+    )
+  }
+  if (first !== liveTab) {
+    throw new TokenTabPlanError(
+      `--live-tab is not the XLM balance contract in the record of set ${state.set}${StrKey.isValidContract(first) ? ` (${first})` : ''}. Nothing was deployed.`
     )
   }
   if (token.network !== state.network) {

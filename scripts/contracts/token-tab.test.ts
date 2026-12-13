@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Address, Keypair, xdr } from '@stellar/stellar-sdk'
 
 import {
@@ -68,7 +68,7 @@ const WASM = 'b'.repeat(64)
 /** The code the live XLM balance contract runs. */
 const LIVE = 'e'.repeat(64)
 const planOf = (state = deployed()) =>
-  planTokenTab({ state, token: usdc, wasmHash: LIVE })
+  planTokenTab({ state, token: usdc, wasmHash: LIVE, liveTab: FIRST_TAB })
 
 function deployed(over: Partial<DeployState> = {}): DeployState {
   return {
@@ -144,7 +144,12 @@ describe('the plan', () => {
 
   it('refuses the token the first balance contract already holds', () => {
     expect(() =>
-      planTokenTab({ state: deployed(), token: xlm, wasmHash: LIVE })
+      planTokenTab({
+        state: deployed(),
+        token: xlm,
+        wasmHash: LIVE,
+        liveTab: FIRST_TAB,
+      })
     ).toThrow(/first balance contract/)
   })
 
@@ -164,10 +169,23 @@ describe('the plan', () => {
             state: deployed(),
             token: usdc,
             wasmHash: wasmHash as string,
+            liveTab: FIRST_TAB,
           }),
         String(wasmHash)
       ).toThrow(/--wasm-hash/)
     }
+  })
+
+  it('refuses a record whose XLM balance contract is not the one named', () => {
+    const named = (id: string) =>
+      deployed({ contracts: { tab: { id, salt: 'c'.repeat(64), tx: null } } })
+    expect(() => planOf(named(NEW_TAB))).toThrow(
+      `--live-tab is not the XLM balance contract in the record of set v3 (${NEW_TAB}). Nothing was deployed.`
+    )
+    // A record value that is not a contract id is never printed.
+    expect(() => planOf(named('not-an-id'))).toThrow(
+      '--live-tab is not the XLM balance contract in the record of set v3. Nothing was deployed.'
+    )
   })
 
   it('refuses a set that is not fully deployed, or another network', () => {
@@ -506,18 +524,23 @@ describe('the command', () => {
         throw notFound(NEW_TAB)
       },
       computedId = NEW_TAB,
+      state = deployed(),
+      rpcUrl = env.NEXT_PUBLIC_SOROBAN_RPC_URL,
     }: {
       signer?: string
       /** What the network answers to a read of the new contract. */
       deployed?: (fn: string) => unknown
       /** What the address calculation answers. */
       computedId?: string
+      /** The set's deployment record. */
+      state?: DeployState
+      rpcUrl?: string
     } = {}
   ) {
     const keys = mkdtempSync(join(tmpdir(), 'token-tab-'))
     dirs.push(keys)
     const stateFile = join(keys, 'state.json')
-    writeFileSync(stateFile, JSON.stringify(deployed()))
+    writeFileSync(stateFile, JSON.stringify(state))
     const steps: Step[] = []
     const deps: TokenTabDeps = {
       readLiveTabCode: async (net, contractId) => {
@@ -568,6 +591,8 @@ describe('the command', () => {
       'v3',
       '--token',
       'usdc',
+      '--live-tab',
+      FIRST_TAB,
       '--wasm-hash',
       LIVE,
       '--keys-dir',
@@ -576,15 +601,25 @@ describe('the command', () => {
       stateFile,
       ...extra,
     ]
-    const outcome = await main(argv, env, deps).then(
-      () => 'done',
-      (e: unknown) => (e instanceof Error ? e.message : String(e))
+    const lines: string[] = []
+    const print = vi.spyOn(console, 'log').mockImplementation((line) => {
+      lines.push(String(line))
+    })
+    const outcome = await main(
+      argv,
+      { ...env, NEXT_PUBLIC_SOROBAN_RPC_URL: rpcUrl },
+      deps
     )
+      .then(
+        () => 'done',
+        (e: unknown) => (e instanceof Error ? e.message : String(e))
+      )
+      .finally(() => print.mockRestore())
     /** A step that reaches the key directory or names an identity. */
     const usesKeys = (s: Step) =>
       s.source === IDENTITY ||
       (s.configDir !== undefined && s.configDir.startsWith(keys))
-    return { steps, outcome, usesKeys, keys }
+    return { steps, outcome, usesKeys, keys, lines }
   }
 
   it('without --submit, reads keylessly: no identity, no key directory, nothing sent', async () => {
@@ -655,6 +690,46 @@ describe('the command', () => {
           expect(steps).toEqual([{ step: `read ${FIRST_TAB}` }])
         }
       }
+    }
+  })
+
+  it('prints the XLM balance contract, the RPC host and the network before any read', async () => {
+    const { lines } = await runWith({
+      ok: false,
+      contractId: FIRST_TAB,
+      error: 'timeout',
+    })
+    expect(lines).toEqual([
+      '[token-tab v3 TESTNET] network: TESTNET',
+      '[token-tab v3 TESTNET] RPC host: soroban-testnet.stellar.org',
+      `[token-tab v3 TESTNET] live XLM balance contract: ${FIRST_TAB}`,
+    ])
+  })
+
+  it('refuses a record that names another XLM balance contract, before any read', async () => {
+    const state = deployed({
+      contracts: { tab: { id: NEW_TAB, salt: 'c'.repeat(64), tx: null } },
+    })
+    for (const extra of [[], ['--submit']]) {
+      const { steps, outcome } = await runWith(live(), extra, { state })
+      expect(outcome).toMatch(/^--live-tab is not .*Nothing was deployed\.$/)
+      expect(steps).toEqual([])
+    }
+  })
+
+  it('refuses a loopback RPC host with --submit, and says so in a dry run', async () => {
+    for (const host of ['localhost:8000', '127.0.0.1:8000', '[::1]:8000']) {
+      const rpcUrl = `http://${host}/rpc`
+      const sent = await runWith(live(), ['--submit'], { rpcUrl })
+      expect(sent.outcome).toBe(
+        '--submit refuses a loopback RPC host: it is not the public network. Nothing was deployed.'
+      )
+      expect(sent.steps).toEqual([])
+      const dry = await runWith(live(), [], { rpcUrl })
+      expect(dry.outcome).toBe('done')
+      expect(dry.lines).toContain(
+        `[token-tab v3 TESTNET] RPC host: ${host} (loopback: not the public network, --submit refuses it)`
+      )
     }
   })
 
@@ -873,13 +948,15 @@ describe('registry and deployment values', () => {
 })
 
 describe('arguments', () => {
-  const HASH = ['--wasm-hash', LIVE]
+  const TAB = ['--live-tab', FIRST_TAB]
+  const HASH = [...TAB, '--wasm-hash', LIVE]
   it('sends nothing unless --submit is given', () => {
     expect(
       parseArgs(['--set', 'v3', '--token', 'usdc', ...HASH, '--keys-dir', '/k'])
     ).toEqual({
       set: 'v3',
       token: 'usdc',
+      liveTab: FIRST_TAB,
       wasmHash: LIVE,
       keysDir: '/k',
       submit: false,
@@ -890,6 +967,7 @@ describe('arguments', () => {
         '--submit',
         '--set=v3',
         '--token=usdc',
+        `--live-tab=${FIRST_TAB}`,
         `--wasm-hash=${LIVE}`,
         '--keys-dir=/k',
       ]).submit
@@ -904,6 +982,7 @@ describe('arguments', () => {
           'v3',
           '--token',
           'usdc',
+          ...TAB,
           '--keys-dir',
           '/k',
           ...submit,
@@ -919,12 +998,31 @@ describe('arguments', () => {
           'v3',
           '--token',
           'usdc',
+          ...TAB,
           '--wasm-hash',
           bad,
           '--keys-dir',
           '/k',
         ])
       ).toThrow(/^--wasm-hash must be 64 lowercase hex digits\n/)
+    }
+  })
+
+  it('refuses without a well-formed --live-tab, and names the flag', () => {
+    const rest = ['--set', 'v3', '--token', 'usdc', '--keys-dir', '/k']
+    expect(() => parseArgs([...rest, '--wasm-hash', LIVE])).toThrow(
+      /^--live-tab is required: the contract id of the set's live XLM balance contract\n/
+    )
+    for (const bad of [
+      FIRST_TAB.slice(0, -1),
+      `${FIRST_TAB.slice(0, -1)}A`,
+      FIRST_TAB.toLowerCase(),
+      `${FIRST_TAB}=x`,
+      KEYS.admin,
+    ]) {
+      expect(() =>
+        parseArgs([...rest, '--wasm-hash', LIVE, '--live-tab', bad])
+      ).toThrow(/^--live-tab must be a contract id\n/)
     }
   })
 

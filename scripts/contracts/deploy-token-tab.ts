@@ -6,8 +6,12 @@
  *   NEXT_PUBLIC_SOROBAN_RPC_URL=https://soroban-testnet.stellar.org \
  *   NEXT_PUBLIC_NETWORK_PASSPHRASE='Test SDF Network ; September 2015' \
  *   bun scripts/contracts/deploy-token-tab.ts --set v3 --token usdc \
- *     --wasm-hash <code hash> --keys-dir <directory outside the repo> [--submit]
+ *     --live-tab <contract id> --wasm-hash <code hash> \
+ *     --keys-dir <directory outside the repo> [--submit]
  *
+ * - `--live-tab` names the set's live XLM balance contract and is required.
+ *   It must be the one in the set's record, so a wrong record file stops the
+ *   tool. The plan prints it with the RPC host and the network.
  * - `--wasm-hash` names the code to deploy and is required. Before anything
  *   else touches the network or a key, a read-only check confirms it is the
  *   code the set's live XLM balance contract runs, and that the code lives
@@ -25,6 +29,8 @@
  *   reads the contract back keylessly, and records it.
  * - Same guard as the main deployment tool: testnet or a local network
  *   only, and every submission first confirms the RPC server's passphrase.
+ *   `--submit` also refuses a loopback RPC host. A dry run may read one, and
+ *   its plan says so.
  * - The constructor values come from the token's registry entry
  *   (`lib/tokens/registry.ts`) and the set's deployment record: the same
  *   roles, treasury and acceptor key as the set's first balance contract.
@@ -52,6 +58,7 @@ import {
 import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 
+import { isLocalUrl } from '../../convex/lib/networkGuard'
 import { activeTokens, registryFor, tokenById } from '../../lib/tokens/registry'
 import {
   CONTRACT_ROLES,
@@ -95,13 +102,23 @@ import {
 export type TokenTabOptions = {
   set: ContractSet
   token: string
+  liveTab: string
   wasmHash: string
   keysDir: string
   submit: boolean
   stateFile?: string
 }
 
-const USAGE = `Usage: bun scripts/contracts/deploy-token-tab.ts --set ${SETS.join('|')} --token <registry id> --wasm-hash <code hash> --keys-dir <dir> [--submit] [--state-file <path>]`
+const USAGE = `Usage: bun scripts/contracts/deploy-token-tab.ts --set ${SETS.join('|')} --token <registry id> --live-tab <contract id> --wasm-hash <code hash> --keys-dir <dir> [--submit] [--state-file <path>]`
+
+const OPTIONS = [
+  'set',
+  'token',
+  'live-tab',
+  'wasm-hash',
+  'keys-dir',
+  'state-file',
+]
 
 export function parseArgs(argv: string[]): TokenTabOptions {
   const values = new Map<string, string>()
@@ -126,6 +143,13 @@ export function parseArgs(argv: string[]): TokenTabOptions {
   const token = values.get('token')
   if (!token || !/^[a-z][a-z0-9-]{0,23}$/.test(token))
     throw new Error(`--token must be a registry id\n${USAGE}`)
+  const liveTab = values.get('live-tab')
+  if (!liveTab)
+    throw new Error(
+      `--live-tab is required: the contract id of the set's live XLM balance contract\n${USAGE}`
+    )
+  if (!StrKey.isValidContract(liveTab))
+    throw new Error(`--live-tab must be a contract id\n${USAGE}`)
   const wasmHash = values.get('wasm-hash')
   if (!wasmHash)
     throw new Error(
@@ -136,12 +160,13 @@ export function parseArgs(argv: string[]): TokenTabOptions {
   const keysDir = values.get('keys-dir')
   if (!keysDir) throw new Error(`--keys-dir is required\n${USAGE}`)
   for (const name of values.keys()) {
-    if (!['set', 'token', 'wasm-hash', 'keys-dir', 'state-file'].includes(name))
+    if (!OPTIONS.includes(name))
       throw new Error(`Unknown option --${name}\n${USAGE}`)
   }
   return {
     set: set as ContractSet,
     token,
+    liveTab,
     wasmHash,
     keysDir,
     submit: send,
@@ -405,6 +430,12 @@ export async function main(
   const options = parseArgs(argv)
   // The guard runs before anything else, including any key read.
   const net = resolveDeployNetwork(env)
+  const loopback = isLocalUrl(net.rpcUrl)
+  if (options.submit && loopback) {
+    throw new Error(
+      '--submit refuses a loopback RPC host: it is not the public network. Nothing was deployed.'
+    )
+  }
   const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], {
     encoding: 'utf8',
   }).trim()
@@ -424,7 +455,12 @@ export async function main(
       `${options.token} is not a ${net.network} token in lib/tokens/registry.ts.`
     )
   }
-  const plan = planTokenTab({ state, token, wasmHash: options.wasmHash })
+  const plan = planTokenTab({
+    state,
+    token,
+    wasmHash: options.wasmHash,
+    liveTab: options.liveTab,
+  })
   // Reads are simulations from the deployer's public address, with an empty
   // CLI configuration: no identity and no key file can be reached by them.
   const source = state.keys?.deployer ?? ''
@@ -442,6 +478,12 @@ export async function main(
   }
 
   async function run() {
+    log(`network: ${net.network}`)
+    log(
+      `RPC host: ${new URL(net.rpcUrl).host}${loopback ? ' (loopback: not the public network, --submit refuses it)' : ''}`
+    )
+    log(`live XLM balance contract: ${plan.first.contractId}`)
+
     // Before any other read, and with or without --submit: the named code is
     // what the live XLM balance contract runs, and it lives.
     for (const line of checkLiveTabCode(
