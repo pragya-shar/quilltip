@@ -392,6 +392,24 @@ describe('a claim', () => {
     })
   })
 
+  it('and a payment drop a split that holds no cents', async () => {
+    const w = await world()
+    await w.tip('xlm', 10)
+    await w.settle('xlm')
+    await w.tip('xlm', 20)
+    const empty = { [USDC_SAC]: 0 }
+    await w.patch({
+      tabEarnedCentsByToken: empty,
+      tabCollectedCentsByToken: empty,
+    })
+    await w.settle('xlm')
+    expect(await w.row()).not.toHaveProperty('tabEarnedCentsByToken')
+    await w.claim('xlm', await w.net('xlm'))
+    const row = await w.row()
+    expect(row).not.toHaveProperty('tabCollectedCentsByToken')
+    expect(split(row).xlm).toEqual({ earned: 29.25, collected: 29.25 })
+  })
+
   it('names no token to a writer with tips in the own token alone', async () => {
     const w = await world()
     await w.tip('xlm', 10)
@@ -771,7 +789,7 @@ describe('a recount', () => {
     return w
   }
   /** More tips on their way than one page of a recount reads. */
-  async function manyTips(w: World) {
+  async function manyTips(w: World, writer = w.s.authorId) {
     await w.t.run(async (ctx) => {
       const { _id, _creationTime, ...one } = (await ctx.db
         .query('tabReceipts')
@@ -780,6 +798,7 @@ describe('a recount', () => {
       for (let i = 0; i <= RECOUNT_PAGE; i += 1)
         await ctx.db.insert('tabReceipts', {
           ...one,
+          authorId: writer,
           seq: 1_000 + i,
           clientRef: i.toString(16).padStart(32, '0'),
           cumulativeAfter: (BigInt(1_000 + i) * XLM).toString(),
@@ -790,9 +809,7 @@ describe('a recount', () => {
         })
     })
     expect(
-      await w.t.run((ctx) =>
-        recountWriter(ctx, w.s.authorId, XLM_SAC, Date.now())
-      )
+      await w.t.run((ctx) => recountWriter(ctx, writer, XLM_SAC, Date.now()))
     ).toBe('paged')
   }
   const recounts = {
@@ -1064,6 +1081,53 @@ describe('a recount', () => {
         expect(lines).toEqual([{ code: CODE, count: 0, users: [] }])
       }
     )
+
+    it('still reports it after a writer with more receipts than a page', async () => {
+      const { w } = await unsplit()
+      await manyTips(w, w.s.otherAuthorId)
+      const lines = reports()
+      await w.recount()
+      expect((await earnings(w.t, w.s.otherAuthorId))!.tabPendingCount).toBe(
+        RECOUNT_PAGE + 1
+      )
+      expect(lines).toEqual([{ code: CODE, count: 1, users: [w.s.authorId] }])
+    })
+
+    it('reports it also when only the last page meets it', async () => {
+      const { w } = await unsplit()
+      const { tabCollectedCents } = await w.row()
+      const lines = reports()
+      await w.t.mutation(internal.balanceBackfill.writerPages, {
+        userId: w.s.authorId,
+        receipts: null,
+        after: { cursor: null, done: true },
+        rebuild: { count: 1, users: [w.s.otherAuthorId] },
+      })
+      expect(await w.row()).toMatchObject({ tabCollectedCents })
+      expect(lines).toEqual([
+        {
+          code: CODE,
+          count: 2,
+          users: [w.s.otherAuthorId, w.s.authorId],
+        },
+      ])
+    })
+
+    it('recounts a row that names another token with no units', async () => {
+      const w = await world()
+      await w.tip('xlm', 10)
+      await w.settle('xlm')
+      await w.claim('xlm', await w.net('xlm'))
+      const units = (await w.row()).tabSettledBaseUnits
+      await w.patch({
+        tabCollectedCents: 3,
+        tabSettledBaseUnits: { ...units, [USDC_SAC]: '0' },
+      })
+      const lines = reports()
+      await w.recount()
+      expect((await w.row()).tabCollectedCents).toBe(9.75)
+      expect(lines).toEqual([{ code: CODE, count: 0, users: [] }])
+    })
 
     it('names it in the answer of its own step and in those after it', async () => {
       const { w } = await unsplit()
