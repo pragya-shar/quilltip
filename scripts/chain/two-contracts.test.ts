@@ -1046,9 +1046,10 @@ describe('reconciliation', () => {
     expect(await accountIn(t, USDC_TAB)).toEqual(usdc)
   })
 
-  it('starts for an XLM fence only; a fence of another contract stays and takes no place in the page', async () => {
+  it('starts for an XLM fence only; a fence of a contract that is not listed stays and takes no place in the page', async () => {
     vi.stubEnv('TAB_FENCE_AUTO_RECONCILE', 'on')
     const { t } = await bothOpen()
+    vi.stubEnv('BALANCE_CONTRACTS', '')
     await patchAccount(t, USDC_TAB, {
       orderFence: fenced({ autoTries: 1, autoAt: T0 - 900, autoDue: 1 }),
     })
