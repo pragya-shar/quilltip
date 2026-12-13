@@ -374,7 +374,21 @@ describe('a failed JSON-RPC read', () => {
         body({ error: { code: -32600, message: `bad ${normalized}` } }),
         'rpc error -32600',
       ],
-      [body({ error: { code: normalized, message: 'bad' } }), 'rpc error'],
+      // Only a code that JSON-RPC reserves is shown.
+      ...[-32768, -32000].map(
+        (code) =>
+          [body({ error: { code } }), `rpc error ${code}`] as [
+            () => Promise<Response>,
+            string,
+          ]
+      ),
+      ...[normalized, -32769, -31999, 0, 647281, -32600.5, '-32600', null].map(
+        (code) =>
+          [body({ error: { code, message: 'bad' } }), 'rpc error'] as [
+            () => Promise<Response>,
+            string,
+          ]
+      ),
     ]
     for (const [fetcher, category] of cases) {
       const error = await rpc(net, 'getHealth', {}, fetcher).catch(

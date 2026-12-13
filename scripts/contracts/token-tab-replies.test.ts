@@ -15,6 +15,7 @@ import { Keypair, StrKey } from '@stellar/stellar-sdk'
 
 import { registryFor, tokenById } from '../../lib/tokens/registry'
 import { main } from './deploy-token-tab'
+import { resolveDeployNetwork, view } from './deploy-v2/network'
 import {
   RESULT_XDR,
   resultXdrOf,
@@ -213,7 +214,15 @@ const RECORDS: { state: unknown; tabs: unknown } = {
 async function run(
   scenario: { submit: boolean; exists: boolean },
   target?: Target,
-  records: { state?: unknown; tabs?: unknown; temporary?: string } = {}
+  records: {
+    state?: unknown
+    tabs?: unknown
+    /** The TMPDIR setting. */
+    temporary?: string
+    env?: typeof ENV
+    /** A folder stands where the record's temporary file goes. */
+    blocked?: boolean
+  } = {}
 ) {
   const keysDir = mkdtempSync(join(tmpdir(), 'token-tab-replies-'))
   dirs.push(keysDir)
@@ -223,6 +232,8 @@ async function run(
   writeFileSync(join(setDir, 'deploy-state.json'), JSON.stringify(state))
   if (scenario.exists)
     writeFileSync(join(setDir, 'token-tabs.json'), JSON.stringify(tabs))
+
+  if (records.blocked) mkdirSync(join(setDir, 'token-tabs.json.tmp'))
 
   let exists = scenario.exists
   let delivered = 0
@@ -351,7 +362,7 @@ async function run(
   let thrown = ''
   if (records.temporary) vi.stubEnv('TMPDIR', records.temporary)
   try {
-    await main(argv, ENV)
+    await main(argv, records.env ?? ENV)
   } catch (error) {
     outcome = error instanceof Error ? error.message : String(error)
     // The stack, the cause and every property, too.
@@ -373,39 +384,296 @@ async function run(
   }
 }
 
+type Run = Awaited<ReturnType<typeof run>>
+const polls = (r: Run) =>
+  r.replies.filter((reply) => reply.call === 'getTransaction').length
+/** The token's record on disk after a run. */
+const recordOf = (r: Run) => {
+  const [, text] = r.shown.files.find(([name]) => name === 'token-tabs.json')!
+  const { tokens } = JSON.parse(text!) as { tokens: { usdc: object } }
+  return tokens.usdc as Record<string, unknown> & { verify: { ok: boolean } }
+}
+const DEPLOY = { submit: true, exists: false }
+const RERUN = { submit: true, exists: true }
+const DRY = { submit: false, exists: true }
+const PRIVATE = 'private-text'
+
 describe('the hash on the signing line of the CLI', () => {
-  const deployWith = (hash: string) =>
-    run(
-      { submit: true, exists: false },
-      {
-        call: 'contract deploy',
-        change: {
-          at: 'stderr',
-          apply: (r) =>
-            ({ ...r, stderr: `ℹ️ Signing transaction: ${hash}\n` }) as Reply,
-        },
-      }
-    )
-  const polls = (r: Awaited<ReturnType<typeof run>>) =>
-    r.replies.filter((reply) => reply.call === 'getTransaction').length
+  const deployWith = (hash: string, status: number) =>
+    run(DEPLOY, {
+      call: 'contract deploy',
+      change: {
+        at: 'stderr',
+        apply: (r) =>
+          ({
+            ...r,
+            status,
+            stderr: `ℹ️ Signing transaction: ${hash}\n`,
+          }) as Reply,
+      },
+    })
 
   it('is polled only when it is exactly 64 hex digits', async () => {
-    const good = await deployWith('2'.repeat(64))
+    const good = await deployWith('2'.repeat(64), 0)
     expect(good.outcome).toBe('done')
     expect(polls(good)).toBe(1)
-    for (const hash of [
-      '1'.repeat(65),
-      '1'.repeat(63),
-      'A'.repeat(64),
-      `${TX_HASH} ${TX_HASH}`,
+  })
+
+  it.each([0, 1])(
+    'gives an uncertain outcome when it is not whole, with exit code %i',
+    async (status) => {
+      for (const hash of [
+        '1'.repeat(65),
+        '9'.repeat(66),
+        '1'.repeat(63),
+        'A'.repeat(64),
+        `${TX_HASH} ${TX_HASH}`,
+        '',
+      ]) {
+        const r = await deployWith(hash, status)
+        expect(r.outcome, hash).toBe(
+          'stellar contract deploy: submission outcome uncertain: the CLI signed a transaction but gave no valid hash for it. Check the network before sending anything again.'
+        )
+        expect(polls(r), hash).toBe(0)
+        if (hash)
+          expect(JSON.stringify(r.shown), hash).not.toContain(hash.slice(0, 63))
+      }
+    }
+  )
+
+  it('is not looked for in a read: an answer counts whatever stderr says', async () => {
+    const answer = (stderr: string) => {
+      shell.stellar = () => ({ status: 0, stdout: '1\n', stderr })
+      const net = resolveDeployNetwork(ENV)
+      const ctx = { net, configDir: '/none', env: ENV }
+      return view(ctx, NEW_TAB, KEYS.deployer, 'schema_version')
+    }
+    for (const stderr of [
+      'warning: mentions Signing transaction: without a hash\n',
+      `ℹ️ Signing transaction: ${'9'.repeat(66)}\n`,
+      `ℹ️ Signing transaction: ${TX_HASH}\n`,
+      TEXT,
       '',
     ]) {
-      const { outcome, ...rest } = await deployWith(hash)
-      expect(outcome, hash).toBe(
-        'stellar contract deploy: submission outcome uncertain: the CLI signed a transaction but gave no valid hash for it. Check the network before sending anything again.'
-      )
-      expect(polls({ outcome, ...rest }), hash).toBe(0)
+      // The shared read, which the main deployment and ops tools use.
+      expect(answer(stderr), stderr).toBe(1)
+      const r = await run(DRY, {
+        call: 'token decimals',
+        change: { at: 'stderr', apply: (c) => ({ ...c, stderr }) as Reply },
+      })
+      expect(r.delivered).toBe(1)
+      expect(r.outcome, stderr).toBe('done')
     }
+  })
+})
+
+describe('the receipt of the deploy', () => {
+  const deployWith = (status: string, ledger: number, resultXdr: string) =>
+    run(DEPLOY, {
+      call: 'getTransaction',
+      change: {
+        at: 'receipt',
+        apply: () => ({
+          from: 'rpc',
+          status: 200,
+          body: { result: { status, ledger, resultXdr } },
+        }),
+      },
+    })
+  /** A result with one operation, as 32-bit words. */
+  const words = (...values: number[]) => {
+    const bytes = Buffer.alloc(values.length * 4)
+    values.forEach((value, i) => bytes.writeInt32BE(value, i * 4))
+    return bytes.toString('base64')
+  }
+
+  it('is polled to the bound while its parts do not agree', async () => {
+    for (const [status, ledger, resultXdr] of [
+      ['SUCCESS', 13, resultXdrOf(-3)],
+      ['FAILED', 2 ** 32, resultXdrOf(-3)],
+      ['FAILED', 13, RESULT_XDR],
+    ] as const) {
+      const r = await deployWith(status, ledger, resultXdr)
+      expect(polls(r)).toBe(20)
+      expect(r.outcome).toContain('no receipt in 20 tries')
+    }
+  })
+
+  it('ends the poll on the first reply when it is well formed', async () => {
+    for (const resultXdr of [RESULT_XDR, words(0, 100, 0, 1, 0, 11, 0, 0)]) {
+      const r = await deployWith('SUCCESS', 13, resultXdr)
+      expect([polls(r), r.outcome]).toEqual([1, 'done'])
+    }
+    for (const resultXdr of [resultXdrOf(-3), words(0, 100, -1, 1, -1, 0)]) {
+      const r = await deployWith('FAILED', 13, resultXdr)
+      expect([polls(r), r.outcome]).toEqual([
+        1,
+        `Transaction ${TX_HASH} failed`,
+      ])
+    }
+  })
+})
+
+describe('the record files', () => {
+  const tabsWith = (over: object) => {
+    const { tokens, ...tabs } = RECORDS.tabs as { tokens: { usdc: object } }
+    return { ...tabs, tokens: { usdc: { ...tokens.usdc, ...over } } }
+  }
+  const stateWith = (over: object) => ({
+    ...(RECORDS.state as object),
+    ...over,
+  })
+  const PROPERTIES = [
+    'commit',
+    'id',
+    'salt',
+    'tokenContract',
+    'tokenId',
+    'tx',
+    'verify',
+    'wasmHash',
+  ]
+
+  it('are written again only with the properties the tool knows', async () => {
+    const tabs = {
+      ...tabsWith({
+        other: PRIVATE,
+        salt: PRIVATE,
+        commit: PRIVATE,
+        tokenContract: PRIVATE,
+        tx: { hash: TX_HASH, ledger: 9, feeCharged: '-1' },
+        verify: {
+          at: PRIVATE,
+          checks: [{ name: PRIVATE, other: PRIVATE }],
+          ok: true,
+          other: PRIVATE,
+        },
+      }),
+      other: PRIVATE,
+    }
+    // Stopped after the first write, and after the write of a pass.
+    const stopped = await run(RERUN, undefined, {
+      tabs,
+      temporary: join(tmpdir(), 'none', 'none'),
+    })
+    const passed = await run(RERUN, undefined, { tabs })
+    expect(stopped.replies).toEqual([])
+    expect(passed.outcome).toBe('done')
+    for (const [r, ok] of [
+      [stopped, false],
+      [passed, true],
+    ] as const) {
+      expect(JSON.stringify(r.shown)).not.toContain(PRIVATE)
+      const saved = recordOf(r)
+      expect(Object.keys(saved).sort()).toEqual(PROPERTIES)
+      expect(Object.keys(saved.verify).sort()).toEqual(['at', 'checks', 'ok'])
+      expect(saved).toMatchObject({ id: NEW_TAB, tx: null, verify: { ok } })
+    }
+  })
+
+  it('refuse a commit that is not a full hash, by the name of its field', async () => {
+    for (const commit of [PRIVATE, 'a'.repeat(39), 'A'.repeat(40), 7])
+      for (const [state, field] of [
+        [stateWith({ commit }), 'commit'],
+        [stateWith({ build: { commit } }), 'build.commit'],
+      ] as const) {
+        const r = await run(RERUN, undefined, { state })
+        expect(r.outcome).toBe(
+          `The record of set v3 holds no full commit hash in ${field}. Nothing was deployed.`
+        )
+        expect(r.replies).toEqual([])
+        expect(recordOf(r)).toMatchObject({
+          commit: 'a'.repeat(40),
+          verify: { ok: false },
+        })
+      }
+  })
+
+  it('refuse a record of a token the registry does not hold', async () => {
+    const { tokens, ...rest } = tabsWith({})
+    for (const given of [
+      { ...tokens, [PRIVATE]: tokens.usdc },
+      [tokens.usdc],
+      undefined,
+    ]) {
+      const tabs = { ...rest, tokens: given }
+      const r = await run(RERUN, undefined, { tabs })
+      expect(r.outcome).toMatch(
+        /token-tabs\.json holds a malformed record in its field "tokens"\.$/
+      )
+      expect(r.replies).toEqual([])
+      expect(r.shown.files).toContainEqual([
+        'token-tabs.json',
+        JSON.stringify(tabs),
+      ])
+    }
+  })
+
+  it('stay as they were, with no call, when the first write fails', async () => {
+    const r = await run(RERUN, undefined, { blocked: true })
+    expect(r.outcome).toMatch(
+      /^Could not write the record .*token-tabs\.json\. The run stopped\.$/
+    )
+    expect(r.replies).toEqual([])
+    expect(r.shown.files).toContainEqual([
+      'token-tabs.json',
+      JSON.stringify(RECORDS.tabs),
+    ])
+  })
+
+  it('never give a secret seed or other text to the constructor', async () => {
+    const plain = await run(DRY)
+    expect(
+      plain.shown.printed.some(
+        (line) => line.includes('constructor:') && line.includes(KEYS.admin)
+      )
+    ).toBe(true)
+    const seed = key(19).secret()
+    expect(StrKey.isValidEd25519SecretSeed(seed)).toBe(true)
+    for (const role of Object.keys(KEYS).filter((name) => name !== 'deployer'))
+      for (const value of [seed, PRIVATE])
+        for (const scenario of [DRY, DEPLOY]) {
+          const r = await run(scenario, undefined, {
+            state: stateWith({ keys: { ...KEYS, [role]: value } }),
+          })
+          const { printed, outcome, thrown } = r.shown
+          expect(JSON.stringify([printed, outcome, thrown])).not.toContain(
+            value
+          )
+          expect(outcome).toBe(
+            `The record of set v3 holds no public address for ${role}. Nothing was deployed.`
+          )
+          expect(r.replies).toEqual([])
+        }
+  })
+})
+
+describe('what is shown of a setting or an RPC error', () => {
+  it('is the class of a loopback RPC setting, not its host, port or query', async () => {
+    const { shown } = await run(DRY, undefined, {
+      env: {
+        ...ENV,
+        NEXT_PUBLIC_SOROBAN_RPC_URL: `http://127.0.0.1:43219/?key=${PRIVATE}`,
+      },
+    })
+    expect(shown.printed.join('\n')).toContain('RPC setting: loopback')
+    expect(JSON.stringify(shown)).not.toMatch(/127\.0\.0\.1|43219|private-text/)
+  })
+
+  it('is a class word for a code that JSON-RPC does not reserve', async () => {
+    const r = await run(DRY, {
+      call: 'getNetwork',
+      change: {
+        at: 'error code',
+        apply: () => ({
+          from: 'rpc',
+          status: 200,
+          body: { error: { code: 647281, message: PRIVATE } },
+        }),
+      },
+    })
+    expect(r.outcome).toContain(': getNetwork: rpc error. Nothing')
+    expect(JSON.stringify(r.shown)).not.toMatch(/647281|private-text/)
   })
 })
 

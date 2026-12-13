@@ -107,11 +107,14 @@ import {
   UNREAD,
   Unread,
   bool,
+  commitHash,
+  fit,
   publicAddress,
   txRecord,
   u32,
   wasmHash as wasmHashShape,
   wordsOf,
+  type Shape,
 } from './deploy-v2/replies'
 import { loadState, readRecord, type CheckRecord } from './deploy-v2/state'
 import {
@@ -127,6 +130,7 @@ import {
   tokenContractChecks,
   type LiveTabCode,
   type TokenTabPlan,
+  type TokenTabRecord,
   type TokenTabsState,
 } from './token-tab/plan'
 
@@ -286,15 +290,54 @@ function loadTokenTabs(
   init: Pick<TokenTabsState, 'set' | 'network'>
 ): TokenTabsState {
   if (!existsSync(path)) return { version: 1, ...init, tokens: {} }
-  const state = readRecord<TokenTabsState>(path, init)
-  // An earlier transaction is carried into the new record only when it has
-  // the shape a new one must have.
-  for (const earlier of Object.values(state.tokens ?? {})) {
-    if (!earlier || typeof earlier !== 'object')
-      throw new Error(`${path} holds a malformed record in its field "tokens".`)
-    earlier.tx = txRecord(earlier.tx) ?? null
+  const { tokens } = readRecord<TokenTabsState>(path, init)
+  const malformed = () =>
+    new Error(`${path} holds a malformed record in its field "tokens".`)
+  if (!tokens || typeof tokens !== 'object' || Array.isArray(tokens))
+    throw malformed()
+  const registry = registryFor(init.network)
+  const known = Object.entries(tokens).map(([id, earlier]) => {
+    // Refused, not left out: a write must not lose a token's record.
+    if (!tokenById(registry, id) || !earlier || typeof earlier !== 'object')
+      throw malformed()
+    return [id, knownRecord(id, earlier)] as const
+  })
+  return {
+    version: 1,
+    set: init.set,
+    network: init.network,
+    tokens: Object.fromEntries(known),
   }
-  return state
+}
+
+/**
+ * An earlier record, rebuilt from the properties this tool writes, so nothing
+ * else in the file is written again. A value that does not fit is replaced; a
+ * transaction that does not fit is left out.
+ */
+function knownRecord(id: string, earlier: TokenTabRecord): TokenTabRecord {
+  const text = (shape: Shape, value: unknown) => fit(shape, value) as string
+  const { at, checks, ok } = earlier.verify ?? {}
+  return {
+    tokenId: id,
+    tokenContract: text(publicAddress, earlier.tokenContract),
+    id: text(publicAddress, earlier.id),
+    salt: text(wasmHashShape, earlier.salt),
+    wasmHash:
+      earlier.wasmHash === null ? null : text(wasmHashShape, earlier.wasmHash),
+    commit: text(commitHash, earlier.commit),
+    tx: txRecord(earlier.tx) ?? null,
+    verify: {
+      at: String(at),
+      checks: (Array.isArray(checks) ? checks : []).map((c) => ({
+        name: String(c?.name),
+        expected: String(c?.expected),
+        actual: String(c?.actual),
+        ok: c?.ok === true,
+      })),
+      ok: Boolean(ok),
+    },
+  }
 }
 
 /**

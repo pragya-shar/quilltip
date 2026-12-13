@@ -24,6 +24,7 @@ import {
 import type { ContractSet } from '../deploy-v2/config'
 import {
   amount,
+  commitHash,
   exactly,
   fieldsOf,
   fit,
@@ -106,6 +107,12 @@ export function planTokenTab(input: {
   if (!keys || !state.nativeSac || !first || !commit) {
     throw new TokenTabPlanError(
       `Set ${state.set} is not fully deployed: run the main deployment first.`
+    )
+  }
+  // It is copied into the new record, so it is checked and never shown.
+  if (commitHash(commit) === undefined) {
+    throw new TokenTabPlanError(
+      `The record of set ${state.set} holds no full commit hash in ${state.build?.commit ? 'build.commit' : 'commit'}. Nothing was deployed.`
     )
   }
   if (first !== liveTab) {

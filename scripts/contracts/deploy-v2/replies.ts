@@ -88,6 +88,13 @@ export function txRecord(
   return { hash: hash as string, ledger, feeCharged: feeCharged as string }
 }
 
+/** A full commit hash. */
+export const commitHash: Shape = (value) =>
+  typeof value === 'string' && /^[0-9a-f]{40}$/.test(value) ? value : undefined
+
+/** An error code JSON-RPC reserves. A server can put any number there. */
+export const rpcErrorCode = integer(-32768, -32000)
+
 /** A public address with a valid checksum: an account or a contract. */
 export const publicAddress: Shape = (value) =>
   typeof value === 'string' &&

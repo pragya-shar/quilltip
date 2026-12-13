@@ -15,7 +15,7 @@ import { xdr } from '@stellar/stellar-sdk'
 import { NetworkGuardError } from '../../lib/network-guard'
 import { buildStellarCliCommand, runStellarCli } from '../../lib/stellar-cli'
 import { resolveScriptStellarOnlyNetwork } from '../../lib/network-guard'
-import { txHash, txRecord } from './replies'
+import { rpcErrorCode, txHash, txRecord } from './replies'
 
 export const OPERATION = 'deploy-v2-testnet'
 
@@ -70,7 +70,8 @@ export function operationOf(net: DeployNetwork): string {
 
 /**
  * A failed RPC read, as the method and a fixed category only: `transport`,
- * `http <status>`, `malformed` or `rpc error <code>`. The fetch client and the
+ * `http <status>`, `malformed` or `rpc error`, with its code only when JSON-RPC
+ * reserves it. The fetch client and the
  * server can quote the RPC URL in any form, so their text is never kept.
  */
 export class RpcError extends Error {
@@ -110,10 +111,10 @@ export async function rpc<T>(
     throw new RpcError(method, 'malformed')
   }
   if (body?.error) {
-    const { code } = body.error
+    const code = rpcErrorCode(body.error.code)
     throw new RpcError(
       method,
-      Number.isSafeInteger(code) ? `rpc error ${code}` : 'rpc error'
+      code === undefined ? 'rpc error' : `rpc error ${code}`
     )
   }
   if (body?.result === undefined || body.result === null)
@@ -279,9 +280,16 @@ function withConfigDir(args: string[], configDir: string): string[] {
 
 /**
  * Runs a guarded CLI command. Output is returned, never printed, so a command
- * that shows a secret (`keys show`) cannot leak it into logs.
+ * that shows a secret (`keys show`) cannot leak it into logs. Only a call that
+ * submits reads the signing line: what a read writes to stderr never decides
+ * whether its answer counts, and its `txHash` is null.
  */
 export function cli(ctx: CliContext, args: string[]): CliResult {
+  return runCli(ctx, args, false)
+}
+
+function runCli(ctx: CliContext, args: string[], submits: boolean): CliResult {
+  const command = `stellar ${args.slice(0, 2).join(' ')}`
   const result = runStellarCli(
     operationOf(ctx.net),
     withConfigDir(args, ctx.configDir),
@@ -291,17 +299,13 @@ export function cli(ctx: CliContext, args: string[]): CliResult {
     }
   )
   if (result.error) throw result.error
+  // Before the exit code: a failed command can have sent what it signed.
+  const hash = submits ? signedHash(command, result.stderr ?? '') : null
   if (result.status !== 0) {
     const stderr = (result.stderr ?? '').split('\n').slice(-6).join('\n')
-    throw new Error(`stellar ${args.slice(0, 2).join(' ')} failed:\n${stderr}`)
+    throw new Error(`${command} failed:\n${stderr}`)
   }
-  return {
-    stdout: (result.stdout ?? '').trim(),
-    txHash: signedHash(
-      `stellar ${args.slice(0, 2).join(' ')}`,
-      result.stderr ?? ''
-    ),
-  }
+  return { stdout: (result.stdout ?? '').trim(), txHash: hash }
 }
 
 /** Key subcommands that read the local key store and never use a network. */
@@ -341,7 +345,7 @@ export async function submit(
   args: string[]
 ): Promise<CliResult & { tx: TxRecord }> {
   await confirmNetwork(ctx.net)
-  const result = cli(ctx, args)
+  const result = runCli(ctx, args, true)
   if (!result.txHash) {
     throw new Error(
       `stellar ${args.slice(0, 2).join(' ')} reported no transaction`
@@ -360,7 +364,7 @@ export async function submitIfNeeded(
   args: string[]
 ): Promise<CliResult & { tx: TxRecord | null }> {
   await confirmNetwork(ctx.net)
-  const result = cli(ctx, args)
+  const result = runCli(ctx, args, true)
   return {
     ...result,
     tx: result.txHash ? await transactionRecord(ctx.net, result.txHash) : null,
