@@ -133,6 +133,12 @@ export const STRING_INPUTS: readonly StringInput[] = [
     to: ['convex/**', 'contracts/article-nft/testdata/**'],
     why: `${CONVEX_GLOB}; the deployed NFT Wasm by new URL(import.meta.url)`,
   },
+  {
+    from: 'scripts/integration/token-tab.test.ts',
+    constructs: 2,
+    to: ['convex/**'],
+    why: `${CONVEX_GLOB}, and reads back the measurements it wrote to the run output`,
+  },
   ...[
     'scripts/integration/settlement.config.mts',
     'scripts/integration/tab-ui.config.mts',
@@ -159,7 +165,7 @@ export const STRING_INPUTS: readonly StringInput[] = [
   },
   {
     from: 'scripts/integration/summary.ts',
-    constructs: 1,
+    constructs: 3,
     why: 'reads the run output in RUNNER_TEMP, not a repository file',
   },
   {
