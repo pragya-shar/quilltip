@@ -393,6 +393,28 @@ describe('followedNew', () => {
     return doc
   }
 
+  test('the sixth candidate still answers, after five newer ones that are not ready', async () => {
+    const w = await loopWorld(1)
+    const reader = w.readers[0]!
+    const writers = await moreWriters(w, 6)
+    // All six are read whole, at the largest size the publish check allows.
+    const content = largestDoc()
+    for (const [i, writerId] of writers.slice(0, 5).entries())
+      await article(w, writerId, `untitled-${i}`, {
+        published: true,
+        publishedAt: 200 + i,
+        title: 'Untitled',
+        content,
+      })
+    const ready = await article(w, writers[5]!, 'ready', {
+      published: true,
+      publishedAt: 100,
+      content,
+    })
+    await followAll(w, reader, writers)
+    expect((await followedNew(w, reader))?.articleId).toBe(ready)
+  })
+
   test.each([40, 50])(
     '%i followed writers with the largest articles give the newest article',
     async (count) => {
