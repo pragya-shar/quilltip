@@ -566,6 +566,147 @@ test('the receipt leads to more from the writer and closes on the way', async ({
   await expect(page.getByRole('dialog', { name: 'Receipt' })).toBeHidden()
 })
 
+test.describe('Follow on the receipt', () => {
+  const receipt = async (page: Page, query = '') => {
+    await open(page, query)
+    await press(page, tipButton(page))
+    await press(page, page.getByRole('button', { name: 'Receipt' }))
+    const sheet = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(sheet.getByRole('link', { name: /^More from / })).toBeVisible()
+    return sheet
+  }
+  const follow = (sheet: Locator) =>
+    sheet.getByRole('button', { name: 'Follow Tomás', exact: true })
+  const following = (sheet: Locator) =>
+    sheet.getByRole('button', { name: 'Following Tomás. Stop following' })
+  const asked = (page: Page) =>
+    page.evaluate(async (run) => {
+      const response = await fetch(`/api/mutations?run=${run}`)
+      const saved = (await response.json()) as { name: string; args: unknown }[]
+      return saved.filter((m) => m.name === 'follows:set').map((m) => m.args)
+    }, run)
+
+  test('a tap follows, a second tap stops, and nothing moves', async ({
+    page,
+  }) => {
+    const sheet = await receipt(page)
+    await expect(follow(sheet)).toBeVisible()
+    await expect(follow(sheet)).toHaveText(/Follow Tomás/)
+    await sheetAtRest(follow(sheet))
+    const box = (await follow(sheet).boundingBox())!
+    expect(box.height).toBeGreaterThanOrEqual(44)
+    expect(box.width).toBeGreaterThanOrEqual(44)
+
+    await press(page, follow(sheet))
+    await expect(following(sheet)).toBeVisible()
+    await expect(
+      following(sheet).getByText('Following', { exact: true })
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('status').filter({ hasText: 'You follow Tomás.' })
+    ).toHaveCount(1)
+    expect(await following(sheet).boundingBox()).toEqual(box)
+
+    await press(page, following(sheet))
+    await expect(follow(sheet)).toBeVisible()
+    expect(await asked(page)).toEqual([
+      { writerId: ARTICLE.author.id, on: true },
+      { writerId: ARTICLE.author.id, on: false },
+    ])
+    await expect(sheet).toBeVisible()
+  })
+
+  test('a writer already followed reads Following', async ({ page }) => {
+    const sheet = await receipt(page, '&follow=on')
+    await expect(following(sheet)).toBeVisible()
+    await expect(follow(sheet)).toHaveCount(0)
+  })
+
+  test('a tap that fails goes back and says so', async ({ page }) => {
+    const sheet = await receipt(page, '&follow=refused')
+    await press(page, follow(sheet))
+    await expect(
+      page.getByText('Not following Tomás. Try again.')
+    ).toBeVisible()
+    await expect(follow(sheet)).toBeVisible()
+    await expect(following(sheet)).toHaveCount(0)
+  })
+
+  test('at the limit the reader is told why', async ({ page }) => {
+    const sheet = await receipt(page, '&follow=limit')
+    await press(page, follow(sheet))
+    await expect(
+      page.getByText(
+        'Not following Tomás. You already follow 200 writers, the most you can.'
+      )
+    ).toBeVisible()
+    await expect(follow(sheet)).toBeVisible()
+  })
+
+  for (const state of ['own', 'unread', 'silent']) {
+    test(`not offered when the answer is ${state}`, async ({ page }) => {
+      // The same receipt offers it when the answer is there.
+      await expect(follow(await receipt(page))).toBeVisible()
+      const sheet = await receipt(page, `&follow=${state}`)
+      await expect(
+        sheet.getByRole('button', { name: 'Keep reading' })
+      ).toBeVisible()
+      // Long enough for an answer to have drawn it.
+      await page.waitForTimeout(300)
+      await expect(follow(sheet)).toHaveCount(0)
+      await expect(following(sheet)).toHaveCount(0)
+      await expect(
+        page.getByRole('heading', {
+          level: 1,
+          name: TITLE,
+          includeHidden: true,
+        })
+      ).toHaveCount(1)
+    })
+  }
+
+  for (const [writer, name] of [
+    ['longest', 'Wolfgangalexandrovic'],
+    ['over', 'the writer'],
+    ['one', 'Q'],
+  ] as const) {
+    test(`fits a 320 wide receipt and stays put (${writer} name)`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 568 })
+      const sheet = await receipt(page, `&writer=${writer}`)
+      const button = sheet.getByRole('button', {
+        name: new RegExp(`^Follow(ing)? ${name}`),
+      })
+      // On this short screen the two buttons stay at the bottom edge: Follow
+      // is above them without a scroll.
+      await sheetAtRest(button)
+      await expect(button).toBeVisible()
+      const box = (await button.boundingBox())!
+      const actions = (await sheet
+        .locator('.qt-receipt__actions')
+        .boundingBox())!
+      expect(box.y + box.height).toBeLessThanOrEqual(actions.y)
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(320)
+      expect(box.height).toBeGreaterThanOrEqual(44)
+      expect(box.width).toBeGreaterThanOrEqual(44)
+      // Follow first; the link is after it, beside or on its own line.
+      const more = (await sheet
+        .getByRole('link', { name: /^More from / })
+        .boundingBox())!
+      if (more.y < box.y + box.height)
+        expect(more.x).toBeGreaterThanOrEqual(box.x + box.width)
+      else expect(more.x).toBe(box.x)
+      await press(page, button)
+      await expect(button).toHaveAccessibleName(
+        `Following ${name}. Stop following`
+      )
+      expect(await button.boundingBox()).toEqual(box)
+    })
+  }
+})
+
 for (const [writer, name] of [
   ['longest', 'More from Wolfgangalexandrovic'],
   ['over', 'More from the writer'],
@@ -1603,7 +1744,7 @@ test('a line receipt shares its address from one press', async ({ page }) => {
       cardReads.push(request.url())
   })
   const sheet = await openTipReceipt(page, true)
-  const actions = sheet.locator('.qt-receipt').getByRole('button')
+  const actions = sheet.locator('.qt-receipt__actions').getByRole('button')
   await expect(actions).toHaveText(['Share this line', 'Keep reading'])
   await expect(actions.last()).toHaveAttribute('data-variant', 'primary')
   expect(cardReads).toEqual([])
@@ -1658,9 +1799,9 @@ test('after a slow answer the receipt shares the prepared address during the sec
   await page.clock.resume()
   const ready = sheet.getByRole('button', { name: 'Share now' })
   await expect(ready).toBeVisible()
-  await expect(sheet.locator('.qt-receipt').getByRole('status')).toHaveText(
-    'Share now'
-  )
+  await expect(
+    sheet.locator('.qt-receipt__actions').getByRole('status')
+  ).toHaveText('Share now')
   await press(page, ready)
   await expect
     .poll(async () =>
@@ -1682,10 +1823,9 @@ test('an article receipt shares the article address during the press without a f
 }) => {
   await stubReceiptShare(page, {})
   const sheet = await openTipReceipt(page, false)
-  await expect(sheet.locator('.qt-receipt').getByRole('button')).toHaveText([
-    'Share article',
-    'Keep reading',
-  ])
+  await expect(
+    sheet.locator('.qt-receipt__actions').getByRole('button')
+  ).toHaveText(['Share article', 'Keep reading'])
   await press(page, sheet.getByRole('button', { name: 'Share article' }))
   await expect
     .poll(() => receiptShareCalls(page))
@@ -1705,9 +1845,9 @@ test('a refused article share is offered again and Keep reading works', async ({
   const sheet = await openTipReceipt(page, false)
   await press(page, sheet.getByRole('button', { name: 'Share article' }))
   await expect(sheet.getByRole('button', { name: 'Share now' })).toBeVisible()
-  await expect(sheet.locator('.qt-receipt').getByRole('status')).toHaveText(
-    'Share now'
-  )
+  await expect(
+    sheet.locator('.qt-receipt__actions').getByRole('status')
+  ).toHaveText('Share now')
   await press(page, sheet.getByRole('button', { name: 'Keep reading' }))
   await expect(sheet).toBeHidden()
 })

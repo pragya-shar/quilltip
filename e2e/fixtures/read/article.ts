@@ -122,6 +122,7 @@ export const ARTICLE = {
   updatedAt: Date.UTC(2026, 10, 26),
   contentVersion: 1,
   author: {
+    id: 'writerfixture0001',
     name: 'Tomás Reyes',
     username: WRITER,
     avatar: null,

@@ -9,7 +9,11 @@ import Receipt from '@/components/read/sheets/Receipt'
 import type { Id } from '@/convex/_generated/dataModel'
 import { tipAmount } from '@/lib/payments/money'
 
-vi.mock('convex/react', () => ({ useMutation: () => vi.fn() }))
+vi.mock('convex/react', () => ({
+  useMutation: () => vi.fn(),
+  useConvexAuth: () => ({ isLoading: false, isAuthenticated: false }),
+  useQuery_experimental: () => ({ status: 'pending' }),
+}))
 vi.mock('@/components/read/sheets/receipt.css', () => ({}))
 
 beforeEach(() => {
@@ -31,6 +35,7 @@ function rows(cents: number, line: string | null, onLeave?: () => void) {
             href: '/tomas/the-ledger',
             title: 'The Ledger',
             writer: {
+              id: 'w1' as Id<'users'>,
               name: 'Tomás Reyes',
               firstName: 'Tomás',
               username: 'tomas',

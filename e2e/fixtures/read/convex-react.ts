@@ -36,7 +36,7 @@ const LIVE_ARTICLE =
 // wallet account. `acct=slow`: the profile has not answered yet.
 const acct = params.get('acct')
 const ME = {
-  _id: 'u1',
+  _id: acct === 'writer' ? ARTICLE.author.id : 'u1',
   username: acct === 'writer' ? ARTICLE.author.username : 'reader',
   passkeyAccount: acct === 'passkey',
 }
@@ -93,16 +93,71 @@ const allHeat = {
   ],
 }
 
+// `follow=`: what the reader's follow of the writer answers. `on`: already
+// following. `limit`: a new follow is refused, the reader is at the limit.
+// `refused`: every change fails. `own`: the reader is the writer. `unread`:
+// the read fails. `silent`: the read never answers.
+const follow = params.get('follow')
+let following = follow === 'on'
+const followListeners = new Set<() => void>()
+const subscribeFollow = (listener: () => void) => {
+  followListeners.add(listener)
+  return () => {
+    followListeners.delete(listener)
+  }
+}
+/** What `follows.set` does, as convex/follows.ts: the answer, or a coded
+ * refusal. The read changes before the mutation resolves, as the live
+ * client orders them. */
+function setFollow(on: boolean) {
+  if (follow === 'refused') throw new Error('[fixture] follows:set: refused')
+  if (on && follow === 'limit')
+    throw Object.assign(new Error('refused'), {
+      data: { code: 'FOLLOW_LIMIT', message: 'You can follow at most 200.' },
+    })
+  following = on
+  followListeners.forEach((listener) => listener())
+  return { following }
+}
+
+type QueryAnswer =
+  | { status: 'pending' }
+  | { status: 'success'; data: unknown }
+  | { status: 'error'; error: Error }
+
 /**
- * As lib/convex/useQueryState reads it. Only sheets this page declares and
- * never opens here (Write's Publish) ask through it: never answered.
+ * As lib/convex/useQueryState reads it: the receipt's Follow. Sheets this
+ * page declares and never opens here (Write's Publish) ask through it too:
+ * never answered.
  */
-export function useQuery_experimental(_options: {
+export function useQuery_experimental({
+  query,
+  args,
+}: {
   query: FunctionReference<'query'>
   args: unknown
   throwOnError?: boolean
-}): { status: 'pending' } {
-  return { status: 'pending' }
+}): QueryAnswer {
+  const on = useSyncExternalStore(
+    subscribeFollow,
+    () => following,
+    () => following
+  )
+  if (args === 'skip') return { status: 'pending' }
+  switch (getFunctionName(query)) {
+    case 'users:getCurrentUser':
+      return {
+        status: 'success',
+        data: follow === 'own' ? { ...ME, _id: ARTICLE.author.id } : ME,
+      }
+    case 'follows:state':
+      if (follow === 'silent') return { status: 'pending' }
+      if (follow === 'unread')
+        return { status: 'error', error: new Error('[fixture] follows:state') }
+      return { status: 'success', data: { following: on } }
+    default:
+      return { status: 'pending' }
+  }
 }
 
 export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
@@ -178,6 +233,7 @@ export function useMutation(ref: FunctionReference<'mutation'>) {
     })
     if (!response.ok) throw new Error('Fixture mutation failed')
     const answer = (await response.json()) as { id: string; code?: string }
+    if (name === 'follows:set') return setFollow((args as { on: boolean }).on)
     // A share answers with its code; every other mutation with an id.
     return name === 'shares:create' ? { code: answer.code } : answer.id
   }

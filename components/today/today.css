@@ -55,22 +55,22 @@
   /* While the session is checked, a reserved slot shows a quiet fill at its
    * final size. It does not shimmer: nothing on Today moves. */
   :root[data-today-place] .qt-today__slot[data-slot='place']:empty,
-  :root[data-today-draft] .qt-today__slot[data-slot='draft']:empty {
+  :root[data-today-own] .qt-today__slot[data-slot='own']:empty {
     background: var(--qt-sunk);
     border-radius: var(--qt-radius-tag);
     border-block-end-color: transparent;
   }
   :root[data-today-place] .qt-today__slot[data-slot='place'],
-  :root[data-today-draft] .qt-today__slot[data-slot='draft'] {
+  :root[data-today-own] .qt-today__slot[data-slot='own'] {
     min-height: var(--qt-today-row-h);
     border-block-end: 1px solid var(--qt-line);
   }
-  :root:is([data-today-place], [data-today-draft]) .qt-today__resume {
+  :root:is([data-today-place], [data-today-own]) .qt-today__resume {
     margin-block-start: var(--qt-space-3);
     border-block-start: 1px solid var(--qt-line);
   }
   /* A returning person knows what Quilltip is; the rows take its place. */
-  :root:is([data-today-place], [data-today-draft]) .qt-today__intro {
+  :root:is([data-today-place], [data-today-own]) .qt-today__intro {
     display: none;
   }
   .qt-today__row {
@@ -118,6 +118,37 @@
     .qt-today__row-title {
       visibility: hidden;
     }
+  }
+  /* A row whose label would leave its title no room on a phone: the label
+   * above the title, in the same height. */
+  .qt-today__row-stack {
+    flex: 1;
+    display: grid;
+    min-width: 0;
+  }
+  .qt-today__row-stack > span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .qt-today__row-stack > .qt-today__row-label {
+    font-size: var(--qt-text-ui-s);
+    line-height: 1.25rem;
+  }
+  .qt-today__row-stack > .qt-today__row-title {
+    font-size: var(--qt-text-ui);
+    line-height: 1.375rem;
+    visibility: visible;
+  }
+  /* Tips received: the one colour among the rows is the colour of money in. */
+  .qt-today__row[data-row='tips'] > svg {
+    color: var(--qt-marker-ink);
+  }
+  .qt-today__row-go {
+    flex-shrink: 0;
+    font-size: var(--qt-text-ui-s);
+    font-weight: var(--qt-weight-ui-strong);
+    color: var(--qt-ink);
   }
   .qt-today__row-meta {
     flex-shrink: 0;

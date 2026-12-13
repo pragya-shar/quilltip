@@ -7,36 +7,41 @@ import {
 import { SheetHost } from '../../../shell/SheetHost'
 import { ToastRegion } from '../../../system/components/ToastRegion'
 import { TodayView } from '../../../components/today/TodayView'
-import {
-  readPlaces,
-  type ReadingPlace,
-} from '../../../components/today/readingPlace'
-import {
-  TodayRowsSourceContext,
-  type TodayRowsReading,
-} from '../../../components/today/rowsSource'
+import { paymentsStore } from '../../../lib/payments/store'
 import { todayData, type FixtureState } from './state'
+
+/** The pair the server answered for, and the token's own. */
+const SESSION = 'reader1|session1'
 
 /**
  * Today in the real application shell, rendered on the server and hydrated
- * in the browser, as Next.js does. Auth and drafts are fakes that answer
- * after `delay`; the reading places are the browser's real storage.
+ * in the browser, as Next.js does. The session answers after `delay`, as
+ * the payments shell and engine leave the store; the rows' queries answer as
+ * `convex-react.ts` says; everything stored is the browser's real storage.
  */
 export function FixtureApp({ state }: { state: FixtureState }) {
-  const useFakeRows = (): TodayRowsReading => {
-    const [answered, setAnswered] = useState(false)
-    const [places, setPlaces] = useState<ReadingPlace[] | undefined>()
-    useEffect(() => {
-      setPlaces(readPlaces())
-      if (state.auth === 'loading') return
-      const timer = setTimeout(() => setAnswered(true), state.delay)
-      return () => clearTimeout(timer)
-    }, [])
-    if (!answered) return { auth: 'loading', places, draft: undefined }
-    return state.auth === 'signed-in'
-      ? { auth: 'signed-in', places, draft: state.draft }
-      : { auth: 'signed-out', places, draft: null }
-  }
+  // The spec waits for this, so it reads the hydrated page.
+  useEffect(() => {
+    document.documentElement.setAttribute('data-fixture-hydrated', '')
+  }, [])
+  useEffect(() => {
+    if (state.auth === 'loading') return
+    const timer = setTimeout(
+      () =>
+        paymentsStore.set(
+          state.auth === 'signed-in'
+            ? {
+                auth: 'signed-in',
+                engine: 'ready',
+                owner: SESSION,
+                session: SESSION,
+              }
+            : { auth: 'signed-out' }
+        ),
+      state.delay
+    )
+    return () => clearTimeout(timer)
+  }, [state.auth, state.delay])
   // An arrival from inside the app: Today is added after hydration.
   const [arrived, setArrived] = useState(state.arrive === 'load')
   useEffect(() => {
@@ -55,18 +60,16 @@ export function FixtureApp({ state }: { state: FixtureState }) {
       : { auth: 'signed-out', available: null, status: 'unavailable' }
   return (
     <BalanceSourceContext.Provider value={() => balance}>
-      <TodayRowsSourceContext.Provider value={useFakeRows}>
-        <AppShell
-          beside={
-            <>
-              <SheetHost />
-              <ToastRegion />
-            </>
-          }
-        >
-          {arrived ? <TodayView data={todayData(state)} /> : null}
-        </AppShell>
-      </TodayRowsSourceContext.Provider>
+      <AppShell
+        beside={
+          <>
+            <SheetHost />
+            <ToastRegion />
+          </>
+        }
+      >
+        {arrived ? <TodayView data={todayData(state)} /> : null}
+      </AppShell>
     </BalanceSourceContext.Provider>
   )
 }

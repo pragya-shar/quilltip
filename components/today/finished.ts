@@ -44,3 +44,14 @@ export function skipList(
   for (const id of parseSkipCookie(opened)) if (!ids.includes(id)) ids.push(id)
   return ids
 }
+
+/** The same skip list in the browser, from `document.cookie`, for what it
+ * asks of the server itself. */
+export function skipListHere(cookies: string): string[] {
+  const value = (name: string) =>
+    cookies
+      .split(/;\s*/)
+      .find((pair) => pair.startsWith(`${name}=`))
+      ?.slice(name.length + 1)
+  return skipList(value(FINISHED_COOKIE), value(OPENED_COOKIE))
+}
