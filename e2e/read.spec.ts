@@ -742,6 +742,131 @@ for (const [writer, name] of [
   })
 }
 
+test.describe('the receipt on a short screen', () => {
+  /** Opens a receipt for an article or a line tip, at rest. */
+  const shortReceipt = async (page: Page, query: string, line = false) => {
+    await open(page, query)
+    if (line) await tapLine(page, 'person next to')
+    await press(page, tipButton(page))
+    await press(page, page.getByRole('button', { name: 'Receipt' }))
+    const sheet = page.getByRole('dialog', { name: 'Receipt' })
+    await sheetAtRest(sheet.getByRole('button', { name: 'Keep reading' }))
+    return sheet
+  }
+
+  for (const size of [
+    { width: 320, height: 568 },
+    // A 375 by 667 phone with the browser's bars shown.
+    { width: 375, height: 553 },
+  ])
+    for (const line of [false, true])
+      for (const [query, words] of [
+        [
+          '&writer=longest&supporter=1',
+          'You’re the first supporter of this article.',
+        ],
+        ['&supporter=12', 'You’re supporter 12 of this article.'],
+      ] as const)
+        test(`every next step shows whole, with no scroll, at ${size.width} by ${size.height} (${line ? 'line' : 'article'} tip, ${words})`, async ({
+          page,
+        }) => {
+          await page.setViewportSize(size)
+          const sheet = await shortReceipt(page, query, line)
+          await expect(sheet.getByText(words, { exact: true })).toBeVisible()
+          const buttons = (await sheet
+            .locator('.qt-receipt__actions')
+            .boundingBox())!
+          for (const step of [
+            sheet.getByRole('button', { name: /^Follow / }),
+            sheet.getByRole('link', { name: /^More from / }),
+          ]) {
+            const box = (await step.boundingBox())!
+            expect(box.height).toBeGreaterThanOrEqual(44)
+            expect(box.y + box.height).toBeLessThanOrEqual(buttons.y)
+            // Nothing lies over it: its corners answer to it.
+            expect(
+              await step.evaluate((el) => {
+                const { left, right, top, bottom } = el.getBoundingClientRect()
+                return [
+                  [left + 4, top + 4],
+                  [right - 4, bottom - 4],
+                ].every(([x, y]) =>
+                  el.contains(document.elementFromPoint(x!, y!))
+                )
+              })
+            ).toBe(true)
+          }
+          expect(
+            await sheet
+              .locator('.qt-modal__body')
+              .evaluate((body) => body.scrollTop)
+          ).toBe(0)
+        })
+
+  test('leaves out where it came from and that it is final, for everyone', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    const sheet = await shortReceipt(page, '')
+    const terms = () =>
+      sheet
+        .getByRole('term')
+        .evaluateAll((all) => all.map((term) => term.textContent))
+    expect(await terms()).toEqual(['To Tomás', 'To Quilltip'])
+    for (const words of ['From', 'Your balance', 'Status', 'Final'])
+      await expect(sheet.getByText(words, { exact: true })).toBeHidden()
+    // A taller screen says all four.
+    await page.setViewportSize({ width: 320, height: 693 })
+    expect(await terms()).toEqual(['To Tomás', 'To Quilltip', 'From', 'Status'])
+  })
+
+  for (const height of [568, 693])
+    test(`a late first-supporter line of two rows moves nothing at 320 by ${height}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height })
+      const sheet = await shortReceipt(page, '&writer=longest&supporter=slow')
+      const places = () =>
+        sheet.evaluate((el) =>
+          [...el.querySelectorAll('a, button, dl, p')].map((each) => {
+            const { x, y, width, height } = each.getBoundingClientRect()
+            return [x, y, width, height].map(Math.round)
+          })
+        )
+      const before = await places()
+      await page.evaluate(() =>
+        (window as unknown as { supporter: SupporterFixture }).supporter.answer(
+          1
+        )
+      )
+      const words = sheet.getByText(
+        'You’re the first supporter of this article.'
+      )
+      await expect(words).toBeVisible()
+      // Two rows of words, in the space held for them.
+      expect((await words.boundingBox())!.height).toBeGreaterThan(40)
+      expect(await places()).toEqual(before)
+    })
+
+  test('at twice the text size the facts can still be read', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    const sheet = await shortReceipt(page, '&writer=longest')
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%'
+    })
+    const fact = sheet.getByRole('definition').first()
+    await fact.evaluate((el) => el.scrollIntoView({ block: 'start' }))
+    expect(
+      await fact.evaluate((el) => {
+        const { left, top } = el.getBoundingClientRect()
+        return el.contains(document.elementFromPoint(left + 4, top + 12))
+      })
+    ).toBe(true)
+  })
+})
+
 type SupporterFixture = {
   calls: Array<{ name: string; args: { requestId: string } }>
   answer: (number: number) => void

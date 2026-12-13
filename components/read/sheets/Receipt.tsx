@@ -48,7 +48,7 @@ export default function Receipt({
           ? `to ${writerName} for this line`
           : `to ${writerName} for “${props.article.title}”`}
       </p>
-      {/* One line is held from the start, so the number never moves what is
+      {/* Its space is held from the start, so the number never moves what is
           under it when it answers. */}
       <p className="qt-receipt__supporter">{supporterWords(supporter)}</p>
       {props.line ? (
@@ -67,36 +67,42 @@ export default function Receipt({
           <dt>To Quilltip</dt>
           <dd>{formatMoney(quilltipCents)} (2.5%)</dd>
         </div>
-        <div className="qt-receipt__row">
+        {/* The two facts a short screen leaves out (receipt.css). */}
+        <div className="qt-receipt__row" data-spare>
           <dt>From</dt>
           <dd>Your balance</dd>
         </div>
-        <div className="qt-receipt__row">
+        <div className="qt-receipt__row" data-spare>
           <dt>Status</dt>
           <dd>Final</dd>
         </div>
       </dl>
       <TestnetNote />
-      {/* Next steps after the tip: quiet actions, one row that wraps.
-          Follow leads: a reader who just tipped is readiest for it. Leaving
-          closes the receipt first, so nothing stays open over the next
-          page and Back returns to the article without it. */}
-      <div
-        className="qt-receipt__next"
-        onClickCapture={(event) => {
-          if ((event.target as HTMLElement).closest('a')) close()
-        }}
-      >
-        {writerId ? <FollowWriter writerId={writerId} writer={writer} /> : null}
-        <TextLink href={`/${username}`} variant="standalone">
-          More from {writer}
-        </TextLink>
-      </div>
-      <div className="qt-receipt__actions">
-        <ReceiptShare {...props} open={open} />
-        <Button variant="primary" block onClick={close}>
-          Keep reading
-        </Button>
+      {/* Kept together so a short screen can hold both at the bottom. */}
+      <div className="qt-receipt__foot">
+        {/* Next steps after the tip: quiet actions, one row that wraps.
+            Follow leads: a reader who just tipped is readiest for it. Leaving
+            closes the receipt first, so nothing stays open over the next
+            page and Back returns to the article without it. */}
+        <div
+          className="qt-receipt__next"
+          onClickCapture={(event) => {
+            if ((event.target as HTMLElement).closest('a')) close()
+          }}
+        >
+          {writerId ? (
+            <FollowWriter writerId={writerId} writer={writer} />
+          ) : null}
+          <TextLink href={`/${username}`} variant="standalone">
+            More from {writer}
+          </TextLink>
+        </div>
+        <div className="qt-receipt__actions">
+          <ReceiptShare {...props} open={open} />
+          <Button variant="primary" block onClick={close}>
+            Keep reading
+          </Button>
+        </div>
       </div>
     </div>
   )

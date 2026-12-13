@@ -35,6 +35,9 @@
     margin: 0;
     font-weight: var(--qt-weight-ui-strong);
   }
+  .qt-receipt__foot {
+    display: contents;
+  }
   .qt-receipt__next {
     /* Holds Follow's hidden words: outside the row they would sit past the
      * sheet's own scroller, and the whole sheet could scroll. */
@@ -123,6 +126,51 @@
     }
     .qt-receipt__actions .qt-button[data-variant='primary'] {
       flex-grow: 1.2;
+    }
+  }
+
+  /* “You’re the first supporter of this article.” takes two lines here:
+   * both are held from the start. */
+  @media (max-width: 340px) {
+    .qt-receipt__supporter {
+      min-height: calc(2em * var(--qt-lh-ui));
+    }
+  }
+
+  /* A short screen leaves out the two facts the reader knows, so the next
+   * steps show without a scroll. */
+  @media (max-height: 620px) {
+    .qt-receipt__row[data-spare] {
+      display: none;
+    }
+  }
+  @media (max-height: 620px) and (max-width: 340px) {
+    .qt-receipt {
+      gap: var(--qt-space-1);
+    }
+  }
+  /* Follow and the writer link stay with the two buttons, whole, however
+   * long the tipped line is. Not where they would leave the receipt no room:
+   * a phone on its side, a page zoomed in, or large text, which the width in
+   * rem tells. */
+  @media (min-height: 480px) and (max-height: 620px) {
+    .qt-receipt {
+      container: receipt / inline-size;
+    }
+    @container receipt (min-width: 16rem) {
+      .qt-receipt__foot {
+        position: sticky;
+        inset-block-end: 0;
+        z-index: 1;
+        display: grid;
+        background: var(--qt-surface);
+      }
+      .qt-receipt__next {
+        margin-block-start: 0;
+      }
+      .qt-receipt__actions {
+        position: static;
+      }
     }
   }
 }
