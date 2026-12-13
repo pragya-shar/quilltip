@@ -606,6 +606,43 @@ describe('the opening rule', () => {
     const long = `${'word '.repeat(60)}end.`
     expect(firstSentence(long).length).toBeLessThanOrEqual(180)
     expect(firstSentence(long)).toMatch(/word…$/)
+    expect(firstSentence('')).toBe('')
+  })
+
+  test('a first sentence ends where the article view ends it', () => {
+    // A title, initials, a Latin abbreviation and dotted letters stay open.
+    expect(
+      firstSentence(
+        'The first time Mr. Danczak came to the back door I thought he was lost. He was not.'
+      )
+    ).toBe(
+      'The first time Mr. Danczak came to the back door I thought he was lost.'
+    )
+    expect(firstSentence('J. M. Coetzee wrote it. Then he left.')).toBe(
+      'J. M. Coetzee wrote it.'
+    )
+    expect(
+      firstSentence('It was Ali vs. Frazier that night. Nobody slept.')
+    ).toBe('It was Ali vs. Frazier that night.')
+    expect(
+      firstSentence('She moved to the U.S. Army base in May. It rained.')
+    ).toBe('She moved to the U.S. Army base in May.')
+    // "No." is an abbreviation before a number and a word at a sentence end.
+    expect(firstSentence('See No. 4 on the list. It is short.')).toBe(
+      'See No. 4 on the list.'
+    )
+    expect(firstSentence('She said no. Then she left.')).toBe('She said no.')
+    // A list number opens its sentence. A closing quote stays with its stop.
+    expect(firstSentence('1. Weigh the coffee. Then grind.')).toBe(
+      '1. Weigh the coffee.'
+    )
+    expect(firstSentence('“Stay.” She did not.')).toBe('“Stay.”')
+  })
+
+  test('a long first sentence is cut at a word, whatever its stops', () => {
+    const long = `Mr. ${'word '.repeat(200)}end. Next.`
+    expect(firstSentence(long).length).toBeLessThanOrEqual(180)
+    expect(firstSentence(long)).toMatch(/^Mr\. word .*word…$/)
   })
 
   test('cleans the skip list: ids only, at most the limit', () => {
