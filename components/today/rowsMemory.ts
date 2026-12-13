@@ -24,19 +24,23 @@ export type RowsMemory = {
   draft: boolean
   /** The followed writer's article the row offered, by id. */
   latest: string | null
+  /** Tips the writer had not seen; cleared when Balance shows them. */
+  tips: boolean
 }
 
-const NONE: RowsMemory = { draft: false, latest: null }
+const NONE: RowsMemory = { draft: false, latest: null, tips: false }
 
 export function readRowsMemory(storage: Storage): RowsMemory {
   try {
     const value = JSON.parse(storage.getItem(ROWS_MEMORY_KEY) ?? 'null') as {
       draft?: unknown
       latest?: unknown
+      tips?: unknown
     } | null
     if (!value || typeof value !== 'object') return NONE
     return {
       draft: value.draft === true,
+      tips: value.tips === true,
       latest:
         typeof value.latest === 'string' && value.latest ? value.latest : null,
     }
@@ -47,7 +51,8 @@ export function readRowsMemory(storage: Storage): RowsMemory {
 
 export function writeRowsMemory(storage: Storage, memory: RowsMemory) {
   try {
-    if (!memory.draft && !memory.latest) storage.removeItem(ROWS_MEMORY_KEY)
+    if (!memory.draft && !memory.latest && !memory.tips)
+      storage.removeItem(ROWS_MEMORY_KEY)
     else storage.setItem(ROWS_MEMORY_KEY, JSON.stringify(memory))
   } catch {
     // Storage blocked: rows still show after navigation; nothing breaks.
@@ -76,10 +81,11 @@ export function reservation(
   hasPlace: boolean,
   cookies: string
 ): Reserved {
-  const { draft, latest } = readRowsMemory(storage)
+  const { draft, latest, tips } = readRowsMemory(storage)
   return {
     place: hasPlace,
-    own: sessionHeld && (draft || (!!latest && !cookies.includes(latest))),
+    own:
+      sessionHeld && (tips || draft || (!!latest && !cookies.includes(latest))),
   }
 }
 
@@ -104,6 +110,6 @@ export function reserveScript(readingKey: string): string {
     `if(p&&p.length)for(i=0,n=0;i<p.length&&n<20;i++){var e=p[i];if(!(e&&typeof e==='object'&&typeof e.articleId==='string'&&e.articleId&&o(e.href)&&typeof e.title==='string'&&typeof e.percent==='number'&&isFinite(e.percent)&&typeof e.updatedAt==='number'&&isFinite(e.updatedAt)))continue;n++;if(e.finished!==true&&e.percent>0&&e.title.replace(/\\s/g,'')){h=true;break}}` +
     `if(h)r.setAttribute(${j(RESERVE_ATTR.place)},'');` +
     `var m=JSON.parse(s.getItem(${j(ROWS_MEMORY_KEY)})||'null')||{},l=m.latest;` +
-    `if(r.getAttribute(${j(SESSION_ATTR)})==='held'&&(m.draft===true||(typeof l==='string'&&l&&document.cookie.indexOf(l)<0)))r.setAttribute(${j(RESERVE_ATTR.own)},'')}catch(e){}`
+    `if(r.getAttribute(${j(SESSION_ATTR)})==='held'&&(m.tips===true||m.draft===true||(typeof l==='string'&&l&&document.cookie.indexOf(l)<0)))r.setAttribute(${j(RESERVE_ATTR.own)},'')}catch(e){}`
   )
 }

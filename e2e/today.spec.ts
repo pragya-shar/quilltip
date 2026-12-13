@@ -30,15 +30,17 @@ const FINISHED = {
 type Seed = {
   token?: boolean
   places?: object[]
-  memory?: { draft?: boolean; latest?: string }
+  memory?: { draft?: boolean; latest?: string; tips?: boolean }
   /** Articles this browser opened (the article view's cookie). */
   opened?: string
+  /** The newest tip this writer saw in Balance here. */
+  seen?: number
 }
 
 /** Browser storage as a returning person left it, before any page script. */
-async function seed(page: Page, { token, places, memory, opened }: Seed) {
+async function seed(page: Page, { token, places, memory, opened, seen }: Seed) {
   await page.addInitScript(
-    ({ token, places, memory, opened }) => {
+    ({ token, places, memory, opened, seen }) => {
       // Only the first load of the test: later loads keep what the page wrote.
       if (sessionStorage.getItem('seeded')) return
       sessionStorage.setItem('seeded', '1')
@@ -50,9 +52,14 @@ async function seed(page: Page, { token, places, memory, opened }: Seed) {
         )
       if (memory)
         localStorage.setItem('quilltip:today-rows:v1', JSON.stringify(memory))
+      if (seen)
+        localStorage.setItem(
+          'quilltip:tips-seen:v1',
+          JSON.stringify({ account: 'reader1', at: seen })
+        )
       if (opened) document.cookie = `qt_opened=${opened}; path=/`
     },
-    { token, places, memory, opened }
+    { token, places, memory, opened, seen }
   )
 }
 
@@ -106,6 +113,11 @@ const still = async (page: Page) => {
   expect(await shift(page)).toBe(0)
 }
 const LATEST_ID = 'latestfixture0001'
+/** The writer's tips row (the Balance item is outside main). */
+const tips = (page: Page) =>
+  page.getByRole('main').getByRole('link', { name: /Open balance$/ })
+/** When the fixture's newest tip came (state.ts, TIPS_AT). */
+const TIPS_AT = Date.UTC(2026, 10, 28, 7)
 
 test.describe('first visit, signed out', () => {
   test('opens on the article: title, byline, a sentence, Read more', async ({
@@ -975,6 +987,144 @@ test.describe('the latest article by a writer the reader follows', () => {
       const title = (await row.locator('.qt-today__row-title').boundingBox())!
       expect(title.x + title.width).toBeLessThanOrEqual(more.x)
       expect(title.width).toBeGreaterThan(120)
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth)
+      ).toBeLessThanOrEqual(width)
+      await still(page)
+    })
+})
+
+test.describe('tips the writer has not seen', () => {
+  const memory = { tips: true }
+
+  for (const [value, name, words] of [
+    [
+      'one',
+      'A reader tipped “A field of rye”. Open balance',
+      ['A reader tipped', '“A field of rye”', 'Balance'],
+    ],
+    ['many', '3 new tips. Open balance', ['3 new tips', 'Balance']],
+  ] as const)
+    test(`${value}: one row above the opening, to Balance`, async ({
+      page,
+    }) => {
+      await seed(page, { token: true, places: [PLACE], memory })
+      await watchShifts(page)
+      await page.goto(`/?auth=signed-in&tips=${value}&delay=500`)
+      await hydrated(page)
+      const row = tips(page)
+      await expect(row).toBeVisible()
+      await expect(row).toHaveAccessibleName(name)
+      await expect(row).toHaveAttribute('href', '/pocket')
+      for (const text of words)
+        await expect(row.getByText(text, { exact: true })).toBeVisible()
+      expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+      await expect(page.locator('.qt-today__row')).toHaveCount(2)
+      await still(page)
+    })
+
+  test('they come before the latest article and the draft', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, places: [PLACE], memory })
+    await page.goto('/?auth=signed-in&tips=one&latest=some&draft=some')
+    await hydrated(page)
+    await expect(tips(page)).toBeVisible()
+    await expect(latest(page)).toHaveCount(0)
+    await expect(draft(page)).toHaveCount(0)
+    await expect(page.locator('.qt-today__row')).toHaveCount(2)
+  })
+
+  test('a press opens Balance; once it showed the tips, the row is over', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory })
+    await page.goto('/?auth=signed-in&tips=one&draft=some')
+    await hydrated(page)
+    await tips(page).focus()
+    await page.keyboard.press('Enter')
+    const balance = page.getByRole('dialog')
+    await expect(balance).toBeVisible()
+    expect(new URL(page.url()).pathname).toBe('/')
+    // As the payments engine leaves it when the list has loaded
+    // (scripts/today/writer-tips-seen.test.ts).
+    await page.evaluate((at) => {
+      localStorage.setItem(
+        'quilltip:tips-seen:v1',
+        JSON.stringify({ account: 'reader1', at })
+      )
+      window.dispatchEvent(new StorageEvent('storage'))
+    }, TIPS_AT)
+    await expect(
+      page.locator('.qt-today__row-label', { hasText: 'Your draft' })
+    ).toHaveCount(1)
+    await balance.getByRole('button', { name: 'Close' }).click()
+    await expect(balance).toHaveCount(0)
+    await expect(tips(page)).toHaveCount(0)
+    // Focus comes back to the row now in its place.
+    await expect(draft(page)).toBeFocused()
+  })
+
+  test('tips seen in Balance show no row and hold no space', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, seen: TIPS_AT })
+    await watchShifts(page)
+    await page.goto('/?auth=signed-in&tips=many&delay=200')
+    await ownSpaceFree(page)
+    await hydrated(page)
+    await page.waitForTimeout(600)
+    await expect(tips(page)).toHaveCount(0)
+    await still(page)
+  })
+
+  test('a later tip shows again, by its article and not by a count', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory, seen: TIPS_AT - 1 })
+    await page.goto('/?auth=signed-in&tips=many')
+    await hydrated(page)
+    await expect(tips(page)).toHaveAccessibleName(
+      'A reader tipped “A field of rye”. Open balance'
+    )
+  })
+
+  for (const query of ['tips=error', 'tips=none'])
+    test(`${query}: the next row takes the space, and the page stands`, async ({
+      page,
+    }) => {
+      const errors: string[] = []
+      page.on('pageerror', (error) => errors.push(String(error)))
+      await seed(page, { token: true, memory })
+      await watchShifts(page)
+      await page.goto(`/?auth=signed-in&latest=some&${query}`)
+      await hydrated(page)
+      await expect(latest(page)).toBeVisible()
+      await expect(tips(page)).toHaveCount(0)
+      await expect(page.locator('#today-title')).toContainText(TITLE)
+      await still(page)
+      expect(errors).toEqual([])
+    })
+
+  test('signed out there is no row', async ({ page }) => {
+    await seed(page, { token: true, memory })
+    await page.goto('/?auth=signed-out&tips=one&delay=200')
+    await hydrated(page)
+    await ownSpaceFree(page)
+    await expect(tips(page)).toHaveCount(0)
+  })
+
+  for (const width of [320, 390])
+    test(`a long title stays in the row at ${width}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 })
+      await seed(page, { token: true, places: [PLACE], memory })
+      await watchShifts(page)
+      await page.goto('/?auth=signed-in&tips=long')
+      await hydrated(page)
+      await expect(tips(page)).toBeVisible()
+      const box = (await tips(page).boundingBox())!
+      expect(box.height).toBeLessThanOrEqual(48)
+      expect(box.x + box.width).toBeLessThanOrEqual(width)
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth)
       ).toBeLessThanOrEqual(width)

@@ -6,17 +6,22 @@ import { ReadItIcon, WriteIcon } from '@/system/icons'
 import type { DraftSummary } from './draftRow'
 import type { LatestSummary } from './latestRow'
 import type { OwnKind } from './ownRows'
+import { TipsRow } from './TipsRow'
+import type { TipsSummary } from './tipsNotice'
 
 /** The signed-in person's one row: the kind `chooseOwn` chose. */
 export function OwnRow({
   kind,
+  tips,
   latest,
   draft,
 }: {
   kind: OwnKind
+  tips: TipsSummary | null | undefined
   latest: LatestSummary | null | undefined
   draft: DraftSummary | null | undefined
 }) {
+  if (kind === 'tips' && tips) return <TipsRow tips={tips} />
   if (kind === 'latest' && latest)
     return (
       <AppLink

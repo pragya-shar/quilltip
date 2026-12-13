@@ -2,11 +2,12 @@ import { figuresShown, type PaymentsState } from '@/lib/payments/store'
 
 /**
  * The signed-in person's row, under "Your place". Today keeps space for one,
- * so a returning person never has more than two rows over the opening. What
- * is nowhere else leads: an article by a writer they follow, then their
- * draft, which Write always shows.
+ * so a returning person never has more than two rows over the opening. The
+ * one notice a writer gets leads: tips they have not seen. Then an article by
+ * a writer they follow, which is nowhere else, then their draft, which Write
+ * always shows.
  */
-export const OWN_ORDER = ['latest', 'draft'] as const
+export const OWN_ORDER = ['tips', 'latest', 'draft'] as const
 export type OwnKind = (typeof OWN_ORDER)[number]
 
 /** How long the row waits for an answer that would come before the ones

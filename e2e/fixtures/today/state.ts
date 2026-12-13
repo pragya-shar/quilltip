@@ -18,8 +18,10 @@ import type { TodayData, TodayResult } from '../../../components/today/types'
  * - `latest`: none (default), some, long (a long name and title) or error:
  *   the followed writer's article. An article in the query's `exclude` is
  *   never the answer.
- * - `slow`: the name of one row's query that answers 5 s late (`latest` or
- *   `draft`).
+ * - `tips`: none (default), one, many, long (a long title) or error: the
+ *   writer's tips not thanked. The newest is at `TIPS_AT`.
+ * - `slow`: the name of one row's query that answers 5 s late (`latest`,
+ *   `draft` or `tips`).
  * - `delay`: ms before auth answers, like a slow backend (300).
  * - `title`: long, a title of three lines at 390 and 360 (four at 320).
  * - `arrive`: load (default) or client: Today is drawn only after the page
@@ -71,6 +73,8 @@ const DRAFT = {
   title: 'The year I stopped buying books',
   words: 812,
 }
+/** When the newest tip of the fixture's writer came. */
+export const TIPS_AT = FIXTURE_NOW
 const LATEST = {
   articleId: 'latestfixture0001',
   title: 'What the river kept',
@@ -86,9 +90,11 @@ export function answerRow(
   search: string
 ): { after: number; answer: RowAnswer } {
   const params = new URLSearchParams(search)
-  const row = { 'today:latestDraft': 'draft', 'today:followedNew': 'latest' }[
-    name
-  ]
+  const row = {
+    'today:latestDraft': 'draft',
+    'today:followedNew': 'latest',
+    'thanks:pending': 'tips',
+  }[name]
   if (!row) return { after: 0, answer: { status: 'pending' } }
   const value = params.get(row)
   const after = params.get('slow') === row ? 5000 : 0
@@ -102,6 +108,19 @@ export function answerRow(
     answer: { status: 'success' as const, data },
   })
   if (row === 'draft') return success(value === 'some' ? DRAFT : null)
+  if (row === 'tips')
+    return success(
+      !value || value === 'none'
+        ? null
+        : {
+            count: value === 'many' ? 3 : 1,
+            newestAt: TIPS_AT,
+            article: {
+              title: value === 'long' ? WORST.longTitle : 'A field of rye',
+              href: '/reader/a-field-of-rye',
+            },
+          }
+    )
   const { exclude } = args as { exclude: string[] }
   if (!value || value === 'none' || exclude.includes(LATEST.articleId))
     return success(null)

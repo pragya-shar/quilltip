@@ -8,9 +8,9 @@ import { draftToShow, type DraftSummary } from './draftRow'
 import { skipListHere } from './finished'
 import { latestToShow, type LatestSummary } from './latestRow'
 import { ownAnswer } from './ownRows'
+import { tipsSeenAt, onTipsSeen } from './tipsSeen'
+import { tipsToShow, type TipsSummary } from './tipsNotice'
 import { readPlaces, type ReadingPlace } from './readingPlace'
-
-export type { DraftSummary, LatestSummary }
 
 /**
  * What the rows read. `undefined` means not known yet; `null` means
@@ -20,6 +20,7 @@ export type TodayRowsReading = {
   auth: 'loading' | 'signed-out' | 'signed-in'
   /** Every stored place (Your place, and the finished skip list). */
   places: ReadingPlace[] | undefined
+  tips: TipsSummary | null | undefined
   latest: LatestSummary | null | undefined
   draft: DraftSummary | null | undefined
 }
@@ -75,10 +76,18 @@ export function useTodayRows(): TodayRowsReading {
     api.today.followedNew,
     signedIn ? { exclude } : 'skip'
   )
+  // Only the writer's own tips with no thanks yet.
+  const pending = useQueryState(api.thanks.pending, signedIn ? {} : 'skip')
+  const seenAt = useSyncExternalStore(
+    onTipsSeen,
+    () => tipsSeenAt(session.owner),
+    () => null
+  )
   const places = useStoredPlaces()
   return {
     auth,
     places,
+    tips: ownAnswer(session, tipsToShow(answerOf(pending), seenAt)),
     latest: ownAnswer(session, latestToShow(answerOf(latest))),
     draft: ownAnswer(session, draftToShow(answerOf(draft))),
   }

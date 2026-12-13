@@ -160,6 +160,15 @@ const cases: [string, Record<string, string>, string?][] = [
     'a remembered article that is not an id',
     { [ROWS_MEMORY_KEY]: '{"latest":7}', ...held },
   ],
+  [
+    'remembered tips with a session',
+    { [ROWS_MEMORY_KEY]: '{"tips":true}', ...held },
+  ],
+  ['remembered tips, signed out', { [ROWS_MEMORY_KEY]: '{"tips":true}' }],
+  [
+    'tips seen since, nothing else',
+    { [ROWS_MEMORY_KEY]: '{"tips":false}', ...held },
+  ],
   ['rows memory that is not an object', { [ROWS_MEMORY_KEY]: '7', ...held }],
 ]
 

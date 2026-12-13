@@ -41,32 +41,52 @@ describe('which row fills the one space', () => {
   const row = {}
 
   test('the followed writer’s article, then the draft, then none', () => {
-    expect(chooseOwn({ latest: row, draft: row }, undefined, false)).toBe(
-      'latest'
-    )
-    expect(chooseOwn({ latest: null, draft: row }, undefined, false)).toBe(
-      'draft'
-    )
     expect(
-      chooseOwn({ latest: null, draft: null }, undefined, false)
+      chooseOwn({ tips: null, latest: row, draft: row }, undefined, false)
+    ).toBe('latest')
+    expect(
+      chooseOwn({ tips: null, latest: null, draft: row }, undefined, false)
+    ).toBe('draft')
+    expect(
+      chooseOwn({ tips: null, latest: null, draft: null }, undefined, false)
+    ).toBeNull()
+  })
+
+  test('tips the writer has not seen come first', () => {
+    expect(
+      chooseOwn({ tips: row, latest: row, draft: row }, undefined, false)
+    ).toBe('tips')
+    expect(
+      chooseOwn({ tips: undefined, latest: row, draft: row }, undefined, false)
+    ).toBeUndefined()
+  })
+
+  test('once Balance showed the tips, the next row takes the space', () => {
+    expect(
+      chooseOwn({ tips: null, latest: null, draft: row }, 'tips', true)
+    ).toBe('draft')
+    expect(
+      chooseOwn({ tips: null, latest: null, draft: null }, 'tips', true)
     ).toBeNull()
   })
 
   test('it waits for an answer that would come first, and not for ever', () => {
-    const rows = { latest: undefined, draft: row }
+    const rows = { tips: null, latest: undefined, draft: row }
     expect(chooseOwn(rows, undefined, false)).toBeUndefined()
     expect(chooseOwn(rows, undefined, true)).toBe('draft')
     // Nothing to show yet, and one not known: the space is not given back.
     expect(
-      chooseOwn({ latest: undefined, draft: null }, undefined, true)
+      chooseOwn({ tips: null, latest: undefined, draft: null }, undefined, true)
     ).toBeUndefined()
   })
 
   test('a row that shows is not replaced while it has something to say', () => {
-    expect(chooseOwn({ latest: row, draft: row }, 'draft', true)).toBe('draft')
-    expect(chooseOwn({ latest: row, draft: null }, 'draft', true)).toBe(
-      'latest'
-    )
+    expect(
+      chooseOwn({ tips: null, latest: row, draft: row }, 'draft', true)
+    ).toBe('draft')
+    expect(
+      chooseOwn({ tips: null, latest: row, draft: null }, 'draft', true)
+    ).toBe('latest')
   })
 })
 

@@ -67,6 +67,7 @@ export function ResumeRows() {
   // The person's own: not known while auth loads, nothing signed out.
   const signedIn = reading.auth === 'signed-in'
   const unknown = reading.auth === 'loading' ? undefined : null
+  const tips = signedIn ? reading.tips : unknown
   const latest = signedIn ? reading.latest : unknown
   const draft = signedIn ? reading.draft : unknown
 
@@ -78,7 +79,7 @@ export function ResumeRows() {
   }, [signedIn])
 
   const [shown, setShown] = useState<OwnKind | null>()
-  const own = chooseOwn({ latest, draft }, shown, waited)
+  const own = chooseOwn({ tips, latest, draft }, shown, waited)
   if (own !== shown) setShown(own)
 
   // Give back the space of a reserved row that has nothing to show.
@@ -95,18 +96,25 @@ export function ResumeRows() {
   // was remembered.
   const latestId = latest && latest.articleId
   const hasDraft = draft && true
+  const hasTips = tips && true
   useEffect(() => {
-    if (latestId === undefined && hasDraft === undefined) return
+    if (
+      latestId === undefined &&
+      hasDraft === undefined &&
+      hasTips === undefined
+    )
+      return
     try {
       const last = readRowsMemory(localStorage)
       writeRowsMemory(localStorage, {
         latest: latestId === undefined ? last.latest : latestId,
+        tips: hasTips === undefined ? last.tips : hasTips !== null,
         draft: hasDraft === undefined ? last.draft : hasDraft !== null,
       })
     } catch {
       // Storage blocked.
     }
-  }, [latestId, hasDraft])
+  }, [latestId, hasDraft, hasTips])
 
   const showPlace = Boolean(reserved?.place && place)
   const showOwn = Boolean(reserved?.own && own)
@@ -118,6 +126,8 @@ export function ResumeRows() {
       // A group, not a landmark: a place has one navigation, "Main".
       role={any ? 'group' : undefined}
       aria-label={any ? 'For you' : undefined}
+      // Balance closes onto the row that took the tips row's place.
+      data-focus-slot=""
     >
       <div className="qt-today__slot" data-slot="place">
         {showPlace && place ? (
@@ -137,7 +147,7 @@ export function ResumeRows() {
       </div>
       <div className="qt-today__slot" data-slot="own">
         {showOwn && own ? (
-          <OwnRow kind={own} latest={latest} draft={draft} />
+          <OwnRow kind={own} tips={tips} latest={latest} draft={draft} />
         ) : null}
       </div>
     </div>

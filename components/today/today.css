@@ -140,8 +140,13 @@
     line-height: 1.375rem;
     visibility: visible;
   }
+  /* Tips received: the one colour among the rows is the colour of money in. */
+  .qt-today__row[data-row='tips'] > svg {
+    color: var(--qt-marker-ink);
+  }
   .qt-today__row-go {
     flex-shrink: 0;
+    margin-inline-start: auto;
     font-size: var(--qt-text-ui-s);
     font-weight: var(--qt-weight-ui-strong);
     color: var(--qt-ink);
