@@ -731,6 +731,58 @@ describe('a settlement result', () => {
     ).toBeUndefined()
   })
 
+  it('of a row with no contract pays the pair of its own vouchers, also when the settings now name another contract and epoch', async () => {
+    const { t, owed } = await bothOpen()
+    const settlementId = await sentSettlement(t, TAB, false)
+    const earlier = { chainEpoch: 'an-older-epoch' }
+    const { accounts, vouchers } = await ledgerOf(t, TAB)
+    await t.run(async (ctx) => {
+      await ctx.db.patch(accounts[0]!._id, earlier)
+      await ctx.db.patch(vouchers[0]!._id, earlier)
+      // The first voucher it carried does not exist any more.
+      const gone = await ctx.db.insert('tabVouchers', bare(vouchers[0]!))
+      await ctx.db.delete(gone)
+      await ctx.db.patch(settlementId, {
+        ...earlier,
+        voucherIds: [gone, vouchers[0]!._id],
+      })
+    })
+    vi.stubEnv('TAB_CONTRACT_ID', USDC_TAB)
+    vi.stubEnv('TOKEN_CONTRACT_ID', USDC_SAC)
+    const usdc = await ledgerOf(t, USDC_TAB)
+    await t.mutation(internal.tabSettlement.finish, {
+      settlementId,
+      result: confirmed(owed),
+    })
+    const xlm = await ledgerOf(t, TAB)
+    expect(xlm.vouchers).toHaveLength(1)
+    expect(xlm.vouchers[0]).toMatchObject({ paidOnChain: owed.toString() })
+    expect(xlm.vouchers[0]!.parked).toBeUndefined()
+    expect(xlm.accounts[0]).toMatchObject({ outstanding: '0' })
+    expect(await ledgerOf(t, USDC_TAB)).toEqual(usdc)
+  })
+
+  it('of a row with no contract and no voucher left reads the contract of the settings', async () => {
+    const { t, owed } = await bothOpen()
+    const settlementId = await sentSettlement(t, TAB, false)
+    const usdc = await ledgerOf(t, USDC_TAB)
+    await t.run(async (ctx) => {
+      const { voucherIds } = (await ctx.db.get(settlementId))!
+      const voucher = (await ctx.db.get(voucherIds[0]!))!
+      const gone = await ctx.db.insert('tabVouchers', bare(voucher))
+      await ctx.db.delete(gone)
+      await ctx.db.patch(settlementId, { voucherIds: [gone] })
+    })
+    await t.mutation(internal.tabSettlement.finish, {
+      settlementId,
+      result: confirmed(owed),
+    })
+    expect((await ledgerOf(t, TAB)).vouchers[0]).toMatchObject({
+      paidOnChain: owed.toString(),
+    })
+    expect(await ledgerOf(t, USDC_TAB)).toEqual(usdc)
+  })
+
   it('is recorded on a row that names its contract, in the one place that writes one', async () => {
     const { t } = await bothOpen()
     const voucher = (await t.run(async (ctx) =>
@@ -828,6 +880,43 @@ describe('a read or request that names no token', () => {
     expect(await reader.query(api.tabs.getMyTab, {})).toMatchObject({
       confirmedBalance: (XLM + XLM).toString(),
     })
+  })
+
+  it('is found behind twenty older rows of earlier epochs, and a deposit adds no second row', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    await feed(t, TAB, ev.deposited(READER, XLM, XLM))
+    const account = (await accountIn(t, TAB))!
+    const current = await t.run(async (ctx) => {
+      await ctx.db.delete(account._id)
+      for (let i = 0; i < 20; i++)
+        await ctx.db.insert('tabAccounts', {
+          ...bare(account),
+          chainEpoch: `older-${i}`,
+        })
+      return ctx.db.insert('tabAccounts', bare(account))
+    })
+    const reader = as(t, s.readerId)
+    expect(await reader.query(api.tabs.getMyTab, {})).toMatchObject({
+      confirmedBalance: XLM.toString(),
+    })
+    for (const n of [2, 3]) {
+      const balance = BigInt(n) * XLM
+      const result = await feed(
+        t,
+        TAB,
+        ev.deposited(READER, XLM, balance, { ledger: LEDGER + n })
+      )
+      expect(result.byResult).toEqual({ done: 1 })
+      expect(await reader.query(api.tabs.getMyTab, {})).toMatchObject({
+        confirmedBalance: balance.toString(),
+      })
+    }
+    const rows = await t.run((ctx) => ctx.db.query('tabAccounts').collect())
+    expect(rows).toHaveLength(21)
+    expect(
+      rows.filter((r) => r.chainEpoch === EPOCH).map((r) => r._id)
+    ).toEqual([current])
   })
 
   it('a deposit receipt answers for an XLM deposit, never for a USDC one', async () => {
@@ -988,6 +1077,35 @@ describe('reconciliation', () => {
     })
   })
 
+  it('counts no account of another network with the same epoch', async () => {
+    const { t } = await bothOpen()
+    const count = () =>
+      t.query(internal.chain.tabReconcile.countAccountContracts, {})
+    const before = await count()
+    await t.run(async (ctx) => {
+      for (const row of await ctx.db.query('tabAccounts').collect())
+        await ctx.db.insert('tabAccounts', { ...bare(row), network: 'MAINNET' })
+    })
+    expect(await count()).toEqual(before)
+  })
+
+  it('a seeded event position never comes from a newer event of another contract', async () => {
+    const { t } = await bothOpen()
+    const last = (await accountIn(t, TAB))!.lastEventId!
+    const newer = ev.deposited(READER, XLM, XLM, { ledger: LEDGER + 5 })
+    await feed(t, USDC_TAB, newer)
+    expect(newer.id > last).toBe(true)
+    await patchAccount(t, TAB, {
+      lastEventId: undefined,
+      balanceEventId: undefined,
+      statusEventId: undefined,
+    })
+    await t.mutation(internal.chain.backfill.seedTabEventOrder, {
+      apply: true,
+    })
+    expect((await accountIn(t, TAB))!.lastEventId).toBe(last)
+  })
+
   it('a seeded event position is of the XLM account', async () => {
     const { t } = await bothOpen()
     for (const contract of [TAB, USDC_TAB])
@@ -1019,8 +1137,8 @@ describe('practice money', () => {
   const TX = '0a'.repeat(32)
   const at = { ledger: LEDGER + 5, txHash: TX }
 
-  /** A sent first grant of practice money with a device key. */
-  const grant = (t: T, s: Seeded) =>
+  /** A sent grant of practice money: a first one with a device key. */
+  const grant = (t: T, s: Seeded, over: Partial<Doc<'practiceGrants'>> = {}) =>
     t.run((ctx) =>
       ctx.db.insert('practiceGrants', {
         userId: s.readerId,
@@ -1034,6 +1152,7 @@ describe('practice money', () => {
         txHash: TX,
         createdAt: T0,
         updatedAt: T0,
+        ...over,
       })
     )
   const events = () => [
@@ -1077,4 +1196,43 @@ describe('practice money', () => {
     })
     expect((await accountIn(t, TAB))!.gift ?? ZERO.toString()).toBe('0')
   })
+
+  it('a gift to a live key on another contract is explained by no record, also with the same transaction', async () => {
+    quiet()
+    const { t, s } = await bothOpen()
+    const id = await grant(t, s, {
+      kind: 'gift',
+      devicePublicKey: undefined,
+      expectedEvent: 'gift_granted',
+    })
+    const gift = () => grantEvent('gift_granted', null, XLM, XLM, at)
+    await feed(t, USDC_TAB, gift())
+    const alert = { unexplained: ['no_record'], undeclared: 0 }
+    expect(await trace(t, id)).toEqual({ seen: false, ...alert })
+    // The same event on the XLM contract is the one its record explains.
+    await feed(t, TAB, gift())
+    expect(await trace(t, id)).toEqual({ seen: true, ...alert })
+  })
+
+  it.each([
+    ['XLM', TAB],
+    ['USDC', USDC_TAB],
+  ])(
+    'the alert for an unexplained grant names the %s contract it is of',
+    async (_name, contract) => {
+      const log = quiet()
+      const { t } = await bothOpen()
+      const event = grantEvent('gift_granted', null, XLM, XLM, at)
+      await feed(t, contract, event)
+      expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+        {
+          code: 'CHAIN_PRACTICE_GRANT_UNEXPLAINED',
+          eventId: event.id,
+          txHash: TX,
+          contractId: contract,
+          reason: 'no_record',
+        },
+      ])
+    }
+  )
 })

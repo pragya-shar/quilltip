@@ -24,11 +24,11 @@ export type GrantEvent = {
   /** The granted key's id, from `SessionGranted` (a key the grant made). */
   keyId?: number
   /**
-   * The event is of a contract that holds no practice money
-   * (`holdsPracticeMoney`): no record explains it, also not one that names
-   * the same transaction.
+   * The balance contract that emitted the event. When it holds no practice
+   * money (`holdsPracticeMoney`), no record explains the event, also not one
+   * that names the same transaction.
    */
-  otherContract?: boolean
+  contractId?: string
   now: number
 }
 
@@ -44,7 +44,9 @@ export async function matchPracticeGrant(
   ctx: MutationCtx,
   e: GrantEvent
 ): Promise<'matched' | 'unexplained'> {
-  const row = e.otherContract
+  const otherContract =
+    e.contractId !== undefined && !holdsPracticeMoney(e.contractId)
+  const row = otherContract
     ? null
     : await ctx.db
         .query('practiceGrants')
@@ -122,6 +124,7 @@ export async function matchPracticeGrant(
       code: 'CHAIN_PRACTICE_GRANT_UNEXPLAINED',
       eventId: e.eventId,
       txHash: e.txHash,
+      contractId: e.contractId,
       reason,
     })
   )

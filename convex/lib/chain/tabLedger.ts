@@ -359,24 +359,24 @@ export async function currentLedgerEstimate(
 // Lookups
 
 /**
- * A reader's account in one balance contract. A reader can hold an account
- * in each, so the caller always names the contract, from the event, the
- * settlement or the request it works for. There is no default here: a
- * caller that forgets the contract does not compile.
+ * A reader's account in one balance contract and chain epoch, by that exact
+ * key. A reader can hold an account in each, so the caller always names the
+ * contract, from the event, the settlement or the request it works for. There
+ * is no default here: a caller that forgets the contract does not compile.
  */
 export async function tabAccountForReader(
   ctx: QueryCtx,
   of: { readerAddress: string; tabContractId: string; chainEpoch: string }
 ): Promise<Doc<'tabAccounts'> | null> {
-  const rows = await ctx.db
+  return ctx.db
     .query('tabAccounts')
     .withIndex('by_reader_contract', (q) =>
       q
         .eq('readerAddress', of.readerAddress)
         .eq('tabContractId', of.tabContractId)
+        .eq('chainEpoch', of.chainEpoch)
     )
-    .take(20)
-  return rows.find((row) => row.chainEpoch === of.chainEpoch) ?? null
+    .first()
 }
 
 export async function tabKey(

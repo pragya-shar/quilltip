@@ -346,8 +346,14 @@ export const tabTables = {
   })
     .index('by_user', ['userId'])
     .index('by_reader', ['readerAddress'])
-    // A reader has one account per balance contract, so one per token.
-    .index('by_reader_contract', ['readerAddress', 'tabContractId'])
+    // A reader has one account per balance contract, so one per token, in
+    // each chain epoch. The epoch is in the key: a lookup never reads past
+    // the rows of earlier epochs.
+    .index('by_reader_contract', [
+      'readerAddress',
+      'tabContractId',
+      'chainEpoch',
+    ])
     .index('by_status', ['status'])
     .index('by_unindexed_since', ['settledUnindexedSince'])
     .index('by_reconcile_required', ['reconcileRequired.since'])

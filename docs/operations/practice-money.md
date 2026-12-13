@@ -325,9 +325,11 @@ The indexer matches every `SessionGranted` and `GiftGranted` with the grant
 record of the same transaction.
 
 - **A grant on chain with no matching record** (no record with its
-  transaction, or one with another reader, event or amount): the log has
-  `CHAIN_PRACTICE_GRANT_UNEXPLAINED` with the event id and transaction hash,
-  and the event is stored in `practiceUnexplained`. Each record names the
+  transaction, one with another reader, event or amount, or a grant on
+  another balance contract than `TAB_CONTRACT_ID`): the log has
+  `CHAIN_PRACTICE_GRANT_UNEXPLAINED` with the event id, the transaction hash
+  and the balance contract that emitted the event (`contractId`), and the
+  event is stored in `practiceUnexplained`. Each record names the
   event it publishes: `GiftGranted` when it raises a live granted key,
   otherwise `SessionGranted` (a first grant, a renewal or a new phone, and a
   daily gift that comes with a new key).

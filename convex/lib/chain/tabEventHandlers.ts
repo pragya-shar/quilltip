@@ -793,7 +793,7 @@ async function checkGrant(
     reader,
     amount,
     ...(keyId !== undefined ? { keyId } : {}),
-    otherContract: !holdsPracticeMoney(event.doc.contractId),
+    contractId: event.doc.contractId,
     now: event.now,
   })
 }
