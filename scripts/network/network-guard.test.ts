@@ -3012,6 +3012,24 @@ describe('window CLI', () => {
       expect(result.out.includes('users.avatarUntrimmed')).toBe(false)
     })
 
+    const userDocument =
+      JSON.stringify({
+        _id: 'fixture-user',
+        _creationTime: 1,
+        createdAt: 1,
+        updatedAt: 1,
+        username: 'FixtureReader',
+        usernameLower: 'fixturereader',
+      }) + '\n'
+    const accountDocument =
+      JSON.stringify({
+        _id: 'fixture-account',
+        _creationTime: 1,
+        userId: 'fixture-user',
+        provider: 'passkey',
+        providerAccountId: 'fixture-credential',
+      }) + '\n'
+
     it.each([
       'users/part-002.jsonl',
       'users/documents.jsonl',
@@ -3019,6 +3037,8 @@ describe('window CLI', () => {
       'namespace/users/part-002.jsonl',
       'AUTHACCOUNTS/other.jsonl',
       'users.jsonl',
+      'namespace/users.jsonl',
+      'namespace/second-level/AuthAccounts.JSONL',
     ])(
       'refuses an alternate identity member %s beside canonical empty streams',
       async (member) => {
@@ -3027,15 +3047,35 @@ describe('window CLI', () => {
             ...identityMembers,
             [
               member,
-              JSON.stringify({
-                _id: 'fixture-user',
-                _creationTime: 1,
-                createdAt: 1,
-                updatedAt: 1,
-                username: 'FixtureReader',
-                usernameLower: 'fixturereader',
-              }) + '\n',
+              member.toLowerCase().includes('authaccounts')
+                ? accountDocument
+                : userDocument,
             ],
+          ],
+        })
+        const result = await cli(['run', 'import', rebuilt], {
+          env: { [LIVE_WINDOW_RESTORE_ENV]: `${LIVE}@sha256:${digest}` },
+        })
+        expect(result.code).toBe(1)
+        expect(result.spawned).toEqual([])
+        expect(result.logged.at(-1)?.codes).toEqual(['LIVE_WINDOW_RESTORE'])
+        expect(result.out.includes(member)).toBe(false)
+      }
+    )
+
+    it.each([
+      ['users/part-002.jsonl', userDocument],
+      ['users/nested/part-002.jsonl', userDocument],
+      ['authAccounts/part-002.jsonl', accountDocument],
+      ['authAccounts/nested/part-002.jsonl', accountDocument],
+    ])(
+      'refuses an identity sibling %s beside nonempty canonical streams',
+      async (member, body) => {
+        const { rebuilt, digest } = archives({
+          members: [
+            ['users/documents.jsonl', userDocument],
+            ['authAccounts/documents.jsonl', accountDocument],
+            [member, body],
           ],
         })
         const result = await cli(['run', 'import', rebuilt], {

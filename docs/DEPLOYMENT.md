@@ -68,12 +68,9 @@ The frontend and Convex code negotiate support for cursor scans. Existing
 frontend sessions continue to use the legacy search contract. New frontend
 sessions enable bounded search when the backend advertises support.
 
-Convex environment is separate from Vercel/local environment. For an authorized
-production auth-origin change:
-
-```bash
-bunx convex env set SITE_URL https://quilltip.me --prod
-```
+Convex environment is separate from Vercel/local environment. The window wrapper
+does not accept `SITE_URL`, so make an authorized production auth-origin change
+in the intended deployment's Convex dashboard.
 
 Use [setup](SETUP.md) for configuration responsibilities. Verify the frontend
 points to the intended backend; align contract IDs and Stellar networks.
@@ -82,12 +79,21 @@ Article images, uploads, avatars and covers load only from the backend's own
 file storage (`<CONVEX_CLOUD_URL>/api/storage/…`) and the listed hosts in
 `lib/security/imageSources.ts`. The frontend reads that origin from
 `NEXT_PUBLIC_CONVEX_URL`, so the two must name the same deployment origin; a
-custom domain on one side hides every uploaded image. For each release, run
-`bunx convex run articleImageHosts:countImageHosts` against the target backend
-and check that its `storageOrigin` equals the origin of the frontend's
-`NEXT_PUBLIC_CONVEX_URL`. The same report counts, per host, the images readers
-no longer see (`publishedRefused`) and the profile photos shown as initials
-(`avatars`, `refused`).
+custom domain on one side hides every uploaded image. Run the image-host check
+against the release's backend. For a live release, use the
+[approved read setup](operations/chain-runbook.md#read-only-operations-on-the-live-deployment)
+and save the report to a new private file:
+
+```bash
+CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+  QUILLTIP_LIVE_OUTPUT=/absolute/private/release-image-hosts.json \
+  bun scripts/live-read.ts run articleImageHosts:countImageHosts
+```
+
+In the private report, check that `storageOrigin` equals the origin of the
+frontend's `NEXT_PUBLIC_CONVEX_URL`. The report also counts the images readers
+no longer see (`publishedRefused`) per host and the profile photos shown as
+initials (`avatars`, `refused`).
 
 ### Balance tip limits
 

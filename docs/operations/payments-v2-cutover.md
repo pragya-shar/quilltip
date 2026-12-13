@@ -762,13 +762,21 @@ development deploy key for that deployment. Mainnet is refused as always.
    with `shasum -a 256 <restore-file>.zip`. The digest belongs to the restore
    assembled from the stage 0 snapshot and second export.
 
-   Before pausing the deployment, set up the
-   [approved read](chain-runbook.md#read-only-operations-on-the-live-deployment) and run both
-   count-only audits:
+   Before pausing the deployment, confirm the source backend has both field
+   audits and the revised copy-audit handler that counts verified email on
+   every provider. Then follow the
+   [approved read setup](chain-runbook.md#read-only-operations-on-the-live-deployment)
+   in a clean release checkout with no window approval in that shell. Run the
+   count-only audits with the key and read approval scoped to each command:
 
    ```bash
-   bun scripts/live-read.ts run userFieldLimits:countUserFieldsOverLimit
-   bun scripts/live-read.ts run userFieldLimits:countUserCopiesOverLimit
+   unset LIVE_READ_KEY
+   read -rs LIVE_READ_KEY
+   CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+     bun scripts/live-read.ts run userFieldLimits:countUserFieldsOverLimit
+   CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+     bun scripts/live-read.ts run userFieldLimits:countUserCopiesOverLimit
+   unset LIVE_READ_KEY
    ```
 
    Review which source rows went into the rebuilt archive. Copy the
@@ -1665,22 +1673,26 @@ is untested. The crons repeat their periodic work after resume.
 
 #### Step 6. Resume with payments frozen
 
-Resume the deployment (dashboard, or `POST <deployment URL>/api/v1/unpause_deployment`).
-Reading, writing and publishing work again; payments stay off. Then rebuild:
+Record the resume with `bun scripts/live-window.ts run resume`. The wrapper
+records the step only, so resume the deployment in the Convex dashboard.
+Reading, writing and publishing work again while payments stay off. Rebuild
+under the active [window approval](#503-live-window-approval):
 
 ```bash
-bunx convex run chain/config:refreshChainConfig
-bunx convex run chain/backfill:setContractVersionV1 '{"table":"tips","apply":true}'
+bun scripts/live-window.ts run convex-run chain/config:refreshChainConfig
+QUILLTIP_LIVE_OUTPUT=/absolute/private/restore-tip-backfill-0001.json \
+  bun scripts/live-window.ts run convex-run chain/backfill:setContractVersionV1 '{"table":"tips","apply":true}'
 ```
 
 Run the contract version backfill for `highlightTips` and `articleNFTs` too,
-page by page as in stage 4. With `chainEvents` and `chainCursor` from the
-second export, the indexer continues from its cursor and reads the events
-that reached the chain while the deployment was paused. Only if step 4 left
-them out, rebuild them:
+page by page as in stage 4. Read each page's continuation from its private
+result and give the next page a new private destination. With `chainEvents`
+and `chainCursor` from the second export, the indexer continues from its
+cursor and reads the events that reached the chain while the deployment was
+paused. Only if step 4 left them out, rebuild them:
 
 ```bash
-bunx convex run chain/indexer:replayFrom '{"fromLedger": <INDEXER_START_LEDGER>}'
+bun scripts/live-window.ts run convex-run chain/indexer:replayFrom '{"fromLedger": <INDEXER_START_LEDGER>}'
 ```
 
 The replay links each event to the restored rows.

@@ -98,8 +98,9 @@ def document_entries(archive, expected_members):
         # Inside an identity namespace allow only its directory, canonical
         # document stream, and generated schema. This also excludes case
         # aliases, nested aliases, and flat identity-table files.
-        identity_member = any(part.casefold() in IDENTITY_NAMES for part in parts)
-        identity_member = identity_member or parts[0].split(".", 1)[0].casefold() in IDENTITY_NAMES
+        identity_member = any(
+            part.split(".", 1)[0].casefold() in IDENTITY_NAMES for part in parts
+        )
         if identity_member and not (
             parts[0] in IDENTITY_TABLES and (
                 (len(parts) == 1 and info.is_dir()) or
