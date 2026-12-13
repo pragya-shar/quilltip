@@ -33,10 +33,19 @@ declare global {
 }
 
 const query = new URLSearchParams(location.search)
-const articleFixture =
-  query.get('writer') === 'long'
-    ? { ...ARTICLE, author: { ...ARTICLE.author, name: 'Bartholomew Reyes' } }
-    : ARTICLE
+// `?writer=`: the writer's name in other lengths. `longest` has the longest
+// first name a tip's words show (20 letters), `over` one past it (24
+// letters, shown as "the writer"), `one` a one-letter name.
+const WRITER_NAMES: Record<string, string> = {
+  long: 'Bartholomew Reyes',
+  longest: 'Wolfgangalexandrovic Reyes',
+  over: 'Wolfgangalexandrovichius Reyes',
+  one: 'Q',
+}
+const writerName = WRITER_NAMES[query.get('writer') ?? '']
+const articleFixture = writerName
+  ? { ...ARTICLE, author: { ...ARTICLE.author, name: writerName } }
+  : ARTICLE
 
 // The shell's pre-paint marker, as its script sets it for a browser that
 // holds a session token: every scenario but a signed-out visitor.
