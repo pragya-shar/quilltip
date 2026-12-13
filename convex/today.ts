@@ -429,8 +429,15 @@ export const latestDraft = query({
   },
 })
 
-/** `followedNew` reads the caller's newest this many follows. */
-export const FOLLOWED_SCAN = 50
+/**
+ * `followedNew` reads the caller's newest this many follows. Each follow
+ * costs one whole article document (the writer's newest publication), up
+ * to the 1 MiB document limit, and a query may read at most 16 MiB (the
+ * desk's bound in `convex/write.ts` measures the same limit). So 12 follows
+ * read at most 12 × 1 MiB = 12 MiB of articles, plus 12 follow rows and at
+ * most 12 user rows, which are small: under 16 MiB at the largest size.
+ */
+export const FOLLOWED_SCAN = 12
 
 /**
  * For Today's "New from …" row: from the signed-in reader's newest

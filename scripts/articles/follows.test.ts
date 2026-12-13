@@ -2,14 +2,16 @@
 /**
  * Following a writer (`convex/follows.ts`) and Today's "New from …" row
  * (`today.followedNew`): the follow is the reader's own, idempotent, never
- * of oneself and at most FOLLOW_LIMIT; the row shows only a published
+ * of oneself and at most 200; the row shows only a published
  * article the reader has not opened; Today's public read does not change.
  */
 import { describe, expect, test } from 'vitest'
 import { api } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
-import { FOLLOW_LIMIT } from '../../convex/follows'
-import { FOLLOWED_SCAN } from '../../convex/today'
+import {
+  documentJsonBytes,
+  isDocumentTooLarge,
+} from '../../convex/lib/write/document'
 import { CONTENT } from '../counts/fixtures'
 import {
   as,
@@ -86,10 +88,11 @@ describe('set and state', () => {
     expect(await followRows(w)).toEqual([])
   })
 
-  test(`at most ${FOLLOW_LIMIT} writers, with a coded refusal at the cap`, async () => {
+  // Bounds are written as numbers, so moving one fails a test.
+  test('at most 200 writers, with a coded refusal at the cap', async () => {
     const w = await loopWorld(1)
     const reader = w.readers[0]!
-    const writers = await moreWriters(w, FOLLOW_LIMIT)
+    const writers = await moreWriters(w, 200)
     await w.t.run(async (ctx) => {
       for (const writerId of writers.slice(1))
         await ctx.db.insert('follows', {
@@ -103,7 +106,7 @@ describe('set and state', () => {
     expect(await errorCode(follow(w, reader, w.writer))).toBe('FOLLOW_LIMIT')
     // At the cap, a repeat of a held follow still answers.
     expect(await follow(w, reader, writers[0]!)).toEqual({ following: true })
-    expect(await followRows(w)).toHaveLength(FOLLOW_LIMIT)
+    expect(await followRows(w)).toHaveLength(200)
     // Stopping one makes room.
     await follow(w, reader, writers[0]!, false)
     expect(await follow(w, reader, w.writer)).toEqual({ following: true })
@@ -112,7 +115,7 @@ describe('set and state', () => {
   test('at the cap, stopping a follow or repeating one never refuses', async () => {
     const w = await loopWorld(1)
     const reader = w.readers[0]!
-    const writers = await moreWriters(w, FOLLOW_LIMIT)
+    const writers = await moreWriters(w, 200)
     await w.t.run(async (ctx) => {
       for (const writerId of writers)
         await ctx.db.insert('follows', {
@@ -131,7 +134,7 @@ describe('set and state', () => {
     })
     // Back at the cap: a repeat on of a held follow, then off again.
     expect(await follow(w, reader, writers[0]!)).toEqual({ following: true })
-    expect(await followRows(w)).toHaveLength(FOLLOW_LIMIT)
+    expect(await followRows(w)).toHaveLength(200)
     expect(await follow(w, reader, writers[1]!)).toEqual({ following: true })
     expect(await follow(w, reader, writers[1]!, false)).toEqual({
       following: false,
@@ -141,9 +144,28 @@ describe('set and state', () => {
     expect(await errorCode(follow(w, reader, w.writer))).toBe('FOLLOW_LIMIT')
   })
 
+  test('off for an absent follow at exactly 200 never refuses', async () => {
+    const w = await loopWorld(1)
+    const reader = w.readers[0]!
+    const writers = await moreWriters(w, 200)
+    await w.t.run(async (ctx) => {
+      for (const writerId of writers)
+        await ctx.db.insert('follows', {
+          readerId: reader,
+          writerId,
+          createdAt: 1,
+        })
+    })
+    expect(await followRows(w)).toHaveLength(200)
+    expect(await follow(w, reader, w.writer, false)).toEqual({
+      following: false,
+    })
+    expect(await followRows(w)).toHaveLength(200)
+  })
+
   test('the cap counts only the caller’s own follows', async () => {
     const w = await loopWorld(2)
-    const writers = await moreWriters(w, FOLLOW_LIMIT)
+    const writers = await moreWriters(w, 200)
     await w.t.run(async (ctx) => {
       for (const writerId of writers)
         await ctx.db.insert('follows', {
@@ -256,7 +278,7 @@ describe('followedNew', () => {
     expect(await w.t.query(api.today.followedNew, {})).toBeNull()
   })
 
-  test(`reads only the newest ${FOLLOWED_SCAN} follows`, async () => {
+  test('reads only the newest 12 follows', async () => {
     const w = await loopWorld(1)
     const reader = w.readers[0]!
     await w.t.run((ctx) =>
@@ -266,7 +288,7 @@ describe('followedNew', () => {
         createdAt: 1,
       })
     )
-    const writers = await moreWriters(w, FOLLOWED_SCAN)
+    const writers = await moreWriters(w, 12)
     await w.t.run(async (ctx) => {
       for (const writerId of writers)
         await ctx.db.insert('follows', {
@@ -275,8 +297,99 @@ describe('followedNew', () => {
           createdAt: 2,
         })
     })
-    // The writer with articles is the oldest follow, past the newest 50.
+    // The writer with articles is the oldest follow, past the newest 12.
     expect(await followedNew(w, reader)).toBeNull()
+  })
+
+  test('never an article that is not ready for listing', async () => {
+    const w = await loopWorld(1)
+    const reader = w.readers[0]!
+    await follow(w, reader, w.writer)
+    await follow(w, reader, w.otherWriter)
+    // The writer's newest publication has no real title: that writer gives
+    // nothing, and the other writer's article shows.
+    const untitled = await article(w, w.writer, 'untitled', {
+      published: true,
+      publishedAt: 99,
+    })
+    await w.t.run((ctx) => ctx.db.patch(untitled, { title: 'Untitled' }))
+    expect((await followedNew(w, reader))?.articleId).toBe(w.otherArticle)
+  })
+
+  /** One paragraph as large as the publish size check allows. */
+  const largestDoc = () => {
+    const limit = 800 * 1024
+    const shell = (text: string) => ({
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
+    })
+    const text = 'word '.repeat(
+      Math.floor((limit - documentJsonBytes(shell(''))) / 5)
+    )
+    const doc = shell(text)
+    expect(isDocumentTooLarge(doc)).toBe(false)
+    expect(documentJsonBytes(doc)).toBeGreaterThan(limit - 8)
+    return doc
+  }
+
+  /** `count` writers, each with one published article of the largest size. */
+  const largeWriters = async (w: LoopWorld, count: number) => {
+    const writers = await moreWriters(w, count)
+    const content = largestDoc()
+    const articles = await w.t.run(async (ctx) => {
+      const ids: Id<'articles'>[] = []
+      for (const [i, authorId] of writers.entries())
+        ids.push(
+          await ctx.db.insert('articles', {
+            title: `Large ${i}`,
+            slug: `large-${i}`,
+            content,
+            authorId,
+            authorUsername: `w${i}`,
+            published: true,
+            publishedAt: 100 + i,
+            contentVersion: 1,
+            createdAt: 1,
+            updatedAt: 1,
+          })
+        )
+      return ids
+    })
+    return { writers, articles }
+  }
+
+  test('12 follows with the largest articles answer within the read limit', async () => {
+    const w = await loopWorld(1)
+    const reader = w.readers[0]!
+    const { writers, articles } = await largeWriters(w, 12)
+    await w.t.run(async (ctx) => {
+      for (const writerId of writers)
+        await ctx.db.insert('follows', {
+          readerId: reader,
+          writerId,
+          createdAt: 1,
+        })
+    })
+    expect((await followedNew(w, reader))?.articleId).toBe(articles[11])
+  })
+
+  test('more follows than 12, with the largest articles, answer from the newest 12', async () => {
+    const w = await loopWorld(1)
+    const reader = w.readers[0]!
+    const { writers, articles } = await largeWriters(w, 40)
+    // Follow order runs against publication order: the newest follows are
+    // of the writers with the oldest articles.
+    await w.t.run(async (ctx) => {
+      for (const [i, writerId] of writers.entries())
+        await ctx.db.insert('follows', {
+          readerId: reader,
+          writerId,
+          createdAt: 1_000 - i,
+        })
+    })
+    // The newest 12 follows are writers 0 to 11; writer 11's is the newest
+    // of their articles.
+    expect((await followedNew(w, reader))?.articleId).toBe(articles[11])
   })
 
   test('Today’s public read is the same with and without follows', async () => {
