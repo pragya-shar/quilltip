@@ -249,72 +249,77 @@ describe('the check against the live XLM balance contract', () => {
   })
 })
 
+const TESTNET_NET: DeployNetwork = {
+  network: 'TESTNET',
+  passphrase: 'Test SDF Network ; September 2015',
+  rpcUrl: 'https://rpc.example.test',
+  explorer: null,
+}
+/** The contract instance entry a Tab deployment leaves, running `hash`. */
+const instanceXdr = (hash: string) =>
+  xdr.LedgerEntryData.contractData(
+    new xdr.ContractDataEntry({
+      ext: xdr.ExtensionPoint.fromXDR(Buffer.alloc(4)),
+      contract: new Address(FIRST_TAB).toScAddress(),
+      key: xdr.ScVal.scvLedgerKeyContractInstance(),
+      durability: (
+        xdr.ContractDataDurability as unknown as {
+          persistent: xdr.ContractDataDurability
+        }
+      ).persistent,
+      val: xdr.ScVal.scvContractInstance(
+        new xdr.ScContractInstance({
+          executable: xdr.ContractExecutable.contractExecutableWasm(
+            Buffer.from(hash, 'hex')
+          ),
+          storage: null,
+        } as never)
+      ),
+    } as never)
+  ).toXDR('base64')
+
+/** An RPC that answers from a script; records each method it was asked. */
+function fakeRpc(answers: Record<string, unknown[]>) {
+  const asked: string[] = []
+  const fetcher = (async (_url: string, init: RequestInit) => {
+    const { method } = JSON.parse(String(init.body)) as { method: string }
+    asked.push(method)
+    const next = answers[method]?.shift()
+    if (next instanceof Error) throw next
+    return new Response(
+      JSON.stringify({ jsonrpc: '2.0', id: 1, ...(next as object) })
+    )
+  }) as typeof fetch
+  return { fetcher, asked }
+}
+const network = {
+  result: { passphrase: 'Test SDF Network ; September 2015' },
+}
+
+/** The three replies of a good read, with the code reply's fields replaced. */
+const codeReply = (over: Record<string, unknown> = {}) => {
+  const { liveUntilLedgerSeq, latestLedger } = {
+    liveUntilLedgerSeq: LATEST + 3_000_000,
+    latestLedger: LATEST,
+    ...over,
+  }
+  return {
+    getNetwork: [network],
+    getLedgerEntries: [
+      {
+        result: {
+          latestLedger: LATEST,
+          entries: [{ xdr: instanceXdr(LIVE) }],
+        },
+      },
+      { result: { latestLedger, entries: [{ xdr: '', liveUntilLedgerSeq }] } },
+    ],
+  }
+}
+
 describe('the read of the live code', () => {
-  const TESTNET_NET: DeployNetwork = {
-    network: 'TESTNET',
-    passphrase: 'Test SDF Network ; September 2015',
-    rpcUrl: 'https://rpc.example.test',
-    explorer: null,
-  }
-  /** The contract instance entry a Tab deployment leaves, running `hash`. */
-  const instanceXdr = (hash: string) =>
-    xdr.LedgerEntryData.contractData(
-      new xdr.ContractDataEntry({
-        ext: xdr.ExtensionPoint.fromXDR(Buffer.alloc(4)),
-        contract: new Address(FIRST_TAB).toScAddress(),
-        key: xdr.ScVal.scvLedgerKeyContractInstance(),
-        durability: (
-          xdr.ContractDataDurability as unknown as {
-            persistent: xdr.ContractDataDurability
-          }
-        ).persistent,
-        val: xdr.ScVal.scvContractInstance(
-          new xdr.ScContractInstance({
-            executable: xdr.ContractExecutable.contractExecutableWasm(
-              Buffer.from(hash, 'hex')
-            ),
-            storage: null,
-          } as never)
-        ),
-      } as never)
-    ).toXDR('base64')
-
-  /** An RPC that answers from a script; records each method it was asked. */
-  function fakeRpc(answers: Record<string, unknown[]>) {
-    const asked: string[] = []
-    const fetcher = (async (_url: string, init: RequestInit) => {
-      const { method } = JSON.parse(String(init.body)) as { method: string }
-      asked.push(method)
-      const next = answers[method]?.shift()
-      if (next instanceof Error) throw next
-      return new Response(
-        JSON.stringify({ jsonrpc: '2.0', id: 1, ...(next as object) })
-      )
-    }) as typeof fetch
-    return { fetcher, asked }
-  }
-  const network = {
-    result: { passphrase: 'Test SDF Network ; September 2015' },
-  }
-
   it('reads the code hash of the instance and the code entry lifetime', async () => {
-    const { fetcher, asked } = fakeRpc({
-      getNetwork: [network],
-      getLedgerEntries: [
-        {
-          result: {
-            latestLedger: LATEST,
-            entries: [{ xdr: instanceXdr(LIVE) }],
-          },
-        },
-        {
-          result: {
-            latestLedger: LATEST,
-            entries: [{ xdr: '', liveUntilLedgerSeq: LATEST + 3_000_000 }],
-          },
-        },
-      ],
-    })
+    const { fetcher, asked } = fakeRpc(codeReply())
     expect(await readLiveTabCode(TESTNET_NET, FIRST_TAB, fetcher)).toEqual(
       live()
     )
@@ -369,6 +374,39 @@ describe('the read of the live code', () => {
   })
 })
 
+/** What a ledger number in a reply must never be. */
+const NOT_LEDGERS = [null, '0', '4000000', true, false, -1, 1.5, 2 ** 53, {}]
+
+describe('the ledger numbers of the live code read', () => {
+  it('refuses a reply whose ledger number is not one, and names the field', async () => {
+    for (const field of ['latestLedger', 'liveUntilLedgerSeq']) {
+      for (const value of [...NOT_LEDGERS, undefined]) {
+        const { fetcher } = fakeRpc(codeReply({ [field]: value }))
+        const read = await readLiveTabCode(TESTNET_NET, FIRST_TAB, fetcher)
+        expect(
+          () => checkLiveTabCode(planOf(), read),
+          `${field} ${JSON.stringify(value)}`
+        ).toThrow(
+          `Could not read the code of the XLM balance contract ${FIRST_TAB}: ${field} in the reply is not a ledger number. Nothing was deployed.`
+        )
+      }
+    }
+  })
+
+  it('never passes a lifetime that is not a number', () => {
+    for (const over of [
+      { latestLedger: NaN },
+      { codeLiveUntil: NaN },
+      { latestLedger: undefined as never },
+      { codeLiveUntil: undefined as never },
+    ]) {
+      expect(() => checkLiveTabCode(planOf(), live(over))).toThrow(
+        /Nothing was deployed\.$/
+      )
+    }
+  })
+})
+
 describe('the command', () => {
   const dirs: string[] = []
   afterEach(() => {
@@ -389,7 +427,7 @@ describe('the command', () => {
 
   /** Runs the command with every network and key step replaced by a recorder. */
   async function runWith(
-    read: LiveTabCode,
+    read: LiveTabCode | typeof fetch,
     extra: string[] = [],
     {
       signer = KEYS.deployer,
@@ -411,9 +449,12 @@ describe('the command', () => {
     writeFileSync(stateFile, JSON.stringify(deployed()))
     const steps: Step[] = []
     const deps: TokenTabDeps = {
-      readLiveTabCode: async (_net, contractId) => {
+      readLiveTabCode: async (net, contractId) => {
         steps.push({ step: `read ${contractId}` })
-        return read
+        // A fetcher stands for the RPC server: the tool's own read runs.
+        return typeof read === 'function'
+          ? readLiveTabCode(net, contractId, read)
+          : read
       },
       view: ((ctx: CliContext, id: string, source: string, fn: string) => {
         steps.push({ step: `view ${fn}`, configDir: ctx.configDir, source })
@@ -528,6 +569,21 @@ describe('the command', () => {
       const { steps, outcome } = await runWith(read, ['--submit'])
       expect(outcome).toMatch(/Nothing was deployed\.$/)
       expect(steps).toEqual([{ step: `read ${FIRST_TAB}` }])
+    }
+  })
+
+  it('refuses a malformed ledger number before any key use, with or without --submit', async () => {
+    for (const field of ['latestLedger', 'liveUntilLedgerSeq']) {
+      for (const value of NOT_LEDGERS) {
+        for (const extra of [[], ['--submit']]) {
+          const { steps, outcome } = await runWith(
+            fakeRpc(codeReply({ [field]: value })).fetcher,
+            extra
+          )
+          expect(outcome).toContain(`${field} in the reply is not a ledger`)
+          expect(steps).toEqual([{ step: `read ${FIRST_TAB}` }])
+        }
+      }
     }
   })
 

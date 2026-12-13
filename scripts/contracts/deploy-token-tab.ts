@@ -169,7 +169,15 @@ function saveTokenTabs(path: string, state: TokenTabsState): void {
   renameSync(tmp, path)
 }
 
-type LedgerEntry = { xdr: string; liveUntilLedgerSeq?: number }
+type LedgerEntry = { xdr: string; liveUntilLedgerSeq?: unknown }
+
+/** A ledger number from an RPC reply, which can hold any JSON there. */
+function ledgerNumber(field: string, value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
+    throw new Error(`${field} in the reply is not a ledger number`)
+  return value
+}
+
 /** SDK 17 decodes an XDR union to `{ type, value }`. */
 type Union<T> = { type: string; value: T }
 
@@ -184,7 +192,7 @@ export async function readLiveTabCode(
   fetcher: typeof fetch = fetch
 ): Promise<LiveTabCode> {
   const read = (key: xdr.LedgerKey) =>
-    rpc<{ entries?: LedgerEntry[] | null; latestLedger: number }>(
+    rpc<{ entries?: LedgerEntry[] | null; latestLedger?: unknown }>(
       net,
       'getLedgerEntries',
       { keys: [key.toXDR('base64')] },
@@ -225,14 +233,16 @@ export async function readLiveTabCode(
       )
     )
     const codeEntry = code.entries?.[0]
-    if (!codeEntry || typeof codeEntry.liveUntilLedgerSeq !== 'number')
-      throw new Error('no live code entry on the network')
+    if (!codeEntry) throw new Error('no live code entry on the network')
     return {
       ok: true,
       contractId,
       wasmHash,
-      codeLiveUntil: codeEntry.liveUntilLedgerSeq,
-      latestLedger: code.latestLedger,
+      codeLiveUntil: ledgerNumber(
+        'liveUntilLedgerSeq',
+        codeEntry.liveUntilLedgerSeq
+      ),
+      latestLedger: ledgerNumber('latestLedger', code.latestLedger),
     }
   } catch (error) {
     return {
