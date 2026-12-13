@@ -26,7 +26,13 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Doc, Id } from '../../convex/_generated/dataModel'
 import { newAccountSalt } from '../../convex/lib/passkey/account'
-import { payoutWallet } from '../../convex/lib/chain/payoutWallet'
+import { readFileSync } from 'node:fs'
+import {
+  payoutWallet,
+  walletNetwork,
+} from '../../convex/lib/chain/payoutWallet'
+import { readChainEnv } from '../../convex/lib/chain/env'
+import { ADD_PASSKEY_SESSION_MAX_AGE_MS } from '../../convex/passkeys'
 import { createCredential } from './authenticator'
 
 /** Runs between the registration check and the attach, when set. */
@@ -72,6 +78,7 @@ const KEYS = [
   'PASSKEY_REGISTRATION',
   'PASSKEY_ADD',
   'NETWORK_PASSPHRASE',
+  'TAB_CONTRACT_ID',
 ]
 let saved: Record<string, string | undefined> = {}
 beforeEach(() => {
@@ -82,10 +89,12 @@ beforeEach(() => {
   process.env.PASSKEY_REGISTRATION = 'open'
   process.env.PASSKEY_ADD = 'open'
   delete process.env.NETWORK_PASSPHRASE
+  delete process.env.TAB_CONTRACT_ID
   between.hook = null
 })
 afterEach(() => {
   between.hook = null
+  vi.useRealTimers()
   vi.useRealTimers()
   for (const k of KEYS) {
     if (saved[k] === undefined) delete process.env[k]
@@ -504,4 +513,157 @@ describe('with PASSKEY_ADD absent, every add path refuses as before', () => {
       expect(await footprint(t)).toEqual(before)
     })
   }
+})
+
+describe('the verified holders of an address', () => {
+  /** Rows that link `address` and were never verified, in creation order. */
+  async function unverifiedLinks(t: T, address: string, n: number) {
+    await t.run(async (ctx) => {
+      for (let i = 0; i < n; i++)
+        await ctx.db.insert('users', {
+          username: `link_${i}`,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          stellarAddress: address,
+        })
+    })
+  }
+
+  it('51 unverified links made before the verified owner: allowed', async () => {
+    const t = newTest()
+    const address = Keypair.random().publicKey()
+    await unverifiedLinks(t, address, 51)
+    const who = await passwordAccount(t)
+    await setWallet(t, who.userId, verifiedWallet(address))
+    const { finish } = await begin(t, who)
+    expect(await finish()).toEqual({ withAccount: false })
+  })
+
+  it('two verified holders, the second past row 50: refused for both', async () => {
+    const t = newTest()
+    const address = Keypair.random().publicKey()
+    const first = await passwordAccount(t)
+    await setWallet(t, first.userId, verifiedWallet(address))
+    await unverifiedLinks(t, address, 50)
+    const second = await passwordAccount(t, 'second@example.test')
+    await setWallet(t, second.userId, verifiedWallet(address))
+    for (const who of [first, second])
+      expect(
+        await code(
+          who.as.mutation(api.passkeys.beginAddPasskey, { origin: ORIGIN })
+        )
+      ).toBe('WALLET_NOT_VERIFIED')
+    expect(
+      await code(
+        t.mutation(internal.passkeys.attachPasskey, {
+          userId: first.userId,
+          verified: verified('JJJJJJJJJJJJJJJJJJJJJJ'),
+          userHandle: 'h',
+          caller: null,
+          rpId: RP,
+          salt: newAccountSalt(),
+        })
+      )
+    ).toBe('WALLET_NOT_VERIFIED')
+  })
+
+  it('the three gates decide through the one helper', () => {
+    const source = readFileSync('convex/passkeys.ts', 'utf8')
+    // One definition, three calls: begin, the finish's proof, the attach.
+    expect(source.match(/walletAllowsAdd\(/g)).toHaveLength(4)
+    expect(source.match(/payoutWallet\(/g)).toHaveLength(1)
+    expect(source).toMatch(
+      /async function walletAllowsAdd[\s\S]{0,200}payoutWallet\(ctx, userId, user, walletNetwork\(\)\)/
+    )
+  })
+})
+
+describe('the guard reads the network identity only', () => {
+  it('gives the network and passphrase readChainEnv gives, and reads no payment setting', () => {
+    for (const env of [
+      {},
+      { NETWORK_PASSPHRASE: Networks.TESTNET },
+      { NETWORK_PASSPHRASE: ` ${Networks.TESTNET} ` },
+    ]) {
+      const chain = readChainEnv(env)
+      expect(walletNetwork(env)).toEqual({
+        network: chain.network,
+        passphrase: chain.passphrase,
+      })
+    }
+    const malformed = { TAB_CONTRACT_ID: 'not-a-contract' }
+    expect(() => readChainEnv(malformed)).toThrow()
+    expect(walletNetwork(malformed).network).toBe('TESTNET')
+  })
+
+  it('a malformed payment setting: a wrong password at finish is refused as on the base', async () => {
+    for (const wallet of [
+      () => NO_WALLET,
+      () => verifiedWallet(Keypair.random().publicKey()),
+    ]) {
+      const t = newTest()
+      const who = await passwordAccount(t)
+      await setWallet(t, who.userId, wallet())
+      const { finish } = await begin(t, who)
+      process.env.TAB_CONTRACT_ID = 'not-a-contract'
+      expect(await code(finish('Not-the-password-1'))).toBe(
+        'PASSWORD_NOT_ACCEPTED'
+      )
+      delete process.env.TAB_CONTRACT_ID
+    }
+  })
+
+  it('a malformed payment setting: the begin refusals keep their order', async () => {
+    const t = newTest()
+    // A passkey already added: PASSKEY_EXISTS, before any setting is read.
+    const has = await passwordAccount(t, 'has@example.test')
+    const { finish } = await begin(t, has)
+    expect(await finish()).toEqual({ withAccount: true })
+    const none = await passwordAccount(t, 'none@example.test')
+    const linked = await passwordAccount(t, 'linked@example.test')
+    await setWallet(t, linked.userId, {
+      ...NO_WALLET,
+      stellarAddress: Keypair.random().publicKey(),
+    })
+    process.env.TAB_CONTRACT_ID = 'not-a-contract'
+    const beginAs = (who: { as: typeof has.as }) =>
+      code(who.as.mutation(api.passkeys.beginAddPasskey, { origin: ORIGIN }))
+    expect(await beginAs(has)).toBe('PASSKEY_EXISTS')
+    // The payment settings are read where the base reads them.
+    expect(await beginAs(none)).toBe('CHAIN_CONFIG_INVALID')
+    expect(await beginAs(linked)).toBe('WALLET_NOT_VERIFIED')
+    // An old session: SIGN_IN_AGAIN first, for each of them.
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+    vi.setSystemTime(Date.now() + ADD_PASSKEY_SESSION_MAX_AGE_MS + 60_000)
+    for (const who of [has, none, linked])
+      expect(await beginAs(who)).toBe('SIGN_IN_AGAIN')
+  })
+})
+
+describe("the password's attempt count", () => {
+  it('a wallet refusal with a wrong password leaves the auth attempt table unchanged', async () => {
+    const t = newTest()
+    const who = await passwordAccount(t)
+    const { finish } = await begin(t, who)
+    // One failed attempt on record, made before the wallet changed.
+    expect(await code(finish('Not-the-password-1'))).toBe(
+      'PASSWORD_NOT_ACCEPTED'
+    )
+    const attempts = () =>
+      t.run(async (ctx) =>
+        (await ctx.db.query('authRateLimits').collect()).map((row) => ({
+          id: row._id,
+          attemptsLeft: row.attemptsLeft,
+          lastAttemptTime: row.lastAttemptTime,
+        }))
+      )
+    const before = await attempts()
+    expect(before).toHaveLength(1)
+    await setWallet(t, who.userId, {
+      ...NO_WALLET,
+      stellarAddress: Keypair.random().publicKey(),
+    })
+    expect(await code(finish('Not-the-password-2'))).toBe('WALLET_NOT_VERIFIED')
+    expect(await attempts()).toEqual(before)
+  })
 })

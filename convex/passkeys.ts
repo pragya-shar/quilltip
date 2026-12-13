@@ -68,7 +68,7 @@ import {
 } from './lib/passkey/callerGate'
 import { WALLET_LINKED } from './passkeyAccountStore'
 import { readChainEnv } from './lib/chain/env'
-import { payoutWallet } from './lib/chain/payoutWallet'
+import { payoutWallet, walletNetwork } from './lib/chain/payoutWallet'
 import { passkeyAccountOf } from './lib/passkey/accountOf'
 import { isStellarAddressVerified } from './lib/walletVerification'
 import {
@@ -535,16 +535,13 @@ export const beginAddPasskey = mutation({
     const userId = await getAuthUserId(ctx)
     const sessionId = await getAuthSessionId(ctx)
     if (!userId || !sessionId) fail('NOT_SIGNED_IN', 'Sign in first.')
-    const user = await ctx.db.get(userId)
-    if (!user) fail('NOT_SIGNED_IN', 'Sign in first.')
-    // Before anything is written or counted: no challenge for a writer whose
-    // linked wallet is not verified.
-    if (!(await walletAllowsAdd(ctx, userId, user))) refuseLinkedWallet()
     // Fresh: signed in, or confirmed with the password, in the last ten
     // minutes, on this session (lib/freshSession.ts).
     if (!(await hasFreshSession(ctx, userId))) {
       fail('SIGN_IN_AGAIN', 'Sign in again to add a passkey.')
     }
+    const user = await ctx.db.get(userId)
+    if (!user) fail('NOT_SIGNED_IN', 'Sign in first.')
     const existing = await ctx.db
       .query('passkeyCredentials')
       .withIndex('by_user', (q) => q.eq('userId', userId))
@@ -552,6 +549,9 @@ export const beginAddPasskey = mutation({
     if (existing) {
       fail('PASSKEY_EXISTS', 'This account already has a passkey.')
     }
+    // Before anything is written or counted: no challenge for a writer whose
+    // linked wallet is not verified.
+    if (!(await walletAllowsAdd(ctx, userId, user))) refuseLinkedWallet()
     // Before the ceremony, as attachPasskey will need it: the sponsor's key
     // when the passkey will get a payment account.
     const accountFollows = !isStellarAddressVerified(
@@ -794,7 +794,8 @@ export function addsOpen(
 
 /**
  * The wallet rule for adding a passkey, read from the server's own record
- * (lib/chain/payoutWallet.ts, the rule Withdraw uses). No linked wallet: the
+ * (lib/chain/payoutWallet.ts), with the network identity only: the payment
+ * settings are read where the base reads them. No linked wallet: the
  * passkey gets a payment account. A verified wallet: the passkey signs in
  * only. A linked wallet that is not verified, classic and held by this user
  * alone on this network: refused, with one code for every cause, so no
@@ -809,7 +810,7 @@ async function walletAllowsAdd(
   userId: Id<'users'>,
   user: Doc<'users'> | null
 ): Promise<boolean> {
-  const wallet = await payoutWallet(ctx, userId, user, readChainEnv())
+  const wallet = await payoutWallet(ctx, userId, user, walletNetwork())
   return wallet.ok || wallet.cause === 'missing'
 }
 
@@ -995,15 +996,15 @@ export const attachPasskey = internalMutation({
     checkSalt(args.salt)
     const user = await ctx.db.get(args.userId)
     if (!user) fail('NOT_SIGNED_IN', 'Sign in first.')
-    // Again here, in the transaction that writes the credential and counts
-    // the account: the wallet may have changed since the finish began.
-    if (!(await walletAllowsAdd(ctx, args.userId, user))) refuseLinkedWallet()
     await refuseKnownCredential(ctx, args.verified.credentialId)
     const existing = await ctx.db
       .query('passkeyCredentials')
       .withIndex('by_user', (q) => q.eq('userId', args.userId))
       .first()
     if (existing) fail('PASSKEY_EXISTS', 'This account already has a passkey.')
+    // Again here, in the transaction that writes the credential and counts
+    // the account: the wallet may have changed since the finish began.
+    if (!(await walletAllowsAdd(ctx, args.userId, user))) refuseLinkedWallet()
     const withAccount = !isStellarAddressVerified(
       user,
       readChainEnv().passphrase
@@ -1213,15 +1214,15 @@ export const addPasskey = action({
         userId,
         sessionId,
       })
-      // Before the password and the challenge: a linked wallet that is not
-      // verified leaves the challenge unused.
-      if (!proof.walletAllows) refuseLinkedWallet()
       if (!proof.sessionFresh) {
         fail('SIGN_IN_AGAIN', 'Sign in again to add a passkey.')
       }
       if (!proof.passwordAccountId) {
         fail('PASSKEY_PROOF_NEEDED', 'No credential to prove with.')
       }
+      // Before the password and the challenge: a linked wallet that is not
+      // verified leaves the challenge unused and the password untried.
+      if (!proof.walletAllows) refuseLinkedWallet()
       try {
         await retrieveAccount(ctx, {
           provider: PASSWORD_PROVIDER,
