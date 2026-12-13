@@ -67,7 +67,10 @@ export function operationOf(net: DeployNetwork): string {
   return net.operation ?? OPERATION
 }
 
-/** One JSON-RPC call to the guarded RPC URL. */
+/**
+ * One JSON-RPC call to the guarded RPC URL. A reply that is not HTTP 2xx is
+ * a failure, whatever its body says.
+ */
 export async function rpc<T>(
   net: DeployNetwork,
   method: string,
@@ -79,6 +82,9 @@ export async function rpc<T>(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
   })
+  if (!response.ok) {
+    throw new Error(`${method} failed: HTTP ${response.status}`)
+  }
   const body = (await response.json()) as {
     result?: T
     error?: { message: string }

@@ -25,6 +25,7 @@ import {
   cliCommand,
   confirmNetwork,
   resolveDeployNetwork,
+  rpc,
   type DeployNetwork,
 } from './deploy-v2/network'
 import { canonical, deploySalt } from './deploy-v2/steps'
@@ -299,6 +300,45 @@ describe('the RPC passphrase check before each submission', () => {
     ).rejects.toMatchObject({
       codes: ['UNKNOWN_PASSPHRASE'],
     })
+  })
+})
+
+describe('a JSON-RPC reply', () => {
+  const net: DeployNetwork = {
+    network: 'TESTNET',
+    passphrase: TESTNET_PASSPHRASE,
+    rpcUrl: 'https://rpc.example.test',
+    explorer: null,
+  }
+  /** A server whose body is a good result, under any HTTP status. */
+  const answering = (status: number) => async () =>
+    new Response(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        result: { sequence: 7, passphrase: TESTNET_PASSPHRASE },
+      }),
+      { status }
+    )
+
+  it('is read when the HTTP status is 2xx', async () => {
+    for (const status of [200, 202]) {
+      expect(
+        await rpc(net, 'getLatestLedger', {}, answering(status))
+      ).toMatchObject({ sequence: 7 })
+    }
+  })
+
+  it('is refused under any other HTTP status, with a good result in the body', async () => {
+    for (const status of [302, 400, 404, 429, 500, 503]) {
+      await expect(
+        rpc(net, 'getLatestLedger', {}, answering(status)),
+        String(status)
+      ).rejects.toThrow(`getLatestLedger failed: HTTP ${status}`)
+      await expect(confirmNetwork(net, answering(status))).rejects.toThrow(
+        `getNetwork failed: HTTP ${status}`
+      )
+    }
   })
 })
 
