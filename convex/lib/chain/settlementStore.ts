@@ -71,8 +71,10 @@ function candidateOf(
  * soonest window ends (`by_contract_settle_by`) and the oldest unsettled
  * receipts (`by_contract_age`). Each source holds one contract's rows of the
  * current epoch, so no other contract's pairs count against its limit. Only
- * `ready` pairs are returned; expired, parked, in-flight and terminal pairs
- * are in other queues, so they cannot crowd the sources out.
+ * `ready` pairs are returned; parked, in-flight and terminal pairs are in
+ * other queues, so they cannot crowd the sources out. A pair past its window
+ * can stay `ready` when no sweep may close it (`uncoveredPairs`): it can take
+ * a place among the oldest receipts, never among the soonest window ends.
  */
 export async function selectSettlementCandidates(
   ctx: QueryCtx,
@@ -598,8 +600,9 @@ export async function readUncoveredPairs(
  * after a contract leaves the list, which is why the stored positions count
  * too.
  *
- * For `extra`, `ledger` is only an upper bound. Its own position decides, and only for pairs whose payments it covers; the
- * others are counted in `uncovered`.
+ * For `extra`, `ledger` is only an upper bound. Its own position decides, and
+ * only for pairs whose payments it covers; the others are counted in
+ * `uncovered`.
  */
 export async function sweepEndedPairs(
   ctx: MutationCtx,

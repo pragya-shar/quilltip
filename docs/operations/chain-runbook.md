@@ -969,57 +969,200 @@ bunx convex run tabSettler:settleDue '{}'
 
 ## A second balance contract
 
-`BALANCE_CONTRACTS` can list a balance contract beside `TAB_CONTRACT_ID`.
-While it is unset, nothing in this section applies. List a contract in the
-same window as its deployment, before any deposit: its first read starts at
-the oldest ledger the RPC server still has.
+`BALANCE_CONTRACTS` can list a balance contract beside `TAB_CONTRACT_ID`. List
+a contract in the same window as its deployment, before any deposit. While the
+setting is absent, the jobs run as they did before it existed, with the three
+differences at the end of this section.
 
-The work on `TAB_CONTRACT_ID` always comes first, and no fault of the list or
-of another contract changes its result:
+The work on `TAB_CONTRACT_ID` always comes first. No fault of the list or of
+another contract changes its rows, its log lines, its result or the time of
+its last good run. Only the end of a run moves: the other contracts use the
+run until 45 seconds after its start in the indexer and 40 seconds in the
+settler, and it holds its lease until then. A settler run asked for in that
+time is skipped, and asks again after the delay of
+`TAB_SETTLE_AFTER_ACCEPT_MS`, up to five times; the cron comes after that.
 
-- **Indexer.** Each other listed contract has its own position
-  (`tabContractCursors`), read after the run's own pages. The first read can
-  take several runs. Until it ends, the position covers no ledger and reads
-  `BEHIND_RETENTION` with the reason `first_read`: no action is needed.
-  `chain/indexer:getIndexerStatus` lists these positions under
-  `balanceContracts`. The light on `/ops/chain` is that of `TAB_CONTRACT_ID`.
-- **Settler.** After the cycle of `TAB_CONTRACT_ID`, each other contract gets
-  a short one, with at most one transaction of 32 pairs. All contracts and
-  withdrawals send from one Stellar account, so an open transaction of one
-  makes the others wait. A transaction of another contract that is never
-  included can hold back a settlement or a withdrawal for about 150 seconds.
-  `TAB_SETTLE_DUE_AGE_MS` is the rule for every contract;
-  `TAB_SETTLE_DUE_AMOUNT` is for `TAB_CONTRACT_ID` alone. "Last settler run"
-  is of `TAB_CONTRACT_ID` alone.
-- **Reconciliation.** The cron starts up to 5 readers of `TAB_CONTRACT_ID`
-  and up to 2 of each other contract a call.
+### Indexer
 
-These functions act on `TAB_CONTRACT_ID`, or on the contract that the
-argument `tabContractId` names: `chain/tabReconcile:run` and `runApply`,
-`chain/indexer:replayFrom`, `redispatch` and `returnErrors`, and
-`tabSettlement:parkedPairs` (without it, every contract). They refuse a
-contract that the deployment does not list: `BALANCE_CONTRACT_NOT_LISTED`, or
-`NOT_FOUND` from a reconciliation. A reconciliation list names the contract of
-a row that is not in `TAB_CONTRACT_ID`.
+Each other listed contract has its own position (`tabContractCursors`), read
+after the run's own pages. The first run after the listing stores it, with the
+ledger its read starts at (`firstLedger`): the later of `INDEXER_START_LEDGER`
+and the oldest ledger the RPC server has plus 120. The first read can take
+several runs. Until it ends, the position covers no ledger: its status is
+`LAGGING` with the reason `first_read`, and no alert is logged.
 
-The backfill script reads the contracts of one set, so it does not read a
-second balance contract. If that contract's position is behind retention, give
-its missing events to `chain/indexer:ingestBackfill`, which takes events of
-every listed contract. Then run `replayFrom` with `tabContractId`.
+`chain/indexer:getIndexerStatus` lists these positions under
+`balanceContracts`. A null status means that no run has stored the position
+yet; accept no deposit to the contract before one has. The light on
+`/ops/chain` is that of `TAB_CONTRACT_ID`.
 
-| Log code                          | Meaning and next step                                                                                                                                                                                                                |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `CHAIN_BALANCE_CONTRACTS_INVALID` | The setting is not a valid list. Only `TAB_CONTRACT_ID` is followed until it is corrected. The indexer logs it once for each invalid value; the refresh of the chain configuration logs it each time it runs. No line has the value. |
-| `TAB_SETTLER_WAITING`             | A run waits for an open transaction of the contract in `tabContractId`. It ends by itself: when the transaction lands, or in the first run after the ledger is 30 seconds past `maxTime`.                                            |
+Compare `firstLedger` with the ledger of the contract's deployment. If
+`firstLedger` is later and the contract had any activity before it, nothing
+reads those ledgers: backfill them (below). `firstLedger` keeps its value after
+a backfill or a replay, and after the contract leaves the list.
+
+### Settler
+
+After the cycle of `TAB_CONTRACT_ID`, each other contract gets a short one, with
+at most one transaction of 32 pairs. `TAB_SETTLE_DUE_AGE_MS` is the rule for
+every contract; `TAB_SETTLE_DUE_AMOUNT` is for `TAB_CONTRACT_ID` alone. "Last
+settler run" is of `TAB_CONTRACT_ID` alone.
+
+All contracts and withdrawals send from one Stellar account, so one open
+transaction makes the others wait:
+
+- The hold of a contract's transaction on the other contracts and on
+  withdrawals ends in the first run that reads a ledger close time more than 30
+  seconds past the transaction's `maxTime`. It ends then even when the lookup
+  of that transaction fails. A withdrawal waits for a transaction of
+  `TAB_CONTRACT_ID` until its result is known.
+- A transaction of another contract has a `maxTime` 60 seconds after its run
+  began to settle. While ledgers close and a run starts each minute, it holds
+  the others for about 150 seconds at most. That is not a hard limit: while the
+  RPC server gives no newer ledger time, nothing is sent.
+- A transaction of `TAB_CONTRACT_ID` has a `maxTime` of 300 seconds, so it can
+  hold another contract for about 390 seconds.
+- A contract whose own transaction has no result yet sends nothing new,
+  however long that takes.
+
+A run looks for the result of an open transaction in the cycle of that
+transaction's own contract, so after the work of `TAB_CONTRACT_ID`. When it has
+landed, the work of `TAB_CONTRACT_ID` waits for that one run. The run follows
+the open transaction of a contract that left the list too, and sends nothing
+new for it.
+
+### Pairs past their window
+
+A pair of `TAB_CONTRACT_ID` closes as `UNPAID` when the indexer is past the end
+of its window. A pair of another contract closes only when its position also
+proves that no payment was missed: the first read has ended, the position is
+not behind retention, and the oldest unsettled receipt of the pair is not older
+than the position itself. Other pairs stay open. Count them:
+
+```bash
+bunx convex run tabSettlement:parkedPairs '{"tabContractId":"<contract>"}'
+```
+
+`uncovered` counts those whose window has ended, up to 200 in each queue.
+Backfill the ledgers since their receipts (below): a payment in them settles
+its pair. A pair that was never paid stays open. It keeps no other pair from
+settlement.
+
+`tabs:sweepUnpaid` closes pairs of `TAB_CONTRACT_ID` alone, by a ledger that it
+estimates from the clock. Run it for `TAB_CONTRACT_ID` only when the indexer is
+in step, because a payment that is not indexed yet does not stop it. With
+`tabContractId` it closes pairs of that contract, by that contract's own
+position and with the same proof as the settler.
+
+### Reconciliation
+
+The cron starts up to 5 readers of `TAB_CONTRACT_ID` a call, and one more call
+for each other contract, which starts up to 2 readers. An error in one of those
+calls leaves the readers of `TAB_CONTRACT_ID` started. A list for operators
+names the contract of every row that is not in `TAB_CONTRACT_ID`, also after the
+contract left the list.
+
+A reconciliation that started before its contract left the list still releases
+its hold on the account when it ends (`chain/tabReconcile:holdAutoRun`). That is
+intended: without it, the account would keep the hold until its time is over.
+
+### Operator functions
+
+These act on `TAB_CONTRACT_ID`, or on the listed contract that `tabContractId`
+names: `chain/tabReconcile:run` and `runApply`, `chain/indexer:replayFrom`,
+`redispatch` and `returnErrors`, `tabs:sweepUnpaid`, and
+`tabSettlement:parkedPairs` (without it, every contract). They refuse a contract
+that the deployment does not list: `BALANCE_CONTRACT_NOT_LISTED`, or `NOT_FOUND`
+from a reconciliation.
+
+### Ledgers that were not read
+
+Use this when `firstLedger` is later than the first activity of the contract,
+or when its position is behind retention. The backfill script reads the
+contracts of one set, so it does not read a second balance contract.
+
+1. Get the missing events of the contract, in RPC `getEvents` format and in
+   chain order, from an RPC server or an archive that still has those ledgers.
+2. Give them to `chain/indexer:ingestBackfill`. It takes events of every listed
+   contract and moves no position. Pass `"inChainOrder": true` only when each
+   call has whole transactions in chain order. Without it, the accounts it
+   touches are held until a reconciliation.
+3. If the position is `OK`, stop here. If it is behind retention, start it again
+   from a ledger that the RPC server has:
+
+   ```bash
+   bunx convex run chain/indexer:replayFrom '{"tabContractId":"<contract>","fromLedger":<ledger>,"gapBackfilled":true}'
+   ```
+
+   Pass `gapBackfilled` only after step 2 covered every ledger before
+   `fromLedger`. Without it, a replay that would skip a ledger is refused with
+   `REPLAY_GAP`. `NO_POSITION` means that no indexer run has stored the position
+   yet: wait for one.
+
+4. Read `chain/indexer:getIndexerStatus`: `lastLedger` moves and the status
+   becomes `OK`.
+
+### Log lines
+
+| Log code                          | Meaning and next step                                                                                                                                                                                                                                                                                                             |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CHAIN_BALANCE_CONTRACTS_INVALID` | The setting is not a valid list. Only `TAB_CONTRACT_ID` is followed until it is corrected. The indexer logs it once each time the bad value changes, so a value that comes back after another one is logged again. The refresh of the chain configuration logs it each time it runs. The indexer's line has no part of the value. |
+| `TAB_SETTLER_WAITING`             | The work of `TAB_CONTRACT_ID` waits for an open transaction of the contract in `tabContractId`, listed or not. It ends by itself, as described under Settler. If it comes back for more than five minutes, check that the RPC server gives new ledgers.                                                                           |
+| `TAB_SETTLER_PAIRS_UNCOVERED`     | `count` pairs of that contract are past their window and stay open, because its position does not prove that every payment was read. See "Pairs past their window". Once for each run.                                                                                                                                            |
+| `TAB_SETTLER_ACCOUNT_BEHIND`      | The RPC server gave a sequence of the settler account (`sequence`) below one that this run already used (`included`). Nothing was signed for that contract. Its pairs wait for the next run. If it comes with every run, the RPC server is behind.                                                                                |
 
 In any other `CHAIN_INDEXER_*`, `TAB_SETTLER_*` or `CHAIN_TAB_FENCE_AUTO_*`
 line, a `tabContractId` field means that the line is about that contract. A
 line that names an event, an account or a voucher has no such field: the row it
 names has the contract.
 
-To stop following a contract, remove it from the list. Its position, accounts
-and pairs stay as they are, and the work goes on from there when it is listed
-again.
+### Stop following a contract
+
+Remove it from the list. Its position, accounts and pairs stay as they are, and
+the work goes on from there when it is listed again. If it was away for longer
+than the RPC server keeps ledgers, its position stops behind retention: follow
+"Ledgers that were not read".
+
+### Before a rollback
+
+A settlement of another contract that outlived its time has the field
+`tabSettlements.holdEndedAt`, which older code refuses when its schema is
+pushed. Before a rollback to code from before this field, in this order:
+
+1. Set `SETTLEMENT_ENABLED` to `false`, and wait until the settler run in
+   progress has ended. A run that is on can write the field again.
+2. Clear the field on every settlement. Each call handles 500 rows: repeat with
+   `"cursor":"<continueCursor>"` until `isDone`.
+
+   ```bash
+   bunx convex run tabSettlement:clearHoldEnds '{"apply":true}'
+   ```
+
+3. Run it without `apply`, and push only when `withField` is 0 on every page: a
+   failed push prints rows.
+4. Roll back, then turn settlement on again. An open transaction of another
+   contract holds the account as that code decides.
+
+### What changed without a list
+
+A deployment that lists no second contract runs as before, but for three cases.
+The first two need rows of an older chain epoch, or of another contract, in the
+range that a job reads. Such a row no longer takes a place in it.
+
+1. **Which receipts are settled, and when.** The settler reads up to 300 ready
+   pairs by window end, 300 by age and 100 closing accounts. Rows of an older
+   epoch counted toward these limits, so enough of them kept current pairs out
+   and their receipts were not paid. Now the limits count current rows alone,
+   and those receipts are paid in the next run.
+2. **Parked pairs.** The fallback run puts back up to 8 parked pairs. A due row
+   of an older epoch took a place and lost its retry time, and was not counted
+   as put back. Now the 8 are current pairs, the number that the run reports
+   counts them, and the older rows keep their retry times.
+3. **An open transaction of another contract**, such as one from before
+   `TAB_CONTRACT_ID` changed. The settler looked it up before its own work. Now
+   it logs `TAB_SETTLER_WAITING`, does its own work in a later run, and follows
+   that transaction at the end of this one. When the transaction has landed,
+   that costs one run.
 
 ## Testnet reset
 
