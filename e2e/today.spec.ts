@@ -865,9 +865,15 @@ test.describe('the latest article by a writer the reader follows', () => {
   test('an article opened in this browser holds no space and has no row', async ({
     page,
   }) => {
-    await seed(page, { token: true, memory, opened: LATEST_ID })
+    await seed(page, { token: true, memory })
     await watchShifts(page)
     await page.goto('/?auth=signed-in&latest=some&delay=200')
+    await expect(latest(page)).toBeVisible()
+    // The article view notes the article when it opens.
+    await page.evaluate((id) => {
+      document.cookie = `qt_opened=${id}; path=/`
+    }, LATEST_ID)
+    await page.reload()
     await ownSpaceFree(page)
     await hydrated(page)
     await page.waitForTimeout(600)
@@ -914,6 +920,8 @@ test.describe('the latest article by a writer the reader follows', () => {
     page,
   }) => {
     await seed(page, { token: true, memory })
+    await page.goto('/?auth=signed-in&latest=some')
+    await expect(latest(page)).toBeVisible()
     await page.goto('/?auth=signed-in&latest=error')
     await hydrated(page)
     await ownSpaceFree(page)
@@ -960,6 +968,8 @@ test.describe('the latest article by a writer the reader follows', () => {
     page,
   }) => {
     await seed(page, { token: true, memory })
+    await page.goto('/?auth=signed-in&latest=some')
+    await expect(latest(page)).toBeVisible()
     await page.goto('/?auth=signed-out&latest=some&delay=200')
     await hydrated(page)
     await ownSpaceFree(page)
@@ -1068,9 +1078,19 @@ test.describe('tips the writer has not seen', () => {
   test('tips seen in Balance show no row and hold no space', async ({
     page,
   }) => {
-    await seed(page, { token: true, seen: TIPS_AT })
+    await seed(page, { token: true, memory })
     await watchShifts(page)
     await page.goto('/?auth=signed-in&tips=many&delay=200')
+    await expect(tips(page)).toBeVisible()
+    // As Balance leaves this browser (scripts/today/writer-tips-seen.test.ts).
+    await page.evaluate((at) => {
+      localStorage.setItem(
+        'quilltip:tips-seen:v1',
+        JSON.stringify({ account: 'reader1', at })
+      )
+      localStorage.removeItem('quilltip:today-rows:v1')
+    }, TIPS_AT)
+    await page.reload()
     await ownSpaceFree(page)
     await hydrated(page)
     await page.waitForTimeout(600)
@@ -1108,6 +1128,8 @@ test.describe('tips the writer has not seen', () => {
 
   test('signed out there is no row', async ({ page }) => {
     await seed(page, { token: true, memory })
+    await page.goto('/?auth=signed-in&tips=one')
+    await expect(tips(page)).toBeVisible()
     await page.goto('/?auth=signed-out&tips=one&delay=200')
     await hydrated(page)
     await ownSpaceFree(page)

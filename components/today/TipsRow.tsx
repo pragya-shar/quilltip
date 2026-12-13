@@ -5,6 +5,7 @@ import { POCKET } from '@/shell/navigation'
 import { warmPocket } from '@/shell/pocket/loadPocket'
 import { warmPocketFrame } from '@/shell/pocket/pocketFrame'
 import { sheetStack } from '@/shell/sheetStack'
+import { AppLink } from '@/system/components/AppLink'
 import { Icon } from '@/system/components/Icon'
 import { TipIcon } from '@/system/icons'
 import type { TipsSummary } from './tipsNotice'
@@ -23,8 +24,10 @@ export function TipsRow({ tips }: { tips: TipsSummary }) {
     if (sheetStack.open('pocket')) event.preventDefault()
   }
   return (
-    <a
+    <AppLink
       href={POCKET.href}
+      // Balance opens over Today; its page is only the link's fallback.
+      prefetch={false}
       className="qt-today__row"
       data-row="tips"
       aria-label={`${words}. Open balance`}
@@ -44,6 +47,6 @@ export function TipsRow({ tips }: { tips: TipsSummary }) {
         <span className="qt-today__row-label">{tips.label}</span>
       )}
       <span className="qt-today__row-go">Balance</span>
-    </a>
+    </AppLink>
   )
 }
