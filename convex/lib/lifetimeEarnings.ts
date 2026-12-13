@@ -44,6 +44,7 @@ import type {
   lifetimeRebuildValidator,
   lifetimeTotalsValidator,
 } from './lifetimeTotalsFields'
+import { primaryToken } from './chain/tokens'
 import {
   AGGREGATE_LIMIT,
   contractVersionOf,
@@ -81,97 +82,127 @@ export function addUnits(
 
 /**
  * One cents total of `authorEarnings` and its split by token: earned
- * (`tabEarnedCents`, units `tabSettledBaseUnits`) or collected
- * (`tabCollectedCents`, units `tabMatchedBaseUnits`).
+ * (`tabEarnedCents`) or collected (`tabCollectedCents`).
  *
- * The total is the sum of the parts. `byToken` names the parts of the second
- * and later tokens only; the first token has no key, and its part is the
- * total minus the named ones. So a row of one token has no `byToken`, and a
- * row written before the split existed reads whole, with no data step.
+ * The total is of every token. `byToken` names the parts of the tokens other
+ * than the primary one, the token of the deployment's own balance contract
+ * (`primaryToken` in `lib/chain/tokens.ts`). Every cent no part names is the
+ * primary token's, also on a row whose units do not account for it. So a row
+ * of the primary token alone has no `byToken`, and a row written before the
+ * split existed reads whole, with no data step.
+ *
  * `tokenCents` and `creditTokenCents` are the only code that reads or writes
- * a part.
+ * a part. With no primary token (null), every token is read and written as
+ * the primary one.
  */
 export type CentsByToken = {
   total: number
   byToken?: Record<string, number>
-  units?: BaseUnits
 }
 
-const hasUnits = (s: CentsByToken, token: string) =>
-  BigInt(s.units?.[token] ?? '0') > BigInt(0)
+/** The parts above zero of the tokens other than `primary`, on the grid. */
+function namedParts(
+  s: CentsByToken,
+  primary: string | null
+): Record<string, number> {
+  const parts: Record<string, number> = {}
+  for (const [token, cents] of Object.entries(s.byToken ?? {})) {
+    const part = roundCents(cents)
+    if (token !== primary && part > 0) parts[token] = part
+  }
+  return parts
+}
+
+const isNamed = (token: string, primary: string | null) =>
+  primary !== null && token !== primary
 
 /**
- * True for a token new to a row whose rest another token holds: that token
- * has units and no key, also when it has no cents yet.
+ * The cents of `token` in the total, never below zero: the total less every
+ * named part for the primary token, and its named part, or nothing, for any
+ * other.
  */
-const isLaterToken = (s: CentsByToken, token: string) =>
-  !hasUnits(s, token) &&
-  Object.keys(s.units ?? {}).some(
-    (other) => s.byToken?.[other] === undefined && hasUnits(s, other)
-  )
-
-/** The total minus every named part, on the cents grid, never below zero. */
-const restCents = (s: CentsByToken) =>
-  Math.max(
-    0,
-    roundCents(
-      s.total - Object.values(s.byToken ?? {}).reduce((sum, c) => sum + c, 0)
-    )
-  )
-
-/**
- * The cents of `token` in the total, and what a credit to it builds on. Its
- * named part; else nothing while another token holds the rest and it has no
- * units; else the rest. So on a row no token has units on, every token reads
- * the whole total, as it did before the split existed.
- */
-export function tokenCents(s: CentsByToken, token: string): number {
-  return s.byToken?.[token] ?? (isLaterToken(s, token) ? 0 : restCents(s))
+export function tokenCents(
+  s: CentsByToken,
+  token: string,
+  primary: string | null
+): number {
+  const parts = namedParts(s, primary)
+  if (isNamed(token, primary)) return parts[token] ?? 0
+  const named = Object.values(parts).reduce((sum, cents) => sum + cents, 0)
+  return Math.max(0, roundCents(s.total - named))
 }
 
 /**
- * Adds `cents` to the total and to the part of `token`. `s.units` are the
- * units before the credit. The first token of a row is decided by units, not
- * by cents: while no other token has units and no key, the credited token
- * holds the rest and gets no key, whatever the total. A row of one token is
- * thus written as it was before the split existed, also one whose cents no
- * units account for.
+ * Adds `cents` to the total and, for a token other than the primary one, to
+ * its part. A part at zero is dropped, and so is a split with no parts.
  */
 export function creditTokenCents(
   s: CentsByToken,
   token: string,
+  primary: string | null,
   cents: number
-): { total: number; byToken?: Record<string, number> } {
-  const total = roundCents(s.total + cents)
-  if (s.byToken?.[token] === undefined && !isLaterToken(s, token))
-    return { total, byToken: s.byToken }
+): CentsByToken {
+  const parts = namedParts(s, primary)
+  if (isNamed(token, primary)) {
+    const part = roundCents((parts[token] ?? 0) + cents)
+    if (part > 0) parts[token] = part
+    else delete parts[token]
+  }
   return {
-    total,
-    byToken: {
-      ...s.byToken,
-      [token]: roundCents(tokenCents(s, token) + cents),
-    },
+    total: roundCents(s.total + cents),
+    byToken: Object.keys(parts).length > 0 ? parts : undefined,
   }
 }
 
-/** The settled tab cents of totals, by token. */
-const settledCentsOf = (t: LifetimeTotals): CentsByToken => ({
-  total: t.tabEarnedCents,
-  byToken: t.tabEarnedCentsByToken,
-  units: t.tabSettledBaseUnits,
+/** The settled tab cents of totals or of a row, by token. */
+export const settledCentsOf = (
+  t: Pick<
+    Partial<LifetimeTotals>,
+    'tabEarnedCents' | 'tabEarnedCentsByToken'
+  > | null
+): CentsByToken => ({
+  total: t?.tabEarnedCents ?? 0,
+  byToken: t?.tabEarnedCentsByToken,
 })
 
+/**
+ * True for a row with settled units of a token other than `primary` and no
+ * cents of it: written before the split, its cents are in the primary
+ * token's part. Only the rebuild from history can tell them apart.
+ */
+export function needsSplit(
+  row: Doc<'authorEarnings'>,
+  primary: string
+): boolean {
+  const settled = settledCentsOf(row)
+  return Object.entries(row.tabSettledBaseUnits ?? {}).some(
+    ([token, units]) =>
+      token !== primary &&
+      BigInt(units) > BigInt(0) &&
+      tokenCents(settled, token, primary) === 0
+  )
+}
+
+/**
+ * `a` plus `b`. A tab change is of one token, the one its units name
+ * (`tabPaidTotals`, `tabPaidDelta`), and `primary` says where its cents go;
+ * any other change has no tab cents.
+ */
 export function addLifetimeTotals(
   a: LifetimeTotals,
-  b: Partial<LifetimeTotals>
+  b: Partial<LifetimeTotals>,
+  primary: string | null
 ): LifetimeTotals {
-  // A tab change is of one token, the one its units name (`tabPaidTotals`,
-  // `tabPaidDelta`); any other change has no tab cents.
   const [token] = Object.keys(b.tabSettledBaseUnits ?? {})
-  const settled: { total: number; byToken?: Record<string, number> } =
+  const settled =
     token === undefined
       ? settledCentsOf(a)
-      : creditTokenCents(settledCentsOf(a), token, b.tabEarnedCents ?? 0)
+      : creditTokenCents(
+          settledCentsOf(a),
+          token,
+          primary,
+          b.tabEarnedCents ?? 0
+        )
   return {
     v1TipCount: a.v1TipCount + (b.v1TipCount ?? 0),
     v1EarnedCents: roundCents(a.v1EarnedCents + (b.v1EarnedCents ?? 0)),
@@ -181,7 +212,10 @@ export function addLifetimeTotals(
     v1UnpricedTipCount: a.v1UnpricedTipCount + (b.v1UnpricedTipCount ?? 0),
     tabTipCount: a.tabTipCount + (b.tabTipCount ?? 0),
     tabEarnedCents: settled.total,
-    ...(settled.byToken ? { tabEarnedCentsByToken: settled.byToken } : {}),
+    // Named whenever the row had one, so that a patch also clears it.
+    ...(settled.byToken || a.tabEarnedCentsByToken
+      ? { tabEarnedCentsByToken: settled.byToken }
+      : {}),
     tabSettledBaseUnits: addUnits(a.tabSettledBaseUnits, b.tabSettledBaseUnits),
     walletEarnedBaseUnits: addUnits(
       a.walletEarnedBaseUnits,
@@ -212,30 +246,18 @@ export function readLifetimeTotals(
 /**
  * The tab tips settled on chain as the totals keep them, for the writer's
  * money views (`convex/earnings.ts`, `lib/chain/balanceFigures.ts`), which
- * read them and never write them. `cents` and `baseUnits` are of `token`;
- * `tipCount` and `totalCents` are of every token.
+ * read them and never write them.
  */
 export function tabSettledOf(
   row: Doc<'authorEarnings'> | null | undefined,
   token: string | null
-): {
-  tipCount: number
-  totalCents: number
-  cents: number
-  baseUnits: bigint
-} {
+): { tipCount: number; cents: number; baseUnits: bigint } {
   const t = readLifetimeTotals(row)
   return {
     tipCount: t.tabTipCount,
-    totalCents: t.tabEarnedCents,
-    cents: token ? tokenCents(settledCentsOf(t), token) : 0,
+    cents: t.tabEarnedCents,
     baseUnits: token ? BigInt(t.tabSettledBaseUnits[token] ?? '0') : BigInt(0),
   }
-}
-
-/** Every token a row has settled tab tips in. */
-export function settledTokensOf(row: Doc<'authorEarnings'>): string[] {
-  return Object.keys(readLifetimeTotals(row).tabSettledBaseUnits)
 }
 
 /**
@@ -362,11 +384,15 @@ async function creditRowTotals(
   const earnings = await earningsRow(ctx, userId)
   if (!earnings) return
   const r = earnings.lifetimeRebuild
+  const primary = primaryToken()
   await ctx.db.patch(earnings._id, {
-    ...addLifetimeTotals(readLifetimeTotals(earnings), delta),
+    ...addLifetimeTotals(readLifetimeTotals(earnings), delta, primary),
     ...(r && rebuildHasRead(r, table, row._creationTime)
       ? {
-          lifetimeRebuild: { ...r, totals: addLifetimeTotals(r.totals, delta) },
+          lifetimeRebuild: {
+            ...r,
+            totals: addLifetimeTotals(r.totals, delta, primary),
+          },
         }
       : {}),
   })
@@ -483,9 +509,8 @@ export function clearedLifetimeTotals() {
 }
 
 /**
- * The totals that differ between two sets, by field name. The split by token
- * differs when the cents of a token do: which token has no key depends on
- * the order of the credits and is no difference.
+ * The totals that differ between two sets, by field name. A token at zero
+ * and a token not named are the same.
  */
 export function changedLifetimeFields(
   a: LifetimeTotals,
@@ -495,27 +520,16 @@ export function changedLifetimeFields(
     value && typeof value === 'object'
       ? JSON.stringify(
           Object.entries(value)
-            .filter(([, n]) => n !== '0')
+            .filter(([, n]) => n !== '0' && n !== 0)
             .sort()
         )
       : String(value)
-  const changed = (Object.keys(a) as (keyof LifetimeTotals)[]).filter(
-    (field) =>
-      field !== 'tabEarnedCentsByToken' && key(a[field]) !== key(b[field])
+  const fields = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<
+    keyof LifetimeTotals
+  >
+  return [...fields].filter(
+    (field) => key(a[field] ?? {}) !== key(b[field] ?? {})
   )
-  if (a.tabEarnedCentsByToken || b.tabEarnedCentsByToken) {
-    const tokens = new Set([
-      ...Object.keys(a.tabSettledBaseUnits),
-      ...Object.keys(b.tabSettledBaseUnits),
-    ])
-    const differs = [...tokens].some(
-      (token) =>
-        tokenCents(settledCentsOf(a), token) !==
-        tokenCents(settledCentsOf(b), token)
-    )
-    if (differs) changed.push('tabEarnedCentsByToken')
-  }
-  return changed
 }
 
 /**

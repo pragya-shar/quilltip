@@ -651,8 +651,8 @@ export default defineSchema({
      */
     tabCollectedCents: v.optional(v.number()),
     /**
-     * The part of `tabCollectedCents` of the row's second and later tokens,
-     * by token contract, as `tabEarnedCentsByToken` is of `tabEarnedCents`.
+     * The parts of `tabCollectedCents` by token contract, as
+     * `tabEarnedCentsByToken` is of `tabEarnedCents`.
      */
     tabCollectedCentsByToken: v.optional(v.record(v.string(), v.number())),
     /** Collected base units matched against settled ones, per token. */

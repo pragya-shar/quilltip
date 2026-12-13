@@ -106,6 +106,43 @@ export function defaultToken(env: EnvLike = process.env): HeldToken | null {
 }
 
 /**
+ * The token contract of the deployment's own balance contract
+ * (`TAB_CONTRACT_ID`): the token of `defaultToken`. Cents that a writer's
+ * row names no token for are of this one (`lib/lifetimeEarnings.ts`). Null
+ * when the deployment has no balance contract of its own.
+ *
+ * It answers from its own two settings and never reads `BALANCE_CONTRACTS`,
+ * so a malformed list stops no settlement and no claim of that contract.
+ */
+export function primaryToken(env: EnvLike = process.env): string | null {
+  const chain = readChainEnv(env)
+  if (!chain.tabContractId) return null
+  return (
+    chain.tokenContractId ??
+    registryFor(chain.network).find((t) => t.issuer === null)?.sac ??
+    null
+  )
+}
+
+/**
+ * True when the deployment holds balances in more than one token. A
+ * malformed list lists nothing, as for an event (`listedBalanceContract`).
+ */
+export function holdsSeveralTokens(env: EnvLike = process.env): boolean {
+  try {
+    return heldDeploymentTokens(env).length > 1
+  } catch (error) {
+    if (
+      error instanceof ConvexError &&
+      (error.data as { code?: string }).code === 'CHAIN_CONFIG_INVALID'
+    ) {
+      return false
+    }
+    throw error
+  }
+}
+
+/**
  * The token of a ledger row, by the contract the row names. Null for a row
  * of a contract this deployment no longer lists: such a row is of no token
  * and takes part in nothing.

@@ -48,9 +48,9 @@ export const lifetimeTotalsFields = {
   tabTipCount: v.optional(v.number()),
   tabEarnedCents: v.optional(v.number()),
   /**
-   * The part of `tabEarnedCents` of the row's second and later tokens, by
-   * token contract. The first token has no key: its part is the rest
-   * (`tokenCents` in `lifetimeEarnings.ts`). Unset on a row of one token.
+   * The parts of `tabEarnedCents`, above zero, of the tokens other than that
+   * of the deployment's own balance contract, by token contract. The rest is
+   * that token's (`tokenCents` in `lifetimeEarnings.ts`). Unset with no part.
    */
   tabEarnedCentsByToken: v.optional(v.record(v.string(), v.number())),
   tabSettledBaseUnits: v.optional(v.record(v.string(), v.string())),

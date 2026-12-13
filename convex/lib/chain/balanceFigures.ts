@@ -53,11 +53,13 @@ import {
 } from '../authorEarnings'
 import {
   creditTokenCents,
-  tokenCents,
+  settledCentsOf,
   tabSettledOf,
+  tokenCents,
   type CentsByToken,
 } from '../lifetimeEarnings'
 import type { TabReceiptStatus } from './schema'
+import { primaryToken } from './tokens'
 
 const ZERO = BigInt(0)
 
@@ -110,17 +112,19 @@ function setBig(
 export function collectedCentsOf(
   row: Pick<
     Doc<'authorEarnings'>,
-    'tabCollectedCents' | 'tabCollectedCentsByToken' | 'tabMatchedBaseUnits'
+    'tabCollectedCents' | 'tabCollectedCentsByToken'
   >
 ): CentsByToken {
   return {
     total: row.tabCollectedCents ?? 0,
     byToken: row.tabCollectedCentsByToken,
-    units: row.tabMatchedBaseUnits,
   }
 }
 
-/** Adds cents to a row's collected total and to the part of `token`. */
+/**
+ * Adds cents of `token` to a row's collected cents, as the fields of a patch:
+ * an absent split is named, so the patch also clears one.
+ */
 export function creditCollected(
   collected: CentsByToken,
   token: string,
@@ -129,11 +133,13 @@ export function creditCollected(
   Doc<'authorEarnings'>,
   'tabCollectedCents' | 'tabCollectedCentsByToken'
 > {
-  const { total, byToken } = creditTokenCents(collected, token, cents)
-  return {
-    tabCollectedCents: total,
-    ...(byToken ? { tabCollectedCentsByToken: byToken } : {}),
-  }
+  const { total, byToken } = creditTokenCents(
+    collected,
+    token,
+    primaryToken(),
+    cents
+  )
+  return { tabCollectedCents: total, tabCollectedCentsByToken: byToken }
 }
 
 /** The writer's `authorEarnings` row, created empty when missing. */
@@ -451,8 +457,10 @@ export async function syncCollectedCents(
   if (x <= ZERO) return
   const settled = tabSettledOf(row, token)
   const collected = collectedCentsOf(row)
+  const primary = primaryToken()
   const availableCents = roundCents(
-    settled.cents - tokenCents(collected, token)
+    tokenCents(settledCentsOf(row), token, primary) -
+      tokenCents(collected, token, primary)
   )
   const matched = getBig(row.tabMatchedBaseUnits, token)
   const availableBase = settled.baseUnits - matched

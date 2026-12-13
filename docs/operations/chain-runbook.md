@@ -739,14 +739,21 @@ still claimable, so the records are the reference.
 
 Collected and settled cents are kept per token beside their totals, so a
 claim moves the cents of its own token only. `tabEarnedCentsByToken` and
-`tabCollectedCentsByToken` name the second and later tokens of a row. The
-first token has no key: its cents are the total less the named ones. A row of
-one token has neither field, and no data step is needed. A correction rebuilds
-the cents of the corrected token only; `balanceBackfill:start` recounts every
-token of a row. Run the lifetime totals' rebuild before it, if both are due.
-On a row with cents and no units, the first token credited takes those cents:
-before a second balance contract is listed, run the lifetime totals' rebuild
-and then the recount for such rows.
+`tabCollectedCentsByToken` name the cents of the tokens other than the token
+of the deployment's own balance contract (`TAB_CONTRACT_ID`). Every other cent
+of the totals is of that token, also one from before the split, so a
+deployment with one balance contract has neither field and needs no data step.
+
+A correction rebuilds the cents of the corrected token only. With more than one
+balance contract, `balanceBackfill:start` recounts every token of a writer. It
+changes nothing for a writer with settled tips in another token and no cents
+named for it, and ends with one log line, `EARNINGS_RECOUNT_NEEDS_REBUILD`,
+that gives their number. If it is above 0, rebuild the lifetime totals and run
+it again.
+
+Changing the token of the deployment's own balance contract changes whose the
+unnamed cents are. Before any tip settles or is claimed under the new setting,
+rebuild the lifetime totals of every row, then run `balanceBackfill:start`.
 
 ## Tab activity not accepted here
 
