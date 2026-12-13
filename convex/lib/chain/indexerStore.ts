@@ -29,6 +29,7 @@ import {
   handledAfter,
 } from './tabEventHandlers'
 import { newDebitBudget, type DebitBudget } from './tabLedger'
+import { listedBalanceContract } from './tokens'
 
 /** About one hour of ledgers. Beyond this lag the cursor is `LAGGING`. */
 export const LAG_ALERT_LEDGERS = 720
@@ -125,6 +126,12 @@ async function dispatch(
 ): Promise<HandlerResult> {
   const handler = EVENT_HANDLERS[`${role}:${doc.type}`]
   if (!handler) return 'pending'
+  // An event of a balance contract this deployment does not list makes no
+  // account and moves no figure. It stays `pending`, not `orphan`: a listing
+  // that is wrong for a time loses no deposit.
+  if (role === 'tab' && !listedBalanceContract(doc.contractId)) {
+    return 'pending'
+  }
   // A Tab event handled for the first time after a newer one of its
   // account: out of chain order, whichever path brought it (a re-dispatch,
   // a replay over a gap, a backfill, a caller that says it is in order).

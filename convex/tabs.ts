@@ -173,11 +173,11 @@ async function readerContext(
   if (!user || !readerAddress) {
     tabError('TAB_READER_UNVERIFIED', 'Verify your Stellar wallet first.')
   }
-  const account = await tabAccountForReader(
-    ctx,
+  const account = await tabAccountForReader(ctx, {
     readerAddress,
-    chain.chainEpoch
-  )
+    tabContractId: chain.tabContractId,
+    chainEpoch: chain.chainEpoch,
+  })
   if (account && account.userId !== user._id) {
     tabError(
       'TAB_ACCOUNT_OTHER_USER',
@@ -417,11 +417,11 @@ export const getMyTab = query({
     const me = await verifiedAddressOf(ctx)
     if (!me || !me.chain.tabContractId) return null
     const userId = await getAuthUserId(ctx)
-    const account = await tabAccountForReader(
-      ctx,
-      me.address,
-      me.chain.chainEpoch
-    )
+    const account = await tabAccountForReader(ctx, {
+      readerAddress: me.address,
+      tabContractId: me.chain.tabContractId,
+      chainEpoch: me.chain.chainEpoch,
+    })
     if (!account || account.userId !== userId) return null
     const keys = await listedKeys(
       ctx,

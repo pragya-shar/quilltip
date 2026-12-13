@@ -170,11 +170,11 @@ export const mine = query({
     }
     if (args.role === 'reader') {
       if (!me.address || !me.chain.tabContractId) return empty
-      const account = await tabAccountForReader(
-        ctx,
-        me.address,
-        me.chain.chainEpoch
-      )
+      const account = await tabAccountForReader(ctx, {
+        readerAddress: me.address,
+        tabContractId: me.chain.tabContractId,
+        chainEpoch: me.chain.chainEpoch,
+      })
       if (!account || account.userId !== me.userId) return empty
       const result = await ctx.db
         .query('tabReceipts')
@@ -234,11 +234,11 @@ export const mineOnArticle = query({
     const none = { tips: [], complete: true }
     const me = await caller(ctx)
     if (!me || !me.address || !me.chain.tabContractId) return none
-    const account = await tabAccountForReader(
-      ctx,
-      me.address,
-      me.chain.chainEpoch
-    )
+    const account = await tabAccountForReader(ctx, {
+      readerAddress: me.address,
+      tabContractId: me.chain.tabContractId,
+      chainEpoch: me.chain.chainEpoch,
+    })
     if (!account || account.userId !== me.userId) return none
     // Newest first, reading past tips that are not shown (refused, not
     // paid) until the page is full, and never more than OWN_TIPS_SCAN rows.

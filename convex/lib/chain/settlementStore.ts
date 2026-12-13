@@ -5,7 +5,7 @@
  */
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../../_generated/server'
-import type { ChainEnv } from './env'
+import { readChainEnv, type ChainEnv } from './env'
 import type {
   OpenSettlement,
   PreparedSubmission,
@@ -414,12 +414,17 @@ export async function finishSettlement(
   let skipped = 0
   /** Pairs of this settlement that an outcome named. */
   const answered = new Set<string>()
+  // A settlement recorded before it named its contract is of the one
+  // contract there was then.
+  const tabContractId = settlement.tabContractId ?? readChainEnv().tabContractId
   for (const o of result.outcomes) {
-    const account = await tabAccountForReader(
-      ctx,
-      o.reader,
-      settlement.chainEpoch
-    )
+    const account = tabContractId
+      ? await tabAccountForReader(ctx, {
+          readerAddress: o.reader,
+          tabContractId,
+          chainEpoch: settlement.chainEpoch,
+        })
+      : null
     const voucher = account
       ? await tabVoucher(ctx, account._id, o.keyId, o.writer)
       : null

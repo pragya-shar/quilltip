@@ -180,11 +180,11 @@ export const getMyTabTips = query({
   handler: async (ctx, args) => {
     const caller = await me(ctx)
     if (!caller || !caller.chain.tabContractId) return null
-    const account = await tabAccountForReader(
-      ctx,
-      caller.address,
-      caller.chain.chainEpoch
-    )
+    const account = await tabAccountForReader(ctx, {
+      readerAddress: caller.address,
+      tabContractId: caller.chain.tabContractId,
+      chainEpoch: caller.chain.chainEpoch,
+    })
     if (!account || account.userId !== caller.userId) return null
     const limit = Math.min(
       Math.max(1, Math.floor(args.limit ?? DEFAULT_TIP_LIMIT)),
@@ -251,7 +251,8 @@ export const getMyTabTips = query({
 
 /**
  * The writer's tab earnings, summed over every pair that pays the caller's
- * verified address in this epoch: settled gross, the platform fee and the
+ * verified address in this epoch from the contract the answer names (amounts
+ * of two tokens never add up): settled gross, the platform fee and the
  * writer's net from indexed `TabSettled` events, what still waits for
  * settlement, and what the indexer saw collected through `Claimed`. The
  * amount claimable now is read from the Tab contract by the client.
@@ -261,12 +262,18 @@ export const getMyTabEarnings = query({
   handler: async (ctx) => {
     const caller = await me(ctx)
     if (!caller) return null
-    const vouchers = (
-      await ctx.db
-        .query('tabVouchers')
-        .withIndex('by_writer', (q) => q.eq('writerAddress', caller.address))
-        .take(VOUCHER_SCAN)
-    ).filter((row) => row.chainEpoch === caller.chain.chainEpoch)
+    const { chainEpoch, tabContractId } = caller.chain
+    const vouchers = tabContractId
+      ? await ctx.db
+          .query('tabVouchers')
+          .withIndex('by_writer_chain', (q) =>
+            q
+              .eq('writerAddress', caller.address)
+              .eq('chainEpoch', chainEpoch)
+              .eq('tabContractId', tabContractId)
+          )
+          .take(VOUCHER_SCAN)
+      : []
     let settledGross = BigInt(0)
     let earnedNet = BigInt(0)
     let pendingNet = BigInt(0)
@@ -305,7 +312,7 @@ export const getMyTabEarnings = query({
       (token ? earnings?.collectedBaseUnits?.[token] : undefined) ?? '0'
     return {
       writerAddress: caller.address,
-      tabContractId: caller.chain.tabContractId,
+      tabContractId,
       tokenContractId: token,
       pairs: vouchers.length,
       settledGross: settledGross.toString(),

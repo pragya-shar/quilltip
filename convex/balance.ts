@@ -171,7 +171,11 @@ export const session = query({
     }
     const account =
       me.address && chain.tabContractId
-        ? await tabAccountForReader(ctx, me.address, chain.chainEpoch)
+        ? await tabAccountForReader(ctx, {
+            readerAddress: me.address,
+            tabContractId: chain.tabContractId,
+            chainEpoch: chain.chainEpoch,
+          })
         : null
     if (!account || account.userId !== me.userId || account.status === 'CLOSED')
       return {
@@ -349,11 +353,11 @@ export const acceptedRequests = query({
   handler: async (ctx, args) => {
     const me = await caller(ctx)
     if (!me?.address || !me.chain.tabContractId) return []
-    const account = await tabAccountForReader(
-      ctx,
-      me.address,
-      me.chain.chainEpoch
-    )
+    const account = await tabAccountForReader(ctx, {
+      readerAddress: me.address,
+      tabContractId: me.chain.tabContractId,
+      chainEpoch: me.chain.chainEpoch,
+    })
     if (!account || account.userId !== me.userId) return []
     const accepted: string[] = []
     for (const requestId of args.requestIds.slice(0, ACCEPTED_LOOKUP_MAX)) {
@@ -384,7 +388,11 @@ export const depositReceipt = query({
     const me = await caller(ctx)
     if (!me?.address || !me.chain.tabContractId) return null
     const { chain } = me
-    const account = await tabAccountForReader(ctx, me.address, chain.chainEpoch)
+    const account = await tabAccountForReader(ctx, {
+      readerAddress: me.address,
+      tabContractId: me.chain.tabContractId,
+      chainEpoch: chain.chainEpoch,
+    })
     if (!account || account.userId !== me.userId) return null
     const events = await ctx.db
       .query('chainEvents')

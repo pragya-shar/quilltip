@@ -118,6 +118,40 @@ export function tokenOfRow(
 }
 
 /**
+ * A balance contract of this deployment and the token it holds, or null for
+ * a contract the deployment does not list. An event's token comes from here,
+ * by the contract the event names.
+ *
+ * `TAB_CONTRACT_ID` answers from its own two settings and never reads
+ * `BALANCE_CONTRACTS`, so a malformed list stops no event of that contract.
+ * Its token is null while `TOKEN_CONTRACT_ID` is unset. For any other
+ * contract a malformed list lists nothing.
+ */
+export function listedBalanceContract(
+  contractId: string,
+  env: EnvLike = process.env
+): { tokenContractId: string | null } | null {
+  const chain = readChainEnv(env)
+  if (contractId === chain.tabContractId) {
+    return { tokenContractId: chain.tokenContractId }
+  }
+  let tokens: ActiveToken[]
+  try {
+    tokens = deploymentTokens(env)
+  } catch (error) {
+    if (
+      error instanceof ConvexError &&
+      (error.data as { code?: string }).code === 'CHAIN_CONFIG_INVALID'
+    ) {
+      return null
+    }
+    throw error
+  }
+  const token = tokenOfRow(tokens, { tabContractId: contractId })
+  return token && { tokenContractId: token.sac }
+}
+
+/**
  * The token a tip request is in: the named one, or the default. Refuses a
  * token the registry does not know (`TAB_TOKEN_UNKNOWN`) and one with no
  * balance contract here (`TAB_TOKEN_UNAVAILABLE`).
