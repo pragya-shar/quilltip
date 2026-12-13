@@ -31,6 +31,9 @@
     font-weight: var(--qt-weight-ui-strong);
   }
   .qt-receipt__next {
+    /* Holds Follow's hidden words: outside the row they would sit past the
+     * sheet's own scroller, and the whole sheet could scroll. */
+    position: relative;
     display: flex;
     flex-wrap: wrap;
     /* Each action is 44 px tall: wrapped lines need no gap between them. */

@@ -1734,7 +1734,7 @@ test('a line receipt shares its address from one press', async ({ page }) => {
       cardReads.push(request.url())
   })
   const sheet = await openTipReceipt(page, true)
-  const actions = sheet.locator('.qt-receipt').getByRole('button')
+  const actions = sheet.locator('.qt-receipt__actions').getByRole('button')
   await expect(actions).toHaveText(['Share this line', 'Keep reading'])
   await expect(actions.last()).toHaveAttribute('data-variant', 'primary')
   expect(cardReads).toEqual([])
@@ -1789,9 +1789,9 @@ test('after a slow answer the receipt shares the prepared address during the sec
   await page.clock.resume()
   const ready = sheet.getByRole('button', { name: 'Share now' })
   await expect(ready).toBeVisible()
-  await expect(sheet.locator('.qt-receipt').getByRole('status')).toHaveText(
-    'Share now'
-  )
+  await expect(
+    sheet.locator('.qt-receipt__actions').getByRole('status')
+  ).toHaveText('Share now')
   await press(page, ready)
   await expect
     .poll(async () =>
@@ -1813,10 +1813,9 @@ test('an article receipt shares the article address during the press without a f
 }) => {
   await stubReceiptShare(page, {})
   const sheet = await openTipReceipt(page, false)
-  await expect(sheet.locator('.qt-receipt').getByRole('button')).toHaveText([
-    'Share article',
-    'Keep reading',
-  ])
+  await expect(
+    sheet.locator('.qt-receipt__actions').getByRole('button')
+  ).toHaveText(['Share article', 'Keep reading'])
   await press(page, sheet.getByRole('button', { name: 'Share article' }))
   await expect
     .poll(() => receiptShareCalls(page))
@@ -1836,9 +1835,9 @@ test('a refused article share is offered again and Keep reading works', async ({
   const sheet = await openTipReceipt(page, false)
   await press(page, sheet.getByRole('button', { name: 'Share article' }))
   await expect(sheet.getByRole('button', { name: 'Share now' })).toBeVisible()
-  await expect(sheet.locator('.qt-receipt').getByRole('status')).toHaveText(
-    'Share now'
-  )
+  await expect(
+    sheet.locator('.qt-receipt__actions').getByRole('status')
+  ).toHaveText('Share now')
   await press(page, sheet.getByRole('button', { name: 'Keep reading' }))
   await expect(sheet).toBeHidden()
 })
