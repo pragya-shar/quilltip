@@ -109,6 +109,38 @@ describe('set and state', () => {
     expect(await follow(w, reader, w.writer)).toEqual({ following: true })
   })
 
+  test('at the cap, stopping a follow or repeating one never refuses', async () => {
+    const w = await loopWorld(1)
+    const reader = w.readers[0]!
+    const writers = await moreWriters(w, FOLLOW_LIMIT)
+    await w.t.run(async (ctx) => {
+      for (const writerId of writers)
+        await ctx.db.insert('follows', {
+          readerId: reader,
+          writerId,
+          createdAt: 1,
+        })
+    })
+    // Off first, at the cap.
+    expect(await follow(w, reader, writers[0]!, false)).toEqual({
+      following: false,
+    })
+    // Off for a writer not followed, below the cap after the stop.
+    expect(await follow(w, reader, w.writer, false)).toEqual({
+      following: false,
+    })
+    // Back at the cap: a repeat on of a held follow, then off again.
+    expect(await follow(w, reader, writers[0]!)).toEqual({ following: true })
+    expect(await followRows(w)).toHaveLength(FOLLOW_LIMIT)
+    expect(await follow(w, reader, writers[1]!)).toEqual({ following: true })
+    expect(await follow(w, reader, writers[1]!, false)).toEqual({
+      following: false,
+    })
+    // Only a new follow is refused.
+    await follow(w, reader, writers[1]!)
+    expect(await errorCode(follow(w, reader, w.writer))).toBe('FOLLOW_LIMIT')
+  })
+
   test('the cap counts only the caller’s own follows', async () => {
     const w = await loopWorld(2)
     const writers = await moreWriters(w, FOLLOW_LIMIT)
