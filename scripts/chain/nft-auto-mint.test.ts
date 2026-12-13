@@ -2896,7 +2896,11 @@ describe('a confirmed mint without its event', () => {
   )
 
   it('does not name a failed envelope of its own as the mint', async () => {
-    const { w, c } = await sent()
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    await w.receipts(THRESHOLD)
+    await w.run()
     c.land('FAILED')
     c.pass(MINUTE)
     await w.run()
