@@ -83,9 +83,55 @@ export function heldDeploymentTokens(env: EnvLike = process.env): HeldToken[] {
   return deploymentTokens(env).filter(isHeld)
 }
 
-/** Every balance contract of the deployment: what the indexer follows. */
+/**
+ * Every balance contract of the deployment. Throws on a malformed list, as
+ * `deploymentTokens` does; `extraBalanceContracts` does not.
+ */
 export function balanceContractIds(env: EnvLike = process.env): string[] {
   return heldDeploymentTokens(env).map((t) => t.balanceContract)
+}
+
+/** Runs `read`; null when the settings cannot be read as a list. */
+function contained<V>(read: () => V): V | null {
+  try {
+    return read()
+  } catch (error) {
+    if (
+      error instanceof ConvexError &&
+      (error.data as { code?: string }).code === 'CHAIN_CONFIG_INVALID'
+    ) {
+      return null
+    }
+    throw error
+  }
+}
+
+/**
+ * The balance contracts the deployment follows beside `TAB_CONTRACT_ID`,
+ * and whether `BALANCE_CONTRACTS` is valid. The indexer, the settler and the
+ * reconciliation give each of these its own cycle, after the one of
+ * `TAB_CONTRACT_ID`.
+ *
+ * It throws for no value of the list: a list that is malformed, partial or
+ * at odds with `TAB_CONTRACT_ID` lists nothing, and `TAB_CONTRACT_ID` goes
+ * on from its own setting. `listed` is false when the setting is absent.
+ */
+export function extraBalanceContracts(env: EnvLike = process.env): {
+  contracts: string[]
+  listed: boolean
+  valid: boolean
+} {
+  const { tabContractId } = readChainEnv(env)
+  if (!env.BALANCE_CONTRACTS?.trim()) {
+    return { contracts: [], listed: false, valid: true }
+  }
+  const ids = contained(() => balanceContractIds(env))
+  return {
+    contracts:
+      ids && tabContractId ? ids.filter((id) => id !== tabContractId) : [],
+    listed: true,
+    valid: ids !== null,
+  }
 }
 
 /**
@@ -135,18 +181,8 @@ export function listedBalanceContract(
   if (contractId === chain.tabContractId) {
     return { tokenContractId: chain.tokenContractId }
   }
-  let tokens: ActiveToken[]
-  try {
-    tokens = deploymentTokens(env)
-  } catch (error) {
-    if (
-      error instanceof ConvexError &&
-      (error.data as { code?: string }).code === 'CHAIN_CONFIG_INVALID'
-    ) {
-      return null
-    }
-    throw error
-  }
+  const tokens = contained(() => deploymentTokens(env))
+  if (!tokens) return null
   const token = tokenOfRow(tokens, { tabContractId: contractId })
   return token && { tokenContractId: token.sac }
 }

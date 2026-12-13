@@ -363,6 +363,16 @@ export const tabTables = {
       'chainEpoch',
       'orderFence.autoDue',
       'orderFence.since',
+    ])
+    // One balance contract's rows in one epoch: rows of another contract
+    // never take a place in a bounded read of these.
+    .index('by_contract_status', ['tabContractId', 'chainEpoch', 'status'])
+    .index('by_contract_auto_due', [
+      'network',
+      'chainEpoch',
+      'tabContractId',
+      'orderFence.autoDue',
+      'orderFence.since',
     ]),
 
   tabSessionKeys: defineTable({
@@ -567,6 +577,25 @@ export const tabTables = {
     .index('by_due', ['unsettled', 'oldestUnsettledAt'])
     .index('by_queue_settle_by', ['settleQueue', 'settleBy'])
     .index('by_queue_age', ['settleQueue', 'oldestUnsettledAt'])
+    // One balance contract's queue in one epoch: rows of another contract
+    // never take a place in a bounded read of these.
+    .index('by_contract_settle_by', [
+      'tabContractId',
+      'chainEpoch',
+      'settleQueue',
+      'settleBy',
+    ])
+    .index('by_contract_age', [
+      'tabContractId',
+      'chainEpoch',
+      'settleQueue',
+      'oldestUnsettledAt',
+    ])
+    .index('by_contract_parked_retry', [
+      'tabContractId',
+      'chainEpoch',
+      'parked.retryAt',
+    ])
     .index('by_epoch_state', ['chainEpoch', 'state']),
 
   tabSettlements: defineTable({
