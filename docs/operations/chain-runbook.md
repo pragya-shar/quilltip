@@ -229,6 +229,17 @@ downloads the packages (about 10 seconds); the package caches of other
 commits are removed. Every check and run appends a line to
 `~/.quilltip/live-window.log`.
 
+The terminal and run log show the approved deployment, operation, exit code,
+reviewed counts when available, and how many child-output lines were withheld.
+Give `QUILLTIP_LIVE_OUTPUT` an unused absolute file path for a reconciliation
+result, email audit, or continuation. You can also set it to retain the full
+result of other function calls. Use a directory you own with mode `0700`
+outside all Git checkouts and bare repositories, without symlinks in the path.
+The file is created with mode `0600`. The terminal and log record only the
+file's extension, basename length, size in bytes, and SHA-256. The
+[live window runbook](payments-v2-cutover.md#503-live-window-approval) describes
+interruption, cleanup, and the owner-only directory checks for both tools.
+
 The deploy key can run any function. The tool limits what it sends, not what
 the key allows. Use a development deploy key that the owner keeps for these
 runs in the password manager. Give the key and the approval on the command
@@ -243,15 +254,16 @@ read -rs LIVE_READ_KEY # a shell variable only: not exported
 CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
   npx bun@1.4.4 scripts/live-read.ts check
 CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+  QUILLTIP_LIVE_OUTPUT=/absolute/private/reconcile-0001.json \
   npx bun@1.4.4 scripts/live-read.ts run chain/tabReconcile:run '{"reader":"G…"}'
 unset LIVE_READ_KEY
 ```
 
 A `run` takes the same per-deployment lock as the window tool
 ([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
-while a window or another read run holds it, the run is refused with the
-holder's details. Use `run --take-over-lock <function> …` only for a lock
-from another host whose run you know has ended. The lock cannot see a run on
+while a window or another read run holds it, the run is refused.
+Use `run --take-over-lock <function> …` only for a lock from another host
+whose run you know has ended. The lock cannot see a run on
 another machine.
 
 `check` lists the functions, or checks one command with
@@ -286,7 +298,8 @@ release).
 
    ```bash
    CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
-     npx bun@1.4.4 scripts/live-read.ts run auth:planEmailKeys '{"paginationOpts":{"numItems":200,"cursor":null}}' > <private folder>/email-keys-0001.json
+     QUILLTIP_LIVE_OUTPUT=/absolute/private/email-keys-0001.json \
+     npx bun@1.4.4 scripts/live-read.ts run auth:planEmailKeys '{"paginationOpts":{"numItems":200,"cursor":null}}'
    ```
 
    **The output holds email addresses.** It goes into the private folder
@@ -382,7 +395,7 @@ stays for an hour means a `TabSettled` the indexer has not applied.
 
    On the live deployment, run it with
    [the read-only tool](#read-only-operations-on-the-live-deployment):
-   `npx bun@1.4.4 scripts/live-read.ts run chain/tabReconcile:run '{"reader":"G…"}'`.
+   `QUILLTIP_LIVE_OUTPUT=/absolute/private/reconcile-0001.json npx bun@1.4.4 scripts/live-read.ts run chain/tabReconcile:run '{"reader":"G…"}'`.
 
    The result shows the ledger it read at, the account figures before and
    after, and for each pair the stored and on-chain paid amounts and the
@@ -402,7 +415,7 @@ stays for an hour means a `TabSettled` the indexer has not applied.
 
    On the live deployment, pass the value back the same way through the
    read-only tool:
-   `npx bun@1.4.4 scripts/live-read.ts run chain/tabReconcile:run '{"reader":"G…","resume":<the resume value>}'`.
+   `QUILLTIP_LIVE_OUTPUT=/absolute/private/reconcile-0002.json npx bun@1.4.4 scripts/live-read.ts run chain/tabReconcile:run '{"reader":"G…","resume":<the resume value>}'`.
    It checks the value's shape and refuses anything else. The function
    refuses a value of another reader, or one that names another account or
    contract than the reader's now.
@@ -455,12 +468,15 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    On the live deployment an apply is a window operation, with a new window
    approval
    ([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
-   `bun scripts/live-window.ts run convex-run chain/tabReconcile:runApply '{"reader":"G…","note":"<ticket or reason>"}'`.
+   `QUILLTIP_LIVE_OUTPUT=/absolute/private/reconcile-apply.json bun scripts/live-window.ts run convex-run chain/tabReconcile:runApply '{"reader":"G…","note":"<ticket or reason>"}'`.
    The window accepts exactly these two arguments, and the note is
    printable ASCII, up to 500 characters.
    - A `continuing` answer is expected for a large reader. Do not run the
      step again: a second chain for the same reader is safe but reads
      everything again.
+   - The private result file holds stdout from the first call. Later
+     scheduled results and errors can include a reader address and stay
+     in the hosted Convex function logs.
    - Keep the window open until the result shows: the answer itself when it
      is not `continuing`, else the `tabReconcile.run result` line in the
      function logs.

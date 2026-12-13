@@ -32,7 +32,6 @@
  * only the deploy key, and receives arguments this module builds. The
  * checkout's `node_modules` never runs with the key.
  */
-import { createHash } from 'crypto'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -48,12 +47,26 @@ import {
 import {
   isAccountAddress,
   isReconcileResume,
+  logSafeArgs,
   pageOptions,
   type ArgCheck,
 } from './live-window'
-import { assertScriptTestnetOnly } from './network-guard'
+import {
+  convexInputs,
+  liveWindowApprovalRefusal,
+  stellarInputs,
+} from './network-guard'
+import {
+  checkOperatorNetwork,
+  maskedField,
+  maskedTarget,
+  operatorBoundary,
+  operatorError,
+  operatorRefusal as refusal,
+} from './live-operator-output'
 
 export { LIVE_BACKEND_APPROVAL_ENV }
+export { resumeLabel } from './live-window'
 
 type EnvLike = Record<string, string | undefined>
 
@@ -173,13 +186,6 @@ export type LiveReadRequest = {
   detail: string
 }
 
-function refusal(
-  code: NetworkGuardRefusal['code'],
-  message: string
-): NetworkGuardRefusal {
-  return { code, message }
-}
-
 /**
  * Check a function name and its JSON arguments, and build the Convex CLI
  * arguments. The arguments sent are rebuilt from the checked values in the
@@ -188,8 +194,11 @@ function refusal(
 export function parseLiveReadRequest(
   args: readonly string[]
 ): { request: LiveReadRequest } | { refusals: NetworkGuardRefusal[] } {
-  const refuse = (message: string) => ({
-    refusals: [refusal('LIVE_READ_OPERATION', message)],
+  const refuse = (
+    message: string,
+    ...fields: ReturnType<typeof maskedField>[]
+  ) => ({
+    refusals: [refusal('LIVE_READ_OPERATION', message, ...fields)],
   })
   if (args.length < 1 || args.length > 2) {
     return refuse('Give a function name and optional JSON args.')
@@ -208,7 +217,7 @@ export function parseLiveReadRequest(
     try {
       parsed = JSON.parse(json)
     } catch {
-      return refuse('The args are not valid JSON.')
+      return refuse('The args are not valid JSON.', maskedField('json', json))
     }
   }
   if (
@@ -225,7 +234,7 @@ export function parseLiveReadRequest(
     const check = Object.hasOwn(entry.args, name) ? entry.args[name] : undefined
     if (!check) {
       return refuse(
-        `Argument ${/^[A-Za-z][A-Za-z0-9]{0,40}$/.test(name) ? `"${name}"` : '<name>'} is not allowed for ${fn} (allowed: ${allowed.length ? allowed.join(', ') : 'none'}).`
+        `Argument <name> is not allowed for ${fn} (allowed: ${allowed.length ? allowed.join(', ') : 'none'}).`
       )
     }
     const reason = check(given[name])
@@ -241,26 +250,14 @@ export function parseLiveReadRequest(
     if (Object.hasOwn(given, name)) canonical[name] = given[name]
   }
   const argsJson = JSON.stringify(canonical)
-  // The warning and the run log name a resume value by its size and hash:
-  // it can be hundreds of kilobytes. Convex gets it whole.
-  const shown = Object.hasOwn(canonical, 'resume')
-    ? JSON.stringify({ ...canonical, resume: resumeLabel(canonical.resume) })
-    : argsJson
   return {
     request: {
       fn,
       argsJson,
       convexArgs: ['run', fn, argsJson],
-      detail: `read ${fn} ${shown}`,
+      detail: `read ${fn} ${logSafeArgs(entry.args, canonical)}`,
     },
   }
-}
-
-/** A resume value as the log shows it: its JSON size and SHA-256 prefix. */
-export function resumeLabel(resume: unknown): string {
-  const json = JSON.stringify(resume)
-  const hash = createHash('sha256').update(json).digest('hex').slice(0, 16)
-  return `<resume, ${Buffer.byteLength(json)} bytes, sha256 ${hash}>`
 }
 
 /**
@@ -381,7 +378,8 @@ function checkoutRefusals(facts: LiveReadFacts): NetworkGuardRefusal[] {
         'LIVE_READ_CHECKOUT',
         facts.dirty === null
           ? 'The checkout state cannot be read.'
-          : `The checkout has changes or untracked files${facts.dirtyPaths?.length ? ` (${facts.dirtyPaths.join(', ')})` : ''}. Use a clean checkout.`
+          : 'The checkout has changes or untracked files. Use a clean checkout.',
+        ...(facts.dirtyPaths ?? []).map((file) => maskedField('file', file))
       )
     )
   }
@@ -389,7 +387,8 @@ function checkoutRefusals(facts: LiveReadFacts): NetworkGuardRefusal[] {
     refusals.push(
       refusal(
         'LIVE_READ_CHECKOUT',
-        `Run the command from the checkout that holds the tool (${facts.checkoutRoot}).`
+        'Run the command from the checkout that holds the tool.',
+        maskedField('path', facts.checkoutRoot)
       )
     )
   }
@@ -399,11 +398,13 @@ function checkoutRefusals(facts: LiveReadFacts): NetworkGuardRefusal[] {
 function targetRefusals(env: EnvLike, approval: string): NetworkGuardRefusal[] {
   const refusals: NetworkGuardRefusal[] = []
   for (const name of LIVE_READ_OTHER_TARGETS) {
-    if (env[name]?.trim()) {
+    const value = env[name]?.trim()
+    if (value) {
       refusals.push(
         refusal(
           'LIVE_READ_OTHER_TARGET',
-          `${name} is set. A read-only run selects the deployment with CONVEX_DEPLOY_KEY only; unset ${name}.`
+          `${name} is set. A read-only run selects the deployment with CONVEX_DEPLOY_KEY only; unset ${name}.`,
+          maskedTarget(name, value)
         )
       )
     }
@@ -423,7 +424,7 @@ function targetRefusals(env: EnvLike, approval: string): NetworkGuardRefusal[] {
     refusals.push(
       refusal(
         'LIVE_READ_CREDENTIAL',
-        `CONVEX_DEPLOY_KEY is not set. Use a development deploy key for ${approval || 'the live deployment'}.`
+        'CONVEX_DEPLOY_KEY is not set. Use a development deploy key for the approved deployment.'
       )
     )
   } else if (key.includes('|')) {
@@ -432,11 +433,11 @@ function targetRefusals(env: EnvLike, approval: string): NetworkGuardRefusal[] {
     // approval is refused on its own.
     const validApproval = LIVE_CONVEX_DEPLOYMENTS.includes(approval)
     if (ref.type !== 'dev' || (validApproval && ref.name !== approval)) {
-      // Print the type and name only, never the key.
       refusals.push(
         refusal(
           'LIVE_READ_CREDENTIAL',
-          `CONVEX_DEPLOY_KEY is a "${ref.type ?? 'unknown'}" key for "${ref.name}". A read-only run needs a development deploy key for ${approval || 'the live deployment'}.`
+          'CONVEX_DEPLOY_KEY must be a development deploy key for the approved deployment.',
+          maskedField('credential-reference', key.slice(0, key.indexOf('|')))
         )
       )
     }
@@ -455,6 +456,16 @@ export function evaluateLiveRead(
   env: EnvLike,
   facts: LiveReadFacts
 ): LiveReadDecision {
+  return operatorBoundary('LIVE_READ_OPERATION', () =>
+    evaluateRead(args, env, facts)
+  )
+}
+
+function evaluateRead(
+  args: readonly string[] | null,
+  env: EnvLike,
+  facts: LiveReadFacts
+): LiveReadDecision {
   const operation = `live ${describeLiveReadArgs(args)}`
   const refusals: NetworkGuardRefusal[] = []
   const approval = env[LIVE_BACKEND_APPROVAL_ENV] ?? ''
@@ -465,7 +476,16 @@ export function evaluateLiveRead(
   // every other operational tool does.
   let guard: NetworkGuardResult | null = null
   try {
-    guard = assertScriptTestnetOnly(operation, env)
+    const window = liveWindowApprovalRefusal(env)
+    guard = checkOperatorNetwork(
+      {
+        operation,
+        kind: 'operational',
+        ...convexInputs(env),
+        ...stellarInputs(env),
+      },
+      window ? [refusal(window.code, window.message)] : []
+    )
   } catch (error) {
     if (!(error instanceof NetworkGuardError)) throw error
     refusals.push(...error.refusals)
@@ -479,7 +499,8 @@ export function evaluateLiveRead(
         'LIVE_READ_INVALID',
         approval
           ? `${LIVE_BACKEND_APPROVAL_ENV} must be exactly a live deployment name (${LIVE_CONVEX_DEPLOYMENTS.join(', ')}).`
-          : `${LIVE_BACKEND_APPROVAL_ENV} is not set. This tool runs read-only operations on the live deployment only, with the owner's approval.`
+          : `${LIVE_BACKEND_APPROVAL_ENV} is not set. This tool runs read-only operations on the approved deployment.`,
+        ...(approval ? [maskedField('deployment', approval)] : [])
       )
     )
   }
@@ -487,7 +508,8 @@ export function evaluateLiveRead(
     refusals.push(
       refusal(
         'LIVE_READ_IN_FILE',
-        `${LIVE_BACKEND_APPROVAL_ENV} or a deploy key for the live deployment is assigned in ${facts.envFileHits.join(', ')}. Remove it from the file, and give both on the command line for the run only.`
+        `${LIVE_BACKEND_APPROVAL_ENV} or a live deploy key is assigned in a file. Set both for the run only.`,
+        ...facts.envFileHits.map((file) => maskedField('file', file))
       )
     )
   }
@@ -504,7 +526,7 @@ export function evaluateLiveRead(
     refusals.push(
       refusal(
         'LIVE_READ_OTHER_TARGET',
-        `The only Convex target must be the approved live deployment${approval ? ` ${approval}` : ''}.`
+        'The only Convex target must be the approved live deployment.'
       )
     )
   }
@@ -517,7 +539,7 @@ export function evaluateLiveRead(
   }
 
   if (refusals.length > 0 || !guard || !facts.head) {
-    throw new NetworkGuardError(operation, refusals)
+    throw operatorError(refusals)
   }
   return { deployment: approval, commit: facts.head, request, guard }
 }

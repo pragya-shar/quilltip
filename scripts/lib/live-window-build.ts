@@ -30,7 +30,18 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 
-import { NetworkGuardError } from '../../convex/lib/networkGuard'
+import type { NetworkGuardError } from '../../convex/lib/networkGuard'
+import {
+  captureOperatorChild,
+  checkOperatorInterrupt,
+  maskedField,
+  operatorAsyncBoundary,
+  operatorBoundary,
+  operatorError,
+  operatorRefusal,
+  operatorTerminal,
+  type RefusalField,
+} from './live-operator-output'
 
 /** Folders searched for git and node, in order. Never the caller's PATH. */
 export const SYSTEM_BIN_DIRS: readonly string[] = [
@@ -48,9 +59,12 @@ export function liveWindowBuildRoot(home = os.homedir()): string {
   return path.join(home, '.quilltip', 'live-window', 'builds')
 }
 
-function buildError(message: string): NetworkGuardError {
-  return new NetworkGuardError('live window build', [
-    { code: 'LIVE_WINDOW_BUILD', message },
+function buildError(
+  message: string,
+  ...fields: RefusalField[]
+): NetworkGuardError {
+  return operatorError([
+    operatorRefusal('LIVE_WINDOW_BUILD', message, ...fields),
   ])
 }
 
@@ -233,6 +247,7 @@ export type ExportResult = {
 }
 
 /**
+ * Internal helper. Wrapper diagnostics are reviewed at the executables and evaluator entry points.
  * Writes the approved commit's tree into `dest` (which must be empty), from
  * objects whose ids are checked against their bytes. Only regular files and
  * folders: a symbolic link, a submodule or an unknown mode is refused, as is
@@ -263,11 +278,13 @@ export function exportCommit(
       for (const entry of entries) {
         const rel = dir.rel ? `${dir.rel}/${entry.name}` : entry.name
         const bad = nameRefusal(entry.name)
-        if (bad) throw buildError(`The commit holds ${bad}: ${rel}.`)
+        if (bad)
+          throw buildError(`The commit holds ${bad}.`, maskedField('file', rel))
         const folded = foldName(entry.name)
         if (seen.has(folded)) {
           throw buildError(
-            `The commit holds names that collide on this file system: ${rel}.`
+            'The commit holds names that collide on this file system.',
+            maskedField('file', rel)
           )
         }
         seen.add(folded)
@@ -276,7 +293,8 @@ export function exportCommit(
           files.push({ rel, id: entry.id, mode: entry.mode })
         } else {
           throw buildError(
-            `The commit holds ${entry.mode === '120000' ? 'a symbolic link' : entry.mode === '160000' ? 'a submodule' : `mode ${entry.mode}`} at ${rel}; the window exports regular files only.`
+            `The commit holds ${entry.mode === '120000' ? 'a symbolic link' : entry.mode === '160000' ? 'a submodule' : 'an unsupported file type'}.`,
+            maskedField('file', rel)
           )
         }
       }
@@ -458,12 +476,13 @@ export type BuildOptions = {
   root?: string
   read?: ObjectReader
   node?: string | null
+  signal?: AbortSignal
   /** Runs the install; returns its exit status. */
   install?: (
     bun: string,
     dir: string,
     env: Record<string, string>
-  ) => number | null
+  ) => number | null | Promise<number | null>
   log?: (line: string) => void
 }
 
@@ -474,26 +493,21 @@ export const INSTALL_ARGS: readonly string[] = [
   '--ignore-scripts',
 ]
 
-function defaultInstall(
-  bun: string,
-  dir: string,
-  env: Record<string, string>
-): number | null {
-  return spawnSync(bun, [...INSTALL_ARGS], {
-    cwd: dir,
-    env: env as NodeJS.ProcessEnv,
-    stdio: ['ignore', 'inherit', 'inherit'],
-  }).status
-}
-
 /**
  * Exports the approved commit into a new private folder, checks it, installs
  * its dependencies and returns how to run the Convex CLI there. Throws
  * NetworkGuardError (`LIVE_WINDOW_BUILD`) when any step fails; nothing is
  * left behind then.
  */
-export function prepareWindowBuild(options: BuildOptions): WindowBuild {
-  const log = options.log ?? ((line: string) => console.log(line))
+export function prepareWindowBuild(
+  options: BuildOptions
+): Promise<WindowBuild> {
+  return operatorAsyncBoundary('LIVE_WINDOW_BUILD', () => buildWindow(options))
+}
+
+async function buildWindow(options: BuildOptions): Promise<WindowBuild> {
+  const log = options.log ?? operatorTerminal.log
+  await checkOperatorInterrupt(options.signal)
   if (!options.bunVersion) {
     throw buildError('Run the window tool with Bun.')
   }
@@ -518,16 +532,25 @@ export function prepareWindowBuild(options: BuildOptions): WindowBuild {
     !rootStat.isDirectory() ||
     (typeof process.getuid === 'function' && rootStat.uid !== process.getuid())
   ) {
-    throw buildError(`${root} must be a folder you own, not a link.`)
+    throw buildError(
+      'The build root must be a folder you own, not a link.',
+      maskedField('path', root)
+    )
   }
   if (!path.relative(repoRoot, fs.realpathSync(root)).startsWith('..')) {
-    throw buildError(`${root} is inside the checkout. Use a folder outside it.`)
+    throw buildError(
+      'The build root is inside the checkout. Use a folder outside it.',
+      maskedField('path', root)
+    )
   }
   fs.chmodSync(root, 0o700)
   const cache = path.join(root, `cache-${options.commit}`)
   fs.mkdirSync(cache, { recursive: true, mode: 0o700 })
   const work = fs.mkdtempSync(path.join(root, 'run-'))
-  const cleanup = () => fs.rmSync(work, { recursive: true, force: true })
+  const cleanup = () =>
+    operatorBoundary('LIVE_WINDOW_BUILD', () =>
+      fs.rmSync(work, { recursive: true, force: true })
+    )
   try {
     const dir = path.join(work, 'src')
     const home = path.join(work, 'home')
@@ -535,8 +558,10 @@ export function prepareWindowBuild(options: BuildOptions): WindowBuild {
     for (const d of [dir, home, tmp]) fs.mkdirSync(d, { mode: 0o700 })
 
     log(`Exporting ${options.commit} into a private folder…`)
+    await checkOperatorInterrupt(options.signal)
     const read = options.read ?? gitObjectReader(repoRoot, { home })
     const exported = exportCommit(read, options.commit, dir)
+    await checkOperatorInterrupt(options.signal)
     log(
       `Exported ${exported.files} files (tree ${exported.tree}), checked against their object ids.`
     )
@@ -546,17 +571,29 @@ export function prepareWindowBuild(options: BuildOptions): WindowBuild {
     )
     if (!pinned || pinned !== options.bunVersion) {
       throw buildError(
-        `The release pins Bun ${pinned ?? '(none)'}; this is Bun ${options.bunVersion}. Run the tool with that version, for example npx bun@${pinned ?? '<version>'} scripts/live-window.ts.`
+        'The release pins Bun. Run the tool with the version in the release package manifest.',
+        maskedField('setting', options.bunVersion)
       )
     }
 
     log('Installing dependencies from the lockfile (frozen, no scripts)…')
-    const install = options.install ?? defaultInstall
-    const status = install(
-      bunPath,
-      dir,
-      installEnv(bunPath, { home, tmp, cache })
-    )
+    const install = options.install
+    const envForInstall = installEnv(bunPath, { home, tmp, cache })
+    await checkOperatorInterrupt(options.signal)
+    const status = install
+      ? await install(bunPath, dir, envForInstall)
+      : (
+          await captureOperatorChild(
+            {
+              file: bunPath,
+              args: [...INSTALL_ARGS],
+              cwd: dir,
+              env: envForInstall,
+            },
+            { signal: options.signal, timeoutMs: null }
+          )
+        ).status
+    await checkOperatorInterrupt(options.signal)
     if (status !== 0) {
       throw buildError(`bun install --frozen-lockfile failed (exit ${status}).`)
     }
@@ -570,10 +607,13 @@ export function prepareWindowBuild(options: BuildOptions): WindowBuild {
     }
 
     const env = cliEnv(node, options.deployKey, { home, tmp }, options.term)
+    await checkOperatorInterrupt(options.signal)
     const major = nodeMajor(node, env)
+    await checkOperatorInterrupt(options.signal)
     if (major === null || major < MIN_NODE_MAJOR) {
       throw buildError(
-        `${node} is not Node ${MIN_NODE_MAJOR} or later (found ${major ?? 'none'}).`
+        `The configured runtime must be Node ${MIN_NODE_MAJOR} or later.`,
+        maskedField('path', node)
       )
     }
     return {
@@ -592,9 +632,7 @@ export function prepareWindowBuild(options: BuildOptions): WindowBuild {
     }
   } catch (error) {
     cleanup()
-    if (error instanceof NetworkGuardError) throw error
-    throw buildError(
-      `The window build failed: ${error instanceof Error ? error.message : String(error)}`
-    )
+    await checkOperatorInterrupt(options.signal)
+    throw error
   }
 }
