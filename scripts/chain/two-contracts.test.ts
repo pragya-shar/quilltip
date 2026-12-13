@@ -922,6 +922,42 @@ describe('a read or request that names no token', () => {
         expect(row.confirmedBalance).toBe(XLM.toString())
   })
 
+  it('finds no account where the only row is of an epoch that sorts after the current one', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    await feed(t, TAB, ev.deposited(READER, XLM, XLM))
+    const later = `${EPOCH}-2`
+    expect(later > EPOCH).toBe(true)
+    await patchAccount(t, TAB, { chainEpoch: later })
+    expect(await as(t, s.readerId).query(api.tabs.getMyTab, {})).toBeNull()
+  })
+
+  it('of two rows with one key, the oldest is the account: the reader sees it and a deposit credits it', async () => {
+    const { t, s } = await bothOpen()
+    const oldest = (await accountIn(t, TAB))!
+    const newer = await t.run(async (ctx) => {
+      const id = await ctx.db.insert('tabAccounts', {
+        ...bare(oldest),
+        confirmedBalance: '1',
+      })
+      return (await ctx.db.get(id))!
+    })
+    const reader = as(t, s.readerId)
+    expect(await reader.query(api.tabs.getMyTab, {})).toMatchObject({
+      confirmedBalance: oldest.confirmedBalance,
+    })
+    const balance = BigInt(12) * XLM
+    await feed(
+      t,
+      TAB,
+      ev.deposited(READER, XLM, balance, { ledger: LEDGER + 9 })
+    )
+    expect(await t.run((ctx) => ctx.db.get(oldest._id))).toMatchObject({
+      confirmedBalance: balance.toString(),
+    })
+    expect(await t.run((ctx) => ctx.db.get(newer._id))).toEqual(newer)
+  })
+
   it('a deposit receipt answers for an XLM deposit, never for a USDC one', async () => {
     const { t, s } = await bothOpen()
     const reader = as(t, s.readerId)
@@ -1238,4 +1274,20 @@ describe('practice money', () => {
       ])
     }
   )
+
+  it('the alert for an unexplained session grant names its contract too', async () => {
+    const log = quiet()
+    const { t } = await bothOpen()
+    const event = grantEvent('session_granted', 0, XLM, XLM, at)
+    await feed(t, USDC_TAB, event)
+    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+      {
+        code: 'CHAIN_PRACTICE_GRANT_UNEXPLAINED',
+        eventId: event.id,
+        txHash: TX,
+        contractId: USDC_TAB,
+        reason: 'no_record',
+      },
+    ])
+  })
 })
