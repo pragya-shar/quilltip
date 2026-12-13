@@ -52,30 +52,35 @@ const NOT_OURS: ReadonlySet<TabOutsideKind> = new Set([
 /**
  * Whether a settlement of this site's voucher on chain is one this
  * deployment sent: a `tabSettlements` row of the epoch has the event's
- * transaction hash (any status: an expired attempt can still land), or the
+ * transaction hash (any status: an expired attempt can still land) and names
+ * the event's balance contract, or the
  * voucher is in a settlement still open (`PREPARED` or `SUBMITTED`) that has
  * no hash yet, as a relayer may leave it until it confirms. The local-key
  * submitter stores the hash before it sends, so an open settlement with a
  * hash is ours only for that hash: another transaction for the same voucher
- * is not.
+ * is not. A row from before settlements named their contract was sent on the
+ * only one there was, so it counts by its hash.
  */
 export async function settledHere(
   ctx: MutationCtx,
-  doc: Pick<Doc<'chainEvents'>, 'chainEpoch' | 'txHash'>,
+  doc: Pick<Doc<'chainEvents'>, 'chainEpoch' | 'txHash' | 'contractId'>,
   voucher: Pick<Doc<'tabVouchers'>, 'settlementId'>
 ): Promise<boolean> {
+  const onContract = (row: Pick<Doc<'tabSettlements'>, 'tabContractId'>) =>
+    row.tabContractId === undefined || row.tabContractId === doc.contractId
   const sent = await ctx.db
     .query('tabSettlements')
     .withIndex('by_epoch_tx', (q) =>
       q.eq('chainEpoch', doc.chainEpoch).eq('txHash', doc.txHash)
     )
-    .first()
-  if (sent) return true
+    .collect()
+  if (sent.some(onContract)) return true
   if (!voucher.settlementId) return false
   const open = await ctx.db.get(voucher.settlementId)
   return (
     (open?.status === 'PREPARED' || open?.status === 'SUBMITTED') &&
-    !open.txHash
+    !open.txHash &&
+    onContract(open)
   )
 }
 

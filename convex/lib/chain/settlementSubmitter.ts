@@ -19,6 +19,7 @@ import { Buffer } from 'buffer'
 import type { RpcClient } from './rpc'
 import {
   settleArgs,
+  settledContract,
   type LookupOutcome,
   type PreparedSubmission,
   type SendOutcome,
@@ -85,6 +86,11 @@ export function localKeySubmitter(args: {
       const prepared = await server.prepareTransaction(
         await build(vouchers, maxTime)
       )
+      // The key signs nothing here but one `settle` on this contract. Withdraw
+      // signs its own transactions and never comes through this function.
+      if (settledContract(prepared.toXDR()) !== tabContractId) {
+        throw new Error('Not a settlement on this balance contract')
+      }
       prepared.sign(keypair)
       const txHash = Buffer.from(prepared.hash()).toString('hex')
       return { reference: txHash, txHash, envelopeXdr: prepared.toXDR() }

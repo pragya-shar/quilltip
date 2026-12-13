@@ -26,7 +26,9 @@ import {
   requestDrain as scheduleDrain,
   requestSettlement,
 } from './lib/chain/settleSchedule'
+import { contractCursor } from './lib/chain/indexerStore'
 import { sweepExpiredPairs, tabError } from './lib/chain/tabLedger'
+import { extraBalanceContracts } from './lib/chain/tokens'
 import { openWithdrawal } from './lib/chain/withdrawalPolicy'
 
 /**
@@ -37,12 +39,26 @@ import { openWithdrawal } from './lib/chain/withdrawalPolicy'
 export const SETTLER_LEASE_TTL_MS = 8 * 60 * 1000
 export const SWEEP_LIMIT = 200
 
-function tabChain() {
+/**
+ * The balance contract a call works on: `TAB_CONTRACT_ID`, or the one it
+ * names. Refuses a contract the deployment does not list.
+ */
+function tabChain(named?: string) {
   const chain = readChainEnv()
-  if (!chain.tabContractId) {
+  const { tabContractId } = chain
+  if (!tabContractId) {
     tabError('CHAIN_CONFIG_MISSING', 'TAB_CONTRACT_ID is not set.')
   }
-  return { ...chain, tabContractId: chain.tabContractId }
+  if (named === undefined || named === tabContractId) {
+    return { ...chain, tabContractId }
+  }
+  if (!extraBalanceContracts().contracts.includes(named)) {
+    tabError(
+      'BALANCE_CONTRACT_NOT_LISTED',
+      'The deployment does not list this balance contract.'
+    )
+  }
+  return { ...chain, tabContractId: named }
 }
 
 export const acquireSettlerLease = internalMutation({
@@ -102,15 +118,38 @@ export const listOpenSettlements = internalQuery({
   handler: async (ctx) => openSettlements(ctx),
 })
 
-/** Pairs whose settle window ended become `UNPAID`, for any account status. */
+/**
+ * Pairs whose settle window ended become `UNPAID`, for any account status.
+ *
+ * With one contract followed, one sweep closes the pairs of every contract
+ * and epoch. With more, a sweep closes the pairs of its own contract: each
+ * contract is indexed to its own position, and one position says nothing of
+ * another contract's last ledgers. That stays so after a contract leaves the
+ * list, which is why the stored positions count too.
+ */
 export const sweepExpired = internalMutation({
-  args: { ledger: v.number(), limit: v.optional(v.number()) },
-  handler: async (ctx, args) =>
-    sweepExpiredPairs(ctx, {
-      ledger: await indexedLedgerAtMost(ctx, args.ledger),
+  args: {
+    ledger: v.number(),
+    limit: v.optional(v.number()),
+    tabContractId: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const chain = readChainEnv()
+    const { tabContractId } = args.tabContractId
+      ? tabChain(args.tabContractId)
+      : chain
+    const several =
+      extraBalanceContracts().contracts.length > 0 ||
+      (await ctx.db.query('tabContractCursors').first()) !== null
+    return sweepExpiredPairs(ctx, {
+      ledger: await indexedLedgerAtMost(ctx, args.ledger, tabContractId),
       limit: Math.min(Math.max(1, args.limit ?? SWEEP_LIMIT), 500),
       now: Date.now(),
-    }),
+      ...(several && tabContractId
+        ? { of: { tabContractId, chainEpoch: chain.chainEpoch } }
+        : {}),
+    })
+  },
 })
 
 /**
@@ -118,12 +157,18 @@ export const sweepExpired = internalMutation({
  * the end of its window, so a settlement that landed in the last ledgers of
  * the window (for example a writer's `settle_own`) is counted before the pair
  * becomes `UNPAID`. Without an indexer cursor for this epoch, nothing closes.
+ * A contract with its own position is bounded by that one.
  */
 async function indexedLedgerAtMost(
   ctx: QueryCtx,
-  ledger: number
+  ledger: number,
+  tabContractId: string | null
 ): Promise<number> {
   const chain = readChainEnv()
+  if (tabContractId && tabContractId !== chain.tabContractId) {
+    const own = await contractCursor(ctx, { ...chain, tabContractId })
+    return Math.min(ledger, own?.lastLedger ?? 0)
+  }
   const cursor = await ctx.db
     .query('chainCursor')
     .withIndex('by_network', (q) => q.eq('network', chain.network))
@@ -134,24 +179,31 @@ async function indexedLedgerAtMost(
 
 /** The fallback run puts parked pairs back in the queue when their time has come. */
 export const returnParked = internalMutation({
-  args: { now: v.number() },
-  handler: async (ctx, args) => returnParkedPairs(ctx, tabChain(), args.now),
+  args: { now: v.number(), tabContractId: v.optional(v.string()) },
+  handler: async (ctx, args) =>
+    returnParkedPairs(ctx, tabChain(args.tabContractId), args.now),
 })
 
 /**
  * Settlement health, for operators: the pairs parked now (a confirmed
  * settlement skipped them for a reason the settler does not handle), when
- * the oldest was parked, and how many have used every return.
+ * the oldest was parked, and how many have used every return. Of every
+ * balance contract, or of the one `tabContractId` names.
  */
 export const parkedPairs = internalQuery({
-  args: {},
-  handler: async (ctx) => readParkedPairs(ctx, tabChain()),
+  args: { tabContractId: v.optional(v.string()) },
+  handler: async (ctx, args) =>
+    readParkedPairs(ctx, tabChain(args.tabContractId), args.tabContractId),
 })
 
 export const selectCandidates = internalQuery({
-  args: { ledger: v.number(), now: v.number() },
-  handler: async (ctx, args) =>
-    selectSettlementCandidates(ctx, tabChain(), args),
+  args: {
+    ledger: v.number(),
+    now: v.number(),
+    tabContractId: v.optional(v.string()),
+  },
+  handler: async (ctx, { tabContractId, ...at }) =>
+    selectSettlementCandidates(ctx, tabChain(tabContractId), at),
 })
 
 export const rejectSettlementVouchers = internalMutation({
@@ -170,9 +222,10 @@ export const begin = internalMutation({
     submitter: v.string(),
     maxTime: v.number(),
     source: v.optional(v.string()),
+    tabContractId: v.optional(v.string()),
   },
-  handler: async (ctx, { source, ...args }) => {
-    const chain = tabChain()
+  handler: async (ctx, { source, tabContractId, ...args }) => {
+    const chain = tabChain(tabContractId)
     const withdrawal = source
       ? await openWithdrawal(ctx, chain.network, source)
       : await ctx.db

@@ -19,6 +19,7 @@ import {
   PARK_RETRY_MS,
   PARK_RETURNS_PER_RUN,
   SETTLEMENT_CONFIRMED,
+  settledContract,
 } from './settler'
 import { SKIP_REASONS } from './tabEventHandlers'
 import {
@@ -61,10 +62,11 @@ function candidateOf(
 
 /**
  * Selectable pairs from three bounded sources: pairs of closing tabs, the
- * soonest window ends (`by_queue_settle_by`) and the oldest unsettled
- * receipts (`by_queue_age`). Only `ready` pairs of the current epoch and Tab
- * are returned; expired, parked, in-flight and terminal pairs are in other
- * queues, so they cannot crowd the sources out.
+ * soonest window ends (`by_contract_settle_by`) and the oldest unsettled
+ * receipts (`by_contract_age`). Each source holds one contract's rows of the
+ * current epoch, so no other contract's pairs count against its limit. Only
+ * `ready` pairs are returned; expired, parked, in-flight and terminal pairs
+ * are in other queues, so they cannot crowd the sources out.
  */
 export async function selectSettlementCandidates(
   ctx: QueryCtx,
@@ -74,7 +76,12 @@ export async function selectSettlementCandidates(
   const rows = new Map<string, Doc<'tabVouchers'>>()
   const closing = await ctx.db
     .query('tabAccounts')
-    .withIndex('by_status', (q) => q.eq('status', 'CLOSING'))
+    .withIndex('by_contract_status', (q) =>
+      q
+        .eq('tabContractId', chain.tabContractId)
+        .eq('chainEpoch', chain.chainEpoch)
+        .eq('status', 'CLOSING')
+    )
     .take(100)
   for (const account of closing) {
     const pairs = await ctx.db
@@ -85,15 +92,24 @@ export async function selectSettlementCandidates(
   }
   for (const v of await ctx.db
     .query('tabVouchers')
-    .withIndex('by_queue_settle_by', (q) =>
-      q.eq('settleQueue', 'ready').gte('settleBy', at.ledger)
+    .withIndex('by_contract_settle_by', (q) =>
+      q
+        .eq('tabContractId', chain.tabContractId)
+        .eq('chainEpoch', chain.chainEpoch)
+        .eq('settleQueue', 'ready')
+        .gte('settleBy', at.ledger)
     )
     .take(SELECTION_SCAN)) {
     rows.set(v._id, v)
   }
   for (const v of await ctx.db
     .query('tabVouchers')
-    .withIndex('by_queue_age', (q) => q.eq('settleQueue', 'ready'))
+    .withIndex('by_contract_age', (q) =>
+      q
+        .eq('tabContractId', chain.tabContractId)
+        .eq('chainEpoch', chain.chainEpoch)
+        .eq('settleQueue', 'ready')
+    )
     .take(SELECTION_SCAN)) {
     rows.set(v._id, v)
   }
@@ -148,6 +164,7 @@ export async function openSettlements(
     for (const row of rows) {
       out.push({
         settlementId: row._id,
+        tabContractId: await contractOfSettlement(ctx, row),
         status,
         reference: row.reference ?? null,
         txHash: row.txHash ?? null,
@@ -163,7 +180,8 @@ export async function openSettlements(
 /**
  * Creates the settlement record and takes its pairs out of the ready queue.
  * Refuses a pair that changed state or joined another settlement since
- * selection, so two runs can never submit one pair.
+ * selection, so two runs can never submit one pair, and a pair of another
+ * balance contract, which `chain.tabContractId` can never pay.
  */
 export async function beginSettlement(
   ctx: MutationCtx,
@@ -191,6 +209,9 @@ export async function beginSettlement(
     ) {
       throw new Error(`Voucher ${id} is no longer ready`)
     }
+    if (v.tabContractId !== chain.tabContractId) {
+      throw new Error(`Voucher ${id} is of another balance contract`)
+    }
   }
   const settlementId = await ctx.db.insert('tabSettlements', {
     network: chain.network,
@@ -217,6 +238,12 @@ export async function beginSettlement(
   return settlementId
 }
 
+/**
+ * Records the signed envelope before it is sent. Refuses one that does not
+ * settle on the contract the settlement names; the run then stops, and the
+ * next one releases the pairs. A submitter that returns no envelope, or one
+ * of its own format, is taken at its word.
+ */
 export async function recordSettlementPrepared(
   ctx: MutationCtx,
   settlementId: Id<'tabSettlements'>,
@@ -226,6 +253,10 @@ export async function recordSettlementPrepared(
   const row = await ctx.db.get(settlementId)
   if (!row || row.status !== 'PREPARED') {
     throw new Error('Settlement is not awaiting submission')
+  }
+  const named = settledContract(prepared.envelopeXdr)
+  if (named !== undefined && named !== (await contractOfSettlement(ctx, row))) {
+    throw new Error('The envelope does not settle on this balance contract')
   }
   await ctx.db.patch(settlementId, {
     status: 'SUBMITTED',
@@ -294,9 +325,10 @@ async function parkUnsettled(
 }
 
 /**
- * Puts back in the queue the parked pairs whose time has come: at most
- * `PARK_RETURNS_PER_RUN` a call, each counted on its row. Called by the
- * fallback run only. Returns how many it put back.
+ * Puts back in the queue the parked pairs of one contract whose time has
+ * come: at most `PARK_RETURNS_PER_RUN` a call, each counted on its row. No
+ * row of another contract is read or changed. Called by the fallback run
+ * only. Returns how many it put back.
  */
 export async function returnParkedPairs(
   ctx: MutationCtx,
@@ -305,8 +337,12 @@ export async function returnParkedPairs(
 ): Promise<number> {
   const rows = await ctx.db
     .query('tabVouchers')
-    .withIndex('by_parked_retry', (q) =>
-      q.gt('parked.retryAt', 0).lte('parked.retryAt', now)
+    .withIndex('by_contract_parked_retry', (q) =>
+      q
+        .eq('tabContractId', chain.tabContractId)
+        .eq('chainEpoch', chain.chainEpoch)
+        .gt('parked.retryAt', 0)
+        .lte('parked.retryAt', now)
     )
     .take(PARK_RETURNS_PER_RUN)
   let returned = 0
@@ -315,8 +351,6 @@ export async function returnParkedPairs(
     const waiting =
       v.settleQueue === 'blocked' &&
       v.state === 'ACTIVE' &&
-      v.chainEpoch === chain.chainEpoch &&
-      v.tabContractId === chain.tabContractId &&
       parked.returns < MAX_PARK_RETURNS
     await ctx.db.patch(v._id, {
       parked: {
@@ -339,10 +373,12 @@ export const PARKED_SCAN = 200
 /**
  * The pairs parked now, oldest first: how many (of at most `PARKED_SCAN`
  * read), when the oldest was parked, and how many have used every return.
+ * Of every contract, or of `tabContractId` alone.
  */
 export async function parkedPairs(
   ctx: QueryCtx,
-  chain: Chain
+  chain: Pick<ChainEnv, 'chainEpoch'>,
+  tabContractId?: string
 ): Promise<{
   count: number
   oldestSince: number | null
@@ -357,7 +393,8 @@ export async function parkedPairs(
     (v) =>
       v.settleQueue === 'blocked' &&
       v.state === 'ACTIVE' &&
-      v.chainEpoch === chain.chainEpoch
+      v.chainEpoch === chain.chainEpoch &&
+      (tabContractId === undefined || v.tabContractId === tabContractId)
   )
   return {
     count: parked.length,
@@ -388,7 +425,7 @@ async function release(
  * of them exists any more.
  */
 async function contractOfSettlement(
-  ctx: MutationCtx,
+  ctx: QueryCtx,
   settlement: Doc<'tabSettlements'>
 ): Promise<string | null> {
   if (settlement.tabContractId) return settlement.tabContractId

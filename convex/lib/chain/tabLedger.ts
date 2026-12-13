@@ -2711,17 +2711,32 @@ export async function resolveUnpaidPairs(
  */
 export async function sweepExpiredPairs(
   ctx: MutationCtx,
-  args: { ledger: number; limit: number; now: number }
+  args: {
+    ledger: number
+    limit: number
+    now: number
+    /** Only the pairs of one contract and epoch; every pair without it. */
+    of?: { tabContractId: string; chainEpoch: string }
+  }
 ): Promise<{ closed: number; more: boolean }> {
   let closed = 0
   let more = false
+  const { of } = args
   for (const queue of ['ready', 'blocked'] as const) {
-    const rows = await ctx.db
-      .query('tabVouchers')
-      .withIndex('by_queue_settle_by', (q) =>
-        q.eq('settleQueue', queue).lt('settleBy', args.ledger)
-      )
-      .take(args.limit)
+    const pairs = ctx.db.query('tabVouchers')
+    const rows = await (
+      of
+        ? pairs.withIndex('by_contract_settle_by', (q) =>
+            q
+              .eq('tabContractId', of.tabContractId)
+              .eq('chainEpoch', of.chainEpoch)
+              .eq('settleQueue', queue)
+              .lt('settleBy', args.ledger)
+          )
+        : pairs.withIndex('by_queue_settle_by', (q) =>
+            q.eq('settleQueue', queue).lt('settleBy', args.ledger)
+          )
+    ).take(args.limit)
     if (rows.length === args.limit) more = true
     for (const voucher of rows) {
       await closePair(ctx, voucher, 'UNPAID', args.now)
