@@ -226,9 +226,50 @@ to the directory given with `--out <dir>`.
 `scripts/chain/fixtures/v2-local-events.json` is a copy of
 `event-fixtures.json` for the Convex tests.
 
-A local network cannot reach the 120-day TTL or the three-day withdrawal
-delay, so archived-entry restores and completed withdrawals stay covered by
-the contract unit tests.
+This suite cannot reach the 120-day TTL or the three-day withdrawal delay, so
+completed withdrawals stay covered by the contract unit tests.
+
+### Archived entries and the NFT upgrade
+
+`scripts/integration/nft-upgrade-run.ts` starts another network, on which a new
+persistent entry is archived after 120 ledgers and evicted soon after. On it
+the suite takes the NFT from the code deployed on testnet to the built code
+with `scripts/contracts/upgrade-v2`, back, and forward again. It shows that a
+transaction restores the archived code and role entries it needs: the upload,
+the upgrade, `revoke_role` and `mint_eligible`.
+
+```bash
+bun run test:local-network:nft-upgrade --wasm-dir <dir with the contract Wasm files>
+```
+
+It binds port 8012 (`--port`), refuses a port in use, and removes only the
+container it started. It takes about ten minutes and CI does not run it.
+
+## NFT upgrade tool
+
+`scripts/contracts/upgrade-v2` upgrades the deployed NFT in place and
+authorizes the account that calls `mint_eligible`. Each step reads the chain,
+is skipped when it is done, and is proven by a read:
+
+| Step            | Signer   | Effect                                             |
+| --------------- | -------- | -------------------------------------------------- |
+| `upload`        | deployer | The new code is on the ledger, or restored         |
+| `extend`        | deployer | The new code lives for 120 days                    |
+| `upgrade`       | upgrader | The contract runs the new code; its state is equal |
+| `account`       | deployer | The minter account exists with its funding         |
+| `grant`         | admin    | The minter is the one `attester`                   |
+| `extend-role`   | deployer | The minter's role entry lives for 120 days         |
+| `rollback-code` | upgrader | The contract runs the old code again               |
+| `revoke`        | admin    | Nobody is `attester`                               |
+
+```bash
+bun run contracts:upgrade-v2 --expect <file> --log <file outside the repo> --wasm <file>
+```
+
+The command only reads and simulates. It prints the state of every step, the
+entries each call restores, its fee and the lifetimes; with `--step <name>`, the
+confirmation value of that step. A send needs a signer, which only a caller of
+`runStep` can give.
 
 ## Testnet deployment
 
