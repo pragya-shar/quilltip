@@ -400,17 +400,25 @@ article's direct tips plus its settled tab tips reach the NFT contract's
 threshold ([section 6.3](architecture/v2/06-app-integration.md#automatic-collectible)).
 Its Convex variables:
 
-- `NFT_AUTO_MINT_ENABLED`: only `true` turns it on. Without it a run reads and
-  writes nothing, and a stored envelope is not sent.
+- `NFT_AUTO_MINT_ENABLED`: only the exact text `true` turns it on, with no
+  spaces. Without it a run reads no other setting and writes nothing, and a
+  stored envelope is not sent. When it is removed during a run, an envelope that
+  was already sent can still land for up to 60 seconds.
 - `NFT_MINTER_SECRET`: the Stellar secret of the account that holds the NFT
-  contract's `attester` role. Read only after the testnet guard, the switch and
-  the contract IDs pass. It must not be the settler account. Its balance is the
-  cap on mint fees. Never committed.
+  contract's `attester` role. Read only after the switch, the testnet guard and
+  the contract IDs pass. It must not be the settler account: a run compares it
+  with the account of `TAB_SETTLER_SECRET` and with the Tab's settler list, and
+  refuses. Its balance is the cap on mint fees. Never committed.
 
 Log codes: `NFT_MINTER_LOW` (under 1.5 XLM: nothing is signed, tried again
 every 10 minutes), `NFT_MINTER_IS_SETTLER`, `NFT_AUTO_MINT_TOKEN_MISMATCH` (the
-Tab holds another token than the threshold counts; no article is checked) and
-`NFT_AUTO_MINT_HELD` with a `reason`. The reasons `restore_required` and
+Tab holds another token than the threshold counts; no article is checked),
+`NFT_AUTO_MINT_TRANSACTION_FAILED` with the hash (a ledger shows the mint as
+failed; the article is checked again after 10 minutes),
+`NFT_AUTO_MINT_CHECK_FAILED` (one article could not be summed; the others go on)
+and `NFT_AUTO_MINT_HELD` with a `reason`. `NFT_MINTER_IS_SETTLER` and
+`NFT_AUTO_MINT_TOKEN_MISMATCH` are written once when the problem begins, not on
+each run. The reasons `restore_required` and
 `fee_ceiling` are tried again every 10 minutes. `attester_missing`,
 `wrong_token`, `invalid_tab_total`, `attempts_exhausted`, `unconfirmed` and
 `sum_bound` stay until an operator looks; an indexed mint closes any of them.

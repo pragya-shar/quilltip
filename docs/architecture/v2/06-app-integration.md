@@ -136,7 +136,7 @@ the end of that window. The reader's reserved amount is released.
 | `tabReserveReleases`  | `tabAccountId`, `source` (`balance_event` \| `reconcile`), `ledger`, `pairs`, balance, reserve and spendable before and after                                                                                                                                                                                                                           | `by_account`                                                                                          |
 | `tabClaims`           | `chainEpoch`, `eventId`, `txHash`, `ledger`, `recipient`, `userId`, `token`, `amount`, `source` (`applied` \| `seeded`): one row per applied `Claimed` event                                                                                                                                                                                            | `by_epoch_event`, `by_user_token`                                                                     |
 | `nftAutoMints`        | `articleKey`, `articleId`, `nftContractId`, `token`, `coreTotal`, `tabTotal`, `threshold`, `state`, `heldReason?`, `retryAt`, `source?`, `sequenceOpen`, `dispatched`, `envelopeXdr?`, `txHash?`, `maxTime?`, `firstPossibleLedger?`, `tabTotalSent?`, `attempts`, `checkDue`, `checkedAt`: one row per article and chain epoch                         | `by_article`, `by_article_id`, `by_state_retry`, `by_state_checked`, `by_check_due`, `by_source_open` |
-| `nftAutoMintFeeds`    | `feed` (`tab` \| `core`), `position`, `resume?`, `countFrom?`                                                                                                                                                                                                                                                                                           | `by_feed`                                                                                             |
+| `nftAutoMintRuns`     | `tab` and `core` (each `head` and `sweep`: the two read positions of a feed), `problem?` (the settings problem last logged): one row per chain epoch                                                                                                                                                                                                    | `by_chain`                                                                                            |
 | `tabClaimCorrections` | `userId`, `token`, `before`, `after`, `claims`, `note?`                                                                                                                                                                                                                                                                                                 | `by_user`                                                                                             |
 
 **Changed tables:**
@@ -219,9 +219,12 @@ New modules:
 - They do **not** call `assertNonProductionBackend`. That function refuses the
   live deployment by design (`kind: 'deploy'`), and settlement must run where
   tab tips are accepted.
-- The automatic collectible reads its settings in this order: the testnet
-  guard, `NFT_AUTO_MINT_ENABLED=true`, the contract IDs, and then
-  `NFT_MINTER_SECRET`.
+- The automatic collectible reads its settings in this order:
+  1. `NFT_AUTO_MINT_ENABLED`. Anything but the exact text `true` ends the run
+     here, and no other setting is read.
+  2. The testnet guard and the contract IDs.
+  3. `NFT_MINTER_SECRET`, and `TAB_SETTLER_SECRET` only to compare the two
+     addresses in memory.
 
 ### Automatic collectible
 
@@ -235,25 +238,45 @@ total that it reads itself.
    settles in full. The account decides the contract, so a receipt on another
    balance contract is never added. A run checks that the Tab's token is the
    threshold token; if not, it checks no article.
-2. **Finding articles.** Two read-only feeds, each at most 200 rows a run:
-   settled receipts by `updatedAt`, and stored `tipped` events by ledger. Both
-   start at the first row. Each run reads the last 15 minutes or 120 ledgers
-   again, and also checks the 20 `counting` articles checked longest ago. No
-   tip, settlement or withdrawal path calls the worker.
-3. **The sum** stops at the threshold, and after 2,000 receipts. An article
-   that is still short then is held (`sum_bound`). The attested total can be
-   lower than what settled, never higher.
-4. **The mint.** Simulate, sign, store the envelope with its hash and totals,
-   authorize, send. Nothing is written from the reply to the send: the next run
-   looks the hash up. Before its time bound the same envelope is sent again. A
-   new one is signed only after the last one failed or is proved absent, at
-   most three for one article. One envelope is open at a time.
-5. **The end.** The indexed `ArticleNftMinted` event closes the job, whoever
+2. **Finding articles.** Two read-only feeds: settled receipts by `updatedAt`,
+   and stored `tipped` events by ledger. Both start at the first row, and each
+   one is read twice, at most 200 rows a run each time. The first read takes
+   the newest rows. The second one stays 15 minutes behind the clock, so a row
+   that was committed behind the first read is still found. A run also checks
+   the 20 `counting` articles checked longest ago. No tip, settlement or
+   withdrawal path calls the worker.
+3. **The sum** stops at the threshold, and at 2,000 receipts or 8 MiB. An
+   article that is still short then is held (`sum_bound`). The attested total
+   can be lower than what settled, never higher. Each article is checked in its
+   own transaction, which does not read the article itself. A check that fails
+   does not stop the next one.
+4. **The mint.**
+   1. Simulate. The ledger sequence and its close time come from one
+      `getLatestLedger` answer. Without a close time the run stops.
+   2. Read the switch, the lease, the settler list, the pause and the article
+      again, and sign at once.
+   3. Store the envelope with its hash and totals, and authorize the send.
+   4. Read the switch and the lease again, and send.
+
+   Nothing is written from the reply to the send: the next run looks the hash
+   up. Before its time bound the same envelope is sent again. One envelope is
+   open at a time.
+
+5. **Another envelope** is signed in three cases, at most three envelopes for
+   one article, so its fees stay below three times the fee ceiling:
+   - The last one is proved absent after its time bound.
+   - The last one was never authorized, and its time bound has passed.
+   - A ledger shows the last one as failed, which is final. The article then
+     waits 10 minutes and goes through the whole check again.
+6. **The last stop.** Removing the switch stops a run up to the read before the
+   send. An envelope that was already sent can still land within its time
+   bound, 60 seconds after the ledger it was signed at.
+7. **The end.** The indexed `ArticleNftMinted` event closes the job, whoever
    minted, with or without the switch.
 
 | State                             | Meaning                                                                           |
 | --------------------------------- | --------------------------------------------------------------------------------- |
-| `counting`                        | Below the threshold by the last check, or the article is unpublished              |
+| `counting`                        | Below the threshold by the last check, unpublished, or waiting after a failure    |
 | `queued`, `prepared`, `confirmed` | At the threshold; an envelope is stored; the mint is on chain and not yet indexed |
 | `created`                         | The NFT is indexed                                                                |
 | `held`                            | `heldReason` names why. Codes and what is tried again: [setup](../../SETUP.md)    |
@@ -471,8 +494,8 @@ specification never need such an address, as step 4 of
 | `INDEXER_START_LEDGER`                                   | Convex         | Per deployment ([section 6.5](#65-event-indexer))                                                                                    |
 | `SETTLEMENT_ENABLED`                                     | Convex         | `true` on every deployment where `CHAIN_V2_ENABLED=true`                                                                             |
 | `TAB_SETTLER_SECRET`, `TAB_ACCEPTOR_SECRET`              | Convex         | Testnet keys. Read only after `assertBackendTestnet()`. Set on the live deployment by the owner at cutover. Never in `.env.example`. |
-| `NFT_AUTO_MINT_ENABLED`                                  | Convex         | `true` turns the automatic collectible on. Unset is off.                                                                             |
-| `NFT_MINTER_SECRET`                                      | Convex         | Testnet key of the NFT `attester`. Read only after the testnet guard, the switch and the contract IDs. Never in `.env.example`.      |
+| `NFT_AUTO_MINT_ENABLED`                                  | Convex         | Exactly `true` turns the automatic collectible on.                                                                                   |
+| `NFT_MINTER_SECRET`                                      | Convex         | Testnet key of the NFT `attester`. Read only after the switch, the testnet guard and the contract IDs. Never in `.env.example`.      |
 | `TAB_DAILY_LIMIT`, `TAB_TIP_MAX`                         | Convex         | `200000000`, `50000000`                                                                                                              |
 | `OPS_USER_IDS`                                           | Convex         | Comma-separated Convex user IDs that may read the ops status                                                                         |
 
