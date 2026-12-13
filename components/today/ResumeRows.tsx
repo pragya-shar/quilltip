@@ -1,110 +1,123 @@
 'use client'
 
 import { AppLink } from '@/system/components/AppLink'
-import { useContext, useEffect, useLayoutEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { Icon } from '@/system/components/Icon'
-import { PendingIcon, WriteIcon } from '@/system/icons'
+import { PendingIcon } from '@/system/icons'
+import { OwnRow } from './OwnRow'
+import { chooseOwn, OWN_WAIT_MS, type OwnKind } from './ownRows'
 import { readPlaces } from './readingPlace'
 import { currentPlace } from './resume'
 import {
   RESERVE_ATTR,
+  readRowsMemory,
   reservation,
   reserve,
   sessionHeld,
   writeRowsMemory,
-  type RowKind,
-  type RowsMemory,
+  type Reserved,
 } from './rowsMemory'
-import { TodayRowsSourceContext } from './rowsSource'
+import { useTodayRows } from './rowsSource'
 
 // useLayoutEffect warns during the server render; the effect only matters in
 // the browser, before paint.
 const useBeforePaint =
   typeof window === 'undefined' ? useEffect : useLayoutEffect
 
-/** Which rows had space before the first paint (set by the inline script). */
-function reservedOnPage(): RowsMemory {
-  const root = document.documentElement
-  return {
-    place: root.hasAttribute(RESERVE_ATTR.place),
-    draft: root.hasAttribute(RESERVE_ATTR.draft),
-  }
-}
-
 /**
- * "Your place" and "Your draft", above the opening. Your place belongs to
- * this browser: it shows for any reader with a stored, unfinished place,
- * signed in or not. Your draft is for a signed-in writer. They attach after
- * the content and never move it: a row shows only in space reserved before
- * the first paint (by the inline script on a full load, or here before
- * paint after an in-app navigation). A draft row the reservation did not
- * foresee is remembered and shows from the next visit. With no script,
- * nothing shows and nothing is reserved.
+ * The rows above the opening, two at most. "Your place" belongs to this
+ * browser: it shows for any reader with a stored, unfinished place, signed
+ * in or not. Under it, one row for a signed-in person (`ownRows.ts` has the
+ * order). They attach after the content and never move it: a row shows only
+ * in space reserved before the first paint (by the inline script on a full
+ * load, or here before paint after an in-app navigation). What the
+ * reservation did not foresee is remembered and shows from the next visit.
+ * With no script, nothing shows and nothing is reserved.
  */
 export function ResumeRows() {
-  const reading = useContext(TodayRowsSourceContext)()
-  const [reserved, setReserved] = useState<RowsMemory | null>(null)
+  const reading = useTodayRows()
+  const [reserved, setReserved] = useState<Reserved | null>(null)
 
   useBeforePaint(() => {
-    let wanted: RowsMemory = { place: false, draft: false }
+    let wanted: Reserved = { place: false, own: false }
     try {
       wanted = reservation(
         sessionHeld(document.documentElement),
         localStorage,
-        currentPlace(readPlaces()) !== null
+        currentPlace(readPlaces()) !== null,
+        document.cookie
       )
     } catch {
       // Storage blocked: only what the inline script reserved.
     }
-    const page = reservedOnPage()
-    const next = {
-      place: page.place || wanted.place,
-      draft: page.draft || wanted.draft,
-    }
     const root = document.documentElement
-    for (const kind of ['place', 'draft'] as const)
+    const next = {
+      place: root.hasAttribute(RESERVE_ATTR.place) || wanted.place,
+      // As wanted now: an earlier visit inside the app can have left the
+      // attribute, for an article the reader opened from this row.
+      own: wanted.own,
+    }
+    for (const kind of ['place', 'own'] as const)
       reserve(root, kind, next[kind])
     setReserved(next)
   }, [])
 
   // Your place belongs to this browser, signed in or not.
   const place = reading.places ? currentPlace(reading.places) : undefined
-  const draft =
-    reading.auth === 'signed-in'
-      ? reading.draft
-      : reading.auth === 'signed-out'
-        ? null
-        : undefined
+  // The person's own: not known while auth loads, nothing signed out.
+  const signedIn = reading.auth === 'signed-in'
+  const unknown = reading.auth === 'loading' ? undefined : null
+  const latest = signedIn ? reading.latest : unknown
+  const draft = signedIn ? reading.draft : unknown
 
-  // Once both are known: remember them for the next visit, and give back the
-  // space of a reserved row that has nothing to show.
+  const [waited, setWaited] = useState(false)
   useEffect(() => {
-    if (!reserved || place === undefined || draft === undefined) return
-    const has: RowsMemory = { place: place !== null, draft: draft !== null }
+    if (!signedIn) return
+    const timer = setTimeout(() => setWaited(true), OWN_WAIT_MS)
+    return () => clearTimeout(timer)
+  }, [signedIn])
+
+  const [shown, setShown] = useState<OwnKind | null>()
+  const own = chooseOwn({ latest, draft }, shown, waited)
+  if (own !== shown) setShown(own)
+
+  // Give back the space of a reserved row that has nothing to show.
+  useEffect(() => {
+    if (reserved?.place && place === null)
+      reserve(document.documentElement, 'place', false)
+  }, [reserved, place])
+  useEffect(() => {
+    if (reserved?.own && own === null)
+      reserve(document.documentElement, 'own', false)
+  }, [reserved, own])
+
+  // Remember each answer for the next visit; one not here yet keeps what
+  // was remembered.
+  const latestId = latest && latest.articleId
+  const hasDraft = draft && true
+  useEffect(() => {
+    if (latestId === undefined && hasDraft === undefined) return
     try {
-      writeRowsMemory(localStorage, has)
+      const last = readRowsMemory(localStorage)
+      writeRowsMemory(localStorage, {
+        latest: latestId === undefined ? last.latest : latestId,
+        draft: hasDraft === undefined ? last.draft : hasDraft !== null,
+      })
     } catch {
       // Storage blocked.
     }
-    const root = document.documentElement
-    for (const kind of ['place', 'draft'] as RowKind[]) {
-      if (reserved[kind] && !has[kind]) reserve(root, kind, false)
-    }
-  }, [reserved, place, draft])
+  }, [latestId, hasDraft])
 
   const showPlace = Boolean(reserved?.place && place)
-  const showDraft = Boolean(reserved?.draft && draft)
-  const any = showPlace || showDraft
-  const draftHref = draft
-    ? `/write?id=${encodeURIComponent(draft.id)}`
-    : '/write'
+  const showOwn = Boolean(reserved?.own && own)
+  const any = showPlace || showOwn
 
   return (
     <div
       className="qt-today__resume"
       // A group, not a landmark: a place has one navigation, "Main".
       role={any ? 'group' : undefined}
-      aria-label={any ? 'Pick up where you left off' : undefined}
+      aria-label={any ? 'For you' : undefined}
     >
       <div className="qt-today__slot" data-slot="place">
         {showPlace && place ? (
@@ -122,20 +135,9 @@ export function ResumeRows() {
           </AppLink>
         ) : null}
       </div>
-      <div className="qt-today__slot" data-slot="draft">
-        {showDraft && draft ? (
-          <AppLink
-            href={draftHref}
-            className="qt-today__row"
-            aria-label={`Your draft: ${draft.title}, ${draft.words} ${draft.words === 1 ? 'word' : 'words'}`}
-          >
-            <Icon icon={WriteIcon} size={20} />
-            <span className="qt-today__row-label">Your draft</span>
-            <span className="qt-today__row-title">{draft.title}</span>
-            <span className="qt-today__row-meta">
-              {draft.words} {draft.words === 1 ? 'word' : 'words'}
-            </span>
-          </AppLink>
+      <div className="qt-today__slot" data-slot="own">
+        {showOwn && own ? (
+          <OwnRow kind={own} latest={latest} draft={draft} />
         ) : null}
       </div>
     </div>

@@ -1,9 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 
 // Today (`/`) on its fixture server: the real components, rendered on the
-// server and hydrated, in the real application shell. Auth and drafts are
-// fakes that answer after a delay; reading places are the browser's real
-// storage. The production route itself (no script, first response,
+// server and hydrated, in the real application shell. The session and
+// the rows' queries are stand-ins that answer after a delay; what the browser
+// keeps is its real storage. The production route itself (no script, first response,
 // redirects, CSP) is e2e/today-app.spec.ts.
 
 const TITLE = 'The Lamp on Orchard Street'
@@ -30,13 +30,15 @@ const FINISHED = {
 type Seed = {
   token?: boolean
   places?: object[]
-  memory?: { place: boolean; draft: boolean }
+  memory?: { draft?: boolean; latest?: string }
+  /** Articles this browser opened (the article view's cookie). */
+  opened?: string
 }
 
 /** Browser storage as a returning person left it, before any page script. */
-async function seed(page: Page, { token, places, memory }: Seed) {
+async function seed(page: Page, { token, places, memory, opened }: Seed) {
   await page.addInitScript(
-    ({ token, places, memory }) => {
+    ({ token, places, memory, opened }) => {
       // Only the first load of the test: later loads keep what the page wrote.
       if (sessionStorage.getItem('seeded')) return
       sessionStorage.setItem('seeded', '1')
@@ -48,8 +50,9 @@ async function seed(page: Page, { token, places, memory }: Seed) {
         )
       if (memory)
         localStorage.setItem('quilltip:today-rows:v1', JSON.stringify(memory))
+      if (opened) document.cookie = `qt_opened=${opened}; path=/`
     },
-    { token, places, memory }
+    { token, places, memory, opened }
   )
 }
 
@@ -91,6 +94,18 @@ const shift = (page: Page) =>
 
 const place = (page: Page) => page.getByRole('link', { name: /^Your place: / })
 const draft = (page: Page) => page.getByRole('link', { name: /^Your draft: / })
+const latest = (page: Page) => page.getByRole('link', { name: /^Latest from / })
+/** Waits for the page's script, so a label is the hydrated one. */
+const hydrated = (page: Page) =>
+  expect(page.locator('html')).toHaveAttribute('data-fixture-hydrated', '')
+/** No space is held for the signed-in person's row. */
+const ownSpaceFree = (page: Page) =>
+  expect(page.locator('html')).not.toHaveAttribute('data-today-own', /.*/)
+const still = async (page: Page) => {
+  expect(await titleTop(page)).toBe(await firstTop(page))
+  expect(await shift(page)).toBe(0)
+}
+const LATEST_ID = 'latestfixture0001'
 
 test.describe('first visit, signed out', () => {
   test('opens on the article: title, byline, a sentence, Read more', async ({
@@ -143,7 +158,7 @@ test.describe('first visit, signed out', () => {
     expect(
       await page.evaluate(() => [
         document.documentElement.hasAttribute('data-today-place'),
-        document.documentElement.hasAttribute('data-today-draft'),
+        document.documentElement.hasAttribute('data-today-own'),
       ])
     ).toEqual([false, false])
   })
@@ -659,7 +674,7 @@ test.describe('returning, signed in', () => {
     await seed(page, {
       token: true,
       places: [PLACE, FINISHED],
-      memory: { place: true, draft: true },
+      memory: { draft: true },
     })
     await watchShifts(page)
     await page.goto('/?auth=signed-in&draft=some&delay=600')
@@ -678,9 +693,7 @@ test.describe('returning, signed in', () => {
     await expect(
       page.getByText('Writing you can tip, down to the sentence.')
     ).toBeHidden()
-    await expect(
-      page.getByRole('group', { name: 'Pick up where you left off' })
-    ).toBeVisible()
+    await expect(page.getByRole('group', { name: 'For you' })).toBeVisible()
   })
 
   test('the way to You: beside Search from the first paint, and never signed out', async ({
@@ -738,7 +751,7 @@ test.describe('returning, signed in', () => {
     await seed(page, {
       token: true,
       places: [PLACE],
-      memory: { place: true, draft: true },
+      memory: { draft: true },
     })
     await watchShifts(page)
     await page.goto('/?auth=loading')
@@ -748,7 +761,7 @@ test.describe('returning, signed in', () => {
     await expect(place(page)).toBeVisible()
     await expect(draft(page)).toHaveCount(0)
     const fill = await page
-      .locator('.qt-today__slot[data-slot="draft"]')
+      .locator('.qt-today__slot[data-slot="own"]')
       .evaluate((slot) => ({
         height: slot.getBoundingClientRect().height,
         background: getComputedStyle(slot).backgroundColor,
@@ -760,13 +773,222 @@ test.describe('returning, signed in', () => {
   })
 })
 
+test.describe('the latest article by a writer the reader follows', () => {
+  const memory = { latest: LATEST_ID }
+
+  test('one row above the opening: the writer, the title, Read more', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory })
+    await watchShifts(page)
+    await page.goto('/?auth=signed-in&latest=some&delay=500')
+    await hydrated(page)
+    const row = latest(page)
+    await expect(row).toBeVisible()
+    await expect(row).toHaveAccessibleName(
+      'Latest from Tomás: What the river kept. Read more'
+    )
+    await expect(row).toHaveAttribute(
+      'href',
+      '/tomas_rivera/what-the-river-kept'
+    )
+    for (const text of [
+      'Latest from Tomás',
+      'What the river kept',
+      'Read more',
+    ])
+      await expect(row.getByText(text, { exact: true })).toBeVisible()
+    await expect(row).not.toContainText(/\bnew\b/i)
+    const box = (await row.boundingBox())!
+    expect(box.height).toBeGreaterThanOrEqual(44)
+    await still(page)
+  })
+
+  test('two rows at most: the place, then the latest article before a draft', async ({
+    page,
+  }) => {
+    await seed(page, {
+      token: true,
+      places: [PLACE],
+      memory: { ...memory, draft: true },
+    })
+    await watchShifts(page)
+    await page.goto('/?auth=signed-in&latest=some&draft=some')
+    await hydrated(page)
+    await expect(latest(page)).toBeVisible()
+    await expect(place(page)).toBeVisible()
+    await expect(draft(page)).toHaveCount(0)
+    await expect(page.locator('.qt-today__row')).toHaveCount(2)
+    await still(page)
+    // The opening still shows on the first screen, with its way in.
+    const more = page
+      .getByRole('article')
+      .getByRole('link', { name: /^Read more: / })
+    const bottom = await more.evaluate(
+      (link) => link.getBoundingClientRect().bottom
+    )
+    const bar = await page
+      .locator('.qt-navbar')
+      .evaluate((node) => node.getBoundingClientRect().top)
+    expect(bottom).toBeLessThanOrEqual(bar)
+  })
+
+  test('the opening’s order and its own article do not change', async ({
+    page,
+  }) => {
+    const order = () =>
+      page.locator('main h1, main h2, main h3').allInnerTexts()
+    await page.goto('/')
+    await hydrated(page)
+    const visitor = await order()
+    await page.evaluate((memory) => {
+      localStorage.setItem('__convexAuthJWT_fixture', 'token')
+      localStorage.setItem('quilltip:today-rows:v1', JSON.stringify(memory))
+    }, memory)
+    await page.goto('/?auth=signed-in&latest=some')
+    await expect(latest(page)).toBeVisible()
+    expect(await order()).toEqual(visitor)
+  })
+
+  test('an article opened in this browser holds no space and has no row', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory, opened: LATEST_ID })
+    await watchShifts(page)
+    await page.goto('/?auth=signed-in&latest=some&delay=200')
+    await ownSpaceFree(page)
+    await hydrated(page)
+    await page.waitForTimeout(600)
+    await expect(latest(page)).toHaveCount(0)
+    await still(page)
+  })
+
+  test('back on Today after opening it, the space it had is not held again', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory, opened: LATEST_ID })
+    // As the visit before left <html>, inside the app.
+    await page.addInitScript(() =>
+      document.addEventListener('DOMContentLoaded', () =>
+        document.documentElement.setAttribute('data-today-own', '')
+      )
+    )
+    await page.goto('/?auth=loading&arrive=client')
+    await expect(page.locator('#today-title')).toBeVisible()
+    await ownSpaceFree(page)
+  })
+
+  for (const [name, query] of [
+    ['a read that fails', 'latest=error'],
+    ['no article', 'latest=none'],
+  ] as const)
+    test(`${name}: the draft takes the space, and nothing says why`, async ({
+      page,
+    }) => {
+      const errors: string[] = []
+      page.on('pageerror', (error) => errors.push(String(error)))
+      await seed(page, { token: true, memory })
+      await watchShifts(page)
+      await page.goto(`/?auth=signed-in&draft=some&${query}`)
+      await hydrated(page)
+      await expect(draft(page)).toBeVisible()
+      await expect(latest(page)).toHaveCount(0)
+      await expect(page.locator('#today-title')).toContainText(TITLE)
+      await still(page)
+      expect(errors).toEqual([])
+    })
+
+  test('a read that fails with nothing else to show gives the space back', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory })
+    await page.goto('/?auth=signed-in&latest=error')
+    await hydrated(page)
+    await ownSpaceFree(page)
+    await expect(page.locator('.qt-today__row')).toHaveCount(0)
+    await expect(page.locator('#today-title')).toContainText(TITLE)
+  })
+
+  test('a slow read: the draft shows after a wait, and stays when the answer comes', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory: { ...memory, draft: true } })
+    await watchShifts(page)
+    await page.goto('/?auth=signed-in&draft=some&latest=some&slow=latest')
+    await hydrated(page)
+    await page.waitForTimeout(1000)
+    await expect(page.locator('.qt-today__row')).toHaveCount(0)
+    await expect(draft(page)).toBeVisible()
+    await page.waitForTimeout(3500)
+    await expect(draft(page)).toBeVisible()
+    await expect(latest(page)).toHaveCount(0)
+    await still(page)
+    // The next visit knows: the article leads.
+    await page.goto('/?auth=signed-in&draft=some&latest=some')
+    await expect(latest(page)).toBeVisible()
+    await expect(draft(page)).toHaveCount(0)
+  })
+
+  test('an article the last visit did not know of waits for the next visit', async ({
+    page,
+  }) => {
+    await seed(page, { token: true })
+    await watchShifts(page)
+    await page.goto('/?auth=signed-in&latest=some&delay=200')
+    await hydrated(page)
+    await page.waitForTimeout(800)
+    await expect(latest(page)).toHaveCount(0)
+    await still(page)
+    await page.reload()
+    await expect(latest(page)).toBeVisible()
+    await still(page)
+  })
+
+  test('signed out there is no row, and the space goes back', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory })
+    await page.goto('/?auth=signed-out&latest=some&delay=200')
+    await hydrated(page)
+    await ownSpaceFree(page)
+    await expect(latest(page)).toHaveCount(0)
+  })
+
+  for (const width of [320, 390, 1280])
+    test(`a long name and a long title stay in the row at ${width}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 844 })
+      await seed(page, { token: true, places: [PLACE], memory })
+      await watchShifts(page)
+      await page.goto('/?auth=signed-in&latest=long')
+      await hydrated(page)
+      const row = latest(page)
+      await expect(row).toBeVisible()
+      const box = (await row.boundingBox())!
+      expect(box.height).toBeLessThanOrEqual(48)
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(width)
+      // Read more keeps its place; the words before it are cut.
+      const more = (await row.getByText('Read more').boundingBox())!
+      expect(more.x + more.width).toBeLessThanOrEqual(box.x + box.width)
+      const title = (await row.locator('.qt-today__row-title').boundingBox())!
+      expect(title.x + title.width).toBeLessThanOrEqual(more.x)
+      expect(title.width).toBeGreaterThan(120)
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth)
+      ).toBeLessThanOrEqual(width)
+      await still(page)
+    })
+})
+
 test('signed out, Your place still shows from this browser; the draft space goes back', async ({
   page,
 }) => {
   await seed(page, {
     token: true,
     places: [PLACE],
-    memory: { place: true, draft: true },
+    memory: { draft: true },
   })
   await watchShifts(page)
   await page.goto('/?auth=signed-out&delay=200')
@@ -775,7 +997,7 @@ test('signed out, Your place still shows from this browser; the draft space goes
     .poll(() =>
       page.evaluate(() => [
         document.documentElement.hasAttribute('data-today-place'),
-        document.documentElement.hasAttribute('data-today-draft'),
+        document.documentElement.hasAttribute('data-today-own'),
       ])
     )
     .toEqual([true, false])
@@ -832,7 +1054,7 @@ for (const width of [360, 375, 390, 768]) {
       await seed(page, {
         token: true,
         places: [{ ...PLACE, title: `${PLACE.title} `.repeat(8) }],
-        memory: { place: true, draft: true },
+        memory: { draft: true },
       })
       await page.setViewportSize({ width, height: 800 })
       await page.goto(`/?data=${data}&auth=signed-in&draft=some`)

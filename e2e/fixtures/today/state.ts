@@ -6,7 +6,6 @@ import {
 } from '../../../convex/lib/todayOpening'
 import { answerFixtureQuery } from '../../../scripts/perf/convex-fixture'
 import type { TodayData, TodayResult } from '../../../components/today/types'
-import type { DraftSummary } from '../../../components/today/rowsSource'
 
 /**
  * What one fixture page shows, from its query string:
@@ -16,7 +15,12 @@ import type { DraftSummary } from '../../../components/today/rowsSource'
  *   sentence (an opening whose first sentence runs past 60 words).
  * - `auth`: signed-out (default), signed-in, loading (never answers).
  * - `draft`: none (default) or some: the signed-in person's latest draft.
- * - `delay`: ms before auth and drafts answer, like a slow backend (300).
+ * - `latest`: none (default), some, long (a long name and title) or error:
+ *   the followed writer's article. An article in the query's `exclude` is
+ *   never the answer.
+ * - `slow`: the name of one row's query that answers 5 s late (`latest` or
+ *   `draft`).
+ * - `delay`: ms before auth answers, like a slow backend (300).
  * - `title`: long, a title of three lines at 390 and 360 (four at 320).
  * - `arrive`: load (default) or client: Today is drawn only after the page
  *   hydrated, as an arrival from inside the app is, so its inline script
@@ -26,7 +30,6 @@ import type { DraftSummary } from '../../../components/today/rowsSource'
 export type FixtureState = {
   data: 'ready' | 'empty' | 'unreachable' | 'long' | 'worst' | 'sentence'
   auth: 'signed-out' | 'signed-in' | 'loading'
-  draft: DraftSummary | null
   delay: number
   title: 'long' | null
   arrive: 'load' | 'client'
@@ -49,14 +52,6 @@ export function stateFrom(search: string): FixtureState {
         ? data
         : 'ready',
     auth: auth === 'signed-in' || auth === 'loading' ? auth : 'signed-out',
-    draft:
-      params.get('draft') === 'some'
-        ? {
-            id: 'draftfixture0001',
-            title: 'The year I stopped buying books',
-            words: 812,
-          }
-        : null,
     delay: Number(params.get('delay') ?? 300) || 0,
     title: params.get('title') === 'long' ? 'long' : null,
     arrive: params.get('arrive') === 'client' ? 'client' : 'load',
@@ -64,6 +59,61 @@ export function stateFrom(search: string): FixtureState {
       ? params.get('stale')
       : null,
   }
+}
+
+export type RowAnswer =
+  | { status: 'pending' }
+  | { status: 'success'; data: unknown }
+  | { status: 'error'; error: Error }
+
+const DRAFT = {
+  id: 'draftfixture0001',
+  title: 'The year I stopped buying books',
+  words: 812,
+}
+const LATEST = {
+  articleId: 'latestfixture0001',
+  title: 'What the river kept',
+  href: '/tomas_rivera/what-the-river-kept',
+  publishedAt: FIXTURE_NOW,
+  writer: { name: 'Tomás Rivera', username: 'tomas_rivera', avatar: null },
+}
+
+/** What a signed-in row's query answers, and how late. */
+export function answerRow(
+  name: string,
+  args: unknown,
+  search: string
+): { after: number; answer: RowAnswer } {
+  const params = new URLSearchParams(search)
+  const row = { 'today:latestDraft': 'draft', 'today:followedNew': 'latest' }[
+    name
+  ]
+  if (!row) return { after: 0, answer: { status: 'pending' } }
+  const value = params.get(row)
+  const after = params.get('slow') === row ? 5000 : 0
+  if (value === 'error')
+    return {
+      after,
+      answer: { status: 'error', error: new Error(`[fixture] ${name}`) },
+    }
+  const success = (data: unknown) => ({
+    after,
+    answer: { status: 'success' as const, data },
+  })
+  if (row === 'draft') return success(value === 'some' ? DRAFT : null)
+  const { exclude } = args as { exclude: string[] }
+  if (!value || value === 'none' || exclude.includes(LATEST.articleId))
+    return success(null)
+  return success(
+    value === 'long'
+      ? {
+          ...LATEST,
+          title: WORST.longTitle,
+          writer: { ...LATEST.writer, name: 'Wilhelmina-Alexandra Okonkwo' },
+        }
+      : LATEST
+  )
 }
 
 const LONG_WORD = 'Unbreakablewordwithoutanyspacesthatkeepsgoingandgoing'

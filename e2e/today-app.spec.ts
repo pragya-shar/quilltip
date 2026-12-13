@@ -82,9 +82,7 @@ test.describe('with no script', () => {
   }) => {
     await page.goto(TODAY.path)
     expect(
-      await page
-        .locator('html[data-today-place], html[data-today-draft]')
-        .count()
+      await page.locator('html[data-today-place], html[data-today-own]').count()
     ).toBe(0)
     const heights = await page
       .locator('.qt-today__slot')

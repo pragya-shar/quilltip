@@ -1,22 +1,26 @@
 'use client'
 
-import { createContext, useEffect, useState, useSyncExternalStore } from 'react'
-import { useQuery } from 'convex/react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { api } from '@/lib/convex/api'
+import { useQueryState, type QueryState } from '@/lib/convex/useQueryState'
 import { paymentsStore } from '@/lib/payments/store'
 import { draftToShow, type DraftSummary } from './draftRow'
+import { skipListHere } from './finished'
+import { latestToShow, type LatestSummary } from './latestRow'
+import { ownAnswer } from './ownRows'
 import { readPlaces, type ReadingPlace } from './readingPlace'
 
-export type { DraftSummary }
+export type { DraftSummary, LatestSummary }
 
 /**
- * What the two rows read. `undefined` means not known yet; `null` means
+ * What the rows read. `undefined` means not known yet; `null` means
  * known and absent.
  */
 export type TodayRowsReading = {
   auth: 'loading' | 'signed-out' | 'signed-in'
   /** Every stored place (Your place, and the finished skip list). */
   places: ReadingPlace[] | undefined
+  latest: LatestSummary | null | undefined
   draft: DraftSummary | null | undefined
 }
 
@@ -38,28 +42,44 @@ function useStoredPlaces(): ReadingPlace[] | undefined {
   return places
 }
 
+/** A read that failed has nothing to show: a row is never worth an error
+ * on the page. */
+function answerOf<T>(read: QueryState<T>): T | null | undefined {
+  if (read.status === 'error') return null
+  return read.status === 'success' ? read.data : undefined
+}
+
 /**
- * The live source. Who is signed in comes from the payments store, the
+ * Who is signed in comes from the payments store, the
  * shell's one reading of it (`PaymentsShell` keeps it in step with auth).
- * The draft shows only while the store is bound to the session the token
- * names (`draftToShow`).
+ * Everything of the person's shows only while the store is bound to the
+ * session the token names (`ownAnswer`).
  */
-export function useLiveTodayRows(): TodayRowsReading {
+export function useTodayRows(): TodayRowsReading {
   const session = useSyncExternalStore(
     paymentsStore.subscribe,
     paymentsStore.get,
     paymentsStore.get
   )
   const auth = session.auth
+  const signedIn = auth === 'signed-in'
   // One indexed read of the caller's own newest draft: id, title, words.
-  const latest = useQuery(
-    api.today.latestDraft,
-    auth === 'signed-in' ? {} : 'skip'
+  const draft = useQueryState(api.today.latestDraft, signedIn ? {} : 'skip')
+  // What this browser opened or finished, as the server's own skip list,
+  // read once for this visit.
+  const exclude = useMemo(
+    () => (signedIn ? skipListHere(document.cookie) : []),
+    [signedIn]
+  )
+  const latest = useQueryState(
+    api.today.followedNew,
+    signedIn ? { exclude } : 'skip'
   )
   const places = useStoredPlaces()
-  return { auth, places, draft: draftToShow(session, latest) }
+  return {
+    auth,
+    places,
+    latest: ownAnswer(session, latestToShow(answerOf(latest))),
+    draft: ownAnswer(session, draftToShow(answerOf(draft))),
+  }
 }
-
-/** Fixtures pass a fake source; the page uses the live one. */
-export const TodayRowsSourceContext =
-  createContext<() => TodayRowsReading>(useLiveTodayRows)
