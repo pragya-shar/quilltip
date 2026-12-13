@@ -64,17 +64,36 @@ export type DeployState = {
   convexEnv?: { at: string; names: string[] }
 }
 
+/**
+ * Reads a record file of one set and network. A refusal names the file and the
+ * field, never what the file holds.
+ */
+export function readRecord<T>(
+  path: string,
+  init: Pick<DeployState, 'set' | 'network'>
+): T {
+  let state: Partial<DeployState> | null
+  try {
+    state = JSON.parse(readFileSync(path, 'utf8')) as typeof state
+  } catch (error) {
+    throw new Error(
+      `${path} ${error instanceof SyntaxError ? 'is not valid JSON' : 'could not be read'}.`
+    )
+  }
+  for (const field of ['set', 'network'] as const)
+    if (state?.[field] !== init[field])
+      throw new Error(
+        `${path} is not the record of set ${init.set} on ${init.network}: its field "${field}" differs.`
+      )
+  return state as T
+}
+
 export function loadState(
   path: string,
   init: Pick<DeployState, 'set' | 'network' | 'passphrase'>
 ): DeployState {
   if (!existsSync(path)) return { version: 1, ...init }
-  const state = JSON.parse(readFileSync(path, 'utf8')) as DeployState
-  if (state.set !== init.set || state.network !== init.network) {
-    throw new Error(
-      `${path} belongs to set ${state.set} on ${state.network}, not ${init.set} on ${init.network}.`
-    )
-  }
+  const state = readRecord<DeployState>(path, init)
   if (state.passphrase !== init.passphrase) {
     throw new Error(`${path} was written for another network passphrase.`)
   }
