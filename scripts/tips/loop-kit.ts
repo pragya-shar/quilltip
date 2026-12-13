@@ -11,6 +11,7 @@ import schema from '../../convex/schema'
 import type { Id } from '../../convex/_generated/dataModel'
 import type { MutationCtx } from '../../convex/_generated/server'
 import { syncTipCountsForReceipt } from '../../convex/lib/counts/sync'
+import { syncDeskRow } from '../../convex/lib/write/deskRow'
 import { CONTENT, SENTENCES } from '../counts/fixtures'
 
 export const modules = import.meta.glob('../../convex/**/*.ts')
@@ -92,6 +93,9 @@ export async function loopWorld(readerCount = 4) {
       await article(writer, 'second', 20),
     ]
     const otherArticle = await article(otherWriter, 'elsewhere', 30)
+    // Each article's desk row, as every article write keeps it.
+    for (const id of [...articles, otherArticle])
+      await syncDeskRow(ctx as unknown as MutationCtx, id)
     return { writer, otherWriter, readers, accounts, articles, otherArticle }
   })
   return { t, ...ids }
