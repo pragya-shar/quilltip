@@ -15,6 +15,7 @@ import { xdr } from '@stellar/stellar-sdk'
 import { NetworkGuardError } from '../../lib/network-guard'
 import { buildStellarCliCommand, runStellarCli } from '../../lib/stellar-cli'
 import { resolveScriptStellarOnlyNetwork } from '../../lib/network-guard'
+import { closedLedger } from './replies'
 
 export const OPERATION = 'deploy-v2-testnet'
 
@@ -178,10 +179,23 @@ export class TransactionError extends Error {
 
 const RECEIPT_TRIES = 20
 
+/** The charged fee in a result, in stroops; undefined when it does not decode. */
+function feeOf(resultXdr: unknown): string | undefined {
+  if (typeof resultXdr !== 'string') return undefined
+  try {
+    const { feeCharged } = xdr.TransactionResult.fromXDR(resultXdr, 'base64')
+    const fee = String(feeCharged)
+    return /^[0-9]{1,19}$/.test(fee) ? fee : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Status, ledger and charged fee of a submitted transaction. The transaction
- * is already sent, so a refused reply counts as "not yet", like a receipt the
- * server does not hold. At the bound the error gives the hash.
+ * is already sent, so a refused reply, or a receipt with a field that is not
+ * what it must be, counts as "not yet", like a receipt the server does not
+ * hold. At the bound the error gives the hash.
  */
 export async function transactionRecord(
   net: DeployNetwork,
@@ -189,20 +203,18 @@ export async function transactionRecord(
 ): Promise<TxRecord> {
   for (let attempt = 0; attempt < RECEIPT_TRIES; attempt++) {
     const tx = await rpc<{
-      status: string
-      ledger?: number
-      resultXdr?: string
+      status?: unknown
+      ledger?: unknown
+      resultXdr?: unknown
     }>(net, 'getTransaction', { hash }).catch((error: unknown) => {
       if (error instanceof RpcError) return null
       throw error
     })
-    if (tx?.status === 'SUCCESS' && tx.resultXdr && tx.ledger) {
-      const result = xdr.TransactionResult.fromXDR(tx.resultXdr, 'base64')
-      return {
-        hash,
-        ledger: tx.ledger,
-        feeCharged: String(result.feeCharged),
-      }
+    if (tx?.status === 'SUCCESS') {
+      const ledger = closedLedger(tx.ledger)
+      const feeCharged = feeOf(tx.resultXdr)
+      if (ledger !== undefined && feeCharged !== undefined)
+        return { hash, ledger, feeCharged }
     }
     if (tx?.status === 'FAILED')
       throw new TransactionError(`Transaction ${hash} failed`)

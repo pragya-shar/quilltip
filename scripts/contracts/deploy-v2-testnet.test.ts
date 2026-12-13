@@ -456,10 +456,43 @@ describe('the receipt of a submitted transaction', () => {
     expect(fetch).toHaveBeenCalledTimes(4)
   })
 
+  /** A receipt with one field that is not what it must be. */
+  const malformed = [
+    ...[null, 0, -1, 1.5, 2 ** 32, '9', 'other', {}, undefined].map(
+      (ledger) => ({ ledger })
+    ),
+    ...[null, 7, '', 'not-XDR', 'AAAA', {}, undefined].map((resultXdr) => ({
+      resultXdr,
+    })),
+    { resultXdr: Buffer.alloc(20, 0xff).toString('base64') },
+    ...[null, 7, 'success', undefined].map((status) => ({ status })),
+  ].map(
+    (over) => () =>
+      new Response(
+        JSON.stringify({
+          result: { status: 'SUCCESS', ledger: 9, resultXdr, ...over },
+        })
+      )
+  )
+
+  it('is polled on after a receipt with a malformed field', async () => {
+    for (const reply of malformed) {
+      const replies = [reply, good]
+      const fetch = vi.fn(async () => replies.shift()!())
+      vi.stubGlobal('fetch', fetch)
+      expect(await settle(transactionRecord(net, HASH))).toEqual({
+        hash: HASH,
+        ledger: 9,
+        feeCharged: '100',
+      })
+      expect(fetch).toHaveBeenCalledTimes(2)
+    }
+  })
+
   it('that never comes is reported as submitted with an unread outcome, and the hash', async () => {
     const notFound = () =>
       new Response(JSON.stringify({ result: { status: 'NOT_FOUND' } }))
-    for (const reply of [...refusals, notFound]) {
+    for (const reply of [...refusals, ...malformed, notFound]) {
       const fetch = vi.fn(async () => reply())
       vi.stubGlobal('fetch', fetch)
       expect(String(await settle(transactionRecord(net, HASH)))).toBe(
