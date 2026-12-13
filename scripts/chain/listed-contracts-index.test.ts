@@ -185,6 +185,7 @@ const usdcAt = (t: T, over: Record<string, unknown>) =>
       network: 'TESTNET',
       chainEpoch: EPOCH,
       tabContractId: USDC_TAB,
+      firstLedger: LEDGER - 40_000,
       lastLedger: LEDGER,
       lastLedgerCloseTime: T0 / 1000,
       latestLedger: LEDGER,
@@ -388,8 +389,9 @@ describe('a run with a second contract listed', () => {
     )
     expect((await state(t)).usdc).toMatchObject([
       {
+        firstLedger: chain.oldest + FOLLOW_FIRST_MARGIN_LEDGERS,
         lastLedger: 0,
-        status: 'BEHIND_RETENTION',
+        status: 'LAGGING',
         statusReason: 'first_read',
       },
     ])
@@ -397,9 +399,65 @@ describe('a run with a second contract listed', () => {
     await poll(t)
     expect(usdcPages().length).toBeLessThan(2 * FOLLOW_MAX_PAGES)
     const done = (await state(t)).usdc[0]!
-    expect(done).toMatchObject({ lastLedger: LEDGER + 100, status: 'OK' })
+    expect(done).toMatchObject({
+      firstLedger: chain.oldest + FOLLOW_FIRST_MARGIN_LEDGERS,
+      lastLedger: LEDGER + 100,
+      status: 'OK',
+    })
     expect(done.statusReason).toBeUndefined()
     expect(logged(spy)).toEqual([])
+  })
+
+  it('stores where the first read starts before it asks for a page, and starts there later', async () => {
+    const t = await seeded()
+    const chain = fakeChain()
+    chain.fails.usdc = 503
+    errors()
+    await poll(t)
+    const position = {
+      tabContractId: USDC_TAB,
+      firstLedger: START,
+      lastLedger: 0,
+      status: 'LAGGING',
+      statusReason: 'first_read',
+      lastError: expect.stringContaining('503'),
+    }
+    expect((await state(t)).usdc).toMatchObject([position])
+    // Ledgers go by, and the setting moves: the read still starts there.
+    chain.latest += 500
+    chain.fails = {}
+    chain.pages = []
+    vi.stubEnv('INDEXER_START_LEDGER', String(LEDGER + 300))
+    await poll(t)
+    expect(chain.pages[1]).toMatchObject({ contracts: [USDC_TAB], from: START })
+    expect((await state(t)).usdc).toMatchObject([
+      { firstLedger: START, lastLedger: LEDGER + 600, status: 'OK' },
+    ])
+  })
+
+  it('starts no read after the latest ledger', async () => {
+    vi.stubEnv('INDEXER_START_LEDGER', String(LEDGER + 5_000))
+    const t = await seeded()
+    const chain = fakeChain()
+    errors()
+    await poll(t)
+    expect((await state(t)).usdc).toMatchObject([{ firstLedger: chain.latest }])
+  })
+
+  it.each([
+    ['with the list', LIST],
+    ['without it', ''],
+  ])('reads up to ten pages for XLM in one run, %s', async (_how, list) => {
+    vi.stubEnv('BALANCE_CONTRACTS', list)
+    const t = await seeded()
+    const chain = fakeChain()
+    // 1,101 ledgers: twelve pages.
+    chain.scan = 100
+    expect(await poll(t)).toMatchObject({ pages: 10, lastLedger: null })
+    expect(await poll(t)).toMatchObject({ pages: 2, lastLedger: LEDGER + 100 })
+    expect(chain.pages.filter((p) => p.contracts.includes(TAB))).toHaveLength(
+      12
+    )
   })
 })
 
@@ -416,9 +474,8 @@ describe('the time the USDC read may take', () => {
     chain.scan = 10
     await usdcAt(t, { cursor: rpcEventId(LEDGER, 0, 0, 0) })
     await run(t, async ({ db }) => {
-      const { _id, _creationTime, tabContractId, ...row } = (await db
-        .query('tabContractCursors')
-        .first())!
+      const { _id, _creationTime, tabContractId, firstLedger, ...row } =
+        (await db.query('tabContractCursors').first())!
       await db.insert('chainCursor', {
         ...row,
         cursor: rpcEventId(LEDGER + 95, 0, 0, 0),
@@ -549,7 +606,16 @@ describe('a list that is absent or not valid', () => {
     expect(await mark()).toBeNull()
     expect(await pollWith('usdc:secret-looking-value')).toEqual(once)
     const line = JSON.stringify(logged(spy))
-    expect(line + JSON.stringify(await mark())).not.toContain('secret')
+    for (const part of ['usdc', 'secret', 'looking', 'value'])
+      expect(line + JSON.stringify(await mark())).not.toContain(part)
+    // Nor its length, nor the mark that stands for it.
+    expect(logged(spy)).toEqual([
+      {
+        code: 'CHAIN_BALANCE_CONTRACTS_INVALID',
+        message:
+          'BALANCE_CONTRACTS is not a valid list. Only TAB_CONTRACT_ID is followed.',
+      },
+    ])
     const first = await mark()
     expect(await pollWith('usdc:secret-looking-value')).toEqual([])
     expect(await mark()).toEqual(first)
@@ -715,16 +781,44 @@ describe('an operator call for one contract', () => {
     ])
   })
 
-  it('replays a contract that was never read', async () => {
+  it('replays no contract that the indexer has not started to read', async () => {
+    const t = await seeded()
+    fakeChain()
+    await expect(
+      t.mutation(internal.chain.indexer.replayFrom, {
+        fromLedger: LEDGER - 30,
+        tabContractId: USDC_TAB,
+        gapBackfilled: true,
+      })
+    ).rejects.toThrow(/has not started to read/)
+    expect((await state(t)).usdc).toEqual([])
+  })
+
+  it('replays during a first read from its start, or from later once the gap is filled', async () => {
     const t = await seeded()
     const chain = fakeChain()
-    await t.mutation(internal.chain.indexer.replayFrom, {
-      fromLedger: LEDGER - 30,
-      tabContractId: USDC_TAB,
-    })
-    expect((await state(t)).xlm).toBeNull()
+    chain.fails.usdc = 503
+    errors()
     await poll(t)
-    expect(chain.pages[1]).toMatchObject({ from: LEDGER - 30 })
+    const replay = (fromLedger: number, gapBackfilled?: boolean) =>
+      t.mutation(internal.chain.indexer.replayFrom, {
+        fromLedger,
+        tabContractId: USDC_TAB,
+        ...(gapBackfilled ? { gapBackfilled } : {}),
+      })
+    await replay(START)
+    await expect(replay(START + 1)).rejects.toThrow(
+      new RegExp(`Ledgers ${START} to ${START} were never indexed`)
+    )
+    await replay(START + 1, true)
+    chain.fails = {}
+    chain.pages = []
+    await poll(t)
+    expect(chain.pages[1]).toMatchObject({ from: START + 1 })
+    // The ledger it started at stays on record.
+    expect((await state(t)).usdc).toMatchObject([
+      { firstLedger: START, lastLedger: LEDGER + 100, status: 'OK' },
+    ])
   })
 })
 
@@ -767,7 +861,9 @@ describe('a stored page', () => {
 describe('the indexer status', () => {
   it('lists the position of each contract that has its own, and nothing more without one', async () => {
     const t = await seeded()
-    fakeChain()
+    const chain = fakeChain()
+    chain.fails.usdc = 503
+    errors()
     await poll(t)
     const userId = await run(
       t,
@@ -778,10 +874,23 @@ describe('the indexer status', () => {
       t
         .withIdentity({ subject: `${userId}|session` })
         .query(api.chain.indexer.getIndexerStatus, {})
+    const listed = { tabContractId: USDC_TAB, firstLedger: START }
     expect(await status()).toMatchObject({
       cursor: { lastLedger: LEDGER + 100 },
       balanceContracts: [
-        { tabContractId: USDC_TAB, status: 'OK', lastLedger: LEDGER + 100 },
+        { ...listed, status: 'LAGGING', statusReason: 'first_read' },
+      ],
+    })
+    chain.fails = {}
+    await poll(t)
+    expect(await status()).toMatchObject({
+      balanceContracts: [
+        {
+          ...listed,
+          status: 'OK',
+          statusReason: null,
+          lastLedger: LEDGER + 100,
+        },
       ],
     })
     vi.stubEnv('BALANCE_CONTRACTS', '')

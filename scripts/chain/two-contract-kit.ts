@@ -102,9 +102,16 @@ const position = (lastLedger: number) => ({
   updatedAt: T0,
 })
 
-/** A deployment with one user and both contracts indexed up to `LEDGER`. */
-export async function deployment(o: { usdcLedger?: number | null } = {}) {
+/**
+ * A deployment with one user and both contracts indexed up to `LEDGER`, the
+ * USDC contract since `followedAt` (30 days ago, before every receipt).
+ */
+export async function deployment(
+  o: { usdcLedger?: number | null; followedAt?: number } = {}
+) {
   const t: T = convexTest(schema, modules)
+  const now = Date.now()
+  vi.setSystemTime(o.followedAt ?? now - 30 * 86_400_000)
   await run(t, async ({ db }) => {
     await db.insert('users', {
       username: 'someone',
@@ -116,8 +123,10 @@ export async function deployment(o: { usdcLedger?: number | null } = {}) {
     await db.insert('tabContractCursors', {
       ...position(o.usdcLedger ?? LEDGER),
       tabContractId: USDC_TAB,
+      firstLedger: LEDGER - 50_000,
     })
   })
+  vi.setSystemTime(now)
   return t
 }
 

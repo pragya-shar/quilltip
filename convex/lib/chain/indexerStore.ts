@@ -699,33 +699,67 @@ export async function contractCursor(
     .first()
 }
 
-/** `saveCursor` for a contract with its own position. */
+/**
+ * What a position reads until its first read is through. It covers no ledger
+ * yet, so it is neither behind nor in step; no alert goes with it.
+ */
+const FIRST_READ = { status: 'LAGGING', statusReason: 'first_read' } as const
+
+/**
+ * Stores the position of a contract that has none, before its first page is
+ * asked for, and returns the contract's position. `firstLedger` is where the
+ * read starts; a position that exists stays as it is.
+ */
+export async function startContractCursor(
+  ctx: MutationCtx,
+  args: PositionOf & {
+    firstLedger: number
+    latestLedger: number
+    oldestLedger: number
+    now: number
+  }
+): Promise<Doc<'tabContractCursors'>> {
+  const existing = await contractCursor(ctx, args)
+  if (existing) return existing
+  const { now, ...fields } = args
+  const id = await ctx.db.insert('tabContractCursors', {
+    ...fields,
+    ...FIRST_READ,
+    startLedger: args.firstLedger,
+    lastLedger: 0,
+    lastLedgerCloseTime: 0,
+    lagLedgers: args.latestLedger,
+    updatedAt: now,
+  })
+  return (await ctx.db.get(id))!
+}
+
+/**
+ * `saveCursor` for a contract with its own position. The position must
+ * exist: without one, nothing says where its read started.
+ */
 export async function saveContractCursor(
   ctx: MutationCtx,
   update: CursorUpdate & { tabContractId: string }
 ): Promise<void> {
   const { network, chainEpoch, tabContractId } = update
   const existing = await contractCursor(ctx, update)
+  if (!existing) throw new Error('The contract has no position yet')
   const position = advancedPosition(existing, update)
-  const row = {
+  await ctx.db.replace(existing._id, {
     network,
     chainEpoch,
     tabContractId,
+    firstLedger: existing.firstLedger,
     ...position,
-    // The first read starts at the oldest ledger RPC serves and takes a few
-    // runs. Until it is through, the position covers no ledger: its status
-    // reads `BEHIND_RETENTION`, which logs no alert here.
-    ...(position.lastLedger === 0 ? { statusReason: 'first_read' } : {}),
-  }
-  if (existing) await ctx.db.replace(existing._id, row)
-  else await ctx.db.insert('tabContractCursors', row)
+    ...(position.lastLedger === 0 ? FIRST_READ : {}),
+  })
   logPositionAlerts(position, { tabContractId })
 }
 
 /**
  * Stops one contract behind RPC retention, with the same status and alert as
- * `stopCursor`. Every other contract goes on. A contract with no position
- * starts at the oldest ledger RPC serves, so it is never behind.
+ * `stopCursor`. Every other contract goes on.
  */
 export async function stopContractCursor(
   ctx: MutationCtx,

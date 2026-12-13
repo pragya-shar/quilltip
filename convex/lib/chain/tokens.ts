@@ -135,6 +135,27 @@ export function extraBalanceContracts(env: EnvLike = process.env): {
 }
 
 /**
+ * The balance contract a call names, where it is one beside
+ * `TAB_CONTRACT_ID`; null for `TAB_CONTRACT_ID`, named or not. Throws for a
+ * contract that `BALANCE_CONTRACTS` does not list.
+ */
+export function namedExtraContract(
+  named: string | undefined,
+  env: EnvLike = process.env
+): string | null {
+  if (named === undefined || named === readChainEnv(env).tabContractId) {
+    return null
+  }
+  if (!extraBalanceContracts(env).contracts.includes(named)) {
+    throw new ConvexError({
+      code: 'BALANCE_CONTRACT_NOT_LISTED',
+      message: 'The deployment does not list this balance contract.',
+    })
+  }
+  return named
+}
+
+/**
  * The token of `TAB_CONTRACT_ID`: what a request that names no token means,
  * so callers from before tokens keep their meaning. Null when the
  * deployment has no balance contract, or only the list setting and no

@@ -20,6 +20,7 @@
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { ConvexError, v } from 'convex/values'
 import { internal } from '../_generated/api'
+import type { Doc } from '../_generated/dataModel'
 import {
   internalAction,
   internalMutation,
@@ -47,12 +48,13 @@ import {
   returnErrorRows,
   saveContractCursor,
   saveCursor,
+  startContractCursor,
   stopContractCursor,
   stopCursor,
   type ContractRoles,
 } from '../lib/chain/indexerStore'
 import { bytesToHex, sha256 } from '../lib/chain/ids'
-import { extraBalanceContracts } from '../lib/chain/tokens'
+import { extraBalanceContracts, namedExtraContract } from '../lib/chain/tokens'
 import { chunksByTransaction } from '../lib/chain/chunks'
 import { readView } from './config'
 
@@ -103,27 +105,6 @@ function rolesOf(chain: ChainEnv): ContractRoles {
     ...(chain.tabContractId ? { tab: chain.tabContractId } : {}),
     ...(chain.nftContractId ? { nft: chain.nftContractId } : {}),
   }
-}
-
-/**
- * The balance contract a call names, where that contract has its own
- * position; null for `TAB_CONTRACT_ID`, named or not. Throws for a contract
- * that `BALANCE_CONTRACTS` does not list.
- */
-function ownContract(
-  chain: ChainEnv,
-  tabContractId: string | undefined
-): string | null {
-  if (tabContractId === undefined || tabContractId === chain.tabContractId) {
-    return null
-  }
-  if (!extraBalanceContracts().contracts.includes(tabContractId)) {
-    throw new ConvexError({
-      code: 'BALANCE_CONTRACT_NOT_LISTED',
-      message: 'The deployment does not list this balance contract.',
-    })
-  }
-  return tabContractId
 }
 
 /** The contracts one call works on: the named one alone, or the run's own. */
@@ -251,7 +232,7 @@ export const ingestPage = internalMutation({
         message: 'The indexer lease is held by another run.',
       })
     }
-    const own = ownContract(chain, args.tabContractId)
+    const own = namedExtraContract(args.tabContractId)
     const result = await ingestEvents(ctx, {
       events: args.events,
       roles: rolesFor(chain, own),
@@ -283,6 +264,28 @@ export const stopIndexer = internalMutation({
   handler: async (ctx, args) => {
     const chain = readChainEnv()
     await stopCursor(ctx, {
+      network: chain.network,
+      chainEpoch: chain.chainEpoch,
+      ...args,
+      now: Date.now(),
+    })
+  },
+})
+
+/**
+ * The stored position of a contract beside `TAB_CONTRACT_ID`. Its first call
+ * stores it, with the ledger its read starts at (`startContractCursor`).
+ */
+export const startContract = internalMutation({
+  args: {
+    tabContractId: v.string(),
+    firstLedger: v.number(),
+    latestLedger: v.number(),
+    oldestLedger: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const chain = readChainEnv()
+    return startContractCursor(ctx, {
       network: chain.network,
       chainEpoch: chain.chainEpoch,
       ...args,
@@ -539,7 +542,8 @@ async function readPages(
 /**
  * Reads each listed balance contract that has its own position, after the
  * run's own pages. A fault of one is logged with its contract and stops only
- * that one until the next run; nothing here throws.
+ * that one until the next run; nothing here throws. Its position is stored
+ * even in a run that is too late to read a page.
  */
 async function followContracts(
   ctx: ActionCtx,
@@ -547,7 +551,6 @@ async function followContracts(
   run: { holder: string; started: number; health: GetHealthResult }
 ): Promise<void> {
   for (const tabContractId of extraBalanceContracts().contracts) {
-    if (Date.now() - run.started >= FOLLOW_START_MS) return
     try {
       await followContract(ctx, rpc, { ...run, tabContractId })
     } catch (error) {
@@ -597,24 +600,31 @@ async function followContract(
   }
 ): Promise<void> {
   const { holder, started, health, tabContractId } = run
-  const cursor = await ctx.runQuery(internal.chain.indexer.readCursor, {
-    tabContractId,
-  })
+  const { latestLedger, oldestLedger } = health
   // Everything RPC still serves: the contract can be older than its listing.
-  const start = Math.max(
-    indexerStartLedger() ?? 0,
-    health.oldestLedger + FOLLOW_FIRST_MARGIN_LEDGERS
+  // Never after the latest ledger, so that each later one is read.
+  const start = Math.min(
+    latestLedger,
+    Math.max(
+      indexerStartLedger() ?? 0,
+      oldestLedger + FOLLOW_FIRST_MARGIN_LEDGERS
+    )
   )
-  const resumeCursor = cursor?.cursor
+  const cursor: Doc<'tabContractCursors'> = await ctx.runMutation(
+    internal.chain.indexer.startContract,
+    { tabContractId, firstLedger: start, latestLedger, oldestLedger }
+  )
+  if (Date.now() - started >= FOLLOW_START_MS) return
+  const resumeCursor = cursor.cursor
   const firstLedger = resumeCursor
-    ? (ledgerOfCursor(resumeCursor) ?? cursor!.lastLedger)
-    : (cursor?.startLedger ?? start)
-  if (firstLedger < health.oldestLedger) {
+    ? (ledgerOfCursor(resumeCursor) ?? cursor.lastLedger)
+    : (cursor.startLedger ?? cursor.lastLedger)
+  if (firstLedger < oldestLedger) {
     await ctx.runMutation(internal.chain.indexer.stopContract, {
       tabContractId,
-      reason: `start_${firstLedger}_before_oldest_${health.oldestLedger}`,
-      latestLedger: health.latestLedger,
-      oldestLedger: health.oldestLedger,
+      reason: `start_${firstLedger}_before_oldest_${oldestLedger}`,
+      latestLedger,
+      oldestLedger,
     })
     return
   }
@@ -630,7 +640,7 @@ async function followContract(
       tabContractId,
       resumeCursor,
       firstLedger,
-      oldestLedger: health.oldestLedger,
+      oldestLedger,
       pageLimit: INDEXER_PAGE_LIMIT,
       maxPages: FOLLOW_MAX_PAGES,
       mayAsk: () => Date.now() - started < FOLLOW_LAST_PAGE_MS,
@@ -771,7 +781,8 @@ export const pollEvents = internalAction({
  * indexed range changes nothing. Clears `BEHIND_RETENTION` and
  * `RESET_DETECTED`; the cursor's covered ledger does not move back.
  * `tabContractId` names a listed contract with its own position; without it
- * the replay is of `TAB_CONTRACT_ID`, Core and NFT.
+ * the replay is of `TAB_CONTRACT_ID`, Core and NFT. A listed contract gets its
+ * position in the first indexer run, and until then it has nothing to replay.
  */
 export const replayFrom = internalMutation({
   args: {
@@ -792,9 +803,15 @@ export const replayFrom = internalMutation({
         message: 'fromLedger must be a positive ledger number.',
       })
     }
-    const own = ownContract(chain, args.tabContractId)
+    const own = namedExtraContract(args.tabContractId)
     const ownCursor =
       own && (await contractCursor(ctx, { ...chain, tabContractId: own }))
+    if (own && !ownCursor) {
+      throw new ConvexError({
+        code: 'NO_POSITION',
+        message: 'The indexer has not started to read this contract yet.',
+      })
+    }
     const mainCursor = own
       ? null
       : await ctx.db
@@ -803,16 +820,24 @@ export const replayFrom = internalMutation({
           .first()
     const cursor = ownCursor || mainCursor
     const now = Date.now()
+    // The first ledger not read yet. During a first read that is where it
+    // started: a replay from later would claim the ledgers between.
+    const unread =
+      cursor && cursor.lastLedger > 0
+        ? cursor.lastLedger + 1
+        : ownCursor
+          ? ownCursor.firstLedger
+          : null
     if (
       cursor &&
       cursor.chainEpoch === chain.chainEpoch &&
-      cursor.lastLedger > 0 &&
-      args.fromLedger > cursor.lastLedger + 1
+      unread !== null &&
+      args.fromLedger > unread
     ) {
       if (args.gapBackfilled !== true) {
         throw new ConvexError({
           code: 'REPLAY_GAP',
-          message: `Ledgers ${cursor.lastLedger + 1} to ${args.fromLedger - 1} were never indexed. Fill them with ingestBackfill, then pass gapBackfilled: true.`,
+          message: `Ledgers ${unread} to ${args.fromLedger - 1} were never indexed. Fill them with ingestBackfill, then pass gapBackfilled: true.`,
         })
       }
       logIndexerAlert('REPLAY_GAP_BACKFILLED', {
@@ -839,11 +864,6 @@ export const replayFrom = internalMutation({
     }
     if (cursor && cursor.chainEpoch === chain.chainEpoch) {
       await ctx.db.patch(cursor._id, { cursor: undefined, ...replay })
-    } else if (own) {
-      await ctx.db.insert('tabContractCursors', {
-        ...fresh,
-        tabContractId: own,
-      })
     } else {
       if (cursor) await ctx.db.delete(cursor._id)
       await ctx.db.insert('chainCursor', fresh)
@@ -902,7 +922,7 @@ export const redispatch = internalMutation({
   handler: async (ctx, args) => {
     const chain = readChainEnv()
     return redispatchPending(ctx, {
-      roles: rolesFor(chain, ownContract(chain, args.tabContractId)),
+      roles: rolesFor(chain, namedExtraContract(args.tabContractId)),
       chainEpoch: chain.chainEpoch,
       limit: Math.min(Math.max(1, args.limit ?? 200), 500),
       now: Date.now(),
@@ -929,7 +949,7 @@ export const returnErrors = internalMutation({
   handler: async (ctx, args) => {
     const chain = readChainEnv()
     return returnErrorRows(ctx, {
-      roles: rolesFor(chain, ownContract(chain, args.tabContractId)),
+      roles: rolesFor(chain, namedExtraContract(args.tabContractId)),
       network: chain.network,
       chainEpoch: chain.chainEpoch,
       ...(args.eventIds ? { eventIds: args.eventIds } : {}),
@@ -991,6 +1011,7 @@ export const getIndexerStatus = query({
       const own = await contractCursor(ctx, { ...chain, tabContractId })
       balanceContracts.push({
         tabContractId,
+        firstLedger: own?.firstLedger ?? null,
         status: own?.status ?? null,
         statusReason: own?.statusReason ?? null,
         lastLedger: own?.lastLedger ?? null,

@@ -47,11 +47,20 @@ export const tabContractStateFields = {
  * stops only that one, and a contract that leaves `BALANCE_CONTRACTS` goes on
  * from its row when it is listed again. Empty until such a contract is
  * followed.
+ *
+ * The row is written before the first page is asked for, so its creation
+ * time is before every ledger that the read does not cover on that side: a
+ * receipt accepted later can only be paid in a ledger from `firstLedger` on.
  */
 export const tabContractCursorFields = {
   network: chainNetworkValidator,
   chainEpoch: v.string(),
   tabContractId: v.string(),
+  /**
+   * The ledger the first read started at. It never changes: events of the
+   * contract before it were not read.
+   */
+  firstLedger: v.number(),
   cursor: v.optional(v.string()),
   lastLedger: v.number(),
   /** Unix seconds. */
