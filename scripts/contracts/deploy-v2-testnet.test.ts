@@ -9,8 +9,8 @@
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
-import { Keypair } from '@stellar/stellar-sdk'
-import { describe, expect, it, vi } from 'vitest'
+import { Keypair, xdr } from '@stellar/stellar-sdk'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { NetworkGuardError } from '../lib/network-guard'
 import {
@@ -26,6 +26,7 @@ import {
   confirmNetwork,
   resolveDeployNetwork,
   rpc,
+  transactionRecord,
   type DeployNetwork,
 } from './deploy-v2/network'
 import { canonical, deploySalt } from './deploy-v2/steps'
@@ -334,10 +335,137 @@ describe('a JSON-RPC reply', () => {
       await expect(
         rpc(net, 'getLatestLedger', {}, answering(status)),
         String(status)
-      ).rejects.toThrow(`getLatestLedger failed: HTTP ${status}`)
+      ).rejects.toThrow(`getLatestLedger: http ${status}`)
       await expect(confirmNetwork(net, answering(status))).rejects.toThrow(
-        `getNetwork failed: HTTP ${status}`
+        `getNetwork: http ${status}`
       )
+    }
+  })
+})
+
+describe('a failed JSON-RPC read', () => {
+  const net: DeployNetwork = {
+    network: 'TESTNET',
+    passphrase: TESTNET_PASSPHRASE,
+    rpcUrl: 'https://RPC.example.test/?key=MARKER',
+    explorer: null,
+  }
+  const normalized = 'https://rpc.example.test:443/?key=MARKER'
+  const body = (value: unknown) => async () =>
+    new Response(typeof value === 'string' ? value : JSON.stringify(value))
+
+  it('is the method and a fixed category, never the text of the client or the server', async () => {
+    const cases: Array<[() => Promise<Response>, string]> = [
+      ...[net.rpcUrl, normalized].map(
+        (url) =>
+          [
+            async () => {
+              throw new TypeError(`fetch failed for ${url}`)
+            },
+            'transport',
+          ] as [() => Promise<Response>, string]
+      ),
+      [body(`<html>${normalized}</html>`), 'malformed'],
+      [body({ jsonrpc: '2.0', id: 1 }), 'malformed'],
+      [body({ result: null }), 'malformed'],
+      [body('null'), 'malformed'],
+      [
+        body({ error: { code: -32600, message: `bad ${normalized}` } }),
+        'rpc error -32600',
+      ],
+      [body({ error: { code: normalized, message: 'bad' } }), 'rpc error'],
+    ]
+    for (const [fetcher, category] of cases) {
+      const error = await rpc(net, 'getHealth', {}, fetcher).catch(
+        (e: unknown) => e
+      )
+      expect(String(error)).toBe(`RpcError: getHealth: ${category}`)
+      expect((error as Error).cause).toBeUndefined()
+    }
+  })
+
+  it('names no server text or URL when the passphrase is wrong', async () => {
+    for (const passphrase of [MAINNET_PASSPHRASE, normalized, 7]) {
+      const error = await confirmNetwork(
+        net,
+        body({ result: { passphrase } })
+      ).catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(Error)
+      expect(String(error)).not.toMatch(/MARKER|example/i)
+    }
+  })
+
+  it('refuses a redirect that leads to a good reply', async () => {
+    /** Follows a 307 to a good reply, as fetch does unless told not to. */
+    const redirecting = async (_url: string, init: RequestInit) => {
+      if (init.redirect === 'error') throw new TypeError('redirected')
+      if (init.redirect === 'manual') return new Response(null, { status: 307 })
+      return new Response(JSON.stringify({ result: { sequence: 7 } }))
+    }
+    await expect(rpc(net, 'getLatestLedger', {}, redirecting)).rejects.toThrow(
+      /^getLatestLedger: (transport|http 307)$/
+    )
+  })
+})
+
+describe('the receipt of a submitted transaction', () => {
+  const net: DeployNetwork = resolveDeployNetwork(TESTNET_ENV)
+  const HASH = 'ab'.repeat(32)
+  // A fee of 100, the success result code with no operations, no extension.
+  const resultXdr = Buffer.concat([
+    Buffer.from('0000000000000064', 'hex'),
+    Buffer.alloc(12),
+  ]).toString('base64')
+  const good = () =>
+    new Response(
+      JSON.stringify({ result: { status: 'SUCCESS', ledger: 9, resultXdr } })
+    )
+  /** A failed status over a good body, a transport fault, a broken body. */
+  const refusals: Array<() => Response> = [
+    () => new Response(JSON.stringify({ result: {} }), { status: 503 }),
+    () => {
+      throw new TypeError('fetch failed')
+    },
+    () => new Response('<html>'),
+  ]
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+  const settle = async (read: Promise<unknown>) => {
+    const outcome = read.catch((e: unknown) => e)
+    await vi.runAllTimersAsync()
+    return outcome
+  }
+
+  it('is polled on after a refused reply', async () => {
+    expect(
+      xdr.TransactionResult.fromXDR(resultXdr, 'base64').feeCharged
+    ).toBeTruthy()
+    const replies = [...refusals, good]
+    const fetch = vi.fn(async () => replies.shift()!())
+    vi.stubGlobal('fetch', fetch)
+    expect(await settle(transactionRecord(net, HASH))).toEqual({
+      hash: HASH,
+      ledger: 9,
+      feeCharged: '100',
+    })
+    expect(fetch).toHaveBeenCalledTimes(4)
+  })
+
+  it('that never comes is reported as submitted with an unread outcome, and the hash', async () => {
+    const notFound = () =>
+      new Response(JSON.stringify({ result: { status: 'NOT_FOUND' } }))
+    for (const reply of [...refusals, notFound]) {
+      const fetch = vi.fn(async () => reply())
+      vi.stubGlobal('fetch', fetch)
+      expect(String(await settle(transactionRecord(net, HASH)))).toBe(
+        `TransactionError: Transaction ${HASH} was submitted, but its outcome is unread: no receipt in 20 tries. Look it up by its hash before sending anything again.`
+      )
+      expect(fetch).toHaveBeenCalledTimes(20)
     }
   })
 })

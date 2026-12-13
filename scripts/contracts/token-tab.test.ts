@@ -498,7 +498,7 @@ describe('the entries of the live code read', () => {
     expect(await readLiveTabCode(TESTNET_NET, FIRST_TAB, failing)).toEqual({
       ok: false,
       contractId: FIRST_TAB,
-      error: 'getNetwork failed: HTTP 503',
+      error: 'getNetwork: http 503',
     })
   })
 })

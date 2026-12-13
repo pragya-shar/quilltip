@@ -68,8 +68,20 @@ export function operationOf(net: DeployNetwork): string {
 }
 
 /**
- * One JSON-RPC call to the guarded RPC URL. A reply that is not HTTP 2xx is
- * a failure, whatever its body says.
+ * A failed RPC read, as the method and a fixed category only: `transport`,
+ * `http <status>`, `malformed` or `rpc error <code>`. The fetch client and the
+ * server can quote the RPC URL in any form, so their text is never kept.
+ */
+export class RpcError extends Error {
+  constructor(method: string, category: string) {
+    super(`${method}: ${category}`)
+    this.name = 'RpcError'
+  }
+}
+
+/**
+ * One JSON-RPC call to the guarded RPC URL. A redirect and a reply that is
+ * not HTTP 2xx are failures, whatever the body says. Throws only `RpcError`.
  */
 export async function rpc<T>(
   net: DeployNetwork,
@@ -77,23 +89,34 @@ export async function rpc<T>(
   params: unknown,
   fetcher: RpcFetch = fetch
 ): Promise<T> {
-  const response = await fetcher(net.rpcUrl, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-  })
-  if (!response.ok) {
-    throw new Error(`${method} failed: HTTP ${response.status}`)
+  let response: Response
+  try {
+    response = await fetcher(net.rpcUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      // Only the guarded host answers: a redirect is never followed.
+      redirect: 'error',
+    })
+  } catch {
+    throw new RpcError(method, 'transport')
   }
-  const body = (await response.json()) as {
-    result?: T
-    error?: { message: string }
+  if (!response.ok) throw new RpcError(method, `http ${response.status}`)
+  let body: { result?: T | null; error?: { code?: unknown } } | null
+  try {
+    body = await response.json()
+  } catch {
+    throw new RpcError(method, 'malformed')
   }
-  if (body.error || body.result === undefined) {
-    throw new Error(
-      `${method} failed: ${body.error?.message ?? response.status}`
+  if (body?.error) {
+    const { code } = body.error
+    throw new RpcError(
+      method,
+      Number.isSafeInteger(code) ? `rpc error ${code}` : 'rpc error'
     )
   }
+  if (body?.result === undefined || body.result === null)
+    throw new RpcError(method, 'malformed')
   return body.result
 }
 
@@ -111,12 +134,15 @@ export async function confirmNetwork(
     {},
     fetcher
   )
+  if (typeof passphrase !== 'string')
+    throw new RpcError('getNetwork', 'malformed')
   const loose = passphrase.normalize('NFKC').replace(/\s+/g, ' ').trim()
   if (loose.toLowerCase() === MAINNET_PASSPHRASE) {
     throw new NetworkGuardError(operationOf(net), [
       {
         code: 'MAINNET_PASSPHRASE',
-        message: `${net.rpcUrl} serves Stellar mainnet. Nothing was submitted.`,
+        message:
+          'The RPC server serves Stellar mainnet. Nothing was submitted.',
       },
     ])
   }
@@ -124,7 +150,7 @@ export async function confirmNetwork(
     throw new NetworkGuardError(operationOf(net), [
       {
         code: 'UNKNOWN_PASSPHRASE',
-        message: `${net.rpcUrl} serves "${passphrase}", not "${net.passphrase}". Nothing was submitted.`,
+        message: `The RPC server does not serve "${net.passphrase}". Nothing was submitted.`,
       },
     ])
   }
@@ -142,18 +168,35 @@ export type TxRecord = {
   feeCharged: string
 }
 
-/** Status, ledger and charged fee of a submitted transaction. */
+/** A submitted transaction that failed, or whose outcome was not read. */
+export class TransactionError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'TransactionError'
+  }
+}
+
+const RECEIPT_TRIES = 20
+
+/**
+ * Status, ledger and charged fee of a submitted transaction. The transaction
+ * is already sent, so a refused reply counts as "not yet", like a receipt the
+ * server does not hold. At the bound the error gives the hash.
+ */
 export async function transactionRecord(
   net: DeployNetwork,
   hash: string
 ): Promise<TxRecord> {
-  for (let attempt = 0; attempt < 20; attempt++) {
+  for (let attempt = 0; attempt < RECEIPT_TRIES; attempt++) {
     const tx = await rpc<{
       status: string
       ledger?: number
       resultXdr?: string
-    }>(net, 'getTransaction', { hash })
-    if (tx.status === 'SUCCESS' && tx.resultXdr && tx.ledger) {
+    }>(net, 'getTransaction', { hash }).catch((error: unknown) => {
+      if (error instanceof RpcError) return null
+      throw error
+    })
+    if (tx?.status === 'SUCCESS' && tx.resultXdr && tx.ledger) {
       const result = xdr.TransactionResult.fromXDR(tx.resultXdr, 'base64')
       return {
         hash,
@@ -161,10 +204,13 @@ export async function transactionRecord(
         feeCharged: String(result.feeCharged),
       }
     }
-    if (tx.status === 'FAILED') throw new Error(`Transaction ${hash} failed`)
+    if (tx?.status === 'FAILED')
+      throw new TransactionError(`Transaction ${hash} failed`)
     await new Promise((resolve) => setTimeout(resolve, 1000))
   }
-  throw new Error(`Transaction ${hash} was not found`)
+  throw new TransactionError(
+    `Transaction ${hash} was submitted, but its outcome is unread: no receipt in ${RECEIPT_TRIES} tries. Look it up by its hash before sending anything again.`
+  )
 }
 
 export type CliResult = { stdout: string; txHash: string | null }
