@@ -451,7 +451,17 @@ export const tabTables = {
     .index('by_status_created', ['status', 'createdAt'])
     .index('by_client_ref', ['clientRef'])
     .index('by_request', ['requestId'])
-    .index('by_author_status_accepted', ['authorId', 'status', 'acceptedAt']),
+    .index('by_author_status_accepted', ['authorId', 'status', 'acceptedAt'])
+    /**
+     * Receipts by status and last change: the automatic collectible's feed
+     * of settled receipts (`convex/nftAutoMintStore.ts`). Read only.
+     */
+    .index('by_status_updated', ['status', 'updatedAt'])
+    /**
+     * One article's receipts in one status and chain epoch: the automatic
+     * collectible's sum (`convex/lib/chain/mintTotals.ts`). Read only.
+     */
+    .index('by_epoch_article_status', ['chainEpoch', 'articleKey', 'status']),
 
   tabVouchers: defineTable({
     network: chainNetworkValidator,

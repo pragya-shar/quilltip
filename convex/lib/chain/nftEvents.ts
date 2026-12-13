@@ -10,7 +10,8 @@
  * Shapes (contracts/article-nft/src/events.rs; OpenZeppelin stellar-tokens
  * 0.8.0, recorded in scripts/chain/fixtures/v2-local-events.json):
  * - `article_nft_minted`: topics `[name, article_id, author]`, data
- *   `{ token_id: u32, total_at_mint: i128 }`.
+ *   `{ token_id: u32, total_at_mint: i128, tab_total: i128 }`. Events from
+ *   before `mint_eligible` have no `tab_total`.
  * - `transfer`: topics `[name, from, to]`, data `{ token_id: u32 }`.
  */
 import { StrKey } from '@stellar/stellar-sdk'
@@ -39,6 +40,8 @@ export const NFT_CONTRACT_ERRORS = {
   74: 'UnknownToken',
   75: 'RoyaltyImmutable',
   76: 'AdminRenounceDisabled',
+  77: 'WrongToken',
+  78: 'InvalidTabTotal',
 } as const
 
 /**
@@ -82,8 +85,13 @@ export type NftMintedFacts = {
   articleKey: string
   author: string
   tokenId: number
-  /** Decimal string of base units. */
+  /** The Core total, a decimal string of base units. */
   totalAtMint: string
+  /**
+   * The balance tips the attester named, a decimal string of base units.
+   * Unset for an event without the field.
+   */
+  tabTotal?: string
 }
 
 export type NftTransferFacts = {
@@ -147,12 +155,20 @@ export function nftEventFacts(event: StoredEvent): NftEventFacts | null {
     if (typeof total !== 'string' || !/^[0-9]+$/.test(total)) {
       fail('total_at_mint is not a non-negative integer')
     }
+    const tabTotal = d.tab_total
+    if (
+      tabTotal !== undefined &&
+      (typeof tabTotal !== 'string' || !/^[0-9]+$/.test(tabTotal))
+    ) {
+      fail('tab_total is not a non-negative integer')
+    }
     return {
       name: NFT_MINTED_EVENT,
       articleKey: key,
       author: address(event.topics[2], 'author'),
       tokenId: u32(d.token_id, 'token_id'),
       totalAtMint: total,
+      ...(tabTotal === undefined ? {} : { tabTotal }),
     }
   }
   if (event.name === NFT_TRANSFER_EVENT) {

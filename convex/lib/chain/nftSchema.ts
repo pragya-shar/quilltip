@@ -22,6 +22,12 @@ export const nftChainFields = {
   minterAddress: v.optional(v.string()),
   /** `ArticleNftMinted.total_at_mint`: the Core total of the threshold token. */
   totalAtMintBaseUnits: v.optional(v.string()),
+  /**
+   * `ArticleNftMinted.tab_total`: the balance tips the attester named in
+   * `mint_eligible`. Unset for an event without the field (the code before
+   * `mint_eligible`); `mint` writes 0.
+   */
+  tabTotalAtMintBaseUnits: v.optional(v.string()),
   /** RPC id of the `article_nft_minted` event. */
   mintEventId: v.optional(v.string()),
   mintLedger: v.optional(v.number()),
