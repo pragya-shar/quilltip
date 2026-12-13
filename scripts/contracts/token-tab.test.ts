@@ -1103,7 +1103,7 @@ describe('the command', () => {
   it('refuses when the record holds the token at another address, before the deployed read', async () => {
     for (const extra of [[], ['--submit']]) {
       for (const deployedRead of [{}, { deployed: asPlanned }]) {
-        const { steps, outcome, usesKeys, wrote } = await runWith(
+        const { steps, outcome, usesKeys, wrote, saved } = await runWith(
           live(),
           extra,
           { ...deployedRead, tabs: recordedAt(FIRST_TAB) }
@@ -1113,7 +1113,12 @@ describe('the command', () => {
         )
         expect(steps.at(-1)!.step).toBe('cli contract id wasm')
         expect(steps.filter(usesKeys)).toEqual([])
-        expect(wrote).toBe(false)
+        // Only the earlier pass changes: it stays at its address, unread.
+        expect(wrote).toBe(extra.length > 0)
+        expect(saved!.tokens.usdc).toMatchObject({
+          id: FIRST_TAB,
+          verify: { ok: extra.length === 0 },
+        })
       }
     }
   })
@@ -1131,7 +1136,7 @@ describe('the command', () => {
       deployed: asPlanned,
       tabs: recordedAt(FIRST_TAB),
     })
-    expect(other.saved).toEqual(recordedAt(FIRST_TAB))
+    expect(other.saved!.tokens.usdc).toMatchObject({ id: FIRST_TAB, tx: TX })
   })
 
   it('records a failed code check before any read of other code, over an earlier passing record', async () => {
@@ -1223,6 +1228,76 @@ describe('the command', () => {
     const dry = await runWith(live(), [], unreadable)
     expect(dry.outcome).toBe(sent.outcome)
     expect(dry.wrote).toBe(false)
+  })
+
+  it('leaves an earlier pass unread when a run with --submit stops early', async () => {
+    const fail = (): never => {
+      throw new Error('request timed out')
+    }
+    const noRead = { ok: false, contractId: FIRST_TAB, error: 'timeout' }
+    const stops: Array<
+      [string, RegExp, LiveTabCode, Parameters<typeof runWith>[2]]
+    > = [
+      [
+        'a loopback RPC host',
+        /^--submit refuses a loopback/,
+        live(),
+        { rpcUrl: 'http://localhost:8000/rpc' },
+      ],
+      [
+        'a record of another XLM balance contract',
+        /^--live-tab is not/,
+        live(),
+        {
+          state: deployed({
+            contracts: { tab: { id: NEW_TAB, salt: 'c'.repeat(64), tx: null } },
+          }),
+        },
+      ],
+      [
+        'the live code read',
+        /^Could not read the code/,
+        noRead as LiveTabCode,
+        {},
+      ],
+      [
+        'the code lifetime',
+        /are needed/,
+        live({ codeLiveUntil: LATEST + 200_000 }),
+        {},
+      ],
+      [
+        'the token check',
+        /^Could not read decimals/,
+        live(),
+        { tokenRead: fail },
+      ],
+      [
+        'the address calculation',
+        /^Could not read contract id/,
+        live(),
+        { computedId: fail },
+      ],
+    ]
+    for (const [name, reason, read, options] of stops) {
+      const tabs = recordedAt(NEW_TAB)
+      const sent = await runWith(read, ['--submit'], { ...options, tabs })
+      expect(sent.outcome, name).toMatch(reason)
+      expect(sent.saved!.tokens.usdc, name).toMatchObject({
+        id: NEW_TAB,
+        wasmHash: null,
+        tx: TX,
+        verify: {
+          ok: false,
+          checks: [{ name: 'code hash', actual: '"unread"', ok: false }],
+        },
+      })
+      expect(sent.steps.filter(sent.usesKeys), name).toEqual([])
+      // A dry run changes nothing, wherever it stops.
+      const dry = await runWith(read, [], { ...options, tabs })
+      expect(dry.wrote, name).toBe(false)
+      expect(dry.saved, name).toEqual(tabs)
+    }
   })
 
   it('changes no folder or file mode and uses no key for a contract already deployed', async () => {

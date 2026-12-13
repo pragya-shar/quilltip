@@ -38,8 +38,9 @@
  *   `--submit` writes it. It holds public data only, and its code hash is
  *   read from the new contract's own instance. A set has one balance
  *   contract per token: a record that holds another address refuses. A rerun
- *   finds a deployed contract by its address and deploys nothing twice. It
- *   marks an earlier pass unread before it reads the contract again.
+ *   finds a deployed contract by its address and deploys nothing twice. With
+ *   `--submit`, an earlier pass is marked unread before any check, and is a
+ *   pass again only when that run confirms it.
  * - A value from the RPC server or the CLI is stored or shown only when it
  *   fits the shape its call must answer with (`deploy-v2/replies.ts`).
  * - It prints the `BALANCE_CONTRACTS` value for the set. It sets nothing on
@@ -574,11 +575,6 @@ export async function main(
   // The guard runs before anything else, including any key read.
   const net = guardedNetwork(env)
   const loopback = isLocalUrl(net.rpcUrl)
-  if (options.submit && loopback) {
-    throw new Error(
-      '--submit refuses a loopback RPC host: it is not the public network. Nothing was deployed.'
-    )
-  }
   const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], {
     encoding: 'utf8',
   }).trim()
@@ -587,10 +583,6 @@ export async function main(
   const log = (line: string) =>
     console.log(`[token-tab ${options.set} ${net.network}] ${line}`)
 
-  const state = loadState(
-    resolve(options.stateFile ?? join(setDir, 'deploy-state.json')),
-    { set: options.set, network: net.network, passphrase: net.passphrase }
-  )
   const registry = registryFor(net.network)
   const token = tokenById(registry, options.token)
   if (!token) {
@@ -598,6 +590,49 @@ export async function main(
       `${options.token} is not a ${net.network} token in lib/tokens/registry.ts.`
     )
   }
+  const tabsPath = join(setDir, 'token-tabs.json')
+  const tabs = loadTokenTabs(tabsPath, {
+    set: options.set,
+    network: net.network,
+  })
+  const save = () => {
+    // Makes the folder when only --state-file named the set. No mode of an
+    // existing folder or key file changes here.
+    mkdirSync(setDir, { recursive: true, mode: 0o700 })
+    saveTokenTabs(tabsPath, tabs)
+  }
+  // Before any check: an earlier pass counts again only when this run
+  // confirms it. Until then the record says unread, whatever stops the run.
+  const earlier = tabs.tokens[token.id]
+  if (options.submit && earlier?.verify.ok) {
+    tabs.tokens[token.id] = {
+      ...earlier,
+      wasmHash: null,
+      verify: {
+        at: new Date().toISOString(),
+        checks: [
+          {
+            name: 'code hash',
+            expected: JSON.stringify(options.wasmHash),
+            actual: JSON.stringify(UNREAD),
+            ok: false,
+          },
+        ],
+        ok: false,
+      },
+    }
+    save()
+  }
+  if (options.submit && loopback) {
+    throw new Error(
+      '--submit refuses a loopback RPC host: it is not the public network. Nothing was deployed.'
+    )
+  }
+
+  const state = loadState(
+    resolve(options.stateFile ?? join(setDir, 'deploy-state.json')),
+    { set: options.set, network: net.network, passphrase: net.passphrase }
+  )
   const plan = planTokenTab({
     state,
     token,
@@ -681,17 +716,6 @@ export async function main(
     log(`constructor: ${constructorArgs(plan).join(' ')}`)
     log(feeLine(plan))
 
-    const tabsPath = join(setDir, 'token-tabs.json')
-    const tabs = loadTokenTabs(tabsPath, {
-      set: options.set,
-      network: net.network,
-    })
-    const save = () => {
-      // Makes the folder when only --state-file named the set. No mode of an
-      // existing folder or key file changes here.
-      mkdirSync(setDir, { recursive: true, mode: 0o700 })
-      saveTokenTabs(tabsPath, tabs)
-    }
     // One balance contract per set and token. The address moves with the
     // record's commit, so a recorded one at another address refuses.
     const recorded = tabs.tokens[token!.id]
@@ -699,27 +723,6 @@ export async function main(
       throw new Error(
         `Set ${options.set} already has a ${token!.id} balance contract in token-tabs.json at another address${StrKey.isValidContract(recorded.id) ? ` (${recorded.id})` : ''}, not ${expectedId}. Nothing was deployed.`
       )
-    }
-    // This run has to confirm an earlier pass again. Until it does, the
-    // record says unread, whatever stops the run.
-    if (options.submit && recorded?.verify.ok) {
-      tabs.tokens[token!.id] = {
-        ...recorded,
-        wasmHash: null,
-        verify: {
-          at: new Date().toISOString(),
-          checks: [
-            {
-              name: 'code hash',
-              expected: JSON.stringify(plan.wasmHash),
-              actual: JSON.stringify(UNREAD),
-              ok: false,
-            },
-          ],
-          ok: false,
-        },
-      }
-      save()
     }
     // The code at the address, from its own instance: never assumed to be
     // the code the plan names. A code read is proof the contract is there;
