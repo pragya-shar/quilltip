@@ -113,6 +113,8 @@ export const backfill = internalMutation({
     rows: v.number(),
     changed: v.number(),
     done: v.boolean(),
+    /** The start of the run this call worked on, the same in each step. */
+    startedAt: v.number(),
   }),
   handler: async (ctx, args) => {
     const now = Date.now()
@@ -143,6 +145,7 @@ export const backfill = internalMutation({
         rows: state.rows,
         changed: state.changed,
         done: true,
+        startedAt: state.startedAt,
       }
     }
     const source = state.source as TipSource
@@ -173,6 +176,7 @@ export const backfill = internalMutation({
       rows: state.rows + page.page.length,
       changed: state.changed + changed,
       done: next === null,
+      startedAt: state.startedAt,
     }
   },
 })

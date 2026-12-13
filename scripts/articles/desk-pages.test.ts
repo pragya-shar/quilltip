@@ -605,6 +605,47 @@ describe('the backfill', () => {
       [17, 13, 11, 7, 5, 1].map((i) => `Old ${i}`)
     )
   })
+
+  test('every call answers when its run started: new, going on, finished, restarted', async () => {
+    const w = await setup()
+    tRef = w.t
+    await makeDrafts(w.writer, 3)
+    const call = (restart?: boolean) =>
+      w.t.mutation(internal.write.backfillDeskRows, restart ? { restart } : {})
+    const stored = async () =>
+      (await w.t.run((ctx) => ctx.db.query('deskRowBackfills').unique()))!
+        .startedAt
+    const first = await call()
+    expect(first.done).toBe(false)
+    expect(first.startedAt).toBe(await stored())
+    // A later step of the same run, called as the scheduler calls it.
+    vi.setSystemTime(Date.now() + 1_000)
+    expect(await call()).toMatchObject({
+      rows: 2,
+      done: false,
+      startedAt: first.startedAt,
+    })
+    expect(await stored()).toBe(first.startedAt)
+    await w.t.finishAllScheduledFunctions(vi.runAllTimers)
+    // Finished: the stored run's start, not the time of the call.
+    vi.setSystemTime(Date.now() + 1_000)
+    expect(await call()).toMatchObject({
+      done: true,
+      startedAt: first.startedAt,
+    })
+    expect(await stored()).toBe(first.startedAt)
+    // Restarted: a later start, held through the new run's steps.
+    const again = await call(true)
+    expect(again.done).toBe(false)
+    expect(again.startedAt).toBeGreaterThan(first.startedAt)
+    expect(again.startedAt).toBe(await stored())
+    vi.setSystemTime(Date.now() + 1_000)
+    expect((await call()).startedAt).toBe(again.startedAt)
+    // Restarted before it finished: a later start again.
+    const third = await call(true)
+    expect(third.startedAt).toBeGreaterThan(again.startedAt)
+    expect(third.startedAt).toBe(await stored())
+  })
 })
 
 const wellFormed = (s: string) =>

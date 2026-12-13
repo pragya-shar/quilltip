@@ -762,6 +762,8 @@ export const backfillDeskRows = internalMutation({
     rows: v.number(),
     changed: v.number(),
     done: v.boolean(),
+    /** The start of the run this call worked on, the same in each step. */
+    startedAt: v.number(),
   }),
   handler: async (ctx, args) => {
     const now = Date.now()
@@ -791,6 +793,7 @@ export const backfillDeskRows = internalMutation({
         rows: state.rows,
         changed: state.changed,
         done: true,
+        startedAt: state.startedAt,
       }
     }
     let read: number
@@ -832,6 +835,7 @@ export const backfillDeskRows = internalMutation({
       rows: state.rows + read,
       changed: state.changed + changed,
       done: next === null,
+      startedAt: state.startedAt,
     }
   },
 })
