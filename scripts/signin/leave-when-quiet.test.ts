@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AWAIT_PROBE_EVERY_MS,
   PROBE_EVERY_MS,
@@ -9,6 +9,20 @@ import {
   wouldWarn,
 } from '@/lib/auth/leaveWhenQuiet'
 import { goBackPlan } from '@/components/signin/goBack'
+
+// Every wait here is on a fake clock: a loaded machine cannot stretch a
+// check past the moment it should see.
+beforeEach(() => void vi.useFakeTimers())
+afterEach(() => void vi.useRealTimers())
+
+/** Runs the fake clock until a wait ends; how long it took, in ms. */
+async function timeOf(wait: Promise<void>): Promise<number | null> {
+  const started = Date.now()
+  let took: number | null = null
+  void wait.then(() => (took = Date.now() - started))
+  await vi.advanceTimersByTimeAsync(3_000)
+  return took
+}
 
 /** A page with an unload guard that warns while `busy()` is true. */
 function pageWithGuard(busy: () => boolean) {
@@ -24,26 +38,29 @@ describe('leaving the sign-in page', () => {
     let busy = true
     setTimeout(() => (busy = false), 120)
     const go = vi.fn()
-    const started = Date.now()
-    await leaveWhenQuiet(
-      go,
-      2_000,
-      pageWithGuard(() => busy)
+    const took = await timeOf(
+      leaveWhenQuiet(
+        go,
+        2_000,
+        pageWithGuard(() => busy)
+      )
     )
     expect(go).toHaveBeenCalledTimes(1)
-    expect(Date.now() - started).toBeGreaterThanOrEqual(100)
+    expect(took).toBeGreaterThanOrEqual(120)
+    expect(took).toBeLessThanOrEqual(120 + PROBE_EVERY_MS)
   })
 
   it('goes at the limit if a guard never stops warning', async () => {
     const go = vi.fn()
-    const started = Date.now()
-    await leaveWhenQuiet(
-      go,
-      150,
-      pageWithGuard(() => true)
+    const took = await timeOf(
+      leaveWhenQuiet(
+        go,
+        150,
+        pageWithGuard(() => true)
+      )
     )
     expect(go).toHaveBeenCalledTimes(1)
-    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(took).toBe(150)
   })
 
   it('goes at once when nothing would warn, or with no page', async () => {
@@ -66,10 +83,12 @@ describe('leaving the sign-in page', () => {
       return at >= 60 && at < 140
     }
     const go = vi.fn()
-    await leaveWhenQuiet(go, 2_000, pageWithGuard(busy), 600)
+    const took = await timeOf(
+      leaveWhenQuiet(go, 2_000, pageWithGuard(busy), 600)
+    )
     expect(go).toHaveBeenCalledTimes(1)
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(140)
-    expect(Date.now() - t0).toBeLessThan(600)
+    expect(took).toBeGreaterThanOrEqual(140)
+    expect(took).toBeLessThan(600)
   })
 
   it('waiting for a guard, sees a refresh of about 10 ms and goes after it, not at the end of the wait', async () => {
@@ -102,16 +121,16 @@ describe('leaving the sign-in page', () => {
 
   it('waiting for a guard that never begins, goes once the wait is over', async () => {
     const go = vi.fn()
-    const t0 = Date.now()
-    await leaveWhenQuiet(
-      go,
-      2_000,
-      pageWithGuard(() => false),
-      120
+    const took = await timeOf(
+      leaveWhenQuiet(
+        go,
+        2_000,
+        pageWithGuard(() => false),
+        120
+      )
     )
     expect(go).toHaveBeenCalledTimes(1)
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(100)
-    expect(Date.now() - t0).toBeLessThan(1_000)
+    expect(took).toBe(120)
   })
 
   it('asks without silencing anything: the guard still warns on a real unload', () => {
