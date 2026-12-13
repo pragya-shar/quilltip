@@ -750,6 +750,40 @@ test.describe('receipts and money sheets', () => {
     await expect.poll(async () => (await focused(page)).text).toBe('Wen Hsu')
   })
 
+  test('the receipt of a tip sent says the reader’s supporter number', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready&supporter=12')
+    await press(page.getByRole('button', { name: 'Wen Hsu' }).first())
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(
+      receipt.getByText('You’re supporter 12 of this article.', {
+        exact: true,
+      })
+    ).toBeVisible()
+    // A tip received has no such line: the number is the reader's own.
+    await page.goto('/pocket?scenario=ready&supporter=12')
+    await press(page.getByRole('button', { name: 'A reader' }).first())
+    await expect(receipt).toContainText('Your share')
+    await expect(receipt.getByText(/supporter/)).toHaveCount(0)
+  })
+
+  test('the first supporter reads so; with no number there is no line', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready&supporter=1')
+    const row = page.getByRole('button', { name: 'Wen Hsu' }).first()
+    await press(row)
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(
+      receipt.getByText('You’re the first supporter of this article.')
+    ).toBeVisible()
+    await page.goto('/pocket?scenario=ready')
+    await press(row)
+    await expect(receipt).toContainText('Writer’s share')
+    await expect(receipt.getByText(/supporter/)).toHaveCount(0)
+  })
+
   test('a partly paid tip says what arrived and what waits', async ({
     page,
   }) => {

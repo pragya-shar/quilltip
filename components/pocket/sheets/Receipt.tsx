@@ -19,6 +19,8 @@ import {
 import { ReceiptFact as Fact } from '../ReceiptFact'
 import { rowAmount } from '../rowAmount'
 import { paymentsStore } from '@/lib/payments/store'
+import { supporterWords } from '@/lib/payments/supporter'
+import { tipCounts } from '@/lib/payments/tipCounts'
 import { AddMoneyLink } from '../money/AddMoneyLink'
 import {
   ADD_MONEY_LATER,
@@ -57,6 +59,10 @@ export default function ReceiptBody({
     item.status === 'not-paid' && paid.cents > 0 && unpaid ? unpaid : null
   // A tip the server has not accepted has no share or fee yet.
   const accepted = item.status !== 'sending'
+  // Only a reader's tip that counts has a supporter number.
+  const supporterOf = reader && tipCounts(item) ? item.requestId : null
+  const useSupporterNumber = source.useSupporterNumber ?? noSupporterNumber
+  const supporter = useSupporterNumber(supporterOf)
   const token = item.exact ? (reader ? item.exact.gross : item.exact.net) : null
   return (
     <div className="qt-pocket__receipt">
@@ -73,6 +79,10 @@ export default function ReceiptBody({
                 : `your share of a ${item.amount.display} tip from a reader, for ${item.passage ? 'this line' : 'your article'}`
           }
         />
+        {/* Held from the start, so a late number moves nothing under it. */}
+        {supporterOf ? (
+          <p className="qt-pocket__supporter">{supporterWords(supporter)}</p>
+        ) : null}
         {item.passage && !item.kept ? (
           <blockquote className="qt-pocket__quote">{item.passage}</blockquote>
         ) : null}
@@ -181,3 +191,5 @@ export default function ReceiptBody({
 
 /** A source that does not say: a wallet account. */
 const walletAccount = () => false
+/** A source with no supporter numbers. */
+const noSupporterNumber = () => null

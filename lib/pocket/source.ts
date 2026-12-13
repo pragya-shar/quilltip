@@ -57,6 +57,9 @@ export type PocketSource = {
   /** Whether this account is a passkey account, which no wallet can fund:
    * null until known. Absent: a wallet account. */
   usePasskeyAccount?(): boolean | null
+  /** The reader's supporter number for a tip, by its request id; null while
+   * not known and when there is none. Absent: never a number. */
+  useSupporterNumber?(requestId: string | null): number | null
 }
 
 const noop = () => {}

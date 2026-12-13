@@ -11,6 +11,7 @@ vi.mock('@/shell/sheets/loadSheet', () => ({
 
 it('a cancelled share resumes the original receipt deadline', async () => {
   const receipt: ReceiptProps = {
+    requestId: 'request-1',
     amount: { cents: 100, display: '$1.00' },
     article: {
       id: 'article' as ReceiptProps['article']['id'],

@@ -8,8 +8,10 @@ import { Prose } from '@/system/components/Prose'
 import { TestnetNote } from '@/system/components/TestnetNote'
 import { TextLink } from '@/system/components/TextLink'
 import type { SheetBodyProps } from '@/shell/sheets/types'
+import { useSupporterNumber } from '@/hooks/payments/useSupporterNumber'
 import { roundCents, writerShareCents } from '@/convex/lib/authorEarnings'
 import { formatMoney } from '@/lib/payments/money'
+import { supporterWords } from '@/lib/payments/supporter'
 import type { ReceiptProps } from '../receipt'
 import { ReceiptShare } from './ReceiptShare'
 
@@ -30,6 +32,7 @@ export default function Receipt({
   const cents = props.amount.cents
   const writerCents = writerShareCents(cents)
   const quilltipCents = roundCents(cents - writerCents)
+  const supporter = useSupporterNumber(props.requestId)
   const { name: writerName, firstName: writer, username } = props.article.writer
   return (
     <div className="qt-receipt">
@@ -39,6 +42,9 @@ export default function Receipt({
           ? `to ${writerName} for this line`
           : `to ${writerName} for “${props.article.title}”`}
       </p>
+      {/* One line is held from the start, so the number never moves what is
+          under it when it answers. */}
+      <p className="qt-receipt__supporter">{supporterWords(supporter)}</p>
       {props.line ? (
         <Prose variant="line" className="qt-receipt__line">
           <p>

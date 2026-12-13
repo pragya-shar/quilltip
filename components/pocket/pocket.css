@@ -298,6 +298,13 @@
     border-radius: var(--qt-radius-card);
     min-width: 0;
   }
+  .qt-pocket__supporter {
+    min-height: calc(1em * var(--qt-lh-ui));
+    margin: 0;
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+    font-weight: var(--qt-weight-ui-strong);
+  }
   .qt-pocket__facts {
     display: flex;
     flex-direction: column;

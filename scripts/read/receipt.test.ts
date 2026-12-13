@@ -9,13 +9,19 @@ import Receipt from '@/components/read/sheets/Receipt'
 import type { Id } from '@/convex/_generated/dataModel'
 import { tipAmount } from '@/lib/payments/money'
 
-vi.mock('convex/react', () => ({ useMutation: () => vi.fn() }))
+const query = vi.fn()
+const client = { query }
+vi.mock('convex/react', () => ({
+  useMutation: () => vi.fn(),
+  useConvex: () => client,
+}))
 vi.mock('@/components/read/sheets/receipt.css', () => ({}))
 
 beforeEach(() => {
   ;(
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
+  query.mockReset().mockResolvedValue(null)
 })
 
 function rows(cents: number, line: string | null, onLeave?: () => void) {
@@ -25,6 +31,7 @@ function rows(cents: number, line: string | null, onLeave?: () => void) {
     root.render(
       createElement(Receipt, {
         props: {
+          requestId: 'request-1',
           amount: tipAmount(cents),
           article: {
             id: 'a1' as Id<'articles'>,

@@ -54,6 +54,8 @@ import { withdrawalFixture } from './withdrawal'
 //   ?writer-converted, ?unwired  see below
 //   ?passkey    the account is a passkey account (no wallet can fund it);
 //               ?passkey=loading: the account kind has not answered yet
+//   ?supporter= the reader's supporter number for every tip that has one
+//               (default: no number, as the server answers null)
 //   ?open=      a declared sheet to open on load (withdraw, add-money), as a
 //               later caller might, whatever the balance offers
 // Tips "sent elsewhere" (/elsewhere) are kept in localStorage as the
@@ -231,6 +233,10 @@ const source: PocketSource = {
   useWithdraw: withdrawals.useWithdraw,
   usePasskeyAccount: () =>
     params.get('passkey') === 'loading' ? null : params.has('passkey'),
+  useSupporterNumber: (requestId) =>
+    requestId && params.has('supporter')
+      ? Number(params.get('supporter'))
+      : null,
 }
 
 const reading: BalanceReading = {
