@@ -66,6 +66,9 @@ const FORWARD: StepName[] = [
   'extend-role',
 ]
 
+const refuses = (code: string) =>
+  expect.objectContaining({ name: 'Refusal', code }) as Error
+
 const h = new Harness()
 const env = localEnv()
 const net = resolveDeployNetwork(env, OPERATION)
@@ -165,6 +168,8 @@ async function deployTarget(
     name: string
     symbol: string
   }
+  const startOf = async (who: Keypair) =>
+    String((await chain.account(who.publicKey()))!.sequence)
   return {
     wasm,
     minter,
@@ -184,6 +189,11 @@ async function deployTarget(
       admin: admin.publicKey(),
       upgrader: upgrader.publicKey(),
       minter: minter.publicKey(),
+      startSequences: {
+        deployer: await startOf(deployer),
+        admin: await startOf(admin),
+        upgrader: await startOf(upgrader),
+      },
       otherKeys: [pauser.publicKey()],
       minterFunding: String(BigInt(100) * XLM),
       state: {
@@ -256,9 +266,28 @@ function options(t: Target, step: StepName, deps: Deps): RunOptions {
     step,
     logPath: t.logPath,
     wasm: t.wasm,
-    quiet,
-    deps,
+    quiet: () => quiet,
+    deps: {
+      ...deps,
+      pins: {
+        oldWasmSha256: e.oldWasmSha256,
+        newWasmSha256: e.newWasmSha256,
+        newWasmBytes: t.wasm.length,
+      },
+    },
   }
+}
+
+/**
+ * The expectation file after the minter paid for a mint: a step that names the
+ * minter refuses until the file has the balance that the account has now.
+ */
+async function renew(t: Target, step: StepName) {
+  await expect(runStep(options(t, step, realDeps))).rejects.toEqual(
+    refuses('MINTER_CONFLICT')
+  )
+  const { balance } = (await chain.account(t.minter.publicKey()))!
+  t.expect = { ...t.expect, minterFunding: String(balance) }
 }
 
 const identities = {
@@ -299,9 +328,6 @@ async function runOnce(t: Target, step: StepName, label = step as string) {
   expect(second.sends, `${label}, second run`).toBe(0)
   return sent
 }
-
-const refuses = (code: string) =>
-  expect.objectContaining({ name: 'Refusal', code }) as Error
 
 /** Waits until an entry is archived, or also out of the live state. */
 async function waitGone(
@@ -483,6 +509,7 @@ describe('a contract whose role entries are archived', () => {
   })
 
   it('extends the role, and mints with a live entry', async () => {
+    await renew(t, 'extend-role')
     await runOnce(t, 'extend-role')
     expect((await chain.entry(minterRole()))!.remaining).toBeGreaterThan(
       EXTENDED
@@ -496,8 +523,13 @@ describe('a contract whose role entries are archived', () => {
     await runOnce(t, 'rollback-code')
     const revoked = await runOnce(t, 'revoke')
     expect(revoked.plan!.restores.length).toBeGreaterThan(0)
-    for (const step of ['upgrade', 'grant', 'extend-role'] as const)
+    await runOnce(t, 'upgrade', 'upgrade, again')
+    await renew(t, 'grant')
+    for (const step of ['grant', 'extend-role'] as const)
       await runOnce(t, step, `${step}, again`)
+    const found = await report(options(t, 'upload', realDeps))
+    record({ report: found })
+    expect(found).toMatchObject({ ok: true, code: 'new', unproven: [] })
     const mint = await mintEligible(t, await registerArticle())
     record({ mint: 'after going forward again', ...mint })
     expect(mint).toMatchObject({ landed: true })
@@ -531,6 +563,36 @@ describe('a run that stops right after each send', () => {
       }
       expect(next.sends, step).toBe(0)
     }
+  })
+
+  it('does not send an envelope whose signature came after 121 seconds', async () => {
+    const t = await deployTarget('late', relabeled(newWasm, 'late'))
+    const { plan } = await runStep(options(t, 'upload', realDeps))
+    const wire = new Wire()
+    const late = runStep({
+      ...options(t, 'upload', wire.deps),
+      submit: true,
+      confirm: plan!.confirm,
+      signers: async () => ({
+        address: deployer.publicKey(),
+        sign: async (txHash) => {
+          await pause(121_000)
+          return deployer.sign(txHash)
+        },
+      }),
+    })
+    await expect(late).rejects.toEqual(refuses('TOO_LATE'))
+    expect(wire.sends).toBe(0)
+    await runOnce(t, 'upload', 'upload, after a late signature')
+  })
+
+  it('refuses a new log after a send', async () => {
+    const t = await deployTarget('fourth', relabeled(newWasm, 'fourth'))
+    await runOnce(t, 'upload', 'upload, before the log is lost')
+    const other = { ...t, logPath: join(dir, 'another.jsonl') }
+    await expect(runStep(options(other, 'extend', realDeps))).rejects.toEqual(
+      refuses('UNKNOWN_SEND')
+    )
   })
 
   it('sends again only after a lost envelope can no longer land', async () => {

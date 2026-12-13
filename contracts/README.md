@@ -271,6 +271,18 @@ entries each call restores, its fee and the lifetimes; with `--step <name>`, the
 confirmation value of that step. A send needs a signer, which only a caller of
 `runStep` can give.
 
+- **One pair of codes.** The hash of the deployed code and of the new one are
+  constants of the tool (`CODE_PINS`).
+- **Order.** A step refuses until the steps before it are on the chain. A step
+  that landed without a proof stops the others until its own rerun proves it.
+  It never stops `rollback-code` and `revoke`.
+- **The log accounts for every send.** The expectation file holds the sequence
+  number of each signing account before the first step. When an account has sent
+  more than the log knows, every step refuses.
+- **The minter has its planned balance.** After the minter has paid a fee,
+  `account`, `grant` and `extend-role` refuse until a new expectation file has
+  the new balance. `revoke` does not look at it.
+
 ## Testnet deployment
 
 `scripts/contracts/deploy-v2-testnet.ts` deploys one contract set (`--set

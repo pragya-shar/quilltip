@@ -84,7 +84,9 @@ export async function main(
   const result = await runStep({
     ...common,
     step: step as StepName,
-    ...(quietPath ? { quiet: readJson(quietPath, 'the quiet statement') } : {}),
+    ...(quietPath
+      ? { quiet: () => readJson(quietPath, 'the quiet statement') }
+      : {}),
   })
   print(JSON.stringify(result, null, 2))
   print('dry run: nothing was sent')

@@ -17,7 +17,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'path'
 
 import { Refusal } from './errors'
-import { STEPS, type StepName } from './expect'
+import { STEPS, isTime, type StepName } from './expect'
 
 export type LogEvent =
   | {
@@ -32,11 +32,17 @@ export type LogEvent =
       step: StepName
       hash: string
       signer: string
+      /** Sequence number of the envelope. */
+      sequence: string
+      /** Close time of the latest ledger, read just before the send. */
+      closedAt: number
       /** Ledger close time after which the envelope can no longer land. */
       maxTime: number
       /** The most the envelope can be charged, in stroops. */
       bid: string
       restores: string[]
+      /** On the way back: steps that landed and were not proven. */
+      passed?: StepName[]
       /** What the proof compares with, read just before. */
       before?: unknown
     }
@@ -49,6 +55,8 @@ export type LogEvent =
       /** Stroops charged; '0' when the envelope never landed. */
       feeCharged: string
     }
+  /** Signed, but never handed to the network. */
+  | { event: 'unsent'; step: StepName; hash: string; reason: string }
   | { event: 'proof'; step: StepName; lines: string[] }
 
 export type LogLine = LogEvent & { at: string }
@@ -56,19 +64,33 @@ export type Sending = Extract<LogLine, { event: 'sending' }>
 type Outcome = Extract<LogLine, { event: 'outcome' }>
 type Header = Omit<Extract<LogEvent, { event: 'open' }>, 'event'>
 
+const UNDOES: Partial<Record<StepName, StepName[]>> = {
+  'rollback-code': ['upgrade'],
+  revoke: ['grant', 'extend-role'],
+}
+
 const HASH = /^[0-9a-f]{64}$/
 
 function wellFormed(line: LogLine): boolean {
-  if (typeof line?.at !== 'string') return false
+  if (!isTime(line?.at)) return false
   if (line.event === 'open') return true
   if (!STEPS.includes(line.step)) return false
   if (line.event === 'proof') return true
   if (!HASH.test(line.hash)) return false
+  if (line.event === 'unsent') return true
   if (line.event === 'sending')
-    return Number.isSafeInteger(line.maxTime) && /^\d{1,19}$/.test(line.bid)
+    return (
+      typeof line.signer === 'string' &&
+      /^\d{1,19}$/.test(line.sequence) &&
+      Number.isSafeInteger(line.closedAt) &&
+      Number.isSafeInteger(line.maxTime) &&
+      line.closedAt < line.maxTime &&
+      /^\d{1,19}$/.test(line.bid)
+    )
   return (
     line.event === 'outcome' &&
     ['success', 'failed', 'absent'].includes(line.status) &&
+    (line.status === 'absent' || Number.isSafeInteger(line.ledger)) &&
     /^\d{1,19}$/.test(line.feeCharged)
   )
 }
@@ -199,6 +221,40 @@ export class StepLog {
       (sum, line) => sum + BigInt(line.feeCharged),
       BigInt(0)
     )
+  }
+
+  /** The ledger of the last envelope that landed, or 0. */
+  latestLedger(): number {
+    return Math.max(
+      0,
+      ...[...this.outcomes().values()].map((line) => line.ledger ?? 0)
+    )
+  }
+
+  /** Envelopes of this account in a ledger: each used a sequence number. */
+  consumed(signer: string): number {
+    const known = this.outcomes()
+    return this.lines.filter((line) => {
+      if (line.event !== 'sending' || line.signer !== signer) return false
+      const status = known.get(line.hash)?.status
+      return status === 'success' || status === 'failed'
+    }).length
+  }
+
+  /**
+   * Steps that landed and were not proven since. A proven way back also
+   * settles the steps that it undoes.
+   */
+  unproven(): StepName[] {
+    const open = new Set<StepName>()
+    for (const line of this.lines) {
+      if (line.event === 'outcome' && line.status === 'success')
+        open.add(line.step)
+      if (line.event !== 'proof') continue
+      for (const step of [line.step, ...(UNDOES[line.step] ?? [])])
+        open.delete(step)
+    }
+    return [...open]
   }
 
   /** The step's last envelope that landed and succeeded. */

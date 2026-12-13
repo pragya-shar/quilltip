@@ -32,6 +32,7 @@ const account: Check = (value) =>
 const contract: Check = (value) =>
   typeof value === 'string' && StrKey.isValidContract(value)
 const hash = matches(/^[0-9a-f]{64}$/)
+const sequence = matches(/^(0|[1-9][0-9]{0,18})$/)
 const stroops = matches(/^[1-9][0-9]{0,18}$/)
 const text = matches(/^[\x20-\x7e]{1,200}$/)
 const count: Check = (value) =>
@@ -40,6 +41,35 @@ const oneOf =
   (...words: unknown[]): Check =>
   (value) =>
     words.includes(value)
+
+/** An ISO time in UTC. A date that no calendar has is refused. */
+export const isTime: Check = (value) => {
+  if (
+    typeof value !== 'string' ||
+    !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,3})?Z$/.test(value)
+  )
+    return false
+  const at = new Date(value)
+  // `Date` turns 30 February into 2 March.
+  return (
+    Number.isFinite(at.getTime()) &&
+    at.toISOString().slice(0, 19) === value.slice(0, 19)
+  )
+}
+
+/** The one pair of codes this tool is for, and the size of the new one. */
+export type CodePins = {
+  oldWasmSha256: string
+  newWasmSha256: string
+  newWasmBytes: number
+}
+export const CODE_PINS: CodePins = {
+  oldWasmSha256:
+    '8dd9df14445554b81ba0e4c6dcb58594dd811860a09f8d0b2ca90f347a1bbf0e',
+  newWasmSha256:
+    'cfda5295519879e3d5271634100574d9db44d3be74bcd1e9f5e01474b6999f3f',
+  newWasmBytes: 33_903,
+}
 
 /** Throws unless `value` has exactly these fields, each of the right shape. */
 function checkFields(file: string, value: unknown, fields: Fields, at = '') {
@@ -80,6 +110,11 @@ export type Expectation = {
   admin: string
   upgrader: string
   minter: string
+  /**
+   * Sequence number of each signing account before the first step. With the
+   * step log it tells whether an account sent anything the log does not know.
+   */
+  startSequences: { deployer: string; admin: string; upgrader: string }
   /** Every other key of the set. The minter is none of them. */
   otherKeys: string[]
   /** Starting balance of the minter account, in stroops. */
@@ -113,6 +148,7 @@ const EXPECTATION: Fields = {
   admin: account,
   upgrader: account,
   minter: account,
+  startSequences: { deployer: sequence, admin: sequence, upgrader: sequence },
   otherKeys: (value) => Array.isArray(value) && value.every(account),
   minterFunding: stroops,
   state: {
@@ -182,19 +218,19 @@ const QUIET: Fields = {
   switch: oneOf('absent', 'off', 'on'),
   lease: oneOf('absent', 'expired', 'held'),
   openEnvelopes: count,
-  readAt: matches(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,3})?Z$/),
+  readAt: isTime,
 }
 
 export const QUIET_MAX_AGE_MS = 10 * 60_000
 /** A statement from a clock a little ahead of this one is still accepted. */
 const CLOCK_SKEW_MS = 30_000
 
-/** Throws unless the statement is for this set, fresh, and says quiet. */
+/** The statement, when it is for this set, fresh, and says quiet. */
 export function checkQuiet(
   value: unknown,
   expect: Expectation,
   now: number
-): void {
+): QuietStatement {
   checkFields('quiet statement', value, QUIET)
   const quiet = value as QuietStatement
   for (const name of [
@@ -220,4 +256,5 @@ export function checkQuiet(
     (quiet.switch !== 'absent' || quiet.lease !== 'absent')
   )
     throw new Refusal('QUIET', 'no worker is deployed, yet it has a state')
+  return quiet
 }

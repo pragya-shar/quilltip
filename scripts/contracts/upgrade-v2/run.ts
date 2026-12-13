@@ -9,9 +9,11 @@
  */
 import {
   Account,
+  Address,
   Keypair,
   TransactionBuilder,
   rpc as sdk,
+  xdr,
   type Transaction,
 } from '@stellar/stellar-sdk'
 
@@ -23,29 +25,34 @@ import {
 import {
   Chain,
   codeKey,
+  instanceKey,
   roleEntryName,
   roleKeys,
   sha256,
-  type Entry,
 } from './chain'
 import { ReadFailed, Refusal } from './errors'
 import {
+  CODE_PINS,
   STEPS,
   checkQuiet,
   parseExpectation,
+  type CodePins,
   type Expectation,
   type StepName,
 } from './expect'
 import { StepLog } from './log'
 import {
   ATTESTER,
+  PAUSER,
   STEP,
+  UPGRADER,
   checkInterface,
   grantPlan,
   stateDifferences,
   upgradePlan,
   type Planned,
   type SignerRole,
+  type Step,
   type StepContext,
 } from './steps'
 
@@ -53,6 +60,8 @@ export const OPERATION = 'upgrade-v2-testnet'
 
 /** An envelope can land for this long after the latest ledger closed. */
 const VALID_SECONDS = 120
+/** An envelope with less time than this left is not sent. */
+const SEND_SECONDS = 10
 const POLL_MS = 2_000
 const POLLS = 150
 
@@ -62,6 +71,8 @@ export type Deps = {
   fetcher: Fetcher
   now: () => number
   sleep: (ms: number) => Promise<void>
+  /** For tests with a code of their own. The command line never sets it. */
+  pins?: CodePins
 }
 
 export const realDeps: Deps = {
@@ -86,7 +97,8 @@ export type RunOptions = {
   step: StepName
   logPath: string
   wasm?: Uint8Array
-  quiet?: unknown
+  /** Reads the quiet statement from its source, every time it is called. */
+  quiet?: () => unknown
   submit?: boolean
   confirm?: string
   signers?: (role: SignerRole, address: string) => Promise<StepSigner>
@@ -137,8 +149,20 @@ function open(options: {
       'NETWORK_MISMATCH',
       `the file is for ${expect.network}, the run for ${net.network}`
     )
+  const pins = deps.pins ?? CODE_PINS
+  if (
+    expect.oldWasmSha256 !== pins.oldWasmSha256 ||
+    expect.newWasmSha256 !== pins.newWasmSha256
+  )
+    throw new Refusal(
+      'WRONG_WASM',
+      'the file names a code this tool is not for'
+    )
   if (wasm) {
-    if (sha256(wasm) !== expect.newWasmSha256)
+    if (
+      wasm.length !== pins.newWasmBytes ||
+      sha256(wasm) !== pins.newWasmSha256
+    )
       throw new Refusal('WRONG_WASM', 'the file has not the expected hash')
     checkInterface(wasm)
   }
@@ -154,15 +178,17 @@ const signerAddress = (expect: Expectation, role: SignerRole) => expect[role]
 async function build(
   { net, expect, chain }: Opened,
   planned: Planned,
-  source: string,
+  from: { address: string; sequence: bigint },
   soroban: boolean
-): Promise<{ tx: Transaction; maxTime: number; restores: string[] }> {
-  const account = await chain.account(source)
-  if (!account)
-    throw new Refusal('SIGNER', `the account ${source} does not exist`)
+): Promise<{
+  tx: Transaction
+  maxTime: number
+  restores: string[]
+  footprint: string[]
+}> {
   const maxTime = (await chain.closeTime()) + VALID_SECONDS
   const builder = new TransactionBuilder(
-    new Account(source, account.sequence),
+    new Account(from.address, String(from.sequence)),
     {
       fee: expect.fees.inclusion,
       networkPassphrase: net.passphrase,
@@ -171,31 +197,33 @@ async function build(
   ).addOperation(planned.operation)
   if (planned.footprint) builder.setSorobanData(planned.footprint)
   const tx = builder.build()
-  if (!soroban) return { tx, maxTime, restores: [] }
-  const { raw, restores } = await chain.simulate(tx)
-  return { tx: sdk.assembleTransaction(tx, raw).build(), maxTime, restores }
+  if (!soroban) return { tx, maxTime, restores: [], footprint: [] }
+  const { raw, restores, footprint } = await chain.simulate(tx)
+  return {
+    tx: sdk.assembleTransaction(tx, raw).build(),
+    maxTime,
+    restores,
+    footprint,
+  }
 }
 
 /** An archived entry in words; a key that no step may restore stays a key. */
 function entryName(expect: Expectation, key: string): string {
   if (key === codeKey(expect.newWasmSha256)) return 'new code'
   if (key === codeKey(expect.oldWasmSha256)) return 'old code'
+  if (key === instanceKey(expect.nftContractId)) return 'instance'
   return roleEntryName(key, expect.nftContractId) ?? key
 }
 
-/**
- * Ties a send to its dry run: the same call, arguments, network, contract,
- * signer, restore set and ceiling give the same value.
- */
-function confirmation(parts: (string | string[])[]): string {
-  return sha256(Buffer.from(JSON.stringify(parts))).slice(0, 12)
-}
+const digest = (value: unknown) => sha256(Buffer.from(JSON.stringify(value)))
 
-/** Finds out what became of every envelope an earlier run left open. */
+/**
+ * Finds out what became of every envelope an earlier run left open. From here
+ * on no read is older than the last transaction of the log.
+ */
 async function settleOpen(chain: Chain, log: StepLog) {
   for (const line of log.open()) {
-    const from = Math.floor(Date.parse(line.at) / 1000)
-    const outcome = await chain.lookup(line.hash, { ...line, from })
+    const outcome = await chain.lookup(line.hash, line)
     if (outcome.status === 'pending')
       throw new Refusal(
         'ENVELOPE_OPEN',
@@ -208,6 +236,93 @@ async function settleOpen(chain: Chain, log: StepLog) {
       ...fee(outcome),
     })
   }
+  chain.floor = log.latestLedger()
+}
+
+const ROLES: SignerRole[] = ['deployer', 'admin', 'upgrader']
+
+type Sequence = {
+  role: SignerRole
+  /** The start of the file plus the envelopes of the log that landed. */
+  expected: bigint
+  /** Null when the account does not exist. */
+  chain: bigint | null
+}
+
+async function readSequences(
+  { chain, expect }: Opened,
+  log: StepLog
+): Promise<Sequence[]> {
+  const read: Sequence[] = []
+  for (const role of ROLES) {
+    const address = signerAddress(expect, role)
+    read.push({
+      role,
+      expected:
+        BigInt(expect.startSequences[role]) + BigInt(log.consumed(address)),
+      chain: (await chain.account(address))?.sequence ?? null,
+    })
+  }
+  return read
+}
+
+/**
+ * Throws unless the log accounts for everything the signing accounts sent
+ * since the start. A log that is new, shortened or another one does not.
+ */
+function checkSequences(sequences: Sequence[]): void {
+  for (const { role, expected, chain } of sequences) {
+    if (chain === null)
+      throw new Refusal('SIGNER', `the ${role} account does not exist`)
+    if (chain > expected)
+      throw new Refusal(
+        'UNKNOWN_SEND',
+        `the ${role} sent ${chain - expected} transactions that this log does not know`
+      )
+    if (chain < expected)
+      throw new Refusal(
+        'SEQUENCE',
+        `the sequence number of the ${role} is below the start in the file plus the sends in the log`
+      )
+  }
+}
+
+/**
+ * A step that landed without a proof stops every other step until its own
+ * rerun has proven it. It never stops the way back, which may be the only
+ * answer to a proof that fails. Returns the steps that the way back passes.
+ */
+function checkProven(log: StepLog, step: Step): StepName[] {
+  const others = log.unproven().filter((name) => name !== step.name)
+  const other = others[0]
+  if (other && !step.nothing)
+    throw new Refusal(
+      'UNPROVEN',
+      `step ${other} landed and is not proven; run it again first`
+    )
+  return others
+}
+
+/**
+ * SHA-256 of what the envelope does: the host function with its contract,
+ * name and arguments; for an extension the operation and its footprint; for
+ * another operation the operation. The network goes with it.
+ */
+function callDigest(tx: Transaction, passphrase: string): string {
+  const envelope = tx.toEnvelope()
+  if (envelope.type !== 'envelopeTypeTx') throw new Error('not reached')
+  const { operations, ext } = envelope.v1.tx
+  const { body } = operations[0]!
+  const parts =
+    body.type === 'invokeHostFunction'
+      ? [body.invokeHostFunctionOp.hostFunction.toXDR()]
+      : [
+          body.toXDR(),
+          ...(ext.type === 'sorobanData'
+            ? [ext.sorobanData.resources.footprint.toXDR()]
+            : []),
+        ]
+  return sha256(Buffer.concat([Buffer.from(passphrase), ...parts]))
 }
 
 type Settled = Exclude<
@@ -226,7 +341,7 @@ async function waitFor(
   chain: Chain,
   deps: Deps,
   hash: string,
-  window: { from: number; maxTime: number }
+  window: { closedAt: number; maxTime: number }
 ): Promise<Settled> {
   for (let poll = 0; poll < POLLS; poll++) {
     try {
@@ -262,7 +377,7 @@ async function signed(
 }
 
 export async function runStep(options: RunOptions): Promise<RunResult> {
-  const { quiet, submit = false, deps = realDeps } = options
+  const { submit = false, deps = realDeps } = options
   const step = STEP[options.step]
   const opened = open({ ...options, deps })
   const { net, expect, chain, wasm } = opened
@@ -280,26 +395,44 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
   try {
     await confirmNetwork(net, deps.fetcher)
     await settleOpen(chain, log)
+    const sequences = await readSequences(opened, log)
+    checkSequences(sequences)
+    const passed = checkProven(log, step)
 
-    const c: StepContext = {
-      chain,
-      expect,
-      wasm,
-      landed: (name) => log.landed(name) !== undefined,
-    }
+    const c: StepContext = { chain, expect, wasm }
     if ((await step.state(c)) === 'done') {
-      const before = log.landed(step.name)?.before
-      const { lines } = await step.prove(c, { since: 0, sent: false, before })
+      const landed = log.landed(step.name)
+      const lines = step.nothing ? [step.nothing] : []
+      if (passed.length > 0) lines.push(`passed, not proven: ${passed}`)
+      if (!step.nothing || landed) {
+        const { before } = landed ?? {}
+        lines.push(...(await step.prove(c, { sent: false, before })).lines)
+      }
       if (submit) log.append({ event: 'proof', step: step.name, lines })
       return { step: step.name, status: 'done', proof: lines }
     }
 
-    const quietNow = () => checkQuiet(quiet, expect, deps.now())
-    if (step.quiet && (submit || quiet !== undefined)) quietNow()
+    const quietNow = async () => {
+      if (typeof options.quiet !== 'function')
+        throw new Refusal('QUIET', 'no source of the quiet statement is given')
+      return checkQuiet(await options.quiet(), expect, deps.now())
+    }
+    const quiet =
+      step.quiet && (submit || options.quiet !== undefined)
+        ? await quietNow()
+        : undefined
 
     const source = signerAddress(expect, step.signer)
     const planned = step.plan(c)
-    const built = await build(opened, planned, source, step.soroban)
+    const { expected: sequence } = sequences.find(
+      ({ role }) => role === step.signer
+    )!
+    const built = await build(
+      opened,
+      planned,
+      { address: source, sequence },
+      step.soroban
+    )
     const { tx, maxTime, restores } = built
     const foreign = restores.filter((key) => !step.mayRestore(c, key))
     if (foreign.length > 0)
@@ -327,15 +460,24 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
       bid: String(bid),
       ceiling,
       restores: restores.map((key) => entryName(expect, key)),
-      confirm: confirmation([
+      // Ties a send to its dry run. The sequence number ends its use with the
+      // next transaction of the signer.
+      confirm: digest([
+        digest(expect),
+        quiet && [
+          quiet.nftContractId,
+          quiet.coreContractId,
+          quiet.balanceContractId,
+          quiet.chainEpoch,
+          quiet.deployment,
+        ],
         step.name,
-        net.passphrase,
-        expect.nftContractId,
-        source,
-        planned.call,
+        callDigest(tx, net.passphrase),
+        tx.source,
+        tx.sequence,
         restores,
         ceiling,
-      ]),
+      ]).slice(0, 12),
     }
     if (!submit) return { step: step.name, status: 'planned', plan, proof: [] }
     if (options.confirm !== plan.confirm)
@@ -350,25 +492,40 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
       source,
       await options.signers?.(step.signer, source)
     )
-    // Signing can wait for a person: both are checked again.
-    if (step.quiet) quietNow()
-    await confirmNetwork(net, deps.fetcher)
-
     const hash = Buffer.from(tx.hash()).toString('hex')
-    const from = Math.floor(deps.now() / 1000)
+    // Signing can wait for a person: what may have changed is read again.
+    let closedAt: number
+    try {
+      if (step.quiet) await quietNow()
+      await confirmNetwork(net, deps.fetcher)
+      closedAt = await chain.closeTime()
+      const now = Math.max(closedAt, Math.floor(deps.now() / 1000))
+      if (maxTime - now < SEND_SECONDS)
+        throw new Refusal(
+          'TOO_LATE',
+          `the signature took too long: under ${SEND_SECONDS} seconds are left; run the step again`
+        )
+    } catch (error) {
+      const reason = error instanceof Refusal ? error.code : 'a failed read'
+      log.append({ event: 'unsent', step: step.name, hash, reason })
+      throw error
+    }
     log.append({
       event: 'sending',
       step: step.name,
       hash,
       signer: source,
+      sequence: tx.sequence,
+      closedAt,
       maxTime,
       bid: String(bid),
       restores: plan.restores,
+      ...(passed.length > 0 ? { passed } : {}),
       ...(before === undefined ? {} : { before }),
     })
     // Whatever the send answers, only the ledger says what became of it.
     await chain.send(envelope).catch(() => undefined)
-    const outcome = fee(await waitFor(chain, deps, hash, { from, maxTime }))
+    const outcome = fee(await waitFor(chain, deps, hash, { closedAt, maxTime }))
     log.append({ event: 'outcome', step: step.name, hash, ...outcome })
     if (outcome.status === 'absent')
       throw new Refusal('TX_ABSENT', `envelope ${hash} never landed`)
@@ -376,7 +533,8 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
       throw new Refusal('TX_FAILED', `transaction ${hash} failed`)
 
     const { ledger, feeCharged } = outcome
-    const { lines } = await step.prove(c, { since: ledger, sent: true, before })
+    chain.floor = ledger
+    const { lines } = await step.prove(c, { sent: true, before })
     log.append({ event: 'proof', step: step.name, lines })
     return {
       step: step.name,
@@ -409,7 +567,20 @@ export type Report = {
     restores?: string[]
     refused?: string
   }[]
-  lifetimes: { entry: string; remaining: number | null; archives: string }[]
+  /** Steps that landed without a proof. Their own rerun comes first. */
+  unproven: StepName[]
+  /** `chain` must equal `expected`: the start of the file plus the log. */
+  sequences: { role: SignerRole; expected: string; chain: string | null }[]
+  /** Every entry a step reads or writes, and the entries of the pauser. */
+  lifetimes: {
+    entry: string
+    /** The last ledger it lives; 0 once evicted, null when there is none. */
+    liveUntil: number | null
+    remaining: number | null
+    archives: string
+    /** The steps that restore it when it is archived. */
+    restoredBy: StepName[]
+  }[]
   balances: { role: SignerRole; stroops: string | null; coversRun: boolean }[]
 }
 
@@ -434,6 +605,8 @@ export async function report(options: {
     deps.now
   )
   await confirmNetwork(net, deps.fetcher)
+  await settleOpen(chain, log)
+  const sequences = await readSequences(opened, log)
   const instance = await chain.instance(id)
   if (!instance)
     throw new Refusal('CONTRACT_MISSING', 'the contract does not exist')
@@ -445,12 +618,7 @@ export async function report(options: {
         : 'unknown'
   const differences = stateDifferences(instance, expect)
 
-  const c: StepContext = {
-    chain,
-    expect,
-    wasm,
-    landed: (name) => log.landed(name) !== undefined,
-  }
+  const c: StepContext = { chain, expect, wasm }
   const refusalOr = async <T>(read: () => Promise<T>) => {
     try {
       return await read()
@@ -475,11 +643,16 @@ export async function report(options: {
     ['admin', grantPlan(c)],
   ]
   const simulated: Report['simulated'] = []
+  const touched = new Set<string>()
   for (const [role, planned] of calls) {
     const { call } = planned
+    const address = signerAddress(expect, role)
+    const sequence = sequences.find((line) => line.role === role)!.expected
     const built = await refusalOr(() =>
-      build(opened, planned, signerAddress(expect, role), true)
+      build(opened, planned, { address, sequence }, true)
     )
+    if (!(built instanceof Refusal))
+      for (const key of built.footprint) touched.add(key)
     simulated.push(
       built instanceof Refusal
         ? { call, refused: built.message }
@@ -491,35 +664,56 @@ export async function report(options: {
     )
   }
 
-  const names: [string, string][] = [
-    ['old code', codeKey(oldWasmSha256)],
-    ['new code', codeKey(newWasmSha256)],
-    ['ExistingRoles', roleKeys.existing(id)],
-  ]
-  for (const [role, holder] of [
-    ['upgrader', expect.upgrader],
-    [ATTESTER, expect.minter],
-  ] as const) {
-    names.push(
-      [`HasRole ${role}`, roleKeys.has(id, holder, role)],
-      [`RoleAccounts ${role}`, roleKeys.member(id, role)],
-      [`RoleAccountsCount ${role}`, roleKeys.count(id, role)]
+  const roleChange: StepName[] = ['grant', 'revoke']
+  const restoredBy = new Map<string, StepName[]>([
+    [instanceKey(id), []],
+    [codeKey(oldWasmSha256), []],
+    [codeKey(newWasmSha256), ['upload']],
+    [roleKeys.existing(id), roleChange],
+    [roleKeys.has(id, expect.upgrader, UPGRADER), ['upgrade', 'rollback-code']],
+    [roleKeys.member(id, UPGRADER), []],
+    [roleKeys.count(id, UPGRADER), []],
+    [roleKeys.has(id, expect.minter, ATTESTER), roleChange],
+    [roleKeys.member(id, ATTESTER), roleChange],
+    [roleKeys.count(id, ATTESTER), roleChange],
+    [roleKeys.member(id, PAUSER), []],
+    [roleKeys.count(id, PAUSER), []],
+  ])
+  const pauser = (await chain.entry(roleKeys.member(id, PAUSER)))?.data
+  if (pauser?.type === 'contractData')
+    restoredBy.set(
+      roleKeys.has(
+        id,
+        Address.fromScVal(pauser.contractData.val).toString(),
+        PAUSER
+      ),
+      []
     )
-  }
-  const { ledger, found } = await chain.entries(names.map(([, key]) => key))
-  const lifetime = (
-    entry: string,
-    held: Pick<Entry, 'remaining'> | undefined
-  ) => ({
-    entry,
-    remaining: held?.remaining ?? null,
-    archives: !held
-      ? 'no entry'
-      : held.remaining < 0
-        ? 'archived'
-        : new Date(
-            deps.now() + held.remaining * LEDGER_SECONDS[net.network] * 1000
-          ).toISOString(),
+  // What a simulation names beyond these is shown too. An account has no
+  // lifetime.
+  for (const key of touched)
+    if (
+      !restoredBy.has(key) &&
+      xdr.LedgerKey.fromXDR(key, 'base64').type !== 'account'
+    )
+      restoredBy.set(key, [])
+  const keys = [...restoredBy.keys()]
+  const { ledger, found } = await chain.entries(keys)
+  const lifetimes = keys.map((key, index) => {
+    const held = found[index]
+    return {
+      entry: entryName(expect, key),
+      liveUntil: held?.liveUntil ?? null,
+      remaining: held?.remaining ?? null,
+      archives: !held
+        ? 'no entry'
+        : held.remaining < 0
+          ? 'archived'
+          : new Date(
+              deps.now() + held.remaining * LEDGER_SECONDS[net.network] * 1000
+            ).toISOString(),
+      restoredBy: restoredBy.get(key)!,
+    }
   })
 
   const balances: Report['balances'] = []
@@ -536,15 +730,22 @@ export async function report(options: {
   return {
     network: net.network,
     ledger,
-    ok: code !== 'unknown' && differences.length === 0 && !upgraderRefused,
+    ok:
+      code !== 'unknown' &&
+      differences.length === 0 &&
+      !upgraderRefused &&
+      sequences.every((line) => line.chain === line.expected),
     code,
     differences: upgraderRefused ? ['upgrader'] : differences,
     steps,
     simulated,
-    lifetimes: [
-      lifetime('instance', instance),
-      ...names.map(([name], index) => lifetime(name, found[index])),
-    ],
+    unproven: log.unproven(),
+    sequences: sequences.map((line) => ({
+      role: line.role,
+      expected: String(line.expected),
+      chain: line.chain === null ? null : String(line.chain),
+    })),
+    lifetimes,
     balances,
   }
 }
