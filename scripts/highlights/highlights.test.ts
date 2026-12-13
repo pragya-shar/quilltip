@@ -101,6 +101,56 @@ test('removing a tipped personal save preserves its ID, metadata and financial r
   })
 })
 
+test.each(['note', 'visibility', 'restore', 'repeat selection'] as const)(
+  'rewriting a legacy highlight through %s bounds its stored presentation',
+  async (change) => {
+    const { t, owner, ids, selection } = await setup()
+    const id = await owner.mutation(api.highlights.createHighlight, selection)
+    const userName = 'n'.repeat(49) + '🪶'
+    const userAvatar = 'https://images.example.test/'.padEnd(513, 'x')
+    await t.run(async (ctx) => {
+      await ctx.db.patch(ids.owner, { name: 'Changed profile name' })
+      await ctx.db.patch(id, { userName, userAvatar })
+    })
+
+    if (change === 'note') {
+      await owner.mutation(api.highlights.updateHighlight, {
+        id,
+        note: 'A note',
+      })
+    } else if (change === 'visibility') {
+      await owner.mutation(api.highlights.updateHighlight, {
+        id,
+        isPublic: false,
+      })
+    } else {
+      await owner.mutation(api.highlights.deleteHighlight, { id })
+      if (change === 'restore')
+        await owner.mutation(api.highlights.restoreHighlight, { id })
+      else
+        expect(
+          await owner.mutation(api.highlights.createHighlight, selection)
+        ).toBe(id)
+    }
+
+    const row = await t.run((ctx) => ctx.db.get(id))
+    expect(row).toMatchObject({
+      userName: 'n'.repeat(49),
+      articleAuthor: 'other',
+      isPublic: change !== 'visibility',
+    })
+    if (change === 'note') expect(row?.note).toBe('A note')
+    expect(row?.userAvatar).toBeUndefined()
+    expect(row?.removedAt).toBeUndefined()
+    expect((await t.run((ctx) => ctx.db.get(ids.owner)))?.name).toBe(
+      'Changed profile name'
+    )
+    expect((await t.run((ctx) => ctx.db.get(ids.owner)))?.highlightCount).toBe(
+      1
+    )
+  }
+)
+
 test('public reader counts deduplicate saves, exclude private saves and isolate appreciation by account', async () => {
   const { t, owner, other, selection } = await setup()
   const id = await owner.mutation(api.highlights.createHighlight, selection)

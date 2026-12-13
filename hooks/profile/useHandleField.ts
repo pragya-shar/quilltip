@@ -30,7 +30,7 @@ export function useHandleField(current: string): HandleEditor {
     return () => clearTimeout(timer)
   }, [handle])
 
-  const unchanged = handle === current
+  const unchanged = value === current || handle === current
   const ruleError = unchanged ? null : handleFormatError(handle)
   const answer = useQuery(
     api.handles.checkHandle,

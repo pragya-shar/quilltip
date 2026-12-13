@@ -20,12 +20,15 @@ export function emailKey(value: string): string {
   return value.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase())
 }
 
+export const EMAIL_MAX_LENGTH = 254
+const emailSyntax = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
 // Normalizes an email for storage and lookup. Returns null when the value is
 // not a plausible address. Kept deliberately simple; delivery proves it.
 export function normalizeEmail(value: string): string | null {
   const email = value.trim().toLowerCase()
-  if (email.length < 3 || email.length > 254) return null
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null
+  if (email.length < 3 || email.length > EMAIL_MAX_LENGTH) return null
+  if (!emailSyntax.test(email)) return null
   return email
 }
 
@@ -39,6 +42,11 @@ function holdsForbidden(value: string): boolean {
     if (char === ',' || char === '<' || char === '>') return true
   }
   return false
+}
+
+/** A stored address has the signup syntax independently of its length. */
+export function hasStoredEmailShape(value: string): boolean {
+  return !holdsForbidden(value) && emailSyntax.test(value)
 }
 
 /**

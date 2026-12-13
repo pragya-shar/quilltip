@@ -235,6 +235,10 @@ const NOTHING_ADDED = new Set([
   'PASSKEY_INVALID',
   'CHALLENGE_NOT_FOUND',
   'CHALLENGE_EXPIRED',
+  // Refused before the challenge's use or at attach: either way nothing
+  // was added. Not in AFTER_USE: after a lost answer it can come before
+  // the use, and the first send may have been added.
+  'WALLET_NOT_VERIFIED',
 ])
 
 export function verdictOf(code: string | null, afterLost: boolean): Verdict {

@@ -7,6 +7,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
+import type { MutationCtx } from '../../convex/_generated/server'
+import { updateUserAvatar } from '../../convex/uploads'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 
@@ -153,6 +155,52 @@ test('a handle is ASCII letters, digits and underscores: look-alikes are refused
   }
 })
 
+test('an owned avatar checks the generated address before writing profile or upload metadata', async () => {
+  const { t, ids, me } = await setup()
+  const storageId = await t.run(async (ctx) => {
+    const id = await ctx.storage.store(new Blob([PNG], { type: 'image/png' }))
+    await ctx.db.insert('uploadOwners', {
+      storageId: id,
+      userId: ids.me,
+      fileType: 'image/png',
+      referencesTracked: true,
+    })
+    return id
+  })
+  const { _handler } = updateUserAvatar as unknown as {
+    _handler(
+      ctx: MutationCtx,
+      args: { storageId: Id<'_storage'>; fileName: string }
+    ): Promise<{ avatarUrl: string | null }>
+  }
+  const mockStorageUrl = (url: string) =>
+    me.run((ctx) =>
+      _handler(
+        {
+          ...ctx,
+          storage: { ...ctx.storage, getUrl: async () => url },
+        },
+        { storageId, fileName: 'avatar.png' }
+      )
+    )
+  const address =
+    `https://example.convex.cloud/api/storage/${storageId}`.padEnd(512, 'x')
+  await expect(mockStorageUrl(address + 'x')).rejects.toThrow(
+    'Profile photo address can be up to 512 characters.'
+  )
+  const before = await t.run(async (ctx) => ({
+    avatar: (await ctx.db.get(ids.me))?.avatar,
+    uploads: await ctx.db.query('fileUploads').collect(),
+  }))
+  expect(before).toEqual({
+    avatar: 'https://example.convex.cloud/api/storage/kept',
+    uploads: [],
+  })
+
+  expect(await mockStorageUrl(` ${address} `)).toEqual({ avatarUrl: address })
+  expect((await t.run((ctx) => ctx.db.get(ids.me)))?.avatar).toBe(address)
+})
+
 test('a chosen handle never has the shape of a made-up one', async () => {
   const { me } = await setup()
   for (const handle of ['q0123456789abcdef012', 'Q0123456789ABCDEF012']) {
@@ -182,6 +230,38 @@ test('a name and a line keep no control or direction characters', async () => {
   await expect(
     me.mutation(api.users.updateProfile, { name: '‮\u0000' })
   ).rejects.toThrow()
+})
+
+test('a legacy profile value stays untouched when another field changes', async () => {
+  const { t, ids, me } = await setup()
+  const name = 'x'.repeat(51)
+  await t.run((ctx) => ctx.db.patch(ids.me, { name }))
+  await me.mutation(api.users.updateProfile, { name, bio: 'Edited bio' })
+  expect(await t.run((ctx) => ctx.db.get(ids.me))).toMatchObject({
+    name,
+    bio: 'Edited bio',
+  })
+})
+
+test('new article snapshots bound legacy presentation and leave the source as stored', async () => {
+  const { t, ids, me } = await setup()
+  await t.run((ctx) =>
+    ctx.db.patch(ids.me, {
+      name: 'x'.repeat(51),
+      avatar: 'x'.repeat(513),
+    })
+  )
+  const id = await me.mutation(api.articles.saveDraft, {
+    title: 'Profile limit fixture',
+    content: { type: 'doc', content: [{ type: 'paragraph' }] },
+  })
+  await t.run(async (ctx) => {
+    const article = await ctx.db.get(id)
+    expect(article?.authorName).toBe('x'.repeat(50))
+    expect(article?.authorAvatar).toBeUndefined()
+    expect(article?.authorUsername).toBe('ada_r')
+    expect((await ctx.db.get(ids.me))?.name).toHaveLength(51)
+  })
 })
 
 test('a deletion request is stored with its own page path', async () => {

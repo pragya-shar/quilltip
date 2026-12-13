@@ -43,6 +43,7 @@ import {
   LIVE_WINDOW_FUNCTIONS,
   LIVE_WINDOW_OPERATIONS,
   appendLiveWindowLog,
+  approvalTimeRefusals,
   convexUrlsInOutput,
   describeLiveWindowArgs,
   evaluateLiveWindow,
@@ -50,7 +51,7 @@ import {
   minutesLeft,
   parseLiveWindowApproval,
   readLiveWindowFacts,
-  sha256File,
+  restoreArchiveDigest,
   stageRestoreCopy,
   type LiveWindowDecision,
   type LiveWindowFacts,
@@ -58,7 +59,13 @@ import {
 } from './lib/live-window'
 import { NetworkGuardError } from './lib/network-guard'
 import {
+  inspectRestoreFields,
+  restoreFieldCounts,
+  restoreScanError,
+} from './lib/live-restore-fields'
+import {
   captureConvex,
+  captureOperatorChild,
   maskedField,
   checkOperatorInterrupt,
   operatorAsyncBoundary,
@@ -89,6 +96,8 @@ type BuiltTree = { tree: string }
 
 export type LiveWindowDeps = {
   facts: () => LiveWindowFacts
+  /** A fresh clock sample immediately before an already checked import. */
+  now?: () => Date
   /**
    * Build the run's code from the approved commit (export, check, install).
    * Throws NetworkGuardError when it cannot. Returns the checked tree id.
@@ -97,7 +106,8 @@ export type LiveWindowDeps = {
   /** Run the Convex CLI in the build, capturing both streams. */
   spawn: (
     convexArgs: string[],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    beforeSpawn?: () => void
   ) => CapturedCommand | Promise<CapturedCommand>
   /** Remove the build. */
   close: () => void
@@ -107,6 +117,7 @@ export type LiveWindowDeps = {
   sha256: (file: string) => string
   /** Private copy of a restore archive, imported in place of the original. */
   stage: (file: string) => { path: string; cleanup: () => void }
+  scanRestore?: typeof inspectRestoreFields
   /**
    * The run lock for the deployment (scripts/lib/live-lock.ts), shared with
    * the read-only tool. Throws NetworkGuardError when another run holds it.
@@ -122,6 +133,7 @@ function defaultDeps(env: EnvLike, signal?: AbortSignal): LiveWindowDeps {
   let build: WindowBuild | null = null
   return {
     facts: () => readLiveWindowFacts(env),
+    now: () => new Date(),
     build: async (decision) => {
       build = await prepareWindowBuild({
         signal,
@@ -135,14 +147,18 @@ function defaultDeps(env: EnvLike, signal?: AbortSignal): LiveWindowDeps {
       })
       return { tree: build.tree }
     },
-    spawn: (convexArgs, signal) => {
+    spawn: (convexArgs, signal, beforeSpawn) => {
       if (!build)
         return { status: null, stdout: '', stderr: '', captureFailed: true }
-      return captureConvex(
-        build.command(convexArgs),
-        convexArgs[0] === 'export',
-        signal
-      )
+      const command = build.command(convexArgs)
+      if (!beforeSpawn)
+        return captureConvex(command, convexArgs[0] === 'export', signal)
+      return operatorAsyncBoundary('LIVE_WINDOW_OPERATION', async () => {
+        await checkOperatorInterrupt(signal)
+        // Import checks its live clock after the final asynchronous boundary.
+        beforeSpawn()
+        return captureOperatorChild(command, { signal })
+      })
     },
     close: () => {
       build?.cleanup()
@@ -156,7 +172,7 @@ function defaultDeps(env: EnvLike, signal?: AbortSignal): LiveWindowDeps {
         now
       )
     },
-    sha256: sha256File,
+    sha256: restoreArchiveDigest,
     stage: stageRestoreCopy,
     lock: (request) => acquireLiveLock({ tool: 'live-window', ...request }),
   }
@@ -208,7 +224,8 @@ async function decide(
   args: string[] | null,
   env: EnvLike,
   deps: LiveWindowDeps,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  stagedDigest?: string
 ): Promise<{
   decision: LiveWindowDecision
   facts: LiveWindowFacts
@@ -219,7 +236,7 @@ async function decide(
   await checkOperatorInterrupt(signal)
   try {
     const decision = evaluateLiveWindow(args, env, facts, {
-      sha256: deps.sha256,
+      sha256: stagedDigest === undefined ? deps.sha256 : () => stagedDigest,
       // The private destination check gives leftover staging precedence over
       // an existing export name. Imports keep their existing file check.
       ...(args?.[0] === 'export' ? { exists: () => false } : {}),
@@ -546,7 +563,7 @@ async function runInBuild(
   }
 
   if (request.operation === 'import') {
-    return runImport(decision, deps, signal)
+    return runImport(args, env, decision, deps, signal)
   }
 
   const convexArgs = request.convexArgs
@@ -648,10 +665,12 @@ function finishCommand(
 
 /**
  * Import a private copy of the approved restore archive, after checking that
- * the copy still has the approved SHA-256. The original can change after the
- * check; the copy cannot.
+ * the copy still has the approved SHA-256. The scan and import use the same
+ * private copy for this run.
  */
 async function runImport(
+  args: string[],
+  env: EnvLike,
   decision: LiveWindowDecision,
   deps: LiveWindowDeps,
   signal?: AbortSignal
@@ -705,14 +724,102 @@ async function runImport(
       return 1
     }
     await checkOperatorInterrupt(signal)
-    const run = await deps.spawn(
-      ['import', '--replace-all', '-y', staged.path],
-      signal
+    let found: Awaited<ReturnType<typeof inspectRestoreFields>>
+    try {
+      found = await (deps.scanRestore ?? inspectRestoreFields)(
+        staged.path,
+        signal
+      )
+    } catch (error) {
+      await checkOperatorInterrupt(signal)
+      if (!(error instanceof NetworkGuardError)) throw error
+      return refuseScannedImport(decision, deps, error)
+    }
+    await checkOperatorInterrupt(signal)
+    const fields = restoreFieldCounts(found, request.restoreCounts ?? {})
+    operatorTerminal.log(JSON.stringify({ restoreFields: fields }))
+    if (
+      !log(
+        deps,
+        {
+          event: 'restore-scan',
+          ...decisionFields(decision),
+          restoreFields: fields,
+        },
+        deps.facts().now
+      )
     )
+      return 1
+    if (fields.some(({ found, approved }) => found !== approved)) {
+      return refuseScannedImport(
+        decision,
+        deps,
+        restoreScanError(
+          'The archive counts differ from the approved field counts.'
+        )
+      )
+    }
+
+    // The validated copy supplies the digest. Read the live approval and
+    // checkout again so the scan cannot spend time beyond their window.
+    const checked = await decide(args, env, deps, signal, copied)
+    if (!checked) return 1
+    const { approval, request: approvedRequest } = checked.decision
+    const original = decision.approval
+    if (
+      approvedRequest?.operation !== 'import' ||
+      approvedRequest.sha256 !== copied ||
+      approval.deployment !== original.deployment ||
+      approval.commit !== original.commit ||
+      approval.start.getTime() !== original.start.getTime() ||
+      approval.end.getTime() !== original.end.getTime() ||
+      restoreFieldCounts(found, approvedRequest.restoreCounts ?? {}).some(
+        ({ found, approved }) => found !== approved
+      )
+    ) {
+      return refuseScannedImport(
+        decision,
+        deps,
+        restoreScanError('The restore approval changed during the scan.')
+      )
+    }
+    await checkOperatorInterrupt(signal)
+    let run: CapturedCommand
+    try {
+      run = await deps.spawn(
+        ['import', '--replace-all', '-y', staged.path],
+        signal,
+        () => {
+          const refusals = approvalTimeRefusals(
+            approval,
+            deps.now?.() ?? deps.facts().now
+          )
+          if (refusals.length) throw operatorError(refusals)
+        }
+      )
+    } catch (error) {
+      await checkOperatorInterrupt(signal)
+      if (!(error instanceof NetworkGuardError)) throw error
+      return refuseScannedImport(decision, deps, error)
+    }
     return finishCommand(decision, deps, run)
   } finally {
     staged.cleanup()
   }
+}
+
+function refuseScannedImport(
+  decision: LiveWindowDecision,
+  deps: LiveWindowDeps,
+  error: NetworkGuardError
+): number {
+  const refusal = reportOperatorRefusal(error)
+  log(
+    deps,
+    { event: 'refused', ...decisionFields(decision), ...refusal },
+    deps.facts().now
+  )
+  return 1
 }
 
 const scriptPath = process.argv[1] ? path.resolve(process.argv[1]) : ''

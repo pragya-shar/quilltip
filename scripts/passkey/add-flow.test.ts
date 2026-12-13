@@ -590,6 +590,7 @@ describe('the outcome of a finish', () => {
     ['CREDENTIAL_IN_USE', false, 'not-added'],
     ['ACCOUNTS_PAUSED', false, 'not-added'],
     ['PASSKEY_NETWORK_FULL', false, 'not-added'],
+    ['WALLET_NOT_VERIFIED', false, 'not-added'],
     ['CHALLENGE_USED', false, 'unknown'],
     ['PASSKEY_FAILED', false, 'unknown'],
     [null, false, 'unknown'],
@@ -607,6 +608,7 @@ describe('the outcome of a finish', () => {
     ['NOT_SIGNED_IN', true, 'unknown'],
     ['PASSKEY_PROOF_NEEDED', true, 'unknown'],
     ['PASSKEY_INVALID', true, 'unknown'],
+    ['WALLET_NOT_VERIFIED', true, 'unknown'],
     ['PASSKEY_FAILED', true, 'unknown'],
     [null, true, 'unknown'],
   ]
@@ -1722,6 +1724,7 @@ describe('codes and words', () => {
     'PASSKEY_BUSY_NETWORK',
     'PASSKEY_NETWORK_FULL',
     'PASSKEY_FAILED',
+    'WALLET_NOT_VERIFIED',
   ]
   const FINISH = [
     'NOT_SIGNED_IN',
@@ -1739,6 +1742,7 @@ describe('codes and words', () => {
     'ACCOUNTS_PAUSED',
     'PASSKEY_NETWORK_FULL',
     'PASSKEY_FAILED',
+    'WALLET_NOT_VERIFIED',
   ]
 
   it('every code the route and the finish can answer has its own line', () => {

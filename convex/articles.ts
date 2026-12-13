@@ -1,4 +1,5 @@
 import { ConvexError, getConvexSize, v } from 'convex/values'
+import { articleProfileCopies } from './lib/profileCopies'
 import { verifiedTipFilter } from './lib/verifiedTips'
 import {
   paginationOptsValidator,
@@ -1003,9 +1004,7 @@ export const createArticle = mutation({
       published: args.published || false,
       publishedAt: args.published ? now : undefined,
       authorId: userId,
-      authorUsername: user.username,
-      authorName: user.name,
-      authorAvatar: user.avatar,
+      ...articleProfileCopies(user.username, user.name, user.avatar),
       tags: args.tags || [],
       searchContent: buildSearchContent(args.title, args.excerpt, {
         tags: args.tags,
@@ -1139,7 +1138,14 @@ export const updateArticle = mutation({
       }
     }
 
-    await ctx.db.patch(args.id, updates)
+    await ctx.db.patch(args.id, {
+      ...updates,
+      ...articleProfileCopies(
+        article.authorUsername,
+        article.authorName,
+        article.authorAvatar
+      ),
+    })
     await syncDeskRow(ctx, args.id)
     if (args.content !== undefined) await scheduleShareReconcile(ctx, args.id)
 
@@ -1267,6 +1273,11 @@ export const publishArticle = mutation({
       (!article.arweaveStatus || article.arweaveStatus === 'failed')
 
     await ctx.db.patch(args.id, {
+      ...articleProfileCopies(
+        article.authorUsername,
+        article.authorName,
+        article.authorAvatar
+      ),
       published: true,
       publishedAt: now,
       content,
@@ -1446,7 +1457,14 @@ export const saveDraft = mutation({
         }
       }
 
-      await ctx.db.patch(args.id, patch)
+      await ctx.db.patch(args.id, {
+        ...patch,
+        ...articleProfileCopies(
+          article.authorUsername,
+          article.authorName,
+          article.authorAvatar
+        ),
+      })
       await syncDeskRow(ctx, args.id)
 
       const after = await ctx.db.get(args.id)
@@ -1479,9 +1497,7 @@ export const saveDraft = mutation({
         writerNotes: args.writerNotes,
         published: false,
         authorId: userId,
-        authorUsername: user.username,
-        authorName: user.name,
-        authorAvatar: user.avatar,
+        ...articleProfileCopies(user.username, user.name, user.avatar),
         tags: args.tags || [],
         searchContent: buildSearchContent(args.title, args.excerpt, {
           tags: args.tags,
@@ -1573,7 +1589,7 @@ export const unpublishArticlesWithPlaceholderTitles = internalMutation({
 // Repair derived discovery data without rewriting the article or uploading it.
 export const refreshArticleDiscovery = internalMutation({
   args: { ids: v.array(v.id('articles')) },
-  returns: v.object({ updated: v.number() }),
+  returns: v.object({ updated: v.number(), skipped: v.number() }),
   handler: async (ctx, args) => {
     if (
       args.ids.length === 0 ||
@@ -1583,13 +1599,19 @@ export const refreshArticleDiscovery = internalMutation({
       throw new Error('Choose 1 to 50 unique articles')
     }
     const articles = await Promise.all(args.ids.map((id) => ctx.db.get(id)))
+    let skipped = 0
     for (const article of articles) {
-      if (!article?.published || !isArticleListingReady(article)) {
-        throw new Error('Only public, readable articles can be indexed')
+      if (!article) throw new Error('Only existing articles can be refreshed')
+      if (!article.published || !isArticleListingReady(article)) {
+        await removeTagLinksForArticle(ctx, article._id)
+        await syncReadingRoomArticle(
+          ctx,
+          article._id,
+          article,
+          'skip-oversized'
+        )
+        continue
       }
-    }
-    for (const article of articles) {
-      if (!article) continue
       await ctx.db.patch(article._id, {
         searchContent: buildSearchContent(article.title, article.excerpt, {
           tags: article.tags,
@@ -1597,9 +1619,17 @@ export const refreshArticleDiscovery = internalMutation({
         }),
       })
       await replaceTagLinksForArticle(ctx, article)
-      await syncReadingRoomArticle(ctx, article._id, article)
+      const result = await syncReadingRoomArticle(
+        ctx,
+        article._id,
+        article,
+        'skip-oversized'
+      )
+      if (result === 'skipped') skipped++
     }
-    return { updated: articles.length }
+    if (skipped > 0)
+      console.info('articles.refreshArticleDiscovery', { skipped })
+    return { updated: articles.length, skipped }
   },
 })
 

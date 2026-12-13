@@ -91,6 +91,8 @@ export type ReadOnlyFunction = {
   calls?: readonly string[]
   /** Why the function writes nothing with these arguments. */
   readOnly: string
+  /** Display reviewed counts without retaining the captured result. */
+  countOnly?: true
 }
 
 /**
@@ -157,6 +159,23 @@ export const LIVE_READ_FUNCTIONS: Readonly<Record<string, ReadOnlyFunction>> = {
     calls: ['internal.unpublishedRows.unpublishedRowPage'],
     readOnly:
       'The action pages through one internal query and returns counts only.',
+  },
+  'userFieldLimits:countUserFieldsOverLimit': {
+    type: 'internalAction',
+    args: {},
+    required: [],
+    calls: ['internal.userFieldLimits.userFieldLimitPage'],
+    countOnly: true,
+    readOnly: 'Pages through an internal query and returns field counts.',
+  },
+  'userFieldLimits:countUserCopiesOverLimit': {
+    type: 'internalAction',
+    args: {},
+    required: [],
+    calls: ['internal.userFieldLimits.userCopyLimitPage'],
+    countOnly: true,
+    readOnly:
+      'Pages through an internal query and returns copied field counts.',
   },
 }
 

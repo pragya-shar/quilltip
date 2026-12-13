@@ -1,4 +1,9 @@
 import { syncReadingRoomEngagement } from './lib/readingRoomIndex'
+import {
+  copyLinkHandle,
+  presentationAvatar,
+  presentationName,
+} from './lib/profileCopies'
 import { v } from 'convex/values'
 import { query, mutation } from './_generated/server'
 import { getAuthUserId } from '@convex-dev/auth/server'
@@ -287,10 +292,10 @@ export const createHighlight = mutation({
       articleId: args.articleId,
       articleTitle: article.title,
       articleSlug: article.slug,
-      articleAuthor: article.authorUsername,
+      articleAuthor: copyLinkHandle(article.authorUsername),
       userId,
-      userName: user.name,
-      userAvatar: user.avatar,
+      userName: presentationName(user.name),
+      userAvatar: presentationAvatar(user.avatar),
       text: args.text,
       startOffset: args.startOffset,
       endOffset: args.endOffset,
@@ -350,7 +355,10 @@ export const updateHighlight = mutation({
     if (args.color !== undefined) updates.color = args.color
     if (args.isPublic !== undefined) updates.isPublic = args.isPublic
 
-    await ctx.db.patch(args.id, updates)
+    await ctx.db.patch(args.id, {
+      ...updates,
+      ...highlightPresentation(highlight),
+    })
     return args.id
   },
 })
@@ -374,6 +382,13 @@ export const deleteHighlight = mutation({
   },
 })
 
+function highlightPresentation(highlight: Doc<'highlights'>) {
+  return {
+    userName: presentationName(highlight.userName),
+    userAvatar: presentationAvatar(highlight.userAvatar),
+  }
+}
+
 // Keep the row (including notes, privacy and color) and never mutate tip records.
 async function setRemoved(
   ctx: MutationCtx,
@@ -392,6 +407,7 @@ async function setRemoved(
     }
   }
   await ctx.db.patch(highlight._id, {
+    ...(removed ? {} : highlightPresentation(highlight)),
     removedAt: removed ? Date.now() : undefined,
     updatedAt: Date.now(),
   })

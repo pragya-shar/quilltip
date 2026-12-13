@@ -1,3 +1,5 @@
+import { articleProfileCopies, isCopyableLinkHandle } from './lib/profileCopies'
+import { isArticleListingReady } from './lib/articleListingReady'
 import { ConvexError, v } from 'convex/values'
 import {
   internalMutation,
@@ -16,6 +18,7 @@ import {
   handleKey,
   isGeneratedHandle,
   isReservedHandle,
+  isStorableHandle,
   normalizeHandle,
 } from '../lib/profile/handleRules'
 import { cleanProfileText, profileNameError } from '../lib/profile/profileRules'
@@ -312,26 +315,62 @@ async function applyHandle(
 
 const HANDLE_SYNC_BATCH = 25
 
-/** Copies the writer's current handle onto their articles, one batch a run. */
+/** Reconciles a writer's article and discovery copies, one batch per run. */
 export const syncAuthorHandle = internalMutation({
   args: {
     userId: v.id('users'),
     cursor: v.union(v.string(), v.null()),
   },
-  returns: v.null(),
+  returns: v.object({ skipped: v.number() }),
   handler: async (ctx, { userId, cursor }) => {
     // Re-read each batch, so a later rename always wins.
     const user = await ctx.db.get(userId)
-    if (!user) return null
+    if (!user) return { skipped: 0 }
     const page = await ctx.db
       .query('articles')
       .withIndex('by_author', (q) => q.eq('authorId', userId))
       .paginate({ numItems: HANDLE_SYNC_BATCH, cursor })
+    const copies = isCopyableLinkHandle(user.username)
+      ? articleProfileCopies(user.username, user.name, user.avatar)
+      : null
+    let skipped = 0
     for (const article of page.page) {
-      if (article.authorUsername === user.username) continue
-      const next = { ...article, authorUsername: user.username }
-      await ctx.db.patch(article._id, { authorUsername: user.username })
-      await syncReadingRoomArticle(ctx, article._id, next)
+      if (!copies) {
+        const result = await syncReadingRoomArticle(
+          ctx,
+          article._id,
+          article,
+          'skip-upsert'
+        )
+        if (result === 'skipped' || article.authorUsername !== user.username)
+          skipped++
+        continue
+      }
+      if (
+        article.authorUsername !== copies.authorUsername ||
+        article.authorName !== copies.authorName ||
+        article.authorAvatar !== copies.authorAvatar
+      ) {
+        await ctx.db.patch(article._id, copies)
+      }
+      const next = { ...article, ...copies }
+      if (!next.published || !isArticleListingReady(next)) {
+        await syncReadingRoomArticle(ctx, article._id, null)
+        continue
+      }
+
+      const discovery = await ctx.db
+        .query('readingRoomArticles')
+        .withIndex('by_article', (q) => q.eq('articleId', article._id))
+        .unique()
+      if (
+        !discovery ||
+        discovery.authorId !== article.authorId ||
+        discovery.authorUsername !== copies.authorUsername ||
+        discovery.authorName !== copies.authorName
+      ) {
+        await syncReadingRoomArticle(ctx, article._id, next)
+      }
     }
     if (!page.isDone) {
       await ctx.scheduler.runAfter(0, internal.handles.syncAuthorHandle, {
@@ -339,7 +378,8 @@ export const syncAuthorHandle = internalMutation({
         cursor: page.continueCursor,
       })
     }
-    return null
+    if (skipped > 0) console.info('handles.syncAuthorHandle', { skipped })
+    return { skipped }
   },
 })
 
@@ -353,14 +393,20 @@ export const backfillUsernameLower = internalMutation({
   returns: v.object({
     total: v.number(),
     toUpdate: v.number(),
+    skipped: v.number(),
     collisions: v.array(v.array(v.string())),
   }),
   handler: async (ctx, { dryRun }) => {
     const users = await ctx.db.query('users').collect()
     const byKey = new Map<string, string[]>()
     let toUpdate = 0
+    let skipped = 0
     for (const user of users) {
       const key = handleKey(user.username)
+      if (!isStorableHandle(key)) {
+        skipped += 1
+        continue
+      }
       byKey.set(key, [...(byKey.get(key) ?? []), user.username])
       if (user.usernameLower === key) continue
       toUpdate += 1
@@ -369,6 +415,7 @@ export const backfillUsernameLower = internalMutation({
     return {
       total: users.length,
       toUpdate,
+      skipped,
       collisions: [...byKey.values()].filter((names) => names.length > 1),
     }
   },

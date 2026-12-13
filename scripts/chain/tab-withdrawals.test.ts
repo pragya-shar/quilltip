@@ -591,6 +591,46 @@ describe('server withdrawals', () => {
     ).toHaveLength(0)
   })
 
+  it('reads wallet_unverified for a missing, unproven, other-network or shared wallet', async () => {
+    const f = await fixture()
+    const verified = {
+      stellarAddress: AUTHOR,
+      stellarAddressVerifiedAt: NOW,
+      stellarAddressVerifiedNetwork: Networks.TESTNET,
+    }
+    const reasonWith = async (patch: Partial<typeof verified>) => {
+      await f.t.run(async (ctx) => {
+        await ctx.db.patch(f.writer.userId, verified)
+        await ctx.db.patch(f.writer.userId, patch)
+      })
+      return (await f.status()).reason
+    }
+    // Another user holds the same address verified: it is nobody's payout.
+    const other = await seedWriter(f.t, AUTHOR, 'other')
+    expect(await reasonWith({})).toBe('wallet_unverified')
+    await f.t.run((ctx) =>
+      ctx.db.patch(other.userId, { stellarAddressVerifiedAt: undefined })
+    )
+    expect(await reasonWith({})).not.toBe('wallet_unverified')
+    // The wallet is read before the chain.
+    vi.stubEnv('TAB_CONTRACT_ID', '')
+    expect(await reasonWith({})).toBe('chain_unavailable')
+    for (const patch of [
+      {
+        stellarAddress: undefined,
+        stellarAddressVerifiedAt: undefined,
+        stellarAddressVerifiedNetwork: undefined,
+      },
+      { stellarAddressVerifiedAt: undefined },
+      { stellarAddressVerifiedNetwork: Networks.PUBLIC },
+    ]) {
+      expect(await reasonWith(patch)).toBe('wallet_unverified')
+    }
+    expect(
+      await f.t.run((ctx) => ctx.db.query('tabWithdrawals').collect())
+    ).toHaveLength(0)
+  })
+
   it('reads off with the same diagnostic for closed, pinned and exhausted allowance', async () => {
     const f = await fixture(0)
     const off = {

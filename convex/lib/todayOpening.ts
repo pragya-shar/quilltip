@@ -467,9 +467,23 @@ export function readAnchor(paragraph: number, sentence = 0): string {
   return `s-${paragraph}-${sentence}`
 }
 
-/** The first sentence of a paragraph, cut at a word near `max` characters. */
+/**
+ * The first sentence of a paragraph, cut at a word near `max` characters.
+ * The sentence ends where the shared sentence rule ends it (`sentencesOf`,
+ * the article view's and the passages'), so a stop after a title ("Mr."),
+ * an initial or a dotted abbreviation does not end a card's line early.
+ */
 export function firstSentence(paragraph: string, max = 180): string {
-  const sentence = paragraph.match(/^.+?[.!?…](?=\s|$)/u)?.[0] ?? paragraph
+  // The rule reads only as far as a card can show. A sentence that runs past
+  // this is longer than `max` and is cut below, whatever follows it.
+  const head = paragraph.slice(0, max * 4)
+  const sentence =
+    sentencesOf(
+      canonicalText({
+        type: 'paragraph',
+        content: [{ type: 'text', text: head }],
+      })
+    )[0]?.text ?? paragraph
   if (sentence.length <= max) return sentence
   const cut = sentence.slice(0, max - 1)
   const space = cut.lastIndexOf(' ')

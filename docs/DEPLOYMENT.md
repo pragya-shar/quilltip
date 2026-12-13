@@ -70,10 +70,11 @@ every balance tip before it is signed.
 
 ## Convex
 
-`bunx convex deploy` targets production by default for a locally configured
-project; a deploy key can instead select production or preview. Inspect
-`bunx convex deploy --help` and the target before running it. It can typecheck,
-regenerate bindings, and push functions, schema, and indexes.
+The Convex CLI selects the project's production deployment by default.
+For the live Convex deployment, follow the
+[guarded backend push procedure](operations/payments-v2-cutover.md#502-backend-push-procedure).
+The live window wrapper checks the approved deployment and the release
+commit before pushing functions, schema and indexes.
 
 The reading-room writer/title index backfills automatically after the Convex
 functions are deployed. The internal `readingRoomIndex:backfill` job checkpoints
@@ -99,11 +100,8 @@ frontend sessions continue to use the legacy search contract. New frontend
 sessions enable bounded search when the backend advertises support.
 
 Convex environment is separate from Vercel/local environment. For an authorized
-production auth-origin change:
-
-```bash
-bunx convex env set SITE_URL https://quilltip.me --prod
-```
+production auth-origin change, set `SITE_URL` to `https://quilltip.me` in the intended
+deployment's Convex dashboard because the window wrapper does not accept it.
 
 Use [setup](SETUP.md) for configuration responsibilities. Verify the frontend
 points to the intended backend; align contract IDs and Stellar networks.
@@ -112,12 +110,21 @@ Article images, uploads, avatars and covers load only from the backend's own
 file storage (`<CONVEX_CLOUD_URL>/api/storage/…`) and the listed hosts in
 `lib/security/imageSources.ts`. The frontend reads that origin from
 `NEXT_PUBLIC_CONVEX_URL`, so the two must name the same deployment origin; a
-custom domain on one side hides every uploaded image. For each release, run
-`bunx convex run articleImageHosts:countImageHosts` against the target backend
-and check that its `storageOrigin` equals the origin of the frontend's
-`NEXT_PUBLIC_CONVEX_URL`. The same report counts, per host, the images readers
-no longer see (`publishedRefused`) and the profile photos shown as initials
-(`avatars`, `refused`).
+custom domain on one side hides every uploaded image. Run the image-host check
+against the release's backend. For a live release, use the
+[approved read setup](operations/chain-runbook.md#read-only-operations-on-the-live-deployment)
+and save the report to a new private file:
+
+```bash
+CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+  QUILLTIP_LIVE_OUTPUT=/absolute/private/release-image-hosts.json \
+  bun scripts/live-read.ts run articleImageHosts:countImageHosts
+```
+
+In the private report, check that `storageOrigin` equals the origin of the
+frontend's `NEXT_PUBLIC_CONVEX_URL`. The report also counts the images readers
+no longer see (`publishedRefused`) per host and the profile photos shown as
+initials (`avatars`, `refused`).
 
 ### Balance tip limits
 

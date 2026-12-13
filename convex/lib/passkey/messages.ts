@@ -33,6 +33,8 @@ export const PASSKEY_MESSAGES = {
   PASSWORD_NOT_ACCEPTED: 'That password is not right, so no passkey was added.',
   RATE_LIMITED: 'Too many tries. Wait a minute.',
   SIGN_IN_AGAIN: 'Sign in again to add a passkey.',
+  WALLET_NOT_VERIFIED:
+    'This account has a linked wallet that is not verified, so a passkey cannot be added.',
 } as const
 
 export type PasskeyCode = keyof typeof PASSKEY_MESSAGES
