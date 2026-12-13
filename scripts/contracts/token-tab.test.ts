@@ -21,7 +21,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Address, Keypair, xdr } from '@stellar/stellar-sdk'
+import { Keypair } from '@stellar/stellar-sdk'
 
 import {
   activeTokens,
@@ -49,6 +49,7 @@ import {
   type DeployNetwork,
   type TxRecord,
 } from './deploy-v2/network'
+import { codeEntryXdr, instanceEntryXdr } from './token-tab/fixtures'
 import {
   MIN_CODE_LEDGERS_LEFT,
   TokenTabPlanError,
@@ -320,38 +321,9 @@ const TESTNET_NET: DeployNetwork = {
   rpcUrl: 'https://rpc.example.test',
   explorer: null,
 }
-/** The contract instance entry a Tab deployment leaves, running `hash`. */
 const instanceXdr = (hash: string, contractId = FIRST_TAB) =>
-  xdr.LedgerEntryData.contractData(
-    new xdr.ContractDataEntry({
-      ext: xdr.ExtensionPoint.fromXDR(Buffer.alloc(4)),
-      contract: new Address(contractId).toScAddress(),
-      key: xdr.ScVal.scvLedgerKeyContractInstance(),
-      durability: (
-        xdr.ContractDataDurability as unknown as {
-          persistent: xdr.ContractDataDurability
-        }
-      ).persistent,
-      val: xdr.ScVal.scvContractInstance(
-        new xdr.ScContractInstance({
-          executable: xdr.ContractExecutable.contractExecutableWasm(
-            Buffer.from(hash, 'hex')
-          ),
-          storage: null,
-        } as never)
-      ),
-    } as never)
-  ).toXDR('base64')
-
-/** The code entry of the Wasm with this hash. The code itself is not read. */
-const codeXdr = (hash: string) =>
-  xdr.LedgerEntryData.contractCode(
-    new xdr.ContractCodeEntry({
-      ext: xdr.ExtensionPoint.fromXDR(Buffer.alloc(4)),
-      hash: Buffer.from(hash, 'hex'),
-      code: Buffer.alloc(1),
-    } as never)
-  ).toXDR('base64')
+  instanceEntryXdr(hash, contractId)
+const codeXdr = codeEntryXdr
 
 /** An RPC that answers from a script; records each method it was asked. */
 function fakeRpc(answers: Record<string, unknown[]>) {
@@ -968,7 +940,7 @@ describe('the command', () => {
         }) as typeof fetch,
       })
       expect(outcome).toBe(
-        `The read-back does not match the plan:\n  code hash: expected "${LIVE}", read "not read: getNetwork: transport"`
+        `The read-back does not match the plan:\n  code hash: expected "${LIVE}", read "unread: getNetwork: transport"`
       )
       expect(saved!.tokens.usdc!.verify.ok).toBe(false)
       expect(JSON.stringify([outcome, lines, saved])).not.toMatch(/MARKER/)
@@ -990,7 +962,7 @@ describe('the command', () => {
         deployed: fail,
         ownCode: live({ contractId: NEW_TAB }),
       })
-      expect(later.outcome).toContain('read "not read: config: cli"')
+      expect(later.outcome).toContain('read "unread: config: cli"')
       const token = await runWith(live(), ['--submit'], {
         rpcUrl,
         tokenRead: fail,
@@ -1201,6 +1173,58 @@ describe('the command', () => {
     }
   })
 
+  it('records an earlier pass as unread at once when the code and the contract are not read', async () => {
+    const unreadable = {
+      tabs: recordedAt(NEW_TAB),
+      ownCode: {
+        ok: false,
+        contractId: NEW_TAB,
+        error: 'getLedgerEntries: http 503',
+      } as LiveTabCode,
+      deployed: () => {
+        throw new Error('request timed out')
+      },
+    }
+    const sent = await runWith(live(), ['--submit'], unreadable)
+    expect(sent.outcome).toBe(
+      `Could not tell whether the balance contract ${NEW_TAB} is deployed: schema_version: cli. Nothing was deployed.`
+    )
+    const unread = {
+      id: NEW_TAB,
+      wasmHash: null,
+      tx: TX,
+      verify: {
+        ok: false,
+        checks: [
+          {
+            name: 'code hash',
+            expected: `"${LIVE}"`,
+            actual: '"unread"',
+            ok: false,
+          },
+        ],
+      },
+    }
+    // Already on disk when the contract is first read.
+    expect(sent.recordAtRead!.tokens.usdc).toMatchObject(unread)
+    expect(sent.saved!.tokens.usdc).toMatchObject(unread)
+    expect(sent.saved!.tokens.usdc!.verify.at).not.toBe(
+      '2026-01-01T00:00:00.000Z'
+    )
+    expect(
+      balanceContractsValue({
+        registry,
+        first: planOf().first,
+        recorded: sent.saved!.tokens,
+      })
+    ).toBe(`xlm:${FIRST_TAB}`)
+    expect(sent.steps.filter(sent.usesKeys)).toEqual([])
+    // A dry run writes nothing, here too.
+    const dry = await runWith(live(), [], unreadable)
+    expect(dry.outcome).toBe(sent.outcome)
+    expect(dry.wrote).toBe(false)
+  })
+
   it('changes no folder or file mode and uses no key for a contract already deployed', async () => {
     for (const ownCode of [
       live({ contractId: NEW_TAB }),
@@ -1336,6 +1360,38 @@ describe('the read-back', () => {
     expect(
       configCheck(plan, Object.fromEntries(Object.entries(config).reverse())).ok
     ).toBe(true)
+  })
+
+  it('keeps a field only when it has the shape the field must have', () => {
+    const actual = (value: unknown) =>
+      JSON.parse(configCheck(plan, value).actual) as unknown
+    for (const [over, kept] of [
+      [{ token: 'other' }, { token: 'unexpected' }],
+      [{ treasury: `${KEYS.treasury}A` }, { treasury: 'unexpected' }],
+      [{ max_balance: 2000000000 }, { max_balance: 'unexpected' }],
+      [{ min_deposit: '10000000 ' }, { min_deposit: 'unexpected' }],
+      [{ min_deposit: '1'.repeat(40) }, { min_deposit: 'unexpected' }],
+      [
+        { acceptor_keys: ['e'.repeat(64), plan.acceptorKeyHex] },
+        { acceptor_keys: ['unexpected', plan.acceptorKeyHex] },
+      ],
+      [{ acceptor_keys: 'other' }, { acceptor_keys: 'unexpected' }],
+      // A wrong value of the right shape is public, and is shown.
+      [{ treasury: KEYS.admin }, { treasury: KEYS.admin }],
+    ] as Array<[object, object]>)
+      expect(actual({ ...config, ...over })).toEqual({ ...config, ...kept })
+    const { token: _token, ...missing } = config
+    for (const value of [
+      { ...config, other: 1 },
+      { ...missing, other: usdc.sac },
+      missing,
+      [],
+      'other',
+      7,
+      null,
+      undefined,
+    ])
+      expect(actual(value)).toBe('unexpected')
   })
 
   it('fails on another token, treasury, limit or acceptor key', () => {

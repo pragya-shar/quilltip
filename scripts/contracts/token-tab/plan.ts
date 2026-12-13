@@ -22,6 +22,16 @@ import {
   type TokenId,
 } from '../../../lib/tokens/registry'
 import type { ContractSet } from '../deploy-v2/config'
+import {
+  amount,
+  exactly,
+  fieldsOf,
+  fit,
+  integer,
+  listOf,
+  publicAddress,
+  type Shape,
+} from '../deploy-v2/replies'
 import type { CheckRecord, DeployState } from '../deploy-v2/state'
 import type { TxRecord } from '../deploy-v2/network'
 
@@ -245,8 +255,13 @@ export function tokenContractChecks(
 ): CheckRecord[] {
   const expectedName = token.issuer ? `${token.code}:${token.issuer}` : 'native'
   return [
-    record(`${token.id}.decimals`, token.decimals, read.decimals),
-    record(`${token.id}.name`, expectedName, read.name),
+    record(
+      `${token.id}.decimals`,
+      token.decimals,
+      integer(0, 255),
+      read.decimals
+    ),
+    record(`${token.id}.name`, expectedName, exactly(expectedName), read.name),
   ]
 }
 
@@ -261,6 +276,13 @@ export function configCheck(plan: TokenTabPlan, config: unknown): CheckRecord {
       token: plan.token.sac,
       treasury: plan.roles.treasury,
     },
+    fieldsOf({
+      acceptor_keys: listOf(exactly(plan.acceptorKeyHex)),
+      max_balance: amount,
+      min_deposit: amount,
+      token: publicAddress,
+      treasury: publicAddress,
+    }),
     config
   )
 }
@@ -277,13 +299,18 @@ function canonical(value: unknown): string {
   return JSON.stringify(value)
 }
 
+/**
+ * One check. `actual` comes from outside: only what fits `shape` is kept, so
+ * a check can be stored and shown.
+ */
 export function record(
   name: string,
   expected: unknown,
+  shape: Shape,
   actual: unknown
 ): CheckRecord {
   const e = canonical(expected)
-  const a = canonical(actual)
+  const a = canonical(fit(shape, actual))
   return { name, expected: e, actual: a, ok: e === a }
 }
 

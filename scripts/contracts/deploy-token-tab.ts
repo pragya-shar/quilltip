@@ -37,8 +37,11 @@
  * - The record is `token-tabs.json` in the set's key directory. Only
  *   `--submit` writes it. It holds public data only, and its code hash is
  *   read from the new contract's own instance. A set has one balance
- *   contract per token: a record that holds another address refuses. A rerun finds a deployed contract by its address and
- *   deploys nothing twice.
+ *   contract per token: a record that holds another address refuses. A rerun
+ *   finds a deployed contract by its address and deploys nothing twice. It
+ *   marks an earlier pass unread before it reads the contract again.
+ * - A value from the RPC server or the CLI is stored or shown only when it
+ *   fits the shape its call must answer with (`deploy-v2/replies.ts`).
  * - It prints the `BALANCE_CONTRACTS` value for the set. It sets nothing on
  *   any deployment and changes no app environment.
  *
@@ -98,6 +101,15 @@ import {
   type CliContext,
   type DeployNetwork,
 } from './deploy-v2/network'
+import {
+  UNREAD,
+  Unread,
+  bool,
+  publicAddress,
+  u32,
+  wasmHash as wasmHashShape,
+  wordsOf,
+} from './deploy-v2/replies'
 import { loadState, type CheckRecord } from './deploy-v2/state'
 import {
   balanceContractsValue,
@@ -310,9 +322,10 @@ type LedgerEntry = { xdr: string; liveUntilLedgerSeq?: unknown }
 
 /** A ledger number from an RPC reply, which can hold any JSON there. */
 function ledgerNumber(field: string, value: unknown): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
+  const ledger = u32(value)
+  if (ledger === undefined)
     throw new ReadError(`${field} in the reply is not a ledger number`)
-  return value
+  return ledger
 }
 
 /** SDK 17 decodes an XDR union to `{ type, value }`. */
@@ -473,7 +486,7 @@ export function isLive(
   let problem: string
   try {
     const version = deps.view(ctx, contractId, source, 'schema_version')
-    if (Number.isSafeInteger(version)) return true
+    if (u32(version) !== undefined) return true
     problem = 'schema_version did not answer with a number'
   } catch (error) {
     if (
@@ -490,7 +503,8 @@ export function isLive(
 
 /**
  * Reads the deployed contract back against the plan. A read that fails is a
- * failed check, so the result is always recorded.
+ * failed check, so the result is always recorded. `record` keeps of each
+ * answer only what fits the shape that read must have.
  */
 function readBack(
   ctx: CliContext,
@@ -503,10 +517,9 @@ function readBack(
     try {
       return deps.view(ctx, contractId, source, fn, args)
     } catch (error) {
-      return `not read: ${failureOf(fn, error)}`
+      return new Unread(failureOf(fn, error))
     }
   }
-  const existingRoles = v('get_existing_roles')
   const holder = {
     pauser: plan.roles.pauser,
     upgrader: plan.roles.upgrader,
@@ -515,15 +528,14 @@ function readBack(
   const roles = CONTRACT_ROLES.tab
   const checks: CheckRecord[] = [
     configCheck(plan, v('config')),
-    record('schema_version', SCHEMA_VERSION, v('schema_version')),
-    record('get_admin', plan.roles.admin, v('get_admin')),
-    record('paused', false, v('paused')),
+    record('schema_version', SCHEMA_VERSION, u32, v('schema_version')),
+    record('get_admin', plan.roles.admin, publicAddress, v('get_admin')),
+    record('paused', false, bool, v('paused')),
     record(
       'get_existing_roles',
       [...roles].map((r) => ROLE_SYMBOLS[r]).sort(),
-      Array.isArray(existingRoles)
-        ? existingRoles.slice().sort()
-        : existingRoles
+      wordsOf(Object.values(ROLE_SYMBOLS)),
+      v('get_existing_roles')
     ),
   ]
   for (const role of roles) {
@@ -531,11 +543,13 @@ function readBack(
       record(
         `role ${role} holder`,
         holder[role],
+        publicAddress,
         v('get_role_member', ['--role', ROLE_SYMBOLS[role], '--index', '0'])
       ),
       record(
         `role ${role} count`,
         1,
+        u32,
         v('get_role_member_count', ['--role', ROLE_SYMBOLS[role]])
       )
     )
@@ -672,6 +686,12 @@ export async function main(
       set: options.set,
       network: net.network,
     })
+    const save = () => {
+      // Makes the folder when only --state-file named the set. No mode of an
+      // existing folder or key file changes here.
+      mkdirSync(setDir, { recursive: true, mode: 0o700 })
+      saveTokenTabs(tabsPath, tabs)
+    }
     // One balance contract per set and token. The address moves with the
     // record's commit, so a recorded one at another address refuses.
     const recorded = tabs.tokens[token!.id]
@@ -679,6 +699,27 @@ export async function main(
       throw new Error(
         `Set ${options.set} already has a ${token!.id} balance contract in token-tabs.json at another address${StrKey.isValidContract(recorded.id) ? ` (${recorded.id})` : ''}, not ${expectedId}. Nothing was deployed.`
       )
+    }
+    // This run has to confirm an earlier pass again. Until it does, the
+    // record says unread, whatever stops the run.
+    if (options.submit && recorded?.verify.ok) {
+      tabs.tokens[token!.id] = {
+        ...recorded,
+        wasmHash: null,
+        verify: {
+          at: new Date().toISOString(),
+          checks: [
+            {
+              name: 'code hash',
+              expected: JSON.stringify(plan.wasmHash),
+              actual: JSON.stringify(UNREAD),
+              ok: false,
+            },
+          ],
+          ok: false,
+        },
+      }
+      save()
     }
     // The code at the address, from its own instance: never assumed to be
     // the code the plan names. A code read is proof the contract is there;
@@ -698,7 +739,9 @@ export async function main(
       deps.restrictKeyFiles(setDir)
       const ctx: CliContext = { net, configDir: setDir, env }
       const deployer = identityName(options.set, 'deployer')
-      const signer = deps.keyAddress(ctx, deployer)
+      const signer = before('keys address', () =>
+        deps.keyAddress(ctx, deployer)
+      )
       if (signer !== source) {
         throw new Error(
           `The identity ${deployer} is ${StrKey.isValidEd25519PublicKey(signer) ? signer : 'not a public address'}, not the recorded deployer ${source}. Nothing was deployed.`
@@ -742,7 +785,8 @@ export async function main(
       record(
         'code hash',
         plan.wasmHash,
-        own.ok ? own.wasmHash : `not read: ${own.error}`
+        wasmHashShape,
+        own.ok ? own.wasmHash : new Unread(own.error)
       ),
     ]
     const wasmHash = own.ok ? own.wasmHash : null
@@ -759,12 +803,7 @@ export async function main(
         verify: { at: new Date().toISOString(), checks, ok },
       }
       // A dry run writes nothing.
-      if (options.submit) {
-        // Makes the folder when only --state-file named the set. No mode of
-        // an existing folder or file changes here.
-        mkdirSync(setDir, { recursive: true, mode: 0o700 })
-        saveTokenTabs(tabsPath, tabs)
-      }
+      if (options.submit) save()
       return ok
     }
     // Other code may not answer the reads below. Its failed check is recorded
