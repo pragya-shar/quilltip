@@ -270,3 +270,42 @@ describe('pending: the writer’s notice', () => {
     expect(await as(w.t, w.writer).query(api.thanks.pending, {})).toBeNull()
   })
 })
+
+describe('a thanks shows only while the tip counts', () => {
+  test('a thanked tip that stops counting reads not thanked, and thanked again when it counts again', async () => {
+    const w = await loopWorld(1)
+    const a = await tip(w, { reader: 0 })
+    const first = await say(w, w.writer, a.receiptId)
+    const answer = (role: 'reader' | 'writer', thanked: boolean) => [
+      {
+        receiptId: a.receiptId,
+        role,
+        thanked,
+        writerName: thanked && role === 'reader' ? 'Tomás Reyes' : null,
+      },
+    ]
+
+    await setStatus(w, a.receiptId, 'REJECTED')
+    expect(await forReceipts(w, w.readers[0]!, [a.receiptId])).toEqual(
+      answer('reader', false)
+    )
+    expect(await forReceipts(w, w.writer, [a.receiptId])).toEqual(
+      answer('writer', false)
+    )
+    expect(await errorCode(say(w, w.writer, a.receiptId))).toBe(
+      'THANKS_NOT_COUNTED'
+    )
+    // The row is kept.
+    expect(await thanksRows(w)).toHaveLength(1)
+
+    await setStatus(w, a.receiptId, 'ACCEPTED')
+    expect(await forReceipts(w, w.readers[0]!, [a.receiptId])).toEqual(
+      answer('reader', true)
+    )
+    expect(await forReceipts(w, w.writer, [a.receiptId])).toEqual(
+      answer('writer', true)
+    )
+    expect(await say(w, w.writer, a.receiptId)).toEqual(first)
+    expect(await thanksRows(w)).toHaveLength(1)
+  })
+})
