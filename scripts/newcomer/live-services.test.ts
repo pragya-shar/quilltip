@@ -1597,6 +1597,63 @@ describe('the signed-in account, on every load', () => {
   })
 })
 
+describe('a closed prompt or an error after the answer was sent', () => {
+  // The flow's answers as the ceremony gives them (scripts/passkey/
+  // after-send.test.ts): an abort or a "not allowed" after the send is
+  // unknown when creating and a lost answer when signing in; only before the
+  // send is it cancelled.
+  const afterSendCreate = {
+    ok: false,
+    failure: { kind: 'unknown' },
+    credentialId: 'cred-1',
+  }
+  const afterSendSignIn = {
+    ok: false,
+    failure: { kind: 'refused', code: 'PASSKEY_FAILED' },
+    credentialId: 'cred-1',
+  }
+  const cancelled = { ok: false, failure: { kind: 'cancelled' } }
+
+  it('creating: after the send the passkey is kept to find its account, never the cancelled note', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const prepared = await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    register.run.mockResolvedValueOnce(afterSendCreate)
+    const made = await live.createPasskey(prepared.create)
+    expect((made.passkey as { result: unknown }).result).toEqual(
+      afterSendCreate
+    )
+    register.run.mockResolvedValueOnce(cancelled)
+    await expect(live.createPasskey(prepared.create)).rejects.toMatchObject({
+      kind: 'cancelled',
+    })
+  })
+
+  it('the bound sign-in: after the send a network failure, with no lost-outcome check; before it, the check', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    live.readySignIn?.('cred-1')
+    const bound = flows.find((f) => f.kind === 'signIn')!
+    bound.run.mockResolvedValueOnce(afterSendSignIn)
+    await expect(
+      live.signInWithPasskey!({ passkey: { lost: 'cred-1' } })
+    ).rejects.toMatchObject({ kind: 'network' })
+    expect(register.checkLost).not.toHaveBeenCalled()
+    bound.run.mockResolvedValueOnce(cancelled)
+    await expect(
+      live.signInWithPasskey!({ passkey: { lost: 'cred-1' } })
+    ).rejects.toMatchObject({ kind: 'cancelled' })
+    expect(register.checkLost).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('the passkey, when its answer is late', () => {
   it('an unknown outcome: no second passkey; the one resend, then the bound sign-in is ready', async () => {
     const m = await load()

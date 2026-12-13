@@ -170,11 +170,13 @@ export const RESEND_MARGIN_MS = 10_000
 export const USE_MARGIN_MS = 30_000
 
 /**
- * True when the server may have acted on the answer: no refusal came back
- * (only a server refusal carries a code).
+ * After the answer was sent: true when the server may have acted on it. Only
+ * a server refusal carries a code; any other rejection, whatever its name
+ * (an abort or a "not allowed" included), may come after the server acted.
+ * "Cancelled" is true only before the send.
  */
 function outcomeUnknown(error: unknown): boolean {
-  return serverCode(error) === null && failureOf(error).kind !== 'cancelled'
+  return serverCode(error) === null
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
@@ -461,6 +463,18 @@ export function createCeremony(
             }
             // A refusal of this answer: no account was made with it.
             keepLost(null)
+          }
+          if (outcomeUnknown(error)) {
+            // Never "cancelled" after the send. Creating or adding: the
+            // outcome is not known. Signing in: told as a lost sign-in
+            // answer, as before (only creating ends `unknown`).
+            const failure: PasskeyFailure =
+              kind !== 'signIn'
+                ? { kind: 'unknown' }
+                : typeof navigator !== 'undefined' && navigator.onLine === false
+                  ? { kind: 'offline' }
+                  : { kind: 'refused', code: 'PASSKEY_FAILED' }
+            return withId({ ok: false, failure }, a)
           }
           return withId({ ok: false, failure: failureOf(error) }, a)
         }

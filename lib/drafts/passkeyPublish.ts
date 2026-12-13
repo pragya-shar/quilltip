@@ -18,7 +18,7 @@ export const PASSKEY_PUBLISH_WORDS = {
   emailNoTips: 'With email, your article publishes without tips for now.',
   fine: 'A passkey is your face, fingerprint or screen lock. No password.',
   cancelled:
-    'No passkey was made. Nothing was published. Your draft is still here.',
+    'No account was made. Nothing was published. Your draft is still here.',
   unsupported:
     'This browser cannot make a passkey, so nothing was published. You can create an account with email.',
   offline: 'You are offline, so nothing was published. Your draft is here.',
