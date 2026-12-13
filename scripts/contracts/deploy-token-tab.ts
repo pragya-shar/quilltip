@@ -141,11 +141,16 @@ export function parseArgs(argv: string[]): TokenTabOptions {
     }
     if (!arg.startsWith('--'))
       throw new Error(`Unexpected argument ${arg}\n${USAGE}`)
-    const [name, inline] = arg.slice(2).split('=', 2)
+    const at = arg.indexOf('=')
+    const name = arg.slice(2, at === -1 ? undefined : at)
+    const inline = at === -1 ? undefined : arg.slice(at + 1)
+    // Never cut a value short: one with a second `=` is refused whole.
+    if (inline?.includes('='))
+      throw new Error(`--${name} has more than one value\n${USAGE}`)
     const value = inline ?? argv[++i]
     if (value === undefined || value.startsWith('--'))
       throw new Error(`--${name} needs a value\n${USAGE}`)
-    values.set(name!, value)
+    values.set(name, value)
   }
   const set = values.get('set')
   if (!set || !(SETS as readonly string[]).includes(set))

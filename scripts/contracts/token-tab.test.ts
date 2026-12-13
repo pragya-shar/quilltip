@@ -1123,6 +1123,38 @@ describe('arguments', () => {
     }
   })
 
+  it('refuses a value with a suffix whole, in both forms', () => {
+    const good: Record<string, string> = {
+      set: 'v3',
+      token: 'usdc',
+      'live-tab': FIRST_TAB,
+      'wasm-hash': LIVE,
+      'keys-dir': '/k',
+      'state-file': '/s',
+    }
+    const argv = (over: Record<string, string>) =>
+      Object.entries({ ...good, ...over }).map(([k, v]) => `--${k}=${v}`)
+    expect(parseArgs(argv({})).wasmHash).toBe(LIVE)
+    for (const name of Object.keys(good)) {
+      for (const suffix of ['=junk', '=']) {
+        expect(
+          () => parseArgs(argv({ [name]: `${good[name]}${suffix}` })),
+          `${name}${suffix}`
+        ).toThrow(`--${name} has more than one value\n`)
+      }
+    }
+    for (const name of ['set', 'token', 'live-tab', 'wasm-hash']) {
+      for (const suffix of ['=junk', ' junk', '\n']) {
+        const rest = argv({}).filter((arg) => !arg.startsWith(`--${name}=`))
+        expect(
+          () => parseArgs([...rest, `--${name}`, `${good[name]}${suffix}`]),
+          `${name} ${JSON.stringify(suffix)}`
+        ).toThrow(/Usage/)
+      }
+    }
+    expect(() => parseArgs([...argv({}), '--submit=yes'])).toThrow(/Usage/)
+  })
+
   it('refuses without a well-formed --live-tab, and names the flag', () => {
     const rest = ['--set', 'v3', '--token', 'usdc', '--keys-dir', '/k']
     expect(() => parseArgs([...rest, '--wasm-hash', LIVE])).toThrow(
