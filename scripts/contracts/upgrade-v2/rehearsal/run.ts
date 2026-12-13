@@ -1,7 +1,7 @@
 /**
  * Runs the rehearsal of the collectible upgrade on a local network of its own.
  *
- *   bun scripts/integration/nft-upgrade-run.ts --wasm-dir <dir> \
+ *   bun scripts/contracts/upgrade-v2/rehearsal/run.ts --wasm-dir <dir> \
  *     [--name <container>] [--port <port>] [--out <dir>]
  *
  * --wasm-dir  directory with quilltip_core.wasm and quilltip_article_nft.wasm
@@ -22,14 +22,14 @@ import { connect } from 'net'
 import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 
-const repoRoot = resolve(__dirname, '../..')
+const repoRoot = resolve(__dirname, '../../../..')
 const LIMITS =
   '/opt/stellar-default/local/core/etc/config-settings/p30/testnet.json'
 
 /** The pinned image of the local-network suite. */
 function quickstartImage(): string {
   const found = /'(docker\.io\/stellar\/quickstart@sha256:[0-9a-f]{64})'/.exec(
-    readFileSync(join(__dirname, 'run.ts'), 'utf8')
+    readFileSync(join(repoRoot, 'scripts/integration/run.ts'), 'utf8')
   )
   if (!found) throw new Error('run.ts names no pinned Quickstart image')
   return found[1]!
@@ -128,7 +128,7 @@ async function main(argv: string[]): Promise<number> {
         'vitest',
         'run',
         '--config',
-        'scripts/integration/nft-upgrade.config.mts',
+        'scripts/contracts/upgrade-v2/rehearsal/rehearsal.config.mts',
       ],
       {
         stdio: 'inherit',

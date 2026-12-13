@@ -231,7 +231,7 @@ completed withdrawals stay covered by the contract unit tests.
 
 ### Archived entries and the NFT upgrade
 
-`scripts/integration/nft-upgrade-run.ts` starts another network, on which a new
+`scripts/contracts/upgrade-v2/rehearsal/run.ts` starts another network, on which a new
 persistent entry is archived after 120 ledgers and evicted soon after. On it
 the suite takes the NFT from the code deployed on testnet to the built code
 with `scripts/contracts/upgrade-v2`, back, and forward again. It shows that a

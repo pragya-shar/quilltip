@@ -6,7 +6,7 @@
  * Archival is real here. The network archives a new persistent entry after 120
  * ledgers, so the role entries of the deployed contract are archived and
  * evicted before the upgrade, as they are on a contract nobody has changed for
- * a week. `nft-upgrade-run.ts` starts such a network; the suite refuses any
+ * a week. `run.ts` starts such a network; the suite refuses any
  * other. Its `nft-upgrade.json` holds every fee and restore set.
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
@@ -25,23 +25,17 @@ import {
 } from '@stellar/stellar-sdk'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { Client as CoreClient } from '../../lib/stellar/v2/bindings/core'
-import { Client as NftClient } from '../../lib/stellar/v2/bindings/nft'
-import { resolveDeployNetwork } from '../contracts/deploy-v2/network'
-import { archivalSettings } from '../contracts/ops-v2/ledger'
-import {
-  Chain,
-  codeKey,
-  roleEntryName,
-  roleKeys,
-  sha256,
-} from '../contracts/upgrade-v2/chain'
+import { Client as CoreClient } from '../../../../lib/stellar/v2/bindings/core'
+import { Client as NftClient } from '../../../../lib/stellar/v2/bindings/nft'
+import { resolveDeployNetwork } from '../../deploy-v2/network'
+import { archivalSettings } from '../../ops-v2/ledger'
+import { Chain, codeKey, roleEntryName, roleKeys, sha256 } from '../chain'
 import {
   STEPS,
   type Expectation,
   type QuietStatement,
   type StepName,
-} from '../contracts/upgrade-v2/expect'
+} from '../expect'
 import {
   OPERATION,
   realDeps,
@@ -49,9 +43,9 @@ import {
   runStep,
   type Deps,
   type RunOptions,
-} from '../contracts/upgrade-v2/run'
-import { EXTENDED } from '../contracts/upgrade-v2/steps'
-import { Harness, XLM, localEnv } from './harness'
+} from '../run'
+import { EXTENDED } from '../steps'
+import { Harness, XLM, localEnv } from '../../../integration/harness'
 
 const wasmDir = process.env.QUILLTIP_WASM_DIR ?? ''
 const out = process.env.QUILLTIP_INTEGRATION_OUT ?? ''
@@ -59,7 +53,7 @@ const THRESHOLD = BigInt(5) * XLM
 const BASE_URI = 'http://localhost:3103/api/nft/'
 const OLD_WASM = fileURLToPath(
   new URL(
-    '../../contracts/article-nft/testdata/nft_v3_8dd9df14.wasm',
+    '../../../../contracts/article-nft/testdata/nft_v3_8dd9df14.wasm',
     import.meta.url
   )
 )

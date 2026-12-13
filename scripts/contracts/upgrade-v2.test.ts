@@ -1,6 +1,6 @@
 /**
  * The in-place upgrade tool of the collectible contract, on a ledger in
- * memory. `scripts/integration/nft-upgrade.test.ts` runs the same steps on a
+ * memory. `upgrade-v2/rehearsal/rehearsal.test.ts` runs the same steps on a
  * local network.
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
