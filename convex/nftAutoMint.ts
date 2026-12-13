@@ -11,6 +11,7 @@
 import { Keypair, StrKey, rpc } from '@stellar/stellar-sdk'
 import { ConvexError } from 'convex/values'
 import { internal } from './_generated/api'
+import type { Id } from './_generated/dataModel'
 import { internalAction, type ActionCtx } from './_generated/server'
 import { CHECK_RUN_MS, autoMintConfig } from './lib/chain/mintPolicy'
 import { mintWorker } from './lib/chain/mintWorker'
@@ -50,18 +51,22 @@ export function settlementAccount(env: EnvLike = process.env): string | null {
 }
 
 /**
- * Runs the checks asked for until none is left or the time is up. Returns how
- * many ran. A check that throws is passed over, and the next one runs.
+ * Runs the checks asked for, each job once, until none is left or the time is
+ * up. Returns how many ran. A check that throws is passed over, and the next
+ * one runs.
  */
 async function runChecks(ctx: ActionCtx, holder: string): Promise<number> {
   const store = internal.nftAutoMintStore
   const deadline = Date.now() + CHECK_RUN_MS
+  const seen = new Set<Id<'nftAutoMints'>>()
   let checked = 0
   for (;;) {
-    const due = await ctx.runQuery(store.dueChecks, {})
+    const listed = await ctx.runQuery(store.dueChecks, {})
+    const due = listed.filter((jobId) => !seen.has(jobId))
     if (due.length === 0) return checked
     for (const jobId of due) {
       if (Date.now() >= deadline) return checked
+      seen.add(jobId)
       let mayGoOn: boolean
       try {
         mayGoOn = await ctx.runMutation(store.check, { holder, jobId })

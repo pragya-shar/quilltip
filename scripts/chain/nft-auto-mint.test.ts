@@ -394,8 +394,8 @@ function chain(w: World, initial: { core?: bigint } = {}) {
     oldestLedger: LEDGER - 1_000,
     closeTime: NOW / 1000,
     minted: new Set<string>(),
-    /** Whether RPC names the close time of its newest ledger. */
-    namesCloseTime: true,
+    /** RPC methods whose answer does not name a close time. */
+    noCloseTime: [] as string[],
     onSimulate: undefined as (() => Promise<unknown>) | undefined,
     onLedger: undefined as (() => void) | undefined,
   }
@@ -471,7 +471,7 @@ function chain(w: World, initial: { core?: bigint } = {}) {
         const result: Record<string, unknown> = {
           ...answer(method, params?.hash ?? ''),
         }
-        if (!state.namesCloseTime) {
+        if (state.noCloseTime.includes(method)) {
           delete result.closeTime
           delete result.latestLedgerCloseTime
         }
@@ -575,6 +575,26 @@ function chain(w: World, initial: { core?: bigint } = {}) {
       return sent
     },
   }
+}
+
+/** Acts in the next run, between the authorization of a send and the send. */
+async function onceAuthorized(act: () => unknown) {
+  const actual = await vi.importActual<{ mintWorker: typeof mintWorker }>(
+    '../../convex/lib/chain/mintWorker'
+  )
+  vi.mocked(mintWorker).mockImplementationOnce((deps) =>
+    actual.mintWorker({
+      ...deps,
+      advance: async (jobId, change) => {
+        const job = await deps.advance(jobId, change)
+        if (change.kind === 'authorize') {
+          expect(job).toMatchObject({ dispatched: true })
+          await act()
+        }
+        return job
+      },
+    })
+  )
 }
 
 /** Ingests `article_nft_minted`. Without `tabTotal` it has the old shape. */
@@ -1238,6 +1258,17 @@ describe('one mint for one article', () => {
     expect(c.signatures()).toBe(1)
   })
 
+  it('sends nothing when its lease lapses after the send was authorized', async () => {
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    await w.receipts(THRESHOLD)
+    await onceAuthorized(() => c.pass(past(MINTER_LEASE_TTL_MS)))
+    await w.run()
+    expect(await w.job()).toMatchObject({ state: 'prepared', dispatched: true })
+    expect(c.sends).toEqual([])
+  })
+
   it('leaves the mint to the run that took the lapsed lease', async () => {
     const w = await world()
     await w.article()
@@ -1422,6 +1453,26 @@ describe('a run that stops after the send', () => {
     expect(await w.job()).toMatchObject({ state: 'prepared', attempts: 2 })
   })
 
+  it('checks the article right after the wait, however many others are counting', async () => {
+    const w = await world()
+    for (let i = 0; i < 2 * SLOW_CHECKS; i++) {
+      const articleKey = (i + 16).toString(16).repeat(32)
+      await w.article(articleKey)
+      await w.receipts(ONE, { articleKey, updatedAt: NOW - DAY })
+    }
+    await w.article()
+    const c = chain(w)
+    await w.receipts(THRESHOLD)
+    await w.run()
+    c.land('FAILED')
+    c.pass(MINUTE)
+    await w.run()
+    expect(await w.job()).toMatchObject({ state: 'counting', attempts: 1 })
+    c.pass(past(MINT_RETRY_MS))
+    await w.run()
+    expect(await w.job()).toMatchObject({ state: 'prepared', attempts: 2 })
+  })
+
   it('signs nothing after a failed transaction when the article is unpublished during the wait', async () => {
     const { w, c } = await sent()
     c.land('FAILED')
@@ -1580,22 +1631,7 @@ describe('the switch', () => {
     await w.article()
     const c = chain(w)
     await w.receipts(THRESHOLD)
-    const actual = await vi.importActual<{ mintWorker: typeof mintWorker }>(
-      '../../convex/lib/chain/mintWorker'
-    )
-    vi.mocked(mintWorker).mockImplementationOnce((deps) =>
-      actual.mintWorker({
-        ...deps,
-        advance: async (jobId, change) => {
-          const job = await deps.advance(jobId, change)
-          if (change.kind === 'authorize') {
-            expect(job).toMatchObject({ dispatched: true })
-            vi.stubEnv('NFT_AUTO_MINT_ENABLED', '')
-          }
-          return job
-        },
-      })
-    )
+    await onceAuthorized(() => vi.stubEnv('NFT_AUTO_MINT_ENABLED', ''))
     await w.run()
     expect(await w.job()).toMatchObject({ state: 'prepared', dispatched: true })
     expect(c.sends).toEqual([])
@@ -1932,13 +1968,13 @@ describe('the ledger clock', () => {
     const w = await world()
     await w.article()
     const c = chain(w)
-    c.state.namesCloseTime = false
+    c.state.noCloseTime = ['getLatestLedger']
     await w.receipts(THRESHOLD)
     expect(await w.run()).toMatchObject({ mint: 'waiting' })
     expect(c.calls).toHaveLength(1)
     expect(c.signatures()).toBe(0)
     expect(await w.job()).toMatchObject({ state: 'queued', attempts: 0 })
-    c.state.namesCloseTime = true
+    c.state.noCloseTime = []
     await w.run()
     expect(c.sends).toHaveLength(1)
   })
@@ -1953,21 +1989,27 @@ describe('the ledger clock', () => {
     expect(c.signatures()).toBe(0)
   })
 
-  it('does nothing with a stored envelope while RPC does not name the close time', async () => {
-    const w = await world()
-    await w.article()
-    const c = chain(w)
-    await w.receipts(THRESHOLD)
-    await w.run()
-    const before = await w.job()
-    c.state.namesCloseTime = false
-    for (const ms of [10_000, 2 * MINUTE]) {
-      c.pass(ms)
-      expect(await w.run()).toMatchObject({ mint: 'waiting' })
+  it.each([
+    ['any answer', ['getTransaction', 'getLatestLedger']],
+    ['the answer to the lookup', ['getTransaction']],
+  ])(
+    'does nothing with a stored envelope while %s names no close time',
+    async (_name, methods) => {
+      const w = await world()
+      await w.article()
+      const c = chain(w)
+      await w.receipts(THRESHOLD)
+      await w.run()
+      const before = await w.job()
+      c.state.noCloseTime = methods
+      for (const ms of [10_000, 2 * MINUTE]) {
+        c.pass(ms)
+        expect(await w.run()).toMatchObject({ mint: 'waiting' })
+      }
+      expect(await w.job()).toEqual(before)
+      expect(c.sends).toHaveLength(1)
     }
-    expect(await w.job()).toEqual(before)
-    expect(c.sends).toHaveLength(1)
-  })
+  )
 })
 
 describe('the minter key', () => {
