@@ -387,7 +387,11 @@ describe('a run with a second contract listed', () => {
       chain.oldest + FOLLOW_FIRST_MARGIN_LEDGERS
     )
     expect((await state(t)).usdc).toMatchObject([
-      { lastLedger: 0, statusReason: 'first_read' },
+      {
+        lastLedger: 0,
+        status: 'BEHIND_RETENTION',
+        statusReason: 'first_read',
+      },
     ])
     expect((await state(t)).accounts).toEqual([['usdc', XLM.toString()]])
     await poll(t)

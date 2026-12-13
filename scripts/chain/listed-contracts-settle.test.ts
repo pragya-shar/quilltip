@@ -105,6 +105,27 @@ describe('the pairs a cycle selects', () => {
     }
   )
 
+  it.each([
+    // The pair wanted is the first of its own contract in one source, and
+    // behind more of its own than a source reads in the other.
+    ['longest unsettled', { ageMs: 900_000 }, { settleBy: LEDGER + 9 }],
+    ['next to end', { settleBy: LEDGER + 9 }, { ageMs: 900_000 }],
+  ])(
+    'include the pair that is %s, behind more such pairs of the other contract',
+    async (_which, wantedBy, crowdedBy) => {
+      const t = await deployment()
+      const others = await addPair(t, USDC_TAB, {
+        settleBy: LEDGER + 1,
+        ageMs: 10_000_000,
+      })
+      await copies(t, others, SELECTION_SCAN)
+      const own = await addPair(t, TAB, crowdedBy)
+      await copies(t, own, SELECTION_SCAN)
+      const wanted = await addPair(t, TAB, wantedBy)
+      expect(ids(await select(t))).toContain(wanted.voucherId)
+    }
+  )
+
   it('include a closing account behind a hundred closing accounts of the other contract', async () => {
     const t = await deployment()
     const closing = { account: { status: 'CLOSING' as const } }
@@ -771,9 +792,13 @@ describe('an open settlement', () => {
     await addPair(t, USDC_TAB)
     const account = new FakeAccount()
     account.throws.add('xlm send')
-    await expect(runSettlementCycle(runDeps(t, account))).rejects.toThrow()
+    const deps = runDeps(t, account)
+    await expect(runSettlementCycle(deps)).rejects.toThrow()
     expect(await settlementsOf(t)).toHaveLength(1)
-    expect(account.steps()).not.toContain('usdc prepare 1')
+    expect(account.steps().at(-1)).toBe('usdc health')
+    expect(deps.logs).toEqual([
+      { code: 'TAB_SETTLER_RUN_FAILED', message: 'xlm send failed' },
+    ])
   })
 
   it('for a withdrawal keeps USDC waiting', async () => {
