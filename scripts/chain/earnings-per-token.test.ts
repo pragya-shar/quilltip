@@ -174,7 +174,7 @@ const earningsOf = async (t: T, s: Seeded) => (await earnings(t, s.authorId))!
 
 /**
  * The cents of each token, read from the row; checks that the totals are
- * their sums, and that available cents are what the writer's screen says.
+ * their sums.
  */
 function split(row: Doc<'authorEarnings'>) {
   const collected = collectedCentsOf(row)
