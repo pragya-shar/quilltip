@@ -67,6 +67,15 @@ export class Harness {
   readonly nativeSac = Asset.native().contractId(LOCAL_PASSPHRASE)
 
   /**
+   * The guarded LOCAL environment, pinned to the RPC this harness checked.
+   * A suite that later stubs `STELLAR_RPC_URL` (convex-test does) must not
+   * move the CLI to another local network.
+   */
+  cliEnv(): Record<string, string | undefined> {
+    return { ...localEnv(), STELLAR_RPC_URL: this.net.rpcUrl }
+  }
+
+  /**
    * Confirms that the RPC serves the local standalone network. The guard only
    * checks the URL; a process on localhost could serve another network.
    */
@@ -109,7 +118,7 @@ export class Harness {
 
   /** Runs the Stellar CLI through the guarded wrapper and returns stdout. */
   cli(operation: string, args: string[]): string {
-    const r = runStellarCli(operation, args, { env: localEnv() })
+    const r = runStellarCli(operation, args, { env: this.cliEnv() })
     if (r.status !== 0) {
       throw new Error(
         `stellar ${args.slice(0, 2).join(' ')} failed (${r.status}):\n${r.stderr}${r.stdout}`
@@ -131,7 +140,7 @@ export class Harness {
         '--source-account',
         source.secret(),
       ],
-      { env: localEnv() }
+      { env: this.cliEnv() }
     )
     if (
       r.status !== 0 &&
