@@ -855,6 +855,15 @@
     color: var(--qt-ink);
     user-select: text;
   }
+  /* Two lines kept for the collectible, whichever words are in them: an
+     answer that arrives never moves the sheet. */
+  .qt-write-details__collectible {
+    min-block-size: 2lh;
+  }
+  .qt-write-details__figure {
+    color: var(--qt-ink);
+    font-variant-numeric: tabular-nums;
+  }
 
   .qt-write-card {
     display: grid;
