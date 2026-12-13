@@ -645,6 +645,8 @@ test.describe('Follow on the receipt', () => {
 
   for (const state of ['own', 'unread', 'silent']) {
     test(`not offered when the answer is ${state}`, async ({ page }) => {
+      // The same receipt offers it when the answer is there.
+      await expect(follow(await receipt(page))).toBeVisible()
       const sheet = await receipt(page, `&follow=${state}`)
       await expect(
         sheet.getByRole('button', { name: 'Keep reading' })
