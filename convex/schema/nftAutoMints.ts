@@ -1,7 +1,7 @@
 /**
  * The automatic collectible (docs/architecture/v2/06-app-integration.md,
- * section 6.3): one job row per article and chain epoch, and the positions of
- * the two read-only feeds that find articles to check.
+ * section 6.3): one job row per article and chain epoch, and one row per chain
+ * epoch with what a run leaves for the next one.
  *
  * Writers: `convex/nftAutoMintStore.ts`, and the indexed mint event through
  * `convex/lib/chain/mintJobs.ts`. Amounts are decimal strings of base units
@@ -83,8 +83,25 @@ export const nftAutoMintChange = v.union(
 )
 export type NftAutoMintChange = Infer<typeof nftAutoMintChange>
 
+/**
+ * A settings problem that stops every article. `minter_is_settler`: the minter
+ * is the settlement account. `token_mismatch`: the balance contract and the
+ * threshold count different tokens.
+ */
+export const nftAutoMintProblem = v.union(
+  v.literal('minter_is_settler'),
+  v.literal('token_mismatch')
+)
+export type NftAutoMintProblem = Infer<typeof nftAutoMintProblem>
+
 /** A feed position: the indexed value and the row's `_creationTime`. */
 const feedMark = v.object({ at: v.number(), tie: v.number() })
+/**
+ * A feed reads its rows twice. `head`: the newest row read. `sweep`: the
+ * second read, `FEED_SWEEP_DELAY_MS` behind the clock, which finds a row that
+ * was committed behind `head`. Neither one moves back.
+ */
+const feedMarks = v.object({ head: feedMark, sweep: feedMark })
 
 export const nftAutoMintTables = {
   nftAutoMints: defineTable({
@@ -136,20 +153,15 @@ export const nftAutoMintTables = {
     .index('by_check_due', ['network', 'chainEpoch', 'checkDue', 'checkedAt'])
     .index('by_source_open', ['network', 'source', 'sequenceOpen']),
 
-  nftAutoMintFeeds: defineTable({
+  nftAutoMintRuns: defineTable({
     network: v.literal('TESTNET'),
     chainEpoch: v.string(),
-    /** `tab`: settled receipts by `updatedAt`. `core`: `tipped` events by ledger. */
-    feed: v.union(v.literal('tab'), v.literal('core')),
-    /** The newest row read so far. */
-    position: feedMark,
-    /** Set after a full page: the next run continues here, with no overlap. */
-    resume: v.optional(feedMark),
-    /**
-     * `tab` only: count only balance tips settled at or after this time
-     * (ms). Unset counts every settled tip.
-     */
-    countFrom: v.optional(v.number()),
+    /** Settled receipts, by `updatedAt`. */
+    tab: feedMarks,
+    /** Stored `tipped` events, by ledger. */
+    core: feedMarks,
+    /** The problem last logged: one line when it changes, not on each run. */
+    problem: v.optional(nftAutoMintProblem),
     updatedAt: v.number(),
-  }).index('by_feed', ['network', 'chainEpoch', 'feed']),
+  }).index('by_chain', ['network', 'chainEpoch']),
 }

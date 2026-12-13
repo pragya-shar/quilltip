@@ -19,7 +19,7 @@ const V2_TABLES = [
   'tabVouchers',
   'tabSettlements',
   'nftAutoMints',
-  'nftAutoMintFeeds',
+  'nftAutoMintRuns',
 ] as const
 
 /**

@@ -3,19 +3,20 @@
  * The automatic collectible (docs/architecture/v2/06-app-integration.md,
  * section 6.3): the cron's run, and the minter key.
  *
- * Order of checks: the testnet guard, `NFT_AUTO_MINT_ENABLED=true` and the
- * contract IDs (`autoMintConfig`), and only then is `NFT_MINTER_SECRET` read.
- * With the switch absent the run returns before any lease, read, write or
- * RPC call.
+ * Order of checks: `NFT_AUTO_MINT_ENABLED` is exactly `true`, then the testnet
+ * guard and the contract IDs (`autoMintConfig`), and only then are
+ * `NFT_MINTER_SECRET` and `TAB_SETTLER_SECRET` read. With the switch absent the
+ * run returns before any other setting, lease, read, write or RPC call.
  */
 import { Keypair, StrKey, rpc } from '@stellar/stellar-sdk'
 import { ConvexError } from 'convex/values'
 import { internal } from './_generated/api'
-import { internalAction } from './_generated/server'
-import { CHECK_RUN_MS, autoMintConfig, mintAlert } from './lib/chain/mintPolicy'
+import { internalAction, type ActionCtx } from './_generated/server'
+import { CHECK_RUN_MS, autoMintConfig } from './lib/chain/mintPolicy'
 import { mintWorker } from './lib/chain/mintWorker'
 import { createBackendRpcClient } from './lib/chain/rpc'
 import { localKeySubmitter } from './lib/chain/settlementSubmitter'
+import { settlerAddressOf } from './lib/chain/tabReadiness'
 
 type EnvLike = Record<string, string | undefined>
 
@@ -29,6 +30,48 @@ export function minterKeypair(env: EnvLike = process.env): Keypair {
     })
   }
   return Keypair.fromSecret(secret)
+}
+
+/**
+ * The address of the account this deployment settles tips with, or null when it
+ * has none. It is derived in memory, because no setting holds the address. A
+ * value that is no Stellar secret stops the run: it cannot be compared.
+ */
+export function settlementAccount(env: EnvLike = process.env): string | null {
+  const settler = settlerAddressOf(env.TAB_SETTLER_SECRET)
+  if (settler.status === 'malformed') {
+    throw new ConvexError({
+      code: 'NFT_MINTER_UNAVAILABLE',
+      message:
+        'TAB_SETTLER_SECRET is not a valid Stellar secret, so the minter cannot be compared with the settler.',
+    })
+  }
+  return settler.status === 'ok' ? settler.value : null
+}
+
+/**
+ * Runs the checks asked for until none is left or the time is up. Returns how
+ * many ran. A check that throws is passed over, and the next one runs.
+ */
+async function runChecks(ctx: ActionCtx, holder: string): Promise<number> {
+  const store = internal.nftAutoMintStore
+  const deadline = Date.now() + CHECK_RUN_MS
+  let checked = 0
+  for (;;) {
+    const due = await ctx.runQuery(store.dueChecks, {})
+    if (due.length === 0) return checked
+    for (const jobId of due) {
+      if (Date.now() >= deadline) return checked
+      let mayGoOn: boolean
+      try {
+        mayGoOn = await ctx.runMutation(store.check, { holder, jobId })
+        if (mayGoOn) checked++
+      } catch {
+        mayGoOn = await ctx.runMutation(store.passOver, { holder, jobId })
+      }
+      if (!mayGoOn) return checked
+    }
+  }
 }
 
 type RunResult =
@@ -52,11 +95,12 @@ export const run = internalAction({
     const store = internal.nftAutoMintStore
 
     const holder = `minter-${Date.now()}-${Math.random().toString(36).slice(2)}`
-    const begun = await ctx.runMutation(store.begin, { holder, source })
-    if (begun !== 'acquired') {
-      if (begun === 'minter_is_settler') mintAlert('NFT_MINTER_IS_SETTLER', {})
-      return { status: 'skipped', reason: begun }
-    }
+    const begun = await ctx.runMutation(store.begin, {
+      holder,
+      source,
+      settlementAccount: settlementAccount(),
+    })
+    if (begun !== 'acquired') return { status: 'skipped', reason: begun }
     try {
       const rpcClient = createBackendRpcClient()
       const server = new rpc.Server(chain.rpcUrl)
@@ -81,24 +125,12 @@ export const run = internalAction({
               // The arguments hold a signed envelope: keep them out of logs.
               throw new Error('Automatic collectible update failed')
             }),
+        mayContinue: () => ctx.runMutation(store.mayContinue, { holder }),
       })
 
       await worker.recover()
       const feed = await ctx.runMutation(store.feed, { holder })
-      if (feed === 'token_mismatch') {
-        mintAlert('NFT_AUTO_MINT_TOKEN_MISMATCH', {
-          tabContractId: chain.tabContractId,
-          nftContractId: chain.nftContractId,
-        })
-      }
-      const deadline = Date.now() + CHECK_RUN_MS
-      let checked = 0
-      let more = feed === 'read'
-      while (more && Date.now() < deadline) {
-        const result = await ctx.runMutation(store.check, { holder })
-        checked += result.checked
-        more = result.more
-      }
+      const checked = feed === 'read' ? await runChecks(ctx, holder) : 0
       return { status: 'ran', feed, checked, mint: await worker.dispatch() }
     } finally {
       await ctx.runMutation(store.end, { holder })

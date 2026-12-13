@@ -5,7 +5,8 @@
  * the writer's desk reads.
  *
  * Nothing here writes a tip, settlement or withdrawal row. Every write needs
- * the switch and, after `begin`, the `minter` lease.
+ * the switch and, after `begin`, the `minter` lease. `end` needs neither: it
+ * only releases its own lease.
  */
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { v } from 'convex/values'
@@ -21,11 +22,11 @@ import { readChainEnv } from './lib/chain/env'
 import { acquireLease, releaseLease } from './lib/chain/lease'
 import { autoMintJob, closeWithNft } from './lib/chain/mintJobs'
 import {
-  CHECK_BATCH,
-  CHECK_READ_BUDGET,
-  CORE_FEED_OVERLAP_LEDGERS,
+  CHECK_PAGE,
   FEED_PAGE,
   FEED_START,
+  FEED_SWEEP_DELAY_MS,
+  HOLD_TURNS,
   MAX_MINT_ENVELOPES,
   MINTER_FLOOR,
   MINTER_LEASE_TTL_MS,
@@ -33,7 +34,6 @@ import {
   MINT_SEND_MARGIN_SECONDS,
   MINT_TRIES,
   SLOW_CHECKS,
-  TAB_FEED_OVERLAP_MS,
   autoMintConfig,
   holdRetryAt,
   mayStep,
@@ -47,6 +47,7 @@ import {
   nftAutoMintChange,
   type NftAutoMintChange,
   type NftAutoMintHeldReason,
+  type NftAutoMintProblem,
 } from './schema/nftAutoMints'
 
 const LEASE = 'minter'
@@ -116,12 +117,69 @@ async function leasedChain(
   return lease?.holder === holder && lease.expiresAt > now ? config.chain : null
 }
 
-/** Takes the run's lease. A minter that also settles tips is refused. */
+type Run = Doc<'nftAutoMintRuns'>
+
+function runRow(ctx: QueryCtx, chain: MintChain): Promise<Run | null> {
+  return ctx.db
+    .query('nftAutoMintRuns')
+    .withIndex('by_chain', (q) =>
+      q.eq('network', chain.network).eq('chainEpoch', chain.chainEpoch)
+    )
+    .unique()
+}
+
+/**
+ * Stores the feeds' positions, and the settings problem of this run or that
+ * there is none. Writes one alert line when a problem begins, not on each run.
+ */
+async function saveRun(
+  ctx: MutationCtx,
+  chain: MintChain,
+  problem: NftAutoMintProblem | undefined,
+  now: number,
+  marks: Partial<Pick<Run, 'tab' | 'core'>> = {}
+): Promise<void> {
+  const stored = await runRow(ctx, chain)
+  if (problem && stored?.problem !== problem) {
+    if (problem === 'minter_is_settler') mintAlert('NFT_MINTER_IS_SETTLER', {})
+    else {
+      mintAlert('NFT_AUTO_MINT_TOKEN_MISMATCH', {
+        tabContractId: chain.tabContractId,
+        nftContractId: chain.nftContractId,
+      })
+    }
+  }
+  const next = { ...marks, problem, updatedAt: now }
+  if (stored) {
+    await ctx.db.patch(stored._id, next)
+  } else {
+    const start = { head: FEED_START, sweep: FEED_START }
+    await ctx.db.insert('nftAutoMintRuns', {
+      network: chain.network,
+      chainEpoch: chain.chainEpoch,
+      tab: start,
+      core: start,
+      ...next,
+    })
+  }
+}
+
+/**
+ * Takes the run's lease. A minter that also settles tips is refused, because
+ * two workers on one account would use the same sequence numbers.
+ * `settlementAccount` is the account this deployment settles with. The cached
+ * list of the contract's settlers can be up to an hour old, so it alone does
+ * not prove that the two are separate.
+ */
 export const begin = internalMutation({
-  args: { holder: v.string(), source: v.string() },
+  args: {
+    holder: v.string(),
+    source: v.string(),
+    settlementAccount: v.union(v.string(), v.null()),
+  },
   handler: async (
     ctx,
-    { holder, source }
+    { holder, source, settlementAccount }
   ): Promise<
     | 'acquired'
     | 'busy'
@@ -133,8 +191,11 @@ export const begin = internalMutation({
     if (!config.enabled) return 'disabled'
     const { chain } = config
     const settlers = (await cachedConfig(ctx, chain))?.tabSettlers
+    if (source === settlementAccount || settlers?.includes(source)) {
+      await saveRun(ctx, chain, 'minter_is_settler', Date.now())
+      return 'minter_is_settler'
+    }
     if (!settlers) return 'config_unavailable'
-    if (settlers.includes(source)) return 'minter_is_settler'
     const acquired = await acquireLease(ctx, {
       name: LEASE,
       holder,
@@ -152,24 +213,22 @@ export const end = internalMutation({
   handler: (ctx, { holder }) => releaseLease(ctx, { name: LEASE, holder }),
 })
 
+/**
+ * Whether the switch is still on and the lease still held: the last stop
+ * before a send. A mutation, so that the answer is never a cached one.
+ */
+export const mayContinue = internalMutation({
+  args: { holder: v.string() },
+  handler: async (ctx, { holder }): Promise<boolean> =>
+    (await leasedChain(ctx, holder, Date.now())) !== null,
+})
+
 // ---------------------------------------------------------------------------
 // Feeds
 // ---------------------------------------------------------------------------
 
-type FeedName = Doc<'nftAutoMintFeeds'>['feed']
-type Mark = Doc<'nftAutoMintFeeds'>['position']
-
-async function feedRow(ctx: QueryCtx, chain: MintChain, feed: FeedName) {
-  return ctx.db
-    .query('nftAutoMintFeeds')
-    .withIndex('by_feed', (q) =>
-      q
-        .eq('network', chain.network)
-        .eq('chainEpoch', chain.chainEpoch)
-        .eq('feed', feed)
-    )
-    .unique()
-}
+type Marks = Run['tab']
+type Mark = Marks['head']
 
 /** Settled receipts after `from`, oldest change first. */
 async function settledAfter(ctx: QueryCtx, from: Mark) {
@@ -209,47 +268,40 @@ async function tippedAfter(ctx: QueryCtx, from: Mark) {
 }
 
 /**
- * One page of a feed: its rows and the next position. A full page continues
- * at its last row. Any other page ends at the newest row, and the next one
- * starts `overlap` before it, so a row that was committed late is still read.
+ * One page after each of a feed's two marks, and the marks' next places. A row
+ * can be committed after a newer one was read, and `head` has then passed it.
+ * `sweep` waits until no such row can appear, so it misses none, also while
+ * every page is full.
  */
 async function readFeed<Row extends { _creationTime: number }>(
-  ctx: MutationCtx,
-  chain: MintChain,
+  ctx: QueryCtx,
+  marks: Marks,
   feed: {
-    name: FeedName
-    overlap: number
     read(ctx: QueryCtx, from: Mark): Promise<Row[]>
+    /** The indexed value. */
     at(row: Row): number
+    /** When the row's change happened (ms). */
+    time(row: Row): number
   },
   now: number
-): Promise<Row[]> {
-  const stored = await feedRow(ctx, chain, feed.name)
-  const position = stored?.position ?? FEED_START
-  const from = stored?.resume ?? {
-    at: Math.max(0, position.at - feed.overlap),
-    tie: 0,
+): Promise<{ rows: Row[]; marks: Marks }> {
+  const after = (rows: Row[], mark: Mark): Mark => {
+    const last = rows[rows.length - 1]
+    return last ? { at: feed.at(last), tie: last._creationTime } : mark
   }
-  const rows = await feed.read(ctx, from)
-  const last = rows[rows.length - 1]
-  const end = last ? { at: feed.at(last), tie: last._creationTime } : from
-  const newest = end.at > position.at ? end : position
-  const next = {
-    position: newest,
-    resume: rows.length === FEED_PAGE ? end : undefined,
-    updatedAt: now,
+  const fresh = await feed.read(ctx, marks.head)
+  const page = await feed.read(ctx, marks.sweep)
+  const tooNew = page.findIndex(
+    (row) => feed.time(row) > now - FEED_SWEEP_DELAY_MS
+  )
+  const swept = tooNew < 0 ? page : page.slice(0, tooNew)
+  return {
+    rows: [...fresh, ...swept],
+    marks: {
+      head: after(fresh, marks.head),
+      sweep: after(swept, marks.sweep),
+    },
   }
-  if (stored) {
-    await ctx.db.patch(stored._id, next)
-  } else {
-    await ctx.db.insert('nftAutoMintFeeds', {
-      network: chain.network,
-      chainEpoch: chain.chainEpoch,
-      feed: feed.name,
-      ...next,
-    })
-  }
-  return rows
 }
 
 async function chainArticleOf(
@@ -314,9 +366,9 @@ async function markDue(
 }
 
 /**
- * Reads one page of each feed and asks for a check of every article in it,
- * and of the `counting` jobs checked longest ago, so a tip that a feed missed
- * still counts in bounded time.
+ * Reads both feeds and asks for a check of every article in them, of the
+ * `counting` jobs checked longest ago, so a tip that a feed missed still counts
+ * in bounded time, and of the `counting` jobs whose wait is over.
  */
 export const feed = internalMutation({
   args: { holder: v.string() },
@@ -330,35 +382,44 @@ export const feed = internalMutation({
     const chain = await leasedChain(ctx, holder, now)
     if (!chain) return 'lease_lost'
     const threshold = await readThreshold(ctx, chain)
-    if (typeof threshold === 'string') return threshold
+    if (typeof threshold === 'string') {
+      if (threshold === 'token_mismatch') {
+        await saveRun(ctx, chain, threshold, now)
+      }
+      return threshold
+    }
 
+    const run = await runRow(ctx, chain)
+    const start = { head: FEED_START, sweep: FEED_START }
     const receipts = await readFeed(
       ctx,
-      chain,
+      run?.tab ?? start,
       {
-        name: 'tab',
-        overlap: TAB_FEED_OVERLAP_MS,
         read: settledAfter,
         at: (row: Doc<'tabReceipts'>) => row.updatedAt,
+        time: (row) => row.updatedAt,
       },
       now
     )
     const tips = await readFeed(
       ctx,
-      chain,
+      run?.core ?? start,
       {
-        name: 'core',
-        overlap: CORE_FEED_OVERLAP_LEDGERS,
         read: tippedAfter,
         at: (row: Doc<'chainEvents'>) => row.ledger,
+        time: (row) => row.ledgerCloseTime * 1000,
       },
       now
     )
+    await saveRun(ctx, chain, undefined, now, {
+      tab: receipts.marks,
+      core: tips.marks,
+    })
     const inSet = (row: { network: string; chainEpoch: string }) =>
       row.network === chain.network && row.chainEpoch === chain.chainEpoch
     const articles = new Set([
-      ...receipts.filter(inSet).map((row) => row.articleKey),
-      ...tips
+      ...receipts.rows.filter(inSet).map((row) => row.articleKey),
+      ...tips.rows
         .filter((row) => inSet(row) && row.contractId === chain.coreContractId)
         .map((row) => String(row.topics[1])),
     ])
@@ -366,7 +427,7 @@ export const feed = internalMutation({
       await markDue(ctx, chain, articleKey, threshold, now)
     }
 
-    const longestAgo = await ctx.db
+    const counting = await ctx.db
       .query('nftAutoMints')
       .withIndex('by_state_checked', (q) =>
         q
@@ -375,7 +436,18 @@ export const feed = internalMutation({
           .eq('state', 'counting')
       )
       .take(SLOW_CHECKS)
-    for (const job of longestAgo) {
+    const waited = await ctx.db
+      .query('nftAutoMints')
+      .withIndex('by_state_retry', (q) =>
+        q
+          .eq('network', chain.network)
+          .eq('chainEpoch', chain.chainEpoch)
+          .eq('state', 'counting')
+          .gt('retryAt', 0)
+          .lte('retryAt', now)
+      )
+      .take(SLOW_CHECKS)
+    for (const job of [...counting, ...waited]) {
       if (!job.checkDue) await ctx.db.patch(job._id, { checkDue: true })
     }
     return 'read'
@@ -423,25 +495,32 @@ async function hold(
   })
 }
 
-/** Whether the article is one the site shows. An unpublished one waits. */
-async function isPublished(ctx: QueryCtx, id: Id<'articles'>) {
-  return (await ctx.db.get(id))?.published === true
+/**
+ * Whether the site shows the article, from its small desk row. An article can
+ * be close to 1 MiB, so a check does not read one. Without a desk row the
+ * answer is not known here, and the first step of the mint reads the article.
+ */
+async function isUnpublished(ctx: QueryCtx, articleId: Id<'articles'>) {
+  const row = await ctx.db
+    .query('deskRows')
+    .withIndex('by_article', (q) => q.eq('articleId', articleId))
+    .first()
+  return row?.published === false
 }
 
-/** Sums one article and moves its job. Returns the documents read. */
+/** `lastError` of a job whose check itself failed. */
+const CHECK_FAILED = 'check_failed'
+
+/** Sums one article and moves its job. */
 async function checkJob(
   ctx: MutationCtx,
   chain: MintChain,
   job: NftAutoMint,
   { token, threshold }: Threshold,
-  countFrom: number | undefined,
   now: number
-): Promise<number> {
+): Promise<void> {
   const nft = await indexedNft(ctx, job)
-  if (nft) {
-    await closeWithNft(ctx, job, nft, now)
-    return 1
-  }
+  if (nft) return closeWithNft(ctx, job, nft, now)
   const onChain = await chainArticleOf(ctx, chain, job.articleKey)
   const coreTotal = BigInt(onChain?.totals[token] ?? '0')
   const sum = await settledTabTotal(ctx, {
@@ -450,7 +529,6 @@ async function checkJob(
     articleKey: job.articleKey,
     tabContractId: chain.tabContractId,
     need: threshold - coreTotal,
-    since: countFrom,
   })
   const totals = {
     token,
@@ -459,41 +537,34 @@ async function checkJob(
     threshold: threshold.toString(),
     checkedAt: now,
     checkDue: false,
+    lastError: job.lastError === CHECK_FAILED ? undefined : job.lastError,
   }
   const reached = reachesThreshold(coreTotal, sum.total, threshold)
   if (!reached && sum.bounded) {
-    await hold(ctx, job, 'sum_bound', now, totals)
-  } else {
-    const ready =
-      reached &&
-      onChain !== null &&
-      job.retryAt <= now &&
-      (await isPublished(ctx, job.articleId))
-    await ctx.db.patch(job._id, {
-      ...totals,
-      state: ready ? 'queued' : 'counting',
-      heldReason: undefined,
-      retryAt: ready ? 0 : job.retryAt,
-      updatedAt: now,
-    })
+    return hold(ctx, job, 'sum_bound', now, totals)
   }
-  return sum.reads
+  const waits = job.retryAt > now
+  const ready =
+    reached &&
+    onChain !== null &&
+    !waits &&
+    !(await isUnpublished(ctx, job.articleId))
+  await ctx.db.patch(job._id, {
+    ...totals,
+    state: ready ? 'queued' : 'counting',
+    heldReason: undefined,
+    retryAt: waits ? job.retryAt : 0,
+    updatedAt: now,
+  })
 }
 
-/** Runs the checks asked for, the ones checked longest ago first. */
-export const check = internalMutation({
-  args: { holder: v.string() },
-  handler: async (
-    ctx,
-    { holder }
-  ): Promise<{ checked: number; more: boolean }> => {
-    const now = Date.now()
-    const none = { checked: 0, more: false }
-    const chain = await leasedChain(ctx, holder, now)
-    if (!chain) return none
-    const threshold = await readThreshold(ctx, chain)
-    if (typeof threshold === 'string') return none
-    const countFrom = (await feedRow(ctx, chain, 'tab'))?.countFrom
+/** The checks asked for, the jobs checked longest ago first. */
+export const dueChecks = internalQuery({
+  args: {},
+  handler: async (ctx): Promise<Id<'nftAutoMints'>[]> => {
+    const config = autoMintConfig()
+    if (!config.enabled) return []
+    const { chain } = config
     const due = await ctx.db
       .query('nftAutoMints')
       .withIndex('by_check_due', (q) =>
@@ -502,15 +573,50 @@ export const check = internalMutation({
           .eq('chainEpoch', chain.chainEpoch)
           .eq('checkDue', true)
       )
-      .take(CHECK_BATCH + 1)
-    let checked = 0
-    let reads = 0
-    for (const job of due.slice(0, CHECK_BATCH)) {
-      if (reads >= CHECK_READ_BUDGET) break
-      reads += await checkJob(ctx, chain, job, threshold, countFrom, now)
-      checked++
+      .take(CHECK_PAGE)
+    return due.map((job) => job._id)
+  },
+})
+
+/**
+ * Runs the check of one job. Each check is its own transaction, so the reads of
+ * one article count against no other. False: no check may run now.
+ */
+export const check = internalMutation({
+  args: { holder: v.string(), jobId: v.id('nftAutoMints') },
+  handler: async (ctx, { holder, jobId }): Promise<boolean> => {
+    const now = Date.now()
+    const chain = await leasedChain(ctx, holder, now)
+    if (!chain) return false
+    const threshold = await readThreshold(ctx, chain)
+    if (typeof threshold === 'string') return false
+    const job = await ctx.db.get(jobId)
+    if (job?.checkDue) await checkJob(ctx, chain, job, threshold, now)
+    return true
+  },
+})
+
+/**
+ * Puts a job whose check threw behind the others, with one alert line. The
+ * slow path asks for its check again. False: the run may not write now.
+ */
+export const passOver = internalMutation({
+  args: { holder: v.string(), jobId: v.id('nftAutoMints') },
+  handler: async (ctx, { holder, jobId }): Promise<boolean> => {
+    const now = Date.now()
+    if (!(await leasedChain(ctx, holder, now))) return false
+    const job = await ctx.db.get(jobId)
+    if (!job) return true
+    if (job.lastError !== CHECK_FAILED) {
+      mintAlert('NFT_AUTO_MINT_CHECK_FAILED', { articleId: job.articleId })
     }
-    return { checked, more: checked < due.length }
+    await ctx.db.patch(jobId, {
+      checkDue: false,
+      checkedAt: now,
+      lastError: CHECK_FAILED,
+      updatedAt: now,
+    })
+    return true
   },
 })
 
@@ -565,10 +671,14 @@ export const work = internalQuery({
     if (typeof threshold === 'string' || threshold.paused) {
       return { open, ready: [] }
     }
+    // A hold that waits for an operator has `retryAt` 0. The others go first
+    // once their wait is over, or new queued jobs could keep them waiting; but
+    // only a few, so that many holds do not keep the queued jobs waiting.
+    const holds = await inState('held', 1)
     const jobs = [
+      ...holds.slice(0, HOLD_TURNS),
       ...(await inState('queued', 0)),
-      // A hold that waits for an operator has `retryAt` 0.
-      ...(await inState('held', 1)),
+      ...holds.slice(HOLD_TURNS),
     ]
     return { open, ready: jobs.slice(0, MINT_TRIES) }
   },
@@ -599,17 +709,22 @@ async function stepBlock(
   ) {
     return 'wait'
   }
-  return job.token === threshold.token &&
-    (await isPublished(ctx, job.articleId))
+  const article = await ctx.db.get(job.articleId)
+  return job.token === threshold.token && article?.published === true
     ? null
     : 'recount'
 }
 
-/** After an envelope that can no longer land: a new one, or the end. */
+/**
+ * After an envelope that can no longer land. One that is in no ledger is
+ * replaced at once. One that a ledger holds as failed was paid for, and the
+ * article goes through the whole check again after a wait. Both count toward
+ * the limit.
+ */
 async function afterEnvelope(
   ctx: MutationCtx,
   job: NftAutoMint,
-  lastError: string,
+  lastError: 'envelope_expired' | 'transaction_failed',
   now: number
 ): Promise<void> {
   const closed = {
@@ -621,7 +736,13 @@ async function afterEnvelope(
   if (job.attempts >= MAX_MINT_ENVELOPES) {
     await hold(ctx, job, 'attempts_exhausted', now, closed)
   } else {
-    await ctx.db.patch(job._id, { ...closed, state: 'queued', updatedAt: now })
+    await ctx.db.patch(job._id, {
+      ...closed,
+      ...(lastError === 'transaction_failed'
+        ? { state: 'counting', retryAt: now + MINT_RETRY_MS }
+        : { state: 'queued' }),
+      updatedAt: now,
+    })
   }
 }
 
@@ -637,6 +758,11 @@ async function resolveEnvelope(
     await ctx.db.patch(job._id, { sequenceOpen: false, updatedAt: now })
   } else if (change.kind === 'complete') {
     if (change.outcome === 'failed') {
+      mintAlert('NFT_AUTO_MINT_TRANSACTION_FAILED', {
+        articleId: job.articleId,
+        txHash: change.txHash,
+        attempt: job.attempts,
+      })
       return afterEnvelope(ctx, job, 'transaction_failed', now)
     }
     await ctx.db.patch(job._id, {
@@ -707,7 +833,7 @@ export const advance = internalMutation({
           await ctx.db.patch(jobId, {
             state: 'counting',
             heldReason: undefined,
-            retryAt: 0,
+            retryAt: now + MINT_RETRY_MS,
             updatedAt: now,
           })
         }

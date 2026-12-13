@@ -18,17 +18,19 @@ export type MintChain = ChainEnv & {
 }
 
 /**
- * The guarded settings, or why the worker is off. Order of checks: the
- * testnet guard (through `readChainEnv`), then the switch, then the contract
- * IDs. The minter secret is read by the action, and only after this passed.
+ * The guarded settings, or why the worker is off. The switch is the first
+ * setting read, and only the exact text `true` turns the worker on. While it
+ * is off no other setting is read, so a wrong one cannot throw. Then come the
+ * testnet guard and the contract IDs (`readChainEnv`). The action reads the
+ * minter secret, and only after this passed.
  */
 export function autoMintConfig(
   env: EnvLike = process.env
 ): { enabled: false; reason: string } | { enabled: true; chain: MintChain } {
-  const chain = readChainEnv(env)
-  if (env.NFT_AUTO_MINT_ENABLED?.trim() !== 'true') {
+  if (env.NFT_AUTO_MINT_ENABLED !== 'true') {
     return { enabled: false, reason: 'NFT_AUTO_MINT_ENABLED is not true' }
   }
+  const chain = readChainEnv(env)
   const { coreContractId, tabContractId, nftContractId } = chain
   if (!coreContractId || !tabContractId || !nftContractId) {
     return { enabled: false, reason: 'A contract ID is not set' }
@@ -53,35 +55,34 @@ export const MINT_INCLUSION_FEE = '10000'
 export const MINT_ENVELOPE_SECONDS = 60
 /** Leave a ledger's worth of time for authorization and submission. */
 export const MINT_SEND_MARGIN_SECONDS = 5
-/** Signed envelopes per job, at most. */
+/**
+ * Signed envelopes per job, at most, so one article can cost at most this
+ * many times `MINT_ENVELOPE_CEILING`.
+ */
 export const MAX_MINT_ENVELOPES = 3
-/** Wait before a refused simulation or a retryable hold is tried again. */
+/** Wait after a refusal, a failed transaction or a retryable hold. */
 export const MINT_RETRY_MS = 10 * 60_000
 /** Jobs one run tries while none of them yields an envelope. */
 export const MINT_TRIES = 5
+/** How many of those tries holds whose wait is over take before queued jobs. */
+export const HOLD_TURNS = 2
 
 export const MINTER_LEASE_TTL_MS = 5 * 60_000
 
-/** Rows read per feed and run. */
+/** Rows read per feed, mark and run. */
 export const FEED_PAGE = 200
-/** Read again on each run that does not continue a full page. */
-export const TAB_FEED_OVERLAP_MS = 15 * 60_000
-export const CORE_FEED_OVERLAP_LEDGERS = 120
+/**
+ * A feed's second read stays this far behind the clock. A row that was
+ * committed behind the first read is stored by then.
+ */
+export const FEED_SWEEP_DELAY_MS = 15 * 60_000
 /** Where a feed starts on its first run with the switch on: every row. */
 export const FEED_START = { at: 0, tie: 0 }
 /** `counting` rows checked again on each run, the ones checked longest ago. */
 export const SLOW_CHECKS = 20
-/** Jobs one check call takes, at most. */
-export const CHECK_BATCH = 50
-/**
- * A check call starts no new job after this many documents read. Convex allows
- * 4,096 `db.get` and `db.query` calls in one mutation. A job's receipts are one
- * query and each of their accounts is one get, so the jobs before the last one
- * make fewer than 1,000 gets, the last one at most 2,000, and the other
- * queries are about five for each of `CHECK_BATCH` jobs.
- */
-export const CHECK_READ_BUDGET = 2_000
-/** A run starts no new check call after this long. */
+/** Checks listed at a time. Each one is its own transaction. */
+export const CHECK_PAGE = 50
+/** A run starts no new check after this long. */
 export const CHECK_RUN_MS = 2 * 60_000
 
 /** Holds that are tried again after `MINT_RETRY_MS`. */

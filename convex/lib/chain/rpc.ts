@@ -101,6 +101,8 @@ export type GetLatestLedgerResult = {
   id: string
   sequence: number
   protocolVersion: number
+  /** Unix seconds: when `sequence` closed. Null when RPC does not name it. */
+  closeTime: number | null
 }
 
 export type SimulateTransactionResult = {
@@ -326,6 +328,7 @@ export function createRpcClient(options: {
         id: String(r.id ?? ''),
         sequence: int(r.sequence, 'sequence'),
         protocolVersion: int(r.protocolVersion ?? 0, 'protocolVersion'),
+        closeTime: optionalInt(r.closeTime, 'closeTime'),
       }
     },
     async getHealth() {

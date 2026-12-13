@@ -2,10 +2,14 @@
  * Mints an eligible article's collectible with `Nft.mint_eligible`
  * (docs/architecture/v2/06-app-integration.md, section 6.3).
  *
- * The order of a mint: simulate, sign, store the envelope, authorize, send.
- * Nothing is written from the reply to the send. A later run looks the
- * transaction up by its hash, so a run that stops at any point neither loses
- * an envelope nor signs a second one while the first can still land.
+ * The order of a mint: simulate, check again, sign, store the envelope,
+ * authorize, check the switch and the lease again, send. Nothing is written
+ * from the reply to the send. A later run looks the transaction up by its hash,
+ * so a run that stops at any point neither loses an envelope nor signs a second
+ * one while the first can still land.
+ *
+ * The check before the send is the last stop. An envelope that was sent can
+ * still land until its time bound, `MINT_ENVELOPE_SECONDS` after it was signed.
  */
 import {
   Account,
@@ -44,13 +48,15 @@ type WorkerDeps = {
   keypair: Keypair
   passphrase: string
   server: Pick<rpc.Server, 'getAccount' | 'simulateTransaction'>
-  rpcClient: Pick<RpcClient, 'getHealth' | 'getTransaction'>
+  rpcClient: Pick<RpcClient, 'getLatestLedger' | 'getTransaction'>
   submitter: MintSubmitter
   work(): Promise<{ open: NftAutoMint | null; ready: NftAutoMint[] }>
   advance(
     jobId: NftAutoMint['_id'],
     change: NftAutoMintChange
   ): Promise<NftAutoMint | null>
+  /** Whether the switch is on and this run still holds the lease. */
+  mayContinue(): Promise<boolean>
 }
 
 export type MintWorker = {
@@ -101,17 +107,21 @@ function provesAbsence(job: NftAutoMint, proof: GetTransactionResult) {
 }
 
 export function mintWorker(deps: WorkerDeps): MintWorker {
-  const { keypair, passphrase, server, rpcClient, submitter, work, advance } =
-    deps
+  const { keypair, passphrase, server, rpcClient, submitter } = deps
+  const { work, advance, mayContinue } = deps
   const minter = keypair.publicKey()
 
+  /**
+   * The newest ledger and its close time, from one response. Null stops the
+   * step: RPC did not answer, did not name the close time, or is so far behind
+   * that an envelope bound to its clock has already expired.
+   */
   async function latestLedger(): Promise<Ledger | null> {
-    const health = await rpcClient.getHealth().catch(() => null)
-    return health?.status === 'healthy' && health.latestLedgerCloseTime > 0
-      ? {
-          sequence: health.latestLedger,
-          closeTime: health.latestLedgerCloseTime,
-        }
+    const latest = await rpcClient.getLatestLedger().catch(() => null)
+    if (!latest?.closeTime) return null
+    const { sequence, closeTime } = latest
+    return closeTime + MINT_ENVELOPE_SECONDS > Date.now() / 1000
+      ? { sequence, closeTime }
       : null
   }
 
@@ -144,6 +154,7 @@ export function mintWorker(deps: WorkerDeps): MintWorker {
       ledgerCloseTime: ledger.closeTime,
     })
     if (!authorized?.dispatched) return
+    if (!(await mayContinue())) return
     await submitter
       .send({
         reference: job.txHash,
@@ -167,6 +178,9 @@ export function mintWorker(deps: WorkerDeps): MintWorker {
         txHash,
         outcome: proof.status === 'SUCCESS' ? 'success' : 'failed',
       })
+    } else if (proof.latestLedgerCloseTime === 0) {
+      // RPC did not name the close time, so nothing is known about the bound.
+      return
     } else if (proof.latestLedgerCloseTime > open.maxTime) {
       await advance(open._id, {
         kind: 'expire',
@@ -178,7 +192,10 @@ export function mintWorker(deps: WorkerDeps): MintWorker {
     }
   }
 
-  /** `next`: this job did not mint; another may. `stop`: RPC did not answer. */
+  /**
+   * `next`: this job did not mint, and another may. `stop`: RPC did not answer
+   * a question that every job asks, about the minter account or the ledger.
+   */
   async function tryMint(
     candidate: NftAutoMint
   ): Promise<'sent' | 'next' | 'stop'> {
@@ -198,13 +215,15 @@ export function mintWorker(deps: WorkerDeps): MintWorker {
       })
     }
 
+    const account = await server.getAccount(minter).catch(() => null)
+    if (!account) return 'stop'
     let call: Transaction
     let simulation: rpc.Api.SimulateTransactionResponse
     try {
-      call = draft(await server.getAccount(minter), job)
+      call = draft(account, job)
       simulation = await server.simulateTransaction(call)
     } catch {
-      return 'stop'
+      return step({ kind: 'retry', reason: 'simulation_unavailable' })
     }
     if (rpc.Api.isSimulationError(simulation)) {
       return step(refusal(simulation.error))
@@ -216,17 +235,26 @@ export function mintWorker(deps: WorkerDeps): MintWorker {
     const ledger = await latestLedger()
     if (!ledger) return 'stop'
     const maxTime = ledger.closeTime + MINT_ENVELOPE_SECONDS
-    const envelope = rpc
-      .assembleTransaction(
-        TransactionBuilder.cloneFrom(call, {
-          timebounds: { minTime: 0, maxTime },
-        }).build(),
-        simulation
-      )
-      .build()
+    let envelope: Transaction
+    try {
+      envelope = rpc
+        .assembleTransaction(
+          TransactionBuilder.cloneFrom(call, {
+            timebounds: { minTime: 0, maxTime },
+          }).build(),
+          simulation
+        )
+        .build()
+    } catch {
+      return step({ kind: 'retry', reason: 'simulation_unusable' })
+    }
     if (BigInt(envelope.fee) > MINT_ENVELOPE_CEILING) {
       return step({ kind: 'hold', reason: 'fee_ceiling' })
     }
+    // The calls above take time. The switch, the lease, the settler list, the
+    // pause and the article are read again, and nothing waits between this
+    // answer and the signature.
+    if (!(await advance(job._id, { kind: 'validate' }))) return 'next'
     envelope.sign(keypair)
     const saved = await advance(job._id, {
       kind: 'prepare',

@@ -11,31 +11,36 @@
  * added as if it were stroops. The caller checks that the balance contract
  * holds the threshold token.
  *
- * The read stops once Core plus the sum reaches the threshold, and after
- * `SUM_ROW_LIMIT` rows. Settled receipts never leave that state, so the
- * attested figure can be lower than what settled, never higher.
+ * The read stops once Core plus the sum reaches the threshold, and at
+ * `SUM_ROW_LIMIT` rows or `SUM_BYTE_LIMIT` bytes. Settled receipts never leave
+ * that state, so the attested figure can be lower than what settled, never
+ * higher.
  */
+import { getDocumentSize } from 'convex/values'
 import type { Id } from '../../_generated/dataModel'
 import type { QueryCtx } from '../../_generated/server'
 
 /** Settled receipts read at most for one article in one check. */
 export const SUM_ROW_LIMIT = 2_000
+/**
+ * Bytes of receipts and accounts read at most for one article in one check.
+ * Convex ends a transaction that reads 16 MiB. The other half is for the rows
+ * Convex reads ahead and the check's own small rows.
+ */
+export const SUM_BYTE_LIMIT = 8 * 1024 * 1024
 
 export type TabSum = {
   /** Counted balance tips, in base units of the balance contract's token. */
   total: bigint
   /** Receipt rows read, counted or not. */
   rows: number
-  /** Documents read: the rows and their accounts. */
-  reads: number
-  /** `SUM_ROW_LIMIT` rows were read and the sum is still short of `need`. */
+  /** A limit was reached and the sum is still short of `need`. */
   bounded: boolean
 }
 
 /**
  * Σ `amount` of the article's settled receipts on accounts of
- * `tabContractId`, read until the sum reaches `need`. `since` (ms) counts only
- * receipts settled at or after it; unset counts every settled receipt.
+ * `tabContractId`, read until the sum reaches `need`.
  */
 export async function settledTabTotal(
   ctx: QueryCtx,
@@ -45,14 +50,13 @@ export async function settledTabTotal(
     articleKey: string
     tabContractId: string
     need: bigint
-    since?: number
   }
 ): Promise<TabSum> {
   const zero = BigInt(0)
   let total = zero
   let rows = 0
-  let reads = 0
-  if (args.need <= zero) return { total, rows, reads, bounded: false }
+  let bytes = 0
+  if (args.need <= zero) return { total, rows, bounded: false }
   const contractOf = new Map<Id<'tabAccounts'>, string | null>()
   const settled = ctx.db
     .query('tabReceipts')
@@ -64,25 +68,25 @@ export async function settledTabTotal(
     )
   for await (const row of settled) {
     rows++
-    reads++
-    if (
-      row.network === args.network &&
-      (args.since === undefined || row.updatedAt >= args.since)
-    ) {
+    bytes += getDocumentSize(row)
+    if (row.network === args.network) {
       let contract = contractOf.get(row.tabAccountId)
       if (contract === undefined) {
-        reads++
-        contract = (await ctx.db.get(row.tabAccountId))?.tabContractId ?? null
+        const account = await ctx.db.get(row.tabAccountId)
+        if (account) bytes += getDocumentSize(account)
+        contract = account?.tabContractId ?? null
         contractOf.set(row.tabAccountId, contract)
       }
       if (contract === args.tabContractId) {
         total += BigInt(row.amount)
-        if (total >= args.need) return { total, rows, reads, bounded: false }
+        if (total >= args.need) return { total, rows, bounded: false }
       }
     }
-    if (rows >= SUM_ROW_LIMIT) return { total, rows, reads, bounded: true }
+    if (rows >= SUM_ROW_LIMIT || bytes >= SUM_BYTE_LIMIT) {
+      return { total, rows, bounded: true }
+    }
   }
-  return { total, rows, reads, bounded: false }
+  return { total, rows, bounded: false }
 }
 
 /** The backend's decision: Core plus balance tips reach the threshold. */

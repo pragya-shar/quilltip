@@ -37,14 +37,17 @@ import type { Doc, Id } from '../../convex/_generated/dataModel'
 import crons from '../../convex/crons'
 import { bytesToHex, hexToBytes } from '../../convex/lib/chain/ids'
 import {
+  CHECK_PAGE,
   FEED_PAGE,
+  FEED_SWEEP_DELAY_MS,
   MAX_MINT_ENVELOPES,
   MINTER_FLOOR,
   MINTER_LEASE_TTL_MS,
+  MINT_ENVELOPE_CEILING,
   MINT_ENVELOPE_SECONDS,
   MINT_RETRY_MS,
+  MINT_TRIES,
   SLOW_CHECKS,
-  TAB_FEED_OVERLAP_MS,
   autoMintConfig,
 } from '../../convex/lib/chain/mintPolicy'
 import {
@@ -59,8 +62,10 @@ import {
 } from '../../convex/lib/chain/mintWorker'
 import {
   createBackendRpcClient,
-  parseGetTransaction,
+  createRpcClient,
 } from '../../convex/lib/chain/rpc'
+import { MAX_DOCUMENT_JSON_BYTES } from '../../convex/lib/write/document'
+import { syncDeskRow } from '../../convex/lib/write/deskRow'
 import { minterKeypair } from '../../convex/nftAutoMint'
 import schema from '../../convex/schema'
 import { rpcEventId } from './coreEvents'
@@ -93,7 +98,14 @@ const LEDGER = 7_000_000
 const KEY = 'a1'.repeat(32)
 const OTHER_KEY = 'b2'.repeat(32)
 
+const pendingKey = {
+  publicKey: 'cd'.repeat(32),
+  extractable: false,
+  declaredAt: NOW,
+}
+
 type Receipt = Doc<'tabReceipts'>
+type BalanceAccount = Doc<'tabAccounts'>
 
 /** A stored time of `ms`: each transaction has its own, later millisecond. */
 const at = (ms: number) =>
@@ -105,8 +117,32 @@ const past = (ms: number) => ms + 1_000
 // The database
 // ---------------------------------------------------------------------------
 
-async function world() {
-  const t = convexTest(schema, modules)
+function accountFields(
+  userId: Id<'users'>,
+  fields: Partial<BalanceAccount> = {}
+): Omit<BalanceAccount, '_id' | '_creationTime'> {
+  return {
+    network: 'TESTNET',
+    chainEpoch: EPOCH,
+    tabContractId: TAB,
+    userId,
+    readerAddress: READER,
+    status: 'OPEN',
+    confirmedBalance: '0',
+    outstanding: '0',
+    acceptedToday: '0',
+    acceptedDay: '2026-12-13',
+    settledSinceBalance: [],
+    pendingKeys: [],
+    createdAt: NOW,
+    updatedAt: NOW,
+    ...fields,
+  }
+}
+
+/** `limits`: transactions end at the documented Convex limits. */
+async function world({ limits = false } = {}) {
+  const t = convexTest({ schema, modules, transactionLimits: limits })
   const ids = await t.run(async (ctx) => {
     const user = (username: string, stellarAddress: string) =>
       ctx.db.insert('users', {
@@ -132,22 +168,7 @@ async function world() {
       refreshedAt: NOW,
     })
     const account = (tabContractId: string) =>
-      ctx.db.insert('tabAccounts', {
-        network: 'TESTNET',
-        chainEpoch: EPOCH,
-        tabContractId,
-        userId: readerId,
-        readerAddress: READER,
-        status: 'OPEN',
-        confirmedBalance: '0',
-        outstanding: '0',
-        acceptedToday: '0',
-        acceptedDay: '2026-12-13',
-        settledSinceBalance: [],
-        pendingKeys: [],
-        createdAt: NOW,
-        updatedAt: NOW,
-      })
+      ctx.db.insert('tabAccounts', accountFields(readerId, { tabContractId }))
     return {
       authorId,
       readerId,
@@ -158,20 +179,26 @@ async function world() {
 
   async function article(
     articleKey = KEY,
-    opts: { core?: bigint; published?: boolean } = {}
+    opts: {
+      core?: bigint
+      published?: boolean
+      content?: unknown
+      deskRow?: boolean
+    } = {}
   ) {
     return t.run(async (ctx) => {
       const articleId = await ctx.db.insert('articles', {
         slug: `words-${articleKey.slice(0, 8)}`,
         title: 'Words',
         excerpt: 'About words.',
-        content: { type: 'doc', content: [] },
+        content: opts.content ?? { type: 'doc', content: [] },
         published: opts.published ?? true,
         authorId: ids.authorId,
         authorUsername: 'writer',
         createdAt: NOW,
         updatedAt: NOW,
       })
+      if (opts.deskRow !== false) await syncDeskRow(ctx, articleId)
       await ctx.db.insert('chainArticles', {
         network: 'TESTNET',
         chainEpoch: EPOCH,
@@ -188,6 +215,19 @@ async function world() {
       return articleId
     })
   }
+
+  /** Publishes or unpublishes an article, with its desk row. */
+  const publish = (articleId: Id<'articles'>, published: boolean) =>
+    t.run(async (ctx) => {
+      await ctx.db.patch(articleId, { published })
+      await syncDeskRow(ctx, articleId)
+    })
+
+  /** Adds the balance account of another reader. */
+  const account = (fields: Partial<BalanceAccount>) =>
+    t.run((ctx) =>
+      ctx.db.insert('tabAccounts', accountFields(ids.readerId, fields))
+    )
 
   const articleIds = new Map<string, Id<'articles'>>()
   let tipRowId: Id<'tips'> | undefined
@@ -286,6 +326,8 @@ async function world() {
     t,
     ...ids,
     article,
+    publish,
+    account,
     receipts,
     tipped,
     jobs,
@@ -352,11 +394,14 @@ function chain(w: World, initial: { core?: bigint } = {}) {
     oldestLedger: LEDGER - 1_000,
     closeTime: NOW / 1000,
     minted: new Set<string>(),
+    /** Whether RPC names the close time of its newest ledger. */
+    namesCloseTime: true,
     onSimulate: undefined as (() => Promise<unknown>) | undefined,
-    onHealth: undefined as (() => void) | undefined,
+    onLedger: undefined as (() => void) | undefined,
   }
   const calls: Call[] = []
   const sends: Sent[] = []
+  const signed = vi.spyOn(Keypair.prototype, 'signDecorated')
   let rpcCalls = 0
   const landed = new Map<string, 'SUCCESS' | 'FAILED'>()
 
@@ -376,36 +421,64 @@ function chain(w: World, initial: { core?: bigint } = {}) {
     return state.core + tabTotal < state.threshold ? 70 : null
   }
 
-  const window = () => ({
-    latestLedger: state.ledger,
-    latestLedgerCloseTime: state.closeTime,
-    oldestLedger: state.oldestLedger,
-    oldestLedgerCloseTime: state.closeTime - 5_000,
-  })
-  vi.mocked(createBackendRpcClient).mockReturnValue({
-    getHealth: async () => {
-      rpcCalls++
-      state.onHealth?.()
-      return { ...window(), status: 'healthy', ledgerRetentionWindow: 1_000 }
-    },
-    getTransaction: async (hash, options) => {
-      rpcCalls++
+  /** RPC's own JSON, in the raw shapes of the installed SDK and no more. */
+  function answer(method: string, hash: string) {
+    if (method === 'getLatestLedger') {
+      state.onLedger?.()
+      return {
+        id: 'ab'.repeat(32),
+        sequence: state.ledger,
+        protocolVersion: '27',
+        closeTime: String(state.closeTime),
+        headerXdr: '',
+        metadataXdr: '',
+      } satisfies rpc.Api.RawGetLatestLedgerResponse
+    }
+    if (method === 'getTransaction') {
       const status = landed.get(hash)
-      return parseGetTransaction(
-        hash,
-        {
-          ...window(),
-          txHash: hash,
-          status: status ?? 'NOT_FOUND',
-          ...(status
-            ? { ledger: state.ledger, createdAt: state.closeTime }
-            : {}),
-          events: { contractEventsXdr: [] },
-        },
-        options
-      )
-    },
-  } as ReturnType<typeof createBackendRpcClient>)
+      return {
+        status: rpc.Api.GetTransactionStatus[status ?? 'NOT_FOUND'],
+        txHash: hash,
+        latestLedger: state.ledger,
+        latestLedgerCloseTime: state.closeTime,
+        oldestLedger: state.oldestLedger,
+        oldestLedgerCloseTime: state.closeTime - 5_000,
+        ...(status
+          ? {
+              ledger: state.ledger,
+              createdAt: state.closeTime,
+              applicationOrder: 1,
+              feeBump: false,
+              envelopeXdr: '',
+              resultXdr: '',
+              resultMetaXdr: '',
+              events: { contractEventsXdr: [], transactionEventsXdr: [] },
+            }
+          : {}),
+      } satisfies rpc.Api.RawGetTransactionResponse
+    }
+    throw new Error(`Unexpected RPC method ${method}`)
+  }
+  vi.mocked(createBackendRpcClient).mockReturnValue(
+    createRpcClient({
+      url: 'https://auto-mint.invalid',
+      fetch: async (_url, init) => {
+        rpcCalls++
+        const { method, params } = JSON.parse(init.body) as {
+          method: string
+          params?: { hash: string }
+        }
+        const result: Record<string, unknown> = {
+          ...answer(method, params?.hash ?? ''),
+        }
+        if (!state.namesCloseTime) {
+          delete result.closeTime
+          delete result.latestLedgerCloseTime
+        }
+        return { ok: true, status: 200, json: async () => ({ result }) }
+      },
+    })
+  )
   vi.spyOn(rpc.Server.prototype, 'getAccount').mockImplementation(
     async (source) => {
       rpcCalls++
@@ -485,6 +558,7 @@ function chain(w: World, initial: { core?: bigint } = {}) {
     calls,
     sends,
     rpcCalls: () => rpcCalls,
+    signatures: () => signed.mock.calls.length,
     /** Moves both clocks, the chain's and the backend's. */
     pass: (ms: number) => {
       state.closeTime += Math.floor(ms / 1000)
@@ -748,8 +822,6 @@ describe('the sum', () => {
     expect(sum).toEqual({
       total: THRESHOLD,
       rows: 10,
-      // The ten receipts and their one account.
-      reads: 11,
       bounded: false,
     })
     await w.run()
@@ -791,23 +863,14 @@ describe('the sum', () => {
     expect(c.sends).toHaveLength(1)
   }, 60_000)
 
-  it('counts from a stored time when one is set, and every settled tip by default', async () => {
+  it('counts every settled tip of the epoch, however old', async () => {
     const w = await world()
     await w.article()
-    chain(w)
-    await w.receipts(BigInt(5) * XLM, { updatedAt: NOW - DAY })
-    await w.receipts(BigInt(7) * XLM)
+    const c = chain(w)
+    await w.receipts(THRESHOLD - XLM, { updatedAt: NOW - 400 * DAY })
+    await w.receipts(XLM)
     await w.run()
-    expect((await w.job()).tabTotal).toBe((BigInt(12) * XLM).toString())
-    await w.t.run(async (ctx) => {
-      const feeds = await ctx.db.query('nftAutoMintFeeds').collect()
-      expect(feeds.map((f) => f.countFrom)).toEqual([undefined, undefined])
-      await ctx.db.patch(feeds.find((f) => f.feed === 'tab')!._id, {
-        countFrom: NOW,
-      })
-    })
-    await w.run()
-    expect((await w.job()).tabTotal).toBe((BigInt(7) * XLM).toString())
+    expect(c.sends.map((s) => s.call.args[3])).toEqual([THRESHOLD])
   })
 
   it('creates nothing while the balance contract holds another token than the threshold', async () => {
@@ -823,11 +886,20 @@ describe('the sum', () => {
     })
     expect(await w.jobs()).toEqual([])
     expect(c.calls).toEqual([])
+    // One line for as long as it lasts, and one more when it comes back.
+    for (let i = 0; i < 3; i++) {
+      c.pass(MINUTE)
+      await w.run()
+    }
     expect(alerts('NFT_AUTO_MINT_TOKEN_MISMATCH')).toHaveLength(1)
     // No feed moved: the article is found once the settings agree.
     await w.config({ tabTokenContractId: TOKEN })
     await w.run()
     expect(c.sends).toHaveLength(1)
+    await w.config({ tabTokenContractId: OTHER_TOKEN })
+    await w.run()
+    await w.run()
+    expect(alerts('NFT_AUTO_MINT_TOKEN_MISMATCH')).toHaveLength(2)
   })
 })
 
@@ -867,20 +939,55 @@ describe('finding articles', () => {
     expect(c.sends.map((s) => s.call.args[3])).toEqual([ZERO])
   })
 
-  it('reads again the receipts of the last 15 minutes, so a late commit is found', async () => {
+  it('finds a receipt committed behind a newer one that was read', async () => {
     const w = await world()
     await w.article()
     await w.article(OTHER_KEY)
     const c = chain(w)
-    expect(TAB_FEED_OVERLAP_MS).toBe(15 * MINUTE)
+    expect(FEED_SWEEP_DELAY_MS).toBe(15 * MINUTE)
     await w.receipts(ONE, { articleKey: OTHER_KEY })
     await w.run()
-    // Stamped before the position, committed after the run that set it.
-    await w.receipts(THRESHOLD, { updatedAt: NOW - TAB_FEED_OVERLAP_MS + 1 })
-    c.pass(MINUTE)
+    await w.receipts(THRESHOLD, { updatedAt: NOW - 1 })
+    c.pass(past(FEED_SWEEP_DELAY_MS))
     await w.run()
     expect(c.sends).toHaveLength(1)
   })
+
+  it.each(['receipt', 'Core tip'])(
+    'finds a late %s while every page is full',
+    async (kind) => {
+      const w = await world()
+      const core = kind === 'Core tip' ? THRESHOLD : ZERO
+      await w.article(KEY, { core })
+      const c = chain(w, { core })
+      // Rows of an article this site does not know fill every page.
+      const fill = async (minutes: number) => {
+        const time = NOW + minutes * MINUTE
+        const unknown = 'ff'.repeat(32)
+        if (kind === 'receipt') {
+          const fields = { articleKey: unknown, updatedAt: time }
+          await w.receipts(ONE, fields, FEED_PAGE)
+        } else {
+          const ledger = LEDGER + minutes * 12
+          const fields = { ledger, ledgerCloseTime: time / 1000 }
+          await w.tipped(unknown, fields, FEED_PAGE)
+        }
+      }
+      await fill(0)
+      await w.run()
+      if (kind === 'receipt')
+        await w.receipts(THRESHOLD, { updatedAt: NOW - 1 })
+      else await w.tipped(KEY, { ledger: LEDGER - 1 })
+      for (let minutes = 5; minutes <= 15; minutes += 5) {
+        expect(await w.jobs()).toEqual([])
+        await fill(minutes)
+        c.pass(5 * MINUTE)
+        await w.run()
+      }
+      expect(c.sends).toHaveLength(1)
+      expect(await w.job()).toMatchObject({ state: 'prepared' })
+    }
+  )
 
   it('still mints for a settled receipt far behind the position, through the slow path', async () => {
     const w = await world()
@@ -930,10 +1037,154 @@ describe('finding articles', () => {
     await w.run()
     expect(await w.job()).toMatchObject({ state: 'counting' })
     expect(c.calls).toEqual([])
-    await w.t.run((ctx) => ctx.db.patch(articleId, { published: true }))
+    await w.publish(articleId, true)
     c.pass(MINUTE)
     await w.run()
     expect(c.sends).toHaveLength(1)
+  })
+
+  it.each([true, false])(
+    'without a desk row the article itself decides, published: %s',
+    async (published) => {
+      const w = await world()
+      await w.article(KEY, { published, deskRow: false })
+      const c = chain(w)
+      await w.receipts(THRESHOLD)
+      await w.run()
+      expect(c.sends).toHaveLength(published ? 1 : 0)
+      if (published) return
+      expect(await w.job()).toMatchObject({
+        state: 'counting',
+        retryAt: at(NOW + MINT_RETRY_MS),
+      })
+      expect(c.rpcCalls()).toBe(0)
+    }
+  )
+})
+
+describe('a check and its limits', () => {
+  /** A document as large as a save accepts. */
+  const largest = {
+    type: 'doc',
+    content: [
+      {
+        type: 'paragraph',
+        content: [
+          { type: 'text', text: 'w'.repeat(MAX_DOCUMENT_JSON_BYTES - 200) },
+        ],
+      },
+    ],
+  }
+  const keyOf = (i: number) => (i + 0x1000).toString(16).padStart(64, '0')
+
+  it('checks a full page of the longest articles in one run', async () => {
+    const w = await world({ limits: true })
+    const c = chain(w)
+    for (let i = 0; i < CHECK_PAGE; i++) {
+      await w.article(keyOf(i), { core: THRESHOLD, content: largest })
+      await w.tipped(keyOf(i))
+    }
+    c.state.core = THRESHOLD
+    expect(await w.run()).toMatchObject({ checked: CHECK_PAGE, mint: 'sent' })
+    const states = (await w.jobs()).map((job) => job.state)
+    expect(states.filter((state) => state === 'queued')).toHaveLength(
+      CHECK_PAGE - 1
+    )
+  }, 60_000)
+
+  /**
+   * `count` settled tips of one article, each from its own reader and with
+   * every text field at its longest; then one article over the threshold. The
+   * first tip is the oldest row, so the large article is checked first.
+   */
+  async function largeThenSmall(
+    count: number,
+    amount: bigint,
+    keysPerReader: number
+  ) {
+    const w = await world({ limits: true })
+    await w.article(KEY, { content: largest })
+    await w.article(OTHER_KEY)
+    const c = chain(w)
+    const hex = 'ab'.repeat(32)
+    for (let i = 0; i < count; i++) {
+      await w.receipts(amount, {
+        tabAccountId: await w.account({
+          pendingKeys: Array(keysPerReader).fill(pendingKey),
+        }),
+        highlightId: hex,
+        clientRef: hex,
+        contentHash: hex,
+        leafHash: hex,
+        receiptsRoot: hex,
+        voucherSignature: hex + hex,
+        acceptorPublicKey: hex,
+        acceptanceSignature: hex + hex,
+        requestId: hex,
+        updatedAt: NOW - (i === 0 ? 3 : 1) * DAY,
+      })
+    }
+    await w.receipts(THRESHOLD, {
+      articleKey: OTHER_KEY,
+      updatedAt: NOW - 2 * DAY,
+    })
+    return { w, c }
+  }
+
+  it('sums 2,000 tips of 2,000 readers, and then checks the next article', async () => {
+    const { w, c } = await largeThenSmall(
+      SUM_ROW_LIMIT,
+      THRESHOLD / BigInt(SUM_ROW_LIMIT),
+      5
+    )
+    expect(await w.run()).toMatchObject({ checked: 2, mint: 'sent' })
+    expect(c.sends.map((s) => s.call.args[3])).toEqual([THRESHOLD])
+    expect(await w.job()).toMatchObject({ state: 'prepared' })
+    expect(await w.job(OTHER_KEY)).toMatchObject({ state: 'queued' })
+  }, 120_000)
+
+  it('stops a sum at its byte limit, and then checks the next article', async () => {
+    const { w } = await largeThenSmall(200, ONE, 800)
+    expect(await w.run()).toMatchObject({ checked: 2, mint: 'sent' })
+    expect(await w.job()).toMatchObject({
+      state: 'held',
+      heldReason: 'sum_bound',
+    })
+    expect(Number((await w.job()).tabTotal)).toBeLessThan(200)
+    expect(await w.job(OTHER_KEY)).toMatchObject({ state: 'prepared' })
+  }, 60_000)
+
+  it('passes over an article whose check throws, with one line', async () => {
+    const w = await world()
+    await w.article()
+    await w.article(OTHER_KEY)
+    const c = chain(w)
+    await w.receipts(THRESHOLD)
+    const broken = await w.t.run(async (ctx) => {
+      const row = (await ctx.db.query('tabReceipts').first())!
+      await ctx.db.patch(row._id, { amount: 'not a number' })
+      return row._id
+    })
+    await w.receipts(THRESHOLD, { articleKey: OTHER_KEY })
+    expect(await w.run()).toMatchObject({ checked: 1, mint: 'sent' })
+    expect(await w.job(OTHER_KEY)).toMatchObject({ state: 'prepared' })
+    expect(await w.job()).toMatchObject({
+      state: 'counting',
+      checkDue: false,
+      lastError: 'check_failed',
+    })
+    c.pass(MINUTE)
+    await w.run()
+    expect(alerts('NFT_AUTO_MINT_CHECK_FAILED')).toHaveLength(1)
+
+    await w.t.run((ctx) =>
+      ctx.db.patch(broken, { amount: THRESHOLD.toString() })
+    )
+    c.land()
+    c.pass(MINUTE)
+    await w.run()
+    expect(await w.job()).toMatchObject({ state: 'prepared' })
+    expect((await w.job()).lastError).toBeUndefined()
   })
 })
 
@@ -947,7 +1198,7 @@ describe('one mint for one article', () => {
     await w.run()
     expect(await w.job()).toMatchObject({ state: 'queued' })
     await w.config({ paused: {} })
-    await w.t.run((ctx) => ctx.db.patch(articleId, { published: false }))
+    await w.publish(articleId, false)
     c.pass(MINUTE)
     await w.run()
     expect(await w.job()).toMatchObject({ state: 'counting' })
@@ -971,7 +1222,7 @@ describe('one mint for one article', () => {
     expect(await w.job()).toMatchObject({ attempts: 1 })
   })
 
-  it('stores and sends nothing after its lease lapsed', async () => {
+  it('signs and sends nothing after its lease lapsed', async () => {
     const w = await world()
     await w.article()
     const c = chain(w)
@@ -979,10 +1230,12 @@ describe('one mint for one article', () => {
     c.state.onSimulate = async () => c.pass(past(MINTER_LEASE_TTL_MS))
     await w.run()
     expect(c.calls).toHaveLength(1)
+    expect(c.signatures()).toBe(0)
     expect(c.sends).toEqual([])
     expect(await w.job()).toMatchObject({ state: 'queued', attempts: 0 })
     await w.run()
     expect(c.sends).toHaveLength(1)
+    expect(c.signatures()).toBe(1)
   })
 
   it('leaves the mint to the run that took the lapsed lease', async () => {
@@ -996,10 +1249,11 @@ describe('one mint for one article', () => {
     }
     await w.run()
     expect(c.sends).toHaveLength(1)
+    expect(c.signatures()).toBe(1)
     expect(await w.job()).toMatchObject({ attempts: 1 })
   })
 
-  it('stores and sends nothing while another run holds the lease', async () => {
+  it('signs and sends nothing while another run holds the lease', async () => {
     const w = await world()
     await w.article()
     const c = chain(w)
@@ -1009,10 +1263,12 @@ describe('one mint for one article', () => {
       const begun = await w.t.mutation(internal.nftAutoMintStore.begin, {
         holder: 'another run',
         source: MINTER.publicKey(),
+        settlementAccount: null,
       })
       expect(begun).toBe('acquired')
     }
     await w.run()
+    expect(c.signatures()).toBe(0)
     expect(c.sends).toEqual([])
     expect(await w.job()).toMatchObject({ state: 'queued', attempts: 0 })
     // It did not release the other run's lease either.
@@ -1122,6 +1378,90 @@ describe('a run that stops after the send', () => {
     expect(alerts('attempts_exhausted')).toHaveLength(1)
   })
 
+  it('waits ten minutes after a transaction that failed on the ledger, and then checks and simulates again', async () => {
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    await w.receipts(BigInt(10) * XLM, {}, 5)
+    await w.run()
+    expect(c.sends.map((s) => s.call.args[3])).toEqual([THRESHOLD])
+    const { hash } = c.land('FAILED')
+    for (let i = 0; i < 2; i++) {
+      c.pass(MINUTE)
+      await w.run()
+      expect(await w.job()).toMatchObject({
+        state: 'counting',
+        sequenceOpen: false,
+        attempts: 1,
+        retryAt: at(NOW + MINUTE + MINT_RETRY_MS),
+      })
+    }
+    expect(c.calls).toHaveLength(1)
+    expect(c.signatures()).toBe(1)
+    expect(
+      alerts('NFT_AUTO_MINT_TRANSACTION_FAILED').map((line) => JSON.parse(line))
+    ).toEqual([
+      {
+        code: 'NFT_AUTO_MINT_TRANSACTION_FAILED',
+        articleId: (await w.job()).articleId,
+        txHash: hash,
+        attempt: 1,
+      },
+    ])
+
+    // Core tips arrive during the wait, so the new sum needs fewer balance tips.
+    await w.setCore(BigInt(20) * XLM)
+    c.state.core = BigInt(20) * XLM
+    c.pass(past(MINT_RETRY_MS))
+    await w.run()
+    expect(c.calls).toHaveLength(2)
+    expect(c.sends.map((s) => s.call.args[3])).toEqual([
+      THRESHOLD,
+      BigInt(30) * XLM,
+    ])
+    expect(await w.job()).toMatchObject({ state: 'prepared', attempts: 2 })
+  })
+
+  it('signs nothing after a failed transaction when the article is unpublished during the wait', async () => {
+    const { w, c } = await sent()
+    c.land('FAILED')
+    c.pass(MINUTE)
+    await w.run()
+    await w.publish((await w.job()).articleId, false)
+    c.pass(past(MINT_RETRY_MS))
+    await w.run()
+    expect(await w.job()).toMatchObject({ state: 'counting', attempts: 1 })
+    expect(c.signatures()).toBe(1)
+  })
+
+  it('counts failed transactions in the limit of three, with one line each', async () => {
+    const { w, c } = await sent()
+    for (let i = 0; i < 5; i++) {
+      c.land('FAILED')
+      c.pass(past(MINT_RETRY_MS))
+      await w.run()
+      c.pass(past(MINT_RETRY_MS))
+      await w.run()
+    }
+    const hashes = new Set(c.sends.map((s) => s.hash))
+    expect(hashes.size).toBe(MAX_MINT_ENVELOPES)
+    expect(
+      alerts('NFT_AUTO_MINT_TRANSACTION_FAILED').map(
+        (line) => JSON.parse(line).txHash
+      )
+    ).toEqual([...hashes])
+    expect(await w.job()).toMatchObject({
+      state: 'held',
+      heldReason: 'attempts_exhausted',
+      attempts: 3,
+    })
+    expect(alerts('NFT_AUTO_MINT_HELD')).toHaveLength(1)
+    for (const { envelope } of c.sends) {
+      const { fee } = TransactionBuilder.fromXDR(envelope, Networks.TESTNET)
+      expect(BigInt(fee)).toBeLessThanOrEqual(MINT_ENVELOPE_CEILING)
+    }
+  })
+
   it('resolves the envelope of an earlier minter key without sending it again', async () => {
     const { w, c } = await sent()
     vi.stubEnv('NFT_MINTER_SECRET', Keypair.random().secret())
@@ -1159,8 +1499,8 @@ describe('a run that stops after the send', () => {
 })
 
 describe('the switch', () => {
-  it.each(['', 'false', '1', 'TRUE'])(
-    'set to "%s": no lease, no row, no feed position and no RPC call',
+  it.each(['', 'false', '1', 'TRUE', ' true', 'true ', 'true\n'])(
+    'set to %j: no lease, no row, no feed position and no RPC call',
     async (value) => {
       const w = await world()
       const articleId = await w.article(KEY, { core: THRESHOLD })
@@ -1168,8 +1508,12 @@ describe('the switch', () => {
       await w.tipped()
       await w.receipts(THRESHOLD)
       vi.stubEnv('NFT_AUTO_MINT_ENABLED', value)
-      // The secret is not read either: an invalid one does not throw.
+      const desk = await w.desk(articleId)
+      // No other setting is read: wrong ones do not throw.
       vi.stubEnv('NFT_MINTER_SECRET', 'not a seed')
+      vi.stubEnv('TAB_SETTLER_SECRET', 'not a seed')
+      vi.stubEnv('CORE_CONTRACT_ID', 'not a contract')
+      vi.stubEnv('STELLAR_NETWORK', 'PUBLIC')
       expect(await w.run()).toEqual({
         status: 'disabled',
         reason: 'NFT_AUTO_MINT_ENABLED is not true',
@@ -1177,15 +1521,12 @@ describe('the switch', () => {
       expect(
         await w.t.run(async (ctx) => [
           ...(await ctx.db.query('nftAutoMints').collect()),
-          ...(await ctx.db.query('nftAutoMintFeeds').collect()),
+          ...(await ctx.db.query('nftAutoMintRuns').collect()),
           ...(await ctx.db.query('chainLeases').collect()),
         ])
       ).toEqual([])
       expect(c.rpcCalls()).toBe(0)
-      expect(await w.desk(articleId)).toMatchObject({
-        state: 'off',
-        counted: null,
-      })
+      expect(desk).toMatchObject({ state: 'off', counted: null })
     }
   )
 
@@ -1194,9 +1535,9 @@ describe('the switch', () => {
     await w.article()
     const c = chain(w)
     await w.receipts(THRESHOLD)
-    // The health read before the send comes after the envelope is stored.
+    // The second ledger read comes after the envelope is stored.
     let reads = 0
-    c.state.onHealth = () => {
+    c.state.onLedger = () => {
       if (++reads === 2) vi.stubEnv('NFT_AUTO_MINT_ENABLED', '')
     }
     await w.run()
@@ -1220,6 +1561,51 @@ describe('the switch', () => {
     await w.run()
     expect(c.sends).toHaveLength(1)
     expect(c.sends[0]!.hash).not.toBe(unsent)
+  })
+
+  it('removed during the simulation: nothing is signed', async () => {
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    await w.receipts(THRESHOLD)
+    c.state.onSimulate = async () => vi.stubEnv('NFT_AUTO_MINT_ENABLED', '')
+    await w.run()
+    expect(c.calls).toHaveLength(1)
+    expect(c.signatures()).toBe(0)
+    expect(await w.job()).toMatchObject({ state: 'queued', attempts: 0 })
+  })
+
+  it('removed after the send was authorized: nothing is sent', async () => {
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    await w.receipts(THRESHOLD)
+    const actual = await vi.importActual<{ mintWorker: typeof mintWorker }>(
+      '../../convex/lib/chain/mintWorker'
+    )
+    vi.mocked(mintWorker).mockImplementationOnce((deps) =>
+      actual.mintWorker({
+        ...deps,
+        advance: async (jobId, change) => {
+          const job = await deps.advance(jobId, change)
+          if (change.kind === 'authorize') {
+            expect(job).toMatchObject({ dispatched: true })
+            vi.stubEnv('NFT_AUTO_MINT_ENABLED', '')
+          }
+          return job
+        },
+      })
+    )
+    await w.run()
+    expect(await w.job()).toMatchObject({ state: 'prepared', dispatched: true })
+    expect(c.sends).toEqual([])
+
+    // On again within the time bound: the stored envelope goes out, no new one.
+    vi.stubEnv('NFT_AUTO_MINT_ENABLED', 'true')
+    c.pass(10_000)
+    await w.run()
+    expect(c.sends).toHaveLength(1)
+    expect(c.signatures()).toBe(1)
   })
 
   it('does not stop the indexer from closing a job', async () => {
@@ -1338,9 +1724,11 @@ describe('refusals', () => {
       c.land('FAILED')
       c.pass(MINUTE)
       await w.run()
+      c.pass(past(MINT_RETRY_MS))
+      await w.run()
       expect(await w.job()).toMatchObject({
         ...expected,
-        retryAt: retry ? at(NOW + MINUTE + MINT_RETRY_MS) : 0,
+        retryAt: retry ? at(NOW + MINUTE + past(MINT_RETRY_MS) * 2 - 1_000) : 0,
         attempts: 1,
         sequenceOpen: false,
       })
@@ -1405,19 +1793,103 @@ describe('refusals', () => {
     expect(c.rpcCalls()).toBe(0)
   })
 
-  it('writes nothing when RPC does not answer, and mints on the next run', async () => {
+  it('writes nothing when RPC does not answer for the minter account, and mints on the next run', async () => {
     const w = await world()
     await w.article()
     const c = chain(w)
     await w.receipts(THRESHOLD)
-    c.state.onSimulate = async () => {
-      throw new Error('timeout')
-    }
+    vi.mocked(rpc.Server.prototype.getAccount).mockRejectedValueOnce(
+      new Error('timeout')
+    )
     expect(await w.run()).toMatchObject({ mint: 'waiting' })
     expect(await w.job()).toMatchObject({ state: 'queued', retryAt: 0 })
     c.pass(MINUTE)
     await w.run()
     expect(c.sends).toHaveLength(1)
+  })
+
+  it.each(['does not answer', 'answers with a result that cannot be used'])(
+    'goes on to the next article when the simulation %s',
+    async (how) => {
+      const w = await world()
+      await w.article()
+      await w.article(OTHER_KEY)
+      const c = chain(w)
+      await w.receipts(THRESHOLD)
+      await w.receipts(THRESHOLD, { articleKey: OTHER_KEY })
+      const simulate = vi.mocked(rpc.Server.prototype.simulateTransaction)
+      if (how === 'does not answer') {
+        simulate.mockRejectedValueOnce(new Error('timeout'))
+      } else {
+        simulate.mockResolvedValueOnce({
+          id: '1',
+          latestLedger: LEDGER,
+          _parsed: true,
+          transactionData: 'unusable',
+          minResourceFee: 'unusable',
+          result: {},
+        } as unknown as rpc.Api.SimulateTransactionSuccessResponse)
+      }
+      expect(await w.run()).toMatchObject({ mint: 'sent' })
+      expect(await w.job()).toMatchObject({
+        state: 'queued',
+        attempts: 0,
+        retryAt: at(NOW + MINT_RETRY_MS),
+      })
+      expect(await w.job(OTHER_KEY)).toMatchObject({ state: 'prepared' })
+      c.land()
+      c.pass(past(MINT_RETRY_MS))
+      await w.run()
+      expect(await w.job()).toMatchObject({ state: 'prepared' })
+    }
+  )
+
+  it('gives a hold whose wait is over its turn before new queued articles', async () => {
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    c.state.restore = true
+    await w.receipts(THRESHOLD)
+    await w.run()
+    expect(await w.job()).toMatchObject({ heldReason: 'restore_required' })
+    c.state.restore = false
+    c.pass(past(MINT_RETRY_MS))
+    await w.article(OTHER_KEY)
+    await w.receipts(THRESHOLD, { articleKey: OTHER_KEY })
+    await w.run()
+    expect(await w.job()).toMatchObject({ state: 'prepared' })
+    expect(await w.job(OTHER_KEY)).toMatchObject({ state: 'queued' })
+  })
+
+  it('leaves a turn to queued articles when many holds are due', async () => {
+    const w = await world()
+    const c = chain(w)
+    c.state.restore = true
+    const keys = Array.from({ length: MINT_TRIES * 2 }, (_, i) =>
+      (i + 16).toString(16).repeat(32)
+    )
+    for (const articleKey of keys) {
+      await w.article(articleKey)
+      await w.receipts(THRESHOLD, { articleKey })
+    }
+    await w.run()
+    await w.run()
+    expect((await w.jobs()).map((job) => job.state)).toEqual(
+      keys.map(() => 'held')
+    )
+    c.pass(past(MINT_RETRY_MS))
+    await w.article()
+    await w.receipts(THRESHOLD)
+    // The old holds still need a restore, and the new article does not.
+    c.state.onSimulate = async () => {
+      c.state.onSimulate = async () => {
+        c.state.onSimulate = async () => {
+          c.state.restore = false
+        }
+      }
+    }
+    await w.run()
+    expect(await w.job()).toMatchObject({ state: 'prepared' })
   })
 
   it('goes on to the next article after a refusal', async () => {
@@ -1431,6 +1903,70 @@ describe('refusals', () => {
     expect(await w.run()).toMatchObject({ mint: 'sent' })
     expect(await w.job()).toMatchObject({ state: 'confirmed' })
     expect(await w.job(OTHER_KEY)).toMatchObject({ state: 'prepared' })
+  })
+})
+
+describe('the ledger clock', () => {
+  it('takes the ledger and its close time from one answer', async () => {
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    await w.receipts(THRESHOLD)
+    // The chain moves on after each answer.
+    const answers: Array<[number, number]> = []
+    c.state.onLedger = () => {
+      c.state.ledger += 1
+      c.state.closeTime += 5
+      answers.push([c.state.ledger, c.state.closeTime])
+    }
+    await w.run()
+    const [ledger, closeTime] = answers[0]!
+    expect(await w.job()).toMatchObject({
+      firstPossibleLedger: ledger + 1,
+      maxTime: closeTime + MINT_ENVELOPE_SECONDS,
+    })
+    expect(c.sends).toHaveLength(1)
+  })
+
+  it('signs nothing while RPC does not name the close time', async () => {
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    c.state.namesCloseTime = false
+    await w.receipts(THRESHOLD)
+    expect(await w.run()).toMatchObject({ mint: 'waiting' })
+    expect(c.calls).toHaveLength(1)
+    expect(c.signatures()).toBe(0)
+    expect(await w.job()).toMatchObject({ state: 'queued', attempts: 0 })
+    c.state.namesCloseTime = true
+    await w.run()
+    expect(c.sends).toHaveLength(1)
+  })
+
+  it('signs nothing on the clock of an RPC that is far behind', async () => {
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    c.state.closeTime -= MINT_ENVELOPE_SECONDS
+    await w.receipts(THRESHOLD)
+    expect(await w.run()).toMatchObject({ mint: 'waiting' })
+    expect(c.signatures()).toBe(0)
+  })
+
+  it('does nothing with a stored envelope while RPC does not name the close time', async () => {
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    await w.receipts(THRESHOLD)
+    await w.run()
+    const before = await w.job()
+    c.state.namesCloseTime = false
+    for (const ms of [10_000, 2 * MINUTE]) {
+      c.pass(ms)
+      expect(await w.run()).toMatchObject({ mint: 'waiting' })
+    }
+    expect(await w.job()).toEqual(before)
+    expect(c.sends).toHaveLength(1)
   })
 })
 
@@ -1486,8 +2022,11 @@ describe('the minter key', () => {
       status: 'skipped',
       reason: 'minter_is_settler',
     })
+    c.pass(MINUTE)
+    await w.run()
     expect(await w.jobs()).toEqual([])
     expect(c.rpcCalls()).toBe(0)
+    expect(alerts('NFT_MINTER_IS_SETTLER')).toHaveLength(1)
     // Not known is not safe: the run waits for the settings.
     await w.config({ tabSettlers: undefined })
     expect(await w.run()).toEqual({
@@ -1496,7 +2035,61 @@ describe('the minter key', () => {
     })
   })
 
-  it('is read last: after the testnet guard, the switch and the contract IDs', async () => {
+  it('is refused when this deployment settles with it, whatever the cached settler list says', async () => {
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    await w.receipts(THRESHOLD)
+    vi.stubEnv('TAB_SETTLER_SECRET', ` ${MINTER.secret()} `)
+    for (const tabSettlers of [[SETTLER], [], undefined]) {
+      await w.config({ tabSettlers })
+      expect(await w.run()).toEqual({
+        status: 'skipped',
+        reason: 'minter_is_settler',
+      })
+    }
+    expect(c.rpcCalls()).toBe(0)
+    expect(c.signatures()).toBe(0)
+    expect(await w.jobs()).toEqual([])
+    expect(alerts('NFT_MINTER_IS_SETTLER')).toHaveLength(1)
+
+    await w.config({ tabSettlers: [SETTLER] })
+    vi.stubEnv('TAB_SETTLER_SECRET', Keypair.random().secret())
+    expect(await w.run()).toMatchObject({ mint: 'sent' })
+  })
+
+  it('stops the run, without the value, when the settlement key cannot be compared', async () => {
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    await w.receipts(THRESHOLD)
+    const broken = `${Keypair.random().secret().slice(0, -1)}!`
+    vi.stubEnv('TAB_SETTLER_SECRET', broken)
+    const error = await w.run().then(
+      () => null,
+      (thrown: Error & { data?: unknown }) => thrown
+    )
+    expect(error?.message).toContain('cannot be compared')
+    expect(
+      JSON.stringify([error!.message, error!.stack, error!.data, logged])
+    ).not.toContain(broken)
+    expect(c.rpcCalls()).toBe(0)
+  })
+
+  it('signs nothing when it becomes a settler during the simulation', async () => {
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    await w.receipts(THRESHOLD)
+    c.state.onSimulate = () =>
+      w.config({ tabSettlers: [SETTLER, MINTER.publicKey()] })
+    await w.run()
+    expect(c.calls).toHaveLength(1)
+    expect(c.signatures()).toBe(0)
+    expect(await w.job()).toMatchObject({ state: 'queued', attempts: 0 })
+  })
+
+  it('is read last: after the switch, the testnet guard and the contract IDs', async () => {
     const env: Record<string, string | undefined> = {
       STELLAR_NETWORK: 'TESTNET',
       CHAIN_EPOCH: EPOCH,
@@ -1507,17 +2100,22 @@ describe('the minter key', () => {
       NFT_MINTER_SECRET: MINTER.secret(),
     }
     const read: string[] = []
-    const watched = new Proxy(env, {
-      get: (target, key: string) => {
-        read.push(key)
-        return target[key]
-      },
-    })
-    expect(autoMintConfig(watched)).toMatchObject({ enabled: true })
+    const watched = (target: typeof env) =>
+      new Proxy(target, {
+        get: (values, key: string) => {
+          read.push(key)
+          return values[key]
+        },
+      })
+    expect(
+      autoMintConfig(watched({ ...env, NFT_AUTO_MINT_ENABLED: undefined }))
+    ).toMatchObject({ enabled: false })
+    expect(read).toEqual(['NFT_AUTO_MINT_ENABLED'])
+    read.length = 0
+    expect(autoMintConfig(watched(env))).toMatchObject({ enabled: true })
+    expect(read[0]).toBe('NFT_AUTO_MINT_ENABLED')
+    expect(read).toContain('STELLAR_NETWORK')
     expect(read).not.toContain('NFT_MINTER_SECRET')
-    expect(read.indexOf('STELLAR_NETWORK')).toBeLessThan(
-      read.indexOf('NFT_AUTO_MINT_ENABLED')
-    )
     expect(() =>
       autoMintConfig({ ...env, STELLAR_NETWORK: 'PUBLIC' })
     ).toThrow()
@@ -1562,10 +2160,10 @@ describe('the minter key', () => {
     expect(c.sends).toHaveLength(1)
     const rows = await w.t.run(async (ctx) => [
       ...(await ctx.db.query('nftAutoMints').collect()),
-      ...(await ctx.db.query('nftAutoMintFeeds').collect()),
+      ...(await ctx.db.query('nftAutoMintRuns').collect()),
       ...(await ctx.db.query('chainLeases').collect()),
     ])
-    expect(rows.length).toBeGreaterThan(3)
+    expect(rows.length).toBeGreaterThan(2)
     expect(JSON.stringify([rows, result, logged])).not.toContain(
       MINTER.secret()
     )
