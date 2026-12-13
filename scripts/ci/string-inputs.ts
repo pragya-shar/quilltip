@@ -122,13 +122,18 @@ export const STRING_INPUTS: readonly StringInput[] = [
     'scripts/integration/tab-settlement.test.ts',
     'scripts/integration/tab-ui-flow.test.ts',
     'scripts/integration/tips-v2.test.ts',
-    'scripts/integration/token-tab.test.ts',
   ].map((from) => ({
     from,
     constructs: 1,
     to: ['convex/**'],
     why: CONVEX_GLOB,
   })),
+  {
+    from: 'scripts/integration/token-tab.test.ts',
+    constructs: 2,
+    to: ['convex/**'],
+    why: `${CONVEX_GLOB}, and reads back the measurements it wrote to the run output`,
+  },
   ...[
     'scripts/integration/settlement.config.mts',
     'scripts/integration/tab-ui.config.mts',
