@@ -1,5 +1,5 @@
 import { getAuthSessionId } from '@convex-dev/auth/server'
-import { Asset, StrKey } from '@stellar/stellar-sdk'
+import { Asset } from '@stellar/stellar-sdk'
 import { ConvexError, v } from 'convex/values'
 import { internal } from './_generated/api'
 import type { Id } from './_generated/dataModel'
@@ -14,6 +14,7 @@ import {
 import { readChainEnv, type ChainEnv } from './lib/chain/env'
 import { openSettlements } from './lib/chain/settlementStore'
 import { uniqueVerifiedUser } from './lib/chain/tabLedger'
+import { payoutWallet } from './lib/chain/payoutWallet'
 import {
   CLAIM_ENVELOPE_CEILING,
   CLAIM_QUEUE_MS,
@@ -196,8 +197,15 @@ function activeJob(ctx: QueryCtx, userId: Id<'users'>) {
 }
 
 async function eligibility(ctx: QueryCtx, me: Caller) {
-  if (!me.address) return 'wallet_unverified'
-  if (!StrKey.isValidEd25519PublicKey(me.address))
+  // The shared rule (lib/chain/payoutWallet.ts), in this view's order:
+  // the wallet itself, then the chain, then whether another user holds it.
+  const wallet = await payoutWallet(ctx, me.userId, me.user, me.chain)
+  if (
+    !wallet.ok &&
+    (wallet.cause === 'missing' || wallet.cause === 'unverified')
+  )
+    return 'wallet_unverified'
+  if (!wallet.ok && wallet.cause === 'not_classic')
     return 'classic_wallet_required'
   if (
     !me.chain.tabContractId ||
@@ -205,8 +213,7 @@ async function eligibility(ctx: QueryCtx, me: Caller) {
   ) {
     return 'chain_unavailable'
   }
-  const owner = await uniqueVerifiedUser(ctx, me.address, me.chain.passphrase)
-  return owner?._id === me.userId ? null : 'wallet_unverified'
+  return wallet.ok ? null : 'wallet_unverified'
 }
 
 export const status = query({
