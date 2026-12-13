@@ -20,7 +20,9 @@ const system = path.join(root, 'e2e/fixtures/system')
 const { renderReadingHtml } = await import(
   path.join(root, 'lib/tiptap/renderReadingHtml.ts')
 )
-const { CONTENT, ARTICLE_PATH } = await import(path.join(here, 'article.ts'))
+const { CONTENT, ARTICLE_PATH, WRITER } = await import(
+  path.join(here, 'article.ts')
+)
 const body = renderReadingHtml(CONTENT).html
 if (!body) throw new Error('The fixture article did not render')
 
@@ -113,6 +115,10 @@ const earlyPage = page
     '<div id="root"></div>',
     '<div id="root"><div class="qt-read__dock"><div class="qt-read__control"><div class="qt-tip"><button type="button" class="qt-tip__button" data-early-tip="100">Tip Tomás $1</button></div></div></div></div>'
   )
+
+// The writer's page (`/{username}`): only its heading, for the link out of
+// the receipt.
+const WRITER_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Tomás Reyes</title></head><body><main><h1>Tomás Reyes</h1></main></body></html>`
 
 // The sentence vectors page (`/vectors`): each case, and the rendered HTML
 // of the cases with one block, for the view's path in the browser.
@@ -247,6 +253,11 @@ Bun.serve({
           headers: { 'Content-Type': 'text/html; charset=utf-8' },
         }
       )
+    // The writer's page: a stand-in the receipt's link lands on.
+    if (url.pathname === `/${WRITER}`)
+      return new Response(WRITER_PAGE, {
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      })
     return new Response('Not found', { status: 404 })
   },
 })

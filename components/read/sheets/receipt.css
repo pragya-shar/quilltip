@@ -30,6 +30,16 @@
     margin: 0;
     font-weight: var(--qt-weight-ui-strong);
   }
+  .qt-receipt__next {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--qt-space-2) var(--qt-space-4);
+    min-width: 0;
+  }
+  .qt-receipt__next .qt-link {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
   .qt-receipt__actions .qt-button__label {
     overflow: visible;
     overflow-wrap: anywhere;

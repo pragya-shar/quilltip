@@ -6,10 +6,10 @@ import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { PassageMark } from '@/system/components/PassageMark'
 import { Prose } from '@/system/components/Prose'
 import { TestnetNote } from '@/system/components/TestnetNote'
+import { TextLink } from '@/system/components/TextLink'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { roundCents, writerShareCents } from '@/convex/lib/authorEarnings'
 import { formatMoney } from '@/lib/payments/money'
-import { firstName } from '@/system/money/tip'
 import type { ReceiptProps } from '../receipt'
 import { ReceiptShare } from './ReceiptShare'
 
@@ -30,8 +30,7 @@ export default function Receipt({
   const cents = props.amount.cents
   const writerCents = writerShareCents(cents)
   const quilltipCents = roundCents(cents - writerCents)
-  const writerName = props.article.writer.name
-  const writer = firstName(writerName) || writerName
+  const { name: writerName, firstName: writer, username } = props.article.writer
   return (
     <div className="qt-receipt">
       <MoneyFigure size="l" value={props.amount} />
@@ -66,6 +65,19 @@ export default function Receipt({
         </div>
       </dl>
       <TestnetNote />
+      {/* Next steps after the tip: quiet links, one row that wraps. Leaving
+          closes the receipt first, so nothing stays open over the next
+          page and Back returns to the article without it. */}
+      <div
+        className="qt-receipt__next"
+        onClickCapture={(event) => {
+          if ((event.target as HTMLElement).closest('a')) close()
+        }}
+      >
+        <TextLink href={`/${username}`} variant="standalone">
+          More from {writer}
+        </TextLink>
+      </div>
       <div className="qt-receipt__actions">
         <ReceiptShare {...props} open={open} />
         <Button variant="primary" block onClick={close}>
