@@ -30,7 +30,7 @@ import {
   readLiveTabCode,
   type TokenTabDeps,
 } from './deploy-token-tab'
-import type { DeployNetwork } from './deploy-v2/network'
+import type { CliContext, DeployNetwork } from './deploy-v2/network'
 import {
   MIN_CODE_LEDGERS_LEFT,
   TokenTabPlanError,
@@ -379,33 +379,61 @@ describe('the command', () => {
     NEXT_PUBLIC_SOROBAN_RPC_URL: 'https://soroban-testnet.stellar.org',
     NEXT_PUBLIC_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015',
   }
+  const IDENTITY = 'qt-v2-v3-deployer'
 
-  /** Runs the command with every network step replaced by a recorder. */
-  async function runWith(read: LiveTabCode, extra: string[] = []) {
+  type Step = { step: string; configDir?: string; source?: string }
+
+  /** Runs the command with every network and key step replaced by a recorder. */
+  async function runWith(
+    read: LiveTabCode,
+    extra: string[] = [],
+    signer = KEYS.deployer
+  ) {
     const keys = mkdtempSync(join(tmpdir(), 'token-tab-'))
     dirs.push(keys)
     const stateFile = join(keys, 'state.json')
     writeFileSync(stateFile, JSON.stringify(deployed()))
-    const calls: string[] = []
+    const steps: Step[] = []
     const deps: TokenTabDeps = {
       readLiveTabCode: async (_net, contractId) => {
-        calls.push(`read ${contractId}`)
+        steps.push({ step: `read ${contractId}` })
         return read
       },
-      view: ((_ctx: unknown, id: string, _src: string, fn: string) => {
-        calls.push(`view ${fn}`)
+      view: ((ctx: CliContext, id: string, source: string, fn: string) => {
+        steps.push({ step: `view ${fn}`, configDir: ctx.configDir, source })
         if (id === usdc.sac)
           return fn === 'decimals' ? 7 : `USDC:${usdc.issuer}`
         throw new Error('not deployed')
       }) as TokenTabDeps['view'],
-      cli: ((_ctx: unknown, args: string[]) => {
-        calls.push(`cli ${args.slice(0, 3).join(' ')}`)
+      cli: ((ctx: CliContext, args: string[]) => {
+        const at = args.indexOf('--source')
+        steps.push({
+          step: `cli ${args.slice(0, 3).join(' ')}`,
+          configDir: ctx.configDir,
+          source: at === -1 ? undefined : args[at + 1],
+        })
         return { stdout: NEW_TAB, txHash: null }
       }) as TokenTabDeps['cli'],
-      submit: (async (_ctx: unknown, args: string[]) => {
-        calls.push(`submit ${args.slice(0, 2).join(' ')}`)
+      submit: (async (ctx: CliContext, args: string[]) => {
+        const at = args.indexOf('--source')
+        steps.push({
+          step: `submit ${args.slice(0, 2).join(' ')}`,
+          configDir: ctx.configDir,
+          source: args[at + 1],
+        })
         throw new Error('stop after the deploy step')
       }) as TokenTabDeps['submit'],
+      keyAddress: ((ctx: CliContext, name: string) => {
+        steps.push({
+          step: 'key address',
+          configDir: ctx.configDir,
+          source: name,
+        })
+        return signer
+      }) as TokenTabDeps['keyAddress'],
+      restrictKeyFiles: (dir: string) => {
+        steps.push({ step: 'restrict key files', configDir: dir })
+      },
     }
     const argv = [
       '--set',
@@ -424,15 +452,55 @@ describe('the command', () => {
       () => 'done',
       (e: unknown) => (e instanceof Error ? e.message : String(e))
     )
-    return { calls, outcome }
+    /** A step that reaches the key directory or names an identity. */
+    const usesKeys = (s: Step) =>
+      s.source === IDENTITY ||
+      (s.configDir !== undefined && s.configDir.startsWith(keys))
+    return { steps, outcome, usesKeys, keys }
   }
 
-  it('with --submit, checks the live code before any other network step', async () => {
-    const { calls, outcome } = await runWith(live(), ['--submit'])
+  it('without --submit, reads keylessly: no identity, no key directory, nothing sent', async () => {
+    const { steps, outcome, usesKeys } = await runWith(live())
+    expect(outcome).toBe('done')
+    expect(steps[0]!.step).toBe(`read ${FIRST_TAB}`)
+    expect(steps.filter(usesKeys)).toEqual([])
+    const reads = steps.filter((s) => s.source !== undefined)
+    expect(reads.length).toBeGreaterThan(0)
+    for (const s of reads) expect(s.source, s.step).toBe(KEYS.deployer)
+    expect(
+      steps.some((s) => /^(submit|key address|restrict)/.test(s.step))
+    ).toBe(false)
+  })
+
+  it('without --submit, refuses keylessly when the check refuses', async () => {
+    const { steps, outcome } = await runWith(
+      live({ codeLiveUntil: LATEST + 1_906_034 })
+    )
+    expect(outcome).toMatch(
+      /more than 2000000 are needed.*Nothing was deployed\.$/
+    )
+    expect(steps).toEqual([{ step: `read ${FIRST_TAB}` }])
+  })
+
+  it('with --submit, checks the live code first and uses the identity only after every check', async () => {
+    const { steps, outcome, usesKeys } = await runWith(live(), ['--submit'])
     expect(outcome).toBe('stop after the deploy step')
-    expect(calls[0]).toBe(`read ${FIRST_TAB}`)
-    expect(calls.filter((c) => c.startsWith('read'))).toHaveLength(1)
-    expect(calls.at(-1)).toBe('submit contract deploy')
+    expect(steps[0]!.step).toBe(`read ${FIRST_TAB}`)
+    expect(steps.filter((s) => s.step.startsWith('read'))).toHaveLength(1)
+    const firstKeyUse = steps.findIndex(usesKeys)
+    // The last check is the keyless read whether the contract exists.
+    const lastCheck = steps
+      .map((s) => s.step)
+      .lastIndexOf('view schema_version')
+    expect(lastCheck).toBeGreaterThan(0)
+    expect(firstKeyUse).toBeGreaterThan(lastCheck)
+    expect(steps.slice(0, firstKeyUse).filter(usesKeys)).toEqual([])
+    expect(steps.slice(firstKeyUse).map((s) => s.step)).toEqual([
+      'restrict key files',
+      'key address',
+      'submit contract deploy',
+    ])
+    expect(steps.at(-1)!.source).toBe(IDENTITY)
   })
 
   it('with --submit, deploys nothing when the check refuses', async () => {
@@ -441,17 +509,18 @@ describe('the command', () => {
       live({ codeLiveUntil: LATEST + 200_000 }),
       { ok: false, contractId: FIRST_TAB, error: 'timeout' } as LiveTabCode,
     ]) {
-      const { calls, outcome } = await runWith(read, ['--submit'])
+      const { steps, outcome } = await runWith(read, ['--submit'])
       expect(outcome).toMatch(/Nothing was deployed\.$/)
-      expect(calls).toEqual([`read ${FIRST_TAB}`])
+      expect(steps).toEqual([{ step: `read ${FIRST_TAB}` }])
     }
   })
 
-  it('without --submit, checks and sends nothing', async () => {
-    const { calls, outcome } = await runWith(live())
-    expect(outcome).toBe('done')
-    expect(calls[0]).toBe(`read ${FIRST_TAB}`)
-    expect(calls.some((c) => c.startsWith('submit'))).toBe(false)
+  it('with --submit, deploys nothing when the identity is not the recorded deployer', async () => {
+    const { steps, outcome } = await runWith(live(), ['--submit'], KEYS.admin)
+    expect(outcome).toBe(
+      `The identity ${IDENTITY} is ${KEYS.admin}, not the recorded deployer ${KEYS.deployer}. Nothing was deployed.`
+    )
+    expect(steps.some((s) => s.step.startsWith('submit'))).toBe(false)
   })
 })
 

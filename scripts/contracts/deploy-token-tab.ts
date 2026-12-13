@@ -14,10 +14,15 @@
  *   more than 2,000,000 ledgers. A mismatch, a short lifetime or a failed
  *   read stops the tool, with or without `--submit`. The set's recorded
  *   upload is never used: the XLM balance contract may run newer code.
- * - Without `--submit` it sends nothing: it prints the check, checks the
- *   token contract, prints the address the contract will have and its
- *   constructor values, and stops. With `--submit` it deploys (one transaction, signed by the
- *   set's deployer), reads the contract back, and records it.
+ * - Without `--submit` it sends nothing and is keyless: every read runs as a
+ *   simulation with the deployer's public address (from the set's record)
+ *   and an empty CLI configuration, so no identity or key file is reached.
+ *   It prints the check, checks the token contract, prints the address the
+ *   contract will have and its constructor values, and stops.
+ * - With `--submit`, the same keyless checks run first. Only then does the
+ *   tool touch the key directory: it confirms the deployer identity is the
+ *   recorded deployer address, signs the deploy with it (one transaction),
+ *   reads the contract back keylessly, and records it.
  * - Same guard as the main deployment tool: testnet or a local network
  *   only, and every submission first confirms the RPC server's passphrase.
  * - The constructor values come from the token's registry entry
@@ -36,7 +41,15 @@
 import { execFileSync } from 'child_process'
 
 import { Address, StrKey, xdr } from '@stellar/stellar-sdk'
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'fs'
+import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 
 import { activeTokens, registryFor, tokenById } from '../../lib/tokens/registry'
@@ -48,7 +61,11 @@ import {
   identityName,
   type ContractSet,
 } from './deploy-v2/config'
-import { assertKeysDirOutsideRepo, restrictKeyFiles } from './deploy-v2/keys'
+import {
+  address,
+  assertKeysDirOutsideRepo,
+  restrictKeyFiles,
+} from './deploy-v2/keys'
 import {
   cli,
   confirmNetwork,
@@ -232,9 +249,20 @@ export type TokenTabDeps = {
   view: typeof view
   cli: typeof cli
   submit: typeof submit
+  /** The G address of an identity in the key directory: an identity use. */
+  keyAddress: typeof address
+  /** Permissions of the key directory's files: touches the key directory. */
+  restrictKeyFiles: typeof restrictKeyFiles
 }
 
-const realDeps: TokenTabDeps = { readLiveTabCode, view, cli, submit }
+const realDeps: TokenTabDeps = {
+  readLiveTabCode,
+  view,
+  cli,
+  submit,
+  keyAddress: address,
+  restrictKeyFiles,
+}
 
 function isLive(
   ctx: CliContext,
@@ -315,8 +343,6 @@ export async function main(
   }).trim()
   const keysRoot = assertKeysDirOutsideRepo(options.keysDir, repoRoot)
   const setDir = join(keysRoot, options.set)
-  restrictKeyFiles(setDir)
-  const ctx: CliContext = { net, configDir: setDir, env }
   const log = (line: string) =>
     console.log(`[token-tab ${options.set} ${net.network}] ${line}`)
 
@@ -331,107 +357,137 @@ export async function main(
       `${options.token} is not a ${net.network} token in lib/tokens/registry.ts.`
     )
   }
-  const deployer = identityName(options.set, 'deployer')
   const plan = planTokenTab({ state, token, wasmHash: options.wasmHash })
-
-  // Before any key, token read or deploy step, with or without --submit:
-  // the named code is what the live XLM balance contract runs, and it lives.
-  for (const line of checkLiveTabCode(
-    plan,
-    await deps.readLiveTabCode(net, plan.first.contractId)
-  )) {
-    log(line)
-  }
-
-  // The token contract must be the asset the registry says it is.
-  const tokenChecks = tokenContractChecks(token, {
-    decimals: view(ctx, token.sac, deployer, 'decimals'),
-    name: view(ctx, token.sac, deployer, 'name'),
-  })
-  if (tokenChecks.some((c) => !c.ok)) {
+  // Reads are simulations from the deployer's public address, with an empty
+  // CLI configuration: no identity and no key file can be reached by them.
+  const source = state.keys?.deployer ?? ''
+  if (!StrKey.isValidEd25519PublicKey(source)) {
     throw new Error(
-      `The token contract does not match the registry:\n${failed(tokenChecks)}`
+      `The set's record holds no deployer address (keys.deployer). Nothing was deployed.`
     )
   }
+  const readDir = mkdtempSync(join(tmpdir(), 'token-tab-read-'))
+  const readCtx: CliContext = { net, configDir: readDir, env }
+  try {
+    await run()
+  } finally {
+    rmSync(readDir, { recursive: true, force: true })
+  }
 
-  const expectedId = cli(ctx, [
-    'contract',
-    'id',
-    'wasm',
-    '--salt',
-    plan.salt,
-    '--source',
-    deployer,
-  ]).stdout
-  log(`token ${token.id}: contract ${token.sac}`)
-  log(`balance contract address: ${expectedId}`)
-  log(`constructor: ${constructorArgs(plan).join(' ')}`)
-
-  const tabsPath = join(setDir, 'token-tabs.json')
-  const tabs = loadTokenTabs(tabsPath, {
-    set: options.set,
-    network: net.network,
-  })
-  const live = isLive(ctx, expectedId, deployer, deps)
-  let tx = tabs.tokens[token.id]?.tx ?? null
-  if (!live) {
-    if (!options.submit) {
-      log('not deployed. Nothing was sent; pass --submit to deploy.')
-      return
+  async function run() {
+    // Before any other read, and with or without --submit: the named code is
+    // what the live XLM balance contract runs, and it lives.
+    for (const line of checkLiveTabCode(
+      plan,
+      await deps.readLiveTabCode(net, plan.first.contractId)
+    )) {
+      log(line)
     }
-    const result = await submit(ctx, [
+
+    // The token contract must be the asset the registry says it is.
+    const tokenChecks = tokenContractChecks(token!, {
+      decimals: view(readCtx, token!.sac, source, 'decimals'),
+      name: view(readCtx, token!.sac, source, 'name'),
+    })
+    if (tokenChecks.some((c) => !c.ok)) {
+      throw new Error(
+        `The token contract does not match the registry:\n${failed(tokenChecks)}`
+      )
+    }
+
+    const expectedId = cli(readCtx, [
       'contract',
-      'deploy',
-      '--wasm-hash',
-      plan.wasmHash,
+      'id',
+      'wasm',
       '--salt',
       plan.salt,
       '--source',
-      deployer,
-      '--',
-      ...constructorArgs(plan),
-    ])
-    if (result.stdout !== expectedId) {
-      throw new Error(`Deployed at ${result.stdout}, expected ${expectedId}.`)
+      source,
+    ]).stdout
+    log(`token ${token!.id}: contract ${token!.sac}`)
+    log(`balance contract address: ${expectedId}`)
+    log(`constructor: ${constructorArgs(plan).join(' ')}`)
+
+    const tabsPath = join(setDir, 'token-tabs.json')
+    const tabs = loadTokenTabs(tabsPath, {
+      set: options.set,
+      network: net.network,
+    })
+    const live = isLive(readCtx, expectedId, source, deps)
+    let tx = tabs.tokens[token!.id]?.tx ?? null
+    if (!live) {
+      if (!options.submit) {
+        log('not deployed. Nothing was sent; pass --submit to deploy.')
+        return
+      }
+      // Every check passed. Only now is the key directory used: the
+      // deployer identity must be the recorded deployer, which the address
+      // above was computed from.
+      deps.restrictKeyFiles(setDir)
+      const ctx: CliContext = { net, configDir: setDir, env }
+      const deployer = identityName(options.set, 'deployer')
+      const signer = deps.keyAddress(ctx, deployer)
+      if (signer !== source) {
+        throw new Error(
+          `The identity ${deployer} is ${signer}, not the recorded deployer ${source}. Nothing was deployed.`
+        )
+      }
+      const result = await submit(ctx, [
+        'contract',
+        'deploy',
+        '--wasm-hash',
+        plan.wasmHash,
+        '--salt',
+        plan.salt,
+        '--source',
+        deployer,
+        '--',
+        ...constructorArgs(plan),
+      ])
+      if (result.stdout !== expectedId) {
+        throw new Error(`Deployed at ${result.stdout}, expected ${expectedId}.`)
+      }
+      tx = result.tx
+      log(`deployed in ledger ${result.tx.ledger}`)
+    } else {
+      log('already deployed; reading it back.')
     }
-    tx = result.tx
-    log(`deployed in ledger ${result.tx.ledger}`)
-  } else {
-    log('already deployed; reading it back.')
-  }
 
-  const checks = [
-    ...tokenChecks,
-    ...readBack(ctx, plan, expectedId, deployer, deps),
-  ]
-  const ok = checks.every((c) => c.ok)
-  tabs.tokens[token.id] = {
-    tokenId: token.id,
-    tokenContract: token.sac,
-    id: expectedId,
-    salt: plan.salt,
-    wasmHash: plan.wasmHash,
-    commit: plan.commit,
-    tx,
-    verify: { at: new Date().toISOString(), checks, ok },
-  }
-  saveTokenTabs(tabsPath, tabs)
-  restrictKeyFiles(setDir)
-  if (!ok) {
-    throw new Error(`The read-back does not match the plan:\n${failed(checks)}`)
-  }
-  log(`read-back: ${checks.length} of ${checks.length} checks pass`)
+    const checks = [
+      ...tokenChecks,
+      ...readBack(readCtx, plan, expectedId, source, deps),
+    ]
+    const ok = checks.every((c) => c.ok)
+    tabs.tokens[token!.id] = {
+      tokenId: token!.id,
+      tokenContract: token!.sac,
+      id: expectedId,
+      salt: plan.salt,
+      wasmHash: plan.wasmHash,
+      commit: plan.commit,
+      tx,
+      verify: { at: new Date().toISOString(), checks, ok },
+    }
+    saveTokenTabs(tabsPath, tabs)
+    if (options.submit) deps.restrictKeyFiles(setDir)
+    if (!ok) {
+      throw new Error(
+        `The read-back does not match the plan:\n${failed(checks)}`
+      )
+    }
+    log(`read-back: ${checks.length} of ${checks.length} checks pass`)
 
-  const value = balanceContractsValue({
-    registry,
-    first: plan.first,
-    recorded: tabs.tokens,
-  })
-  log(`BALANCE_CONTRACTS=${value}`)
-  for (const line of summary(
-    activeTokens({ network: net.network, balanceContracts: value })
-  )) {
-    log(line)
+    const value = balanceContractsValue({
+      registry,
+      first: plan.first,
+      recorded: tabs.tokens,
+    })
+    log(`BALANCE_CONTRACTS=${value}`)
+    for (const line of summary(
+      activeTokens({ network: net.network, balanceContracts: value })
+    )) {
+      log(line)
+    }
   }
 }
 
