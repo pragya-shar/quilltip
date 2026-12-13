@@ -923,6 +923,14 @@ describe('the command', () => {
     expect(lines).toEqual([])
   })
 
+  it('says in the plan that the fee rate comes from the code, and prints no rate', async () => {
+    const { lines } = await runWith(live())
+    expect(lines.filter((l) => /\bfee\b/.test(l))).toEqual([
+      `[token-tab v3 TESTNET] fee rate: set by the contract code ${LIVE}, not by an argument; a balance contract has no read that answers it, so it cannot be shown here`,
+    ])
+    expect(constructorArgs(planOf()).join(' ')).not.toMatch(/fee|bps/)
+  })
+
   it('writes no file in a dry run, whether the contract exists or not', async () => {
     for (const exists of [false, true]) {
       const { outcome, wrote, saved, lines } = await runWith(

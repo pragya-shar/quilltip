@@ -100,6 +100,7 @@ import {
   checkLiveTabCode,
   configCheck,
   constructorArgs,
+  feeLine,
   isWasmHash,
   planTokenTab,
   record,
@@ -612,6 +613,7 @@ export async function main(
     log(`token ${token!.id}: contract ${token!.sac}`)
     log(`balance contract address: ${expectedId}`)
     log(`constructor: ${constructorArgs(plan).join(' ')}`)
+    log(feeLine(plan))
 
     const tabsPath = join(setDir, 'token-tabs.json')
     const tabs = loadTokenTabs(tabsPath, {
