@@ -9,6 +9,8 @@
  * shows the layer's `Money` through `MoneyFigure`.
  */
 
+import type { Thanks } from '@/lib/payments/thanks'
+
 export type Money = {
   cents: number
   display: string
@@ -28,7 +30,12 @@ export type ShelfTip = {
   /** The money layer's own sentence for a tip not paid in full (waiting
    * for the balance, paid in part, back in the balance); null otherwise. */
   note: string | null
+  /** Whether the writer thanked the reader for it; null while not known. */
+  thanks: Thanks | null
 }
+
+/** How many of the newest tips the Shelf shows; the rest are in Balance. */
+export const SHELF_TIPS = 3
 
 /** The reader's tips: a page of the money layer's reader activity. */
 export type ShelfTipsView =

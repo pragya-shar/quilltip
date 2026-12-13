@@ -10,9 +10,16 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { api } from '@/lib/convex/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import type { ShelfSource } from '@/components/shelf/source'
-import type { KeptView, ShelfTipsView, YouMark } from '@/components/shelf/types'
+import {
+  SHELF_TIPS,
+  type KeptView,
+  type ShelfTipsView,
+  type YouMark,
+} from '@/components/shelf/types'
 import { figuresShown, paymentsStore } from '@/lib/payments/store'
-import type { ActivityView } from '@/lib/payments/types'
+import type { ActivityItem, ActivityView } from '@/lib/payments/types'
+import { tipCounts } from '@/lib/payments/tipCounts'
+import { useThanks } from '@/hooks/payments/useThanks'
 import { shelfTipsOf } from './tips'
 
 function useAuth() {
@@ -27,6 +34,10 @@ function readerActivityNow(): ActivityView | 'unavailable' | null {
   return s.auth === 'signed-in' && s.engine === 'failed' ? 'unavailable' : null
 }
 
+const NO_ITEMS: ActivityItem[] = []
+/** The tips stop waiting for their thanks after this long. */
+const THANKS_WAIT_MS = 1_000
+
 /** The money layer's wording, loaded on demand: it is not first-load code. */
 type Copy = (typeof import('@/lib/payments/copy'))['statusCopy']
 
@@ -37,7 +48,8 @@ type Copy = (typeof import('@/lib/payments/copy'))['statusCopy']
  * payments store and only while the store's figures may be shown. Read
  * from the store itself, so the Shelf's first load carries no payments code
  * beyond the store. The layer's wording for a tip not paid in full loads
- * beside the engine; the section waits for both, so no note arrives late.
+ * beside the engine; the section waits for both, so no note arrives late,
+ * and at most a second for whether the shown tips were thanked.
  * The Shelf shows the newest three; the receipt opens with the layer's item.
  */
 function useTips(signedIn: boolean): ShelfTipsView {
@@ -59,6 +71,33 @@ function useTips(signedIn: boolean): ShelfTipsView {
       live = false
     }
   }, [signedIn, copy])
+  const items =
+    activity && activity !== 'unavailable' && activity.status === 'ready'
+      ? activity.items
+      : NO_ITEMS
+  const thanks = useThanks(
+    useMemo(
+      () =>
+        items
+          .filter((item) => item.role === 'reader')
+          .slice(0, SHELF_TIPS)
+          .filter(tipCounts)
+          .map((item) => item.id),
+      [items]
+    )
+  )
+  // Waited for once: a tip sent later never takes the list away again.
+  const listed = items !== NO_ITEMS
+  const [waited, setWaited] = useState(false)
+  useEffect(() => {
+    if (!listed || waited) return
+    const timer = setTimeout(
+      () => setWaited(true),
+      thanks.settled ? 0 : THANKS_WAIT_MS
+    )
+    return () => clearTimeout(timer)
+  }, [listed, waited, thanks.settled])
+  const thanksReady = waited || thanks.settled
   return useMemo((): ShelfTipsView => {
     if (!signedIn)
       return { status: 'ready', items: [], receiptProps: () => null }
@@ -68,15 +107,15 @@ function useTips(signedIn: boolean): ShelfTipsView {
       activity?.status === 'unavailable'
     )
       return { status: 'unavailable' }
-    if (!activity || activity.status === 'loading' || !copy)
+    if (!activity || activity.status === 'loading' || !copy || !thanksReady)
       return { status: 'loading' }
-    const items = activity.items.filter((item) => item.role === 'reader')
+    const own = activity.items.filter((item) => item.role === 'reader')
     return {
       status: 'ready',
-      items: shelfTipsOf(items, copy.statusCopy),
-      receiptProps: (id) => ({ item: items.find((item) => item.id === id) }),
+      items: shelfTipsOf(own, copy.statusCopy, thanks.of),
+      receiptProps: (id) => ({ item: own.find((item) => item.id === id) }),
     }
-  }, [activity, signedIn, copy, copyFailed])
+  }, [activity, signedIn, copy, copyFailed, thanks, thanksReady])
 }
 
 /** The signed-in person's name and avatar (`shelf.you`), for the way to You. */

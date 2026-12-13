@@ -286,6 +286,24 @@ test.describe('with script', () => {
     )
   })
 
+  test('signed in: a tip says when its writer thanked the reader', async ({
+    page,
+  }) => {
+    const first = tips(page).getByRole('button', {
+      name: /She wrote down every coin/,
+    })
+    await page.goto('/shelf?auth=signed-in&thanks=said')
+    await expect(first).toContainText('Tomás thanked you')
+    // Once, on that tip only, and nothing to press but the tip itself.
+    await expect(tips(page).getByText(/thanked you/)).toHaveCount(1)
+    await expect(tips(page).getByText(/Say thanks/)).toHaveCount(0)
+    await page.goto('/shelf?auth=signed-in&thanks=unnamed')
+    await expect(first).toContainText('The writer thanked you')
+    await page.goto('/shelf?auth=signed-in')
+    await expect(first).toContainText('to Tomás Reyes')
+    await expect(tips(page).getByText(/thanked you/)).toHaveCount(0)
+  })
+
   test('signed in: the three newest tips, then All in Balance', async ({
     page,
   }) => {
