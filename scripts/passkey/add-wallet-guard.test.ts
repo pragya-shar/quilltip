@@ -278,6 +278,29 @@ describe('the shared rule (payoutWallet)', () => {
       )
     ).toEqual({ ok: false, cause: 'missing' })
   })
+
+  it('counts the wallet only when the one verified holder is this user', async () => {
+    const t = newTest()
+    const who = await passwordAccount(t)
+    const other = await passwordAccount(t, 'other@example.test')
+    const address = Keypair.random().publicKey()
+    await setWallet(t, who.userId, verifiedWallet(address))
+    const held = await t.run(async (ctx) => ctx.db.get(who.userId))
+    await setWallet(t, who.userId, {
+      stellarAddress: undefined,
+      stellarAddressVerifiedAt: undefined,
+      stellarAddressVerifiedNetwork: undefined,
+    })
+    await setWallet(t, other.userId, verifiedWallet(address))
+    expect(
+      await t.run(async (ctx) =>
+        payoutWallet(ctx, who.userId, held, {
+          network: 'TESTNET',
+          passphrase: Networks.TESTNET,
+        })
+      )
+    ).toEqual({ ok: false, cause: 'not_unique' })
+  })
 })
 
 describe('no linked wallet: the add makes a payment account, as before', () => {
