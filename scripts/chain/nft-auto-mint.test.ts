@@ -1463,6 +1463,19 @@ describe('one mint for one article', () => {
     expect(c.sends).toEqual([])
   })
 
+  it('sends nothing when another mint is indexed after the send was authorized', async () => {
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    await w.receipts(THRESHOLD)
+    await onceAuthorized(() =>
+      indexMint(w, { txHash: 'dd'.repeat(32), coreTotal: THRESHOLD })
+    )
+    await w.run()
+    expect(await w.job()).toMatchObject({ state: 'created', tokenId: 7 })
+    expect(c.sends).toEqual([])
+  })
+
   it('leaves the mint to the run that took the lapsed lease', async () => {
     const w = await world()
     await w.article()
@@ -2881,6 +2894,23 @@ describe('a confirmed mint without its event', () => {
       expect(await w.job()).toMatchObject({ state: 'created', tokenId: 7 })
     }
   )
+
+  it('does not name a failed envelope of its own as the mint', async () => {
+    const { w, c } = await sent()
+    c.land('FAILED')
+    c.pass(MINUTE)
+    await w.run()
+    c.state.minted.add(KEY)
+    for (const ms of [MINT_RETRY_MS, MINT_EVENT_WAIT_MS, MINUTE]) {
+      c.pass(past(ms))
+      await w.run()
+    }
+    expect(await w.job()).toMatchObject({ state: 'confirmed' })
+    expect(
+      alerts('NFT_AUTO_MINT_EVENT_MISSING').map((line) => JSON.parse(line))
+    ).toEqual([expect.objectContaining({ txHash: null })])
+    expect(c.signatures()).toBe(1)
+  })
 
   it('is not reported when the event arrives in time', async () => {
     const w = await world()
