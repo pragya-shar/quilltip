@@ -1091,6 +1091,26 @@ describe('finding articles', () => {
     expect(c.sends).toHaveLength(1)
   })
 
+  it('checks an article again when its Core total rises without an event, past the slow path', async () => {
+    const w = await world()
+    const c = chain(w)
+    for (let i = 0; i < SLOW_CHECKS; i++) {
+      const articleKey = (i + 0x1000).toString(16).padStart(64, '0')
+      await w.article(articleKey)
+      await w.receipts(ONE, { articleKey })
+    }
+    await w.article()
+    await w.receipts(ONE)
+    await w.run()
+    expect(await w.job()).toMatchObject({ state: 'counting', coreTotal: '0' })
+    await w.setCore(THRESHOLD)
+    c.state.core = THRESHOLD
+    c.pass(MINUTE)
+    await w.run()
+    expect(c.sends).toHaveLength(1)
+    expect(await w.job()).toMatchObject({ state: 'prepared' })
+  })
+
   it('reads the registered articles page by page, and then from the first one again', async () => {
     const w = await world()
     await w.article()
@@ -2454,6 +2474,24 @@ describe('the ledger clock', () => {
     c.state.closeTime = Math.floor(Date.now() / 1000)
     expect(await w.run()).toMatchObject({ mint: 'sent' })
     expect(c.sends).toHaveLength(1)
+  })
+
+  it('authorizes no send too late by the clock of RPC, while this clock is behind', async () => {
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    await w.receipts(THRESHOLD)
+    await onNextRun((advance) => async (jobId, change) => {
+      const job = await advance(jobId, change)
+      if (change.kind === 'prepare') {
+        c.state.closeTime += MINT_ENVELOPE_SECONDS - MINT_SEND_MARGIN_SECONDS
+      }
+      return job
+    })
+    await w.run()
+    expect(c.signatures()).toBe(1)
+    expect(c.sends).toEqual([])
+    expect(await w.job()).toMatchObject({ dispatched: false, attempts: 0 })
   })
 
   it('signs nothing when the last check before the signature takes too long', async () => {
