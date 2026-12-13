@@ -38,7 +38,7 @@ const { words: NEWCOMER_WORDS } =
   await import('../../components/newcomer/words')
 
 const ID = 'credAAAAAAAAAAAAAAAAAAAA'
-let now = 1_000_000
+const now = 1_000_000
 let issued = 0
 const begin = vi.fn(async () => ({
   challengeId: `c${++issued}`,
@@ -98,6 +98,7 @@ async function runOnce(
   if (at === 'before') start.mockRejectedValueOnce(fromDevice(name))
   else (kind === 'add' ? finish : signIn).mockRejectedValueOnce(named(name))
   const result = await c.run()
+  if (!result) throw new Error('the ceremony gave no result')
   const lost = c.lostCredential()
   const sent = (kind === 'add' ? finish : signIn).mock.calls.length
   c.dispose()
