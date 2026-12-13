@@ -1662,10 +1662,10 @@ export function autoReconcileDue(fence: OrderFence, now: number): boolean {
  * `chain/indexer:returnErrors` gives a fence its tries back. Accounts
  * marked `reconcileRequired` alone are left to an operator. A fence with
  * no due time (written before due times) is read in a second range and
- * gets one. It reads the fences of `TAB_CONTRACT_ID` first, then those of
- * each other listed contract, each by its own ranges and with its own limit.
- * An account of a contract that is not listed keeps its fence, so it takes
- * no tip.
+ * gets one. This call reads the fences of `TAB_CONTRACT_ID` alone. It
+ * schedules one call of `reconcileFencedOf` for each other listed contract,
+ * so a fault there cannot undo this one's work. An account of a contract that
+ * is not listed keeps its fence, so it takes no tip.
  * It runs only while `TAB_FENCE_AUTO_RECONCILE` is exactly `on`; unset, it
  * starts nothing.
  */
@@ -1689,14 +1689,32 @@ export const reconcileFenced = internalMutation({
       )
     }
     for (const tabContractId of extraBalanceContracts().contracts) {
-      started.push(
-        ...(await startDueTries(ctx, chain, tabContractId, now, {
-          perCall: AUTO_PER_CALL_EXTRA,
-          of: { tabContractId },
-        }))
+      await ctx.scheduler.runAfter(
+        0,
+        internal.chain.tabReconcile.reconcileFencedOf,
+        { tabContractId }
       )
     }
     return { off: false, started }
+  },
+})
+
+/**
+ * `reconcileFenced` for one listed balance contract other than
+ * `TAB_CONTRACT_ID`, by its own ranges and with its own limit. A contract
+ * that left the list since the call was scheduled starts nothing.
+ */
+export const reconcileFencedOf = internalMutation({
+  args: { tabContractId: v.string() },
+  handler: async (ctx, { tabContractId }) => {
+    const listed = extraBalanceContracts().contracts.includes(tabContractId)
+    const started = listed
+      ? await startDueTries(ctx, readChainEnv(), tabContractId, Date.now(), {
+          perCall: AUTO_PER_CALL_EXTRA,
+          of: { tabContractId },
+        })
+      : []
+    return { started }
   },
 })
 
@@ -1979,13 +1997,14 @@ export const runApply = internalAction({
 })
 
 /**
- * The contract of a listed row, where it is a listed contract other than
- * `TAB_CONTRACT_ID`: `run` must be given it.
+ * The contract of a listed row, where it is not `TAB_CONTRACT_ID`: `run` must
+ * be given it. A contract that left `BALANCE_CONTRACTS` is named too; `run`
+ * refuses it until it is listed again.
  */
 function contractNote() {
-  const { contracts } = extraBalanceContracts()
+  const { tabContractId } = readChainEnv()
   return (account: Doc<'tabAccounts'>) =>
-    contracts.includes(account.tabContractId)
+    account.tabContractId !== tabContractId
       ? { tabContractId: account.tabContractId }
       : {}
 }

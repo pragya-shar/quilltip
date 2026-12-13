@@ -125,6 +125,36 @@ const scheduled = (t: T) =>
     )
   )
 
+type Call = (operation: string, args: string) => unknown
+
+/**
+ * Makes one operation of the platform fail when its arguments hold `holding`,
+ * until the returned function is called.
+ */
+function failOn(operation: string, holding: RegExp): () => void {
+  const platform = (globalThis as unknown as { Convex: object }).Convex
+  const kinds = ['syscall', 'asyncSyscall']
+  const real = kinds.map(
+    (kind) => Object.getOwnPropertyDescriptor(platform, kind)!
+  )
+  for (const [i, kind] of kinds.entries())
+    Object.defineProperty(platform, kind, {
+      configurable: true,
+      get: (): Call => {
+        const call = real[i]!.get!.call(platform) as Call
+        return (name, args) => {
+          if (name === operation && holding.test(args))
+            throw new Error('The platform refused')
+          return call(name, args)
+        }
+      },
+    })
+  return () => {
+    for (const [i, kind] of kinds.entries())
+      Object.defineProperty(platform, kind, real[i]!)
+  }
+}
+
 // ---------------------------------------------------------------------------
 
 describe('a reconciliation', () => {
@@ -243,22 +273,84 @@ describe('the automatic reconciliation', () => {
       readers.xlm.push((await addPair(t, TAB, { account: due })).reader)
     }
     await addPair(t, UNLISTED, { account: due })
-    const started = [
-      ...readers.xlm.slice(0, AUTO_PER_CALL),
-      ...readers.usdc.slice(0, AUTO_PER_CALL_EXTRA),
-    ]
+    const xlm = readers.xlm.slice(0, AUTO_PER_CALL)
     expect(await t.mutation(job.reconcileFenced, {})).toEqual({
       off: false,
-      started,
+      started: xlm,
     })
+    // The XLM runs are started as ever: they name no contract. USDC gets one
+    // call of its own.
     const runs = await scheduled(t)
-    expect(runs.map((r) => r.reader)).toEqual(started)
-    // An XLM run is started as ever: it names no contract.
-    expect(runs.map((r) => r.tabContractId)).toEqual([
-      ...Array(AUTO_PER_CALL).fill(undefined),
-      ...Array(AUTO_PER_CALL_EXTRA).fill(USDC_TAB),
-    ])
+    expect(runs.slice(0, -1).map((r) => [r.reader, r.tabContractId])).toEqual(
+      xlm.map((reader) => [reader, undefined])
+    )
+    expect(runs.at(-1)).toEqual({ tabContractId: USDC_TAB })
+    const usdc = readers.usdc.slice(0, AUTO_PER_CALL_EXTRA)
+    expect(
+      await t.mutation(job.reconcileFencedOf, { tabContractId: USDC_TAB })
+    ).toEqual({ started: usdc })
+    expect(
+      (await scheduled(t))
+        .slice(runs.length)
+        .map((r) => [r.reader, r.tabContractId])
+    ).toEqual(usdc.map((reader) => [reader, USDC_TAB]))
     expect((await account(t, UNLISTED)).orderFence).toEqual(due.orderFence)
+  })
+
+  it.each([
+    ['read', '1.0/queryStream', /"tabAccounts\.by_contract_auto_due"/],
+    ['write', '1.0/shallowMerge', /orderFence/],
+    ['scheduling', '1.0/schedule', /automatic/],
+  ])(
+    'keeps the whole XLM work when the %s of the USDC call fails',
+    async (_what, operation, holding) => {
+      vi.stubEnv('TAB_FENCE_AUTO_RECONCILE', 'on')
+      const t = await deployment()
+      const { reader } = await addPair(t, TAB, { account: due })
+      const usdc = await addPair(t, USDC_TAB, { account: due })
+      fakeViews()
+      vi.spyOn(console, 'log').mockImplementation(() => {})
+      const before = await account(t, USDC_TAB)
+      await t.mutation(job.reconcileFenced, {})
+      const call = () =>
+        t.mutation(job.reconcileFencedOf, { tabContractId: USDC_TAB })
+      const mend = failOn(operation, holding)
+      const refused = await call().catch(String)
+      mend()
+      expect(refused).toContain('The platform refused')
+      expect(await account(t, USDC_TAB)).toEqual(before)
+      expect((await account(t, TAB)).orderFence).toMatchObject({
+        autoTries: 2,
+        autoRunStart: expect.any(Number),
+      })
+      expect((await scheduled(t)).map((r) => r.reader)).toEqual([
+        reader,
+        undefined,
+      ])
+      expect(await call()).toEqual({ started: [usdc.reader] })
+    }
+  )
+
+  it('starts nothing for a contract that left the list after it was scheduled', async () => {
+    vi.stubEnv('TAB_FENCE_AUTO_RECONCILE', 'on')
+    const t = await deployment()
+    await addPair(t, USDC_TAB, { account: due })
+    const before = await account(t, USDC_TAB)
+    vi.stubEnv('BALANCE_CONTRACTS', '')
+    expect(
+      await t.mutation(job.reconcileFencedOf, { tabContractId: USDC_TAB })
+    ).toEqual({ started: [] })
+    expect(await account(t, USDC_TAB)).toEqual(before)
+  })
+
+  it('reads and schedules no more than before with no list', async () => {
+    vi.stubEnv('TAB_FENCE_AUTO_RECONCILE', 'on')
+    vi.stubEnv('BALANCE_CONTRACTS', '')
+    const t = await deployment()
+    const { reader } = await addPair(t, TAB, { account: due })
+    await addPair(t, USDC_TAB, { account: due })
+    await t.mutation(job.reconcileFenced, {})
+    expect((await scheduled(t)).map((r) => r.reader)).toEqual([reader])
   })
 
   it('reads the XLM fences it read before: those due, and those with no due time', async () => {
@@ -324,9 +416,7 @@ describe('the automatic reconciliation', () => {
     const asked = fakeViews()
     const xlm = await account(t, TAB)
     vi.spyOn(console, 'log').mockImplementation(() => {})
-    expect((await t.mutation(job.reconcileFenced, {})).started).toEqual([
-      READER,
-    ])
+    expect((await t.mutation(job.reconcileFenced, {})).started).toEqual([])
     await t.finishAllScheduledFunctions(vi.runAllTimers)
     expect(new Set(asked)).toEqual(new Set(['usdc']))
     expect((await account(t, USDC_TAB)).orderFence).toBeUndefined()
@@ -403,8 +493,9 @@ describe("an operator's lists", () => {
         undefined,
       ])
     }
+    // The label stays when the contract leaves the list.
+    const listed = await lists()
     vi.stubEnv('BALANCE_CONTRACTS', '')
-    for (const rows of await lists())
-      for (const row of rows) expect(row).not.toHaveProperty('tabContractId')
+    expect(await lists()).toEqual(listed)
   })
 })
