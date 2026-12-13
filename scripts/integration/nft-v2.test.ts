@@ -1,7 +1,8 @@
 /// <reference types="vite/client" />
 /**
  * Article NFT mint and transfer through `convex/nftsV2.ts` against Core and
- * the NFT contract on a local standalone network
+ * the NFT contract on a local standalone network, and `mint_eligible` after
+ * an in-place upgrade from the NFT code deployed on testnet
  * (docs/architecture/v2/05-flows-and-admin.md, section 5.10; 06-app-integration.md,
  * sections 6.1 and 6.5).
  *
@@ -23,10 +24,17 @@
  * The article is registered on Core here and its `chainArticles` row is
  * inserted directly (the registration flow has its own suite).
  *
+ * The upgrade case deploys `contracts/article-nft/testdata/nft_v3_8dd9df14.wasm`
+ * (the code deployed on testnet before `mint_eligible`), mints with it,
+ * upgrades to the built Wasm, has the admin grant `attester`, and mints with
+ * `mint_eligible` through the bindings. Only the admin grants and revokes
+ * `attester`; a fresh deployment gets it the same way, after deployment.
+ *
  *   QUILLTIP_WASM_DIR=<dir with the three contract Wasm files> bunx vitest run \
  *     --config scripts/integration/nft-v2.config.mts
  */
 import { join } from 'path'
+import { fileURLToPath } from 'url'
 
 import { Keypair, rpc } from '@stellar/stellar-sdk'
 import { convexTest } from 'convex-test'
@@ -45,11 +53,12 @@ import {
   articleRefHex,
   hexToBytes,
 } from '../../convex/lib/chain/ids'
+import { decodedNftEventFacts } from '../../convex/lib/chain/nftEvents'
 import { createRpcClient, type RpcFetch } from '../../convex/lib/chain/rpc'
 import { STELLAR_NETWORK_DEFAULTS } from '../../convex/lib/stellarNetwork'
 import { Client as CoreClient } from '../../lib/stellar/v2/bindings/core'
 import { Client as NftClient } from '../../lib/stellar/v2/bindings/nft'
-import { Harness, XLM } from './harness'
+import { events, Harness, XLM } from './harness'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const wasmDir = process.env.QUILLTIP_WASM_DIR ?? ''
@@ -57,12 +66,21 @@ const TESTNET_PASSPHRASE = 'Test SDF Network ; September 2015'
 const TESTNET_RPC = STELLAR_NETWORK_DEFAULTS.TESTNET.rpcUrl!
 const EPOCH = 'local-integration-nft'
 const THRESHOLD = BigInt(5) * XLM
+/** The NFT code deployed on testnet before `mint_eligible`, read from the network. */
+const DEPLOYED_NFT_WASM = fileURLToPath(
+  new URL(
+    '../../contracts/article-nft/testdata/nft_v3_8dd9df14.wasm',
+    import.meta.url
+  )
+)
+const DEPLOYED_NFT_SHA256 =
+  '8dd9df14445554b81ba0e4c6dcb58594dd811860a09f8d0b2ca90f347a1bbf0e'
 
 const h = new Harness()
 const realFetch = globalThis.fetch
 let admin: Keypair, treasury: Keypair, author: Keypair
 let tipper: Keypair, collector: Keypair, outsider: Keypair
-let token: string, coreId: string, nftId: string
+let token: string, coreId: string, nftId: string, nftWasmHash: string
 let articleKey: string
 let startLedger: number
 let t: ReturnType<typeof convexTest>
@@ -208,17 +226,14 @@ beforeAll(async () => {
     admin,
     { ...roles, treasury: treasury.publicKey(), token, min_tip: '1000000' }
   )
-  nftId = h.deploy(
-    h.uploadWasm(join(wasmDir, 'quilltip_article_nft.wasm'), admin),
-    admin,
-    {
-      ...roles,
-      core: coreId,
-      threshold_token: token,
-      threshold: THRESHOLD.toString(),
-      base_uri: 'http://localhost:3103/api/nft/',
-    }
-  )
+  nftWasmHash = h.uploadWasm(join(wasmDir, 'quilltip_article_nft.wasm'), admin)
+  nftId = h.deploy(nftWasmHash, admin, {
+    ...roles,
+    core: coreId,
+    threshold_token: token,
+    threshold: THRESHOLD.toString(),
+    base_uri: 'http://localhost:3103/api/nft/',
+  })
   startLedger = (await h.server.getLatestLedger()).sequence
 
   stubConvexEnv()
@@ -471,5 +486,231 @@ describe('5.10 NFT through nftsV2', () => {
     expect((await nft(outsider).owner_of({ token_id: tokenId })).result).toBe(
       outsider.publicKey()
     )
+  })
+})
+
+/** Expects the call to fail with `Error(Contract, #code)`, in simulation or on submission. */
+async function expectContractError(txp: Promise<unknown>, code: number) {
+  let message = ''
+  try {
+    const tx = (await txp) as { signAndSend(): Promise<unknown> }
+    await tx.signAndSend()
+  } catch (e) {
+    message = e instanceof Error ? e.message : String(e)
+  }
+  expect(message).toContain(`Error(Contract, #${code})`)
+}
+
+/** Signs and sends; returns the successful transaction response and result. */
+async function sendOk<T>(
+  txp: Promise<{
+    signAndSend(): Promise<{
+      result: T
+      getTransactionResponse?: rpc.Api.GetTransactionResponse
+    }>
+  }>
+) {
+  const sent = await (await txp).signAndSend()
+  const res = sent.getTransactionResponse
+  expect(res?.status).toBe(rpc.Api.GetTransactionStatus.SUCCESS)
+  return {
+    result: sent.result,
+    res: res as rpc.Api.GetSuccessfulTransactionResponse,
+  }
+}
+
+describe('mint_eligible after an upgrade from the deployed NFT code', () => {
+  /** `AccessControlError::Unauthorized` (OpenZeppelin). */
+  const UNAUTHORIZED = 2000
+  let legacyNftId: string
+  let minter: Keypair
+  let articleTwo: Uint8Array
+  let articleThree: Uint8Array
+  const legacy = (kp: Keypair) => new NftClient(h.opts(legacyNftId, kp))
+
+  /** Registers an article for `author` on Core and returns its article ID. */
+  async function registerArticle(): Promise<Uint8Array> {
+    const reg = await sendOk(
+      core(author).register_article({
+        author: author.publicKey(),
+        article_ref: crypto.getRandomValues(new Uint8Array(32)),
+        content_hash: crypto.getRandomValues(new Uint8Array(32)),
+        arweave_id: null,
+        splits: [],
+      })
+    )
+    return reg.result as Uint8Array
+  }
+
+  const mintEligible = (
+    signer: Keypair,
+    articleId: Uint8Array,
+    tabTotal: bigint,
+    tokenId = token
+  ) =>
+    legacy(signer).mint_eligible({
+      attester: signer.publicKey(),
+      article_id: articleId,
+      token: tokenId,
+      tab_total: tabTotal,
+    })
+
+  it('deploys the code running on testnet and mints with it', async () => {
+    ;[minter] = (await h.accounts(1)) as [Keypair]
+    // The upload returns the code's SHA-256: the fixture is the deployed code.
+    const oldHash = h.uploadWasm(DEPLOYED_NFT_WASM, admin)
+    expect(oldHash).toBe(DEPLOYED_NFT_SHA256)
+    legacyNftId = h.deploy(oldHash, admin, {
+      admin: admin.publicKey(),
+      pauser: admin.publicKey(),
+      upgrader: admin.publicKey(),
+      core: coreId,
+      threshold_token: token,
+      threshold: THRESHOLD.toString(),
+      base_uri: 'http://localhost:3103/api/nft/',
+    })
+    // The first article already holds THRESHOLD in Core tips: a legacy mint
+    // signed by its author.
+    const minted = await sendOk(
+      legacy(author).mint({ article_id: hexToBytes(articleKey) })
+    )
+    expect(minted.result).toBe(0)
+    expect((await legacy(author).owner_of({ token_id: 0 })).result).toBe(
+      author.publicKey()
+    )
+  })
+
+  it('upgrades in place and keeps every token', async () => {
+    expect(nftWasmHash).not.toBe(DEPLOYED_NFT_SHA256)
+    await sendOk(
+      legacy(admin).upgrade({
+        new_wasm_hash: Buffer.from(nftWasmHash, 'hex'),
+        operator: admin.publicKey(),
+      })
+    )
+    expect(
+      (
+        await legacy(author).token_of_article({
+          article_id: hexToBytes(articleKey),
+        })
+      ).result
+    ).toBe(0)
+    expect((await legacy(author).owner_of({ token_id: 0 })).result).toBe(
+      author.publicKey()
+    )
+    expect((await legacy(author).threshold()).result).toEqual([
+      token,
+      THRESHOLD,
+    ])
+    expect((await legacy(author).schema_version()).result).toBe(1)
+  })
+
+  it('refuses mint_eligible until the admin grants attester', async () => {
+    articleTwo = await registerArticle()
+    await expectContractError(
+      mintEligible(minter, articleTwo, THRESHOLD),
+      UNAUTHORIZED
+    )
+    await sendOk(
+      legacy(admin).grant_role({
+        account: minter.publicKey(),
+        role: 'attester',
+        caller: admin.publicKey(),
+      })
+    )
+    expect(
+      (
+        await legacy(admin).has_role({
+          account: minter.publicKey(),
+          role: 'attester',
+        })
+      ).result
+    ).toBe(0)
+  })
+
+  it('mints to the Core author from Core and Tab totals together', async () => {
+    const coreTotal = BigInt(3) * XLM
+    await sendOk(
+      core(tipper).tip({
+        tipper: tipper.publicKey(),
+        article_id: articleTwo,
+        token,
+        amount: coreTotal,
+        highlight_id: null,
+        client_ref: crypto.getRandomValues(new Uint8Array(16)),
+      })
+    )
+    const tabTotal = THRESHOLD - coreTotal
+    // One stroop short, the wrong token, and a negative Tab total.
+    await expectContractError(
+      mintEligible(minter, articleTwo, tabTotal - BigInt(1)),
+      70
+    )
+    await expectContractError(
+      mintEligible(minter, articleTwo, tabTotal, coreId),
+      77
+    )
+    await expectContractError(mintEligible(minter, articleTwo, BigInt(-1)), 78)
+
+    const { result, res } = await sendOk(
+      mintEligible(minter, articleTwo, tabTotal)
+    )
+    expect(result).toBe(1)
+    expect((await legacy(author).owner_of({ token_id: 1 })).result).toBe(
+      author.publicKey()
+    )
+    expect(
+      (await legacy(author).balance({ account: minter.publicKey() })).result
+    ).toBe(0)
+    const minted = events(res).filter(
+      (e) => e.contractId === legacyNftId && e.name === 'article_nft_minted'
+    )
+    expect(minted).toHaveLength(1)
+    expect(minted[0]!.data).toEqual({
+      token_id: 1,
+      total_at_mint: coreTotal,
+      tab_total: tabTotal,
+    })
+    // The deployed event decoder reads the event and ignores `tab_total`.
+    expect(decodedNftEventFacts(minted[0]!)).toEqual({
+      name: 'article_nft_minted',
+      articleKey: Buffer.from(articleTwo).toString('hex'),
+      author: author.publicKey(),
+      tokenId: 1,
+      totalAtMint: coreTotal.toString(),
+    })
+    // Replay, by either path.
+    await expectContractError(mintEligible(minter, articleTwo, tabTotal), 71)
+    await expectContractError(
+      legacy(author).mint({ article_id: articleTwo }),
+      71
+    )
+  })
+
+  it('refuses mint_eligible after the admin revokes attester', async () => {
+    articleThree = await registerArticle()
+    await sendOk(
+      legacy(admin).revoke_role({
+        account: minter.publicKey(),
+        role: 'attester',
+        caller: admin.publicKey(),
+      })
+    )
+    await expectContractError(
+      mintEligible(minter, articleThree, THRESHOLD),
+      UNAUTHORIZED
+    )
+    expect(
+      (await legacy(author).token_of_article({ article_id: articleThree }))
+        .result
+    ).toBeNull()
+    expect(
+      (
+        await legacy(admin).has_role({
+          account: minter.publicKey(),
+          role: 'attester',
+        })
+      ).result
+    ).toBeNull()
   })
 })
