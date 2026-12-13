@@ -30,10 +30,12 @@ export type CollectibleWords = {
   /** How far the count is. It changes with each tip, so it stays out of the
    * row's live region. */
   figure: string | null
-  /** The state, in one or two lines: what the live region says. */
+  /** Who holds it, on the line before `lines`. The name is the reader's own
+   * text, so the row sets it apart from the words around it. */
+  holder: { label: string; name: string; address: string } | null
+  /** The state, in one or two lines. With `holder`, it is what the live
+   * region says. Empty while nothing is known yet. */
   lines: readonly string[]
-  /** The address behind the first line, when that line names the holder. */
-  holder: string | null
 }
 
 const NONE_YET = 'No collectible yet.'
@@ -41,20 +43,24 @@ const ON_TESTNET = 'on Stellar testnet'
 
 const say = (...lines: string[]): CollectibleWords => ({
   figure: null,
-  lines,
   holder: null,
+  lines,
 })
+const NOTHING_KNOWN = say()
 const ZERO = say(NONE_YET, 'It creates itself when tips reach its goal.')
 const CREATING = say(
   'It is being created on Stellar testnet.',
   'There is nothing for you to do.'
 )
-const HELD = say(
-  'Waiting on a check by the Quilltip team.',
-  'Your tips are not affected.'
-)
+const HELD = say('Waiting on a check.', 'Your tips are not affected.')
+const CREATED = say('Created', ON_TESTNET)
 
-const AMOUNT = /^\d+$/
+/** An amount in base units, or null for anything but a string of digits. */
+function baseUnits(amount: unknown): bigint | null {
+  return typeof amount === 'string' && /^\d+$/.test(amount)
+    ? BigInt(amount)
+    : null
+}
 
 /**
  * How far `counted` is toward `threshold`, in whole percent rounded down, by
@@ -66,10 +72,9 @@ export function collectiblePercent(
   counted: string | null,
   threshold: string | null
 ): number | null {
-  if (!AMOUNT.test(counted ?? '') || !AMOUNT.test(threshold ?? '')) return null
-  const total = BigInt(counted!)
-  const goal = BigInt(threshold!)
-  if (total === BigInt(0) || goal === BigInt(0)) return null
+  const total = baseUnits(counted)
+  const goal = baseUnits(threshold)
+  if (!total || !goal) return null
   return total >= goal ? 100 : Number((total * BigInt(100)) / goal)
 }
 
@@ -78,33 +83,37 @@ function countingWords(progress: CollectibleProgress): CollectibleWords {
   if (percent === null) return ZERO
   return {
     figure: `${percent < 1 ? 'Less than 1%' : `${percent}%`} of the tips it needs`,
+    holder: null,
     lines: [
       percent === 100
         ? 'It will be created soon.'
         : 'It creates itself at 100%.',
     ],
-    holder: null,
   }
 }
 
 /** Who holds it: the writer, a reader by name, or the two ends of an address. */
 function holderWords(
-  holder: string,
+  address: string,
   ownAddress: string | null,
   holderName: string | null
 ): CollectibleWords {
-  const who =
-    holder === ownAddress
+  const name =
+    address === ownAddress
       ? 'you'
-      : holderName?.trim() || `${holder.slice(0, 4)}…${holder.slice(-4)}`
-  return { figure: null, lines: [`Held by ${who}`, ON_TESTNET], holder }
+      : holderName?.trim() || `${address.slice(0, 4)}…${address.slice(-4)}`
+  return {
+    figure: null,
+    holder: { label: 'Held by', name, address },
+    lines: [ON_TESTNET],
+  }
 }
 
 /**
- * The row's words. `pending` while nothing is known yet: the row keeps its
- * space. Null when there is nothing to say: no row.
+ * The row's words, with no lines while nothing is known yet: the row keeps
+ * its space. Null when there is nothing to say: no row.
  *
- * The indexed record wins: once it names a collectible, that is what exists.
+ * The indexed record wins: once it names a holder, that is who holds it.
  * Progress that failed, is late or is off says nothing, so the row reads as
  * it does without it.
  */
@@ -115,15 +124,15 @@ export function collectibleWords({
   holderName,
 }: {
   progress: Answer<CollectibleProgress | null>
-  record: Answer<CollectibleRecord>
+  record: Answer<CollectibleRecord | null>
   ownAddress: string | null
   holderName: string | null
-}): CollectibleWords | 'pending' | null {
+}): CollectibleWords | null {
   const found = record.status === 'success' ? record.data : null
   if (found?.state === 'MINTED') {
     return found.ownerAddress
       ? holderWords(found.ownerAddress, ownAddress, holderName)
-      : say('Holder not recorded yet.')
+      : CREATED
   }
   const known = progress.status === 'success' ? progress.data : null
   switch (known?.state) {
@@ -134,15 +143,10 @@ export function collectibleWords({
     case 'held':
       return HELD
     case 'created':
-      // The record names the holder. Where it is a moment behind, the row
-      // waits for it, so the end is said once.
-      if (record.status === 'pending') return 'pending'
-      return found?.state === 'NOT_MINTED'
-        ? CREATING
-        : say('Created', ON_TESTNET)
+      return CREATED
   }
   if (found?.state === 'NOT_MINTED' || found?.state === 'NOT_REGISTERED') {
     return say(NONE_YET)
   }
-  return record.status === 'pending' ? 'pending' : null
+  return record.status === 'pending' ? NOTHING_KNOWN : null
 }

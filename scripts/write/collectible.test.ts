@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { GOAL, desk, index } from '../../e2e/fixtures/write/collectible'
 import {
   collectiblePercent,
   collectibleWords,
@@ -7,33 +8,40 @@ import {
 
 const OWN = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF'
 const OTHER = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4'
-const GOAL = '1000000000'
 
+type Reads = Parameters<typeof collectibleWords>[0]
 const ok = <T>(data: T) => ({ status: 'success' as const, data })
 const pending = { status: 'pending' as const }
 const error = { status: 'error' as const }
-const notMinted = ok({ state: 'NOT_MINTED', ownerAddress: null })
-const minted = (ownerAddress: string | null) =>
-  ok({ state: 'MINTED', ownerAddress })
+const notMinted = ok(index.notMinted())
+const minted = (owner: string | null) => ok(index.minted(owner))
 
-const at = (
-  state: CollectibleProgress['state'],
-  counted: string | null = null,
-  threshold: string | null = null
-) => ok({ state, counted, threshold })
+const counting = (counted: unknown, threshold: unknown = GOAL) =>
+  ok({ state: 'counting', counted, threshold } as CollectibleProgress)
 
 const row = (
-  progress: Parameters<typeof collectibleWords>[0]['progress'],
-  record: Parameters<typeof collectibleWords>[0]['record'] = notMinted,
+  progress: Reads['progress'],
+  record: Reads['record'] = notMinted,
   holderName: string | null = null
 ) => collectibleWords({ progress, record, ownAddress: OWN, holderName })
 
-const today = { figure: null, lines: ['No collectible yet.'], holder: null }
-const zero = {
-  figure: null,
-  lines: ['No collectible yet.', 'It creates itself when tips reach its goal.'],
+const words = (...lines: string[]) => ({ figure: null, holder: null, lines })
+const count = (figure: string, line: string) => ({
+  figure,
   holder: null,
-}
+  lines: [line],
+})
+const heldBy = (name: string, address: string) => ({
+  figure: null,
+  holder: { label: 'Held by', name, address },
+  lines: ['on Stellar testnet'],
+})
+const today = words('No collectible yet.')
+const zero = words(
+  'No collectible yet.',
+  'It creates itself when tips reach its goal.'
+)
+const created = words('Created', 'on Stellar testnet')
 
 describe('the percentage', () => {
   it('rounds down in whole numbers', () => {
@@ -72,101 +80,87 @@ describe('the percentage', () => {
     ['0x10', GOAL],
     ['420000000', 'NaN'],
     ['420000000', '-1'],
+    [42, 100],
+    [['42'], ['100']],
+    [undefined, GOAL],
   ])('is no number for %j of %j, and the row says the zero words', (c, t) => {
-    expect(collectiblePercent(c, t)).toBeNull()
-    expect(row(at('counting', c, t))).toEqual(zero)
+    expect(collectiblePercent(c as string, t as string)).toBeNull()
+    expect(row(counting(c, t))).toEqual(zero)
   })
 })
 
-describe('the collectible row', () => {
+describe('the words of the collectible row', () => {
   it('counts', () => {
-    expect(row(at('counting', '420000000', GOAL))).toEqual({
-      figure: '42% of the tips it needs',
-      lines: ['It creates itself at 100%.'],
-      holder: null,
-    })
-    expect(row(at('counting', '1', GOAL))).toEqual({
-      figure: 'Less than 1% of the tips it needs',
-      lines: ['It creates itself at 100%.'],
-      holder: null,
-    })
-    expect(row(at('counting', GOAL, GOAL))).toEqual({
-      figure: '100% of the tips it needs',
-      lines: ['It will be created soon.'],
-      holder: null,
-    })
-  })
-
-  it('says the same live lines for two percentages', () => {
-    const lines = (counted: string) => {
-      const words = row(at('counting', counted, GOAL))
-      return words && words !== 'pending' ? words.lines : null
-    }
-    expect(lines('10')).toEqual(lines('420000000'))
-    expect(lines('420000000')).toEqual(lines('999999999'))
-    expect(lines('999999999')).not.toEqual(lines(GOAL))
-    expect(lines('0')).not.toEqual(lines('10'))
+    expect(row(ok(desk.counting('420000000')))).toEqual(
+      count('42% of the tips it needs', 'It creates itself at 100%.')
+    )
+    expect(row(ok(desk.countingDirect('1')))).toEqual(
+      count('Less than 1% of the tips it needs', 'It creates itself at 100%.')
+    )
+    expect(row(ok(desk.counting(GOAL)))).toEqual(
+      count('100% of the tips it needs', 'It will be created soon.')
+    )
+    expect(row(ok(desk.countingUnknown()))).toEqual(zero)
+    expect(row(ok(desk.countingDirect('0')))).toEqual(zero)
   })
 
   it('is being created, or waits on a check, with no figure', () => {
-    expect(row(at('creating', GOAL, GOAL))).toEqual({
-      figure: null,
-      lines: [
+    expect(row(ok(desk.creating()))).toEqual(
+      words(
         'It is being created on Stellar testnet.',
-        'There is nothing for you to do.',
-      ],
-      holder: null,
-    })
-    expect(row(at('held', '420000000', GOAL))).toEqual({
-      figure: null,
-      lines: [
-        'Waiting on a check by the Quilltip team.',
-        'Your tips are not affected.',
-      ],
-      holder: null,
-    })
+        'There is nothing for you to do.'
+      )
+    )
+    expect(row(ok(desk.held()))).toEqual(
+      words('Waiting on a check.', 'Your tips are not affected.')
+    )
   })
 
   it('names the holder, whatever the progress answers', () => {
-    for (const progress of [at('created'), at('creating'), error, pending]) {
-      expect(row(progress, minted(OWN))).toEqual({
-        figure: null,
-        lines: ['Held by you', 'on Stellar testnet'],
-        holder: OWN,
-      })
+    for (const progress of [
+      ok(desk.created()),
+      ok(desk.creating()),
+      ok(desk.held()),
+      ok(null),
+      error,
+      pending,
+    ]) {
+      expect(row(progress, minted(OWN))).toEqual(heldBy('you', OWN))
     }
-    expect(row(at('created'), minted(OTHER), ' Ama Mensah ')).toMatchObject({
-      lines: ['Held by Ama Mensah', 'on Stellar testnet'],
-      holder: OTHER,
-    })
-    expect(row(at('created'), minted(OTHER), '  ')).toMatchObject({
-      lines: ['Held by CAAA…BSC4', 'on Stellar testnet'],
-    })
-    expect(row(at('created'), minted(null))).toMatchObject({
-      lines: ['Holder not recorded yet.'],
-      holder: null,
-    })
+    const progress = ok(desk.created())
+    expect(row(progress, minted(OTHER), ' Ama Mensah ')).toEqual(
+      heldBy('Ama Mensah', OTHER)
+    )
+    expect(row(progress, minted(OTHER), '  ')).toEqual(
+      heldBy('CAAA…BSC4', OTHER)
+    )
   })
 
-  it('created, before the record names the holder', () => {
-    expect(row(at('created'), pending)).toBe('pending')
-    expect(row(at('created'))).toEqual(row(at('creating')))
-    expect(row(at('created'), error)).toMatchObject({
-      lines: ['Created', 'on Stellar testnet'],
-    })
+  it('is created without a holder wherever the record names none', () => {
+    for (const record of [
+      pending,
+      error,
+      ok(null),
+      notMinted,
+      ok(index.none('DISABLED')),
+      ok(index.none('NOT_REGISTERED')),
+      minted(null),
+    ]) {
+      expect(row(ok(desk.created()), record)).toEqual(created)
+    }
+    expect(row(pending, minted(null))).toEqual(created)
   })
 
   it('reads as it does without progress when that is off, late, refused or not yours', () => {
-    for (const progress of [at('off'), pending, error, ok(null)]) {
+    for (const progress of [ok(desk.off()), pending, error, ok(null)]) {
       expect(row(progress)).toEqual(today)
-      expect(
-        row(progress, ok({ state: 'NOT_REGISTERED', ownerAddress: null }))
-      ).toEqual(today)
-      expect(row(progress, pending)).toBe('pending')
+      expect(row(progress, ok(index.none('NOT_REGISTERED')))).toEqual(today)
+      // Nothing known yet: the row keeps its space and says nothing.
+      expect(row(progress, pending)).toEqual(words())
+      // Nothing to say: no row.
       expect(row(progress, error)).toBeNull()
-      expect(
-        row(progress, ok({ state: 'DISABLED', ownerAddress: null }))
-      ).toBeNull()
+      expect(row(progress, ok(null))).toBeNull()
+      expect(row(progress, ok(index.none('DISABLED')))).toBeNull()
     }
   })
 })

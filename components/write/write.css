@@ -837,8 +837,7 @@
     font-size: var(--qt-text-ui-s);
     color: var(--qt-ink-2);
   }
-  .qt-write-details__title,
-  .qt-write-details__holder {
+  .qt-write-details__title {
     overflow-wrap: anywhere;
   }
   /* Each reason on its own line, at the title's edge: the notice's glyph
@@ -851,13 +850,20 @@
     gap: var(--qt-space-2);
   }
 
+  /* One line, cut at its end: a long name never takes a line more. The whole
+     address is in the line's title. */
   .qt-write-details__holder {
+    overflow: hidden;
     color: var(--qt-ink);
+    text-overflow: ellipsis;
+    white-space: nowrap;
     user-select: text;
   }
   /* Two lines kept for the collectible, whichever words are in them: an
-     answer that arrives never moves the sheet. */
+     answer that arrives never moves the sheet. No minimum width, so that the
+     holder's line is cut and not the row made wider. */
   .qt-write-details__collectible {
+    min-inline-size: 0;
     min-block-size: 2lh;
   }
   .qt-write-details__figure {
