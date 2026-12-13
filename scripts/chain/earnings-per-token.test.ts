@@ -11,7 +11,10 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Doc } from '../../convex/_generated/dataModel'
 import { roundCents } from '../../convex/lib/authorEarnings'
-import { collectedCentsOf } from '../../convex/lib/chain/balanceFigures'
+import {
+  collectedCentsOf,
+  creditCollected,
+} from '../../convex/lib/chain/balanceFigures'
 import { recountCollected } from '../../convex/lib/chain/balanceRecount'
 import { ingestEvents } from '../../convex/lib/chain/indexerStore'
 import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
@@ -324,62 +327,150 @@ describe('a claim', () => {
 // ---------------------------------------------------------------------------
 
 describe('a row of one token', () => {
-  it('is stored and read as before the split', async () => {
+  /** One contract, no list, and one settled tip of 100 cents. */
+  async function oneContract(before: Partial<Doc<'authorEarnings'>> = {}) {
     vi.stubEnv('BALANCE_CONTRACTS', '')
     const t = convexTest(schema, modules)
     const s = await seed(t)
-    await tip(t, s, { cents: 100 })
-    const gross = XLM
+    let ledger = LEDGER + 1
     const feed = (event: RawRpcEvent) =>
       t.mutation(internal.chain.indexer.ingestBackfill, {
         inChainOrder: true,
         events: [event],
       })
+    const patch = async (fields: Partial<Doc<'authorEarnings'>>) => {
+      const row = await earningsOf(t, s)
+      await t.run((ctx) => ctx.db.patch(row._id, fields))
+    }
+    await tip(t, s, { cents: 100 })
+    await patch(before)
+    const gross = XLM
     await feed(
       ev.tabSettled(
         { cumulative: gross, paidAfter: gross, gross, fee: BigInt(250_000) },
-        { ledger: LEDGER + 1 }
+        { ledger: ledger++ }
       )
     )
-    await feed(ev.claimed(WRITER, BigInt(3_250_000), { ledger: LEDGER + 2 }))
-    expect(moneyOf(await earningsOf(t, s))).toStrictEqual({
-      availableBalanceCents: 97.5,
-      availableBalanceUsd: 0.975,
-      collectedBaseUnits: { [XLM_SAC]: '3250000' },
-      earnedBaseUnits: { [XLM_SAC]: '9750000' },
-      monthlyEarnings: { '2026-12': 0.975 },
-      pendingBalanceCents: 0,
-      pendingBalanceUsd: 0,
-      pendingBaseUnits: { [XLM_SAC]: '0' },
-      tabAheadBaseUnits: { [XLM_SAC]: '0' },
-      tabCollectedAppliedBaseUnits: { [XLM_SAC]: '3250000' },
-      tabCollectedCents: 32.5,
-      tabEarnedCents: 97.5,
-      tabMatchedBaseUnits: { [XLM_SAC]: '3250000' },
-      tabPendingCents: 0,
-      tabPendingCount: 0,
-      tabSettledBaseUnits: { [XLM_SAC]: '9750000' },
-      tabTipCount: 1,
-      tipCount: 1,
-      topArticles: [
-        {
-          articleId: s.articleId,
-          earnings: 0.975,
-          tipCount: 1,
-          title: 'on-writing-well',
-        },
-      ],
-      totalEarnedCents: 97.5,
-      totalEarnedUsd: 0.975,
-      v1EarnedCents: 0,
-      v1ShareStroops: '0',
-      v1TipCount: 0,
-      v1UnpricedTipCount: 0,
-      walletEarnedBaseUnits: {},
-      withdrawnCents: 0,
-      withdrawnUsd: 0,
-    })
+    return {
+      s,
+      patch,
+      claim: (amount: bigint) =>
+        feed(ev.claimed(WRITER, amount, { ledger: ledger++ })),
+      money: async () => moneyOf(await earningsOf(t, s)),
+    }
+  }
+
+  /** The whole row after `claimed` of the tip's 9,750,000 units is claimed. */
+  const stored = (
+    s: Seeded,
+    claimed: bigint,
+    cents: { earned: number; collected: number }
+  ) => ({
+    availableBalanceCents: 97.5,
+    availableBalanceUsd: 0.975,
+    collectedBaseUnits: { [XLM_SAC]: claimed.toString() },
+    earnedBaseUnits: { [XLM_SAC]: '9750000' },
+    monthlyEarnings: { '2026-12': 0.975 },
+    pendingBalanceCents: 0,
+    pendingBalanceUsd: 0,
+    pendingBaseUnits: { [XLM_SAC]: '0' },
+    tabAheadBaseUnits: { [XLM_SAC]: '0' },
+    tabCollectedAppliedBaseUnits: { [XLM_SAC]: claimed.toString() },
+    tabCollectedCents: cents.collected,
+    tabEarnedCents: cents.earned,
+    tabMatchedBaseUnits: { [XLM_SAC]: claimed.toString() },
+    tabPendingCents: 0,
+    tabPendingCount: 0,
+    tabSettledBaseUnits: { [XLM_SAC]: '9750000' },
+    tabTipCount: 1,
+    tipCount: 1,
+    topArticles: [
+      {
+        articleId: s.articleId,
+        earnings: 0.975,
+        tipCount: 1,
+        title: 'on-writing-well',
+      },
+    ],
+    totalEarnedCents: 97.5,
+    totalEarnedUsd: 0.975,
+    v1EarnedCents: 0,
+    v1ShareStroops: '0',
+    v1TipCount: 0,
+    v1UnpricedTipCount: 0,
+    walletEarnedBaseUnits: {},
+    withdrawnCents: 0,
+    withdrawnUsd: 0,
   })
+
+  it('is stored and read as before the split', async () => {
+    const w = await oneContract()
+    await w.claim(BigInt(3_250_000))
+    expect(await w.money()).toStrictEqual(
+      stored(w.s, BigInt(3_250_000), { earned: 97.5, collected: 32.5 })
+    )
+  })
+
+  // Rows whose cents no units account for. Every literal here is what the
+  // ledger stored before the split, claim by claim.
+  const QUARTER = BigInt(2_437_500)
+  const WHOLE = BigInt(9_750_000)
+  const earnedOnly = { tabEarnedCents: 390, tabSettledBaseUnits: undefined }
+  const collected = (cents: number) => ({
+    tabCollectedCents: cents,
+    tabMatchedBaseUnits: undefined,
+  })
+  it.each([
+    {
+      shape: 'earned cents and no settled units',
+      before: earnedOnly,
+      after: {},
+      earned: 487.5,
+      quarter: 121.875,
+    },
+    {
+      shape: 'some collected cents and no matched units',
+      before: {},
+      after: collected(40),
+      earned: 97.5,
+      quarter: 54.375,
+    },
+    {
+      shape: 'all cents collected and no matched units',
+      before: {},
+      after: collected(97.5),
+      earned: 97.5,
+      quarter: 97.5,
+    },
+    {
+      shape: 'both kinds of cents and no units',
+      before: { ...earnedOnly, ...collected(40) },
+      after: {},
+      earned: 487.5,
+      quarter: 151.875,
+    },
+  ])(
+    'with $shape is stored as before the split, after a whole claim and after a part',
+    async ({ before, after, earned, quarter }) => {
+      const whole = await oneContract(before)
+      await whole.patch(after)
+      await whole.claim(WHOLE)
+      expect(await whole.money()).toStrictEqual(
+        stored(whole.s, WHOLE, { earned, collected: earned })
+      )
+
+      const part = await oneContract(before)
+      await part.patch(after)
+      await part.claim(QUARTER)
+      expect(await part.money()).toStrictEqual(
+        stored(part.s, QUARTER, { earned, collected: quarter })
+      )
+      await part.claim(WHOLE - QUARTER)
+      expect(await part.money()).toStrictEqual(
+        stored(part.s, WHOLE, { earned, collected: earned })
+      )
+    }
+  )
 
   it('from before the split reads whole, and the first USDC tip takes none of it', async () => {
     const w = await world()
@@ -407,44 +498,59 @@ describe('a row of one token', () => {
 })
 
 describe('cents that no token of the row accounts for', () => {
-  it('never become those of a new token, earned or collected', async () => {
-    const w = await world()
-    await w.tip('usdc', 10)
-    await w.t.run(async (ctx) => {
-      const row = (await ctx.db
-        .query('authorEarnings')
-        .withIndex('by_user', (q) => q.eq('userId', w.s.authorId))
-        .first())!
-      await ctx.db.patch(row._id, {
-        tabEarnedCents: 390,
-        tabSettledBaseUnits: undefined,
-        tabCollectedCents: 390,
-        tabMatchedBaseUnits: undefined,
-      })
-    })
-    await w.settle('usdc')
-    const settled = await w.row()
-    expect(settled).toMatchObject({
-      tabEarnedCents: 399.75,
-      tabEarnedCentsByToken: { [USDC_SAC]: 9.75 },
-      tabCollectedCents: 390,
-    })
-    expect(tabSettledOf(settled, USDC_SAC).cents).toBe(9.75)
+  it.each(['usdc', 'xlm'] as const)(
+    'go to the first token credited, and the second gets its own part: %s first',
+    async (first) => {
+      const w = await world()
+      const second = OTHER[first]
+      await w.tip(first, 10)
+      await w.tip(second, 30)
+      const { _id } = await w.row()
+      await w.t.run((ctx) =>
+        ctx.db.patch(_id, {
+          tabEarnedCents: 390,
+          tabSettledBaseUnits: undefined,
+          tabCollectedCents: 200,
+          tabMatchedBaseUnits: undefined,
+        })
+      )
 
-    await w.claim('usdc', await w.net('usdc'))
-    const claimed = await w.row()
-    expect(claimed).toMatchObject({
-      tabEarnedCents: 399.75,
-      tabEarnedCentsByToken: { [USDC_SAC]: 9.75 },
-      tabCollectedCents: 399.75,
-      tabCollectedCentsByToken: { [USDC_SAC]: 9.75 },
-    })
-    // What is left is the 390 the row held, and it is not USDC's.
-    expect(split(claimed)).toEqual({
-      xlm: { earned: 390, collected: 390 },
-      usdc: { earned: 9.75, collected: 9.75 },
-    })
-  })
+      await w.settle(first)
+      const settled = await w.row()
+      expect(settled.tabEarnedCents).toBe(399.75)
+      expect(settled).not.toHaveProperty('tabEarnedCentsByToken')
+      expect(tabSettledOf(settled, SAC[first]).cents).toBe(399.75)
+      expect(tabSettledOf(settled, SAC[second]).cents).toBe(0)
+
+      await w.claim(first, await w.net(first))
+      const claimed = await w.row()
+      expect(split(claimed)).toEqual({
+        [first]: { earned: 399.75, collected: 399.75 },
+        [second]: { earned: 0, collected: 0 },
+      })
+      expect(claimed).not.toHaveProperty('tabCollectedCentsByToken')
+
+      await w.settle(second)
+      const both = await w.row()
+      expect(split(both)).toEqual({
+        [first]: { earned: 399.75, collected: 399.75 },
+        [second]: { earned: 29.25, collected: 0 },
+      })
+      expect(both.tabEarnedCentsByToken).toEqual({ [SAC[second]]: 29.25 })
+
+      await w.claim(second, await w.net(second))
+      const done = await w.row()
+      expect(split(done)).toEqual({
+        [first]: { earned: 399.75, collected: 399.75 },
+        [second]: { earned: 29.25, collected: 29.25 },
+      })
+      expect(done).toMatchObject({
+        tabEarnedCents: 429,
+        tabCollectedCents: 429,
+        tabCollectedCentsByToken: { [SAC[second]]: 29.25 },
+      })
+    }
+  )
 })
 
 // ---------------------------------------------------------------------------
@@ -628,6 +734,43 @@ describe('a rebuild of the lifetime totals', () => {
     expect(split(rebuilt)).toEqual(split(live))
   })
 
+  it('in progress takes a live credit to a row of two tokens as a finished one does', async () => {
+    const run = async (when: 'during' | 'after') => {
+      const w = await world()
+      await w.tip('xlm', 10)
+      await w.tip('usdc', 30)
+      await w.settle('usdc')
+      await w.settle('xlm')
+      await w.tip('xlm', 20)
+      await w.tip('usdc', 40)
+      await w.t.action(internal.earningsTotalsBackfill.reset, {
+        mode: 'restart',
+      })
+      const { _id: id } = await w.row()
+      const step = () =>
+        w.t.mutation(internal.earningsTotalsBackfill.rebuildStep, { id })
+      const pay = async () => {
+        await w.settle('xlm')
+        await w.settle('usdc')
+      }
+      // The first step reads every tip, so the credits are to tips it has read.
+      expect(await step()).toBe('more')
+      if (when === 'during') await pay()
+      let steps = 0
+      while ((await step()) === 'more') expect(steps++).toBeLessThan(10)
+      if (when === 'after') await pay()
+      const row = await w.row()
+      expect(row.lifetimeRebuild).toBeUndefined()
+      return split(row)
+    }
+    const during = await run('during')
+    expect(during).toEqual({
+      xlm: { earned: 29.25, collected: 0 },
+      usdc: { earned: 68.25, collected: 0 },
+    })
+    expect(await run('after')).toEqual(during)
+  })
+
   it('clears a split its history does not have, and a removal clears it too', async () => {
     const w = await world()
     await w.tip('xlm', 10)
@@ -710,12 +853,15 @@ describe('cents by token', () => {
     const next = sequence(20_261_214)
     const tokens = ['A', 'B', 'C']
     for (let row = 0; row < 400; row += 1) {
-      let totals = emptyLifetimeTotals()
+      // Every other row starts with cents and no units: the first token's.
+      const old = row % 2 ? roundCents(next() * 50_000) : 0
+      let totals = { ...emptyLifetimeTotals(), tabEarnedCents: old }
       const want: Record<string, number> = { A: 0, B: 0, C: 0 }
       for (let i = 0; i < 30; i += 1) {
         const token = tokens[Math.floor(next() * 3)]!
         const a = amount(next)
         totals = addLifetimeTotals(totals, credit(token, a))
+        if (i === 0) want[token] = old
         want[token] = roundCents(want[token]! + a.cents)
         const state = earnedOf(totals)
         const got = Object.fromEntries(
@@ -732,9 +878,25 @@ describe('cents by token', () => {
   it('keeps rows of one token field for field, with no split', () => {
     const next = sequence(7)
     for (let row = 0; row < 400; row += 1) {
-      let totals = emptyLifetimeTotals()
-      const before = { tips: 0, cents: 0, units: ZERO }
+      // Every other row starts with cents and no units, of either kind.
+      const old = () => (row % 2 ? roundCents(next() * 50_000) : 0)
+      let totals = { ...emptyLifetimeTotals(), tabEarnedCents: old() }
+      const before = { tips: 0, cents: totals.tabEarnedCents, units: ZERO }
+      let collected = collectedCentsOf({ tabCollectedCents: old() })
       for (let i = 0; i < 30; i += 1) {
+        const c = amount(next)
+        // How a collect moved the total before the split.
+        const total = roundCents(collected.total + c.cents)
+        expect(tokenCents(collected, 'A')).toBe(collected.total)
+        const moved = creditCollected(collected, 'A', c.cents)
+        expect(moved).toStrictEqual({ tabCollectedCents: total })
+        collected = collectedCentsOf({
+          ...moved,
+          tabMatchedBaseUnits: {
+            A: (BigInt(collected.units?.A ?? '0') + BigInt(c.units)).toString(),
+          },
+        })
+
         const a = amount(next)
         totals = addLifetimeTotals(totals, credit('A', a))
         // How the totals added a credit before the split.
@@ -767,12 +929,15 @@ describe('cents by token', () => {
     expect(tokenCents(state, 'B')).toBe(9.75)
   })
 
-  it('cents with no units stay apart from every token credited later', () => {
-    const credited = creditTokenCents({ total: 390 }, 'B', 9.75)
-    expect(credited).toEqual({ total: 399.75, byToken: { B: 9.75 } })
+  it('cents with no units read whole for every token until one is credited', () => {
+    const old = { total: 390 }
+    expect(tokenCents(old, 'A')).toBe(390)
+    expect(tokenCents(old, 'B')).toBe(390)
+    const credited = creditTokenCents(old, 'B', 9.75)
+    expect(credited).toStrictEqual({ total: 399.75, byToken: undefined })
     const state = { ...credited, units: { B: '975000' } }
-    expect(tokenCents(state, 'B')).toBe(9.75)
-    expect(tokenCents(state, 'A')).toBe(390)
+    expect(tokenCents(state, 'B')).toBe(399.75)
+    expect(tokenCents(state, 'A')).toBe(0)
   })
 
   it('a row with units of two tokens and no split reads whole for both', () => {

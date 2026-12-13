@@ -36,7 +36,7 @@ import type { MutationCtx } from '../../_generated/server'
 import { roundCents, tabShareCents } from '../authorEarnings'
 import {
   creditTokenCents,
-  ownTokenCents,
+  tokenCents,
   settledTokensOf,
   tabSettledOf,
   type CentsByToken,
@@ -163,7 +163,7 @@ export async function rebuildCollected(
     ...creditCollected(
       before,
       token,
-      rebuilt.collectedCents - ownTokenCents(before, token)
+      rebuilt.collectedCents - tokenCents(before, token)
     ),
     tabMatchedBaseUnits: {
       ...row.tabMatchedBaseUnits,

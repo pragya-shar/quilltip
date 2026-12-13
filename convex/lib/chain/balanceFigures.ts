@@ -53,7 +53,7 @@ import {
 } from '../authorEarnings'
 import {
   creditTokenCents,
-  ownTokenCents,
+  tokenCents,
   tabSettledOf,
   type CentsByToken,
 } from '../lifetimeEarnings'
@@ -452,7 +452,7 @@ export async function syncCollectedCents(
   const settled = tabSettledOf(row, token)
   const collected = collectedCentsOf(row)
   const availableCents = roundCents(
-    settled.cents - ownTokenCents(collected, token)
+    settled.cents - tokenCents(collected, token)
   )
   const matched = getBig(row.tabMatchedBaseUnits, token)
   const availableBase = settled.baseUnits - matched

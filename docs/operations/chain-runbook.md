@@ -744,6 +744,9 @@ first token has no key: its cents are the total less the named ones. A row of
 one token has neither field, and no data step is needed. A correction rebuilds
 the cents of the corrected token only; `balanceBackfill:start` recounts every
 token of a row. Run the lifetime totals' rebuild before it, if both are due.
+On a row with cents and no units, the first token credited takes those cents:
+before a second balance contract is listed, run the lifetime totals' rebuild
+and then the recount for such rows.
 
 ## Tab activity not accepted here
 

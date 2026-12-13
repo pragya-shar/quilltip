@@ -88,8 +88,8 @@ export function addUnits(
  * and later tokens only; the first token has no key, and its part is the
  * total minus the named ones. So a row of one token has no `byToken`, and a
  * row written before the split existed reads whole, with no data step.
- * `ownTokenCents`, `tokenCents` and `creditTokenCents` are the only code
- * that reads or writes a part.
+ * `tokenCents` and `creditTokenCents` are the only code that reads or writes
+ * a part.
  */
 export type CentsByToken = {
   total: number
@@ -100,11 +100,14 @@ export type CentsByToken = {
 const hasUnits = (s: CentsByToken, token: string) =>
   BigInt(s.units?.[token] ?? '0') > BigInt(0)
 
-/** True while another token of the row holds the part with no key. */
-const anotherHoldsTheRest = (s: CentsByToken, token: string) =>
+/**
+ * True for a token new to a row whose rest another token holds: that token
+ * has units and no key, also when it has no cents yet.
+ */
+const isLaterToken = (s: CentsByToken, token: string) =>
+  !hasUnits(s, token) &&
   Object.keys(s.units ?? {}).some(
-    (other) =>
-      other !== token && s.byToken?.[other] === undefined && hasUnits(s, other)
+    (other) => s.byToken?.[other] === undefined && hasUnits(s, other)
   )
 
 /** The total minus every named part, on the cents grid, never below zero. */
@@ -117,32 +120,22 @@ const restCents = (s: CentsByToken) =>
   )
 
 /**
- * The cents a credit to `token` builds on: its named part, or the rest when
- * it has units and no key. Nothing for a token new to the row, also when the
- * row holds cents that no token's units account for.
- */
-export function ownTokenCents(s: CentsByToken, token: string): number {
-  return s.byToken?.[token] ?? (hasUnits(s, token) ? restCents(s) : 0)
-}
-
-/**
- * The cents of `token` in the total. A token with neither key nor units has
- * none while another token holds the rest; otherwise it reads the rest, as
- * the row read before the split existed.
+ * The cents of `token` in the total, and what a credit to it builds on. Its
+ * named part; else nothing while another token holds the rest and it has no
+ * units; else the rest. So on a row no token has units on, every token reads
+ * the whole total, as it did before the split existed.
  */
 export function tokenCents(s: CentsByToken, token: string): number {
-  return (
-    s.byToken?.[token] ??
-    (!hasUnits(s, token) && anotherHoldsTheRest(s, token) ? 0 : restCents(s))
-  )
+  return s.byToken?.[token] ?? (isLaterToken(s, token) ? 0 : restCents(s))
 }
 
 /**
  * Adds `cents` to the total and to the part of `token`. `s.units` are the
- * units before the credit. The token stays without a key only when it holds
- * the rest already (units and no key), or when it is the first one: the
- * total is zero, no part is named and no other token has units. A new token
- * never takes over cents the row already held.
+ * units before the credit. The first token of a row is decided by units, not
+ * by cents: while no other token has units and no key, the credited token
+ * holds the rest and gets no key, whatever the total. A row of one token is
+ * thus written as it was before the split existed, also one whose cents no
+ * units account for.
  */
 export function creditTokenCents(
   s: CentsByToken,
@@ -150,14 +143,13 @@ export function creditTokenCents(
   cents: number
 ): { total: number; byToken?: Record<string, number> } {
   const total = roundCents(s.total + cents)
-  const holdsTheRest = s.byToken?.[token] === undefined && hasUnits(s, token)
-  const isFirst = s.total === 0 && !s.byToken && !anotherHoldsTheRest(s, token)
-  if (holdsTheRest || isFirst) return { total, byToken: s.byToken }
+  if (s.byToken?.[token] === undefined && !isLaterToken(s, token))
+    return { total, byToken: s.byToken }
   return {
     total,
     byToken: {
       ...s.byToken,
-      [token]: roundCents(ownTokenCents(s, token) + cents),
+      [token]: roundCents(tokenCents(s, token) + cents),
     },
   }
 }
