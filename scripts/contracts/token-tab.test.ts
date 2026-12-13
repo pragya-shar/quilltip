@@ -986,6 +986,59 @@ describe('the command', () => {
     }
   })
 
+  /** The set's record with a USDC contract at `id`. */
+  const recordedAt = (id: string): TokenTabsState => ({
+    version: 1,
+    set: 'v3',
+    network: 'TESTNET',
+    tokens: {
+      usdc: {
+        tokenId: 'usdc',
+        tokenContract: usdc.sac,
+        id,
+        salt: 'f'.repeat(64),
+        wasmHash: LIVE,
+        commit: 'd'.repeat(40),
+        tx: TX,
+        verify: { at: '2026-01-01T00:00:00.000Z', checks: [], ok: true },
+      },
+    },
+  })
+
+  it('refuses when the record holds the token at another address, before the deployed read', async () => {
+    for (const extra of [[], ['--submit']]) {
+      for (const deployedRead of [{}, { deployed: asPlanned }]) {
+        const { steps, outcome, usesKeys, wrote } = await runWith(
+          live(),
+          extra,
+          { ...deployedRead, tabs: recordedAt(FIRST_TAB) }
+        )
+        expect(outcome).toBe(
+          `Set v3 already has a usdc balance contract in token-tabs.json at another address (${FIRST_TAB}), not ${NEW_TAB}. Nothing was deployed.`
+        )
+        expect(steps.at(-1)!.step).toBe('cli contract id wasm')
+        expect(steps.filter(usesKeys)).toEqual([])
+        expect(wrote).toBe(false)
+      }
+    }
+  })
+
+  it('keeps the recorded transaction only for the contract at the same address', async () => {
+    const same = await runWith(live(), ['--submit'], {
+      deployed: asPlanned,
+      tabs: recordedAt(NEW_TAB),
+    })
+    expect(same.outcome).toBe('done')
+    expect(same.saved!.tokens.usdc!.tx).toEqual(TX)
+    const none = await runWith(live(), ['--submit'], { deployed: asPlanned })
+    expect(none.saved!.tokens.usdc!.tx).toBe(null)
+    const other = await runWith(live(), ['--submit'], {
+      deployed: asPlanned,
+      tabs: recordedAt(FIRST_TAB),
+    })
+    expect(other.saved).toEqual(recordedAt(FIRST_TAB))
+  })
+
   it('reads "Contract not found" for the address as not deployed', async () => {
     const { steps, outcome } = await runWith(live())
     expect(outcome).toBe('done')

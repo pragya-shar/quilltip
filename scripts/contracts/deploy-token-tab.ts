@@ -36,7 +36,8 @@
  *   roles, treasury and acceptor key as the set's first balance contract.
  * - The record is `token-tabs.json` in the set's key directory. Only
  *   `--submit` writes it. It holds public data only, and its code hash is
- *   read from the new contract's own instance. A rerun finds a deployed contract by its address and
+ *   read from the new contract's own instance. A set has one balance
+ *   contract per token: a record that holds another address refuses. A rerun finds a deployed contract by its address and
  *   deploys nothing twice.
  * - It prints the `BALANCE_CONTRACTS` value for the set. It sets nothing on
  *   any deployment and changes no app environment.
@@ -620,8 +621,17 @@ export async function main(
       set: options.set,
       network: net.network,
     })
+    // One balance contract per set and token. The address moves with the
+    // record's commit, so a recorded one at another address refuses.
+    const recorded = tabs.tokens[token!.id]
+    if (recorded && recorded.id !== expectedId) {
+      throw new Error(
+        `Set ${options.set} already has a ${token!.id} balance contract in token-tabs.json at another address${StrKey.isValidContract(recorded.id) ? ` (${recorded.id})` : ''}, not ${expectedId}. Nothing was deployed.`
+      )
+    }
     const live = isLive(readCtx, expectedId, source, deps)
-    let tx = tabs.tokens[token!.id]?.tx ?? null
+    // The recorded transaction is this address's own: checked above.
+    let tx = recorded?.tx ?? null
     if (!live) {
       if (!options.submit) {
         log('not deployed. Nothing was sent; pass --submit to deploy.')
