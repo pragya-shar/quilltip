@@ -616,6 +616,90 @@ test.describe('Follow on the receipt', () => {
     await expect(sheet).toBeVisible()
   })
 
+  /** The marks that show in the button, and where its words start. */
+  const label = (button: Locator) =>
+    button.evaluate((el) => {
+      const shown = (node: Element) =>
+        getComputedStyle(node).visibility === 'visible'
+      const words = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      const starts: number[] = []
+      while (words.nextNode()) {
+        if (!shown(words.currentNode.parentElement!)) continue
+        const range = document.createRange()
+        range.selectNodeContents(words.currentNode)
+        starts.push(range.getBoundingClientRect().left)
+      }
+      return {
+        marks: [...el.querySelectorAll('svg')]
+          .filter(shown)
+          .map((svg) =>
+            svg
+              .querySelector('use')!
+              .getAttribute('href')!
+              .split('#qt-i-')
+              .at(1)
+          ),
+        start: Math.min(...starts),
+      }
+    })
+
+  for (const [query, words] of [
+    ['', 'the usual name'],
+    ['&writer=longest', 'the longest name'],
+  ] as const)
+    test(`a plus, then a tick, leads words that start in one place (${words})`, async ({
+      page,
+    }) => {
+      const sheet = await receipt(page, query)
+      const button = sheet.getByRole('button', { name: /^Follow/ })
+      await sheetAtRest(button)
+      const before = await label(button)
+      const box = await button.boundingBox()
+      expect(before.marks).toEqual(['add'])
+      await press(page, button)
+      await expect(button).toHaveAccessibleName(/^Following /)
+      const after = await label(button)
+      expect(after.marks).toEqual(['done'])
+      expect(after.start).toBe(before.start)
+      expect(await button.boundingBox()).toEqual(box)
+    })
+
+  test('the link to the writer is underlined, the button is not', async ({
+    page,
+  }) => {
+    const sheet = await receipt(page)
+    await sheetAtRest(follow(sheet))
+    if (!touch(page)) await page.mouse.move(0, 0)
+    const line = (of: Locator) =>
+      of.evaluate((el) => getComputedStyle(el).textDecorationLine)
+    const more = sheet.getByRole('link', { name: 'More from Tomás' })
+    expect(await line(more)).toBe('underline')
+    expect(await line(follow(sheet))).toBe('none')
+    if (touch(page)) return
+    // Under a mouse its line takes the ink of the words.
+    await more.hover()
+    await expect
+      .poll(() =>
+        more.evaluate((el) => {
+          const { color, textDecorationColor } = getComputedStyle(el)
+          return textDecorationColor === color
+        })
+      )
+      .toBe(true)
+  })
+
+  test('both actions share one line on a 320 wide screen', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    const sheet = await receipt(page)
+    await sheetAtRest(follow(sheet))
+    const button = (await follow(sheet).boundingBox())!
+    const more = (await sheet
+      .getByRole('link', { name: 'More from Tomás' })
+      .boundingBox())!
+    expect(more.y).toBe(button.y)
+    expect(more.x).toBeGreaterThanOrEqual(button.x + button.width)
+  })
+
   test('a writer already followed reads Following', async ({ page }) => {
     const sheet = await receipt(page, '&follow=on')
     await expect(following(sheet)).toBeVisible()

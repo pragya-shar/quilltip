@@ -6,14 +6,15 @@ import type { Id } from '@/convex/_generated/dataModel'
 import { api } from '@/lib/convex/api'
 import { useQueryState } from '@/lib/convex/useQueryState'
 import { Icon } from '@/system/components/Icon'
-import { DoneIcon } from '@/system/icons'
+import { AddIcon, DoneIcon } from '@/system/icons'
 import { showToast } from '@/system/toast'
 import { FOLLOW_ANSWER_MS, followRefusal } from './followWords'
 
 /**
  * "Follow Tomás", before the receipt's link to the writer: a tap makes it
- * "Following", a second stops. It shows at once and goes back, with a toast
- * that says so, when the server refuses or does not answer in time. Not
+ * "Following", a second stops. A plus or a tick leads the words, each in the
+ * same place, so a tap moves nothing. It shows at once and goes back, with a
+ * toast that says so, when the server refuses or does not answer in time. Not
  * offered signed out, on the reader's own article, or while the server's
  * answer is not known or failed; while it loads its place is kept, so the
  * row does not move. Only the reader sees whom they follow.
@@ -84,7 +85,10 @@ export function FollowWriter({
         }
         onClick={toggle}
       >
-        <span data-off={following ? '' : undefined}>Follow {writer}</span>
+        <span data-off={following ? '' : undefined}>
+          <Icon icon={AddIcon} size={16} />
+          Follow {writer}
+        </span>
         <span data-off={following ? undefined : ''}>
           <Icon icon={DoneIcon} size={16} />
           Following

@@ -92,11 +92,17 @@
     gap: 0 var(--qt-space-4);
     min-width: 0;
   }
+  /* Underlined, as a link inside text: the bold facts above it are not links,
+   * and nothing else would tell them apart. */
   .qt-receipt__next .qt-link {
     max-width: 100%;
     overflow-wrap: anywhere;
+    text-decoration: underline;
+    text-decoration-color: var(--qt-line-strong);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.2em;
   }
-  /* Follow: a button that reads as the quiet link beside it. Both labels
+  /* Follow: a quiet button, told by the mark before its words. Both labels
    * share one cell, so the wider keeps the width and a tap moves nothing. */
   .qt-receipt__follow {
     display: inline-grid;
@@ -121,6 +127,10 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
+  /* The words wrap beside the mark, which keeps its size. */
+  .qt-receipt__follow svg {
+    flex: none;
+  }
   .qt-receipt__follow > [data-off] {
     visibility: hidden;
   }
@@ -128,6 +138,9 @@
     color: var(--qt-ink-2);
   }
   @media (hover: hover) and (pointer: fine) {
+    .qt-receipt__next .qt-link:hover {
+      text-decoration-color: currentColor;
+    }
     .qt-receipt__follow:hover {
       text-decoration: underline;
       text-decoration-color: currentColor;
