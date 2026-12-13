@@ -1,0 +1,72 @@
+/**
+ * The reader's supporter number on an article: "You're supporter 12 of this
+ * article." Read only, and private to the reader who owns the receipt.
+ *
+ * The number is the reader's place among the article's tipper rows
+ * (`tipperMemberships`, scope `article`), in (`_creationTime`, `_id`) order,
+ * rows at 0 included, plus one. A reader's row is made on their first
+ * counted tip and only patched later, so a repeat tip, a repeated sync or
+ * another reader's failed tip never moves the number. While the reader's own
+ * row counts no tip, there is no number; a new counted tip brings the same
+ * number back.
+ *
+ * It names no one and shows no amount: the reader learns only how many
+ * readers tipped the article before them.
+ */
+import { v } from 'convex/values'
+import { getAuthUserId } from '@convex-dev/auth/server'
+import { query } from './_generated/server'
+import { receiptReader } from './lib/receiptParties'
+
+/** At most this many tipper rows of one article are read; past it, null. */
+export const SUPPORTER_SCAN_LIMIT = 2_000
+
+export const mine = query({
+  args: { requestId: v.string() },
+  returns: v.union(v.null(), v.object({ number: v.number() })),
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx)
+    if (!userId) return null
+    const receipt = await ctx.db
+      .query('tabReceipts')
+      .withIndex('by_request', (q) => q.eq('requestId', args.requestId))
+      .first()
+    if (!receipt) return null
+    // The caller owns the receipt's account and is the tip row's tipper.
+    if ((await receiptReader(ctx, receipt)) !== userId) return null
+    const row = await ctx.db.get(receipt.tipRowId)
+    if (!row || row.tipperId !== userId) return null
+
+    const own = await ctx.db
+      .query('tipperMemberships')
+      .withIndex('by_scope_key', (q) =>
+        q
+          .eq('scope', 'article')
+          .eq('articleId', receipt.articleId)
+          .eq('passageId', null)
+          .eq('readerKey', `u:${userId}`)
+      )
+      .unique()
+    if (!own || own.liveTips <= 0) return null
+
+    const rows = await ctx.db
+      .query('tipperMemberships')
+      .withIndex('by_scope_key', (q) =>
+        q
+          .eq('scope', 'article')
+          .eq('articleId', receipt.articleId)
+          .eq('passageId', null)
+      )
+      .take(SUPPORTER_SCAN_LIMIT + 1)
+    if (rows.length > SUPPORTER_SCAN_LIMIT) return null
+    let before = 0
+    for (const each of rows) {
+      if (
+        each._creationTime < own._creationTime ||
+        (each._creationTime === own._creationTime && each._id < own._id)
+      )
+        before += 1
+    }
+    return { number: before + 1 }
+  },
+})

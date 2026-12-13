@@ -428,3 +428,66 @@ export const latestDraft = query({
     }
   },
 })
+
+/** `followedNew` reads the caller's newest this many follows. */
+export const FOLLOWED_SCAN = 50
+
+/**
+ * For Today's "New from …" row: from the signed-in reader's newest
+ * FOLLOWED_SCAN follows, each writer's newest published article, then the
+ * newest of those that is not in `exclude` (the articles the reader opened
+ * or finished, as `opening` takes them). Null when signed out or when there
+ * is none. Only the caller's own follows; the public `opening` read and
+ * Today's order do not change.
+ */
+export const followedNew = query({
+  args: { exclude: v.optional(v.array(v.string())) },
+  returns: v.union(
+    v.null(),
+    v.object({
+      articleId: v.id('articles'),
+      title: v.string(),
+      href: v.string(),
+      publishedAt: v.number(),
+      /** The writer's public name and username; the web shows the first word. */
+      writer: authorValidator,
+    })
+  ),
+  handler: async (ctx, args) => {
+    const readerId = await getAuthUserId(ctx)
+    if (!readerId) return null
+    const skip = cleanExclude(args.exclude)
+    const follows = await ctx.db
+      .query('follows')
+      .withIndex('by_reader_created', (q) => q.eq('readerId', readerId))
+      .order('desc')
+      .take(FOLLOWED_SCAN)
+    let best: { article: Doc<'articles'>; writer: Doc<'users'> } | null = null
+    for (const follow of follows) {
+      const article = await ctx.db
+        .query('articles')
+        .withIndex('by_author_published_date', (q) =>
+          q.eq('authorId', follow.writerId).eq('published', true)
+        )
+        .order('desc')
+        .first()
+      if (!article || article.publishedAt === undefined || !article.published)
+        continue
+      if (skip.has(article._id)) continue
+      if (!article.slug.trim() || !isArticleListingReady(article)) continue
+      if (best && best.article.publishedAt! >= article.publishedAt) continue
+      const writer = await ctx.db.get(follow.writerId)
+      if (!writer?.username.trim()) continue
+      best = { article, writer }
+    }
+    if (!best) return null
+    const username = best.writer.username.trim()
+    return {
+      articleId: best.article._id,
+      title: best.article.title.trim(),
+      href: `/${encodeURIComponent(username)}/${encodeURIComponent(best.article.slug)}`,
+      publishedAt: best.article.publishedAt!,
+      writer: { name: best.writer.name?.trim() || username, username },
+    }
+  },
+})
