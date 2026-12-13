@@ -8,7 +8,6 @@ import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { PassageMark } from '@/system/components/PassageMark'
 import { Skeleton } from '@/system/components/Skeleton'
 import { sheetStack } from '@/shell/sheetStack'
-import { ThankedYou } from '@/components/payments/ThankedYou'
 import { SHELF_TIPS, type ShelfTipsView } from './types'
 import { dayLabel } from './when'
 
@@ -78,9 +77,9 @@ export function TipsSection({
                     <span className="qt-visually-hidden">, </span>
                     {dayLabel(tip.at, now)}
                   </span>
-                  {tip.thanks?.thanked ? (
+                  {tip.thankedBy ? (
                     <span className="qt-shelf__note">
-                      <ThankedYou writerName={tip.thanks.writerName} />
+                      <bdi>{tip.thankedBy}</bdi> thanked you
                     </span>
                   ) : null}
                   {tip.note ? (

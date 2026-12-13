@@ -1,4 +1,4 @@
-import { firstName } from '@/system/money/firstName'
+import { thankerName } from '@/lib/payments/thanks'
 
 /**
  * "Tomás thanked you", on a tip the reader sent: the writer's first name by
@@ -6,10 +6,9 @@ import { firstName } from '@/system/money/firstName'
  * "The writer"). The stored name is isolated from the words around it.
  */
 export function ThankedYou({ writerName }: { writerName: string | null }) {
-  const name = firstName(writerName ?? '')
   return (
     <span>
-      <bdi>{name === 'the writer' ? 'The writer' : name}</bdi> thanked you
+      <bdi>{thankerName(writerName)}</bdi> thanked you
     </span>
   )
 }

@@ -65,14 +65,12 @@ export function fixtureTips(state: ShelfState): ShelfTip[] {
       status: 'sent',
       at: NOW - 60 * 60 * 1000,
       note: null,
-      thanks:
+      thankedBy:
         state.thanks === 'none'
-          ? { thanked: false, writerName: null }
-          : {
-              thanked: true,
-              writerName:
-                state.thanks === 'said' ? `Tomás Reyes${extra}` : null,
-            },
+          ? null
+          : state.thanks === 'said'
+            ? 'Tomás'
+            : 'The writer',
     },
     {
       id: 'tipfixture0002',
@@ -84,7 +82,7 @@ export function fixtureTips(state: ShelfState): ShelfTip[] {
       at: NOW - 3 * 24 * 60 * 60 * 1000,
       // The money layer's sentence for an expired tip with nothing paid.
       note: 'Did not complete. $1.00 is back in your balance.',
-      thanks: null,
+      thankedBy: null,
     },
     {
       id: 'tipfixture0003',
@@ -98,7 +96,7 @@ export function fixtureTips(state: ShelfState): ShelfTip[] {
       status: 'on-chain',
       at: NOW - 5 * 24 * 60 * 60 * 1000,
       note: null,
-      thanks: { thanked: false, writerName: null },
+      thankedBy: null,
     },
     {
       id: 'tipfixture0004',
@@ -109,7 +107,7 @@ export function fixtureTips(state: ShelfState): ShelfTip[] {
       status: 'on-chain',
       at: NOW - 8 * 24 * 60 * 60 * 1000,
       note: null,
-      thanks: { thanked: false, writerName: null },
+      thankedBy: null,
     },
   ]
 }

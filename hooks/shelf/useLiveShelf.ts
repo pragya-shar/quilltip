@@ -1,6 +1,7 @@
 'use client'
 
 import {
+  useConvex,
   useConvexAuth,
   useMutation,
   usePaginatedQuery,
@@ -18,8 +19,7 @@ import {
 } from '@/components/shelf/types'
 import { figuresShown, paymentsStore } from '@/lib/payments/store'
 import type { ActivityItem, ActivityView } from '@/lib/payments/types'
-import { tipCounts } from '@/lib/payments/tipCounts'
-import { useThanks } from '@/hooks/payments/useThanks'
+import type { ThankersView } from '@/lib/payments/thanksWatch'
 import { shelfTipsOf } from './tips'
 
 function useAuth() {
@@ -75,29 +75,40 @@ function useTips(signedIn: boolean): ShelfTipsView {
     activity && activity !== 'unavailable' && activity.status === 'ready'
       ? activity.items
       : NO_ITEMS
-  const thanks = useThanks(
-    useMemo(
-      () =>
-        items
-          .filter((item) => item.role === 'reader')
-          .slice(0, SHELF_TIPS)
-          .filter(tipCounts)
-          .map((item) => item.id),
-      [items]
+  const client = useConvex()
+  const [thankers, setThankers] = useState<ThankersView | null>(null)
+  useEffect(() => {
+    const shown = items
+      .filter((item) => item.role === 'reader')
+      .slice(0, SHELF_TIPS)
+    if (shown.length === 0) return
+    let stop: (() => void) | null = null
+    let live = true
+    import('@/lib/payments/thanksWatch').then(
+      (m) => {
+        if (live) stop = m.watchThankers(client, shown, setThankers)
+      },
+      // No code, no thanks: the tips show without them.
+      () => {}
     )
-  )
+    return () => {
+      live = false
+      stop?.()
+    }
+  }, [client, items])
   // Waited for once: a tip sent later never takes the list away again.
   const listed = items !== NO_ITEMS
+  const settled = items.length === 0 || thankers?.settled === true
   const [waited, setWaited] = useState(false)
   useEffect(() => {
     if (!listed || waited) return
     const timer = setTimeout(
       () => setWaited(true),
-      thanks.settled ? 0 : THANKS_WAIT_MS
+      settled ? 0 : THANKS_WAIT_MS
     )
     return () => clearTimeout(timer)
-  }, [listed, waited, thanks.settled])
-  const thanksReady = waited || thanks.settled
+  }, [listed, waited, settled])
+  const thanksReady = waited || settled
   return useMemo((): ShelfTipsView => {
     if (!signedIn)
       return { status: 'ready', items: [], receiptProps: () => null }
@@ -112,10 +123,10 @@ function useTips(signedIn: boolean): ShelfTipsView {
     const own = activity.items.filter((item) => item.role === 'reader')
     return {
       status: 'ready',
-      items: shelfTipsOf(own, copy.statusCopy, thanks.of),
+      items: shelfTipsOf(own, copy.statusCopy, thankers?.of),
       receiptProps: (id) => ({ item: own.find((item) => item.id === id) }),
     }
-  }, [activity, signedIn, copy, copyFailed, thanks, thanksReady])
+  }, [activity, signedIn, copy, copyFailed, thankers, thanksReady])
 }
 
 /** The signed-in person's name and avatar (`shelf.you`), for the way to You. */

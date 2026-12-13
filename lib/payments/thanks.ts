@@ -1,3 +1,5 @@
+import { firstName } from '@/system/money/firstName'
+
 /**
  * A writer's one-tap thanks for a tip, as the server answers it
  * (`convex/thanks.ts`): per receipt, only to its writer or its reader.
@@ -20,6 +22,15 @@ export type ThanksView = {
 
 /** Where no thanks can be read: nothing is known, nothing is waited for. */
 export const NO_THANKS: ThanksView = { of: () => null, settled: true }
+
+/**
+ * The writer as "Tomás thanked you" names them: the first name by the rule
+ * every tip's words use; "The writer" for no name or one over 20 letters.
+ */
+export function thankerName(writerName: string | null): string {
+  const name = firstName(writerName ?? '')
+  return name === 'the writer' ? 'The writer' : name
+}
 
 /** At most this many receipts in one question, as the server allows. */
 export const THANKS_READ_LIMIT = 50
@@ -62,4 +73,15 @@ export function thanksViewOf(
     }
   })
   return { of: (id) => known.get(id) ?? null, settled, known }
+}
+
+/**
+ * What this page last knew, so a list that opens again, or asks for one
+ * more page, shows its thanks at once. Receipt ids are private to their two
+ * sides, and an answer always replaces what is here.
+ */
+export const lastThanks = new Map<string, Thanks>()
+
+export function rememberThanks(view: { known: ReadonlyMap<string, Thanks> }) {
+  for (const [id, thanks] of view.known) lastThanks.set(id, thanks)
 }

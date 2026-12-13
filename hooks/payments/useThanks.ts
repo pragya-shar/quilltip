@@ -5,18 +5,12 @@ import { useMutation, useQueries } from 'convex/react'
 import type { Id } from '@/convex/_generated/dataModel'
 import { api } from '@/lib/convex/api'
 import {
+  lastThanks,
+  rememberThanks,
   thanksQuestions,
   thanksViewOf,
-  type Thanks,
   type ThanksView,
 } from '@/lib/payments/thanks'
-
-/**
- * What this page last knew, so a list that opens again, or asks for one
- * more page, shows its thanks at once. Receipt ids are private to their two
- * sides, and an answer always replaces what is here.
- */
-const last = new Map<string, Thanks>()
 
 /**
  * Whether these tips were thanked, live: the writer's own "Thanked" and the
@@ -47,13 +41,11 @@ export function useThanks(receiptIds: readonly string[]): ThanksView {
       thanksViewOf(
         questions,
         questions.map((_, index) => answers[index]),
-        last
+        lastThanks
       ),
     [questions, answers]
   )
-  useEffect(() => {
-    for (const [id, thanks] of view.known) last.set(id, thanks)
-  }, [view])
+  useEffect(() => rememberThanks(view), [view])
   return view
 }
 
