@@ -903,6 +903,105 @@ test('a page holding no words: a sign-out in another tab loads it again once, an
   expect(wire.account() ?? null).toBeNull()
 })
 
+test('a refresh under way when another tab signs out, answered once the page has retired and the reader chose to stay: this browser stores no session again, and the page loads afterwards signed out', async ({
+  page,
+  context,
+}) => {
+  let loads = 0
+  page.on('load', () => (loads += 1))
+  const wire = await watchWire(page)
+  // Once the server confirms the sign-in's token, the client fetches a
+  // fresh one: the auth library's refresh, over HTTP, inside its refresh
+  // lock. The first is held until the test lets it go; any later one is
+  // counted.
+  let reached!: () => void
+  let release!: () => void
+  const held = new Promise<void>((done) => (reached = done))
+  const free = new Promise<void>((done) => (release = done))
+  let refreshes = 0
+  const action = new URL('/api/action', CONVEX_URL).href
+  await page.route(
+    (url) => url.href === action,
+    async (route) => {
+      const body = route.request().postData() ?? ''
+      if (
+        body.includes('"path":"auth:signIn"') &&
+        body.includes('"refreshToken"')
+      ) {
+        refreshes += 1
+        if (refreshes === 1) {
+          reached()
+          await free
+        }
+      }
+      await route.continue()
+    }
+  )
+  // While it refreshes, the auth library asks before the page is left. The
+  // reader stays: the page asked for its load, and is still running.
+  let asked = 0
+  page.on('dialog', (dialog) => {
+    if (dialog.type() === 'beforeunload') asked += 1
+    void dialog.dismiss()
+  })
+  await page.goto('/signin?returnTo=%2Fpocket')
+  await signInWithForm(page, X)
+  await page.waitForURL((url) => url.pathname === '/pocket')
+  const x = named(await storedAccount(page), 'X')
+  await expect.poll(() => as(wire.account()), { timeout: 15_000 }).toBe(as(x))
+  await held
+  // Another page of this browser notes every session stored from now on.
+  const other = await context.newPage()
+  await other.goto('/robots.txt')
+  await other.evaluate((key) => {
+    const seen: string[] = []
+    ;(window as { __stored?: string[] }).__stored = seen
+    window.addEventListener('storage', (event) => {
+      if (event.key === key && event.newValue !== null) seen.push('session')
+    })
+  }, tokenKey())
+  const before = loads
+  const mark = wire.log.length
+
+  await signOutFromAnotherPage(context)
+  // The page has retired: it asks to be left for its load only once it is.
+  await expect.poll(() => asked, { timeout: 15_000 }).toBe(1)
+  release()
+  // The library stores a refresh's answer inside its refresh lock: once
+  // the page holds that lock, the answer is in.
+  const storedOnceAnswered = await page.evaluate(
+    (key) =>
+      navigator.locks.request('__convexAuthRefreshToken', () =>
+        localStorage.getItem(key)
+      ),
+    tokenKey()
+  )
+  expect(accountOf(storedOnceAnswered)).toBeNull()
+  expect(
+    await other.evaluate(() => (window as { __stored?: string[] }).__stored)
+  ).toEqual([])
+  expect(loads).toBe(before)
+
+  // The reader loads the page later: it starts signed out.
+  await page.reload()
+  await expect.poll(() => loads, { timeout: 15_000 }).toBe(before + 1)
+  await page.waitForTimeout(2_000)
+  expect(loads).toBe(before + 1)
+  expect(await storedAccount(page)).toBeNull()
+  expect(wire.account() ?? null).toBeNull()
+  const sent = wire.log.slice(mark)
+  expect(
+    sent.filter(
+      (entry) =>
+        entry.startsWith('authenticate') && entry !== 'authenticate none'
+    ),
+    told(sent)
+  ).toEqual([])
+  expect(refreshes).toBe(1)
+  expect(asked).toBe(1)
+  await other.close()
+})
+
 test('an editor with nothing unsaved: a sign-out in another tab loads it once, signed out, showing nothing of the draft; X signs in there and the draft opens with X’s words', async ({
   page,
   context,

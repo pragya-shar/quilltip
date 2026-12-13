@@ -11,6 +11,13 @@ import type { GatedConvexClient } from '@/components/providers/AuthSessionProvid
 
 const ADDRESS = 'https://local.convex.cloud'
 const KEY = `__convexAuthJWT_${ADDRESS.replace(/[^a-zA-Z0-9]/g, '')}`
+const REFRESH = `__convexAuthRefreshToken_${ADDRESS.replace(/[^a-zA-Z0-9]/g, '')}`
+/** What a retired page replaces (lib/auth/retiredSessionWrites.ts). */
+const setItem = Storage.prototype.setItem
+/** A write as a browser resolves it, through Storage.prototype: happy-dom
+ * binds each method to its storage on first use. */
+const store = (key: string, value: string) =>
+  Storage.prototype.setItem.call(localStorage, key, value)
 
 const token = (sub: string) =>
   `h.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.s`
@@ -77,6 +84,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  Storage.prototype.setItem = setItem
   for (const [type, listener, options] of added)
     window.removeEventListener(type, listener, options)
   added = []
@@ -254,6 +262,21 @@ describe('a retired page load', () => {
     storedElsewhere(token('y|s9'))
     answer(token('x|s1'))
     expect(await answered).toBeNull()
+  })
+
+  it('stores no session of its account again; another account’s is stored', async () => {
+    const { gate } = await client()
+    await signedIn(gate, 'x|s1')
+    storedElsewhere(null)
+    // A refresh under way answers.
+    store(KEY, token('x|s1'))
+    store(REFRESH, 'r2|s1')
+    expect(localStorage.getItem(KEY)).toBeNull()
+    expect(localStorage.getItem(REFRESH)).toBeNull()
+    store(KEY, token('y|s9'))
+    store(REFRESH, 'r1|s9')
+    expect(localStorage.getItem(KEY)).toBe(token('y|s9'))
+    expect(localStorage.getItem(REFRESH)).toBe('r1|s9')
   })
 
   it('its new client, given the token it was retired for: no second load', async () => {
@@ -714,6 +737,45 @@ describe('a sign-out that ended', () => {
     expect(swaps).toHaveLength(1)
     expect(closed(gate)).toBe(true)
     expect(reloads).not.toHaveBeenCalled()
+  })
+
+  it('its own session stored again after the erase: removed as it is retired, and stored no more', async () => {
+    const { gate } = await client()
+    await signedIn(gate, 'x|s1')
+    const { signOutEverywhere } = await signOut()
+    // A refresh that outlived the erase's wait answers before the page is
+    // retired (here, while the cleanups run).
+    const answers = async () => {
+      localStorage.setItem(KEY, token('x|s1'))
+      localStorage.setItem(REFRESH, 'r2|s1')
+    }
+    expect(
+      await signOutEverywhere(
+        async () => localStorage.removeItem(KEY),
+        'x',
+        localStorage,
+        answers
+      )
+    ).toBe('confirmed')
+    expect(localStorage.getItem(KEY)).toBeNull()
+    expect(localStorage.getItem(REFRESH)).toBeNull()
+    store(KEY, token('x|s1'))
+    expect(localStorage.getItem(KEY)).toBeNull()
+  })
+
+  it('another session stored meanwhile (a sign-in in another tab): it stays', async () => {
+    const { gate } = await client()
+    await signedIn(gate, 'x|s1')
+    const { signOutEverywhere } = await signOut()
+    expect(
+      await signOutEverywhere(
+        async () => localStorage.removeItem(KEY),
+        'x',
+        localStorage,
+        async () => storedElsewhere(token('y|s9'))
+      )
+    ).toBe('confirmed')
+    expect(localStorage.getItem(KEY)).toBe(token('y|s9'))
   })
 
   it('unverified (the erase could not be confirmed): nothing is retired', async () => {
