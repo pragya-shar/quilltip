@@ -517,7 +517,12 @@ describe('with PASSKEY_ADD absent, every add path refuses as before', () => {
 
 describe('the verified holders of an address', () => {
   /** Rows that link `address` and were never verified, in creation order. */
-  async function unverifiedLinks(t: T, address: string, n: number) {
+  async function unverifiedLinks(
+    t: T,
+    address: string,
+    n: number,
+    extra: Partial<Wallet> = {}
+  ) {
     await t.run(async (ctx) => {
       for (let i = 0; i < n; i++)
         await ctx.db.insert('users', {
@@ -525,7 +530,32 @@ describe('the verified holders of an address', () => {
           createdAt: Date.now(),
           updatedAt: Date.now(),
           stellarAddress: address,
+          ...extra,
         })
+    })
+  }
+
+  for (const [name, extra] of [
+    [
+      'verified on another network',
+      {
+        stellarAddressVerifiedAt: 1,
+        stellarAddressVerifiedNetwork: Networks.PUBLIC,
+      },
+    ],
+    [
+      'naming testnet with no proof time',
+      { stellarAddressVerifiedNetwork: Networks.TESTNET },
+    ],
+  ] as const) {
+    it(`links ${name}, made before the verified owner, do not count: allowed`, async () => {
+      const t = newTest()
+      const address = Keypair.random().publicKey()
+      await unverifiedLinks(t, address, 2, extra)
+      const who = await passwordAccount(t)
+      await setWallet(t, who.userId, verifiedWallet(address))
+      const { finish } = await begin(t, who)
+      expect(await finish()).toEqual({ withAccount: false })
     })
   }
 
