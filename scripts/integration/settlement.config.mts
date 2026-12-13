@@ -9,7 +9,10 @@ export default defineConfig({
   resolve: { tsconfigPaths: true },
   test: {
     environment: 'edge-runtime',
-    include: ['scripts/integration/tab-settlement.test.ts'],
+    include: [
+      'scripts/integration/tab-settlement.test.ts',
+      'scripts/integration/token-tab.test.ts',
+    ],
     setupFiles: ['scripts/lib/edge-runtime-uint8array.ts'],
     server: { deps: { inline: ['convex-test'] } },
     testTimeout: 900_000,
