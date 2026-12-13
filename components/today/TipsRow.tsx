@@ -4,6 +4,7 @@ import type { MouseEvent } from 'react'
 import { POCKET } from '@/shell/navigation'
 import { warmPocket } from '@/shell/pocket/loadPocket'
 import { warmPocketFrame } from '@/shell/pocket/pocketFrame'
+import { TIPS_TO_YOU, type PocketProps } from '@/shell/pocket/tipsToYou'
 import { sheetStack } from '@/shell/sheetStack'
 import { AppLink } from '@/system/components/AppLink'
 import { Icon } from '@/system/components/Icon'
@@ -16,15 +17,17 @@ const warm = () => {
 }
 
 /** The writer's tips they have not seen. A press opens Balance over Today,
- * as the Balance item does; with a modifier key it is a plain link. */
+ * at the tips they received, where a thanks is said; with a modifier key it
+ * is a plain link. */
 export function TipsRow({ tips }: { tips: TipsSummary }) {
   const open = (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-    if (sheetStack.open('pocket')) event.preventDefault()
+    const at: PocketProps = { at: TIPS_TO_YOU }
+    if (sheetStack.open('pocket', at)) event.preventDefault()
   }
   return (
     <AppLink
-      href={POCKET.href}
+      href={`${POCKET.href}#${TIPS_TO_YOU}`}
       // Balance opens over Today; its page is only the link's fallback.
       prefetch={false}
       className="qt-today__row"

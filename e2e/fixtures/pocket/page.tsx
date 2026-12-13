@@ -63,6 +63,7 @@ import { withdrawalFixture } from './withdrawal'
 //               error (the read failed), or a refusal of the tap: fail,
 //               or a code of `thanks.say`. `thanksSaid` is what was sent;
 //               ?thanks=slow holds the tap until `answerThanks()`.
+//   ?tips       Today's row for the tips a writer has not seen, at /
 //   ?open=      a declared sheet to open on load (withdraw, add-money), as a
 //               later caller might, whatever the balance offers
 // Tips "sent elsewhere" (/elsewhere) are kept in localStorage as the

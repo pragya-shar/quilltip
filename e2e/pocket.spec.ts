@@ -1421,6 +1421,79 @@ test.describe('receipts and money sheets', () => {
   })
 })
 
+test.describe('opened at the tips to you', () => {
+  const row = (page: Page) =>
+    page.getByRole('link', { name: 'A reader tipped “A field of rye”' })
+  const heading = (root: Page | Locator) =>
+    root.getByRole('heading', { name: 'Tips to you', exact: true })
+
+  /** The heading has focus and shows, with the first thanks under it. */
+  const atTips = async (root: Page | Locator) => {
+    await expect(heading(root)).toBeFocused()
+    await expect(heading(root)).toBeInViewport({ ratio: 1 })
+    await expect(
+      root.getByRole('button', { name: /^Say thanks/ }).first()
+    ).toBeInViewport({ ratio: 1 })
+  }
+
+  for (const size of [null, { width: 320, height: 568 }])
+    test(`Today's tips row opens the balance there${size ? ' on a short phone' : ''}, and focus comes back`, async ({
+      page,
+    }) => {
+      if (size) await page.setViewportSize(size)
+      await page.goto('/?scenario=ready&tips')
+      await press(row(page))
+      const balance = page
+        .getByRole('dialog', { name: 'Balance' })
+        .or(page.getByRole('complementary', { name: 'Balance' }))
+      await atTips(balance)
+      await settled(page)
+      await atTips(balance)
+      // Only the balance scrolled: its title and Close stay in their place.
+      expect(await page.evaluate(() => window.scrollY)).toBe(0)
+      const close = balance.getByRole('button', { name: /^Close/ })
+      if (!wide() || size) await expect(close).toBeInViewport({ ratio: 1 })
+      await page.keyboard.press('Escape')
+      await expect(heading(page)).toHaveCount(0)
+      await expect(row(page)).toBeFocused()
+      // The balance item opens it at the top, as ever (once the hold after
+      // the close is over).
+      await page.waitForTimeout(450)
+      await press(balanceItem(page))
+      await expect(balance.getByText('Ready to tip')).toBeInViewport()
+      await expect(heading(page)).not.toBeFocused()
+    })
+
+  test('a balance already open beside Today goes there', async ({ page }) => {
+    test.skip(!wide(), 'The panel beside the page')
+    await page.goto('/?scenario=ready&tips')
+    await press(balanceItem(page))
+    await expect(heading(pocket(page))).toBeVisible()
+    await expect(heading(pocket(page))).not.toBeFocused()
+    await press(row(page))
+    await atTips(pocket(page))
+  })
+
+  test('with no tips to this person it opens as ever', async ({ page }) => {
+    await page.goto('/?scenario=ready&role=reader&tips')
+    await press(row(page))
+    await expect(pocket(page).getByText('Your tips')).toBeVisible()
+    await page.waitForTimeout(300)
+    await expect(
+      pocket(page).getByRole('heading', { name: 'Balance', exact: true })
+    ).toBeFocused()
+    await expect(pocket(page).getByText('Ready to tip')).toBeInViewport()
+  })
+
+  test('its page opens there from the same link', async ({ page }) => {
+    await page.goto('/?scenario=ready&tips')
+    const href = await row(page).getAttribute('href')
+    expect(href).toBe('/pocket#pocket-activity-writer')
+    await page.goto(href!.replace('#', '?scenario=ready#'))
+    await atTips(page)
+  })
+})
+
 test.describe('thanks', () => {
   const row = (page: Page, role: 'reader' | 'writer', n: number) =>
     page.locator(`[data-role="${role}"] > li`).nth(n - 1)

@@ -1020,7 +1020,10 @@ test.describe('tips the writer has not seen', () => {
       await expect(row).toHaveAccessibleName(
         'A reader tipped “A field of rye”. Open balance'
       )
-      await expect(row).toHaveAttribute('href', '/pocket')
+      await expect(row).toHaveAttribute(
+        'href',
+        '/pocket#pocket-activity-writer'
+      )
       for (const text of ['A reader tipped', '“A field of rye”', 'Balance'])
         await expect(row.getByText(text, { exact: true })).toBeVisible()
       // No number: the server counts tips with no thanks, not new ones.

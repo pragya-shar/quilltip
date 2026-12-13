@@ -22,6 +22,7 @@ import { ago } from './copy'
 import { EarningsSection } from './EarningsSection'
 import { SpendableSection } from './SpendableSection'
 import { useNow } from '@/hooks/payments/useNow'
+import { useOpenAt } from './openAt'
 import { PocketPlaceholder } from './PocketPlaceholder'
 import { usePracticeKeyRenewal } from './practiceRenewal'
 import { writerMemory } from './writerMemory'
@@ -136,6 +137,12 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
   const reader = source.useActivity('reader')
   const writer = source.useActivity('writer')
   const now = useNow()
+  useOpenAt(
+    writer.status === 'ready' &&
+      reader.status !== 'loading' &&
+      balance.status !== 'loading' &&
+      earnings.status !== 'loading'
+  )
   const open = orderOpen(
     balance,
     earnings,

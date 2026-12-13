@@ -1,7 +1,10 @@
+import '../../../components/today/today.css'
+import { TipsRow } from '../../../components/today/TipsRow'
 import { Heading } from '../../../system/components/Heading'
 
 // A place with enough text to scroll, standing in for Today: the Pocket
-// must open over it and give back its scroll position and focus.
+// must open over it and give back its scroll position and focus. `?tips`
+// adds Today's own row for the tips a writer has not seen.
 const paragraphs = Array.from(
   { length: 24 },
   (_, i) =>
@@ -14,6 +17,9 @@ export function TodayStandIn() {
       <Heading level={1} variant="title">
         Today
       </Heading>
+      {new URLSearchParams(location.search).has('tips') ? (
+        <TipsRow tips={{ title: 'A field of rye' }} />
+      ) : null}
       {paragraphs.map((text, i) => (
         <p key={i} id={`p-${i + 1}`}>
           {text}

@@ -6,6 +6,10 @@
 
 @layer surfaces {
   .qt-pocket {
+    /* Holds the figures' hidden words: outside the body's scroller they would
+     * count as the sheet's own overflow, and it would scroll as one, its
+     * title and Close with it. */
+    position: relative;
     align-items: stretch;
     gap: var(--qt-space-8);
     min-width: 0;
@@ -186,6 +190,8 @@
     line-height: var(--qt-lh-ui-s);
     font-weight: var(--qt-weight-ui-strong);
     color: var(--qt-ink-2);
+    border-radius: var(--qt-radius-tag);
+    scroll-margin-block-start: var(--qt-space-2);
   }
   .qt-pocket__rows {
     margin: 0;

@@ -46,7 +46,8 @@ export function PocketActivityList({
   const Title = level === 3 ? 'h3' : 'h4'
   return (
     <section className="qt-pocket__list" aria-labelledby={id}>
-      <Title id={id} className="qt-pocket__list-title">
+      {/* Focus lands here when the balance opens at it (./openAt). */}
+      <Title id={id} className="qt-pocket__list-title" tabIndex={-1}>
         {list.title}
       </Title>
       {view.status === 'unavailable' ? (
