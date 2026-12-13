@@ -3519,13 +3519,18 @@ test('the tip control comes back when the connection does', async ({
   expect((await server(page)).requests).toBe(1)
 })
 
-// The tip bar's money layer loads after the page (`?tipbar=` delays or
+// The tip bar's money layer loads after the page (`?tipbar=` delays, holds or
 // fails it in the fixture). Until then the bar draws the server's first
 // paint and takes a press, shown as taken, sent once the layer is ready.
 const liveIn = (page: Page) =>
   expect(page.locator('.qt-read__dock-row[data-live]')).toHaveCount(1, {
     timeout: 10_000,
   })
+/** Lets the money layer that `?tipbar=hold` holds back load, and waits for it. */
+async function loadMoneyLayer(page: Page) {
+  await page.evaluate(() => window.loadReadFixtureTip!())
+  await liveIn(page)
+}
 const taken = (page: Page) => page.locator('.qt-read__control[data-taken]')
 /** The bar's layout box (no transforms) and where the text starts. */
 const barBox = (page: Page) =>
@@ -3543,7 +3548,7 @@ const barBox = (page: Page) =>
 test('a press before the money layer loads is taken at once and sent once', async ({
   page,
 }) => {
-  await open(page, '&tipbar=delay-1000')
+  await open(page, '&tipbar=hold')
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
   const before = await barBox(page)
   await press(page, tipButton(page))
@@ -3553,7 +3558,7 @@ test('a press before the money layer loads is taken at once and sent once', asyn
     /Tip Tomás\s*\$1/
   )
   expect((await server(page)).requests).toBe(0)
-  await liveIn(page)
+  await loadMoneyLayer(page)
   await expect(page.locator('.qt-read__dock .qt-tip__button')).toContainText(
     'Sent'
   )
@@ -3573,7 +3578,7 @@ test('a press before the money layer loads is taken at once and sent once', asyn
 test('a double tap before the money layer loads sends one tip', async ({
   page,
 }) => {
-  await open(page, '&tipbar=delay-1000')
+  await open(page, '&tipbar=hold')
   await press(page, tipButton(page))
   const box = (await page
     .locator('.qt-read__dock .qt-tip__button')
@@ -3582,7 +3587,7 @@ test('a double tap before the money layer loads sends one tip', async ({
   const y = box.y + box.height / 2
   if (touch(page)) await page.touchscreen.tap(x, y)
   else await page.mouse.click(x, y)
-  await liveIn(page)
+  await loadMoneyLayer(page)
   await expect(page.locator('.qt-read__dock .qt-tip__button')).toContainText(
     'Sent'
   )
@@ -3672,13 +3677,13 @@ test('signed out, a press before the money layer loads opens sign-in with the in
 test('by keyboard, Enter before the money layer loads is the same press', async ({
   page,
 }) => {
-  await open(page, '&tipbar=delay-1000')
+  await open(page, '&tipbar=hold')
   await tipButton(page).focus()
   await page.keyboard.press('Enter')
   await expect(taken(page)).toHaveCount(1)
   // A second Enter while it is taken does nothing.
   await page.keyboard.press('Enter')
-  await liveIn(page)
+  await loadMoneyLayer(page)
   await expect(page.locator('.qt-read__dock .qt-tip__button')).toContainText(
     'Sent'
   )
@@ -3689,12 +3694,12 @@ test('by keyboard, Enter before the money layer loads is the same press', async 
 test('a chosen line pressed before the money layer loads is the line tipped', async ({
   page,
 }) => {
-  await open(page, '&tipbar=delay-1500')
+  await open(page, '&tipbar=hold')
   await tapLine(page, 'person next to')
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
   await press(page, tipButton(page))
   await expect(taken(page)).toHaveCount(1)
-  await liveIn(page)
+  await loadMoneyLayer(page)
   await expect(page.locator('.qt-read__dock .qt-tip__button')).toContainText(
     'Sent'
   )
@@ -3802,11 +3807,11 @@ test('a press before the money layer sends only the amount its button stated', a
   page,
 }) => {
   // The server read a 10¢ default; the reader's own controller holds $1.
-  await open(page, '&terms=low&tipbar=delay-1000')
+  await open(page, '&terms=low&tipbar=hold')
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $0.10')
   await press(page, tipButton(page))
   await expect(taken(page)).toHaveCount(1)
-  await liveIn(page)
+  await loadMoneyLayer(page)
   // Not the amount on the button when pressed: nothing sent, and said.
   const missed = page
     .locator('.qt-read__dock')
