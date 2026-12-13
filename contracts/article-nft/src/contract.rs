@@ -29,7 +29,7 @@ pub struct QuillTipArticleNft;
 impl QuillTipArticleNft {
     /// Sets the metadata, the admin, the `pauser` and `upgrader` roles, the
     /// Core address, the threshold and schema version 1. There is no
-    /// `initialize` (I-26).
+    /// `initialize` (I-26). The admin grants `attester` after deployment.
     #[allow(clippy::too_many_arguments)]
     pub fn __constructor(
         e: &Env,
@@ -77,19 +77,53 @@ impl QuillTipArticleNft {
             panic_with_error!(e, NftError::BelowThreshold);
         }
 
-        let token_id = <ContractType as MintOverrides>::mint(e, &author);
-        <ContractType as RoyaltySupport>::set_token_royalty(e, token_id, &author, ROYALTY_BPS);
-        storage::record_mint(e, &article_id, token_id);
-        storage::extend_minted_token(e, token_id, &author);
+        mint_to_author(e, article_id, author, total, 0)
+    }
 
-        ArticleNftMinted {
-            article_id,
-            author,
-            token_id,
-            total_at_mint: total,
+    /// `attester` role. Mints the article's NFT to its current Core author
+    /// when the article's Core total in the threshold token plus `tab_total`
+    /// reaches the threshold. `tab_total` is the attester's figure for the
+    /// article's settled Tab tips in `token`; it is not stored, only emitted
+    /// in `ArticleNftMinted`. The NFT never goes to the attester.
+    ///
+    /// Checks, in order: the caller holds `attester` and authorises the call;
+    /// not paused; `token` is the threshold token (`WrongToken`); `tab_total`
+    /// is not negative (`InvalidTabTotal`); the article exists (Core panics
+    /// with `NotRegistered`); it has no NFT (`AlreadyMinted`); the sum does
+    /// not overflow (`InvalidTabTotal`); the sum reaches the threshold
+    /// (`BelowThreshold`).
+    #[only_role(attester, "attester")]
+    pub fn mint_eligible(
+        e: &Env,
+        attester: Address,
+        article_id: BytesN<32>,
+        token: Address,
+        tab_total: i128,
+    ) -> u32 {
+        pausable::when_not_paused(e);
+
+        let (threshold_token, threshold) = storage::threshold(e);
+        if token != threshold_token {
+            panic_with_error!(e, NftError::WrongToken);
         }
-        .publish(e);
-        token_id
+        if tab_total < 0 {
+            panic_with_error!(e, NftError::InvalidTabTotal);
+        }
+
+        let core = CoreClient::new(e, &storage::core(e));
+        let author = core.article_author(&article_id);
+        if storage::token_of_article(e, &article_id).is_some() {
+            panic_with_error!(e, NftError::AlreadyMinted);
+        }
+        let core_total = core.article_total(&article_id, &threshold_token);
+        let total = core_total
+            .checked_add(tab_total)
+            .unwrap_or_else(|| panic_with_error!(e, NftError::InvalidTabTotal));
+        if total < threshold {
+            panic_with_error!(e, NftError::BelowThreshold);
+        }
+
+        mint_to_author(e, article_id, author, core_total, tab_total)
     }
 
     /// The token minted for an article, if any.
@@ -138,6 +172,32 @@ impl QuillTipArticleNft {
         }
         .publish(e);
     }
+}
+
+/// Mints the token to `author`, fixes its royalty, records the article and
+/// token pair, extends every entry written (I-25) and emits
+/// `ArticleNftMinted` with the Core total and the attested Tab total.
+fn mint_to_author(
+    e: &Env,
+    article_id: BytesN<32>,
+    author: Address,
+    core_total: i128,
+    tab_total: i128,
+) -> u32 {
+    let token_id = <ContractType as MintOverrides>::mint(e, &author);
+    <ContractType as RoyaltySupport>::set_token_royalty(e, token_id, &author, ROYALTY_BPS);
+    storage::record_mint(e, &article_id, token_id);
+    storage::extend_minted_token(e, token_id, &author);
+
+    ArticleNftMinted {
+        article_id,
+        author,
+        token_id,
+        total_at_mint: core_total,
+        tab_total,
+    }
+    .publish(e);
+    token_id
 }
 
 #[contractimpl(contracttrait)]
