@@ -1,0 +1,223 @@
+/**
+ * The two files an upgrade run is given: the expected values, and the quiet
+ * statement about the backend. Every value the tool acts on comes from the
+ * first; the chain only confirms it. Both refuse a missing, an extra or a
+ * malformed field, by name and never by value.
+ */
+import { StrKey } from '@stellar/stellar-sdk'
+
+import { Refusal } from './errors'
+
+export const STEPS = [
+  'upload',
+  'extend',
+  'upgrade',
+  'account',
+  'grant',
+  'extend-role',
+  'rollback-code',
+  'revoke',
+] as const
+export type StepName = (typeof STEPS)[number]
+
+type Check = (value: unknown) => boolean
+type Fields = { [name: string]: Check | Fields }
+
+const matches =
+  (pattern: RegExp): Check =>
+  (value) =>
+    typeof value === 'string' && pattern.test(value)
+const account: Check = (value) =>
+  typeof value === 'string' && StrKey.isValidEd25519PublicKey(value)
+const contract: Check = (value) =>
+  typeof value === 'string' && StrKey.isValidContract(value)
+const hash = matches(/^[0-9a-f]{64}$/)
+const stroops = matches(/^[1-9][0-9]{0,18}$/)
+const text = matches(/^[\x20-\x7e]{1,200}$/)
+const count: Check = (value) =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0
+const oneOf =
+  (...words: unknown[]): Check =>
+  (value) =>
+    words.includes(value)
+
+/** Throws unless `value` has exactly these fields, each of the right shape. */
+function checkFields(file: string, value: unknown, fields: Fields, at = '') {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Refusal('BAD_FILE', `${file}: ${at || 'the file'} is no object`)
+  const given = value as Record<string, unknown>
+  for (const name of Object.keys(given)) {
+    if (!Object.hasOwn(fields, name))
+      throw new Refusal(
+        'BAD_FILE',
+        `${file}: a field is not known under "${at}"`
+      )
+  }
+  for (const [name, check] of Object.entries(fields)) {
+    const path = `${at}${name}`
+    if (!Object.hasOwn(given, name))
+      throw new Refusal('BAD_FILE', `${file}: ${path} is missing`)
+    if (typeof check !== 'function')
+      checkFields(file, given[name], check, `${path}.`)
+    else if (!check(given[name]))
+      throw new Refusal('BAD_FILE', `${file}: ${path} is malformed`)
+  }
+}
+
+export type Expectation = {
+  version: 1
+  network: 'TESTNET' | 'LOCAL'
+  /** The contract set the backend works with. */
+  nftContractId: string
+  coreContractId: string
+  balanceContractId: string
+  chainEpoch: string
+  deployment: string
+  /** SHA-256 of the code before and after the upgrade. */
+  oldWasmSha256: string
+  newWasmSha256: string
+  deployer: string
+  admin: string
+  upgrader: string
+  minter: string
+  /** Every other key of the set. The minter is none of them. */
+  otherKeys: string[]
+  /** Starting balance of the minter account, in stroops. */
+  minterFunding: string
+  /** What the contract instance stores; the upgrade changes none of it. */
+  state: {
+    thresholdToken: string
+    threshold: string
+    baseUri: string
+    name: string
+    symbol: string
+    schemaVersion: number
+    /** Tokens minted so far; more is fine, fewer is not. */
+    tokenCount: number
+  }
+  /** Fees in stroops: the inclusion bid, a ceiling per step, one for the run. */
+  fees: { inclusion: string; run: string; steps: Record<StepName, string> }
+}
+
+const EXPECTATION: Fields = {
+  version: oneOf(1),
+  network: oneOf('TESTNET', 'LOCAL'),
+  nftContractId: contract,
+  coreContractId: contract,
+  balanceContractId: contract,
+  chainEpoch: text,
+  deployment: text,
+  oldWasmSha256: hash,
+  newWasmSha256: hash,
+  deployer: account,
+  admin: account,
+  upgrader: account,
+  minter: account,
+  otherKeys: (value) => Array.isArray(value) && value.every(account),
+  minterFunding: stroops,
+  state: {
+    thresholdToken: contract,
+    threshold: stroops,
+    baseUri: text,
+    name: text,
+    symbol: text,
+    schemaVersion: count,
+    tokenCount: count,
+  },
+  fees: {
+    inclusion: stroops,
+    run: stroops,
+    steps: Object.fromEntries(STEPS.map((step) => [step, stroops])),
+  },
+}
+
+export function parseExpectation(value: unknown): Expectation {
+  checkFields('expectation file', value, EXPECTATION)
+  const expect = value as Expectation
+  if (expect.oldWasmSha256 === expect.newWasmSha256)
+    throw new Refusal(
+      'BAD_FILE',
+      'expectation file: the two codes are the same'
+    )
+  const others = [
+    expect.deployer,
+    expect.admin,
+    expect.upgrader,
+    ...expect.otherKeys,
+  ]
+  if (others.includes(expect.minter))
+    throw new Refusal('MINTER_CONFLICT', 'the minter is another key of the set')
+  return expect
+}
+
+/**
+ * What the backend half reads before a change of the contract: the automatic
+ * mint is off and nothing it signed can still land. `worker` is `not_deployed`
+ * while the backend has no such worker: the switch and the lease are then
+ * `absent` and no envelope exists.
+ */
+export type QuietStatement = {
+  version: 1
+  nftContractId: string
+  coreContractId: string
+  balanceContractId: string
+  chainEpoch: string
+  deployment: string
+  worker: 'deployed' | 'not_deployed'
+  switch: 'absent' | 'off' | 'on'
+  lease: 'absent' | 'expired' | 'held'
+  openEnvelopes: number
+  /** ISO time, in UTC, of the first of these reads. */
+  readAt: string
+}
+
+const QUIET: Fields = {
+  version: oneOf(1),
+  nftContractId: contract,
+  coreContractId: contract,
+  balanceContractId: contract,
+  chainEpoch: text,
+  deployment: text,
+  worker: oneOf('deployed', 'not_deployed'),
+  switch: oneOf('absent', 'off', 'on'),
+  lease: oneOf('absent', 'expired', 'held'),
+  openEnvelopes: count,
+  readAt: matches(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,3})?Z$/),
+}
+
+export const QUIET_MAX_AGE_MS = 10 * 60_000
+/** A statement from a clock a little ahead of this one is still accepted. */
+const CLOCK_SKEW_MS = 30_000
+
+/** Throws unless the statement is for this set, fresh, and says quiet. */
+export function checkQuiet(
+  value: unknown,
+  expect: Expectation,
+  now: number
+): void {
+  checkFields('quiet statement', value, QUIET)
+  const quiet = value as QuietStatement
+  for (const name of [
+    'nftContractId',
+    'coreContractId',
+    'balanceContractId',
+    'chainEpoch',
+    'deployment',
+  ] as const) {
+    if (quiet[name] !== expect[name])
+      throw new Refusal('QUIET', `the statement names another ${name}`)
+  }
+  const age = now - Date.parse(quiet.readAt)
+  if (!(age >= -CLOCK_SKEW_MS && age <= QUIET_MAX_AGE_MS))
+    throw new Refusal('QUIET', 'the statement is not from the last 10 minutes')
+  if (quiet.switch === 'on') throw new Refusal('QUIET', 'the switch is on')
+  if (quiet.lease === 'held')
+    throw new Refusal('QUIET', 'a run holds the lease')
+  if (quiet.openEnvelopes !== 0)
+    throw new Refusal('QUIET', `${quiet.openEnvelopes} envelopes are open`)
+  if (
+    quiet.worker === 'not_deployed' &&
+    (quiet.switch !== 'absent' || quiet.lease !== 'absent')
+  )
+    throw new Refusal('QUIET', 'no worker is deployed, yet it has a state')
+}
