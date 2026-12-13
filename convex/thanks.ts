@@ -41,8 +41,8 @@ async function thanksOf(ctx: QueryCtx, receiptId: Id<'tabReceipts'>) {
 
 /**
  * The receipt's writer thanks the tip. Only for a receipt of the current
- * epoch whose tip counts now. A second call returns the first thanks and
- * writes nothing.
+ * epoch whose tip counts now, also on a repeat. A second call returns the
+ * first thanks and writes nothing.
  */
 export const say = mutation({
   args: { receiptId: v.id('tabReceipts') },
@@ -54,12 +54,12 @@ export const say = mutation({
     // Another person's receipt reads as one that does not exist.
     if (!receipt || receipt.authorId !== userId)
       refuse('THANKS_NOT_ALLOWED', 'Only the writer of this tip can thank it.')
-    const existing = await thanksOf(ctx, receipt._id)
-    if (existing) return { thankedAt: existing.createdAt }
     if (receipt.chainEpoch !== readChainEnv().chainEpoch)
       refuse('THANKS_NOT_CURRENT', 'This tip is from an earlier test period.')
     if (!(await receiptCounted(ctx, receipt)))
       refuse('THANKS_NOT_COUNTED', 'This tip did not go through.')
+    const existing = await thanksOf(ctx, receipt._id)
+    if (existing) return { thankedAt: existing.createdAt }
     const readerUserId = await receiptReader(ctx, receipt)
     if (!readerUserId)
       refuse('THANKS_NOT_COUNTED', 'This tip has no reader account.')
@@ -90,6 +90,10 @@ const thanksAnswerValidator = v.object({
  * Whether each receipt was thanked. Each id is answered only when the
  * caller is the receipt's writer or owns its account; other ids, and ids
  * that are not receipts, are left out. At most THANKS_READ_LIMIT ids.
+ *
+ * A thanks shows only while the tip counts now, by the rule `say` and
+ * `pending` use. A tip that no longer counts reads as not thanked; its row
+ * is kept, so the thanks shows again if the tip counts again.
  */
 export const forReceipts = query({
   args: { receiptIds: v.array(v.string()) },
@@ -114,13 +118,15 @@ export const forReceipts = query({
             ? ('writer' as const)
             : null
       if (!role) continue
-      const thanks = await thanksOf(ctx, receiptId)
+      const thanked =
+        !!(await thanksOf(ctx, receiptId)) &&
+        (await receiptCounted(ctx, receipt))
       let writerName: string | null = null
-      if (thanks && role === 'reader') {
+      if (thanked && role === 'reader') {
         const writer = await ctx.db.get(receipt.authorId)
         writerName = writer ? writerDisplayName(writer) : null
       }
-      answers.push({ receiptId, role, thanked: !!thanks, writerName })
+      answers.push({ receiptId, role, thanked, writerName })
     }
     return answers
   },
