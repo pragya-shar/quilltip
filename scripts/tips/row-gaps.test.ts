@@ -333,6 +333,39 @@ describe('against the counts sync and the backfills', () => {
     expect((await pass(w.t)).totals.countingReceiptsNotCounted).toBe(0)
   })
 
+  test('counts a receipt only when the sync would reach it from its tip', async () => {
+    const w = await loopWorld(1)
+    const made = []
+    for (let i = 0; i < 5; i++) made.push(await tip(w, { reader: 0 }))
+    const [, byRef, unlinked, notBalance, rowGone] = made
+    await w.t.run(async (ctx) => {
+      const { clientRef } = (await ctx.db.get(byRef!.receiptId))!
+      const patch = (rowId: string, fields: object) =>
+        ctx.db.patch(rowId as Id<'tips'>, fields)
+      // The first names its receipt; this one only shares its reference.
+      await patch(byRef!.rowId, { tabReceiptId: undefined, clientRef })
+      await patch(unlinked!.rowId, { tabReceiptId: undefined })
+      await patch(notBalance!.rowId, { channel: 'direct' })
+      await ctx.db.delete(rowGone!.rowId)
+      for (const table of [
+        'tipCountEntries',
+        'tipperMemberships',
+        'articleTipStats',
+      ] as const)
+        for (const row of await ctx.db.query(table).collect())
+          await ctx.db.delete(row._id)
+    })
+    expect((await pass(w.t)).totals.countingReceiptsNotCounted).toBe(2)
+    await backfill(w.t)
+    const live = await w.t.run((ctx) =>
+      ctx.db.query('tipCountEntries').collect()
+    )
+    expect(live.map((entry) => entry.rowId).sort()).toEqual(
+      [made[0]!.rowId, byRef!.rowId].map(String).sort()
+    )
+    expect((await pass(w.t)).totals.countingReceiptsNotCounted).toBe(0)
+  })
+
   test('the desk backfill and the counts backfill bring the gaps back to 0', async () => {
     const { w, a } = await inStep()
     await backfill(w.t)
