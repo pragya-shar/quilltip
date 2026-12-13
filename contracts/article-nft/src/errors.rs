@@ -19,4 +19,9 @@ pub enum NftError {
     RoyaltyImmutable = 75,
     /// The admin role cannot be renounced.
     AdminRenounceDisabled = 76,
+    /// `mint_eligible` named a token other than the threshold token.
+    WrongToken = 77,
+    /// `mint_eligible` got a negative Tab total, or the Core total plus the
+    /// Tab total overflows.
+    InvalidTabTotal = 78,
 }

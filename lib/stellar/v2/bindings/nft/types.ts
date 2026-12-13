@@ -33,7 +33,16 @@ export const NftError = {
   /**
    * The admin role cannot be renounced.
    */
-  76 : { message: "AdminRenounceDisabled" }
+  76 : { message: "AdminRenounceDisabled" },
+  /**
+   * `mint_eligible` named a token other than the threshold token.
+   */
+  77 : { message: "WrongToken" },
+  /**
+   * `mint_eligible` got a negative Tab total, or the Core total plus the
+   * Tab total overflows.
+   */
+  78 : { message: "InvalidTabTotal" }
 }
 
 /**
@@ -60,7 +69,10 @@ export interface ThresholdSetEvent {
 }
 
 /**
- * Emitted by `mint`, next to the OpenZeppelin `mint` and `set_token_royalty` events.
+ * Emitted by `mint` and `mint_eligible`, next to the OpenZeppelin `mint` and
+ * `set_token_royalty` events. `total_at_mint` is the article's Core total in
+ * the threshold token. `tab_total` is the Tab total the attester named in
+ * `mint_eligible`, and 0 from `mint`.
  */
 export interface ArticleNftMintedEvent {
   name: "ArticleNftMinted";
@@ -69,6 +81,7 @@ export interface ArticleNftMintedEvent {
     author: string;
     token_id?: number;
     total_at_mint?: bigint;
+    tab_total?: bigint;
   };
 }
 
