@@ -52,6 +52,7 @@ import {
   query,
   type ActionCtx,
   type MutationCtx,
+  type QueryCtx,
 } from './_generated/server'
 import type { Doc, Id } from './_generated/dataModel'
 import { consumeFixedWindow, peekFixedWindow } from './lib/fixedWindowLimit'
@@ -67,6 +68,7 @@ import {
 } from './lib/passkey/callerGate'
 import { WALLET_LINKED } from './passkeyAccountStore'
 import { readChainEnv } from './lib/chain/env'
+import { payoutWallet, walletNetwork } from './lib/chain/payoutWallet'
 import { passkeyAccountOf } from './lib/passkey/accountOf'
 import { isStellarAddressVerified } from './lib/walletVerification'
 import {
@@ -547,6 +549,9 @@ export const beginAddPasskey = mutation({
     if (existing) {
       fail('PASSKEY_EXISTS', 'This account already has a passkey.')
     }
+    // Before anything is written or counted: no challenge for a writer whose
+    // linked wallet is not verified.
+    if (!(await walletAllowsAdd(ctx, userId, user))) refuseLinkedWallet()
     // Before the ceremony, as attachPasskey will need it: the sponsor's key
     // when the passkey will get a payment account.
     const accountFollows = !isStellarAddressVerified(
@@ -788,6 +793,32 @@ export function addsOpen(
 }
 
 /**
+ * The wallet rule for adding a passkey, read from the server's own record
+ * (lib/chain/payoutWallet.ts), with the network identity only: the payment
+ * settings are read where the base reads them. No linked wallet: the
+ * passkey gets a payment account. A verified wallet: the passkey signs in
+ * only. A linked wallet that is not verified, classic and held by this user
+ * alone on this network: refused, with one code for every cause, so no
+ * second payout path is made beside it.
+ *
+ * Checked before the challenge (`beginAddPasskey`), before the finish uses
+ * it (`addPasskey`, through `addProof`), and in the transaction that writes
+ * the credential (`attachPasskey`): the wallet can change between them.
+ */
+async function walletAllowsAdd(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  user: Doc<'users'> | null
+): Promise<boolean> {
+  const wallet = await payoutWallet(ctx, userId, user, walletNetwork())
+  return wallet.ok || wallet.cause === 'missing'
+}
+
+function refuseLinkedWallet(): never {
+  return fail('WALLET_NOT_VERIFIED', 'The linked wallet is not verified.')
+}
+
+/**
  * The sponsor's public key: the deployer of new passkey accounts, so part of
  * their address. Without it no account can be made here.
  */
@@ -971,6 +1002,9 @@ export const attachPasskey = internalMutation({
       .withIndex('by_user', (q) => q.eq('userId', args.userId))
       .first()
     if (existing) fail('PASSKEY_EXISTS', 'This account already has a passkey.')
+    // Again here, in the transaction that writes the credential and counts
+    // the account: the wallet may have changed since the finish began.
+    if (!(await walletAllowsAdd(ctx, args.userId, user))) refuseLinkedWallet()
     const withAccount = !isStellarAddressVerified(
       user,
       readChainEnv().passphrase
@@ -1186,6 +1220,9 @@ export const addPasskey = action({
       if (!proof.passwordAccountId) {
         fail('PASSKEY_PROOF_NEEDED', 'No credential to prove with.')
       }
+      // Before the password and the challenge: a linked wallet that is not
+      // verified leaves the challenge unused and the password untried.
+      if (!proof.walletAllows) refuseLinkedWallet()
       try {
         await retrieveAccount(ctx, {
           provider: PASSWORD_PROVIDER,
@@ -1227,8 +1264,15 @@ export const addProof = internalQuery({
         q.eq('userId', args.userId).eq('provider', PASSWORD_PROVIDER)
       )
       .first()
+    // Only when the two refusals before it pass: SIGN_IN_AGAIN and
+    // PASSKEY_PROOF_NEEDED keep their place whatever the wallet read does.
+    const walletAllows =
+      sessionFresh && password
+        ? await walletAllowsAdd(ctx, args.userId, await ctx.db.get(args.userId))
+        : false
     return {
       sessionFresh,
+      walletAllows,
       passwordAccountId: password?.providerAccountId ?? null,
     }
   },

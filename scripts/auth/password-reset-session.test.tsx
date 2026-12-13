@@ -49,6 +49,9 @@ vi.mock('@convex-dev/auth/react', () => ({
 
 const { usePasswordReset } = await import('@/hooks/auth/usePasswordReset')
 const { SIGN_OUT_SERVER_LIMIT_MS } = await import('@/shell/signOut/thisDevice')
+const { resetRequestErrorCopy, resetVerifyErrorCopy } =
+  await import('@/lib/auth/passwordReset')
+const { AUTH_MESSAGES } = await import('@/lib/auth/authErrors')
 
 let reset: ReturnType<typeof usePasswordReset>
 function Screen() {
@@ -121,5 +124,38 @@ describe('a password reset', () => {
       field: 'code',
     })
     expect(h.steps).toEqual(['signIn reset-verification'])
+  })
+
+  it('a refused code while the browser says it is offline: the code decides', async () => {
+    Object.defineProperty(navigator, 'onLine', {
+      configurable: true,
+      get: () => false,
+    })
+    try {
+      expect(navigator.onLine).toBe(false)
+      h.fail = Object.assign(new TypeError('refused'), {
+        data: 'PASSWORD_RESET_INVALID_CODE',
+      })
+      expect(await reset.setNewPassword(details)).toEqual({
+        field: 'code',
+        message: resetVerifyErrorCopy('PASSWORD_RESET_INVALID_CODE'),
+      })
+      h.fail = Object.assign(new Error('refused'), {
+        data: 'PASSWORD_RESET_RATE_LIMITED',
+      })
+      expect(await reset.requestCode(details.email)).toEqual({
+        field: null,
+        message: resetRequestErrorCopy('PASSWORD_RESET_RATE_LIMITED'),
+      })
+      // With no code, the connection sentence stays.
+      h.fail = new Error('x')
+      expect(await reset.requestCode(details.email)).toEqual({
+        field: null,
+        message: AUTH_MESSAGES.network,
+      })
+    } finally {
+      // The page's own answer again (Navigator's).
+      delete (navigator as { onLine?: boolean }).onLine
+    }
   })
 })

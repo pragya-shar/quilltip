@@ -5,11 +5,13 @@
 The contract is built on OpenZeppelin `stellar-tokens` 0.8.0, with
 `NonFungibleToken` and `ContractType = Compose<(Base, Royalties)>`.
 
-- **One NFT per article.** The article's author mints it once the article's cumulative tips reach a threshold.
-- **The contract enforces the threshold** by reading Core. It never trusts a caller-supplied amount.
-- **Only direct tips count.** The threshold uses the Core total, so it counts direct and batch tips through Core. Tab tips do not count ([section 3](03-tab-contract.md)).
+- **One NFT per article.** It is minted once the article's cumulative tips reach a threshold, by one of two paths:
+  - `mint`: the article's author signs. Only the Core total counts.
+  - `mint_eligible`: an `attester` signs, and names the article's settled Tab total ([section 3](03-tab-contract.md)). The Core total plus that Tab total counts. The author does not sign.
+- **The contract reads the Core total itself.** It never trusts a caller-supplied Core amount. Core counts direct and batch tips.
+- **The attester is the trust boundary for Tab tips.** The contract cannot verify the Tab total it is given. A wrong value can do one thing: create one article's NFT early, for its current Core author. The Tab total is not stored; it appears only in the `ArticleNftMinted` event.
 - **The threshold measures tip volume, not independent support.** An author tipping from a second address counts too. That route costs the 2.5% fee plus network fees.
-- **The mint goes to the author at mint time.** After an author change ([section 2.2](02-core-contract.md#article-registration)), the new author mints.
+- **The mint goes to the author at mint time.** After an author change ([section 2.2](02-core-contract.md#article-registration)), the new author mints, or receives the NFT from `mint_eligible`. The NFT never goes to the attester.
 
 ## 4.1 Constants and configuration
 
@@ -64,7 +66,24 @@ fn mint(e: Env, article_id: BytesN<32>) -> u32
   1. `token_id = ContractType::mint(e, &author)`. This is a sequential ID. Go through `ContractType`; never call `Base::mint` directly.
   2. `ContractType::set_token_royalty(e, token_id, &author, 1_000)`.
   3. Write `MintedArticle(article_id) = token_id` and `TokenArticle(token_id) = article_id`.
-  4. Emit `ArticleNftMinted`. OpenZeppelin also emits its `mint` event.
+  4. Emit `ArticleNftMinted` with `tab_total` 0. OpenZeppelin also emits its `mint` event.
+
+```rust
+fn mint_eligible(e: Env, attester: Address, article_id: BytesN<32>, token: Address,
+                 tab_total: i128) -> u32
+```
+
+- **Auth:** `attester` holds the `attester` role, then `attester.require_auth()`. **Paused:** blocked.
+- **Checks, in order:**
+  1. The role and the attester's signature (`AccessControlError::Unauthorized` for a caller without the role).
+  2. Not paused.
+  3. `token` is the threshold token (`WrongToken`).
+  4. `tab_total >= 0` (`InvalidTabTotal`).
+  5. The article exists. Core panics with `NotRegistered` (code 1).
+  6. `MintedArticle(article_id)` is absent (`AlreadyMinted`).
+  7. `Core.article_total(article_id, threshold_token) + tab_total` does not overflow (`InvalidTabTotal`).
+  8. That sum `>= threshold` (`BelowThreshold`).
+- **Effects:** the same as `mint`, to `Core.article_author(article_id)`. `ArticleNftMinted` carries the Core total in `total_at_mint` and the argument in `tab_total`.
 
 **Transfers:**
 
@@ -83,15 +102,22 @@ fn mint(e: Env, article_id: BytesN<32>) -> u32
 - `article_of_token(token_id) -> BytesN<32>`.
 - `threshold() -> (Address, i128)`.
 
+**Roles:**
+
+- `pauser` and `upgrader` are granted by the constructor. Only an upgrader grants or revokes `upgrader` (`quilltip_shared::roles`).
+- `attester` may call `mint_eligible`. The admin grants it after deployment. Only the admin grants or revokes it, in code: a role admin stored for `attester` (for example by code before this rule) has no effect, and its role admin cannot be set. A holder may renounce it.
+
 **Administration:**
 
-| Function                          | Auth             | Effect                                           |
-| --------------------------------- | ---------------- | ------------------------------------------------ |
-| `set_threshold(token, threshold)` | admin            | Affects only future mints. Emits `ThresholdSet`. |
-| `pause` / `unpause`               | `pauser` / admin | Same pattern as Core                             |
-| `upgrade` / `migrate`             | `upgrader`       | Same pattern as Core                             |
-| OpenZeppelin royalty setters      | none             | Always fail (`RoyaltyImmutable`)                 |
-| `renounce_admin`                  | none             | Always fails (`AdminRenounceDisabled`)           |
+| Function                                   | Auth             | Effect                                                                                |
+| ------------------------------------------ | ---------------- | ------------------------------------------------------------------------------------- |
+| `set_threshold(token, threshold)`          | admin            | Affects only future mints. Emits `ThresholdSet`.                                      |
+| `pause` / `unpause`                        | `pauser` / admin | Same pattern as Core                                                                  |
+| `upgrade` / `migrate`                      | `upgrader`       | Same pattern as Core                                                                  |
+| `grant_role` / `revoke_role` of `attester` | admin only       | Any other caller fails (`Unauthorized`), whatever role admin is stored for `attester` |
+| `set_role_admin` of `attester`             | none             | Always fails (`Unauthorized`)                                                         |
+| OpenZeppelin royalty setters               | none             | Always fail (`RoyaltyImmutable`)                                                      |
+| `renounce_admin`                           | none             | Always fails (`AdminRenounceDisabled`)                                                |
 
 ## 4.3 Storage
 
@@ -104,11 +130,11 @@ fn mint(e: Env, article_id: BytesN<32>) -> u32
 
 ## 4.4 Events and errors
 
-| Event                                                      | Topics                                       | Data                        |
-| ---------------------------------------------------------- | -------------------------------------------- | --------------------------- |
-| `ArticleNftMinted`                                         | `article_nft_minted`, `article_id`, `author` | `token_id`, `total_at_mint` |
-| `ThresholdSet`                                             | `threshold_set`                              | `token`, `threshold`        |
-| OpenZeppelin `mint`, `transfer`, `approve`, royalty events | per OpenZeppelin                             | per OpenZeppelin            |
+| Event                                                      | Topics                                       | Data                                                                  |
+| ---------------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------------------- |
+| `ArticleNftMinted`                                         | `article_nft_minted`, `article_id`, `author` | `token_id`, `total_at_mint` (Core total), `tab_total` (0 from `mint`) |
+| `ThresholdSet`                                             | `threshold_set`                              | `token`, `threshold`                                                  |
+| OpenZeppelin `mint`, `transfer`, `approve`, royalty events | per OpenZeppelin                             | per OpenZeppelin                                                      |
 
 `NftError` (70–89):
 
@@ -121,6 +147,8 @@ fn mint(e: Env, article_id: BytesN<32>) -> u32
 | 74   | `UnknownToken`          |
 | 75   | `RoyaltyImmutable`      |
 | 76   | `AdminRenounceDisabled` |
+| 77   | `WrongToken`            |
+| 78   | `InvalidTabTotal`       |
 
 ## 4.5 Resource note
 

@@ -237,8 +237,8 @@ once, including the rollback in section 6:
   so `/ops/chain` shows the indexer status.
 - A snapshot of the live deployment exists from the day of the cutover
   (Convex dashboard, **Settings → Snapshot export**, or
-  `bunx convex export --include-file-storage --path <file>.zip` with the
-  credential from section 5.0.2). Keep it outside the repository. Stage 0
+  `bun scripts/live-window.ts run export /absolute/private/path/snapshot.zip`
+  under the approval in section 5.0.3). Keep it outside the repository. Stage 0
   takes the snapshot used for a restore (section 6.2).
 - No notice goes to authors. After stage 6, writers see the wallet
   verification and **Enable tips** prompts in the product (section 4.3).
@@ -596,53 +596,20 @@ backend from stage 1.
 
 #### 5.0.2 Backend push procedure
 
-The live deployment's type (development or production) and the operator's
-credential for it are an owner decision (section 1.6, item 1). The procedure
-below is the same for both types. It uses a deploy key because only
-`convex deploy` has a `--dry-run`, and the dry run prints the target before
-anything is pushed.
+Use the development deploy key and shell approval in section 5.0.3
+from the clean checkout of the tagged release. Check the Convex types
+and the target before the push:
 
-1. Get a deploy key for the live deployment itself:
-   - production-type deployment: a production deploy key (dashboard,
-     **Settings → Deploy keys**). The window tool refuses it (section 1.6,
-     item 1);
-   - development-type deployment: a development deploy key for that
-     deployment (dashboard, **Settings → Deploy keys**, or, with a Convex
-     login that has access to the deployment,
-     `npx convex deployment token create <key name> --deployment upbeat-mockingbird-579`,
-     which prints the key).
-2. In a clean checkout of the tagged release commit, after
-   `bun install --frozen-lockfile`, put the key in the environment without
-   writing it to the shell history, and clear any other target:
+```bash
+bun run typecheck
+bun scripts/live-window.ts run deploy-dry-run
+```
 
-   ```bash
-   unset CONVEX_DEPLOYMENT CONVEX_SELF_HOSTED_URL CONVEX_SELF_HOSTED_ADMIN_KEY
-   read -rs CONVEX_DEPLOY_KEY && export CONVEX_DEPLOY_KEY
-   npx tsc -p convex/tsconfig.json --noEmit
-   bunx convex deploy --dry-run
-   ```
-
-   The `tsc` command must exit 0 before the dry run.
-
-3. Read the dry-run output. It starts with `Deploying code to deployment:`,
-   then a line with the deployment type and name, then the deployment URL.
-   Continue only if the URL is
-   `https://upbeat-mockingbird-579.convex.cloud`. If it names any other
-   deployment, stop and get the right key. For the release commit the dry run
-   also lists new indexes, ends with `Would have deployed Convex functions`
-   and prints `Change the server's version for Node.js actions:`; that line
-   is expected. The dry run output is the final check that the functions
-   build for the target: the dry run type-checks the functions with
-   `convex/tsconfig.json` and, on an error, prints the file, line and error
-   (for example `convex/earningsTotalsBackfill.ts:67:24 - error TS2550`),
-   then the line ``TypeScript typecheck via `tsc` failed.``, and exits 1
-   with nothing pushed. Do not push with `--typecheck=disable`.
-4. Push with the same shell: `bunx convex deploy`.
-
-Do not push with only a CLI login and `CONVEX_DEPLOYMENT` set:
-`convex deploy` then targets the project's **production** deployment, which
-may not be the live deployment. `convex dev --once` pushes to the deployment
-in `CONVEX_DEPLOYMENT` but has no dry run.
+Continue when both exit 0 and the dry-run summary marks the approved
+deployment as `dry-run-verified`. Push through
+`bun scripts/live-window.ts run deploy`. The wrapper runs and verifies
+its own dry run before it starts the push. Resolve any refused
+confirmation through the maintenance-window procedure below.
 
 Once the `live` contract set is configured (stage 3), push backend code only
 while the indexer is caught up and no tab settlement is in flight:
@@ -776,27 +743,65 @@ development deploy key for that deployment. Mainnet is refused as always.
    expires. The server can have accepted work from any mutating command before
    the local process exited. Check the deployment state before retrying.
 
-   | Runbook command                                      | Window operation                                                                                |
-   | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-   | `convex deploy --dry-run`                            | `deploy-dry-run`                                                                                |
-   | `convex deploy`                                      | `deploy` (runs the dry run first; pushes only if it names the approved deployment and no other) |
-   | `convex export --include-file-storage --path <file>` | `export <file>.zip` (outside the repository, new file)                                          |
-   | `convex import --replace-all -y <file>`              | `import <file>.zip` (section 6.2 only; needs the restore binding below)                         |
-   | `convex env set <NAME> <value>`                      | `env-set <NAME> <value>` (non-secret variables of section 3.1; values checked)                  |
-   | `convex env remove <NAME>`                           | `env-remove <NAME>` (contract IDs, `INDEXER_START_LEDGER`)                                      |
-   | `convex run <function> '<json>'`                     | `convex-run <function> '<json>'` (functions named in this runbook, with their argument names)   |
-   | Dashboard pause or resume (section 6.2)              | `pause`, `resume` (recorded only; do it in the dashboard)                                       |
+   | Runbook command                         | Window operation                                                                                |
+   | --------------------------------------- | ----------------------------------------------------------------------------------------------- |
+   | Verify a deployment without pushing     | `deploy-dry-run`                                                                                |
+   | Push approved backend code              | `deploy` (runs the dry run first; pushes only if it names the approved deployment and no other) |
+   | Export a snapshot with file storage     | `export <file>.zip` (outside the repository, new file)                                          |
+   | Replace all tables from a snapshot      | `import <file>.zip` (section 6.2 only; needs the restore binding below)                         |
+   | `convex env set <NAME> <value>`         | `env-set <NAME> <value>` (non-secret variables of section 3.1; values checked)                  |
+   | `convex env remove <NAME>`              | `env-remove <NAME>` (contract IDs, `INDEXER_START_LEDGER`)                                      |
+   | `convex run <function> '<json>'`        | `convex-run <function> '<json>'` (functions named in this runbook, with their argument names)   |
+   | Dashboard pause or resume (section 6.2) | `pause`, `resume` (recorded only; do it in the dashboard)                                       |
 
    `export` prints the SHA-256 of the file it wrote and logs it.
 
    **Restore binding.** A section 6.2 import also needs
-   `QUILLTIP_LIVE_WINDOW_RESTORE=<deployment>@sha256:<64 hex digits>` for the
-   reviewed restore file. The restore file is rebuilt from the stage 0
-   snapshot and the second export, so its digest differs from both: take it
-   from the reviewed file (`shasum -a 256 <restore-file>.zip`), not from an
-   export line in the log. The tool refuses another file, another deployment
-   or a malformed value. It copies the file to a private directory, checks the
-   copy's digest again, imports the copy, and logs the digest.
+   `QUILLTIP_LIVE_WINDOW_RESTORE=<deployment>@sha256:<64 hex digits>[@legacy:<table.field=count,...>]`
+   for the reviewed restore file. Take its digest from the rebuilt archive
+   with `shasum -a 256 <restore-file>.zip`. The digest belongs to the restore
+   assembled from the stage 0 snapshot and second export.
+
+   Before pausing the deployment, confirm the source backend has both field
+   audits and the revised copy-audit handler that counts verified email on
+   every provider. Then follow the
+   [approved read setup](chain-runbook.md#read-only-operations-on-the-live-deployment)
+   in a clean release checkout with no window approval in that shell. Run the
+   count-only audits with the key and read approval scoped to each command:
+
+   ```bash
+   unset LIVE_READ_KEY
+   read -rs LIVE_READ_KEY
+   CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+     bun scripts/live-read.ts run userFieldLimits:countUserFieldsOverLimit
+   CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+     bun scripts/live-read.ts run userFieldLimits:countUserCopiesOverLimit
+   unset LIVE_READ_KEY
+   ```
+
+   Review which source rows went into the rebuilt archive. Copy the
+   reviewed exception counts into the restore binding in your shell.
+   Keep the binding and counts out of dotenv files. Each approved count
+   must equal the archive count for that field. Omit a field to approve zero. Include both
+   `authAccounts.providerAccountId` and `authAccounts.emailKey` when both
+   are over the limit. The stored key must be the fold of that account's
+   identifier. Shape rules apply to every row regardless of its counts.
+
+   The wrapper copies the archive to a private directory and checks the
+   copy's digest before scanning its document streams. Include both
+   `users/documents.jsonl` and `authAccounts/documents.jsonl`. A zero-byte
+   canonical member declares an intentionally empty table. Alternate, nested,
+   differently cased and duplicate identity streams are refused. The scanner accepts
+   a single-disk ZIP or ZIP64 archive up to 2 GiB with at most 16,384 members
+   and 8 MiB of central directory metadata. Expanded member declarations
+   are limited to 4 GiB. Document scanning is limited to 512 MiB, 2 million
+   rows, 8 MiB per line and ten minutes. The scanner uses system Python 3.9
+   or later.
+
+   The wrapper reports audited field names and counts, then rereads the
+   live approval and checks the clock immediately before import. An expired
+   window, malformed stream or count mismatch refuses the import. The
+   logs also record the approved digest and the import result.
 
 4. Clear it at the end of the window, and check that the tool now refuses:
 
@@ -843,8 +848,8 @@ and set it again for the next Convex step. Maintenance functions that call
 2. Tag the release commit: `git tag payments-v2-cutover.1 <sha>` and push the
    tag.
 3. Take the live deployment snapshot with file storage, outside the
-   repository: `bunx convex export --include-file-storage --path <file>.zip`
-   (section 5.0.2 for the credential), or a dashboard backup. Record the
+   repository: `bun scripts/live-window.ts run export /absolute/private/path/snapshot.zip`
+   under the window approval, or a dashboard backup. Record the
    live deployment's environment variable names and values in a password
    store outside the repository: a snapshot does not contain them. Record the latest testnet
    ledger just before you start the export (RPC `getLatestLedger`); a restore
@@ -1522,9 +1527,9 @@ an error may need a reload. Crons are skipped. Scheduled
 functions wait and run at resume. A maintenance page on the site alone is not
 enough: an open tab calls Convex directly.
 
-What still works while paused: `convex export`, `convex env set` and
-`env remove`, `convex import`, `convex deploy`, `convex data` (also for
-`_scheduled_functions`), and **Cancel all** in the Schedules view.
+The guarded snapshot export, environment changes, import and backend push
+still work while paused. The dashboard **Data** view and **Cancel all** in
+Schedules also remain available.
 
 **Check:** a query from outside is refused:
 
@@ -1538,7 +1543,7 @@ The answer contains `Cannot run functions while this deployment is paused.`
 #### Step 2. Second export
 
 ```bash
-bunx convex export --include-file-storage --path <after-incident>.zip
+bun scripts/live-window.ts run export /absolute/private/path/after-incident.zip
 ```
 
 Keep it beside the stage 0 snapshot, outside the repository. It is the only
@@ -1642,16 +1647,24 @@ Do not go back to `main`'s code: its schema has no place for v2 rows
 
 #### Step 5. Import (still paused)
 
+With the deployment still paused, review the rebuilt archive and reconcile
+the [approved read counts](#503-live-window-approval) to the rows it contains.
+Compute the SHA-256 from that archive. Set the restore binding in your shell
+under the active window approval. Include the optional
+`@legacy:table.field=count,...` suffix only with the approved per-field
+counts. The scan must equal the approval exactly.
+
 ```bash
-bunx convex env set CHAIN_V1_PREPARES_ENABLED false
-bunx convex env set CHAIN_V2_ENABLED false
-bunx convex import --replace-all -y <restore-file>.zip
+export QUILLTIP_LIVE_WINDOW_RESTORE='<deployment>@sha256:<reviewed 64 hex digits>'
+bun scripts/live-window.ts run env-set CHAIN_V1_PREPARES_ENABLED false
+bun scripts/live-window.ts run env-set CHAIN_V2_ENABLED false
+bun scripts/live-window.ts run import /absolute/private/path/restore-file.zip
 ```
 
-`--replace-all` replaces every table in the file and clears tables in the
-schema that the file leaves out. Document IDs, creation times and files come
-back as written in the file. Push code now only if it changes
-(`bunx convex deploy --dry-run`, confirm, deploy).
+The import replaces every table in the file and clears tables in the
+schema that the file leaves out. Document IDs, creation times and files
+come back as written in the file. If the release code changes, use the
+[guarded push procedure](#502-backend-push-procedure).
 
 Before resuming, review the `pending` entries in the dashboard **Schedules**
 view and cancel those that must not run on the restored data. **Cancel all**
@@ -1660,22 +1673,26 @@ is untested. The crons repeat their periodic work after resume.
 
 #### Step 6. Resume with payments frozen
 
-Resume the deployment (dashboard, or `POST <deployment URL>/api/v1/unpause_deployment`).
-Reading, writing and publishing work again; payments stay off. Then rebuild:
+Record the resume with `bun scripts/live-window.ts run resume`. The wrapper
+records the step only, so resume the deployment in the Convex dashboard.
+Reading, writing and publishing work again while payments stay off. Rebuild
+under the active [window approval](#503-live-window-approval):
 
 ```bash
-bunx convex run chain/config:refreshChainConfig
-bunx convex run chain/backfill:setContractVersionV1 '{"table":"tips","apply":true}'
+bun scripts/live-window.ts run convex-run chain/config:refreshChainConfig
+QUILLTIP_LIVE_OUTPUT=/absolute/private/restore-tip-backfill-0001.json \
+  bun scripts/live-window.ts run convex-run chain/backfill:setContractVersionV1 '{"table":"tips","apply":true}'
 ```
 
 Run the contract version backfill for `highlightTips` and `articleNFTs` too,
-page by page as in stage 4. With `chainEvents` and `chainCursor` from the
-second export, the indexer continues from its cursor and reads the events
-that reached the chain while the deployment was paused. Only if step 4 left
-them out, rebuild them:
+page by page as in stage 4. Read each page's continuation from its private
+result and give the next page a new private destination. With `chainEvents`
+and `chainCursor` from the second export, the indexer continues from its
+cursor and reads the events that reached the chain while the deployment was
+paused. Only if step 4 left them out, rebuild them:
 
 ```bash
-bunx convex run chain/indexer:replayFrom '{"fromLedger": <INDEXER_START_LEDGER>}'
+bun scripts/live-window.ts run convex-run chain/indexer:replayFrom '{"fromLedger": <INDEXER_START_LEDGER>}'
 ```
 
 The replay links each event to the restored rows.

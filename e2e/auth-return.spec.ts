@@ -33,6 +33,7 @@ import { ConvexHttpClient } from 'convex/browser'
 import { api } from '../convex/_generated/api'
 import { TOKEN_CONFIRMATION_TIMEOUT_MS } from '../lib/auth/sessionConfirmation'
 import { CONFIRM_MS } from '../lib/auth/session'
+import { AUTH_MESSAGES } from '../lib/auth/authErrors'
 
 const CONVEX_URL = process.env.AUTH_E2E_CONVEX_URL
 /** How long the backend's answer is held after the client authenticates. */
@@ -389,6 +390,77 @@ test('a wrong password shows the error on the form', async ({ page }) => {
     page.getByText('That email and password do not match.')
   ).toBeVisible()
   await expect(page.getByLabel('Password', { exact: true })).toBeFocused()
+  await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
+})
+
+test('a wrong password while the browser says it is offline: the server answered, so the form says the password is wrong', async ({
+  page,
+}) => {
+  // The browser's connection flag turns false only once the server's
+  // refusal has arrived, as when it goes stale with the network still up;
+  // the connection and the answer are untouched.
+  await page.addInitScript(() => {
+    const w = window as { __refusalSeen?: boolean }
+    const offline = (text: unknown) => {
+      if (typeof text !== 'string' || !text.includes('INVALID_CREDENTIALS'))
+        return
+      w.__refusalSeen = true
+      Object.defineProperty(navigator, 'onLine', {
+        configurable: true,
+        get: () => false,
+      })
+    }
+    // The Convex client hears its socket through `onmessage`.
+    const slot = Object.getOwnPropertyDescriptor(
+      WebSocket.prototype,
+      'onmessage'
+    )!
+    Object.defineProperty(WebSocket.prototype, 'onmessage', {
+      configurable: true,
+      get() {
+        return slot.get!.call(this)
+      },
+      set(handler: ((event: MessageEvent) => unknown) | null) {
+        slot.set!.call(
+          this,
+          handler
+            ? function (this: WebSocket, event: MessageEvent) {
+                offline(event.data)
+                return handler.call(this, event)
+              }
+            : null
+        )
+      },
+    })
+    // An action over HTTP, if the client sends it that way.
+    const fetched = window.fetch.bind(window)
+    window.fetch = async (...args: Parameters<typeof fetch>) => {
+      const response = await fetched(...args)
+      const url = String(args[0] instanceof Request ? args[0].url : args[0])
+      if (url.includes('/api/action'))
+        offline(
+          await response
+            .clone()
+            .text()
+            .catch(() => '')
+        )
+      return response
+    }
+  })
+  await page.goto('/dashboard/stats')
+  await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
+  await signIn(page, `${account.password}x`)
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as { __refusalSeen?: boolean }).__refusalSeen)
+    )
+    .toBe(true)
+  expect(await page.evaluate(() => navigator.onLine)).toBe(false)
+  await expect(
+    page.getByText('That email and password do not match.')
+  ).toBeVisible()
+  await expect(page.getByLabel('Password', { exact: true })).toBeFocused()
+  await expect(page.getByText(AUTH_MESSAGES.network)).toHaveCount(0)
   await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
 })
 

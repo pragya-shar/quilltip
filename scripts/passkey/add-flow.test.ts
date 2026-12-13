@@ -590,6 +590,7 @@ describe('the outcome of a finish', () => {
     ['CREDENTIAL_IN_USE', false, 'not-added'],
     ['ACCOUNTS_PAUSED', false, 'not-added'],
     ['PASSKEY_NETWORK_FULL', false, 'not-added'],
+    ['WALLET_NOT_VERIFIED', false, 'not-added'],
     ['CHALLENGE_USED', false, 'unknown'],
     ['PASSKEY_FAILED', false, 'unknown'],
     [null, false, 'unknown'],
@@ -607,6 +608,7 @@ describe('the outcome of a finish', () => {
     ['NOT_SIGNED_IN', true, 'unknown'],
     ['PASSKEY_PROOF_NEEDED', true, 'unknown'],
     ['PASSKEY_INVALID', true, 'unknown'],
+    ['WALLET_NOT_VERIFIED', true, 'unknown'],
     ['PASSKEY_FAILED', true, 'unknown'],
     [null, true, 'unknown'],
   ]
@@ -844,6 +846,19 @@ describe('the outcome of a finish', () => {
     await vi.advanceTimersByTimeAsync(FINISH_TIMEOUT_MS + 1)
     expect(flow.state()).toEqual({ step: 'unresolved' })
   })
+
+  for (const name of ['AbortError', 'NotAllowedError']) {
+    it(`a finish that fails with ${name} after the send is unknown, never cancelled`, async () => {
+      const flow = await toCreate()
+      server.add = () => {
+        throw Object.assign(new Error(name), { name })
+      }
+      expect(flow.create()).toBe(true)
+      await settle()
+      expect(flow.state()).toEqual({ step: 'unresolved' })
+      expect(count('passkeys:addPasskey')).toBe(1)
+    })
+  }
 
   it('no timer turns unknown into no, and nothing is fetched by itself', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -1709,6 +1724,7 @@ describe('codes and words', () => {
     'PASSKEY_BUSY_NETWORK',
     'PASSKEY_NETWORK_FULL',
     'PASSKEY_FAILED',
+    'WALLET_NOT_VERIFIED',
   ]
   const FINISH = [
     'NOT_SIGNED_IN',
@@ -1726,6 +1742,7 @@ describe('codes and words', () => {
     'ACCOUNTS_PAUSED',
     'PASSKEY_NETWORK_FULL',
     'PASSKEY_FAILED',
+    'WALLET_NOT_VERIFIED',
   ]
 
   it('every code the route and the finish can answer has its own line', () => {

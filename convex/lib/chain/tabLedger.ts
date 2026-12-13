@@ -14,6 +14,7 @@
  *   (I-31): `earned = netOf(paidOnChain)`, `pending = netOf(cumulative) −
  *   netOf(paidOnChain)` while the pair can settle, else 0.
  */
+import { tipPresentationCopies } from '../profileCopies'
 import { ConvexError } from 'convex/values'
 import { StrKey } from '@stellar/stellar-sdk'
 import type { Doc, Id } from '../../_generated/dataModel'
@@ -1015,10 +1016,12 @@ export async function prepareTabTip(
     authorId: check.article.authorId,
     articleTitle: check.article.title,
     articleSlug: check.article.slug,
-    tipperName: check.user.name || check.user.username,
-    tipperAvatar: check.user.avatar,
-    authorName: check.author.name || check.author.username,
-    authorAvatar: check.author.avatar,
+    ...tipPresentationCopies({
+      tipperName: check.user.name || check.user.username,
+      tipperAvatar: check.user.avatar,
+      authorName: check.author.name || check.author.username,
+      authorAvatar: check.author.avatar,
+    }),
     amountUsd: args.amountCents / 100,
     amountCents: args.amountCents,
     quotePriceUsd: price.priceUsd,

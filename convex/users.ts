@@ -96,10 +96,17 @@ export const updateProfile = mutation({
       throw new ConvexError(SIGN_IN_AGAIN)
     }
 
-    // The same rules as the profile forms, so a direct call cannot skip them.
+    // Validate changed fields without reading a returned legacy value as an edit.
+    const previous = await ctx.db.get(userId)
+    if (!previous) throw new Error('User not found')
     const name =
-      args.name === undefined ? undefined : cleanProfileText(args.name)
-    const bio = args.bio === undefined ? undefined : cleanProfileText(args.bio)
+      args.name === undefined || args.name === previous.name
+        ? undefined
+        : cleanProfileText(args.name)
+    const bio =
+      args.bio === undefined || args.bio === previous.bio
+        ? undefined
+        : cleanProfileText(args.bio)
     if (name !== undefined) {
       const message = profileNameError(name)
       if (message) throw new ConvexError(message)
@@ -118,9 +125,10 @@ export const updateProfile = mutation({
     } = {}
     // Use 'in' operator to check if property exists in args
     // This allows setting fields to null (needed for wallet disconnect)
-    if ('name' in args) updates.name = name
+    if (name !== undefined && name !== previous.name) updates.name = name
     // An empty bio removes it (patching a field to undefined clears it).
-    if ('bio' in args) updates.bio = bio || undefined
+    if (bio !== undefined && (bio || undefined) !== previous.bio)
+      updates.bio = bio || undefined
     if ('stellarAddress' in args) {
       updates.stellarAddress = null
       updates.stellarAddressVerifiedAt = undefined
@@ -132,13 +140,13 @@ export const updateProfile = mutation({
     await ctx.db.patch(userId, updates)
     const updated = await ctx.db.get(userId)
     if (!updated) return null
-    if ('name' in args) await syncReadingRoomWriter(ctx, updated)
+    if ('name' in updates) await syncReadingRoomWriter(ctx, updated)
     const { hashedPassword: _, ...safeUser } = updated
     return safeUser
   },
 })
 
-// Clear profile avatar (patch cannot remove optional fields; replace omits avatar)
+// Clear only the avatar, leaving any legacy fields untouched.
 export const clearAvatar = mutation({
   args: {},
   handler: async (ctx) => {
@@ -148,10 +156,8 @@ export const clearAvatar = mutation({
     const user = await ctx.db.get(userId)
     if (!user) throw new Error('User not found')
 
-    const next = { ...user }
     await syncAvatarUploadReference(ctx, userId, user.avatar, undefined)
-    delete next.avatar
-    await ctx.db.replace(userId, next)
+    await ctx.db.patch(userId, { avatar: undefined })
     const updated = await ctx.db.get(userId)
     if (!updated) return null
     const { hashedPassword: _, ...safeUser } = updated

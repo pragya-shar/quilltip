@@ -200,6 +200,91 @@ describe('an article published without a receiving address', () => {
     expect(activity.page).toEqual([])
   })
 
+  it('a writer with legacy profile values can publish, be found, and take a tip', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const handle = 'LegacyWriter' + 'X'.repeat(30)
+    const name = ' ' + 'Author'.repeat(9) + ' '
+    const avatar = 'https://images.example.test/' + 'a'.repeat(513)
+    const readerName = 'Reader'.repeat(9)
+    await t.run(async (ctx) => {
+      await ctx.db.patch(s.authorId, {
+        username: handle,
+        usernameLower: handle.toLowerCase(),
+        name,
+        avatar,
+      })
+      await ctx.db.patch(s.readerId, { name: readerName, avatar })
+    })
+
+    const writer = as(t, s.authorId)
+    const title = 'Lighthouse notebook'
+    const draft = await writer.mutation(api.write.saveDraft, {
+      title,
+      content: doc('Notes about a lighthouse and its keepers.'),
+    })
+    const published = await writer.mutation(api.write.publish, {
+      id: draft.id,
+      baseUpdatedAt: draft.updatedAt,
+      shown: { cover: null, tags: [] },
+    })
+    const { article, discovery } = await t.run(async (ctx) => ({
+      article: await ctx.db.get(draft.id),
+      discovery: await ctx.db
+        .query('readingRoomArticles')
+        .withIndex('by_article', (q) => q.eq('articleId', draft.id))
+        .unique(),
+    }))
+    expect(article).toMatchObject({
+      authorUsername: handle,
+      authorName: name.slice(0, 50),
+    })
+    expect(article?.authorAvatar).toBeUndefined()
+    expect(discovery).toMatchObject({
+      authorUsername: handle,
+      authorName: name.slice(0, 50),
+    })
+    expect(
+      await t.query(api.publicRoutes.resolvePublicRoute, {
+        username: handle,
+        slug: published.slug,
+      })
+    ).toMatchObject({ kind: 'found' })
+    expect(
+      (await t.query(api.search.find, { q: 'lighthouse' })).articles
+    ).toEqual(expect.arrayContaining([expect.objectContaining({ title })]))
+
+    // A local registration fixture for the article that was just published.
+    await t.run(async (ctx) => {
+      const registered = (await ctx.db.get(s.chainArticleId))!
+      const { _id, _creationTime, ...fields } = registered
+      await ctx.db.insert('chainArticles', {
+        ...fields,
+        articleId: draft.id,
+        articleKey: 'ab'.repeat(32),
+        contentHash: published.contentHash,
+        contentVersion: published.contentVersion,
+      })
+    })
+    await prepare(t, s, { articleId: draft.id })
+    const tip = await t.run((ctx) => ctx.db.query('tips').first())
+    expect(tip).toMatchObject({
+      articleId: draft.id,
+      tipperName: readerName.slice(0, 50),
+      authorName: name.slice(0, 50),
+      amountCents: 10,
+      grossBaseUnits: '1000000',
+      expectedAuthorAddress: WRITER,
+    })
+    expect(tip?.authorAvatar).toBeUndefined()
+    expect(tip?.tipperAvatar).toBeUndefined()
+    expect(await t.run((ctx) => ctx.db.get(s.authorId))).toMatchObject({
+      username: handle,
+      name,
+      avatar,
+    })
+  })
+
   it('a writer with a confirmed address is unaffected', async () => {
     vi.stubEnv('CORE_CONTRACT_ID', CORE)
     const t = convexTest(schema, modules)

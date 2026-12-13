@@ -14,6 +14,8 @@ pub const SYMBOL: &str = "QTART";
 /// Role names (`docs/architecture/v2/01-architecture.md`, section 1.5).
 pub const PAUSER_ROLE: &str = "pauser";
 pub const UPGRADER_ROLE: &str = "upgrader";
+/// May call `mint_eligible`. Granted and revoked by the admin.
+pub const ATTESTER_ROLE: &str = "attester";
 
 #[contracttype]
 #[derive(Clone)]

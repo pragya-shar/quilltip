@@ -10,6 +10,10 @@ import {
   type NetworkGuardRefusal,
 } from '../../convex/lib/networkGuard'
 import type { PrivateArtifact } from './live-private-output'
+import {
+  COPY_FIELDS,
+  USER_FIELD_LIMITS,
+} from '../../lib/profile/storedFieldLimits'
 
 type RefusalCode = NetworkGuardRefusal['code']
 type PrivateClass =
@@ -463,6 +467,40 @@ const LIST_FIELDS: Readonly<Record<string, readonly string[]>> = {
   'chain/tabReconcile:runApply': ['pairs'],
 }
 
+function auditObject(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {}
+}
+
+function storedFieldCounts(
+  fn: string,
+  result: Record<string, unknown>,
+  counts: Record<string, number>
+) {
+  function add(table: string, fields: object, source: unknown) {
+    const row = auditObject(source)
+    for (const field of Object.keys(fields)) {
+      const value = Object.hasOwn(row, field) ? row[field] : undefined
+      if (
+        typeof value === 'number' &&
+        Number.isSafeInteger(value) &&
+        value >= 0
+      ) {
+        counts[`${table}.${field}`] = value
+      }
+    }
+  }
+  if (fn === 'userFieldLimits:countUserFieldsOverLimit') {
+    add('users', USER_FIELD_LIMITS, result.counts)
+  } else if (fn === 'userFieldLimits:countUserCopiesOverLimit') {
+    const tables = auditObject(result.tables)
+    for (const [table, fields] of Object.entries(COPY_FIELDS)) {
+      add(table, fields, auditObject(tables[table]).over)
+    }
+  }
+}
+
 function countFields(fn: string, stdout: string): Record<string, number> {
   let parsed: unknown
   try {
@@ -502,6 +540,7 @@ function countFields(fn: string, stdout: string): Record<string, number> {
       }
     }
   }
+  storedFieldCounts(fn, result, counts)
   return counts
 }
 

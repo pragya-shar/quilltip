@@ -20,7 +20,12 @@ import {
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
-import { deliveryEmail, emailKey, signUpAddress } from '../../convex/lib/email'
+import {
+  EMAIL_MAX_LENGTH,
+  deliveryEmail,
+  emailKey,
+  signUpAddress,
+} from '../../convex/lib/email'
 import {
   EMAIL_KEY_PLAN_PAGE,
   INVALID_EMAIL,
@@ -172,6 +177,74 @@ describe('the lookup key and the delivery address', () => {
     expect(await stored(t)).toHaveLength(1)
   })
 
+  test('sign-up bounds the source first and derives the lookup key from its stored spelling', async () => {
+    const t = newTest()
+    const domain = '@example.test'
+    const size = EMAIL_MAX_LENGTH - domain.length
+    const accepted =
+      'Ab'.repeat(Math.floor(size / 2)) + (size % 2 ? 'C' : '') + domain
+    expect(accepted).toHaveLength(EMAIL_MAX_LENGTH)
+    expect(await code(signUp(t, 'X' + accepted))).toBe('SIGN_UP_EMAIL_TOO_LONG')
+    const expanding = 'İ' + accepted.slice(1)
+    expect(expanding).toHaveLength(EMAIL_MAX_LENGTH)
+    expect(await code(signUp(t, expanding))).toBe('INVALID_EMAIL')
+    expect(await stored(t)).toHaveLength(0)
+    const result = await signUp(t, ' ' + accepted + ' ')
+    expect(result.tokens).toBeTruthy()
+    const [row] = await stored(t)
+    expect(row?.id === accepted && row?.email === accepted).toBe(true)
+    expect(row?.key === accepted.toLowerCase()).toBe(true)
+    expect(row?.key).toHaveLength(EMAIL_MAX_LENGTH)
+  })
+
+  test.each([
+    ['backfill', EMAIL_MAX_LENGTH],
+    ['backfill', EMAIL_MAX_LENGTH + 1],
+    ['finish signup', EMAIL_MAX_LENGTH],
+    ['finish signup', EMAIL_MAX_LENGTH + 1],
+  ] as const)(
+    '%s derives the full key from a stored %i-unit identity',
+    async (path, size) => {
+      const t = newTest()
+      const old = await storedBeforeKeys(t, 'LegacyAccount@example.test')
+      const domain = '@example.test'
+      const legacy = 'Keep' + 'X'.repeat(size - 4 - domain.length) + domain
+      const key = legacy.toLowerCase()
+      const missing = 'Nope' + legacy.slice(4)
+      await t.mutation(internal.auth.endSignUp, { email: missing })
+      const input = { accountId: old.accountId, emailKey: missing }
+      await expect(
+        t.mutation(internal.auth.applyEmailKey, input)
+      ).rejects.toThrow()
+      expect((await stored(t))[0]?.key).toBeNull()
+      await t.run((ctx) =>
+        ctx.db.patch(old.accountId, { providerAccountId: legacy })
+      )
+      if (path === 'backfill') {
+        expect(
+          await t.mutation(internal.auth.applyEmailKey, {
+            accountId: old.accountId,
+          })
+        ).toBe('keyed')
+      } else {
+        await t.mutation(internal.auth.endSignUp, { email: legacy })
+      }
+      const [row] = await stored(t)
+      expect(row?.id === legacy && row?.key === key).toBe(true)
+      expect(row?.email === 'LegacyAccount@example.test').toBe(true)
+      expect(userOfAnswer(await signIn(t, key))).toBe(old.userId)
+      const audit = await t.action(
+        internal.userFieldLimits.countUserCopiesOverLimit,
+        {}
+      )
+      const count = Number(size > EMAIL_MAX_LENGTH)
+      expect(audit.tables.authAccounts?.over).toMatchObject({
+        providerAccountId: count,
+        emailKey: count,
+      })
+    }
+  )
+
   test('the key folds A to Z only: no Unicode folding, the address keeps its case', () => {
     expect(emailKey(' Old.Reader@Example.TEST ')).toBe(
       'old.reader@example.test'
@@ -311,7 +384,7 @@ describe('the lookup key and the delivery address', () => {
     expect([null, 'Typed.Not@Example.test']).toContain(after.verified)
   })
 
-  test("a reset for an account whose user email differs from its id mails the id, and the library sets the user's email to it", async () => {
+  test('a reset uses the password account address and preserves a different profile email', async () => {
     const t = newTest()
     const { made, userId } = await storedBeforeKeys(t, 'Kim.Box@Example.test')
     // The user's email no longer matches the account (a hand edit, an old
@@ -325,12 +398,14 @@ describe('the lookup key and the delivery address', () => {
     // Mail goes to the account's own address only: never to the typed
     // spelling, never to the address the user row held before.
     expect(sent.map((m) => m.to)).toEqual([['Kim.Box@Example.test']])
-    // Convex Auth's reset request writes the account id to the user's email
-    // (createVerificationCode, through upsertUserAndAccount): the two agree
-    // again, and the id is unchanged.
-    expect(await stored(t)).toEqual([
-      { id: 'Kim.Box@Example.test', key: null, email: 'Kim.Box@Example.test' },
-    ])
+    const expected = [
+      {
+        id: 'Kim.Box@Example.test',
+        key: null,
+        email: 'kim.elsewhere@example.test',
+      },
+    ]
+    expect(await stored(t)).toEqual(expected)
     const reset = await auth(t, {
       email: 'kim.box@example.test',
       code: lastCode()!,
@@ -338,6 +413,7 @@ describe('the lookup key and the delivery address', () => {
       flow: 'reset-verification',
     })
     expect(userOfAnswer(reset)).toBe(userOfAnswer(made))
+    expect(await stored(t)).toEqual(expected)
   })
 
   test('a reset for an address with no account sends nothing', async () => {

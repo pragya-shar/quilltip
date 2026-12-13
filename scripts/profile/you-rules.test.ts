@@ -4,6 +4,7 @@ import { expect, test } from 'vitest'
 import { REDIRECTS, redirectFor } from '@/lib/routing/redirects'
 import { handleCheckMessage } from '@/lib/profile/handleEditor'
 import { handleFormatError } from '@/lib/profile/handleRules'
+import { profileBioError, profileNameError } from '@/lib/profile/profileRules'
 import { pendingProfile, withPending } from '@/lib/profile/pendingProfile'
 import {
   FEEDBACK_MAX,
@@ -108,4 +109,12 @@ test('the feedback form holds the server’s limits', () => {
     'Write at least 10 characters so we can act on it.'
   )
   expect(feedbackMessageError('  long enough now  ')).toBeNull()
+})
+
+test('the profile forms count cleaned UTF-16 units', () => {
+  expect(profileNameError('😀'.repeat(25) + '\u202e ')).toBeNull()
+  expect(profileNameError('😀'.repeat(26))).toMatch(/50/)
+  expect(profileBioError('😀'.repeat(250) + '\u0000')).toBeNull()
+  expect(profileBioError('😀'.repeat(251))).toMatch(/500/)
+  expect(profileNameError('\u202e')).toBe('Enter the name readers will see.')
 })

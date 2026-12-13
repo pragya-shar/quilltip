@@ -16,6 +16,7 @@
  * `articles.saveDraft` and `articles.publishArticle` stay as they are for the
  * pages that still use them.
  */
+import { articleProfileCopies } from './lib/profileCopies'
 import {
   paginationOptsValidator,
   paginationResultValidator,
@@ -245,6 +246,11 @@ export const saveDraft = mutation({
             })
           : article.slug
       await ctx.db.patch(article._id, {
+        ...articleProfileCopies(
+          article.authorUsername,
+          article.authorName,
+          article.authorAvatar
+        ),
         title: args.title,
         content,
         readTime: estimateArticleReadingMinutes(content),
@@ -299,9 +305,7 @@ export const saveDraft = mutation({
       content,
       published: false,
       authorId: userId,
-      authorUsername: user.username,
-      authorName: user.name,
-      authorAvatar: user.avatar,
+      ...articleProfileCopies(user.username, user.name, user.avatar),
       tags: [],
       searchContent: buildSearchContent(args.title, undefined, {
         content,
@@ -461,6 +465,11 @@ export const publish = mutation({
     // Keep the tags and cover shown on the Publish sheet unless removed.
     const tags = args.removeTags ? [] : extras.tags
     await ctx.db.patch(article._id, {
+      ...articleProfileCopies(
+        article.authorUsername,
+        article.authorName,
+        article.authorAvatar
+      ),
       published: true,
       publishedAt: updatedAt,
       content,

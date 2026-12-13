@@ -195,6 +195,8 @@ the dashboard for the daily reconciliation dry run.
 | `articleImageHosts:countImageHosts`           | none                                                       | Cutover stage 1, step 4                                                 |
 | `unpublishedRows:countUnpublishedArticleRows` | none                                                       | Before and after a release                                              |
 | `auth:planEmailKeys`                          | exactly `{"paginationOpts":{"numItems":1-200,"cursor":…}}` | [Email lookup key step](#email-lookup-key-step) (its output is private) |
+| `userFieldLimits:countUserFieldsOverLimit`    | none                                                       | Restore source-field counts before pausing                              |
+| `userFieldLimits:countUserCopiesOverLimit`    | none                                                       | Restore copied-field counts before pausing                              |
 
 `unpublishedRows:countUnpublishedArticleRows` reports `rows` and `notPublished`
 for all highlights, public highlights that have not been removed, all
@@ -202,6 +204,12 @@ collectibles, v1 collectibles with a recorded owner, and all article tips.
 `notPublished` includes rows whose article is missing. The audit returns only
 counts and stops if a page could not be read in full. A nonzero count shows
 how many rows refer to unavailable articles.
+
+Run the field audits before pausing, once the source backend has both
+actions and the revised copy-audit handler that counts verified email on
+every provider. The [restore count step](payments-v2-cutover.md#503-live-window-approval)
+shows the per-command credentials. These two actions emit field names and
+counts only, even if a private output destination is set.
 
 Every other function, argument or value is refused. The tool never sends
 `apply` or `note`: an apply is a [window operation](payments-v2-cutover.md#503-live-window-approval).

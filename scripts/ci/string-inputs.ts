@@ -118,7 +118,6 @@ export const STRING_INPUTS: readonly StringInput[] = [
   // Contracts (local network).
   ...[
     'scripts/integration/nft-v2-client.test.ts',
-    'scripts/integration/nft-v2.test.ts',
     'scripts/integration/tab-settlement.test.ts',
     'scripts/integration/tab-ui-flow.test.ts',
     'scripts/integration/tips-v2.test.ts',
@@ -128,6 +127,12 @@ export const STRING_INPUTS: readonly StringInput[] = [
     to: ['convex/**'],
     why: CONVEX_GLOB,
   })),
+  {
+    from: 'scripts/integration/nft-v2.test.ts',
+    constructs: 2,
+    to: ['convex/**', 'contracts/article-nft/testdata/**'],
+    why: `${CONVEX_GLOB}; the deployed NFT Wasm by new URL(import.meta.url)`,
+  },
   ...[
     'scripts/integration/settlement.config.mts',
     'scripts/integration/tab-ui.config.mts',

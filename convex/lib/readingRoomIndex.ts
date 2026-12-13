@@ -4,6 +4,11 @@ import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { isArticleListingReady } from './articleListingReady'
 import { articleCategory } from '../../lib/articles/browseDiscovery'
 import { enrichWithUser } from './enrich'
+import {
+  copyLinkHandle,
+  isCopyableLinkHandle,
+  presentationName,
+} from './profileCopies'
 
 type ArticleRow = Doc<'readingRoomArticles'>
 
@@ -79,8 +84,9 @@ async function articleIndexRow(ctx: QueryCtx, articleId: Id<'articles'>) {
 export async function syncReadingRoomArticle(
   ctx: MutationCtx,
   articleId: Id<'articles'>,
-  article: Doc<'articles'> | null
-) {
+  article: Doc<'articles'> | null,
+  linkMode: 'strict' | 'skip-oversized' | 'skip-upsert' = 'strict'
+): Promise<'synced' | 'skipped'> {
   const row = await articleIndexRow(ctx, articleId)
   if (!article?.published || !isArticleListingReady(article)) {
     if (row) {
@@ -97,16 +103,23 @@ export async function syncReadingRoomArticle(
         if (writer) await ctx.db.delete(writer._id)
       }
     }
-    return
+    return 'synced'
   }
 
   const user = await ctx.db.get(article.authorId)
   if (user) await syncReadingRoomWriter(ctx, user, true)
+  if (
+    linkMode === 'skip-upsert' ||
+    (linkMode === 'skip-oversized' &&
+      !isCopyableLinkHandle(article.authorUsername))
+  ) {
+    return 'skipped'
+  }
   const next = {
     articleId,
     authorId: article.authorId,
-    authorName: article.authorName,
-    authorUsername: article.authorUsername,
+    authorName: presentationName(article.authorName),
+    authorUsername: copyLinkHandle(article.authorUsername),
     title: article.title,
     ...indexText(
       [article.title, article.authorName, article.authorUsername].join(' ')
@@ -119,6 +132,7 @@ export async function syncReadingRoomArticle(
   }
   if (row) await ctx.db.patch(row._id, next)
   else await ctx.db.insert('readingRoomArticles', next)
+  return 'synced'
 }
 
 export async function syncReadingRoomEngagement(

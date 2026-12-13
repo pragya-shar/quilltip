@@ -50,6 +50,12 @@ import {
 } from './live-operator-output'
 import type { PrivateArtifact } from './live-private-output'
 import { convexInputs, stellarInputs } from './network-guard'
+import {
+  approvedRestoreCounts,
+  assertRestoreArchiveSize,
+  type RestoreCounts,
+  type RestoreFieldCount,
+} from './live-restore-fields'
 
 export { LIVE_WINDOW_APPROVAL_ENV }
 
@@ -66,8 +72,10 @@ export const LIVE_WINDOW_DEFAULT_LOG = path.join('.quilltip', 'live-window.log')
  * its digest is recorded after review, not taken from either export.
  */
 export const LIVE_WINDOW_RESTORE_ENV = 'QUILLTIP_LIVE_WINDOW_RESTORE'
-export const LIVE_WINDOW_RESTORE_FORMAT = '<deployment>@sha256:<64 hex digits>'
-const RESTORE_PATTERN = /^([a-z0-9]+(?:-[a-z0-9]+)*)@sha256:([0-9a-f]{64})$/
+export const LIVE_WINDOW_RESTORE_FORMAT =
+  '<deployment>@sha256:<64 hex digits>[@legacy:<table.field=count,...>]'
+const RESTORE_PATTERN =
+  /^([a-z0-9]+(?:-[a-z0-9]+)*)@sha256:([0-9a-f]{64})(?:@legacy:([^\r\n]+))?$/
 
 /**
  * Internal helper. Wrapper diagnostics are reviewed at the executables and evaluator entry points.
@@ -86,6 +94,12 @@ export function sha256File(file: string): string {
     fs.closeSync(fd)
   }
   return hash.digest('hex')
+}
+
+/** Internal helper. Wrapper diagnostics are reviewed at the executable and evaluator boundaries. */
+export function restoreArchiveDigest(file: string): string {
+  assertRestoreArchiveSize(file)
+  return sha256File(file)
 }
 
 /**
@@ -827,6 +841,8 @@ export type LiveWindowRequest = {
   file?: string
   /** import: the approved SHA-256 the archive matched. */
   sha256?: string
+  /** import: the approved per-field counts, with omitted counts treated as zero. */
+  restoreCounts?: RestoreCounts
 }
 
 function isInside(root: string, target: string): boolean {
@@ -1072,16 +1088,20 @@ export type LiveWindowFacts = {
   cwdRoot: string | null
   /** `.env*` files (by name) that assign the approval variable. */
   envFileHits: string[]
+  /** Bun was launched with an explicit dotenv source. */
+  explicitEnvFile?: boolean
   /** Tracked files that contain the approval value or assign one. */
   committedHits: string[]
 }
 
 const ASSIGNMENT = new RegExp(
-  `^\\s*(export\\s+)?${LIVE_WINDOW_APPROVAL_ENV}\\s*[=:]`,
+  `^\\s*(export\\s+)?(${LIVE_WINDOW_APPROVAL_ENV}|${LIVE_WINDOW_RESTORE_ENV})\\s*[=:]`,
   'm'
 )
 /** A committed assignment with a real-looking value (not a placeholder). */
-const COMMITTED_ASSIGNMENT = `${LIVE_WINDOW_APPROVAL_ENV}=["']?[a-z0-9-]+@[0-9a-f]{40}`
+const COMMITTED_ASSIGNMENT =
+  `(${LIVE_WINDOW_APPROVAL_ENV}[[:space:]]*=[[:space:]]*["']?[a-z0-9-]+@[0-9a-f]{40}|` +
+  `${LIVE_WINDOW_RESTORE_ENV}[[:space:]]*=[[:space:]]*["']?[a-z0-9-]+@sha256:[0-9a-f]{64})`
 
 /**
  * The environment for git: none of the caller's variables (no GIT_* that
@@ -1274,7 +1294,7 @@ function realpath(dir: string): string {
   }
 }
 
-/** `.env*` files in `dirs` that assign the approval variable. */
+/** `.env*` files in `dirs` that assign either approval variable. */
 export function envFilesAssigningApproval(dirs: readonly string[]): string[] {
   const hits: string[] = []
   for (const dir of new Set(dirs.map(realpath))) {
@@ -1284,7 +1304,9 @@ export function envFilesAssigningApproval(dirs: readonly string[]): string[] {
     } catch {
       continue
     }
-    for (const name of names.filter((n) => n.startsWith('.env')).sort()) {
+    for (const name of names
+      .filter((n) => n.toLowerCase().startsWith('.env'))
+      .sort()) {
       const file = path.join(dir, name)
       try {
         if (!fs.statSync(file).isFile()) continue
@@ -1312,13 +1334,15 @@ export function readLiveWindowFacts(
   const head = git(checkoutRoot, ['rev-parse', 'HEAD'])?.trim() || null
   const changes = checkoutChanges(checkoutRoot)
   const cwdTop = git(cwd, ['rev-parse', '--show-toplevel'])?.trim()
-  const value = env[LIVE_WINDOW_APPROVAL_ENV]
   const committedHits = new Set<string>()
   const grep = (args: string[]) =>
     (git(checkoutRoot, ['grep', '-l', '-I', ...args]) ?? '')
       .split('\n')
       .filter(Boolean)
-  if (value) grep(['-F', '-e', value]).forEach((f) => committedHits.add(f))
+  for (const name of [LIVE_WINDOW_APPROVAL_ENV, LIVE_WINDOW_RESTORE_ENV]) {
+    const value = env[name]
+    if (value) grep(['-F', '-e', value]).forEach((f) => committedHits.add(f))
+  }
   grep(['-E', '-e', COMMITTED_ASSIGNMENT]).forEach((f) => committedHits.add(f))
   return {
     now: options.now ?? new Date(),
@@ -1330,6 +1354,9 @@ export function readLiveWindowFacts(
     checkoutRoot,
     cwdRoot: cwdTop ? realpath(cwdTop) : null,
     envFileHits: envFilesAssigningApproval([checkoutRoot, cwd]),
+    explicitEnvFile: process.execArgv.some(
+      (arg) => arg === '--env-file' || arg.startsWith('--env-file=')
+    ),
     committedHits: [...committedHits].sort(),
   }
 }
@@ -1357,6 +1384,30 @@ const OTHER_CLI_TARGETS = [
  */
 const CODE_LOADING_ENV = ['NODE_OPTIONS', 'NODE_PATH', 'BUN_OPTIONS'] as const
 
+export function approvalTimeRefusals(
+  approval: LiveWindowApproval,
+  now: Date
+): NetworkGuardRefusal[] {
+  const refusals: NetworkGuardRefusal[] = []
+  if (now.getTime() < approval.start.getTime()) {
+    refusals.push(
+      refusal(
+        'LIVE_WINDOW_NOT_STARTED',
+        `The window starts at ${approval.start.toISOString()}.`
+      )
+    )
+  }
+  if (now.getTime() >= approval.end.getTime()) {
+    refusals.push(
+      refusal(
+        'LIVE_WINDOW_EXPIRED',
+        `The window ended at ${approval.end.toISOString()}.`
+      )
+    )
+  }
+  return refusals
+}
+
 function approvalRefusals(
   approval: LiveWindowApproval,
   facts: LiveWindowFacts
@@ -1373,23 +1424,7 @@ function approvalRefusals(
       )
     )
   }
-  const now = facts.now.getTime()
-  if (now < approval.start.getTime()) {
-    refusals.push(
-      refusal(
-        'LIVE_WINDOW_NOT_STARTED',
-        `The window starts at ${approval.start.toISOString()}.`
-      )
-    )
-  }
-  if (now >= approval.end.getTime()) {
-    refusals.push(
-      refusal(
-        'LIVE_WINDOW_EXPIRED',
-        `The window ended at ${approval.end.toISOString()}.`
-      )
-    )
-  }
+  refusals.push(...approvalTimeRefusals(approval, facts.now))
   if (facts.head !== approval.commit) {
     refusals.push(
       refusal(
@@ -1494,7 +1529,11 @@ function restoreRefusals(
   approval: LiveWindowApproval,
   env: EnvLike,
   digestOf: (file: string) => string
-): { refusals: NetworkGuardRefusal[]; sha256?: string } {
+): {
+  refusals: NetworkGuardRefusal[]
+  sha256?: string
+  counts?: RestoreCounts
+} {
   const value = env[LIVE_WINDOW_RESTORE_ENV]
   const refuse = (
     message: string,
@@ -1514,7 +1553,19 @@ function restoreRefusals(
       maskedField('credential-reference', value)
     )
   }
-  const [, deployment, expected] = match as unknown as [string, string, string]
+  const [, deployment, expected, declared] = match as unknown as [
+    string,
+    string,
+    string,
+    string?,
+  ]
+  const counts = approvedRestoreCounts(declared)
+  if (!counts) {
+    return refuse(
+      'The restore approval has invalid field counts.',
+      maskedField('credential-reference', declared ?? '')
+    )
+  }
   if (deployment !== approval.deployment) {
     return refuse(
       `${LIVE_WINDOW_RESTORE_ENV} does not name the approved deployment.`,
@@ -1536,7 +1587,7 @@ function restoreRefusals(
       maskedField('diagnostic', actual)
     )
   }
-  return { refusals: [], sha256: actual }
+  return { refusals: [], sha256: actual, counts }
 }
 
 export function evaluateLiveWindow(
@@ -1592,8 +1643,19 @@ function evaluateWindow(
     refusals.push(
       refusal(
         'LIVE_WINDOW_IN_FILE',
-        `${LIVE_WINDOW_APPROVAL_ENV} is assigned in a file. Set it in the shell only.`,
+        'A live window or restore approval is assigned in a dotenv file. Set approvals in the shell only.',
         ...facts.envFileHits.map((file) => maskedField('file', file))
+      )
+    )
+  }
+  if (
+    facts.explicitEnvFile &&
+    (args?.[0] === 'import' || env[LIVE_WINDOW_RESTORE_ENV])
+  ) {
+    refusals.push(
+      refusal(
+        'LIVE_WINDOW_IN_FILE',
+        'Restore approval requires a shell without an explicit dotenv file.'
       )
     )
   }
@@ -1630,13 +1692,14 @@ function evaluateWindow(
       request.file,
       approval,
       env,
-      files.sha256 ?? sha256File
+      files.sha256 ?? restoreArchiveDigest
     )
     refusals.push(...restore.refusals)
     if (restore.sha256) {
       request = {
         ...request,
         sha256: restore.sha256,
+        restoreCounts: restore.counts,
         detail: `${request.detail} sha256:${restore.sha256}`,
       }
     }
@@ -1709,6 +1772,7 @@ export type LiveWindowLogEntry = {
     | 'allowed'
     | 'refused'
     | 'built'
+    | 'restore-scan'
     | 'finished'
     | 'dashboard'
     | 'takeover'
@@ -1723,6 +1787,7 @@ export type LiveWindowLogEntry = {
   exitCode?: number | null
   withheldLines?: ConvexSummary['withheldLines']
   counts?: ConvexSummary['counts']
+  restoreFields?: RestoreFieldCount[]
   errorClass?: ConvexSummary['errorClass']
   confirmationKind?: ConvexSummary['confirmationKind']
   artifact?: PrivateArtifact
@@ -1762,6 +1827,7 @@ export function formatLiveWindowLogLine(
     exitCode: entry.exitCode ?? null,
     ...(entry.withheldLines ? { withheldLines: entry.withheldLines } : {}),
     ...(entry.counts ? { counts: entry.counts } : {}),
+    ...(entry.restoreFields ? { restoreFields: entry.restoreFields } : {}),
     ...(entry.errorClass ? { errorClass: entry.errorClass } : {}),
     ...(entry.confirmationKind
       ? { confirmationKind: entry.confirmationKind }

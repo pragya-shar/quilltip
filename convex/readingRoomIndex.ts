@@ -8,10 +8,10 @@ import {
 
 export const backfill = internalMutation({
   args: {},
-  returns: v.object({ complete: v.boolean() }),
+  returns: v.object({ complete: v.boolean(), skipped: v.number() }),
   handler: async (ctx) => {
     const state = await getReadingRoomIndexState(ctx)
-    if (state?.complete) return { complete: true }
+    if (state?.complete) return { complete: true, skipped: 0 }
 
     const batch = await ctx.db
       .query('articles')
@@ -21,8 +21,15 @@ export const backfill = internalMutation({
         numItems: 8,
         maximumBytesRead: 3 * 1024 * 1024,
       })
+    let skipped = 0
     for (const article of batch.page) {
-      await syncReadingRoomArticle(ctx, article._id, article)
+      const result = await syncReadingRoomArticle(
+        ctx,
+        article._id,
+        article,
+        'skip-oversized'
+      )
+      if (result === 'skipped') skipped++
     }
     const next = {
       cursor: batch.isDone ? null : batch.continueCursor,
@@ -32,7 +39,8 @@ export const backfill = internalMutation({
     else await ctx.db.insert('readingRoomIndexState', { version: 1, ...next })
     if (!batch.isDone)
       await ctx.scheduler.runAfter(0, internal.readingRoomIndex.backfill, {})
-    return { complete: batch.isDone }
+    if (skipped > 0) console.info('readingRoomIndex.backfill', { skipped })
+    return { complete: batch.isDone, skipped }
   },
 })
 

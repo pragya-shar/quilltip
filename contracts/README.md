@@ -118,6 +118,19 @@ On macOS, the OpenZeppelin dependencies fail to link with the coverage symbols.
 Run with `--sanitizer none` and
 `RUSTFLAGS='-C link-arg=-Wl,-undefined,dynamic_lookup --cfg curve25519_dalek_backend="serial"'`.
 
+## Article NFT contract
+
+`article-nft/` implements `docs/architecture/v2/04-nft-contract.md`: `mint`
+by the article's author on the Core total, and `mint_eligible` by an
+`attester` on the Core total plus an attested Tab total. Tests live in
+`article-nft/src/test/`.
+
+`article-nft/testdata/nft_v3_8dd9df14.wasm` is the old-state upgrade fixture:
+the NFT code deployed on testnet before `mint_eligible`, read from the network
+(SHA-256 `8dd9df14…`). The upgrade tests write state with it, upgrade in place
+to this crate's code and roll back. The local-network NFT suite deploys it,
+upgrades it to the built Wasm and grants `attester`.
+
 ## Commands
 
 Run from `contracts/`:
@@ -162,15 +175,9 @@ It passes `--meta source_repo` and `--meta commit_sha`, writes `SHA256SUMS` and
 `sizes.tsv`, and fails when a Wasm exceeds 120,000 bytes. CI runs it twice and
 compares the hashes.
 
-Sizes from the reproducible build (Stellar CLI 30.0.1, `--optimize`,
-including the `source_repo` and `commit_sha` metadata). Core and Tab are still
-skeletons. CI builds each commit twice and compares the hashes.
-
-| Wasm                        | Bytes |
-| --------------------------- | ----: |
-| `quilltip_core.wasm`        |   576 |
-| `quilltip_tab.wasm`         |   572 |
-| `quilltip_article_nft.wasm` | 33853 |
+The Wasm embeds the commit, so its hash and size belong to one commit. The
+sizes and hashes of a commit are in the build's `sizes.tsv` and `SHA256SUMS`:
+CI writes both to the job summary and uploads them as an artifact.
 
 ## TypeScript bindings
 
@@ -200,7 +207,8 @@ The suite in `scripts/integration` deploys Core, Tab and the article NFT to a
 local Stellar Quickstart network and runs every flow through the generated
 bindings: registration, direct, highlight, split and batch tips, tab deposits,
 session keys, vouchers, `settle`, `settle_own`, claims, the withdrawal lock,
-NFT mint and transfer, pause, and an upgrade with `migrate`. It asserts events
+NFT mint and transfer, pause, an upgrade with `migrate`, and the NFT's
+`mint_eligible` after an in-place upgrade from the deployed code. It asserts events
 and balances to the stroop and records fees and resource use. It needs Docker
 and the Stellar CLI 30.x.
 

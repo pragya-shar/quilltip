@@ -26,9 +26,13 @@ function codeOf(error: unknown): string | null {
   return null
 }
 
+/** A failure without a code from the server: the connection's. A code
+ * proves the server answered, so it decides, whatever the browser says of
+ * its connection. */
 const isNetwork = (error: unknown) =>
-  error instanceof TypeError ||
-  (typeof navigator !== 'undefined' && !navigator.onLine)
+  !codeOf(error) &&
+  (error instanceof TypeError ||
+    (typeof navigator !== 'undefined' && !navigator.onLine))
 
 /**
  * Resetting a password with an emailed code: ask for a code, then set a new

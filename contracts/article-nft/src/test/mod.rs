@@ -8,6 +8,7 @@
 //! interface that the NFT calls.
 
 mod access;
+mod eligible;
 mod mint;
 mod real_core;
 mod roles;
@@ -113,7 +114,7 @@ pub fn setup_wasm<'a>(wasm: &[u8]) -> Setup<'a> {
     setup_in(e, Some(wasm))
 }
 
-fn setup_in<'a>(e: Env, wasm: Option<&[u8]>) -> Setup<'a> {
+pub fn setup_in<'a>(e: Env, wasm: Option<&[u8]>) -> Setup<'a> {
     let admin = Address::generate(&e);
     let pauser = Address::generate(&e);
     let upgrader = Address::generate(&e);

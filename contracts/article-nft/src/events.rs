@@ -1,6 +1,9 @@
 use soroban_sdk::{contractevent, Address, BytesN};
 
-/// Emitted by `mint`, next to the OpenZeppelin `mint` and `set_token_royalty` events.
+/// Emitted by `mint` and `mint_eligible`, next to the OpenZeppelin `mint` and
+/// `set_token_royalty` events. `total_at_mint` is the article's Core total in
+/// the threshold token. `tab_total` is the Tab total the attester named in
+/// `mint_eligible`, and 0 from `mint`.
 #[contractevent(data_format = "map")]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ArticleNftMinted {
@@ -10,6 +13,7 @@ pub struct ArticleNftMinted {
     pub author: Address,
     pub token_id: u32,
     pub total_at_mint: i128,
+    pub tab_total: i128,
 }
 
 /// Emitted by `set_threshold`.
