@@ -8,7 +8,6 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { api } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
-import { PENDING_SCAN, THANKS_READ_LIMIT } from '../../convex/thanks'
 import {
   EPOCH,
   as,
@@ -60,6 +59,30 @@ describe('say', () => {
     })
     expect(await say(w, w.writer, a.receiptId)).toEqual(first)
     expect(await thanksRows(w)).toEqual(rows)
+  })
+
+  test('a missing receipt gets the same refusal as another person’s', async () => {
+    const w = await loopWorld(1)
+    const a = await tip(w, { reader: 0 })
+    await w.t.run((ctx) => ctx.db.delete(a.receiptId))
+    expect(await errorCode(say(w, w.writer, a.receiptId))).toBe(
+      'THANKS_NOT_ALLOWED'
+    )
+    expect(await forReceipts(w, w.writer, [a.receiptId])).toEqual([])
+  })
+
+  test('the writer thanks a line tip, and the reader sees it', async () => {
+    const w = await loopWorld(1)
+    const line = await tip(w, { reader: 0, sentence: 1 })
+    expect(await say(w, w.writer, line.receiptId)).toHaveProperty('thankedAt')
+    expect(await forReceipts(w, w.readers[0]!, [line.receiptId])).toEqual([
+      {
+        receiptId: line.receiptId,
+        role: 'reader',
+        thanked: true,
+        writerName: 'Tomás Reyes',
+      },
+    ])
   })
 
   test('another writer, the reader and a signed-out caller are refused', async () => {
@@ -179,16 +202,17 @@ describe('forReceipts', () => {
     ])
   })
 
-  test(`more than ${THANKS_READ_LIMIT} ids are refused`, async () => {
+  // Bounds are written as numbers, so moving one fails a test.
+  test('more than 50 ids are refused', async () => {
     const w = await loopWorld(1)
     const a = await tip(w, { reader: 0 })
-    const ids = Array.from({ length: THANKS_READ_LIMIT + 1 }, () => a.receiptId)
+    const ids = Array.from({ length: 51 }, () => a.receiptId)
     expect(await errorCode(forReceipts(w, w.readers[0]!, ids))).toBe(
       'TOO_MANY_RECEIPTS'
     )
-    expect(
-      await forReceipts(w, w.readers[0]!, ids.slice(0, THANKS_READ_LIMIT))
-    ).toHaveLength(1)
+    expect(await forReceipts(w, w.readers[0]!, ids.slice(0, 50))).toHaveLength(
+      1
+    )
   })
 
   test('the writer’s answers carry no trace of the reader', async () => {
@@ -260,14 +284,28 @@ describe('pending: the writer’s notice', () => {
     expect(await w.t.query(api.thanks.pending, {})).toBeNull()
   })
 
-  test(`reads only the newest ${PENDING_SCAN} receipts`, async () => {
+  test('reads only the newest 20 receipts', async () => {
     const w = await loopWorld(1)
     const tips = []
-    for (let i = 0; i <= PENDING_SCAN; i++)
-      tips.push(await tip(w, { reader: 0 }))
-    // The oldest is not thanked, but it is past the newest PENDING_SCAN.
+    for (let i = 0; i < 21; i++) tips.push(await tip(w, { reader: 0 }))
+    // The oldest is not thanked, but it is past the newest 20.
     for (const each of tips.slice(1)) await say(w, w.writer, each.receiptId)
     expect(await as(w.t, w.writer).query(api.thanks.pending, {})).toBeNull()
+  })
+
+  test('takes the newest 20 receipts before it keeps the current epoch', async () => {
+    const w = await loopWorld(1)
+    // A current tip not thanked, then 20 newer receipts of another epoch.
+    await tip(w, { reader: 0 })
+    for (let i = 0; i < 20; i++) await tip(w, { reader: 0, epoch: 'earlier' })
+    expect(await as(w.t, w.writer).query(api.thanks.pending, {})).toBeNull()
+    // One fewer of the other epoch: the current tip is within the 20.
+    const w2 = await loopWorld(1)
+    await tip(w2, { reader: 0 })
+    for (let i = 0; i < 19; i++) await tip(w2, { reader: 0, epoch: 'earlier' })
+    expect(
+      (await as(w2.t, w2.writer).query(api.thanks.pending, {}))?.count
+    ).toBe(1)
   })
 })
 
