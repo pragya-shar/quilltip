@@ -68,9 +68,9 @@ The frontend and Convex code negotiate support for cursor scans. Existing
 frontend sessions continue to use the legacy search contract. New frontend
 sessions enable bounded search when the backend advertises support.
 
-Convex environment is separate from Vercel/local environment. The window wrapper
-does not accept `SITE_URL`, so make an authorized production auth-origin change
-in the intended deployment's Convex dashboard.
+Convex environment is separate from Vercel/local environment. For an authorized
+production auth-origin change, set `SITE_URL` to `https://quilltip.me` in the intended
+deployment's Convex dashboard because the window wrapper does not accept it.
 
 Use [setup](SETUP.md) for configuration responsibilities. Verify the frontend
 points to the intended backend; align contract IDs and Stellar networks.
