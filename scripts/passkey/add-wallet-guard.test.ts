@@ -32,6 +32,7 @@ import {
   walletNetwork,
 } from '../../convex/lib/chain/payoutWallet'
 import { readChainEnv } from '../../convex/lib/chain/env'
+import { assertBackendTestnet } from '../../convex/lib/networkGuard'
 import { ADD_PASSKEY_SESSION_MAX_AGE_MS } from '../../convex/passkeys'
 import { createCredential } from './authenticator'
 
@@ -79,6 +80,9 @@ const KEYS = [
   'PASSKEY_ADD',
   'NETWORK_PASSPHRASE',
   'TAB_CONTRACT_ID',
+  'HORIZON_URL',
+  'STELLAR_RPC_URL',
+  'STELLAR_NETWORK',
 ]
 let saved: Record<string, string | undefined> = {}
 beforeEach(() => {
@@ -90,6 +94,9 @@ beforeEach(() => {
   process.env.PASSKEY_ADD = 'open'
   delete process.env.NETWORK_PASSPHRASE
   delete process.env.TAB_CONTRACT_ID
+  delete process.env.HORIZON_URL
+  delete process.env.STELLAR_RPC_URL
+  delete process.env.STELLAR_NETWORK
   between.hook = null
 })
 afterEach(() => {
@@ -690,6 +697,119 @@ describe('the guard reads the network identity only', () => {
     vi.setSystemTime(Date.now() + ADD_PASSKEY_SESSION_MAX_AGE_MS + 60_000)
     for (const who of [has, none, linked])
       expect(await beginAs(who)).toBe('SIGN_IN_AGAIN')
+  })
+})
+
+const ENDPOINTS = ['HORIZON_URL', 'STELLAR_RPC_URL'] as const
+const MALFORMED = 'not a url'
+const unverifiedLink = (): Wallet => ({
+  ...NO_WALLET,
+  stellarAddress: Keypair.random().publicKey(),
+})
+const attachAs = (t: T, userId: Id<'users'>) =>
+  code(
+    t.mutation(internal.passkeys.attachPasskey, {
+      userId,
+      verified: verified('GGGGGGGGGGGGGGGGGGGGGG'),
+      userHandle: 'h',
+      caller: null,
+      rpId: RP,
+      salt: newAccountSalt(),
+    })
+  )
+
+describe('the guard never reads the endpoint settings', () => {
+  for (const key of ENDPOINTS) {
+    it(`${key} malformed: the network guard refuses it, the wallet read does not`, () => {
+      const env = { [key]: MALFORMED }
+      expect(() => assertBackendTestnet(env)).toThrow()
+      expect(walletNetwork(env)).toEqual({
+        network: 'TESTNET',
+        passphrase: Networks.TESTNET,
+      })
+    })
+
+    it(`${key} malformed after a valid challenge: a wrong password is refused as on the base`, async () => {
+      for (const wallet of [
+        () => NO_WALLET,
+        () => verifiedWallet(Keypair.random().publicKey()),
+      ]) {
+        const t = newTest()
+        const who = await passwordAccount(t)
+        await setWallet(t, who.userId, wallet())
+        const { finish } = await begin(t, who)
+        process.env[key] = MALFORMED
+        expect(await code(finish('Not-the-password-1'))).toBe(
+          'PASSWORD_NOT_ACCEPTED'
+        )
+        delete process.env[key]
+      }
+    })
+
+    it(`${key} malformed: an unverified link is refused at begin, finish and attach`, async () => {
+      const t = newTest()
+      const who = await passwordAccount(t)
+      const { finish } = await begin(t, who)
+      await setWallet(t, who.userId, unverifiedLink())
+      process.env[key] = MALFORMED
+      expect(
+        await code(
+          who.as.mutation(api.passkeys.beginAddPasskey, { origin: ORIGIN })
+        )
+      ).toBe('WALLET_NOT_VERIFIED')
+      expect(await code(finish())).toBe('WALLET_NOT_VERIFIED')
+      expect(await attachAs(t, who.userId)).toBe('WALLET_NOT_VERIFIED')
+    })
+  }
+})
+
+describe('the refusals before the wallet keep their place', () => {
+  // A malformed endpoint, and a network identity the guard refuses: the
+  // wallet answer is not read before the session and the password account.
+  const settings: Array<[string, Record<string, string>]> = [
+    ...ENDPOINTS.map((key): [string, Record<string, string>] => [
+      `${key} malformed`,
+      { [key]: MALFORMED },
+    ]),
+    ['a network the guard refuses', { STELLAR_NETWORK: 'LOCAL' }],
+  ]
+  for (const [name, env] of settings) {
+    it(`${name}, an unverified link and an old session: SIGN_IN_AGAIN`, async () => {
+      const t = newTest()
+      const who = await passwordAccount(t)
+      const { finish } = await begin(t, who)
+      await setWallet(t, who.userId, unverifiedLink())
+      Object.assign(process.env, env)
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+      vi.setSystemTime(Date.now() + ADD_PASSKEY_SESSION_MAX_AGE_MS + 60_000)
+      expect(await code(finish())).toBe('SIGN_IN_AGAIN')
+    })
+
+    it(`${name}, an unverified link and no password account: PASSKEY_PROOF_NEEDED`, async () => {
+      const t = newTest()
+      const who = await passwordAccount(t)
+      const { finish } = await begin(t, who)
+      await setWallet(t, who.userId, unverifiedLink())
+      await t.run(async (ctx) => {
+        for (const row of await ctx.db.query('authAccounts').collect())
+          if (row.provider === 'password') await ctx.db.delete(row._id)
+      })
+      Object.assign(process.env, env)
+      expect(await code(finish())).toBe('PASSKEY_PROOF_NEEDED')
+    })
+  }
+})
+
+describe('the attach decides the wallet before it reads the payment settings', () => {
+  it('a malformed payment setting: an unverified link answers WALLET_NOT_VERIFIED', async () => {
+    const t = newTest()
+    const linked = await passwordAccount(t, 'linked@example.test')
+    const none = await passwordAccount(t, 'none@example.test')
+    await setWallet(t, linked.userId, unverifiedLink())
+    process.env.TAB_CONTRACT_ID = 'not-a-contract'
+    expect(await attachAs(t, linked.userId)).toBe('WALLET_NOT_VERIFIED')
+    // The setting is still read there, after the wallet.
+    expect(await attachAs(t, none.userId)).toBe('CHAIN_CONFIG_INVALID')
   })
 })
 
