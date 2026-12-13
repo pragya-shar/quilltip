@@ -76,7 +76,9 @@ export function authFailure(
   online = true
 ): AuthFailure {
   const code = codeOf(error)
-  if (!online || (!code && isNetwork(error)))
+  // A code proves the server answered, so it decides the message, whatever
+  // the browser says of its connection.
+  if (!code && (!online || isNetwork(error)))
     return {
       field: null,
       message:

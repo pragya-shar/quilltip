@@ -45,10 +45,10 @@ describe('offersPasskey', () => {
 })
 
 describe('passkeyPublishFailure', () => {
-  it('a closed system sheet: no passkey, nothing published, the draft here', () => {
+  it('a closed system sheet: no account, nothing published, the draft here', () => {
     expect(passkeyPublishFailure({ kind: 'cancelled' })).toBe(W.cancelled)
     expect(W.cancelled).toBe(
-      'No passkey was made. Nothing was published. Your draft is still here.'
+      'No account was made. Nothing was published. Your draft is still here.'
     )
   })
 
@@ -58,6 +58,7 @@ describe('passkeyPublishFailure', () => {
     expect(words).toContain('Your passkey was saved')
     expect(words).toContain('I have an account')
     expect(words).not.toContain('No passkey was made')
+    expect(words).not.toContain('No account was made')
   })
 
   it.each([

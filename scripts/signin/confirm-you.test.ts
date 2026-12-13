@@ -213,6 +213,22 @@ describe('what a failed confirm says', () => {
     for (const error of [new Error('x'), { data: 'SOMETHING_ELSE' }])
       expect(confirmFailure(error).message).toBe(CONFIRM_MESSAGES.generic)
   })
+  it('a code decides, whatever the browser says of its connection', () => {
+    for (const code of [
+      'INVALID_CREDENTIALS',
+      'TOO_MANY_ATTEMPTS',
+      'NOT_SIGNED_IN',
+      'NO_PASSWORD',
+      'SOMETHING_ELSE',
+    ])
+      expect(confirmFailure({ data: code }, false), code).toEqual(
+        confirmFailure({ data: code }, true)
+      )
+    expect(confirmFailure({ data: 'INVALID_CREDENTIALS' }, false)).toEqual({
+      field: 'password',
+      message: CONFIRM_MESSAGES.wrongPassword,
+    })
+  })
   it('a lost reply does not claim nothing changed', () => {
     for (const result of [
       confirmFailure(new TypeError('Failed to fetch')),

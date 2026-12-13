@@ -434,7 +434,7 @@ test.describe('when it stops', () => {
     const beforeHave = await settledBox(haveAccount)
     await createPasskey(page)
     await expect(sheet(page)).toContainText(
-      'No passkey was made. Nothing was sent.'
+      'No account was made. Nothing was sent.'
     )
     // Nothing moved under the finger: the note arrives above the primary,
     // in a sheet that grows from the bottom.
