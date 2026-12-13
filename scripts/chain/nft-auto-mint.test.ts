@@ -3208,6 +3208,32 @@ describe('a condition that changes on the way to the send', () => {
     expect(c.sends).toHaveLength(1)
   })
 
+  it('does not repeat a send whose authorization was refused, when the cause is gone right after', async () => {
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    await w.receipts(THRESHOLD)
+    await w.run()
+    expect(c.submitted()).toBe(1)
+    c.pass(5_000)
+    const answers: unknown[] = []
+    await onNextRun((advance) => async (jobId, change) => {
+      await w.config({ paused: { nft: true } })
+      const job = await advance(jobId, change)
+      await w.config({ paused: {} })
+      answers.push([change.kind, job])
+      return job
+    })
+    await w.run()
+    expect(answers).toEqual([['authorize', null]])
+    expect(c.submitted()).toBe(1)
+    // The next run asks again, and sends the same envelope.
+    c.pass(5_000)
+    await w.run()
+    expect(c.submitted()).toBe(2)
+    expect(c.signatures()).toBe(1)
+  })
+
   it('goes back to the count under a higher threshold, and mints when the tips reach that', async () => {
     const w = await world()
     await w.article()
