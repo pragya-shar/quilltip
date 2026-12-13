@@ -2936,6 +2936,330 @@ test.describe('publishing', () => {
     ).toBeVisible()
   })
 
+  const GOAL = '1000000000'
+  const ownHolder = WRITER.publicKey()
+
+  type CollectibleSeed = {
+    title?: string
+    /** What `nftAutoMintStore.deskStatus` answers; null: nothing. */
+    progress?: { state: string; counted?: string; threshold?: string } | null
+    holder?: { address: string; name?: string }
+  }
+
+  /** The writer's published article, with its collectible where it is. */
+  async function putCollectible(
+    { title = 'The shelf', progress = null, holder }: CollectibleSeed,
+    id?: string
+  ) {
+    const response = await fetch(
+      `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          _id: id,
+          title,
+          authorId: 'u1',
+          authorUsername: 'kim',
+          slug: 'the-shelf',
+          published: true,
+          publishedAt: Date.now(),
+          content: { type: 'doc', content: [] },
+          mintProgress: {
+            state: holder ? 'MINTED' : 'NOT_MINTED',
+            ownerAddress: holder?.address ?? null,
+            nftId: collectibleId,
+          },
+          nftRecord: holder?.name
+            ? {
+                isMinted: true,
+                _id: collectibleId,
+                ownerInfo: {
+                  stellarAddress: holder.address,
+                  name: holder.name,
+                },
+              }
+            : null,
+          deskStatus: progress && {
+            counted: null,
+            coreTotal: null,
+            tabTotal: null,
+            threshold: null,
+            token: null,
+            heldReason: progress.state === 'held' ? 'sum_bound' : null,
+            tokenId: progress.state === 'created' ? 1 : null,
+            link: progress.state === 'created' ? '/api/nft/1' : null,
+            checkedAt: null,
+            ...progress,
+          },
+        }),
+      }
+    )
+    expect(response.ok).toBe(true)
+    return ((await response.json()) as { id: string }).id
+  }
+
+  const counting = (counted?: string) => ({
+    progress: { state: 'counting', counted, threshold: counted && GOAL },
+  })
+
+  /** The open sheet, and the collectible's row in it. */
+  async function openCollectible(page: Page, title = 'The shelf') {
+    await page.goto('/write')
+    await page.getByRole('button', { name: `Details for ${title}` }).click()
+    const details = page.getByRole('dialog', { name: 'Article details' })
+    const note = details
+      .locator('.qt-write-publish__row')
+      .filter({ hasText: 'Collectible' })
+      .locator('.qt-write-publish__note')
+      .filter({ visible: true })
+    return { details, note }
+  }
+
+  const sheetHeight = (details: Locator) =>
+    details
+      .locator('.qt-modal__panel')
+      .evaluate((panel) => panel.getBoundingClientRect().height)
+
+  /** The row's words, line by line. */
+  const collectibleStates: readonly [string, CollectibleSeed, string[]][] = [
+    ['null', {}, ['No collectible yet.']],
+    ['off', { progress: { state: 'off' } }, ['No collectible yet.']],
+    [
+      'counting without totals',
+      counting(),
+      ['No collectible yet.', 'It creates itself when tips reach its goal.'],
+    ],
+    [
+      'counting from zero',
+      counting('0'),
+      ['No collectible yet.', 'It creates itself when tips reach its goal.'],
+    ],
+    [
+      'counting under 1%',
+      counting('1'),
+      ['Less than 1% of the tips it needs', 'It creates itself at 100%.'],
+    ],
+    [
+      'counting',
+      counting('429999999'),
+      ['42% of the tips it needs', 'It creates itself at 100%.'],
+    ],
+    [
+      'one unit short',
+      counting('999999999'),
+      ['99% of the tips it needs', 'It creates itself at 100%.'],
+    ],
+    [
+      'at the threshold',
+      counting(GOAL),
+      ['100% of the tips it needs', 'It will be created soon.'],
+    ],
+    [
+      'creating',
+      { progress: { state: 'creating', counted: GOAL, threshold: GOAL } },
+      [
+        'It is being created on Stellar testnet.',
+        'There is nothing for you to do.',
+      ],
+    ],
+    [
+      'held',
+      { progress: { state: 'held', counted: '5', threshold: GOAL } },
+      [
+        'Waiting on a check by the Quilltip team.',
+        'Your tips are not affected.',
+      ],
+    ],
+    [
+      'created, yours',
+      { progress: { state: 'created' }, holder: { address: ownHolder } },
+      ['Held by you', 'on Stellar testnet'],
+    ],
+    [
+      'created, a named reader',
+      {
+        progress: { state: 'created' },
+        holder: { address: namedHolder, name: 'Ama Mensah' },
+      },
+      ['Held by Ama Mensah', 'on Stellar testnet'],
+    ],
+    [
+      'created, an address',
+      { progress: { state: 'created' }, holder: { address: unknownHolder } },
+      ['Held by CAAA…BSC4', 'on Stellar testnet'],
+    ],
+  ]
+
+  test('the collectible says where it is, and no state moves the sheet', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await page.setViewportSize({ width: 320, height: 568 })
+    const id = await putCollectible({})
+    const { details, note } = await openCollectible(page)
+    await expect(note.locator('p')).toHaveText(['No collectible yet.'])
+    const height = await sheetHeight(details)
+    for (const [state, seed, lines] of collectibleStates) {
+      await putCollectible(seed, id)
+      await expect(note.locator('p'), state).toHaveText(lines)
+      expect(await sheetHeight(details), state).toBeCloseTo(height, 1)
+    }
+    // Nothing to press but the sheet's own way out and the article.
+    await expect(details.getByRole('button')).toHaveCount(1)
+    await expect(details.getByRole('link')).toHaveText(['Read more'])
+    // No state makes the sheet scroll on the smallest phone.
+    const scrolls = await details
+      .locator('.qt-modal__body')
+      .evaluate((body) => body.scrollHeight > body.clientHeight)
+    expect(scrolls).toBe(false)
+  })
+
+  test('a change of the collectible’s state is said once, a change of the count is not', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    const id = await putCollectible(counting('0'))
+    const { details, note } = await openCollectible(page)
+    const live = details.getByRole('status', { name: 'Collectible' })
+    await expect(live).toHaveCount(1)
+    await expect(note.locator('p')).toHaveCount(2)
+    // Everything the live region says from here on, one entry per change.
+    const said = await live.evaluateHandle((region) => {
+      const heard: string[] = []
+      new MutationObserver(() =>
+        heard.push(
+          [...region.children].map((line) => line.textContent).join(' ')
+        )
+      ).observe(region, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+      })
+      return heard
+    })
+    const steps: [CollectibleSeed, string][] = [
+      [counting('10000000'), '1% of the tips it needs'],
+      [counting('420000000'), '42% of the tips it needs'],
+      [counting('430000000'), '43% of the tips it needs'],
+      [counting(GOAL), '100% of the tips it needs'],
+      [{ progress: { state: 'held' } }, 'Your tips are not affected.'],
+      [{ progress: { state: 'creating' } }, 'There is nothing for you to do.'],
+      [
+        { progress: { state: 'created' }, holder: { address: ownHolder } },
+        'Held by you',
+      ],
+    ]
+    for (const [seed, shown] of steps) {
+      await putCollectible(seed, id)
+      await expect(note.getByText(shown, { exact: true })).toBeVisible()
+    }
+    expect(await said.jsonValue()).toEqual([
+      'It creates itself at 100%.',
+      'It will be created soon.',
+      'Waiting on a check by the Quilltip team. Your tips are not affected.',
+      'It is being created on Stellar testnet. There is nothing for you to do.',
+      'Held by you on Stellar testnet',
+    ])
+    await expect(live).toHaveCount(1)
+  })
+
+  for (const [name, path] of [
+    ['refused', '/__fail?name=nftAutoMintStore:deskStatus&on=1'],
+    ['never answered', '/__delay?name=nftAutoMintStore:deskStatus&ms=600000'],
+  ] as const)
+    test(`collectible progress that is ${name} leaves the row without it`, async ({
+      context,
+      page,
+    }) => {
+      await signIn(context, 'u1')
+      await control(path)
+      const id = await putCollectible(counting('420000000'))
+      const asked = page.waitForRequest(
+        (request) =>
+          request.url().endsWith('/api/call') &&
+          request.postDataJSON().name === 'nftAutoMintStore:deskStatus'
+      )
+      const { details, note } = await openCollectible(page)
+      await asked
+      await expect(note.locator('p')).toHaveText(['No collectible yet.'])
+      // Long enough for a late answer or a second try to show.
+      await page.waitForTimeout(1500)
+      await expect(note.locator('p')).toHaveText(['No collectible yet.'])
+      await expect(details.getByRole('heading', { level: 3 })).toHaveText(
+        'The shelf'
+      )
+      await expect(
+        details.getByRole('link', { name: 'Read more' })
+      ).toBeVisible()
+      // The holder never depends on it.
+      await putCollectible({ holder: { address: ownHolder } }, id)
+      await expect(note.locator('p')).toHaveText([
+        'Held by you',
+        'on Stellar testnet',
+      ])
+    })
+
+  test('the collectible row holds long words at 320 px and at 200% text', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await page.setViewportSize({ width: 320, height: 568 })
+    const title = `${'Pneumonoultramicroscopicsilicovolcanoconiosis'.repeat(3)} and the shelf`
+    const huge = '170141183460469231731687303715884105727'
+    const seeds: [CollectibleSeed, string][] = [
+      [
+        {
+          progress: {
+            state: 'counting',
+            counted: huge.replace(/7$/, '6'),
+            threshold: huge,
+          },
+        },
+        '99% of the tips it needs',
+      ],
+      [{ progress: { state: 'held' } }, 'Your tips are not affected.'],
+      [
+        {
+          progress: { state: 'created' },
+          holder: {
+            address: namedHolder,
+            name: 'Wolfeschlegelstein'.repeat(6),
+          },
+        },
+        `Held by ${'Wolfeschlegelstein'.repeat(6)}`,
+      ],
+    ]
+    const id = await putCollectible({ title })
+    const { details, note } = await openCollectible(page, title)
+    await expect(note.locator('p')).toHaveText(['No collectible yet.'])
+    for (const size of ['100%', '200%']) {
+      await page.evaluate((fontSize) => {
+        document.documentElement.style.fontSize = fontSize
+      }, size)
+      for (const [seed, shown] of seeds) {
+        await putCollectible({ ...seed, title }, id)
+        await expect(note.getByText(shown, { exact: true })).toBeVisible()
+        // The title above it and every part of the rows.
+        const wide = await details.evaluate((dialog) =>
+          [
+            ...dialog.querySelectorAll(
+              '.qt-write-publish, .qt-write-details__title, .qt-write-publish__row, .qt-write-publish__row *'
+            ),
+          ]
+            .filter((part) => part.scrollWidth > part.clientWidth + 1)
+            .filter((part) => getComputedStyle(part).display !== 'inline')
+            .map((part) => part.className || part.tagName)
+        )
+        expect(wide, `${shown} at ${size}`).toEqual([])
+        const page320 = await horizontalOverflow(page)
+        expect(page320.scrollWidth).toBeLessThanOrEqual(page320.width)
+      }
+    }
+  })
+
   test('published from another tab meanwhile: said so, with the way to the article', async ({
     context,
     page,

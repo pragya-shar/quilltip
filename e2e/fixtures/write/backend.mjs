@@ -290,6 +290,7 @@ const queries = {
     const { writerNotes, arweaveStatus, ...rest } = a
     delete rest.mintProgress
     delete rest.nftRecord
+    delete rest.deskStatus
     const author = s.users.get(a.authorId)
     return {
       ...rest,
@@ -312,6 +313,12 @@ const queries = {
     return article?.published && article.mintProgress
       ? article.mintProgress
       : { state: 'NOT_REGISTERED', ownerAddress: null }
+  },
+  // The automatic collectible, as its author reads it: the article's seeded
+  // `deskStatus`, or null (also for anyone else).
+  'nftAutoMintStore:deskStatus': (s, user, { articleId }) => {
+    const article = s.articles.get(articleArg(articleId))
+    return article?.authorId === user ? (article.deskStatus ?? null) : null
   },
   'nfts:getNFTByArticle': (s, _user, { articleId }) =>
     s.articles.get(articleArg(articleId))?.nftRecord ?? null,
