@@ -256,11 +256,11 @@ const TESTNET_NET: DeployNetwork = {
   explorer: null,
 }
 /** The contract instance entry a Tab deployment leaves, running `hash`. */
-const instanceXdr = (hash: string) =>
+const instanceXdr = (hash: string, contractId = FIRST_TAB) =>
   xdr.LedgerEntryData.contractData(
     new xdr.ContractDataEntry({
       ext: xdr.ExtensionPoint.fromXDR(Buffer.alloc(4)),
-      contract: new Address(FIRST_TAB).toScAddress(),
+      contract: new Address(contractId).toScAddress(),
       key: xdr.ScVal.scvLedgerKeyContractInstance(),
       durability: (
         xdr.ContractDataDurability as unknown as {
@@ -275,6 +275,16 @@ const instanceXdr = (hash: string) =>
           storage: null,
         } as never)
       ),
+    } as never)
+  ).toXDR('base64')
+
+/** The code entry of the Wasm with this hash. The code itself is not read. */
+const codeXdr = (hash: string) =>
+  xdr.LedgerEntryData.contractCode(
+    new xdr.ContractCodeEntry({
+      ext: xdr.ExtensionPoint.fromXDR(Buffer.alloc(4)),
+      hash: Buffer.from(hash, 'hex'),
+      code: Buffer.alloc(1),
     } as never)
   ).toXDR('base64')
 
@@ -296,9 +306,11 @@ const network = {
   result: { passphrase: 'Test SDF Network ; September 2015' },
 }
 
-/** The three replies of a good read, with the code reply's fields replaced. */
+/** The replies of a good read, with any field of the two entries replaced. */
 const codeReply = (over: Record<string, unknown> = {}) => {
-  const { liveUntilLedgerSeq, latestLedger } = {
+  const { instance, code, liveUntilLedgerSeq, latestLedger } = {
+    instance: instanceXdr(LIVE),
+    code: codeXdr(LIVE),
     liveUntilLedgerSeq: LATEST + 3_000_000,
     latestLedger: LATEST,
     ...over,
@@ -306,13 +318,10 @@ const codeReply = (over: Record<string, unknown> = {}) => {
   return {
     getNetwork: [network],
     getLedgerEntries: [
+      { result: { latestLedger: LATEST, entries: [{ xdr: instance }] } },
       {
-        result: {
-          latestLedger: LATEST,
-          entries: [{ xdr: instanceXdr(LIVE) }],
-        },
+        result: { latestLedger, entries: [{ xdr: code, liveUntilLedgerSeq }] },
       },
-      { result: { latestLedger, entries: [{ xdr: '', liveUntilLedgerSeq }] } },
     ],
   }
 }
@@ -371,6 +380,68 @@ describe('the read of the live code', () => {
         /^Could not read the code of the XLM balance contract/
       )
     }
+  })
+})
+
+describe('the entries of the live code read', () => {
+  const other = 'the reply holds another entry, not the'
+  const cases: Array<[string, Record<string, unknown>, string]> = [
+    [
+      'the instance of another contract',
+      { instance: instanceXdr(LIVE, NEW_TAB) },
+      `${other} contract instance asked for`,
+    ],
+    [
+      'a code entry where the instance belongs',
+      { instance: codeXdr(LIVE) },
+      `${other} contract instance asked for`,
+    ],
+    [
+      'an instance that does not decode',
+      { instance: 'not-XDR' },
+      'the contract instance in the reply does not decode',
+    ],
+    [
+      'the code entry of other code',
+      { code: codeXdr(WASM) },
+      `${other} code entry asked for`,
+    ],
+    [
+      'an instance where the code entry belongs',
+      { code: instanceXdr(LIVE) },
+      `${other} code entry asked for`,
+    ],
+    [
+      'a code entry that does not decode',
+      { code: 'not-XDR' },
+      'the code entry in the reply does not decode',
+    ],
+    [
+      'a code entry with no data',
+      { code: undefined },
+      'the code entry in the reply does not decode',
+    ],
+  ]
+  it.each(cases)('refuses %s', async (_name, over, reason) => {
+    const { fetcher } = fakeRpc(codeReply(over))
+    const read = await readLiveTabCode(TESTNET_NET, FIRST_TAB, fetcher)
+    expect(read).toEqual({ ok: false, contractId: FIRST_TAB, error: reason })
+    expect(() => checkLiveTabCode(planOf(), read)).toThrow(
+      `Could not read the code of the XLM balance contract ${FIRST_TAB}: ${reason}. Nothing was deployed.`
+    )
+  })
+
+  it('refuses a good body under a failed HTTP status', async () => {
+    const good = fakeRpc(codeReply()).fetcher
+    const failing = (async (url: string, init: RequestInit) =>
+      new Response(await (await good(url, init)).text(), {
+        status: 503,
+      })) as typeof fetch
+    expect(await readLiveTabCode(TESTNET_NET, FIRST_TAB, failing)).toEqual({
+      ok: false,
+      contractId: FIRST_TAB,
+      error: 'getNetwork failed: HTTP 503',
+    })
   })
 })
 

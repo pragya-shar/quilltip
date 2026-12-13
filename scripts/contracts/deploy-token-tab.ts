@@ -181,10 +181,51 @@ function ledgerNumber(field: string, value: unknown): number {
 /** SDK 17 decodes an XDR union to `{ type, value }`. */
 type Union<T> = { type: string; value: T }
 
+/** The ledger key an entry belongs to, rebuilt from the entry itself. */
+function keyOfEntry(data: Union<unknown>): xdr.LedgerKey | null {
+  if (data.type === 'contractData') {
+    const { contract, key, durability } = data.value as xdr.ContractDataEntry
+    return xdr.LedgerKey.contractData(
+      new xdr.LedgerKeyContractData({ contract, key, durability } as never)
+    )
+  }
+  if (data.type === 'contractCode') {
+    const { hash } = data.value as xdr.ContractCodeEntry
+    return xdr.LedgerKey.contractCode(
+      new xdr.LedgerKeyContractCode({ hash } as never)
+    )
+  }
+  return null
+}
+
+/**
+ * Decodes an entry of a reply and refuses it unless it is the entry that was
+ * asked for: the server's answer is never taken as that entry on its word.
+ */
+function entryFor<T>(
+  key: xdr.LedgerKey,
+  entry: LedgerEntry,
+  what: string
+): Union<T> {
+  let data: Union<T>
+  try {
+    data = xdr.LedgerEntryData.fromXDR(
+      entry.xdr,
+      'base64'
+    ) as unknown as Union<T>
+  } catch {
+    throw new Error(`the ${what} in the reply does not decode`)
+  }
+  if (keyOfEntry(data)?.toXDR('base64') !== key.toXDR('base64'))
+    throw new Error(`the reply holds another entry, not the ${what} asked for`)
+  return data
+}
+
 /**
  * Reads, with no key and no signature, the code hash the contract's
- * instance runs and how long that code lives. Any failure is returned as a
- * failed read, which the check refuses.
+ * instance runs and how long that code lives. Both returned entries must be
+ * the ones asked for. Any failure is returned as a failed read, which the
+ * check refuses.
  */
 export async function readLiveTabCode(
   net: DeployNetwork,
@@ -202,38 +243,33 @@ export async function readLiveTabCode(
     if (!StrKey.isValidContract(contractId))
       throw new Error('not a contract address')
     await confirmNetwork(net, fetcher)
-    const instance = await read(
-      xdr.LedgerKey.contractData(
-        new xdr.LedgerKeyContractData({
-          contract: new Address(contractId).toScAddress(),
-          key: xdr.ScVal.scvLedgerKeyContractInstance(),
-          // SDK 17: enum members are values, not factories.
-          durability: xdr.ContractDataDurability.persistent,
-        } as never)
-      )
+    const instanceKey = xdr.LedgerKey.contractData(
+      new xdr.LedgerKeyContractData({
+        contract: new Address(contractId).toScAddress(),
+        key: xdr.ScVal.scvLedgerKeyContractInstance(),
+        // SDK 17: enum members are values, not factories.
+        durability: xdr.ContractDataDurability.persistent,
+      } as never)
     )
+    const instance = await read(instanceKey)
     const entry = instance.entries?.[0]
     if (!entry) throw new Error('no contract instance on the network')
-    const data = xdr.LedgerEntryData.fromXDR(
-      entry.xdr,
-      'base64'
-    ) as unknown as Union<{
+    const { val } = entryFor<{
       val: Union<{ executable: Union<{ toXDR(): Uint8Array }> }>
-    }>
-    const val = data.value?.val
-    if (data.type !== 'contractData' || val?.type !== 'scvContractInstance')
+    }>(instanceKey, entry, 'contract instance').value
+    if (val.type !== 'scvContractInstance')
       throw new Error('the entry is not a contract instance')
     const executable = val.value.executable
     if (executable.type !== 'contractExecutableWasm')
       throw new Error('the instance runs no Wasm code')
     const wasmHash = Buffer.from(executable.value.toXDR()).toString('hex')
-    const code = await read(
-      xdr.LedgerKey.contractCode(
-        new xdr.LedgerKeyContractCode({ hash: Buffer.from(wasmHash, 'hex') })
-      )
+    const codeKey = xdr.LedgerKey.contractCode(
+      new xdr.LedgerKeyContractCode({ hash: Buffer.from(wasmHash, 'hex') })
     )
+    const code = await read(codeKey)
     const codeEntry = code.entries?.[0]
     if (!codeEntry) throw new Error('no live code entry on the network')
+    entryFor(codeKey, codeEntry, 'code entry')
     return {
       ok: true,
       contractId,
