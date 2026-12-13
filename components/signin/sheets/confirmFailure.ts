@@ -39,13 +39,15 @@ export function confirmFailure(error: unknown, online = true): ConfirmFailure {
   if (code === 'NO_PASSWORD')
     return { field: null, message: CONFIRM_MESSAGES.noPassword }
   const text = error instanceof Error ? error.message.toLowerCase() : ''
+  // Any code proves the server answered: only a failure without one can be
+  // the connection's.
   if (
-    !online ||
-    (!code &&
-      (error instanceof TypeError ||
-        /failed to fetch|networkerror|network request failed|load failed|connection lost|websocket/.test(
-          text
-        )))
+    !code &&
+    (!online ||
+      error instanceof TypeError ||
+      /failed to fetch|networkerror|network request failed|load failed|connection lost|websocket/.test(
+        text
+      ))
   )
     return { field: null, message: CONFIRM_MESSAGES.network }
   return { field: null, message: CONFIRM_MESSAGES.generic }

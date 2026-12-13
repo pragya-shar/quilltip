@@ -600,6 +600,46 @@ describe('errors are plain and specific', () => {
     })
   })
 
+  it('a code decides, whatever the browser says of its connection: the server answered', () => {
+    const codes = [
+      'INVALID_CREDENTIALS',
+      'TOO_MANY_ATTEMPTS',
+      'EMAIL_IN_USE',
+      'SIGN_UP_RATE_LIMITED',
+      'INVALID_PASSWORD',
+      'INVALID_EMAIL',
+      'SOMETHING_ELSE',
+    ]
+    for (const mode of ['sign-in', 'create'] as const)
+      for (const code of codes)
+        for (const error of [
+          { data: code },
+          Object.assign(new TypeError('Failed to fetch'), { data: code }),
+        ]) {
+          const offline = authFailure(error, mode, false)
+          expect(offline, `${mode} ${code}`).toEqual(
+            authFailure({ data: code }, mode, true)
+          )
+          expect(offline.message, `${mode} ${code}`).not.toBe(
+            mode === 'create'
+              ? AUTH_MESSAGES.networkCreate
+              : AUTH_MESSAGES.network
+          )
+        }
+    expect(
+      authFailure({ data: 'INVALID_CREDENTIALS' }, 'sign-in', false)
+    ).toEqual({ field: 'password', message: AUTH_MESSAGES.wrongPassword })
+    expect(authFailure({ data: 'EMAIL_IN_USE' }, 'create', false)).toEqual({
+      field: 'email',
+      message: AUTH_MESSAGES.emailInUse,
+      code: 'email-in-use',
+    })
+    // With no code, an offline browser still gets the connection sentence.
+    expect(authFailure(new Error('x'), 'create', false).message).toBe(
+      AUTH_MESSAGES.networkCreate
+    )
+  })
+
   it('reads the code, never the text: a production deployment hides plain error text', () => {
     // What a production deployment sends for a plain error.
     const hidden = new Error(
