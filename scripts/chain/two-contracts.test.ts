@@ -963,7 +963,7 @@ describe('reconciliation', () => {
     expect(await count()).toEqual({
       tabContract: 1,
       otherContract: 1,
-      truncated: false,
+      truncated: 0,
     })
     await t.run(async (ctx) => {
       await ctx.db.insert('tabAccounts', {
@@ -975,7 +975,7 @@ describe('reconciliation', () => {
     expect(await count()).toEqual({
       tabContract: 1,
       otherContract: 0,
-      truncated: false,
+      truncated: 0,
     })
     await t.run(async (ctx) => {
       for (let i = 0; i < CONTRACT_COUNT_SCAN; i++)
@@ -984,7 +984,7 @@ describe('reconciliation', () => {
     expect(await count()).toEqual({
       tabContract: 1,
       otherContract: CONTRACT_COUNT_SCAN - 1,
-      truncated: true,
+      truncated: 1,
     })
   })
 

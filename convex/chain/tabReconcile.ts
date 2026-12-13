@@ -2014,10 +2014,9 @@ export const CONTRACT_COUNT_SCAN = 2000
 /**
  * How many accounts of the current network and chain epoch are in
  * `TAB_CONTRACT_ID` and how many are in another contract (internal,
- * read-only). Counts only: no address and no row leaves it. `truncated`
- * says that more accounts exist than it read.
- *
- *   bunx convex run chain/tabReconcile:countAccountContracts '{}'
+ * read-only). Numbers only: no address and no row leaves it. `truncated` is
+ * 1 when more accounts exist than it read, else 0; it is a number because
+ * `scripts/live-read.ts` shows numbers and withholds everything else.
  */
 export const countAccountContracts = internalQuery({
   args: {},
@@ -2036,7 +2035,7 @@ export const countAccountContracts = internalQuery({
     return {
       tabContract,
       otherContract: read.length - tabContract,
-      truncated: rows.length > CONTRACT_COUNT_SCAN,
+      truncated: rows.length > CONTRACT_COUNT_SCAN ? 1 : 0,
     }
   },
 })

@@ -197,6 +197,7 @@ the dashboard for the daily reconciliation dry run.
 | `auth:planEmailKeys`                          | exactly `{"paginationOpts":{"numItems":1-200,"cursor":…}}` | [Email lookup key step](#email-lookup-key-step) (its output is private) |
 | `userFieldLimits:countUserFieldsOverLimit`    | none                                                       | Restore source-field counts before pausing                              |
 | `userFieldLimits:countUserCopiesOverLimit`    | none                                                       | Restore copied-field counts before pausing                              |
+| `chain/tabReconcile:countAccountContracts`    | none                                                       | Before a change of the balance contracts                                |
 
 `unpublishedRows:countUnpublishedArticleRows` reports `rows` and `notPublished`
 for all highlights, public highlights that have not been removed, all
@@ -204,6 +205,12 @@ collectibles, v1 collectibles with a recorded owner, and all article tips.
 `notPublished` includes rows whose article is missing. The audit returns only
 counts and stops if a page could not be read in full. A nonzero count shows
 how many rows refer to unavailable articles.
+
+`chain/tabReconcile:countAccountContracts` counts the Tab accounts of the
+current chain epoch: `tabContract` in `TAB_CONTRACT_ID`, `otherContract` in
+any other contract. It reads at most 2,000 accounts; `truncated` is 1 when
+there are more, and the two counts are then not complete. It needs no private
+output destination.
 
 Run the field audits before pausing, once the source backend has both
 actions and the revised copy-audit handler that counts verified email on
