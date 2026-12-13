@@ -999,6 +999,26 @@ describe('one mint for one article', () => {
     expect(await w.job()).toMatchObject({ attempts: 1 })
   })
 
+  it('stores and sends nothing while another run holds the lease', async () => {
+    const w = await world()
+    await w.article()
+    const c = chain(w)
+    await w.receipts(THRESHOLD)
+    c.state.onSimulate = async () => {
+      c.pass(past(MINTER_LEASE_TTL_MS))
+      const begun = await w.t.mutation(internal.nftAutoMintStore.begin, {
+        holder: 'another run',
+        source: MINTER.publicKey(),
+      })
+      expect(begun).toBe('acquired')
+    }
+    await w.run()
+    expect(c.sends).toEqual([])
+    expect(await w.job()).toMatchObject({ state: 'queued', attempts: 0 })
+    // It did not release the other run's lease either.
+    expect(await w.run()).toEqual({ status: 'skipped', reason: 'busy' })
+  })
+
   it('opens one envelope at a time for the minter key', async () => {
     const w = await world()
     await w.article()
