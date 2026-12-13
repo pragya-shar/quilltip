@@ -37,6 +37,18 @@ class AccountError extends Error {
   }
 }
 
+/** Holds every call of one function, or lets the held ones go on. */
+export function hold(s, name, on) {
+  if (!on) {
+    s.holds.get(name)?.release()
+    s.holds.delete(name)
+  } else if (!s.holds.has(name)) {
+    let release
+    const released = new Promise((resolve) => (release = resolve))
+    s.holds.set(name, { released, release })
+  }
+}
+
 function makeState() {
   return {
     clock: 0,
@@ -81,6 +93,8 @@ function makeState() {
     /** `${author}:${clientId}` to the draft a create made. */
     clientIds: new Map(),
     delays: new Map(),
+    /** By function name: the calls waiting for `/__hold?on=0`. */
+    holds: new Map(),
     fails: new Map(),
     refusals: new Map(),
     calls: [],
@@ -722,6 +736,7 @@ export async function call(kind, run, user, name, args, origin) {
   if (kind !== 'query') s.calls.push({ name, args, at: Date.now() })
   const delay = s.delays.get(name) ?? s.delays.get('*') ?? 0
   if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
+  await s.holds.get(name)?.released
   // A refusal by code, as the account gives it (`/__refuse`).
   const refusal = s.refusals.get(name)
   if (refusal) {

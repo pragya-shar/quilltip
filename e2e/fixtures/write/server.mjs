@@ -7,6 +7,7 @@
 //
 // Controls (per run, `?run=` or the cookie):
 //   /__delay?name=write:saveDraft&ms=5000      delay one function ('*': all)
+//   /__hold?name=write:saveDraft&on=1          one function answers only after on=0
 //   /__fail?name=write:saveDraft&on=1          fail one function ('*': all mutations)
 //   /__state                                  the run's drafts and calls
 //   /__seed (POST JSON article)               add an article to the run
@@ -21,7 +22,7 @@
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { buildIconSprite } from '../../../system/iconSprite.ts'
-import { call, markSent, newId, reset, stateOf } from './backend.mjs'
+import { call, hold, markSent, newId, reset, stateOf } from './backend.mjs'
 
 const PORT = Number(process.env.WRITE_FIXTURE_PORT ?? 4300)
 const ORIGIN = `http://127.0.0.1:${PORT}`
@@ -208,6 +209,14 @@ Bun.serve({
       const part = url.searchParams.get('part')
       if (code) s.refusals.set(name, part ? { code, part } : code)
       else s.refusals.delete(name)
+      return json({ ok: true })
+    }
+    if (url.pathname === '/__hold') {
+      hold(
+        s,
+        url.searchParams.get('name') ?? '',
+        url.searchParams.get('on') === '1'
+      )
       return json({ ok: true })
     }
     if (url.pathname === '/__fail') {
