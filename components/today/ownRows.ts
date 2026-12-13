@@ -52,3 +52,20 @@ export function chooseOwn(
   }
   return unknown ? undefined : null
 }
+
+/** A row that showed, and the person it was for (the payments store's pair). */
+export type Kept<T> = { owner: string | null; row: T }
+
+/**
+ * The tips row stays for the whole visit once it showed, also after Balance
+ * showed the tips: taking it away would move the page the person is on. It
+ * is gone at the next load of Today. Only for the person it was for.
+ */
+export function keptForVisit<T>(
+  live: T | null | undefined,
+  kept: Kept<T> | null,
+  owner: string | null
+): T | null | undefined {
+  if (live) return live
+  return owner && kept?.owner === owner ? kept.row : live
+}

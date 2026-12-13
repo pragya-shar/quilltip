@@ -5,7 +5,13 @@ import { useEffect, useLayoutEffect, useState } from 'react'
 import { Icon } from '@/system/components/Icon'
 import { PendingIcon } from '@/system/icons'
 import { OwnRow } from './OwnRow'
-import { chooseOwn, OWN_WAIT_MS, type OwnKind } from './ownRows'
+import {
+  chooseOwn,
+  keptForVisit,
+  OWN_WAIT_MS,
+  type Kept,
+  type OwnKind,
+} from './ownRows'
 import { readPlaces } from './readingPlace'
 import { currentPlace } from './resume'
 import {
@@ -18,6 +24,7 @@ import {
   type Reserved,
 } from './rowsMemory'
 import { useTodayRows } from './rowsSource'
+import type { TipsSummary } from './tipsNotice'
 
 // useLayoutEffect warns during the server render; the effect only matters in
 // the browser, before paint.
@@ -78,9 +85,18 @@ export function ResumeRows() {
     return () => clearTimeout(timer)
   }, [signedIn])
 
+  const [kept, setKept] = useState<Kept<TipsSummary> | null>(null)
+  const tipsRow = keptForVisit(tips, kept, reading.owner)
   const [shown, setShown] = useState<OwnKind | null>()
-  const own = chooseOwn({ tips, latest, draft }, shown, waited)
+  const own = chooseOwn({ tips: tipsRow, latest, draft }, shown, waited)
   if (own !== shown) setShown(own)
+  if (
+    own === 'tips' &&
+    reserved?.own &&
+    tips &&
+    (kept?.owner !== reading.owner || kept.row.title !== tips.title)
+  )
+    setKept({ owner: reading.owner, row: tips })
 
   // Give back the space of a reserved row that has nothing to show.
   useEffect(() => {
@@ -92,8 +108,8 @@ export function ResumeRows() {
       reserve(document.documentElement, 'own', false)
   }, [reserved, own])
 
-  // Remember each answer for the next visit; one not here yet keeps what
-  // was remembered.
+  // Remember each answer for the next visit (the answer, not a row kept for
+  // this one); one not here yet keeps what was remembered.
   const latestId = latest && latest.articleId
   const hasDraft = draft && true
   const hasTips = tips && true
@@ -126,8 +142,6 @@ export function ResumeRows() {
       // A group, not a landmark: a place has one navigation, "Main".
       role={any ? 'group' : undefined}
       aria-label={any ? 'For you' : undefined}
-      // Balance closes onto the row that took the tips row's place.
-      data-focus-slot=""
     >
       <div className="qt-today__slot" data-slot="place">
         {showPlace && place ? (
@@ -147,7 +161,7 @@ export function ResumeRows() {
       </div>
       <div className="qt-today__slot" data-slot="own">
         {showOwn && own ? (
-          <OwnRow kind={own} tips={tips} latest={latest} draft={draft} />
+          <OwnRow kind={own} tips={tipsRow} latest={latest} draft={draft} />
         ) : null}
       </div>
     </div>

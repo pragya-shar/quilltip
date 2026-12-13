@@ -1,7 +1,11 @@
 import { describe, expect, test } from 'vitest'
 import { skipListHere } from '../../components/today/finished'
 import { latestToShow } from '../../components/today/latestRow'
-import { chooseOwn, ownAnswer } from '../../components/today/ownRows'
+import {
+  chooseOwn,
+  keptForVisit,
+  ownAnswer,
+} from '../../components/today/ownRows'
 import { paymentsStore, type PaymentsState } from '../../lib/payments/store'
 
 const PAIR = 'user1|session1'
@@ -61,15 +65,6 @@ describe('which row fills the one space', () => {
     ).toBeUndefined()
   })
 
-  test('once Balance showed the tips, the next row takes the space', () => {
-    expect(
-      chooseOwn({ tips: null, latest: null, draft: row }, 'tips', true)
-    ).toBe('draft')
-    expect(
-      chooseOwn({ tips: null, latest: null, draft: null }, 'tips', true)
-    ).toBeNull()
-  })
-
   test('it waits for an answer that would come first, and not for ever', () => {
     const rows = { tips: null, latest: undefined, draft: row }
     expect(chooseOwn(rows, undefined, false)).toBeUndefined()
@@ -87,6 +82,30 @@ describe('which row fills the one space', () => {
     expect(
       chooseOwn({ tips: null, latest: row, draft: null }, 'draft', true)
     ).toBe('latest')
+  })
+})
+
+describe('the tips row stays for the visit', () => {
+  const kept = { owner: PAIR, row: 'A field of rye' }
+
+  test('after Balance showed the tips, or while the answer is read again', () => {
+    expect(keptForVisit(null, kept, PAIR)).toBe('A field of rye')
+    expect(keptForVisit(undefined, kept, PAIR)).toBe('A field of rye')
+  })
+
+  test('a newer tip takes its words', () => {
+    expect(keptForVisit('The long road', kept, PAIR)).toBe('The long road')
+  })
+
+  test('never for another person, or for no one', () => {
+    expect(keptForVisit(null, kept, 'user2|session2')).toBeNull()
+    expect(keptForVisit(undefined, kept, 'user2|session2')).toBeUndefined()
+    expect(keptForVisit(null, kept, null)).toBeNull()
+    expect(keptForVisit(null, { owner: null, row: 'x' }, null)).toBeNull()
+  })
+
+  test('nothing showed: nothing stays', () => {
+    expect(keptForVisit(null, null, PAIR)).toBeNull()
   })
 })
 

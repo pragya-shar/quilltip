@@ -1042,34 +1042,71 @@ test.describe('tips the writer has not seen', () => {
     await expect(page.locator('.qt-today__row')).toHaveCount(2)
   })
 
-  test('a press opens Balance; once it showed the tips, the row is over', async ({
+  /** Balance shows the tips: what the payments engine then leaves in this
+   * browser (scripts/today/writer-tips-seen.test.ts). */
+  const balanceShowsTips = (page: Page) =>
+    page.evaluate((at) => {
+      localStorage.setItem(
+        'quilltip:tips-seen:v1',
+        JSON.stringify({ account: 'reader1', at })
+      )
+      const rows = JSON.parse(
+        localStorage.getItem('quilltip:today-rows:v1') ?? '{}'
+      ) as object
+      localStorage.setItem(
+        'quilltip:today-rows:v1',
+        JSON.stringify({ ...rows, tips: false })
+      )
+      window.dispatchEvent(new StorageEvent('storage'))
+    }, TIPS_AT)
+
+  for (const width of [390, 1280])
+    test(`a press opens Balance; the row stays for this visit at ${width}, and is gone at the next load`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 844 })
+      await seed(page, { token: true, memory })
+      await watchShifts(page)
+      await page.goto('/?auth=signed-in&tips=one')
+      await hydrated(page)
+      await tips(page).focus()
+      await page.keyboard.press('Enter')
+      const close = page.getByRole('button', { name: 'Close' })
+      await expect(close).toBeVisible()
+      expect(new URL(page.url()).pathname).toBe('/')
+      await balanceShowsTips(page)
+      await page.waitForTimeout(300)
+      const row = page.locator('.qt-today__row[data-row="tips"]')
+      await expect(row).toBeVisible()
+      await still(page)
+      await close.click()
+      await expect(close).toBeHidden()
+      // Focus comes back to the row that opened it.
+      await expect(tips(page)).toBeFocused()
+      await still(page)
+
+      await page.reload()
+      await ownSpaceFree(page)
+      await hydrated(page)
+      await page.waitForTimeout(600)
+      await expect(row).toHaveCount(0)
+      await still(page)
+    })
+
+  test('at the next load the draft has the place the tips row had', async ({
     page,
   }) => {
     await seed(page, { token: true, memory })
     await page.goto('/?auth=signed-in&tips=one&draft=some')
     await hydrated(page)
-    await tips(page).focus()
-    await page.keyboard.press('Enter')
-    const balance = page.getByRole('dialog')
-    await expect(balance).toBeVisible()
-    expect(new URL(page.url()).pathname).toBe('/')
-    // As the payments engine leaves it when the list has loaded
-    // (scripts/today/writer-tips-seen.test.ts).
-    await page.evaluate((at) => {
-      localStorage.setItem(
-        'quilltip:tips-seen:v1',
-        JSON.stringify({ account: 'reader1', at })
-      )
-      window.dispatchEvent(new StorageEvent('storage'))
-    }, TIPS_AT)
-    await expect(
-      page.locator('.qt-today__row-label', { hasText: 'Your draft' })
-    ).toHaveCount(1)
-    await balance.getByRole('button', { name: 'Close' }).click()
-    await expect(balance).toHaveCount(0)
+    await expect(tips(page)).toBeVisible()
+    await balanceShowsTips(page)
+    await page.waitForTimeout(300)
+    await expect(tips(page)).toBeVisible()
+    await expect(draft(page)).toHaveCount(0)
+    await page.reload()
+    await expect(draft(page)).toBeVisible()
     await expect(tips(page)).toHaveCount(0)
-    // Focus comes back to the row now in its place.
-    await expect(draft(page)).toBeFocused()
   })
 
   test('tips seen in Balance show no row and hold no space', async ({
@@ -1079,14 +1116,7 @@ test.describe('tips the writer has not seen', () => {
     await watchShifts(page)
     await page.goto('/?auth=signed-in&tips=many&delay=200')
     await expect(tips(page)).toBeVisible()
-    // As Balance leaves this browser (scripts/today/writer-tips-seen.test.ts).
-    await page.evaluate((at) => {
-      localStorage.setItem(
-        'quilltip:tips-seen:v1',
-        JSON.stringify({ account: 'reader1', at })
-      )
-      localStorage.removeItem('quilltip:today-rows:v1')
-    }, TIPS_AT)
+    await balanceShowsTips(page)
     await page.reload()
     await ownSpaceFree(page)
     await hydrated(page)

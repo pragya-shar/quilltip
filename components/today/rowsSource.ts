@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { api } from '@/lib/convex/api'
 import { useQueryState, type QueryState } from '@/lib/convex/useQueryState'
-import { paymentsStore } from '@/lib/payments/store'
+import { figuresShown, paymentsStore } from '@/lib/payments/store'
 import { draftToShow, type DraftSummary } from './draftRow'
 import { skipListHere } from './finished'
 import { latestToShow, type LatestSummary } from './latestRow'
@@ -18,6 +18,8 @@ import { readPlaces, type ReadingPlace } from './readingPlace'
  */
 export type TodayRowsReading = {
   auth: 'loading' | 'signed-out' | 'signed-in'
+  /** Whose answers these are; null while that is not settled. */
+  owner: string | null
   /** Every stored place (Your place, and the finished skip list). */
   places: ReadingPlace[] | undefined
   tips: TipsSummary | null | undefined
@@ -86,6 +88,7 @@ export function useTodayRows(): TodayRowsReading {
   const places = useStoredPlaces()
   return {
     auth,
+    owner: signedIn && figuresShown(session) ? session.owner : null,
     places,
     tips: ownAnswer(session, tipsToShow(answerOf(pending), seenAt)),
     latest: ownAnswer(session, latestToShow(answerOf(latest))),
