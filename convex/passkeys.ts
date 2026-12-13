@@ -1258,17 +1258,18 @@ export const addProof = internalQuery({
   args: { userId: v.id('users'), sessionId: v.id('authSessions') },
   handler: async (ctx, args) => {
     const sessionFresh = await isSessionFresh(ctx, args.userId, args.sessionId)
-    const walletAllows = await walletAllowsAdd(
-      ctx,
-      args.userId,
-      await ctx.db.get(args.userId)
-    )
     const password = await ctx.db
       .query('authAccounts')
       .withIndex('userIdAndProvider', (q) =>
         q.eq('userId', args.userId).eq('provider', PASSWORD_PROVIDER)
       )
       .first()
+    // Only when the two refusals before it pass: SIGN_IN_AGAIN and
+    // PASSKEY_PROOF_NEEDED keep their place whatever the wallet read does.
+    const walletAllows =
+      sessionFresh && password
+        ? await walletAllowsAdd(ctx, args.userId, await ctx.db.get(args.userId))
+        : false
     return {
       sessionFresh,
       walletAllows,

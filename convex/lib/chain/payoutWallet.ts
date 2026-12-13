@@ -8,24 +8,31 @@
 import { StrKey } from '@stellar/stellar-sdk'
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { QueryCtx } from '../../_generated/server'
-import { assertBackendTestnet } from '../networkGuard'
+import { assertBackendTestnet, NETWORK_GUARD_OPT_IN_ENV } from '../networkGuard'
 import { STELLAR_NETWORK_DEFAULTS } from '../stellarNetwork'
 import { isStellarAddressVerified } from '../walletVerification'
 
 type EnvLike = Record<string, string | undefined>
 
 /** The backend's network and passphrase: no other setting is read. */
-export type WalletNetwork = { network: 'TESTNET'; passphrase: string }
+type WalletNetwork = { network: 'TESTNET'; passphrase: string }
 
 /**
  * The network identity alone, after the network guard, as `readChainEnv`
- * gives it, without reading or checking the payment settings (contract ids,
- * RPC): a malformed one of those is the payment code's to refuse, where it
- * reads them.
+ * gives it. The guard sees only the network name, the passphrase, and what
+ * its LOCAL refusal reads; never the endpoints (Horizon, RPC) or the
+ * contract ids. A malformed one of those is the payment code's to refuse,
+ * where the base reads them.
  */
 export function walletNetwork(env: EnvLike = process.env): WalletNetwork {
+  const identity: EnvLike = {
+    STELLAR_NETWORK: env.STELLAR_NETWORK,
+    NETWORK_PASSPHRASE: env.NETWORK_PASSPHRASE,
+    [NETWORK_GUARD_OPT_IN_ENV]: env[NETWORK_GUARD_OPT_IN_ENV],
+    CONVEX_CLOUD_URL: env.CONVEX_CLOUD_URL,
+  }
   return {
-    network: assertBackendTestnet(env),
+    network: assertBackendTestnet(identity),
     passphrase:
       env.NETWORK_PASSPHRASE?.trim() ||
       STELLAR_NETWORK_DEFAULTS.TESTNET.passphrase,
@@ -41,13 +48,9 @@ export function walletNetwork(env: EnvLike = process.env): WalletNetwork {
  * - `not_classic`: proven, but not a classic G address.
  * - `not_unique`: proven, but this user is not its one verified holder.
  */
-export type PayoutWalletCause =
-  | 'missing'
-  | 'unverified'
-  | 'not_classic'
-  | 'not_unique'
+type PayoutWalletCause = 'missing' | 'unverified' | 'not_classic' | 'not_unique'
 
-export type PayoutWallet =
+type PayoutWallet =
   | { ok: true; address: string }
   | { ok: false; cause: PayoutWalletCause }
 
