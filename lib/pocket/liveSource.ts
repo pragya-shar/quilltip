@@ -5,6 +5,7 @@ import { useActivity } from '@/hooks/payments/useActivity'
 import { useBalance } from '@/hooks/payments/useBalance'
 import { useEarnings } from '@/hooks/payments/useEarnings'
 import { useSupporterNumber } from '@/hooks/payments/useSupporterNumber'
+import { useSayThanks, useThanks } from '@/hooks/payments/useThanks'
 import { usePasskeyAccount } from '@/hooks/profile/usePasskeyAccount'
 import { formatMoney, formatTokenAmount } from '@/lib/payments/money'
 import type { PocketSource } from './source'
@@ -28,4 +29,6 @@ export const liveSource: PocketSource = {
   useAddMoney: () => null,
   usePasskeyAccount,
   useSupporterNumber,
+  useThanks,
+  useSayThanks,
 }

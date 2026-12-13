@@ -30,6 +30,10 @@ export function useQuery(ref: Ref, args?: Record<string, unknown> | 'skip') {
   return cache.get(key)
 }
 
+/** The balance's thanks for tips read this way: none is answered here. */
+const NO_ANSWERS: Record<string, undefined> = {}
+export const useQueries = () => NO_ANSWERS
+
 export function useMutation(ref: Ref) {
   const name = getFunctionName(ref)
   return useCallback(

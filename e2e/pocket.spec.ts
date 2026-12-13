@@ -1421,6 +1421,226 @@ test.describe('receipts and money sheets', () => {
   })
 })
 
+test.describe('thanks', () => {
+  const row = (page: Page, role: 'reader' | 'writer', n: number) =>
+    page.locator(`[data-role="${role}"] > li`).nth(n - 1)
+  const said = (page: Page) =>
+    page.evaluate(
+      () => (window as unknown as { thanksSaid: string[] }).thanksSaid
+    )
+  const heights = (page: Page, role: 'reader' | 'writer') =>
+    page
+      .locator(`[data-role="${role}"] > li`)
+      .evaluateAll((rows) => rows.map((r) => r.getBoundingClientRect().height))
+
+  test('one tap says thanks for a tip; it stays, once, and moves nothing', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready&role=writer')
+    const first = row(page, 'writer', 1)
+    const say = first.getByRole('button', { name: /^Say thanks/ })
+    await expect(say).toHaveAccessibleName('Say thanks for the tip of 10 cents')
+    const box = (await say.boundingBox())!
+    expect(box.width).toBeGreaterThanOrEqual(44)
+    expect(box.height).toBeGreaterThanOrEqual(44)
+    const before = await heights(page, 'writer')
+    await say.scrollIntoViewIfNeeded()
+    await say.focus()
+    // Two presses: one thanks. (By touch at the place itself, since the
+    // button is unavailable after the first; else by key.)
+    if (hasTouch()) {
+      const at = (await say.boundingBox())!
+      const x = at.x + at.width / 2
+      const y = at.y + at.height / 2
+      await page.touchscreen.tap(x, y)
+      await page.touchscreen.tap(x, y)
+    } else {
+      await page.keyboard.press('Enter')
+      await page.keyboard.press('Enter')
+    }
+    const thanked = first.getByRole('button', {
+      name: 'Thanked for the tip of 10 cents',
+    })
+    await expect(thanked).toHaveText('Thanked')
+    await expect(thanked).toHaveAttribute('aria-disabled', 'true')
+    // (Safari takes focus off a button that is touched, so by key only.)
+    if (!hasTouch()) await expect(thanked).toBeFocused()
+    await expect(first.locator('[aria-live="polite"]')).toHaveText('Thanked')
+    await expect.poll(() => said(page)).toEqual(['writer-1'])
+    expect(await heights(page, 'writer')).toEqual(before)
+    // The tap did not open the row's receipt, and no other tip is thanked.
+    await expect(page.getByRole('dialog', { name: 'Receipt' })).toHaveCount(0)
+    await expect(
+      row(page, 'writer', 2).getByRole('button', { name: /^Say thanks/ })
+    ).toBeVisible()
+    await settled(page)
+    expect(await auditTextContrast(page)).toEqual([])
+    // The same tip's receipt says it too.
+    await press(first.getByRole('button', { name: /^A reader/ }))
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt.getByText('Thanked', { exact: true })).toBeVisible()
+    await expect(receipt.getByRole('button', { name: /thank/i })).toHaveCount(0)
+  })
+
+  test('the receipt of a tip received says thanks too', async ({ page }) => {
+    await page.goto('/pocket?scenario=ready&role=writer')
+    await press(
+      row(page, 'writer', 2).getByRole('button', { name: /^A reader/ })
+    )
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await settled(page)
+    await press(receipt.getByRole('button', { name: /^Say thanks/ }))
+    await expect(receipt.getByRole('button', { name: /^Thanked/ })).toHaveText(
+      'Thanked'
+    )
+    await expect.poll(() => said(page)).toEqual(['writer-2'])
+    await page.keyboard.press('Escape')
+    await expect(receipt).toBeHidden()
+    await expect(
+      row(page, 'writer', 2).getByText('Thanked', { exact: true })
+    ).toBeVisible()
+    await expect(
+      row(page, 'writer', 1).getByRole('button', { name: /^Say thanks/ })
+    ).toBeVisible()
+  })
+
+  for (const [mode, words] of [
+    ['fail', 'Your thanks did not go. Try again.'],
+    [
+      'THANKS_NOT_COUNTED',
+      'This tip did not go through, so it cannot be thanked.',
+    ],
+    [
+      'THANKS_NOT_CURRENT',
+      'This tip is from an earlier test period and cannot be thanked.',
+    ],
+  ] as const) {
+    test(`a thanks that is refused goes back and says so (${mode})`, async ({
+      page,
+    }) => {
+      await page.goto(`/pocket?scenario=ready&role=writer&thanks=${mode}`)
+      const first = row(page, 'writer', 1)
+      const say = first.getByRole('button', { name: /^Say thanks/ })
+      await press(say)
+      await expect(page.getByText(words, { exact: true })).toBeVisible()
+      await expect(say).toHaveText('Say thanks')
+      await expect(say).not.toHaveAttribute('aria-disabled', 'true')
+      await expect(first.getByText('Thanked')).toHaveCount(0)
+    })
+  }
+
+  test('offline, a thanks is not sent and says so', async ({
+    page,
+    context,
+  }) => {
+    await page.goto('/pocket?scenario=ready&role=writer')
+    const say = row(page, 'writer', 1).getByRole('button', {
+      name: /^Say thanks/,
+    })
+    await expect(say).toBeVisible()
+    await context.setOffline(true)
+    await press(say)
+    await expect(
+      page.getByText('Your thanks did not go. Try again.', { exact: true })
+    ).toBeVisible()
+    await expect(say).toBeVisible()
+    expect(await said(page)).toEqual([])
+    await context.setOffline(false)
+  })
+
+  test('the tap reads Thanked at once, before the server answers', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready&role=writer&thanks=slow')
+    const first = row(page, 'writer', 1)
+    await press(first.getByRole('button', { name: /^Say thanks/ }))
+    await expect(first.getByRole('button', { name: /^Thanked/ })).toBeVisible()
+    expect(await said(page)).toEqual(['writer-1'])
+    await page.evaluate(() =>
+      (window as unknown as { answerThanks: () => void }).answerThanks()
+    )
+    await expect(first.getByRole('button', { name: /^Thanked/ })).toBeVisible()
+  })
+
+  test('a tip that does not count offers no thanks; one paid in part does', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=failed&role=writer')
+    await expect(row(page, 'writer', 2)).toBeVisible()
+    await expect(page.getByText(/thank/i)).toHaveCount(0)
+    await press(
+      row(page, 'writer', 1).getByRole('button', { name: /^A reader/ })
+    )
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt).toContainText('This tip did not complete')
+    await expect(receipt.getByText(/thank/i)).toHaveCount(0)
+    await page.goto('/pocket?scenario=partly-paid&role=writer')
+    await expect(page.getByRole('button', { name: /^Say thanks/ })).toHaveCount(
+      2
+    )
+  })
+
+  test('the reader’s tips and their receipt say who thanked them', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready&thanks=said&supporter=12')
+    await expect(row(page, 'reader', 1)).toContainText('Wen thanked you')
+    // Nothing for the reader to press, and the writer still sees "A reader".
+    await expect(page.getByRole('button', { name: /thank/i })).toHaveCount(0)
+    const received = row(page, 'writer', 1)
+    await expect(received.getByText('Thanked', { exact: true })).toBeVisible()
+    await expect(received).toContainText('A reader')
+    await expect(received).not.toContainText('Wen')
+    await press(row(page, 'reader', 1).getByRole('button', { name: /^Wen/ }))
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt.getByText('Wen thanked you.')).toBeVisible()
+    await expect(
+      receipt.getByText('You’re supporter 12 of this article.')
+    ).toBeVisible()
+  })
+
+  for (const [thanker, words] of [
+    ['Wolfgangalexandrovic Reyes', 'Wolfgangalexandrovic thanked you'],
+    ['Wolfgangalexandrovichius Reyes', 'The writer thanked you'],
+    ['', 'The writer thanked you'],
+  ] as const) {
+    test(`a thanks fits a 320 wide row (${thanker || 'no name'})`, async ({
+      page,
+    }) => {
+      test.skip(wide(), 'phone widths')
+      await page.setViewportSize({ width: 320, height: 568 })
+      await page.goto(
+        `/pocket?scenario=ready&thanks=said&thanker=${encodeURIComponent(thanker)}`
+      )
+      await expect(row(page, 'reader', 1)).toContainText(words)
+      const overflow = await horizontalOverflow(page)
+      expect(overflow.scrollWidth, `${overflow.offenders}`).toBeLessThanOrEqual(
+        overflow.width
+      )
+      const main = row(page, 'reader', 1).locator('.qt-activity__detail')
+      expect(
+        await main.evaluate((el) => el.scrollWidth - el.clientWidth)
+      ).toBeLessThanOrEqual(0)
+    })
+  }
+
+  for (const mode of ['loading', 'error']) {
+    test(`while thanks are not known the rows are as they were (${mode})`, async ({
+      page,
+    }) => {
+      await page.goto('/pocket?scenario=ready')
+      await expect(
+        page.getByRole('button', { name: /^Say thanks/ }).first()
+      ).toBeVisible()
+      const known = await heights(page, 'writer')
+      await page.goto(`/pocket?scenario=ready&thanks=${mode}`)
+      await expect(row(page, 'writer', 1)).toBeVisible()
+      await expect(page.getByText(/thank/i)).toHaveCount(0)
+      expect(await heights(page, 'writer')).toEqual(known)
+    })
+  }
+})
+
 test.describe('review cases', () => {
   test('Show more stays while the next page loads, then says the list ended', async ({
     page,

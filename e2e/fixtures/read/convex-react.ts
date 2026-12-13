@@ -105,6 +105,10 @@ export function useQuery_experimental(_options: {
   return { status: 'pending' }
 }
 
+/** The balance's thanks for tips read this way: none is answered here. */
+const NO_ANSWERS: Record<string, undefined> = {}
+export const useQueries = () => NO_ANSWERS
+
 export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
   if (args === 'skip') return undefined
   switch (getFunctionName(ref)) {

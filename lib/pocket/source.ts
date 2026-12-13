@@ -1,6 +1,7 @@
 'use client'
 
 import { createContext, useContext } from 'react'
+import type { ThanksView } from '@/lib/payments/thanks'
 import { liveSource } from './liveSource'
 import type { ActivityView, BalanceView, EarningsView } from './types'
 import type { Withdrawal } from './useWithdrawal'
@@ -60,6 +61,10 @@ export type PocketSource = {
   /** The reader's supporter number for a tip, by its request id; null while
    * not known and when there is none. Absent: never a number. */
   useSupporterNumber?(requestId: string | null): number | null
+  /** Whether these tips were thanked, by receipt id. Absent: not known. */
+  useThanks?(receiptIds: readonly string[]): ThanksView
+  /** Says thanks for a tip received; rejects when it is refused. */
+  useSayThanks?(): (receiptId: string) => Promise<unknown>
 }
 
 const noop = () => {}

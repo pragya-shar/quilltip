@@ -20,7 +20,10 @@ import { ReceiptFact as Fact } from '../ReceiptFact'
 import { rowAmount } from '../rowAmount'
 import { paymentsStore } from '@/lib/payments/store'
 import { supporterWords } from '@/lib/payments/supporter'
+import { NO_THANKS } from '@/lib/payments/thanks'
 import { tipCounts } from '@/lib/payments/tipCounts'
+import { ThankedYou } from '@/components/payments/ThankedYou'
+import { ThankAction } from '../ThankAction'
 import { AddMoneyLink } from '../money/AddMoneyLink'
 import {
   ADD_MONEY_LATER,
@@ -63,6 +66,8 @@ export default function ReceiptBody({
   const supporterOf = reader && tipCounts(item) ? item.requestId : null
   const useSupporterNumber = source.useSupporterNumber ?? noSupporterNumber
   const supporter = useSupporterNumber(supporterOf)
+  const useThanks = source.useThanks ?? noThanks
+  const thanks = useThanks(tipCounts(item) ? [item.id] : []).of(item.id)
   const token = item.exact ? (reader ? item.exact.gross : item.exact.net) : null
   return (
     <div className="qt-pocket__receipt">
@@ -82,6 +87,11 @@ export default function ReceiptBody({
         {/* Held from the start, so a late number moves nothing under it. */}
         {supporterOf ? (
           <p className="qt-pocket__supporter">{supporterWords(supporter)}</p>
+        ) : null}
+        {reader && thanks?.thanked ? (
+          <p className="qt-pocket__supporter">
+            <ThankedYou writerName={thanks.writerName} />.
+          </p>
         ) : null}
         {item.passage && !item.kept ? (
           <blockquote className="qt-pocket__quote">{item.passage}</blockquote>
@@ -185,6 +195,7 @@ export default function ReceiptBody({
           </TextLink>
         </p>
       ) : null}
+      {reader ? null : <ThankAction item={item} thanks={thanks} block />}
     </div>
   )
 }
@@ -193,3 +204,5 @@ export default function ReceiptBody({
 const walletAccount = () => false
 /** A source with no supporter numbers. */
 const noSupporterNumber = () => null
+/** A source that reads no thanks. */
+const noThanks = () => NO_THANKS

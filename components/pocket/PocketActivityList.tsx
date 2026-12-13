@@ -3,6 +3,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/system/components/Button'
 import { focusDestination } from '@/system/inputModality'
+import { NO_THANKS } from '@/lib/payments/thanks'
+import { tipCounts } from '@/lib/payments/tipCounts'
+import { usePocketSource } from '@/lib/pocket/source'
 import { warmSheet } from '@/shell/sheets/preload'
 import type { ActivityList } from './activityModel'
 import { PocketActivityRow } from './PocketActivityRow'
@@ -25,6 +28,9 @@ export function PocketActivityList({
 }) {
   const id = `pocket-activity-${list.role}`
   const view = list.view
+  // One read for the list's tips, not one per row.
+  const useThanks = usePocketSource().useThanks ?? noThanks
+  const thanks = useThanks(view.items.filter(tipCounts).map((item) => item.id))
   const loadingMore = view.loadingMore === true
   const [paged, setPaged] = useState(false)
   const button = useRef<HTMLButtonElement & HTMLAnchorElement>(null)
@@ -54,7 +60,11 @@ export function PocketActivityList({
         >
           {view.items.map((item) => (
             <li key={item.id} data-request={item.requestId ?? undefined}>
-              <PocketActivityRow item={item} now={now} />
+              <PocketActivityRow
+                item={item}
+                now={now}
+                thanks={thanks.of(item.id)}
+              />
             </li>
           ))}
         </ul>
@@ -85,3 +95,6 @@ export function PocketActivityList({
     </section>
   )
 }
+
+/** A source that reads no thanks. */
+const noThanks = () => NO_THANKS

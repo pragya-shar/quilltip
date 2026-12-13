@@ -17,6 +17,7 @@ import {
   type MoneyActPhase,
   type PocketSource,
 } from '../../../lib/pocket/source'
+import type { ThanksView } from '../../../lib/payments/thanks'
 import type {
   ActivityItem,
   ActivityView,
@@ -56,6 +57,12 @@ import { withdrawalFixture } from './withdrawal'
 //               ?passkey=loading: the account kind has not answered yet
 //   ?supporter= the reader's supporter number for every tip that has one
 //               (default: no number, as the server answers null)
+//   ?thanks=    none (default: nothing is thanked yet, a tap says it),
+//               said (every tip is thanked; ?thanker= the writer's name
+//               the reader's side gets, empty for none), loading,
+//               error (the read failed), or a refusal of the tap: fail,
+//               or a code of `thanks.say`. `thanksSaid` is what was sent;
+//               ?thanks=slow holds the tap until `answerThanks()`.
 //   ?open=      a declared sheet to open on load (withdraw, add-money), as a
 //               later caller might, whatever the balance offers
 // Tips "sent elsewhere" (/elsewhere) are kept in localStorage as the
@@ -205,6 +212,51 @@ function useEarningsState(view: EarningsView): EarningsView {
   return view
 }
 
+// Thanks, as the server keeps them: one per receipt, from the tap on.
+const thanksMode = params.get('thanks') ?? 'none'
+const thanksSaid: string[] = []
+const thanksListeners = new Set<() => void>()
+let thankedNow: ReadonlySet<string> = new Set()
+Object.assign(window, { thanksSaid })
+async function sayThanks(receiptId: string) {
+  thanksSaid.push(receiptId)
+  if (thanksMode === 'slow')
+    await new Promise<void>((resolve) =>
+      Object.assign(window, { answerThanks: resolve })
+    )
+  else await new Promise((resolve) => setTimeout(resolve, 150))
+  if (thanksMode === 'fail') throw new Error('Server Error')
+  if (/^[A-Z_]+$/.test(thanksMode))
+    throw Object.assign(new Error('Refused'), { data: { code: thanksMode } })
+  thankedNow = new Set([...thankedNow, receiptId])
+  thanksListeners.forEach((listener) => listener())
+}
+function useFixtureThanks(): ThanksView {
+  const thanked = useSyncExternalStore(
+    (listener) => {
+      thanksListeners.add(listener)
+      return () => thanksListeners.delete(listener)
+    },
+    () => thankedNow
+  )
+  return {
+    settled: thanksMode !== 'loading',
+    of: (id) =>
+      thanksMode === 'loading' || thanksMode === 'error'
+        ? null
+        : {
+            thanked: thanksMode === 'said' || thanked.has(id),
+            // As the server: the writer's name goes to the reader only.
+            writerName:
+              thanksMode === 'said' && id.startsWith('reader-')
+                ? params.get('thanker') === ''
+                  ? null
+                  : (params.get('thanker') ?? 'Wen Hsu')
+                : null,
+          },
+  }
+}
+
 const withdrawals = withdrawalFixture(params, views.earnings, tokenAmount)
 const source: PocketSource = {
   useWired: () => !params.has('unwired'),
@@ -237,6 +289,8 @@ const source: PocketSource = {
     requestId && params.has('supporter')
       ? Number(params.get('supporter'))
       : null,
+  useThanks: useFixtureThanks,
+  useSayThanks: () => sayThanks,
 }
 
 const reading: BalanceReading = {
