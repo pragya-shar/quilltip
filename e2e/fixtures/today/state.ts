@@ -18,8 +18,8 @@ import type { TodayData, TodayResult } from '../../../components/today/types'
  * - `latest`: none (default), some, long (a long name and title) or error:
  *   the followed writer's article. An article in the query's `exclude` is
  *   never the answer.
- * - `tips`: none (default), one, many, long (a long title) or error: the
- *   writer's tips not thanked. The newest is at `TIPS_AT`.
+ * - `tips`: none (default), one, many (three), long (a long title) or error:
+ *   the writer's tips not thanked. The newest is at `TIPS_AT`.
  * - `slow`: the name of one row's query that answers 5 s late (`latest`,
  *   `draft` or `tips`).
  * - `delay`: ms before auth answers, like a slow backend (300).

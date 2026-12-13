@@ -1007,15 +1007,8 @@ test.describe('the latest article by a writer the reader follows', () => {
 test.describe('tips the writer has not seen', () => {
   const memory = { tips: true }
 
-  for (const [value, name, words] of [
-    [
-      'one',
-      'A reader tipped “A field of rye”. Open balance',
-      ['A reader tipped', '“A field of rye”', 'Balance'],
-    ],
-    ['many', '3 new tips. Open balance', ['3 new tips', 'Balance']],
-  ] as const)
-    test(`${value}: one row above the opening, to Balance`, async ({
+  for (const value of ['one', 'many'])
+    test(`${value}: one row above the opening names the newest tip, to Balance`, async ({
       page,
     }) => {
       await seed(page, { token: true, places: [PLACE], memory })
@@ -1024,10 +1017,14 @@ test.describe('tips the writer has not seen', () => {
       await hydrated(page)
       const row = tips(page)
       await expect(row).toBeVisible()
-      await expect(row).toHaveAccessibleName(name)
+      await expect(row).toHaveAccessibleName(
+        'A reader tipped “A field of rye”. Open balance'
+      )
       await expect(row).toHaveAttribute('href', '/pocket')
-      for (const text of words)
+      for (const text of ['A reader tipped', '“A field of rye”', 'Balance'])
         await expect(row.getByText(text, { exact: true })).toBeVisible()
+      // No number: the server counts tips with no thanks, not new ones.
+      await expect(row).not.toContainText(/\d/)
       expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44)
       await expect(page.locator('.qt-today__row')).toHaveCount(2)
       await still(page)
@@ -1098,9 +1095,7 @@ test.describe('tips the writer has not seen', () => {
     await still(page)
   })
 
-  test('a later tip shows again, by its article and not by a count', async ({
-    page,
-  }) => {
+  test('a tip later than the last one seen shows again', async ({ page }) => {
     await seed(page, { token: true, memory, seen: TIPS_AT - 1 })
     await page.goto('/?auth=signed-in&tips=many')
     await hydrated(page)

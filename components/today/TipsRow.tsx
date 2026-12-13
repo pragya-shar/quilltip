@@ -18,7 +18,6 @@ const warm = () => {
 /** The writer's tips they have not seen. A press opens Balance over Today,
  * as the Balance item does; with a modifier key it is a plain link. */
 export function TipsRow({ tips }: { tips: TipsSummary }) {
-  const words = tips.title ? `${tips.label} ${tips.title}` : tips.label
   const open = (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     if (sheetStack.open('pocket')) event.preventDefault()
@@ -30,7 +29,7 @@ export function TipsRow({ tips }: { tips: TipsSummary }) {
       prefetch={false}
       className="qt-today__row"
       data-row="tips"
-      aria-label={`${words}. Open balance`}
+      aria-label={`A reader tipped “${tips.title}”. Open balance`}
       aria-haspopup="dialog"
       onPointerEnter={warm}
       onTouchStart={warm}
@@ -38,14 +37,10 @@ export function TipsRow({ tips }: { tips: TipsSummary }) {
       onClick={open}
     >
       <Icon icon={TipIcon} size={20} />
-      {tips.title ? (
-        <span className="qt-today__row-stack">
-          <span className="qt-today__row-label">{tips.label}</span>
-          <span className="qt-today__row-title">{tips.title}</span>
-        </span>
-      ) : (
-        <span className="qt-today__row-label">{tips.label}</span>
-      )}
+      <span className="qt-today__row-stack">
+        <span className="qt-today__row-label">A reader tipped</span>
+        <span className="qt-today__row-title">“{tips.title}”</span>
+      </span>
       <span className="qt-today__row-go">Balance</span>
     </AppLink>
   )

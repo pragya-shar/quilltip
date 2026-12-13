@@ -15,32 +15,17 @@ const pending = (count: number, newestAt = 500) => ({
 })
 
 describe('what the tips row says', () => {
-  test('one tip names the article, more are counted', () => {
-    expect(tipsToShow(pending(1), null)).toEqual({
-      newestAt: 500,
-      label: 'A reader tipped',
-      title: '“A field of rye”',
-    })
-    expect(tipsToShow(pending(3), null)).toEqual({
-      newestAt: 500,
-      label: '3 new tips',
-    })
-    // The server counts among the newest 20.
-    expect(tipsToShow(pending(20), null)?.label).toBe('20+ new tips')
+  test('it names the newest tip’s article, however many have no thanks', () => {
+    for (const count of [1, 3, 20])
+      expect(tipsToShow(pending(count), null)).toEqual({
+        title: 'A field of rye',
+      })
   })
 
   test('it shows only for a tip later than the last one seen', () => {
     expect(tipsToShow(pending(3), 500)).toBeNull()
     expect(tipsToShow(pending(3), 900)).toBeNull()
     expect(tipsToShow(pending(3), 499)).not.toBeNull()
-  })
-
-  test('after the first look, tips seen and not thanked are not called new', () => {
-    expect(tipsToShow(pending(3), 499)).toEqual({
-      newestAt: 500,
-      label: 'A reader tipped',
-      title: '“A field of rye”',
-    })
   })
 
   test('no answer is not "none"', () => {
