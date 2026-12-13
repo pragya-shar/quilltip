@@ -230,9 +230,9 @@ export function constructorArgs(plan: TokenTabPlan): string[] {
 }
 
 /**
- * The plan's word on the fee. The rate is a constant in the contract code:
+ * What the output says about the fee. The rate is a constant in the contract code:
  * no constructor argument sets it, and no read of a balance contract answers
- * it, so the plan says so and prints no rate.
+ * it, so the line says so and prints no rate.
  */
 export function feeLine(plan: Pick<TokenTabPlan, 'wasmHash'>): string {
   return `fee rate: set by the contract code ${plan.wasmHash}, not by an argument; a balance contract has no read that answers it, so it cannot be shown here`
