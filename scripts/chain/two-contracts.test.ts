@@ -883,7 +883,7 @@ describe('a read or request that names no token', () => {
   })
 
   it('is found behind twenty older rows of earlier epochs, and a deposit adds no second row', async () => {
-    const t = convexTest(schema, modules)
+    const t: T = convexTest(schema, modules)
     const s = await seed(t, { open: false })
     await feed(t, TAB, ev.deposited(READER, XLM, XLM))
     const account = (await accountIn(t, TAB))!
