@@ -212,7 +212,6 @@ describe('the check against the live XLM balance contract', () => {
   })
 
   it('refuses code that lives 2,000,000 ledgers or fewer', () => {
-    expect(MIN_CODE_LEDGERS_LEFT).toBe(2_000_000)
     for (const left of [2_000_000, 1_999_999, 1_000_000, 200_001, 0, -5]) {
       expect(
         () =>
@@ -225,6 +224,7 @@ describe('the check against the live XLM balance contract', () => {
     expect(
       checkLiveTabCode(planOf(), live({ codeLiveUntil: LATEST + 2_000_001 }))
     ).toHaveLength(3)
+    expect(MIN_CODE_LEDGERS_LEFT).toBe(2_000_000)
   })
 
   it('refuses when the read failed, never passes it', () => {
