@@ -84,24 +84,18 @@ export const nftAutoMintChange = v.union(
 export type NftAutoMintChange = Infer<typeof nftAutoMintChange>
 
 /**
- * A settings problem that stops every article. `minter_is_settler`: the minter
- * is the settlement account. `token_mismatch`: the balance contract and the
- * threshold count different tokens.
+ * A settings problem that stops every article. `minter_key_shared`: the minter
+ * key has another signing role too. `token_mismatch`: the balance contract and
+ * the threshold count different tokens.
  */
 export const nftAutoMintProblem = v.union(
-  v.literal('minter_is_settler'),
+  v.literal('minter_key_shared'),
   v.literal('token_mismatch')
 )
 export type NftAutoMintProblem = Infer<typeof nftAutoMintProblem>
 
 /** A feed position: the indexed value and the row's `_creationTime`. */
 const feedMark = v.object({ at: v.number(), tie: v.number() })
-/**
- * A feed reads its rows twice. `head`: the newest row read. `sweep`: the
- * second read, `FEED_SWEEP_DELAY_MS` behind the clock, which finds a row that
- * was committed behind `head`. Neither one moves back.
- */
-const feedMarks = v.object({ head: feedMark, sweep: feedMark })
 
 export const nftAutoMintTables = {
   nftAutoMints: defineTable({
@@ -111,6 +105,8 @@ export const nftAutoMintTables = {
     articleKey: v.string(),
     articleId: v.id('articles'),
     nftContractId: v.string(),
+    /** The balance contract whose receipts `tabTotal` counts. */
+    tabContractId: v.string(),
     /** The threshold token of the last check. */
     token: v.string(),
     /** From the last check: Core total, attested balance tips, threshold. */
@@ -119,8 +115,16 @@ export const nftAutoMintTables = {
     threshold: v.string(),
     state: nftAutoMintState,
     heldReason: v.optional(nftAutoMintHeldReason),
-    /** No new step before this time (ms); 0 when there is no wait. */
+    /**
+     * No new step before this time (ms); 0 when there is no wait. `confirmed`:
+     * when a mint event that has not arrived is reported.
+     */
     retryAt: v.number(),
+    /**
+     * Set when a ledger shows the envelope as failed: no new one before this
+     * time (ms), whatever state the job takes in between.
+     */
+    failedUntil: v.optional(v.number()),
     /** The last refusal or retry reason, for operators. */
     lastError: v.optional(v.string()),
     /** The minter address that holds this job's envelope. */
@@ -136,7 +140,7 @@ export const nftAutoMintTables = {
     firstPossibleLedger: v.optional(v.number()),
     /** The `tab_total` of the stored envelope. */
     tabTotalSent: v.optional(v.string()),
-    /** Signed envelopes so far; at most `MAX_MINT_ENVELOPES`. */
+    /** Envelopes authorized for sending so far; at most `MAX_MINT_ENVELOPES`. */
     attempts: v.number(),
     nftId: v.optional(v.id('articleNFTs')),
     tokenId: v.optional(v.number()),
@@ -151,15 +155,25 @@ export const nftAutoMintTables = {
     .index('by_state_retry', ['network', 'chainEpoch', 'state', 'retryAt'])
     .index('by_state_checked', ['network', 'chainEpoch', 'state', 'checkedAt'])
     .index('by_check_due', ['network', 'chainEpoch', 'checkDue', 'checkedAt'])
-    .index('by_source_open', ['network', 'source', 'sequenceOpen']),
+    /** The open envelope, of any epoch and minter. */
+    .index('by_open', ['network', 'sequenceOpen']),
 
   nftAutoMintRuns: defineTable({
     network: v.literal('TESTNET'),
     chainEpoch: v.string(),
-    /** Settled receipts, by `updatedAt`. */
-    tab: feedMarks,
-    /** Stored `tipped` events, by ledger. */
-    core: feedMarks,
+    /**
+     * Settled receipts, by `updatedAt`, read twice. `head`: the newest row read.
+     * `sweep`: the second read, `FEED_SWEEP_DELAY_MS` behind the clock, which
+     * finds a row that was committed behind `head`. Neither one moves back.
+     */
+    tab: v.object({ head: feedMark, sweep: feedMark }),
+    /** Stored `tipped` events, by ledger: the newest row read. */
+    core: feedMark,
+    /**
+     * Registered articles, read in a cycle: the `_creationTime` of the last row
+     * read, or 0 where the cycle begins.
+     */
+    articles: v.number(),
     /**
      * Count only balance tips settled at or after this time (ms). Unset counts
      * every settled tip. Nothing in the code sets it.

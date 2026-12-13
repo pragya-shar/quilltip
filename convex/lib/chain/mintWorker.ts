@@ -3,10 +3,11 @@
  * (docs/architecture/v2/06-app-integration.md, section 6.3).
  *
  * The order of a mint: simulate, check again, sign, store the envelope,
- * authorize, check the switch and the lease again, send. Nothing is written
- * from the reply to the send. A later run looks the transaction up by its hash,
- * so a run that stops at any point neither loses an envelope nor signs a second
- * one while the first can still land.
+ * authorize, check again, send. Nothing is written from the reply to the send.
+ * A later run looks the transaction up by its hash, so a run that stops at any
+ * point neither loses a stored envelope nor stores a second one while the first
+ * can still land. Only a stored and authorized envelope is ever sent. A
+ * signature that the store refused is dropped with the run.
  *
  * The check before the send is the last stop. An envelope that was sent can
  * still land until its time bound, `MINT_ENVELOPE_SECONDS` after it was signed.
@@ -32,6 +33,7 @@ import {
   MINT_ENVELOPE_CEILING,
   MINT_ENVELOPE_SECONDS,
   MINT_INCLUSION_FEE,
+  MINT_SEND_MARGIN_SECONDS,
   type NftAutoMint,
 } from './mintPolicy'
 import type { GetTransactionResult, RpcClient } from './rpc'
@@ -55,8 +57,8 @@ type WorkerDeps = {
     jobId: NftAutoMint['_id'],
     change: NftAutoMintChange
   ): Promise<NftAutoMint | null>
-  /** Whether the switch is on and this run still holds the lease. */
-  mayContinue(): Promise<boolean>
+  /** Whether the authorized envelope may still be sent, read again. */
+  maySend(jobId: NftAutoMint['_id']): Promise<boolean>
 }
 
 export type MintWorker = {
@@ -108,20 +110,17 @@ function provesAbsence(job: NftAutoMint, proof: GetTransactionResult) {
 
 export function mintWorker(deps: WorkerDeps): MintWorker {
   const { keypair, passphrase, server, rpcClient, submitter } = deps
-  const { work, advance, mayContinue } = deps
+  const { work, advance, maySend } = deps
   const minter = keypair.publicKey()
 
   /**
    * The newest ledger and its close time, from one response. Null stops the
-   * step: RPC did not answer, did not name the close time, or is so far behind
-   * that an envelope bound to its clock has already expired.
+   * step: RPC did not answer, or did not name the close time.
    */
   async function latestLedger(): Promise<Ledger | null> {
     const latest = await rpcClient.getLatestLedger().catch(() => null)
-    if (!latest?.closeTime) return null
-    const { sequence, closeTime } = latest
-    return closeTime + MINT_ENVELOPE_SECONDS > Date.now() / 1000
-      ? { sequence, closeTime }
+    return latest?.closeTime
+      ? { sequence: latest.sequence, closeTime: latest.closeTime }
       : null
   }
 
@@ -154,7 +153,7 @@ export function mintWorker(deps: WorkerDeps): MintWorker {
       ledgerCloseTime: ledger.closeTime,
     })
     if (!authorized?.dispatched) return
-    if (!(await mayContinue())) return
+    if (!(await maySend(job._id))) return
     await submitter
       .send({
         reference: job.txHash,
@@ -251,10 +250,13 @@ export function mintWorker(deps: WorkerDeps): MintWorker {
     if (BigInt(envelope.fee) > MINT_ENVELOPE_CEILING) {
       return step({ kind: 'hold', reason: 'fee_ceiling' })
     }
-    // The calls above take time. The switch, the lease, the settler list, the
-    // pause and the article are read again, and nothing waits between this
-    // answer and the signature.
+    // The calls above take time. The switch, the lease, the other signing keys,
+    // the contracts, the pause and the article are read again, and nothing waits
+    // between this answer and the signature.
     if (!(await advance(job._id, { kind: 'validate' }))) return 'next'
+    // RPC is behind, or the steps since its answer took long: an envelope bound
+    // to that ledger could not be sent in time. A later run tries again.
+    if (maxTime - Date.now() / 1000 <= MINT_SEND_MARGIN_SECONDS) return 'stop'
     envelope.sign(keypair)
     const saved = await advance(job._id, {
       kind: 'prepare',

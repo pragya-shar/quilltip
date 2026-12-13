@@ -1,6 +1,6 @@
 /**
  * The automatic collectible's database side (docs/architecture/v2/06-app-integration.md,
- * section 6.3): two read-only feeds that find articles to check, the check
+ * section 6.3): three read-only feeds that find articles to check, the check
  * that sums an article's settled tips, the steps of a mint, and the figures
  * the writer's desk reads.
  *
@@ -9,7 +9,7 @@
  * only releases its own lease.
  */
 import { getAuthUserId } from '@convex-dev/auth/server'
-import { v } from 'convex/values'
+import { ConvexError, v } from 'convex/values'
 import type { Doc, Id } from './_generated/dataModel'
 import {
   internalMutation,
@@ -30,6 +30,7 @@ import {
   MAX_MINT_ENVELOPES,
   MINTER_FLOOR,
   MINTER_LEASE_TTL_MS,
+  MINT_EVENT_WAIT_MS,
   MINT_RETRY_MS,
   MINT_SEND_MARGIN_SECONDS,
   MINT_TRIES,
@@ -38,6 +39,9 @@ import {
   holdRetryAt,
   mayStep,
   mintAlert,
+  publicKeyOf,
+  signerConflict,
+  waitEnd,
   type MintChain,
   type NftAutoMint,
 } from './lib/chain/mintPolicy'
@@ -56,7 +60,6 @@ type Threshold = {
   token: string
   threshold: bigint
   paused: boolean
-  settlers: string[]
 }
 
 /** The cached contract views, when they describe this contract set. */
@@ -85,12 +88,7 @@ async function readThreshold(
   chain: MintChain
 ): Promise<Threshold | 'config_unavailable' | 'token_mismatch'> {
   const row = await cachedConfig(ctx, chain)
-  if (
-    !row?.nftThreshold ||
-    !row.nftThresholdToken ||
-    !row.tabTokenContractId ||
-    !row.tabSettlers
-  ) {
+  if (!row?.nftThreshold || !row.nftThresholdToken || !row.tabTokenContractId) {
     return 'config_unavailable'
   }
   if (row.tabTokenContractId !== row.nftThresholdToken) return 'token_mismatch'
@@ -98,8 +96,28 @@ async function readThreshold(
     token: row.nftThresholdToken,
     threshold: BigInt(row.nftThreshold),
     paused: row.paused.nft === true,
-    settlers: row.tabSettlers,
   }
+}
+
+/**
+ * Whether the minter's key also settles tips or signs acceptances: by this
+ * deployment's own settings, read now, or by the cached roles of the balance
+ * contract. `unknown`: neither proves that the key is separate.
+ */
+async function minterRole(
+  ctx: QueryCtx,
+  chain: MintChain,
+  source: string
+): Promise<'separate' | 'shared' | 'unknown'> {
+  const conflict = signerConflict(source)
+  if (conflict) return conflict.malformed ? 'unknown' : 'shared'
+  const row = await cachedConfig(ctx, chain)
+  if (!row?.tabSettlers) return 'unknown'
+  const key = publicKeyOf(source)
+  return row.tabSettlers.includes(source) ||
+    (key.status === 'ok' && row.tabAcceptorKeys?.includes(key.value))
+    ? 'shared'
+    : 'separate'
 }
 
 /** The chain settings of a write, while the switch is on and the lease held. */
@@ -118,6 +136,15 @@ async function leasedChain(
 }
 
 type Run = Doc<'nftAutoMintRuns'>
+type Marks = Pick<Run, 'tab' | 'core' | 'articles'>
+type Mark = Marks['core']
+
+/** Where the feeds start on the first run with the switch on. */
+const FIRST_MARKS: Marks = {
+  tab: { head: FEED_START, sweep: FEED_START },
+  core: FEED_START,
+  articles: 0,
+}
 
 function runRow(ctx: QueryCtx, chain: MintChain): Promise<Run | null> {
   return ctx.db
@@ -137,11 +164,11 @@ async function saveRun(
   chain: MintChain,
   problem: NftAutoMintProblem | undefined,
   now: number,
-  marks: Partial<Pick<Run, 'tab' | 'core'>> = {}
+  marks: Partial<Marks> = {}
 ): Promise<void> {
   const stored = await runRow(ctx, chain)
   if (problem && stored?.problem !== problem) {
-    if (problem === 'minter_is_settler') mintAlert('NFT_MINTER_IS_SETTLER', {})
+    if (problem === 'minter_key_shared') mintAlert('NFT_MINTER_KEY_SHARED', {})
     else {
       mintAlert('NFT_AUTO_MINT_TOKEN_MISMATCH', {
         tabContractId: chain.tabContractId,
@@ -153,12 +180,10 @@ async function saveRun(
   if (stored) {
     await ctx.db.patch(stored._id, next)
   } else {
-    const start = { head: FEED_START, sweep: FEED_START }
     await ctx.db.insert('nftAutoMintRuns', {
       network: chain.network,
       chainEpoch: chain.chainEpoch,
-      tab: start,
-      core: start,
+      ...FIRST_MARKS,
       ...next,
     })
   }
@@ -166,36 +191,38 @@ async function saveRun(
 
 /**
  * Takes the run's lease. A minter that also settles tips is refused, because
- * two workers on one account would use the same sequence numbers.
- * `settlementAccount` is the account this deployment settles with. The cached
- * list of the contract's settlers can be up to an hour old, so it alone does
- * not prove that the two are separate.
+ * two workers on one account would use the same sequence numbers, and so is one
+ * with any other signing key of this deployment. The cached roles can be up to
+ * an hour old, so they alone do not prove that the keys are separate.
  */
 export const begin = internalMutation({
-  args: {
-    holder: v.string(),
-    source: v.string(),
-    settlementAccount: v.union(v.string(), v.null()),
-  },
+  args: { holder: v.string(), source: v.string() },
   handler: async (
     ctx,
-    { holder, source, settlementAccount }
+    { holder, source }
   ): Promise<
     | 'acquired'
     | 'busy'
     | 'disabled'
     | 'config_unavailable'
-    | 'minter_is_settler'
+    | 'minter_key_shared'
   > => {
     const config = autoMintConfig()
     if (!config.enabled) return 'disabled'
     const { chain } = config
-    const settlers = (await cachedConfig(ctx, chain))?.tabSettlers
-    if (source === settlementAccount || settlers?.includes(source)) {
-      await saveRun(ctx, chain, 'minter_is_settler', Date.now())
-      return 'minter_is_settler'
+    const conflict = signerConflict(source)
+    if (conflict?.malformed) {
+      throw new ConvexError({
+        code: 'NFT_MINTER_UNAVAILABLE',
+        message: `${conflict.setting} is not a valid key, so the minter cannot be compared with it.`,
+      })
     }
-    if (!settlers) return 'config_unavailable'
+    const role = await minterRole(ctx, chain, source)
+    if (role === 'shared') {
+      await saveRun(ctx, chain, 'minter_key_shared', Date.now())
+      return 'minter_key_shared'
+    }
+    if (role === 'unknown') return 'config_unavailable'
     const acquired = await acquireLease(ctx, {
       name: LEASE,
       holder,
@@ -213,22 +240,9 @@ export const end = internalMutation({
   handler: (ctx, { holder }) => releaseLease(ctx, { name: LEASE, holder }),
 })
 
-/**
- * Whether the switch is still on and the lease still held: the last stop
- * before a send. A mutation, so that the answer is never a cached one.
- */
-export const mayContinue = internalMutation({
-  args: { holder: v.string() },
-  handler: async (ctx, { holder }): Promise<boolean> =>
-    (await leasedChain(ctx, holder, Date.now())) !== null,
-})
-
 // ---------------------------------------------------------------------------
 // Feeds
 // ---------------------------------------------------------------------------
-
-type Marks = Run['tab']
-type Mark = Marks['head']
 
 /** Settled receipts after `from`, oldest change first. */
 async function settledAfter(ctx: QueryCtx, from: Mark) {
@@ -267,41 +281,75 @@ async function tippedAfter(ctx: QueryCtx, from: Mark) {
   return [...same, ...later]
 }
 
+/** The position after `rows`, or `mark` when there are none. */
+function markAfter<Row extends { _creationTime: number }>(
+  rows: Row[],
+  at: (row: Row) => number,
+  mark: Mark
+): Mark {
+  const last = rows[rows.length - 1]
+  return last ? { at: at(last), tie: last._creationTime } : mark
+}
+
 /**
- * One page after each of a feed's two marks, and the marks' next places. A row
- * can be committed after a newer one was read, and `head` has then passed it.
- * `sweep` waits until no such row can appear, so it misses none, also while
- * every page is full.
+ * One page of settled receipts after each of the two marks, and the marks' next
+ * places. A row can be committed after a newer one was read, and `head` has
+ * then passed it. `sweep` waits until no such row can appear, so it misses
+ * none, also while every page is full.
  */
-async function readFeed<Row extends { _creationTime: number }>(
-  ctx: QueryCtx,
-  marks: Marks,
-  feed: {
-    read(ctx: QueryCtx, from: Mark): Promise<Row[]>
-    /** The indexed value. */
-    at(row: Row): number
-    /** When the row's change happened (ms). */
-    time(row: Row): number
-  },
-  now: number
-): Promise<{ rows: Row[]; marks: Marks }> {
-  const after = (rows: Row[], mark: Mark): Mark => {
-    const last = rows[rows.length - 1]
-    return last ? { at: feed.at(last), tie: last._creationTime } : mark
-  }
-  const fresh = await feed.read(ctx, marks.head)
-  const page = await feed.read(ctx, marks.sweep)
+async function readReceipts(ctx: QueryCtx, marks: Marks['tab'], now: number) {
+  const fresh = await settledAfter(ctx, marks.head)
+  const page = await settledAfter(ctx, marks.sweep)
   const tooNew = page.findIndex(
-    (row) => feed.time(row) > now - FEED_SWEEP_DELAY_MS
+    (row) => row.updatedAt > now - FEED_SWEEP_DELAY_MS
   )
   const swept = tooNew < 0 ? page : page.slice(0, tooNew)
+  const at = (row: Doc<'tabReceipts'>) => row.updatedAt
   return {
     rows: [...fresh, ...swept],
     marks: {
-      head: after(fresh, marks.head),
-      sweep: after(swept, marks.sweep),
+      head: markAfter(fresh, at, marks.head),
+      sweep: markAfter(swept, at, marks.sweep),
     },
   }
+}
+
+/**
+ * The next page of registered articles, and the keys of those whose Core total
+ * no check has counted yet. A Core tip can be stored long after newer ones, and
+ * before its article is registered here, so no position in the events is safe.
+ * The article's own total is right in any order, and the cycle reaches every
+ * article again.
+ */
+async function readArticles(
+  ctx: QueryCtx,
+  chain: MintChain,
+  token: string,
+  from: number
+): Promise<{ keys: string[]; next: number }> {
+  // From the last row itself, so that a row with the same time is not skipped.
+  const page = await ctx.db
+    .query('chainArticles')
+    .withIndex('by_creation_time', (q) => q.gte('_creationTime', from))
+    .take(FEED_PAGE)
+  const keys: string[] = []
+  for (const row of page) {
+    const total = row.totals[token] ?? '0'
+    if (
+      row.network === chain.network &&
+      row.chainEpoch === chain.chainEpoch &&
+      row.status === 'REGISTERED' &&
+      total !== '0'
+    ) {
+      const job = await autoMintJob(ctx, {
+        ...chain,
+        articleKey: row.articleKey,
+      })
+      if (job?.coreTotal !== total) keys.push(row.articleKey)
+    }
+  }
+  const last = page[FEED_PAGE - 1]
+  return { keys, next: last?._creationTime ?? 0 }
 }
 
 async function chainArticleOf(
@@ -350,6 +398,7 @@ async function markDue(
     articleKey,
     articleId: onChain.articleId,
     nftContractId: chain.nftContractId,
+    tabContractId: chain.tabContractId,
     token,
     coreTotal: onChain.totals[token] ?? '0',
     tabTotal: '0',
@@ -365,8 +414,35 @@ async function markDue(
   })
 }
 
+/** One line for each confirmed mint whose event has not arrived in time. */
+async function reportMissingEvents(
+  ctx: MutationCtx,
+  chain: MintChain,
+  now: number
+): Promise<void> {
+  const late = await ctx.db
+    .query('nftAutoMints')
+    .withIndex('by_state_retry', (q) =>
+      q
+        .eq('network', chain.network)
+        .eq('chainEpoch', chain.chainEpoch)
+        .eq('state', 'confirmed')
+        .gt('retryAt', 0)
+        .lte('retryAt', now)
+    )
+    .take(SLOW_CHECKS)
+  for (const job of late) {
+    mintAlert('NFT_AUTO_MINT_EVENT_MISSING', {
+      articleId: job.articleId,
+      // Another transaction minted when the contract refused ours: not known.
+      txHash: job.lastError ? null : job.txHash,
+    })
+    await ctx.db.patch(job._id, { retryAt: 0 })
+  }
+}
+
 /**
- * Reads both feeds and asks for a check of every article in them, of the
+ * Reads the feeds and asks for a check of every article in them, of the
  * `counting` jobs checked longest ago, so a tip that a feed missed still counts
  * in bounded time, and of the `counting` jobs whose wait is over.
  */
@@ -381,6 +457,7 @@ export const feed = internalMutation({
     const now = Date.now()
     const chain = await leasedChain(ctx, holder, now)
     if (!chain) return 'lease_lost'
+    await reportMissingEvents(ctx, chain, now)
     const threshold = await readThreshold(ctx, chain)
     if (typeof threshold === 'string') {
       if (threshold === 'token_mismatch') {
@@ -389,39 +466,23 @@ export const feed = internalMutation({
       return threshold
     }
 
-    const run = await runRow(ctx, chain)
-    const start = { head: FEED_START, sweep: FEED_START }
-    const receipts = await readFeed(
-      ctx,
-      run?.tab ?? start,
-      {
-        read: settledAfter,
-        at: (row: Doc<'tabReceipts'>) => row.updatedAt,
-        time: (row) => row.updatedAt,
-      },
-      now
-    )
-    const tips = await readFeed(
-      ctx,
-      run?.core ?? start,
-      {
-        read: tippedAfter,
-        at: (row: Doc<'chainEvents'>) => row.ledger,
-        time: (row) => row.ledgerCloseTime * 1000,
-      },
-      now
-    )
+    const run = (await runRow(ctx, chain)) ?? FIRST_MARKS
+    const receipts = await readReceipts(ctx, run.tab, now)
+    const tips = await tippedAfter(ctx, run.core)
+    const cycle = await readArticles(ctx, chain, threshold.token, run.articles)
     await saveRun(ctx, chain, undefined, now, {
       tab: receipts.marks,
-      core: tips.marks,
+      core: markAfter(tips, (row) => row.ledger, run.core),
+      articles: cycle.next,
     })
     const inSet = (row: { network: string; chainEpoch: string }) =>
       row.network === chain.network && row.chainEpoch === chain.chainEpoch
     const articles = new Set([
       ...receipts.rows.filter(inSet).map((row) => row.articleKey),
-      ...tips.rows
+      ...tips
         .filter((row) => inSet(row) && row.contractId === chain.coreContractId)
         .map((row) => String(row.topics[1])),
+      ...cycle.keys,
     ])
     for (const articleKey of articles) {
       await markDue(ctx, chain, articleKey, threshold, now)
@@ -533,6 +594,7 @@ async function checkJob(
     countFrom,
   })
   const totals = {
+    tabContractId: chain.tabContractId,
     token,
     coreTotal: coreTotal.toString(),
     tabTotal: sum.total.toString(),
@@ -545,7 +607,8 @@ async function checkJob(
   if (!reached && sum.bounded) {
     return hold(ctx, job, 'sum_bound', now, totals)
   }
-  const waits = job.retryAt > now
+  const wait = waitEnd(job)
+  const waits = wait > now
   const ready =
     reached &&
     onChain !== null &&
@@ -555,7 +618,7 @@ async function checkJob(
     ...totals,
     state: ready ? 'queued' : 'counting',
     heldReason: undefined,
-    retryAt: waits ? job.retryAt : 0,
+    retryAt: waits ? wait : 0,
     updatedAt: now,
   })
 }
@@ -629,30 +692,33 @@ export const passOver = internalMutation({
 // The mint
 // ---------------------------------------------------------------------------
 
-/** The job whose envelope may still use the minter's sequence. */
+/**
+ * The job whose stored envelope may still land. At most one is open at a time,
+ * of any epoch and minter, so a change of either leaves no two that can land.
+ */
 async function openEnvelope(
   ctx: QueryCtx,
-  network: MintChain['network'],
-  source: string
+  network: MintChain['network']
 ): Promise<NftAutoMint | null> {
   return ctx.db
     .query('nftAutoMints')
-    .withIndex('by_source_open', (q) =>
-      q.eq('network', network).eq('source', source).eq('sequenceOpen', true)
+    .withIndex('by_open', (q) =>
+      q.eq('network', network).eq('sequenceOpen', true)
     )
     .first()
 }
 
 /** The open envelope to resolve first, and jobs that may take a step. */
 export const work = internalQuery({
-  args: { source: v.string() },
+  args: {},
   handler: async (
-    ctx,
-    { source }
+    ctx
   ): Promise<{ open: NftAutoMint | null; ready: NftAutoMint[] }> => {
     const config = autoMintConfig()
     if (!config.enabled) return { open: null, ready: [] }
     const { chain } = config
+    const open = await openEnvelope(ctx, chain.network)
+    if (open) return { open, ready: [] }
     const now = Date.now()
     const inState = (state: NftAutoMint['state'], from: number) =>
       ctx.db
@@ -666,12 +732,6 @@ export const work = internalQuery({
             .lte('retryAt', now)
         )
         .take(MINT_TRIES)
-    // An envelope of an earlier minter key is resolved too.
-    const open =
-      (await openEnvelope(ctx, chain.network, source)) ??
-      (await inState('prepared', 0))[0] ??
-      null
-    if (open) return { open, ready: [] }
     const threshold = await readThreshold(ctx, chain)
     if (typeof threshold === 'string' || threshold.paused) {
       return { open, ready: [] }
@@ -710,12 +770,14 @@ async function stepBlock(
   if (
     typeof threshold === 'string' ||
     threshold.paused ||
-    threshold.settlers.includes(source)
+    (await minterRole(ctx, chain, source)) !== 'separate'
   ) {
     return 'wait'
   }
   const article = await ctx.db.get(job.articleId)
-  return job.token === threshold.token && article?.published === true
+  return job.tabContractId === chain.tabContractId &&
+    job.token === threshold.token &&
+    article?.published === true
     ? null
     : 'recount'
 }
@@ -723,8 +785,7 @@ async function stepBlock(
 /**
  * After an envelope that can no longer land. One that is in no ledger is
  * replaced at once. One that a ledger holds as failed was paid for, and the
- * article goes through the whole check again after a wait. Both count toward
- * the limit.
+ * article goes through the whole check again after a wait.
  */
 async function afterEnvelope(
   ctx: MutationCtx,
@@ -732,11 +793,13 @@ async function afterEnvelope(
   lastError: 'envelope_expired' | 'transaction_failed',
   now: number
 ): Promise<void> {
+  const until = now + MINT_RETRY_MS
   const closed = {
     sequenceOpen: false,
     dispatched: false,
     envelopeXdr: undefined,
     lastError,
+    ...(lastError === 'transaction_failed' ? { failedUntil: until } : {}),
   }
   if (job.attempts >= MAX_MINT_ENVELOPES) {
     await hold(ctx, job, 'attempts_exhausted', now, closed)
@@ -744,7 +807,7 @@ async function afterEnvelope(
     await ctx.db.patch(job._id, {
       ...closed,
       ...(lastError === 'transaction_failed'
-        ? { state: 'counting', retryAt: now + MINT_RETRY_MS }
+        ? { state: 'counting', retryAt: until }
         : { state: 'queued' }),
       updatedAt: now,
     })
@@ -773,6 +836,7 @@ async function resolveEnvelope(
     await ctx.db.patch(job._id, {
       state: 'confirmed',
       sequenceOpen: false,
+      retryAt: now + MINT_EVENT_WAIT_MS,
       updatedAt: now,
     })
   } else if (change.absenceProven || !job.dispatched) {
@@ -821,18 +885,25 @@ export const advance = internalMutation({
           job.state !== 'prepared' ||
           job.source !== source ||
           job.maxTime === undefined ||
-          job.maxTime - change.ledgerCloseTime <= MINT_SEND_MARGIN_SECONDS ||
+          // By the later of the two clocks: RPC can be behind.
+          job.maxTime - Math.max(change.ledgerCloseTime, now / 1000) <=
+            MINT_SEND_MARGIN_SECONDS ||
           (await stepBlock(ctx, chain, job, source))
         ) {
           return null
         }
-        await ctx.db.patch(jobId, { dispatched: true, updatedAt: now })
+        // An envelope counts once, when it may first be sent.
+        await ctx.db.patch(jobId, {
+          dispatched: true,
+          attempts: job.dispatched ? job.attempts : job.attempts + 1,
+          updatedAt: now,
+        })
         break
 
       case 'validate':
       case 'prepare': {
         if (!mayStep(job, now)) return null
-        if (await openEnvelope(ctx, chain.network, source)) return null
+        if (await openEnvelope(ctx, chain.network)) return null
         const block = await stepBlock(ctx, chain, job, source)
         if (block === 'recount') {
           await ctx.db.patch(jobId, {
@@ -858,7 +929,6 @@ export const advance = internalMutation({
             maxTime,
             firstPossibleLedger: change.firstPossibleLedger,
             tabTotalSent: change.tabTotalSent,
-            attempts: job.attempts + 1,
             updatedAt: now,
           })
         }
@@ -888,12 +958,32 @@ export const advance = internalMutation({
           // 71: minted by another transaction, so its event is awaited. 70:
           // the contract counts less than the cached figures.
           ...(change.code === 71
-            ? { state: 'confirmed', retryAt: 0 }
+            ? { state: 'confirmed', retryAt: now + MINT_EVENT_WAIT_MS }
             : { state: 'counting', retryAt: now + MINT_RETRY_MS }),
         })
         break
     }
     return ctx.db.get(jobId)
+  },
+})
+
+/**
+ * Whether the authorized envelope may be sent: the switch, the lease and every
+ * condition of its authorization, read once more. The last stop before a send.
+ * A mutation, so that the answer is never a cached one.
+ */
+export const maySend = internalMutation({
+  args: {
+    jobId: v.id('nftAutoMints'),
+    source: v.string(),
+    holder: v.string(),
+  },
+  handler: async (ctx, { jobId, source, holder }): Promise<boolean> => {
+    const chain = await leasedChain(ctx, holder, Date.now())
+    if (!chain) return false
+    const job = await ctx.db.get(jobId)
+    if (job?.state !== 'prepared') return false
+    return (await stepBlock(ctx, chain, job, source)) === null
   },
 })
 

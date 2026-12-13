@@ -4,9 +4,11 @@
  * section 6.3): the cron's run, and the minter key.
  *
  * Order of checks: `NFT_AUTO_MINT_ENABLED` is exactly `true`, then the testnet
- * guard and the contract IDs (`autoMintConfig`), and only then are
- * `NFT_MINTER_SECRET` and `TAB_SETTLER_SECRET` read. With the switch absent the
- * run returns before any other setting, lease, read, write or RPC call.
+ * guard and the contract IDs (`autoMintConfig`), and only then is
+ * `NFT_MINTER_SECRET` read. The store compares the minter with every other
+ * signing key of the deployment, when the run begins and before each signature
+ * and send. With the switch absent the run returns before any other setting,
+ * lease, read, write or RPC call.
  */
 import { Keypair, StrKey, rpc } from '@stellar/stellar-sdk'
 import { ConvexError } from 'convex/values'
@@ -17,7 +19,6 @@ import { CHECK_RUN_MS, autoMintConfig } from './lib/chain/mintPolicy'
 import { mintWorker } from './lib/chain/mintWorker'
 import { createBackendRpcClient } from './lib/chain/rpc'
 import { localKeySubmitter } from './lib/chain/settlementSubmitter'
-import { settlerAddressOf } from './lib/chain/tabReadiness'
 
 type EnvLike = Record<string, string | undefined>
 
@@ -31,23 +32,6 @@ export function minterKeypair(env: EnvLike = process.env): Keypair {
     })
   }
   return Keypair.fromSecret(secret)
-}
-
-/**
- * The address of the account this deployment settles tips with, or null when it
- * has none. It is derived in memory, because no setting holds the address. A
- * value that is no Stellar secret stops the run: it cannot be compared.
- */
-export function settlementAccount(env: EnvLike = process.env): string | null {
-  const settler = settlerAddressOf(env.TAB_SETTLER_SECRET)
-  if (settler.status === 'malformed') {
-    throw new ConvexError({
-      code: 'NFT_MINTER_UNAVAILABLE',
-      message:
-        'TAB_SETTLER_SECRET is not a valid Stellar secret, so the minter cannot be compared with the settler.',
-    })
-  }
-  return settler.status === 'ok' ? settler.value : null
 }
 
 /**
@@ -100,11 +84,7 @@ export const run = internalAction({
     const store = internal.nftAutoMintStore
 
     const holder = `minter-${Date.now()}-${Math.random().toString(36).slice(2)}`
-    const begun = await ctx.runMutation(store.begin, {
-      holder,
-      source,
-      settlementAccount: settlementAccount(),
-    })
+    const begun = await ctx.runMutation(store.begin, { holder, source })
     if (begun !== 'acquired') return { status: 'skipped', reason: begun }
     try {
       const rpcClient = createBackendRpcClient()
@@ -122,7 +102,7 @@ export const run = internalAction({
         server,
         rpcClient,
         submitter: { send, balance },
-        work: () => ctx.runQuery(store.work, { source }),
+        work: () => ctx.runQuery(store.work, {}),
         advance: (jobId, change) =>
           ctx
             .runMutation(store.advance, { jobId, source, holder, change })
@@ -130,7 +110,8 @@ export const run = internalAction({
               // The arguments hold a signed envelope: keep them out of logs.
               throw new Error('Automatic collectible update failed')
             }),
-        mayContinue: () => ctx.runMutation(store.mayContinue, { holder }),
+        maySend: (jobId) =>
+          ctx.runMutation(store.maySend, { jobId, source, holder }),
       })
 
       await worker.recover()
