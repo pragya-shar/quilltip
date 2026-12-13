@@ -380,12 +380,12 @@ beforeAll(async () => {
   expect(out, 'QUILLTIP_INTEGRATION_OUT').not.toBe('')
   await h.assertLocalNetwork()
   // Quickstart answers as healthy before it has applied its limits.
-  await expect
-    .poll(async () => (await archivalSettings(net)).minPersistentTtl, {
-      timeout: 120_000,
-      interval: 1_000,
-    })
-    .toBe(120)
+  let lifetime = 0
+  for (let i = 0; i < 120 && lifetime !== 120; i++) {
+    if (i > 0) await pause(1_000)
+    lifetime = (await archivalSettings(net)).minPersistentTtl
+  }
+  expect(lifetime, 'ledgers a new persistent entry lives').toBe(120)
   ;[deployer, admin, upgrader, pauser, author, tipper] = (await h.accounts(
     6
   )) as [Keypair, Keypair, Keypair, Keypair, Keypair, Keypair]
