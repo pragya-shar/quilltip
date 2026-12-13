@@ -14,7 +14,7 @@ import {
   type UnavailableReason,
 } from '@/hooks/read/payments'
 import { targetKey } from '@/lib/payments/target'
-import { usePasskeyAccount } from '@/hooks/profile/usePasskeyAccount'
+import { useProfile } from '@/hooks/profile/useProfile'
 import { dockAddMoney, type DockAddMoney } from '@/lib/pocket/addMoneyWay'
 import { devicePressOf, KIND_WAIT_MS } from './practicePress'
 import { earlierWords } from './earlierWords'
@@ -34,6 +34,7 @@ import {
 } from '@/lib/payments/pricePause'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
+import { PassageHeatSlot } from './PassageHeatSlot'
 
 /** What the money layer says for the tip bar, once its code has loaded. */
 export type LiveTipValue = {
@@ -122,10 +123,12 @@ const short = (amount: Money): Money => ({
  * only part of the bar that imports the layer's runtime, so it loads after
  * the page (`liveTipLoader.ts`), never in the first load; the bar draws
  * from the server's first paint until it reports.
+ * The same profile read gates the writer's passage totals.
  */
 export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   const balance = useBalance()
-  const passkey = usePasskeyAccount()
+  const profile = useProfile()
+  const passkey = profile.status === 'ready' ? profile.passkeyAccount : null
   // The account's kind with no answer within KIND_WAIT_MS: the bar says
   // plainly that tipping is not available now, never a busy line without
   // end (`devicePressOf`); one that is only slow answers well before.
@@ -146,8 +149,6 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
               text: passage.text,
               startOffset: passage.startOffset,
               endOffset: passage.endOffset,
-              startContainerPath: passage.startContainerPath,
-              endContainerPath: passage.endContainerPath,
             }
           : undefined
       ) as TipTarget,
@@ -238,5 +239,8 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     })
   }, [tip, balance, outcome, shownHold, keyCause, passkey, kindLate, onLive])
   useEffect(() => () => onLive(null), [onLive])
-  return null
+  return profile.status === 'ready' &&
+    profile.saved.username === article.writer.username ? (
+    <PassageHeatSlot key={article.id} articleId={article.id} />
+  ) : null
 }

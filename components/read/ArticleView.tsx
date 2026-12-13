@@ -13,6 +13,7 @@ import type { PublicTerms } from '@/lib/payments/views'
 import { SHARE_CHANGED_NOTICE, type SharedLanding } from '@/lib/share/landing'
 import { SHARED_LINE_PLACE_SCRIPT } from '@/lib/share/sharedLinePlace'
 import { ReadingProgress } from './ReadingProgress'
+import { READ_PASSAGE_TIPS_ID } from './readIds'
 import {
   READ_BODY_ID,
   READ_MARGIN_ID,
@@ -108,8 +109,8 @@ export function ArticleView({
           {/* Said only once the keys work: the line engine shows it and
               points the body at it. Hidden with no script. */}
           <p id={READ_KEYS_ID} className="qt-visually-hidden" hidden>
-            Use the arrow keys to move between sentences, Enter to choose a
-            line, and Escape to let it go.
+            Select words, or use the arrow keys and Enter to choose a sentence.
+            Tab to the tip button. Escape clears the choice.
           </p>
           <div className="qt-read__body">
             <div
@@ -151,6 +152,7 @@ export function ArticleView({
             </TextLink>
           </footer>
         </article>
+        {shared ? null : <div id={READ_PASSAGE_TIPS_ID} />}
         {readNext.length > 0 ? (
           <section className="qt-read__next" aria-labelledby="read-next">
             <Heading level={2} variant="section" id="read-next">

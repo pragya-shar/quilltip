@@ -818,7 +818,8 @@ export async function prepareTips(
 export function canonicalPassage(
   article: Doc<'articles'>,
   highlight: HighlightInput,
-  itemIndex?: number
+  itemIndex?: number,
+  source?: 'reader'
 ) {
   const at = itemIndex === undefined ? {} : { itemIndex }
   if (
@@ -838,13 +839,17 @@ export function canonicalPassage(
       at
     )
   try {
-    return resolveCanonicalHighlightPassage(form, {
-      highlightText: highlight.text,
-      startOffset: highlight.startOffset,
-      endOffset: highlight.endOffset,
-      startContainerPath: highlight.startContainerPath,
-      endContainerPath: highlight.endContainerPath,
-    })
+    return resolveCanonicalHighlightPassage(
+      form,
+      {
+        highlightText: highlight.text,
+        startOffset: highlight.startOffset,
+        endOffset: highlight.endOffset,
+        startContainerPath: highlight.startContainerPath,
+        endContainerPath: highlight.endContainerPath,
+      },
+      source
+    )
   } catch {
     tipError(
       'HIGHLIGHT_INVALID',

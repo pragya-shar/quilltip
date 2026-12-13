@@ -25,7 +25,10 @@ import {
   READING_ROOM_SCAN_SIZE,
 } from '../lib/articles/readingRoomSearchBatch'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
-import { articleCategory } from '../lib/articles/browseDiscovery'
+import {
+  articleCategory,
+  DEFAULT_BROWSE_SORT,
+} from '../lib/articles/browseDiscovery'
 import { enrichWithUser, type PublicUser } from './lib/enrich'
 import {
   getReadingRoomIndexState,
@@ -73,8 +76,6 @@ import {
   normalizeBrowsePage,
   paginateBrowseArticles,
   paginateReadingRoomMatches,
-  type BrowseSort,
-  type BrowseView,
 } from './lib/articleBrowseSort'
 import {
   extractTextFromTiptapJson,
@@ -163,16 +164,9 @@ function publishableReadingContent(content: unknown, coverImage?: string) {
   return reading.content
 }
 
-const browseViewValidator = v.union(
-  v.literal('latest'),
-  v.literal('trending'),
-  v.literal('featured')
-)
-
 const browseSortValidator = v.union(
   v.literal('newest'),
   v.literal('oldest'),
-  v.literal('most_tipped'),
   v.literal('title')
 )
 
@@ -219,7 +213,8 @@ export const listArticles = query({
     limit: v.optional(v.number()),
     ...readingRoomFilters,
     search: v.optional(v.string()),
-    view: v.optional(browseViewValidator),
+    // Accept an explicit latest view from existing callers.
+    view: v.optional(v.literal('latest')),
     sort: v.optional(browseSortValidator),
     searchByWriterOrTitle: v.optional(v.boolean()),
     allowSearchScan: v.optional(v.boolean()),
@@ -227,8 +222,7 @@ export const listArticles = query({
   handler: async (ctx, args) => {
     const { page, limit } = normalizeBrowsePage(args)
     const offset = (page - 1) * limit
-    const view: BrowseView = args.view ?? 'latest'
-    const sort: BrowseSort = args.sort ?? 'newest'
+    const sort = args.sort ?? DEFAULT_BROWSE_SORT
 
     const tag = args.tag?.trim() || undefined
     const searchRaw = args.search?.trim()
@@ -259,8 +253,7 @@ export const listArticles = query({
         page,
         limit,
         totalPages: 0,
-        browseMeta: paginateBrowseArticles([], view, sort, offset, limit)
-          .browseMeta,
+        browseMeta: {},
         supportsSearchScan: true as const,
       }
     }
@@ -306,7 +299,6 @@ export const listArticles = query({
           ...args,
           page,
           limit,
-          view,
           sort,
         })
       const articles = []
@@ -402,7 +394,6 @@ export const listArticles = query({
     }
     const { slice, total, totalPages, browseMeta } = paginateBrowseArticles(
       rows,
-      view,
       sort,
       offset,
       limit

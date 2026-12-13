@@ -23,12 +23,16 @@ import type { SheetBodyProps } from '@/shell/sheets/types'
 ).IS_REACT_ACT_ENVIRONMENT = true
 
 const mounts: string[] = []
-function Body({ close }: SheetBodyProps<unknown>) {
+function Body({ close, openingKey }: SheetBodyProps<unknown>) {
   useEffect(() => {
     mounts.push('mount')
     return () => void mounts.push('unmount')
   }, [])
-  return createElement('button', { type: 'button', onClick: close }, 'Body')
+  return createElement(
+    'button',
+    { type: 'button', onClick: close, 'data-opening-key': openingKey },
+    'Body'
+  )
 }
 
 let release: () => void = () => {}
@@ -74,6 +78,7 @@ async function draw(open: boolean) {
     root.render(
       createElement(LazySheet, {
         id: 'probe',
+        openingKey: 42,
         open,
         onClose: () => {},
         props: null,
@@ -92,6 +97,11 @@ describe('a lazily loaded sheet that closes', () => {
     await act(async () => void vi.advanceTimersByTime(0))
     expect(mounts).toEqual(['mount'])
     const dialog = document.querySelector('dialog')!
+    expect(
+      dialog
+        .querySelector('[data-opening-key]')
+        ?.getAttribute('data-opening-key')
+    ).toBe('42')
     expect(dialog.open).toBe(true)
     expect(dialog.inert).toBe(false)
 

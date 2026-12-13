@@ -12,6 +12,7 @@ import { api } from '@/convex/_generated/api'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { Skeleton } from '@/system/components/Skeleton'
+import { Switch } from '@/system/components/Switch'
 import { TextField } from '@/system/components/TextField'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { useHandleEditor } from '@/hooks/profile/useHandleEditor'
@@ -33,6 +34,7 @@ import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
 import { TipsStep } from './TipsStep'
 import { usePasskeyPublish } from '@/hooks/write/usePasskeyPublish'
 import { PASSKEY_PUBLISH_WORDS } from '@/lib/drafts/passkeyPublish'
+import { permanentCopyWords } from '@/lib/drafts/permanentCopy'
 
 /** The tags shown before "and N more". */
 const TAGS_SHOWN = 6
@@ -66,7 +68,8 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   // Back from signing up with the name and link typed before it, on an
   // account this sign-in made (no name or chosen link yet): the same press
   // publishes once the link is checked free and the account has taken
-  // them (keepFirstProfile). A taken link stops here with
+  // them (keepFirstProfile). An offered permanent copy asks for a press
+  // here. A taken link stops here with
   // the nearest free one filled in; the writer presses once more.
   const kept = publish.kept
   const newAccount =
@@ -113,6 +116,9 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
       return
     }
     if (handle.status !== 'available') return
+    // When a permanent copy is offered, the first publish awaits the same
+    // explicit press as any other. The signed-out press could not opt in.
+    if (publish.permanentCopy.checking || publish.permanentCopy.offered) return
     setCarried('done')
     // A draft still saving is no reason to stop: the publish waits for
     // the save (publishWhenSaved).
@@ -162,6 +168,7 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
         path={publish.published.path}
         onGo={publish.goToArticle}
         line={publish.line}
+        permanentCopy={permanentCopyWords(publish.permanentCopy.status)}
         card={
           <LineCard
             line={publish.line}
@@ -371,6 +378,15 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
             {publish.tipsWords(passkey.offer)}
           </span>
         </div>
+        {publish.permanentCopy.offered ? (
+          <Switch
+            label="Keep a permanent copy"
+            description="The copy is public, and nobody can remove it."
+            checked={publish.permanentCopy.chosen}
+            onChange={publish.permanentCopy.toggle}
+            pending={publish.busy}
+          />
+        ) : null}
       </div>
 
       {blocked ? (

@@ -61,7 +61,10 @@ vi.mock('convex/react', async () => {
     // The passkey offer's switch. This DOM has no WebAuthn, so the hook
     // never asks; were it asked, a pending answer still draws the email
     // sheet, which leads with the passkey only once the switch answers open.
-    useQuery_experimental: () => ({ status: 'pending' }),
+    useQuery_experimental: ({ query }: { query: never }) =>
+      getFunctionName(query) === 'permanentStorage:isEnabled'
+        ? { status: 'success', data: false }
+        : { status: 'pending' },
     // The session follows the account above (usePublish reads it only
     // with a session).
     useConvexAuth: () => ({ isLoading: false, isAuthenticated: !h.signedOut }),

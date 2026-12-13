@@ -22,6 +22,7 @@ export async function GET() {
     env: process.env,
     network: STELLAR_CONFIG.NETWORK,
     backend,
+    convexUrl,
     tabReady: backend === 'ok' ? await checkTabReady(convexUrl) : null,
   })
   return NextResponse.json(report, {

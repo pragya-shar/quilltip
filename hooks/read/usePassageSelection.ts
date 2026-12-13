@@ -15,6 +15,19 @@ export type ChosenPassage = Passage & {
   via: 'tap' | 'selection' | 'keyboard' | 'intent'
 }
 
+export type SelectionActivation = {
+  nativeEvent: MouseEvent
+  currentTarget: HTMLElement
+}
+
+type CapturedPassage = {
+  passage: Passage
+  pointerId: number
+  control: HTMLElement
+  released: boolean
+  invalid: boolean
+}
+
 const SELECTION_SETTLE_MS = 180
 /** A press that travels further than this is a scroll or a drag. */
 const TAP_SLOP_PX = 10
@@ -24,16 +37,28 @@ function samePassage(a: Passage | null, b: Passage | null) {
     a !== null &&
     b !== null &&
     a.startOffset === b.startOffset &&
-    a.endOffset === b.endOffset
+    a.endOffset === b.endOffset &&
+    a.text === b.text
   )
 }
 
+let selectWords:
+  | typeof import('./selectedPassage').selectedPassage
+  | null
+  | undefined
+
+/** The browser's live selection, if it touches the article. */
+export function nativeRange(root: HTMLElement): Range | null {
+  const selection = window.getSelection()
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0)
+    return null
+  const range = selection.getRangeAt(0)
+  return range.intersectsNode(root) ? range : null
+}
+
 /**
- * Choosing a line in the server-rendered body. A tap on a line, or a
- * native selection once the finger or mouse lets go, chooses whole
- * sentences, for free. A drag is selection only: nothing here can pay. A
- * tap on the chosen line again, or `clear()`, unchooses it. Links, buttons
- * and captions keep their own taps. No swipe handler, no long press.
+ * A tap chooses a sentence. A settled native selection chooses words or
+ * leaves the whole article as the target. Only the dock can send a tip.
  *
  * By keyboard, the body is one stop: the arrow keys (and Home, End) move a
  * sentence cursor through the lines in reading order, Enter or Space
@@ -54,6 +79,7 @@ export function usePassageSelection(
   const [passage, setPassage] = useState<ChosenPassage | null>(null)
   const [cursor, setCursor] = useState<Passage | null>(null)
   const current = useRef<ChosenPassage | null>(null)
+  const dockPress = useRef<CapturedPassage | null>(null)
   const onChooseRef = useRef(onChoose)
   useEffect(() => {
     onChooseRef.current = onChoose
@@ -66,55 +92,143 @@ export function usePassageSelection(
   }, [])
 
   const clear = useCallback(() => {
-    const selection = window.getSelection()
+    if (dockPress.current) dockPress.current.invalid = true
     const root = body()
-    if (
-      selection &&
-      !selection.isCollapsed &&
-      root?.contains(selection.anchorNode)
-    )
-      selection.removeAllRanges()
+    if (root && nativeRange(root)) window.getSelection()?.removeAllRanges()
     choose(null)
   }, [body, choose])
+
+  // A tap while a selection is still settling must never use a stale
+  // target. Check against the target the dock actually rendered.
+  const selectionMatches = useCallback(
+    (shown: ChosenPassage | null, activation: SelectionActivation) => {
+      const { nativeEvent, currentTarget } = activation
+      const pointerDown =
+        nativeEvent.type === 'pointerdown' &&
+        nativeEvent instanceof PointerEvent &&
+        nativeEvent.isPrimary &&
+        nativeEvent.button === 0
+          ? nativeEvent
+          : null
+      const pointerClick =
+        nativeEvent.type === 'click' && nativeEvent.detail > 0
+      const captured = dockPress.current
+      if (pointerDown || pointerClick) dockPress.current = null
+      else if (captured && !captured.released) return false
+      const root = body()
+      if (!root) return true
+      const range = nativeRange(root)
+      const selected = range && selectWords?.(root, range)
+      if (pointerClick && captured) {
+        return (
+          captured.released &&
+          !captured.invalid &&
+          currentTarget === captured.control &&
+          samePassage(shown, captured.passage) &&
+          (!range || samePassage(selected ?? null, captured.passage))
+        )
+      }
+      if (!range) {
+        const chosen = current.current
+        return (
+          chosen?.via !== 'selection' &&
+          (shown === chosen || samePassage(shown, chosen))
+        )
+      }
+      if (selectWords === undefined) return false
+      const matches = selected ? samePassage(selected, shown) : shown === null
+      if (matches && pointerDown && shown?.via === 'selection')
+        dockPress.current = {
+          passage: shown,
+          pointerId: pointerDown.pointerId,
+          control: currentTarget,
+          released: false,
+          invalid: false,
+        }
+      return matches
+    },
+    [body]
+  )
 
   useEffect(() => {
     const root = body()
     if (!root || !enabled) return
     let press: { x: number; y: number; id: number } | null = null
     let pointerDown = false
+    let active = true
     let settle: ReturnType<typeof setTimeout> | undefined
 
-    const fromSelection = () => {
-      const selection = window.getSelection()
-      if (!selection || selection.isCollapsed || selection.rangeCount === 0)
+    const fromSelection = async () => {
+      // A pending handle edit must not release a live dock activation.
+      const captured = dockPress.current
+      if (captured && !captured.released) return
+      // If release produces no click, settle the display. Keep the rejected
+      // activation until the next pointerdown so a late click cannot retarget.
+      if (captured) captured.invalid = true
+      if (!nativeRange(root)) {
+        if (current.current?.via === 'selection') choose(null)
         return
-      const range = selection.getRangeAt(0)
+      }
+      if (selectWords === undefined) {
+        try {
+          selectWords = (await import('./selectedPassage')).selectedPassage
+        } catch {
+          selectWords ??= null
+        }
+      }
+      if (!active || pointerDown || dockPress.current?.released === false)
+        return
+      const range = nativeRange(root)
+      if (!range) return
+      const next = selectWords?.(root, range) ?? null
       if (
-        !root.contains(range.startContainer) &&
-        !root.contains(range.endContainer)
+        current.current?.via === 'selection' &&
+        samePassage(next, current.current)
       )
         return
-      const start = root.contains(range.startContainer)
-        ? { node: range.startContainer, offset: range.startOffset }
-        : { node: root, offset: 0 }
-      const end = root.contains(range.endContainer)
-        ? { node: range.endContainer, offset: range.endOffset }
-        : { node: root, offset: root.childNodes.length }
-      const next = choosePassage(root, start, end)
-      if (next && !samePassage(next, current.current))
-        choose({ ...next, via: 'selection' })
+      if (next || current.current)
+        choose(next ? { ...next, via: 'selection' } : null)
     }
 
     const onPointerDown = (event: PointerEvent) => {
+      if (dockPress.current) dockPress.current.invalid = true
       pointerDown = true
       press = { x: event.clientX, y: event.clientY, id: event.pointerId }
     }
-    const onPointerUp = () => {
+    const onPointerUp = (event: PointerEvent) => {
+      const captured = dockPress.current
+      if (captured && captured.pointerId === event.pointerId) {
+        captured.released = true
+        captured.invalid ||=
+          event.type === 'pointercancel' ||
+          !(
+            event.target instanceof Node &&
+            captured.control.contains(event.target)
+          )
+      }
       pointerDown = false
       clearTimeout(settle)
       settle = setTimeout(fromSelection, SELECTION_SETTLE_MS)
     }
     const onSelectionChange = () => {
+      const range = nativeRange(root)
+      const chosen = current.current
+      const selected = chosen && range && selectWords?.(root, range)
+      const captured = dockPress.current
+      if (captured && (!captured.released || !captured.invalid)) {
+        // A collapse is expected. A different range cancels this activation.
+        if (range && !samePassage(selected ?? null, captured.passage))
+          captured.invalid = true
+        return
+      }
+      if (
+        chosen &&
+        (range
+          ? selectWords !== undefined && !selected
+          : chosen.via === 'selection')
+      ) {
+        choose(null)
+      }
       // While a finger or the mouse is down the selection is still moving;
       // touch handles move it with no pointer events, so settle on a pause.
       if (pointerDown) return
@@ -147,7 +261,9 @@ export function usePassageSelection(
     document.addEventListener('pointercancel', onPointerUp)
     document.addEventListener('selectionchange', onSelectionChange)
     root.addEventListener('click', onClick)
+    onSelectionChange()
     return () => {
+      active = false
       clearTimeout(settle)
       root.removeEventListener('pointerdown', onPointerDown)
       document.removeEventListener('pointerup', onPointerUp)
@@ -187,7 +303,14 @@ export function usePassageSelection(
       return found === -1 ? 0 : found
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.target !== root || event.altKey || event.metaKey) return
+      if (
+        event.target !== root ||
+        event.altKey ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey
+      )
+        return
       const all = sentences()
       if (all.length === 0) return
       const chosen = current.current
@@ -221,7 +344,7 @@ export function usePassageSelection(
         case 'Escape':
           if (!chosen) return
           event.preventDefault()
-          choose(null)
+          clear()
           return
         default:
           return
@@ -240,7 +363,7 @@ export function usePassageSelection(
       root.removeEventListener('blur', onBlur)
       setCursor(null)
     }
-  }, [body, choose, enabled])
+  }, [body, choose, clear, enabled])
 
   /**
    * Saves the chosen line as the reader's own. With `clearAfter`, the line
@@ -261,5 +384,5 @@ export function usePassageSelection(
     [clear]
   )
 
-  return { passage, cursor, clear, keep, choose }
+  return { passage, cursor, clear, keep, choose, selectionMatches }
 }

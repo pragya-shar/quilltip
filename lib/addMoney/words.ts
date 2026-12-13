@@ -329,6 +329,9 @@ export const TURN_OFF_UNCONFIRMED =
 export const QUICK_TIPS_NOT_HERE =
   'This browser cannot use quick tips. An updated browser can.'
 
+export const QUICK_TIPS_KEY_REFUSED =
+  'Quick tips need a protected key. This key wasn’t accepted.'
+
 /** In its place, where this browser keeps no storage for quick tips. */
 export const QUICK_TIPS_PRIVATE =
   'This browser cannot save what quick tips need on this device. Allowing site data for Quilltip, or another browser, may fix this.'

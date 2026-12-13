@@ -12,6 +12,7 @@ import {
   horizontalOverflow,
 } from './helpers/systemAudit'
 import { passkeysOffered } from './helpers/webAuthn'
+import { WRITER } from './fixtures/write/fake-stellar'
 
 // Write on the fixture account (e2e/fixtures/write). The rule above every
 // other: a writer's words are never lost. Each fault journey ends with the
@@ -27,6 +28,7 @@ type Article = {
   content: Node
   published: boolean
   authorId: string
+  arweaveStatus?: string
 }
 
 /** The words of a stored document, one line per block. */
@@ -2707,7 +2709,7 @@ test.describe('publishing', () => {
     expect(articles.every((a) => !a.published)).toBe(true)
   })
 
-  test('publishing sends the revision the words were saved at, and never makes a permanent copy, even where this deployment stores them', async ({
+  test('publishing sends the saved revision and leaves the permanent copy off by default', async ({
     context,
     page,
   }) => {
@@ -2719,6 +2721,9 @@ test.describe('publishing', () => {
     }
     await page.getByRole('button', { name: 'Publish' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(
+      sheet.getByRole('switch', { name: 'Keep a permanent copy' })
+    ).toHaveAttribute('aria-checked', 'false')
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     const { articles, calls } = await account()
@@ -2729,6 +2734,206 @@ test.describe('publishing', () => {
     })
     expect(articles[0]).toMatchObject({ published: true })
     expect(articles[0]).not.toHaveProperty('arweaveStatus')
+  })
+
+  test('permanent copy is a choice for eligible editions and updates in Article details', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await control('/__permanent?on=1')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    const choice = sheet.getByRole('switch', { name: 'Keep a permanent copy' })
+    await expect(choice).toHaveAccessibleDescription(
+      'The copy is public, and nobody can remove it.'
+    )
+    await choice.focus()
+    await choice.press('Space')
+    await expect(choice).toHaveAttribute('aria-checked', 'true')
+    // A press can select the option, but only Publish commits it.
+    expect(
+      (await account()).calls.some((call) => call.name === 'write:publish')
+    ).toBe(false)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(
+      sheet.getByText('Your permanent copy is being stored.')
+    ).toBeVisible()
+    const { articles, calls } = await account()
+    expect(
+      calls.find((call) => call.name === 'write:publish')?.args
+    ).toMatchObject({
+      permanentCopy: true,
+    })
+    const article = articles[0]!
+    expect(article.arweaveStatus).toBe('pending')
+
+    await page.goto('/write')
+    await page.getByRole('button', { name: 'Details for The shelf' }).click()
+    const details = page.getByRole('dialog', { name: 'Article details' })
+    const status = details
+      .getByRole('status')
+      .filter({ hasText: 'permanent copy' })
+    await expect(status).toHaveText('Your permanent copy is being stored.')
+    await control(`/__permanent-status?id=${article._id}&status=uploaded`)
+    await expect(status).toHaveText('Your permanent copy is being stored.')
+    await control(`/__permanent-status?id=${article._id}&status=verified`)
+    await expect(status).toHaveText('Your permanent copy is stored.')
+    await expect(
+      details.getByRole('link', { name: 'Read more' })
+    ).toHaveAttribute('href', /\/kim\//)
+    await details.getByRole('button', { name: 'Close' }).click()
+    await expect(
+      page.getByRole('button', { name: 'Details for The shelf' })
+    ).toBeFocused()
+    await control(`/__permanent-status?id=${article._id}&status=failed`)
+    await page
+      .getByRole('button', { name: 'Details for The shelf' })
+      .press('Enter')
+    await expect(status).toHaveText('We couldn’t confirm your permanent copy.')
+  })
+
+  test('a disabled or unreadable storage gate never offers a permanent copy', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    const choice = sheet.getByRole('switch', { name: 'Keep a permanent copy' })
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible()
+    await expect(choice).toHaveCount(0)
+    await control('/__permanent?on=1')
+    await expect(choice).toBeVisible()
+    await choice.press('Space')
+    await expect(choice).toHaveAttribute('aria-checked', 'true')
+    await control('/__fail?name=permanentStorage:isEnabled&on=1')
+    await expect(choice).toHaveCount(0)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    const { articles, calls } = await account()
+    expect(
+      calls.find((call) => call.name === 'write:publish')?.args
+    ).toMatchObject({
+      permanentCopy: false,
+    })
+    expect(articles[0]).not.toHaveProperty('arweaveStatus')
+  })
+
+  const collectibleId = 'minted-shelf'
+  const unknownHolder =
+    'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4'
+  const namedHolder = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF'
+
+  async function seedCollectible(
+    state: 'MINTED' | 'NOT_MINTED',
+    ownerAddress: string | null,
+    id?: string,
+    profile?: { stellarAddress: string; name: string }
+  ) {
+    const response = await fetch(
+      `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          _id: id,
+          title: 'The shelf',
+          authorId: 'u1',
+          authorUsername: 'kim',
+          slug: 'the-shelf',
+          published: true,
+          publishedAt: Date.now(),
+          content: { type: 'doc', content: [] },
+          mintProgress: { state, ownerAddress, nftId: collectibleId },
+          nftRecord: profile
+            ? { isMinted: true, _id: collectibleId, ownerInfo: profile }
+            : null,
+        }),
+      }
+    )
+    expect(response.ok).toBe(true)
+    return ((await response.json()) as { id: string }).id
+  }
+
+  test('a recorded collectible holder with your verified address says Held by you', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await page.setViewportSize({ width: 375, height: 812 })
+    const ownAddress = WRITER.publicKey()
+    const id = await seedCollectible('NOT_MINTED', ownAddress)
+    const reads: unknown[] = []
+    page.on('request', (request) => {
+      if (!request.url().endsWith('/api/call')) return
+      const call = request.postDataJSON() as { name: string; args: unknown }
+      if (call.name === 'nftsV2:getMintProgress') reads.push(call.args)
+    })
+    await page.goto('/write')
+    const detailsButton = page.getByRole('button', {
+      name: 'Details for The shelf',
+    })
+    await expect(detailsButton).toBeVisible()
+    expect(reads).toEqual([])
+    await detailsButton.click()
+    const details = page.getByRole('dialog', { name: 'Article details' })
+    await expect(
+      details.getByText('No collectible yet.', { exact: true })
+    ).toBeVisible()
+    expect(reads[0]).toEqual({ articleId: id })
+    await seedCollectible('MINTED', ownAddress, id)
+    const holder = details.getByText('Held by you', { exact: true })
+    await expect(holder).toBeVisible()
+    await expect(holder).toHaveAttribute('title', ownAddress)
+    await expect(holder).toHaveCSS('user-select', 'text')
+    await expect(
+      details.getByText('on Stellar testnet', { exact: true })
+    ).toBeVisible()
+    await expect(details.getByText(ownAddress, { exact: true })).toHaveCount(0)
+    await expect(
+      details.getByRole('button', { name: /mint|transfer|copy/i })
+    ).toHaveCount(0)
+  })
+
+  test('another recorded collectible holder uses the verified profile or exact address ends', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await page.setViewportSize({ width: 320, height: 812 })
+    const id = await seedCollectible('MINTED', namedHolder, undefined, {
+      stellarAddress: namedHolder,
+      name: 'Ama Mensah',
+    })
+    await page.goto('/write')
+    await page.getByRole('button', { name: 'Details for The shelf' }).click()
+    const details = page.getByRole('dialog', { name: 'Article details' })
+    const named = details.getByText('Held by Ama Mensah', { exact: true })
+    await expect(named).toHaveAttribute('title', namedHolder)
+    // The former holder's profile must never name the new address.
+    await seedCollectible('MINTED', unknownHolder, id, {
+      stellarAddress: namedHolder,
+      name: 'Ama Mensah',
+    })
+    const shortened = details.getByText('Held by CAAA…BSC4', { exact: true })
+    await expect(shortened).toBeVisible()
+    await expect(shortened).toHaveAttribute('title', unknownHolder)
+    await expect(details.getByText('Held by you', { exact: true })).toHaveCount(
+      0
+    )
+    await expect(named).toHaveCount(0)
+    await expect(details.getByText(unknownHolder, { exact: true })).toHaveCount(
+      0
+    )
+    const overflow = await horizontalOverflow(page)
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
+    expect(overflow.offenders).toEqual([])
+    await seedCollectible('MINTED', null, id)
+    await expect(
+      details.getByText('Holder not recorded yet.', { exact: true })
+    ).toBeVisible()
   })
 
   test('published from another tab meanwhile: said so, with the way to the article', async ({
@@ -3926,6 +4131,34 @@ test.describe('a newcomer publishes with one press', () => {
     const me = (await users()).find((u) => u._id === 'u5')!
     expect(me.name).toBe('Noor Haddad')
     expect(me.username).toBe('noor_haddad')
+  })
+
+  test('first publish offers the permanent copy after sign-up and waits for a choice', async ({
+    page,
+  }) => {
+    await control('/__permanent?on=1')
+    const sheet = await signedOutSheet(page)
+    const choice = sheet.getByRole('switch', { name: 'Keep a permanent copy' })
+    await expect(choice).toHaveCount(0)
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await page.getByRole('button', { name: 'Create an account' }).click()
+    await expect(choice).toHaveAttribute('aria-checked', 'false', {
+      timeout: 15_000,
+    })
+    await expect(sheet.getByLabel('Name')).toHaveValue('Noor Haddad')
+    await expect(sheet.getByLabel('Your link')).toHaveValue('noor_haddad')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await choice.press('Space')
+    await expect(choice).toHaveAttribute('aria-checked', 'true')
+    expect(await publishes()).toBe(0)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    expect((await account()).articles[0]).toMatchObject({
+      published: true,
+      arweaveStatus: 'pending',
+    })
   })
 
   test('where passkeys can be made: the passkey leads, and Use email instead is the same email sign-up', async ({
