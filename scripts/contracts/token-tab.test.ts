@@ -5,7 +5,17 @@
  * arguments and order. Nothing here uses a network or a key store: the
  * command runs with its network reads replaced.
  */
-import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  type Dirent,
+} from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
@@ -31,7 +41,7 @@ import {
   readLiveTabCode,
   type TokenTabDeps,
 } from './deploy-token-tab'
-import type { CliContext, DeployNetwork } from './deploy-v2/network'
+import type { CliContext, DeployNetwork, TxRecord } from './deploy-v2/network'
 import {
   MIN_CODE_LEDGERS_LEFT,
   TokenTabPlanError,
@@ -44,6 +54,7 @@ import {
   tokenTabSalt,
   type LiveTabCode,
   type TokenTabRecord,
+  type TokenTabsState,
 } from './token-tab/plan'
 
 const registry = registryFor('TESTNET')
@@ -538,6 +549,30 @@ describe('the command', () => {
   }
   const IDENTITY = 'qt-v2-v3-deployer'
 
+  const TX: TxRecord = { hash: '1'.repeat(64), ledger: 5, feeCharged: '100' }
+
+  /** What a contract deployed as planned answers to each read. */
+  const asPlanned = (fn: string, args: string[]) => {
+    const plan = planOf()
+    if (fn === 'config')
+      return {
+        acceptor_keys: [plan.acceptorKeyHex],
+        max_balance: '2000000000',
+        min_deposit: '10000000',
+        token: usdc.sac,
+        treasury: KEYS.treasury,
+      }
+    if (fn === 'get_role_member')
+      return KEYS[args[1] as 'pauser' | 'upgrader' | 'settler']
+    return {
+      schema_version: 1,
+      get_admin: KEYS.admin,
+      paused: false,
+      get_existing_roles: ['upgrader', 'pauser', 'settler'],
+      get_role_member_count: 1,
+    }[fn]
+  }
+
   type Step = { step: string; configDir?: string; source?: string }
 
   /** The CLI's failure when the network holds no contract at the address. */
@@ -556,10 +591,13 @@ describe('the command', () => {
       state = deployed(),
       rpcUrl = env.NEXT_PUBLIC_SOROBAN_RPC_URL,
       settings = {},
+      ownCode = live({ contractId: NEW_TAB }),
+      submitted,
+      tabs,
     }: {
       signer?: string
       /** What the network answers to a read of the new contract. */
-      deployed?: (fn: string) => unknown
+      deployed?: (fn: string, args: string[]) => unknown
       /** What the address calculation answers. */
       computedId?: string
       /** The set's deployment record. */
@@ -567,26 +605,53 @@ describe('the command', () => {
       rpcUrl?: string
       /** Further environment settings. */
       settings?: Record<string, string>
+      /** What the read of the new contract's own code answers. */
+      ownCode?: LiveTabCode
+      /** The deploy's transaction; without it the run stops at the deploy. */
+      submitted?: TxRecord
+      /** The set's `token-tabs.json` before the run. */
+      tabs?: TokenTabsState
     } = {}
   ) {
     const keys = mkdtempSync(join(tmpdir(), 'token-tab-'))
     dirs.push(keys)
     const stateFile = join(keys, 'state.json')
     writeFileSync(stateFile, JSON.stringify(state))
+    const setDir = join(keys, 'v3')
+    const tabsPath = join(setDir, 'token-tabs.json')
+    if (tabs) {
+      mkdirSync(setDir)
+      writeFileSync(tabsPath, JSON.stringify(tabs))
+    }
+    /** Every file under the key directory, with its content. */
+    const files = () =>
+      (readdirSync(keys, { recursive: true, withFileTypes: true }) as Dirent[])
+        .map((f) => join(f.parentPath, f.name))
+        .sort()
+        .map((f) => [f, statSync(f).isFile() ? readFileSync(f, 'utf8') : 'dir'])
+    const before = files()
+    let isDeployed = false
     const steps: Step[] = []
     const deps: TokenTabDeps = {
       readLiveTabCode: async (net, contractId) => {
         steps.push({ step: `read ${contractId}` })
+        if (contractId === NEW_TAB) return ownCode
         // A fetcher stands for the RPC server: the tool's own read runs.
         return typeof read === 'function'
           ? readLiveTabCode(net, contractId, read)
           : read
       },
-      view: ((ctx: CliContext, id: string, source: string, fn: string) => {
+      view: ((
+        ctx: CliContext,
+        id: string,
+        source: string,
+        fn: string,
+        args: string[] = []
+      ) => {
         steps.push({ step: `view ${fn}`, configDir: ctx.configDir, source })
         if (id === usdc.sac)
           return fn === 'decimals' ? 7 : `USDC:${usdc.issuer}`
-        return answer(fn)
+        return isDeployed ? asPlanned(fn, args) : answer(fn, args)
       }) as TokenTabDeps['view'],
       cli: ((ctx: CliContext, args: string[]) => {
         const at = args.indexOf('--source')
@@ -604,7 +669,9 @@ describe('the command', () => {
           configDir: ctx.configDir,
           source: args[at + 1],
         })
-        throw new Error('stop after the deploy step')
+        if (!submitted) throw new Error('stop after the deploy step')
+        isDeployed = true
+        return { stdout: NEW_TAB, txHash: submitted.hash, tx: submitted }
       }) as TokenTabDeps['submit'],
       keyAddress: ((ctx: CliContext, name: string) => {
         steps.push({
@@ -615,6 +682,7 @@ describe('the command', () => {
         return signer
       }) as TokenTabDeps['keyAddress'],
       restrictKeyFiles: (dir: string) => {
+        mkdirSync(dir, { recursive: true })
         steps.push({ step: 'restrict key files', configDir: dir })
       },
     }
@@ -651,7 +719,18 @@ describe('the command', () => {
     const usesKeys = (s: Step) =>
       s.source === IDENTITY ||
       (s.configDir !== undefined && s.configDir.startsWith(keys))
-    return { steps, outcome, usesKeys, keys, lines }
+    const saved = existsSync(tabsPath)
+      ? (JSON.parse(readFileSync(tabsPath, 'utf8')) as TokenTabsState)
+      : null
+    return {
+      steps,
+      outcome,
+      usesKeys,
+      keys,
+      lines,
+      saved,
+      wrote: JSON.stringify(before) !== JSON.stringify(files()),
+    }
   }
 
   it('without --submit, reads keylessly: no identity, no key directory, nothing sent', async () => {
@@ -842,6 +921,61 @@ describe('the command', () => {
     )
     expect(steps).toEqual([])
     expect(lines).toEqual([])
+  })
+
+  it('writes no file in a dry run, whether the contract exists or not', async () => {
+    for (const exists of [false, true]) {
+      const { outcome, wrote, saved, lines } = await runWith(
+        live(),
+        [],
+        exists ? { deployed: asPlanned } : {}
+      )
+      expect(outcome).toBe('done')
+      expect(wrote).toBe(false)
+      expect(saved).toBe(null)
+      expect(lines.some((l) => l.includes('BALANCE_CONTRACTS='))).toBe(exists)
+    }
+    // A failed read-back leaves the record as it was, too.
+    const wrong = await runWith(live(), [], {
+      deployed: asPlanned,
+      ownCode: live({ contractId: NEW_TAB, wasmHash: WASM }),
+    })
+    expect(wrong.outcome).toContain('code hash: expected')
+    expect(wrong.wrote).toBe(false)
+  })
+
+  it('with --submit, records the code hash the new contract itself runs', async () => {
+    const { steps, outcome, saved } = await runWith(live(), ['--submit'], {
+      submitted: TX,
+    })
+    expect(outcome).toBe('done')
+    expect(steps.map((s) => s.step)).toContain(`read ${NEW_TAB}`)
+    expect(saved!.tokens.usdc).toMatchObject({
+      id: NEW_TAB,
+      wasmHash: LIVE,
+      tx: TX,
+      verify: { ok: true },
+    })
+  })
+
+  it('never records the named hash for a contract that runs other code or was not read', async () => {
+    for (const [ownCode, wasmHash] of [
+      [live({ contractId: NEW_TAB, wasmHash: WASM }), WASM],
+      [{ ok: false, contractId: NEW_TAB, error: 'timeout' }, null],
+    ] as Array<[LiveTabCode, string | null]>) {
+      for (const run of [{ submitted: TX }, { deployed: asPlanned }]) {
+        const { outcome, saved } = await runWith(live(), ['--submit'], {
+          ...run,
+          ownCode,
+        })
+        expect(outcome).toContain(`code hash: expected "${LIVE}", read`)
+        expect(saved!.tokens.usdc).toMatchObject({
+          id: NEW_TAB,
+          wasmHash,
+          verify: { ok: false },
+        })
+      }
+    }
   })
 
   it('reads "Contract not found" for the address as not deployed', async () => {

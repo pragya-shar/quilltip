@@ -284,7 +284,8 @@ export type TokenTabRecord = {
   tokenContract: string
   id: string
   salt: string
-  wasmHash: string
+  /** The code the contract's own instance runs; null when not read. */
+  wasmHash: string | null
   commit: string
   tx: TxRecord | null
   verify: { at: string; checks: CheckRecord[]; ok: boolean }

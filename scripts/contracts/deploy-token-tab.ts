@@ -34,8 +34,9 @@
  * - The constructor values come from the token's registry entry
  *   (`lib/tokens/registry.ts`) and the set's deployment record: the same
  *   roles, treasury and acceptor key as the set's first balance contract.
- * - The record is `token-tabs.json` in the set's key directory. It holds
- *   public data only. A rerun finds a deployed contract by its address and
+ * - The record is `token-tabs.json` in the set's key directory. Only
+ *   `--submit` writes it. It holds public data only, and its code hash is
+ *   read from the new contract's own instance. A rerun finds a deployed contract by its address and
  *   deploys nothing twice.
  * - It prints the `BALANCE_CONTRACTS` value for the set. It sets nothing on
  *   any deployment and changes no app environment.
@@ -657,8 +658,16 @@ export async function main(
       log('already deployed; reading it back.')
     }
 
+    // The code this contract runs, from its own instance: never assumed to
+    // be the code the plan names.
+    const own = await deps.readLiveTabCode(net, expectedId)
     const checks = [
       ...tokenChecks,
+      record(
+        'code hash',
+        plan.wasmHash,
+        own.ok ? own.wasmHash : `not read: ${own.error}`
+      ),
       ...readBack(readCtx, plan, expectedId, source, deps),
     ]
     const ok = checks.every((c) => c.ok)
@@ -667,13 +676,17 @@ export async function main(
       tokenContract: token!.sac,
       id: expectedId,
       salt: plan.salt,
-      wasmHash: plan.wasmHash,
+      wasmHash: own.ok ? own.wasmHash : null,
       commit: plan.commit,
       tx,
       verify: { at: new Date().toISOString(), checks, ok },
     }
-    saveTokenTabs(tabsPath, tabs)
-    if (options.submit) deps.restrictKeyFiles(setDir)
+    // A dry run writes nothing.
+    if (options.submit) {
+      // Creates the set's directory when only --state-file named the set.
+      deps.restrictKeyFiles(setDir)
+      saveTokenTabs(tabsPath, tabs)
+    }
     if (!ok) {
       throw new Error(
         `The read-back does not match the plan:\n${failed(checks)}`
