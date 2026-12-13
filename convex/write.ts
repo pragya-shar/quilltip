@@ -738,12 +738,15 @@ export const deskPublished = query({
 })
 
 /**
- * Articles one backfill step reads, in either phase: each can be up to
- * 1 MiB, and a function may read 16 MiB. The first phase passes each paged
- * document to the sync, so it is read once; the second reads one article
- * per row to learn whether it still exists.
+ * Rows one backfill step pages, in either phase. An article can be up to
+ * 1 MiB, and so can its desk row if it was written before titles were cut
+ * (`deskFieldsOf`). At that size the first phase reads 3 MiB for each: the
+ * article, its row, and the row again to patch it. The second reads 4 MiB:
+ * the paged row, the article, the row by its article, and the row again to
+ * patch it. One a step keeps a step at a quarter of the 16 MiB a function
+ * may read; two would read just over half.
  */
-export const DESK_BACKFILL_ARTICLES = 8
+export const DESK_BACKFILL_ARTICLES = 1
 
 /**
  * Writes the desk row of every article, then removes desk rows whose article
