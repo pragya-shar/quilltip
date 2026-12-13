@@ -169,7 +169,7 @@ export class FakeLedger {
 
   // ------------------------------------------------------------ entries
 
-  private set(ledgerKey: string, val: xdr.ScVal, remaining: number) {
+  set(ledgerKey: string, val: xdr.ScVal, remaining: number) {
     const decoded = xdr.LedgerKey.fromXDR(ledgerKey, 'base64')
     if (decoded.type !== 'contractData') throw new Error('not a data key')
     const { contract, key, durability } = decoded.contractData

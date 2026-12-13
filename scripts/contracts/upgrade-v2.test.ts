@@ -136,12 +136,11 @@ describe('the steps, in order', () => {
   it.each(STEPS)('%s: the second run sends nothing', async (step) => {
     await sendAll([...before(step), step])
     const sends = ledger.sent.length
-    const again = await runStep(
-      options(step, { submit: true, confirm: 'unused', signers })
-    )
+    // With a dry run before it: a step that is not skipped would be sent.
+    const again = await send(step)
+    expect(ledger.sent).toHaveLength(sends)
     expect(again.status).toBe('done')
     expect(again.proof.length).toBeGreaterThan(0)
-    expect(ledger.sent).toHaveLength(sends)
   })
 
   it.each(STEPS)('%s: a run without submit sends nothing', async (step) => {
@@ -656,6 +655,22 @@ describe('the confirmation and the signature', () => {
     expect(() => readFileSync(logPath)).toThrow('ENOENT')
   })
 
+  it('does not ask a signer for another address to sign', async () => {
+    const { confirm } = (await dry('upload')).plan!
+    let asked = 0
+    const other: StepSigner = {
+      address: EXPECT.admin,
+      sign: async (txHash) => {
+        asked++
+        return KEYS.admin.sign(txHash)
+      },
+    }
+    await expect(
+      submit({ confirm, signers: async () => other })
+    ).rejects.toEqual(refuses('SIGNER'))
+    expect(asked).toBe(0)
+  })
+
   it('hands the signer the envelope whose hash it verifies', async () => {
     const { confirm } = (await dry('upload')).plan!
     const seen: string[] = []
@@ -733,11 +748,21 @@ describe('the quiet statement', () => {
       await sendAll(before(step))
       const sends = ledger.sent.length
       const { confirm } = (await dry(step)).plan!
+      let asked = 0
       const run = runStep(
-        options(step, { submit: true, confirm, signers, quiet: undefined })
+        options(step, {
+          submit: true,
+          confirm,
+          quiet: undefined,
+          signers: async (role) => {
+            asked++
+            return signerFor(KEYS[role])
+          },
+        })
       )
       if (['upgrade', 'grant', 'rollback-code', 'revoke'].includes(step)) {
         await expect(run).rejects.toEqual(refuses('BAD_FILE'))
+        expect(asked, 'refused before the signature').toBe(0)
         expect(ledger.sent).toHaveLength(sends)
       } else {
         expect((await run).status).toBe('sent')
@@ -853,11 +878,18 @@ describe('the proofs', () => {
       ).rejects.toEqual(refuses('PROOF'))
     })
     it('grant: there is one attester', async () => {
+      const count = roleKeys.count(NFT, 'attester')
       await expect(
-        tamper('grant', () => {
-          ledger.entries.delete(roleKeys.count(NFT, 'attester'))
-        })
-      ).rejects.toEqual(refuses('PROOF'))
+        tamper('grant', () => ledger.set(count, args.u32(2), 100))
+      ).rejects.toThrow('the number of attesters')
+    })
+    it('grant: the attester is the minter', async () => {
+      const first = roleKeys.member(NFT, 'attester')
+      await expect(
+        tamper('grant', () =>
+          ledger.set(first, args.address(EXPECT.admin), 100)
+        )
+      ).rejects.toThrow('PROOF: the attester differs')
     })
     it('extend-role: over 2,000,000 ledgers are left', async () => {
       await send('grant')
@@ -865,16 +897,19 @@ describe('the proofs', () => {
         tamper('extend-role', () => ledger.setRemaining(minterRole, EXTENDED))
       ).rejects.toEqual(refuses('PROOF'))
     })
-    it('revoke: nobody holds the role', async () => {
+    it('revoke: the minter does not hold the role', async () => {
       await send('grant')
       await expect(
-        tamper('revoke', () => ledger.setRole('attester', EXPECT.minter))
-      ).rejects.toEqual(refuses('PROOF'))
+        tamper('revoke', () => ledger.set(minterRole, args.u32(0), 100))
+      ).rejects.toThrow('has_role(minter, attester) differs')
+    })
+    it('revoke: nobody else holds the role', async () => {
+      await send('grant')
       await expect(
         tamper('revoke', () =>
           ledger.setRole('attester', KEYS.other.publicKey())
         )
-      ).rejects.toEqual(refuses('PROOF'))
+      ).rejects.toThrow('the number of attesters')
     })
   })
 

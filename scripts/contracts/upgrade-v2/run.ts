@@ -255,10 +255,7 @@ async function signed(
   const signature = Buffer.from(
     await signer.sign(Buffer.from(tx.hash()), tx.toXDR())
   )
-  if (
-    signature.length !== 64 ||
-    !Keypair.fromPublicKey(address).verify(tx.hash(), signature)
-  )
+  if (!Keypair.fromPublicKey(address).verify(tx.hash(), signature))
     throw new Refusal('SIGNER', 'the signature is not for this transaction')
   tx.addSignature(address, signature.toString('base64'))
   return tx.toXDR()
