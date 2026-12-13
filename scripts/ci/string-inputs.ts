@@ -133,6 +133,12 @@ export const STRING_INPUTS: readonly StringInput[] = [
     to: ['convex/**', 'contracts/article-nft/testdata/**'],
     why: `${CONVEX_GLOB}; the deployed NFT Wasm by new URL(import.meta.url)`,
   },
+  {
+    from: 'scripts/integration/token-tab.test.ts',
+    constructs: 2,
+    to: ['convex/**'],
+    why: `${CONVEX_GLOB}, and reads back the measurements it wrote to the run output`,
+  },
   ...[
     'scripts/integration/settlement.config.mts',
     'scripts/integration/tab-ui.config.mts',
@@ -159,8 +165,29 @@ export const STRING_INPUTS: readonly StringInput[] = [
   },
   {
     from: 'scripts/integration/summary.ts',
-    constructs: 1,
+    constructs: 3,
     why: 'reads the run output in RUNNER_TEMP, not a repository file',
+  },
+  // The deploy tool, whose code read token-tab.test.ts uses.
+  {
+    from: 'scripts/contracts/deploy-token-tab.ts',
+    constructs: 2,
+    why: 'a set record in the key folder, and the repository path from git',
+  },
+  {
+    from: 'scripts/contracts/deploy-v2/keys.ts',
+    constructs: 5,
+    why: 'the key folder, outside the repository, and the repository path from git',
+  },
+  {
+    from: 'scripts/contracts/deploy-v2/network.ts',
+    constructs: 1,
+    why: 'runs the Stellar CLI, a binary the job installs',
+  },
+  {
+    from: 'scripts/contracts/deploy-v2/state.ts',
+    constructs: 2,
+    why: 'a set record in the key folder, outside the repository',
   },
   {
     from: 'scripts/contracts/bindings.ts',
