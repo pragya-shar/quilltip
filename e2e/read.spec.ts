@@ -719,7 +719,8 @@ test.describe('Follow on the receipt', () => {
           parseFloat(getComputedStyle(el).fontSize),
       }
     })
-    expect(gap.line).toBe(0)
+    // The two parts share one line: a wrapped name sits a full line lower.
+    expect(Math.abs(gap.line)).toBeLessThan(1)
     // A word space, of about a quarter of the text's size.
     expect(gap.space).toBeGreaterThan(0.15)
     expect(gap.space).toBeLessThan(0.5)
