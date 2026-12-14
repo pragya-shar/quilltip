@@ -357,6 +357,22 @@ describe('a run with a second contract listed', () => {
     ])
   })
 
+  it('goes on from the oldest ledger that RPC keeps', async () => {
+    const t = await seeded()
+    const chain = fakeChain()
+    chain.oldest = LEDGER - 10_000
+    const cursor = rpcEventId(chain.oldest, 0, 0, 0)
+    await usdcAt(t, { lastLedger: chain.oldest, cursor })
+    await poll(t)
+    expect(chain.pages[1]).toMatchObject({
+      contracts: [USDC_TAB],
+      from: cursor,
+    })
+    expect((await state(t)).usdc).toMatchObject([
+      { status: 'OK', lastLedger: chain.latest },
+    ])
+  })
+
   it('reads a new contract from the oldest ledger RPC keeps, over a few runs, with no alert', async () => {
     vi.stubEnv('INDEXER_START_LEDGER', String(LEDGER - 100_000))
     const t = await seeded()

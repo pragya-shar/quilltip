@@ -12,6 +12,7 @@ import {
   AUTO_HOLD_MS,
   AUTO_PER_CALL,
   AUTO_PER_CALL_EXTRA,
+  CALLS_PER_RUN,
   INDEXER_WAIT_MS,
   NEW_READ,
   type ReconcileResult,
@@ -32,6 +33,7 @@ import {
   UNLISTED,
   USDC_TAB,
   addPair,
+  copies,
   deployment,
   errors,
   logged,
@@ -212,6 +214,70 @@ describe('a reconciliation', () => {
       })
     }
   )
+
+  it('of USDC takes no account of the position of a contract that was listed before', async () => {
+    const t = await bothFenced()
+    const at = LEDGER + 7
+    fakeViews(at)
+    await run(t, async ({ db }) => {
+      const { _id, _creationTime, ...usdc } = (await db
+        .query('tabContractCursors')
+        .first())!
+      await db.insert('tabContractCursors', {
+        ...usdc,
+        tabContractId: UNLISTED,
+        lastLedger: at,
+      })
+    })
+    const snap = (await t.query(job.snapshot, {
+      reader: READER,
+      tabContractId: USDC_TAB,
+    }))!
+    // The last check, whatever the wait before it said.
+    expect(
+      await t.mutation(job.reconcile, {
+        tabAccountId: snap.tabAccountId,
+        digest: snap.digest,
+        pairs: snap.pairs,
+        chain: {
+          ledger: at,
+          balance: BALANCE.toString(),
+          marksRead: snap.unmarkedKeyIds,
+          paid: snap.pairs.map((pair) => ({ ...pair, paid: '0' })),
+        },
+        apply: false,
+      })
+    ).toMatchObject({ status: 'refused', reason: 'INDEXER_BEHIND' })
+  })
+
+  it('of USDC that takes more than one run stays with that contract', async () => {
+    const t = await deployment()
+    const pair = { reader: READER, writer: WRITER }
+    const owed = BigInt(CALLS_PER_RUN + 1) * XLM
+    const usdc = await addPair(t, USDC_TAB, {
+      ...pair,
+      account: { ...fence({}), outstanding: owed.toString() },
+    })
+    await addPair(t, TAB, { ...pair, account: fence({}) })
+    // One view for each pair, and those of the account beside them.
+    await copies(t, usdc, CALLS_PER_RUN)
+    const asked = fakeViews()
+    const xlm = await account(t, TAB)
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const args = { reader: READER, tabContractId: USDC_TAB }
+    expect(await settled(t.action(job.runApply, args))).toMatchObject({
+      status: 'continuing',
+      invocation: 1,
+    })
+    expect(await scheduled(t)).toMatchObject([
+      { ...args, resume: { invocation: 1 } },
+    ])
+    await t.finishAllScheduledFunctions(vi.runAllTimers)
+    expect((await account(t, USDC_TAB)).orderFence).toBeUndefined()
+    expect(asked.length).toBeGreaterThan(CALLS_PER_RUN)
+    expect(new Set(asked)).toEqual(new Set(['usdc']))
+    expect(await account(t, TAB)).toEqual(xlm)
+  })
 
   it('finds no account in a contract the deployment does not list', async () => {
     const t = await bothFenced()
