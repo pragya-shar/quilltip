@@ -32,7 +32,7 @@ export function ActivitySection({
       (sent ?? []).map(({ id, counterparty }) => ({
         id,
         by: thankedBy(thanks.reader, id),
-        writer: counterparty.name,
+        writer: counterparty.username ?? counterparty.name,
       })),
     [sent, thanks.reader]
   )

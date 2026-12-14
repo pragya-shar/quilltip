@@ -1,19 +1,30 @@
 // @vitest-environment happy-dom
 // "Tomás thanked you." for a screen reader (components/payments/ThanksNews):
 // only what arrives while the tips are on screen, and for one account.
-import { act, createElement } from 'react'
+import { act, createElement, Fragment, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ThanksNews } from '@/components/payments/ThanksNews'
+import { activityLists } from '@/components/pocket/activityModel'
+import { ActivitySection } from '@/components/pocket/ActivitySection'
+import { TipsSection } from '@/components/shelf/TipsSection'
+import { shelfTipsOf } from '@/hooks/shelf/tips'
+import { statusCopy } from '@/lib/payments/copy'
+import { fakePayments } from '@/lib/payments/fake'
 import { paymentsStore } from '@/lib/payments/store'
+import { NO_THANKS } from '@/lib/payments/thanks'
+import type { ActivityItem } from '@/lib/payments/types'
+
+vi.mock('convex/react', () => ({}))
+vi.mock('@/lib/pocket/liveSource', () => ({ liveSource: {} }))
 
 type Props = Parameters<typeof ThanksNews>[0]
 let host: HTMLElement
 let root: Root
 const draw = (props: Props) =>
   act(() => root.render(createElement(ThanksNews, props)))
-/** Each tip, and who thanked for it; its writer's whole name is `names`'s,
- * or the one shown. */
+/** Each tip, and who thanked for it; what tells its writer apart is
+ * `names`'s, or the name shown. */
 const tips = (
   by: Record<string, string | null>,
   names: Record<string, string> = {}
@@ -86,6 +97,78 @@ it('two writers with one first name are two', () => {
   })
   expect(region().textContent).toBe('Tomás and Tomás thanked you.')
 })
+
+/** The reader's tips as the two lists of them draw them. */
+const lists: [string, (tips: ActivityItem[], thanked: boolean) => ReactNode][] =
+  [
+    [
+      'Balance',
+      (items, thanked) => {
+        const { readerActivity, writerActivity } = fakePayments('ready')
+        return createElement(ActivitySection, {
+          activity: activityLists({ ...readerActivity, items }, writerActivity),
+          thanks: {
+            reader: {
+              of: () => ({
+                thanked,
+                writerName: thanked ? 'Tomás Reyes' : null,
+              }),
+              settled: true,
+            },
+            writer: NO_THANKS,
+          },
+          headingLevel: 2,
+        })
+      },
+    ],
+    [
+      'the Shelf',
+      (items, thanked) =>
+        createElement(TipsSection, {
+          view: {
+            status: 'ready',
+            items: shelfTipsOf(items, statusCopy).map((tip) => ({
+              ...tip,
+              thankedBy: thanked ? 'Tomás' : null,
+            })),
+            receiptProps: () => null,
+          },
+          now: 0,
+        }),
+    ],
+  ]
+it.each(lists)(
+  '%s tells writers apart by username, and by name where there is none',
+  (_, list) => {
+    const [tip] = fakePayments('ready').readerActivity.items
+    const said = (...usernames: (string | null)[]) => {
+      const items = usernames.map((username, index) => ({
+        ...tip!,
+        id: `tip-${index}`,
+        requestId: `request-${index}`,
+        counterparty: { name: 'Tomás Reyes', username },
+      }))
+      for (const thanked of [false, true])
+        act(() =>
+          root.render(
+            createElement(
+              Fragment,
+              { key: usernames.join() },
+              list(items, thanked)
+            )
+          )
+        )
+      return region().textContent
+    }
+    const two = 'Tomás and Tomás thanked you.'
+    const one = 'Tomás thanked you.'
+    expect(said('tomas', 'tomas_reyes')).toBe(two)
+    expect(said('tomas', 'tomas')).toBe(one)
+    expect(said('tomas', 'tomas_reyes', 'tomas')).toBe(two)
+    expect(said(null, 'tomas')).toBe(two)
+    expect(said(null, null)).toBe(one)
+  }
+)
 
 it('a further page of tips brings its thanks without a word', () => {
   draw({ tips: tips({ a: null }) })

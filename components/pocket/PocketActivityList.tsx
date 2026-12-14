@@ -35,7 +35,7 @@ export function PocketActivityList({
   useTipsSeen(
     newest,
     list.role === 'writer' && view.status === 'ready'
-      ? view.items[0]?.at
+      ? view.items[0]
       : undefined
   )
   const loadingMore = view.loadingMore === true
@@ -108,32 +108,34 @@ export function PocketActivityList({
   )
 }
 
-/** All of a line, but for a fraction of a pixel lost in rounding. */
-const WHOLE = 0.99
+/** This much of a line in view is the line seen. */
+const SEEN = 0.99
 
 /**
  * Today's row for the tips a writer has not seen is over once the newest one
- * (the list's first, at `at`) is in view here, not when it only loaded. In
- * view is its first line, whole: a row can be taller than the screen.
+ * (the list's first) is in view here, not when it only loaded. In view is at
+ * least 99% of its first line: a row can be taller than the screen.
  */
 function useTipsSeen(
   row: RefObject<HTMLElement | null>,
-  at: number | undefined
+  tip: { id: string; at: number } | undefined
 ) {
   const account = useAccount()
+  // By its id too: another tip can come first at the same time, in a new row.
+  const { id, at } = tip ?? {}
   useEffect(() => {
     const line = row.current?.querySelector('.qt-activity__name')
     if (!account || at === undefined || !line) return
     const observer = new IntersectionObserver(
       (entries) => {
         // The first entry comes at once, whatever is in view.
-        if (!entries.some((entry) => entry.intersectionRatio >= WHOLE)) return
+        if (!entries.some((entry) => entry.intersectionRatio >= SEEN)) return
         observer.disconnect()
         noteTipsSeen(account, at)
       },
-      { threshold: WHOLE }
+      { threshold: SEEN }
     )
     observer.observe(line)
     return () => observer.disconnect()
-  }, [account, at, row])
+  }, [account, id, at, row])
 }

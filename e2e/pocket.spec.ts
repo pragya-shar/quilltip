@@ -1984,7 +1984,7 @@ test.describe('thanks that come late', () => {
     await expect.poll(seen).toMatch(/^\{"person1":\d+\}$/)
   })
 
-  test('a tip to you is seen by the whole first line of its row, however tall the row', async ({
+  test('a tip to you is seen by at least 99% of the first line of its row, however tall the row', async ({
     page,
   }) => {
     await page.setViewportSize({

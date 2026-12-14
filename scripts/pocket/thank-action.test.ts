@@ -6,12 +6,16 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ThankAction } from '@/components/pocket/ThankAction'
 import { LATE_MS, STILL_SAVING } from '@/lib/convex/useSharedWrite'
+import { dismissToast, toastStore } from '@/system/toast'
 import { fakePayments } from '@/lib/payments/fake'
 import { paymentsStore } from '@/lib/payments/store'
 import { PocketSourceContext, unwiredSource } from '@/lib/pocket/source'
 
 const toasts = vi.hoisted(() => vi.fn())
-vi.mock('@/system/toast', () => ({ showToast: toasts }))
+vi.mock('@/system/toast', async (original) => {
+  const real = await original<typeof import('@/system/toast')>()
+  return { ...real, showToast: toasts.mockImplementation(real.showToast) }
+})
 vi.mock('convex/react', () => ({}))
 vi.mock('@/lib/pocket/liveSource', () => ({ liveSource: {} }))
 
@@ -64,6 +68,7 @@ const tap = (index: number) => act(async () => buttons()[index]!.click())
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.useFakeTimers()
+  for (const { id } of toastStore.get()) dismissToast(id)
   toasts.mockClear()
   said.length = 0
   thanked = false

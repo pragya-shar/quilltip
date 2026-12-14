@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Id } from '@/convex/_generated/dataModel'
 import { FollowWriter } from '@/components/read/sheets/FollowWriter'
 import { LATE_MS, STILL_SAVING } from '@/lib/convex/useSharedWrite'
+import { dismissToast, toastStore } from '@/system/toast'
 import { paymentsStore } from '@/lib/payments/store'
 import { getFunctionName } from 'convex/server'
 
@@ -34,7 +35,10 @@ vi.mock('convex/react', () => ({
       ? { status: 'pending' }
       : server.state,
 }))
-vi.mock('@/system/toast', () => ({ showToast: toasts }))
+vi.mock('@/system/toast', async (original) => {
+  const real = await original<typeof import('@/system/toast')>()
+  return { ...real, showToast: toasts.mockImplementation(real.showToast) }
+})
 
 const ok = (data: unknown): Answer => ({ status: 'success', data })
 const signIn = (user: string) =>
@@ -47,6 +51,7 @@ beforeEach(() => {
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
   vi.useFakeTimers()
+  for (const { id } of toastStore.get()) dismissToast(id)
   toasts.mockClear()
   signIn('u1')
   server.state = ok({ following: false })

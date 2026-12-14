@@ -80,27 +80,35 @@ describe('what is known', () => {
     expect(view.of('b')).toBeNull()
     expect(view.settled).toBe(true)
   })
-  it('keeps what was last known while a new question is out, or failed', () => {
+  it('a view that waits shows what was last known', () => {
     const last = after([yes('a')])
     const waiting = thanksViewOf([['a', 'b']], [undefined], last)
     expect(waiting.of('a')?.thanked).toBe(true)
     expect(waiting.of('b')).toBeNull()
     expect(waiting.settled).toBe(false)
-    const failed = thanksViewOf([['a', 'b']], [new Error('no')], last)
-    expect(failed.of('a')?.thanked).toBe(true)
-    expect(failed.settled).toBe(true)
   })
-  it('an answer wins over what was last known', () => {
+  it('its own answer leaves a receipt out: absent, whatever was last known', () => {
     const last = after([yes('a')])
+    expect(thanksViewOf([['a']], [[]], last).of('a')).toBeNull()
     expect(
       thanksViewOf([['a']], [[{ ...yes('a'), thanked: false }]], last).of('a')
         ?.thanked
     ).toBe(false)
-    expect(thanksViewOf([['a']], [[]], last).of('a')).toBeNull()
   })
-  it('a view that still waits puts back nothing the server left out', () => {
+  it('its own answer has the thanks: present, whatever was last known', () => {
+    for (const last of [none, after([])])
+      expect(thanksViewOf([['a']], [[yes('a')]], last).of('a')?.thanked).toBe(
+        true
+      )
+  })
+  it('a failed read is an end to the wait, and shows nothing it did not say', () => {
+    const failed = thanksViewOf([['a']], [new Error('no')], after([yes('a')]))
+    expect(failed.of('a')).toBeNull()
+    expect(failed.settled).toBe(true)
+  })
+  it('a view that waits writes nothing', () => {
     const account = 'two-views'
-    const view = (answer: unknown[] | Error | undefined) =>
+    const view = (answer: unknown[] | undefined) =>
       thanksViewOf([['a']], [answer as never], lastThanks(account))
     rememberThanks(account, view([yes('a')]))
     // Both drawn while `a` was thanked; the one that waits commits last.
@@ -109,24 +117,7 @@ describe('what is known', () => {
     expect(waiting.of('a')?.thanked).toBe(true)
     rememberThanks(account, answered)
     rememberThanks(account, waiting)
-    expect(view(new Error('no')).of('a')).toBeNull()
-  })
-  it('the later answer wins, whichever view keeps its own last', () => {
-    const account = 'two-answers'
-    const view = (answer: unknown[]) =>
-      thanksViewOf([['a']], [answer as never], lastThanks(account))
-    const older = view([yes('a')])
-    const newer = view([])
-    rememberThanks(account, newer)
-    rememberThanks(account, older)
-    expect(
-      thanksViewOf([['a']], [undefined], lastThanks(account)).of('a')
-    ).toBe(null)
-    // And it is an answer: thanked after that is thanked again.
-    rememberThanks(account, view([yes('a')]))
-    expect(
-      thanksViewOf([['a']], [undefined], lastThanks(account)).of('a')?.thanked
-    ).toBe(true)
+    expect(lastThanks(account).get('a')).toBeNull()
   })
   it('a receipt the server left out is answered: nothing waits for it', () => {
     const view = thanksViewOf([['a']], [undefined], after([]))
@@ -169,14 +160,14 @@ describe('the live read', () => {
     expect(view.of('live-2')).toBeNull()
   })
 
-  it('a thanks the server leaves out does not come back with a failed read', async () => {
+  it('a thanks the server leaves out does not come back while a new question is out', async () => {
     answer = (ids) => ids.map((id) => yes(id))
     await render(['gone-1', 'stays-1'])
     expect(view.of('gone-1')?.thanked).toBe(true)
     answer = () => [yes('stays-1')]
     await render(['stays-1', 'gone-1'])
     expect(view.of('gone-1')).toBeNull()
-    answer = () => new Error('[CONVEX] Server Error')
+    answer = () => undefined
     await render(['gone-1', 'stays-1'])
     expect(view.of('gone-1')).toBeNull()
     expect(view.of('stays-1')?.thanked).toBe(true)

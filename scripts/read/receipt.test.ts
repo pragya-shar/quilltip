@@ -2,6 +2,7 @@
 // The receipt states the split the server applies: 97.5% to the writer and
 // 2.5% to Quilltip, each written exactly, plus where it came from and that
 // it is final.
+import { readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -141,6 +142,19 @@ it('holds the space of the longest supporter sentences from the start', () => {
     last: 'You’re supporter 2,000 of this article.',
   })
   act(() => root.unmount())
+})
+
+it('neither of them is drawn or read out: `visibility: hidden` on both', () => {
+  const css = readFileSync('components/payments/supporter.css', 'utf8')
+  for (const [pseudo, words] of [
+    ['before', 'first'],
+    ['after', 'last'],
+  ])
+    expect(css).toMatch(
+      new RegExp(
+        `\\.qt-supporter::${pseudo} \\{\\s*content: attr\\(data-${words}\\);\\s*visibility: hidden;\\s*\\}`
+      )
+    )
 })
 
 it('says that the receipt goes on while its end is out of view', () => {

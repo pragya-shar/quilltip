@@ -4,7 +4,8 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 
 export type ThanksNewsProps = {
   /** The tips on screen: who thanked the reader for each, as the words name
-   * them (null: no one, or not known), and the writer's whole name. */
+   * them (null: no one, or not known), and what tells its writer from the
+   * others: the username, or the whole name where there is none. */
   tips: readonly { id: string; by: string | null; writer: string }[]
   /** The tips are on screen. */
   ready?: boolean

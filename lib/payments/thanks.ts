@@ -58,76 +58,56 @@ export function thanksQuestions(receiptIds: readonly string[]): string[][] {
   return questions
 }
 
-/** What the server last said of a receipt: its thanks, or null when its
- * answer left the receipt out. */
-type Told = {
-  thanks: Thanks | null
-  /** Which answer said so: a later one has a higher number. */
-  turn: number
-}
-
-/** The order the answers came in, by the answer itself: two lists can draw
- * an older and a newer one, and commit in either order. */
-const turns = new WeakMap<object, number>()
-let lastTurn = 0
-function turnOf(answer: readonly Answer[]): number {
-  const turn = turns.get(answer) ?? ++lastTurn
-  turns.set(answer, turn)
-  return turn
-}
+/** What answers said of each receipt: its thanks, or null when the answer
+ * left the receipt out. */
+type Told = ReadonlyMap<string, Thanks | null>
 
 /**
- * What is known of each receipt now. A question with no answer (a longer
- * list asks a new question; a read failed) keeps what was last known, so a
- * row never loses its words while the next page loads. An answer wins: a
- * receipt it leaves out has no thanks to show.
+ * What is known of each receipt now. A question that has answered is shown
+ * as it answered: a receipt it leaves out has no thanks to show. One that
+ * still waits (a longer list asks a new question) shows what was last known,
+ * so a row does not lose its words while the next page loads. One that
+ * failed knows nothing.
  */
 export function thanksViewOf(
   questions: readonly string[][],
   answers: readonly (readonly Answer[] | Error | undefined)[],
-  last: ReadonlyMap<string, Told>
+  last: Told
 ): ThanksView & ThanksTold {
-  const known = new Map<string, Told | undefined>()
-  const told = new Map<string, Told>()
+  const known = new Map<string, Thanks | null>()
+  const told = new Map<string, Thanks | null>()
   let settled = true
   questions.forEach((receiptIds, index) => {
     const answer = answers[index]
     if (Array.isArray(answer)) {
-      const turn = turnOf(answer)
-      for (const id of receiptIds) told.set(id, { thanks: null, turn })
+      for (const id of receiptIds) told.set(id, null)
       for (const { receiptId, thanked, writerName } of answer as Answer[])
-        told.set(receiptId, { thanks: { thanked, writerName }, turn })
-      return
+        told.set(receiptId, { thanked, writerName })
+    } else if (answer === undefined) {
+      if (!receiptIds.every((id) => last.has(id))) settled = false
+      for (const id of receiptIds) known.set(id, last.get(id) ?? null)
     }
-    if (answer === undefined && !receiptIds.every((id) => last.has(id)))
-      settled = false
-    for (const id of receiptIds) known.set(id, last.get(id))
   })
-  return {
-    of: (id) => (told.get(id) ?? known.get(id))?.thanks ?? null,
-    settled,
-    told,
-  }
+  return { of: (id) => told.get(id) ?? known.get(id) ?? null, settled, told }
 }
 
 /** What this view's own answers said, and nothing it only remembered. */
-type ThanksTold = { told: ReadonlyMap<string, Told> }
+type ThanksTold = { told: Told }
 
 /**
- * What the server last said on this page, per account, so a list or a
- * receipt that opens again, or asks for one more page, shows its thanks at
- * once, and waits for nothing already answered. Only answers are kept, and
- * the latest one wins.
+ * What answers last said on this page, per account, so a list or a receipt
+ * that opens again, or asks for one more page, shows its thanks at once, and
+ * waits for nothing already answered. It only fills a view that waits: two
+ * questions' answers have no order to compare them by.
  */
-const remembered = new Map<string, Map<string, Told>>()
-const NOTHING: ReadonlyMap<string, Told> = new Map()
+const remembered = new Map<string, Map<string, Thanks | null>>()
+const NOTHING: Told = new Map()
 
-export const lastThanks = (account: string): ReadonlyMap<string, Told> =>
+export const lastThanks = (account: string): Told =>
   remembered.get(account) ?? NOTHING
 
 export function rememberThanks(account: string, { told }: ThanksTold) {
-  const own = remembered.get(account) ?? new Map<string, Told>()
+  const own = remembered.get(account) ?? new Map<string, Thanks | null>()
   remembered.set(account, own)
-  for (const [id, now] of told)
-    if (now.turn >= (own.get(id)?.turn ?? 0)) own.set(id, now)
+  for (const [id, thanks] of told) own.set(id, thanks)
 }

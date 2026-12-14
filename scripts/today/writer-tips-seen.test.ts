@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 /**
  * Balance's "Tips to you": the newest tip becomes the time Today's tips row
- * compares with once the first line of its row is in view, whole, not when
- * the list only loaded.
+ * compares with once at least 99% of the first line of its row is in view,
+ * not when the list only loaded.
  */
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -112,7 +112,7 @@ test('nothing is seen while the other list holds the section back', () => {
   })
 })
 
-test('only the whole first line counts, also in the first entry', () => {
+test('at least 99% of the first line counts, also in the first entry', () => {
   show(views.readerActivity, tips(900, 700))
   // The name's line of the newest row, whatever the row's height.
   expect([...watched.keys()].map((line) => line.className)).toEqual([
@@ -126,6 +126,23 @@ test('only the whole first line counts, also in the first entry', () => {
   inView(0.99)
   expect(tipsSeenAt('writer1')).toBe(900)
   expect(watched.size).toBe(0)
+})
+
+test('another tip that comes first at the same time is the one watched', () => {
+  const line = () => [...watched.keys()]
+  const [tip] = tips(900).items
+  show(views.readerActivity, tips(900, 700))
+  const [first] = line()
+  show(views.readerActivity, {
+    ...tips(),
+    items: [{ ...tip!, id: 'other' }, tip!],
+  })
+  expect(line()).toHaveLength(1)
+  expect(line()[0]).not.toBe(first)
+  expect(line()[0]!.closest('li')!.previousElementSibling).toBeNull()
+  expect(tipsSeenAt('writer1')).toBeNull()
+  inView()
+  expect(tipsSeenAt('writer1')).toBe(900)
 })
 
 test('a tip that arrives while Balance shows is seen once it is in view', () => {

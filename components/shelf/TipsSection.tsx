@@ -38,7 +38,7 @@ export function TipsSection({
         .map(({ id, thankedBy, counterparty }) => ({
           id,
           by: thankedBy,
-          writer: counterparty.name,
+          writer: counterparty.username ?? counterparty.name,
         })),
     [items]
   )

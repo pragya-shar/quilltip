@@ -2,15 +2,16 @@
 
 import { useCallback, useState, useSyncExternalStore } from 'react'
 import { accountNow } from '@/lib/auth/account'
-import { showToast } from '@/system/toast'
+import { paymentsStore } from '@/lib/payments/store'
+import { dismissToast, showToast, toastStore } from '@/system/toast'
 
 /**
  * One write rule for a tap that shows at once (Thanks, Follow). The write is
  * kept once per account and target, so every control for that target shows
  * the same state. Nothing goes back on a timer: the Convex client keeps a
  * write and sends it again when it is connected, so only the server's answer
- * says what happened. Past `LATE_MS` one toast says that it is still saving;
- * the toast is what a screen reader hears too.
+ * says what happened. Past `LATE_MS` one toast, for all of them, says that it
+ * is still saving; the toast is what a screen reader hears too.
  */
 export const LATE_MS = 8_000
 export const STILL_SAVING = 'Still saving. Quilltip keeps trying.'
@@ -37,6 +38,27 @@ function subscribe(listener: () => void) {
   }
 }
 
+/** The writes with no answer past `LATE_MS`, by turn, and whose they are. */
+const late = new Map<number, string>()
+/** The toast that speaks for them, and whose it is. */
+let saving: { toast: number; account: string } | null = null
+
+function sayLate(turn: number, account: string) {
+  late.set(turn, account)
+  if (toastStore.get().some((item) => item.id === saving?.toast)) return
+  saving = { toast: showToast({ title: STILL_SAVING }), account }
+}
+/** Takes the toast away once no write of its account is late, or the account
+ * signed in is no longer its own. */
+function endLate() {
+  if (!saving) return
+  const { toast, account } = saving
+  if (accountNow() === account && [...late.values()].includes(account)) return
+  saving = null
+  dismissToast(toast)
+}
+paymentsStore.subscribe(endLate)
+
 /**
  * Sends one write under `name`. Two taps send two writes in their order, and
  * only the last one's outcome counts: `null` for an earlier one. Offline,
@@ -54,7 +76,7 @@ async function send(
   put(name, { on, turn })
   const timer = setTimeout(() => {
     if (writes.get(name)?.turn === turn && accountNow() === account)
-      showToast({ title: STILL_SAVING })
+      sayLate(turn, account)
   }, LATE_MS)
   let refused: { error: unknown } | null = null
   try {
@@ -63,6 +85,8 @@ async function send(
     refused = { error }
   }
   clearTimeout(timer)
+  late.delete(turn)
+  endLate()
   if (writes.get(name)?.turn !== turn) return null
   put(name, null)
   return { refused }
