@@ -21,16 +21,21 @@ const askedBySheet = () =>
     ?.props as PocketProps | undefined) ?? null
 const askedByNobody = () => null
 
+/** Whether a person can scroll it. A sheet that slides in scrolls its own
+ * clipped box, which no person can. */
+const canScroll = (box: Element) =>
+  /auto|scroll/.test(getComputedStyle(box).overflowY)
+
 /** Whether `target` scrolling moves this balance: what scrolls around it, or
  * the page, where nothing nearer does. */
 function scrollsIt(target: EventTarget | null, balance: HTMLElement): boolean {
   if (target instanceof Element && target !== document.documentElement)
-    return target.contains(balance)
+    return target.contains(balance) && canScroll(target)
   for (let at = balance.parentElement; at; at = at.parentElement)
     if (
       at !== document.body &&
       at !== document.documentElement &&
-      /auto|scroll/.test(getComputedStyle(at).overflowY)
+      canScroll(at)
     )
       return false
   return true

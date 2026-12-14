@@ -110,6 +110,9 @@ it('stays where the person scrolled it, and only its own scroll counts', () => {
   scroll(beside)
   // The page behind it: what scrolls this balance is nearer.
   scroll(document)
+  // The sheet's clipped box, which scrolls by itself as the sheet slides in.
+  host.style.overflowY = 'hidden'
+  scroll(host)
   draw(true)
   pass(50)
   expect(atTips()).toBe(true)
