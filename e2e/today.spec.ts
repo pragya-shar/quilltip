@@ -132,6 +132,10 @@ const nextVisitFree = async (page: Page) => {
   await ownSpaceFree(page)
   await hydrated(page)
 }
+/** The session is over: the auth library takes the stored token away when
+ * the server refuses to renew it. The fixture has no library to do so. */
+const sessionEnds = (page: Page) =>
+  page.evaluate(() => localStorage.removeItem('__convexAuthJWT_fixture'))
 /** No space is held for the signed-in person's row. */
 const ownSpaceFree = (page: Page) =>
   expect(page.locator('html')).not.toHaveAttribute('data-today-own', /.*/)
@@ -1309,7 +1313,29 @@ test.describe('tips the writer has not seen', () => {
     await hydrated(page)
     await ownSpaceKept(page)
     await expect(tips(page)).toHaveCount(0)
+    await sessionEnds(page)
     await nextVisitFree(page)
+  })
+
+  test('signed out for a moment, the token still here: the next visit holds the row’s space as before', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory })
+    await watchShifts(page)
+    const kept = () =>
+      page.evaluate(() => localStorage.getItem('quilltip:today-rows:v1'))
+    await page.goto('/?auth=signed-out&tips=one&delay=200')
+    const before = await kept()
+    expect(before).not.toBeNull()
+    await hydrated(page)
+    await ownSpaceKept(page)
+    await expect(tips(page)).toHaveCount(0)
+    expect(await kept()).toBe(before)
+
+    await page.goto('/?auth=signed-in&tips=one&delay=200')
+    await expect(page.locator('html')).toHaveAttribute('data-today-own', '')
+    await expect(tips(page)).toBeVisible()
+    await still(page)
   })
 
   for (const width of [320, 390])
@@ -1352,6 +1378,7 @@ test('signed out, Your place still shows from this browser; the next visit holds
   await ownSpaceKept(page)
   await expect(draft(page)).toHaveCount(0)
   await still(page)
+  await sessionEnds(page)
   await nextVisitFree(page)
   await expect(place(page)).toBeVisible()
 })
