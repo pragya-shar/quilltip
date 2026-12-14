@@ -64,10 +64,10 @@ type Told = ReadonlyMap<string, Thanks | null>
 
 /**
  * What is known of each receipt now. A question that has answered is shown
- * as it answered: a receipt it leaves out has no thanks to show. One that
- * still waits (a longer list asks a new question) shows what was last known,
- * so a row does not lose its words while the next page loads. One that
- * failed knows nothing.
+ * as it answered: a receipt it leaves out has no thanks to show. One with no
+ * answer (a longer list asks a new question; a read failed) shows what was
+ * last known, so a row does not lose its words. A failed one is not waited
+ * for.
  */
 export function thanksViewOf(
   questions: readonly string[][],
@@ -83,8 +83,9 @@ export function thanksViewOf(
       for (const id of receiptIds) told.set(id, null)
       for (const { receiptId, thanked, writerName } of answer as Answer[])
         told.set(receiptId, { thanked, writerName })
-    } else if (answer === undefined) {
-      if (!receiptIds.every((id) => last.has(id))) settled = false
+    } else {
+      if (answer === undefined && !receiptIds.every((id) => last.has(id)))
+        settled = false
       for (const id of receiptIds) known.set(id, last.get(id) ?? null)
     }
   })
@@ -97,8 +98,8 @@ type ThanksTold = { told: Told }
 /**
  * What answers last said on this page, per account, so a list or a receipt
  * that opens again, or asks for one more page, shows its thanks at once, and
- * waits for nothing already answered. It only fills a view that waits: two
- * questions' answers have no order to compare them by.
+ * waits for nothing already answered. It only fills a question that has no
+ * answer: two questions' answers have no order to compare them by.
  */
 const remembered = new Map<string, Map<string, Thanks | null>>()
 const NOTHING: Told = new Map()

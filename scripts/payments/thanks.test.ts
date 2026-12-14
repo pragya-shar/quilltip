@@ -6,12 +6,14 @@ import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { getFunctionName } from 'convex/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ThanksNews } from '@/components/payments/ThanksNews'
 import { ThankedYou } from '@/components/payments/ThankedYou'
 import { thanksNotSent } from '@/components/pocket/copy'
 import { useSayThanks, useThanks } from '@/hooks/payments/useThanks'
 import {
   lastThanks,
   rememberThanks,
+  thankedBy,
   THANKS_READ_LIMIT,
   thanksQuestions,
   thanksViewOf,
@@ -101,10 +103,13 @@ describe('what is known', () => {
         true
       )
   })
-  it('a failed read is an end to the wait, and shows nothing it did not say', () => {
-    const failed = thanksViewOf([['a']], [new Error('no')], after([yes('a')]))
-    expect(failed.of('a')).toBeNull()
-    expect(failed.settled).toBe(true)
+  it('a failed question shows what was last known, and is not waited for', () => {
+    const failed = (last: ReturnType<typeof after>) =>
+      thanksViewOf([['a']], [new Error('no')], last)
+    expect(failed(after([yes('a')])).of('a')?.thanked).toBe(true)
+    expect(failed(after([yes('a')])).settled).toBe(true)
+    expect(failed(none).of('a')).toBeNull()
+    expect(failed(none).settled).toBe(true)
   })
   it('a view that waits writes nothing', () => {
     const account = 'two-views'
@@ -196,6 +201,40 @@ describe('the live read', () => {
     expect(asked).toEqual([])
     await signedInAs('reader1')
     expect(view.of('mine-1')?.thanked).toBe(true)
+  })
+
+  it('a read that fails after its answer keeps the thanks, and the next answer is no news', async () => {
+    const told: (string | null)[] = []
+    function Row() {
+      const thanks = useThanks(['news-1'])
+      const by = thankedBy(thanks, 'news-1')
+      told.push(by)
+      return createElement(ThanksNews, {
+        tips: [{ id: 'news-1', by, writer: 'tomas' }],
+        settled: thanks.settled,
+      })
+    }
+    const host = document.createElement('div')
+    const row = createRoot(host)
+    const given = async (next: unknown) => {
+      answer = () => next
+      await act(async () => row.render(createElement(Row)))
+      return told.at(-1)
+    }
+    const said = () => host.querySelector('[role="status"]')!.firstElementChild
+    const thanked = () => [yes('news-1', 'Tomás Reyes')]
+    expect(await given([{ ...yes('news-1'), thanked: false }])).toBeNull()
+    expect(said()).toBeNull()
+    expect(await given(thanked())).toBe('Tomás')
+    const once = said()
+    expect(once!.textContent).toBe('Tomás thanked you.')
+    // Twice: a failure is not kept as an answer either.
+    for (const error of [new Error('no'), new Error('still no')])
+      expect(await given(error)).toBe('Tomás')
+    expect(await given(thanked())).toBe('Tomás')
+    // New words are a new element: this is the one said before.
+    expect(said()).toBe(once)
+    act(() => row.unmount())
   })
 
   it('a read that fails is not known and never throws', async () => {
