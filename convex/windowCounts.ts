@@ -196,10 +196,12 @@ export const read = internalQuery({
 })
 
 /**
- * The most rows `otherContracts` reads of each of its three tables. The three
- * together stay below a function's document-read limit.
+ * The most rows `otherContracts` takes from each of its four ranges. It reads
+ * one more of each to see that there are no others, and one pair for each
+ * settlement that names no contract (pairs are never deleted): at most
+ * 4 x 3,001 + 3,000 = 15,004 documents, below a function's read limit (16,384).
  */
-export const OTHER_CONTRACTS_READ = 4_000
+export const OTHER_CONTRACTS_READ = 3_000
 
 /**
  * Counts for `otherContracts`. It reads each range whole, or fails with
@@ -211,29 +213,38 @@ export async function countOtherContracts(
   limit = OTHER_CONTRACTS_READ
 ) {
   const { tabContractId, chainEpoch } = readChainEnv()
-  const whole = <Row>(table: string, rows: Row[]): Row[] => {
+  const whole = <Row>(range: string, rows: Row[]): Row[] => {
     if (rows.length <= limit) return rows
     throw new ConvexError({
       code: 'COUNT_LIMIT',
-      message: `${table} has more than ${limit} rows to read. Nothing is counted.`,
+      message: `More than ${limit} rows to read: ${range}. Nothing is counted.`,
     })
   }
+  const other = (row: { chainEpoch: string; tabContractId: string }) =>
+    row.chainEpoch !== chainEpoch || row.tabContractId !== tabContractId
   const submitted = whole(
-    'tabSettlements',
+    'tabSettlements, signed and open',
     await ctx.db
       .query('tabSettlements')
       .withIndex('by_status', (q) => q.eq('status', 'SUBMITTED'))
       .take(limit + 1)
   )
   const accounts = whole(
-    'tabAccounts',
+    'tabAccounts, all',
     await ctx.db.query('tabAccounts').take(limit + 1)
   )
   const unsettled = whole(
-    'tabVouchers',
+    'tabVouchers, unsettled',
     await ctx.db
       .query('tabVouchers')
       .withIndex('by_due', (q) => q.eq('unsettled', true))
+      .take(limit + 1)
+  )
+  const retries = whole(
+    'tabVouchers, with a time to go back',
+    await ctx.db
+      .query('tabVouchers')
+      .withIndex('by_parked_retry', (q) => q.gt('parked.retryAt', 0))
       .take(limit + 1)
   )
 
@@ -258,9 +269,10 @@ export async function countOtherContracts(
     fencedAccounts: accounts.filter(
       (a) => a.orderFence !== undefined && a.tabContractId !== tabContractId
     ).length,
-    openPairs: unsettled.filter(
-      (v) => v.chainEpoch !== chainEpoch || v.tabContractId !== tabContractId
-    ).length,
+    closingAccounts: accounts.filter((a) => a.status === 'CLOSING' && other(a))
+      .length,
+    openPairs: unsettled.filter(other).length,
+    parkedRetries: retries.filter(other).length,
   }
 }
 
@@ -275,11 +287,26 @@ export async function countOtherContracts(
  *   contract in one chain epoch.
  * - `fencedAccounts`: accounts with an `orderFence` in a contract that is not
  *   `TAB_CONTRACT_ID`, of any epoch.
- * - `openPairs`: pairs with an unpaid amount that can still be settled, of
- *   another epoch than `CHAIN_EPOCH` or of a contract that is not
- *   `TAB_CONTRACT_ID`.
+ * - `closingAccounts`: accounts with status `CLOSING`, with or without a pair.
+ * - `openPairs`: pairs with an unpaid amount that no run has closed. A pair past
+ *   its window counts too, so the number can be higher than that of the pairs
+ *   that can still be settled.
+ * - `parkedRetries`: pairs with a time to go back to the queue, due or not. A
+ *   pair that was closed while it was parked keeps that time, and counts.
  *
- * Four numbers only: no address, id or amount leaves it.
+ * The last three are of another epoch than `CHAIN_EPOCH`, or of a contract
+ * that is not `TAB_CONTRACT_ID`. Six zeros mean that the first runs pay,
+ * park and reconcile as the code before did, but for what no number shows:
+ *
+ * - A settlement of another contract that was never signed, with its pair
+ *   closed. Only the order of a run's work changes.
+ * - A reader with more than 20 accounts of older epochs. The code before read
+ *   20, and could miss the current one.
+ * - A reconciliation that an operator starts for a reader whose only account
+ *   is in another contract. Without a contract name it acts on
+ *   `TAB_CONTRACT_ID` alone now.
+ *
+ * Numbers only: no address, id or amount leaves it.
  */
 export const otherContracts = internalQuery({
   args: {},

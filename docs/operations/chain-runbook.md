@@ -1057,7 +1057,14 @@ not listed and has no stored position. A pair of another contract closes only
 when it is of the current epoch and the contract's position also proves that no
 payment was missed: the first read has ended, the position is not behind
 retention, and the oldest unsettled receipt of the pair is not older than the
-position itself. Other pairs stay open. Count them:
+position itself. Other pairs stay open.
+
+An ended unpaid pair of an older epoch, of a contract that is listed or has a
+stored position, is closed by no sweep. It stays in the writer's "on its way"
+amount until the old epoch is voided: see [Testnet reset](#testnet-reset),
+step 5.
+
+Count the open pairs of the current epoch whose window has ended:
 
 ```bash
 bunx convex run tabSettlement:parkedPairs '{"tabContractId":"<contract>"}'
@@ -1153,12 +1160,14 @@ names has the contract.
 ### Stop following a contract
 
 Do not remove a contract from the list while it has an open pair that is not
-paid: no run settles or closes that pair while the contract is away, and its
-money stays reserved for the reader. Wait until its receipts are paid, then
-remove it. Its position, accounts and pairs stay as they are, and the work goes
-on from there when it is listed again. If it was away for longer than the RPC
-server keeps ledgers, its position stops behind retention: follow "Ledgers that
-were not read".
+paid. When the contract has a stored position, no run settles or closes that
+pair while the contract is away, and its money stays reserved for the reader.
+When it has none yet, no run settles the pair either, and the sweep of
+`TAB_CONTRACT_ID` closes it as `UNPAID` after its window ("Pairs past their
+window"). Wait until its receipts are paid, then remove it. Its position,
+accounts and pairs stay as they are, and the work goes on from there when it is
+listed again. If it was away for longer than the RPC server keeps ledgers, its
+position stops behind retention: follow "Ledgers that were not read".
 
 ### Before a rollback
 
@@ -1221,7 +1230,7 @@ below. Each needs rows of an older chain epoch, or of a contract that is not
    was looked up under the reader's other account, and was parked. Now it is
    found by its own contract and is paid.
 6. **A fenced account of another contract.** The fence cron started a
-   reconciliation for it, by the state of `TAB_CONTRACT_ID`, and could lift the
+   reconciliation for it, by the state of its own contract, and could lift the
    fence. Now the account keeps its fence, and an operator sees it in
    `chain/tabReconcile:listReconcileRequired`.
 
@@ -1238,29 +1247,41 @@ settlement off, so that the cases above are counted before a run acts on them:
 1. Set `SETTLEMENT_ENABLED` to `false`, and wait until the settler run in
    progress has ended. Withdrawals wait too.
 2. Deploy.
-3. Read the four counts. They come from one transaction and hold no address, id
+3. Read the six counts. They come from one transaction and hold no address, id
    or amount:
 
    ```bash
    bunx convex run windowCounts:otherContracts '{}'
    ```
 
-   | Count                       | Rows                                                                                                                            | What they change in the first runs (the cases above)                                                                  |
-   | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-   | `openSettlements`           | Signed settlements with no result yet, of a contract that is not `TAB_CONTRACT_ID`                                              | Cases 3 and 4                                                                                                         |
-   | `readersInSeveralContracts` | Readers with accounts in more than one contract in one chain epoch                                                              | Case 5                                                                                                                |
-   | `fencedAccounts`            | Fenced accounts of a contract that is not `TAB_CONTRACT_ID`                                                                     | Case 6                                                                                                                |
-   | `openPairs`                 | Pairs with an unpaid amount that can still be settled, of another chain epoch or of another contract than the two settings name | Cases 1 and 2: receipts of `TAB_CONTRACT_ID` that waited behind these pairs can be paid. The pairs themselves are not |
+   | Count                       | Rows                                                                                                                                                             | What they change in the first runs (the cases above)                                                                  |
+   | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+   | `openSettlements`           | Signed settlements with no result yet, of a contract that is not `TAB_CONTRACT_ID`                                                                               | Cases 3 and 4                                                                                                         |
+   | `readersInSeveralContracts` | Readers with accounts in more than one contract in one chain epoch                                                                                               | Case 5                                                                                                                |
+   | `fencedAccounts`            | Fenced accounts of a contract that is not `TAB_CONTRACT_ID`                                                                                                      | Case 6                                                                                                                |
+   | `closingAccounts`           | Accounts with status `CLOSING`, with or without a pair, of another chain epoch or another contract                                                               | Case 1: receipts of `TAB_CONTRACT_ID` that waited behind these accounts can be paid                                   |
+   | `openPairs`                 | Pairs with an unpaid amount that no run has closed, of another chain epoch or another contract. Pairs past their window count too, so fewer may still be settled | Cases 1 and 2: receipts of `TAB_CONTRACT_ID` that waited behind these pairs can be paid. The pairs themselves are not |
+   | `parkedRetries`             | Pairs with a time to go back to the queue, also closed ones, of another chain epoch or another contract                                                          | Case 2: parked pairs of `TAB_CONTRACT_ID` that waited behind these can go back and be paid                            |
 
-4. With four zeros, turn settlement on. With any other number, decide first what
+4. With six zeros, turn settlement on. With any other number, decide first what
    the first runs will do: a payment of receipts that waited is then expected,
    and not a fault.
 
-`COUNT_LIMIT`, or an error of Convex about a read limit, means that a table has
-more rows than one transaction can read. No number is given: the counts are
-unknown, not zero, and a second call fails in the same way. Leave settlement
-off. Count the rows of that table by the same rules in a private export of the
-deployment, or roll back ("Before a rollback").
+The counts do not show three more states:
+
+- A settlement of another contract that was never signed, with its pair closed.
+  Only the order of a run's work changes.
+- A reader with more than 20 accounts of older epochs. The code before read 20
+  accounts of a reader, and could miss the current one. Now it is found.
+- A reconciliation that an operator starts for a reader whose only account is in
+  another contract. It ends with `NOT_FOUND` now: without a contract name it
+  acts on `TAB_CONTRACT_ID` alone.
+
+`COUNT_LIMIT`, or an error of Convex about a read limit, means that there are
+more rows than one transaction can read. The message names the table. No number
+is given: the counts are unknown, not zero, and a second call fails in the same
+way. Leave settlement off. Count the rows of that table by the same rules in a
+private export of the deployment, or roll back ("Before a rollback").
 
 ## Testnet reset
 
@@ -1269,8 +1290,8 @@ the set, and the contract instances are gone. The indexer stops with
 `RESET_DETECTED`.
 
 1. Set `CHAIN_V2_ENABLED=false`.
-2. Close the current `chainEpoch`. Unsettled tab receipts become `VOID_RESET`;
-   the history keeps its labels.
+2. Close the current `chainEpoch`: steps 4 and 5 do it. Unsettled tab receipts
+   become `VOID_RESET`; the history keeps its labels.
 3. Redeploy from the recorded commit:
 
    ```bash
@@ -1301,8 +1322,19 @@ the set, and the contract instances are gone. The indexer stops with
    contract IDs if they changed. The epoch must change even when the IDs did
    not. For the integration set, the deployment tool's `convex-env` step sets
    the values it owns; the owner sets the live set's values.
-5. Run the TTL extension within 3 days.
-6. Prompt authors to enable tips again.
+5. Void the old epoch, once step 4 has set the new one. The function refuses the
+   current epoch (`TAB_EPOCH_CURRENT`):
+
+   ```bash
+   bunx convex run tabs:voidResetEpoch '{"chainEpoch":"<old epoch>"}'
+   ```
+
+   Each call closes up to 100 pairs. Repeat it until `more` is `false`. The
+   unpaid receipts of the old epoch become `VOID_RESET` and leave the writers'
+   "on its way" amounts.
+
+6. Run the TTL extension within 3 days.
+7. Prompt authors to enable tips again.
 
 ## Tab tips not ready
 

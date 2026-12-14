@@ -1,18 +1,20 @@
 /// <reference types="vite/client" />
 /**
- * `windowCounts:otherContracts`: the four numbers an operator reads between a
+ * `windowCounts:otherContracts`: the six numbers an operator reads between a
  * deploy and the first settler run after it. Each counts the rows it names and
- * no others, all of them or none: a table with too many rows fails the call.
+ * no others, all of them or none: a range with too many rows fails the call.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { internal } from '../../convex/_generated/api'
 import type { Doc } from '../../convex/_generated/dataModel'
+import { PARK_RETURNS_PER_RUN } from '../../convex/lib/chain/settler'
 import {
   OTHER_CONTRACTS_READ,
   countOtherContracts,
 } from '../../convex/windowCounts'
 import { EPOCH, T0, TAB, type T } from './tab-kit'
 import {
+  UNLISTED,
   USDC_TAB,
   addPair,
   copies,
@@ -33,7 +35,9 @@ const none = {
   openSettlements: 0,
   readersInSeveralContracts: 0,
   fencedAccounts: 0,
+  closingAccounts: 0,
   openPairs: 0,
+  parkedRetries: 0,
 }
 const fence = { since: T0, reason: 'backfill' }
 /** A pair with nothing left to settle: its account alone is of interest. */
@@ -42,6 +46,15 @@ const paid: Partial<Doc<'tabVouchers'>> = {
   settleQueue: 'done',
   oldestUnsettledAt: undefined,
 }
+/** Every contract and epoch beside `TAB_CONTRACT_ID` in this epoch, then that. */
+const places = [TAB, USDC_TAB, UNLISTED]
+  .flatMap((contract) =>
+    [EPOCH, OLD, 'z-epoch'].map((chainEpoch) => ({ contract, chainEpoch }))
+  )
+  .reverse()
+const retryAt = (at: number | null): Partial<Doc<'tabVouchers'>> => ({
+  parked: { since: T0 - 1_000, returns: 0, retryAt: at, reason: 'UNKNOWN' },
+})
 
 const read = (t: T) => t.query(internal.windowCounts.otherContracts, {})
 const within = (t: T, limit: number) =>
@@ -69,15 +82,17 @@ const settlement = (
 /** A reader with work of every kind in `TAB_CONTRACT_ID`, in this epoch. */
 async function cleanWorld() {
   const t = await deployment({ usdcLedger: null })
-  const pair = await addPair(t, TAB, { account: { orderFence: fence } })
-  await copies(t, pair, 1, { settleQueue: 'blocked' })
+  const pair = await addPair(t, TAB, {
+    account: { orderFence: fence, status: 'CLOSING' },
+  })
+  await copies(t, pair, 1, { settleQueue: 'blocked', ...retryAt(T0 - 1) })
   await settlement(t, pair, { tabContractId: TAB })
   await settlement(t, pair)
   return { t, pair }
 }
 
 describe('windowCounts:otherContracts', () => {
-  it('gives four zeros where every row is of TAB_CONTRACT_ID and this epoch', async () => {
+  it('gives six zeros where every row is of TAB_CONTRACT_ID and this epoch', async () => {
     const { t } = await cleanWorld()
     expect(await read(t)).toEqual(none)
   })
@@ -138,20 +153,88 @@ describe('windowCounts:otherContracts', () => {
     }
   )
 
-  // The clean world has two signed settlements, one account and two open pairs.
+  it('counts a closing account of another epoch or another contract, with or without an open pair', async () => {
+    const { t } = await cleanWorld()
+    const expected = { ...none }
+    for (const { contract, chainEpoch } of places) {
+      for (const status of ['OPEN', 'CLOSED', 'CLOSING'] as const)
+        await addPair(t, contract, {
+          voucher: paid,
+          account: { status, chainEpoch },
+        })
+      if (contract !== TAB || chainEpoch !== EPOCH) expected.closingAccounts++
+      expect(await read(t)).toEqual(expected)
+    }
+    expect(expected.closingAccounts).toBe(8)
+    await addPair(t, USDC_TAB, { account: { status: 'CLOSING' } })
+    expect(await read(t)).toEqual({
+      ...expected,
+      closingAccounts: 9,
+      openPairs: 1,
+    })
+  })
+
+  it('counts a pair with a time to go back, due or not, of another epoch or another contract', async () => {
+    const { t } = await cleanWorld()
+    const expected = { ...none }
+    for (const { contract, chainEpoch } of places) {
+      for (const at of [T0 - 1, T0 + 86_400_000, null])
+        await addPair(t, contract, {
+          voucher: { ...paid, ...retryAt(at), chainEpoch },
+        })
+      if (contract !== TAB || chainEpoch !== EPOCH) expected.parkedRetries += 2
+      expect(await read(t)).toEqual(expected)
+    }
+    expect(expected.parkedRetries).toBe(16)
+  })
+
+  it('shows the rows with nothing to pay that took every place of a run', async () => {
+    const t = await deployment({ usdcLedger: null })
+    const account = await addPair(t, TAB, {
+      voucher: { ...paid, chainEpoch: OLD },
+      account: { status: 'CLOSING', chainEpoch: OLD },
+    })
+    await run(t, async ({ db }) => {
+      const { _id, _creationTime, ...row } = (await db.get(account.accountId))!
+      for (let i = 1; i < 100; i++)
+        await db.insert('tabAccounts', { ...row, readerAddress: `reader-${i}` })
+    })
+    expect(await read(t)).toEqual({ ...none, closingAccounts: 100 })
+
+    const closed = await deployment({ usdcLedger: null })
+    const pair = await addPair(closed, TAB, {
+      voucher: {
+        ...paid,
+        ...retryAt(T0 - 1),
+        state: 'VOID_RESET',
+        chainEpoch: OLD,
+      },
+      account: { chainEpoch: OLD },
+    })
+    await copies(closed, pair, PARK_RETURNS_PER_RUN - 1)
+    expect(await read(closed)).toEqual({ ...none, parkedRetries: 8 })
+  })
+
+  // The clean world has two signed settlements, one account, two open pairs and
+  // one time to go back.
   it.each([
     ['tabSettlements', 3, (t: T, pair: Pair) => settlement(t, pair)],
     ['tabAccounts', 2, (t: T) => addPair(t, TAB, { voucher: paid })],
-    ['tabVouchers', 3, (t: T, pair: Pair) => copies(t, pair, 1)],
+    ['tabVouchers, unsettled', 3, (t: T, pair: Pair) => copies(t, pair, 1)],
+    [
+      'tabVouchers, with a time to go back',
+      2,
+      (t: T, pair: Pair) => copies(t, pair, 1, { ...paid, ...retryAt(T0 + 1) }),
+    ],
   ])(
     'fails when %s has more rows than it may read, and gives no number',
-    async (table, limit, add) => {
+    async (range, limit, add) => {
       const { t, pair } = await cleanWorld()
       await add(t, pair)
       expect(await within(t, limit)).toEqual(none)
       await add(t, pair)
       await expect(within(t, limit)).rejects.toMatchObject({
-        data: { code: 'COUNT_LIMIT', message: expect.stringContaining(table) },
+        data: { code: 'COUNT_LIMIT', message: expect.stringContaining(range) },
       })
     }
   )
@@ -170,6 +253,9 @@ describe('windowCounts:otherContracts', () => {
   })
 
   it('has room for its rows below the document-read limit of a function', () => {
-    expect(3 * (OTHER_CONTRACTS_READ + 1)).toBeLessThan(16_384)
+    // Four ranges, and a pair for each settlement that names no contract.
+    const most = 4 * (OTHER_CONTRACTS_READ + 1) + OTHER_CONTRACTS_READ
+    expect(most).toBe(15_004)
+    expect(most).toBeLessThan(16_384)
   })
 })
